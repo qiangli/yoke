@@ -358,6 +358,9 @@ replace go.podman.io/podman/v6 => ./external/podman/src
 // relocated from ycode; external/podman/engine consumes it in-process.
 replace github.com/qiangli/yoke/pkg/oci => ./pkg/oci
 
+// pkg/core is the bashy core (Sprint 749): core verbs + shell builtin table; stdlib-only nested module
+replace github.com/qiangli/yoke/pkg/core => ./pkg/core
+
 // pkg/llmgw is the OpenAI-compatible gateway core (nested module, stdlib + prometheus)
 replace github.com/qiangli/yoke/pkg/llmgw => ./pkg/llmgw
 
@@ -436,6 +439,7 @@ require (
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27
 	github.com/qiangli/coreutils v0.0.0-20261126163007-96e079612fa5
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be
+	github.com/qiangli/yoke/pkg/core v0.0.0-00010101000000-000000000000
 	github.com/qiangli/yoke/pkg/llmgw v0.0.0-00010101000000-000000000000
 	github.com/qiangli/yoke/pkg/oci v0.0.0-00010101000000-000000000000
 	github.com/qiangli/yoke/pkg/provider v0.0.0-00010101000000-000000000000

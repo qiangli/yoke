@@ -152,6 +152,7 @@ var packages = map[string]Package{
 	"stats":      cmdPkg("stats"),
 	"chat":       cmdPkg("chat"),
 	"codegraph":  cmdPkg("graph"),
+	"core":       libPkg("commands", "the bashy core (Sprint 749): the core verb list and the shell builtin table that src.ClassOf reads, in a nested module that depends only on the Bash# module graph"),
 	"dag":        cmdPkg("dag"),
 	"dagrun":     libPkg("dag", "the one bashy run manifest (a dag.md) generated from command + args + context, its pure cluster rendering, workspace context and durable session record/replay log behind the cluster-userland verbs; no verb of its own until those land"),
 	"gomod":      cmdPkg("mod"),
