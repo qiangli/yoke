@@ -1,21 +1,12 @@
 // Package core is the bashy core: the stable, minimal set an agent can rely
-// on without probing. It moves here from yoke pkg/src (Sprint 749 M0a) and
-// keeps every definition unchanged; pkg/src delegates to it.
+// on without probing. The pkg/src package delegates to it.
 package core
 
 import "sort"
 
-// CoreVerbs is the locked core verb set from the Sprint 458 M0 record: the
-// agent-model-tool-skill identity plane plus the supply-chain and
-// coordination verbs. The ratchet fails on drift — add a verb here only by
-// amending the record.
+// CoreVerbs returns the five core verbs fixed by Sprint 749 M1.
 func CoreVerbs() []string {
-	return []string{
-		"agent", "model", "tool", "skill",
-		"self", "src", "git", "dag",
-		"commands", "inspect", "secret", "ask",
-		"claim", "resource",
-	}
+	return []string{"agent", "model", "tool", "commands", "help"}
 }
 
 var coreVerbSet = func() map[string]bool {
@@ -64,5 +55,5 @@ func BuiltinNames() []string {
 // IsBuiltin reports whether cmd is a bash 5.3 shell builtin.
 func IsBuiltin(cmd string) bool { return bashBuiltins[cmd] }
 
-// IsCoreVerb reports whether cmd is one of the 14 locked core verbs.
+// IsCoreVerb reports whether cmd is one of the five core verbs.
 func IsCoreVerb(cmd string) bool { return coreVerbSet[cmd] }

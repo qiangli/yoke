@@ -7,18 +7,30 @@ import (
 	"github.com/qiangli/yoke/pkg/src"
 )
 
-// TestCoreVerbSetLocked is the drift ratchet: the 14 core verbs are the
-// Sprint 458 M0 record's closed list. Widening or narrowing it here without
-// amending the record silently reclasses commands — fail instead.
+// TestCoreVerbSetLocked pins the closed list from Sprint 749 M1.
 func TestCoreVerbSetLocked(t *testing.T) {
-	want := []string{
-		"agent", "model", "tool", "skill",
-		"self", "src", "git", "dag",
-		"commands", "inspect", "secret", "ask",
-		"claim", "resource",
-	}
+	want := []string{"agent", "model", "tool", "commands", "help"}
 	if got := src.CoreVerbs(); !slices.Equal(got, want) {
-		t.Errorf("CoreVerbs() = %q, want %q (the locked 14-verb record)", got, want)
+		t.Errorf("CoreVerbs() = %q, want %q", got, want)
+	}
+}
+
+func TestOptionalVerbSourcePathsRemainProtected(t *testing.T) {
+	paths := []struct {
+		repo string
+		path string
+	}{
+		{"yoke", "pkg/src"},
+		{"yoke", "pkg/secrets"},
+		{"bashy", "internal/agentos/self.go"},
+		{"bashy", "internal/agentos/self_image.go"},
+		{"bashy", "internal/agentos/self_pair.go"},
+		{"bashy", "internal/agentos/self_seed.go"},
+	}
+	for _, path := range paths {
+		if class := src.PathClass(path.repo, path.path); class != src.ClassCore && class != src.ClassProtected {
+			t.Errorf("PathClass(%q, %q) = %q, want core or protected", path.repo, path.path, class)
+		}
 	}
 }
 
@@ -118,10 +130,16 @@ func TestClassDerivation(t *testing.T) {
 		{"m4", src.ClassCore, "POSIX-provider external"},
 		{"localedef", src.ClassCore, "POSIX-provider external"},
 		{"posix-providers", src.ClassCore, "the provider front itself"},
-		{"dag", src.ClassCore, "locked core verb"},
-		{"git", src.ClassCore, "locked core verb beats managed-external origin"},
-		{"src", src.ClassCore, "locked core verb"},
-		{"resource", src.ClassCore, "locked core verb"},
+		{"skill", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"self", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"src", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"git", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"dag", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"inspect", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"secret", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"ask", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"claim", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
+		{"resource", src.ClassSkill, "builtin optional verb in Sprint 749 M1"},
 		{"kubectl", src.ClassExternal, "bin-managed external"},
 		{"gh", src.ClassExternal, "bin-managed external"},
 		{"go", src.ClassExternal, "toolchain provisioner"},

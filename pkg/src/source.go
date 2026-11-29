@@ -26,9 +26,9 @@ type Info struct {
 	ProtectedParts []ProtEntry
 }
 
-// coreVerbSource hand-maps the 14 locked core verbs to their source. The
-// class comes from ClassOf; only repo/package are curated here, and every
-// yoke package named was verified to exist in this repo.
+// coreVerbSource preserves the curated source mappings for the historical
+// core verb set, including the verbs reclassified as builtin optional in
+// Sprint 749 M1. ClassOf supplies the current class.
 var coreVerbSource = map[string][2]string{
 	"agent":    {"yoke", yokeModule + "/pkg/agentcmd"},
 	"model":    {"yoke", yokeModule + "/pkg/fleet"},
