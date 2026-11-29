@@ -74,7 +74,7 @@ func TestShowCoreSkillExternal(t *testing.T) {
 		class     src.Class
 		parts     []string
 	}{
-		{"dag", "yoke", "github.com/qiangli/yoke/pkg/dag", src.ClassCore, nil},
+		{"dag", "yoke", "github.com/qiangli/yoke/pkg/dag", src.ClassSkill, nil},
 		{"sprint", "yoke", "github.com/qiangli/yoke/pkg/weave", src.ClassSkill,
 			[]string{"pkg/weave/sprint_commit_attribution.go", "pkg/weave/weave_story_commit.go"}},
 		{"kb", "yoke", "github.com/qiangli/yoke/pkg/kb", src.ClassSkill, nil},
@@ -260,7 +260,7 @@ func TestSrcCmdShowAndCheck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show dag: %v", err)
 	}
-	for _, want := range []string{"repo: yoke", "package: github.com/qiangli/yoke/pkg/dag", "class: core", "commit: " + sha, "protected_parts: (none)"} {
+	for _, want := range []string{"repo: yoke", "package: github.com/qiangli/yoke/pkg/dag", "class: skill", "commit: " + sha, "protected_parts: (none)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("show dag output %q missing %q", out, want)
 		}
