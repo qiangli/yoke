@@ -1,5 +1,12 @@
 package fleet
 
+import (
+	"encoding/json"
+	"strings"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
+)
+
 // HOW A TOOL SAYS "THE TURN ENDED".
 //
 // Every agent CLI that streams structured events announces a completed turn,
@@ -18,27 +25,13 @@ package fleet
 // nothing. That failure mode is the reason this is declared per tool rather
 // than sniffed.
 
-import (
-	"encoding/json"
-	"strings"
-)
-
-// EventsDone matches the event that means a turn finished.
-type EventsDone struct {
-	// Field is the JSON key carrying the event kind — "type" for most, "event"
-	// for agy. Empty defaults to "type", which is the majority spelling.
-	Field string `yaml:"field,omitempty" json:"field,omitempty" doc:"JSON key carrying the event kind"`
-	// Values are the kinds that mean the turn ENDED. Any match is a boundary.
-	Values []string `yaml:"values,omitempty" json:"values,omitempty" doc:"event kinds that end a turn"`
-}
-
 // Declared reports a usable matcher. An EventsDone with no values matches
 // nothing, and must never be treated as "matches everything" — that would end
 // every turn on its first event.
-func (d EventsDone) Declared() bool { return len(d.Values) > 0 }
+func EventDeclared(d EventsDone) bool { return len(d.Values) > 0 }
 
 // key is the JSON field to read, defaulting to the majority spelling.
-func (d EventsDone) key() string {
+func eventKey(d EventsDone) string {
 	if f := strings.TrimSpace(d.Field); f != "" {
 		return f
 	}
@@ -51,7 +44,7 @@ func (d EventsDone) key() string {
 // banners, warnings and progress noise on the same stream, and treating an
 // unparseable line as a turn end would cut a run off mid-thought — the same
 // class of error as the silence heuristic, arriving faster.
-func (d EventsDone) Match(line []byte) bool {
+func MatchEvent(d EventsDone, line []byte) bool {
 	if !d.Declared() {
 		return false
 	}
@@ -59,7 +52,7 @@ func (d EventsDone) Match(line []byte) bool {
 	if err := json.Unmarshal(line, &obj); err != nil {
 		return false
 	}
-	raw, ok := obj[d.key()]
+	raw, ok := obj[eventKey(d)]
 	if !ok {
 		return false
 	}
@@ -77,7 +70,7 @@ func (d EventsDone) Match(line []byte) bool {
 
 // StreamsEvents reports a tool that emits structured events at all, by either
 // route — a side-channel file or its own stdout.
-func (t Tool) StreamsEvents() bool {
+func StreamsEvents(t Tool) bool {
 	return t.HasEventsArg() || strings.TrimSpace(t.CLI.Launch.EventsStdout) != ""
 }
 
@@ -87,6 +80,8 @@ func (t Tool) StreamsEvents() bool {
 // tools stdout stops being a transcript to scrape and becomes a stream to
 // parse, so it must be a pipe rather than a pty and nothing else may write to
 // it.
-func (t Tool) EventsOnStdout() bool {
+func EventsOnStdout(t Tool) bool {
 	return strings.TrimSpace(t.CLI.Launch.EventsStdout) != ""
 }
+
+type EventsDone = corefleet.EventsDone

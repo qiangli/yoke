@@ -26,10 +26,10 @@ func newMigrateOverride(noun string, opts []Option) *cobra.Command {
 			cat := New(opts...)
 			name := args[0]
 			fileName := name
-			if foundFile, _, ok := cat.lowerEntry(noun, name); ok {
+			if foundFile, _, ok := cat.LowerEntry(noun, name); ok {
 				fileName = foundFile
 			}
-			path, err := entryPath(cat.nounDir(noun), fileName)
+			path, err := entryPath(cat.NounDir(noun), fileName)
 			if err != nil {
 				return err
 			}
@@ -40,7 +40,7 @@ func newMigrateOverride(noun string, opts []Option) *cobra.Command {
 			if isOverlay(old) {
 				return fmt.Errorf("fleet: %q is already an overlay", name)
 			}
-			_, lower, ok := cat.lowerEntry(noun, name)
+			_, lower, ok := cat.LowerEntry(noun, name)
 			if !ok {
 				return fmt.Errorf("fleet: %q has no lower entry to overlay", name)
 			}
@@ -86,7 +86,7 @@ func newMigrateOverride(noun string, opts []Option) *cobra.Command {
 			if err = f.Close(); err != nil {
 				return err
 			}
-			if err = writeEntry(cat.nounDir(noun), fileName, proposal); err != nil {
+			if err = writeEntry(cat.NounDir(noun), fileName, proposal); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "migrated %s; backup: %s\n", name, backup)

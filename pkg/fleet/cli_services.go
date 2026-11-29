@@ -62,7 +62,7 @@ when $BASHY_FLEET_DIR is unset (default ~/.config/bashy/services).`
 
 func serviceRecord() *recordSpec {
 	return newRecordSpec(typedRecord[Service]{
-		Get:  (*Catalog).Service,
+		Get:  withCatalogGet((*Catalog).Service),
 		Name: func(s *Service) *string { return &s.Name },
 		Ring: func(s Service) assetring.Ring { return s.Ring },
 		Parse: func(fallback string, body []byte) ([]Service, error) {
@@ -72,8 +72,8 @@ func serviceRecord() *recordSpec {
 			}
 			return []Service{s}, nil
 		},
-		Save:      (*Catalog).SaveService,
-		Check:     (*Catalog).checkService,
+		Save:      withCatalogSave((*Catalog).SaveService),
+		Check:     withCatalogSave((*Catalog).checkService),
 		FileFlag:  true,
 		Optional:  OptionalService,
 		ShowShort: "Print a service unit",
@@ -114,10 +114,10 @@ func serviceRecord() *recordSpec {
 			listFlag("require", "requires", "a unit that must be active first (repeatable)", "a unit that must be active first (repeatable; replaces)",
 				func(s *Service, r []string) error { s.Requires = r; return nil }),
 		},
-		Saved: func(cmd *cobra.Command, _ *Catalog, s Service, _ bool) error {
+		Saved: withCommandSaved(func(cmd *cobra.Command, _ *Catalog, s Service, _ bool) error {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s (%s, %s)\n", s.Name, s.ProviderName(), enabledWord(s.Enabled))
 			return nil
-		},
+		}),
 	})
 }
 

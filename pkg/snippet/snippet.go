@@ -8,7 +8,6 @@ package snippet
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +19,7 @@ import (
 
 	"github.com/qiangli/bash/syntax"
 	"github.com/qiangli/yoke/pkg/atlas"
-	"gopkg.in/yaml.v3"
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 const (
@@ -28,87 +27,7 @@ const (
 	ClassInferred = "inferred"
 )
 
-type Snippet struct {
-	Lang    string            `json:"lang,omitempty" yaml:"lang,omitempty" doc:"snippet language"`
-	Body    string            `json:"body" yaml:"body" doc:"Bash# source code"`
-	Effects []string          `json:"effects,omitempty" yaml:"effects,omitempty" doc:"declared effects"`
-	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty" doc:"configuration credential references"`
-	Timeout time.Duration     `json:"-" yaml:"-"`
-}
-
-type snippetWire struct {
-	Lang    string            `json:"lang,omitempty" yaml:"lang,omitempty"`
-	Body    string            `json:"body" yaml:"body"`
-	Effects []string          `json:"effects,omitempty" yaml:"effects,omitempty"`
-	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
-	Timeout string            `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-}
-
-func (s Snippet) short() bool {
-	return (s.Lang == "" || s.Lang == "bsh") && len(s.Effects) == 0 && len(s.Env) == 0 && s.Timeout == 0
-}
-func (s Snippet) wire() snippetWire {
-	return snippetWire{s.Lang, s.Body, s.Effects, s.Env, durationString(s.Timeout)}
-}
-func durationString(d time.Duration) string {
-	if d == 0 {
-		return ""
-	}
-	return d.String()
-}
-func (s *Snippet) fromWire(w snippetWire) error {
-	d, err := time.ParseDuration(w.Timeout)
-	if w.Timeout == "" {
-		d, err = 0, nil
-	}
-	if err != nil {
-		return fmt.Errorf("snippet timeout: %w", err)
-	}
-	*s = Snippet{w.Lang, w.Body, w.Effects, w.Env, d}
-	return nil
-}
-func (s Snippet) MarshalJSON() ([]byte, error) {
-	if s.short() {
-		return json.Marshal(s.Body)
-	}
-	return json.Marshal(s.wire())
-}
-func (s *Snippet) UnmarshalJSON(b []byte) error {
-	if len(b) > 0 && b[0] == '"' {
-		var body string
-		if err := json.Unmarshal(b, &body); err != nil {
-			return err
-		}
-		*s = Snippet{Lang: "bsh", Body: body}
-		return nil
-	}
-	var w snippetWire
-	if err := json.Unmarshal(b, &w); err != nil {
-		return err
-	}
-	return s.fromWire(w)
-}
-func (s Snippet) MarshalYAML() (any, error) {
-	if s.short() {
-		return s.Body, nil
-	}
-	return s.wire(), nil
-}
-func (s *Snippet) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		var body string
-		if err := n.Decode(&body); err != nil {
-			return err
-		}
-		*s = Snippet{Lang: "bsh", Body: body}
-		return nil
-	}
-	var w snippetWire
-	if err := n.Decode(&w); err != nil {
-		return err
-	}
-	return s.fromWire(w)
-}
+type Snippet = corefleet.Snippet
 
 type IO struct {
 	Dir       string

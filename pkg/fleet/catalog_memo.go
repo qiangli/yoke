@@ -102,7 +102,7 @@ func memoized[T any](c *Catalog, key string, nouns []string, load func() ([]T, [
 func (c *Catalog) fingerprint(nouns []string) (string, bool) {
 	var all string
 	for _, noun := range nouns {
-		tok, ok := assetring.Fingerprint(c.sources(noun))
+		tok, ok := assetring.Fingerprint(c.Sources(noun))
 		if !ok {
 			return "", false
 		}

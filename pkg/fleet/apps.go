@@ -213,12 +213,12 @@ func (a App) IsSite() bool { return a.Type == AppTypeSite }
 func (c *Catalog) Apps() ([]App, []error) {
 	var errs []error
 	cat := &assetring.Catalog[App]{
-		Sources: c.sources(dirApps),
+		Sources: c.Sources(dirApps),
 		Parse: func(n string, b []byte, s assetring.Source) App {
 			errs = append(errs, sourceWarnings(s)...)
 			a, err := ParseApp(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return App{Name: n, Kind: KindApp, Ring: s.Ring()}
 			}
 			return a
@@ -296,7 +296,7 @@ func (c *Catalog) SaveApp(a App) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirApps), a.Name, data)
+	return writeEntry(c.NounDir(dirApps), a.Name, data)
 }
 
 // MaterializeApp copies an app into the local store if needed and returns
@@ -311,10 +311,10 @@ func (c *Catalog) MaterializeApp(name string) (string, error) {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirApps), a.Name)
+	return entryPath(c.NounDir(dirApps), a.Name)
 }
 
 // RemoveApp deletes an app from the local store.
 func (c *Catalog) RemoveApp(name string) error {
-	return removeEntry(c.nounDir(dirApps), dirApps, name)
+	return removeEntry(c.NounDir(dirApps), dirApps, name)
 }

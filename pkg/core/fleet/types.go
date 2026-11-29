@@ -1,13 +1,18 @@
 package fleet
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
-	"github.com/qiangli/yoke/pkg/assetring"
+	"github.com/qiangli/yoke/pkg/core/assetring"
+	"gopkg.in/yaml.v3"
 )
 
 // Entry kinds — the noun a name resolves to.
@@ -192,13 +197,6 @@ type Tool struct {
 	Ring assetring.Ring `yaml:"-" json:"ring"`
 }
 
-// ValidateUsageSignals checks the tool's usage-signal declarations (regex
-// compiles, groups named, vocabulary honored). Called at load like
-// ValidateCommands: a bad signal is reported, never hidden.
-func (t Tool) ValidateUsageSignals() error {
-	return validateUsageSignals(fmt.Sprintf("fleet: tool %q", t.Name), t.UsageSignals)
-}
-
 // ValidateAuth checks the tool's subscription-login declaration: every
 // ok_match entry must compile as a regex. Called at load like
 // ValidateCommands: a bad matcher is reported, never hidden, and the check
@@ -362,7 +360,7 @@ type ToolLaunch struct {
 	// KeyEnv names the environment variables that receive the bound model's
 	// credential whatever its api_key_ref — the protocol's key name (an
 	// OpenAI-compatible CLI reads OPENAI_API_KEY for every endpoint). A
-	// CredentialEnv entry for the ref still wins. Names only; the child
+	// CredentialEnv entry for the ref still wins. names only; the child
 	// firewall copies the value after scrubbing.
 	KeyEnv []string `yaml:"key_env,omitempty" json:"key_env,omitempty" doc:"environment variables that receive the bound model's credential"`
 	// Env is KEY=VALUE pairs set on every launch. Values may carry the bound
@@ -916,13 +914,16 @@ func (t Tool) Binary() string {
 
 // IsPinned reports whether the tool's binary is set to a path rather than a bare name.
 func (t Tool) IsPinned() bool {
-	return isPathLike(strings.TrimSpace(t.CLI.Binary))
+	return IsPathLike(strings.TrimSpace(t.CLI.Binary))
 }
 
 // MissingHelpers reports any known helper executables that are missing from a
 // pinned tool's directory, along with a recommended fix command.
 func (t Tool) MissingHelpers() ([]string, string) {
-	return ToolMissingHelpers(t)
+	if f := extensions.ToolMissingHelpers; f != nil {
+		return f(t)
+	}
+	return nil, ""
 }
 
 // SteerArgvPrefix renders the STEERABLE launch — the interactive session, not the
@@ -1344,43 +1345,8 @@ type AgentInstruction struct {
 // fragments the capability matrix.
 func (a Agent) MatrixKey() string { return a.Tool + ":" + a.Model }
 
-// Person is a human principal. Standalone-first: a local entry needs no
-// account. When the host is paired, Email is the authoritative identity.
-type Person struct {
-	RecordLifecycle `yaml:",inline" schema:"-"`
-	Handle          string   `yaml:"handle" json:"handle"`
-	Aliases         []string `yaml:"aliases,omitempty" json:"aliases,omitempty"`
-	Display         string   `yaml:"display,omitempty" json:"display,omitempty"`
-	Email           string   `yaml:"email,omitempty" json:"email,omitempty"`
-
-	// OSUsers maps a host name to this person's account name there. It is
-	// deliberately per-host: assuming the local $USER exists on a remote
-	// box is the single most common way a cross-host reach fails.
-	OSUsers map[string]string `yaml:"os_users,omitempty" json:"os_users,omitempty"`
-	// DefaultOSUser is used for hosts absent from OSUsers.
-	DefaultOSUser string `yaml:"default_os_user,omitempty" json:"default_os_user,omitempty"`
-
-	Hosts  []string `yaml:"hosts,omitempty" json:"hosts,omitempty"`
-	Source string   `yaml:"source,omitempty" json:"source,omitempty"` // local | cloud
-
-	Ring assetring.Ring `yaml:"-" json:"ring"`
-}
-
-// OSUserFor returns this person's account name on host, and whether the
-// binding was explicit. A false second result means the caller is about
-// to guess — say so rather than silently assuming.
-func (p Person) OSUserFor(host string) (string, bool) {
-	if u, ok := p.OSUsers[host]; ok && u != "" {
-		return u, true
-	}
-	if p.DefaultOSUser != "" {
-		return p.DefaultOSUser, true
-	}
-	return "", false
-}
-
 // names returns an entry's canonical name followed by its aliases.
-func names(name string, aliases []string) []string {
+func EntryNames(name string, aliases []string) []string {
 	out := make([]string, 0, len(aliases)+1)
 	if name != "" {
 		out = append(out, name)
@@ -1395,16 +1361,16 @@ func names(name string, aliases []string) []string {
 	return out
 }
 
-// Names returns the tool's canonical name and every alias.
-func (t Tool) Names() []string { return names(t.Name, t.Aliases) }
+// names returns the tool's canonical name and every alias.
+func (t Tool) Names() []string { return EntryNames(t.Name, t.Aliases) }
 
-// Names returns the model's canonical name and every alias it answers to,
+// names returns the model's canonical name and every alias it answers to,
 // including the catalog-derived family alias.
 func (m Model) Names() []string {
-	return names(m.Name, append(append([]string{}, m.Aliases...), m.Derived...))
+	return EntryNames(m.Name, append(append([]string{}, m.Aliases...), m.Derived...))
 }
 
-// Names returns the agent's canonical nickname and every alias it answers
+// names returns the agent's canonical nickname and every alias it answers
 // to: declared aliases, its human name, and the catalog-derived family
 // alias. One list, so every resolver — whois, chat, meet, weave — sees the
 // same set of names without knowing which were declared and which derived.
@@ -1413,7 +1379,7 @@ func (a Agent) Names() []string {
 	if n := a.NickName(); n != "" {
 		extra = append(extra, n)
 	}
-	return names(a.Name, append(extra, a.Derived...))
+	return EntryNames(a.Name, append(extra, a.Derived...))
 }
 
 // NickName is the agent's human name: the one it was given, else the one
@@ -1425,10 +1391,7 @@ func (a Agent) NickName() string {
 	return a.AutoNick
 }
 
-// Names returns the person's handle and every alias.
-func (p Person) Names() []string { return names(p.Handle, p.Aliases) }
-
-func sortedKeys[V any](m map[string]V) []string {
+func SortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)
@@ -1567,3 +1530,995 @@ type ToolUnsafe struct {
 	Canonical string              `yaml:"canonical,omitempty" json:"canonical,omitempty" doc:"the tool's single kill-switch flag kept by normalization"`
 	Values    map[string][]string `yaml:"values,omitempty" json:"values,omitempty" doc:"flag to values that disable the tool's approval gate or sandbox"`
 }
+
+// ToolManaged is a tool recipe's pinned install: the vendor's published
+// artifact per platform, verified by digest and cached by binmgr.
+type ToolManaged struct {
+	// Source records WHERE the vendor publishes the artifact — informational,
+	// for the operator reading the recipe: github-release, vendor-url, npm,
+	// pypi. The URL in each asset is what is fetched.
+	Source string `yaml:"source,omitempty" json:"source,omitempty" doc:"where the vendor publishes: github-release, vendor-url, npm, pypi"`
+	// Version is the pinned release; {version} in asset URLs expands to it.
+	// Never "latest": there is nothing to pin otherwise.
+	Version string `yaml:"version" json:"version" doc:"pinned vendor version; {version} in asset urls expands to it"`
+	// License is the vendor's licence for the artifact (an SPDX id, or the
+	// vendor's terms when the binary is proprietary). Download + exec only;
+	// nothing is vendored.
+	License string `yaml:"license" json:"license" doc:"vendor licence of the downloaded artifact (SPDX id or terms); download+exec only"`
+	// LicenseURL points at the licence text or terms.
+	LicenseURL string `yaml:"license_url,omitempty" json:"license_url,omitempty" doc:"where the licence or terms are published"`
+	// Env is KEY=VALUE pairs every launch of the managed binary sets — the
+	// tool's own self-update switch, so the pin stays the pin.
+	Env []string `yaml:"env,omitempty" json:"env,omitempty" doc:"KEY=VALUE set on every launch (the vendor's self-update switch)"`
+	// Assets are keyed by goos/goarch ("darwin/arm64").
+	Assets map[string]ToolManagedAsset `yaml:"assets" json:"assets" doc:"per-platform artifacts keyed goos/goarch"`
+	// Notes is free text: how the digests were verified, what the artifact
+	// contains, why a platform is missing.
+	Notes string `yaml:"notes,omitempty" json:"notes,omitempty" doc:"provenance and verification notes"`
+	// Service marks a pin whose binary is a server bashy or outpost STARTS
+	// (a homeserver, a gateway). Service pins answer to the supply-chain
+	// policy: only bashy-CI builds signed keylessly with Sigstore run, so a
+	// service pin without Sigstore is UNVERIFIED and is refused at install
+	// and at service enable/start.
+	Service bool `yaml:"service,omitempty" json:"service,omitempty" doc:"the binary is a server bashy starts; requires sigstore"`
+	// Sigstore is the keyless signing identity every asset must carry.
+	// binmgr verifies the bundle over the downloaded bytes before install.
+	Sigstore *ToolSigstore `yaml:"sigstore,omitempty" json:"sigstore,omitempty" doc:"keyless Sigstore identity every asset must be signed by"`
+}
+
+// ToolSigstore is a pin's keyless signing identity (cosign keyless, GitHub
+// Actions OIDC). Identity and issuer are compared EXACTLY.
+type ToolSigstore struct {
+	Identity string `yaml:"identity" json:"identity" doc:"exact certificate SAN: https://github.com/OWNER/REPO/.github/workflows/FILE@refs/..."`
+	Issuer   string `yaml:"issuer" json:"issuer" doc:"exact OIDC issuer: https://token.actions.githubusercontent.com"`
+	// Bundle locates each asset's bundle: empty = asset URL + ".sigstore.json";
+	// a suffix starting with "." is appended to the asset URL; an https URL
+	// expands {version} and {asset} (the asset URL's basename).
+	Bundle string `yaml:"bundle,omitempty" json:"bundle,omitempty" doc:"bundle URL ({version} {asset}) or asset-URL suffix; default .sigstore.json"`
+}
+
+// ToolManagedAsset is one platform's artifact.
+type ToolManagedAsset struct {
+	URL string `yaml:"url" json:"url" doc:"download URL; {version} expands to the pinned version"`
+	// Exactly one digest is required. sha256 is preferred; sha512 is for
+	// vendors that publish only sha512 (Antigravity).
+	SHA256 string `yaml:"sha256,omitempty" json:"sha256,omitempty" doc:"hex sha256 of the downloaded file"`
+	SHA512 string `yaml:"sha512,omitempty" json:"sha512,omitempty" doc:"hex sha512 of the downloaded file, when the vendor publishes no sha256"`
+	// Member is the executable's path or basename inside an archive; empty
+	// means the download is the raw binary.
+	Member string `yaml:"member,omitempty" json:"member,omitempty" doc:"executable inside a .zip/.tar.gz; empty = raw binary"`
+	// Tree unpacks the whole archive (a tool that needs its sibling files)
+	// and runs Entrypoint inside it.
+	Tree       bool   `yaml:"tree,omitempty" json:"tree,omitempty" doc:"unpack the whole archive instead of one member"`
+	Entrypoint string `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty" doc:"executable path inside the unpacked tree (tree only)"`
+}
+
+// ToolACPAdapter pins the ACP agent process for a tool's acp_exec.
+type ToolACPAdapter struct {
+	// ID is the ACP-registry agent id (lowercase, hyphens), e.g. claude-acp.
+	ID string `yaml:"id" json:"id" doc:"ACP-registry agent id"`
+	// Name and Description are the registry's display fields.
+	Name        string `yaml:"name,omitempty" json:"name,omitempty" doc:"registry display name"`
+	Description string `yaml:"description,omitempty" json:"description,omitempty" doc:"registry one-line description"`
+	// Repository is the adapter's source repository.
+	Repository string   `yaml:"repository,omitempty" json:"repository,omitempty" doc:"adapter source repository URL"`
+	Authors    []string `yaml:"authors,omitempty" json:"authors,omitempty" doc:"adapter authors"`
+	// Source is where the release is published. Only npm is distributed by
+	// the registry for these three today.
+	Source string `yaml:"source" json:"source" doc:"where the release is published: npm"`
+	// Package is the npm package name, without a version.
+	Package string `yaml:"package" json:"package" doc:"npm package name, unversioned"`
+	// Version is the pinned release. Never a dist-tag.
+	Version string `yaml:"version" json:"version" doc:"pinned adapter release (X.Y.Z)"`
+	// License is the adapter's own licence (SPDX), and LicenseURL its text.
+	License    string `yaml:"license" json:"license" doc:"adapter licence (SPDX id or terms)"`
+	LicenseURL string `yaml:"license_url" json:"license_url" doc:"where the adapter licence is published"`
+	// Bin is the executable the package installs and acp_exec runs. When it
+	// equals the tool's own binary the tool speaks ACP natively (gemini --acp)
+	// and the adapter is the tool's release itself.
+	Bin string `yaml:"bin" json:"bin" doc:"executable the package installs (the ACP agent process)"`
+	// Args are the arguments acp_exec passes after Bin; they are repeated in
+	// the registry entry so an ACP client launches the same agent.
+	Args []string `yaml:"args,omitempty" json:"args,omitempty" doc:"arguments after bin, as in acp_exec"`
+	// Requires are host commands the adapter needs on PATH (node).
+	Requires []string `yaml:"requires,omitempty" json:"requires,omitempty" doc:"host commands the adapter needs on PATH"`
+	// Tarball is the published release artifact and its digests.
+	Tarball ToolACPAdapterTarball `yaml:"tarball" json:"tarball" doc:"the pinned release tarball and its digests"`
+}
+
+// ToolACPAdapterTarball is the release artifact a pinned adapter must match.
+type ToolACPAdapterTarball struct {
+	URL string `yaml:"url" json:"url" doc:"release tarball URL"`
+	// SHA256 was computed over the downloaded tarball.
+	SHA256 string `yaml:"sha256" json:"sha256" doc:"hex sha256 of the tarball"`
+	// Integrity is the registry's own SRI digest (sha512-…), which npm and
+	// npx verify on install; the sha256 above was cross-checked against it.
+	Integrity string `yaml:"integrity,omitempty" json:"integrity,omitempty" doc:"registry SRI digest (sha512-base64) npm verifies on install"`
+}
+
+// UsageSignal is one deterministic vendor-message matcher, as data. The
+// vendor's own words about a quota — the error excerpt a CLI prints, or a
+// rate-limit response header — are matched by a Go regexp and parsed into a
+// ParsedSignal. Rod not fish: vendor message knowledge lives in YAML records,
+// never in Go branching.
+type UsageSignal struct {
+	ID     string `yaml:"id" json:"id" doc:"unique signal id on this record"`
+	Match  string `yaml:"match" json:"match" doc:"Go regexp matched against the excerpt (or the header value when header is set); named capture groups feed reset/used_percent"`
+	Header string `yaml:"header,omitempty" json:"header,omitempty" doc:"header name read instead of the excerpt, e.g. anthropic-ratelimit-unified-reset (case-insensitive)"`
+	Kind   string `yaml:"kind" json:"kind" doc:"exhausted, rate-limited, or warning"`
+	Window string `yaml:"window,omitempty" json:"window,omitempty" doc:"quota window the signal reports: 5h, day, week, month, or empty"`
+
+	// UsedPercent is a capture-group name of Match (its captured text is the
+	// number) or a literal percentage. Percent, not a fraction.
+	UsedPercent string `yaml:"used_percent,omitempty" json:"used_percent,omitempty" doc:"capture group name or literal used percentage"`
+
+	// Reset is a capture-group name of Match holding the vendor's reset
+	// spelling, parsed per ResetLayout. ResetLayout is one of epoch, rfc3339,
+	// relative, clock — or a Go reference-time layout applied in local time.
+	Reset       string `yaml:"reset,omitempty" json:"reset,omitempty" doc:"capture group name holding the reset instant or delay"`
+	ResetLayout string `yaml:"reset_layout,omitempty" json:"reset_layout,omitempty" doc:"epoch, rfc3339, relative, clock, or a Go time layout"`
+}
+
+type UsageProbe struct {
+	ID      string           `yaml:"id" json:"id" doc:"unique probe id on this record"`
+	Refresh string           `yaml:"refresh,omitempty" json:"refresh,omitempty" doc:"refresh interval, default 5m"`
+	Run     Snippet          `yaml:"run" json:"run" doc:"Bash# usage probe"`
+	Metrics []UsageMetricMap `yaml:"metrics,omitempty" json:"metrics,omitempty" doc:"JSON output mapping"`
+}
+
+type UsageMetricMap struct {
+	Name   string `yaml:"name" json:"name" doc:"metric name from the usage vocabulary"`
+	Value  string `yaml:"value" json:"value" doc:"jq expression for the numeric value"`
+	Unit   string `yaml:"unit,omitempty" json:"unit,omitempty" doc:"literal unit or jq expression"`
+	Window string `yaml:"window,omitempty" json:"window,omitempty" doc:"usage window"`
+	Reset  string `yaml:"reset,omitempty" json:"reset,omitempty" doc:"jq expression for reset time"`
+}
+
+// EventsOutcome locates the verdict inside a tool's terminal event.
+type EventsOutcome struct {
+	// Path is a dotted path into the terminal event object — "is_error" for
+	// claude, "result.status" for agy. Nesting differs per tool, so the path is
+	// declared rather than assumed.
+	Path string `yaml:"path,omitempty" json:"path,omitempty" doc:"dotted path to the outcome value"`
+	// OK are the values at Path that MEAN success, rendered as strings so one
+	// declaration covers a bool (`false`) and an enum (`SUCCESS`) alike.
+	OK []string `yaml:"ok,omitempty" json:"ok,omitempty" doc:"values that mean success"`
+}
+
+// EventsDone matches the event that means a turn finished.
+type EventsDone struct {
+	// Field is the JSON key carrying the event kind — "type" for most, "event"
+	// for agy. Empty defaults to "type", which is the majority spelling.
+	Field string `yaml:"field,omitempty" json:"field,omitempty" doc:"JSON key carrying the event kind"`
+	// Values are the kinds that mean the turn ENDED. Any match is a boundary.
+	Values []string `yaml:"values,omitempty" json:"values,omitempty" doc:"event kinds that end a turn"`
+}
+
+// ToolIntegration declares how a tool takes outside guidance and tools, so
+// bashy can enable its skills in ANY tool, built in or custom, from data
+// rather than per-tool code. It is read by `bashy skill export --tool` and
+// `--user`. Paths may use ~ and $VAR / ${VAR} / ${VAR:-default}, so a tool
+// whose home is relocatable (CODEX_HOME, HERMES_HOME, CLAUDE_CONFIG_DIR) is
+// described once and follows the variable.
+type ToolIntegration struct {
+	// Detect is a path whose existence means this user has set the tool up
+	// (its config home, ~/.claude). User-scope exports write a tool's roots
+	// only when it is detected, or when the tool is named explicitly — bashy
+	// never creates a config dir for a tool the user does not have.
+	Detect string `yaml:"detect,omitempty" json:"detect,omitempty" doc:"path whose existence means the tool is set up for this user"`
+	// Skills are the Agent Skills (SKILL.md folder) roots the tool reads.
+	Skills IntegrationSkills `yaml:"skills,omitempty" json:"skills" doc:"Agent Skills roots the tool reads"`
+	// Instructions are instruction files the tool loads (AGENTS.md, CLAUDE.md,
+	// QWEN.md, .goosehints, ...). An export appends one bashy-managed block,
+	// replaced in place on re-export, never touching the rest of the file.
+	Instructions []IntegrationFile `yaml:"instructions,omitempty" json:"instructions,omitempty" doc:"instruction files the tool loads"`
+	// MCP is where the tool's MCP server map lives. `skill export --mcp`
+	// registers the bashy server through the tool's OWN command when cli is
+	// declared, and otherwise prints the entry for config/key; a tool's
+	// config file is never rewritten blind (see pkg/skills integrate.go).
+	MCP *IntegrationMCP `yaml:"mcp,omitempty" json:"mcp,omitempty" doc:"the tool's MCP server configuration (declared)"`
+	// ShellEnv is the environment variable that makes the tool run its shell
+	// commands through a given shell (CLAUDE_CODE_SHELL, GOOSE_SHELL, SHELL).
+	ShellEnv string `yaml:"shell_env,omitempty" json:"shell_env,omitempty" doc:"env var naming the shell the tool runs commands with"`
+}
+
+// IntegrationSkills lists skill roots by scope.
+type IntegrationSkills struct {
+	User    []string `yaml:"user,omitempty" json:"user,omitempty" doc:"user-scope skill roots"`
+	Project []string `yaml:"project,omitempty" json:"project,omitempty" doc:"project-scope skill roots, relative to the repo root"`
+}
+
+// IntegrationFile is one instruction file and its scope.
+type IntegrationFile struct {
+	File  string `yaml:"file" json:"file" doc:"instruction file path (user scope) or repo-relative path (project scope)"`
+	Scope string `yaml:"scope,omitempty" json:"scope,omitempty" doc:"user (default) or project"`
+}
+
+// IntegrationMCP locates a tool's MCP server map.
+type IntegrationMCP struct {
+	Config string   `yaml:"config" json:"config" doc:"config file path"`
+	Format string   `yaml:"format" json:"format" doc:"json, jsonc, json5, toml or yaml"`
+	Key    string   `yaml:"key" json:"key" doc:"dotted path of the server map"`
+	CLI    []string `yaml:"cli,omitempty" json:"cli,omitempty" doc:"the tool's own command that adds a server (preferred over editing the file)"`
+	// Entry and Root carry a tool's schema extras for the printed entry:
+	// Entry merges into the server entry, Root adds top-level keys.
+	Entry map[string]any `yaml:"entry,omitempty" json:"entry,omitempty" doc:"extra fields the tool requires in each server entry"`
+	Root  map[string]any `yaml:"root,omitempty" json:"root,omitempty" doc:"extra top-level keys the tool requires in the config file"`
+}
+
+// ReaderPrefs declares preferences for how an agent consumes command outputs
+// and help, and what per-command default options are applied.
+type ReaderPrefs struct {
+	View        string                    `yaml:"view,omitempty" json:"view,omitempty" doc:"output shape (json, yaml, md, text)"`
+	Help        string                    `yaml:"help,omitempty" json:"help,omitempty" doc:"help/instruction form (skill, script, mcp, classic)"`
+	Defaults    map[string]map[string]any `yaml:"defaults,omitempty" json:"defaults,omitempty" doc:"glob defaults per command like PSDefaultParameterValues"`
+	Dialect     string                    `yaml:"dialect,omitempty" json:"dialect,omitempty" doc:"command dialect (bash, pwsh, cmd)"`
+	BudgetBytes int64                     `yaml:"budget_bytes,omitempty" json:"budget_bytes,omitempty" doc:"output-reduction budget in bytes"`
+	Extra       map[string]any            `yaml:",inline" json:"-" doc:"additional underscore keys"`
+}
+
+// DutyRating is one duty's Glicko-2 rating: r ± RD over Events rated events.
+type DutyRating struct {
+	R      float64 `yaml:"r" json:"r" doc:"Glicko-2 rating"`
+	RD     float64 `yaml:"rd" json:"rd" doc:"Glicko-2 rating deviation"`
+	Events int     `yaml:"events,omitempty" json:"events,omitempty" doc:"rated events in this duty"`
+}
+
+// DutyRatings are an agent's three duty ratings. An absent duty is unrated.
+type DutyRatings struct {
+	Code   *DutyRating `yaml:"code,omitempty" json:"code,omitempty" doc:"coding duty rating"`
+	Manage *DutyRating `yaml:"manage,omitempty" json:"manage,omitempty" doc:"sprint-management duty rating"`
+	Judge  *DutyRating `yaml:"judge,omitempty" json:"judge,omitempty" doc:"judging duty rating"`
+}
+
+// Certificate records a passed certification suite. It is bound to the model
+// it was earned on: a different model or model version voids it.
+type Certificate struct {
+	Name    string `yaml:"name" json:"name" doc:"certificate name (l1, l2, l3, steer, manager, review, judge, l5)"`
+	Season  int    `yaml:"season" json:"season" doc:"season the certificate was earned"`
+	Model   string `yaml:"model" json:"model" doc:"canonical model the certificate was earned on"`
+	Version string `yaml:"version,omitempty" json:"version,omitempty" doc:"model version the certificate was earned on"`
+}
+
+// Seat is an agent-level peg: an operator seating or a provisional seat. It
+// seeds the ladder, never overrides it — it expires after SeatSeasons unless
+// the derived band confirms it.
+type Seat struct {
+	Band   int    `yaml:"band" json:"band" doc:"seated band"`
+	Source string `yaml:"source" json:"source" doc:"seat kind: operator or provisional"`
+	Season int    `yaml:"season,omitempty" json:"season,omitempty" doc:"season the seat was granted"`
+}
+
+// AgentLifecycle identifies the work that owns a disposable definition. Run
+// numbers are queue-local; a sprint UUID is host-independent. Ledger records
+// continue to name the agent after its definition has been archived.
+type AgentLifecycle struct {
+	WeaveQueue string `yaml:"weave_queue,omitempty" json:"weave_queue,omitempty" doc:"absolute owning weave queue directory"`
+	RunID      int64  `yaml:"run_id,omitempty" json:"run_id,omitempty" doc:"run number within the owning queue"`
+	SprintID   string `yaml:"sprint_id,omitempty" json:"sprint_id,omitempty" doc:"owning sprint UUID"`
+}
+
+// RecordLifecycle is shared by every registry kind. Lifecycle changes go
+// through retire/unretire rather than the editable record schema.
+// The name distinguishes it from Agent's existing task-owned Lifecycle field.
+type RecordLifecycle struct {
+	Retired *Retirement `yaml:"retired,omitempty" json:"retired,omitempty"`
+}
+
+type Retirement struct {
+	At         string `yaml:"at" json:"at"`
+	Reason     string `yaml:"reason,omitempty" json:"reason,omitempty"`
+	ReplacedBy string `yaml:"replaced_by,omitempty" json:"replaced_by,omitempty"`
+}
+
+// CommandMatch is one generic input-support declaration. Path is an RFC 6901
+// JSON pointer and Pattern is an RE2 expression matched against the pointed-to
+// scalar. The vocabulary is deliberately open: websites, media types and
+// future provider domains remain record data rather than core enums.
+type CommandMatch struct {
+	Path    string `yaml:"path" json:"path" doc:"RFC 6901 JSON pointer into the provider request"`
+	Pattern string `yaml:"pattern" json:"pattern" doc:"RE2 expression the pointed-to scalar must match"`
+}
+
+// Check is one entry's verdict at this host's coordinate.
+type Check struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	OK   bool   `json:"ok"`
+	// Skipped marks an entry that was never a candidate — a harness we
+	// recognize but do not drive, say. Not usable and not a failure: a
+	// healthy host must not report an error for a tool it never intended
+	// to launch.
+	Skipped bool   `json:"skipped,omitempty"`
+	Reason  string `json:"reason"`
+	Detail  string `json:"detail,omitempty"` // version, target id, launch argv
+	// Warn carries something true but not disqualifying — an entry that
+	// works yet is missing something a caller may be counting on. It never
+	// affects OK: a warning that failed the check would just get silenced.
+	Warn string `json:"warn,omitempty"`
+}
+
+// IsEmpty reports whether the preference set has no declared fields.
+func (p ReaderPrefs) IsEmpty() bool {
+	return p.View == "" &&
+		p.Help == "" &&
+		len(p.Defaults) == 0 &&
+		p.Dialect == "" &&
+		p.BudgetBytes == 0 &&
+		len(p.Extra) == 0
+}
+
+// UnmarshalJSON unmarshals JSON into ReaderPrefs, preserving underscore keys
+// and accepting either defaults or glob_defaults.
+func (p *ReaderPrefs) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if p.Extra == nil {
+		p.Extra = make(map[string]any)
+	}
+	for k, v := range raw {
+		switch k {
+		case "view":
+			if err := json.Unmarshal(v, &p.View); err != nil {
+				return err
+			}
+		case "help":
+			if err := json.Unmarshal(v, &p.Help); err != nil {
+				return err
+			}
+		case "dialect":
+			if err := json.Unmarshal(v, &p.Dialect); err != nil {
+				return err
+			}
+		case "budget_bytes":
+			if err := json.Unmarshal(v, &p.BudgetBytes); err != nil {
+				return err
+			}
+		case "defaults":
+			if err := json.Unmarshal(v, &p.Defaults); err != nil {
+				return err
+			}
+		case "glob_defaults":
+			var gd map[string]map[string]any
+			if err := json.Unmarshal(v, &gd); err != nil {
+				return err
+			}
+			if p.Defaults == nil {
+				p.Defaults = gd
+			}
+		default:
+			var val any
+			if err := json.Unmarshal(v, &val); err != nil {
+				return err
+			}
+			p.Extra[k] = val
+		}
+	}
+	return nil
+}
+
+// MarshalJSON marshals ReaderPrefs to JSON, including Extra underscore keys.
+func (p ReaderPrefs) MarshalJSON() ([]byte, error) {
+	m := make(map[string]any)
+	for k, v := range p.Extra {
+		m[k] = v
+	}
+	if p.View != "" {
+		m["view"] = p.View
+	}
+	if p.Help != "" {
+		m["help"] = p.Help
+	}
+	if len(p.Defaults) > 0 {
+		m["defaults"] = p.Defaults
+	}
+	if p.Dialect != "" {
+		m["dialect"] = p.Dialect
+	}
+	if p.BudgetBytes > 0 {
+		m["budget_bytes"] = p.BudgetBytes
+	}
+	return json.Marshal(m)
+}
+
+// UnmarshalYAML unmarshals YAML into ReaderPrefs, supporting both defaults
+// and glob_defaults.
+func (p *ReaderPrefs) UnmarshalYAML(value *yaml.Node) error {
+	type rawPrefs ReaderPrefs
+	var raw rawPrefs
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	*p = ReaderPrefs(raw)
+	if p.Defaults == nil {
+		var extra struct {
+			GlobDefaults map[string]map[string]any `yaml:"glob_defaults"`
+		}
+		if err := value.Decode(&extra); err == nil && extra.GlobDefaults != nil {
+			p.Defaults = extra.GlobDefaults
+		}
+	}
+	return nil
+}
+
+// IsZero lets encoding/json's omitzero drop an undeclared prefs block, which
+// omitempty cannot do for a struct with a custom MarshalJSON.
+func (p ReaderPrefs) IsZero() bool { return p.IsEmpty() }
+
+func (l RecordLifecycle) RegistryLifecycle() RecordLifecycle { return l }
+
+func (l RecordLifecycle) IsRetired() bool { return l.Retired != nil }
+
+// CheckRetired refuses new work without changing historical resolution.
+func (l RecordLifecycle) CheckRetired(kind, name string) error {
+	if l.Retired == nil {
+		return nil
+	}
+	hint := ""
+	if l.Retired.ReplacedBy != "" {
+		hint = "; use " + l.Retired.ReplacedBy
+	}
+	return fmt.Errorf("%s %q retired%s", kind, name, hint)
+}
+
+// ValidPermission reports whether p is an agent permission mode.
+func ValidPermission(p string) bool {
+	switch p {
+	case PermissionAuto, PermissionAsk, PermissionReview, PermissionDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+// BindingFor selects the target for an inbound channel and peer. Peer-specific
+// bindings win over channel bindings, which win over the global default. This
+// is deliberately pure: OpenClaw and later channel adapters can use the same
+// matching rule without importing transport code.
+func BindingFor(bindings []AgentBinding, channel, sender string) (string, bool) {
+	channel, sender = strings.TrimSpace(channel), strings.TrimSpace(sender)
+	best, bestScore := "", -1
+	for _, b := range bindings {
+		if strings.TrimSpace(b.Agent) == "" {
+			continue
+		}
+		bc, bs := strings.TrimSpace(b.Channel), strings.TrimSpace(b.Sender)
+		score := -1
+		switch {
+		case bc == "" && bs == "":
+			score = 0
+		case bc == channel && bs == "":
+			score = 1
+		case bc == channel && bs == sender && sender != "":
+			score = 2
+		}
+		if score > bestScore {
+			best, bestScore = b.Agent, score
+		}
+	}
+	return best, bestScore >= 0
+}
+
+// BindingFor returns the selected inbound route declared by this agent.
+func (a Agent) BindingFor(channel, sender string) (string, bool) {
+	return BindingFor(a.Bindings, channel, sender)
+}
+
+// toolWire is the permissive superset read off disk.
+type toolWire struct {
+	Tool `yaml:",inline"`
+
+	// Legacy spellings. A parsed value folds into the canonical field only
+	// when the canonical one is absent.
+	Kit  string `yaml:"kit,omitempty"`
+	Type string `yaml:"type,omitempty"`
+}
+
+// ParseTool reads a tool asset. name is the fallback identity when the
+// document carries none (the file's own basename).
+func ParseTool(name string, body []byte, src assetring.Source) (Tool, error) {
+	var w toolWire
+	if err := yaml.Unmarshal(body, &w); err != nil {
+		return Tool{}, fmt.Errorf("fleet: tool %q: %w", name, err)
+	}
+	t := w.Tool
+	if t.Name == "" {
+		t.Name = w.Kit
+	}
+	if t.Name == "" {
+		t.Name = name
+	}
+	if t.Kind == "" {
+		t.Kind = w.Type
+	}
+	if src != nil {
+		t.Ring = src.Ring()
+	}
+	// A present empty/null binary is an intentional clear in an overlay.
+	// Only a missing declaration receives the name fallback.
+	var fields map[string]any
+	_ = yaml.Unmarshal(body, &fields)
+	cli, _ := fields["cli"].(map[string]any)
+	_, binarySpecified := cli["binary"]
+	if t.CLI.Binary == "" && t.IsCLI() && !binarySpecified {
+		t.CLI.Binary = t.Name
+	}
+	return t, nil
+}
+
+// ParseModel reads a model asset.
+func ParseModel(name string, body []byte, src assetring.Source) (Model, error) {
+	return ParseModelWithUsageValidation(name, body, src, nil)
+}
+
+func ParseModelWithUsageValidation(name string, body []byte, src assetring.Source, validate func([]UsageProbe) error) (Model, error) {
+	var m Model
+	if err := yaml.Unmarshal(body, &m); err != nil {
+		return Model{}, fmt.Errorf("fleet: model %q: %w", name, err)
+	}
+	if m.Name == "" {
+		m.Name = name
+	}
+	if validate != nil {
+		if err := validate(m.Usage); err != nil {
+			return Model{}, fmt.Errorf("fleet: model %q: %w", name, err)
+		}
+	}
+	var fields map[string]any
+	_ = yaml.Unmarshal(body, &fields)
+	_, sourceSpecified := fields["source"]
+	if m.Source == "" && !sourceSpecified {
+		m.Source = ModelSourceCloud
+	}
+	if src != nil {
+		m.Ring = src.Ring()
+	}
+	return m, nil
+}
+
+// ParseAgentFile reads an agent asset, which may declare several agents.
+// A bare `Agent` document (no `agents:` list) is also accepted, so a
+// hand-written single-agent file needs no envelope.
+func ParseAgentFile(name string, body []byte, src assetring.Source) (AgentFile, error) {
+	var f AgentFile
+	if err := yaml.Unmarshal(body, &f); err != nil {
+		return AgentFile{}, fmt.Errorf("fleet: agent %q: %w", name, err)
+	}
+	if len(f.Agents) == 0 {
+		var a Agent
+		if err := yaml.Unmarshal(body, &a); err != nil || (a.Tool == "" && a.Name == "") {
+			return AgentFile{}, fmt.Errorf("fleet: agent %q: no agents declared", name)
+		}
+		f.Agents = []Agent{a}
+	}
+	for i := range f.Agents {
+		if f.Agents[i].Name == "" {
+			f.Agents[i].Name = name
+		}
+		// Permission was added after agents had already been persisted. Missing
+		// is therefore the historical, permissive behaviour rather than a new
+		// invalid record.
+		if f.Agents[i].Permission == "" {
+			f.Agents[i].Permission = PermissionAuto
+		}
+		if !ValidPermission(f.Agents[i].Permission) {
+			return AgentFile{}, fmt.Errorf("fleet: agent %q has invalid permission %q (want auto, ask, review, or deny)", f.Agents[i].Name, f.Agents[i].Permission)
+		}
+		if src != nil {
+			f.Agents[i].Ring = src.Ring()
+		}
+	}
+	return f, nil
+}
+
+// Marshal renders an entry as canonical YAML — the exact bytes an asset
+// registry would serve as its Content blob. Emitting is always canonical:
+// a legacy `kit:`/`type:` document rewrites to `name:`/`kind:` the first
+// time it is saved.
+func Marshal(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+type Snippet struct {
+	Lang    string            `json:"lang,omitempty" yaml:"lang,omitempty" doc:"snippet language"`
+	Body    string            `json:"body" yaml:"body" doc:"Bash# source code"`
+	Effects []string          `json:"effects,omitempty" yaml:"effects,omitempty" doc:"declared effects"`
+	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty" doc:"configuration credential references"`
+	Timeout time.Duration     `json:"-" yaml:"-"`
+}
+
+type SnippetWire struct {
+	Lang    string            `json:"lang,omitempty" yaml:"lang,omitempty"`
+	Body    string            `json:"body" yaml:"body"`
+	Effects []string          `json:"effects,omitempty" yaml:"effects,omitempty"`
+	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Timeout string            `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+}
+
+func (s Snippet) IsShortForm() bool {
+	return (s.Lang == "" || s.Lang == "bsh") && len(s.Effects) == 0 && len(s.Env) == 0 && s.Timeout == 0
+}
+func (s Snippet) Wire() SnippetWire {
+	return SnippetWire{s.Lang, s.Body, s.Effects, s.Env, durationString(s.Timeout)}
+}
+func durationString(d time.Duration) string {
+	if d == 0 {
+		return ""
+	}
+	return d.String()
+}
+func (s *Snippet) FromWire(w SnippetWire) error {
+	d, err := time.ParseDuration(w.Timeout)
+	if w.Timeout == "" {
+		d, err = 0, nil
+	}
+	if err != nil {
+		return fmt.Errorf("snippet timeout: %w", err)
+	}
+	*s = Snippet{w.Lang, w.Body, w.Effects, w.Env, d}
+	return nil
+}
+func (s Snippet) MarshalJSON() ([]byte, error) {
+	if s.IsShortForm() {
+		return json.Marshal(s.Body)
+	}
+	return json.Marshal(s.Wire())
+}
+func (s *Snippet) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '"' {
+		var body string
+		if err := json.Unmarshal(b, &body); err != nil {
+			return err
+		}
+		*s = Snippet{Lang: "bsh", Body: body}
+		return nil
+	}
+	var w SnippetWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	return s.FromWire(w)
+}
+func (s Snippet) MarshalYAML() (any, error) {
+	if s.IsShortForm() {
+		return s.Body, nil
+	}
+	return s.Wire(), nil
+}
+func (s *Snippet) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var body string
+		if err := n.Decode(&body); err != nil {
+			return err
+		}
+		*s = Snippet{Lang: "bsh", Body: body}
+		return nil
+	}
+	var w SnippetWire
+	if err := n.Decode(&w); err != nil {
+		return err
+	}
+	return s.FromWire(w)
+}
+
+// Verdict is what a terminal event says about the turn.
+type Verdict string
+
+const (
+	// VerdictSucceeded — the tool reported success, in its own words.
+	VerdictSucceeded Verdict = "succeeded"
+	// VerdictUnverified — no success signal was found. NOT failure: the tool
+	// may have failed, or may simply not say. Either way the caller still owes
+	// a gate, which is the same conclusion the evidence invariant reaches.
+	VerdictUnverified Verdict = "unverified"
+)
+
+// RecordExtensions preserves the optional APIs on the shared record types.
+type RecordExtensions struct {
+	ToolMissingHelpers   func(Tool) ([]string, string)
+	ToolActive           func(t Tool) bool
+	ModelActive          func(m Model) bool
+	ProvidesRole         func(c Command, role string) bool
+	AcceptsJSON          func(c Command, request any) (bool, string)
+	UnverifiedManaged    func(m *ToolManaged) bool
+	ValidateManaged      func(m *ToolManaged, tool string) error
+	ServiceBuildCheck    func(t Tool) error
+	ManagedOverride      func(t Tool, getenv func(string) string) (string, bool)
+	ManagedBinaryPath    func(t Tool) (string, error)
+	ManagedCached        func(t Tool) (string, bool)
+	ValidateAdapter      func(a *ToolACPAdapter, tool string) error
+	ValidateACPAdapter   func(t Tool) error
+	AdapterPackageSpec   func(a ToolACPAdapter) string
+	FailedEvent          func(t Tool, out []byte) (string, bool)
+	FirstEventMatch      func(d EventsDone, out []byte) (string, bool)
+	OutcomeDeclared      func(o EventsOutcome) bool
+	ReadEventOutcome     func(o EventsOutcome, line []byte) Verdict
+	EventDeclared        func(d EventsDone) bool
+	MatchEvent           func(d EventsDone, line []byte) bool
+	StreamsEvents        func(t Tool) bool
+	EventsOnStdout       func(t Tool) bool
+	ReaderGlobDefaults   func(p ReaderPrefs) map[string]map[string]any
+	CloneReaderPrefs     func(p ReaderPrefs) ReaderPrefs
+	MergeReaderPrefs     func(p ReaderPrefs, lower ReaderPrefs) ReaderPrefs
+	ConservativeRating   func(d DutyRating) float64
+	EstablishedRating    func(d DutyRating) bool
+	LookupDutyRating     func(r *DutyRatings, name string) *DutyRating
+	UsageRefreshDuration func(p UsageProbe) time.Duration
+	IsOffers             func(t Tool) bool
+	Integrated           func(t Tool) bool
+	LookupToolCommand    func(t Tool, name string) (ToolCommand, bool)
+	DeclaredCommandNames func(t Tool, mode string) []string
+	ValidateCommands     func(t Tool) ([]error, []string)
+	NeedsConfirmation    func(c ToolCommand) (bool, string)
+	ValidateUsageSignals func(Tool) error
+}
+
+// RegisterRecordExtensions wires optional record behavior during package initialization.
+func RegisterRecordExtensions(ext RecordExtensions) { extensions = ext }
+
+var extensions RecordExtensions
+
+func (t Tool) Active() bool {
+	if f := extensions.ToolActive; f != nil {
+		return f(t)
+	}
+	return false
+}
+
+func (m Model) Active() bool {
+	if f := extensions.ModelActive; f != nil {
+		return f(m)
+	}
+	return false
+}
+
+func (c Command) ProvidesRole(role string) bool {
+	if f := extensions.ProvidesRole; f != nil {
+		return f(c, role)
+	}
+	return false
+}
+
+func (c Command) AcceptsJSON(request any) (bool, string) {
+	if f := extensions.AcceptsJSON; f != nil {
+		return f(c, request)
+	}
+	return false, ""
+}
+
+func (m *ToolManaged) Unverified() bool {
+	if f := extensions.UnverifiedManaged; f != nil {
+		return f(m)
+	}
+	return false
+}
+
+func (m *ToolManaged) Validate(tool string) error {
+	if f := extensions.ValidateManaged; f != nil {
+		return f(m, tool)
+	}
+	return fmt.Errorf("fleet: managed validation is unavailable")
+}
+
+func (t Tool) ServiceBuildCheck() error {
+	if f := extensions.ServiceBuildCheck; f != nil {
+		return f(t)
+	}
+	return fmt.Errorf("fleet: service build validation is unavailable")
+}
+
+func (t Tool) ManagedOverride(getenv func(string) string) (string, bool) {
+	if f := extensions.ManagedOverride; f != nil {
+		return f(t, getenv)
+	}
+	return "", false
+}
+
+func (t Tool) ManagedBinaryPath() (string, error) {
+	if f := extensions.ManagedBinaryPath; f != nil {
+		return f(t)
+	}
+	return "", fmt.Errorf("fleet: managed binary path is unavailable")
+}
+
+func (t Tool) ManagedCached() (string, bool) {
+	if f := extensions.ManagedCached; f != nil {
+		return f(t)
+	}
+	return "", false
+}
+
+func (a *ToolACPAdapter) Validate(tool string) error {
+	if f := extensions.ValidateAdapter; f != nil {
+		return f(a, tool)
+	}
+	return fmt.Errorf("fleet: ACP adapter validation is unavailable")
+}
+
+func (t Tool) ValidateACPAdapter() error {
+	if f := extensions.ValidateACPAdapter; f != nil {
+		return f(t)
+	}
+	return nil
+}
+
+func (a ToolACPAdapter) PackageSpec() string {
+	if f := extensions.AdapterPackageSpec; f != nil {
+		return f(a)
+	}
+	return ""
+}
+
+func (t Tool) FailedEvent(out []byte) (string, bool) {
+	if f := extensions.FailedEvent; f != nil {
+		return f(t, out)
+	}
+	return "", false
+}
+
+func (d EventsDone) FirstMatch(out []byte) (string, bool) {
+	if f := extensions.FirstEventMatch; f != nil {
+		return f(d, out)
+	}
+	return "", false
+}
+
+func (o EventsOutcome) Declared() bool {
+	if f := extensions.OutcomeDeclared; f != nil {
+		return f(o)
+	}
+	return false
+}
+
+func (o EventsOutcome) Read(line []byte) Verdict {
+	if f := extensions.ReadEventOutcome; f != nil {
+		return f(o, line)
+	}
+	return VerdictUnverified
+}
+
+func (d EventsDone) Declared() bool {
+	if f := extensions.EventDeclared; f != nil {
+		return f(d)
+	}
+	return false
+}
+
+func (d EventsDone) Match(line []byte) bool {
+	if f := extensions.MatchEvent; f != nil {
+		return f(d, line)
+	}
+	return false
+}
+
+func (t Tool) StreamsEvents() bool {
+	if f := extensions.StreamsEvents; f != nil {
+		return f(t)
+	}
+	return false
+}
+
+func (t Tool) EventsOnStdout() bool {
+	if f := extensions.EventsOnStdout; f != nil {
+		return f(t)
+	}
+	return false
+}
+
+func (p ReaderPrefs) GlobDefaults() map[string]map[string]any {
+	if f := extensions.ReaderGlobDefaults; f != nil {
+		return f(p)
+	}
+	return p.Defaults
+}
+
+func (p ReaderPrefs) Clone() ReaderPrefs {
+	if f := extensions.CloneReaderPrefs; f != nil {
+		return f(p)
+	}
+	return p
+}
+
+func (p ReaderPrefs) Merge(lower ReaderPrefs) ReaderPrefs {
+	if f := extensions.MergeReaderPrefs; f != nil {
+		return f(p, lower)
+	}
+	return p
+}
+
+func (d DutyRating) Conservative() float64 {
+	if f := extensions.ConservativeRating; f != nil {
+		return f(d)
+	}
+	return 0
+}
+
+func (d DutyRating) Established() bool {
+	if f := extensions.EstablishedRating; f != nil {
+		return f(d)
+	}
+	return false
+}
+
+func (r *DutyRatings) Duty(name string) *DutyRating {
+	if f := extensions.LookupDutyRating; f != nil {
+		return f(r, name)
+	}
+	return nil
+}
+
+func (p UsageProbe) RefreshDuration() time.Duration {
+	if f := extensions.UsageRefreshDuration; f != nil {
+		return f(p)
+	}
+	return 0
+}
+
+func (t Tool) IsOffers() bool {
+	if f := extensions.IsOffers; f != nil {
+		return f(t)
+	}
+	return false
+}
+
+func (t Tool) Integrated() bool {
+	if f := extensions.Integrated; f != nil {
+		return f(t)
+	}
+	return false
+}
+
+func (t Tool) Command(name string) (ToolCommand, bool) {
+	if f := extensions.LookupToolCommand; f != nil {
+		return f(t, name)
+	}
+	return ToolCommand{}, false
+}
+
+func (t Tool) DeclaredCommandNames(mode string) []string {
+	if f := extensions.DeclaredCommandNames; f != nil {
+		return f(t, mode)
+	}
+	return nil
+}
+
+func (t Tool) ValidateCommands() ([]error, []string) {
+	if f := extensions.ValidateCommands; f != nil {
+		return f(t)
+	}
+	return nil, nil
+}
+
+func (c ToolCommand) NeedsConfirmation() (bool, string) {
+	if f := extensions.NeedsConfirmation; f != nil {
+		return f(c)
+	}
+	return false, ""
+}
+
+func (t Tool) ValidateUsageSignals() error {
+	if f := extensions.ValidateUsageSignals; f != nil {
+		return f(t)
+	}
+	return nil
+}
+
+const MaxBand = 5
+
+func IsPathLike(s string) bool {
+	return strings.ContainsRune(s, '/') || strings.ContainsRune(s, filepath.Separator)
+}
+
+// IsManaged reports whether the CLI declares a pinned managed install.
+func (t Tool) IsManaged() bool { return t.CLI.Managed != nil }

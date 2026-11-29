@@ -49,7 +49,7 @@ func Project(records []fleet.Command, tools []fleet.Tool, opt Options) []Candida
 			c.Rejected = "route is " + route
 		}
 		if c.Rejected == "" {
-			if verdict := rec.Applicability(probes); !verdict.Applicable {
+			if verdict := fleet.CommandApplicability(rec, probes); !verdict.Applicable {
 				c.Rejected = verdict.Failing
 			}
 		}

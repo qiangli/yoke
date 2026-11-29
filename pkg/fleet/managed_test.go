@@ -66,7 +66,7 @@ func TestManagedRecipeRendersBinmgrTool(t *testing.T) {
 	if !tool.IsManaged() {
 		t.Fatal("IsManaged = false for a recipe with cli.managed")
 	}
-	bt, err := tool.BinmgrTool()
+	bt, err := BinmgrTool(tool)
 	if err != nil {
 		t.Fatalf("BinmgrTool: %v", err)
 	}
@@ -124,7 +124,7 @@ func TestManagedValidateRefusesIncompletePins(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Validate = %v, want %q", err, tc.want)
 			}
-			if _, err := tool.BinmgrTool(); err == nil {
+			if _, err := BinmgrTool(tool); err == nil {
 				t.Fatal("BinmgrTool accepted an invalid pin")
 			}
 		})
@@ -289,7 +289,7 @@ func TestBaselineManagedRecipesArePins(t *testing.T) {
 		if sw != "" && !contains(m.Env, sw) {
 			t.Errorf("%s: env %v lacks the self-update switch %s", tl.Name, m.Env, sw)
 		}
-		if _, err := tl.BinmgrTool(); err != nil {
+		if _, err := BinmgrTool(tl); err != nil {
 			t.Errorf("%s: BinmgrTool: %v", tl.Name, err)
 		}
 	}

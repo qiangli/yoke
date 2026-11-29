@@ -13,7 +13,7 @@ import (
 func (c *Catalog) Revision() ([32]byte, error) {
 	h := sha256.New()
 	for _, noun := range []string{dirTools, dirModels, dirAgents} {
-		for i, src := range c.sources(noun) {
+		for i, src := range c.Sources(noun) {
 			names, err := src.Names()
 			if err != nil {
 				return [32]byte{}, err

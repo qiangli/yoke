@@ -6,32 +6,17 @@ package atlas
 import (
 	"slices"
 	"sort"
+
+	coreatlas "github.com/qiangli/yoke/pkg/core/atlas"
 )
 
-// Registered command kinds — the one thing a registered record's author
-// supplies: how the command is implemented.
 const (
-	RegisteredExec     = "exec"     // an argv template naming an executable the host already has
-	RegisteredDownload = "download" // a pinned release binary bashy provisions (binmgr, sha256 in the record)
-	RegisteredScript   = "script"   // an inline body run through bashy itself
+	RegisteredExec     = coreatlas.RegisteredExec
+	RegisteredDownload = coreatlas.RegisteredDownload
+	RegisteredScript   = coreatlas.RegisteredScript
 )
 
-// RegisteredSpec is the atlas-relevant projection of one registered
-// command record (bashy's `commands add`). Empty fields take the
-// defaults below; the closed vocabularies are the same as every table
-// entry's, so a registered command sits in every view beside the shipped
-// ones without a special case.
-type RegisteredSpec struct {
-	Kind    string // exec | download | script
-	Group   string // default shellutils
-	Tier    string // default userland
-	Stage   string // default cross
-	Shape   OutputShape
-	Caps    []string
-	Effects []string // the author's declaration; the mechanism adds nothing here
-	OS      []string // default: every platform
-	AliasOf string
-}
+type RegisteredSpec = coreatlas.RegisteredSpec
 
 // RegisteredEntry derives the atlas entry for a registered command, the
 // way RegistryEntry derives one for a declarative-registry CLI: from data,

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 // ACP ADAPTERS — how a tool that does not speak ACP itself gets onto the ACP
@@ -27,49 +29,6 @@ import (
 // renders the registry's own agent.schema.json shape from it, so the manifest
 // bashy publishes can never disagree with what bashy launches.
 
-// ToolACPAdapter pins the ACP agent process for a tool's acp_exec.
-type ToolACPAdapter struct {
-	// ID is the ACP-registry agent id (lowercase, hyphens), e.g. claude-acp.
-	ID string `yaml:"id" json:"id" doc:"ACP-registry agent id"`
-	// Name and Description are the registry's display fields.
-	Name        string `yaml:"name,omitempty" json:"name,omitempty" doc:"registry display name"`
-	Description string `yaml:"description,omitempty" json:"description,omitempty" doc:"registry one-line description"`
-	// Repository is the adapter's source repository.
-	Repository string   `yaml:"repository,omitempty" json:"repository,omitempty" doc:"adapter source repository URL"`
-	Authors    []string `yaml:"authors,omitempty" json:"authors,omitempty" doc:"adapter authors"`
-	// Source is where the release is published. Only npm is distributed by
-	// the registry for these three today.
-	Source string `yaml:"source" json:"source" doc:"where the release is published: npm"`
-	// Package is the npm package name, without a version.
-	Package string `yaml:"package" json:"package" doc:"npm package name, unversioned"`
-	// Version is the pinned release. Never a dist-tag.
-	Version string `yaml:"version" json:"version" doc:"pinned adapter release (X.Y.Z)"`
-	// License is the adapter's own licence (SPDX), and LicenseURL its text.
-	License    string `yaml:"license" json:"license" doc:"adapter licence (SPDX id or terms)"`
-	LicenseURL string `yaml:"license_url" json:"license_url" doc:"where the adapter licence is published"`
-	// Bin is the executable the package installs and acp_exec runs. When it
-	// equals the tool's own binary the tool speaks ACP natively (gemini --acp)
-	// and the adapter is the tool's release itself.
-	Bin string `yaml:"bin" json:"bin" doc:"executable the package installs (the ACP agent process)"`
-	// Args are the arguments acp_exec passes after Bin; they are repeated in
-	// the registry entry so an ACP client launches the same agent.
-	Args []string `yaml:"args,omitempty" json:"args,omitempty" doc:"arguments after bin, as in acp_exec"`
-	// Requires are host commands the adapter needs on PATH (node).
-	Requires []string `yaml:"requires,omitempty" json:"requires,omitempty" doc:"host commands the adapter needs on PATH"`
-	// Tarball is the published release artifact and its digests.
-	Tarball ToolACPAdapterTarball `yaml:"tarball" json:"tarball" doc:"the pinned release tarball and its digests"`
-}
-
-// ToolACPAdapterTarball is the release artifact a pinned adapter must match.
-type ToolACPAdapterTarball struct {
-	URL string `yaml:"url" json:"url" doc:"release tarball URL"`
-	// SHA256 was computed over the downloaded tarball.
-	SHA256 string `yaml:"sha256" json:"sha256" doc:"hex sha256 of the tarball"`
-	// Integrity is the registry's own SRI digest (sha512-…), which npm and
-	// npx verify on install; the sha256 above was cross-checked against it.
-	Integrity string `yaml:"integrity,omitempty" json:"integrity,omitempty" doc:"registry SRI digest (sha512-base64) npm verifies on install"`
-}
-
 var (
 	acpRegistryID = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	semverPin     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -78,7 +37,7 @@ var (
 // Validate checks an adapter block is a pin: a registry id, a known source, an
 // exact release, a licence, the executable, and a tarball with a well-formed
 // sha256 (plus a well-formed sha512 SRI when given). A nil adapter is valid.
-func (a *ToolACPAdapter) Validate(tool string) error {
+func ValidateAdapter(a *ToolACPAdapter, tool string) error {
 	if a == nil {
 		return nil
 	}
@@ -124,7 +83,7 @@ func (a *ToolACPAdapter) Validate(tool string) error {
 // ValidateACPAdapter checks the tool's adapter pin and that acp_exec runs
 // exactly what the pin names: `bin args...`. An acp_exec that drifted from its
 // pin would launch one process while the registry manifest advertised another.
-func (t Tool) ValidateACPAdapter() error {
+func ValidateACPAdapter(t Tool) error {
 	a := t.CLI.Launch.ACPAdapter
 	if a == nil {
 		return nil
@@ -140,7 +99,7 @@ func (t Tool) ValidateACPAdapter() error {
 }
 
 // PackageSpec is the versioned npm spec an installer or npx runs.
-func (a ToolACPAdapter) PackageSpec() string { return a.Package + "@" + a.Version }
+func AdapterPackageSpec(a ToolACPAdapter) string { return a.Package + "@" + a.Version }
 
 // ACPRegistryAgent is one agent entry in the ACP registry's agent.schema.json
 // shape (agentclientprotocol/registry, registry v1). Field order and names
@@ -179,7 +138,7 @@ const ACPRegistryVersion = "1.0.0"
 
 // ACPRegistryEntry renders the tool's adapter pin as a registry entry. It
 // reports false for a tool with no ACP launch or no adapter pin.
-func (t Tool) ACPRegistryEntry() (ACPRegistryAgent, bool) {
+func ACPRegistryEntry(t Tool) (ACPRegistryAgent, bool) {
 	a := t.CLI.Launch.ACPAdapter
 	if a == nil || strings.TrimSpace(t.CLI.Launch.ACPExec) == "" {
 		return ACPRegistryAgent{}, false
@@ -214,7 +173,7 @@ func ACPRegistryManifest(tools []Tool) ([]byte, error) {
 		if err := t.ValidateACPAdapter(); err != nil {
 			return nil, err
 		}
-		if e, ok := t.ACPRegistryEntry(); ok {
+		if e, ok := ACPRegistryEntry(t); ok {
 			idx.Agents = append(idx.Agents, e)
 		}
 	}
@@ -225,3 +184,7 @@ func ACPRegistryManifest(tools []Tool) ([]byte, error) {
 	}
 	return append(b, '\n'), nil
 }
+
+type ToolACPAdapter = corefleet.ToolACPAdapter
+
+type ToolACPAdapterTarball = corefleet.ToolACPAdapterTarball

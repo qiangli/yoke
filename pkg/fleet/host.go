@@ -68,12 +68,12 @@ func ParseHost(name string, body []byte, src assetring.Source) (Host, error) {
 func (c *Catalog) Hosts() ([]Host, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Host]{
-		Sources: c.sources(dirHosts),
+		Sources: c.Sources(dirHosts),
 		Parse: func(n string, b []byte, s assetring.Source) Host {
 			errs = append(errs, sourceWarnings(s)...)
 			h, err := ParseHost(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return Host{Name: n, Ring: s.Ring()}
 			}
 			return h
@@ -112,12 +112,12 @@ func (c *Catalog) SaveHost(h Host) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirHosts), h.Name, data)
+	return writeEntry(c.NounDir(dirHosts), h.Name, data)
 }
 
 // RemoveHost deletes a static host alias from the local store.
 func (c *Catalog) RemoveHost(name string) error {
-	return removeEntry(c.nounDir(dirHosts), dirHosts, name)
+	return removeEntry(c.NounDir(dirHosts), dirHosts, name)
 }
 
 // MaterializeHost returns the local-store file for a host alias, copying an
@@ -132,5 +132,5 @@ func (c *Catalog) MaterializeHost(name string) (string, error) {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirHosts), h.Name)
+	return entryPath(c.NounDir(dirHosts), h.Name)
 }

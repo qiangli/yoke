@@ -76,12 +76,12 @@ func ParseRoster(name string, body []byte, src assetring.Source) (Roster, error)
 func (c *Catalog) Rosters() ([]Roster, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Roster]{
-		Sources: c.sources(dirRosters),
+		Sources: c.Sources(dirRosters),
 		Parse: func(n string, b []byte, s assetring.Source) Roster {
 			errs = append(errs, sourceWarnings(s)...)
 			r, err := ParseRoster(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return Roster{Name: n, Ring: s.Ring()}
 			}
 			return r

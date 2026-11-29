@@ -6,25 +6,11 @@ import (
 	"time"
 
 	"github.com/itchyny/gojq"
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/snippet"
 )
 
-type UsageProbe struct {
-	ID      string           `yaml:"id" json:"id" doc:"unique probe id on this record"`
-	Refresh string           `yaml:"refresh,omitempty" json:"refresh,omitempty" doc:"refresh interval, default 5m"`
-	Run     snippet.Snippet  `yaml:"run" json:"run" doc:"Bash# usage probe"`
-	Metrics []UsageMetricMap `yaml:"metrics,omitempty" json:"metrics,omitempty" doc:"JSON output mapping"`
-}
-
-type UsageMetricMap struct {
-	Name   string `yaml:"name" json:"name" doc:"metric name from the usage vocabulary"`
-	Value  string `yaml:"value" json:"value" doc:"jq expression for the numeric value"`
-	Unit   string `yaml:"unit,omitempty" json:"unit,omitempty" doc:"literal unit or jq expression"`
-	Window string `yaml:"window,omitempty" json:"window,omitempty" doc:"usage window"`
-	Reset  string `yaml:"reset,omitempty" json:"reset,omitempty" doc:"jq expression for reset time"`
-}
-
-func (p UsageProbe) RefreshDuration() time.Duration {
+func UsageRefreshDuration(p UsageProbe) time.Duration {
 	if p.Refresh != "" {
 		if d, err := time.ParseDuration(p.Refresh); err == nil {
 			return d
@@ -35,6 +21,10 @@ func (p UsageProbe) RefreshDuration() time.Duration {
 	}
 	return 5 * time.Minute
 }
+
+type UsageProbe = corefleet.UsageProbe
+
+type UsageMetricMap = corefleet.UsageMetricMap
 
 func validateUsage(probes []UsageProbe) error {
 	seen := map[string]bool{}

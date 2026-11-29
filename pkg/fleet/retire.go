@@ -7,37 +7,10 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/assetring"
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
-
-// RecordLifecycle is shared by every registry kind. Lifecycle changes go
-// through retire/unretire rather than the editable record schema.
-// The name distinguishes it from Agent's existing task-owned Lifecycle field.
-type RecordLifecycle struct {
-	Retired *Retirement `yaml:"retired,omitempty" json:"retired,omitempty"`
-}
-
-type Retirement struct {
-	At         string `yaml:"at" json:"at"`
-	Reason     string `yaml:"reason,omitempty" json:"reason,omitempty"`
-	ReplacedBy string `yaml:"replaced_by,omitempty" json:"replaced_by,omitempty"`
-}
-
-func (l RecordLifecycle) RegistryLifecycle() RecordLifecycle { return l }
-func (l RecordLifecycle) IsRetired() bool                    { return l.Retired != nil }
-
-// CheckRetired refuses new work without changing historical resolution.
-func (l RecordLifecycle) CheckRetired(kind, name string) error {
-	if l.Retired == nil {
-		return nil
-	}
-	hint := ""
-	if l.Retired.ReplacedBy != "" {
-		hint = "; use " + l.Retired.ReplacedBy
-	}
-	return fmt.Errorf("%s %q retired%s", kind, name, hint)
-}
 
 func lifecycleOf[T interface{ RegistryLifecycle() RecordLifecycle }](get func(*Catalog, string) (T, bool)) func(*Catalog, string) (RecordLifecycle, bool) {
 	return func(c *Catalog, name string) (RecordLifecycle, bool) {
@@ -91,7 +64,7 @@ func (c *Catalog) setRetirement(kind, name string, retired *Retirement) error {
 		return fmt.Errorf("fleet: no %s %q", kind, name)
 	}
 	name = canonical
-	sources := c.sources(spec.Plural)
+	sources := c.Sources(spec.Plural)
 	for i := len(sources) - 1; i >= 0; i-- {
 		source := sources[i]
 		files, err := source.Names()
@@ -120,7 +93,7 @@ func (c *Catalog) setRetirement(kind, name string, retired *Retirement) error {
 				}
 			}
 			if source.Ring() == assetring.RingLocal {
-				path, err := entryPath(c.nounDir(spec.Plural), file)
+				path, err := entryPath(c.NounDir(spec.Plural), file)
 				if err != nil {
 					return err
 				}
@@ -160,7 +133,7 @@ func (c *Catalog) setRetirement(kind, name string, retired *Retirement) error {
 			if err != nil {
 				return err
 			}
-			return writeEntry(c.nounDir(spec.Plural), file, data)
+			return writeEntry(c.NounDir(spec.Plural), file, data)
 		}
 	}
 	return fmt.Errorf("fleet: no stored %s %q", kind, name)
@@ -274,3 +247,7 @@ func checkNewAgentRetirement(cmd *cobra.Command, cat *Catalog, a Agent) error {
 	}
 	return cat.AgentAvailability(a)
 }
+
+type RecordLifecycle = corefleet.RecordLifecycle
+
+type Retirement = corefleet.Retirement

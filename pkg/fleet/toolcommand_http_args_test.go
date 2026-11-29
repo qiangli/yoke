@@ -42,13 +42,13 @@ func TestToolCommandHTTPArgsParse(t *testing.T) {
 	if len(args) != 3 || args[0].BodyField() != "request.id" || !args[0].Required || args[1].BodyField() != "decision" || args[2].Default != "10" {
 		t.Fatalf("args = %+v", args)
 	}
-	if v, err := args[1].Project("deny"); err != nil || v != "rejected" {
+	if v, err := ProjectHTTPArg(args[1], "deny"); err != nil || v != "rejected" {
 		t.Fatalf("enum projection = %v, %v", v, err)
 	}
-	if _, err := args[1].Project("maybe"); err == nil || !strings.Contains(err.Error(), "allow|deny") {
+	if _, err := ProjectHTTPArg(args[1], "maybe"); err == nil || !strings.Contains(err.Error(), "allow|deny") {
 		t.Fatalf("enum outside range: %v", err)
 	}
-	if v, err := args[2].Project("7"); err != nil || v != int64(7) {
+	if v, err := ProjectHTTPArg(args[2], "7"); err != nil || v != int64(7) {
 		t.Fatalf("integer = %#v, %v", v, err)
 	}
 	if need, why := c.NeedsConfirmation(); !need || !strings.Contains(why, "write") {

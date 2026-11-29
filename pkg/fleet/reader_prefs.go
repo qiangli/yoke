@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 // EnvBashyPrefs is the environment variable projected by launchers carrying
@@ -39,34 +39,13 @@ const (
 // DefaultBudgetBytes is the inherited conversational ceiling (40 KiB).
 const DefaultBudgetBytes int64 = 40 * 1024
 
-// ReaderPrefs declares preferences for how an agent consumes command outputs
-// and help, and what per-command default options are applied.
-type ReaderPrefs struct {
-	View        string                    `yaml:"view,omitempty" json:"view,omitempty" doc:"output shape (json, yaml, md, text)"`
-	Help        string                    `yaml:"help,omitempty" json:"help,omitempty" doc:"help/instruction form (skill, script, mcp, classic)"`
-	Defaults    map[string]map[string]any `yaml:"defaults,omitempty" json:"defaults,omitempty" doc:"glob defaults per command like PSDefaultParameterValues"`
-	Dialect     string                    `yaml:"dialect,omitempty" json:"dialect,omitempty" doc:"command dialect (bash, pwsh, cmd)"`
-	BudgetBytes int64                     `yaml:"budget_bytes,omitempty" json:"budget_bytes,omitempty" doc:"output-reduction budget in bytes"`
-	Extra       map[string]any            `yaml:",inline" json:"-" doc:"additional underscore keys"`
-}
-
 // GlobDefaults returns Defaults (alias for command glob defaults).
-func (p ReaderPrefs) GlobDefaults() map[string]map[string]any {
+func ReaderGlobDefaults(p ReaderPrefs) map[string]map[string]any {
 	return p.Defaults
 }
 
-// IsEmpty reports whether the preference set has no declared fields.
-func (p ReaderPrefs) IsEmpty() bool {
-	return p.View == "" &&
-		p.Help == "" &&
-		len(p.Defaults) == 0 &&
-		p.Dialect == "" &&
-		p.BudgetBytes == 0 &&
-		len(p.Extra) == 0
-}
-
 // Clone returns a deep copy of ReaderPrefs.
-func (p ReaderPrefs) Clone() ReaderPrefs {
+func CloneReaderPrefs(p ReaderPrefs) ReaderPrefs {
 	res := p
 	if p.Defaults != nil {
 		res.Defaults = make(map[string]map[string]any, len(p.Defaults))
@@ -93,7 +72,7 @@ func (p ReaderPrefs) Clone() ReaderPrefs {
 
 // Merge returns a new ReaderPrefs where non-empty fields in p take precedence over lower.
 // Empty values in p inherit from lower. Underscore keys are preserved.
-func (p ReaderPrefs) Merge(lower ReaderPrefs) ReaderPrefs {
+func MergeReaderPrefs(p ReaderPrefs, lower ReaderPrefs) ReaderPrefs {
 	res := lower.Clone()
 
 	if p.View != "" {
@@ -144,101 +123,6 @@ func (p ReaderPrefs) Merge(lower ReaderPrefs) ReaderPrefs {
 	}
 
 	return res
-}
-
-// UnmarshalJSON unmarshals JSON into ReaderPrefs, preserving underscore keys
-// and accepting either defaults or glob_defaults.
-func (p *ReaderPrefs) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
-	}
-	if p.Extra == nil {
-		p.Extra = make(map[string]any)
-	}
-	for k, v := range raw {
-		switch k {
-		case "view":
-			if err := json.Unmarshal(v, &p.View); err != nil {
-				return err
-			}
-		case "help":
-			if err := json.Unmarshal(v, &p.Help); err != nil {
-				return err
-			}
-		case "dialect":
-			if err := json.Unmarshal(v, &p.Dialect); err != nil {
-				return err
-			}
-		case "budget_bytes":
-			if err := json.Unmarshal(v, &p.BudgetBytes); err != nil {
-				return err
-			}
-		case "defaults":
-			if err := json.Unmarshal(v, &p.Defaults); err != nil {
-				return err
-			}
-		case "glob_defaults":
-			var gd map[string]map[string]any
-			if err := json.Unmarshal(v, &gd); err != nil {
-				return err
-			}
-			if p.Defaults == nil {
-				p.Defaults = gd
-			}
-		default:
-			var val any
-			if err := json.Unmarshal(v, &val); err != nil {
-				return err
-			}
-			p.Extra[k] = val
-		}
-	}
-	return nil
-}
-
-// MarshalJSON marshals ReaderPrefs to JSON, including Extra underscore keys.
-func (p ReaderPrefs) MarshalJSON() ([]byte, error) {
-	m := make(map[string]any)
-	for k, v := range p.Extra {
-		m[k] = v
-	}
-	if p.View != "" {
-		m["view"] = p.View
-	}
-	if p.Help != "" {
-		m["help"] = p.Help
-	}
-	if len(p.Defaults) > 0 {
-		m["defaults"] = p.Defaults
-	}
-	if p.Dialect != "" {
-		m["dialect"] = p.Dialect
-	}
-	if p.BudgetBytes > 0 {
-		m["budget_bytes"] = p.BudgetBytes
-	}
-	return json.Marshal(m)
-}
-
-// UnmarshalYAML unmarshals YAML into ReaderPrefs, supporting both defaults
-// and glob_defaults.
-func (p *ReaderPrefs) UnmarshalYAML(value *yaml.Node) error {
-	type rawPrefs ReaderPrefs
-	var raw rawPrefs
-	if err := value.Decode(&raw); err != nil {
-		return err
-	}
-	*p = ReaderPrefs(raw)
-	if p.Defaults == nil {
-		var extra struct {
-			GlobDefaults map[string]map[string]any `yaml:"glob_defaults"`
-		}
-		if err := value.Decode(&extra); err == nil && extra.GlobDefaults != nil {
-			p.Defaults = extra.GlobDefaults
-		}
-	}
-	return nil
 }
 
 // BashyDefaultPrefs returns the baseline bashy defaults.
@@ -588,3 +472,5 @@ func ResolveReaderPrefsWithSourcesFromEnv(explicit ReaderPrefs, agent *Agent, to
 		Band:     band,
 	})
 }
+
+type ReaderPrefs = corefleet.ReaderPrefs

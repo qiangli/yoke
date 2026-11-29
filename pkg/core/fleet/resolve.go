@@ -8,21 +8,22 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/qiangli/yoke/pkg/assetring"
-	"github.com/qiangli/yoke/pkg/ref"
+	"github.com/qiangli/yoke/pkg/core/assetring"
+	"github.com/qiangli/yoke/pkg/core/ref"
 )
 
 // RegisterRefs installs this package's resolvers into the uniform-ref
 // registry: agent, tool, model, skill, and host, answered by the same
 // Catalog the fleet CLI builds from these options. pkg/ref is stdlib-only,
 // so the leaf invariant (leaf_test.go) holds.
-func RegisterRefs(g *ref.Registry, opts ...Option) {
-	c := New(opts...)
+func (c *Catalog) RegisterRefs(g *ref.Registry) {
 	g.Register(ref.Agent, ref.ResolverFunc(c.refAgent))
 	g.Register(ref.Tool, ref.ResolverFunc(c.refTool))
 	g.Register(ref.Model, ref.ResolverFunc(c.refModel))
 	g.Register(ref.Skill, ref.ResolverFunc(c.refSkill))
-	g.Register(ref.Host, ref.ResolverFunc(c.refHost))
+	if host := c.cfg.hooks.ResolveHost; host != nil {
+		g.Register(ref.Host, ref.ResolverFunc(host))
+	}
 }
 
 // storeErr extracts a ring read failure from a catalog error list. Per-entry
@@ -30,9 +31,9 @@ func RegisterRefs(g *ref.Registry, opts ...Option) {
 // name — but a ring that could not be read at all must surface as its own
 // error: reporting "not found" then would be a conclusion reached through
 // the absence of evidence.
-func storeErr(errs []error) error {
+func StoreErr(errs []error) error {
 	for _, err := range errs {
-		if _, ok := err.(parseErr); !ok {
+		if _, ok := err.(ParseErr); !ok {
 			return err
 		}
 	}
@@ -43,13 +44,13 @@ func (c *Catalog) refAgent(id string) (ref.Node, error) {
 	a, ok := c.Agent(id)
 	if !ok {
 		_, errs := c.Agents()
-		if err := storeErr(errs); err != nil {
+		if err := StoreErr(errs); err != nil {
 			return ref.Node{}, err
 		}
 		return ref.Node{}, fmt.Errorf("fleet: agent %q: %w", id, ref.ErrNotFound)
 	}
 	n := ref.NewNode(ref.Agent, a.Name)
-	n.Title = firstNonEmpty(a.Display, a.Description, a.MatrixKey())
+	n.Title = FirstNonEmpty(a.Display, a.Description, a.MatrixKey())
 	n.Status = a.Ring.String()
 	n.Where = a.Ring.String()
 	n.Open = "bashy agent show " + a.Name
@@ -60,13 +61,13 @@ func (c *Catalog) refTool(id string) (ref.Node, error) {
 	t, ok := c.Tool(id)
 	if !ok {
 		_, errs := c.Tools(true)
-		if err := storeErr(errs); err != nil {
+		if err := StoreErr(errs); err != nil {
 			return ref.Node{}, err
 		}
 		return ref.Node{}, fmt.Errorf("fleet: tool %q: %w", id, ref.ErrNotFound)
 	}
 	n := ref.NewNode(ref.Tool, t.Name)
-	n.Title = firstNonEmpty(t.Display, t.Name)
+	n.Title = FirstNonEmpty(t.Display, t.Name)
 	n.Status = t.Ring.String()
 	n.Where = t.Ring.String()
 	n.Open = "bashy tool show " + t.Name
@@ -77,13 +78,13 @@ func (c *Catalog) refModel(id string) (ref.Node, error) {
 	m, ok := c.Model(id)
 	if !ok {
 		_, errs := c.Models()
-		if err := storeErr(errs); err != nil {
+		if err := StoreErr(errs); err != nil {
 			return ref.Node{}, err
 		}
 		return ref.Node{}, fmt.Errorf("fleet: model %q: %w", id, ref.ErrNotFound)
 	}
 	n := ref.NewNode(ref.Model, m.Name)
-	n.Title = firstNonEmpty(m.Display, m.Name)
+	n.Title = FirstNonEmpty(m.Display, m.Name)
 	// A family alias is a floating pointer, not a record; the node must say
 	// which record it landed on, or "opus" reads as a page of its own.
 	for _, d := range m.Derived {
@@ -98,29 +99,12 @@ func (c *Catalog) refModel(id string) (ref.Node, error) {
 	return n, nil
 }
 
-func (c *Catalog) refHost(id string) (ref.Node, error) {
-	h, ok := c.Host(id)
-	if !ok {
-		_, errs := c.Hosts()
-		if err := storeErr(errs); err != nil {
-			return ref.Node{}, err
-		}
-		return ref.Node{}, fmt.Errorf("fleet: host %q: %w", id, ref.ErrNotFound)
-	}
-	n := ref.NewNode(ref.Host, h.Name)
-	n.Title = firstNonEmpty(h.Display, h.Target())
-	n.Status = h.Ring.String()
-	n.Where = h.Ring.String()
-	n.Open = "bashy whois " + h.Name
-	return n, nil
-}
-
 // refSkill answers for the skills ring. This package does not otherwise read
 // skills (pkg/skills owns that ring, and the leaf invariant keeps it out of
 // the import graph), so the resolver walks the same folder layout the sync
 // writer produces: <dir>/<name>/SKILL.md, local store above the cloud cache.
 func (c *Catalog) refSkill(id string) (ref.Node, error) {
-	if err := validName(id); err != nil {
+	if err := ValidName(id); err != nil {
 		// An id the store cannot spell is definitionally absent from it.
 		return ref.Node{}, fmt.Errorf("fleet: skill %q: %w", id, ref.ErrNotFound)
 	}
@@ -152,7 +136,7 @@ type skillRing struct {
 // skillRings lists the skill stores in resolution order (local shadows
 // cloud). The local rung mirrors pkg/skills' store ladder, expressed with
 // this catalog's root semantics: an explicit WithRoot pins <root>/skills and
-// ignores the ambient overrides, exactly as nounDir does for the yaml nouns.
+// ignores the ambient overrides, exactly as NounDir does for the yaml nouns.
 func (c *Catalog) skillRings() []skillRing {
 	local := filepath.Join(c.cfg.root, dirSkills)
 	if !c.cfg.rootSet {
@@ -163,8 +147,10 @@ func (c *Catalog) skillRings() []skillRing {
 		}
 	}
 	out := []skillRing{{local, assetring.RingLocal}}
-	if !c.cfg.noCloud {
-		out = append(out, skillRing{filepath.Join(CloudCacheRoot(c.cfg.root), dirSkills), assetring.RingCloud})
+	if f := c.cfg.hooks.CloudSkillsDir; f != nil {
+		if root := f(); root != "" {
+			out = append(out, skillRing{filepath.Join(root, dirSkills), assetring.RingCloud})
+		}
 	}
 	return out
 }

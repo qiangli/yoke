@@ -2,16 +2,20 @@ package fleet
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"strings"
 
+	"github.com/qiangli/yoke/pkg/core/assetring"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
-
-	"github.com/qiangli/yoke/pkg/assetring"
 )
 
 // This file is the generic half of the kind table's write surface: `show`,
-// `add` and `set` are built once, from a kind's recordSpec, instead of once
+// `add` and `set` are built once, from a kind's RecordSpec, instead of once
 // per noun. A kind declares what truly differs — its typed flags, how it is
 // read, parsed and saved, what it echoes after a write — and nothing else.
 
@@ -29,9 +33,9 @@ const (
 	roleFinish
 )
 
-// kindFlag is one typed flag of a kind's `add` / `set`. Add and Set are the
+// KindFlag is one typed flag of a kind's `add` / `set`. Add and Set are the
 // help text on each verb; empty means the verb does not carry the flag.
-type kindFlag struct {
+type KindFlag struct {
 	Name string
 	Path string // record path the flag writes: what `set` records in an overlay
 	Add  string
@@ -40,13 +44,13 @@ type kindFlag struct {
 	bind func(fs *pflag.FlagSet, help string) func(rec any) error
 }
 
-func (f kindFlag) finish() kindFlag {
+func (f KindFlag) Finish() KindFlag {
 	f.Role = roleFinish
 	return f
 }
 
-func recFlag[T, V any](name, path, add, set string, define func(fs *pflag.FlagSet, p *V, name, help string), apply func(*T, V) error) kindFlag {
-	return kindFlag{Name: name, Path: path, Add: add, Set: set,
+func RecFlag[T, V any](name, path, add, set string, define func(fs *pflag.FlagSet, p *V, name, help string), apply func(*T, V) error) KindFlag {
+	return KindFlag{Name: name, Path: path, Add: add, Set: set,
 		bind: func(fs *pflag.FlagSet, help string) func(any) error {
 			var v V
 			define(fs, &v, name, help)
@@ -54,59 +58,59 @@ func recFlag[T, V any](name, path, add, set string, define func(fs *pflag.FlagSe
 		}}
 }
 
-func defineString(fs *pflag.FlagSet, p *string, n, h string) { fs.StringVar(p, n, "", h) }
+func DefineString(fs *pflag.FlagSet, p *string, n, h string) { fs.StringVar(p, n, "", h) }
 
-func strFlag[T any](name, path, add, set string, field func(*T) *string) kindFlag {
-	return recFlag(name, path, add, set, defineString,
+func StrFlag[T any](name, path, add, set string, field func(*T) *string) KindFlag {
+	return RecFlag(name, path, add, set, DefineString,
 		func(r *T, v string) error { *field(r) = v; return nil })
 }
 
-func intFlag[T any](name, path, add, set string, field func(*T) *int) kindFlag {
-	return recFlag(name, path, add, set,
+func IntFlag[T any](name, path, add, set string, field func(*T) *int) KindFlag {
+	return RecFlag(name, path, add, set,
 		func(fs *pflag.FlagSet, p *int, n, h string) { fs.IntVar(p, n, 0, h) },
 		func(r *T, v int) error { *field(r) = v; return nil })
 }
 
-func int64Flag[T any](name, path, add, set string, field func(*T) *int64) kindFlag {
-	return recFlag(name, path, add, set,
+func Int64Flag[T any](name, path, add, set string, field func(*T) *int64) KindFlag {
+	return RecFlag(name, path, add, set,
 		func(fs *pflag.FlagSet, p *int64, n, h string) { fs.Int64Var(p, n, 0, h) },
 		func(r *T, v int64) error { *field(r) = v; return nil })
 }
 
-func floatFlag[T any](name, path, add, set string, field func(*T) *float64) kindFlag {
-	return recFlag(name, path, add, set,
+func FloatFlag[T any](name, path, add, set string, field func(*T) *float64) KindFlag {
+	return RecFlag(name, path, add, set,
 		func(fs *pflag.FlagSet, p *float64, n, h string) { fs.Float64Var(p, n, 0, h) },
 		func(r *T, v float64) error { *field(r) = v; return nil })
 }
 
-func boolFlag[T any](name, path, add, set string, field func(*T) *bool) kindFlag {
-	return recFlag(name, path, add, set,
+func BoolFlag[T any](name, path, add, set string, field func(*T) *bool) KindFlag {
+	return RecFlag(name, path, add, set,
 		func(fs *pflag.FlagSet, p *bool, n, h string) { fs.BoolVar(p, n, false, h) },
 		func(r *T, v bool) error { *field(r) = v; return nil })
 }
 
-func listFlag[T any](name, path, add, set string, apply func(*T, []string) error) kindFlag {
-	return recFlag(name, path, add, set,
+func ListFlag[T any](name, path, add, set string, apply func(*T, []string) error) KindFlag {
+	return RecFlag(name, path, add, set,
 		func(fs *pflag.FlagSet, p *[]string, n, h string) { fs.StringArrayVar(p, n, nil, h) },
 		apply)
 }
 
-// verbDoc is a verb's help. Use defaults per verb when empty.
-type verbDoc struct {
+// VerbDoc is a verb's help. Use defaults per verb when empty.
+type VerbDoc struct {
 	Use, Short, Long, Example string
 	Aliases                   []string // other spellings of the verb
 }
 
-// aliasDoc is the help of the alias flags. Add is the `add --alias` text;
+// AliasDoc is the help of the alias flags. Add is the `add --alias` text;
 // empty means `add` has no such flag (the kind's aliases come from a file or
 // --set). AddAlias and RmAlias are the `set` flags.
-type aliasDoc struct {
+type AliasDoc struct {
 	Add, AddAlias, RmAlias string
 }
 
-// typedRecord is a kind's write surface over its entry type T. newRecordSpec
+// TypedRecord is a kind's write surface over its entry type T. NewRecordSpec
 // erases T so the generic verbs and the kind table never name it.
-type typedRecord[T any] struct {
+type TypedRecord[T any] struct {
 	Get     func(*Catalog, string) (T, bool)
 	Name    func(*T) *string
 	Ring    func(T) assetring.Ring
@@ -128,9 +132,9 @@ type typedRecord[T any] struct {
 	ShowFlags func(*cobra.Command)
 	YAMLBlob  func(T) any
 
-	AddDoc, SetDoc verbDoc
-	Flags          []kindFlag
-	AliasDoc       aliasDoc
+	AddDoc, SetDoc VerbDoc
+	Flags          []KindFlag
+	AliasDoc       AliasDoc
 	// NameFlag is the help of `add --name`, which stores an imported
 	// document under another name. Empty: no such flag.
 	NameFlag string
@@ -159,8 +163,8 @@ type typedRecord[T any] struct {
 	Optional func(name string) ([]byte, error)
 }
 
-// recordSpec is typedRecord with T erased; every rec is a *T.
-type recordSpec struct {
+// RecordSpec is TypedRecord with T erased; every rec is a *T.
+type RecordSpec struct {
 	get       func(*Catalog, string) (any, bool)
 	clone     func(any) any
 	value     func(any) any
@@ -183,17 +187,17 @@ type recordSpec struct {
 	yamlBlob  func(any) any
 	showShort string
 	showLong  string
-	addDoc    verbDoc
-	setDoc    verbDoc
-	flags     []kindFlag
-	aliasDoc  aliasDoc
+	addDoc    VerbDoc
+	setDoc    VerbDoc
+	flags     []KindFlag
+	AliasDoc  AliasDoc
 	nameFlag  string
 	fileFlag  bool
 	optional  func(string) ([]byte, error)
 }
 
-func newRecordSpec[T any](t typedRecord[T]) *recordSpec {
-	r := &recordSpec{
+func NewRecordSpec[T any](t TypedRecord[T]) *RecordSpec {
+	r := &RecordSpec{
 		get: func(c *Catalog, name string) (any, bool) {
 			v, ok := t.Get(c, name)
 			return &v, ok
@@ -219,7 +223,7 @@ func newRecordSpec[T any](t typedRecord[T]) *recordSpec {
 		},
 		showShort: t.ShowShort, showLong: t.ShowLong, showFlags: t.ShowFlags,
 		addDoc: t.AddDoc, setDoc: t.SetDoc,
-		flags: t.Flags, aliasDoc: t.AliasDoc, nameFlag: t.NameFlag,
+		flags: t.Flags, AliasDoc: t.AliasDoc, nameFlag: t.NameFlag,
 		fileFlag: t.FileFlag, optional: t.Optional,
 	}
 	if t.Aliases != nil {
@@ -261,23 +265,13 @@ func newRecordSpec[T any](t typedRecord[T]) *recordSpec {
 	return r
 }
 
-// recordOf returns a kind's registered write surface. A kind without one has
-// no generic verbs, so asking is a programming error.
-func recordOf(kind string) (kindSpec, *recordSpec) {
-	spec, ok := kindByName(kind)
-	if !ok || spec.Record == nil {
-		panic(fmt.Sprintf("fleet: kind %q has no record spec", kind))
-	}
-	return spec, spec.Record
-}
-
 type boundFlag struct {
-	kindFlag
+	KindFlag
 	apply func(rec any) error
 }
 
 // bindFlags registers the kind's flags that the verb carries.
-func bindFlags(c *cobra.Command, flags []kindFlag, set bool) []boundFlag {
+func bindFlags(c *cobra.Command, flags []KindFlag, set bool) []boundFlag {
 	var out []boundFlag
 	for _, f := range flags {
 		help := f.Add
@@ -287,7 +281,7 @@ func bindFlags(c *cobra.Command, flags []kindFlag, set bool) []boundFlag {
 		if help == "" {
 			continue
 		}
-		out = append(out, boundFlag{kindFlag: f, apply: f.bind(c.Flags(), help)})
+		out = append(out, boundFlag{KindFlag: f, apply: f.bind(c.Flags(), help)})
 	}
 	return out
 }
@@ -327,14 +321,14 @@ func recordFlagGiven(cmd *cobra.Command, bound []boundFlag, paths pathFlags) boo
 	return false
 }
 
-func (r *recordSpec) forceHelp() string {
+func (r *RecordSpec) forceHelp() string {
 	if r.forceDoc != "" {
 		return r.forceDoc
 	}
 	return "take a name that already belongs to another entry"
 }
 
-func (r *recordSpec) usage(d verbDoc, verb string) *cobra.Command {
+func (r *RecordSpec) usage(d VerbDoc, verb string) *cobra.Command {
 	use := d.Use
 	if use == "" {
 		use = verb + " <name>"
@@ -349,40 +343,41 @@ func (r *recordSpec) usage(d verbDoc, verb string) *cobra.Command {
 
 // newShow builds a kind's `show`: the record as YAML (--yaml), JSON, one
 // dotted --field, or the kind's own human summary when it declares one.
-func newShow(kind string, opts []Option) *cobra.Command {
-	_, r := recordOf(kind)
+func NewShow(kind string, r *RecordSpec, open func() *Catalog) *cobra.Command {
 	var asJSON, asYAML bool
 	var field string
-	c := r.usage(verbDoc{Short: r.showShort, Long: r.showLong}, "show")
+	c := r.usage(VerbDoc{Short: r.showShort, Long: r.showLong}, "show")
 	c.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := checkFormat(asJSON, asYAML); err != nil {
 			return err
 		}
-		cat := New(opts...)
+		cat := open()
 		rec, ok := r.get(cat, args[0])
 		if !ok {
 			return fmt.Errorf("fleet: no %s %q", kind, args[0])
 		}
 		if kind == KindTool && field == "" {
 			if t, ok := rec.(*Tool); ok {
-				checkToolHelpersWarning(cmd, *t)
+				if f := cat.cfg.hooks.ToolShowWarning; f != nil {
+					f(cmd, *t)
+				}
 			}
 		}
 		val := r.value(rec)
 		switch {
 		case field != "":
 			if err := emitField(cmd.OutOrStdout(), val, kind, field, asJSON); err != nil {
-				return reportPathError(cmd, kind, err)
+				return cat.reportPathError(cmd, kind, err)
 			}
 			return nil
 		case asJSON:
-			return emit(cmd.OutOrStdout(), val, true)
+			return Emit(cmd.OutOrStdout(), val, true)
 		case r.summary != nil && !asYAML:
 			return r.summary(cmd, cat, rec)
 		case r.yamlBlob != nil:
-			return emit(cmd.OutOrStdout(), r.yamlBlob(rec), false)
+			return Emit(cmd.OutOrStdout(), r.yamlBlob(rec), false)
 		}
-		return emit(cmd.OutOrStdout(), val, false)
+		return Emit(cmd.OutOrStdout(), val, false)
 	}
 	jsonHelp, yamlHelp := "emit JSON instead of the canonical YAML", "emit the canonical YAML asset blob (the default)"
 	if r.summary != nil {
@@ -397,15 +392,14 @@ func newShow(kind string, opts []Option) *cobra.Command {
 	return c
 }
 
-func claimRecord(cat *Catalog, kind string, r *recordSpec, rec any, force bool) error {
-	return cat.claimName(kind, *r.name(rec), r.claims(rec), force)
+func claimRecord(cat *Catalog, kind string, r *RecordSpec, rec any, force bool) error {
+	return cat.ClaimName(kind, *r.name(rec), r.claims(rec), force)
 }
 
 // newAdd builds a kind's `add`: a record from typed flags and --set paths on a
 // blank one — starting from the lower-ring entry of the same name, so that
 // unmentioned fields inherit — or a document imported from a file or stdin.
-func newAdd(kind string, opts []Option) *cobra.Command {
-	_, r := recordOf(kind)
+func NewAdd(kind string, r *RecordSpec, open func() *Catalog) *cobra.Command {
 	var force bool
 	var name string
 	var aliases []string
@@ -427,7 +421,7 @@ func newAdd(kind string, opts []Option) *cobra.Command {
 	}
 	bound := bindFlags(c, r.flags, false)
 	c.RunE = func(cmd *cobra.Command, args []string) error {
-		cat := New(opts...)
+		cat := open()
 		if optional != "" {
 			return addOptional(cmd, cat, kind, r, optional, name, paths, force)
 		}
@@ -439,7 +433,7 @@ func newAdd(kind string, opts []Option) *cobra.Command {
 			arg = args[0]
 		}
 		var recs []any
-		if file != "" || looksLikePath(arg) && !recordFlagGiven(cmd, bound, paths) {
+		if file != "" || LooksLikePath(arg) && !recordFlagGiven(cmd, bound, paths) {
 			fallback := baseName(arg)
 			if name != "" {
 				fallback = name
@@ -481,7 +475,7 @@ func newAdd(kind string, opts []Option) *cobra.Command {
 			// Replacing an existing entry rewrites someone's asset: a live
 			// claim held by someone else refuses first, unchanged. Minting
 			// a new name passes untouched.
-			if err := guardExisting(cmd.Context(), cat, kind, *r.name(rec), true); err != nil {
+			if err := cat.guardExisting(cmd.Context(), kind, *r.name(rec), true); err != nil {
 				return err
 			}
 			if err := r.save(cat, rec); err != nil {
@@ -502,8 +496,8 @@ func newAdd(kind string, opts []Option) *cobra.Command {
 	if r.nameFlag != "" {
 		c.Flags().StringVar(&name, "name", "", r.nameFlag)
 	}
-	if r.aliasDoc.Add != "" {
-		c.Flags().StringArrayVar(&aliases, "alias", nil, r.aliasDoc.Add)
+	if r.AliasDoc.Add != "" {
+		c.Flags().StringArrayVar(&aliases, "alias", nil, r.AliasDoc.Add)
 	}
 	paths.bind(c)
 	return c
@@ -513,7 +507,7 @@ func newAdd(kind string, opts []Option) *cobra.Command {
 // parse, same --name and --set/--unset, same claim, guard and validating save.
 // Re-adding an identical record is a no-op; replacing a different existing
 // one needs --force.
-func addOptional(cmd *cobra.Command, cat *Catalog, kind string, r *recordSpec, optional, name string, paths pathFlags, force bool) error {
+func addOptional(cmd *cobra.Command, cat *Catalog, kind string, r *RecordSpec, optional, name string, paths pathFlags, force bool) error {
 	data, err := r.optional(optional)
 	if err != nil {
 		return err
@@ -530,7 +524,7 @@ func addOptional(cmd *cobra.Command, cat *Catalog, kind string, r *recordSpec, o
 		if name != "" {
 			*r.name(rec) = name
 		}
-		if err := applyPathFlags(cmd, kind, rec, paths); err != nil {
+		if err := cat.applyPathFlags(cmd, kind, rec, paths); err != nil {
 			return err
 		}
 		n := *r.name(rec)
@@ -555,7 +549,7 @@ func addOptional(cmd *cobra.Command, cat *Catalog, kind string, r *recordSpec, o
 				return err
 			}
 		}
-		if err := guardExisting(cmd.Context(), cat, kind, n, true); err != nil {
+		if err := cat.guardExisting(cmd.Context(), kind, n, true); err != nil {
 			return err
 		}
 		if err := r.save(cat, rec); err != nil {
@@ -584,14 +578,14 @@ func sameRecord(a, b any) (bool, error) {
 }
 
 // build makes the record a flag-built `add` saves.
-func (r *recordSpec) build(cmd *cobra.Command, cat *Catalog, kind, name string, bound []boundFlag, aliases []string, paths pathFlags) (any, error) {
+func (r *RecordSpec) build(cmd *cobra.Command, cat *Catalog, kind, name string, bound []boundFlag, aliases []string, paths pathFlags) (any, error) {
 	given := func(rec any) error {
 		if err := applyGiven(cmd, bound, rec); err != nil {
 			return err
 		}
 		if cmd.Flags().Changed("alias") && r.aliases != nil {
 			al := r.aliases(rec)
-			*al = mergeAliases(*al, aliases, nil)
+			*al = MergeAliases(*al, aliases, nil)
 		}
 		return nil
 	}
@@ -604,17 +598,17 @@ func (r *recordSpec) build(cmd *cobra.Command, cat *Catalog, kind, name string, 
 			return nil, err
 		}
 	}
-	if seed, ok := r.get(cat, name); ok && *r.name(seed) == name && r.ring(seed) != ringLocal() {
+	if seed, ok := r.get(cat, name); ok && *r.name(seed) == name && r.ring(seed) != RingLocal() {
 		// A flag-built mint over a seed starts from the seed, so unmentioned
 		// fields inherit instead of nulling out of the sparse overlay
 		// (story #1178). Minting under a name that only aliases a seed still
-		// refuses in claimName.
+		// refuses in ClaimName.
 		if err := given(seed); err != nil {
 			return nil, err
 		}
 		rec = seed
 	}
-	if err := applyPathFlags(cmd, kind, rec, paths); err != nil {
+	if err := cat.applyPathFlags(cmd, kind, rec, paths); err != nil {
 		return nil, err
 	}
 	return rec, nil
@@ -623,8 +617,7 @@ func (r *recordSpec) build(cmd *cobra.Command, cat *Catalog, kind, name string, 
 // newSet builds a kind's `set`: typed flags and --set / --unset paths applied
 // to the current entry. An entry from a lower ring gains a sparse local
 // overlay; the lower ring is left unchanged.
-func newSet(kind string, opts []Option) *cobra.Command {
-	spec, r := recordOf(kind)
+func NewSet(kind, noun string, r *RecordSpec, open func() *Catalog) *cobra.Command {
 	var force bool
 	var addAlias, rmAlias []string
 	var paths pathFlags
@@ -640,7 +633,7 @@ func newSet(kind string, opts []Option) *cobra.Command {
 		overlayPaths["add-alias"], overlayPaths["rm-alias"] = aliasPath, aliasPath
 	}
 	c.RunE = func(cmd *cobra.Command, args []string) error {
-		cat := New(opts...)
+		cat := open()
 		rec, ok := r.get(cat, args[0])
 		if !ok {
 			return fmt.Errorf("fleet: no %s %q", kind, args[0])
@@ -648,7 +641,7 @@ func newSet(kind string, opts []Option) *cobra.Command {
 		canon := *r.name(rec)
 		// The entry exists, so this write rewrites it: a live claim held by
 		// someone else refuses first, unchanged.
-		if err := guardExisting(cmd.Context(), cat, kind, canon, false); err != nil {
+		if err := cat.guardExisting(cmd.Context(), kind, canon, false); err != nil {
 			return err
 		}
 		from := r.ring(rec)
@@ -658,19 +651,19 @@ func newSet(kind string, opts []Option) *cobra.Command {
 		}
 		if r.aliases != nil {
 			al := r.aliases(rec)
-			*al = mergeAliases(*al, addAlias, rmAlias)
+			*al = MergeAliases(*al, addAlias, rmAlias)
 		}
-		if err := applyPathFlags(cmd, kind, rec, paths); err != nil {
+		if err := cat.applyPathFlags(cmd, kind, rec, paths); err != nil {
 			return err
 		}
 		if err := claimRecord(cat, kind, r, rec, force); err != nil {
 			return err
 		}
 		n := *r.name(rec)
-		if err := cat.saveChanged(spec.Plural, n, r.value(before), r.value(rec), changedOverlayPaths(cmd, paths, overlayPaths)); err != nil {
+		if err := cat.SaveChanged(noun, n, r.value(before), r.value(rec), changedOverlayPaths(cmd, paths, overlayPaths)); err != nil {
 			return err
 		}
-		if from != ringLocal() {
+		if from != RingLocal() {
 			fmt.Fprintf(cmd.ErrOrStderr(), "note: overlaid %s from the %s ring in the local store\n", n, from)
 		}
 		if r.saved != nil {
@@ -680,9 +673,99 @@ func newSet(kind string, opts []Option) *cobra.Command {
 	}
 	c.Flags().BoolVar(&force, "force", false, r.forceHelp())
 	if r.aliases != nil {
-		c.Flags().StringArrayVar(&addAlias, "add-alias", nil, r.aliasDoc.AddAlias)
-		c.Flags().StringArrayVar(&rmAlias, "rm-alias", nil, r.aliasDoc.RmAlias)
+		c.Flags().StringArrayVar(&addAlias, "add-alias", nil, r.AliasDoc.AddAlias)
+		c.Flags().StringArrayVar(&rmAlias, "rm-alias", nil, r.AliasDoc.RmAlias)
 	}
 	paths.bind(c)
 	return c
+}
+
+func changedOverlayPaths(cmd *cobra.Command, paths pathFlags, flags map[string]string) []string {
+	var out []string
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		if path := flags[f.Name]; path != "" {
+			out = append(out, path)
+		}
+	})
+	for _, s := range paths.set {
+		if p, _, ok := strings.Cut(s, "="); ok {
+			out = append(out, p)
+		}
+	}
+	out = append(out, paths.unset...)
+	return out
+}
+
+type pathFlags struct {
+	set   []string
+	unset []string
+}
+
+func (f *pathFlags) bind(c *cobra.Command) {
+	c.Flags().StringArrayVar(&f.set, "set", nil, "set a dotted path as <path>=<value> (repeatable)")
+	c.Flags().StringArrayVar(&f.unset, "unset", nil, "clear a dotted path (repeatable)")
+}
+
+func (c *Catalog) applyPathFlags(cmd *cobra.Command, noun string, record any, flags pathFlags) error {
+	if err := EditPaths(noun, record, flags.set, flags.unset); err != nil {
+		return c.reportPathError(cmd, noun, err)
+	}
+	return nil
+}
+
+func (c *Catalog) reportPathError(cmd *cobra.Command, noun string, err error) error {
+	var unknown *unknownPathError
+	if errors.As(err, &unknown) && c.cfg.hooks.WriteSchema != nil {
+		if writeErr := c.cfg.hooks.WriteSchema(cmd.ErrOrStderr(), noun, false); writeErr != nil {
+			return writeErr
+		}
+	}
+	return err
+}
+
+// checkFormat rejects asking for two output formats at once, rather than
+// silently letting one win.
+func checkFormat(asJSON, asYAML bool) error {
+	if asJSON && asYAML {
+		return fmt.Errorf("fleet: --json and --yaml are mutually exclusive")
+	}
+	return nil
+}
+
+func Emit(w io.Writer, v any, asJSON bool) error {
+	if asJSON {
+		return WriteJSON(w, v)
+	}
+	data, err := Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(data)
+	return err
+}
+
+func (r *RecordSpec) HasAliases() bool { return r.aliases != nil }
+
+func (c *Catalog) guardExisting(ctx context.Context, kind, name string, sameName bool) error {
+	if guard := c.cfg.hooks.GuardExisting; guard != nil {
+		return guard(ctx, kind, name, sameName)
+	}
+	return nil
+}
+
+func WriteJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func (r *RecordSpec) AliasesFor(c *Catalog, name string) []string {
+	if r.aliases == nil {
+		return nil
+	}
+	record, ok := r.get(c, name)
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), (*r.aliases(record))...)
 }

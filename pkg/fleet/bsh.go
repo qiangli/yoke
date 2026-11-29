@@ -66,15 +66,6 @@ func (s *bshSource) Warnings() []error {
 	return out
 }
 
-// sourceWarnings surfaces a source's deferred warnings; sources without
-// any report nothing.
-func sourceWarnings(src assetring.Source) []error {
-	if w, ok := src.(interface{ Warnings() []error }); ok {
-		return w.Warnings()
-	}
-	return nil
-}
-
 func (s *bshSource) bshPath(name string) string {
 	return filepath.Join(s.dir, name+bshExt)
 }

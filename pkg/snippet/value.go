@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,11 +79,11 @@ func (v Value[T]) MarshalYAML() (any, error) {
 	if v.Code == nil {
 		return v.Lit, nil
 	}
-	if v.Code.short() {
+	if v.Code.IsShortForm() {
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: bshTag, Value: v.Code.Body}, nil
 	}
 	var n yaml.Node
-	if err := n.Encode(v.Code.wire()); err != nil {
+	if err := n.Encode(v.Code.Wire()); err != nil {
 		return nil, err
 	}
 	n.Tag = bshTag
@@ -109,12 +111,12 @@ func snippetFromNode(n *yaml.Node) (*Snippet, error) {
 	if n.Kind == yaml.ScalarNode {
 		return &Snippet{Lang: "bsh", Body: n.Value}, nil
 	}
-	var w snippetWire
+	var w corefleet.SnippetWire
 	if err := n.Decode(&w); err != nil {
 		return nil, err
 	}
 	var s Snippet
-	if err := s.fromWire(w); err != nil {
+	if err := s.FromWire(w); err != nil {
 		return nil, err
 	}
 	return &s, nil
@@ -127,8 +129,8 @@ func (v Value[T]) MarshalJSON() ([]byte, error) {
 		return json.Marshal(v.Lit)
 	}
 	body := any(v.Code.Body)
-	if !v.Code.short() {
-		body = v.Code.wire()
+	if !v.Code.IsShortForm() {
+		body = v.Code.Wire()
 	}
 	return json.Marshal(map[string]any{bshKey: body})
 }
@@ -142,7 +144,7 @@ func (v *Value[T]) UnmarshalJSON(b []byte) error {
 				v.Code, v.set = &Snippet{Lang: "bsh", Body: body}, true
 				return nil
 			}
-			var w snippetWire
+			var w corefleet.SnippetWire
 			if err := json.Unmarshal(raw, &w); err != nil {
 				return err
 			}
@@ -162,9 +164,9 @@ func (v *Value[T]) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func snippetFromWire(w snippetWire) (*Snippet, error) {
+func snippetFromWire(w corefleet.SnippetWire) (*Snippet, error) {
 	var s Snippet
-	if err := s.fromWire(w); err != nil {
+	if err := s.FromWire(w); err != nil {
 		return nil, err
 	}
 	return &s, nil

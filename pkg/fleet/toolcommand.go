@@ -77,7 +77,7 @@ func RenderSlash(slash, args string) string {
 }
 
 // Command returns the tool's declared command by canonical name.
-func (t Tool) Command(name string) (ToolCommand, bool) {
+func LookupToolCommand(t Tool, name string) (ToolCommand, bool) {
 	for _, c := range t.Commands {
 		if c.Name == name {
 			return c, true
@@ -88,7 +88,7 @@ func (t Tool) Command(name string) (ToolCommand, bool) {
 
 // DeclaredCommandNames returns the canonical names of commands declared on t
 // (filtered to mode when non-empty), in declaration order without duplicates.
-func (t Tool) DeclaredCommandNames(mode string) []string {
+func DeclaredCommandNames(t Tool, mode string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, c := range t.Commands {
@@ -108,7 +108,7 @@ func (t Tool) DeclaredCommandNames(mode string) []string {
 // ValidateCommands checks the commands block. errs are declarations a
 // runner must refuse; warns are true but not disqualifying (a name outside
 // the canonical vocabulary). Neither drops the tool.
-func (t Tool) ValidateCommands() (errs []error, warns []string) {
+func ValidateCommands(t Tool) (errs []error, warns []string) {
 	seen := map[string]bool{}
 	for i, c := range t.Commands {
 		label := c.Name
@@ -159,7 +159,7 @@ func (t Tool) ValidateCommands() (errs []error, warns []string) {
 			if c.Exec != "" || len(c.Steps) > 0 || c.Quit != "" {
 				bad("exec, steps and quit are not http")
 			}
-			if err := c.HTTP.Validate(c.Effects); err != nil {
+			if err := ValidateHTTPAction(*c.HTTP, c.Effects); err != nil {
 				bad("%v", err)
 			}
 		default:
@@ -195,7 +195,7 @@ func (t Tool) ValidateCommands() (errs []error, warns []string) {
 }
 
 // Validate checks the transport declaration without opening a connection.
-func (h ToolCommandHTTPAction) Validate(effects []string) error {
+func ValidateHTTPAction(h ToolCommandHTTPAction, effects []string) error {
 	method := strings.ToUpper(strings.TrimSpace(h.Method))
 	switch method {
 	case "GET", "POST", "PUT", "PATCH", "DELETE":
@@ -215,7 +215,7 @@ func (h ToolCommandHTTPAction) Validate(effects []string) error {
 	if !loopbackHost(u.Hostname()) && !(slices.Contains(effects, atlas.EffNet) && slices.Contains(effects, atlas.EffRemote)) {
 		return fmt.Errorf("http.url %q is not loopback; remote HTTP requires declared effects net and remote for approval policy", h.URL)
 	}
-	if err := h.validateArgs(); err != nil {
+	if err := validateHTTPArgs(h); err != nil {
 		return err
 	}
 	for _, match := range regexp.MustCompile(`\{([^{}]+)\}`).FindAllStringSubmatch(h.Path, -1) {
@@ -242,7 +242,7 @@ var MutatingEffects = []string{atlas.EffWrite, atlas.EffDestroy, atlas.EffPersis
 // toolcmd's runner and every front door that offers --yes: a command that
 // declares confirm: true or a mutating effect runs only when the operator
 // confirmed it. reason names why, for the refusal message.
-func (c ToolCommand) NeedsConfirmation() (need bool, reason string) {
+func NeedsConfirmation(c ToolCommand) (need bool, reason string) {
 	var hit []string
 	for _, e := range c.Effects {
 		if slices.Contains(MutatingEffects, e) {
@@ -263,7 +263,7 @@ var (
 	httpArgField = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 )
 
-func (h ToolCommandHTTPAction) validateArgs() error {
+func validateHTTPArgs(h ToolCommandHTTPAction) error {
 	if len(h.Args) == 0 {
 		return nil
 	}
@@ -323,7 +323,7 @@ func (h ToolCommandHTTPAction) validateArgs() error {
 			if a.Required {
 				return fmt.Errorf("http.args %s: required and default are exclusive", a.Name)
 			}
-			if _, err := a.Project(a.Default); err != nil {
+			if _, err := ProjectHTTPArg(a, a.Default); err != nil {
 				return fmt.Errorf("http.args %s: default: %v", a.Name, err)
 			}
 		}
@@ -334,7 +334,7 @@ func (h ToolCommandHTTPAction) validateArgs() error {
 // Project converts one caller value into the JSON value the argument sends:
 // the enum's mapped value, or the value parsed as the declared type. It is
 // the whole of the argument's input language — nothing else is accepted.
-func (a ToolCommandHTTPArg) Project(v string) (any, error) {
+func ProjectHTTPArg(a ToolCommandHTTPArg, v string) (any, error) {
 	limit := a.MaxLen
 	if limit == 0 {
 		limit = ToolCommandArgMaxLen

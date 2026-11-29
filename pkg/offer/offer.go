@@ -181,7 +181,7 @@ func toolDefinition(name string, cmd fleet.ToolCommand) (ToolDefinition, error) 
 	var args tool.ArgSchema
 	switch {
 	case cmd.HTTP != nil && cmd.Mode == fleet.ToolCommandHTTP && len(cmd.HTTP.Args) > 0:
-		if err := cmd.HTTP.Validate(cmd.Effects); err != nil {
+		if err := fleet.ValidateHTTPAction(*cmd.HTTP, cmd.Effects); err != nil {
 			return ToolDefinition{}, &fleet.OfferError{Name: name, Reason: err.Error()}
 		}
 		for _, a := range cmd.HTTP.Args {
@@ -192,7 +192,7 @@ func toolDefinition(name string, cmd fleet.ToolCommand) (ToolDefinition, error) 
 		if err := cmd.Args.Validate(); err != nil {
 			return ToolDefinition{}, &fleet.OfferError{Name: name, Reason: err.Error()}
 		}
-		args = cmd.Args.ArgumentSchema()
+		args = fleet.ArgumentSchema(*cmd.Args)
 	default:
 		return ToolDefinition{}, &fleet.OfferError{Name: name, Reason: "missing typed args schema"}
 	}

@@ -31,7 +31,7 @@ func TestProviderKindRingPrecedence(t *testing.T) {
 
 	local := []byte("kind: infra\nname: digitalocean\nform: declarative\nprotocol_version: provider/v1\nversion: local-override\ncapabilities: [create, list]\ndeclarative:\n  base_url: https://api.example.com\n  auth: {in: header, name: X-Api-Key}\n  resource: {id: id, status: status, tags: tags}\n  states: {running: running}\n  operations:\n    create: {method: POST, path: /v2/droplets, result: droplet}\n    list: {method: GET, path: /v2/droplets, result: droplets}\n")
 	cat := New(WithoutCloudOverlay())
-	dir := cat.nounDir(dirInfra)
+	dir := cat.NounDir(dirInfra)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -96,10 +96,10 @@ func TestProviderArgvNoShell(t *testing.T) {
 	want := []string{"/usr/local/bin/do-plugin", "--name", "x; rm -rf /", "$(evil)", "`back`", "a|b", "semi;colon"}
 	body := "kind: infra\nname: shellish\nform: executable\nprotocol_version: provider/v1\ncapabilities: [create]\nargv: [\"/usr/local/bin/do-plugin\", \"--name\", \"x; rm -rf /\", \"$(evil)\", \"`back`\", \"a|b\", \"semi;colon\"]\n"
 	cat := New(WithoutCloudOverlay())
-	if err := os.MkdirAll(cat.nounDir(dirInfra), 0o755); err != nil {
+	if err := os.MkdirAll(cat.NounDir(dirInfra), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cat.nounDir(dirInfra), "shellish.yaml"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cat.NounDir(dirInfra), "shellish.yaml"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var got []string
@@ -134,10 +134,10 @@ func TestDeclarativeManifestLoadsWithoutExec(t *testing.T) {
 		t.Fatalf("form = %q", p.Manifest.Form)
 	}
 	cat := New(WithRoot(t.TempDir()), WithoutCloudOverlay())
-	if err := os.MkdirAll(cat.nounDir(dirInfra), 0o755); err != nil {
+	if err := os.MkdirAll(cat.NounDir(dirInfra), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cat.nounDir(dirInfra), "decl.yaml"), body, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cat.NounDir(dirInfra), "decl.yaml"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	hook := func(context.Context, []string, provider.Request) (provider.Result, error) {
@@ -161,10 +161,10 @@ func TestNoExecContextRefusesExecutablePlugin(t *testing.T) {
 	isolatedFleetRoot(t)
 	body := []byte("kind: infra\nname: plug\nform: executable\nprotocol_version: provider/v1\ncapabilities: [create]\nargv: [\"/bin/plug\", \"create\"]\n")
 	cat := New(WithRoot(t.TempDir()), WithoutCloudOverlay())
-	if err := os.MkdirAll(cat.nounDir(dirInfra), 0o755); err != nil {
+	if err := os.MkdirAll(cat.NounDir(dirInfra), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cat.nounDir(dirInfra), "plug.yaml"), body, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cat.NounDir(dirInfra), "plug.yaml"), body, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, opts := range []InfraResolveOptions{
@@ -255,10 +255,10 @@ func writeInfraFixture(t *testing.T, name, body string) *Catalog {
 	t.Helper()
 	isolatedFleetRoot(t)
 	cat := New(WithoutCloudOverlay())
-	if err := os.MkdirAll(cat.nounDir(dirInfra), 0o755); err != nil {
+	if err := os.MkdirAll(cat.NounDir(dirInfra), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cat.nounDir(dirInfra), name+".yaml"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cat.NounDir(dirInfra), name+".yaml"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return New(WithoutCloudOverlay())

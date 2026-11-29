@@ -3,6 +3,8 @@ package fleet
 import (
 	"strconv"
 	"strings"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 // MaxBand is the top capability band. Bands stay coarse on purpose: they exist
@@ -14,7 +16,7 @@ import (
 // what only the strongest agents do, measured by the L5 pack (Sprint #262,
 // 2026-09-23). A new top band is added only with a pack that measures it; every
 // check against the top of the ladder uses this constant, never a literal.
-const MaxBand = 5
+const MaxBand = corefleet.MaxBand
 
 // CompareVersions orders two model versions, returning -1, 0, or +1.
 //

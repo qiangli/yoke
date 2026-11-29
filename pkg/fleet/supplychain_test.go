@@ -53,7 +53,7 @@ func TestTuwunelIsAVerifiedServicePin(t *testing.T) {
 	if err := tl.ServiceBuildCheck(); err != nil {
 		t.Fatalf("ServiceBuildCheck = %v", err)
 	}
-	bt, err := tl.BinmgrTool()
+	bt, err := BinmgrTool(tl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestSignedServicePinPassesGateAndCarriesSigstore(t *testing.T) {
 	if err := New(opts...).CheckServiceBuild(Service{Name: "svc", Tool: "signedsvc"}); err != nil {
 		t.Fatal(err)
 	}
-	bt, err := tl.BinmgrTool()
+	bt, err := BinmgrTool(tl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +213,7 @@ func TestSignedServicePinPassesGateAndCarriesSigstore(t *testing.T) {
 		"https://sig.example/{version}/{asset}.sigstore.json": "https://sig.example/v1.0.0/svc-linux-amd64.sigstore.json",
 	} {
 		tl := Tool{Name: "s", CLI: ToolCLI{Managed: servicePin(&ToolSigstore{Identity: signedIdentity, Issuer: binmgr.GitHubActionsIssuer, Bundle: bundle})}}
-		bt, err := tl.BinmgrTool()
+		bt, err := BinmgrTool(tl)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +261,7 @@ func TestNonServicePinUnchanged(t *testing.T) {
 	if m.Unverified() {
 		t.Fatal("a non-service pin is not 'unverified'")
 	}
-	bt, err := tl.BinmgrTool()
+	bt, err := BinmgrTool(tl)
 	if err != nil {
 		t.Fatal(err)
 	}

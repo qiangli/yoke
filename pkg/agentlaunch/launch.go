@@ -311,7 +311,7 @@ func ExecBinary(toolName string, newCatalog CatalogFunc) (bin string, env []stri
 		return p, nil, nil, nil
 	}
 	if tool.IsManaged() {
-		bt, err := tool.BinmgrTool()
+		bt, err := fleet.BinmgrTool(tool)
 		if err != nil {
 			return "", nil, nil, err
 		}

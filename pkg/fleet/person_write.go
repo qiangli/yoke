@@ -16,7 +16,7 @@ func (c *Catalog) CreatePerson(p Person, force bool) error {
 		if err := c.refuseExistingPerson(p.Handle); err != nil {
 			return err
 		}
-		if err := c.claimName(KindPerson, p.Handle, p.Aliases, false); err != nil {
+		if err := c.ClaimName(KindPerson, p.Handle, p.Aliases, false); err != nil {
 			return err
 		}
 	}
@@ -43,7 +43,7 @@ func (c *Catalog) MaterializePerson(name string) (string, error) {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirPeople), p.Handle)
+	return entryPath(c.NounDir(dirPeople), p.Handle)
 }
 
 // The generic verb builders, exported for registry nouns whose CLI lives
@@ -66,3 +66,20 @@ func NewSchemaCmd(noun string) *cobra.Command { return newSchema(noun) }
 
 // Emit writes an entry as YAML, or JSON when asJSON, exactly as `show` does.
 func Emit(w io.Writer, v any, asJSON bool) error { return emit(w, v, asJSON) }
+
+// SavePerson writes a human principal into the local store.
+func (c *Catalog) SavePerson(p Person) error {
+	if err := validName(p.Handle); err != nil {
+		return err
+	}
+	data, err := Marshal(p)
+	if err != nil {
+		return err
+	}
+	return writeEntry(c.NounDir(dirPeople), p.Handle, data)
+}
+
+// RemovePerson deletes a person from the local store.
+func (c *Catalog) RemovePerson(name string) error {
+	return removeEntry(c.NounDir(dirPeople), dirPeople, name)
+}

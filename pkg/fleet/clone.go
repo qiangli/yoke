@@ -185,7 +185,7 @@ func newAgentsClone(opts []Option) *cobra.Command {
 				return err
 			}
 			MintAgentLifecycle(&clone, sprint)
-			if err := cat.claimName(KindAgent, clone.Name, nil, force); err != nil {
+			if err := cat.ClaimName(KindAgent, clone.Name, nil, force); err != nil {
 				return err
 			}
 			if err := cat.SaveAgent(clone); err != nil {

@@ -30,13 +30,13 @@ import (
 // kind the recipe declares as a failure. ("", false) when none is declared or
 // none matched. Non-JSON lines are ignored, exactly as EventsDone ignores
 // them: banner text is never a verdict.
-func (t Tool) FailedEvent(out []byte) (string, bool) {
+func FailedEvent(t Tool, out []byte) (string, bool) {
 	d := t.CLI.Launch.EventsFail
 	return d.FirstMatch(out)
 }
 
 // FirstMatch returns the first line of out the matcher accepts.
-func (d EventsDone) FirstMatch(out []byte) (string, bool) {
+func FirstEventMatch(d EventsDone, out []byte) (string, bool) {
 	if !d.Declared() {
 		return "", false
 	}

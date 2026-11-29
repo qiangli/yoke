@@ -183,12 +183,12 @@ func (c *Catalog) Plans() ([]Plan, []error) {
 func (c *Catalog) loadPlans() ([]Plan, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Plan]{
-		Sources: c.sources(dirPlans),
+		Sources: c.Sources(dirPlans),
 		Parse: func(n string, b []byte, s assetring.Source) Plan {
 			errs = append(errs, sourceWarnings(s)...)
 			p, err := ParsePlan(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return Plan{Name: n, Ring: s.Ring()}
 			}
 			return p

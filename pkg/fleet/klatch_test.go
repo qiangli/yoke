@@ -49,7 +49,7 @@ func TestKlatchManagedServicePin(t *testing.T) {
 	if len(m.Assets) != len(assets) {
 		t.Errorf("assets=%d, want five platforms", len(m.Assets))
 	}
-	if _, err := tl.BinmgrTool(); err != nil {
+	if _, err := BinmgrTool(tl); err != nil {
 		t.Fatal(err)
 	}
 }

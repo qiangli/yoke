@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/assetring"
+	"github.com/qiangli/yoke/pkg/core/assetring"
 	"gopkg.in/yaml.v3"
 )
 
@@ -19,7 +19,7 @@ type overlaySource struct {
 }
 
 // Fingerprint forwards to the wrapped local source. The lower rings an
-// overlay merges into are listed as sources of their own, so the catalog's
+// overlay merges into are listed as Sources of their own, so the catalog's
 // combined fingerprint already covers them.
 func (s overlaySource) Fingerprint() (string, bool) {
 	if f, ok := s.Source.(assetring.Fingerprinter); ok {
@@ -30,12 +30,12 @@ func (s overlaySource) Fingerprint() (string, bool) {
 
 func (s overlaySource) Body(name string) ([]byte, bool) {
 	body, ok := s.Source.Body(name)
-	if !ok || !isOverlay(body) {
+	if !ok || !IsOverlay(body) {
 		return body, ok
 	}
 	for i := len(s.lower) - 1; i >= 0; i-- {
 		if base, found := s.lower[i].Body(name); found {
-			merged, err := mergeOverlay(base, body, s.noun)
+			merged, err := MergeOverlay(base, body, s.noun)
 			if err != nil {
 				return []byte("[invalid fleet overlay: " + err.Error() + "]"), true
 			}
@@ -55,17 +55,17 @@ func (s overlaySource) Warnings() []error {
 	return nil
 }
 
-func isOverlay(body []byte) bool {
+func IsOverlay(body []byte) bool {
 	var head struct {
 		Overlay bool `yaml:"overlay"`
 	}
 	return yaml.Unmarshal(body, &head) == nil && head.Overlay
 }
 
-type yamlMap = map[string]any
+type YamlMap = map[string]any
 
-func decodeMap(body []byte) (yamlMap, error) {
-	var m yamlMap
+func DecodeMap(body []byte) (YamlMap, error) {
+	var m YamlMap
 	if err := yaml.Unmarshal(body, &m); err != nil {
 		return nil, err
 	}
@@ -75,13 +75,13 @@ func decodeMap(body []byte) (yamlMap, error) {
 	return m, nil
 }
 
-func mergeMap(base, patch yamlMap) yamlMap {
+func mergeMap(base, patch YamlMap) YamlMap {
 	for k, v := range patch {
 		if k == "overlay" {
 			continue
 		}
-		if child, ok := v.(yamlMap); ok {
-			if old, ok := base[k].(yamlMap); ok {
+		if child, ok := v.(YamlMap); ok {
+			if old, ok := base[k].(YamlMap); ok {
 				base[k] = mergeMap(old, child)
 			} else {
 				base[k] = child
@@ -93,12 +93,12 @@ func mergeMap(base, patch yamlMap) yamlMap {
 	return base
 }
 
-func mergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
-	base, err := decodeMap(lower)
+func MergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
+	base, err := DecodeMap(lower)
 	if err != nil {
 		return nil, err
 	}
-	patch, err := decodeMap(overlay)
+	patch, err := DecodeMap(overlay)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func mergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 			return nil, fmt.Errorf("agent overlay needs named agents and a lower agent file")
 		}
 		if !bok {
-			p, ok := ps[0].(yamlMap)
+			p, ok := ps[0].(YamlMap)
 			if !ok {
 				return nil, fmt.Errorf("agent overlay item is not a mapping")
 			}
@@ -120,17 +120,17 @@ func mergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 				base["name"] = name
 			}
 			bs = []any{base}
-			base = yamlMap{"agents": bs}
+			base = YamlMap{"agents": bs}
 		}
 		for _, item := range ps {
-			p, ok := item.(yamlMap)
+			p, ok := item.(YamlMap)
 			if !ok {
 				return nil, fmt.Errorf("agent overlay item is not a mapping")
 			}
 			name, _ := p["name"].(string)
 			found := false
 			for i, current := range bs {
-				b, ok := current.(yamlMap)
+				b, ok := current.(YamlMap)
 				if ok && b["name"] == name {
 					bs[i] = mergeMap(b, p)
 					found = true
@@ -148,16 +148,16 @@ func mergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 
 // diffMap records changed leaves. A missing field in the updated canonical
 // struct is an explicit null, including zero, false, empty string and nil.
-func diffMap(before, after yamlMap) yamlMap {
-	out := yamlMap{}
+func diffMap(before, after YamlMap) YamlMap {
+	out := YamlMap{}
 	for k, old := range before {
 		newValue, ok := after[k]
 		if !ok {
 			out[k] = nil
 			continue
 		}
-		if a, ok := old.(yamlMap); ok {
-			if b, ok := newValue.(yamlMap); ok {
+		if a, ok := old.(YamlMap); ok {
+			if b, ok := newValue.(YamlMap); ok {
 				if d := diffMap(a, b); len(d) != 0 {
 					out[k] = d
 				}
@@ -176,7 +176,7 @@ func diffMap(before, after yamlMap) yamlMap {
 	return out
 }
 
-func setOverlayPath(patch, after yamlMap, path string) {
+func setOverlayPath(patch, after YamlMap, path string) {
 	parts := strings.Split(path, ".")
 	// A list is a single YAML field. Replacing that field is explicit and
 	// keeps index/name edits deterministic without inventing list tombstones.
@@ -191,34 +191,34 @@ func setOverlayPath(patch, after yamlMap, path string) {
 			}
 			return
 		}
-		child, ok := value.(yamlMap)
+		child, ok := value.(YamlMap)
 		if !ok {
 			p[key] = value
 			return
 		}
 		a = child
-		next, ok := p[key].(yamlMap)
+		next, ok := p[key].(YamlMap)
 		if !ok {
-			next = yamlMap{}
+			next = YamlMap{}
 			p[key] = next
 		}
 		p = next
 	}
 }
 
-func (c *Catalog) lowerEntry(noun, name string) (string, []byte, bool) {
-	sources := c.sources(noun)
-	for i := len(sources) - 1; i >= 0; i-- {
-		if sources[i].Ring() == ringLocal() {
+func (c *Catalog) LowerEntry(noun, name string) (string, []byte, bool) {
+	Sources := c.Sources(noun)
+	for i := len(Sources) - 1; i >= 0; i-- {
+		if Sources[i].Ring() == RingLocal() {
 			continue
 		}
 		if noun == dirAgents {
-			names, err := sources[i].Names()
+			Names, err := Sources[i].Names()
 			if err != nil {
 				continue
 			}
-			for _, file := range names {
-				b, ok := sources[i].Body(file)
+			for _, file := range Names {
+				b, ok := Sources[i].Body(file)
 				if !ok {
 					continue
 				}
@@ -232,7 +232,7 @@ func (c *Catalog) lowerEntry(noun, name string) (string, []byte, bool) {
 					}
 				}
 			}
-		} else if b, ok := sources[i].Body(name); ok {
+		} else if b, ok := Sources[i].Body(name); ok {
 			return name, b, true
 		}
 	}
@@ -240,12 +240,12 @@ func (c *Catalog) lowerEntry(noun, name string) (string, []byte, bool) {
 }
 
 func (c *Catalog) lowerBody(noun, name string) ([]byte, bool) {
-	_, body, ok := c.lowerEntry(noun, name)
+	_, body, ok := c.LowerEntry(noun, name)
 	return body, ok
 }
 
-func (c *Catalog) saveChanged(noun, name string, before, after any, paths []string) error {
-	if err := validName(name); err != nil {
+func (c *Catalog) SaveChanged(noun, name string, before, after any, paths []string) error {
+	if err := ValidName(name); err != nil {
 		return err
 	}
 	switch v := after.(type) {
@@ -258,22 +258,22 @@ func (c *Catalog) saveChanged(noun, name string, before, after any, paths []stri
 			return err
 		}
 	}
-	fileName, lower, found := c.lowerEntry(noun, name)
+	fileName, lower, found := c.LowerEntry(noun, name)
 	if !found {
-		if spec, ok := kindByDir(noun); ok && spec.Record != nil {
-			return spec.Record.saveValue(c, after)
+		if record := c.record(noun); record != nil {
+			return record.saveValue(c, after)
 		}
 	}
-	path, err := entryPath(c.nounDir(noun), fileName)
+	path, err := EntryPath(c.NounDir(noun), fileName)
 	if err != nil {
 		return err
 	}
-	var existing yamlMap
+	var existing YamlMap
 	if body, err := os.ReadFile(path); err == nil {
-		if !isOverlay(body) {
+		if !IsOverlay(body) {
 			return fmt.Errorf("fleet: %s %q is a full-copy local override; run %s migrate %s before setting it", noun, name, strings.TrimSuffix(noun, "s"), name)
 		}
-		existing, err = decodeMap(body)
+		existing, err = DecodeMap(body)
 		if err != nil {
 			return err
 		}
@@ -281,7 +281,7 @@ func (c *Catalog) saveChanged(noun, name string, before, after any, paths []stri
 		return err
 	}
 	if existing == nil {
-		existing = yamlMap{"overlay": true}
+		existing = YamlMap{"overlay": true}
 	}
 	if noun == dirAgents {
 		before = AgentFile{Agents: []Agent{before.(Agent)}}
@@ -295,17 +295,17 @@ func (c *Catalog) saveChanged(noun, name string, before, after any, paths []stri
 	if err != nil {
 		return err
 	}
-	oldMap, err := decodeMap(oldBytes)
+	oldMap, err := DecodeMap(oldBytes)
 	if err != nil {
 		return err
 	}
-	newMap, err := decodeMap(newBytes)
+	newMap, err := DecodeMap(newBytes)
 	if err != nil {
 		return err
 	}
 	if noun == dirAgents {
-		oldAgent := oldMap["agents"].([]any)[0].(yamlMap)
-		newAgent := newMap["agents"].([]any)[0].(yamlMap)
+		oldAgent := oldMap["agents"].([]any)[0].(YamlMap)
+		newAgent := newMap["agents"].([]any)[0].(YamlMap)
 		patch := diffMap(oldAgent, newAgent)
 		for _, p := range paths {
 			setOverlayPath(patch, newAgent, p)
@@ -314,7 +314,7 @@ func (c *Catalog) saveChanged(noun, name string, before, after any, paths []stri
 		if agents, ok := existing["agents"].([]any); ok {
 			found := false
 			for i, item := range agents {
-				m, ok := item.(yamlMap)
+				m, ok := item.(YamlMap)
 				if ok && m["name"] == name {
 					agents[i] = mergeMap(m, patch)
 					found = true
@@ -341,22 +341,41 @@ func (c *Catalog) saveChanged(noun, name string, before, after any, paths []stri
 		return err
 	}
 	// Validate the merged document against the typed parser before writing.
-	merged, err := mergeOverlay(lower, data, noun)
+	merged, err := MergeOverlay(lower, data, noun)
 	if err != nil {
 		return err
 	}
-	if spec, ok := kindByDir(noun); ok && spec.Record != nil {
-		recs, err := spec.Record.parse(name, merged)
+	if record := c.record(noun); record != nil {
+		recs, err := record.parse(name, merged)
 		if err != nil {
 			return err
 		}
-		if spec.Record.check != nil {
+		if record.check != nil {
 			for _, rec := range recs {
-				if err := spec.Record.check(c, rec); err != nil {
+				if err := record.check(c, rec); err != nil {
 					return err
 				}
 			}
 		}
 	}
-	return writeEntry(c.nounDir(noun), fileName, data)
+	return WriteEntry(c.NounDir(noun), fileName, data)
+}
+
+func (c *Catalog) record(noun string) *RecordSpec {
+	if record := c.cfg.hooks.Record; record != nil {
+		return record(noun)
+	}
+	return coreRecords[noun]
+}
+
+// Initialize after the catalog methods referenced by these specs are defined.
+var coreRecords map[string]*RecordSpec
+
+func init() {
+	coreRecords = map[string]*RecordSpec{
+		dirTools:    ToolRecord(),
+		dirModels:   ModelRecord(ParseModel, nil),
+		dirAgents:   AgentRecord(nil, nil, nil),
+		dirCommands: CommandRecord(),
+	}
 }

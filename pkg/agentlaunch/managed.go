@@ -27,7 +27,7 @@ func resolveManaged(l *Launch, tool fleet.Tool) error {
 		l.Tool, l.overridden = p, true
 		return nil
 	}
-	bt, err := tool.BinmgrTool()
+	bt, err := fleet.BinmgrTool(tool)
 	if err != nil {
 		return fmt.Errorf("agent launch: %w", err)
 	}

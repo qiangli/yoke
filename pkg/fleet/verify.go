@@ -6,27 +6,10 @@ import (
 	"runtime"
 	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/qiangli/yoke/pkg/spacetime"
 )
-
-// Check is one entry's verdict at this host's coordinate.
-type Check struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	OK   bool   `json:"ok"`
-	// Skipped marks an entry that was never a candidate — a harness we
-	// recognize but do not drive, say. Not usable and not a failure: a
-	// healthy host must not report an error for a tool it never intended
-	// to launch.
-	Skipped bool   `json:"skipped,omitempty"`
-	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"` // version, target id, launch argv
-	// Warn carries something true but not disqualifying — an entry that
-	// works yet is missing something a caller may be counting on. It never
-	// affects OK: a warning that failed the check would just get silenced.
-	Warn string `json:"warn,omitempty"`
-}
 
 // Probes builds the probe set fleet checks read. It is the same engine
 // pkg/skills gates applicability on, so a tool that a skill's `has=codex`
@@ -261,3 +244,5 @@ func (c *Catalog) VerifyAgent(name string, ps *spacetime.ProbeSet) Check {
 	chk.Detail = strings.Join(tool.Argv(model.TargetFor(tool.Name), PromptToken), " ")
 	return chk
 }
+
+type Check = corefleet.Check

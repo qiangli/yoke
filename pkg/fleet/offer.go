@@ -10,6 +10,7 @@ import (
 	"github.com/qiangli/bash/interp"
 	"github.com/qiangli/coreutils/tool"
 	"github.com/qiangli/yoke/pkg/atlas"
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 const (
@@ -50,7 +51,7 @@ func (c *Catalog) InternalOfferName(name string) error {
 }
 
 // ArgumentSchema projects the record through the same schema used by direct MCP tools.
-func (s CommandSchema) ArgumentSchema() tool.ArgSchema {
+func ArgumentSchema(s CommandSchema) tool.ArgSchema {
 	var out tool.ArgSchema
 	for _, p := range s.Positionals {
 		p.Default = normalizeOfferDefault(p.Type, p.Default)
@@ -65,7 +66,7 @@ func (s CommandSchema) ArgumentSchema() tool.ArgSchema {
 
 func normalizeOfferDefault(typ, text string) string {
 	if text != "" {
-		if v, err := canonicalArgValue(typ, text); err == nil {
+		if v, err := corefleet.CanonicalArgValue(typ, text); err == nil {
 			return v
 		}
 	}
@@ -133,13 +134,13 @@ func (c *Catalog) SetRegisteredOffers(names []string) error {
 			}
 		}
 	}
-	return c.saveChanged(dirTools, t.Name, t, t, []string{"commands"})
+	return c.SaveChanged(dirTools, t.Name, t, t, []string{"commands"})
 }
 
 // OfferArgv renders a JSON argument object as literal CLI operands. The shell
 // binds the record again at dispatch. Use explicit boolean values and terminate
 // the flag list before positionals, including operands that look like flags.
-func (s CommandSchema) OfferArgv(raw string) ([]string, error) {
+func OfferArgv(s CommandSchema, raw string) ([]string, error) {
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
 	var input map[string]any
@@ -149,7 +150,7 @@ func (s CommandSchema) OfferArgv(raw string) ([]string, error) {
 	if err := dec.Decode(new(any)); err != io.EOF {
 		return nil, fmt.Errorf("unexpected data after arguments")
 	}
-	schema := s.ArgumentSchema()
+	schema := ArgumentSchema(s)
 	// Each flag is encoded explicitly (including false). Let the shared binder
 	// normalize the JSON scalar before adding its CLI spelling.
 	flags := schema.Flags
@@ -186,4 +187,4 @@ func (s CommandSchema) OfferArgv(raw string) ([]string, error) {
 // IsOffers reports whether t is the hidden tool that runs offered registered
 // commands on the door. It keeps that one mechanism check in the fleet
 // package, so the gateway carries no tool-name branch.
-func (t Tool) IsOffers() bool { return t.Name == OffersTool }
+func IsOffers(t Tool) bool { return t.Name == OffersTool }

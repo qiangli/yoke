@@ -171,12 +171,12 @@ var matchRules = []string{"name", "member", "path"}
 func (c *Catalog) Resources() ([]Resource, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Resource]{
-		Sources: c.sources(dirResources),
+		Sources: c.Sources(dirResources),
 		Parse: func(n string, b []byte, s assetring.Source) Resource {
 			errs = append(errs, sourceWarnings(s)...)
 			r, err := ParseResource(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return Resource{Name: n, Ring: s.Ring()}
 			}
 			return r
@@ -213,13 +213,13 @@ func (c *Catalog) SaveResource(r Resource) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirResources), r.Name, data)
+	return writeEntry(c.NounDir(dirResources), r.Name, data)
 }
 
 // RemoveResource deletes a resource from the local store. It drops only the
 // record: the underlying thing is never touched.
 func (c *Catalog) RemoveResource(name string) error {
-	return removeEntry(c.nounDir(dirResources), dirResources, name)
+	return removeEntry(c.NounDir(dirResources), dirResources, name)
 }
 
 // ResourceKinds returns every registered resourcekind, name-sorted, across
@@ -228,12 +228,12 @@ func (c *Catalog) RemoveResource(name string) error {
 func (c *Catalog) ResourceKinds() ([]ResourceKind, []error) {
 	var errs []error
 	cat := &assetring.Catalog[ResourceKind]{
-		Sources: c.sources(dirResourceKinds),
+		Sources: c.Sources(dirResourceKinds),
 		Parse: func(n string, b []byte, s assetring.Source) ResourceKind {
 			errs = append(errs, sourceWarnings(s)...)
 			r, err := ParseResourceKind(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return ResourceKind{Name: n, Ring: s.Ring()}
 			}
 			return r
@@ -272,10 +272,10 @@ func (c *Catalog) SaveResourceKind(r ResourceKind) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirResourceKinds), r.Name, data)
+	return writeEntry(c.NounDir(dirResourceKinds), r.Name, data)
 }
 
 // RemoveResourceKind deletes a resourcekind from the local store.
 func (c *Catalog) RemoveResourceKind(name string) error {
-	return removeEntry(c.nounDir(dirResourceKinds), dirResourceKinds, name)
+	return removeEntry(c.NounDir(dirResourceKinds), dirResourceKinds, name)
 }

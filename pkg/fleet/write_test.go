@@ -185,16 +185,16 @@ func TestClaimNameRejectsACollision(t *testing.T) {
 	}
 
 	// Re-aliasing the SAME agent is fine.
-	if err := c.claimName(KindAgent, "alpha", []string{"ace", "one"}, false); err != nil {
+	if err := c.ClaimName(KindAgent, "alpha", []string{"ace", "one"}, false); err != nil {
 		t.Fatalf("re-aliasing an entry to itself must be allowed: %v", err)
 	}
 	// A different agent taking "ace" is not.
-	err := c.claimName(KindAgent, "beta", []string{"ace"}, false)
+	err := c.ClaimName(KindAgent, "beta", []string{"ace"}, false)
 	if err == nil || !strings.Contains(err.Error(), "alpha") {
 		t.Fatalf("err = %v, want it to name the existing holder", err)
 	}
 	// --force takes it anyway.
-	if err := c.claimName(KindAgent, "beta", []string{"ace"}, true); err != nil {
+	if err := c.ClaimName(KindAgent, "beta", []string{"ace"}, true); err != nil {
 		t.Fatalf("--force must override: %v", err)
 	}
 }
@@ -206,7 +206,7 @@ func TestClaimNameRejectsCanonicalCollision(t *testing.T) {
 	if err := c.SaveAgent(Agent{Name: "alpha", Tool: "claude", Model: "opus"}); err != nil {
 		t.Fatal(err)
 	}
-	err := c.claimName(KindAgent, "beta", []string{"alpha"}, false)
+	err := c.ClaimName(KindAgent, "beta", []string{"alpha"}, false)
 	if err == nil {
 		t.Fatal("aliasing beta to the existing name alpha must be rejected")
 	}

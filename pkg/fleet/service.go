@@ -267,7 +267,7 @@ func (s Service) Validate() error {
 			return bad("capability/owner belong to provider internal")
 		}
 		if s.Download != nil {
-			if err := s.Download.validate(s.Name); err != nil {
+			if err := s.Download.Validate(s.Name); err != nil {
 				return err
 			}
 		}
@@ -458,12 +458,12 @@ func (s Service) resolve(key, sub string, download func(string) (string, bool)) 
 func (c *Catalog) Services() ([]Service, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Service]{
-		Sources: c.sources(dirServices),
+		Sources: c.Sources(dirServices),
 		Parse: func(n string, b []byte, src assetring.Source) Service {
 			errs = append(errs, sourceWarnings(src)...)
 			s, err := ParseService(n, b, src)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, parseErr{Name: n, Err: err})
 				return Service{Name: n, Kind: KindService, Ring: src.Ring()}
 			}
 			return s
@@ -502,7 +502,7 @@ func (c *Catalog) SetServiceEnabled(ctx context.Context, name string, enabled bo
 	if err := c.checkService(after); err != nil {
 		return err
 	}
-	return c.saveChanged(dirServices, before.Name, before, after, []string{"enabled"})
+	return c.SaveChanged(dirServices, before.Name, before, after, []string{"enabled"})
 }
 
 // Service resolves a unit by name.
@@ -592,7 +592,7 @@ func (c *Catalog) SaveService(s Service) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirServices), s.Name, data)
+	return writeEntry(c.NounDir(dirServices), s.Name, data)
 }
 
 // MaterializeService copies a unit into the local store if needed and
@@ -607,13 +607,13 @@ func (c *Catalog) MaterializeService(name string) (string, error) {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirServices), s.Name)
+	return entryPath(c.NounDir(dirServices), s.Name)
 }
 
 // RemoveService deletes a unit from the local store. A built-in's local
 // override goes; the seed shows through again.
 func (c *Catalog) RemoveService(name string) error {
-	return removeEntry(c.nounDir(dirServices), dirServices, name)
+	return removeEntry(c.NounDir(dirServices), dirServices, name)
 }
 
 func containsStr(xs []string, s string) bool {

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 // Usage-signal kinds — what a matched vendor message MEANS for the seat.
@@ -39,29 +41,6 @@ const (
 // usageSignalWindows is the window vocabulary: the plan windows that name a
 // PERIOD (never "concurrent", which is an instantaneous ceiling) plus "".
 var usageSignalWindows = []string{"", PlanWindow5h, PlanWindowDay, PlanWindowWeek, PlanWindowMonth}
-
-// UsageSignal is one deterministic vendor-message matcher, as data. The
-// vendor's own words about a quota — the error excerpt a CLI prints, or a
-// rate-limit response header — are matched by a Go regexp and parsed into a
-// ParsedSignal. Rod not fish: vendor message knowledge lives in YAML records,
-// never in Go branching.
-type UsageSignal struct {
-	ID     string `yaml:"id" json:"id" doc:"unique signal id on this record"`
-	Match  string `yaml:"match" json:"match" doc:"Go regexp matched against the excerpt (or the header value when header is set); named capture groups feed reset/used_percent"`
-	Header string `yaml:"header,omitempty" json:"header,omitempty" doc:"header name read instead of the excerpt, e.g. anthropic-ratelimit-unified-reset (case-insensitive)"`
-	Kind   string `yaml:"kind" json:"kind" doc:"exhausted, rate-limited, or warning"`
-	Window string `yaml:"window,omitempty" json:"window,omitempty" doc:"quota window the signal reports: 5h, day, week, month, or empty"`
-
-	// UsedPercent is a capture-group name of Match (its captured text is the
-	// number) or a literal percentage. Percent, not a fraction.
-	UsedPercent string `yaml:"used_percent,omitempty" json:"used_percent,omitempty" doc:"capture group name or literal used percentage"`
-
-	// Reset is a capture-group name of Match holding the vendor's reset
-	// spelling, parsed per ResetLayout. ResetLayout is one of epoch, rfc3339,
-	// relative, clock — or a Go reference-time layout applied in local time.
-	Reset       string `yaml:"reset,omitempty" json:"reset,omitempty" doc:"capture group name holding the reset instant or delay"`
-	ResetLayout string `yaml:"reset_layout,omitempty" json:"reset_layout,omitempty" doc:"epoch, rfc3339, relative, clock, or a Go time layout"`
-}
 
 // ParsedSignal is what a matched UsageSignal yields. Small and exported on
 // purpose: the observation journal (pkg/llmbudget) records these without fleet
@@ -414,4 +393,13 @@ func validateUsageSignals(rec string, signals []UsageSignal) error {
 		}
 	}
 	return nil
+}
+
+type UsageSignal = corefleet.UsageSignal
+
+// ValidateUsageSignals checks the tool's usage-signal declarations (regex
+// compiles, groups named, vocabulary honored). Called at load like
+// ValidateCommands: a bad signal is reported, never hidden.
+func ValidateToolUsageSignals(t Tool) error {
+	return validateUsageSignals(fmt.Sprintf("fleet: tool %q", t.Name), t.UsageSignals)
 }

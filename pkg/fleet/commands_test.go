@@ -115,14 +115,14 @@ func TestValidateCommandRefusals(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := tc.rec
-		rec.applyDefaults()
+		rec.ApplyDefaults()
 		err := rec.Validate(reservedFixture)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want containing %q", tc.name, err, tc.want)
 		}
 	}
 	ok := Command{Name: "gl", Script: "git log", Effects: []string{"read"}}
-	ok.applyDefaults()
+	ok.ApplyDefaults()
 	if err := ok.Validate(reservedFixture); err != nil {
 		t.Errorf("valid script refused: %v", err)
 	}
@@ -168,11 +168,11 @@ accepts:
 	ps.SetStatic("os", "darwin")
 	ps.SetStatic("arch", "arm64")
 	ps.SetStatic("tool.fixture-tool", "present")
-	if verdict := rec.Applicability(ps); !verdict.Applicable {
+	if verdict := CommandApplicability(rec, ps); !verdict.Applicable {
 		t.Fatalf("applicability = %+v", verdict)
 	}
 	ps.SetStatic("arch", "amd64")
-	if verdict := rec.Applicability(ps); verdict.Applicable || !strings.Contains(verdict.Failing, "arch=arm64") {
+	if verdict := CommandApplicability(rec, ps); verdict.Applicable || !strings.Contains(verdict.Failing, "arch=arm64") {
 		t.Fatalf("wrong-arch applicability = %+v", verdict)
 	}
 }
@@ -271,7 +271,7 @@ func TestCommandGoAndTypeUseShippedNamePolicy(t *testing.T) {
 			if alias {
 				rec.Name, rec.Aliases = "safe", []string{word}
 			}
-			rec.applyDefaults()
+			rec.ApplyDefaults()
 			if err := rec.Validate(nil); err != nil {
 				t.Errorf("%s (alias %v) must not be a language-keyword ban: %v", word, alias, err)
 			}
@@ -288,7 +288,7 @@ func TestCommandGoAndTypeUseShippedNamePolicy(t *testing.T) {
 func TestCommandEnsureRefusesWithoutPlatformDigest(t *testing.T) {
 	t.Setenv("BASHY_BIN_CACHE", t.TempDir())
 	rec := Command{Name: "w", Download: &CommandDownload{URL: "http://127.0.0.1:1/{version}", Version: "v1", SHA256: map[string]string{"plan9/mips": strings.Repeat("c", 64)}}}
-	if _, err := rec.Ensure(context.Background()); err == nil || !strings.Contains(err.Error(), "no sha256 for") {
+	if _, err := EnsureCommand(context.Background(), rec); err == nil || !strings.Contains(err.Error(), "no sha256 for") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -465,7 +465,7 @@ func TestCommandAcquireVerifyRetainLoop(t *testing.T) {
 	if !ok {
 		t.Fatal("Command() lost the verified record")
 	}
-	if v := got.Applicability(Probes(nil)); !v.Applicable {
+	if v := CommandApplicability(got, Probes(nil)); !v.Applicable {
 		t.Fatalf("Applicability = %+v", v)
 	}
 

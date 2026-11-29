@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,28 +64,14 @@ const (
 	SeatSeasons = 2
 )
 
-// DutyRating is one duty's Glicko-2 rating: r ± RD over Events rated events.
-type DutyRating struct {
-	R      float64 `yaml:"r" json:"r" doc:"Glicko-2 rating"`
-	RD     float64 `yaml:"rd" json:"rd" doc:"Glicko-2 rating deviation"`
-	Events int     `yaml:"events,omitempty" json:"events,omitempty" doc:"rated events in this duty"`
-}
-
 // Conservative is the lower bound r − 2·RD that every gate compares.
-func (d DutyRating) Conservative() float64 { return d.R - 2*d.RD }
+func ConservativeRating(d DutyRating) float64 { return d.R - 2*d.RD }
 
 // Established reports whether enough events back the rating for a gate to read it.
-func (d DutyRating) Established() bool { return d.Events >= EstablishedEvents }
-
-// DutyRatings are an agent's three duty ratings. An absent duty is unrated.
-type DutyRatings struct {
-	Code   *DutyRating `yaml:"code,omitempty" json:"code,omitempty" doc:"coding duty rating"`
-	Manage *DutyRating `yaml:"manage,omitempty" json:"manage,omitempty" doc:"sprint-management duty rating"`
-	Judge  *DutyRating `yaml:"judge,omitempty" json:"judge,omitempty" doc:"judging duty rating"`
-}
+func EstablishedRating(d DutyRating) bool { return d.Events >= EstablishedEvents }
 
 // Duty returns the named duty's rating, or nil when unrated.
-func (r *DutyRatings) Duty(name string) *DutyRating {
+func LookupDutyRating(r *DutyRatings, name string) *DutyRating {
 	if r == nil {
 		return nil
 	}
@@ -97,24 +84,6 @@ func (r *DutyRatings) Duty(name string) *DutyRating {
 		return r.Judge
 	}
 	return nil
-}
-
-// Certificate records a passed certification suite. It is bound to the model
-// it was earned on: a different model or model version voids it.
-type Certificate struct {
-	Name    string `yaml:"name" json:"name" doc:"certificate name (l1, l2, l3, steer, manager, review, judge, l5)"`
-	Season  int    `yaml:"season" json:"season" doc:"season the certificate was earned"`
-	Model   string `yaml:"model" json:"model" doc:"canonical model the certificate was earned on"`
-	Version string `yaml:"version,omitempty" json:"version,omitempty" doc:"model version the certificate was earned on"`
-}
-
-// Seat is an agent-level peg: an operator seating or a provisional seat. It
-// seeds the ladder, never overrides it — it expires after SeatSeasons unless
-// the derived band confirms it.
-type Seat struct {
-	Band   int    `yaml:"band" json:"band" doc:"seated band"`
-	Source string `yaml:"source" json:"source" doc:"seat kind: operator or provisional"`
-	Season int    `yaml:"season,omitempty" json:"season,omitempty" doc:"season the seat was granted"`
 }
 
 // Ladder is the fleet-wide data the gates compare against. It lives in
@@ -543,3 +512,11 @@ func (c *Catalog) Standings(l Ladder) (map[string]Standing, []error) {
 	}
 	return out, errs
 }
+
+type DutyRating = corefleet.DutyRating
+
+type DutyRatings = corefleet.DutyRatings
+
+type Certificate = corefleet.Certificate
+
+type Seat = corefleet.Seat

@@ -7,21 +7,13 @@ import (
 	"strconv"
 	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/spacetime"
 )
 
-// CommandMatch is one generic input-support declaration. Path is an RFC 6901
-// JSON pointer and Pattern is an RE2 expression matched against the pointed-to
-// scalar. The vocabulary is deliberately open: websites, media types and
-// future provider domains remain record data rather than core enums.
-type CommandMatch struct {
-	Path    string `yaml:"path" json:"path" doc:"RFC 6901 JSON pointer into the provider request"`
-	Pattern string `yaml:"pattern" json:"pattern" doc:"RE2 expression the pointed-to scalar must match"`
-}
-
 var providerRoleRE = regexp.MustCompile(`^[a-z][a-z0-9._-]*$`)
 
-func (c Command) validateApplicability() error {
+func validateApplicability(c Command) error {
 	if c.Route != "" && c.Route != "oss" && c.Route != "vendor" && c.Route != "browser" && c.Route != "api" {
 		return fmt.Errorf("route %q is not one of oss|vendor|browser|api", c.Route)
 	}
@@ -61,7 +53,7 @@ func (c Command) validateApplicability() error {
 }
 
 // ProvidesRole reports whether the command declares an open provider role.
-func (c Command) ProvidesRole(role string) bool {
+func ProvidesRole(c Command, role string) bool {
 	for _, provided := range c.Provides {
 		if provided == role {
 			return true
@@ -73,7 +65,7 @@ func (c Command) ProvidesRole(role string) bool {
 // Applicability evaluates the command's existing OS declaration and its
 // skill-compatible requires expression at one host coordinate. It returns an
 // actionable first failure, matching the skills catalog's verdict shape.
-func (c Command) Applicability(ps *spacetime.ProbeSet) spacetime.Verdict {
+func CommandApplicability(c Command, ps *spacetime.ProbeSet) spacetime.Verdict {
 	if ps == nil {
 		ps = spacetime.DefaultProbes(spacetime.NopCache())
 	}
@@ -103,7 +95,7 @@ func (c Command) Applicability(ps *spacetime.ProbeSet) spacetime.Verdict {
 // AcceptsJSON reports whether every declared matcher accepts request. The
 // reason names the declaration that failed so selectors can explain why an
 // otherwise relevant provider was skipped.
-func (c Command) AcceptsJSON(request any) (bool, string) {
+func AcceptsJSON(c Command, request any) (bool, string) {
 	for _, match := range c.Accepts {
 		value, ok := jsonPointer(request, match.Path)
 		if !ok {
@@ -192,3 +184,7 @@ func absentValue(value string) string {
 	}
 	return value
 }
+
+type CommandMatch = corefleet.CommandMatch
+
+func init() { corefleet.RegisterCommandApplicability(validateApplicability) }

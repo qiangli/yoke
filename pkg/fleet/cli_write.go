@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 
 	"github.com/qiangli/yoke/pkg/room"
 )
@@ -70,49 +68,6 @@ func alsoKnownAs(canonical, name string) string {
 		return ""
 	}
 	return " (" + canonical + ")"
-}
-
-func changedOverlayPaths(cmd *cobra.Command, paths pathFlags, flags map[string]string) []string {
-	var out []string
-	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if path := flags[f.Name]; path != "" {
-			out = append(out, path)
-		}
-	})
-	for _, s := range paths.set {
-		if p, _, ok := strings.Cut(s, "="); ok {
-			out = append(out, p)
-		}
-	}
-	out = append(out, paths.unset...)
-	return out
-}
-
-type pathFlags struct {
-	set   []string
-	unset []string
-}
-
-func (f *pathFlags) bind(c *cobra.Command) {
-	c.Flags().StringArrayVar(&f.set, "set", nil, "set a dotted path as <path>=<value> (repeatable)")
-	c.Flags().StringArrayVar(&f.unset, "unset", nil, "clear a dotted path (repeatable)")
-}
-
-func applyPathFlags(cmd *cobra.Command, noun string, record any, flags pathFlags) error {
-	if err := editPaths(noun, record, flags.set, flags.unset); err != nil {
-		return reportPathError(cmd, noun, err)
-	}
-	return nil
-}
-
-func reportPathError(cmd *cobra.Command, noun string, err error) error {
-	var unknown *unknownPathError
-	if errors.As(err, &unknown) {
-		if writeErr := writeSchema(cmd.ErrOrStderr(), noun, false); writeErr != nil {
-			return writeErr
-		}
-	}
-	return err
 }
 
 // --- rm / edit / verify --------------------------------------------------
@@ -342,29 +297,6 @@ func allNames(c *Catalog, noun string) []string {
 }
 
 // --- helpers -------------------------------------------------------------
-
-func baseName(path string) string {
-	if path == "-" {
-		return ""
-	}
-	s := path
-	if i := strings.LastIndexAny(s, `/\`); i >= 0 {
-		s = s[i+1:]
-	}
-	for _, e := range []string{ext, ".yml"} {
-		s = strings.TrimSuffix(s, e)
-	}
-	return s
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
 
 // newSync builds the `sync` verb: pull one noun's org catalog into the
 // overlay ring.

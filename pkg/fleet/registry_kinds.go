@@ -28,14 +28,10 @@ func RegistryNouns() []RegistryNoun {
 	for _, spec := range specs {
 		n := RegistryNoun{Name: spec.Name, Lookup: spec.Lookup}
 		switch {
-		case spec.Record != nil && spec.Record.aliases != nil:
+		case spec.Record != nil && spec.Record.HasAliases():
 			rec := spec.Record
 			n.Aliases = func(c *Catalog, canonical string) []string {
-				r, ok := rec.get(c, canonical)
-				if !ok {
-					return nil
-				}
-				return append([]string(nil), *rec.aliases(r)...)
+				return rec.AliasesFor(c.Catalog, canonical)
 			}
 		case testAliases[spec.Name] != nil:
 			n.Aliases = testAliases[spec.Name]

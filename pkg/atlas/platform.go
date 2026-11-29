@@ -3,27 +3,19 @@
 
 package atlas
 
-import "fmt"
+import (
+	"fmt"
 
-// Platform vocabulary: the three operating systems bashy ships for. A
-// command's OS list says where it is SUPPORTED; its Partial list names the
-// supported OSes where it runs with a documented gap (a flag or mode that
-// errors "not supported on windows"). Portable = full support on all three.
-//
-// Curated, never inferred — every cmds/ package compiles on every GOOS, so
-// build tags prove nothing; the truth is in the *_other.go / *_windows.go
-// stubs, and each entry below cites the stub it was read from. Windows is
-// the OS where the lists must be believed rather than checked from a mac
-// (dhnt docs/windows-crossplatform-uniformity.md), so a change here wants a
-// run on a real Windows host, not a green cross-compile.
-const (
-	OSWindows = "windows"
-	OSDarwin  = "darwin"
-	OSLinux   = "linux"
+	coreatlas "github.com/qiangli/yoke/pkg/core/atlas"
 )
 
-// OSes returns the platform vocabulary, sorted.
-func OSes() []string { return []string{OSDarwin, OSLinux, OSWindows} }
+const (
+	OSWindows = coreatlas.OSWindows
+	OSDarwin  = coreatlas.OSDarwin
+	OSLinux   = coreatlas.OSLinux
+)
+
+func OSes() []string { return coreatlas.OSes() }
 
 var allOS = []string{OSDarwin, OSLinux, OSWindows}
 

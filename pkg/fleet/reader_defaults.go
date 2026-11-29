@@ -102,7 +102,3 @@ func (a AppliedDefaults) Explain() []string {
 	}
 	return lines
 }
-
-// IsZero lets encoding/json's omitzero drop an undeclared prefs block, which
-// omitempty cannot do for a struct with a custom MarshalJSON.
-func (p ReaderPrefs) IsZero() bool { return p.IsEmpty() }

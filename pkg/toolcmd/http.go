@@ -262,7 +262,7 @@ func BindHTTPArgs(decl []fleet.ToolCommandHTTPArg, argv []string) (map[string]an
 			}
 			v = a.Default
 		}
-		p, err := a.Project(v)
+		p, err := fleet.ProjectHTTPArg(a, v)
 		if err != nil {
 			return nil, fmt.Errorf("argument %s: %w", a.Name, err)
 		}

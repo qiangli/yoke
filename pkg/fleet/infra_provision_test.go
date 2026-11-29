@@ -97,10 +97,10 @@ declarative:
     list: {method: GET, path: /api/machines, result: machines}
 `, providerAPI.URL)
 	cat := New(WithoutCloudOverlay())
-	if err := os.MkdirAll(cat.nounDir(dirInfra), 0o755); err != nil {
+	if err := os.MkdirAll(cat.NounDir(dirInfra), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cat.nounDir(dirInfra), "myprov.yaml"), []byte(doc), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(cat.NounDir(dirInfra), "myprov.yaml"), []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

@@ -152,7 +152,7 @@ var packages = map[string]Package{
 	"stats":      cmdPkg("stats"),
 	"chat":       cmdPkg("chat"),
 	"codegraph":  cmdPkg("graph"),
-	"core":       libPkg("commands", "the bashy core (Sprint 749): the core verb list and the shell builtin table that src.ClassOf reads, in a nested module that depends only on the Bash# module graph"),
+	"core":       libPkg("commands", "the bashy core (Sprint 749): the core verb and shell builtin tables, ring catalog, and reference grammar in a nested module bounded by the Bash# dependency graph"),
 	"dag":        cmdPkg("dag"),
 	"dagrun":     libPkg("dag", "the one bashy run manifest (a dag.md) generated from command + args + context, its pure cluster rendering, workspace context and durable session record/replay log behind the cluster-userland verbs; no verb of its own until those land"),
 	"gomod":      cmdPkg("mod"),
@@ -169,7 +169,7 @@ var packages = map[string]Package{
 	"lens": cmdPkg("lens"),
 	"ref": libPkg("define", "the ONE grammar for naming anything bashy can address — `<kind>:<id>`, "+
 		"`urn:dhnt:<kind>:<id>`, the closed 15-kind vocabulary, the node every store's resolver returns. "+
-		"Stdlib-only leaf by test, because pkg/kb already reaches fleet/bus/principal and the shared type "+
+		"Forwarded to the stdlib-only core/ref package, because pkg/kb already reaches fleet/bus/principal and the shared type "+
 		"had to sit below all of them. Its verb is `define <ref>` (pkg/lexicon reads the registry the "+
 		"shell fills); kb's prose parser consumes the vocabulary. Sprint 168, docs/uniform-ref-addressing.md."),
 	"recall": libPkg("kb", "the cross-ring read surface — 'what is known about X' across kb pages AND craft "+
@@ -339,10 +339,18 @@ var packages = map[string]Package{
 		"deletion, not a capability awaiting a verb."),
 
 	// --- support: plumbing with nothing to place on the spine ---------------
+
+	// Packages in the nested core module.
+	"core/assetring":  supPkg("ordered asset ring primitives"),
+	"core/atlas":      supPkg("command record vocabulary shared by fleet and atlas"),
+	"core/fleet":      libPkg("commands", "local and shared fleet record lookup and CRUD"),
+	"core/ref":        supPkg("uniform references and locators"),
+	"core/registered": libPkg("commands", "registered command resolution and interpreter dispatch"),
+
 	"agentctl":    supPkg("control contract for driving a third-party agent CLI"),
 	"agentlaunch": supPkg("launch-line rendering for agent CLIs"),
 	"agentpty":    supPkg("runs an agent CLI attached to a pty"),
-	"assetring":   supPkg("ring catalog shared by the declarative externals"),
+	"assetring":   supPkg("compatibility import path for the core/assetring catalog shared by the declarative externals"),
 	"autofix":     supPkg("adapts a plausible-but-wrong command into one that runs here"),
 	"autoretry":   supPkg("transient-failure recognition and retry policy"),
 	"binmgr":      supPkg("download → verify → cache → supervise, under every managed external"),

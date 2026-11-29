@@ -34,7 +34,7 @@ func splitAssignment(t reflect.Type, s string) (string, string, error) {
 	return "", "", fmt.Errorf("fleet: --set needs <dotted.path>=<value>, got %q", s)
 }
 
-func editPaths(noun string, record any, sets, unsets []string) error {
+func EditPaths(noun string, record any, sets, unsets []string) error {
 	data, err := Marshal(record)
 	if err != nil {
 		return err
@@ -43,7 +43,7 @@ func editPaths(noun string, record any, sets, unsets []string) error {
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	rootType := nounType(noun)
+	rootType := reflect.TypeOf(record)
 	for _, assignment := range sets {
 		path, value, err := splitAssignment(rootType, assignment)
 		if err != nil {
@@ -81,7 +81,7 @@ func parsePath(t reflect.Type, path string) ([]string, bool) {
 	if path == "" {
 		return nil, false
 	}
-	t = indirectType(t)
+	t = IndirectType(t)
 	switch t.Kind() {
 	case reflect.Struct:
 		head, tail, hasTail := strings.Cut(path, ".")
@@ -98,7 +98,7 @@ func parsePath(t reflect.Type, path string) ([]string, bool) {
 		if t.Key().Kind() != reflect.String {
 			return nil, false
 		}
-		elem := indirectType(t.Elem())
+		elem := IndirectType(t.Elem())
 		if elem.Kind() != reflect.Struct && elem.Kind() != reflect.Map && elem.Kind() != reflect.Slice {
 			return []string{path}, true
 		}
@@ -133,7 +133,7 @@ func pathType(t reflect.Type, parts []string) (reflect.Type, bool) {
 	if len(parts) == 0 {
 		return t, true
 	}
-	t = indirectType(t)
+	t = IndirectType(t)
 	switch t.Kind() {
 	case reflect.Struct:
 		f, ok := structField(t, parts[0])
@@ -159,7 +159,7 @@ func pathType(t reflect.Type, parts []string) (reflect.Type, bool) {
 func structField(t reflect.Type, name string) (reflect.StructField, bool) {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if yamlName(f) == name && name != "-" {
+		if YamlName(f) == name && name != "-" {
 			return f, true
 		}
 	}
@@ -175,7 +175,7 @@ func listSegment(s string) bool {
 }
 
 func valueForType(value string, t reflect.Type) (*yaml.Node, error) {
-	t = indirectType(t)
+	t = IndirectType(t)
 	var parsed any
 	switch t.Kind() {
 	case reflect.String:
@@ -206,7 +206,7 @@ func valueForType(value string, t reflect.Type) (*yaml.Node, error) {
 		parsed = v
 	default:
 		if err := yaml.Unmarshal([]byte(value), &parsed); err != nil {
-			return nil, fmt.Errorf("want %s: %w", schemaType(t), err)
+			return nil, fmt.Errorf("want %s: %w", SchemaType(t), err)
 		}
 	}
 	var n yaml.Node
@@ -245,7 +245,7 @@ func setNode(node *yaml.Node, t reflect.Type, parts []string, value *yaml.Node) 
 		*node = *value
 		return nil
 	}
-	t = indirectType(t)
+	t = IndirectType(t)
 	switch t.Kind() {
 	case reflect.Struct:
 		f, _ := structField(t, parts[0])
@@ -269,7 +269,7 @@ func setNode(node *yaml.Node, t reflect.Type, parts []string, value *yaml.Node) 
 		}
 		return setNode(child, t.Elem(), parts[1:], value)
 	default:
-		return fmt.Errorf("cannot descend through %s", schemaType(t))
+		return fmt.Errorf("cannot descend through %s", SchemaType(t))
 	}
 }
 
@@ -277,7 +277,7 @@ func unsetNode(node *yaml.Node, t reflect.Type, parts []string) error {
 	if len(parts) == 0 {
 		return nil
 	}
-	t = indirectType(t)
+	t = IndirectType(t)
 	if len(parts) == 1 {
 		switch t.Kind() {
 		case reflect.Struct, reflect.Map:
@@ -344,7 +344,7 @@ func removeMapping(node *yaml.Node, key string) {
 }
 
 func newContainer(t reflect.Type) *yaml.Node {
-	t = indirectType(t)
+	t = IndirectType(t)
 	switch t.Kind() {
 	case reflect.Struct, reflect.Map:
 		return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
@@ -416,14 +416,14 @@ func removeSequence(node *yaml.Node, elem reflect.Type, segment string) error {
 }
 
 func identityField(t reflect.Type) string {
-	if name, ok := namedIdentityField(t); ok {
+	if name, ok := NamedIdentityField(t); ok {
 		return name
 	}
 	return "name"
 }
 
-func namedIdentityField(t reflect.Type) (string, bool) {
-	t = indirectType(t)
+func NamedIdentityField(t reflect.Type) (string, bool) {
+	t = IndirectType(t)
 	for _, name := range []string{"name", "version", "host"} {
 		if _, ok := structField(t, name); ok {
 			return name, true
@@ -433,7 +433,7 @@ func namedIdentityField(t reflect.Type) (string, bool) {
 }
 
 func fieldNode(record any, noun, path string) (*yaml.Node, error) {
-	parts, ok := parsePath(nounType(noun), path)
+	parts, ok := parsePath(reflect.TypeOf(record), path)
 	if !ok {
 		return nil, &unknownPathError{noun: noun, path: path}
 	}
@@ -446,9 +446,9 @@ func fieldNode(record any, noun, path string) (*yaml.Node, error) {
 		return nil, err
 	}
 	node := doc.Content[0]
-	t := nounType(noun)
+	t := reflect.TypeOf(record)
 	for _, part := range parts {
-		t = indirectType(t)
+		t = IndirectType(t)
 		switch t.Kind() {
 		case reflect.Struct:
 			f, _ := structField(t, part)
@@ -504,4 +504,45 @@ func emitField(w io.Writer, record any, noun, path string, asJSON bool) error {
 	}
 	_, err = w.Write(buf.Bytes())
 	return err
+}
+
+func IndirectType(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+func YamlName(f reflect.StructField) string {
+	name := strings.Split(f.Tag.Get("yaml"), ",")[0]
+	if name == "" {
+		name = strings.ToLower(f.Name)
+	}
+	return name
+}
+
+func SchemaType(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Bool:
+		return "bool"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return "int"
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "uint"
+	case reflect.Float32, reflect.Float64:
+		return "float"
+	case reflect.String:
+		return "string"
+	case reflect.Slice:
+		return "[]" + SchemaType(t.Elem())
+	case reflect.Map:
+		return "map[" + SchemaType(t.Key()) + "]" + SchemaType(t.Elem())
+	case reflect.Struct:
+		return "object"
+	default:
+		return t.String()
+	}
 }

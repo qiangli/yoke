@@ -1,5 +1,12 @@
 package fleet
 
+import (
+	"encoding/json"
+	"strings"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
+)
+
 // WHAT THE TURN ACTUALLY DID — read from the stream, not inferred from an exit.
 //
 // This tree already learned the expensive version of this lesson: "all three
@@ -32,36 +39,8 @@ package fleet
 // signal observed and it has not been seen to emit a failing terminal event. A
 // tool with no declared path yields Unverified, which is the honest answer.
 
-import (
-	"encoding/json"
-	"strings"
-)
-
-// EventsOutcome locates the verdict inside a tool's terminal event.
-type EventsOutcome struct {
-	// Path is a dotted path into the terminal event object — "is_error" for
-	// claude, "result.status" for agy. Nesting differs per tool, so the path is
-	// declared rather than assumed.
-	Path string `yaml:"path,omitempty" json:"path,omitempty" doc:"dotted path to the outcome value"`
-	// OK are the values at Path that MEAN success, rendered as strings so one
-	// declaration covers a bool (`false`) and an enum (`SUCCESS`) alike.
-	OK []string `yaml:"ok,omitempty" json:"ok,omitempty" doc:"values that mean success"`
-}
-
-// Verdict is what a terminal event says about the turn.
-type Verdict string
-
-const (
-	// VerdictSucceeded — the tool reported success, in its own words.
-	VerdictSucceeded Verdict = "succeeded"
-	// VerdictUnverified — no success signal was found. NOT failure: the tool
-	// may have failed, or may simply not say. Either way the caller still owes
-	// a gate, which is the same conclusion the evidence invariant reaches.
-	VerdictUnverified Verdict = "unverified"
-)
-
 // Declared reports an outcome rule worth consulting.
-func (o EventsOutcome) Declared() bool { return strings.TrimSpace(o.Path) != "" && len(o.OK) > 0 }
+func OutcomeDeclared(o EventsOutcome) bool { return strings.TrimSpace(o.Path) != "" && len(o.OK) > 0 }
 
 // Read extracts the verdict from a terminal event line.
 //
@@ -70,7 +49,7 @@ func (o EventsOutcome) Declared() bool { return strings.TrimSpace(o.Path) != "" 
 // deliberately no way for this to return "failed": that would require a failure
 // spelling nobody has observed, and inventing one is exactly the unverified
 // claim this function exists to replace.
-func (o EventsOutcome) Read(line []byte) Verdict {
+func ReadEventOutcome(o EventsOutcome, line []byte) Verdict {
 	if !o.Declared() {
 		return VerdictUnverified
 	}
@@ -115,3 +94,12 @@ func lookupPath(v any, parts []string) (string, bool) {
 		return "", false
 	}
 }
+
+type EventsOutcome = corefleet.EventsOutcome
+
+type Verdict = corefleet.Verdict
+
+const (
+	VerdictSucceeded  = corefleet.VerdictSucceeded
+	VerdictUnverified = corefleet.VerdictUnverified
+)

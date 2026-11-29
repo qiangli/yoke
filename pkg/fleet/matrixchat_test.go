@@ -47,7 +47,7 @@ func TestMatrixChatHomeserverPin(t *testing.T) {
 			t.Errorf("%s: url %q is not the bashy-signed release page", k, a.URL)
 		}
 	}
-	if _, err := tl.BinmgrTool(); err != nil {
+	if _, err := BinmgrTool(tl); err != nil {
 		t.Fatal(err)
 	}
 }

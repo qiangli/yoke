@@ -1,12 +1,11 @@
 package fleet
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"time"
+
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 )
 
 // ext is the on-disk extension of every fleet entry. One file per entry,
@@ -29,19 +28,6 @@ const (
 	dirResources     = "resources"
 	dirResourceKinds = "resourcekinds"
 )
-
-// DefaultRoot is the parent of every noun's local store. $BASHY_FLEET_DIR
-// overrides it; each noun may be redirected individually (see NounDir).
-func DefaultRoot() string {
-	if d := os.Getenv("BASHY_FLEET_DIR"); d != "" {
-		return d
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".bashy", "fleet")
-	}
-	return filepath.Join(home, ".config", "bashy")
-}
 
 // NounDir resolves a noun's local store directory.
 //
@@ -111,88 +97,4 @@ func sharedDirs(noun string) []string {
 	return out
 }
 
-// validName rejects anything that would escape the store or collide with
-// the extension. Entry names are identifiers, not paths.
-func validName(name string) error {
-	switch {
-	case name == "":
-		return fmt.Errorf("fleet: empty name")
-	case strings.ContainsAny(name, `/\`):
-		return fmt.Errorf("fleet: name %q must not contain a path separator", name)
-	case strings.HasPrefix(name, "."):
-		return fmt.Errorf("fleet: name %q must not start with a dot", name)
-	case strings.Contains(name, ".."):
-		return fmt.Errorf("fleet: name %q must not contain %q", name, "..")
-	}
-	return nil
-}
-
-// entryPath is where a named entry lives, given its already-resolved
-// directory. Reads and writes share this resolution so they can never
-// disagree about where the local store is.
-func entryPath(dir, name string) (string, error) {
-	if err := validName(name); err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, name+ext), nil
-}
-
-// writeEntry saves an entry's canonical bytes atomically. A temp file in
-// the destination directory is renamed over the target, so a concurrent
-// reader never observes a half-written asset.
-func writeEntry(dir, name string, data []byte) error {
-	path, err := entryPath(dir, name)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+name+".*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName) // no-op once the rename succeeds
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return err
-	}
-	return renameOver(tmpName, path)
-}
-
-// renameOver replaces dst with src. Windows can fail a rename onto an
-// existing file that another process still has open; retry briefly.
-func renameOver(src, dst string) error {
-	err := os.Rename(src, dst)
-	if err == nil || runtime.GOOS != "windows" {
-		return err
-	}
-	for i := 0; i < 5; i++ {
-		time.Sleep(20 * time.Millisecond)
-		if err = os.Rename(src, dst); err == nil {
-			return nil
-		}
-	}
-	return err
-}
-
-// removeEntry deletes an entry from the local store. Removing an entry
-// that only exists in a lower ring is an error, not a silent no-op: the
-// caller asked to delete something the local store does not own.
-func removeEntry(dir, noun, name string) error {
-	path, err := entryPath(dir, name)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("fleet: %s %q is not in the local store (it may come from a lower ring)", noun, name)
-	}
-	return os.Remove(path)
-}
+var DefaultRoot = corefleet.DefaultRoot

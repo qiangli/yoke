@@ -142,7 +142,7 @@ func ParseAdapter(name string, body []byte, src assetring.Source) (Adapter, erro
 
 func (c *Catalog) Adapters() ([]Adapter, []error) {
 	var errs []error
-	cat := assetring.Catalog[Adapter]{Sources: c.sources(dirAdapters), Parse: func(n string, b []byte, s assetring.Source) Adapter {
+	cat := assetring.Catalog[Adapter]{Sources: c.Sources(dirAdapters), Parse: func(n string, b []byte, s assetring.Source) Adapter {
 		errs = append(errs, sourceWarnings(s)...)
 		a, e := ParseAdapter(n, b, s)
 		if e != nil {
@@ -177,10 +177,10 @@ func (c *Catalog) SaveAdapter(a Adapter) error {
 	if e != nil {
 		return e
 	}
-	return writeEntry(c.nounDir(dirAdapters), a.Name, b)
+	return writeEntry(c.NounDir(dirAdapters), a.Name, b)
 }
 func (c *Catalog) RemoveAdapter(n string) error {
-	return removeEntry(c.nounDir(dirAdapters), dirAdapters, n)
+	return removeEntry(c.NounDir(dirAdapters), dirAdapters, n)
 }
 func (c *Catalog) MaterializeAdapter(n string) (string, error) {
 	a, ok := c.Adapter(n)
@@ -192,13 +192,13 @@ func (c *Catalog) MaterializeAdapter(n string) (string, error) {
 			return "", e
 		}
 	}
-	return entryPath(c.nounDir(dirAdapters), n)
+	return entryPath(c.NounDir(dirAdapters), n)
 }
 func init() {
 	registerKind(kindSpec{
 		Name: KindAdapter, Plural: dirAdapters, DirEnv: "BASHY_ADAPTERS_DIR", PathEnv: "BASHY_ADAPTERS_PATH",
 		Type: reflect.TypeOf(Adapter{}), Lookup: holder((*Catalog).Adapter, func(a Adapter) string { return a.Name }), Names: listed((*Catalog).Adapters, func(a Adapter) string { return a.Name }), Seeded: true, Mechanism: true,
-		Record: newRecordSpec(typedRecord[Adapter]{Get: (*Catalog).Adapter, Name: func(a *Adapter) *string { return &a.Name }, Ring: func(a Adapter) assetring.Ring { return a.Ring }, Parse: func(n string, b []byte) ([]Adapter, error) { a, e := ParseAdapter(n, b, nil); return []Adapter{a}, e }, Save: (*Catalog).SaveAdapter, FileFlag: true, AddDoc: verbDoc{Use: "add FILE|-", Short: "Import a declarative adapter"}}),
+		Record: newRecordSpec(typedRecord[Adapter]{Get: withCatalogGet((*Catalog).Adapter), Name: func(a *Adapter) *string { return &a.Name }, Ring: func(a Adapter) assetring.Ring { return a.Ring }, Parse: func(n string, b []byte) ([]Adapter, error) { a, e := ParseAdapter(n, b, nil); return []Adapter{a}, e }, Save: withCatalogSave((*Catalog).SaveAdapter), FileFlag: true, AddDoc: verbDoc{Use: "add FILE|-", Short: "Import a declarative adapter"}}),
 	})
 }
 

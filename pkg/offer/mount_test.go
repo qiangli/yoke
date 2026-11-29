@@ -135,7 +135,7 @@ func TestRemoteAddWritesTypedRecordListedAsMCPTool(t *testing.T) {
 
 	// The record is a typed tool in the MCP tool list, and a call through it
 	// reaches the door with the pinned digest.
-	schema := rec.Args.ArgumentSchema()
+	schema := fleet.ArgumentSchema(*rec.Args)
 	registered := mcp.RegisteredCommand{Name: rec.Name, Synopsis: rec.Synopsis, Effects: rec.Effects, OS: rec.OS, Schema: &schema, Run: func(_ context.Context, argv []string, _, _ string) (string, string, int) {
 		out, err := callMounted(t, rec, argv...)
 		if err != nil {

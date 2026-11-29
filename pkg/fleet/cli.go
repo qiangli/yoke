@@ -1,7 +1,6 @@
 package fleet
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -773,33 +772,6 @@ func writeStanding(out io.Writer, a Agent, st Standing) {
 }
 
 // --- shared helpers ------------------------------------------------------
-
-// checkFormat rejects asking for two output formats at once, rather than
-// silently letting one win.
-func checkFormat(asJSON, asYAML bool) error {
-	if asJSON && asYAML {
-		return fmt.Errorf("fleet: --json and --yaml are mutually exclusive")
-	}
-	return nil
-}
-
-func emit(w io.Writer, v any, asJSON bool) error {
-	if asJSON {
-		return writeJSON(w, v)
-	}
-	data, err := Marshal(v)
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(data)
-	return err
-}
-
-func writeJSON(w io.Writer, v any) error {
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
-}
 
 func yesNo(b bool) string {
 	if b {

@@ -105,7 +105,7 @@ func (c *Catalog) principalNameMatches(name string) int {
 	// as "unknown" — telling the operator to register a name that already exists
 	// twice. An entry matching on several of its own aliases still counts once.
 	n := 0
-	agents, _ := c.agentEntries()
+	agents, _ := c.AgentEntries()
 	for _, a := range agents {
 		if hit(a.Names()) {
 			n++

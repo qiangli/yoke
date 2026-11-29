@@ -9,15 +9,14 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangli/bash/pathconv"
+	"github.com/qiangli/yoke/pkg/core/assetring"
+	"github.com/qiangli/yoke/pkg/core/atlas"
 	"gopkg.in/yaml.v3"
-
-	"github.com/qiangli/yoke/pkg/assetring"
-	"github.com/qiangli/yoke/pkg/atlas"
-	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
 // A registered command is the sixth fleet noun (`bashy commands add`): a
@@ -115,7 +114,7 @@ var reservedCommandWords = []string{
 	"add", "show", "set", "rm", "edit", "schema", "list", "verify", "sync", "command", "commands",
 }
 
-// ReservedCommandWords returns the words the `commands` verb keeps for itself.
+// reservedCommandWords returns the words the `commands` verb keeps for itself.
 func ReservedCommandWords() []string { return append([]string(nil), reservedCommandWords...) }
 
 var (
@@ -140,11 +139,11 @@ func ParseCommand(name string, body []byte, src assetring.Source) (Command, erro
 	if src != nil {
 		c.Ring = src.Ring()
 	}
-	c.applyDefaults()
+	c.ApplyDefaults()
 	return c, nil
 }
 
-func (c *Command) applyDefaults() {
+func (c *Command) ApplyDefaults() {
 	if c.Kind == "" {
 		c.Kind = KindCommand
 	}
@@ -204,8 +203,8 @@ func (c Command) Mode() string {
 	return mode
 }
 
-// Names returns the canonical name and every alias.
-func (c Command) Names() []string { return names(c.Name, c.Aliases) }
+// names returns the canonical name and every alias.
+func (c Command) Names() []string { return EntryNames(c.Name, c.Aliases) }
 
 // AtlasSpec projects the record for atlas.RegisteredEntry.
 func (c Command) AtlasSpec() atlas.RegisteredSpec {
@@ -241,7 +240,7 @@ func (c Command) Validate(reserved ReservedName) error {
 		}
 	}
 	for _, n := range c.Names() {
-		if err := validName(n); err != nil {
+		if err := ValidName(n); err != nil {
 			return err
 		}
 		if strings.ContainsAny(n, " \t\n") {
@@ -272,7 +271,7 @@ func (c Command) Validate(reserved ReservedName) error {
 			return fmt.Errorf("fleet: command %q: exec may carry %s at most once (found %d)", c.Name, ArgsToken, n)
 		}
 	case atlas.RegisteredDownload:
-		if err := c.Download.validate(c.Name); err != nil {
+		if err := c.Download.Validate(c.Name); err != nil {
 			return err
 		}
 	case atlas.RegisteredScript:
@@ -310,7 +309,7 @@ func (c Command) Validate(reserved ReservedName) error {
 		return fmt.Errorf("fleet: command %q: shape %q is not result|verdict", c.Name, c.Shape)
 	}
 	for _, kv := range c.Env {
-		if !envKeyLine.MatchString(kv) {
+		if !IsEnvAssignment(kv) {
 			return fmt.Errorf("fleet: command %q: env entry %q is not KEY=VALUE", c.Name, kv)
 		}
 	}
@@ -320,13 +319,15 @@ func (c Command) Validate(reserved ReservedName) error {
 	if err := c.Args.Validate(); err != nil {
 		return fmt.Errorf("fleet: command %q: %w", c.Name, err)
 	}
-	if err := c.validateApplicability(); err != nil {
-		return fmt.Errorf("fleet: command %q: %w", c.Name, err)
+	if commandApplicability != nil {
+		if err := commandApplicability(c); err != nil {
+			return fmt.Errorf("fleet: command %q: %w", c.Name, err)
+		}
 	}
 	return nil
 }
 
-func (d *CommandDownload) validate(name string) error {
+func (d *CommandDownload) Validate(name string) error {
 	if (d.GitHub == "") == (d.URL == "") {
 		return fmt.Errorf("fleet: command %q: download needs exactly one of github (owner/repo) or url (template)", name)
 	}
@@ -337,11 +338,11 @@ func (d *CommandDownload) validate(name string) error {
 		return fmt.Errorf("fleet: command %q: download.version is required and never latest — a record is a pin", name)
 	}
 	if len(d.SHA256) == 0 {
-		return fmt.Errorf("fleet: command %q: download.sha256 is empty — a digest per platform is required (--set download.sha256.%s=<hex>); bashy never installs unverified bytes", name, binmgr.Platform())
+		return fmt.Errorf("fleet: command %q: download.sha256 is empty — a digest per platform is required (--set download.sha256.%s=<hex>); bashy never installs unverified bytes", name, runtime.GOOS+"/"+runtime.GOARCH)
 	}
 	for k, v := range d.SHA256 {
 		goos, goarch, ok := strings.Cut(k, "/")
-		if !ok || !slices.Contains(atlas.OSes(), goos) || !slices.Contains(goarches, goarch) {
+		if !ok || !slices.Contains(atlas.OSes(), goos) || !IsCommandArch(goarch) {
 			return fmt.Errorf("fleet: command %q: download.sha256 key %q is not goos/goarch", name, k)
 		}
 		if !hex64.MatchString(v) {
@@ -403,45 +404,6 @@ func (c Command) Argv(self, bin string, args []string) []string {
 	return nil
 }
 
-// Ensure provisions a download record's binary for this platform, cache
-// first (no network on a hit), and returns its path. The record's digest for
-// this platform is the trust root: absent → refused before any fetch; present
-// → the fetched bytes are verified against it by binmgr.Ensure.
-func (c Command) Ensure(ctx context.Context) (string, error) {
-	if c.Mode() != atlas.RegisteredDownload {
-		return "", fmt.Errorf("fleet: command %q is not a download record", c.Name)
-	}
-	if p := binmgr.CachedBinary(c.Name); p != "" {
-		return p, nil
-	}
-	plat := binmgr.Platform()
-	digest, ok := c.Download.SHA256[plat]
-	if !ok {
-		return "", fmt.Errorf("fleet: command %q: no sha256 for %s in the record; refusing to download unverified bytes", c.Name, plat)
-	}
-	var tool binmgr.Tool
-	var err error
-	if c.Download.GitHub != "" {
-		tool, err = binmgr.ResolveGitHub(ctx, binmgr.GitHubSpec{
-			Name: c.Name, Repo: c.Download.GitHub, Version: c.Download.Version, Member: c.Download.Member,
-		})
-		if err != nil {
-			return "", err
-		}
-		// The record's digest overrides whatever the release advertised: the
-		// reviewed YAML is the trust root, exactly as pins.go is for the
-		// compiled-in externals.
-		a := tool.Assets[plat]
-		a.SHA256, a.SHA512, a.MD5 = digest, "", ""
-		tool.Assets[plat] = a
-	} else {
-		tool = binmgr.ResolveURLPinned(binmgr.URLSpec{
-			Name: c.Name, Version: c.Download.Version, URLTemplate: c.Download.URL, Member: c.Download.Member,
-		}, digest)
-	}
-	return binmgr.Ensure(ctx, tool)
-}
-
 // Executable reports the program an exec record names and whether the host
 // has it (absolute path, or on PATH).
 func (c Command) Executable() (string, bool) {
@@ -472,12 +434,12 @@ func (c Command) Executable() (string, bool) {
 func (c *Catalog) Commands() ([]Command, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Command]{
-		Sources: c.sources(dirCommands),
+		Sources: c.Sources(dirCommands),
 		Parse: func(n string, b []byte, s assetring.Source) Command {
-			errs = append(errs, sourceWarnings(s)...)
+			errs = append(errs, SourceWarnings(s)...)
 			r, err := ParseCommand(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, ParseErr{n, err})
 				return Command{Name: n, Kind: KindCommand, Ring: s.Ring()}
 			}
 			return r
@@ -509,9 +471,9 @@ func (c *Catalog) Command(name string) (Command, bool) {
 // precedence order (shared dirs, then the local store). A hot-path caller
 // fingerprints these to know when to reload.
 func (c *Catalog) CommandDirs() []string {
-	dirs := append([]string(nil), sharedDirs(dirCommands)...)
+	dirs := append([]string(nil), c.sharedDirs(dirCommands)...)
 	if !c.cfg.noLocal {
-		dirs = append(dirs, c.nounDir(dirCommands))
+		dirs = append(dirs, c.NounDir(dirCommands))
 	}
 	return dirs
 }
@@ -549,7 +511,7 @@ func (c *Catalog) checkCommand(r Command) error {
 // SaveCommand validates and writes a command into the local store as
 // canonical YAML.
 func (c *Catalog) SaveCommand(r Command) error {
-	r.applyDefaults()
+	r.ApplyDefaults()
 	if err := c.checkCommand(r); err != nil {
 		return err
 	}
@@ -558,7 +520,7 @@ func (c *Catalog) SaveCommand(r Command) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirCommands), r.Name, data)
+	return WriteEntry(c.NounDir(dirCommands), r.Name, data)
 }
 
 // MaterializeCommand copies a command into the local store if needed and
@@ -568,17 +530,17 @@ func (c *Catalog) MaterializeCommand(name string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("fleet: no registered command %q", name)
 	}
-	if r.Ring != ringLocal() {
+	if r.Ring != RingLocal() {
 		if err := c.SaveCommand(r); err != nil {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirCommands), r.Name)
+	return EntryPath(c.NounDir(dirCommands), r.Name)
 }
 
 // RemoveCommand deletes a command from the local store.
 func (c *Catalog) RemoveCommand(name string) error {
-	return removeEntry(c.nounDir(dirCommands), dirCommands, name)
+	return RemoveEntry(c.NounDir(dirCommands), dirCommands, name)
 }
 
 // VerifyCommand checks that a registered command is usable on this host:
@@ -611,7 +573,7 @@ func (c *Catalog) VerifyCommand(ctx context.Context, name string) Check {
 		}
 		chk.OK, chk.Reason, chk.Detail = true, "exec", p
 	case atlas.RegisteredDownload:
-		p, err := r.Ensure(ctx)
+		p, err := c.installCommand(ctx, r)
 		if err != nil {
 			chk.Reason = err.Error()
 			return chk
@@ -643,3 +605,219 @@ func (c *Catalog) shadowedBy(r Command) (string, bool) {
 	}
 	return "", false
 }
+
+// CommandSchema is the argument surface of one registered command.
+type CommandSchema struct {
+	Positionals []CommandParameter `yaml:"positionals,omitempty" json:"positionals,omitempty" doc:"positional arguments in order; required ones first, then optional (a default makes one optional)"`
+	Flags       []CommandFlag      `yaml:"flags,omitempty" json:"flags,omitempty" doc:"named arguments (--name, --name=value; -x for a shorthand); a bool flag given without a value is true"`
+}
+
+// CommandParameter is one positional argument.
+type CommandParameter struct {
+	Name     string   `yaml:"name" json:"name" doc:"parameter name (a bare identifier; what an error message calls it)"`
+	Type     string   `yaml:"type,omitempty" json:"type,omitempty" doc:"string (default) | int | float | bool; the value is converted before the body runs"`
+	Required bool     `yaml:"required,omitempty" json:"required,omitempty" doc:"the invocation must supply it (a required positional may not carry a default)"`
+	Default  string   `yaml:"default,omitempty" json:"default,omitempty" doc:"value bound when the invocation omits it; must convert to type and, with an enum, be one of its entries"`
+	Enum     []string `yaml:"enum,omitempty" json:"enum,omitempty" doc:"the closed set of accepted values (non-empty entries, each in the canonical spelling of type)"`
+}
+
+// CommandFlag is one named argument. Name is used as --name and Shorthand,
+// when set, as -x.
+type CommandFlag struct {
+	Name      string   `yaml:"name" json:"name" doc:"long flag name, used as --name (letters, digits, _ and -; no leading dash)"`
+	Shorthand string   `yaml:"shorthand,omitempty" json:"shorthand,omitempty" doc:"short spelling, used as -x (letters and digits)"`
+	Type      string   `yaml:"type,omitempty" json:"type,omitempty" doc:"string (default) | int | float | bool; a bool flag given with no value binds to true"`
+	Required  bool     `yaml:"required,omitempty" json:"required,omitempty" doc:"the invocation must supply it (a required flag may not carry a default)"`
+	Default   string   `yaml:"default,omitempty" json:"default,omitempty" doc:"value bound when the invocation omits it; must convert to type and, with an enum, be one of its entries"`
+	Enum      []string `yaml:"enum,omitempty" json:"enum,omitempty" doc:"the closed set of accepted values (non-empty entries, each in the canonical spelling of type)"`
+}
+
+// CommandSchemaTypes returns the types a positional or flag may declare.
+func CommandSchemaTypes() []string {
+	return []string{ArgTypeString, ArgTypeInt, ArgTypeFloat, ArgTypeBool}
+}
+
+// IsEmpty reports whether the schema declares nothing (or is nil). An empty
+// but present schema is meaningful — the command accepts no arguments — so
+// callers must not collapse it to nil.
+func (s *CommandSchema) IsEmpty() bool {
+	return s == nil || len(s.Positionals) == 0 && len(s.Flags) == 0
+}
+
+// Validate refuses a schema the binder could not honor, naming the `--set`
+// path of the offending field (args.positionals.<i>.…, args.flags.<i>.…).
+// A nil schema is valid: it is the pre-schema record. The rules are a
+// superset of the binder's own structural checks, so a record this accepts
+// is one the shell accepts; anything looser here would save a record that
+// fails at every invocation.
+func (s *CommandSchema) Validate() error {
+	if s == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(s.Positionals))
+	optionalSeen := false
+	for i, p := range s.Positionals {
+		at := fmt.Sprintf("args.positionals.%d", i)
+		if p.Name == "" {
+			return fmt.Errorf("%s: name is empty", at)
+		}
+		if !argParamName.MatchString(p.Name) {
+			return fmt.Errorf("%s: name %q is not a bare identifier", at, p.Name)
+		}
+		if seen[p.Name] {
+			return fmt.Errorf("%s: duplicate positional %q", at, p.Name)
+		}
+		seen[p.Name] = true
+		if p.Required && optionalSeen {
+			return fmt.Errorf("%s: required positional %q follows an optional one — required positionals come first", at, p.Name)
+		}
+		if err := validateArgLiterals(at, p.Type, p.Required, p.Default, p.Enum); err != nil {
+			return err
+		}
+		if !p.Required {
+			optionalSeen = true
+		}
+	}
+	seenLong := make(map[string]bool, len(s.Flags))
+	seenShort := make(map[string]bool, len(s.Flags))
+	for i, f := range s.Flags {
+		at := fmt.Sprintf("args.flags.%d", i)
+		if f.Name == "" {
+			return fmt.Errorf("%s: name is empty", at)
+		}
+		if !argFlagName.MatchString(f.Name) {
+			return fmt.Errorf("%s: name %q is not a flag name (letters, digits, _ and -; no leading dash — the record names the flag, the invocation spells --%s)", at, f.Name, strings.TrimLeft(f.Name, "-"))
+		}
+		if seenLong[f.Name] {
+			return fmt.Errorf("%s: duplicate flag %q", at, f.Name)
+		}
+		seenLong[f.Name] = true
+		if f.Shorthand != "" {
+			if !argShorthand.MatchString(f.Shorthand) {
+				return fmt.Errorf("%s: shorthand %q is not letters and digits (no leading dash)", at, f.Shorthand)
+			}
+			if seenShort[f.Shorthand] {
+				return fmt.Errorf("%s: duplicate shorthand %q", at, f.Shorthand)
+			}
+			seenShort[f.Shorthand] = true
+		}
+		if err := validateArgLiterals(at, f.Type, f.Required, f.Default, f.Enum); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateArgLiterals checks the parts a positional and a flag share: the
+// type, the required/default exclusion, the enum, and that the default is
+// a value the binder would accept.
+func validateArgLiterals(at, typ string, required bool, def string, enum []string) error {
+	if !slices.Contains(CommandSchemaTypes(), argType(typ)) {
+		return fmt.Errorf("%s.type: %q is not one of %s", at, typ, strings.Join(CommandSchemaTypes(), "|"))
+	}
+	for j, e := range enum {
+		if e == "" {
+			return fmt.Errorf("%s.enum.%d: an enum entry may not be empty", at, j)
+		}
+		canon, err := CanonicalArgValue(typ, e)
+		if err != nil {
+			return fmt.Errorf("%s.enum.%d: %w", at, j, err)
+		}
+		if canon != e {
+			return fmt.Errorf("%s.enum.%d: %q is not the canonical %s spelling (%q) the binder compares against", at, j, e, argType(typ), canon)
+		}
+		if slices.Contains(enum[:j], e) {
+			return fmt.Errorf("%s.enum.%d: duplicate entry %q", at, j, e)
+		}
+	}
+	if required && def != "" {
+		return fmt.Errorf("%s: required and default are exclusive — a required argument is never defaulted", at)
+	}
+	if def != "" {
+		canon, err := CanonicalArgValue(typ, def)
+		if err != nil {
+			return fmt.Errorf("%s.default: %w", at, err)
+		}
+		if len(enum) > 0 && !slices.Contains(enum, canon) {
+			return fmt.Errorf("%s.default: %q is not one of %s", at, def, strings.Join(enum, "|"))
+		}
+	}
+	return nil
+}
+
+func argType(typ string) string {
+	if typ == "" {
+		return ArgTypeString
+	}
+	return typ
+}
+
+// CanonicalArgValue converts one schema literal to the spelling the binder
+// produces for a value of typ, or reports why it cannot. Same rules as the
+// binder's conversion: base-10 int, Go float syntax, strconv bool spellings.
+func CanonicalArgValue(typ, value string) (string, error) {
+	switch argType(typ) {
+	case ArgTypeString:
+		return value, nil
+	case ArgTypeInt:
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return "", fmt.Errorf("%q is not an int", value)
+		}
+		return strconv.FormatInt(n, 10), nil
+	case ArgTypeFloat:
+		f, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return "", fmt.Errorf("%q is not a float", value)
+		}
+		return strconv.FormatFloat(f, 'g', -1, 64), nil
+	case ArgTypeBool:
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return "", fmt.Errorf("%q is not a bool", value)
+		}
+		return strconv.FormatBool(b), nil
+	}
+	return "", fmt.Errorf("type %q is not one of %s", typ, strings.Join(CommandSchemaTypes(), "|"))
+}
+
+// CommandInstaller provisions a pinned download record for the current host.
+type CommandInstaller interface {
+	InstallCommand(context.Context, Command) (string, error)
+}
+
+type InstallCommandFunc func(context.Context, Command) (string, error)
+
+func (f InstallCommandFunc) InstallCommand(ctx context.Context, command Command) (string, error) {
+	return f(ctx, command)
+}
+
+func (c *Catalog) installCommand(ctx context.Context, rec Command) (string, error) {
+	if installer := c.cfg.hooks.Installer; installer != nil {
+		return installer.InstallCommand(ctx, rec)
+	}
+	return "", fmt.Errorf("fleet: command %q: download installer is unavailable", rec.Name)
+}
+
+var (
+	argParamName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+	argFlagName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	argShorthand = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+)
+
+// The closed type vocabulary of a schema value. The empty string means
+// string, so a record that names no type reads as untyped.
+const (
+	ArgTypeString = "string"
+	ArgTypeInt    = "int"
+	ArgTypeFloat  = "float"
+	ArgTypeBool   = "bool"
+)
+
+// RegisterCommandApplicability installs optional provider validation at init.
+func RegisterCommandApplicability(check func(Command) error) { commandApplicability = check }
+
+var commandApplicability func(Command) error
+
+func IsEnvAssignment(s string) bool { return envKeyLine.MatchString(s) }
+func IsCommandArch(s string) bool   { return slices.Contains(goarches, s) }

@@ -347,7 +347,7 @@ func (p InfraProvider) MarshalYAML() (any, error) {
 // winning ring's origin on each row.
 func (c *Catalog) InfraProviders() ([]InfraProvider, []error) {
 	var errs []error
-	cat := assetring.Catalog[InfraProvider]{Sources: c.sources(dirInfra), Parse: func(n string, b []byte, s assetring.Source) InfraProvider {
+	cat := assetring.Catalog[InfraProvider]{Sources: c.Sources(dirInfra), Parse: func(n string, b []byte, s assetring.Source) InfraProvider {
 		errs = append(errs, sourceWarnings(s)...)
 		p, err := ParseInfraProvider(n, b, s)
 		if err != nil {
@@ -388,12 +388,12 @@ func (c *Catalog) SaveInfraProvider(p InfraProvider) error {
 	if err != nil {
 		return err
 	}
-	return writeEntry(c.nounDir(dirInfra), p.Manifest.Name, b)
+	return writeEntry(c.NounDir(dirInfra), p.Manifest.Name, b)
 }
 
 // RemoveInfraProvider deletes a provider manifest from the local store.
 func (c *Catalog) RemoveInfraProvider(name string) error {
-	return removeEntry(c.nounDir(dirInfra), dirInfra, name)
+	return removeEntry(c.NounDir(dirInfra), dirInfra, name)
 }
 
 // MaterializeInfraProvider copies a lower-ring entry into the local store
@@ -408,7 +408,7 @@ func (c *Catalog) MaterializeInfraProvider(name string) (string, error) {
 			return "", err
 		}
 	}
-	return entryPath(c.nounDir(dirInfra), p.Manifest.Name)
+	return entryPath(c.NounDir(dirInfra), p.Manifest.Name)
 }
 
 // InfraExecFunc invokes an executable provider plugin. It receives the
@@ -493,10 +493,10 @@ func init() {
 		Names:  listed((*Catalog).InfraProviders, func(p InfraProvider) string { return p.Manifest.Name }),
 		Seeded: true, Mechanism: true,
 		Record: newRecordSpec(typedRecord[InfraProvider]{
-			Get:  (*Catalog).InfraProvider,
+			Get:  withCatalogGet((*Catalog).InfraProvider),
 			Name: func(p *InfraProvider) *string { return &p.Manifest.Name },
 			Ring: func(p InfraProvider) assetring.Ring { return p.Ring },
-			Summary: func(cmd *cobra.Command, _ *Catalog, p InfraProvider) error {
+			Summary: withCommandCatalog(func(cmd *cobra.Command, _ *Catalog, p InfraProvider) error {
 				caps := make([]string, 0, len(p.Manifest.Capabilities))
 				for _, cp := range p.Manifest.Capabilities {
 					caps = append(caps, string(cp))
@@ -511,7 +511,7 @@ func init() {
 					fmt.Fprintf(cmd.OutOrStdout(), "summary: %s\n", p.Manifest.Summary)
 				}
 				return nil
-			},
+			}),
 			Parse: func(fallback string, body []byte) ([]InfraProvider, error) {
 				p, err := ParseInfraProvider(fallback, body, nil)
 				if err != nil {
@@ -519,7 +519,7 @@ func init() {
 				}
 				return []InfraProvider{p}, nil
 			},
-			Save:     (*Catalog).SaveInfraProvider,
+			Save:     withCatalogSave((*Catalog).SaveInfraProvider),
 			FileFlag: true,
 			AddDoc:   verbDoc{Use: "add FILE|-", Short: "Import a provider package manifest"},
 		}),

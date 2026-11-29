@@ -6,7 +6,6 @@ import (
 	"io"
 	"reflect"
 	"sort"
-	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -73,47 +72,6 @@ func walkSchema(t reflect.Type, prefix string, out *[]schemaField) {
 				walkSchema(elem, path+".<key>", out)
 			}
 		}
-	}
-}
-
-func indirectType(t reflect.Type) reflect.Type {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	return t
-}
-
-func yamlName(f reflect.StructField) string {
-	name := strings.Split(f.Tag.Get("yaml"), ",")[0]
-	if name == "" {
-		name = strings.ToLower(f.Name)
-	}
-	return name
-}
-
-func schemaType(t reflect.Type) string {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	switch t.Kind() {
-	case reflect.Bool:
-		return "bool"
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return "int"
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return "uint"
-	case reflect.Float32, reflect.Float64:
-		return "float"
-	case reflect.String:
-		return "string"
-	case reflect.Slice:
-		return "[]" + schemaType(t.Elem())
-	case reflect.Map:
-		return "map[" + schemaType(t.Key()) + "]" + schemaType(t.Elem())
-	case reflect.Struct:
-		return "object"
-	default:
-		return t.String()
 	}
 }
 

@@ -4,31 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"gopkg.in/yaml.v3"
 )
-
-// AgentLifecycle identifies the work that owns a disposable definition. Run
-// numbers are queue-local; a sprint UUID is host-independent. Ledger records
-// continue to name the agent after its definition has been archived.
-type AgentLifecycle struct {
-	WeaveQueue string `yaml:"weave_queue,omitempty" json:"weave_queue,omitempty" doc:"absolute owning weave queue directory"`
-	RunID      int64  `yaml:"run_id,omitempty" json:"run_id,omitempty" doc:"run number within the owning queue"`
-	SprintID   string `yaml:"sprint_id,omitempty" json:"sprint_id,omitempty" doc:"owning sprint UUID"`
-}
-
-// MintAgentLifecycle applies only at creation, never during ordinary edits.
-// A manager's child definitions belong to its sprint unless explicitly scoped.
-func MintAgentLifecycle(a *Agent, sprint string) {
-	if sprint == "" {
-		sprint = os.Getenv("BASHY_MINT_SPRINT")
-	}
-	if sprint = strings.TrimSpace(sprint); sprint != "" {
-		a.Ephemeral = true
-		a.Lifecycle = &AgentLifecycle{SprintID: sprint}
-	}
-}
 
 // ArchiveAgent preserves the resolved definition before removing its local
 // entry. The caller supplies the lifecycle/liveness guard; no guard means no
@@ -41,7 +20,7 @@ func (c *Catalog) ArchiveAgent(name string, idle func(Agent) error) (string, err
 	if (a.ClonedFrom == "" && (!a.Ephemeral || a.Lifecycle == nil)) || a.Ring != ringLocal() {
 		return "", fmt.Errorf("fleet: %s is not a local clone or owned ephemeral agent", name)
 	}
-	if _, _, lower := c.lowerEntry(dirAgents, a.Name); lower {
+	if _, _, lower := c.LowerEntry(dirAgents, a.Name); lower {
 		return "", fmt.Errorf("fleet: %s shadows a lower-ring identity", name)
 	}
 	if idle == nil {
@@ -56,7 +35,7 @@ func (c *Catalog) ArchiveAgent(name string, idle func(Agent) error) (string, err
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(c.nounDir(dirAgents), "archive")
+	dir := filepath.Join(c.NounDir(dirAgents), "archive")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -85,3 +64,7 @@ func (c *Catalog) ArchiveAgent(name string, idle func(Agent) error) (string, err
 	}
 	return path, nil
 }
+
+type AgentLifecycle = corefleet.AgentLifecycle
+
+var MintAgentLifecycle = corefleet.MintAgentLifecycle

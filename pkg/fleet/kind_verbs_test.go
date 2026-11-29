@@ -41,7 +41,7 @@ func registerGadgetKind(t *testing.T) *gadgetStore {
 		return gadget{}, false
 	}
 	rec := newRecordSpec(typedRecord[gadget]{
-		Get:     func(_ *Catalog, n string) (gadget, bool) { return find(n) },
+		Get:     withCatalogGet(func(_ *Catalog, n string) (gadget, bool) { return find(n) }),
 		Name:    func(g *gadget) *string { return &g.Name },
 		Ring:    func(g gadget) assetring.Ring { return g.Ring },
 		Aliases: func(g *gadget) *[]string { return &g.Aliases },
@@ -55,12 +55,12 @@ func registerGadgetKind(t *testing.T) *gadgetStore {
 			}
 			return []gadget{g}, nil
 		},
-		Save: func(_ *Catalog, g gadget) error {
+		Save: withCatalogSave(func(_ *Catalog, g gadget) error {
 			g.Ring = ringLocal()
 			st.held[g.Name] = g
 			st.saved = append(st.saved, g.Name)
 			return nil
-		},
+		}),
 		ShowShort: "Print a gadget",
 		AddDoc:    verbDoc{Use: "add (<name> --color C | <file>|-)", Short: "Add a gadget"},
 		SetDoc:    verbDoc{Short: "Modify a gadget"},
@@ -76,14 +76,14 @@ func registerGadgetKind(t *testing.T) *gadgetStore {
 			}
 			return nil
 		},
-		Saved: func(cmd *cobra.Command, _ *Catalog, g gadget, set bool) error {
+		Saved: withCommandSaved(func(cmd *cobra.Command, _ *Catalog, g gadget, set bool) error {
 			verb := "added"
 			if set {
 				verb = "set"
 			}
 			cmd.Printf("%s %s %s\n", verb, g.Name, g.Color)
 			return nil
-		},
+		}),
 	})
 	registerKind(kindSpec{
 		Name: "gadget", Plural: "gadgets", DirEnv: "BASHY_GADGETS_DIR", PathEnv: "BASHY_GADGETS_PATH",

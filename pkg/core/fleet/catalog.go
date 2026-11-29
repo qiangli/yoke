@@ -3,29 +3,27 @@ package fleet
 import (
 	"context"
 	"fmt"
-	"io/fs"
+	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
-	"github.com/qiangli/yoke/pkg/assetring"
+	"github.com/qiangli/yoke/pkg/core/assetring"
+	"github.com/qiangli/yoke/pkg/core/ref"
+	"github.com/spf13/cobra"
 )
 
 // Config assembles the rings a Catalog reads. Build one with New.
 type Config struct {
 	root    string
 	rootSet bool                          // root came from WithRoot, not the environment
-	shared  map[string][]assetring.Source // noun → extra read-only sources
-	baseFS  fs.FS                         // embedded baseline (nil = the compiled-in one)
+	shared  map[string][]assetring.Source // noun → extra read-only Sources
 	noLocal bool
-	noCloud bool
 
-	liveProbe     LiveProbe
-	contextCloner ContextCloner
-	reservedName  ReservedName
-	commandProbe  CommandProbe
-	appValidate   AppValidator
+	reservedName ReservedName
+	commandProbe CommandProbe
+	hooks        Hooks
 }
 
 // ReservedName reports whether a command name is already taken by something
@@ -41,41 +39,8 @@ type ReservedName func(name string) (holder string, taken bool)
 // (verify says the probe is unwired).
 type CommandProbe func(rec Command) (reason string, ok bool)
 
-// LiveProbe launches an agent on a trivial prompt and reports whether it can
-// actually speak.
-//
-// It is INJECTED rather than implemented here, and the reason is the import
-// graph: launching an agent means pkg/chat, and chat reads this registry. So the
-// registry declares the hole and the binary fills it (see WithLiveProbe).
-//
-// Plain strings, deliberately: the status vocabulary belongs to pkg/agentctl,
-// which also imports this package. Naming its type here would close the cycle.
-type LiveProbe func(ctx context.Context, agent string, timeout time.Duration) (status, note string, ok bool)
-
-// ContextCloner initializes a clone's identity and optionally copies the
-// parent's conversation context as of now. Fresh is true for --fresh: identity
-// state such as inbox cursors must still be initialized, but history must not
-// be copied.
-//
-// INJECTED, for the same import-graph reason as LiveProbe: knowing where an
-// agent's store lives means pkg/chat + pkg/agentlaunch, and both read this
-// registry. The registry declares the hole; the binary fills it.
-//
-// It returns a NOTE describing what actually happened, and that return is the
-// point. Only a tool whose store bashy relocates can have its context copied;
-// for every other tool the clone starts fresh, and the caller must be able to
-// say which of the two it got. A clone that reports inherited context it did
-// not inherit is the same class of lie as an agent answering from another
-// task's history — the failure this whole model exists to prevent.
-type ContextCloner func(parent, clone Agent, fresh bool) (note string, err error)
-
 // Option configures a Catalog.
 type Option func(*Config)
-
-// WithContextCloner supplies the initializer/copier `agents clone` uses.
-// Without it, cloning still mints the record and says plainly that the clone
-// starts fresh.
-func WithContextCloner(f ContextCloner) Option { return func(c *Config) { c.contextCloner = f } }
 
 // WithReservedNames supplies the embedding shell's command surface so
 // `commands add`/`set` refuse a name that already resolves to something bashy
@@ -86,34 +51,6 @@ func WithReservedNames(f ReservedName) Option { return func(c *Config) { c.reser
 // WithCommandProbe supplies an extra verification step for registered
 // commands (see CommandProbe).
 func WithCommandProbe(p CommandProbe) Option { return func(c *Config) { c.commandProbe = p } }
-
-// WithLiveProbe supplies the launcher `agents verify --live` uses.
-//
-// Without it, --live refuses rather than quietly falling back to the structural
-// check. A verification that silently checked something weaker than it claimed
-// would be the exact failure it exists to prevent: a dead binding that looks
-// verified.
-func WithLiveProbe(p LiveProbe) Option { return func(c *Config) { c.liveProbe = p } }
-
-// LiveProbeAgent launches an agent and reports what happened. Reports !ok when no
-// probe is wired: a caller must be able to tell "not verified" from "verified OK".
-func (c *Catalog) LiveProbeAgent(ctx context.Context, name string, timeout time.Duration) (Check, bool) {
-	chk := Check{Kind: KindAgent, Name: name}
-	if c.cfg.liveProbe == nil {
-		return chk, false
-	}
-	// A dangling binding cannot be launched, and saying "it did not answer" would
-	// bury the actual reason under a symptom.
-	if _, _, _, err := c.Binding(name); err != nil {
-		chk.Reason = err.Error()
-		return chk, true
-	}
-	status, note, ok := c.cfg.liveProbe(ctx, name, timeout)
-	chk.OK = ok
-	chk.Reason = status
-	chk.Detail = note
-	return chk, true
-}
 
 // WithRoot pins the local store's parent directory.
 //
@@ -135,89 +72,28 @@ func WithSource(noun string, src assetring.Source) Option {
 	}
 }
 
-// WithBaselineFS replaces the compiled-in baseline. Tests use it to pin a
-// catalog to a known world.
-func WithBaselineFS(fsys fs.FS) Option { return func(c *Config) { c.baseFS = fsys } }
-
 // WithoutLocalStore drops the host-local ring. Tests use it to read the
 // baseline without touching the developer's real store.
 func WithoutLocalStore() Option { return func(c *Config) { c.noLocal = true } }
 
-// WithoutCloudOverlay drops the org-overlay ring.
-func WithoutCloudOverlay() Option { return func(c *Config) { c.noCloud = true } }
-
 // Catalog reads the merged fleet across every ring.
 type Catalog struct {
 	cfg Config
-	// memo holds parsed rows per noun, keyed by the rings' fingerprint
-	// (see catalog_memo.go). nil disables memoization: a Catalog built as
-	// a bare literal reads disk on every call, as it always did.
-	memo *catalogMemo
-}
-
-// New builds a Catalog.
-func New(opts ...Option) *Catalog {
-	cfg := Config{root: DefaultRoot()}
-	for _, o := range opts {
-		o(&cfg)
-	}
-	return &Catalog{cfg: cfg, memo: newCatalogMemo()}
 }
 
 // Root reports the local store's parent directory.
 func (c *Catalog) Root() string { return c.cfg.root }
 
-// nounDir resolves a noun's local store, honoring the per-noun environment
+// NounDir resolves a noun's local store, honoring the per-noun environment
 // overrides only when the root itself came from the environment.
-func (c *Catalog) nounDir(noun string) string {
+func (c *Catalog) NounDir(noun string) string {
 	if c.cfg.rootSet {
 		return filepath.Join(c.cfg.root, noun)
 	}
-	return NounDir(c.cfg.root, noun)
-}
-
-// sources assembles a noun's rings in precedence order: the embedded
-// baseline, then shared catalog dirs, then any injected overlay (an org
-// catalog cache), then the host-local store. A marked local overlay merges
-// into the next lower winning entry; legacy local files replace it.
-func (c *Catalog) sources(noun string) []assetring.Source {
-	var out []assetring.Source
-
-	base := c.cfg.baseFS
-	if base == nil {
-		base = baselineFS
+	if f := c.cfg.hooks.NounDir; f != nil {
+		return f(c.cfg.root, noun)
 	}
-	// The seeded roster (models + agents) and third-party tool contracts can
-	// be switched off; builtin tools (ycode/genie) and other mechanism kinds
-	// survive — see SeedsEnv.
-	spec, _ := kindByDir(noun)
-	seeded := spec.Seeded && (spec.Mechanism || !seedsOff() || noun == dirTools)
-	if sub, err := fs.Sub(base, baselineRoot+"/"+noun); err == nil && seeded {
-		src := assetring.FileFS(sub, assetring.RingEmbedded, ext)
-		if noun == dirTools && toolSeedsOff() {
-			src = builtinToolSource(src)
-		}
-		out = append(out, src)
-	}
-	for _, dir := range sharedDirs(noun) {
-		out = append(out, withBshRecords(assetring.FileDir(dir, assetring.RingShared, ext), dir))
-	}
-	out = append(out, c.cfg.shared[noun]...)
-	// The org overlay sits ABOVE the compiled-in baseline and the shared dirs,
-	// and BELOW the local store: an org default beats what bashy shipped, and
-	// an operator's own entry beats the org. Absent until a `sync` lands.
-	if !c.cfg.noCloud {
-		out = append(out, cloudSources(c.cfg.root, noun)...)
-	}
-	if !c.cfg.noLocal {
-		dir := c.nounDir(noun)
-		local := withBshRecords(assetring.FileDir(dir, assetring.RingLocal, ext), dir)
-		if spec.Overlay {
-			local = overlaySource{Source: local, lower: append([]assetring.Source(nil), out...), noun: noun}
-		}
-		out = append(out, local)
-	}
-	return out
+	return coreNounDir(c.cfg.root, noun)
 }
 
 type builtinOnlySource struct {
@@ -226,7 +102,7 @@ type builtinOnlySource struct {
 	set   map[string]bool
 }
 
-func builtinToolSource(src assetring.Source) assetring.Source {
+func BuiltinToolSource(src assetring.Source) assetring.Source {
 	names, err := src.Names()
 	if err != nil {
 		return src
@@ -287,12 +163,12 @@ func (s *builtinOnlySource) Files(name string) ([]string, error) {
 
 // parseErr records an entry that could not be read. A catalog reports
 // broken entries; it never hides them behind a shorter list.
-type parseErr struct {
+type ParseErr struct {
 	Name string
 	Err  error
 }
 
-func (e parseErr) Error() string { return e.Name + ": " + e.Err.Error() }
+func (e ParseErr) Error() string { return e.Name + ": " + e.Err.Error() }
 
 // Tools returns every agentic-CLI tool, name-sorted.
 //
@@ -304,19 +180,23 @@ func (c *Catalog) Tools(all bool) ([]Tool, []error) {
 	if all {
 		key = "tools:all"
 	}
-	return memoized(c, key, []string{dirTools}, func() ([]Tool, []error) { return c.loadTools(all) })
+	load := func() ([]Tool, []error) { return c.loadTools(all) }
+	if memo := c.cfg.hooks.MemoTools; memo != nil {
+		return memo(key, load)
+	}
+	return load()
 }
 
 // loadTools reads the tool rings. Tools memoizes it per ring fingerprint.
 func (c *Catalog) loadTools(all bool) ([]Tool, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Tool]{
-		Sources: c.sources(dirTools),
+		Sources: c.Sources(dirTools),
 		Parse: func(n string, b []byte, s assetring.Source) Tool {
-			errs = append(errs, sourceWarnings(s)...)
+			errs = append(errs, SourceWarnings(s)...)
 			t, err := ParseTool(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, ParseErr{n, err})
 				return Tool{Name: n, Ring: s.Ring()}
 			}
 			return t
@@ -331,26 +211,12 @@ func (c *Catalog) loadTools(all bool) ([]Tool, []error) {
 		if !all && !r.Entry.IsCLI() {
 			continue
 		}
-		// An invalid commands block is reported like an unreadable entry,
-		// but the tool itself stays: a bad command never hides its tool.
-		cmdErrs, _ := r.Entry.ValidateCommands()
-		errs = append(errs, cmdErrs...)
-		// Likewise a malformed usage signal: reported here, never hidden.
-		if err := r.Entry.ValidateUsageSignals(); err != nil {
-			errs = append(errs, err)
-		}
-		// Likewise a malformed subscription-login check: reported here,
-		// never hidden.
-		if err := r.Entry.ValidateAuth(); err != nil {
-			errs = append(errs, err)
-		}
-		// Likewise a malformed managed pin: reported here, and REFUSED at
-		// launch (BinmgrTool validates again) — never quietly unpinned.
-		if err := r.Entry.CLI.Managed.Validate(r.Entry.Name); err != nil {
-			errs = append(errs, err)
-		}
-		if err := r.Entry.ValidateACPAdapter(); err != nil {
-			errs = append(errs, err)
+		if validate := c.cfg.hooks.ValidateTool; validate != nil {
+			errs = validate(r.Entry, errs)
+		} else {
+			if err := r.Entry.ValidateAuth(); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		out = append(out, r.Entry)
 	}
@@ -372,19 +238,22 @@ func (c *Catalog) Tool(name string) (Tool, bool) {
 
 // Models returns every model, name-sorted.
 func (c *Catalog) Models() ([]Model, []error) {
-	return memoized(c, "models", []string{dirModels}, c.loadModels)
+	if memo := c.cfg.hooks.MemoModels; memo != nil {
+		return memo(c.loadModels)
+	}
+	return c.loadModels()
 }
 
 // loadModels reads the model rings. Models memoizes it per ring fingerprint.
 func (c *Catalog) loadModels() ([]Model, []error) {
 	var errs []error
 	cat := &assetring.Catalog[Model]{
-		Sources: c.sources(dirModels),
+		Sources: c.Sources(dirModels),
 		Parse: func(n string, b []byte, s assetring.Source) Model {
-			errs = append(errs, sourceWarnings(s)...)
-			m, err := ParseModel(n, b, s)
+			errs = append(errs, SourceWarnings(s)...)
+			m, err := c.parseModel(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, ParseErr{n, err})
 				return Model{Name: n, Ring: s.Ring()}
 			}
 			return m
@@ -398,7 +267,9 @@ func (c *Catalog) loadModels() ([]Model, []error) {
 	for _, r := range rows {
 		out = append(out, r.Entry)
 	}
-	decorateModels(out)
+	if f := c.cfg.hooks.DecorateModels; f != nil {
+		f(out)
+	}
 	return out, errs
 }
 
@@ -416,26 +287,29 @@ func (c *Catalog) Model(name string) (Model, bool) {
 	return Model{}, false
 }
 
-// agentEntries returns every agent declared by the merged file ring, including
+// AgentEntries returns every agent declared by the merged file ring, including
 // entries whose canonical names collide. Resolution needs the complete set so
 // it can fail closed; Agents applies the user-facing one-row-per-NAME policy on
 // top of it.
-func (c *Catalog) agentEntries() ([]Agent, []error) {
+func (c *Catalog) AgentEntries() ([]Agent, []error) {
 	// Decorations and the retired-dependency check read models and tools,
 	// so the memo key covers all three rings.
-	return memoized(c, "agents", []string{dirAgents, dirModels, dirTools}, c.loadAgentEntries)
+	if memo := c.cfg.hooks.MemoAgents; memo != nil {
+		return memo(c.loadAgentEntries)
+	}
+	return c.loadAgentEntries()
 }
 
-// loadAgentEntries reads the agent rings. agentEntries memoizes it.
+// loadAgentEntries reads the agent rings. AgentEntries memoizes it.
 func (c *Catalog) loadAgentEntries() ([]Agent, []error) {
 	var errs []error
 	cat := &assetring.Catalog[AgentFile]{
-		Sources: c.sources(dirAgents),
+		Sources: c.Sources(dirAgents),
 		Parse: func(n string, b []byte, s assetring.Source) AgentFile {
-			errs = append(errs, sourceWarnings(s)...)
+			errs = append(errs, SourceWarnings(s)...)
 			f, err := ParseAgentFile(n, b, s)
 			if err != nil {
-				errs = append(errs, parseErr{n, err})
+				errs = append(errs, ParseErr{n, err})
 				return AgentFile{}
 			}
 			return f
@@ -453,7 +327,9 @@ func (c *Catalog) loadAgentEntries() ([]Agent, []error) {
 	// Model parse errors are not agent parse errors — they surface in
 	// `models list`, and here they already show up as a dangling binding.
 	models, _ := c.Models()
-	decorateAgents(out, models)
+	if f := c.cfg.hooks.DecorateAgents; f != nil {
+		f(out, models)
+	}
 	tools, _ := c.Tools(true)
 	dependencies := map[string]RecordLifecycle{}
 	for _, t := range tools {
@@ -479,7 +355,7 @@ func (c *Catalog) loadAgentEntries() ([]Agent, []error) {
 
 // Agents returns every agent across every file, nickname-sorted.
 func (c *Catalog) Agents() ([]Agent, []error) {
-	entries, errs := c.agentEntries()
+	entries, errs := c.AgentEntries()
 	var out []Agent
 	seen := map[string]Agent{}
 	for _, a := range entries {
@@ -500,7 +376,7 @@ func (c *Catalog) Agents() ([]Agent, []error) {
 // alias. It also accepts a bare tool:model binding, so `claude:opus4.8` names
 // its agent even before anyone has nicknamed it.
 func (c *Catalog) Agent(name string) (Agent, bool) {
-	agents, _ := c.agentEntries()
+	agents, _ := c.AgentEntries()
 	canonicalCount := map[string]int{}
 	for _, a := range agents {
 		canonicalCount[strings.ToLower(strings.TrimSpace(a.Name))]++
@@ -568,45 +444,6 @@ func (c *Catalog) Agent(name string) (Agent, bool) {
 	return Agent{}, false
 }
 
-// People returns every human principal, handle-sorted.
-func (c *Catalog) People() ([]Person, []error) {
-	var errs []error
-	cat := &assetring.Catalog[Person]{
-		Sources: c.sources(dirPeople),
-		Parse: func(n string, b []byte, s assetring.Source) Person {
-			errs = append(errs, sourceWarnings(s)...)
-			p, err := ParsePerson(n, b, s)
-			if err != nil {
-				errs = append(errs, parseErr{n, err})
-				return Person{Handle: n, Ring: s.Ring()}
-			}
-			return p
-		},
-	}
-	rows, err := cat.Rows()
-	if err != nil {
-		return nil, append(errs, err)
-	}
-	out := make([]Person, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, r.Entry)
-	}
-	return out, errs
-}
-
-// Person resolves a human by handle or alias.
-func (c *Catalog) Person(name string) (Person, bool) {
-	people, _ := c.People()
-	for _, p := range people {
-		for _, n := range p.Names() {
-			if n == name {
-				return p, true
-			}
-		}
-	}
-	return Person{}, false
-}
-
 // Binding resolves an agent nickname to its tool and model entries. It is
 // the bridge from a name a human typed to the two assets that make the
 // agent runnable. A dangling tool or model is reported, never silently
@@ -643,51 +480,27 @@ func (a AliasCollision) Error() string {
 // but one name may never mean two things, or `whois` would have to guess.
 func (c *Catalog) CheckAliases() []AliasCollision {
 	var out []AliasCollision
-	check := func(kind string, entries [][]string) {
-		holders := map[string][]string{}
-		for _, ns := range entries {
-			if len(ns) == 0 {
-				continue
-			}
-			canon := ns[0]
-			for _, n := range ns {
-				holders[n] = append(holders[n], canon)
-			}
-		}
-		for _, n := range sortedKeys(holders) {
-			if h := dedupe(holders[n]); len(h) > 1 {
-				out = append(out, AliasCollision{Kind: kind, Name: n, Holds: h})
-			}
-		}
-	}
 
 	tools, _ := c.Tools(true)
 	tn := make([][]string, 0, len(tools))
 	for _, t := range tools {
 		tn = append(tn, t.Names())
 	}
-	check(KindTool, tn)
+	out = append(out, CheckAliasEntries(KindTool, tn)...)
 
 	models, _ := c.Models()
 	mn := make([][]string, 0, len(models))
 	for _, m := range models {
 		mn = append(mn, m.Names())
 	}
-	check(KindModel, mn)
+	out = append(out, CheckAliasEntries(KindModel, mn)...)
 
 	agents, _ := c.Agents()
 	an := make([][]string, 0, len(agents))
 	for _, a := range agents {
 		an = append(an, a.Names())
 	}
-	check(KindAgent, an)
-
-	people, _ := c.People()
-	pn := make([][]string, 0, len(people))
-	for _, p := range people {
-		pn = append(pn, p.Names())
-	}
-	check(KindPerson, pn)
+	out = append(out, CheckAliasEntries(KindAgent, an)...)
 
 	return out
 }
@@ -703,3 +516,159 @@ func dedupe(in []string) []string {
 	}
 	return out
 }
+
+// DefaultRoot is the parent of every noun's local store. $BASHY_FLEET_DIR
+// overrides it; each noun may be redirected individually (see NounDir).
+func DefaultRoot() string {
+	if d := os.Getenv("BASHY_FLEET_DIR"); d != "" {
+		return d
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return filepath.Join(".bashy", "fleet")
+	}
+	return filepath.Join(home, ".config", "bashy")
+}
+
+// sourceWarnings surfaces a source's deferred warnings; Sources without
+// any report nothing.
+func SourceWarnings(src assetring.Source) []error {
+	if w, ok := src.(interface{ Warnings() []error }); ok {
+		return w.Warnings()
+	}
+	return nil
+}
+
+// Hooks connects the core catalog to fleet services owned by its embedding
+// package. A standalone catalog uses its own local and shared record stores.
+type Hooks struct {
+	Owner           any
+	NounDir         func(root, noun string) string
+	SharedDirs      func(noun string) []string
+	Overlay         func(noun string) bool
+	Baseline, Cloud func(noun string) []assetring.Source
+	WrapSource      func(assetring.Source, string) assetring.Source
+
+	MemoTools          func(string, func() ([]Tool, []error)) ([]Tool, []error)
+	MemoModels         func(func() ([]Model, []error)) ([]Model, []error)
+	MemoAgents         func(func() ([]Agent, []error)) ([]Agent, []error)
+	ValidateTool       func(Tool, []error) []error
+	DecorateModels     func([]Model)
+	DecorateAgents     func([]Agent, []Model)
+	ValidateAgent      func(Agent) error
+	ValidateModelUsage func([]UsageProbe) error
+	ResolveHost        func(string) (ref.Node, error)
+	CloudSkillsDir     func() string
+	Record             func(noun string) *RecordSpec
+	Lookup             func(kind, name string) (string, bool)
+	Installer          CommandInstaller
+	GuardExisting      func(context.Context, string, string, bool) error
+	WriteSchema        func(io.Writer, string, bool) error
+	ToolShowWarning    func(*cobra.Command, Tool)
+}
+
+func WithHooks(h Hooks) Option { return func(c *Config) { c.hooks = h } }
+
+func New(opts ...Option) *Catalog {
+	cfg := Config{root: DefaultRoot()}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	return &Catalog{cfg: cfg}
+}
+
+// Owner returns the catalog extension's state for its optional record adapters.
+func (c *Catalog) Owner() any { return c.cfg.hooks.Owner }
+
+func (c *Catalog) Sources(noun string) []assetring.Source {
+	h := c.cfg.hooks
+	var out []assetring.Source
+	if h.Baseline != nil {
+		out = append(out, h.Baseline(noun)...)
+	}
+	wrap := func(dir string, ring assetring.Ring) assetring.Source {
+		src := assetring.FileDir(dir, ring, ext)
+		if h.WrapSource != nil {
+			return h.WrapSource(src, dir)
+		}
+		return src
+	}
+	for _, dir := range c.sharedDirs(noun) {
+		out = append(out, wrap(dir, assetring.RingShared))
+	}
+	out = append(out, c.cfg.shared[noun]...)
+	if h.Cloud != nil {
+		out = append(out, h.Cloud(noun)...)
+	}
+	if !c.cfg.noLocal {
+		local := wrap(c.NounDir(noun), assetring.RingLocal)
+		overlays := noun == dirTools || noun == dirModels || noun == dirAgents || noun == dirCommands
+		if h.Overlay != nil {
+			overlays = h.Overlay(noun)
+		}
+		if overlays {
+			local = overlaySource{Source: local, lower: append([]assetring.Source(nil), out...), noun: noun}
+		}
+		out = append(out, local)
+	}
+	return out
+}
+
+func coreNounDir(root, noun string) string {
+	if env := coreNounEnv(noun); env != "" {
+		if dir := os.Getenv("BASHY_" + env + "_DIR"); dir != "" {
+			return dir
+		}
+	}
+	return filepath.Join(root, noun)
+}
+
+func coreNounEnv(noun string) string {
+	switch noun {
+	case dirTools, dirModels, dirAgents, dirCommands:
+		return strings.ToUpper(noun)
+	}
+	return ""
+}
+
+func (c *Catalog) sharedDirs(noun string) []string {
+	if f := c.cfg.hooks.SharedDirs; f != nil {
+		return f(noun)
+	}
+	if env := coreNounEnv(noun); env != "" {
+		return filepath.SplitList(os.Getenv("BASHY_" + env + "_PATH"))
+	}
+	return nil
+}
+
+func (c *Catalog) parseModel(name string, body []byte, src assetring.Source) (Model, error) {
+	return ParseModelWithUsageValidation(name, body, src, c.cfg.hooks.ValidateModelUsage)
+}
+func CheckAliasEntries(kind string, entries [][]string) []AliasCollision {
+	var out []AliasCollision
+	holders := map[string][]string{}
+	for _, ns := range entries {
+		if len(ns) == 0 {
+			continue
+		}
+		canon := ns[0]
+		for _, n := range ns {
+			holders[n] = append(holders[n], canon)
+		}
+	}
+	for _, n := range SortedKeys(holders) {
+		if h := dedupe(holders[n]); len(h) > 1 {
+			out = append(out, AliasCollision{Kind: kind, Name: n, Holds: h})
+		}
+	}
+	return out
+}
+
+const (
+	ext         = ".yaml"
+	dirTools    = "tools"
+	dirModels   = "models"
+	dirAgents   = "agents"
+	dirCommands = "commands"
+	dirSkills   = "skills"
+)

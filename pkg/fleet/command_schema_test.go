@@ -219,7 +219,7 @@ func TestCommandSchemaRefusals(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := Command{Name: "x", Script: "true", Effects: []string{"pure"}, Args: tc.args}
-		rec.applyDefaults()
+		rec.ApplyDefaults()
 		err := rec.Validate(reservedFixture)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want containing %q", tc.name, err, tc.want)
@@ -230,7 +230,7 @@ func TestCommandSchemaRefusals(t *testing.T) {
 	}
 	// The schema is honored for every mode, not only script.
 	ex := Command{Name: "x", Exec: []string{"/bin/true"}, Args: &CommandSchema{Positionals: []CommandParameter{{Name: "a", Type: "nope"}}}}
-	ex.applyDefaults()
+	ex.ApplyDefaults()
 	if err := ex.Validate(reservedFixture); err == nil || !strings.Contains(err.Error(), "args.positionals.0.type") {
 		t.Errorf("exec record with a bad schema: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestCommandSchemaPortedPowerShellCases(t *testing.T) {
 	valid := func(t *testing.T, name string, s *CommandSchema) Command {
 		t.Helper()
 		rec := Command{Name: name, Script: "true", Effects: []string{"pure"}, Args: s}
-		rec.applyDefaults()
+		rec.ApplyDefaults()
 		if err := rec.Validate(reservedFixture); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -394,7 +394,7 @@ func TestCommandSchemaPortedPowerShellCases(t *testing.T) {
 	refused := func(t *testing.T, name string, s *CommandSchema, want string) {
 		t.Helper()
 		rec := Command{Name: name, Script: "true", Effects: []string{"pure"}, Args: s}
-		rec.applyDefaults()
+		rec.ApplyDefaults()
 		if err := rec.Validate(reservedFixture); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: err = %v, want %q", name, err, want)
 		}

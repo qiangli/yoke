@@ -184,7 +184,7 @@ func (c *Catalog) InstallToolPin(toolName, sourceBinary, version, toolsDir strin
 	// agent CLI) has no PATH copy to pin: binmgr fetches the recipe's pinned
 	// asset, verifies its digest, unpacks it and the cached result is copied.
 	if sourceBinary == "" && t.IsManaged() && (t.Kind == ToolKindSystem || t.CLI.Managed.Service) {
-		bt, err := t.BinmgrTool()
+		bt, err := BinmgrTool(t)
 		if err != nil {
 			return "", nil, err
 		}
@@ -200,7 +200,7 @@ func (c *Catalog) InstallToolPin(toolName, sourceBinary, version, toolsDir strin
 		if isPathLike(t.CLI.Binary) && fileExists(t.CLI.Binary) {
 			sourceBinary = t.CLI.Binary
 		} else {
-			binName := t.managedBinaryName()
+			binName := managedBinaryName(t)
 			if p, err := exec.LookPath(binName); err == nil {
 				sourceBinary = p
 			} else if p, err := exec.LookPath(t.Name); err == nil {
@@ -326,7 +326,7 @@ func findHostHelper(t Tool, helper string) string {
 	}
 
 	// 1. Check if unpinned binary on PATH has the helper in its directory
-	for _, binName := range []string{t.managedBinaryName(), t.Name} {
+	for _, binName := range []string{managedBinaryName(t), t.Name} {
 		if p, err := exec.LookPath(binName); err == nil {
 			dirs := []string{filepath.Dir(p)}
 			if real, err := filepath.EvalSymlinks(p); err == nil {

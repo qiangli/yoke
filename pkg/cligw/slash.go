@@ -380,7 +380,7 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 		}
 	}
 	if cmd.Args != nil {
-		opts.Argv, err = cmd.Args.OfferArgv(args)
+		opts.Argv, err = fleet.OfferArgv(*cmd.Args, args)
 		if err != nil {
 			fail(slashFailure{Status: http.StatusBadRequest, Type: "invalid_request", Message: err.Error(), Command: name})
 			return

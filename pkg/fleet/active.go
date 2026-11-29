@@ -9,7 +9,7 @@ import (
 
 // Active reports whether a tool is usable on this host now, with no network:
 // its binary resolves on PATH or its managed install sits in the local cache.
-func (t Tool) Active() bool {
+func ToolActive(t Tool) bool {
 	if _, ok := t.ManagedCached(); ok {
 		return true
 	}
@@ -27,7 +27,7 @@ func (t Tool) Active() bool {
 // An exported-but-empty variable is absent, not present: GrantAgentKey
 // already refuses empty values, so a shell profile that ran before the
 // vault was reachable never counts as a credential.
-func (m Model) Active() bool {
+func ModelActive(m Model) bool {
 	switch m.Kind {
 	case ModelKindLocal, ModelKindSubscription, "":
 		return true

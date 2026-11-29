@@ -41,7 +41,7 @@ import (
 func pkgDirs(t *testing.T) []string {
 	t.Helper()
 	var out []string
-	for _, dir := range []string{"..", filepath.Join(coreutilsDir(t), "pkg")} {
+	for _, dir := range []string{"..", "../core", filepath.Join(coreutilsDir(t), "pkg")} {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
@@ -51,6 +51,9 @@ func pkgDirs(t *testing.T) []string {
 			if !e.IsDir() || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
 				name == "testdata" {
 				continue
+			}
+			if dir == "../core" {
+				name = "core/" + name
 			}
 			out = append(out, name)
 		}

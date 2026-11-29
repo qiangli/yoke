@@ -43,14 +43,14 @@ func TestRegisteredKindGetsSchemaAndNameChecksForFree(t *testing.T) {
 	}
 
 	cat := New(WithoutCloudOverlay())
-	if err := cat.claimName("widget", "w1", []string{"shiny"}, false); err != nil {
+	if err := cat.ClaimName("widget", "w1", []string{"shiny"}, false); err != nil {
 		t.Errorf("an entry re-claiming its own names must pass: %v", err)
 	}
-	err := cat.claimName("widget", "w2", []string{"shiny"}, false)
+	err := cat.ClaimName("widget", "w2", []string{"shiny"}, false)
 	if err == nil || !strings.Contains(err.Error(), `widget name "shiny" already belongs to "w1"`) {
 		t.Errorf("collision error = %v", err)
 	}
-	if err := cat.claimName("widget", "w2", []string{"shiny"}, true); err != nil {
+	if err := cat.ClaimName("widget", "w2", []string{"shiny"}, true); err != nil {
 		t.Errorf("--force must take the name: %v", err)
 	}
 
@@ -75,7 +75,7 @@ func TestUnregisteredKindIsInert(t *testing.T) {
 	if nounType("widget") != nil || allNames(cat, "widget") != nil {
 		t.Error("an unregistered kind must have no type and no names")
 	}
-	if err := cat.claimName("widget", "x", nil, false); err != nil {
+	if err := cat.ClaimName("widget", "x", nil, false); err != nil {
 		t.Errorf("an unregistered kind has no collisions: %v", err)
 	}
 }
