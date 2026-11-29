@@ -44,7 +44,7 @@ func CommandClasses() []string {
 	return []string{string(ClassCore), string(ClassSkill), string(ClassExternal)}
 }
 
-// CoreVerbs is the locked core verb set from the Sprint 458 M0 record. It
+// CoreVerbs is the five-verb set fixed by Sprint 749 M1. It
 // lives in the core module (Sprint 749); the ratchet fails on drift.
 func CoreVerbs() []string { return core.CoreVerbs() }
 
@@ -89,6 +89,11 @@ func ClassOf(cmd string) Class {
 	}
 	if atlas.IsPosixRequired(cmd) || gnuSet[cmd] || cmd == posixProviderFront {
 		return ClassCore
+	}
+	// The linked git front door is builtin optional. Its atlas origin
+	// describes the managed Git distribution it can invoke.
+	if cmd == "git" {
+		return ClassSkill
 	}
 	if e, ok := atlas.Lookup(cmd); ok && e.Origin == atlas.OriginExternal {
 		return ClassExternal
