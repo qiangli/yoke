@@ -230,7 +230,7 @@ func NewSatelliteCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	c.AddCommand(NewSatelliteInviteCmd(), NewSatelliteTransferCmd(), NewSatelliteListCmd(), NewSatelliteShowCmd(), NewSatelliteAdmitCmd(), NewSatelliteRmCmd())
+	c.AddCommand(NewSatelliteInviteCmd(), NewSatelliteTransferCmd(), NewSatelliteListCmd(), NewSatelliteShowCmd(), NewSatelliteAdmitCmd(), NewSatelliteRmCmd(), NewSatelliteUpgradeCmd())
 	return c
 }
 
