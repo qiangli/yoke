@@ -342,6 +342,14 @@ func (b *Broker) authorize(r *http.Request, pathToken string) (peerAuthorization
 	return auth, nil
 }
 
+// presentsCredential reports whether the request carries a door credential in
+// the /k/ path form, a bearer token or an x-api-key header.
+func presentsCredential(r *http.Request, pathToken string) bool {
+	return pathToken != "" ||
+		strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")) != "" ||
+		strings.TrimSpace(r.Header.Get("x-api-key")) != ""
+}
+
 // ---- HTTP surface ----------------------------------------------------------
 
 // ServeHTTP is the door.
@@ -371,7 +379,11 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status := http.StatusUnauthorized
 		var memberRefusal *peerMemberRefusal
-		if errors.Is(err, errPeerNotShared) || errors.As(err, &memberRefusal) || coopauth.ArrivedViaCloud(r) {
+		// A request that arrived through the cloud WITHOUT a credential took the
+		// signed-member offer path: its refusal is an authorization decision
+		// (403). A presented token that is invalid or revoked stays 401, however
+		// it arrived (`peer revoke` documents 401).
+		if errors.Is(err, errPeerNotShared) || errors.As(err, &memberRefusal) || (coopauth.ArrivedViaCloud(r) && !presentsCredential(r, params["k"])) {
 			status = http.StatusForbidden
 			ri.rec.Principal = auth.principal
 		}

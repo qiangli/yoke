@@ -15,6 +15,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/boundary"
 	"github.com/qiangli/yoke/pkg/cligw"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/toolcmd"
 )
 
@@ -460,5 +461,36 @@ func TestPeerSetCommands(t *testing.T) {
 	ps, err = LoadPeerShares(path)
 	if err != nil || len(ps.Peers["bob"].Commands) != 0 {
 		t.Fatalf("cleared commands = %+v, err=%v", ps.Peers["bob"].Commands, err)
+	}
+}
+
+// TestRevokedPeerViaCloudIs401: a revoked credential that arrives through the
+// cloud satellite (forwarded-prefix header set) is still unauthenticated, 401;
+// only the credential-less member offer path answers 403 (story c51f75794fb1).
+func TestRevokedPeerViaCloudIs401(t *testing.T) {
+	h, _, peers := peerHarness(t)
+	cred, err := MintPeerCredential(peers, "codexhost", ShareAllow, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	viaCloud := map[string]string{coopauth.HdrForwardedPrefix: "/app/llm"}
+	if err := RevokePeer(peers, "codexhost"); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := peerPost(t, h, "/v1/chat/completions", cred, viaCloud); code != http.StatusUnauthorized {
+		t.Fatalf("revoked peer via cloud: %d %s", code, body)
+	}
+	if code, body := peerPost(t, h, "/v1/chat/completions", "not-a-credential", viaCloud); code != http.StatusUnauthorized {
+		t.Fatalf("unknown bearer via cloud: %d %s", code, body)
+	}
+	req, _ := http.NewRequest("POST", h.server.URL+"/v1/chat/completions", strings.NewReader(`{"model":"auto","messages":[]}`))
+	req.Header.Set(coopauth.HdrForwardedPrefix, "/app/llm")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("no credential via cloud (member offer path): %d", resp.StatusCode)
 	}
 }
