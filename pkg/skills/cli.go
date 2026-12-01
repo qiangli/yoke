@@ -294,7 +294,7 @@ func NewSkillsCmd(opts ...Option) *cobra.Command {
 	catalogStore := func() (fleet.Storage, error) { return cfg.catalog().Storage(), nil }
 	retire := fleet.NewRetireCmdFor(fleet.KindSkill, catalogStore)
 	unretire := fleet.NewUnretireCmdFor(fleet.KindSkill, catalogStore)
-	root.AddCommand(list, probe, show, add, rm, set, edit, verify, run, learn, promote, export, retire, unretire, newSyncCmd())
+	root.AddCommand(list, probe, show, add, rm, set, edit, verify, run, learn, promote, export, retire, unretire, newSyncCmd(), newPushCmd())
 	return root
 }
 

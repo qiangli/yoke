@@ -1,10 +1,12 @@
 package fleet
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -327,4 +329,38 @@ func cloudSources(root, noun string) []assetring.Source {
 		return nil
 	}
 	return []assetring.Source{assetring.FileDir(dir, assetring.RingCloud, ext)}
+}
+
+// SkillPush is the body of PUT /api/v1/skills/:name (needs skills:write).
+type SkillPush struct {
+	Display string `json:"display,omitempty"`
+	Content string `json:"content"`
+	Status  string `json:"status"`
+	Mode    string `json:"mode"`
+}
+
+// PutSkill creates or replaces the caller's skill NAME on the control plane.
+// The skill belongs to the token's account; mode private keeps it visible to
+// that account only (GET /api/v1/skills lists the caller's own + public).
+func (c CloudClient) PutSkill(name string, in SkillPush) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPut, c.BaseURL+"/api/v1/skills/"+url.PathEscape(name), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("fleet: PUT /api/v1/skills/%s: %s: %s", name, resp.Status, strings.TrimSpace(string(msg)))
+	}
+	return nil
 }
