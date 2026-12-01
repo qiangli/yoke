@@ -758,7 +758,7 @@ var gatewayWorkerProbeTimeout = 30 * time.Second
 
 func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (string, int, bool) {
 	if gatewayRoomVerb(d.Verb) {
-		if !gatewayRoomAdmitted(ctx, d.member) {
+		if !meet.GatewayRoomAdmitted(ctx, d.member) {
 			return "meet room access refused", 1, true
 		}
 		result, err := meet.GatewayRoom(d.member, d.Args.Client, d.Args.ClientID, d.Verb, d.Args.Ref, d.Args.Text, d.Args.After)
