@@ -65,6 +65,9 @@ type ShapeOptions struct {
 	Groups          []string
 	Email           string
 	TrackingRoot    string
+	// Client is the calling client of a gateway call, supplied only by the
+	// trusted local adapter; the decision log attributes each line to it.
+	Client string
 	// Home is the Bashy home holding per-principal state. Empty = shape.Home().
 	Home string
 	// WorkRoot holds candidate workspaces. Empty = <Home>/shape-work. It is
