@@ -509,15 +509,17 @@ func Override(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 	d.Always = false
 	d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
 	d.At = time.Now()
+	d.RecordID = approvalDecisionID(r, d)
 	d.Overrides = fmt.Sprintf("%s by %s via %s", prior.Verdict, prior.By, prior.Via)
-	if err := replaceDecision(dir, d); err != nil {
+	row := approvalRecord(r, d, opt, approvalDecisionID(r, prior))
+	if err := replaceDecision(dir, storedDecision{d, &row}); err != nil {
 		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("decision.%d.json", n)))
 		return Request{}, err
 	}
 	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
 		fmt.Sprintf("%s via %s (token %s, overrides %s)", d.Verdict, d.Via, r.Approval.Token, d.Overrides))
 	wakeRequester(r, d)
-	return r, nil
+	return r, publishApprovalRow(dir, row, false)
 }
 
 // lockOverride takes the per-request override lock; a lock older than a minute
@@ -540,7 +542,7 @@ func lockOverride(dir string) (func(), error) {
 }
 
 // replaceDecision publishes d over decision.json in one rename.
-func replaceDecision(dir string, d Decision) error {
+func replaceDecision(dir string, d storedDecision) error {
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
 		return err

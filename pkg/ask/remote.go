@@ -148,7 +148,7 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 		by = d.ByURN + " (" + by + ")"
 	}
 	if _, err := Decide(r.ID, Decision{Verdict: d.Verdict, Always: d.Always, By: by, Reason: d.Reason},
-		DecideOpts{Token: d.Token, Via: ViaRemote}); err != nil {
+		DecideOpts{Token: d.Token, Via: ViaRemote, TraceID: d.TraceID}); err != nil {
 		return Request{}, Decision{}, err
 	}
 	dec, ok := LoadDecision(r.ID)

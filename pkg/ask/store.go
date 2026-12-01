@@ -180,6 +180,11 @@ func List() ([]Request, error) {
 			continue
 		}
 		if expired(r, now) {
+			if r.IsApproval() {
+				if err := repairApprovalRows(requestDir(r.ID)); err != nil {
+					return nil, err
+				}
+			}
 			_ = os.RemoveAll(requestDir(r.ID))
 			continue
 		}

@@ -48,7 +48,8 @@ type ApprovalHandler struct {
 	// Sprint is recorded on each approval.
 	Sprint string
 	// Reviewer decides in review mode; nil makes review behave as ask.
-	Reviewer ask.ReviewFunc
+	Reviewer        ask.ReviewFunc
+	ReviewerVersion string
 	// ReviewTimeout bounds Reviewer (ask.DefaultReviewTimeout when zero).
 	ReviewTimeout time.Duration
 	// Wait bounds the human wait (DefaultApprovalWait when zero).
@@ -85,7 +86,7 @@ func (h *ApprovalHandler) RequestPermission(ctx context.Context, req PermissionR
 	}
 
 	if strings.EqualFold(strings.TrimSpace(h.Mode), PermissionModeReview) {
-		if d, ok := ask.Review(ctx, r, h.Reviewer, h.ReviewTimeout); ok {
+		if d, ok := ask.ReviewVersion(ctx, r, h.Reviewer, h.ReviewTimeout, h.ReviewerVersion); ok {
 			return respond(req, d), nil
 		}
 	}

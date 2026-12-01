@@ -89,7 +89,11 @@ type ApprovalOption struct {
 // Decision is the single answer to an approval. It is written once; the first
 // writer wins and a second Decide fails.
 type Decision struct {
-	Verdict string `json:"verdict"`
+	// RecordID links a redeemed decision to its retained row.
+	RecordID string `json:"record_id,omitempty"`
+	// ApprovalID is supplied on redemption, including for decisions predating the journal.
+	ApprovalID string `json:"-"`
+	Verdict    string `json:"verdict"`
 	// Always makes an allow reusable for the same token until the retention
 	// window ends, and maps to allow-always on the ACP / chat grant surfaces.
 	Always   bool      `json:"always,omitempty"`
@@ -102,7 +106,8 @@ type Decision struct {
 	OnBehalfOf string `json:"on_behalf_of,omitempty"`
 	// Overrides describes the decision this one replaced, when the human
 	// overrode it.
-	Overrides string `json:"overrides,omitempty"`
+	Overrides      string `json:"overrides,omitempty"`
+	DeciderVersion string `json:"decider_version,omitempty"`
 }
 
 // Allowed reports a positive decision.
@@ -291,6 +296,7 @@ var ErrDecided = errors.New("ask: this approval has already been decided")
 
 // DecideOpts qualifies a decision.
 type DecideOpts struct {
+	TraceID string
 	// Token, when set, must equal the approval's token: the decider proves it saw
 	// the same plan hash that was raised (hitl's report digest, as a check).
 	Token string
@@ -340,7 +346,14 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		d.By = principalName()
 	}
 	d.At = time.Now()
-	if err := writeDecision(requestDir(r.ID), d); err != nil {
+	d.RecordID = approvalDecisionID(r, d)
+	row := approvalRecord(r, d, opt, "")
+	if err := writeDecision(requestDir(r.ID), storedDecision{d, &row}); err != nil {
+		if errors.Is(err, ErrDecided) {
+			if e := repairApprovalRows(requestDir(r.ID)); e != nil {
+				return r, e
+			}
+		}
 		return Request{}, err
 	}
 	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
@@ -348,10 +361,10 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 	if r.IsNeed() {
 		wakeRequester(r, d)
 	}
-	return r, nil
+	return r, publishApprovalRow(requestDir(r.ID), row, false)
 }
 
-func writeDecision(dir string, d Decision) error {
+func writeDecision(dir string, d storedDecision) error {
 	b, err := json.MarshalIndent(d, "", "  ")
 	if err != nil {
 		return err
@@ -437,6 +450,7 @@ func Resolve(source, token, session string, argv []string) (Decision, bool) {
 		if d.Allowed() && !d.Always && !consume(r.ID) {
 			continue // already redeemed: a once-allow is gone
 		}
+		d.ApprovalID = r.ID
 		room.Record(room.EventApproval, d.By, approvalTarget(r), "resume", fmt.Sprintf("%s resumed (token %s)", d.Verdict, token))
 		return d, true
 	}
@@ -480,6 +494,11 @@ const DefaultReviewTimeout = 30 * time.Second
 // human — on a reviewer error, a timeout, an unrecognised verdict, or no
 // reviewer: review mode degrades to ask, it never fails open.
 func Review(ctx context.Context, r Request, rv ReviewFunc, timeout time.Duration) (Decision, bool) {
+	return ReviewVersion(ctx, r, rv, timeout, "")
+}
+
+// ReviewVersion identifies the configured reviewer in the retained decision.
+func ReviewVersion(ctx context.Context, r Request, rv ReviewFunc, timeout time.Duration, version string) (Decision, bool) {
 	if rv == nil || !r.IsApproval() {
 		return Decision{}, false
 	}
@@ -509,7 +528,7 @@ func Review(ctx context.Context, r Request, rv ReviewFunc, timeout time.Duration
 		return Decision{}, false
 	}
 	// A reviewer's allow is never "always": standing grants are a human's call.
-	_, err := Decide(r.ID, Decision{Verdict: verdict, By: "reviewer", Reason: res.reason}, DecideOpts{Via: ViaReview})
+	_, err := Decide(r.ID, Decision{Verdict: verdict, By: "reviewer", DeciderVersion: version, Reason: res.reason}, DecideOpts{Via: ViaReview})
 	if err != nil && !errors.Is(err, ErrDecided) {
 		return Decision{}, false
 	}

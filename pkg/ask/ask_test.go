@@ -16,6 +16,7 @@ func isolate(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv(DirEnv, dir)
+	t.Setenv("BASHY_HOME", t.TempDir())
 	return dir
 }
 
