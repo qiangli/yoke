@@ -1,0 +1,25 @@
+name: big-pickle
+# OpenCode's own free model ("OpenCode Zen" free tier): no account, no API key,
+# no paid seat. The bashy floor: a person with no subscription still has a
+# working agent (`bashy opencode`, which downloads the pinned opencode).
+# Checked 2026-12-01 on macOS with an empty HOME (no auth, no config):
+# `opencode run --model opencode/big-pickle "Reply with exactly: FREE-OK"`
+# answered FREE-OK. Also answered: mimo-v2.6-flash-free and
+# nemotron-3.5-lightning-free; six other "-free" ids did not (unavailable or
+# empty). The vendor calls the free models limited-time with no published
+# quota; some free models keep prompts to improve models: keep confidential
+# code off them. OPENCODE_DISABLE_FREE_MODELS=1 hides them.
+family: opencode-free
+version: "1"
+band: 1
+band_source: seeded
+band_season: 1
+display: OpenCode free (big-pickle)
+provider: opencode
+kind: subscription   # AUTH: none; the opencode CLI serves it with no sign-in
+billing: free        # PAY: nothing (vendor-funded free tier, no quota published)
+model: big-pickle
+quality: 0.50
+cost_micro: 0
+ids:
+  opencode: opencode/big-pickle

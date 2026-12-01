@@ -260,6 +260,6 @@ func toolPathEnvFor(base []string, windows bool) []string {
 // $PATH is not the operator's own it points at the wrong environment entirely.
 func ErrToolNotFound(tool string) error {
 	dirs := append(filepath.SplitList(os.Getenv("PATH")), userBinDirs()...)
-	return fmt.Errorf("agent CLI %q not found (searched %s); install it or set its absolute path as `cli.binary` in the tool's catalog entry",
+	return fmt.Errorf("agent CLI %q not found (searched %s); it has no managed pin, so bashy does not download it (pinned tools install themselves on first use, see `bashy tool show NAME`): install it or set its absolute path as `cli.binary` in the tool's catalog entry",
 		tool, strings.Join(dirs, string(os.PathListSeparator)))
 }

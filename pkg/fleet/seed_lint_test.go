@@ -7,7 +7,7 @@ import (
 
 // TestSeedLint is the curation rule for the compiled-in fleet (plan §E): a
 // non-retired agent seed is L3 or better (or an explicitly curated Kimi L2
-// binding) and binds a curated tool and model,
+// binding, or the opencode-free zero-cost floor) and binds a curated tool and model,
 // meaning one that is built in, not retired and not hidden. Anything outside
 // that list is a retired built-in for one release, then a custom definition
 // in bashy's examples/fleet. bashy's scripts/check-seed-bands.sh runs this
@@ -60,7 +60,15 @@ func TestSeedLint(t *testing.T) {
 				kimiL2 = band == 2
 			}
 		}
-		if band < 3 && !kimiL2 {
+		// The zero-cost floor (owner 2026-12-01): one curated binding on a
+		// vendor-funded free model, so a person with no subscription still has a
+		// working agent. Low band on purpose: the router never prefers it over a
+		// paid L3+ agent.
+		freeFloor := a.Name == "opencode-free" && a.Tool == "opencode"
+		if m, ok := cat.Model(a.Model); freeFloor && (!ok || m.BillingMode() != BillingFree || m.Kind == ModelKindLocal) {
+			freeFloor = false
+		}
+		if band < 3 && !kimiL2 && !freeFloor {
 			why = append(why, "band below L3")
 		}
 		if len(why) > 0 {

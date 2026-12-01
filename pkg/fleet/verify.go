@@ -198,7 +198,11 @@ func (c *Catalog) VerifyModel(name string, _ *spacetime.ProbeSet) Check {
 			"money here after the seat is gone, and nothing will fail to tell you"
 		chk.Warn = "billing overruns into money: quota exhaustion is a COST event here, not an availability one"
 	case BillingFree:
-		chk.Reason += "; free (your own hardware)"
+		if m.Kind == ModelKindLocal {
+			chk.Reason += "; free (your own hardware)"
+		} else {
+			chk.Reason += "; free (vendor-funded, no account or key; may rotate or change)"
+		}
 	case "":
 		// no kind, no billing — already reported above
 	default:

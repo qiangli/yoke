@@ -1,0 +1,14 @@
+agents:
+  - name: opencode-free
+    tool: opencode
+    model: big-pickle
+    display: "opencode · free (no account)"
+    ledger:
+      reliability: unmeasured
+      notes: |
+        The zero-cost floor (owner 2026-12-01: "without free access, the kb is
+        useless"; the chicken-and-egg of using an AI agent to install an AI
+        agent). bashy downloads the pinned opencode itself and opencode serves
+        big-pickle with no sign-in and no key, so one human command (the bashy
+        installer) yields a working agent. Verified headless 2026-12-01 with an
+        empty HOME. Free models rotate: re-check `opencode models opencode`.
