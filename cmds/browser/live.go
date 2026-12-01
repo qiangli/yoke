@@ -98,7 +98,7 @@ func browserSetup(rc *tool.RunContext, args []string, asJSON, noOpen, unpacked b
 				fmt.Fprintln(rc.Out, "(opened the store page)")
 			}
 			fmt.Fprintln(rc.Out, "one-time, in Chrome:")
-			fmt.Fprintln(rc.Out, "  1. Add to Chrome")
+			fmt.Fprintln(rc.Out, "  1. Add to Chrome (Edge: allow extensions from other stores first)")
 			fmt.Fprintln(rc.Out, "  2. on the tab to drive, click the extension icon → Connect this tab")
 			fmt.Fprintln(rc.Out, "then: bashy browser hub. The store keeps it current.")
 			fmt.Fprintln(rc.Out, "(developing the extension? `bashy browser setup live --unpacked` loads this binary's copy)")

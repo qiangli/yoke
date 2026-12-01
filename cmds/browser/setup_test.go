@@ -12,6 +12,10 @@ import (
 )
 
 func TestSetupLiveWalksTheHumanThrough(t *testing.T) {
+	// The Load-unpacked path: no store listing for this test.
+	savedStore := live.ChromeWebStoreURL
+	t.Cleanup(func() { live.ChromeWebStoreURL = savedStore })
+	live.ChromeWebStoreURL = ""
 	var opened, revealed, copied string
 	saved := hooks
 	t.Cleanup(func() { hooks = saved })
@@ -40,6 +44,10 @@ func TestSetupLiveWalksTheHumanThrough(t *testing.T) {
 }
 
 func TestSetupLiveNoOpenAndBestEffort(t *testing.T) {
+	// The Load-unpacked path: no store listing for this test.
+	savedStore := live.ChromeWebStoreURL
+	t.Cleanup(func() { live.ChromeWebStoreURL = savedStore })
+	live.ChromeWebStoreURL = ""
 	calls := 0
 	saved := hooks
 	t.Cleanup(func() { hooks = saved })

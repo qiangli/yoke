@@ -72,10 +72,11 @@ func DefaultExtractDir() string {
 
 // EmbeddedVersion is the version of the extension shipped in this
 // binary (its manifest.json).
-// ChromeWebStoreURL is the extension's Chrome Web Store page. Empty until
-// the listing is published (todo b4e290d6); while empty, `browser setup
-// live` keeps the Load-unpacked path.
-var ChromeWebStoreURL = ""
+// ChromeWebStoreURL is the extension's Chrome Web Store page (published;
+// todo b4e290d6). `browser setup live` sends people there; Edge, Brave and
+// other Chromium browsers install from the same listing. `--unpacked` keeps
+// the Load-unpacked path for extension development.
+var ChromeWebStoreURL = "https://chromewebstore.google.com/detail/bashy-live/lfbmlehkecabhobacnppikmhgmpnfclm"
 
 func EmbeddedVersion() string {
 	b, err := extensionFS.ReadFile("extension/manifest.json")
