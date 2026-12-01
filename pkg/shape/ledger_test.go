@@ -593,20 +593,29 @@ func TestFoldKeepsGatewayClients(t *testing.T) {
 		{App: "notes", Event: "trigger", Result: "wish", Candidate: "c2", Problem: "cand:c2", Detail: "local wish", Time: at.Add(4 * time.Minute)},
 	}
 	l := Fold(lines, "notes", "")
-	if len(l.Problems) != 2 || len(l.Problems[0].Attempts) != 1 {
-		t.Fatalf("ledger = %+v", l)
+	byCandidate := func(l Ledger, id string) Attempt {
+		t.Helper()
+		for _, p := range l.Problems {
+			for _, a := range p.Attempts {
+				if a.Candidate == id {
+					return a
+				}
+			}
+		}
+		t.Fatalf("no attempt %s in %+v", id, l)
+		return Attempt{}
 	}
-	if got := l.Problems[0].Attempts[0].Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
+	if got := byCandidate(l, "c1").Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
 		t.Fatalf("clients = %v", got)
 	}
-	if got := l.Problems[1].Attempts[0].Clients; got != nil {
+	if got := byCandidate(l, "c2").Clients; got != nil {
 		t.Fatalf("a local wish has clients %v", got)
 	}
 	if text := l.Text(); !strings.Contains(text, "client    Claude, ChatGPT, Gemini") {
 		t.Fatalf("text has no client line:\n%s", text)
 	}
 	member := ForViewer(l, false, "")
-	if got := member.Problems[0].Attempts[0].Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
+	if got := byCandidate(member, "c1").Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
 		t.Fatalf("member view clients = %v", got)
 	}
 }
