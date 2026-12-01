@@ -48,6 +48,9 @@ type gatewayDirective struct {
 		Decision   string `json:"decision"`
 		Reason     string `json:"reason"`
 		Text       string `json:"text"`
+		Ref        string `json:"ref"`
+		After      int    `json:"after"`
+		ClientID   string `json:"client_id"`
 	} `json:"args"`
 }
 
