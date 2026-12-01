@@ -452,6 +452,20 @@ func (h *acpHandler) RequestPermission(ctx context.Context, req acp.PermissionRe
 // agentPermission is the permission mode a named agent record declares; "" for a
 // bare tool or tool:model binding, which have no record.
 func agentPermission(name string, catalog *fleet.Catalog) string {
+	// The enclosing Bashy session owns the permission ceiling; a catalog
+	// entry cannot widen it. Unset preserves the existing catalog behavior.
+	switch os.Getenv("BASHY_AUTOPILOT_LEVEL") {
+	case "observe":
+		return acp.PermissionModeDeny
+	case "approve":
+		return acp.PermissionModeAsk
+	case "auto":
+		return acp.PermissionModeAuto
+	case "":
+	default:
+		return acp.PermissionModeDeny
+	}
+
 	if catalog == nil {
 		catalog = newCatalog()
 	}
