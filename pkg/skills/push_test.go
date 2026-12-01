@@ -80,3 +80,43 @@ func TestSkillPushRefusesMultiFileAndDryRunCallsNothing(t *testing.T) {
 		t.Fatalf("dry-run: %v %q", err, out.String())
 	}
 }
+
+func TestSkillPushSkillScript(t *testing.T) {
+	var got map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		if r.URL.Path != "/api/v1/skills/cloudbox-release" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	dir := filepath.Join(t.TempDir(), "cloudbox-release")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/usr/bin/env -S bashy --bashsharp\n# release\n\n~~~skill as guide\n---\nname: cloudbox-release\ndescription: release\n---\n# guide\n~~~\n\necho step \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "cloudbox-release.bsh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cloudbox_release_test.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newPushCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{dir, "--url", srv.URL, "--token", "w"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if got["content"] != script || got["mode"] != "private" {
+		t.Fatalf("server saw %v", got)
+	}
+	cmd = newPushCmd()
+	cmd.SetOut(io.Discard)
+	bad := filepath.Join(t.TempDir(), "plain.bsh")
+	_ = os.WriteFile(bad, []byte("echo no guide\n"), 0o644)
+	cmd.SetArgs([]string{bad, "--dry-run"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "skill as guide") {
+		t.Fatalf("script without a guide accepted: %v", err)
+	}
+}

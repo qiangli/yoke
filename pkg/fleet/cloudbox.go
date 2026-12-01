@@ -314,7 +314,36 @@ func writeSkillEntry(dir, name string, data []byte) error {
 	if err := os.MkdirAll(folder, 0o755); err != nil {
 		return err
 	}
+	// A Bash# skill-script carries its SKILL.md as the `~~~skill as guide`
+	// fence: unpack the guide for the skill ring and keep the whole file as
+	// the runnable NAME.bsh (bashy --bashsharp NAME.bsh ...).
+	if guide, ok := SkillScriptGuide(data); ok {
+		if err := os.WriteFile(filepath.Join(folder, name+".bsh"), data, 0o755); err != nil {
+			return err
+		}
+		data = guide
+	}
 	return os.WriteFile(filepath.Join(folder, "SKILL.md"), data, 0o644)
+}
+
+// SkillScriptGuide returns the body of a Bash# skill-script's
+// `~~~skill as guide` fence (its SKILL.md), or false when data is not one.
+func SkillScriptGuide(data []byte) ([]byte, bool) {
+	lines := strings.SplitAfter(string(data), "\n")
+	start := -1
+	for i, l := range lines {
+		t := strings.TrimRight(l, "\r\n")
+		if start < 0 {
+			if t == "~~~skill as guide" {
+				start = i + 1
+			}
+			continue
+		}
+		if t == "~~~" {
+			return []byte(strings.Join(lines[start:i], "")), true
+		}
+	}
+	return nil, false
 }
 
 // CloudCacheRoot is where a pulled overlay lives.
