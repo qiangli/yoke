@@ -70,6 +70,9 @@ func (s Service) LogDecision(c Candidate, event, result, detail string) {
 }
 
 func (s Service) writeDecision(d state.AutoDecision) {
+	if d.Client == "" {
+		d.Client = state.CleanClient(s.Options.Client)
+	}
 	home, err := s.home()
 	if err == nil {
 		err = state.LogAuto(home, d)

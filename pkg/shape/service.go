@@ -61,6 +61,7 @@ type App struct {
 }
 type Options struct {
 	Home, WorkRoot   string
+	Client           string // calling client of a gateway call; stamped on every decision line this service writes
 	InstalledVersion string // Caller must set this for Incoming release comparisons.
 	Delegate         Delegator
 	Verifier         Verifier

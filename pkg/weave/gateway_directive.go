@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
+	shapestate "github.com/qiangli/yoke/pkg/shape/state"
 )
 
 // Gateway directives use the task wire contract in docs/vendor-chat-gateway-mvp.md.
@@ -30,14 +31,21 @@ type gatewayDirective struct {
 	Host           string `json:"host"`
 	Caller         string `json:"caller"`
 	Args           struct {
-		Argv       []string `json:"argv"`
-		Worker     string   `json:"worker"`
-		Prompt     string   `json:"prompt"`
-		ApprovalID string   `json:"approval_id"`
-		Digest     string   `json:"digest"`
-		Decision   string   `json:"decision"`
-		Reason     string   `json:"reason"`
-		Text       string   `json:"text"`
+		Argv []string `json:"argv"`
+		// Tool names the typed gateway tool a run stands for (atlas.TypedTools).
+		// It selects that tool's effects and gate in place of the verb's, and
+		// is honoured only when argv is exactly the tool's own command line.
+		Tool string `json:"tool"`
+		// Client is the calling client's name (the OAuth client of a vendor
+		// chat UI). Attribution for the shape ledger, never an identity.
+		Client     string `json:"client"`
+		Worker     string `json:"worker"`
+		Prompt     string `json:"prompt"`
+		ApprovalID string `json:"approval_id"`
+		Digest     string `json:"digest"`
+		Decision   string `json:"decision"`
+		Reason     string `json:"reason"`
+		Text       string `json:"text"`
 	} `json:"args"`
 }
 
@@ -596,12 +604,42 @@ func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) 
 	if len(d.Args.Argv) == 0 {
 		return nil, nil, errors.New("argv required")
 	}
+	if d.Args.Tool != "" {
+		tool, ok := atlas.LookupTypedTool(d.Args.Tool)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown typed tool %q", d.Args.Tool)
+		}
+		if !gatewayTypedArgv(tool, d.Args.Argv) {
+			return nil, nil, fmt.Errorf("argv is not %s's command line", tool.Name)
+		}
+		return tool.Effects, tool.Gated, nil
+	}
 	entry, ok := atlas.Lookup(d.Args.Argv[0])
 	if !ok || len(entry.Effects) == 0 {
 		return nil, nil, fmt.Errorf("unknown atlas verb %q", d.Args.Argv[0])
 	}
 	effects = atlas.NarrowEffects(d.Args.Argv, entry.Effects)
 	return effects, gatewayGatedEffects(effects), nil
+}
+
+// gatewayTypedArgv reports whether argv is exactly the typed tool's command
+// line: VERB SUB APP [OPERAND] --json, with no flag in an operand position.
+// Anything else keeps the plain run gate by being refused here, so a tool
+// name cannot carry another subcommand or an extra flag past its gate.
+func gatewayTypedArgv(tool atlas.TypedTool, argv []string) bool {
+	want := 4
+	if tool.Operand != "" {
+		want = 5
+	}
+	if len(argv) != want || argv[0] != tool.Verb || argv[1] != tool.Sub || argv[want-1] != "--json" {
+		return false
+	}
+	for _, operand := range argv[2 : want-1] {
+		if operand == "" || strings.HasPrefix(operand, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 func (g *gatewayConductor) cancel(ctx context.Context, d gatewayDirective) error {
@@ -751,6 +789,9 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 	cmd.Dir = workdir
 	if d.Verb == "delegate" {
 		cmd.Env = chat.DelegateWorkerEnv(delegateTool, append(os.Environ(), launchEnv...))
+	} else if client := shapestate.CleanClient(d.Args.Client); client != "" {
+		// The shape decision log reads this, so the ledger names the client.
+		cmd.Env = append(os.Environ(), shapestate.ClientEnv+"="+client)
 	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {

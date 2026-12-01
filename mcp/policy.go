@@ -37,6 +37,13 @@ type Policy struct {
 	// claim). It may answer without calling next.
 	Execute   func(ctx context.Context, call *mcpsdk.CallToolRequest, next func(context.Context) (mcpsdk.Result, error)) (mcpsdk.Result, error)
 	synthetic *sync.Map
+	// Typed lists typed tools the host registers on the server itself, by
+	// name with their declared effects (atlas.TypedTools). Such a call is
+	// audited with those effects and handed to Execute and the tool's own
+	// handler, which decide the caller's tier and answer GatedResult for an
+	// effect that needs the pull route; the effect grants in Allow do not
+	// apply to it. Set before serving.
+	Typed map[string][]string
 }
 
 // Record describes one tools/call, including policy denials and dispatch failures.
@@ -163,6 +170,21 @@ func (p *Policy) gatedResult(name string, effects []string) (*mcpsdk.CallToolRes
 	if len(gated) == 0 {
 		return nil, false
 	}
+	return GatedResult(gated), true
+}
+
+func (p *Policy) typedEffects(name string) ([]string, bool) {
+	if p == nil {
+		return nil, false
+	}
+	effects, ok := p.Typed[name]
+	return append([]string{}, effects...), ok
+}
+
+// GatedResult is the pull-route handoff for the given gated effects: the
+// answer a host's typed tool gives instead of executing. It is the same
+// reply a gated run_tool call gets.
+func GatedResult(gated []string) *mcpsdk.CallToolResult {
 	text := fmt.Sprintf("gated: effects %s need pull-route approval; not executed",
 		strings.Join(gated, ","))
 	return &mcpsdk.CallToolResult{
@@ -170,9 +192,9 @@ func (p *Policy) gatedResult(name string, effects []string) (*mcpsdk.CallToolRes
 		Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: text}},
 		StructuredContent: Gated{
 			State:   GatedState,
-			Effects: gated,
+			Effects: append([]string{}, gated...),
 		},
-	}, true
+	}
 }
 
 func (p *Policy) policyDenial(name string, err error) (*mcpsdk.CallToolResult, RunToolOutput) {
@@ -241,6 +263,10 @@ func (p *Policy) middleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 				return res, nil
 			}
 		default:
+			if effects, typed := p.typedEffects(call.Params.Name); typed {
+				record.Effects = effects
+				break
+			}
 			var verb struct {
 				Args []string `json:"args"`
 			}

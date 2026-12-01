@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -577,5 +578,54 @@ func TestServiceWishIncludesLedgerAndWorkCloneFile(t *testing.T) {
 			_ = caller
 			_ = object.Commit{}
 		})
+	}
+}
+
+// A gateway call's client is kept on the attempt it touched: who wished,
+// who activated and who undid, in order, once each.
+func TestFoldKeepsGatewayClients(t *testing.T) {
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	lines := []state.AutoDecision{
+		{App: "notes", Event: "trigger", Result: "wish", Candidate: "c1", Problem: "cand:c1", Detail: "bigger title", Client: "Claude", Time: at},
+		{App: "notes", Event: "verdict", Result: "pass", Candidate: "c1", Problem: "cand:c1", Rev: "aaaaaaaaaaaa", Client: "Claude", Time: at.Add(time.Minute)},
+		{App: "notes", Event: "activation", Result: "activated", Candidate: "c1", Problem: "cand:c1", Rev: "aaaaaaaaaaaa", Client: "ChatGPT", Time: at.Add(2 * time.Minute)},
+		{App: "notes", Event: "undo", Result: "activated", Rev: "aaaaaaaaaaaa", By: "person", Client: "Gemini", Time: at.Add(3 * time.Minute)},
+		{App: "notes", Event: "trigger", Result: "wish", Candidate: "c2", Problem: "cand:c2", Detail: "local wish", Time: at.Add(4 * time.Minute)},
+	}
+	l := Fold(lines, "notes", "")
+	if len(l.Problems) != 2 || len(l.Problems[0].Attempts) != 1 {
+		t.Fatalf("ledger = %+v", l)
+	}
+	if got := l.Problems[0].Attempts[0].Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
+		t.Fatalf("clients = %v", got)
+	}
+	if got := l.Problems[1].Attempts[0].Clients; got != nil {
+		t.Fatalf("a local wish has clients %v", got)
+	}
+	if text := l.Text(); !strings.Contains(text, "client    Claude, ChatGPT, Gemini") {
+		t.Fatalf("text has no client line:\n%s", text)
+	}
+	member := ForViewer(l, false, "")
+	if got := member.Problems[0].Attempts[0].Clients; !reflect.DeepEqual(got, []string{"Claude", "ChatGPT", "Gemini"}) {
+		t.Fatalf("member view clients = %v", got)
+	}
+}
+
+// The service stamps its client on every decision line it writes, and a
+// command the pull conductor runs takes it from the environment.
+func TestDecisionLogRecordsClient(t *testing.T) {
+	home := t.TempDir()
+	s := Service{App: App{Name: "notes"}, Options: Options{Home: home, Client: " Claude\tDesktop "}}
+	s.LogDecision(Candidate{ID: "c1", Request: "bigger title"}, "trigger", "wish", "c1 bigger title")
+	t.Setenv(state.ClientEnv, "ChatGPT")
+	if err := state.LogAuto(home, state.AutoDecision{App: "notes", Event: "undo", Result: "activated"}); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := state.ReadAutoLog(home)
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("lines = %+v, err = %v", lines, err)
+	}
+	if lines[0].Client != "Claude Desktop" || lines[1].Client != "ChatGPT" {
+		t.Fatalf("clients = %q, %q", lines[0].Client, lines[1].Client)
 	}
 }

@@ -33,6 +33,7 @@ type AutoDecision struct {
 	Why       string    `json:"why,omitempty"`
 	Expect    string    `json:"expect,omitempty"`
 	By        string    `json:"by,omitempty"`
+	Client    string    `json:"client,omitempty"` // calling client of a gateway call (a vendor chat UI's OAuth client name); attribution, never an identity
 	Time      time.Time `json:"time"`
 	Event     string    `json:"event"` // trigger, attempt, verdict, activation, refusal, reject, undo, restore, override, switch
 	App       string    `json:"app,omitempty"`
@@ -143,6 +144,9 @@ func TakeAutoOverride(home string) (string, bool) {
 // LogAuto appends one decision to the log. Each call is one write of one
 // line on an append-only descriptor, so concurrent writers do not interleave.
 func LogAuto(home string, d AutoDecision) error {
+	if d.Client == "" {
+		d.Client = CleanClient(os.Getenv(ClientEnv))
+	}
 	p, err := AutoLogPath(home)
 	if err != nil {
 		return err
@@ -191,4 +195,28 @@ func ReadAutoLog(home string) ([]AutoDecision, error) {
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// ClientEnv carries the calling client's name to a shape command the pull
+// conductor runs for a gateway call, so every decision line that process
+// writes is attributed to it.
+const ClientEnv = "BASHY_SHAPE_CLIENT"
+
+// CleanClient bounds a client name to one printable line of at most 64
+// runes. The name comes from the caller's client registration, so it is
+// kept as text and never trusted as an identity.
+func CleanClient(name string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range strings.TrimSpace(name) {
+		if r < 0x20 || r == 0x7f {
+			r = ' '
+		}
+		if n == 64 {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
 }

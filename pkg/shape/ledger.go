@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ type Attempt struct {
 	Source    string    `json:"source,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
 	Principal string    `json:"principal,omitempty"`
+	Clients   []string  `json:"clients,omitempty"` // gateway clients (vendor chat UIs, by OAuth client name) whose calls made, verified, activated or undid this attempt, in order
 	Line      string    `json:"line,omitempty"`
 	Request   string    `json:"request,omitempty"`
 	Why       string    `json:"why,omitempty"`
@@ -160,6 +162,9 @@ func Fold(lines []state.AutoDecision, app, base string) Ledger {
 			}
 			for _, a := range byRev(d.Rev, d.Line) {
 				a.By, a.Reason = d.By, d.Detail
+				if d.Client != "" && !slices.Contains(a.Clients, d.Client) {
+					a.Clients = append(a.Clients, d.Client)
+				}
 				if d.Event == "undo" {
 					a.undone, a.restored = true, false
 					continue
@@ -249,6 +254,9 @@ func Fold(lines []state.AutoDecision, app, base string) Ledger {
 			detail = rest
 		}
 		p.Updated = d.Time
+		if d.Client != "" && !slices.Contains(a.Clients, d.Client) {
+			a.Clients = append(a.Clients, d.Client)
+		}
 		for _, f := range []struct{ dst, src *string }{
 			{&a.Agent, &d.Agent}, {&a.Principal, &d.Principal}, {&a.Line, &d.Line},
 			{&a.Base, &d.Base}, {&a.Rev, &d.Rev}, {&a.Why, &d.Why}, {&a.Expect, &d.Expect},
@@ -463,6 +471,7 @@ func (l Ledger) Text() string {
 			fmt.Fprintf(&b, "  - %-10s %s  %s\n", a.Standing, a.Time.UTC().Format(time.RFC3339), strings.TrimSpace(shortRev(a.Rev)+" "+a.Agent))
 			field("request", a.Request)
 			field("by", strings.TrimSpace(a.Principal+" "+lineNote(a)))
+			field("client", strings.Join(a.Clients, ", "))
 			field("why", a.Why)
 			field("expect", a.Expect)
 			field("observed", a.Observed)
@@ -567,6 +576,10 @@ func ForViewer(l Ledger, owner bool, self string) Ledger {
 				a.Line = ""
 			}
 			a.Agent = scrub(a.Agent)
+			a.Clients = slices.Clone(a.Clients)
+			for k := range a.Clients {
+				a.Clients[k] = scrub(a.Clients[k])
+			}
 			a.Request, a.Why, a.Expect = scrub(a.Request), scrub(a.Why), scrub(a.Expect)
 			a.Observed, a.Reason = scrub(a.Observed), scrub(a.Reason)
 			attempts[j] = a
