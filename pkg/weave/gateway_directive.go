@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/meet"
 	shapestate "github.com/qiangli/yoke/pkg/shape/state"
 )
 
@@ -30,6 +31,7 @@ type gatewayDirective struct {
 	IdempotencyKey string `json:"idempotency_key"`
 	Host           string `json:"host"`
 	Caller         string `json:"caller"`
+	member         string
 	Args           struct {
 		Argv []string `json:"argv"`
 		// Tool names the typed gateway tool a run stands for (atlas.TypedTools).
@@ -388,7 +390,12 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	if d.Verb == "say" {
 		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
 	}
-	if d.Verb != "run" && d.Verb != "delegate" {
+	if gatewayRoomVerb(d.Verb) {
+		if !authenticRoomDirective(ev, d) {
+			return nil
+		}
+		d.member = ev.Author
+	} else if d.Verb != "run" && d.Verb != "delegate" {
 		return fmt.Errorf("unknown gateway verb %q", d.Verb)
 	}
 	r, fresh, err := claimGatewayTask(g.dir, d.IdempotencyKey, d.TaskID)
@@ -436,8 +443,12 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 			return
 		}
 	}
-	if d.Verb == "run" && gatewayHasEffect(effects, atlas.EffWrite) {
-		if err := g.emit(context.Background(), d.TaskID, "audit", map[string]any{"verb": d.Args.Argv[0], "effects": effects}); err != nil {
+	if d.Verb == "room_post" || (d.Verb == "run" && gatewayHasEffect(effects, atlas.EffWrite)) {
+		verb := d.Verb
+		if d.Verb == "run" {
+			verb = d.Args.Argv[0]
+		}
+		if err := g.emit(context.Background(), d.TaskID, "audit", map[string]any{"verb": verb, "effects": effects}); err != nil {
 			g.finishResult(context.Background(), d, "write audit unavailable", 126, true, "audit-unavailable")
 			return
 		}
@@ -598,6 +609,9 @@ func gatewayHasEffect(effects []string, want string) bool {
 // Gated effects (destroy, spend, cred, priv) are reported separately: the
 // run raises a digest-bound approval for them instead of executing.
 func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) {
+	if d.Verb == "room_post" {
+		return []string{atlas.EffWrite}, nil, nil
+	}
 	if d.Verb != "run" {
 		return nil, nil, nil
 	}
@@ -740,6 +754,16 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 var gatewayWorkerProbeTimeout = 30 * time.Second
 
 func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (string, int, bool) {
+	if gatewayRoomVerb(d.Verb) {
+		if !gatewayRoomAdmitted(ctx, d.member) {
+			return "meet room access refused", 1, true
+		}
+		result, err := meet.GatewayRoom(d.member, d.Args.Client, d.Args.ClientID, d.Verb, d.Args.Ref, d.Args.Text, d.Args.After)
+		if err != nil {
+			return err.Error(), 1, true
+		}
+		return string(result), 0, true
+	}
 	argv := d.Args.Argv
 	verified := true
 	var launchEnv []string

@@ -67,6 +67,9 @@ type Event struct {
 	// exact source identifier, never infer identity from rendered prose.
 	Origin *EventOrigin `json:"origin,omitempty"`
 
+	// OAuthClient is recorded when a signed-in person posts through the gateway.
+	OAuthClient *RoomOAuthClient `json:"oauth_client,omitempty"`
+
 	// FromParty / ToParty are additive snapshots of an instance speaker or
 	// addressee as they were when the event was written: the UUID is the
 	// identity, the label and family binding are display provenance that a

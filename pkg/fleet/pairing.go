@@ -482,3 +482,34 @@ func mintBaseURL(serverAddr string) string {
 	}
 	return "https://" + sa
 }
+
+// HostGrantSource is an issuer and the host credential bound to it.
+type HostGrantSource struct {
+	Base  string
+	Token string
+}
+
+// HostGrantSources returns the paired portal and attached satellites that can
+// serve this host's app grants. A coordination/session token is not a host
+// credential and never substitutes here.
+func HostGrantSources() []HostGrantSource {
+	a, ok := pairingRecord()
+	if !ok {
+		return nil
+	}
+	var out []HostGrantSource
+	if a.Cloudbox.Paired() && strings.TrimSpace(a.Cloudbox.PortalURL) != "" {
+		out = append(out, HostGrantSource{Base: a.Cloudbox.PortalURL, Token: a.Cloudbox.Token})
+	}
+	for _, at := range a.Attachments {
+		if at.Endpoint != "" && at.Token != "" {
+			out = append(out, HostGrantSource{Base: at.Endpoint, Token: at.Token})
+		}
+	}
+	if len(out) == 0 && a.AccessToken != "" {
+		if base := mintBaseURL(outpostagent.PortalURL(a.PortalURL, a.ServerAddr)); base != "" {
+			out = append(out, HostGrantSource{Base: base, Token: a.AccessToken})
+		}
+	}
+	return out
+}

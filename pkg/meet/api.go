@@ -442,6 +442,10 @@ func PostAs(ref, author, to, text string) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
+	return postAs(st, author, to, text, nil)
+}
+
+func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event, error) {
 	if strings.TrimSpace(text) == "" {
 		return Event{}, fmt.Errorf("meet: an empty message is not a contribution")
 	}
@@ -453,12 +457,14 @@ func PostAs(ref, author, to, text string) (Event, error) {
 		if who == "" {
 			return Event{}, fmt.Errorf("meet: --as NAME is required on a board")
 		}
-		who, err = bus.ResolveAuthoredActor(who)
-		if err != nil {
-			return Event{}, err
+		if client == nil {
+			actor, err := bus.ResolveAuthoredActor(who)
+			if err != nil {
+				return Event{}, err
+			}
+			who = canonAgent(actor)
 		}
-		who = canonAgent(who)
-		if !participantSeat(st, who) {
+		if client == nil && !participantSeat(st, who) {
 			// An open board delegates seating to a declared audience: a matching
 			// agent self-seats on this, its first post, rather than being refused.
 			// A non-match still gets the ordinary not-seated error.
@@ -506,7 +512,12 @@ func PostAs(ref, author, to, text string) (Event, error) {
 		ev := Event{
 			Round: st.Round, Speaker: who, Role: string(RoleParticipant),
 			Kind: "message", To: target, Text: sanitizeTurn(text), TS: nowFn(),
-			FromParty: bus.SenderParty(who), ToParty: toParty, Warning: warning,
+			ToParty: toParty, Warning: warning, OAuthClient: client,
+		}
+		if client == nil {
+			ev.FromParty = bus.SenderParty(who)
+		} else {
+			ev.Role = string(RoleHuman)
 		}
 		if st.Shared {
 			// The post's universal id, so every host files it once.
@@ -564,13 +575,16 @@ func PostAs(ref, author, to, text string) (Event, error) {
 		}
 	}
 	role, kind := string(RoleHuman), "human"
-	if !strings.EqualFold(who, st.Human) && !st.humanAttendee(who) {
+	if client == nil && !st.humanAttendee(who) {
 		role, kind = string(RoleParticipant), "message"
 	}
 	ev := Event{
 		Round: st.Round, Speaker: who, Role: role,
 		Kind: kind, To: target, Text: text, TS: nowFn(),
-		FromParty: bus.SenderParty(who), ToParty: toParty, Warning: warning,
+		ToParty: toParty, Warning: warning, OAuthClient: client,
+	}
+	if client == nil {
+		ev.FromParty = bus.SenderParty(who)
 	}
 	return recordFull(st, ev)
 }
