@@ -1,6 +1,7 @@
 package ask
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,20 +122,20 @@ func alreadyArchived(id string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	dec := json.NewDecoder(f)
+	reader := bufio.NewReader(f)
 	for {
 		var entry struct {
 			ID string `json:"id"`
 		}
-		err := dec.Decode(&entry)
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		if err != nil {
+		line, err := reader.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
 			return false, err
 		}
-		if entry.ID == id {
+		if json.Unmarshal(line, &entry) == nil && entry.ID == id {
 			return true, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
 		}
 	}
 }

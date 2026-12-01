@@ -182,7 +182,8 @@ func List() ([]Request, error) {
 		if expired(r, now) {
 			if r.IsApproval() {
 				if err := repairApprovalRows(requestDir(r.ID)); err != nil {
-					return nil, err
+					fmt.Fprintf(os.Stderr, "ask: keeping request %s for archive retry: %v\n", r.ID, err)
+					continue
 				}
 			}
 			_ = os.RemoveAll(requestDir(r.ID))

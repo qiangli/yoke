@@ -108,6 +108,13 @@ func Path() (string, error) {
 	return filepath.Join(home, "decisions", "decisions.jsonl"), nil
 }
 
+// KeyOf returns the rule key for a whitespace-normalized question and its ordered options.
+func KeyOf(question string, options []Option) string {
+	key, _ := json.Marshal([]any{strings.Join(strings.Fields(question), " "), options})
+	sum := sha256.Sum256(key)
+	return hex.EncodeToString(sum[:])
+}
+
 // Append writes one complete JSON line in a single append. No exporter or bus
 // observes this file. A successful return includes the durability barrier.
 func Append(r Record) error {
@@ -121,9 +128,7 @@ func Append(r Record) error {
 	if r.At.IsZero() {
 		r.At = time.Now().UTC()
 	}
-	key, _ := json.Marshal([]any{strings.Join(strings.Fields(r.Question), " "), r.Options})
-	sum := sha256.Sum256(key)
-	r.Key = hex.EncodeToString(sum[:])
+	r.Key = KeyOf(r.Question, r.Options)
 	if r.Links.TraceID == "" {
 		r.Links.TraceID = r.ID
 	}
