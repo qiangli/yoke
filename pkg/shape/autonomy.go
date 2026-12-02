@@ -5,6 +5,8 @@ package shape
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -97,6 +99,110 @@ func (s Service) SetLevel(caller Caller, user, level string) error {
 		level = "unset"
 	}
 	s.writeDecision(shapestate.AutoDecision{Event: "level", Result: level, App: s.App.Name, Principal: by, By: by, Detail: user})
+	return nil
+}
+
+// Confirmation states returned by Options.Confirm.
+const (
+	ConfirmAllowed = "allowed"
+	ConfirmDenied  = "denied"
+	ConfirmPending = "pending"
+)
+
+// LevelConfirm is the owner confirmation a widening of the level needs. The
+// Digest binds it to this app, this user and this level, so an answer for
+// anything else never applies.
+type LevelConfirm struct {
+	App, User, Level, Owner, Digest, Prompt string
+	Argv                                    []string
+}
+
+// LevelChange is the result of ChangeLevel.
+type LevelChange struct {
+	Applied bool   // the level is now Level
+	Waiting bool   // a confirmation was raised for the owner; nothing changed
+	Digest  string // the digest the confirmation is bound to
+	Level   string
+	Text    string
+}
+
+// levelDigest binds a confirmation to app, user and level (length-prefixed,
+// so no field can alias another).
+func levelDigest(app, user, level string) string {
+	var b strings.Builder
+	for _, p := range []string{"shape-autonomy", strings.ToLower(app), strings.ToLower(user), level} {
+		fmt.Fprintf(&b, "%d:%s;", len(p), p)
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// ChangeLevel is the remote (gateway or site) path to SetLevel. Narrowing,
+// or moving anywhere but to auto, applies at once. Widening to auto removes a
+// human step, so it first raises a digest-bound confirmation the owner
+// answers; the same call repeated after an allow applies it. The local owner
+// verb calls SetLevel directly and is unaffected.
+func (s Service) ChangeLevel(ctx context.Context, caller Caller, user, level string) (LevelChange, error) {
+	out := LevelChange{Level: level}
+	if err := s.preflightLevel(caller, level); err != nil {
+		return out, err
+	}
+	current, err := s.Level(Candidate{RepresentedUser: user})
+	if err != nil {
+		return out, err
+	}
+	if level != LevelAuto || current == LevelAuto {
+		if err = s.SetLevel(caller, user, level); err != nil {
+			return out, err
+		}
+		out.Applied = true
+		return out, nil
+	}
+	if s.Options.Confirm == nil {
+		return out, errors.New("shape: widening the autonomy level needs the owner's confirmation, and none is available here; use `bashy shape autonomy` on the host")
+	}
+	owner := strings.TrimSpace(caller.Principal)
+	out.Digest = levelDigest(s.App.Name, user, level)
+	argv := []string{"shape", "autonomy", s.App.Name, level}
+	if user != "" {
+		argv = append(argv, "--for", user)
+	}
+	scope := "the whole app"
+	if user != "" {
+		scope = "for " + user
+	}
+	st, err := s.Options.Confirm(ctx, LevelConfirm{App: s.App.Name, User: user, Level: level, Owner: owner, Digest: out.Digest, Argv: argv,
+		Prompt: fmt.Sprintf("%s: allow changes that pass every check to go live without asking you (%s)? Approve to turn auto on, or reject.", s.App.Name, scope)})
+	if err != nil {
+		return out, err
+	}
+	switch st {
+	case ConfirmAllowed:
+		if err = s.SetLevel(caller, user, level); err != nil {
+			return out, err
+		}
+		s.writeDecision(shapestate.AutoDecision{Event: "level", Result: "confirmed", App: s.App.Name, Principal: owner, By: owner, Detail: out.Digest})
+		out.Applied = true
+	case ConfirmDenied:
+		s.writeDecision(shapestate.AutoDecision{Event: "level", Result: "denied", App: s.App.Name, Principal: owner, By: owner, Detail: out.Digest})
+		return out, errors.New("shape: the owner refused the autonomy level change")
+	default:
+		out.Waiting = true
+		out.Text = fmt.Sprintf("%s: autonomy auto is waiting for the owner's approval. Nothing was changed.", s.App.Name)
+	}
+	return out, nil
+}
+
+func (s Service) preflightLevel(caller Caller, level string) error {
+	if !validLevel(level) {
+		return fmt.Errorf("shape: unknown autonomy level %q (observe, approve or auto)", level)
+	}
+	if err := s.validate(caller); err != nil {
+		return err
+	}
+	if strings.TrimSpace(caller.Tier) != "owner" || !s.canReviewSpec(caller, Candidate{Principal: caller.Principal}) {
+		return ErrLevel
+	}
 	return nil
 }
 

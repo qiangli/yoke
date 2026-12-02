@@ -262,3 +262,54 @@ func TestNoLevelImportIsUnchanged(t *testing.T) {
 		t.Fatalf("%v %v calls=%d notices=%v", c.Status, err, f.a.calls, f.notices)
 	}
 }
+
+func TestChangeLevelWideningNeedsConfirmedDigest(t *testing.T) {
+	f := newAutoFixture(t, "", "read")
+	f.s.App.Owner = "alice"
+	owner := Caller{Principal: "alice", Tier: "owner"}
+	ctx := context.Background()
+	var raised []LevelConfirm
+	state := ConfirmPending
+	f.s.Options.Confirm = func(_ context.Context, c LevelConfirm) (string, error) {
+		raised = append(raised, c)
+		return state, nil
+	}
+	lvl := func() string { l, _ := f.s.Level(Candidate{}); return l }
+
+	// Widening to auto: waits, nothing changes, requester is the owner.
+	got, err := f.s.ChangeLevel(ctx, owner, "", "auto")
+	if err != nil || !got.Waiting || got.Applied || lvl() != "" {
+		t.Fatalf("%+v %v level=%q", got, err, lvl())
+	}
+	if len(raised) != 1 || raised[0].Owner != "alice" || raised[0].Digest == "" || raised[0].Digest != got.Digest {
+		t.Fatalf("%+v", raised)
+	}
+	// The digest is bound to app, user and level.
+	if levelDigest("a", "", "auto") == levelDigest("a", "bob", "auto") || levelDigest("a", "", "auto") == levelDigest("b", "", "auto") {
+		t.Fatal("digest does not bind scope")
+	}
+	// A refusal keeps the level and says so.
+	state = ConfirmDenied
+	if _, err = f.s.ChangeLevel(ctx, owner, "", "auto"); err == nil || lvl() != "" {
+		t.Fatalf("denied applied: %v %q", err, lvl())
+	}
+	// The same call after an allow applies it.
+	state = ConfirmAllowed
+	if got, err = f.s.ChangeLevel(ctx, owner, "", "auto"); err != nil || !got.Applied || lvl() != "auto" {
+		t.Fatalf("%+v %v %q", got, err, lvl())
+	}
+	// Narrowing is immediate and asks nobody.
+	n := len(raised)
+	if got, err = f.s.ChangeLevel(ctx, owner, "", "observe"); err != nil || !got.Applied || lvl() != "observe" || len(raised) != n {
+		t.Fatalf("%+v %v %q", got, err, lvl())
+	}
+	// A non-owner tier never reaches the confirmation.
+	if _, err = f.s.ChangeLevel(ctx, Caller{Principal: "alice", Tier: "agent"}, "", "auto"); !errors.Is(err, ErrLevel) {
+		t.Fatalf("err = %v", err)
+	}
+	// With no confirmation route a widening is refused, never applied.
+	f.s.Options.Confirm = nil
+	if _, err = f.s.ChangeLevel(ctx, owner, "", "auto"); err == nil || lvl() != "observe" {
+		t.Fatalf("unconfirmed widening: %v %q", err, lvl())
+	}
+}

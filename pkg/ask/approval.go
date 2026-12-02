@@ -127,6 +127,10 @@ type ApprovalSpec struct {
 	// already owns one (an @confirm token must be passed through unchanged).
 	Token string
 	TTL   time.Duration
+	// Principal names the person the approval is raised for, when the raising
+	// process acts on their behalf (an owner-tier gateway call). Empty: the
+	// observed principal of this process.
+	Principal string
 
 	need *Need // set by RaiseNeed only
 }
@@ -172,6 +176,10 @@ func Raise(spec ApprovalSpec) (Request, error) {
 		sprint = strings.TrimSpace(os.Getenv("BASHY_SPRINT"))
 	}
 	now := time.Now()
+	requester := currentRequester()
+	if p := strings.TrimSpace(spec.Principal); p != "" {
+		requester.Principal = p
+	}
 	r := Request{
 		SchemaVersion: SchemaVersion,
 		ID:            id,
@@ -181,7 +189,7 @@ func Raise(spec ApprovalSpec) (Request, error) {
 		Expires:       now.Add(ttl),
 		ValueExpires:  now.Add(ttl + DecisionRetention),
 		Sink:          Sink{Kind: SinkFile, Detail: "no value: a yes/no decision"},
-		Requester:     currentRequester(),
+		Requester:     requester,
 		Kind:          KindApproval,
 		Approval: &Approval{
 			Token:   token,

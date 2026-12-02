@@ -75,6 +75,10 @@ type Options struct {
 	Notify  func(context.Context, Notice) error
 	Undo    func(ctx context.Context, s Service, reason string) error
 	Effects func(ctx context.Context, workDir, rev string) ([]string, error)
+	// Confirm asks the owner to confirm a widening of the autonomy level
+	// (a digest-bound approval). Absent: a widening through ChangeLevel is
+	// refused, never applied unconfirmed.
+	Confirm func(ctx context.Context, c LevelConfirm) (string, error)
 }
 
 func ProductionOptions(home string) Options {
