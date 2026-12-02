@@ -74,16 +74,18 @@ func TestShapeFormHandsOffToPickedAgent(t *testing.T) {
 			t.Fatalf("an assistant is offered before any client connected: %+v", c)
 		}
 	}
-	// The person's assistant connects through the gateway; the picker offers it.
-	owner := meet.HostHuman()
-	assistant := meet.ShapeParty{Member: owner, Client: "dots", ClientID: "client-1"}
-	if _, err := meet.GatewayRoom(owner, assistant.Client, assistant.ClientID, "room_brief", agents.Room, "", 0); err != nil {
+	// The person's assistant connects through the gateway; the picker offers
+	// it. A paired person is a member of the host owner's shape room, seated
+	// under the session's own principal.
+	const member = "device:alice"
+	assistant := meet.ShapeParty{Member: member, Client: "dots", ClientID: "client-1"}
+	if _, err := meet.GatewayRoom(member, assistant.Client, assistant.ClientID, "room_brief", agents.Room, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	call(http.MethodGet, "/api/shape/notes/agents", "", http.StatusOK, &agents)
 	var offered bool
 	for _, c := range agents.Choices {
-		offered = offered || (c.ID == "assistant:dots" && c.Address == "@"+owner+".dots")
+		offered = offered || (c.ID == "assistant:dots" && c.Address == "@"+member+".dots")
 	}
 	if !offered {
 		t.Fatalf("the connected assistant is not offered: %+v", agents.Choices)
@@ -96,7 +98,7 @@ func TestShapeFormHandsOffToPickedAgent(t *testing.T) {
 
 	var req meet.ShapeRequest
 	call(http.MethodPost, "/api/shape/notes/handoff", `{"to":"assistant:dots","request":"bigger title","page":"/list","element":"h1"}`, http.StatusOK, &req)
-	if req.State != meet.ShapeOpen || req.URL != "/list" || req.Title != "notes" || !strings.Contains(req.Note, "bigger title") || !strings.Contains(req.Note, "element: h1") {
+	if req.From != member || req.State != meet.ShapeOpen || req.URL != "/list" || req.Title != "notes" || !strings.Contains(req.Note, "bigger title") || !strings.Contains(req.Note, "element: h1") {
 		t.Fatalf("request: %+v", req)
 	}
 	call(http.MethodPost, "/api/shape/notes/handoff/"+req.ID+"/approve", "", http.StatusConflict, nil)

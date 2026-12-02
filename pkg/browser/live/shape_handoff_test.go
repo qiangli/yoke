@@ -83,8 +83,9 @@ func TestShapeHandoffFrameIsAnsweredForTheExtensionOnly(t *testing.T) {
 	default:
 	}
 
+	// The page's connection took the hub over; dial again as the extension.
 	SetShapeHandoffHandler(nil)
-	if got = handoff(t, ext, "n5", "agents", ""); got["ok"] != false {
+	if got = handoff(t, dial("chrome-extension://abcdefghijklmnop"), "n5", "agents", ""); got["ok"] != false {
 		t.Fatalf("no handler: %v", got)
 	}
 }
