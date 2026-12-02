@@ -204,11 +204,26 @@ func ShapeChoices(room, member string) ([]ShapeChoice, error) {
 	return shapeChoices(st, member)
 }
 
+// ShapeChoicesOf lists who a person may ask on the host of owner, before any
+// shape room exists: opening the Shape form must not open a room. seat is
+// the name the person will be seated under (the owner's own name for the
+// owner).
+func ShapeChoicesOf(owner, seat string) []ShapeChoice {
+	if strings.TrimSpace(seat) == "" {
+		return []ShapeChoice{}
+	}
+	return shapeChoicesFor(owner, seat)
+}
+
 func shapeChoices(st *State, member string) ([]ShapeChoice, error) {
 	seat := shapeSeat(st, member)
 	if seat == "" {
 		return nil, shapeRefusal("not a member of this shape room")
 	}
+	return shapeChoicesFor(st.Human, seat), nil
+}
+
+func shapeChoicesFor(owner, seat string) []ShapeChoice {
 	out := []ShapeChoice{}
 	add := func(group, id, label string, to ShapeParty) {
 		out = append(out, ShapeChoice{ID: group + ":" + strings.ToLower(id), Group: group, Label: label, Address: to.Address(), To: to})
@@ -222,13 +237,12 @@ func shapeChoices(st *State, member string) ([]ShapeChoice, error) {
 		// first claims it, and the lease keeps the others out.
 		add(ShapeGroupAssistant, "*", "any of my assistants", ShapeParty{Member: seat})
 	}
-	owner := st.Human
 	if strings.EqualFold(seat, owner) {
 		// The host's own fleet is offered to the person whose host it is.
 		for _, name := range shapeFleetAgents() {
 			add(ShapeGroupFleet, name, name, ShapeParty{Agent: name})
 		}
-		return out, nil
+		return out
 	}
 	for _, p := range ShapePublished() {
 		switch {
@@ -238,7 +252,7 @@ func shapeChoices(st *State, member string) ([]ShapeChoice, error) {
 			add(ShapeGroupOwner, p.Client, owner+"'s "+p.Client, ShapeParty{Member: owner, Client: p.Client})
 		}
 	}
-	return out, nil
+	return out
 }
 
 // shapeResolveChoice turns what the picker sent, a choice id or its
@@ -267,20 +281,12 @@ func ShapeRoom(app, owner, member string) (*State, error) {
 	if app == "" || owner == "" {
 		return nil, shapeRefusal("a shape room needs its page and its owner")
 	}
-	topic := "Shape: " + app
-	rooms, err := Rooms()
+	st, err := shapeRoomFind(app, owner)
 	if err != nil {
 		return nil, err
 	}
-	var st *State
-	for _, room := range rooms {
-		if s, err := loadState(room.ID); err == nil && s.Status == "open" && s.Topic == topic && s.Human == owner {
-			st = s
-			break
-		}
-	}
 	if st == nil {
-		if st, err = Create(CreateOptions{Topic: topic, Board: true, Human: owner}); err != nil {
+		if st, err = Create(CreateOptions{Topic: shapeRoomTopic(app), Board: true, Human: owner}); err != nil {
 			return nil, err
 		}
 	}
@@ -295,3 +301,27 @@ func ShapeRoom(app, owner, member string) (*State, error) {
 
 // HostHuman is the person whose host this is: the owner of its shape rooms.
 func HostHuman() string { return humanName() }
+
+func shapeRoomTopic(app string) string { return "Shape: " + app }
+
+func shapeRoomFind(app, owner string) (*State, error) {
+	rooms, err := Rooms()
+	if err != nil {
+		return nil, err
+	}
+	for _, room := range rooms {
+		if s, err := loadState(room.ID); err == nil && s.Status == "open" && s.Topic == shapeRoomTopic(app) && s.Human == owner {
+			return s, nil
+		}
+	}
+	return nil, nil
+}
+
+// ShapeRoomID is the id of the open shape room of app on owner's host, or ""
+// when no request has opened one yet. It never opens one.
+func ShapeRoomID(app, owner string) string {
+	if st, err := shapeRoomFind(strings.TrimSpace(app), strings.TrimSpace(owner)); err == nil && st != nil {
+		return st.ID
+	}
+	return ""
+}
