@@ -126,6 +126,7 @@
 .bgn-chip{display:inline-flex;align-items:center;gap:.3rem;border:1px solid var(--g-border);border-radius:999px;padding:0 .5rem;max-width:100%}
 .bgn-chip button{border:0;background:none;color:var(--g-muted);cursor:pointer;font:inherit;padding:0 .1rem}
 .bgn-sheet textarea{width:100%;min-height:5.5rem;font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.5rem;resize:vertical}
+.bgn-who{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.875rem}.bgn-who select{font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.25rem .5rem;max-width:100%}
 .bgn-sheet textarea:focus{outline:none;box-shadow:0 0 0 2px var(--g-primary)}
 .bgn-row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .bgn-row .bgn-sp{flex:1}
@@ -556,6 +557,7 @@
 
   // ---- the wish panel ----------------------------------------------------
   let overlay = null, ta = null, status = null, send = null, chip = null, element = "";
+  let who = null, handoffBox = null; // the hand-off picker and its status line
   let mic = null;
   let lastFocus = null;
   let editBtn = null, editNote = null;
@@ -626,6 +628,24 @@
     // speech on the device the hint takes its place under it.
     mic = attachVoice(ta, { say: (m) => { if (status) status.textContent = m; } });
     if (mic) sheet.append(mic.hint);
+    if (mode === "live") {
+      // Who shapes this: Genie on this host, or an agent the person picks.
+      // The list is the server's data; this file names no agent.
+      const whoRow = el("label", "bgn-who");
+      whoRow.setAttribute("data-bgn-who", "");
+      who = el("select");
+      who.setAttribute("aria-label", "Who shapes this");
+      who.append(new Option("Genie on this host", ""));
+      whoRow.append(el("span", "", "Who shapes this "), who);
+      whoRow.hidden = true;
+      sheet.append(whoRow);
+      handoffBox = el("div", "bgn-note");
+      handoffBox.setAttribute("data-bgn-handoff", "");
+      handoffBox.setAttribute("role", "status");
+      handoffBox.hidden = true;
+      sheet.append(handoffBox);
+      loadAgents(whoRow);
+    }
     const row = el("div", "bgn-row");
     const pick = el("button", "bgn-b", "Point at an element");
     pick.type = "button";
@@ -788,6 +808,103 @@
     }
   }
 
+  // --- hand-off: the wish goes to the agent the person picked -------------
+  //
+  // The agent pulls the request from this app's shape room, claims it under
+  // a lease, shapes, and posts a candidate back; the person approves it
+  // here. A request nobody claims expires, and that is shown, not hidden.
+  const GROUPS = { assistant: "My assistants", fleet: "My agents on this host", owner: "The owner's agents" };
+  const handoffAPI = (rest) => abs(base + "api/shape/" + encodeURIComponent(app) + "/handoff" + (rest || ""));
+
+  async function loadAgents(whoRow) {
+    try {
+      const res = await fetch(abs(base + "api/shape/" + encodeURIComponent(app) + "/agents"), { credentials: "same-origin" });
+      if (!res.ok) return;
+      const list = (await res.json()).choices || [];
+      const groups = {};
+      for (const c of list) {
+        let g = groups[c.group];
+        if (!g) {
+          g = groups[c.group] = document.createElement("optgroup");
+          g.label = GROUPS[c.group] || c.group;
+          who.append(g);
+        }
+        g.append(new Option(c.label + " (" + c.address + ")", c.id));
+      }
+      whoRow.hidden = list.length === 0;
+    } catch (_) {}
+  }
+
+  const HANDOFF_TEXT = {
+    open: (r) => "Sent to " + r.address + ". Waiting for it to claim the request…",
+    claimed: (r) => r.address + " claimed it and is shaping now…",
+    candidate: (r) => "Candidate " + r.candidate + " is ready." + (r.summary ? " " + r.summary : ""),
+    approved: () => "You approved the candidate.",
+    denied: () => "You turned the candidate down.",
+    expired: (r) => r.address + " did not claim the request in time. Nothing was shaped: pick another agent and send it again.",
+  };
+
+  function showHandoff(r) {
+    r.address = "@" + (r.to.agent || (r.to.client ? r.to.member + "." + r.to.client : r.to.member));
+    handoffBox.hidden = false;
+    handoffBox.setAttribute("data-state", r.state);
+    handoffBox.replaceChildren(el("span", "", (HANDOFF_TEXT[r.state] || (() => r.state))(r)));
+    if (r.state !== "candidate") return;
+    for (const [label, verb] of [["Approve", "approve"], ["Turn down", "deny"]]) {
+      const b = el("button", "bgn-b" + (verb === "approve" ? " bgn-p" : ""), label);
+      b.type = "button";
+      b.setAttribute("data-bgn-handoff-" + verb, "");
+      b.addEventListener("click", async () => {
+        try {
+          const res = await fetch(handoffAPI("/" + encodeURIComponent(r.id) + "/" + verb), { method: "POST", credentials: "same-origin" });
+          const text = await res.text();
+          if (!res.ok) throw new Error(text.trim() || res.statusText);
+          showHandoff(JSON.parse(text));
+        } catch (e) { status.textContent = e.message || "The decision could not be recorded"; }
+      });
+      handoffBox.append(" ", b);
+    }
+  }
+
+  async function followHandoff(id) {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (!handoffBox || !handoffBox.isConnected) return;
+      try {
+        const res = await fetch(handoffAPI("/" + encodeURIComponent(id)), { credentials: "same-origin" });
+        if (!res.ok) continue;
+        const r = await res.json();
+        // A candidate keeps its buttons: redraw only when the state moved.
+        if (handoffBox.getAttribute("data-state") !== r.state) showHandoff(r);
+        if (r.state !== "open" && r.state !== "claimed") return;
+      } catch (_) {}
+    }
+  }
+
+  async function submitHandoff(request, to) {
+    try {
+      const res = await fetch(handoffAPI(), {
+        method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to, request, page, element }),
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(text.trim() || res.statusText);
+      const r = JSON.parse(text);
+      ta.value = "";
+      setElement("");
+      status.textContent = "";
+      showHandoff(r);
+      followHandoff(r.id);
+      return r;
+    } catch (e) {
+      status.textContent = e.message || "The request could not be handed off";
+      throw e;
+    } finally {
+      send.disabled = false;
+    }
+  }
+
   // followCandidate watches a wish the live (or protected) page sent until
   // Genie has answered. Only one answer changes anything here: new_app,
   // which this page follows into the new app's draft; the rest is for the
@@ -814,6 +931,7 @@
     send.disabled = true;
     status.textContent = "Sending…";
     if (mode === "draft") { await submitStep(request); return; }
+    if (who && who.value) { return submitHandoff(request, who.value); }
     try {
       const res = await fetch(api(), {
         method: "POST", credentials: "same-origin",

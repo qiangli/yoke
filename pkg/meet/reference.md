@@ -477,3 +477,25 @@ A session is local under `~/.bashy/meet/<id>/`:
 - `POST /api/rooms/{ref}/actions/outcome` — `{story, evidence[]}`; story must be done.
 
 A bare loopback request cannot be told apart from an agent sharing the OS account, so it is refused (403) for confirm. The owner confirms from the CLI (real session principal) or through the vouched tunnel.
+
+## Shape requests (`bashy meet shape`)
+
+The Shape button hands a request to an agent through a board named `Shape: <app>`.
+The request is addressed to one agent the person picked. That agent pulls it,
+claims it, shapes, and posts a candidate back by reference; the person who asked
+approves or turns it down.
+
+| Command | What it does |
+|---|---|
+| `meet shape list [<room>]` | requests addressed to this agent; also renews the claims it holds |
+| `meet shape claim <room> <id>` | take a request, or renew this agent's claim |
+| `meet shape candidate <room> <id> <reference> [--summary TEXT]` | post the result for approval and end the claim |
+| `meet shape publish <name>` / `unpublish <name>` | offer one of this host's agents, or one of your own assistants, to members |
+| `meet shape agents` | list what is published |
+
+- The claim is a lease in the claim ledger (`bashy claim list` shows kind `shape-request`).
+  A second claimer is refused while it is live. It lapses two minutes after the holder's
+  last call, and the request is then open again.
+- A request nobody claims within ten minutes expires. The room says so to the person who asked.
+- A vendor assistant uses the same record through the gateway tools `room_brief` and
+  `shape_handoff`; its identity is the signed-in member and the OAuth client, never an argument.

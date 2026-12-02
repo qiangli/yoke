@@ -26,10 +26,20 @@ import (
 // know (which browser this hub serves, the size cap); delivery itself is the
 // handler's, so this package stays free of the chat and meet packages.
 
-// shapeMethod and shapeResultMethod name the two frames.
+// The picker is a second pair of frames with the same shape: the popup asks
+// {"id":0,"method":"shape_handoff","result":{nonce,op,id}} and the hub
+// answers {"id":0,"method":"_shape_handoff","params":{nonce,ok,…}}. op is
+// "agents" (who may shape, and the person's own requests with their states),
+// "approve" or "deny" (the person's decision on a candidate an agent posted
+// back). A press that names a picked agent carries its choice id in `who`.
+
+// shapeMethod and shapeResultMethod name the two frames; the handoff pair
+// serves the picker.
 const (
-	shapeMethod       = "shape"
-	shapeResultMethod = "_shape_result"
+	shapeMethod         = "shape"
+	shapeResultMethod   = "_shape_result"
+	shapeHandoffMethod  = "shape_handoff"
+	shapeHandoffResultM = "_shape_handoff"
 )
 
 // ShapeNoteMax caps the note, in UTF-8 bytes. A longer note is cut on a rune
@@ -66,6 +76,10 @@ type ShapeMessage struct {
 
 	// To is the recipient the human typed; empty means the default.
 	To string
+	// Who is the id of the agent picked from the hub's own list. When set
+	// the press is handed off as a shape request that agent claims, rather
+	// than delivered to a session.
+	Who string
 	// Chat is the exact Bashy chat id bound to the tab by the agent driving
 	// it. When set it is the only recipient: never a default, never a DM.
 	Chat string
@@ -98,6 +112,71 @@ func SetShapeHandler(fn ShapeHandler) {
 	shapeHandler.Store(&fn)
 }
 
+// ShapeHandoffHandler answers the picker: op "agents" lists who may shape and
+// the person's own requests; "approve" and "deny" decide request id. The
+// result is sent to the popup as JSON fields.
+type ShapeHandoffHandler func(ctx context.Context, op, id string) (map[string]any, error)
+
+var shapeHandoffHandler atomic.Pointer[ShapeHandoffHandler]
+
+// SetShapeHandoffHandler installs the picker's handler; nil removes it.
+func SetShapeHandoffHandler(fn ShapeHandoffHandler) {
+	if fn == nil {
+		shapeHandoffHandler.Store(nil)
+		return
+	}
+	shapeHandoffHandler.Store(&fn)
+}
+
+// handleShapeHandoff answers one `shape_handoff` frame. Like a press it is
+// accepted only from the extension: a web page must not read the person's
+// agents or decide on their behalf.
+func (h *hub) handleShapeHandoff(conn *websocket.Conn, origin string, raw json.RawMessage) {
+	var in struct {
+		Nonce string `json:"nonce"`
+		Op    string `json:"op"`
+		ID    string `json:"id,omitempty"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		logWarn("live: bad shape_handoff payload", "error", err)
+		return
+	}
+	reply := func(params map[string]any) {
+		params["nonce"] = in.Nonce
+		frame, err := json.Marshal(wsRequest{Method: shapeHandoffResultM, Params: params})
+		if err != nil {
+			return
+		}
+		if err := h.write(conn, frame); err != nil {
+			logWarn("live: shape_handoff reply", "error", err)
+		}
+	}
+	fn := shapeHandoffHandler.Load()
+	switch {
+	case !extensionOrigin(origin):
+		reply(map[string]any{"ok": false, "error": "Shape is accepted only from the bashy extension"})
+		return
+	case fn == nil:
+		reply(map[string]any{"ok": false, "error": "this bashy hub has no agent picker"})
+		return
+	case in.Op != "agents" && in.Op != "approve" && in.Op != "deny":
+		reply(map[string]any{"ok": false, "error": "unknown shape_handoff op"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ShapeDeliverTimeout)
+	defer cancel()
+	out, err := (*fn)(ctx, in.Op, clipText(oneLine(in.ID), shapeToMax))
+	if err != nil {
+		reply(map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	out["ok"] = true
+	reply(out)
+}
+
 // BrowserName is the browser a hub port serves by the port rule (see
 // BrowserPort), or "" for a port that is no browser's default.
 func BrowserName(port int) string {
@@ -118,6 +197,7 @@ type extShape struct {
 	Title string `json:"title,omitempty"`
 	Note  string `json:"note,omitempty"`
 	To    string `json:"to,omitempty"`
+	Who   string `json:"who,omitempty"`
 	Chat  string `json:"chat,omitempty"`
 	// Browser is the extension's own guess, used only when the hub's port
 	// names no browser.
@@ -134,6 +214,7 @@ func newShapeMessage(port int, in extShape) ShapeMessage {
 		URL:     clipText(oneLine(in.URL), shapeURLMax),
 		Title:   clipText(oneLine(in.Title), shapeTitleMax),
 		To:      clipText(oneLine(strings.TrimPrefix(strings.TrimSpace(in.To), "@")), shapeToMax),
+		Who:     clipText(oneLine(in.Who), shapeToMax),
 		Chat:    clipText(oneLine(in.Chat), shapeToMax),
 		At:      time.Now().UTC(),
 	}

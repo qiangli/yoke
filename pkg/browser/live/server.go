@@ -309,6 +309,10 @@ func (h *hub) readLoop(conn *websocket.Conn, origin string) {
 			go h.handleShape(conn, origin, resp.Result)
 			continue
 		}
+		if resp.ID == 0 && resp.Method == shapeHandoffMethod {
+			go h.handleShapeHandoff(conn, origin, resp.Result)
+			continue
+		}
 		if resp.ID == 0 && resp.Method != "" {
 			h.handleUnsolicited(resp)
 			continue

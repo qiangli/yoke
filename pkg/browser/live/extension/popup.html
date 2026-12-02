@@ -32,6 +32,11 @@
     #shape label { margin-top: 0; }
     #shape input[type=text], #shape textarea { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
     #shape textarea { margin: 6px 0; resize: vertical; }
+    #shape select { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; margin-bottom: 6px; }
+    #shape-requests .request { display: flex; align-items: center; gap: 6px; padding: 3px 0; font-size: 11px; color: #444; }
+    #shape-requests .request .text { flex: 1; min-width: 0; }
+    #shape-requests .request.expired .text { color: #c0392b; }
+    #shape-requests .request button { flex: none; padding: 2px 8px; font-size: 11px; margin: 0; }
     #shape-status { margin-top: 6px; font-size: 11px; color: #555; min-height: 1.4em; }
     #shape-status.sent { color: #135f13; }
     #shape-status.error { color: #c0392b; }
@@ -69,11 +74,14 @@
   <div id="route" role="status"><span id="route-text"></span></div>
   <div id="route-list"></div>
   <div id="shape">
+    <label for="shape-who">Who shapes this</label>
+    <select id="shape-who" aria-label="Who shapes this"></select>
     <label for="shape-to">Send this tab to an agent</label>
     <input id="shape-to" type="text" placeholder="To: agent name (empty = your latest chat session)" spellcheck="false" autocomplete="off" />
     <textarea id="shape-note" rows="3" placeholder="Note (optional)"></textarea>
     <button id="shape-send">Shape</button>
     <div id="shape-status" role="status"></div>
+    <div id="shape-requests"></div>
   </div>
   <div id="debug">
     <div id="debug-header">

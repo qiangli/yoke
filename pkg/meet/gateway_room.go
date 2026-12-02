@@ -52,7 +52,12 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 	if memberSeat == "" {
 		return nil, errGatewayRoom
 	}
+	// OAuth attribution observed here is what later offers this client to
+	// its own person in the Shape button's picker.
+	shapeSeen(ShapeParty{Member: memberSeat, Client: clientName, ClientID: clientID})
 	switch verb {
+	case "room_brief":
+		return gatewayRoomBrief(st, member, clientName, clientID)
 	case "room_read":
 		return gatewayRoomPage(st.ID, member, memberSeat, after)
 	case "room_post":
@@ -115,4 +120,73 @@ func gatewayRoomPage(id, member, seat string, after int) ([]byte, error) {
 		page.Events = append(page.Events, UnreadRecord{Seq: int64(page.Next), Event: event})
 	}
 	return json.Marshal(page)
+}
+
+// gatewayRoomBrief is the pull answer to "what needs me here": the shape
+// requests addressed to this member's client, the member's own requests and
+// their states, and who the member may ask. An always-on assistant polls it
+// on a schedule; each poll renews the claims that client holds.
+func gatewayRoomBrief(st *State, member, clientName, clientID string) ([]byte, error) {
+	brief, err := ShapeRequestsFor(st.ID, ShapeParty{Member: member, Client: clientName, ClientID: clientID})
+	if err != nil {
+		return nil, err
+	}
+	choices, err := shapeChoices(st, member)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(struct {
+		Room string `json:"room"`
+		ShapeBrief
+		Choices []ShapeChoice `json:"choices"`
+	}{st.ID, brief, choices})
+}
+
+// ShapeHandoff is the input of the typed shape_handoff operation.
+type ShapeHandoff struct {
+	// Action is request, claim, candidate, approve, deny or show.
+	Action string `json:"action"`
+	// ID names the request for every action but request.
+	ID string `json:"id,omitempty"`
+	// To is a choice id or @address from room_brief, for request.
+	To    string `json:"to,omitempty"`
+	URL   string `json:"url,omitempty"`
+	Title string `json:"title,omitempty"`
+	Note  string `json:"note,omitempty"`
+	// Candidate is a reference to the shaped result, for candidate.
+	Candidate string `json:"candidate,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+}
+
+// GatewayShape serves shape_handoff for a member's client, after the host
+// has checked its Meet app audience. The acting identity is the member on
+// the OAuth token and the client the gateway attributed; neither comes from
+// the arguments.
+func GatewayShape(member, clientName, clientID, ref string, in ShapeHandoff) ([]byte, error) {
+	if member == "" || clientID == "" || ref == "" {
+		return nil, errGatewayRoom
+	}
+	who := ShapeParty{Member: member, Client: clientName, ClientID: clientID}
+	var (
+		r   *ShapeRequest
+		err error
+	)
+	switch in.Action {
+	case "request":
+		r, err = ShapeRequestCreate(ref, member, in.To, in.URL, in.Title, in.Note)
+	case "claim":
+		r, err = ShapeRequestClaim(ref, in.ID, who)
+	case "candidate":
+		r, err = ShapeRequestCandidate(ref, in.ID, who, in.Candidate, in.Summary)
+	case "approve", "deny":
+		r, err = ShapeRequestDecide(ref, in.ID, member, in.Action == "approve")
+	case "show":
+		r, err = ShapeRequestGet(ref, in.ID, who)
+	default:
+		return nil, shapeRefusal("unknown action %q", in.Action)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
 }

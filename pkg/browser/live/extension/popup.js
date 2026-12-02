@@ -109,7 +109,7 @@ async function renderRoute(resp) {
   else if (route) routeTextEl.textContent = `This tab is driven by Bashy: ${route.agent}. Notes go to its chat.`;
   else routeTextEl.textContent = `Bashy agents drive ${routes.length} tab${routes.length === 1 ? "" : "s"}; the tab you selected is not driven by Bashy.`;
   await renderRows(routes, sel ? sel.id : 0);
-  shapeToEl.disabled = !!activeRoute;
+  shapeToEl.disabled = !!activeRoute || !!shapeWhoEl.value;
 }
 
 async function refreshStatus() {
@@ -152,6 +152,94 @@ const shapeToEl = document.getElementById("shape-to");
 const shapeNoteEl = document.getElementById("shape-note");
 const shapeBtn = document.getElementById("shape-send");
 const shapeStatusEl = document.getElementById("shape-status");
+const shapeWhoEl = document.getElementById("shape-who");
+const shapeRequestsEl = document.getElementById("shape-requests");
+
+// --- who shapes this: the picker -------------------------------------
+//
+// The hub lists who the human may ask: their own connected assistants, the
+// agents of this host, the agents the owner published. The list is the
+// hub's data; nothing here names an agent. A picked agent is not sent the
+// tab directly: the press becomes a shape request that agent claims, and
+// the rows below show what became of each request (waiting, claimed, a
+// candidate to approve, or expired because nobody claimed it).
+const WHO_GROUPS = { assistant: "My assistants", fleet: "My agents on this host", owner: "The owner's agents" };
+const REQUEST_TEXT = {
+  open: (r) => `waiting for ${r.address} to claim it`,
+  claimed: (r) => `${r.address} claimed it and is shaping`,
+  candidate: (r) => `${r.address} posted candidate ${r.candidate}${r.summary ? ": " + r.summary : ""}`,
+  approved: (r) => `you approved candidate ${r.candidate}`,
+  denied: (r) => `you turned down candidate ${r.candidate}`,
+  expired: (r) => `expired: ${r.address} did not claim it in time; nothing was shaped`,
+};
+
+function option(value, label) {
+  const o = document.createElement("option");
+  o.value = value;
+  o.textContent = label;
+  return o;
+}
+
+function renderWho(choices) {
+  const keep = shapeWhoEl.value;
+  shapeWhoEl.replaceChildren();
+  shapeWhoEl.appendChild(option("", "A chat session (name it below, or the latest one)"));
+  for (const c of choices) {
+    shapeWhoEl.appendChild(option(c.id, `${WHO_GROUPS[c.group] || c.group}: ${c.label} (${c.address})`));
+  }
+  shapeWhoEl.value = choices.some((c) => c.id === keep) ? keep : "";
+  shapeToEl.disabled = !!activeRoute || !!shapeWhoEl.value;
+}
+
+function renderRequests(requests) {
+  shapeRequestsEl.replaceChildren();
+  // Newest first, and only the few a popup has room for.
+  for (const r of requests.slice(-5).reverse()) {
+    const to = r.to || {};
+    r.address = "@" + (to.agent || (to.client ? `${to.member}.${to.client}` : to.member));
+    const row = document.createElement("div");
+    row.className = "request " + r.state;
+    row.setAttribute("data-request", r.id);
+    row.setAttribute("data-state", r.state);
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = (REQUEST_TEXT[r.state] || (() => r.state))(r);
+    row.appendChild(text);
+    if (r.state === "candidate") {
+      for (const [label, op] of [["Approve", "approve"], ["Turn down", "deny"]]) {
+        const b = document.createElement("button");
+        b.className = op;
+        b.textContent = label;
+        b.addEventListener("click", async () => {
+          const resp = await chrome.runtime.sendMessage({ type: "ycode-live:shape-handoff", op, id: r.id });
+          if (resp && !resp.ok) setShapeStatus("error", resp.error || "the decision was not recorded");
+          await refreshHandoff();
+        });
+        row.appendChild(b);
+      }
+    }
+    shapeRequestsEl.appendChild(row);
+  }
+}
+
+async function refreshHandoff() {
+  let resp;
+  try {
+    resp = await chrome.runtime.sendMessage({ type: "ycode-live:shape-handoff", op: "agents" });
+  } catch (_) {
+    return;
+  }
+  if (!resp || !resp.ok) return;
+  renderWho(resp.choices || []);
+  renderRequests(resp.requests || []);
+}
+
+shapeWhoEl.addEventListener("change", () => {
+  shapeToEl.disabled = !!activeRoute || !!shapeWhoEl.value;
+});
+renderWho([]);
+refreshHandoff();
+setInterval(refreshHandoff, 5000);
 
 chrome.storage.local.get(["shapeTo"], ({ shapeTo }) => {
   if (typeof shapeTo === "string") shapeToEl.value = shapeTo;
@@ -187,14 +275,15 @@ shapeBtn.addEventListener("click", async () => {
       return;
     }
     await renderRoute(await chrome.runtime.sendMessage({ type: "ycode-live:status" }));
-    const to = shapeToEl.value.trim();
-    chrome.storage.local.set({ shapeTo: to });
+    const who = shapeWhoEl.value;
+    const to = who ? "" : shapeToEl.value.trim();
+    if (!who) chrome.storage.local.set({ shapeTo: to });
     const resp = await chrome.runtime.sendMessage({
       type: "ycode-live:shape",
       tab: { id: tab.id, url: tab.url || "", title: tab.title || "" },
       note: shapeNoteEl.value,
       to,
-      ...(activeRoute ? { useRoute: true } : {}),
+      ...(who ? { who } : activeRoute ? { useRoute: true } : {}),
     });
     if (resp && resp.ok) {
       setShapeStatus("sent", resp.status || "sent");
@@ -207,6 +296,7 @@ shapeBtn.addEventListener("click", async () => {
     setShapeStatus("error", "not sent: " + String(e.message || e));
   } finally {
     await renderRoute(await chrome.runtime.sendMessage({ type: "ycode-live:status" }));
+    await refreshHandoff();
     shapeBtn.disabled = false;
   }
 });

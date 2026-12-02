@@ -51,6 +51,8 @@ type gatewayDirective struct {
 		Ref        string `json:"ref"`
 		After      int    `json:"after"`
 		ClientID   string `json:"client_id"`
+		// Shape is the input of the typed shape_handoff operation.
+		Shape meet.ShapeHandoff `json:"shape"`
 	} `json:"args"`
 }
 
@@ -446,7 +448,7 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 			return
 		}
 	}
-	if d.Verb == "room_post" || (d.Verb == "run" && gatewayHasEffect(effects, atlas.EffWrite)) {
+	if gatewayRoomWrites(d.Verb) || (d.Verb == "run" && gatewayHasEffect(effects, atlas.EffWrite)) {
 		verb := d.Verb
 		if d.Verb == "run" {
 			verb = d.Args.Argv[0]
@@ -612,7 +614,7 @@ func gatewayHasEffect(effects []string, want string) bool {
 // Gated effects (destroy, spend, cred, priv) are reported separately: the
 // run raises a digest-bound approval for them instead of executing.
 func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) {
-	if d.Verb == "room_post" {
+	if gatewayRoomWrites(d.Verb) {
 		return []string{atlas.EffWrite}, nil, nil
 	}
 	if d.Verb != "run" {
@@ -761,7 +763,13 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 		if !meet.GatewayRoomAdmitted(ctx, d.member) {
 			return "meet room access refused", 1, true
 		}
-		result, err := meet.GatewayRoom(d.member, d.Args.Client, d.Args.ClientID, d.Verb, d.Args.Ref, d.Args.Text, d.Args.After)
+		var result []byte
+		var err error
+		if d.Verb == "shape_handoff" {
+			result, err = meet.GatewayShape(d.member, d.Args.Client, d.Args.ClientID, d.Args.Ref, d.Args.Shape)
+		} else {
+			result, err = meet.GatewayRoom(d.member, d.Args.Client, d.Args.ClientID, d.Verb, d.Args.Ref, d.Args.Text, d.Args.After)
+		}
 		if err != nil {
 			return err.Error(), 1, true
 		}
