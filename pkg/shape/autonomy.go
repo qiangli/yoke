@@ -1,0 +1,307 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+package shape
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/core/atlas"
+	shapestate "github.com/qiangli/yoke/pkg/shape/state"
+	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
+	"github.com/qiangli/yoke/pkg/src"
+)
+
+// Autonomy level of a shaped app (Sprint 767 D9). The level is read in one
+// place, AutoDecide, and is deterministic: no model, no second effect list
+// and no policy engine. Unset reads as today's behaviour.
+const (
+	LevelObserve = "observe" // report a proposed change; activate nothing
+	LevelApprove = "approve" // today: a person approves
+	LevelAuto    = "auto"    // activate a passing in-envelope candidate
+)
+
+// ErrLevel refuses a level change nobody with the owner's authority asked for.
+var ErrLevel = errors.New("shape: only the app owner may set the autonomy level")
+
+// Notice is what the owner is told, in plain words.
+type Notice struct {
+	Kind      string // "proposal", "activated", "approval" or "undone"
+	App       string
+	Candidate string
+	Text      string
+}
+
+// AutoOutcome says what AutoDecide did with one candidate.
+type AutoOutcome struct {
+	Level string
+	// Action is "none" (level unset or approve: unchanged), "reported"
+	// (observe), "activated", "waiting" (one approval raised for a person) or
+	// "undone".
+	Action    string
+	Candidate Candidate
+	Text      string // the plain-words report
+}
+
+// alwaysPerson are sources whose goal or scope only a person can set.
+func autoSource(src Source) bool {
+	switch src.Kind {
+	case "incident", "feed", "schedule", "suggestion":
+		return true
+	}
+	return false
+}
+
+// highImpact are the atoms a person always decides (destroy, spend, cred,
+// priv); an atom outside the shipped vocabulary fails closed the same way.
+func highImpact(effects []string) []string {
+	known := atlas.Effects()
+	var out []string
+	for _, e := range effects {
+		switch e {
+		case atlas.EffDestroy, atlas.EffSpend, atlas.EffCred, atlas.EffPriv:
+			out = append(out, e)
+		default:
+			if !slices.Contains(known, e) {
+				out = append(out, e)
+			}
+		}
+	}
+	return out
+}
+
+func validLevel(l string) bool {
+	return l == LevelObserve || l == LevelApprove || l == LevelAuto || l == ""
+}
+
+// SetLevel sets the level for user (empty: the whole app); an empty level
+// clears it. Only the app owner as a person may call it: the caller must
+// carry the owner tier, so a delegated agent never raises its own level.
+// Every change is a decision-log line.
+func (s Service) SetLevel(caller Caller, user, level string) error {
+	if !validLevel(level) {
+		return fmt.Errorf("shape: unknown autonomy level %q (observe, approve or auto)", level)
+	}
+	if err := s.validate(caller); err != nil {
+		return err
+	}
+	if strings.TrimSpace(caller.Tier) != "owner" || !s.canReviewSpec(caller, Candidate{Principal: caller.Principal}) {
+		return ErrLevel
+	}
+	home, err := s.home()
+	if err != nil {
+		return err
+	}
+	by := strings.TrimSpace(caller.Principal)
+	if err = shapestate.WriteAutonomy(home, shapestate.AutonomyLevel{App: s.App.Name, User: user, Level: level, By: by}); err != nil {
+		return err
+	}
+	if level == "" {
+		level = "unset"
+	}
+	s.writeDecision(shapestate.AutoDecision{Event: "level", Result: level, App: s.App.Name, Principal: by, By: by, Detail: user})
+	return nil
+}
+
+// Level reports the level in force for c's represented user: the user's own,
+// else the app's, else "". A damaged file is an error, and callers treat it
+// as no authority to act.
+func (s Service) Level(c Candidate) (string, error) {
+	home, err := s.home()
+	if err != nil {
+		return "", err
+	}
+	l, ok, err := shapestate.ReadAutonomy(home, s.App.Name, c.RepresentedUser)
+	if err != nil || !ok {
+		return "", err
+	}
+	return l.Level, nil
+}
+
+func (s Service) notify(ctx context.Context, n Notice) {
+	n.App = s.App.Name
+	if s.Options.Notify == nil {
+		return
+	}
+	if err := s.Options.Notify(ctx, n); err != nil {
+		s.writeDecision(shapestate.AutoDecision{Event: "notify", Result: "failed", App: s.App.Name, Candidate: n.Candidate, Detail: err.Error()})
+	}
+}
+
+func (s Service) candidateEffects(ctx context.Context, c Candidate, dir string) ([]string, error) {
+	work := filepath.Join(dir, "work")
+	if s.Options.Effects != nil {
+		return s.Options.Effects(ctx, work, c.Rev)
+	}
+	var effects []string
+	err := withVerifyHead(work, c.Rev, func() error {
+		contract, e := shapeverify.UnitReader{}.ReadContract(work)
+		effects = contract.Effects
+		return e
+	})
+	return effects, err
+}
+
+// waiting raises the one plain-words approval for c, once.
+func (s Service) waiting(ctx context.Context, c Candidate, why string) (AutoOutcome, error) {
+	text := fmt.Sprintf("%s: a change for %s needs your approval (%s). Nothing was changed. Approve it to activate, or reject it.", s.App.Name, OneLine(c.Request), why)
+	if c.AutoWaiting == "" {
+		if _, d, e := s.load(s.autoLoadPrincipal(c), c.ID); e == nil {
+			c.AutoWaiting = why
+			_ = SaveCandidate(d, c)
+		}
+		s.LogDecision(c, "autonomy", "waiting", joinDetail(c.ID, why))
+		s.notify(ctx, Notice{Kind: "approval", Candidate: c.ID, Text: text})
+	}
+	return AutoOutcome{Level: LevelAuto, Action: "waiting", Candidate: c, Text: text}, nil
+}
+
+func (s Service) autoLoadPrincipal(c Candidate) string {
+	if s.Kind() == "web" {
+		return s.candidateActivationPrincipal(c)
+	}
+	return c.Principal
+}
+
+// AutoDecide applies the autonomy level to one finished candidate. It is
+// the only place the level is read. At approve and with no level set it does
+// nothing, so behaviour is unchanged. At auto it activates, through the same
+// verify-and-activate path a person's approval takes, a candidate that:
+//   - comes from the field loop (incident, issue feed, schedule) or an
+//     accepted suggestion, never a new wish;
+//   - passes the trusted verifier (checks contract judged outside the
+//     candidate, base effect cap, spec held fixed);
+//   - declares no high-impact atom and changes no spec.
+//
+// Anything else raises one approval and leaves the candidate as it is.
+func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, error) {
+	level, err := s.Level(c)
+	if err != nil {
+		// A damaged level file is no authority to act: behave as approve.
+		s.writeDecision(shapestate.AutoDecision{Event: "autonomy", Result: "refused", App: s.App.Name, Candidate: c.ID, Detail: err.Error()})
+		return AutoOutcome{Action: "none", Candidate: c}, err
+	}
+	out := AutoOutcome{Level: level, Action: "none", Candidate: c}
+	if s.isBashy() || (c.Status != Ready && c.Status != Verified) {
+		return out, nil
+	}
+	switch level {
+	case LevelObserve:
+		if c.AutoWaiting == "" {
+			if _, d, e := s.load(s.autoLoadPrincipal(c), c.ID); e == nil {
+				c.AutoWaiting = LevelObserve
+				_ = SaveCandidate(d, c)
+			}
+			text := fmt.Sprintf("%s: proposed change — %s. Nothing was activated (observe). Approve it to activate.", s.App.Name, OneLine(c.Request))
+			s.LogDecision(c, "autonomy", "observed", c.ID)
+			s.notify(ctx, Notice{Kind: "proposal", Candidate: c.ID, Text: text})
+			out.Text = text
+		}
+		out.Action, out.Candidate = "reported", c
+		return out, nil
+	case LevelAuto:
+	default:
+		return out, nil
+	}
+
+	if !autoSource(c.Source) {
+		return s.waiting(ctx, c, "a new goal or change of scope is always a person's wish")
+	}
+	caller := Caller{Principal: s.autoLoadPrincipal(c), Actor: "autonomy", RepresentedUser: c.RepresentedUser, Tier: "owner"}
+	v, err := s.Verify(ctx, caller, c.ID)
+	if err != nil {
+		if errors.Is(err, ErrVerification) {
+			why := "it did not pass verification"
+			if v.Verdict != nil && v.Verdict.Detail != "" {
+				why += ": " + OneLine(v.Verdict.Detail)
+			}
+			return s.waiting(ctx, v, why)
+		}
+		return out, err
+	}
+	c = v
+	if c.Verdict != nil && (c.Verdict.SpecFrom != "" || c.Verdict.SpecChange != "") {
+		return s.waiting(ctx, c, "it changes the app's own checks")
+	}
+	_, dir, err := s.load(s.autoLoadPrincipal(c), c.ID)
+	if err != nil {
+		return out, err
+	}
+	effects, err := s.candidateEffects(ctx, c, dir)
+	if err != nil {
+		return s.waiting(ctx, c, "its effects could not be read")
+	}
+	if hi := highImpact(effects); len(hi) > 0 {
+		return s.waiting(ctx, c, "it needs "+strings.Join(hi, ", ")+", which a person always decides")
+	}
+	approver := Caller{Principal: s.autoLoadPrincipal(c), Actor: "autonomy", RepresentedUser: c.RepresentedUser, Tier: "owner"}
+	got, err := s.Approve(ctx, approver, c.ID)
+	if err != nil {
+		return out, err
+	}
+	if home, e := s.home(); e == nil {
+		_ = shapestate.WriteAutoActivation(home, shapestate.AutoActivation{App: s.App.Name, Candidate: got.ID, Rev: got.Rev, Base: got.BaseRev, Line: s.candidateActivationPrincipal(got)})
+	}
+	text := fmt.Sprintf("%s: activated — %s. To undo, return to the previous version (%s); a later incident will also undo it.", s.App.Name, OneLine(got.Request), shortRev(got.BaseRev))
+	s.LogDecision(got, "autonomy", "activated", joinDetail(got.ID, "level auto"))
+	s.notify(ctx, Notice{Kind: "activated", Candidate: got.ID, Text: text})
+	return AutoOutcome{Level: level, Action: "activated", Candidate: got, Text: text}, nil
+}
+
+// AutoIncident is the safe stop: an incident raised after an unattended
+// activation undoes that activation first, and is investigated after. An
+// incident while some other version is active, or with no unattended
+// activation on record, changes nothing.
+func (s Service) AutoIncident(ctx context.Context, incident string) (AutoOutcome, error) {
+	out := AutoOutcome{Action: "none"}
+	home, err := s.home()
+	if err != nil {
+		return out, err
+	}
+	a, ok, err := shapestate.ReadAutoActivation(home, s.App.Name)
+	if err != nil || !ok || a.Undone {
+		return out, err
+	}
+	active, err := s.active(a.Line)
+	if err != nil || active != a.Rev {
+		return out, err
+	}
+	reason := "incident " + incident + " after unattended activation of " + a.Candidate
+	if err = s.undoActive(ctx, a.Line, reason); err != nil {
+		s.writeDecision(shapestate.AutoDecision{Event: "undo", Result: "failed", App: s.App.Name, Candidate: a.Candidate, Rev: a.Rev, Ref: incident, Source: "incident", Detail: err.Error()})
+		return out, err
+	}
+	a.Undone = true
+	if err = shapestate.WriteAutoActivation(home, a); err != nil {
+		return out, err
+	}
+	s.writeDecision(shapestate.AutoDecision{Event: "undo", Result: "incident", App: s.App.Name, Candidate: a.Candidate, Rev: a.Rev, Base: a.Base, Ref: incident, Source: "incident", Detail: reason})
+	text := fmt.Sprintf("%s: the change activated without you (%s) was undone because incident %s followed it. The app is back on %s. The incident is recorded for investigation.", s.App.Name, shortRev(a.Rev), incident, shortRev(a.Base))
+	s.notify(ctx, Notice{Kind: "undone", Candidate: a.Candidate, Text: text})
+	return AutoOutcome{Action: "undone", Text: text}, nil
+}
+
+func (s Service) undoActive(ctx context.Context, line, reason string) error {
+	if s.Options.Undo != nil {
+		return s.Options.Undo(ctx, s, reason)
+	}
+	if s.Kind() != "web" {
+		_, err := s.HostUndoWithReason(ctx, Caller{Principal: HostPrincipal, Actor: "autonomy", Tier: "owner"}, reason)
+		return err
+	}
+	pv, ok := s.Options.Verifier.(interface{ VerifyRunner() shapeverify.Runner })
+	if !ok {
+		return errors.New("shape: this verifier cannot judge an undo")
+	}
+	home, err := s.home()
+	if err != nil {
+		return err
+	}
+	_, err = src.UndoSealed(ctx, home, s.App.Name, line, src.RestoreSealedOptions{Runner: pv.VerifyRunner(), Reason: reason})
+	return err
+}

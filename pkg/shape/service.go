@@ -69,6 +69,12 @@ type Options struct {
 	Track            func(context.Context, *Candidate) error
 	ProgramRunner    shapeverify.ProgramRunner
 	ServiceRuntime   ServiceRuntime
+	// Autonomy hooks (all optional; see autonomy.go). Notify tells the owner
+	// in plain words; Undo is the safe stop; Effects reads the effect atoms
+	// a candidate declares.
+	Notify  func(context.Context, Notice) error
+	Undo    func(ctx context.Context, s Service, reason string) error
+	Effects func(ctx context.Context, workDir, rev string) ([]string, error)
 }
 
 func ProductionOptions(home string) Options {
@@ -88,7 +94,7 @@ type Source struct {
 
 func (s Source) Validate() error {
 	switch s.Kind {
-	case "", "human", "incident", "feed", "schedule":
+	case "", "human", "incident", "feed", "schedule", "suggestion":
 		return nil
 	default:
 		return fmt.Errorf("shape: unknown source kind %q", s.Kind)
@@ -167,6 +173,9 @@ type Candidate struct {
 	TrackingRoot        string           `json:"tracking_root,omitempty"`
 	Workspace           string           `json:"workspace,omitempty"`
 	Artifact            string           `json:"artifact,omitempty"`
+	// AutoWaiting is set once the one plain-words approval was raised for a
+	// candidate the autonomy level would not activate.
+	AutoWaiting string `json:"auto_waiting,omitempty"`
 }
 type Status struct {
 	Host       *HostStatus `json:"host,omitempty"`
