@@ -34,6 +34,7 @@ const (
 	Requested = "requested"
 
 	KindRequest = "request"
+	KindRepair  = "repair"
 )
 
 var ErrConflict = errors.New("shape: conflicting candidate state")
@@ -726,7 +727,7 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	}
 	r, e := CloneAt(ctx, s.App.SourceDir, c.Workspace, c.BaseRev)
 	if e != nil {
-		return s.complete(ctx, caller, c, e)
+		return s.Complete(ctx, caller, c, e)
 	}
 	home, _ := s.home()
 	ledger := PrepareWorkLedger(c.Workspace, home, s.App.Name, c.BaseRev, s.isOwner(caller), caller.Principal, c.ID)
@@ -739,10 +740,14 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	if e == nil {
 		c.Rev, e = CommitCandidate(r, c)
 	}
-	return s.autoDecided(ctx, caller, c, e)
+	return s.Complete(ctx, caller, c, e)
 }
 func (s Service) Import(ctx context.Context, caller Caller, w Wish, workspace string) (Candidate, error) {
-	return s.importChanges(ctx, caller, w, "", func(dest string) error { return CopyWorkspace(workspace, dest) })
+	c, err := s.importChanges(ctx, caller, w, "", func(dest string) error { return CopyWorkspace(workspace, dest) })
+	if err != nil {
+		return c, err
+	}
+	return s.applyAutonomy(ctx, c, false), nil
 }
 
 func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base string, apply func(string) error) (Candidate, error) {
@@ -761,7 +766,7 @@ func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base 
 	if e == nil {
 		c.Rev, e = CommitCandidate(r, c)
 	}
-	return s.autoDecided(ctx, caller, c, e)
+	return s.complete(ctx, caller, c, e)
 }
 func (s Service) Diff(ctx context.Context, caller Caller, id string) (string, error) {
 	c, e := s.Show(ctx, caller, id)
@@ -823,6 +828,16 @@ func (s Service) verify(ctx context.Context, c *Candidate, dir string, recordVer
 	return SaveCandidate(dir, *c)
 }
 func (s Service) Verify(ctx context.Context, caller Caller, id string) (Candidate, error) {
+	c, err := s.verifyCandidate(ctx, caller, id)
+	if err == nil || errors.Is(err, ErrVerification) {
+		c = s.applyAutonomy(ctx, c, true)
+	}
+	return c, err
+}
+
+// verifyCandidate verifies and persists the verdict without dispatching
+// autonomy, so internal policy checks cannot reenter the policy.
+func (s Service) verifyCandidate(ctx context.Context, caller Caller, id string) (Candidate, error) {
 	if s.isBashy() {
 		return Candidate{}, ErrBashyActivation
 	}
@@ -1033,8 +1048,13 @@ func (s Service) RejectWithReason(ctx context.Context, caller Caller, id, reason
 	return c, nil
 }
 
-func (s Service) Complete(ctx context.Context, caller Caller, c Candidate, err error) (Candidate, error) {
-	return s.complete(ctx, caller, c, err)
+// Complete persists the result of generation before applying owner autonomy.
+func (s Service) Complete(ctx context.Context, caller Caller, c Candidate, runErr error) (Candidate, error) {
+	c, err := s.complete(ctx, caller, c, runErr)
+	if err != nil {
+		return c, err
+	}
+	return s.applyAutonomy(ctx, c, false), nil
 }
 
 func (s Service) approvedDir(p, id string) (string, error) {

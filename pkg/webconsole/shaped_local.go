@@ -16,7 +16,16 @@ import (
 type LocalIncidentReport = incidentReport
 
 func localShaped(app core.App, opts core.Options) *shapedApp {
-	return &shapedApp{name: app.Name, repo: app.SourceDir, shaping: app.Shaping, scopes: app.Scopes, owner: app.Owner, releasePath: app.ReleasePath, releaseRevision: app.ReleaseRevision, protected: app.Protected, seed: app.Seed, opts: ShapeOptions{Home: opts.Home, WorkRoot: opts.WorkRoot, Owner: app.Owner, Scopes: app.Scopes, ProgramRunner: opts.ProgramRunner, ServiceRuntime: opts.ServiceRuntime, Track: opts.Track, Delegate: opts.Delegate, Verifier: opts.Verifier, Activator: opts.Activator, Client: opts.Client}}
+	return &shapedApp{
+		name: app.Name, repo: app.SourceDir, shaping: app.Shaping, scopes: app.Scopes, owner: app.Owner,
+		releasePath: app.ReleasePath, releaseRevision: app.ReleaseRevision, protected: app.Protected, seed: app.Seed,
+		opts: ShapeOptions{
+			Home: opts.Home, WorkRoot: opts.WorkRoot, Owner: app.Owner, Scopes: app.Scopes,
+			ProgramRunner: opts.ProgramRunner, ServiceRuntime: opts.ServiceRuntime, Track: opts.Track,
+			Delegate: opts.Delegate, Verifier: opts.Verifier, Activator: opts.Activator, Client: opts.Client,
+			Notify: opts.Notify, Effects: opts.Effects,
+		},
+	}
 }
 
 // LocalShapeSuggest uses the console's version/config suggestion resolver directly.

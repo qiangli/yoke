@@ -8,12 +8,78 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	core "github.com/qiangli/yoke/pkg/shape"
+	"github.com/qiangli/yoke/pkg/shape/appserver"
+	"github.com/qiangli/yoke/pkg/shape/state"
 )
+
+func TestLocalShapeWishCompletesUnderOwnerAutonomy(t *testing.T) {
+	for _, tc := range []struct {
+		name, level, effect, status, notice string
+	}{
+		{"passing", core.LevelAuto, "read", core.Approved, "activated"},
+		{"spend", core.LevelAuto, "spend", core.Verified, "approval"},
+		{"manual", core.LevelApprove, "read", core.Ready, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			home := t.TempDir()
+			source, base := newManagedScopedApp(t, home, "notes", "{}")
+			owner := core.Caller{Principal: "alice", Tier: "owner"}
+			member := core.Caller{Principal: "bob", Tier: "member", Circle: "team", Groups: []string{"support"}, Actor: "member-client"}
+			app := core.App{
+				Name: "notes", SourceDir: source, Owner: owner.Principal,
+				Scopes: &appserver.Scopes{Shape: &appserver.Audience{Circles: []string{"team"}, Groups: []string{"support"}}},
+			}
+			var notices []core.Notice
+			activator := &fakeActivator{home: home}
+			opts := core.Options{
+				Home: home, Delegate: &fixedWebShaper{}, Verifier: &fakeVerifier{}, Activator: activator,
+				Notify: func(_ context.Context, n core.Notice) error {
+					notices = append(notices, n)
+					return nil
+				},
+				Effects: func(context.Context, string, string) ([]string, error) { return []string{tc.effect}, nil },
+			}
+			svc := core.Service{App: app, Options: opts}
+			if err := svc.SetLevel(owner, "", tc.level); err != nil {
+				t.Fatal(err)
+			}
+			c, err := LocalShapeWish(ctx, app, member, opts, core.Wish{Request: "update heading"})
+			if err != nil || c.Status != tc.status || c.Principal != member.Principal || c.Actor != member.Actor {
+				t.Fatalf("wish = %+v, err = %v", c, err)
+			}
+			if tc.notice == "" {
+				if len(notices) != 0 {
+					t.Fatalf("manual policy sent notices: %+v", notices)
+				}
+			} else if len(notices) != 1 || notices[0].Kind != tc.notice || notices[0].Candidate != c.ID {
+				t.Fatalf("notices = %+v", notices)
+			}
+			st, err := state.OpenAt(home, app.Name, owner.Principal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live, err := st.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.status == core.Approved {
+				if live.ActiveRevision != c.Rev || len(activator.calls) != 1 ||
+					activator.calls[0].Author != member.Principal || !strings.Contains(notices[0].Text, "undo") {
+					t.Fatalf("activation = %+v, live = %+v, notice = %+v", activator.calls, live, notices)
+				}
+			} else if len(activator.calls) != 0 || (live.ActiveRevision != "" && live.ActiveRevision != base) {
+				t.Fatalf("unexpected activation: %+v, live = %+v", activator.calls, live)
+			}
+		})
+	}
+}
 
 func TestLocalShapeWishUsesWebIntentAndWaits(t *testing.T) {
 	home := t.TempDir()

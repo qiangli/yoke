@@ -3,13 +3,22 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	core "github.com/qiangli/yoke/pkg/shape"
 	"strings"
 )
 
 func (a *shapedApp) candidateService() core.Service {
-	return core.Service{App: core.App{Name: a.name, SourceDir: a.repo, Shaping: a.shaping, Scopes: a.scopes, Owner: a.owner, ReleasePath: a.releasePath, ReleaseRevision: a.releaseRevision, Protected: a.protected, Seed: a.seed}, Options: core.Options{Home: a.opts.Home, WorkRoot: a.opts.WorkRoot, Delegate: a.opts.Delegate, Verifier: a.opts.Verifier, Activator: a.opts.Activator, Track: shapeTracking(a.opts), ProgramRunner: a.opts.ProgramRunner, ServiceRuntime: a.opts.ServiceRuntime, Client: a.opts.Client}}
+	return core.Service{
+		App: core.App{
+			Name: a.name, SourceDir: a.repo, Shaping: a.shaping, Scopes: a.scopes, Owner: a.owner,
+			ReleasePath: a.releasePath, ReleaseRevision: a.releaseRevision, Protected: a.protected, Seed: a.seed,
+		},
+		Options: core.Options{
+			Home: a.opts.Home, WorkRoot: a.opts.WorkRoot, Delegate: a.opts.Delegate, Verifier: a.opts.Verifier,
+			Activator: a.opts.Activator, Track: shapeTracking(a.opts), ProgramRunner: a.opts.ProgramRunner,
+			ServiceRuntime: a.opts.ServiceRuntime, Client: a.opts.Client, Notify: a.opts.Notify, Effects: a.opts.Effects,
+		},
+	}
 }
 func shapeCallerContext(p string) core.Caller {
 	return core.Caller{Principal: p, Actor: p, RepresentedUser: p}
@@ -26,16 +35,6 @@ func webCandidate(c core.Candidate) Candidate {
 	_ = json.Unmarshal(b, &v)
 	return v
 }
-func (a *shapedApp) sharedVerify(ctx context.Context, c *Candidate, dir string) error {
-	v := coreCandidate(*c)
-	e := a.candidateService().VerifyRecord(ctx, a.caller(c.Principal), &v, dir)
-	*c = webCandidate(v)
-	if errors.Is(e, core.ErrVerification) {
-		return nil
-	}
-	return e
-}
-
 func shapeTracking(o ShapeOptions) func(context.Context, *core.Candidate) error {
 	if o.Track != nil {
 		return o.Track

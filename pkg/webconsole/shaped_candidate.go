@@ -95,8 +95,8 @@ const (
 )
 
 // candKindRequest marks a filed request (Candidate.Kind).
-const candKindRequest = "request"
-const candKindRepair = "repair"
+const candKindRequest = shapecore.KindRequest
+const candKindRepair = shapecore.KindRepair
 
 // Candidate is the metadata record of one shaping attempt.
 type Candidate struct {
@@ -567,11 +567,6 @@ func (s *server) runCandidate(a *shapedApp, dir string, c Candidate, operator bo
 		fail(err)
 		return
 	}
-	s.shapes.mu.Lock()
-	defer s.shapes.mu.Unlock()
-	if _, statErr := os.Stat(dir); statErr != nil {
-		return
-	}
 	c.Rev = rev
 	_, _ = a.candidateService().Complete(ctx, a.caller(c.Principal), coreCandidate(c), nil)
 }
@@ -933,10 +928,6 @@ func (s *server) handleShapeDiff(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, frag)
 }
 
-func (s *server) verifyCandidate(ctx context.Context, a *shapedApp, c *Candidate, dir string) error {
-	return a.sharedVerify(ctx, c, dir)
-}
-
 // candidateTouchesProtected compares the candidate's protected paths against
 // the revision it was shaped from, in the candidate's own clone.
 func candidateTouchesProtected(work, baseRev, rev string, protected []string) error {
@@ -974,7 +965,7 @@ func shortRev(rev string) string {
 }
 
 func (s *server) handleShapeVerify(w http.ResponseWriter, r *http.Request) {
-	a, c, dir, ok := s.candidateFor(w, r)
+	a, c, _, ok := s.candidateFor(w, r)
 	if !ok {
 		return
 	}
@@ -982,11 +973,12 @@ func (s *server) handleShapeVerify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "candidate is "+c.Status+"; nothing to verify", http.StatusConflict)
 		return
 	}
-	if err := s.verifyCandidate(r.Context(), a, &c, dir); err != nil {
+	verified, err := a.candidateService().Verify(r.Context(), a.caller(c.Principal), c.ID)
+	if err != nil && !errors.Is(err, shapecore.ErrVerification) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(w, http.StatusOK, webCandidate(verified))
 }
 
 // removeCandidate deletes the workspace and the principal's preview data.

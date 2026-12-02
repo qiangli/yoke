@@ -55,6 +55,8 @@ type ShapeOptions struct {
 	ProgramRunner  shapeverify.ProgramRunner
 	ServiceRuntime shapecore.ServiceRuntime
 	Track          func(context.Context, *shapecore.Candidate) error
+	Notify         func(context.Context, shapecore.Notice) error
+	Effects        func(ctx context.Context, workDir, rev string) ([]string, error)
 	// Actor fields are supplied only by trusted local adapters, never request bodies.
 	Actor           string
 	RepresentedUser string

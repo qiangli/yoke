@@ -277,6 +277,10 @@ func (s Service) autoLoadPrincipal(c Candidate) string {
 //
 // Anything else raises one approval and leaves the candidate as it is.
 func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, error) {
+	return s.autoDecide(ctx, c, false)
+}
+
+func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool) (AutoOutcome, error) {
 	level, err := s.Level(c)
 	if err != nil {
 		// A damaged level file is no authority to act: behave as approve.
@@ -284,7 +288,9 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 		return AutoOutcome{Action: "none", Candidate: c}, err
 	}
 	out := AutoOutcome{Level: level, Action: "none", Candidate: c}
-	if s.isBashy() || (c.Status != Ready && c.Status != Verified) {
+	// Filed requests need human review, and incident repairs must finish
+	// their replay and release checks in the repair workflow.
+	if s.isBashy() || c.Kind == KindRequest || c.Kind == KindRepair || (c.Status != Ready && c.Status != Verified) {
 		return out, nil
 	}
 	switch level {
@@ -310,19 +316,20 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 	// out-of-scope wish never reaches here (it is filed as a request, not a
 	// ready candidate), so the envelope below is the whole gate.
 	caller := Caller{Principal: s.autoLoadPrincipal(c), Actor: "autonomy", RepresentedUser: c.RepresentedUser, Tier: "owner"}
-	v, err := s.Verify(ctx, caller, c.ID)
-	if err != nil {
-		if errors.Is(err, ErrVerification) {
-			why := "it did not pass verification"
-			if v.Verdict != nil && v.Verdict.Detail != "" {
-				why += ": " + OneLine(v.Verdict.Detail)
-			}
-			return s.waiting(ctx, v, why)
+	if !justVerified {
+		c, err = s.verifyCandidate(ctx, caller, c.ID)
+		if err != nil && !errors.Is(err, ErrVerification) {
+			return out, err
 		}
-		return out, err
 	}
-	c = v
-	if c.Verdict != nil && (c.Verdict.SpecFrom != "" || c.Verdict.SpecChange != "") {
+	if c.Verdict == nil || !c.Verdict.Pass {
+		why := "it did not pass verification"
+		if c.Verdict != nil && c.Verdict.Detail != "" {
+			why += ": " + OneLine(c.Verdict.Detail)
+		}
+		return s.waiting(ctx, c, why)
+	}
+	if c.Verdict.SpecFrom != "" || c.Verdict.SpecChange != "" {
 		return s.waiting(ctx, c, "it changes the app's own checks")
 	}
 	_, dir, err := s.load(s.autoLoadPrincipal(c), c.ID)
@@ -415,21 +422,12 @@ func (s Service) autoIncident(ctx context.Context, w Wish) {
 	}
 }
 
-// autoDecided finishes a candidate and then applies the autonomy level to it.
-// A failed or unset-level candidate comes back exactly as complete returned
-// it; an AutoDecide error never hides the finished candidate.
-func (s Service) autoDecided(ctx context.Context, caller Caller, c Candidate, runErr error) (Candidate, error) {
-	c, err := s.complete(ctx, caller, c, runErr)
-	if err != nil || s.isBashy() {
-		return c, err
+// applyAutonomy keeps the saved result available if policy evaluation fails.
+func (s Service) applyAutonomy(ctx context.Context, c Candidate, justVerified bool) Candidate {
+	out, err := s.autoDecide(ctx, c, justVerified)
+	if err != nil {
+		slog.Warn("shape: autonomy decision failed", "app", s.App.Name, "candidate", c.ID, "err", err)
+		return c
 	}
-	out, aerr := s.AutoDecide(ctx, c)
-	if aerr != nil {
-		slog.Warn("shape: autonomy decision failed", "app", s.App.Name, "candidate", c.ID, "err", aerr)
-		return c, nil
-	}
-	if out.Action == "activated" {
-		return out.Candidate, nil
-	}
-	return c, nil
+	return out.Candidate
 }

@@ -263,6 +263,32 @@ func TestNoLevelImportIsUnchanged(t *testing.T) {
 	}
 }
 
+func TestVerifyAppliesAutonomyToReadyCandidate(t *testing.T) {
+	ctx := context.Background()
+	t.Run("passing", func(t *testing.T) {
+		f := newAutoFixture(t, LevelAuto, "read")
+		c := f.candidate(t, "human")
+		got, err := f.s.Verify(ctx, f.caller, c.ID)
+		if err != nil || got.Status != Approved || f.a.calls != 1 || len(f.notices) != 1 {
+			t.Fatalf("verify = %+v, err = %v, activations = %d, notices = %+v", got, err, f.a.calls, f.notices)
+		}
+	})
+	t.Run("failed verification", func(t *testing.T) {
+		f := newAutoFixture(t, LevelAuto, "read")
+		c := f.candidate(t, "human")
+		f.v.pass = false
+		for range 2 {
+			got, err := f.s.Verify(ctx, f.caller, c.ID)
+			if !errors.Is(err, ErrVerification) || got.Status != Ready || got.AutoWaiting == "" {
+				t.Fatalf("verify = %+v, err = %v", got, err)
+			}
+		}
+		if f.a.calls != 0 || len(f.notices) != 1 || f.notices[0].Kind != "approval" {
+			t.Fatalf("activations = %d, notices = %+v", f.a.calls, f.notices)
+		}
+	})
+}
+
 func TestChangeLevelWideningNeedsConfirmedDigest(t *testing.T) {
 	f := newAutoFixture(t, "", "read")
 	f.s.App.Owner = "alice"

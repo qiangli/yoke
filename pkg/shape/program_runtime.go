@@ -776,13 +776,14 @@ func (s Service) restoreHost(ctx context.Context, caller Caller, ref, event, rea
 	}
 	r, e := CloneAt(ctx, s.App.SourceDir, c.Workspace, target)
 	if e != nil {
-		_, _ = s.Complete(ctx, caller, c, e)
+		_, _ = s.complete(ctx, caller, c, e)
 		return HostStatus{}, e
 	}
 	_ = r
 	c.Rev = target
 	c.Status = Ready
-	c, e = s.Complete(ctx, caller, c, nil)
+	// An explicit restore has its own sealed gate for the retained artifact.
+	c, e = s.complete(ctx, caller, c, nil)
 	if e != nil {
 		return HostStatus{}, e
 	}
