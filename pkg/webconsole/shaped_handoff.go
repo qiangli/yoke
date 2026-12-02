@@ -20,19 +20,30 @@ import (
 // the agents the operator published. Identity is the server's session, never
 // the request body.
 
-// shapeHandoffParty returns the app's shape room and who the caller is in it.
-// The room belongs to the host's person; an operator session is that person.
-func (s *server) shapeHandoffParty(w http.ResponseWriter, r *http.Request) (room, member string, ok bool) {
+// shapeHandoffCaller names the host's person and who the caller is to them.
+// An operator session is that person; anyone else is seated under their own
+// session principal.
+func (s *server) shapeHandoffCaller(w http.ResponseWriter, r *http.Request) (app, owner, member string, ok bool) {
 	a, principal, ok := s.shapeCaller(w, r)
 	if !ok {
-		return "", "", false
+		return "", "", "", false
 	}
-	owner := meet.HostHuman()
-	member = principal
+	owner, member = meet.HostHuman(), principal
 	if s.operatorSession(r) {
 		member = owner
 	}
-	st, err := meet.ShapeRoom(a.name, owner, member)
+	return a.name, owner, member, true
+}
+
+// shapeHandoffParty returns the app's shape room, opening it on first use,
+// and who the caller is in it. Only a request opens a room; reading the
+// picker or a request does not.
+func (s *server) shapeHandoffParty(w http.ResponseWriter, r *http.Request) (room, member string, ok bool) {
+	app, owner, member, ok := s.shapeHandoffCaller(w, r)
+	if !ok {
+		return "", "", false
+	}
+	st, err := meet.ShapeRoom(app, owner, member)
 	if err != nil {
 		http.Error(w, "shape room unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return "", "", false
@@ -52,14 +63,14 @@ func writeShapeHandoff(w http.ResponseWriter, v any, err error) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// handleShapeAgents lists who the caller may ask to shape this app.
+// handleShapeAgents lists who the caller may ask to shape this app. It is
+// what the form reads when it opens, so it changes nothing.
 func (s *server) handleShapeAgents(w http.ResponseWriter, r *http.Request) {
-	room, member, ok := s.shapeHandoffParty(w, r)
+	_, owner, member, ok := s.shapeHandoffCaller(w, r)
 	if !ok {
 		return
 	}
-	choices, err := meet.ShapeChoices(room, member)
-	writeShapeHandoff(w, map[string]any{"room": room, "choices": choices}, err)
+	writeJSON(w, http.StatusOK, map[string]any{"choices": meet.ShapeChoicesOf(owner, member)})
 }
 
 // handleShapeHandoffCreate posts the wish to the picked agent.

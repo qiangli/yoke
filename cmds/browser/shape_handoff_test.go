@@ -19,6 +19,10 @@ func handoffWorld(t *testing.T) (*shapeWorld, string) {
 	t.Setenv("BASHY_COORD_DIR", t.TempDir())
 	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	// The popup polls the picker; that alone opens no room.
+	if out, err := shapeHandoff(context.Background(), "agents", ""); err != nil || out["room"] != nil || shapeRoomSeen("tester") != "" {
+		t.Fatalf("reading the picker opened a room: %v, %v", out, err)
+	}
 	room, err := shapeRoomOf("tester")
 	if err != nil {
 		t.Fatal(err)

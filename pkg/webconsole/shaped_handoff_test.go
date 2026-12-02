@@ -62,24 +62,29 @@ func TestShapeFormHandsOffToPickedAgent(t *testing.T) {
 	}
 
 	var agents struct {
-		Room    string             `json:"room"`
 		Choices []meet.ShapeChoice `json:"choices"`
 	}
 	call(http.MethodGet, "/api/shape/notes/agents", "", http.StatusOK, &agents)
-	if agents.Room == "" {
-		t.Fatalf("no shape room: %+v", agents)
-	}
 	for _, c := range agents.Choices {
 		if c.Group == meet.ShapeGroupAssistant {
 			t.Fatalf("an assistant is offered before any client connected: %+v", c)
 		}
 	}
+	// Opening the form reads the list; it opens no room.
+	if rooms, err := meet.Rooms(); err != nil || len(rooms) != 0 {
+		t.Fatalf("reading the picker opened a room: %+v, %v", rooms, err)
+	}
 	// The person's assistant connects through the gateway; the picker offers
 	// it. A paired person is a member of the host owner's shape room, seated
 	// under the session's own principal.
 	const member = "device:alice"
+	st, err := meet.ShapeRoom("notes", meet.HostHuman(), member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := st.ID
 	assistant := meet.ShapeParty{Member: member, Client: "dots", ClientID: "client-1"}
-	if _, err := meet.GatewayRoom(member, assistant.Client, assistant.ClientID, "room_brief", agents.Room, "", 0); err != nil {
+	if _, err := meet.GatewayRoom(member, assistant.Client, assistant.ClientID, "room_brief", room, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	call(http.MethodGet, "/api/shape/notes/agents", "", http.StatusOK, &agents)
@@ -103,14 +108,14 @@ func TestShapeFormHandsOffToPickedAgent(t *testing.T) {
 	}
 	call(http.MethodPost, "/api/shape/notes/handoff/"+req.ID+"/approve", "", http.StatusConflict, nil)
 
-	if _, err := meet.ShapeRequestClaim(agents.Room, req.ID, assistant); err != nil {
+	if _, err := meet.ShapeRequestClaim(room, req.ID, assistant); err != nil {
 		t.Fatal(err)
 	}
 	call(http.MethodGet, "/api/shape/notes/handoff/"+req.ID, "", http.StatusOK, &req)
 	if req.State != meet.ShapeClaimed {
 		t.Fatalf("after the claim the page shows %q", req.State)
 	}
-	if _, err := meet.ShapeRequestCandidate(agents.Room, req.ID, assistant, "c1", "title is 2rem"); err != nil {
+	if _, err := meet.ShapeRequestCandidate(room, req.ID, assistant, "c1", "title is 2rem"); err != nil {
 		t.Fatal(err)
 	}
 	call(http.MethodGet, "/api/shape/notes/handoff/"+req.ID, "", http.StatusOK, &req)
