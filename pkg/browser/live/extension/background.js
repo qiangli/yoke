@@ -222,6 +222,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendShape(msg).then(sendResponse);
   } else if (msg && msg.type === "ycode-live:shape-handoff") {
     sendShapeHandoff(msg).then(sendResponse);
+  } else if (msg && msg.type === "ycode-live:open-assistant") {
+    openAssistant(msg).then(sendResponse);
   } else if (msg && msg.type === "ycode-live:focus") {
     focusRoute(msg.tabId).then(sendResponse);
   }
@@ -2458,7 +2460,12 @@ async function openBeside(tabId, params) {
   if (!allowed.some((p) => url.startsWith(p))) {
     throw new Error("open_beside: only this hub's copy-sheet URLs may be opened");
   }
-  const tab = await chrome.tabs.get(tabId);
+  return createBeside(await chrome.tabs.get(tabId), url);
+}
+
+// createBeside opens url next to tab: split view where Chrome has it, the
+// adjacent tab otherwise.
+async function createBeside(tab, url) {
   try {
     const sheet = await chrome.tabs.create({ url, splitWithTabId: tab.id });
     // Report split only when Chrome actually paired the tabs: a browser
@@ -2468,5 +2475,24 @@ async function openBeside(tabId, params) {
   } catch (e) {
     const sheet = await chrome.tabs.create({ url, windowId: tab.windowId, index: tab.index + 1, active: true });
     return { split: false, sheet_tab_id: sheet.id, reason: String((e && e.message) || e) };
+  }
+}
+
+// openAssistant serves the popup's "Open in my assistant": the assistant's
+// own UI opens beside the tab the human is on, as a top-level tab (a vendor
+// UI is never framed). The address is the hub's data; only a web address is
+// opened, and nothing is typed or sent there.
+async function openAssistant(msg) {
+  let u;
+  try { u = new URL(String((msg && msg.url) || "")); } catch (_) { u = null; }
+  const loopback = u && u.protocol === "http:" && (u.hostname === "127.0.0.1" || u.hostname === "localhost");
+  if (!u || u.username || u.password || !(u.protocol === "https:" || loopback)) {
+    return { ok: false, error: "the assistant's address is not a web address" };
+  }
+  try {
+    const tab = await chrome.tabs.get(msg.tabId);
+    return { ok: true, ...(await createBeside(tab, u.href)) };
+  } catch (e) {
+    return { ok: false, error: String((e && e.message) || e) };
   }
 }

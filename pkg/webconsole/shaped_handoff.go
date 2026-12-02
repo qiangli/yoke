@@ -51,7 +51,7 @@ func (s *server) shapeHandoffParty(w http.ResponseWriter, r *http.Request) (room
 	return st.ID, member, true
 }
 
-func writeShapeHandoff(w http.ResponseWriter, v any, err error) {
+func writeShapeHandoff(w http.ResponseWriter, v *meet.ShapeRequest, err error) {
 	if errors.Is(err, meet.ErrShapeRefused) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -60,7 +60,9 @@ func writeShapeHandoff(w http.ResponseWriter, v any, err error) {
 		http.Error(w, "shape hand-off unavailable: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, v)
+	// A request waiting for the person's own assistant carries the way into
+	// that assistant's UI ("open in my assistant").
+	writeJSON(w, http.StatusOK, meet.ShapeView(v))
 }
 
 // handleShapeAgents lists who the caller may ask to shape this app. It is

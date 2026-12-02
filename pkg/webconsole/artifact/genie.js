@@ -112,7 +112,7 @@
 .bgn-corner{position:fixed;z-index:2147483000}
 .bgn-corner.bgn-tr{top:.6rem;right:.6rem}.bgn-corner.bgn-tl{top:.6rem;left:.6rem}
 .bgn-corner.bgn-br{bottom:.6rem;right:.6rem}.bgn-corner.bgn-bl{bottom:.6rem;left:.6rem}
-.bgn-overlay{position:fixed;inset:0;z-index:2147483001;background:var(--g-shade);display:flex;align-items:flex-start;justify-content:center;padding:4rem 1rem 1rem}
+.bgn-overlay{position:fixed;inset:0;z-index:2147483001;background:var(--g-shade);display:flex;align-items:flex-start;justify-content:center;padding:4rem 1rem 1rem;overflow:auto}
 .bgn-overlay[hidden]{display:none}
 .bgn-sheet{background:var(--g-bg);color:var(--g-fg);border:1px solid var(--g-border);border-radius:1rem;width:min(34rem,100%);
   box-shadow:0 12px 36px rgba(20,30,60,.25);padding:1rem 1.1rem;display:grid;gap:.6rem}
@@ -126,7 +126,7 @@
 .bgn-chip{display:inline-flex;align-items:center;gap:.3rem;border:1px solid var(--g-border);border-radius:999px;padding:0 .5rem;max-width:100%}
 .bgn-chip button{border:0;background:none;color:var(--g-muted);cursor:pointer;font:inherit;padding:0 .1rem}
 .bgn-sheet textarea{width:100%;min-height:5.5rem;font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.5rem;resize:vertical}
-.bgn-handoff{color:var(--g-muted);font-size:.8rem;margin:.25rem 0}.bgn-handoff[data-state=expired]{color:var(--g-warn)}.bgn-handoff button{margin-left:.35rem}
+.bgn-handoff{color:var(--g-muted);font-size:.8rem;margin:.25rem 0}.bgn-handoff[data-state=expired]{color:var(--g-warn)}.bgn-handoff button{margin-left:.35rem}.bgn-handoff-hint:empty{display:none}
 .bgn-who{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.875rem}.bgn-who select{font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.25rem .5rem;max-width:100%}
 .bgn-sheet textarea:focus{outline:none;box-shadow:0 0 0 2px var(--g-primary)}
 .bgn-row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
@@ -853,6 +853,7 @@
     handoffBox.hidden = false;
     handoffBox.setAttribute("data-state", r.state);
     handoffBox.replaceChildren(el("span", "", (HANDOFF_TEXT[r.state] || (() => r.state))(r)));
+    if (r.launch) openInAssistant(r.launch);
     if (r.state !== "candidate") return;
     for (const [label, verb] of [["Approve", "approve"], ["Turn down", "deny"]]) {
       const b = el("button", "bgn-b" + (verb === "approve" ? " bgn-p" : ""), label);
@@ -868,6 +869,31 @@
       });
       handoffBox.append(" ", b);
     }
+  }
+
+  // "Open in my assistant": the request waits for one of the person's own
+  // assistants, and the server said where that assistant's UI opens. It opens
+  // beside this page as a new tab, never in a frame, with a short message
+  // that names the room and the request: in the address where the server
+  // says the UI takes one, on the clipboard otherwise. Nothing is sent: the
+  // person presses send there.
+  function openInAssistant(launch) {
+    const b = el("button", "bgn-b", "Open in my assistant");
+    b.type = "button";
+    b.setAttribute("data-bgn-handoff-open", "");
+    const hint = el("div", "bgn-handoff-hint");
+    hint.setAttribute("data-bgn-handoff-hint", "");
+    b.addEventListener("click", async () => {
+      let note = launch.hint;
+      if (!launch.prefilled) {
+        // Copy first: once the new tab has the focus this page may not write.
+        try { await navigator.clipboard.writeText(launch.text); }
+        catch (_) { note = "Copy this into your assistant and press send: " + launch.text; }
+      }
+      window.open(launch.url, "_blank", "noopener");
+      hint.textContent = note;
+    });
+    handoffBox.append(" ", b, hint);
   }
 
   async function followHandoff(id) {

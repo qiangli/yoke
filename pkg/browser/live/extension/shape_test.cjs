@@ -87,8 +87,15 @@ function loadBackground(opts = {}) {
     },
     alarms: { create() {}, clear() {}, onAlarm: event },
     tabs: {
-      get: async (id) => ({ id }),
+      get: async (id) => ({ id, windowId: 3, index: 5 }),
       query: async () => TABS,
+      // opts.created records every tab the worker opens; opts.noSplit plays
+      // a browser without split view.
+      create: async (p) => {
+        if (opts.noSplit && "splitWithTabId" in p) throw new Error("Unexpected property: 'splitWithTabId'.");
+        (opts.created ||= []).push(p);
+        return { id: 800 + opts.created.length, splitViewId: "splitWithTabId" in p ? 12 : -1 };
+      },
       update: async (id, p) => { focused.push(["tab", id, p]); return { id, windowId: 3 }; },
       onUpdated: { addListener(fn) { tabListeners.updated.push(fn); }, removeListener() {} },
       onRemoved: { addListener(fn) { tabListeners.removed.push(fn); } },
@@ -115,6 +122,7 @@ function loadBackground(opts = {}) {
     clearTimeout: (t) => { if (t) t.cleared = true; },
     setInterval: () => 0, clearInterval() {},
     WebSocket: FakeSocket,
+    URL,
     crypto: { randomUUID: () => "00000000-0000-4000-8000-000000000000" },
     navigator: { userAgent: "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0" },
   };
@@ -300,6 +308,7 @@ function loadPopup(opts) {
       sendMessage: async (msg) => {
         messages.push(msg);
         if (msg.type === "ycode-live:focus") return opts.focus || { ok: true };
+        if (msg.type === "ycode-live:open-assistant") return opts.open || { ok: true, split: true };
         if (msg.type === "ycode-live:shape-handoff") {
           if (msg.op !== "agents") return (opts.decide || (() => ({ ok: true })))(msg);
           return opts.handoff || { ok: false, error: "no picker" };
@@ -346,7 +355,10 @@ function loadPopup(opts) {
       body: { classList: { add() {} } },
     },
     location: { search: opts.windowed ? "?windowed=1" : "" },
-    navigator: { userAgent: "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36" },
+    navigator: { userAgent: "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36",
+      // opts.clipboard collects what the popup copies; without it the
+      // browser refuses the write.
+      clipboard: { writeText: async (t) => { if (!opts.clipboard) throw new Error("denied"); opts.clipboard.push(t); } } },
     URLSearchParams,
     setTimeout: () => 0,
     setInterval: () => 0,
@@ -866,4 +878,71 @@ test("the worker asks the hub with one shape_handoff frame and passes its answer
   await tick();
   assert.equal(resp.ok, true);
   assert.equal(resp.request.state, "approved");
+});
+
+// --- open in my assistant ------------------------------------------------
+//
+// A request still waiting for one of the human's own assistants carries a
+// `launch` from the hub: where that assistant's UI opens, the message, and
+// whether the address already carries it.
+
+const LAUNCH_TEXT = "Shape request r7 is waiting for you in my dhnt room room-1.";
+const withLaunch = (launch) => ({
+  ...HANDOFF,
+  requests: [...HANDOFF.requests, { id: "r7", state: "open", to: { member: "me", client: "dots" }, launch }],
+});
+const openButton = (p) => p.els["shape-requests"].children[0].children.find((c) => c.textContent === "Open in my assistant");
+
+test("a waiting request for my assistant opens it beside the tab with the request prefilled", async () => {
+  const clipboard = [];
+  const url = "https://assistant.example/new?q=" + encodeURIComponent(LAUNCH_TEXT);
+  const p = loadPopup({ clipboard, handoff: withLaunch({ url, text: LAUNCH_TEXT, prefilled: true, hint: "The request is ready in dots. Read it there and press send." }) });
+  await drained();
+  const rows = p.els["shape-requests"].children;
+  assert.equal(rows[0].attrs["data-request"], "r7");
+  assert.equal(rows.filter((r) => r.children.some((c) => c.textContent === "Open in my assistant")).length, 1, "only the request with a launch offers it");
+  await openButton(p).fire("click");
+  assert.deepEqual(plain(p.messages.filter((m) => m.type === "ycode-live:open-assistant")), [{ type: "ycode-live:open-assistant", url, tabId: 4711 }]);
+  assert.deepEqual(clipboard, [], "a prefilled address needs no clipboard");
+  assert.equal(p.els["shape-status"].textContent, "The request is ready in dots. Read it there and press send.");
+});
+
+test("with no prefill the request is copied first, then the assistant opens", async () => {
+  const clipboard = [];
+  const hint = "The request is copied. Paste it into dots and press send.";
+  const p = loadPopup({ clipboard, handoff: withLaunch({ url: "https://assistant.example/new", text: LAUNCH_TEXT, prefilled: false, hint }) });
+  await drained();
+  await openButton(p).fire("click");
+  assert.deepEqual(clipboard, [LAUNCH_TEXT]);
+  assert.deepEqual(plain(p.messages.filter((m) => m.type === "ycode-live:open-assistant")), [{ type: "ycode-live:open-assistant", url: "https://assistant.example/new", tabId: 4711 }]);
+  assert.equal(p.els["shape-status"].textContent, hint);
+
+  // A browser that refuses the copy: the text itself is shown to copy by hand.
+  const q = loadPopup({ handoff: withLaunch({ url: "https://assistant.example/new", text: LAUNCH_TEXT, prefilled: false, hint }) });
+  await drained();
+  await openButton(q).fire("click");
+  assert.equal(q.els["shape-status"].textContent, "Copy this into your assistant and press send: " + LAUNCH_TEXT);
+  assert.equal(q.messages.filter((m) => m.type === "ycode-live:open-assistant").length, 1, "the assistant still opens");
+});
+
+test("the worker opens the assistant in split view, or as the next tab, and nothing else", async () => {
+  const opts = {};
+  const bg = loadBackground(opts);
+  let resp = await bg.send({ type: "ycode-live:open-assistant", url: "https://assistant.example/new?q=hi", tabId: 4711 });
+  assert.deepEqual(plain(resp), { ok: true, split: true, sheet_tab_id: 801 });
+  assert.deepEqual(plain(opts.created), [{ url: "https://assistant.example/new?q=hi", splitWithTabId: 4711 }]);
+  assert.equal(bg.scripted.length, 0, "nothing is typed or run in the assistant's page");
+
+  const old = { noSplit: true };
+  resp = await loadBackground(old).send({ type: "ycode-live:open-assistant", url: "https://assistant.example/new", tabId: 4711 });
+  assert.equal(resp.ok, true);
+  assert.equal(resp.split, false);
+  assert.deepEqual(plain(old.created), [{ url: "https://assistant.example/new", windowId: 3, index: 6, active: true }]);
+
+  for (const url of ["javascript:alert(1)", "chrome://settings", "file:///etc/passwd", "http://assistant.example/", "https://user:pw@assistant.example/", ""]) {
+    const refused = {};
+    resp = await loadBackground(refused).send({ type: "ycode-live:open-assistant", url, tabId: 4711 });
+    assert.equal(resp.ok, false, url);
+    assert.equal(refused.created, undefined, "opened " + url);
+  }
 });

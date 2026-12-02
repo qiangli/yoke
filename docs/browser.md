@@ -238,6 +238,30 @@ bashy meet shape candidate ROOM ID REFERENCE --summary "what changed"
 A vendor assistant takes the same request through the gateway's `room_brief`
 and `shape_handoff` tools. The page's own Shape form has the same list.
 
+#### Open in my assistant
+
+A vendor assistant only pulls: it sees the request when the person next talks
+to it. While a request waits for one of the person's own assistants, its row
+has an **Open in my assistant** button. It opens that assistant's own UI
+beside the page: Chrome's split view from the popup where Chrome has it, a new
+tab otherwise and from the page's Shape form. A vendor UI is never framed.
+
+The assistant gets a short message that names the room and the request, for
+example "Shape request ID is waiting for you in my dhnt room ROOM. Use the dhnt
+connector: call room_brief ...". The wish itself stays in the room; the
+assistant reads it through the connector as the signed-in member.
+
+- Where the host's launch entry names a prefill parameter, the message is in
+  the address and appears in the assistant's composer.
+- Otherwise the message is copied to the clipboard, the UI opens bare, and one
+  line says to paste it.
+- Nothing is sent. The person presses send in their assistant.
+
+Where an assistant's UI opens is the host program's data
+(`meet.SetShapeLaunchers`); in bashy it is the `launch` block of the vendor
+assistant catalog. A client with no entry has no button. The button goes away
+once the request is claimed.
+
 ### When `eval` is refused
 
 A page whose Content-Security-Policy omits `'unsafe-eval'` — increasingly the

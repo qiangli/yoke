@@ -205,6 +205,29 @@ function renderRequests(requests) {
     text.className = "text";
     text.textContent = (REQUEST_TEXT[r.state] || (() => r.state))(r);
     row.appendChild(text);
+    if (r.launch) {
+      // "Open in my assistant": the hub said where this assistant's UI
+      // opens. It opens beside the tab (split view where Chrome has it),
+      // with a short message naming the room and the request: in the
+      // address where the hub says the UI takes one, on the clipboard
+      // otherwise. Nothing is sent there: the human presses send.
+      const b = document.createElement("button");
+      b.className = "open";
+      b.textContent = "Open in my assistant";
+      b.addEventListener("click", async () => {
+        let note = r.launch.hint;
+        if (!r.launch.prefilled) {
+          // Copy first: the popup closes when the new tab takes the focus.
+          try { await navigator.clipboard.writeText(r.launch.text); }
+          catch (_) { note = "Copy this into your assistant and press send: " + r.launch.text; }
+        }
+        setShapeStatus("sent", note);
+        const tab = await currentTab();
+        const resp = await chrome.runtime.sendMessage({ type: "ycode-live:open-assistant", url: r.launch.url, tabId: tab && tab.id });
+        if (resp && !resp.ok) setShapeStatus("error", resp.error || "the assistant could not be opened");
+      });
+      row.appendChild(b);
+    }
     if (r.state === "candidate") {
       for (const [label, op] of [["Approve", "approve"], ["Turn down", "deny"]]) {
         const b = document.createElement("button");

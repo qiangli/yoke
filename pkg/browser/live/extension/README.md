@@ -83,6 +83,15 @@ picked agent adds `who` (the choice id) to the `shape` frame. The list is
 the hub's data: the extension names no agent. A hub without the picker
 does not answer and the popup shows the typed recipient only.
 
+Since 0.14.0 a request that waits for one of the person's own assistants
+may carry `launch` (`url`, `text`, `prefilled`, `hint`) in the hub's
+answer. The row then has **Open in my assistant**: the popup copies `text`
+first when `prefilled` is false, then asks the worker
+(`ycode-live:open-assistant`) to open `url` beside the current tab, in
+split view where Chrome has it. The worker opens only an https address
+(loopback http for tests), as a top-level tab, and types or sends nothing
+there.
+
 ## Files
 
 - `manifest.json` — Manifest V3 declaration, permissions, popup.
