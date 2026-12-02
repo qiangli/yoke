@@ -126,6 +126,7 @@
 .bgn-chip{display:inline-flex;align-items:center;gap:.3rem;border:1px solid var(--g-border);border-radius:999px;padding:0 .5rem;max-width:100%}
 .bgn-chip button{border:0;background:none;color:var(--g-muted);cursor:pointer;font:inherit;padding:0 .1rem}
 .bgn-sheet textarea{width:100%;min-height:5.5rem;font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.5rem;resize:vertical}
+.bgn-handoff{color:var(--g-muted);font-size:.8rem;margin:.25rem 0}.bgn-handoff[data-state=expired]{color:var(--g-warn)}.bgn-handoff button{margin-left:.35rem}
 .bgn-who{display:flex;align-items:center;gap:.5rem;margin:.5rem 0;font-size:.875rem}.bgn-who select{font:inherit;color:inherit;background:var(--g-bg);border:1px solid var(--g-border);border-radius:.5rem;padding:.25rem .5rem;max-width:100%}
 .bgn-sheet textarea:focus{outline:none;box-shadow:0 0 0 2px var(--g-primary)}
 .bgn-row{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
@@ -636,15 +637,18 @@
       who = el("select");
       who.setAttribute("aria-label", "Who shapes this");
       who.append(new Option("Genie on this host", ""));
+      // The row holds its place from the start and only gains options when
+      // the list arrives: a row that appeared later would move the buttons
+      // below it out from under a click already on its way.
+      who.disabled = true;
       whoRow.append(el("span", "", "Who shapes this "), who);
-      whoRow.hidden = true;
       sheet.append(whoRow);
-      handoffBox = el("div", "bgn-note");
+      handoffBox = el("div", "bgn-handoff");
       handoffBox.setAttribute("data-bgn-handoff", "");
       handoffBox.setAttribute("role", "status");
       handoffBox.hidden = true;
       sheet.append(handoffBox);
-      loadAgents(whoRow);
+      loadAgents();
     }
     const row = el("div", "bgn-row");
     const pick = el("button", "bgn-b", "Point at an element");
@@ -816,7 +820,7 @@
   const GROUPS = { assistant: "My assistants", fleet: "My agents on this host", owner: "The owner's agents" };
   const handoffAPI = (rest) => abs(base + "api/shape/" + encodeURIComponent(app) + "/handoff" + (rest || ""));
 
-  async function loadAgents(whoRow) {
+  async function loadAgents() {
     try {
       const res = await fetch(abs(base + "api/shape/" + encodeURIComponent(app) + "/agents"), { credentials: "same-origin" });
       if (!res.ok) return;
@@ -831,7 +835,7 @@
         }
         g.append(new Option(c.label + " (" + c.address + ")", c.id));
       }
-      whoRow.hidden = list.length === 0;
+      who.disabled = list.length === 0;
     } catch (_) {}
   }
 
