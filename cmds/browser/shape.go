@@ -107,7 +107,8 @@ var (
 		return roomID(st), err
 	}
 	shapeRequest  = meet.ShapeRequestCreate
-	shapeChoices  = meet.ShapeChoices
+	shapeChoices  = meet.ShapeChoicesOf
+	shapeRoomSeen = func(human string) string { return meet.ShapeRoomID(shapeRoomApp, human) }
 	shapeRequests = meet.ShapeRequestsFor
 	shapeDecide   = meet.ShapeRequestDecide
 )
@@ -152,26 +153,28 @@ func shapeHandoff(ctx context.Context, op, id string) (map[string]any, error) {
 		return nil, err
 	}
 	human := shapeOperator()
-	room, err := shapeRoomOf(human)
-	if err != nil {
-		return nil, err
-	}
+	// The popup polls this: reading the picker never opens the room. Only a
+	// press that hands a request off does.
+	room := shapeRoomSeen(human)
 	if op == "approve" || op == "deny" {
+		if room == "" {
+			return nil, fmt.Errorf("there is no shape request to decide")
+		}
 		req, err := shapeDecide(room, id, human, op == "approve")
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"request": req}, nil
 	}
-	choices, err := shapeChoices(room, human)
-	if err != nil {
-		return nil, err
+	out := map[string]any{"choices": shapeChoices(human, human), "requests": []*meet.ShapeRequest{}}
+	if room != "" {
+		brief, err := shapeRequests(room, meet.ShapeParty{Member: human})
+		if err != nil {
+			return nil, err
+		}
+		out["room"], out["requests"] = room, brief.Yours
 	}
-	brief, err := shapeRequests(room, meet.ShapeParty{Member: human})
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"room": room, "choices": choices, "requests": brief.Yours}, nil
+	return out, nil
 }
 
 // shapeSession finds the live session a typed recipient names: a session id
