@@ -66,7 +66,13 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 			to = fields[0]
 			text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), to))
 		}
-		ev, err := postAs(st, member, to, text, &RoomOAuthClient{ID: clientID, Name: clientName})
+		client := &RoomOAuthClient{ID: clientID, Name: clientName}
+		var ev Event
+		if to == "" {
+			ev, err = postRoomRelay(st.ID, member, text, RoomRelayOrigin{Source: RoomRelayVendor}, client)
+		} else {
+			ev, err = postAs(st, member, to, text, client)
+		}
 		if err != nil {
 			return nil, err
 		}

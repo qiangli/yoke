@@ -199,6 +199,10 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	route("POST /api/rooms/{ref}/brief", handleBriefAck)
 	route("POST /api/rooms", handleRoomCreate)
 	route("POST /api/rooms/{ref}/post", handlePost)
+	if prefix := strings.TrimSpace(os.Getenv("BASHY_MEET_KLATCH_PREFIX")); prefix != "" {
+		route("GET /api/klatch/rooms/{ref}", handleKlatchRelay(guard.Policy.Secret, prefix))
+		route("POST /api/klatch/rooms/{ref}", handleKlatchRelay(guard.Policy.Secret, prefix))
+	}
 	route("POST /api/rooms/{ref}/invite", handleInvite)
 	route("POST /api/rooms/{ref}/kick", handleKick)
 	route("POST /api/rooms/{ref}/mark", handleMark)
@@ -597,6 +601,27 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 	author := strings.TrimSpace(body.Author)
 	if id, ok := coopauth.IdentityOf(r); ok {
 		author = strings.TrimSpace(id.User)
+		if strings.TrimSpace(body.To) == "" {
+			state, err := roomOf(r.PathValue("ref"))
+			if err != nil {
+				apiErr(w, err)
+				return
+			}
+			event, err := PostRoomRelay(state.ID, author, body.Text, RoomRelayOrigin{
+				Source: RoomRelayWeb, RequestID: r.Header.Get("Idempotency-Key"),
+			})
+			switch {
+			case errors.Is(err, errGatewayRoom):
+				writeErr(w, http.StatusForbidden, err)
+			case errors.Is(err, errRoomRelayConflict):
+				writeErr(w, http.StatusConflict, err)
+			case err != nil:
+				apiErr(w, err)
+			default:
+				writeJSON(w, http.StatusOK, event)
+			}
+			return
+		}
 	}
 	ev, err := PostAs(r.PathValue("ref"), author, body.To, body.Text)
 	if err != nil {

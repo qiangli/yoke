@@ -1,0 +1,100 @@
+package meet
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// RoomRelaySource names the trusted entry point that accepted the message.
+type RoomRelaySource string
+
+const (
+	RoomRelayBell   RoomRelaySource = "bell"
+	RoomRelayWeb    RoomRelaySource = "web"
+	RoomRelayVendor RoomRelaySource = "vendor"
+	RoomRelayKlatch RoomRelaySource = "klatch"
+)
+
+type RoomRelayOrigin struct {
+	Source    RoomRelaySource `json:"source"`
+	RequestID string          `json:"request_id,omitempty"`
+}
+
+var errRoomRelayConflict = errors.New("meet: relay request ID already used for a different message")
+
+// PostRoomRelay accepts a room-wide message from an authenticated human.
+// Callers must determine member and source from their own trusted context.
+// This path appends directly to Meet and does not start a secretary or turn.
+// Supply the same request ID when retrying an operation after losing a receipt.
+func PostRoomRelay(ref, member, text string, origin RoomRelayOrigin) (Event, error) {
+	return postRoomRelay(ref, member, text, origin, nil)
+}
+
+func roomRelayMember(ref, member string) (*State, string, error) {
+	if ref == "" || member == "" {
+		return nil, "", errGatewayRoom
+	}
+	st, err := roomOf(ref)
+	if err != nil || st.ID != ref || st.Status != "open" {
+		return nil, "", errGatewayRoom
+	}
+	seat := roomHumanMember(st, member)
+	if seat == "" {
+		return nil, "", errGatewayRoom
+	}
+	return st, seat, nil
+}
+
+func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *RoomOAuthClient) (Event, error) {
+	member = strings.ToLower(strings.TrimSpace(member))
+	switch origin.Source {
+	case RoomRelayBell, RoomRelayWeb, RoomRelayVendor, RoomRelayKlatch:
+	default:
+		return Event{}, fmt.Errorf("meet: unknown room relay source")
+	}
+	if len(origin.RequestID) > 128 || strings.IndexFunc(origin.RequestID, func(r rune) bool {
+		return r < '!' || r > '~'
+	}) >= 0 {
+		return Event{}, fmt.Errorf("meet: invalid room relay request ID")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return Event{}, fmt.Errorf("meet: invalid room relay text")
+	}
+	st, _, err := roomRelayMember(ref, member)
+	if err != nil {
+		return Event{}, err
+	}
+	event := Event{
+		Round: st.Round, Speaker: member, Role: string(RoleHuman), Kind: "human",
+		Text: sanitizeTurn(text), TS: nowFn(), Relay: &origin, OAuthClient: client,
+	}
+	if origin.RequestID == "" {
+		return event, appendEvent(st.ID, event)
+	}
+	dir, err := storeDir(st.ID)
+	if err != nil {
+		return Event{}, err
+	}
+	release, err := lockAppend(dir)
+	if err != nil {
+		return Event{}, err
+	}
+	defer release()
+	events, err := readRoomTranscript(st.ID)
+	if err != nil {
+		return Event{}, err
+	}
+	for _, previous := range events {
+		if previous.Relay == nil || *previous.Relay != origin || previous.Speaker != member {
+			continue
+		}
+		if previous.Text != event.Text {
+			return Event{}, errRoomRelayConflict
+		}
+		return previous, nil
+	}
+	return event, writeEventLocked(dir, event)
+}

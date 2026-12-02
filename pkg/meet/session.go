@@ -69,6 +69,8 @@ type Event struct {
 
 	// OAuthClient is recorded when a signed-in person posts through the gateway.
 	OAuthClient *RoomOAuthClient `json:"oauth_client,omitempty"`
+	// Relay records the entry point and retry key of a model-free room post.
+	Relay *RoomRelayOrigin `json:"relay,omitempty"`
 
 	// FromParty / ToParty are additive snapshots of an instance speaker or
 	// addressee as they were when the event was written: the UUID is the
@@ -872,11 +874,6 @@ func appendEvent(id string, e Event) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	b, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
 	// O_APPEND makes the kernel's seek+write atomic with respect to the OFFSET,
 	// but it does not make the write all-or-nothing: os.File.Write can return a
 	// short count with the partial bytes already in the file, the next append
@@ -892,6 +889,15 @@ func appendEvent(id string, e Event) error {
 		return err
 	}
 	defer release()
+	return writeEventLocked(dir, e)
+}
+
+func writeEventLocked(dir string, e Event) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
 	f, err := os.OpenFile(filepath.Join(dir, "transcript.jsonl"),
 		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
