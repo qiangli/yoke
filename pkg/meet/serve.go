@@ -199,9 +199,14 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	route("POST /api/rooms/{ref}/brief", handleBriefAck)
 	route("POST /api/rooms", handleRoomCreate)
 	route("POST /api/rooms/{ref}/post", handlePost)
-	if prefix := strings.TrimSpace(os.Getenv("BASHY_MEET_KLATCH_PREFIX")); prefix != "" {
-		route("GET /api/klatch/rooms/{ref}", handleKlatchRelay(guard.Policy.Secret, prefix))
-		route("POST /api/klatch/rooms/{ref}", handleKlatchRelay(guard.Policy.Secret, prefix))
+	klatchPrefix := strings.TrimSpace(os.Getenv("BASHY_MEET_KLATCH_PREFIX"))
+	klatchSecret := strings.TrimSpace(os.Getenv("BASHY_MEET_KLATCH_SECRET"))
+	if klatchPrefix != "" && klatchSecret != "" {
+		// The app proxy signs per app. These two routes verify the Klatch
+		// assertion themselves, using Klatch's key rather than Meet's.
+		relay := handleKlatchRelay([]byte(klatchSecret), klatchPrefix)
+		mux.HandleFunc("GET /api/klatch/rooms/{ref}", relay)
+		mux.HandleFunc("POST /api/klatch/rooms/{ref}", relay)
 	}
 	route("POST /api/rooms/{ref}/invite", handleInvite)
 	route("POST /api/rooms/{ref}/kick", handleKick)

@@ -19,7 +19,8 @@ func TestRoomRelayTranscriptAndConnectedDevice(t *testing.T) {
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("BASHY_HOME", t.TempDir())
-	t.Setenv("BASHY_MEET_SSO_SECRET", "relay-fixture-secret")
+	t.Setenv("BASHY_MEET_SSO_SECRET", "meet-fixture-secret")
+	t.Setenv("BASHY_MEET_KLATCH_SECRET", "relay-fixture-secret")
 	t.Setenv("BASHY_MEET_KLATCH_PREFIX", "/klatch")
 	const author, reader, outsider = "author@example.test", "reader@example.test", "outsider@example.test"
 	st, err := Create(CreateOptions{Topic: "Relay", Board: true, Human: author})
@@ -34,7 +35,11 @@ func TestRoomRelayTranscriptAndConnectedDevice(t *testing.T) {
 	request := func(ctx context.Context, method, path, body, member, prefix string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
-		sig := hmac.New(sha256.New, []byte("relay-fixture-secret"))
+		secret := "relay-fixture-secret"
+		if prefix == "/meet" {
+			secret = "meet-fixture-secret"
+		}
+		sig := hmac.New(sha256.New, []byte(secret))
 		sig.Write([]byte(strings.Join([]string{member, "user", prefix, stamp}, "\n")))
 		r.Header.Set("Remote-User", member)
 		r.Header.Set("Remote-Groups", "user")
