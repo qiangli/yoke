@@ -6,10 +6,15 @@ import (
 
 func gatewayRoomVerb(verb string) bool {
 	switch verb {
-	case "room_list", "room_read", "room_post":
+	case "room_list", "room_brief", "room_read", "room_post", "shape_handoff":
 		return true
 	}
 	return false
+}
+
+// gatewayRoomWrites reports the room verbs that change the host's record.
+func gatewayRoomWrites(verb string) bool {
+	return verb == "room_post" || verb == "shape_handoff"
 }
 
 func authenticRoomDirective(ev Event, d gatewayDirective) bool {

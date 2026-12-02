@@ -59,6 +59,7 @@ func init() {
 	guard.SetSheetSource(guard.SheetSource{Site: live.SheetSecretSite, Take: live.TakeSheetSecret})
 	// The popup's Shape button: the hub receives the press, shape.go routes it.
 	live.SetShapeHandler(deliverShape)
+	live.SetShapeHandoffHandler(shapeHandoff)
 }
 
 const noBrowserMessage = "no browser: bashy could not resolve, provision, or launch a Chromium-family browser"

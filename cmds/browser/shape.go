@@ -60,6 +60,9 @@ func deliverShape(ctx context.Context, m live.ShapeMessage) (live.ShapeReceipt, 
 		}
 		return live.ShapeReceipt{}, live.ErrShapeRouteStale
 	}
+	if m.Who != "" {
+		return handoffShape(human, m)
+	}
 	if m.To != "" {
 		if card, ok := shapeSession(m.To); ok {
 			return steerShape(card, human, m, "")
@@ -85,6 +88,90 @@ func deliverShape(ctx context.Context, m live.ShapeMessage) (live.ShapeReceipt, 
 	}
 	return live.ShapeReceipt{Via: "inbox", To: human,
 		Status: "no live chat session; kept in your own inbox (`bashy inbox`)"}, nil
+}
+
+// The picker's hand-off. A picked agent is not steered: the press becomes a
+// shape request in the operator's browser shape room, addressed to that
+// agent, which pulls it, claims it under a lease, and posts a candidate back
+// for the operator's approval. A vendor assistant can only ever pull, and an
+// agent of this host's fleet takes the same path; the fleet agent also gets
+// a line of mail saying the request is waiting, since it can be told.
+
+// shapeRoomApp names the operator's shape room for browser tabs.
+const shapeRoomApp = "browser"
+
+// Seams for the hand-off.
+var (
+	shapeRoomOf = func(human string) (string, error) {
+		st, err := meet.ShapeRoom(shapeRoomApp, human, "")
+		return roomID(st), err
+	}
+	shapeRequest  = meet.ShapeRequestCreate
+	shapeChoices  = meet.ShapeChoices
+	shapeRequests = meet.ShapeRequestsFor
+	shapeDecide   = meet.ShapeRequestDecide
+)
+
+func roomID(st *meet.State) string {
+	if st == nil {
+		return ""
+	}
+	return st.ID
+}
+
+func handoffShape(human string, m live.ShapeMessage) (live.ShapeReceipt, error) {
+	room, err := shapeRoomOf(human)
+	if err != nil {
+		return live.ShapeReceipt{}, err
+	}
+	note := m.Note
+	if reach := shapeReach(m); m.TabID > 0 {
+		note = strings.TrimSpace(note + "\n\nreach the tab on this host with: " + reach)
+	}
+	req, err := shapeRequest(room, human, m.Who, m.URL, m.Title, note)
+	if err != nil {
+		return live.ShapeReceipt{}, err
+	}
+	to := req.To.Address()
+	if req.To.Agent != "" {
+		// Best effort: the request stands whether or not the mail lands.
+		_, _ = shapeDM(req.To.Agent, human, fmt.Sprintf(
+			"Shape request %s from %s is waiting for you. List it with `bashy meet shape list %s`, claim it with `bashy meet shape claim %s %s`, then post your candidate with `bashy meet shape candidate %s %s REFERENCE`.",
+			req.ID, human, room, room, req.ID, room, req.ID))
+	}
+	return live.ShapeReceipt{Via: "request", To: to,
+		Status: fmt.Sprintf("handed to %s as shape request %s; it expires at %s if nobody claims it",
+			to, req.ID, req.ClaimBy.Local().Format("15:04"))}, nil
+}
+
+// shapeHandoff answers the popup's picker: who the operator may ask, the
+// operator's own requests and their states, and the operator's decision on a
+// candidate.
+func shapeHandoff(ctx context.Context, op, id string) (map[string]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	human := shapeOperator()
+	room, err := shapeRoomOf(human)
+	if err != nil {
+		return nil, err
+	}
+	if op == "approve" || op == "deny" {
+		req, err := shapeDecide(room, id, human, op == "approve")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"request": req}, nil
+	}
+	choices, err := shapeChoices(room, human)
+	if err != nil {
+		return nil, err
+	}
+	brief, err := shapeRequests(room, meet.ShapeParty{Member: human})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"room": room, "choices": choices, "requests": brief.Yours}, nil
 }
 
 // shapeSession finds the live session a typed recipient names: a session id

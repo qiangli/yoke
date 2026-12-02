@@ -98,6 +98,18 @@ used for unrelated purposes and not used for credit decisions.
 **Privacy policy URL:**
 https://github.com/qiangli/yoke/blob/main/docs/browser-extension-privacy.md
 
+## 0.13.0: the agent picker (after 0.12.0; not uploaded)
+
+0.13.0 adds a **Who shapes this** list to the popup's Shape block. The
+list comes from bashy on 127.0.0.1 (the person's connected assistants,
+the agents of the host, the agents the owner published); the extension
+names no agent and contacts no other origin. A picked agent receives a
+shape request it claims; the popup shows the request's state and the
+Approve and Turn down buttons for a candidate.
+
+- **Permissions: none added.** No new host permission, no remote code.
+- The upload is the operator's step; nothing was submitted.
+
 ## 0.12.0: the Shape button (next upload)
 
 0.12.0 adds a **Shape** button to the popup: the user sends the current
