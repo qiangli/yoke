@@ -42,7 +42,7 @@ var typedTools = []TypedTool{
 		Doc: "Owner only: verify again and activate a candidate. Raises a digest-bound approval; nothing changes until it is approved."},
 	{Name: "shape_autonomy", Verb: "shape", Sub: "autonomy", Operand: "level",
 		Effects: []string{EffRead, EffWrite, EffPersist},
-		Doc:     "Owner only: read the app's autonomy level, or set it to observe, approve, auto or unset (optionally for one represented user). Never raised by a delegated agent."},
+		Doc:     "Owner only: read the app's autonomy level, or set it to observe, approve, auto or unset (optionally for one represented user). Setting auto from here raises one digest-bound approval the owner confirms; narrowing is immediate. Never raised by a delegated agent."},
 	{Name: "shape_undo", Verb: "shape", Sub: "undo",
 		Effects: []string{EffRead, EffWrite, EffDestroy, EffPersist}, Gated: []string{EffDestroy},
 		Doc: "Owner only: restore the previous version through the trusted gate. Raises a digest-bound approval."},
