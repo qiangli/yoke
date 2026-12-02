@@ -13,9 +13,13 @@ func gatewayRoomVerb(verb string) bool {
 }
 
 func authenticRoomDirective(ev Event, d gatewayDirective) bool {
+	return d.Args.ClientID != "" && authenticGatewayDirective(ev, d)
+}
+
+func authenticGatewayDirective(ev Event, d gatewayDirective) bool {
 	// Ordinary task-event writes have random IDs and cannot mint a gateway
 	// directive. The gateway stamps both the author and this event ID.
-	if ev.Author == "" || d.IdempotencyKey == "" || d.Args.ClientID == "" {
+	if ev.Author == "" || d.IdempotencyKey == "" {
 		return false
 	}
 	id := uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+ev.Author+":"+d.IdempotencyKey))

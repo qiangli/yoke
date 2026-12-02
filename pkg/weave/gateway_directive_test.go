@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/chat"
 )
@@ -76,6 +78,79 @@ func waitGatewayState(t *testing.T, g *gatewayConductor, key, want string) {
 			t.Fatalf("state = %q, want %q", r.State, want)
 		case <-time.After(time.Millisecond):
 		}
+	}
+}
+
+func TestGatewayPollSettlesToolsMissingFromOldConductor(t *testing.T) {
+	for _, tc := range []struct{ verb, tool, name string }{
+		// A current gateway can send room verbs absent from an older dispatch table.
+		{"room_future", "", "room_future"},
+		{"run", "shape_autonomy_future", "shape_autonomy_future"},
+		{"run", "shape_handoff_future", "shape_handoff_future"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const author, key = "member@example.test", "key"
+			taskID := uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:task:"+author+":"+key)).String()
+			d := gatewayDirective{TaskID: taskID, Host: sessionHostName(), Verb: tc.verb, IdempotencyKey: key}
+			d.Args.Tool = tc.tool
+			d.Args.Argv = []string{"shape", "status", "notes", "--json"}
+			raw, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := Event{Kind: "directive", Author: author, Detail: raw,
+				ID: uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+author+":"+key)).String()}
+			c := &gatewayTestClient{
+				directiveMockSessionClient: &directiveMockSessionClient{eventsByCursor: map[string]EventsResponse{
+					"": {Events: []Event{ev, ev}, Cursor: "next"},
+				}},
+				tasks: []TaskSummary{{ID: taskID}},
+			}
+			g := newGatewayConductor(c, t.TempDir())
+			executed := false
+			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
+				executed = true
+				return "", 0, false
+			}
+			if tc.tool == "" {
+				forged := ev
+				forged.ID = uuid.NewString()
+				if err := g.apply(context.Background(), taskID, forged); err != nil || len(c.snapshot()) != 0 {
+					t.Fatalf("ordinary event settled a task: %v, events = %v", err, c.snapshot())
+				}
+			}
+			if err := g.poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			g.wg.Wait()
+			if executed {
+				t.Fatal("unsupported tool executed")
+			}
+			cursor, err := os.ReadFile(gatewayCursorPath(g.dir, taskID))
+			if err != nil || string(cursor) != "next" {
+				t.Fatalf("cursor = %q, err = %v", cursor, err)
+			}
+			var results, states int
+			for _, emitted := range c.snapshot() {
+				switch emitted.Kind {
+				case "result":
+					results++
+					var got gatewayResult
+					if err := json.Unmarshal(emitted.Detail, &got); err != nil || got.Exit == 0 || !got.Verified ||
+						got.Text != "host bashy too old for "+tc.name+"; upgrade bashy" {
+						t.Fatalf("result = %+v, err = %v", got, err)
+					}
+				case "state":
+					states++
+					if string(emitted.Detail) != `{"reason":"unsupported-tool","state":"failed"}` {
+						t.Fatalf("state = %s", emitted.Detail)
+					}
+				}
+			}
+			if results != 1 || states != 1 {
+				t.Fatalf("result events = %d, state events = %d", results, states)
+			}
+		})
 	}
 }
 

@@ -393,15 +393,32 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	if d.Verb == "say" {
 		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
 	}
-	if gatewayRoomVerb(d.Verb) {
+	record := gatewayTaskRecord{TaskID: taskID, State: "queued"}
+	var unsupported string
+	switch {
+	case gatewayRoomVerb(d.Verb):
 		if !authenticRoomDirective(ev, d) {
 			return nil
 		}
 		d.member = ev.Author
-	} else if d.Verb != "run" && d.Verb != "delegate" {
-		return fmt.Errorf("unknown gateway verb %q", d.Verb)
+	case d.Verb == "run":
+		if _, ok := atlas.LookupTypedTool(d.Args.Tool); d.Args.Tool != "" && !ok {
+			unsupported = d.Args.Tool
+		}
+	case d.Verb == "delegate":
+	default:
+		// Only a gateway-issued directive may settle an unsupported task.
+		if d.Verb == "" || !authenticGatewayDirective(ev, d) {
+			return nil
+		}
+		unsupported = d.Verb
 	}
-	r, fresh, err := claimGatewayTask(g.dir, d.IdempotencyKey, d.TaskID)
+	if unsupported != "" {
+		record.State = "failed"
+		record.Reason = "unsupported-tool"
+		record.Result = &gatewayResult{Text: gatewayToolUpgrade(unsupported), Exit: 126, Verified: true}
+	}
+	r, fresh, err := claimGatewayTaskRoute(g.dir, d.IdempotencyKey, d.TaskID, record)
 	if err != nil {
 		return err
 	}
@@ -411,6 +428,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 			return g.adoptSync(ctx, d.IdempotencyKey)
 		}
 		return nil
+	}
+	if record.Result != nil {
+		return g.flushRecord(ctx, d.IdempotencyKey)
 	}
 	_ = g.emit(ctx, taskID, "state", map[string]any{"state": "queued", "reason": ""})
 	runCtx, cancel := context.WithCancel(ctx)
@@ -624,7 +644,7 @@ func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) 
 	if d.Args.Tool != "" {
 		tool, ok := atlas.LookupTypedTool(d.Args.Tool)
 		if !ok {
-			return nil, nil, fmt.Errorf("unknown typed tool %q", d.Args.Tool)
+			return nil, nil, errors.New(gatewayToolUpgrade(d.Args.Tool))
 		}
 		if !gatewayTypedArgv(tool, d.Args.Argv) {
 			return nil, nil, fmt.Errorf("argv is not %s's command line", tool.Name)
@@ -637,6 +657,10 @@ func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) 
 	}
 	effects = atlas.NarrowEffects(d.Args.Argv, entry.Effects)
 	return effects, gatewayGatedEffects(effects), nil
+}
+
+func gatewayToolUpgrade(tool string) string {
+	return fmt.Sprintf("host bashy too old for %s; upgrade bashy", tool)
 }
 
 // gatewayTypedArgv reports whether argv is exactly the typed tool's command

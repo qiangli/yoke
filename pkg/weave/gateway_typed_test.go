@@ -97,8 +97,17 @@ func TestGatewayTypedToolGate(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if r.State != tc.state || (tc.state == "failed" && r.Reason != "gated-effect") {
+				if r.State != tc.state {
 					t.Fatalf("record = %+v", r)
+				}
+				if tc.state == "failed" {
+					wantReason := "gated-effect"
+					if tc.name == "unknown tool" {
+						wantReason = "unsupported-tool"
+					}
+					if r.Reason != wantReason {
+						t.Fatalf("reason = %q, want %q", r.Reason, wantReason)
+					}
 				}
 			}
 		})
