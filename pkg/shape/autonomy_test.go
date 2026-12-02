@@ -23,12 +23,13 @@ type autoFixture struct {
 	a       *testActivator
 	notices []Notice
 	undone  []string
+	level   string
 }
 
 func newAutoFixture(t *testing.T, level string, effects ...string) *autoFixture {
 	t.Helper()
 	s, c, from, v, a := testService(t)
-	f := &autoFixture{s: s, caller: c, from: from, v: v, a: a}
+	f := &autoFixture{s: s, caller: c, from: from, v: v, a: a, level: level}
 	f.s.Options.Notify = func(_ context.Context, n Notice) error { f.notices = append(f.notices, n); return nil }
 	f.s.Options.Effects = func(context.Context, string, string) ([]string, error) { return effects, nil }
 	f.s.Options.Undo = func(_ context.Context, _ Service, reason string) error {
@@ -79,8 +80,21 @@ func newAutoFixture(t *testing.T, level string, effects ...string) *autoFixture 
 	return f
 }
 
+// candidate makes a finished candidate with the level cleared, so the test
+// can call AutoDecide itself; the level is restored after.
 func (f *autoFixture) candidate(t *testing.T, kind string) Candidate {
 	t.Helper()
+	owner := Caller{Principal: "alice", Tier: "owner"}
+	if f.level != "" {
+		if err := f.s.SetLevel(owner, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := f.s.SetLevel(owner, "", f.level); err != nil {
+				t.Fatal(err)
+			}
+		}()
+	}
 	c, err := f.s.Import(context.Background(), f.caller, Wish{Request: "fix greeting", Source: Source{Kind: kind, Ref: "inc-1"}}, f.from)
 	if err != nil {
 		t.Fatal(err)
@@ -126,8 +140,6 @@ func TestAutoOutOfEnvelopeWaits(t *testing.T) {
 	}{
 		"high-impact atom": {"incident", []string{"read", "spend"}},
 		"unknown atom":     {"incident", []string{"teleport"}},
-		"new wish":         {"", []string{"read"}},
-		"human wish":       {"human", []string{"read"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newAutoFixture(t, "auto", tc.effects...)
@@ -136,6 +148,16 @@ func TestAutoOutOfEnvelopeWaits(t *testing.T) {
 				t.Fatalf("%+v %v calls=%d notices=%+v", out, err, f.a.calls, f.notices)
 			}
 		})
+	}
+}
+
+func TestAutoMemberWishInScopeActivates(t *testing.T) {
+	for _, kind := range []string{"", "human"} {
+		f := newAutoFixture(t, "auto", "read")
+		out, err := f.s.AutoDecide(context.Background(), f.candidate(t, kind))
+		if err != nil || out.Action != "activated" || f.a.calls != 1 {
+			t.Fatalf("kind %q: %+v %v calls=%d", kind, out, err, f.a.calls)
+		}
 	}
 }
 
@@ -216,5 +238,27 @@ func TestAutoIncidentUndoesActivation(t *testing.T) {
 	}
 	if !sawUndo {
 		t.Fatalf("no undo record in %+v", log)
+	}
+}
+
+// The callers are wired: finishing a candidate at auto activates it with no
+// separate AutoDecide call, and a later incident wish undoes it first.
+func TestAutoWiredIntoIntakeAndIncident(t *testing.T) {
+	f := newAutoFixture(t, "auto", "read")
+	c, err := f.s.Import(context.Background(), f.caller, Wish{Request: "fix greeting", Source: Source{Kind: "human"}}, f.from)
+	if err != nil || c.Status != Approved || f.a.calls != 1 {
+		t.Fatalf("%+v %v calls=%d", c.Status, err, f.a.calls)
+	}
+	f.s.autoIncident(context.Background(), Wish{Request: "greeting broke", Source: Source{Kind: "incident", Ref: "inc-7"}})
+	if len(f.undone) != 1 || !strings.Contains(f.undone[0], "inc-7") {
+		t.Fatalf("undone = %v", f.undone)
+	}
+}
+
+func TestNoLevelImportIsUnchanged(t *testing.T) {
+	f := newAutoFixture(t, "")
+	c, err := f.s.Import(context.Background(), f.caller, Wish{Request: "fix greeting"}, f.from)
+	if err != nil || c.Status != Ready || f.a.calls != 0 || len(f.notices) != 0 || f.v.calls != 0 {
+		t.Fatalf("%v %v calls=%d notices=%v", c.Status, err, f.a.calls, f.notices)
 	}
 }

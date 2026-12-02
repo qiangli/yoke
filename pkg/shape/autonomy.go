@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,15 +47,6 @@ type AutoOutcome struct {
 	Action    string
 	Candidate Candidate
 	Text      string // the plain-words report
-}
-
-// alwaysPerson are sources whose goal or scope only a person can set.
-func autoSource(src Source) bool {
-	switch src.Kind {
-	case "incident", "feed", "schedule", "suggestion":
-		return true
-	}
-	return false
 }
 
 // highImpact are the atoms a person always decides (destroy, spend, cred,
@@ -172,8 +164,7 @@ func (s Service) autoLoadPrincipal(c Candidate) string {
 // the only place the level is read. At approve and with no level set it does
 // nothing, so behaviour is unchanged. At auto it activates, through the same
 // verify-and-activate path a person's approval takes, a candidate that:
-//   - comes from the field loop (incident, issue feed, schedule) or an
-//     accepted suggestion, never a new wish;
+//   - is in scope (a member's wish, the field loop or an accepted suggestion);
 //   - passes the trusted verifier (checks contract judged outside the
 //     candidate, base effect cap, spec held fixed);
 //   - declares no high-impact atom and changes no spec.
@@ -209,9 +200,9 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 		return out, nil
 	}
 
-	if !autoSource(c.Source) {
-		return s.waiting(ctx, c, "a new goal or change of scope is always a person's wish")
-	}
+	// Owner 2026-12-02: a member's in-scope wish qualifies at auto. An
+	// out-of-scope wish never reaches here (it is filed as a request, not a
+	// ready candidate), so the envelope below is the whole gate.
 	caller := Caller{Principal: s.autoLoadPrincipal(c), Actor: "autonomy", RepresentedUser: c.RepresentedUser, Tier: "owner"}
 	v, err := s.Verify(ctx, caller, c.ID)
 	if err != nil {
@@ -304,4 +295,35 @@ func (s Service) undoActive(ctx context.Context, line, reason string) error {
 	}
 	_, err = src.UndoSealed(ctx, home, s.App.Name, line, src.RestoreSealedOptions{Runner: pv.VerifyRunner(), Reason: reason})
 	return err
+}
+
+// autoIncident is the safe stop at intake: an incident wish first undoes an
+// unattended activation it may have caused, then is investigated as usual.
+// With no level set nothing was activated unattended, so this does nothing.
+func (s Service) autoIncident(ctx context.Context, w Wish) {
+	if w.Source.Kind != "incident" || s.isBashy() {
+		return
+	}
+	if _, err := s.AutoIncident(ctx, w.Source.Ref); err != nil {
+		slog.Warn("shape: incident undo failed", "app", s.App.Name, "err", err)
+	}
+}
+
+// autoDecided finishes a candidate and then applies the autonomy level to it.
+// A failed or unset-level candidate comes back exactly as complete returned
+// it; an AutoDecide error never hides the finished candidate.
+func (s Service) autoDecided(ctx context.Context, caller Caller, c Candidate, runErr error) (Candidate, error) {
+	c, err := s.complete(ctx, caller, c, runErr)
+	if err != nil || s.isBashy() {
+		return c, err
+	}
+	out, aerr := s.AutoDecide(ctx, c)
+	if aerr != nil {
+		slog.Warn("shape: autonomy decision failed", "app", s.App.Name, "candidate", c.ID, "err", aerr)
+		return c, nil
+	}
+	if out.Action == "activated" {
+		return out.Candidate, nil
+	}
+	return c, nil
 }

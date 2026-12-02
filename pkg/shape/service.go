@@ -715,6 +715,7 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	if s.Options.Delegate == nil {
 		return Candidate{}, errors.New("shape: no shaping agent configured")
 	}
+	s.autoIncident(ctx, w)
 	c, e := s.Begin(ctx, caller, w)
 	if e != nil {
 		return c, e
@@ -734,7 +735,7 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	if e == nil {
 		c.Rev, e = CommitCandidate(r, c)
 	}
-	return s.complete(ctx, caller, c, e)
+	return s.autoDecided(ctx, caller, c, e)
 }
 func (s Service) Import(ctx context.Context, caller Caller, w Wish, workspace string) (Candidate, error) {
 	return s.importChanges(ctx, caller, w, "", func(dest string) error { return CopyWorkspace(workspace, dest) })
@@ -744,6 +745,7 @@ func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base 
 	if s.isBashy() {
 		return Candidate{}, ErrBashyActivation
 	}
+	s.autoIncident(ctx, w)
 	c, e := s.begin(ctx, caller, w, false, base)
 	if e != nil {
 		return c, e
@@ -755,7 +757,7 @@ func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base 
 	if e == nil {
 		c.Rev, e = CommitCandidate(r, c)
 	}
-	return s.complete(ctx, caller, c, e)
+	return s.autoDecided(ctx, caller, c, e)
 }
 func (s Service) Diff(ctx context.Context, caller Caller, id string) (string, error) {
 	c, e := s.Show(ctx, caller, id)
