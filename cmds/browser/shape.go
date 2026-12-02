@@ -164,15 +164,17 @@ func shapeHandoff(ctx context.Context, op, id string) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"request": req}, nil
+		return map[string]any{"request": meet.ShapeView(req)}, nil
 	}
-	out := map[string]any{"choices": shapeChoices(human, human), "requests": []*meet.ShapeRequest{}}
+	out := map[string]any{"choices": shapeChoices(human, human), "requests": []*meet.ShapeRequestView{}}
 	if room != "" {
 		brief, err := shapeRequests(room, meet.ShapeParty{Member: human})
 		if err != nil {
 			return nil, err
 		}
-		out["room"], out["requests"] = room, brief.Yours
+		// A request still waiting for one of the operator's own assistants
+		// carries the way into that assistant's UI.
+		out["room"], out["requests"] = room, meet.ShapeViews(brief.Yours)
 	}
 	return out, nil
 }

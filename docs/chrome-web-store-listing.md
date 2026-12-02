@@ -98,6 +98,19 @@ used for unrelated purposes and not used for credit decisions.
 **Privacy policy URL:**
 https://github.com/qiangli/yoke/blob/main/docs/browser-extension-privacy.md
 
+## 0.14.0: open in my assistant (after 0.13.0; not uploaded)
+
+0.14.0 adds an **Open in my assistant** button to a shape request that
+waits for one of the person's own assistants. On the person's click it
+opens that assistant's web page beside the current tab (split view where
+Chrome has it). The address comes from bashy on 127.0.0.1. A short message
+naming the request is either part of that address or copied to the
+clipboard on that click; the extension types nothing into the assistant's
+page and sends nothing there.
+
+- **Permissions: none added.** `clipboardWrite` and `tabs` are already declared.
+- The upload is the operator's step; nothing was submitted.
+
 ## 0.13.0: the agent picker (after 0.12.0; not uploaded)
 
 0.13.0 adds a **Who shapes this** list to the popup's Shape block. The

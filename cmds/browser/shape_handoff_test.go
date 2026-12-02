@@ -78,6 +78,21 @@ func TestShapePickedAssistantGetsARequestItClaims(t *testing.T) {
 	if req.URL != "https://example.com/a" || !strings.Contains(req.Note, "make the header sticky") || !strings.Contains(req.Note, "--id 7 text") {
 		t.Fatalf("request: %+v", req)
 	}
+	// While it waits, the popup's row carries the way into the assistant's
+	// own UI; the message names the room and the request.
+	meet.SetShapeLaunchers(func() []meet.ShapeLauncher {
+		return []meet.ShapeLauncher{{Clients: []string{"dots"}, URL: "https://assistant.example.test/new", Prefill: "q"}}
+	})
+	t.Cleanup(func() { meet.SetShapeLaunchers(nil) })
+	out, err = shapeHandoff(context.Background(), "agents", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := out["requests"].([]*meet.ShapeRequestView); len(rows) != 1 || rows[0].Launch == nil || !rows[0].Launch.Prefilled ||
+		!strings.HasPrefix(rows[0].Launch.URL, "https://assistant.example.test/new?q=") ||
+		!strings.Contains(rows[0].Launch.Text, room) || !strings.Contains(rows[0].Launch.Text, req.ID) {
+		t.Fatalf("the waiting row's launch: %+v", rows)
+	}
 	if _, err := shapeHandoff(context.Background(), "approve", req.ID); err == nil {
 		t.Fatal("approved before there was a candidate")
 	}
@@ -91,11 +106,11 @@ func TestShapePickedAssistantGetsARequestItClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mine := out["requests"].([]*meet.ShapeRequest); len(mine) != 1 || mine[0].State != meet.ShapeCandidate || mine[0].Candidate != "c1" {
+	if mine := out["requests"].([]*meet.ShapeRequestView); len(mine) != 1 || mine[0].State != meet.ShapeCandidate || mine[0].Candidate != "c1" {
 		t.Fatalf("the popup's rows: %+v", mine)
 	}
 	out, err = shapeHandoff(context.Background(), "approve", req.ID)
-	if err != nil || out["request"].(*meet.ShapeRequest).State != meet.ShapeApproved {
+	if err != nil || out["request"].(*meet.ShapeRequestView).State != meet.ShapeApproved {
 		t.Fatalf("approve: %v, %v", out, err)
 	}
 }

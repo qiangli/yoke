@@ -499,3 +499,7 @@ approves or turns it down.
 - A request nobody claims within ten minutes expires. The room says so to the person who asked.
 - A vendor assistant uses the same record through the gateway tools `room_brief` and
   `shape_handoff`; its identity is the signed-in member and the OAuth client, never an argument.
+- While a request waits for a member's own assistant, a Shape form shows it with `launch`:
+  where that assistant's UI opens, a message naming the room and the request, and whether the
+  address carries it (`prefilled`) or the form must copy it. The entries come from the host
+  program (`SetShapeLaunchers`); nothing is sent to the assistant.
