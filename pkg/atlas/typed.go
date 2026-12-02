@@ -18,7 +18,7 @@ type TypedTool struct {
 	Verb    string   // atlas verb, e.g. shape
 	Sub     string   // subcommand, e.g. show
 	Doc     string   // one line for tools/list
-	Operand string   // "" (app only), "id" or "request": what follows APP
+	Operand string   // "" (app only), "id", "request" or "level": what follows APP
 	Effects []string // the subcommand's effects
 	Gated   []string // effects that need the digest-bound approval
 }
@@ -40,6 +40,9 @@ var typedTools = []TypedTool{
 	{Name: "shape_approve", Verb: "shape", Sub: "approve", Operand: "id",
 		Effects: []string{EffRead, EffWrite, EffDestroy, EffPersist}, Gated: []string{EffDestroy},
 		Doc: "Owner only: verify again and activate a candidate. Raises a digest-bound approval; nothing changes until it is approved."},
+	{Name: "shape_autonomy", Verb: "shape", Sub: "autonomy", Operand: "level",
+		Effects: []string{EffRead, EffWrite, EffPersist},
+		Doc:     "Owner only: read the app's autonomy level, or set it to observe, approve, auto or unset (optionally for one represented user). Never raised by a delegated agent."},
 	{Name: "shape_undo", Verb: "shape", Sub: "undo",
 		Effects: []string{EffRead, EffWrite, EffDestroy, EffPersist}, Gated: []string{EffDestroy},
 		Doc: "Owner only: restore the previous version through the trusted gate. Raises a digest-bound approval."},
