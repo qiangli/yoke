@@ -220,6 +220,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     });
   } else if (msg && msg.type === "ycode-live:shape") {
     sendShape(msg).then(sendResponse);
+  } else if (msg && msg.type === "ycode-live:shape-handoff") {
+    sendShapeHandoff(msg).then(sendResponse);
   } else if (msg && msg.type === "ycode-live:focus") {
     focusRoute(msg.tabId).then(sendResponse);
   }
@@ -305,6 +307,7 @@ function sendShape(msg) {
           title: String(tab.title || ""),
           note: String(msg.note || ""),
           to: String(msg.to || ""),
+          ...(msg.who ? { who: String(msg.who) } : {}),
           browser: shapeBrowser(),
           ...(chat ? { chat } : {}),
         },
@@ -313,6 +316,46 @@ function sendShape(msg) {
       shapeWaiting.get(nonce)({ ok: false, error: "could not reach the bashy hub: " + String(e.message || e) });
     }
   });
+}
+
+// The picker: who may shape this, the human's own requests, and their
+// decision on a candidate. One `shape_handoff` frame, one `_shape_handoff`
+// answer with the same nonce; a hub older than the picker never answers,
+// and the popup then simply shows no list.
+const HANDOFF_TIMEOUT_MS = 8000;
+
+function sendShapeHandoff(msg) {
+  return new Promise((resolve) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      resolve({ ok: false, error: "not connected to the bashy hub" });
+      return;
+    }
+    const nonce = "h-" + Date.now().toString(36) + "-" + (++shapeSeq);
+    const timer = setTimeout(() => {
+      shapeWaiting.delete(nonce);
+      resolve({ ok: false, error: "the bashy hub did not answer" });
+    }, HANDOFF_TIMEOUT_MS);
+    shapeWaiting.set(nonce, (res) => {
+      clearTimeout(timer);
+      shapeWaiting.delete(nonce);
+      resolve(res);
+    });
+    try {
+      ws.send(JSON.stringify({
+        id: 0,
+        method: "shape_handoff",
+        result: { nonce, op: String(msg.op || "agents"), ...(msg.id ? { id: String(msg.id) } : {}) },
+      }));
+    } catch (e) {
+      shapeWaiting.get(nonce)({ ok: false, error: "could not reach the bashy hub: " + String(e.message || e) });
+    }
+  });
+}
+
+// onShapeHandoff passes the hub's answer through: it is the hub's data.
+function onShapeHandoff(params) {
+  const finish = params && shapeWaiting.get(params.nonce);
+  if (finish) finish({ ...params, ok: params.ok === true });
 }
 
 // onShapeResult settles the press a `_shape_result` frame answers.
@@ -726,6 +769,10 @@ async function onMessage(ev) {
   if (req.method === "_pong" || req.method === "_ping") return;
   if (req.method === "_shape_result") {
     onShapeResult(req.params);
+    return;
+  }
+  if (req.method === "_shape_handoff") {
+    onShapeHandoff(req.params);
     return;
   }
 

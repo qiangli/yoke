@@ -74,6 +74,15 @@ answered by `{"id":0,"method":"_shape_result","params":{nonce,ok,status,error,�
 (`shape.go`). A hub older than 0.12.0 ignores it and the popup reports
 that after 30 seconds.
 
+Since 0.13.0 the popup has a **Who shapes this** picker. It asks the hub
+with `{"id":0,"method":"shape_handoff","result":{nonce,op,id}}` and is
+answered by `{"id":0,"method":"_shape_handoff","params":{nonce,ok,…}}`:
+`op` is `agents` (the choices, and the person's own requests with their
+states), `approve` or `deny` (the decision on a candidate). A press on a
+picked agent adds `who` (the choice id) to the `shape` frame. The list is
+the hub's data: the extension names no agent. A hub without the picker
+does not answer and the popup shows the typed recipient only.
+
 ## Files
 
 - `manifest.json` — Manifest V3 declaration, permissions, popup.

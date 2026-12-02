@@ -1181,4 +1181,5 @@ func (s *server) shapedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/shape/{app}/incidents/{id}", s.handleShapeIncident)
 	s.historyRoutes(mux)
 	s.draftRoutes(mux)
+	s.registerShapeHandoff(mux)
 }

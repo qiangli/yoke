@@ -300,6 +300,10 @@ function loadPopup(opts) {
       sendMessage: async (msg) => {
         messages.push(msg);
         if (msg.type === "ycode-live:focus") return opts.focus || { ok: true };
+        if (msg.type === "ycode-live:shape-handoff") {
+          if (msg.op !== "agents") return (opts.decide || (() => ({ ok: true })))(msg);
+          return opts.handoff || { ok: false, error: "no picker" };
+        }
         if (msg.type === "ycode-live:shape") {
           if (opts.shapeThrows) throw new Error(opts.shapeThrows);
           return opts.shape;
@@ -333,7 +337,7 @@ function loadPopup(opts) {
     document: {
       getElementById: (id) => els[id] || null,
       createElement: () => {
-        const el = { attrs: {}, children: [], listeners: {}, className: "", textContent: "", disabled: false,
+        const el = { attrs: {}, children: [], listeners: {}, className: "", textContent: "", value: "", disabled: false,
           setAttribute(k, v) { el.attrs[k] = v; }, appendChild(c) { el.children.push(c); },
           addEventListener(type, fn) { (el.listeners[type] ||= []).push(fn); },
           fire(type) { return Promise.all((el.listeners[type] || []).map((fn) => fn({ type }))); } };
@@ -345,6 +349,7 @@ function loadPopup(opts) {
     navigator: { userAgent: "Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36" },
     URLSearchParams,
     setTimeout: () => 0,
+    setInterval: () => 0,
     console,
   };
   sandbox.window = sandbox;
@@ -777,4 +782,88 @@ test("tab close and disconnect drop stored banner ids", async () => {
   await bg.send({ type: "ycode-live:disconnect" });
   await tick();
   assert.deepEqual(plain(session.liveBannerTabs), []);
+});
+
+// --- who shapes this: the picker ---------------------------------------
+
+const HANDOFF = {
+  ok: true,
+  room: "room-1",
+  choices: [
+    { id: "assistant:dots", group: "assistant", label: "dots", address: "@me.dots", to: { member: "me", client: "dots" } },
+    { id: "fleet:worker", group: "fleet", label: "worker", address: "@worker", to: { agent: "worker" } },
+    { id: "owner:helper", group: "owner", label: "helper", address: "@helper", to: { agent: "helper" } },
+  ],
+  requests: [
+    { id: "r1", state: "expired", to: { member: "me", client: "dots" } },
+    { id: "r2", state: "candidate", candidate: "c9", summary: "bigger title", to: { agent: "worker" } },
+  ],
+};
+const drained = () => new Promise((r) => setImmediate(r));
+
+test("the picker lists the hub's choices by group and names no agent itself", async () => {
+  const p = loadPopup({ handoff: HANDOFF });
+  await drained();
+  const options = p.els["shape-who"].children.map((o) => [o.value, o.textContent]);
+  assert.deepEqual(plain(options), [
+    ["", "A chat session (name it below, or the latest one)"],
+    ["assistant:dots", "My assistants: dots (@me.dots)"],
+    ["fleet:worker", "My agents on this host: worker (@worker)"],
+    ["owner:helper", "The owner's agents: helper (@helper)"],
+  ]);
+  const src = fs.readFileSync(path.join(DIR, "popup.js"), "utf8") + fs.readFileSync(path.join(DIR, "background.js"), "utf8");
+  for (const c of HANDOFF.choices) assert.ok(!src.includes('"' + c.label + '"'), "an agent name in extension code: " + c.label);
+});
+
+test("a picked agent is sent as who, with no recipient and no route", async () => {
+  const p = loadPopup({ handoff: HANDOFF, shape: { ok: true, status: "handed to @me.dots as shape request r3", truncated: false } });
+  await drained();
+  p.els["shape-who"].value = "assistant:dots";
+  await p.els["shape-who"].fire("change");
+  assert.equal(p.els["shape-to"].disabled, true, "a picked agent replaces the typed recipient");
+  p.els["shape-to"].value = "codex";
+  p.els["shape-note"].value = "make it bigger";
+  await p.els["shape-send"].fire("click");
+  assert.deepEqual(plain(p.shapeMessages()), [{
+    type: "ycode-live:shape", tab: { id: 4711, url: TAB.url, title: TAB.title }, note: "make it bigger", to: "", who: "assistant:dots",
+  }]);
+  assert.equal(p.els["shape-status"].textContent, "handed to @me.dots as shape request r3");
+});
+
+test("requests show their state: an expiry is said, a candidate can be approved", async () => {
+  const decided = [];
+  const p = loadPopup({ handoff: HANDOFF, decide: (msg) => { decided.push([msg.op, msg.id]); return { ok: true }; } });
+  await drained();
+  const rows = p.els["shape-requests"].children;
+  assert.deepEqual(rows.map((r) => [r.attrs["data-request"], r.attrs["data-state"]]), [["r2", "candidate"], ["r1", "expired"]]);
+  assert.equal(rows[1].children[0].textContent, "expired: @me.dots did not claim it in time; nothing was shaped");
+  assert.equal(rows[1].children.length, 1, "an expired request offers no decision");
+  assert.equal(rows[0].children[0].textContent, "@worker posted candidate c9: bigger title");
+  const [approve, deny] = rows[0].children.slice(1);
+  assert.deepEqual([approve.textContent, deny.textContent], ["Approve", "Turn down"]);
+  await approve.fire("click");
+  assert.deepEqual(decided, [["approve", "r2"]]);
+});
+
+test("a hub without the picker leaves the popup as it was", async () => {
+  const p = loadPopup({});
+  await drained();
+  assert.equal(p.els["shape-who"].children.length, 1);
+  assert.equal(p.els["shape-to"].disabled, false);
+  assert.equal(p.els["shape-requests"].children.length, 0);
+});
+
+test("the worker asks the hub with one shape_handoff frame and passes its answer through", async () => {
+  const bg = loadBackground();
+  const ws = await bg.connect();
+  let resp;
+  bg.send({ type: "ycode-live:shape-handoff", op: "approve", id: "r2" }).then((r) => { resp = r; });
+  await tick();
+  const frame = ws.sent.find((f) => f.method === "shape_handoff");
+  assert.equal(frame.id, 0);
+  assert.deepEqual({ op: frame.result.op, id: frame.result.id }, { op: "approve", id: "r2" });
+  ws.onmessage({ data: JSON.stringify({ id: 0, method: "_shape_handoff", params: { nonce: frame.result.nonce, ok: true, request: { id: "r2", state: "approved" } } }) });
+  await tick();
+  assert.equal(resp.ok, true);
+  assert.equal(resp.request.state, "approved");
 });
