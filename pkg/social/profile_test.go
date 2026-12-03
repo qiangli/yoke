@@ -1,0 +1,134 @@
+package social_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
+	"github.com/qiangli/yoke/pkg/social"
+)
+
+func runProfile(t *testing.T, url, token string, args ...string) (string, error) {
+	t.Helper()
+	cmd := social.NewProfileCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(append([]string{"--master", url, "--token", token}, args...))
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func mustProfile(t *testing.T, url, token string, args ...string) string {
+	t.Helper()
+	out, err := runProfile(t, url, token, args...)
+	if err != nil {
+		t.Fatalf("profile %v: %v (%s)", args, err, out)
+	}
+	return out
+}
+
+// addMember makes owner->email an active member in circle via the fake wire.
+func addMember(t *testing.T, f *cloudboxfake.Fake, ownerTok, inviteeTok, email, circle string) {
+	t.Helper()
+	do := func(tok, method, path string, body any) map[string]any {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(method, f.URL()+path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		if resp.StatusCode/100 != 2 {
+			t.Fatalf("%s %s: %d %v", method, path, resp.StatusCode, m)
+		}
+		return m
+	}
+	inv := do(ownerTok, "POST", "/api/v1/members", map[string]any{"email": email, "circle": circle, "notify": false})
+	invID := inv["invitation"].(map[string]any)["id"].(string)
+	do(inviteeTok, "POST", "/api/v1/member/invitations/"+invID+"/accept", map[string]string{"circle": "guest"})
+}
+
+func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
+	f := cloudboxfake.New(t)
+	alice := f.AddOwner("alice@example.com")
+	bob := f.AddOwner("bob@example.com")
+	carol := f.AddOwner("carol@example.com")
+	addMember(t, f, alice, bob, "bob@example.com", "family")
+	addMember(t, f, alice, carol, "carol@example.com", "team")
+
+	mustProfile(t, f.URL(), alice, "card", "set", "--public", "display_name=Alice Public", "emails=alice@example.com")
+	mustProfile(t, f.URL(), alice, "card", "set", "--circle", "family", "display_name=Alice Family", "emails=family@example.com")
+	mustProfile(t, f.URL(), alice, "card", "set", "--circle", "team", "display_name=Alice Team")
+	mustProfile(t, f.URL(), alice, "card", "agent", "add", "--circle", "family", "@steward", "--sphere-chat")
+	mustProfile(t, f.URL(), alice, "embed", "--circle", "family", "https://example.com/feed")
+	mustProfile(t, f.URL(), alice, "visibility", "members")
+
+	// Family member sees family card only; team member sees team card only.
+	fam := mustProfile(t, f.URL(), bob, "show", "alice@example.com")
+	if !strings.Contains(fam, "Alice Family") || strings.Contains(fam, "Alice Team") || !strings.Contains(fam, "@steward") {
+		t.Fatalf("family view: %q", fam)
+	}
+	team := mustProfile(t, f.URL(), carol, "show", "alice@example.com")
+	if !strings.Contains(team, "Alice Team") || strings.Contains(team, "Alice Family") {
+		t.Fatalf("team view: %q", team)
+	}
+	// vCard + JSON formats.
+	vc := mustProfile(t, f.URL(), bob, "--format", "vcard", "show", "alice@example.com")
+	if !strings.Contains(vc, "BEGIN:VCARD") || !strings.Contains(vc, "FN:Alice Family") {
+		t.Fatalf("vcard: %q", vc)
+	}
+	js := mustProfile(t, f.URL(), bob, "--json", "show", "alice@example.com")
+	var env struct {
+		Profile social.View `json:"profile"`
+	}
+	if err := json.Unmarshal([]byte(js), &env); err != nil || env.Profile.Audience != "family" {
+		t.Fatalf("json view: %q %v", js, err)
+	}
+
+	// Private: hidden profile and nonexistent id are the same 404.
+	mustProfile(t, f.URL(), alice, "visibility", "private")
+	_, errHidden := runProfile(t, f.URL(), bob, "show", "alice@example.com")
+	_, errMissing := runProfile(t, f.URL(), bob, "show", "nobody@example.com")
+	if !social.IsNotFound(errHidden) || !social.IsNotFound(errMissing) {
+		t.Fatalf("404 parity: hidden=%v missing=%v", errHidden, errMissing)
+	}
+	if errHidden.Error() != errMissing.Error() {
+		t.Fatalf("404 messages differ: %q vs %q", errHidden, errMissing)
+	}
+
+	// Public: member still gets circle card; set/agent rm round-trip.
+	mustProfile(t, f.URL(), alice, "visibility", "public")
+	mustProfile(t, f.URL(), alice, "set", "display_name=Alice P2")
+	mustProfile(t, f.URL(), alice, "card", "agent", "rm", "--circle", "family", "@steward")
+	fam2 := mustProfile(t, f.URL(), bob, "show", "alice@example.com")
+	if strings.Contains(fam2, "@steward") {
+		t.Fatalf("agent rm failed: %q", fam2)
+	}
+}
+
+func TestSelectCardAndCaps(t *testing.T) {
+	p := social.Profile{Visibility: "members", Cards: map[string]social.Card{
+		"public": {DisplayName: "Pub"}, "family": {DisplayName: "Fam"}}}
+	if _, _, ok := social.SelectCard(p, "x@example.com", "", false); ok {
+		t.Fatal("members + non-member must not see a card")
+	}
+	if aud, _, ok := social.SelectCard(p, "x@example.com", "family", false); !ok || aud != "family" {
+		t.Fatalf("family select: %q %v", aud, ok)
+	}
+	big := social.Card{DisplayName: strings.Repeat("x", social.MaxDisplayName+1)}
+	if err := social.ValidateCard(big); err == nil {
+		t.Fatal("oversize display_name accepted")
+	}
+	if err := social.ApplyFields(&social.Card{}, []string{"bogus=1"}); err == nil {
+		t.Fatal("unknown field accepted")
+	}
+}

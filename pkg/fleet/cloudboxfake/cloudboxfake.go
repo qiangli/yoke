@@ -46,7 +46,7 @@ const (
 )
 
 // ownerScopes is what an unscoped (legacy) owner token carries.
-var ownerScopes = []string{ScopeMembersRead, ScopeMembersWrite, ScopeSatellitesRead, ScopeSatellitesWrite, ScopeSatellitesDelegate, ScopeHostsWrite, ScopeHostProxy, ScopeHostInviteMint, "hosts:read", "ssh:read"}
+var ownerScopes = []string{ScopeMembersRead, ScopeMembersWrite, ScopeSatellitesRead, ScopeSatellitesWrite, ScopeSatellitesDelegate, ScopeHostsWrite, ScopeHostProxy, ScopeHostInviteMint, "hosts:read", "ssh:read", ScopeProfilesRead, ScopeProfilesWrite}
 
 // TTLs from the contract.
 const (
@@ -256,6 +256,7 @@ type Fake struct {
 	suites      map[string]*Suite
 	suiteShares map[string]*SuiteShare
 	groups      map[string]*Group
+	profiles    map[string]*socialProfile
 	idem        map[string]*idemEntry
 	admitRules  map[string][]AdmitRule
 
@@ -276,6 +277,7 @@ func New(t testing.TB) *Fake {
 		assignments: map[assignmentKey]*Assignment{},
 		shares:      map[string]*Share{}, suites: map[string]*Suite{}, suiteShares: map[string]*SuiteShare{},
 		groups:     map[string]*Group{},
+		profiles:   map[string]*socialProfile{},
 		idem:       map[string]*idemEntry{},
 		admitRules: map[string][]AdmitRule{},
 	}
@@ -625,6 +627,10 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.listMembers(w, r)
 	case p == "/api/v1/members" && m == http.MethodPost:
 		e = f.addMember(w, r)
+	case p == "/api/v1/profile" && m == http.MethodGet:
+		e = f.getSelfProfile(w, r)
+	case p == "/api/v1/profile" && m == http.MethodPut:
+		e = f.putSelfProfile(w, r)
 	case p == "/api/v1/members/of" && m == http.MethodGet:
 		e = f.membersOf(w, r)
 	case p == "/api/v1/member/invitations" && m == http.MethodGet:
@@ -686,6 +692,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 			e = f.deleteSuiteShare(w, r, ps[0], ps[1])
 		} else if ps, ok := route(p, "api/v1/hosts/:host/shares/:id"); ok && m == http.MethodDelete {
 			e = f.deleteHostShare(w, r, ps[0], ps[1])
+		} else if ps, ok := route(p, "api/v1/profiles/:id"); ok && m == http.MethodGet {
+			e = f.getProfile(w, r, ps[0])
 		} else if ps, ok := route(p, "api/v1/members/:id"); ok && m == http.MethodPatch {
 			e = f.patchMember(w, r, ps[0])
 		} else if ok && m == http.MethodDelete {

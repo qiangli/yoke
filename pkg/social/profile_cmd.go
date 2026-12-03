@@ -1,0 +1,332 @@
+package social
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// ResolveConn mirrors the member ladder's env rungs for tests and the
+// front door: explicit flags win, then BASHY_CLOUDBOX_URL /
+// BASHY_FLEET_TOKEN / BASHY_API_KEY. The bashy front door passes
+// --master/--token resolved from its paired credential.
+func ResolveConn(master, token string) (string, string) {
+	if master == "" {
+		master = os.Getenv("BASHY_CLOUDBOX_URL")
+	}
+	if token == "" {
+		token = os.Getenv("BASHY_FLEET_TOKEN")
+	}
+	if token == "" {
+		token = os.Getenv("BASHY_API_KEY")
+	}
+	return strings.TrimRight(master, "/"), token
+}
+
+func splitList(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ApplyFields applies FIELD=VALUE pairs to a card. Keys: display_name,
+// emails, phones, links, embed (comma lists for the plural keys).
+func ApplyFields(c *Card, pairs []string) error {
+	for _, pair := range pairs {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			return fmt.Errorf("profile: expected FIELD=VALUE, got %q", pair)
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "display_name", "name":
+			c.DisplayName = v
+		case "emails", "email":
+			c.Emails = splitList(v)
+		case "phones", "phone":
+			c.Phones = splitList(v)
+		case "links", "link":
+			c.Links = splitList(v)
+		case "embed":
+			c.Embed = v
+		default:
+			return fmt.Errorf("profile: unknown field %q (display_name, emails, phones, links, embed)", k)
+		}
+	}
+	return ValidateCard(*c)
+}
+
+// NewProfileCmd constructs the `profile` verb tree.
+func NewProfileCmd() *cobra.Command {
+	var master, token, format string
+	var asJSON, dryRun bool
+	root := &cobra.Command{Use: "profile", Short: "Your contact card: show, set, visibility, per-circle cards, agents, embed", SilenceUsage: true, SilenceErrors: true}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.PersistentFlags().StringVar(&master, "master", "", "Cloudbox master URL")
+	root.PersistentFlags().StringVar(&token, "token", "", "owner Bearer [REDACTED]")
+	root.PersistentFlags().BoolVar(&asJSON, "json", false, "machine-readable output")
+	root.PersistentFlags().StringVar(&format, "format", "", "output format: markdown or vcard (show only)")
+	root.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "print the request without sending it")
+
+	client := func() (*Client, error) {
+		base, tok := ResolveConn(master, token)
+		if base == "" {
+			return nil, fmt.Errorf("profile: no Cloudbox master URL (--master or BASHY_CLOUDBOX_URL)")
+		}
+		if tok == "" {
+			return nil, fmt.Errorf("profile: no Cloudbox token (--token, BASHY_FLEET_TOKEN or BASHY_API_KEY)")
+		}
+		return &Client{BaseURL: base, Token: tok, HTTP: &http.Client{Timeout: 20 * time.Second}}, nil
+	}
+	emitView := func(cmd *cobra.Command, v View) error {
+		switch {
+		case asJSON:
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"profile": v})
+		case format == "vcard":
+			_, err := fmt.Fprint(cmd.OutOrStdout(), RenderVCard(v))
+			return err
+		case format == "markdown" || format == "":
+			_, err := fmt.Fprint(cmd.OutOrStdout(), RenderMarkdown(v))
+			return err
+		default:
+			return fmt.Errorf("profile: unknown --format %q (markdown or vcard)", format)
+		}
+	}
+	emitProfile := func(cmd *cobra.Command, p Profile) error {
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"profile": p})
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s\t%s\t%s\n", p.ID, p.Email, p.Visibility)
+		for _, aud := range SortedAudiences(p.Cards) {
+			c := p.Cards[aud]
+			fmt.Fprintf(&b, "[%s] %s", aud, c.DisplayName)
+			if c.Embed != "" {
+				fmt.Fprintf(&b, " embed=%s", c.Embed)
+			}
+			if len(c.Agents) > 0 {
+				names := make([]string, len(c.Agents))
+				for i, a := range c.Agents {
+					names[i] = a.Name
+				}
+				fmt.Fprintf(&b, " agents=%s", strings.Join(names, ","))
+			}
+			b.WriteString("\n")
+		}
+		_, err := fmt.Fprint(cmd.OutOrStdout(), b.String())
+		return err
+	}
+	// mutate loads self, applies fn to the addressed card, validates, PUTs.
+	mutate := func(cmd *cobra.Command, audience string, fn func(*Card) error) error {
+		c, err := client()
+		if err != nil {
+			return err
+		}
+		if dryRun {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"dry_run": true, "audience": audience})
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		p, err := c.GetSelf(ctx)
+		if err != nil {
+			return err
+		}
+		if p.Cards == nil {
+			p.Cards = map[string]Card{}
+		}
+		card := p.Cards[audience]
+		if err := fn(&card); err != nil {
+			return err
+		}
+		p.Cards[audience] = card
+		if err := ValidateProfile(Profile{Visibility: p.Visibility, Cards: p.Cards}); err != nil {
+			return err
+		}
+		updated, err := c.UpdateSelf(ctx, ProfileUpdate{Cards: map[string]Card{audience: card}})
+		if err != nil {
+			return err
+		}
+		return emitProfile(cmd, updated)
+	}
+	audienceFlags := func(cmd *cobra.Command, circle *string, public *bool) {
+		cmd.Flags().StringVar(circle, "circle", "", "audience: this circle's card")
+		cmd.Flags().BoolVar(public, "public", false, "audience: the public card")
+	}
+	audience := func(circle string, public bool) (string, error) {
+		if circle != "" && public {
+			return "", fmt.Errorf("profile: use --circle or --public, not both")
+		}
+		if public || circle == "" {
+			return PublicAudience, nil
+		}
+		return circle, nil
+	}
+
+	show := &cobra.Command{Use: "show [EMAIL|ID]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := client()
+		if err != nil {
+			return err
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if len(args) == 0 {
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				return err
+			}
+			if format == "vcard" || format == "markdown" {
+				aud, card, ok := SelectCard(p, p.Email, "", true)
+				if !ok {
+					return fmt.Errorf("profile: no public card to render; create one with 'profile card set --public display_name=...'")
+				}
+				return emitView(cmd, View{ID: p.ID, Email: p.Email, Visibility: p.Visibility, Audience: aud, Card: card})
+			}
+			return emitProfile(cmd, p)
+		}
+		v, err := c.GetProfile(ctx, args[0])
+		if err != nil {
+			return err
+		}
+		return emitView(cmd, v)
+	}}
+	root.AddCommand(show)
+
+	set := &cobra.Command{Use: "set FIELD=VALUE...", Short: "set fields on your public card", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return mutate(cmd, PublicAudience, func(card *Card) error { return ApplyFields(card, args) })
+	}}
+	root.AddCommand(set)
+
+	visibility := &cobra.Command{Use: "visibility [LEVEL]", Short: "show or set visibility (private|members|public)", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		c, err := client()
+		if err != nil {
+			return err
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if len(args) == 0 {
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"visibility": p.Visibility})
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), p.Visibility)
+			return err
+		}
+		level := strings.ToLower(args[0])
+		if !ValidVisibility(level) {
+			return fmt.Errorf("profile: visibility must be private, members or public")
+		}
+		if dryRun {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"dry_run": true, "visibility": level})
+		}
+		p, err := c.UpdateSelf(ctx, ProfileUpdate{Visibility: &level})
+		if err != nil {
+			return err
+		}
+		return emitProfile(cmd, p)
+	}}
+	root.AddCommand(visibility)
+
+	cardCmd := &cobra.Command{Use: "card", Short: "per-circle cards"}
+	var setCircle string
+	var setPublic bool
+	cardSet := &cobra.Command{Use: "set [--circle C|--public] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(setCircle, setPublic)
+		if err != nil {
+			return err
+		}
+		return mutate(cmd, aud, func(card *Card) error { return ApplyFields(card, args) })
+	}}
+	audienceFlags(cardSet, &setCircle, &setPublic)
+	cardCmd.AddCommand(cardSet)
+
+	agentCmd := &cobra.Command{Use: "agent", Short: "agent-reach entries on a card"}
+	var agCircle, rmCircle string
+	var agPublic, rmPublic bool
+	var a2a, mcp string
+	var sphereChat bool
+	agentAdd := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(agCircle, agPublic)
+		if err != nil {
+			return err
+		}
+		return mutate(cmd, aud, func(card *Card) error {
+			for _, a := range card.Agents {
+				if a.Name == args[0] {
+					return fmt.Errorf("profile: agent %q already on card %q", args[0], aud)
+				}
+			}
+			card.Agents = append(card.Agents, AgentEntry{Name: args[0], A2ACardURL: a2a, MCPEndpoint: mcp, SphereChat: sphereChat})
+			sort.Slice(card.Agents, func(i, j int) bool { return card.Agents[i].Name < card.Agents[j].Name })
+			return ValidateCard(*card)
+		})
+	}}
+	audienceFlags(agentAdd, &agCircle, &agPublic)
+	agentAdd.Flags().StringVar(&a2a, "a2a", "", "A2A card URL")
+	agentAdd.Flags().StringVar(&mcp, "mcp", "", "MCP endpoint")
+	agentAdd.Flags().BoolVar(&sphereChat, "sphere-chat", false, "sphere chat is open to this agent")
+	agentCmd.AddCommand(agentAdd)
+	agentRm := &cobra.Command{Use: "rm NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(rmCircle, rmPublic)
+		if err != nil {
+			return err
+		}
+		return mutate(cmd, aud, func(card *Card) error {
+			kept := card.Agents[:0]
+			found := false
+			for _, a := range card.Agents {
+				if a.Name == args[0] {
+					found = true
+					continue
+				}
+				kept = append(kept, a)
+			}
+			if !found {
+				return fmt.Errorf("profile: agent %q not on card %q", args[0], aud)
+			}
+			card.Agents = kept
+			return nil
+		})
+	}}
+	audienceFlags(agentRm, &rmCircle, &rmPublic)
+	agentCmd.AddCommand(agentRm)
+	cardCmd.AddCommand(agentCmd)
+	root.AddCommand(cardCmd)
+
+	var embCircle string
+	var embPublic bool
+	embed := &cobra.Command{Use: "embed URL", Short: "set the one embedded content URL on a card", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(embCircle, embPublic)
+		if err != nil {
+			return err
+		}
+		if len(args[0]) > MaxURLLen {
+			return fmt.Errorf("profile: embed URL too long (max %d)", MaxURLLen)
+		}
+		return mutate(cmd, aud, func(card *Card) error { card.Embed = args[0]; return nil })
+	}}
+	audienceFlags(embed, &embCircle, &embPublic)
+	root.AddCommand(embed)
+	return root
+}
