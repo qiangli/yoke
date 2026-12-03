@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/social"
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
-type socialProfile = social.Profile
+type socialProfile = card.Profile
 
 const (
 	ScopeProfilesRead  = "profile:read"
@@ -21,17 +21,17 @@ const (
 
 const maxProfileBody = 128 << 10
 
-func (f *Fake) profileFor(email string) *social.Profile {
+func (f *Fake) profileFor(email string) *card.Profile {
 	email = strings.ToLower(email)
 	if p, ok := f.profiles[email]; ok {
 		return p
 	}
-	p := &social.Profile{ID: f.nextID("prof"), Email: email, Visibility: social.VisibilityPrivate, Cards: map[string]social.Card{}}
+	p := &card.Profile{ID: f.nextID("prof"), Email: email, Visibility: card.VisibilityPrivate, Cards: map[string]card.Card{}}
 	f.profiles[email] = p
 	return p
 }
 
-func (f *Fake) SeedProfile(email string, p social.Profile) {
+func (f *Fake) SeedProfile(email string, p card.Profile) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p.Email = strings.ToLower(email)
@@ -39,27 +39,27 @@ func (f *Fake) SeedProfile(email string, p social.Profile) {
 		p.ID = f.nextID("prof")
 	}
 	if p.Cards == nil {
-		p.Cards = map[string]social.Card{}
+		p.Cards = map[string]card.Card{}
 	}
 	cp := p
 	f.profiles[p.Email] = &cp
 }
 
 type selfWire struct {
-	ID         string                 `json:"id"`
-	Visibility string                 `json:"visibility"`
-	Cards      map[string]social.Card `json:"cards"`
+	ID         string               `json:"id"`
+	Visibility string               `json:"visibility"`
+	Cards      map[string]card.Card `json:"cards"`
 }
 
-func wireOf(p *social.Profile) selfWire {
+func wireOf(p *card.Profile) selfWire {
 	cards := p.Cards
 	if cards == nil {
-		cards = map[string]social.Card{}
+		cards = map[string]card.Card{}
 	}
 	return selfWire{ID: p.ID, Visibility: p.Visibility, Cards: cards}
 }
 
-func profileETag(p *social.Profile) string {
+func profileETag(p *card.Profile) string {
 	raw, _ := json.Marshal(wireOf(p))
 	sum := sha256.Sum256(raw)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
@@ -68,7 +68,7 @@ func profileETag(p *social.Profile) string {
 func notFound() *apiError { return errf(404, "not_found", "profile not found") }
 
 func (f *Fake) getSelfProfile(w http.ResponseWriter, r *http.Request) *apiError {
-	tok, e := f.auth(r, ScopeProfilesRead)
+	tok, e := f.auth(r, ScopeProfilesRead, ScopeHost)
 	if e != nil {
 		return e
 	}
@@ -100,8 +100,8 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 		return errf(413, "request_too_large", "body exceeds 128 KiB")
 	}
 	var u struct {
-		Visibility string                 `json:"visibility"`
-		Cards      map[string]social.Card `json:"cards"`
+		Visibility string               `json:"visibility"`
+		Cards      map[string]card.Card `json:"cards"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -113,12 +113,12 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	}
 	cards := u.Cards
 	if cards == nil {
-		cards = map[string]social.Card{}
+		cards = map[string]card.Card{}
 	}
 	merged := *p
 	merged.Visibility = u.Visibility
 	merged.Cards = cards
-	if err := social.ValidateProfile(merged); err != nil {
+	if err := card.ValidateProfile(merged); err != nil {
 		return errf(422, "invalid_profile", "%v", err)
 	}
 	*p = merged
@@ -128,7 +128,7 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	return nil
 }
 
-func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *social.Profile) *apiError {
+func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *card.Profile) *apiError {
 	viewer := ""
 	if r.Header.Get("Authorization") != "" {
 		tok, e := f.auth(r)
@@ -149,17 +149,17 @@ func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *soci
 			circle = row.Circle
 		}
 	}
-	_, card, ok := social.SelectCard(*target, viewer, circle, isOwner, isMember)
+	_, selected, ok := card.SelectCard(*target, viewer, circle, isOwner, isMember)
 	if !ok {
 		return notFound()
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, 200, social.View{ID: target.ID, Card: card})
+	writeJSON(w, 200, card.View{ID: target.ID, Card: selected})
 	return nil
 }
 
 func (f *Fake) getProfile(w http.ResponseWriter, r *http.Request, id string) *apiError {
-	var target *social.Profile
+	var target *card.Profile
 	for _, p := range f.profiles {
 		if p.ID == id {
 			target = p
@@ -171,7 +171,7 @@ func (f *Fake) getProfile(w http.ResponseWriter, r *http.Request, id string) *ap
 
 func (f *Fake) getProfileByEmail(w http.ResponseWriter, r *http.Request) *apiError {
 	email := r.URL.Query().Get("email")
-	var target *social.Profile
+	var target *card.Profile
 	if email != "" {
 		for _, p := range f.profiles {
 			if strings.EqualFold(p.Email, email) {

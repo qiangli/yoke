@@ -15,6 +15,7 @@ package cloudboxfake
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -202,6 +203,8 @@ type token struct {
 	scopes    []string
 	expires   time.Time
 	used      string // attach: body hash of the redeeming request
+	grantID   string
+	revoked   bool
 }
 
 type pairCode struct {
@@ -244,23 +247,27 @@ type Fake struct {
 	// Master is the master server; its URL is the client's base URL.
 	Master *httptest.Server
 
-	mu          sync.Mutex
-	now         func() time.Time
-	seq         int
-	tokens      map[string]*token
-	members     map[string]*Member // id -> row
-	invitations map[string]*Invitation
-	codes       map[string]*pairCode
-	hosts       map[string]*Host // host name -> record
-	sats        map[string]*satServer
-	assignments map[assignmentKey]*Assignment // host/satellite -> assignment
-	shares      map[string]*Share
-	suites      map[string]*Suite
-	suiteShares map[string]*SuiteShare
-	groups      map[string]*Group
-	profiles    map[string]*socialProfile
-	idem        map[string]*idemEntry
-	admitRules  map[string][]AdmitRule
+	mu               sync.Mutex
+	now              func() time.Time
+	seq              int
+	tokens           map[string]*token
+	members          map[string]*Member // id -> row
+	invitations      map[string]*Invitation
+	codes            map[string]*pairCode
+	hosts            map[string]*Host // host name -> record
+	sats             map[string]*satServer
+	assignments      map[assignmentKey]*Assignment // host/satellite -> assignment
+	shares           map[string]*Share
+	suites           map[string]*Suite
+	suiteShares      map[string]*SuiteShare
+	groups           map[string]*Group
+	profiles         map[string]*socialProfile
+	profileApprovals map[string]*profileApproval
+	ownerSessions    map[string]gatewaySession
+	chatPeers        map[string]chatPeer
+	chatKey          ed25519.PrivateKey
+	idem             map[string]*idemEntry
+	admitRules       map[string][]AdmitRule
 
 	usageEntries []usageEntry
 	usageLatest  map[usageKey]int
@@ -281,10 +288,12 @@ func New(t testing.TB) *Fake {
 		sats:        map[string]*satServer{},
 		assignments: map[assignmentKey]*Assignment{},
 		shares:      map[string]*Share{}, suites: map[string]*Suite{}, suiteShares: map[string]*SuiteShare{},
-		groups:     map[string]*Group{},
-		profiles:   map[string]*socialProfile{},
-		idem:       map[string]*idemEntry{},
-		admitRules: map[string][]AdmitRule{},
+		groups:           map[string]*Group{},
+		profiles:         map[string]*socialProfile{},
+		profileApprovals: map[string]*profileApproval{},
+		ownerSessions:    map[string]gatewaySession{},
+		idem:             map[string]*idemEntry{},
+		admitRules:       map[string][]AdmitRule{},
 	}
 	f.Master = httptest.NewServer(f.withIdempotency(http.HandlerFunc(f.serveMaster)))
 	t.Cleanup(func() {
@@ -471,6 +480,17 @@ func (f *Fake) auth(r *http.Request, scopes ...string) (*token, *apiError) {
 	if tok == nil {
 		return nil, errf(401, "unauthorized", "invalid token")
 	}
+	if tok.grantID != "" {
+		if tok.revoked {
+			return nil, errf(401, "token_revoked", "profile write grant revoked")
+		}
+		if !f.now().Before(tok.expires) {
+			return nil, errf(401, "token_expired", "profile write grant expired")
+		}
+		if r.Method != http.MethodPut || r.URL.Path != "/api/v1/profile" {
+			return nil, errf(403, "insufficient_scope", "profile write grant only permits the owner's profile PUT")
+		}
+	}
 	if !tok.expires.IsZero() && !f.now().Before(tok.expires) {
 		return nil, errf(401, "unauthorized", "token expired")
 	}
@@ -523,6 +543,13 @@ func (f *Fake) withIdempotency(next http.Handler) http.Handler {
 		}
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if r.URL.Path == "/api/v1/tokens" {
+			var body struct{ Grant string }
+			if json.Unmarshal(raw, &body) == nil && body.Grant != "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
 		sum := sha256.Sum256(raw)
 		slot := r.Host + "|" + r.Header.Get("Authorization") + "|" + r.URL.Path + "|" + key
 		f.mu.Lock()
@@ -632,6 +659,10 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.usageLedger(w, r)
 	case p == "/api/v1/tokens" && m == http.MethodPost:
 		e = f.createToken(w, r)
+	case p == "/mcp" && m == http.MethodPost:
+		e = f.gatewayApprove(w, r)
+	case p == "/api/v1/peer/chat-ticket" && m == http.MethodPost:
+		e = f.chatTicket(w, r)
 	case p == "/api/v1/members" && m == http.MethodGet:
 		e = f.listMembers(w, r)
 	case p == "/api/v1/members" && m == http.MethodPost:
@@ -703,6 +734,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 			e = f.deleteSuiteShare(w, r, ps[0], ps[1])
 		} else if ps, ok := route(p, "api/v1/hosts/:host/shares/:id"); ok && m == http.MethodDelete {
 			e = f.deleteHostShare(w, r, ps[0], ps[1])
+		} else if ps, ok := route(p, "api/v1/tokens/:id"); ok && m == http.MethodDelete {
+			e = f.revokeProfileGrant(w, r, ps[0])
 		} else if ps, ok := route(p, "api/v1/profiles/:id"); ok && m == http.MethodGet {
 			e = f.getProfile(w, r, ps[0])
 		} else if ps, ok := route(p, "api/v1/members/:id"); ok && m == http.MethodPatch {
@@ -730,7 +763,7 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *Fake) listMembers(w http.ResponseWriter, r *http.Request) *apiError {
-	tok, e := f.auth(r, ScopeMembersRead)
+	tok, e := f.auth(r, ScopeMembersRead, ScopeHost)
 	if e != nil {
 		return e
 	}
@@ -938,7 +971,7 @@ func (f *Fake) accept(w http.ResponseWriter, r *http.Request, id string) *apiErr
 }
 
 func (f *Fake) membersOf(w http.ResponseWriter, r *http.Request) *apiError {
-	tok, e := f.auth(r, ScopeMembersRead)
+	tok, e := f.auth(r, ScopeMembersRead, ScopeHost)
 	if e != nil {
 		return e
 	}
@@ -1028,7 +1061,11 @@ func (f *Fake) unpair(w http.ResponseWriter, r *http.Request) *apiError {
 	delete(f.hosts, tok.host)
 	for k, t := range f.tokens {
 		if t.host == tok.host {
-			delete(f.tokens, k)
+			if t.grantID != "" {
+				t.revoked = true
+			} else {
+				delete(f.tokens, k)
+			}
 		}
 	}
 	w.WriteHeader(204)
@@ -1222,9 +1259,19 @@ func (f *Fake) createToken(w http.ResponseWriter, r *http.Request) *apiError {
 		Name   string   `json:"name"`
 		Scopes []string `json:"scopes"`
 		TTL    string   `json:"ttl"`
+		grantRequest
 	}
 	if e := decode(r, &body); e != nil {
 		return e
+	}
+	if body.Grant != "" {
+		if body.Name != "" || len(body.Scopes) != 0 || body.TTL != "" {
+			return errf(400, "bad_request", "ordinary mint fields are separate from grants")
+		}
+		return f.profileGrant(w, caller, body.grantRequest)
+	}
+	if body.Scope != "" || body.ID != "" || body.Digest != "" || body.Decision != "" {
+		return errf(400, "bad_request", "grant operation required")
 	}
 	if !regexp.MustCompile(`^[a-z0-9._-]{1,64}$`).MatchString(body.Name) || len(body.Scopes) == 0 {
 		return errf(400, "bad_request", "name and scopes required")
@@ -1478,4 +1525,40 @@ func (f *Fake) leaveSatellite(s *satServer, w http.ResponseWriter, r *http.Reque
 	f.dropAttachment(tok.host, s.sat.ID)
 	w.WriteHeader(204)
 	return nil
+}
+
+// PairHost pairs a fixture machine over the public invitation and pairing wire.
+func (f *Fake) PairHost(t testing.TB, ownerToken, host string) string {
+	t.Helper()
+	post := func(path, credential string, body any, out any) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodPost, f.URL()+path, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if credential != "" {
+			req.Header.Set("Authorization", "Bearer "+credential)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		res, err := f.Master.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("%s returned HTTP %d", path, res.StatusCode)
+		}
+		if err := json.NewDecoder(res.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var invite struct{ Code string }
+	post("/api/v1/hosts/invites", ownerToken, nil, &invite)
+	var paired struct{ Token string }
+	post("/api/v1/hosts/pair", "", map[string]string{"code": invite.Code, "host": host}, &paired)
+	return paired.Token
 }

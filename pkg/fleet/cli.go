@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,8 +17,14 @@ import (
 )
 
 // ExitCode maps a fleet command's Execute error to the repo exit
-// convention: 2 usage, 1 otherwise, 0 for nil.
-func ExitCode(err error) int { return assetring.ExitCode(err) }
+// convention, honoring errors that carry an explicit status first.
+func ExitCode(err error) int {
+	var status interface{ ExitCode() int }
+	if errors.As(err, &status) {
+		return status.ExitCode()
+	}
+	return assetring.ExitCode(err)
+}
 
 // NewToolsCmd builds the `tool` verb tree (`tools` is its hidden plural alias).
 func NewToolsCmd(opts ...Option) *cobra.Command {

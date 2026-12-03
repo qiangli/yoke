@@ -37,6 +37,9 @@ func run(base, token string, cmd *cobra.Command, args ...string) (string, error)
 
 func TestContactBook(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_AGENT", "")
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())

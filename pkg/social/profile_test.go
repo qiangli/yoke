@@ -116,6 +116,13 @@ func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
 	if strings.Contains(fam2, "@steward") {
 		t.Fatalf("agent rm failed: %q", fam2)
 	}
+	mustProfile(t, f.URL(), alice, "card", "remove", "--circle", "family")
+	if v := mustProfile(t, f.URL(), bob, "show", "alice@example.com"); !strings.Contains(v, "Alice P2") || strings.Contains(v, "Alice Family") {
+		t.Fatalf("removing the family card did not restore public fallback: %q", v)
+	}
+	if v := mustProfile(t, f.URL(), carol, "show", "alice@example.com"); !strings.Contains(v, "Alice Team") {
+		t.Fatalf("removing the family card changed another audience: %q", v)
+	}
 }
 
 func TestSelectCardAndCaps(t *testing.T) {

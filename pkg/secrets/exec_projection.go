@@ -57,7 +57,7 @@ func (c Client) RunProjected(ctx context.Context, child *exec.Cmd, googleRoot st
 	env := child.Environ()
 	var root *os.Root
 	for _, b := range bindings {
-		value, err := c.getContext(ctx, b.name)
+		value, err := c.GetContext(ctx, b.name)
 		if err != nil {
 			return err
 		}

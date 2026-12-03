@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -190,19 +191,23 @@ func (c Client) listContext(ctx context.Context) ([]Item, error) {
 	return out.Secrets, nil
 }
 
+// ErrSecretNotFound indicates that a named vault entry does not exist.
+var ErrSecretNotFound = errors.New("no such secret")
+
 // Get returns one secret value by name.
 func (c Client) Get(name string) (string, error) {
-	return c.getContext(context.Background(), name)
+	return c.GetContext(context.Background(), name)
 }
 
-func (c Client) getContext(ctx context.Context, name string) (string, error) {
+// GetContext is Get with cancellation.
+func (c Client) GetContext(ctx context.Context, name string) (string, error) {
 	resp, err := c.doContext(ctx, http.MethodGet, "/"+url.PathEscape(name), nil)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return "", fmt.Errorf("no such secret: %s", name)
+		return "", fmt.Errorf("%w: %s", ErrSecretNotFound, name)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", apiError(resp)
@@ -216,13 +221,18 @@ func (c Client) getContext(ctx context.Context, name string) (string, error) {
 
 // Put upserts one or more secrets in a single request.
 func (c Client) Put(items []Item) error {
+	return c.PutContext(context.Background(), items)
+}
+
+// PutContext is Put with cancellation.
+func (c Client) PutContext(ctx context.Context, items []Item) error {
 	payload, err := json.Marshal(struct {
 		Secrets []Item `json:"secrets"`
 	}{Secrets: items})
 	if err != nil {
 		return err
 	}
-	resp, err := c.do(http.MethodPost, "", bytes.NewReader(payload))
+	resp, err := c.doContext(ctx, http.MethodPost, "", bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
@@ -235,7 +245,12 @@ func (c Client) Put(items []Item) error {
 
 // Delete removes one secret by name.
 func (c Client) Delete(name string) error {
-	resp, err := c.do(http.MethodDelete, "/"+url.PathEscape(name), nil)
+	return c.DeleteContext(context.Background(), name)
+}
+
+// DeleteContext is Delete with cancellation.
+func (c Client) DeleteContext(ctx context.Context, name string) error {
+	resp, err := c.doContext(ctx, http.MethodDelete, "/"+url.PathEscape(name), nil)
 	if err != nil {
 		return err
 	}

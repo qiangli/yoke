@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -50,6 +51,7 @@ func errorAs(err error, target **APIError) bool {
 type Client struct {
 	BaseURL, Token string
 	HTTP           *http.Client
+	paired         bool
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
@@ -82,7 +84,7 @@ func (c *Client) doH(ctx context.Context, method, path string, body any, hdr map
 	}
 	h := c.HTTP
 	if h == nil {
-		h = &http.Client{Timeout: 20 * time.Second}
+		h = AccountHTTPClient()
 	}
 	resp, err := h.Do(req)
 	if err != nil {
@@ -148,21 +150,32 @@ type ProfileUpdate struct {
 
 // PutSelf is a full replace of visibility+cards guarded by If-Match.
 func (c *Client) PutSelf(ctx context.Context, p Profile, etag string) (Profile, string, error) {
-	cards := p.Cards
-	if cards == nil {
-		cards = map[string]Card{}
+	return c.putSelf(ctx, p, etag, "")
+}
+
+func (c *Client) putSelf(ctx context.Context, p Profile, etag, scopedToken string) (Profile, string, error) {
+	if p.Cards == nil {
+		p.Cards = map[string]Card{}
 	}
-	body := selfWire{ID: p.ID, Visibility: p.Visibility, Cards: cards}
 	// Full replace wire carries only visibility+cards.
 	payload := struct {
 		Visibility string          `json:"visibility"`
 		Cards      map[string]Card `json:"cards"`
-	}{Visibility: body.Visibility, Cards: body.Cards}
+	}{Visibility: p.Visibility, Cards: p.Cards}
 	hdr := map[string]string{}
 	if etag != "" {
 		hdr["If-Match"] = etag
 	}
-	raw, rhdr, err := c.doH(ctx, http.MethodPut, "/api/v1/profile", payload, hdr)
+	writer := *c
+	if scopedToken != "" {
+		writer.Token = scopedToken
+	}
+	raw, rhdr, err := writer.doH(ctx, http.MethodPut, "/api/v1/profile", payload, hdr)
+	if scopedToken != "" {
+		// The paired read and the local edit supply the output. Never expose
+		// a response body from a request that carried the scoped credential.
+		return p, "", scopedWriteError(err)
+	}
 	if err != nil {
 		return Profile{}, "", err
 	}
@@ -173,42 +186,53 @@ func (c *Client) PutSelf(ctx context.Context, p Profile, etag string) (Profile, 
 	return w.profile(), rhdr.Get("ETag"), nil
 }
 
+// AccountHTTPClient does not forward account credentials on redirects.
+func AccountHTTPClient() *http.Client {
+	return &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+}
+
 // UpdateSelf does read-modify-write with If-Match and retries once on 412.
 func (c *Client) UpdateSelf(ctx context.Context, u ProfileUpdate) (Profile, error) {
-	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	return c.updateSelf(ctx, func(p *Profile) error {
+		if u.Visibility != nil {
+			p.Visibility = *u.Visibility
+		}
+		for k, v := range u.Cards {
+			p.Cards[k] = v
+		}
+		return nil
+	})
+}
+
+func (c *Client) updateSelf(ctx context.Context, edit func(*Profile) error) (Profile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for attempt := 0; ; attempt++ {
 		cur, etag, err := c.getSelf(ctx)
 		if err != nil {
 			return Profile{}, err
 		}
-		merged := cur
-		if merged.Cards == nil {
-			merged.Cards = map[string]Card{}
+		if err := edit(&cur); err != nil {
+			return Profile{}, err
+		}
+		if err := ValidateProfile(cur); err != nil {
+			return Profile{}, err
+		}
+		var out Profile
+		if c.paired {
+			out, err = c.putPairedProfile(ctx, cur, etag)
 		} else {
-			cp := make(map[string]Card, len(merged.Cards))
-			for k, v := range merged.Cards {
-				cp[k] = v
-			}
-			merged.Cards = cp
+			out, _, err = c.PutSelf(ctx, cur, etag)
 		}
-		if u.Visibility != nil {
-			merged.Visibility = *u.Visibility
-		}
-		for k, v := range u.Cards {
-			merged.Cards[k] = v
-		}
-		out, _, err := c.PutSelf(ctx, merged, etag)
-		if err == nil {
-			return out, nil
-		}
-		lastErr = err
 		var ae *APIError
-		if errorAs(err, &ae) && ae.Status == http.StatusPreconditionFailed && attempt == 0 {
+		if attempt == 0 && errors.As(err, &ae) && ae.Status == http.StatusPreconditionFailed {
 			continue
 		}
-		return Profile{}, err
+		return out, err
 	}
-	return Profile{}, lastErr
 }
 
 // GetProfile returns the card the caller is entitled to. An argument with

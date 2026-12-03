@@ -69,7 +69,7 @@ GWS_CONFIG_ROOT.`,
 				// never this process's stdin or stdout. The value is
 				// fetched before the child starts, so an unknown name
 				// launches nothing.
-				value, err := client.getContext(c.Context(), stdinName)
+				value, err := client.GetContext(c.Context(), stdinName)
 				if err != nil {
 					return err
 				}

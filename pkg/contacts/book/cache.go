@@ -138,14 +138,13 @@ func (b Book) Find(name string) (social.View, error) {
 }
 
 func Connection(master, token string) (Cache, *boundary.Client, *social.Client, error) {
-	member, memberErr := fleet.NewMemberClient(master, token)
-	if memberErr == nil {
-		store, err := NewCache(member.BaseURL, member.Token)
-		return store, member, &social.Client{BaseURL: member.BaseURL, HTTP: member.HTTP}, err
+	base, credential, _ := fleet.ResolveSocialAccount(master, token)
+	store, err := NewCache(base, credential)
+	public := &social.Client{BaseURL: base}
+	if credential == "" {
+		return store, nil, public, err
 	}
-	base, _ := fleet.ResolveMaster(master, token)
-	store, err := NewCache(base, "")
-	return store, nil, &social.Client{BaseURL: base}, err
+	return store, &boundary.Client{BaseURL: base, Token: credential, HTTP: social.AccountHTTPClient()}, public, err
 }
 
 func Load(master, token string) (Book, error) {

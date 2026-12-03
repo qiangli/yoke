@@ -277,11 +277,18 @@ func newApproveAllowCmd() *cobra.Command {
 	var always, override bool
 	var token, reason, option string
 	var asJSON bool
+	var hub, ownerSecret string
 	cmd := &cobra.Command{
 		Use:   "allow ID",
 		Short: "allow an approval; prints the resume flag (--confirm=TOKEN:yes); --option answers a needs request",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if hub != "" || ownerSecret != "" {
+				if always || override || option != "" || reason != "" {
+					return errors.New("approve: use the hub decision with only the approval key and digest")
+				}
+				return decideHubApproval(c, hub, ownerSecret, args[0], token, "approve", asJSON)
+			}
 			return decideCmd(c, args[0], Decision{Verdict: VerdictAllow, Always: always, Reason: reason, OptionID: option}, token, asJSON, override)
 		},
 	}
@@ -291,17 +298,26 @@ func newApproveAllowCmd() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "require the approval's token to match (proves you saw the same plan)")
 	cmd.Flags().StringVar(&reason, "reason", "", "why (recorded)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	cmd.Flags().StringVar(&hub, "hub", "", "issuer URL for a hub approval")
+	cmd.Flags().StringVar(&ownerSecret, "owner-secret", "", "bashy secret name holding the independently authorized owner token")
 	return cmd
 }
 
 func newApproveDenyCmd() *cobra.Command {
 	var token, reason string
 	var asJSON, override bool
+	var hub, ownerSecret string
 	cmd := &cobra.Command{
 		Use:   "deny ID",
 		Short: "deny an approval; prints the resume flag (--confirm=TOKEN:no)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
+			if hub != "" || ownerSecret != "" {
+				if override || reason != "" {
+					return errors.New("approve: use the hub decision with only the approval key and digest")
+				}
+				return decideHubApproval(c, hub, ownerSecret, args[0], token, "deny", asJSON)
+			}
 			return decideCmd(c, args[0], Decision{Verdict: VerdictDeny, Reason: reason}, token, asJSON, override)
 		},
 	}
@@ -309,6 +325,8 @@ func newApproveDenyCmd() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "require the approval's token to match")
 	cmd.Flags().StringVar(&reason, "reason", "", "why (recorded)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	cmd.Flags().StringVar(&hub, "hub", "", "issuer URL for a hub approval")
+	cmd.Flags().StringVar(&ownerSecret, "owner-secret", "", "bashy secret name holding the independently authorized owner token")
 	return cmd
 }
 

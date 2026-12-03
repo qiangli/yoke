@@ -4,30 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"os"
 	"sort"
 	"strings"
-	"time"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/spf13/cobra"
 )
 
-// ResolveConn mirrors the member ladder's env rungs for tests and the
-// front door: explicit flags win, then BASHY_CLOUDBOX_URL /
-// BASHY_FLEET_TOKEN / BASHY_API_KEY. The bashy front door passes
-// --master/--token resolved from its paired credential.
+// ResolveConn resolves the account connection shared with contacts and sphere chat.
 func ResolveConn(master, token string) (string, string) {
-	if master == "" {
-		master = os.Getenv("BASHY_CLOUDBOX_URL")
-	}
-	if token == "" {
-		token = os.Getenv("BASHY_FLEET_TOKEN")
-	}
-	if token == "" {
-		token = os.Getenv("BASHY_API_KEY")
-	}
-	return strings.TrimRight(master, "/"), token
+	base, credential, _ := fleet.ResolveSocialAccount(master, token)
+	return base, credential
 }
 
 func splitList(v string) []string {
@@ -82,14 +69,11 @@ func NewProfileCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "print the request without sending it")
 
 	client := func() (*Client, error) {
-		base, tok := ResolveConn(master, token)
-		if base == "" {
-			return nil, fmt.Errorf("profile: no Cloudbox master URL (--master or BASHY_CLOUDBOX_URL)")
+		base, credential, paired := fleet.ResolveSocialAccount(master, token)
+		if credential == "" {
+			return nil, fmt.Errorf("profile: no Cloudbox credential")
 		}
-		if tok == "" {
-			return nil, fmt.Errorf("profile: no Cloudbox token (--token, BASHY_FLEET_TOKEN or BASHY_API_KEY)")
-		}
-		return &Client{BaseURL: base, Token: tok, HTTP: &http.Client{Timeout: 20 * time.Second}}, nil
+		return &Client{BaseURL: base, Token: credential, paired: paired}, nil
 	}
 	emitView := func(cmd *cobra.Command, v View) error {
 		switch {
@@ -129,8 +113,7 @@ func NewProfileCmd() *cobra.Command {
 		_, err := fmt.Fprint(cmd.OutOrStdout(), b.String())
 		return err
 	}
-	// mutate loads self, applies fn to the addressed card, validates, PUTs.
-	mutate := func(cmd *cobra.Command, audience string, fn func(*Card) error) error {
+	mutate := func(cmd *cobra.Command, audience string, edit func(*Profile) error) error {
 		c, err := client()
 		if err != nil {
 			return err
@@ -138,30 +121,21 @@ func NewProfileCmd() *cobra.Command {
 		if dryRun {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"dry_run": true, "audience": audience})
 		}
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		p, err := c.GetSelf(ctx)
-		if err != nil {
-			return err
-		}
-		if p.Cards == nil {
-			p.Cards = map[string]Card{}
-		}
-		card := p.Cards[audience]
-		if err := fn(&card); err != nil {
-			return err
-		}
-		p.Cards[audience] = card
-		if err := ValidateProfile(Profile{Visibility: p.Visibility, Cards: p.Cards}); err != nil {
-			return err
-		}
-		updated, err := c.UpdateSelf(ctx, ProfileUpdate{Cards: map[string]Card{audience: card}})
+		updated, err := c.updateSelf(cmd.Context(), edit)
 		if err != nil {
 			return err
 		}
 		return emitProfile(cmd, updated)
+	}
+	editCard := func(cmd *cobra.Command, audience string, edit func(*Card) error) error {
+		return mutate(cmd, audience, func(p *Profile) error {
+			card := p.Cards[audience]
+			if err := edit(&card); err != nil {
+				return err
+			}
+			p.Cards[audience] = card
+			return nil
+		})
 	}
 	audienceFlags := func(cmd *cobra.Command, circle *string, public *bool) {
 		cmd.Flags().StringVar(circle, "circle", "", "audience: this circle's card")
@@ -209,7 +183,7 @@ func NewProfileCmd() *cobra.Command {
 	root.AddCommand(show)
 
 	set := &cobra.Command{Use: "set FIELD=VALUE...", Short: "set fields on your public card", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return mutate(cmd, PublicAudience, func(card *Card) error { return ApplyFields(card, args) })
+		return editCard(cmd, PublicAudience, func(card *Card) error { return ApplyFields(card, args) })
 	}}
 	root.AddCommand(set)
 
@@ -256,10 +230,20 @@ func NewProfileCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return mutate(cmd, aud, func(card *Card) error { return ApplyFields(card, args) })
+		return editCard(cmd, aud, func(card *Card) error { return ApplyFields(card, args) })
 	}}
 	audienceFlags(cardSet, &setCircle, &setPublic)
-	cardCmd.AddCommand(cardSet)
+	var removeCircle string
+	var removePublic bool
+	cardRemove := &cobra.Command{Use: "remove [--circle C|--public]", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		aud, err := audience(removeCircle, removePublic)
+		if err != nil {
+			return err
+		}
+		return mutate(cmd, aud, func(p *Profile) error { delete(p.Cards, aud); return nil })
+	}}
+	audienceFlags(cardRemove, &removeCircle, &removePublic)
+	cardCmd.AddCommand(cardSet, cardRemove)
 
 	agentCmd := &cobra.Command{Use: "agent", Short: "agent-reach entries on a card"}
 	var agCircle, rmCircle string
@@ -271,7 +255,7 @@ func NewProfileCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return mutate(cmd, aud, func(card *Card) error {
+		return editCard(cmd, aud, func(card *Card) error {
 			for _, a := range card.Agents {
 				if a.Name == args[0] {
 					return fmt.Errorf("profile: agent %q already on card %q", args[0], aud)
@@ -292,7 +276,7 @@ func NewProfileCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return mutate(cmd, aud, func(card *Card) error {
+		return editCard(cmd, aud, func(card *Card) error {
 			kept := card.Agents[:0]
 			found := false
 			for _, a := range card.Agents {
@@ -324,7 +308,7 @@ func NewProfileCmd() *cobra.Command {
 		if len(args[0]) > MaxURLLen {
 			return fmt.Errorf("profile: embed URL too long (max %d)", MaxURLLen)
 		}
-		return mutate(cmd, aud, func(card *Card) error { card.Embed = args[0]; return nil })
+		return editCard(cmd, aud, func(card *Card) error { card.Embed = args[0]; return nil })
 	}}
 	audienceFlags(embed, &embCircle, &embPublic)
 	root.AddCommand(embed)

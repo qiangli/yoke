@@ -560,3 +560,20 @@ func HostGrantSources() []HostGrantSource {
 	}
 	return out
 }
+
+// ResolveSocialAccount selects the credential for profile, contacts and sphere
+// chat. Explicit flags select a connection. Otherwise prefer the portal
+// pairing to shell and saved owner credentials.
+func ResolveSocialAccount(master, token string) (base, credential string, paired bool) {
+	_, issuer, pairing := PairedMaster()
+	if master == "" && token == "" && issuer != "" {
+		master = issuer
+	}
+	if master != "" && outpostagent.Origin(master) != "" && outpostagent.Origin(master) == outpostagent.Origin(issuer) {
+		if token == "" || token == pairing {
+			return strings.TrimRight(master, "/"), pairing, true
+		}
+	}
+	base, credential = ResolveMaster(master, token)
+	return base, credential, false
+}

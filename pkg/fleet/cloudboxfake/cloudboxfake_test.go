@@ -305,8 +305,10 @@ func TestPairAttachDetach(t *testing.T) {
 	if len(sats) != 2 || sats[0].(map[string]any)["attached"] != false {
 		t.Fatalf("host satellites = %v", sats)
 	}
-	// A host token is not an owner token.
-	m.wantErr(403, "insufficient_scope", "GET", "/api/v1/members", host, nil)
+	// Pairing can read contacts, while membership writes keep their scope check.
+	m.want(200, "GET", "/api/v1/members", host, nil)
+	m.want(200, "GET", "/api/v1/members/of", host, nil)
+	m.wantErr(403, "insufficient_scope", "POST", "/api/v1/members", host, map[string]string{"email": "bob@example.com"})
 
 	// Attach: master issues the attach token, the satellite redeems it.
 	at := m.want(201, "POST", "/api/v1/satellites/"+sat1+"/attach", host, nil)
