@@ -15,3 +15,7 @@ sprint_title: 'Always-on steward: switchable agent, one chat door, shared agent 
 ---
 
 Map an owner's '@steward switch AGENT' message in the steward room or private chat to bashy steward switch (S2). Refuse non-owners with a clear reply. Test the owner check. Spec: docs/plan-always-on-steward.md (umbrella).
+
+Scope refinement (manager, 2026-12-02): yoke must not import bashy. Add a host hook in pkg/meet beside StartPermanentRole: `var SwitchPermanentRole func(ctx context.Context, role, agent string) error` (nil = refuse with a clear 'not supported by this host' reply). In the steward shared room AND the role-keyed private chat (M4, dm-<human>-steward), a human message whose text is `switch to AGENT` or `switch AGENT` addressed to @steward is a command: owner only (reuse the existing owner/admission check the room already applies to the host human; anyone else gets a refusal reply and nothing runs), call the hook, post the outcome as a reply event. The manager wires the hook in bashy to switchStewardAgent afterwards. Tests in pkg/meet with a fake hook: owner switch calls the hook once with (steward, AGENT); non-owner refused, hook not called; nil hook -> refusal reply.
+
+Worker rules (manager, sprint 776): stay inside pkg/meet; run only `go test ./pkg/meet/`; commit trailers Sprint: #776 / Story: #<this seq> / Story-ID: 5bc6ab6a08be / Agent: <your binding>; submit with diff summary and test output.
