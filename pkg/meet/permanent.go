@@ -111,6 +111,13 @@ var PostMB func(post MBPost, audience *OpenInvite) (seq int64, err error)
 // of pretending a role was started.
 var StartPermanentRole func(context.Context, PermanentRoleStartRequest) error
 
+// SwitchPermanentRole is supplied by bashy, the host that owns the permanent
+// role's agent lifecycle. Meet calls it when the room owner issues a switch
+// command (see steward_switch.go); a bare embedding leaves it nil and the
+// command is refused with a clear "not supported by this host" reply instead
+// of pretending the steward was switched. Meet never imports the host.
+var SwitchPermanentRole func(ctx context.Context, role, agent string) error
+
 type permanentRoomsFile struct {
 	Schema string                `json:"schema"`
 	Rooms  []PermanentRoomConfig `json:"rooms"`

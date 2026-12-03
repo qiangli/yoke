@@ -458,6 +458,34 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	if strings.TrimSpace(text) == "" {
 		return Event{}, fmt.Errorf("meet: an empty message is not a contribution")
 	}
+	// A steward switch command in the steward room or the steward's private
+	// chat is handled here, before any turn machinery: record the command as
+	// its author's contribution, then post the outcome as the reply. A
+	// non-owner's command records the refusal and runs nothing.
+	if !st.board() && stewardSwitchRoom(st) && stewardSwitchAddressed(st, to, text) {
+		if agent, ok := parseStewardSwitch(text); ok {
+			who := strings.TrimSpace(author)
+			if who == "" {
+				who = st.Human
+			}
+			role, kind := string(RoleHuman), "human"
+			if client == nil && !st.humanAttendee(who) {
+				role, kind = string(RoleParticipant), "message"
+			}
+			cmd := Event{
+				Round: st.Round, Speaker: who, Role: role,
+				Kind: kind, To: stewardSwitchRole, Text: text, TS: nowFn(),
+				OAuthClient: client,
+			}
+			if client == nil {
+				cmd.FromParty = bus.SenderParty(who)
+			}
+			if _, err := recordFull(st, cmd); err != nil {
+				return Event{}, err
+			}
+			return postStewardSwitchReply(st, who, agent, context.Background())
+		}
+	}
 	who := strings.TrimSpace(author)
 	if st.board() {
 		if err := bus.ValidateCoordinationBody(text); err != nil {
@@ -635,6 +663,17 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 	name := strings.TrimSpace(strings.TrimPrefix(agent, "@"))
 	if name == "" {
 		return Event{}, fmt.Errorf("meet: no agent addressed")
+	}
+	// `@steward switch …` addressed in the steward room or its private chat is
+	// a command, not a turn: the room's human is the speaker by construction,
+	// the owner gate still applies, and no agent is started or run for it.
+	if strings.EqualFold(name, stewardSwitchRole) && stewardSwitchRoom(st) {
+		if target, ok := parseStewardSwitch(text); ok {
+			if _, err := recordAsked(st, stewardSwitchRole, text); err != nil {
+				return Event{}, err
+			}
+			return postStewardSwitchReply(st, strings.TrimSpace(st.Human), target, ctx)
+		}
 	}
 	if holder := strings.TrimSpace(st.RoleHolders[strings.ToLower(name)]); holder != "" {
 		name = holder

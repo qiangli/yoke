@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [repo/page] secrets-by-handle-and-stdin-keyed-reveal-gate — Give every programmatic secret consumer a handle route; key the reveal gate on stdin (WHAT + WHEN: adopting TTY-gated secret reveal verbs in yoke/bashy) Reveal verbs (secret show/env) refuse non-interactive and agent callers, so every programmatic credential consumer needs a HANDLE  (kb:secrets-by-handle-and-stdin-keyed-reveal-gate)
+- [repo/page] Prune dry runs must use read-only room membership — WHEN building a cleanup preview, room.Members reconciles stale cards and creates the members directory, so it mutates state. Use room.PeekMembers for candidate scans and recheck under the member-claims guard before applying deletion.  (kb:prune-dry-runs-must-use-read-only-room-membership)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 
