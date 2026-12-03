@@ -1,6 +1,10 @@
 package weave
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // An identity-only paired host's agent shell has no $CLOUDBOX_TOKEN (it cannot
 // render `secret env`); the session token then comes from the host's
@@ -31,5 +35,34 @@ func TestSessionTokenResolvesThroughTheSecretsBinding(t *testing.T) {
 	_, token, err = resolveSessionCredentials(nil)
 	if err != nil || token != "env-token" || asked != "" {
 		t.Fatalf("env set: token=%q err=%v asked=%q (the binding must not be consulted)", token, err, asked)
+	}
+}
+
+// A satellite-attached host: the session base is the master portal, never the
+// attached satellite (whose endpoint CoordinationBase returns). The master
+// signs the session token; a satellite answers 401 "token signature is
+// invalid" (todo 75dd5360). An explicit pointer base still wins.
+func TestSessionBaseIsTheMasterOnASatelliteAttachedHost(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BASHY_CLOUDBOX_URL", "")
+	t.Setenv("CLOUDBOX_TOKEN", "account-token")
+	dir := filepath.Join(cfg, "outpost")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	agent := `{"cloudbox":{"portal_url":"https://master.example","host":"h1","token":"host-token","owner_email":"o@example.test"},` +
+		`"attachments":[{"endpoint":"https://sat.example","token":"sat-host-token"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(agent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base, token, err := resolveSessionCredentials(nil)
+	if err != nil || base != "https://master.example" || token != "account-token" {
+		t.Fatalf("attached host: base=%q token=%q err=%v (want the master and the account token)", base, token, err)
+	}
+	base, _, err = resolveSessionCredentials(&SessionPointer{CloudboxBase: "https://pinned.example"})
+	if err != nil || base != "https://pinned.example" {
+		t.Fatalf("pinned pointer: base=%q err=%v", base, err)
 	}
 }

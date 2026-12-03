@@ -220,7 +220,13 @@ func resolveSessionCredentials(p *SessionPointer) (base, token string, err error
 			tokenOverride = v
 		}
 	}
-	base, token = fleet.ResolveCloud(urlOverride, tokenOverride)
+	// Sessions live on the master: the session token is a master-issued
+	// account token, and a satellite cannot verify it ("token signature is
+	// invalid"). ResolveCloud would pick the first attached satellite
+	// (CoordinationBase), and its token exchange only mints host:proxy
+	// tokens, which the session routes refuse. A pointer that names a base
+	// explicitly still wins.
+	base, token = fleet.ResolveMaster(urlOverride, tokenOverride)
 	if token == "" {
 		return "", "", ErrNotPaired
 	}
