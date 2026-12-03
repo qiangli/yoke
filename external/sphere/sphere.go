@@ -40,7 +40,7 @@ func ResolveOutpost() (string, bool) { return meshagent.Resolve() }
 // NewSphereCmd builds the `bashy peer` command (`bashy sphere` is its hidden alias):
 // a thin passthrough to the outpost mesh agent's sphere subcommands.
 func NewSphereCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:     "peer",
 		Aliases: []string{"sphere"},
 		Short:   "Peer-direct pooled p2p inference/compute — the sphere tier (via the outpost mesh agent)",
@@ -89,6 +89,12 @@ Set $OUTPOST_BIN to point at a specific outpost binary.`,
 			return err
 		},
 	}
+	// Flags are not parsed here (the subcommands own them), but the front
+	// door's common-option layer must see that --json is handled downstream
+	// (chat read/list --json) instead of refusing it for the whole command.
+	cmd.Flags().Bool("json", false, "machine-readable output (handled by the subcommand)")
+	_ = cmd.Flags().MarkHidden("json")
+	return cmd
 }
 
 // joinLines is the clear, inviting message shown when this machine isn't part of
