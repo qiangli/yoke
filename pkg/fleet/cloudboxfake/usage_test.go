@@ -118,7 +118,7 @@ func TestUsageReportAndLedger(t *testing.T) {
 	if got = query(caller, usageledger.Query{Host: "offer-host"}); len(got) != 0 {
 		t.Fatalf("foreign offers exposed: %+v", got)
 	}
-	got = query(caller, usageledger.Query{Side: usageledger.SideCaller})
+	got = query(caller, usageledger.Query{Side: usageledger.SideCaller, By: "member"})
 	if len(got) != 3 {
 		t.Fatalf("caller ledger: %+v", got)
 	}
@@ -128,10 +128,16 @@ func TestUsageReportAndLedger(t *testing.T) {
 		}
 	}
 	got = query(other, usageledger.Query{Side: usageledger.SideCaller, By: "host"})
-	if len(got) != 1 || got[0].Host != "unknown-host" || got[0].Tool != "" {
+	if len(got) != 1 || got[0].Host != "unknown-host" || got[0].Tool != "matched" {
 		t.Fatalf("unknown-host caller ledger: %+v", got)
 	}
-	got = query(owner, usageledger.Query{By: "hour"})
+	// Grouping is per tool: a definition change does not split a tool's
+	// totals, and by=tool leaves the caller and digest empty.
+	got = query(owner, usageledger.Query{By: "tool", Tool: "matched"})
+	if len(got) != 1 || got[0].Tool != "matched" || got[0].Counterparty != "" || got[0].Digest != "" || got[0].Host != "" {
+		t.Fatalf("by tool: %+v", got)
+	}
+	got = query(owner, usageledger.Query{By: "hour", Tool: "mismatch"})
 	if len(got) != 1 || got[0].Hour != hour.Format(time.RFC3339) || got[0].Host != "" || got[0].Status != usageledger.StatusMismatch {
 		t.Fatalf("hour ledger: %+v", got)
 	}

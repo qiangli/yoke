@@ -189,16 +189,16 @@ func groupUsage(totals map[string]usageTotals, by string) []usageledger.LedgerRo
 		if src == nil {
 			src = total.caller
 		}
-		row := usageledger.LedgerRow{Unit: src.Unit}
+		// Every row is per tool (dhnt-usage-v1 grouping); by adds one dimension
+		// and every other key, digest included, stays empty.
+		row := usageledger.LedgerRow{Tool: src.Tool, OfferClass: src.OfferClass, Unit: src.Unit}
 		switch by {
 		case "hour":
 			row.Hour = src.Hour.Format(time.RFC3339)
 		case "host":
 			row.Host = src.Host
-		case "tool", "member":
-			// Retain per-tool and per-caller detail in the payment views.
-			row.Host, row.Tool, row.Counterparty = src.Host, src.Tool, src.Counterparty
-			row.OfferClass, row.Digest = src.OfferClass, src.Digest
+		case "member":
+			row.Counterparty = src.Counterparty
 		}
 		groupKey := usageGroupKey(row, by)
 		group, found := groups[groupKey]
