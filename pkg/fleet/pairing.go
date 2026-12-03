@@ -69,6 +69,7 @@ func OutpostAgentFiles() []string {
 // top-level (tunnel) pairing, the canonical cloudbox identity and the
 // satellite attachments.
 type outpostAgent struct {
+	AgentName   string                    `json:"agent_name"`
 	OAuth2Email string                    `json:"oauth2_email"`
 	ServerAddr  string                    `json:"server_addr"`
 	PortalURL   string                    `json:"portal_url"`
@@ -131,14 +132,28 @@ func PortalBase() string {
 	return strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/")
 }
 
-// PairedHostIdentity returns this host's identity at the cloudbox master.
+// PairedHostIdentity returns this host's identity at the cloudbox master: the
+// canonical cloudbox block when present, else the legacy top-level pairing
+// (agent_name is the host name cloudbox knows the outpost by; the portal is
+// portal_url, else server_addr). It returns "" when neither names the host.
 func PairedHostIdentity() (base, host string) {
 	a, ok := pairingRecord()
-	if !ok || !a.Cloudbox.Paired() {
+	if !ok {
 		return "", ""
 	}
-	return strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/"),
-		strings.TrimSpace(a.Cloudbox.Host)
+	if a.Cloudbox.Paired() {
+		host = strings.TrimSpace(a.Cloudbox.Host)
+		if host == "" {
+			host = strings.TrimSpace(a.AgentName)
+		}
+		return strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/"), host
+	}
+	host = strings.TrimSpace(a.AgentName)
+	base = strings.TrimRight(strings.TrimSpace(outpostagent.PortalURL(a.PortalURL, a.ServerAddr)), "/")
+	if host == "" || base == "" {
+		return "", ""
+	}
+	return base, host
 }
 
 // CoordinationBase is the server the coordination verbs default to: the

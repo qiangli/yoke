@@ -236,3 +236,20 @@ func TestMasterTokenWritersPrintDeprecation(t *testing.T) {
 		t.Fatalf("mint stderr = %q, want the deprecation", errb.String())
 	}
 }
+
+// Sprint 740 G4 root cause: a legacy top-level pairing (agent_name +
+// portal_url, no cloudbox block) still names the host cloudbox knows, so the
+// usage reporter must not fall back to the OS hostname.
+func TestPairedHostIdentityLegacyAndCanonical(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("HOME", t.TempDir())
+	writeAgentJSON(t, cfg, map[string]any{"agent_name": "c-host", "portal_url": "https://portal.example/", "access_token": "t"})
+	if base, host := PairedHostIdentity(); base != "https://portal.example" || host != "c-host" {
+		t.Fatalf("legacy: got %q %q", base, host)
+	}
+	writeAgentJSON(t, cfg, map[string]any{"server_addr": "portal.example", "access_token": "t"})
+	if base, host := PairedHostIdentity(); base != "" || host != "" {
+		t.Fatalf("legacy without agent_name: got %q %q", base, host)
+	}
+}
