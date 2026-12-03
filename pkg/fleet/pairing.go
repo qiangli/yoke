@@ -131,6 +131,16 @@ func PortalBase() string {
 	return strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/")
 }
 
+// PairedHostIdentity returns this host's identity at the cloudbox master.
+func PairedHostIdentity() (base, host string) {
+	a, ok := pairingRecord()
+	if !ok || !a.Cloudbox.Paired() {
+		return "", ""
+	}
+	return strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/"),
+		strings.TrimSpace(a.Cloudbox.Host)
+}
+
 // CoordinationBase is the server the coordination verbs default to: the
 // first attached satellite's endpoint (one attachment per host is the
 // current server limit; the list is read in config order), else the portal,

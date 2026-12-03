@@ -1597,6 +1597,11 @@ func (b *Broker) serveHealth(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) Serve(ctx context.Context, listeners ...net.Listener) error {
 	pollCtx, stopPoll := context.WithCancel(ctx)
 	defer stopPoll()
+	if b.audit.path != "" {
+		if reporter := configuredUsageReporter(); reporter.enabled() {
+			go reporter.periodic(pollCtx, b.audit.path, b.opts.Now)
+		}
+	}
 	if b.local {
 		go func() {
 			ticker := time.NewTicker(5 * time.Second)

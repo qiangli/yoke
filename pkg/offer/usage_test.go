@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/qiangli/yoke/pkg/broker"
 	"github.com/qiangli/yoke/pkg/sharedfiles"
 	"github.com/qiangli/yoke/pkg/toolcmd"
+	"github.com/qiangli/yoke/pkg/usageledger"
 	"github.com/spf13/cobra"
 )
 
@@ -104,6 +106,40 @@ func TestRemoteCallAndUsageReports(t *testing.T) {
 	}
 	if rec.Tool != remote.Tool || rec.OfferClass != remote.Class || rec.Unit != remote.Unit || rec.Units != remote.Units || rec.Digest != remote.Digest || rec.Principal != "peer:reporter" {
 		t.Fatalf("door %+v, caller %+v", rec, remote)
+	}
+
+	// A successful call still returns when the ledger endpoint is unreachable,
+	// even with closed usage waiting to be sent.
+	unreachable := httptest.NewServer(http.NotFoundHandler())
+	unreachable.Close()
+	t.Setenv("BASHY_USAGE_REPORT", "")
+	t.Setenv("BASHY_CLOUDBOX_URL", unreachable.URL)
+	t.Setenv("BASHY_FLEET_TOKEN", "test-token")
+	closed := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	var historical map[string]any
+	if err := json.Unmarshal(caller, &historical); err != nil {
+		t.Fatal(err)
+	}
+	historical["time"] = closed
+	history, err := json.Marshal(historical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history = append(history, '\n')
+	if err := os.WriteFile(path, history, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if body := execute(newRemoteCallCmd(), "host", "sample", "--json"); !bytes.Contains(body, []byte(`"ok":true`)) {
+		t.Fatalf("result while ledger unreachable: %s", body)
+	}
+	if _, err := os.Stat(filepath.Join(home, "usage-ledger", "caller.cursor")); !os.IsNotExist(err) {
+		t.Fatalf("cursor advanced despite failed report: %v", err)
+	}
+	if err := os.WriteFile(path, caller, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "audit.jsonl"), audit, 0600); err != nil {
+		t.Fatal(err)
 	}
 
 	// Historical tag lookup survives removal of the live offer.
@@ -228,5 +264,85 @@ func TestRemoteUsageResolvesMountedDigest(t *testing.T) {
 	out, err := runMount(t, newOfferUsageCmd(true, opts...), "--by", "tool", "--json", "--tag", "alpha")
 	if err != nil || !strings.Contains(out, `"tool":"sample"`) {
 		t.Fatalf("mounted tag: %s %v", out, err)
+	}
+}
+
+func TestUsageReportFlagsAndLocalFilters(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_USAGE_REPORT", "")
+	t.Setenv("BASHY_FLEET_TOKEN", "test-token")
+	now := time.Now().UTC().Truncate(time.Hour)
+	old, end := now.Add(-3*time.Hour), now.Add(-2*time.Hour)
+	writeLine := func(f *os.File, at time.Time, principal, host string) {
+		t.Helper()
+		row := map[string]any{
+			"time": at, "principal": principal, "host": host, "tool": "sample",
+			"unit": "call", "units": 1, "digest": "d", "offer_class": "tool", "class": "tool",
+		}
+		if err := json.NewEncoder(f).Encode(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(home, "broker")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	audit, err := os.Create(filepath.Join(state, "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLine(audit, old, "peer:device", "")
+	writeLine(audit, old, "owner", "")
+	writeLine(audit, end, "peer:device", "")
+	if err := audit.Close(); err != nil {
+		t.Fatal(err)
+	}
+	caller, err := os.Create(filepath.Join(home, "remote-usage.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLine(caller, old, "", "offer-host")
+	if err := caller.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reports := make(chan usageledger.Report, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var report usageledger.Report
+		if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+			http.Error(w, "invalid report", http.StatusBadRequest)
+			return
+		}
+		reports <- report
+		_ = json.NewEncoder(w).Encode(usageledger.ReportResult{Schema: usageledger.ReportResultSchema, Accepted: len(report.Rows)})
+	}))
+	defer srv.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", srv.URL)
+	run := func(remote bool, args ...string) string {
+		t.Helper()
+		cmd := newOfferUsageCmd(remote)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	got := run(false, "--since", old.Format(time.RFC3339), "--until", end.Format(time.RFC3339), "--peer", "peer:device", "--json")
+	if strings.TrimSpace(got) != `[{"calls":1,"member":"peer:device","units":{"call":1}}]` {
+		t.Fatalf("filtered local usage: %s", got)
+	}
+	var result usageledger.ReportResult
+	if err := json.Unmarshal([]byte(run(false, "--report", "--json")), &result); err != nil || result.Accepted != 3 {
+		t.Fatalf("offer report: %+v %v", result, err)
+	}
+	if got := run(true, "--report"); got != "1 accepted, 0 unchanged, 0 corrected\n" {
+		t.Fatalf("caller report: %s", got)
+	}
+	offer, remote := <-reports, <-reports
+	if offer.Side != usageledger.SideOfferer || remote.Side != usageledger.SideCaller ||
+		remote.Rows[0].Host != "offer-host" || remote.Rows[0].Counterparty != "" {
+		t.Fatalf("offer %+v, caller %+v", offer, remote)
 	}
 }

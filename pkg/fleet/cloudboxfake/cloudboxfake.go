@@ -28,6 +28,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/usageledger"
 )
 
 // Scopes named by the contract (§1).
@@ -46,7 +48,7 @@ const (
 )
 
 // ownerScopes is what an unscoped (legacy) owner token carries.
-var ownerScopes = []string{ScopeMembersRead, ScopeMembersWrite, ScopeSatellitesRead, ScopeSatellitesWrite, ScopeSatellitesDelegate, ScopeHostsWrite, ScopeHostProxy, ScopeHostInviteMint, "hosts:read", "ssh:read", ScopeProfilesRead, ScopeProfilesWrite}
+var ownerScopes = []string{ScopeMembersRead, ScopeMembersWrite, ScopeSatellitesRead, ScopeSatellitesWrite, ScopeSatellitesDelegate, ScopeHostsWrite, ScopeHostProxy, ScopeHostInviteMint, "hosts:read", "ssh:read", ScopeProfilesRead, ScopeProfilesWrite, usageledger.ScopeRead, usageledger.ScopeWrite}
 
 // TTLs from the contract.
 const (
@@ -259,6 +261,9 @@ type Fake struct {
 	profiles    map[string]*socialProfile
 	idem        map[string]*idemEntry
 	admitRules  map[string][]AdmitRule
+
+	usageEntries []usageEntry
+	usageLatest  map[usageKey]int
 
 	invitationMailDisabled bool
 }
@@ -621,6 +626,10 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 	p, m := r.URL.Path, r.Method
 	var e *apiError
 	switch {
+	case p == usageledger.ReportPath && m == http.MethodPost:
+		e = f.reportUsage(w, r)
+	case p == usageledger.LedgerPath && m == http.MethodGet:
+		e = f.usageLedger(w, r)
 	case p == "/api/v1/tokens" && m == http.MethodPost:
 		e = f.createToken(w, r)
 	case p == "/api/v1/members" && m == http.MethodGet:

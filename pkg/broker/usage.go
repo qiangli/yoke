@@ -11,9 +11,10 @@ import (
 )
 
 // UsageRollupOptions selects the records included by RollupUsage. Since is
-// inclusive. Principal empty includes every principal.
+// inclusive and Until is exclusive. Principal empty includes every principal.
 type UsageRollupOptions struct {
 	Since     time.Time
+	Until     time.Time
 	Principal string
 	// By selects an offer report grouped by member, host, or tool.
 	By      string
@@ -79,7 +80,9 @@ func RollupUsage(r io.Reader, opts UsageRollupOptions) ([]PrincipalUsage, error)
 		if err := json.Unmarshal(data, &rec); err != nil {
 			return nil, fmt.Errorf("broker: audit line %d: %w", line, err)
 		}
-		if (opts.Principal != "" && rec.Principal != opts.Principal) || (!opts.Since.IsZero() && rec.Time.Before(opts.Since)) {
+		if opts.Principal != "" && rec.Principal != opts.Principal ||
+			!opts.Since.IsZero() && rec.Time.Before(opts.Since) ||
+			!opts.Until.IsZero() && !rec.Time.Before(opts.Until) {
 			continue
 		}
 		if rec.Prompt < 0 || rec.Completion < 0 || rec.Cached < 0 || rec.CacheWrite < 0 || rec.CostUSD < 0 {

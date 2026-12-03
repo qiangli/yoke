@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/broker"
 	"github.com/qiangli/yoke/pkg/broker/door"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/sharedfiles"
+	"github.com/qiangli/yoke/pkg/usageledger"
 	"github.com/spf13/cobra"
 )
 
@@ -24,11 +26,11 @@ func init() { sharedfiles.RecordUsage = broker.RecordRemoteResponse }
 // The header lets large results pass straight through to the caller.
 func copyRemoteResult(out io.Writer, host string, resp *http.Response) error {
 	if resp.Header.Get(broker.OfferUsageHeader) != "" {
+		_, copyErr := io.Copy(out, resp.Body)
 		if err := broker.RecordRemoteResponse(host, resp); err != nil {
 			return fmt.Errorf("record completed remote call: %w", err)
 		}
-		_, err := io.Copy(out, resp.Body)
-		return err
+		return copyErr
 	}
 	var envelope struct {
 		Usage broker.OfferUsage `json:"usage"`
@@ -111,9 +113,24 @@ func newOfferUsageCmd(remote bool, catalogOptions ...fleet.Option) *cobra.Comman
 	if remote {
 		primary = "host"
 	}
-	var by, tag string
-	var asJSON bool
+	var by, tag, since, until, peer string
+	var asJSON, report bool
 	c := &cobra.Command{Use: "usage", Short: "show measured offer calls and units", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
+		if report {
+			side := usageledger.SideOfferer
+			if remote {
+				side = usageledger.SideCaller
+			}
+			result, err := broker.ReportUsage(c.Context(), side)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return json.NewEncoder(c.OutOrStdout()).Encode(result)
+			}
+			_, err = fmt.Fprintf(c.OutOrStdout(), "%d accepted, %d unchanged, %d corrected\n", result.Accepted, result.Unchanged, result.Corrected)
+			return err
+		}
 		if by != primary && by != "tool" {
 			return fmt.Errorf("--by must be %s or tool", primary)
 		}
@@ -130,7 +147,13 @@ func newOfferUsageCmd(remote bool, catalogOptions ...fleet.Option) *cobra.Comman
 			}
 			dir = filepath.Join(filepath.Dir(path), "remote-offers")
 		}
-		opts := broker.UsageRollupOptions{By: by}
+		opts := broker.UsageRollupOptions{By: by, Principal: peer}
+		if opts.Since, err = parseUsageFilterTime(since); err != nil {
+			return fmt.Errorf("--since: %w", err)
+		}
+		if opts.Until, err = parseUsageFilterTime(until); err != nil {
+			return fmt.Errorf("--until: %w", err)
+		}
 		if tag != "" {
 			opts.Digests, err = usageDigests(dir, tag)
 			if err != nil {
@@ -173,6 +196,22 @@ func newOfferUsageCmd(remote bool, catalogOptions ...fleet.Option) *cobra.Comman
 	}}
 	c.Flags().StringVar(&by, "by", primary, "group by "+primary+" or tool")
 	c.Flags().StringVar(&tag, "tag", "", "filter by definition tag")
+	if !remote {
+		c.Flags().StringVar(&since, "since", "", "include calls at or after this RFC3339 time or UTC date")
+		c.Flags().StringVar(&until, "until", "", "include calls before this RFC3339 time or UTC date")
+		c.Flags().StringVar(&peer, "peer", "", "filter by caller principal (for example peer:NAME or member:EMAIL)")
+	}
+	c.Flags().BoolVar(&report, "report", false, "send closed hours to the cloudbox usage ledger")
 	c.Flags().BoolVar(&asJSON, "json", false, "machine-readable usage")
 	return c
+}
+
+func parseUsageFilterTime(value string) (time.Time, error) {
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.DateOnly, value); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, value)
 }

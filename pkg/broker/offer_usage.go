@@ -330,7 +330,11 @@ func AppendRemoteUsage(host string, u OfferUsage) error {
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	flushRemoteUsage(path)
+	return nil
 }
 
 // RecordRemoteResponse runs after the response body reaches EOF, so streaming
