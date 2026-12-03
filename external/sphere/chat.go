@@ -2,6 +2,10 @@ package sphere
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
 
 	"github.com/qiangli/yoke/external/meshagent"
 	"github.com/qiangli/yoke/pkg/contacts"
@@ -15,7 +19,24 @@ func runChat(parent *cobra.Command, args []string) error {
 	cmd.SetArgs(args)
 	cmd.SetOut(parent.OutOrStdout())
 	cmd.SetErr(parent.ErrOrStderr())
-	return cmd.ExecuteContext(parent.Context())
+	return reportChatError(parent.ErrOrStderr(), cmd.ExecuteContext(parent.Context()))
+}
+
+// reportChatError prints a chat failure once. Both this command and `peer`
+// silence cobra errors, so an unprinted error (a scope refusal, an unknown
+// contact) would otherwise exit 1 with no reason. Outpost's own failures are
+// already printed by the child process.
+func reportChatError(w io.Writer, err error) error {
+	var exit *exec.ExitError
+	switch {
+	case err == nil, errors.Is(err, meshagent.ErrNotFound):
+		return err
+	case errors.As(err, &exit):
+		return errHandled
+	default:
+		fmt.Fprintf(w, "peer chat: %v\n", err)
+		return errHandled
+	}
 }
 
 func newChatCommand(resolve func(string) (string, error), authorize func(context.Context, string, string) error, exec func(*cobra.Command, ...string) error) *cobra.Command {
