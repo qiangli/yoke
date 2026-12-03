@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [repo/page] Account observation hook: where it can and cannot live — WHEN wiring an automatic account-collection hook (pkg/accounts) into a provider or budget path in yoke — pkg/provider is a stdlib-only nested module and pkg/llmbudget is imported BY accounts, so neither can call the hook directly pkg/accounts.ObserveSuccess cannot  (kb:account-observation-hook-where-it-can-and-cannot-live)
+- [repo/page] A service unit's expose.app with no port routes AT the primary listener — WHEN a bashy/outpost service unit fronts its real server with a translating proxy (loom/gitea + X-WEBAUTH-*, or any auth-header gateway): expose.app / expose.mesh with no 'port:' resolve to the unit's PRIMARY listener, so the proxy is sil  (kb:a-service-unit-s-expose-app-with-no-port-routes-at-the-primary-l)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 
