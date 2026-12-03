@@ -1,3 +1,5 @@
+import { z } from "zod"
+
 import {
   agentOptionSchema,
   dmDetailSchema,
@@ -13,6 +15,8 @@ import {
   roomDetailSchema,
   roomSummarySchema,
   stateSchema,
+  stewardStatusSchema,
+  type StewardStatus,
   type MeetEvent,
   type AgentOption,
   type ObserveFrame,
@@ -387,4 +391,30 @@ export function observeRoom(
     socket = null
     onStatus("closed")
   }
+}
+
+// ── The Steward window (host owner only; the server refuses anyone else) ──
+
+const stewardActionSchema = z.object({ message: z.string().optional() })
+
+export async function getSteward(): Promise<StewardStatus> {
+  return stewardStatusSchema.parse(await request("api/steward"))
+}
+
+/** startSteward starts the host steward on agent ("" = automatic choice).
+ * With no steward running this opens a terminal for the seat confirmation. */
+export async function startSteward(agent: string): Promise<string> {
+  const parsed = stewardActionSchema.safeParse(
+    await request("api/steward/start", { method: "POST", body: JSON.stringify({ agent }) }),
+  )
+  return parsed.success ? (parsed.data.message ?? "") : ""
+}
+
+/** stopSteward asks the steward for its handoff note, then stops it. The
+ * outcome is posted in the steward chat. */
+export async function stopSteward(): Promise<string> {
+  const parsed = stewardActionSchema.safeParse(
+    await request("api/steward/stop", { method: "POST", body: "{}" }),
+  )
+  return parsed.success ? (parsed.data.message ?? "") : ""
 }

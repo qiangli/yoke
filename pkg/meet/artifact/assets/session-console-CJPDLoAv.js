@@ -1,4 +1,4 @@
-import{r as Qt,j as We}from"./index-BxK4sSCY.js";/**
+import{r as Qt,j as We}from"./index-CC4vLndS.js";/**
  * Copyright (c) 2014-2024 The xterm.js authors. All rights reserved.
  * @license MIT
  *

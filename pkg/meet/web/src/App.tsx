@@ -13,6 +13,7 @@ import { Composer } from "@/components/composer"
 import { MessageList } from "@/components/message-list"
 import { RoomDetails } from "@/components/room-details"
 import { RoomSidebar } from "@/components/room-sidebar"
+import { StewardPanel } from "@/components/steward-panel"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -249,6 +250,8 @@ export function App() {
             </Sheet>}
 
           </header>
+
+          {meet.selectedKind === "dm" && meet.selectedRef === "steward" && !usingMock && <StewardPanel />}
 
           {showConsole ? (
             <Suspense fallback={<div className="flex-1 bg-[#0b0d10]" />}>

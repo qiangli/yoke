@@ -288,3 +288,24 @@ export function memberIsLive(member: Member): boolean {
 export function memberRole(member: Member): string | undefined {
   return typeof member === "string" ? undefined : member.role
 }
+
+/** The Steward window's view of the host steward (GET api/steward). */
+export const stewardStatusSchema = z.object({
+  seat: z.string(),
+  running: z.boolean(),
+  agent: z.string().optional(),
+  epoch: z.number().optional(),
+  heartbeat: z.string().optional(),
+  busy: z.string().optional(),
+  detail: z.string().optional(),
+  agents: z.array(
+    z.object({
+      name: z.string(),
+      tool: z.string().optional(),
+      model: z.string().optional(),
+      band: z.number().optional(),
+      current: z.boolean().optional(),
+    }),
+  ),
+})
+export type StewardStatus = z.infer<typeof stewardStatusSchema>
