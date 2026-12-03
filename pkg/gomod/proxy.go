@@ -296,18 +296,23 @@ func openWorktree(dir string) (*gogit.Repository, string, error) {
 
 // commitFiles is the tree of c under rel, with its go.mod.
 func commitFiles(c *object.Commit, rel string) ([]byte, []modzip.File, error) {
-	tree, err := c.Tree()
+	root, err := c.Tree()
 	if err != nil {
 		return nil, nil, err
 	}
+	tree := root
 	if rel != "." {
-		if tree, err = tree.Tree(rel); err != nil {
+		if tree, err = root.Tree(rel); err != nil {
 			return nil, nil, fmt.Errorf("%s at %s: %w", rel, c.Hash.String()[:12], err)
 		}
 	}
 	var gomod []byte
 	var files []modzip.File
+	haveLicense := false
 	err = tree.Files().ForEach(func(f *object.File) error {
+		if f.Name == "LICENSE" {
+			haveLicense = true
+		}
 		if f.Mode != filemode.Regular && f.Mode != filemode.Executable && f.Mode != filemode.Deprecated {
 			return nil
 		}
@@ -326,6 +331,16 @@ func commitFiles(c *object.Commit, rel string) ([]byte, []modzip.File, error) {
 	})
 	if err == nil && gomod == nil {
 		err = fmt.Errorf("%s has no go.mod at %s", rel, c.Hash.String()[:12])
+	}
+	// cmd/go inherits the repository license only for a nested module.
+	if err == nil && rel != "." && !haveLicense {
+		license, err := root.File("LICENSE")
+		if err != nil && !errors.Is(err, object.ErrFileNotFound) {
+			return nil, nil, err
+		}
+		if license != nil && license.Size <= modzip.MaxLICENSE && license.Mode.IsFile() {
+			files = append(files, treeFile{license})
+		}
 	}
 	return gomod, files, err
 }
@@ -350,7 +365,13 @@ func worktreeFiles(dir string) ([]modzip.File, error) {
 		prefix = ""
 	}
 	files := []modzip.File{}
+	var rootLicense *diskFile
+	haveLicense := false
 	for _, e := range idx.Entries {
+		if prefix != "" && e.Name == "LICENSE" {
+			rootLicense = &diskFile{path: "LICENSE", file: filepath.Join(root, "LICENSE")}
+			continue
+		}
 		if !strings.HasPrefix(e.Name, prefix) {
 			continue
 		}
@@ -359,7 +380,19 @@ func worktreeFiles(dir string) ([]modzip.File, error) {
 		if _, err := os.Lstat(full); os.IsNotExist(err) {
 			continue // deleted in the working copy
 		}
+		if name == "LICENSE" {
+			haveLicense = true
+		}
 		files = append(files, diskFile{path: name, file: full})
+	}
+	if !haveLicense && rootLicense != nil {
+		info, err := rootLicense.Lstat()
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if err == nil && info.Mode().IsRegular() && info.Size() <= modzip.MaxLICENSE {
+			files = append(files, rootLicense)
+		}
 	}
 	return files, nil
 }

@@ -2,6 +2,8 @@ package gomod
 
 import (
 	"archive/zip"
+	"bytes"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/sumdb/dirhash"
+	modzip "golang.org/x/mod/zip"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
 
@@ -131,6 +137,79 @@ func TestPublishPseudoVersionIsTheCommitTree(t *testing.T) {
 	}
 	if got := zipNames(t, filepath.Join(proxy, "example.com", "repo", "lib", "@v", "v0.1.0.zip")); len(got) != 2 || exp.Hash == pub.Hash {
 		t.Fatalf("explicit version = tracked working copy: %v (%s vs %s)", got, exp.Hash, pub.Hash)
+	}
+}
+
+func TestPublishNestedLicense(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		name := "inherited"
+		if own {
+			name = "module-owned"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo, proxy := t.TempDir(), t.TempDir()
+			dir := filepath.Join(repo, "lib")
+			if _, err := coregit.Init(coregit.InitOptions{Path: repo, Quiet: true}); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(dir, "go.mod"), "module example.com/repo/lib\n")
+			license := filepath.Join(repo, "LICENSE")
+			write(t, license, "root license")
+			if own {
+				license = filepath.Join(dir, "LICENSE")
+				write(t, license, "module license")
+			}
+			commit := func() {
+				t.Helper()
+				if _, err := coregit.Add(coregit.AddOptions{RepoPath: repo, All: true}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := coregit.Commit(coregit.CommitOptions{RepoPath: repo, Message: "license", AuthorName: "t", AuthorEmail: "t@example.invalid"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			commit()
+			write(t, license, "edited license")
+			for _, version := range []string{"", "v0.1.0"} {
+				pub, err := Publish(dir, version, proxy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := "root license"
+				if own {
+					want = "module license"
+				}
+				if version != "" {
+					want = "edited license"
+					// Snapshot the working copy after publishing for the VCS oracle.
+					commit()
+				}
+				m := module.Version{Path: pub.Module, Version: pub.Version}
+				file := filepath.Join(proxy, "example.com", "repo", "lib", "@v", pub.Version+".zip")
+				zr, err := zip.OpenReader(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer zr.Close()
+				data, err := fs.ReadFile(&zr.Reader, m.String()+"/LICENSE")
+				if err != nil || string(data) != want {
+					t.Fatalf("%s LICENSE = %q, %v; want %q", m, data, err, want)
+				}
+				// CreateFromVCS applies cmd/go's root LICENSE fallback itself.
+				var reference bytes.Buffer
+				if err := modzip.CreateFromVCS(&reference, m, repo, "HEAD", "lib"); err != nil {
+					t.Fatal(err)
+				}
+				wantHash, err := hashZipBytes(reference.Bytes())
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := dirhash.HashZip(file, dirhash.DefaultHash)
+				if err != nil || got != wantHash || pub.Hash != wantHash {
+					t.Fatalf("%s zip h1 = %q (%v), Publish = %q, VCS = %q", m, got, err, pub.Hash, wantHash)
+				}
+			}
+		})
 	}
 }
 
