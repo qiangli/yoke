@@ -125,7 +125,7 @@ func NewOfferCmd() *cobra.Command {
 	cmd.Flags().Int64Var(&tokenCap, "token-cap", 0, "agent total token cap")
 	cmd.Flags().StringSliceVar(&tags, "tag", nil, "definition tag")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable result")
-	cmd.AddCommand(newListCmd(), newStopCmd(), newOfferUsageCmd(false))
+	cmd.AddCommand(newListCmd(), newStopCmd(), newOfferUsageCmd(false), newLedgerCmd())
 	return cmd
 }
 
