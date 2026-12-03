@@ -106,3 +106,140 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	}
 	assertNoJSErrors(t, "needs answer", errs())
 }
+
+// A refresh must never replace a Needs-you row the person is typing in or has
+// typed in: the reason text, focus, caret and option buttons survive any
+// number of updates with changed or unchanged data, an untouched row is
+// rebuilt, and a request answered elsewhere leaves without touching the rest.
+// Each row also carries a chat link to its asker, absent when the asker is
+// unknown.
+func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	needs := []any{
+		map[string]any{"id": "req-aaaa1111", "short": "aaaa1111", "kind": "decision", "title": "First question",
+			"state": "open", "urgency": "normal", "age_seconds": 2880, "from": "agent-one", "can_answer": true,
+			"options": []any{map[string]any{"id": "ship", "name": "Ship now"}, map[string]any{"id": "hold", "name": "Hold"}}, "recommend": "ship"},
+		map[string]any{"id": "req-bbbb2222", "short": "bbbb2222", "kind": "decision", "title": "Second question",
+			"state": "open", "urgency": "normal", "age_seconds": 120,
+			"options": []any{map[string]any{"id": "yes", "name": "Yes"}}, "recommend": "yes"},
+	}
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodGet && req.URL.Path == "/api/sprint" {
+				rec := httptest.NewRecorder()
+				next.ServeHTTP(rec, req)
+				var v map[string]any
+				_ = json.Unmarshal(rec.Body.Bytes(), &v)
+				v["can_answer"] = true
+				v["needs_you"] = needs
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(v)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+	var probe string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
+		// Type into the first row, leave the caret mid-word, and remember the
+		// exact row, input and first option button.
+		chromedp.Focus(`#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]`, chromedp.ByQuery),
+		chromedp.SendKeys(`#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]`, "my typed reason", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const row = document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]');
+			const input = row.querySelector('input[type=text]');
+			input.setSelectionRange(3, 3);
+			window.__needRow = row; window.__needInput = input;
+			window.__needOption = row.querySelector('button');
+			return true;
+		})()`, nil),
+		// Several refreshes: unchanged, then changed (new titles, ages,
+		// options and recommendation), then changed again.
+		chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [
+			{id: "req-aaaa1111", short: "aaaa1111", kind: "decision", title: "First question", state: "open", urgency: "normal", age_seconds: 2880, from: "agent-one", options: [{id: "ship", name: "Ship now"}, {id: "hold", name: "Hold"}], recommend: "ship"},
+			{id: "req-bbbb2222", short: "bbbb2222", kind: "decision", title: "Second question", state: "open", urgency: "normal", age_seconds: 120, options: [{id: "yes", name: "Yes"}], recommend: "yes"},
+		]})`, nil),
+		chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [
+			{id: "req-aaaa1111", short: "aaaa1111", kind: "decision", title: "First question CHANGED", state: "open", urgency: "high", age_seconds: 3000, from: "agent-one", options: [{id: "ship", name: "Renamed option"}], recommend: "hold"},
+			{id: "req-bbbb2222", short: "bbbb2222", kind: "decision", title: "Second question CHANGED", state: "open", urgency: "normal", age_seconds: 180, options: [{id: "yes", name: "Yes"}], recommend: "yes"},
+		]})`, nil),
+		chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [
+			{id: "req-aaaa1111", short: "aaaa1111", kind: "decision", title: "First question CHANGED AGAIN", state: "open", urgency: "high", age_seconds: 3060, from: "agent-one", options: [{id: "ship", name: "Renamed again"}], recommend: "hold"},
+			{id: "req-bbbb2222", short: "bbbb2222", kind: "decision", title: "Second question CHANGED", state: "open", urgency: "normal", age_seconds: 240, options: [{id: "yes", name: "Yes"}], recommend: "yes"},
+		]})`, nil),
+		chromedp.Evaluate(`JSON.stringify((() => {
+			const row = document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]');
+			const input = row && row.querySelector('input[type=text]');
+			const other = document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]');
+			const link = row && row.querySelector('.meta .conversation-link');
+			const otherLink = other && other.querySelector('.meta .conversation-link');
+			return {
+				sameRow: row === window.__needRow,
+				sameInput: input === window.__needInput,
+				sameOption: !!row && row.querySelector('button') === window.__needOption,
+				value: input ? input.value : "",
+				focused: document.activeElement === input,
+				caret: input ? input.selectionStart : -1,
+				option: row ? row.querySelector('button').textContent : "",
+				otherTitle: other ? other.querySelector('.t').textContent : "",
+				linkHref: link ? link.href : "",
+				linkLabel: link ? link.getAttribute('aria-label') : "",
+				otherLink: !!otherLink,
+			};
+		})())`, &probe),
+	); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(probe), &got); err != nil {
+		t.Fatalf("probe: %v (%s)", err, probe)
+	}
+	if got["sameRow"] != true || got["sameInput"] != true || got["sameOption"] != true {
+		t.Errorf("in-use row was replaced across refreshes: %v", got)
+	}
+	if got["value"] != "my typed reason" || got["focused"] != true || got["caret"] != float64(3) {
+		t.Errorf("typing not preserved (value/focus/caret): %v", got)
+	}
+	if got["option"] != "Ship now (recommended)" {
+		t.Errorf("chosen option not preserved: %v", got)
+	}
+	if got["otherTitle"] != "decision: Second question CHANGED" {
+		t.Errorf("untouched row should be rebuilt with changed data: %v", got)
+	}
+	if !strings.Contains(got["linkHref"].(string), "dm=agent-one") || got["linkLabel"] != "Chat 1:1 with agent-one" {
+		t.Errorf("chat link = %v, want a dm link to the asker agent-one", got)
+	}
+	if got["otherLink"] != false {
+		t.Errorf("a row with an unknown asker must have no chat link: %v", got)
+	}
+
+	// Answered elsewhere: the second request disappears, the typed row is
+	// still the same node with its text and focus.
+	var after string
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [
+			{id: "req-aaaa1111", short: "aaaa1111", kind: "decision", title: "First question CHANGED AGAIN", state: "open", urgency: "high", age_seconds: 3120, from: "agent-one", options: [{id: "ship", name: "Renamed again"}], recommend: "hold"},
+		]})`, nil),
+		chromedp.Evaluate(`JSON.stringify({
+			rows: document.querySelectorAll('#bd-needs .bd-need').length,
+			gone: !document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]'),
+			sameRow: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]') === window.__needRow,
+			value: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"] input[type=text]').value,
+			focused: document.activeElement === window.__needInput,
+		})`, &after),
+	); err != nil {
+		t.Fatal(err)
+	}
+	var gone map[string]any
+	if err := json.Unmarshal([]byte(after), &gone); err != nil {
+		t.Fatalf("after probe: %v (%s)", err, after)
+	}
+	if gone["rows"] != float64(1) || gone["gone"] != true || gone["sameRow"] != true ||
+		gone["value"] != "my typed reason" || gone["focused"] != true {
+		t.Errorf("answered row must leave without touching the typed row: %v", gone)
+	}
+	assertNoJSErrors(t, "needs preserve typing", errs())
+}

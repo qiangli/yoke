@@ -545,30 +545,83 @@ function renderWarnings(d) {
   );
 }
 
+// needRowInUse says whether a person is typing in a row or has typed in it:
+// its reason box holds text, or it holds focus (typing has begun, the box may
+// still be empty). Such a row is never replaced by a refresh — replacing it
+// would clear the text, drop focus and caret, and rebuild its option buttons
+// — the same rule the filter bar and the open sprint cards already follow.
+function needRowInUse(row) {
+  const input = row.querySelector("input[type=text]");
+  if (!input) return false;
+  return input.value !== "" || document.activeElement === input;
+}
+
 // renderNeeds is the "Needs you" alert: every request waiting on the human,
 // with its options (the recommendation marked). A signed-in owner answers with
 // the buttons; anyone else sees the shell line that answers it.
+//
+// It reconciles by request instead of rebuilding: a row in use (needRowInUse)
+// is kept exactly as it is across any number of updates, however its payload
+// changed, and a row is rebuilt only when it is not in use, or removed only
+// when its request is gone (answered elsewhere or expired).
 function renderNeeds(d) {
   const host = $("bd-needs");
   const ns = d.needs_you || [];
   host.hidden = ns.length === 0;
   if (!ns.length) { host.replaceChildren(); return; }
-  const head = el("h2", null, "Needs you (" + ns.length + ")");
-  host.replaceChildren(head, ...ns.map((n) => needEl(n, d.can_answer)));
+  let head = host.querySelector(":scope > h2");
+  if (!head) {
+    head = el("h2");
+    host.prepend(head);
+  }
+  head.textContent = "Needs you (" + ns.length + ")";
+  const existing = [...host.querySelectorAll(":scope > .bd-need")];
+  const matches = (row, n) => row.dataset.needId === n.id || row.dataset.need === n.short ||
+    row.dataset.needId === (n.id || n.short) || row.dataset.need === (n.id || n.short);
+  for (const row of existing) {
+    if (!ns.some((n) => matches(row, n))) row.remove();
+  }
+  let ref = head;
+  for (const n of ns) {
+    let row = existing.find((r) => r.parentNode === host && matches(r, n));
+    const inUse = !!row && needRowInUse(row);
+    if (!inUse) {
+      const fresh = needEl(n, d.can_answer);
+      if (row) row.replaceWith(fresh);
+      row = fresh;
+    }
+    // Keep an in-use row where it is: moving it would drop focus and caret.
+    if (!inUse && ref.nextElementSibling !== row) ref.after(row);
+    if (row.parentNode === host) ref = row;
+  }
 }
 
 function needEl(n, canAnswer) {
   const box = el("div", "bd-need");
   box.dataset.need = n.short;
+  if (n.id) box.dataset.needId = n.id;
   const title = el("div", "t");
   title.append(el("strong", null, n.kind + ": "), document.createTextNode(n.title));
   box.append(title);
-  const bits = [n.state, n.urgency, "asked " + (dur(n.age_seconds) || "just now") + " ago"];
-  if (n.deadline) bits.push("due " + new Date(n.deadline).toLocaleString());
-  if (n.sprint) bits.push("sprint " + n.sprint);
-  if (n.from) bits.push("from " + n.from);
-  if (n.risk && n.risk.length) bits.push("risk " + n.risk.join(", "));
-  box.append(el("div", "meta", bits.join(" · ")));
+  const meta = el("div", "meta");
+  const addBit = (text) => {
+    if (meta.childNodes.length) meta.append(document.createTextNode(" · "));
+    meta.append(document.createTextNode(text));
+  };
+  addBit(n.state);
+  addBit(n.urgency);
+  addBit("asked " + (dur(n.age_seconds) || "just now") + " ago");
+  if (n.deadline) addBit("due " + new Date(n.deadline).toLocaleString());
+  if (n.sprint) addBit("sprint " + n.sprint);
+  if (n.from) {
+    addBit("from " + n.from);
+    // The same 1:1 chat link the sprint card puts beside its manager's name,
+    // here beside the asker: 'from AGENT' is who to talk to about this request.
+    // An unknown asker (no from) gets no link — there is nobody to address.
+    meta.append(conversationLink("dm", n.from, "Chat 1:1 with " + n.from));
+  }
+  if (n.risk && n.risk.length) addBit("risk " + n.risk.join(", "));
+  box.append(meta);
   if (n.refs && n.refs.length) box.append(el("div", "meta", "refs: " + n.refs.join(", ")));
   const acts = el("div", "acts");
   if (canAnswer) {
