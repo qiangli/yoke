@@ -1,5 +1,10 @@
 [
   {
+    "path": "agent_card_url",
+    "type": "string",
+    "description": "A2A agent card URL"
+  },
+  {
     "path": "aliases",
     "type": "[]string",
     "description": "alternate accepted names"
