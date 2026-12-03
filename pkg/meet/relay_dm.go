@@ -336,6 +336,31 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 			apiErr(w, err)
 			return
 		}
+		// A switch command in the steward's private chat is a command, not a
+		// turn: record it, post the outcome as the reply, and run no agent.
+		if agent == stewardSwitchRole {
+			if target, ok := parseStewardSwitch(body.Text); ok {
+				stamp := nowFn()
+				if err := appendRelayDMRoomEvent(st.room, agent, relayDMEvent{
+					Speaker: st.Human, Role: "human", Text: body.Text, TS: stamp,
+				}); err != nil {
+					lock.Unlock()
+					apiErr(w, err)
+					return
+				}
+				reply, err := postStewardSwitchReply(st.room, st.Human, target, ctx)
+				lock.Unlock()
+				if err != nil {
+					apiErr(w, err)
+					return
+				}
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"agent": agent, "status": "handled", "ts": stamp.Format(time.RFC3339Nano),
+					"reply": reply.Text,
+				})
+				return
+			}
+		}
 		brief, err := st.prepareTurn()
 		if err != nil {
 			lock.Unlock()
