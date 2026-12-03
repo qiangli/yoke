@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Play, RefreshCw, Repeat, Square } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -15,13 +15,14 @@ import type { StewardStatus } from "@/lib/contracts"
  * note and stops it. Outcomes of the slow actions arrive as chat messages.
  * Closing this window changes nothing: the steward runs on its own.
  */
-export function StewardPanel() {
+export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
   const [status, setStatus] = useState<StewardStatus | null>(null)
   const [agent, setAgent] = useState("")
   const [confirm, setConfirm] = useState("")
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
   const [error, setError] = useState("")
+  const autoTried = useRef(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -55,6 +56,17 @@ export function StewardPanel() {
     }
   }
 
+  // THE STEWARD IS MEANT TO BE ON. Opening the Steward app starts a stopped
+  // steward in the background, once, on the agent last chosen, unless the
+  // person stopped it on purpose; then only their Start brings it back.
+  useEffect(() => {
+    if (!autoStart || autoTried.current || !status) return
+    if (status.running || status.stopped_by_user || status.busy) return
+    autoTried.current = true
+    void act("auto-start", () => startSteward("", "", true))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStart, status])
+
   const running = status?.running ?? false
   const seat = status?.seat ?? "…"
   const current = status?.agent ?? ""
@@ -70,7 +82,9 @@ export function StewardPanel() {
           aria-hidden="true"
           className={`size-2 rounded-full ${running ? "bg-emerald-500" : "bg-zinc-400"}`}
         />
-        <strong data-testid="steward-state">{running ? "Running" : "Stopped"}</strong>
+        <strong data-testid="steward-state">
+          {running ? "Running" : status?.stopped_by_user ? "Stopped by you" : "Stopped"}
+        </strong>
         {running && current && <span className="text-muted-foreground">on {current}</span>}
         <span className="text-muted-foreground">
           · seat {seat}

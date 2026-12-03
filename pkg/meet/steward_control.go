@@ -31,10 +31,23 @@ type StewardStatus struct {
 	Agent     string `json:"agent,omitempty"`
 	Epoch     uint64 `json:"epoch,omitempty"`
 	Heartbeat string `json:"heartbeat,omitempty"`
+	// StoppedByUser is true after the person stopped the steward on purpose.
+	// The app does not auto-start it then; only the person's Start does.
+	StoppedByUser bool `json:"stopped_by_user,omitempty"`
 	// Busy names an action still in progress (a stop waiting for the note).
 	Busy   string               `json:"busy,omitempty"`
 	Detail string               `json:"detail,omitempty"`
 	Agents []StewardAgentOption `json:"agents"`
+}
+
+// StewardStartRequest is a Start from the Steward app. Confirm is the seat's
+// epoch as the person typed it. Auto is the app's own start when it opens and
+// the steward is off: no typed epoch, and the host refuses it after the person
+// stopped the steward on purpose.
+type StewardStartRequest struct {
+	Agent   string `json:"agent"`
+	Confirm string `json:"confirm"`
+	Auto    bool   `json:"auto"`
 }
 
 // StewardHostControl is what the embedding host supplies so the Steward app
@@ -46,7 +59,7 @@ type StewardStatus struct {
 // worth.
 type StewardHostControl interface {
 	Status(ctx context.Context) (StewardStatus, error)
-	Start(ctx context.Context, agent, confirm, replyRoom string) (string, error)
+	Start(ctx context.Context, req StewardStartRequest, replyRoom string) (string, error)
 	Stop(ctx context.Context, replyRoom string) (string, error)
 }
 
@@ -122,16 +135,14 @@ func handleStewardStart(ctx context.Context) http.HandlerFunc {
 		if !ok || !requireStewardHost(w) {
 			return
 		}
-		var body struct {
-			Agent   string `json:"agent"`
-			Confirm string `json:"confirm"`
-		}
+		var body StewardStartRequest
 		if err := decodeBody(r, &body); err != nil {
 			apiErr(w, err)
 			return
 		}
 		// The server's context, not the request's: a start outlives the 202.
-		msg, err := StewardHost.Start(ctx, strings.TrimSpace(body.Agent), strings.TrimSpace(body.Confirm), stewardReplyRoom(who))
+		body.Agent, body.Confirm = strings.TrimSpace(body.Agent), strings.TrimSpace(body.Confirm)
+		msg, err := StewardHost.Start(ctx, body, stewardReplyRoom(who))
 		if err != nil {
 			apiErr(w, err)
 			return

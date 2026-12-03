@@ -15,13 +15,14 @@ type fakeStewardHost struct {
 	status                     StewardStatus
 	starts, stops              int
 	startAgent, confirm, reply string
+	auto                       bool
 }
 
 func (f *fakeStewardHost) Status(context.Context) (StewardStatus, error) { return f.status, nil }
-func (f *fakeStewardHost) Start(_ context.Context, agent, confirm, reply string) (string, error) {
+func (f *fakeStewardHost) Start(_ context.Context, req StewardStartRequest, reply string) (string, error) {
 	f.starts++
-	f.startAgent, f.confirm, f.reply = agent, confirm, reply
-	return "starting " + agent, nil
+	f.startAgent, f.confirm, f.reply, f.auto = req.Agent, req.Confirm, reply, req.Auto
+	return "starting " + req.Agent, nil
 }
 func (f *fakeStewardHost) Stop(_ context.Context, reply string) (string, error) {
 	f.stops++
@@ -58,6 +59,11 @@ func TestStewardControlOwnerStatusStartStop(t *testing.T) {
 	}
 	if dm, err := roomOf("dm-tester-steward"); err != nil || host.reply != dm.ID {
 		t.Fatalf("start reply room = %q, want the owner's private steward chat (%v)", host.reply, err)
+	}
+
+	w = meetAPIRequest(t, h, http.MethodPost, "/api/steward/start", `{"auto":true}`)
+	if w.Code != http.StatusAccepted || host.starts != 2 || !host.auto {
+		t.Fatalf("auto start code=%d starts=%d auto=%v", w.Code, host.starts, host.auto)
 	}
 
 	w = meetAPIRequest(t, h, http.MethodPost, "/api/steward/stop", ``)

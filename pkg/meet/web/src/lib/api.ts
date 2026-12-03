@@ -404,9 +404,9 @@ export async function getSteward(): Promise<StewardStatus> {
 /** startSteward takes the seat with the epoch the person typed (confirm) and
  * starts the host steward on agent ("" = automatic choice). The outcome is
  * posted in the steward chat. */
-export async function startSteward(agent: string, confirm: string): Promise<string> {
+export async function startSteward(agent: string, confirm: string, auto = false): Promise<string> {
   const parsed = stewardActionSchema.safeParse(
-    await request("api/steward/start", { method: "POST", body: JSON.stringify({ agent, confirm }) }),
+    await request("api/steward/start", { method: "POST", body: JSON.stringify({ agent, confirm, auto }) }),
   )
   return parsed.success ? (parsed.data.message ?? "") : ""
 }

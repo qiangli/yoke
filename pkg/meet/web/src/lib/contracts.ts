@@ -293,6 +293,7 @@ export function memberRole(member: Member): string | undefined {
 export const stewardStatusSchema = z.object({
   seat: z.string(),
   running: z.boolean(),
+  stopped_by_user: z.boolean().optional(),
   agent: z.string().optional(),
   epoch: z.number().optional(),
   heartbeat: z.string().optional(),
