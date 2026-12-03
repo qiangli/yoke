@@ -204,6 +204,11 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	route("POST /api/dms/{agent}/recall", handleRelayDMRecall)
 	route("/observe-dm", handleRelayDMObserve)
 	route("GET /api/dms/{agent}/console", handleConsoleDM)
+	// The Steward window: host-owner-only status, start and stop. Switching
+	// stays the chat's `switch to AGENT` command (one path, one gate).
+	route("GET /api/steward", handleStewardStatus)
+	route("POST /api/steward/start", handleStewardStart(ctx))
+	route("POST /api/steward/stop", handleStewardStop(ctx))
 	route("GET /api/rooms/{ref}", handleRoomGet)
 	route("GET /api/rooms/{ref}/brief", handleBrief)
 	// POST is the only brief route that may move a cursor: GET stays

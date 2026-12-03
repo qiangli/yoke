@@ -81,7 +81,10 @@ func stewardRoomOwner(st *State, who string) bool {
 // command and returns the reply text to post. The hook runs exactly once, and
 // only for the owner on a host that supplied one.
 func stewardSwitchOutcome(ctx context.Context, st *State, speaker, agent string) string {
-	if !stewardRoomOwner(st, speaker) {
+	// Room owner AND host human: a private chat's owner is whoever opened it,
+	// so a member signed in through the relay owns their own steward chat but
+	// must not drive this host's steward (sprint 780).
+	if !stewardRoomOwner(st, speaker) || !isHostHuman(speaker) {
 		return fmt.Sprintf("steward switch refused: only the room owner may switch the steward agent; %s is not the owner, so nothing was switched.", strings.TrimSpace(speaker))
 	}
 	if SwitchPermanentRole == nil {
