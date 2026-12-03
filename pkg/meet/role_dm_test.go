@@ -253,3 +253,49 @@ func TestRoleDMHTTPIsPrivateToTheHuman(t *testing.T) {
 		}
 	}
 }
+
+// REGRESSION (sprint 776 real-agent test): the seat on the board was held by
+// the session that CLAIMED it, while `steward start` had put codex in the
+// shared room as the role holder. The private chat routed to the claimer and
+// failed with "agent CLI not found". The room's role holder wins.
+func TestRoleDMRoutesToRoomHolderNotSeatClaimer(t *testing.T) {
+	dmEnv(t)
+	t.Setenv("USER", "zoe")
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	oldRoles := bus.HostRoles
+	bus.HostRoles = func() []bus.HostRole {
+		return []bus.HostRole{{Label: "steward", Topic: "steward.host", Holder: "claude-claimer"}}
+	}
+	t.Cleanup(func() { bus.HostRoles = oldRoles })
+	if _, err := EnsurePermanentRoleRoom("steward", "steward", "codex", CreateOptions{Topic: "Steward", Out: OutStore}); err != nil {
+		t.Fatal(err)
+	}
+	invoked := make(chan chat.Options, 1)
+	oldInvoke := invokeRelayDM
+	invokeRelayDM = func(_ context.Context, opt chat.Options, _ chat.Runner) (chat.Result, error) {
+		invoked <- opt
+		return chat.Result{Output: "ok"}, nil
+	}
+	t.Cleanup(func() { invokeRelayDM = oldInvoke })
+
+	h := newServeHandler(context.Background(), MountOptions{})
+	w := meetAPIRequest(t, h, http.MethodPost, "/api/dms/steward/messages", `{"text":"hello"}`)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("send status=%d body=%s", w.Code, w.Body.String())
+	}
+	select {
+	case opt := <-invoked:
+		if opt.Agent != "codex" {
+			t.Fatalf("turn went to %q, want the room's holder codex", opt.Agent)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no turn was run")
+	}
+	st, err := roomOf("dm-zoe-steward")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := relayDMLock(st.ID)
+	lock.Lock()
+	lock.Unlock()
+}

@@ -96,11 +96,40 @@ func roleNoHolderReply(role string, cause error) string {
 }
 
 func roleDMTurnTarget(role string) (string, error) {
+	// The shared permanent room names the AGENT serving the role (steward
+	// start/switch set it). The seat on the board names whoever CLAIMED it,
+	// which can be the operator's shell or another session, not an agent a
+	// turn can run on. Found in the sprint 776 real-agent test: the private
+	// chat went to the claimer and failed with "agent CLI not found".
+	if holder := permanentRoleRoomHolder(role); holder != "" {
+		return canonAgent(holder), nil
+	}
 	holder, ok := bus.RoleHolderFor(role)
 	if !ok {
 		return "", fmt.Errorf("meet: no agent currently holds the %s role", role)
 	}
 	return canonAgent(strings.TrimSpace(holder)), nil
+}
+
+// permanentRoleRoomHolder is the role holder recorded in the role's shared
+// permanent room, or "" when the room does not exist or nobody holds it.
+// Read-only: it never creates the room.
+func permanentRoleRoomHolder(role string) string {
+	role = strings.ToLower(strings.TrimSpace(role))
+	config, ok, err := configuredPermanentRoom(role)
+	if err != nil || !ok {
+		return ""
+	}
+	sessions, err := listSessions()
+	if err != nil {
+		return ""
+	}
+	for _, st := range sessions {
+		if st.Permanent && st.Name == config.Name && st.DMRole == "" {
+			return strings.TrimSpace(st.RoleHolders[role])
+		}
+	}
+	return ""
 }
 
 // lazyStartRoleHolder applies the shared permanent room's lazy-start policy
