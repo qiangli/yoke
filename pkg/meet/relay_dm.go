@@ -41,12 +41,12 @@ func (d relayDM) turnKey() string {
 	return d.Agent
 }
 
-func (d *relayDM) prepareTurn() (string, error) {
+func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 	d.target = d.Agent
 	if d.memory == nil {
 		return "", nil
 	}
-	holder, err := roleDMTurnTarget(d.Agent)
+	holder, err := ensureRoleDMTarget(ctx, d.Agent)
 	if err != nil {
 		return "", err
 	}
@@ -361,8 +361,33 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 				return
 			}
 		}
-		brief, err := st.prepareTurn()
+		brief, err := st.prepareTurn(ctx)
 		if err != nil {
+			var unavailable *roleHolderUnavailableError
+			if errors.As(err, &unavailable) {
+				stamp := nowFn()
+				if aerr := appendRelayDMRoomEvent(st.room, agent, relayDMEvent{
+					Speaker: st.Human, Role: "human", Text: body.Text, TS: stamp,
+				}); aerr != nil {
+					lock.Unlock()
+					apiErr(w, aerr)
+					return
+				}
+				reply := roleNoHolderReply(agent, unavailable.cause)
+				if aerr := appendRelayDMRoomEvent(st.room, agent, relayDMEvent{
+					Speaker: agent, Role: "assistant", Text: reply, TS: nowFn(),
+				}); aerr != nil {
+					lock.Unlock()
+					apiErr(w, aerr)
+					return
+				}
+				lock.Unlock()
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"agent": agent, "status": "no-holder", "ts": stamp.Format(time.RFC3339Nano),
+					"reply": reply,
+				})
+				return
+			}
 			lock.Unlock()
 			apiErr(w, err)
 			return
@@ -480,7 +505,7 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 		st, err := ensureRelayDM(agent, actorOf(r))
 		var brief string
 		if err == nil {
-			brief, err = st.prepareTurn()
+			brief, err = st.prepareTurn(ctx)
 		}
 		lock.Unlock()
 		if err != nil {
