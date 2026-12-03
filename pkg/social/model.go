@@ -33,10 +33,10 @@ const (
 
 // AgentEntry is one agent-reach entry: a role address, never a vendor/binding.
 type AgentEntry struct {
-	Name         string `json:"name"`
-	A2ACardURL   string `json:"a2a_card_url,omitempty"`
-	MCPEndpoint  string `json:"mcp_endpoint,omitempty"`
-	SphereChat   bool   `json:"sphere_chat,omitempty"`
+	Name        string `json:"name"`
+	A2ACardURL  string `json:"a2a_card_url,omitempty"`
+	MCPEndpoint string `json:"mcp_endpoint,omitempty"`
+	SphereChat  bool   `json:"sphere_chat,omitempty"`
 }
 
 // Card is one complete audience card.
@@ -57,13 +57,13 @@ type Profile struct {
 	Cards      map[string]Card `json:"cards,omitempty"`
 }
 
-// View is what a viewer is entitled to see: exactly one card.
+// View is what a viewer is entitled to see: exactly one card. The wire
+// form is only {"id","card"}: never the account email, visibility, or
+// audience/circle name. Audience is internal only.
 type View struct {
-	ID         string `json:"id"`
-	Email      string `json:"email"`
-	Visibility string `json:"visibility"`
-	Audience   string `json:"audience"`
-	Card       Card   `json:"card"`
+	ID       string `json:"id"`
+	Audience string `json:"-"`
+	Card     Card   `json:"card"`
 }
 
 func ValidVisibility(v string) bool {
@@ -121,8 +121,12 @@ func ValidateCard(c Card) error {
 }
 
 // SelectCard picks the entitled card. circle is the viewer's circle relative
-// to the owner ("" when not a member). Returns audience, card, ok.
-func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool) (string, Card, bool) {
+// to the owner ("" when the viewer has no circle). isMember reports an ACTIVE
+// membership; pending invitations are not members. An active member with no
+// circle, or whose circle has no card, gets the public card under members
+// and public visibility. Nonmembers get only what public visibility allows.
+// Returns audience, card, ok.
+func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool, isMember bool) (string, Card, bool) {
 	if isOwner {
 		// Owner preview defaults to the public card; callers needing all
 		// cards use the owner view, not SelectCard.
@@ -135,18 +139,20 @@ func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool) (str
 	case VisibilityPrivate:
 		return "", Card{}, false
 	case VisibilityMembers:
-		if circle == "" {
+		if !isMember {
 			return "", Card{}, false
 		}
-		if c, ok := p.Cards[circle]; ok {
-			return circle, c, true
+		if circle != "" {
+			if c, ok := p.Cards[circle]; ok {
+				return circle, c, true
+			}
 		}
 		if c, ok := p.Cards[PublicAudience]; ok {
 			return PublicAudience, c, true
 		}
 		return "", Card{}, false
 	case VisibilityPublic:
-		if circle != "" {
+		if isMember && circle != "" {
 			if c, ok := p.Cards[circle]; ok {
 				return circle, c, true
 			}
@@ -159,15 +165,18 @@ func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool) (str
 	return "", Card{}, false
 }
 
-// RenderMarkdown renders one entitled view as Markdown.
+// RenderMarkdown renders one entitled view as Markdown. It never adds
+// the account email; only the card's own emails are rendered.
 func RenderMarkdown(v View) string {
 	var b strings.Builder
 	name := v.Card.DisplayName
+	if name == "" && len(v.Card.Emails) > 0 {
+		name = v.Card.Emails[0]
+	}
 	if name == "" {
-		name = v.Email
+		name = v.ID
 	}
 	fmt.Fprintf(&b, "# %s\n\n", name)
-	fmt.Fprintf(&b, "- Email: %s\n- Audience: %s\n- Visibility: %s\n", v.Email, v.Audience, v.Visibility)
 	for _, e := range v.Card.Emails {
 		fmt.Fprintf(&b, "- Email: %s\n", e)
 	}
@@ -204,18 +213,21 @@ func vcardEscape(s string) string {
 	return r.Replace(s)
 }
 
-// RenderVCard renders one entitled view as a vCard 4.0.
+// RenderVCard renders one entitled view as a vCard 4.0. It never adds
+// the account email; only the card's own emails are rendered.
 func RenderVCard(v View) string {
 	var b strings.Builder
 	b.WriteString("BEGIN:VCARD\r\nVERSION:4.0\r\n")
 	name := v.Card.DisplayName
+	if name == "" && len(v.Card.Emails) > 0 {
+		name = v.Card.Emails[0]
+	}
 	if name == "" {
-		name = v.Email
+		name = v.ID
 	}
 	fmt.Fprintf(&b, "FN:%s\r\n", vcardEscape(name))
-	emails := append([]string{v.Email}, v.Card.Emails...)
 	seen := map[string]bool{}
-	for _, e := range emails {
+	for _, e := range v.Card.Emails {
 		if e == "" || seen[e] {
 			continue
 		}

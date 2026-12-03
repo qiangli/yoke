@@ -631,6 +631,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.getSelfProfile(w, r)
 	case p == "/api/v1/profile" && m == http.MethodPut:
 		e = f.putSelfProfile(w, r)
+	case p == "/api/v1/profiles" && m == http.MethodGet:
+		e = f.getProfileByEmail(w, r)
 	case p == "/api/v1/members/of" && m == http.MethodGet:
 		e = f.membersOf(w, r)
 	case p == "/api/v1/member/invitations" && m == http.MethodGet:
@@ -711,6 +713,9 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if e != nil {
+		if strings.HasPrefix(p, "/api/v1/profile") {
+			w.Header().Set("Cache-Control", "private, no-store")
+		}
 		writeErr(w, e)
 	}
 }

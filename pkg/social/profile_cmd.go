@@ -110,7 +110,7 @@ func NewProfileCmd() *cobra.Command {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"profile": p})
 		}
 		var b strings.Builder
-		fmt.Fprintf(&b, "%s\t%s\t%s\n", p.ID, p.Email, p.Visibility)
+		fmt.Fprintf(&b, "%s\t%s\n", p.ID, p.Visibility)
 		for _, aud := range SortedAudiences(p.Cards) {
 			c := p.Cards[aud]
 			fmt.Fprintf(&b, "[%s] %s", aud, c.DisplayName)
@@ -192,11 +192,11 @@ func NewProfileCmd() *cobra.Command {
 				return err
 			}
 			if format == "vcard" || format == "markdown" {
-				aud, card, ok := SelectCard(p, p.Email, "", true)
+				aud, card, ok := SelectCard(p, "", "", true, false)
 				if !ok {
 					return fmt.Errorf("profile: no public card to render; create one with 'profile card set --public display_name=...'")
 				}
-				return emitView(cmd, View{ID: p.ID, Email: p.Email, Visibility: p.Visibility, Audience: aud, Card: card})
+				return emitView(cmd, View{ID: p.ID, Audience: aud, Card: card})
 			}
 			return emitProfile(cmd, p)
 		}

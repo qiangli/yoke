@@ -90,8 +90,11 @@ func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
 	var env struct {
 		Profile social.View `json:"profile"`
 	}
-	if err := json.Unmarshal([]byte(js), &env); err != nil || env.Profile.Audience != "family" {
+	if err := json.Unmarshal([]byte(js), &env); err != nil || env.Profile.Card.DisplayName != "Alice Family" {
 		t.Fatalf("json view: %q %v", js, err)
+	}
+	if strings.Contains(js, "alice@example.com") && !strings.Contains(js, "family@example.com") {
+		t.Fatalf("json view leaks account email: %q", js)
 	}
 
 	// Private: hidden profile and nonexistent id are the same 404.
@@ -118,11 +121,28 @@ func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
 func TestSelectCardAndCaps(t *testing.T) {
 	p := social.Profile{Visibility: "members", Cards: map[string]social.Card{
 		"public": {DisplayName: "Pub"}, "family": {DisplayName: "Fam"}}}
-	if _, _, ok := social.SelectCard(p, "x@example.com", "", false); ok {
+	if _, _, ok := social.SelectCard(p, "x@example.com", "", false, false); ok {
 		t.Fatal("members + non-member must not see a card")
 	}
-	if aud, _, ok := social.SelectCard(p, "x@example.com", "family", false); !ok || aud != "family" {
+	if aud, _, ok := social.SelectCard(p, "x@example.com", "family", false, true); !ok || aud != "family" {
 		t.Fatalf("family select: %q %v", aud, ok)
+	}
+	// Active member with no circle gets the public card under members.
+	if aud, _, ok := social.SelectCard(p, "x@example.com", "", false, true); !ok || aud != "public" {
+		t.Fatalf("member no-circle select: %q %v", aud, ok)
+	}
+	// Active member whose circle has no card gets the public card.
+	if aud, _, ok := social.SelectCard(p, "x@example.com", "team", false, true); !ok || aud != "public" {
+		t.Fatalf("member no-card-circle select: %q %v", aud, ok)
+	}
+	// Pending/nonmember under public gets only the public card, not a circle card.
+	pub := social.Profile{Visibility: "public", Cards: p.Cards}
+	if aud, _, ok := social.SelectCard(pub, "x@example.com", "family", false, false); !ok || aud != "public" {
+		t.Fatalf("nonmember public select: %q %v", aud, ok)
+	}
+	// Owner preview stays the public card.
+	if aud, _, ok := social.SelectCard(p, "o@example.com", "family", true, false); !ok || aud != "public" {
+		t.Fatalf("owner preview: %q %v", aud, ok)
 	}
 	big := social.Card{DisplayName: strings.Repeat("x", social.MaxDisplayName+1)}
 	if err := social.ValidateCard(big); err == nil {
