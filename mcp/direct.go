@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"weak"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -72,6 +73,8 @@ type directInput struct {
 	Stdin string            `json:"stdin,omitempty"`
 	Dir   string            `json:"dir,omitempty"`
 	Env   map[string]string `json:"env,omitempty"`
+	// TimeoutMs bounds this call in milliseconds; 0 uses the server default.
+	TimeoutMs int64 `json:"timeout_ms,omitempty"`
 }
 
 // RegisterDirectTools exposes the explicitly selected registry commands.
@@ -135,6 +138,7 @@ func registerRegistryTools(srv *mcpsdk.Server, policy *Policy, names []string) e
 		properties["stdin"] = map[string]any{"type": "string"}
 		properties["dir"] = map[string]any{"type": "string"}
 		properties["env"] = map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}
+		properties["timeout_ms"] = map[string]any{"type": "integer", "description": "per-call timeout in milliseconds; 0 uses the server default"}
 		description, err := sdkTool(doc.Tool)
 		if err != nil {
 			return err
@@ -145,7 +149,7 @@ func registerRegistryTools(srv *mcpsdk.Server, policy *Policy, names []string) e
 	for _, description := range descriptions {
 		name := description.Name
 		mcpsdk.AddTool(srv, description, func(ctx context.Context, req *mcpsdk.CallToolRequest, in directInput) (*mcpsdk.CallToolResult, RunToolOutput, error) {
-			return policy.runToolHandler(ctx, req, RunToolInput{Name: name, Args: in.Args, Stdin: in.Stdin, Dir: in.Dir, Env: in.Env})
+			return policy.runToolHandler(ctx, req, RunToolInput{Name: name, Args: in.Args, Stdin: in.Stdin, Dir: in.Dir, Env: in.Env, TimeoutMs: in.TimeoutMs})
 		})
 	}
 	return nil
@@ -215,6 +219,9 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 				props[key] = map[string]any{"type": "string"}
 			}
 		}
+		if _, exists := props["timeout_ms"]; !exists {
+			props["timeout_ms"] = map[string]any{"type": "integer", "description": "per-call timeout in milliseconds; 0 uses the server default"}
+		}
 		command.Effects = append([]string(nil), command.Effects...)
 		doc.Tool.ApplyEffects(command.Effects, command.OS)
 		description, err := sdkTool(doc.Tool)
@@ -277,6 +284,28 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 			}
 			var argv []string
 			var stdin, dir string
+			var timeoutMs int64
+			schemaHasTimeout := false
+			if command.Schema != nil {
+				if props, ok := command.Schema.JSONSchema()["properties"].(map[string]any); ok {
+					_, schemaHasTimeout = props["timeout_ms"]
+				}
+			}
+			if rawTimeout, exists := arguments["timeout_ms"]; exists && !schemaHasTimeout {
+				delete(arguments, "timeout_ms")
+				switch v := rawTimeout.(type) {
+				case json.Number:
+					n, err := v.Int64()
+					if err != nil {
+						return nil, RunToolOutput{}, fmt.Errorf("timeout_ms: %w", err)
+					}
+					timeoutMs = n
+				case float64:
+					timeoutMs = int64(v)
+				default:
+					return nil, RunToolOutput{}, fmt.Errorf("timeout_ms must be an integer")
+				}
+			}
 			if command.Schema != nil {
 				props := command.Schema.JSONSchema()["properties"].(map[string]any)
 				if _, exists := props["stdin"]; !exists {
@@ -298,9 +327,46 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 					return nil, RunToolOutput{}, err
 				}
 				argv, stdin, dir = in.Args, in.Stdin, in.Dir
+				if timeoutMs == 0 {
+					timeoutMs = in.TimeoutMs
+				}
 			}
-			stdout, stderr, exit := command.Run(ctx, argv, stdin, dir)
-			return &mcpsdk.CallToolResult{IsError: exit != 0}, RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+			runCtx, cancel, timeout, valid := state.policy.timeoutContext(ctx, timeoutMs)
+			if !valid {
+				out := RunToolOutput{Stderr: "timeout_ms must be a non-negative number of milliseconds\n", ExitCode: 2}
+				return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stderr}}, StructuredContent: out}, out, nil
+			}
+			defer cancel()
+			if timeout <= 0 {
+				stdout, stderr, exit := command.Run(ctx, argv, stdin, dir)
+				return &mcpsdk.CallToolResult{IsError: exit != 0}, RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+			}
+			type runResult struct {
+				stdout, stderr string
+				exit           int
+			}
+			done := make(chan runResult, 1)
+			go func() {
+				o, e, x := command.Run(runCtx, argv, stdin, dir)
+				done <- runResult{o, e, x}
+			}()
+			select {
+			case r := <-done:
+				if timedOut(runCtx) {
+					return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr + timeoutNote(command.Name, timeout), ExitCode: TimeoutExitCode}, nil
+				}
+				return &mcpsdk.CallToolResult{IsError: r.exit != 0}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr, ExitCode: r.exit}, nil
+			case <-runCtx.Done():
+				if !timedOut(runCtx) {
+					return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{ExitCode: 1}, nil
+				}
+				select {
+				case r := <-done:
+					return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr + timeoutNote(command.Name, timeout), ExitCode: TimeoutExitCode}, nil
+				case <-time.After(500 * time.Millisecond):
+				}
+				return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stderr: timeoutNote(command.Name, timeout), ExitCode: TimeoutExitCode}, nil
+			}
 		})
 		state.names = append(state.names, command.Name)
 		state.static[command.Name] = command.Static
@@ -312,6 +378,8 @@ type scriptInput struct {
 	Script string `json:"script"`
 	Stdin  string `json:"stdin,omitempty"`
 	Dir    string `json:"dir,omitempty"`
+	// TimeoutMs bounds this call in milliseconds; 0 uses the server default.
+	TimeoutMs int64 `json:"timeout_ms,omitempty"`
 }
 
 func registerScript(srv *mcpsdk.Server, state *directState, opts Options) {
@@ -319,19 +387,58 @@ func registerScript(srv *mcpsdk.Server, state *directState, opts Options) {
 		Name: "bashy", Description: "Run literal script bytes through the bashy interpreter.",
 		InputSchema: map[string]any{
 			"type": "object", "required": []string{"script"}, "additionalProperties": false,
-			"properties": map[string]any{"script": map[string]any{"type": "string"}, "stdin": map[string]any{"type": "string"}, "dir": map[string]any{"type": "string"}},
+			"properties": map[string]any{"script": map[string]any{"type": "string"}, "stdin": map[string]any{"type": "string"}, "dir": map[string]any{"type": "string"}, "timeout_ms": map[string]any{"type": "integer", "description": "per-call timeout in milliseconds; 0 uses the server default"}},
 		},
 	}
 	doc.ApplyEffects([]string{"exec"}, []string{runtime.GOOS})
 	description, _ := sdkTool(doc) // fixed, JSON-compatible descriptor
 	state.policy.synthetic.Store("bashy", []string{"exec"})
 	mcpsdk.AddTool(srv, description, func(ctx context.Context, _ *mcpsdk.CallToolRequest, in scriptInput) (*mcpsdk.CallToolResult, RunToolOutput, error) {
-		stdout, stderr, exit, err := opts.RunScript(ctx, in.Script, in.Stdin, in.Dir)
-		result := &mcpsdk.CallToolResult{IsError: exit != 0}
-		if err != nil {
-			result.SetError(err)
+		runCtx, cancel, timeout, valid := state.policy.timeoutContext(ctx, in.TimeoutMs)
+		if !valid {
+			out := RunToolOutput{Stderr: "timeout_ms must be a non-negative number of milliseconds\n", ExitCode: 2}
+			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stderr}}, StructuredContent: out}, out, nil
 		}
-		return result, RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+		defer cancel()
+		if timeout <= 0 {
+			stdout, stderr, exit, err := opts.RunScript(ctx, in.Script, in.Stdin, in.Dir)
+			result := &mcpsdk.CallToolResult{IsError: exit != 0}
+			if err != nil {
+				result.SetError(err)
+			}
+			return result, RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+		}
+		type scriptResult struct {
+			stdout, stderr string
+			exit           int
+			err            error
+		}
+		done := make(chan scriptResult, 1)
+		go func() {
+			o, e, x, err := opts.RunScript(runCtx, in.Script, in.Stdin, in.Dir)
+			done <- scriptResult{o, e, x, err}
+		}()
+		select {
+		case r := <-done:
+			if timedOut(runCtx) {
+				return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr + timeoutNote("bashy", timeout), ExitCode: TimeoutExitCode}, nil
+			}
+			result := &mcpsdk.CallToolResult{IsError: r.exit != 0}
+			if r.err != nil {
+				result.SetError(r.err)
+			}
+			return result, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr, ExitCode: r.exit}, nil
+		case <-runCtx.Done():
+			if !timedOut(runCtx) {
+				return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{ExitCode: 1}, nil
+			}
+			select {
+			case r := <-done:
+				return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr + timeoutNote("bashy", timeout), ExitCode: TimeoutExitCode}, nil
+			case <-time.After(500 * time.Millisecond):
+			}
+			return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stderr: timeoutNote("bashy", timeout), ExitCode: TimeoutExitCode}, nil
+		}
 	})
 }
 

@@ -14,11 +14,13 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -36,6 +38,11 @@ type Options struct {
 	AllTools   bool     // Add canonical registry names supported on runtime.GOOS.
 	Registered func() []RegisteredCommand
 	RunScript  func(ctx context.Context, script, stdin, dir string) (stdout, stderr string, exit int, err error)
+	// DefaultTimeout bounds every exec call (run_tool, direct tools,
+	// registered tools and the bashy script tool) that does not carry its
+	// own timeout_ms. Zero means no default: calls run until they finish
+	// or the caller's context ends.
+	DefaultTimeout time.Duration
 }
 
 // ToolInfo describes one registered tool for list_tools. Group and Caps are
@@ -65,6 +72,11 @@ type RunToolInput struct {
 	Stdin string            `json:"stdin,omitempty" jsonschema:"standard input fed to the tool"`
 	Dir   string            `json:"dir,omitempty" jsonschema:"working directory; relative operands resolve against it"`
 	Env   map[string]string `json:"env,omitempty" jsonschema:"environment for the invocation; empty means none"`
+	// TimeoutMs bounds this call in milliseconds. Zero or omitted uses
+	// the server's default timeout (Options.DefaultTimeout); when that is
+	// also zero the call has no deadline. On expiry the call returns
+	// exit_code 124 with the output captured so far.
+	TimeoutMs int64 `json:"timeout_ms,omitempty" jsonschema:"per-call timeout in milliseconds; 0 uses the server default"`
 }
 
 // RunToolOutput is the run_tool result.
@@ -99,6 +111,9 @@ func BuildServer(name, version string, opts Options) (*mcpsdk.Server, error) {
 	policy := opts.Policy
 	if policy == nil {
 		policy = &Policy{}
+	}
+	if opts.DefaultTimeout > 0 {
+		policy.DefaultTimeout = opts.DefaultTimeout
 	}
 	srv := mcpsdk.NewServer(
 		&mcpsdk.Implementation{Name: name, Version: version},
@@ -170,29 +185,75 @@ func listToolsHandler(_ context.Context, _ *mcpsdk.CallToolRequest, _ ListToolsI
 	return nil, ListToolsOutput{Tools: infos}, nil
 }
 
+// syncBuffer is a concurrency-safe capture buffer: a tool that ignores
+// its context may still be writing when the deadline returns partial
+// output to the caller.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	return len(p), nil
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf)
+}
+
 func (p *Policy) runToolHandler(ctx context.Context, _ *mcpsdk.CallToolRequest, in RunToolInput) (*mcpsdk.CallToolResult, RunToolOutput, error) {
 	if err := p.Check(in.Name, (*Policy)(nil).commandEffects(in.Name)); err != nil {
 		res, out := p.policyDenial(in.Name, err)
 		return res, out, nil
 	}
-	var out, errb bytes.Buffer
+	runCtx, cancel, timeout, valid := p.timeoutContext(ctx, in.TimeoutMs)
+	if !valid {
+		out := RunToolOutput{Stderr: "timeout_ms must be a non-negative number of milliseconds\n", ExitCode: 2}
+		return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stderr}}, StructuredContent: out}, out, nil
+	}
+	defer cancel()
+	out, errb := &syncBuffer{}, &syncBuffer{}
 	rc := &tool.RunContext{
-		Ctx: ctx,
+		Ctx: runCtx,
 		Dir: in.Dir,
 		Env: envSlice(in.Env),
 		FS:  tool.NewLocalFS(),
 		Stdio: tool.Stdio{
 			In:  strings.NewReader(in.Stdin),
-			Out: &out,
-			Err: &errb,
+			Out: out,
+			Err: errb,
 		},
 	}
-	code := multicall.Dispatch(rc, in.Name, in.Args)
-	return nil, RunToolOutput{
-		Stdout:   out.String(),
-		Stderr:   errb.String(),
-		ExitCode: code,
-	}, nil
+	if timeout <= 0 {
+		code := multicall.Dispatch(rc, in.Name, in.Args)
+		return nil, RunToolOutput{Stdout: out.String(), Stderr: errb.String(), ExitCode: code}, nil
+	}
+	done := make(chan int, 1)
+	go func() { done <- multicall.Dispatch(rc, in.Name, in.Args) }()
+	select {
+	case code := <-done:
+		if timedOut(runCtx) {
+			return nil, RunToolOutput{Stdout: out.String(), Stderr: errb.String() + timeoutNote(in.Name, timeout), ExitCode: TimeoutExitCode}, nil
+		}
+		return nil, RunToolOutput{Stdout: out.String(), Stderr: errb.String(), ExitCode: code}, nil
+	case <-runCtx.Done():
+		if !timedOut(runCtx) {
+			return nil, RunToolOutput{Stdout: out.String(), Stderr: errb.String(), ExitCode: 1}, nil
+		}
+		// A cooperative tool returns right after its context ends, with
+		// its output complete; give it a brief grace before answering
+		// with the partial capture.
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+		return nil, RunToolOutput{Stdout: out.String(), Stderr: errb.String() + fmt.Sprintf("bashy mcp: %s timed out after %s\n", in.Name, timeout), ExitCode: TimeoutExitCode}, nil
+	}
 }
 
 func envSlice(env map[string]string) []string {

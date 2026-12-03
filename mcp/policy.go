@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -27,9 +28,19 @@ import (
 // task-bound digest-bound ask approval there and executes only after the
 // owning host settles it through ask.ApplyRemote. Unknown commands still
 // deny outright with exit 2.
+// TimeoutExitCode is the exit status an exec call reports when its
+// per-call timeout_ms (or the server default) expires: the GNU timeout(1)
+// convention. Partial stdout/stderr captured before the deadline ride
+// along in the same result.
+const TimeoutExitCode = 124
+
 type Policy struct {
 	Allow map[string]bool
 	Audit func(Record)
+	// DefaultTimeout bounds exec calls that carry no timeout_ms of their
+	// own. Zero disables the default. Set before serving (BuildServer
+	// fills it from Options.DefaultTimeout).
+	DefaultTimeout time.Duration
 	// Execute, when set, wraps every tools/call that will execute: run_tool
 	// and direct tools that passed the policy. Pure list_tools/server_info,
 	// policy denials and gated answers never reach it, so a gated call is
@@ -84,6 +95,44 @@ func (p *Policy) Check(name string, effects []string) error {
 		}
 	}
 	return nil
+}
+
+// resolveTimeout picks the effective deadline for one exec call: the
+// per-call timeout_ms when positive, otherwise the server default. A
+// negative timeout_ms is invalid. Zero effective means no deadline.
+func resolveTimeout(timeoutMs int64, def time.Duration) (time.Duration, bool) {
+	if timeoutMs < 0 {
+		return 0, false
+	}
+	if timeoutMs > 0 {
+		return time.Duration(timeoutMs) * time.Millisecond, true
+	}
+	return def, true
+}
+
+// timeoutContext derives the bounded context for one exec call.
+func (p *Policy) timeoutContext(ctx context.Context, timeoutMs int64) (context.Context, context.CancelFunc, time.Duration, bool) {
+	def := time.Duration(0)
+	if p != nil {
+		def = p.DefaultTimeout
+	}
+	d, ok := resolveTimeout(timeoutMs, def)
+	if !ok || d <= 0 {
+		return ctx, func() {}, d, ok
+	}
+	c, cancel := context.WithTimeout(ctx, d)
+	return c, cancel, d, true
+}
+
+// timedOut reports whether ctx ended because the call's own deadline
+// expired (as opposed to the caller's context being cancelled).
+func timedOut(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
+}
+
+// timeoutNote is the stderr line appended when a call hits its deadline.
+func timeoutNote(tool string, d time.Duration) string {
+	return fmt.Sprintf("bashy mcp: %s timed out after %s\n", tool, d)
 }
 
 // ParseAllow parses a comma-separated list of privileged effect grants.
