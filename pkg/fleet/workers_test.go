@@ -26,6 +26,8 @@ func TestSubscriptionWorkerYAML(t *testing.T) {
 		okSample   string
 		badSample  string
 		badExit    int
+		okExtra    []string
+		badExtra   []string
 	}{
 		{
 			name:      "claude",
@@ -38,6 +40,10 @@ func TestSubscriptionWorkerYAML(t *testing.T) {
 			okSample:   `{"loggedIn":true,"authMethod":"oauth_token","subscriptionType":"max"}`,
 			// An API-key login reports a different method and no plan.
 			badSample: `{"loggedIn":true,"authMethod":"api_key","subscriptionType":""}`,
+			// A setup-token login (CLAUDE_CODE_OAUTH_TOKEN) reports no plan
+			// field (CLI 2.1.325); it must pass. Signed out must not.
+			okExtra:  []string{`{"loggedIn":true,"authMethod":"oauth_token","apiProvider":"firstParty","loginExpiresAt":null}`},
+			badExtra: []string{`{"loggedIn":false,"authMethod":"oauth_token"}`, `{"loggedIn":true,"authMethod":"api_key"}`},
 		},
 		{
 			name:      "codex",
@@ -105,6 +111,16 @@ func TestSubscriptionWorkerYAML(t *testing.T) {
 			}
 			if !CheckAuthOutput(tool, 0, tc.okSample) {
 				t.Fatalf("ok sample rejected: %q", tc.okSample)
+			}
+			for _, extra := range tc.okExtra {
+				if !CheckAuthOutput(tool, 0, extra) {
+					t.Fatalf("ok sample rejected: %q", extra)
+				}
+			}
+			for _, extra := range tc.badExtra {
+				if CheckAuthOutput(tool, 0, extra) {
+					t.Fatalf("bad sample accepted: %q", extra)
+				}
 			}
 			if CheckAuthOutput(tool, tc.badExit, tc.badSample) {
 				t.Fatalf("bad sample accepted (exit %d): %q", tc.badExit, tc.badSample)
