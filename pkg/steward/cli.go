@@ -618,8 +618,14 @@ func (p *ptyVerifier) VerifyCapability(_ context.Context, c Capability) (Attesta
 		return Attestation{}, fmt.Errorf("the confirmation could not be read: %w", err)
 	}
 	if strings.TrimSpace(line) != fmt.Sprint(c.FromEpoch) {
+		// SAY WHAT ARRIVED. "did not match" alone left an operator who typed the
+		// right number with nothing to go on (sprint 776 real-agent test).
+		got := strings.TrimRight(line, "\r\n")
+		if len(got) > 40 {
+			got = got[:40] + "…"
+		}
 		return Attestation{Approved: false, Grade: GradeAudit, Channel: "pty",
-			Why: "the typed confirmation did not match the epoch"}, nil
+			Why: fmt.Sprintf("the typed confirmation did not match the epoch: expected %d, received %q", c.FromEpoch, got)}, nil
 	}
 	return Attestation{
 		Channel:  "pty",
