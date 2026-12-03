@@ -12,14 +12,16 @@ type fakeSwitchHook struct {
 	calls int
 	role  string
 	agent string
+	room  string
 	err   error
 }
 
 func installFakeSwitch(t *testing.T, hook *fakeSwitchHook) {
 	t.Helper()
 	old := SwitchPermanentRole
-	SwitchPermanentRole = func(_ context.Context, role, agent string) error {
+	SwitchPermanentRole = func(ctx context.Context, role, agent string) error {
 		hook.calls++
+		hook.room = SwitchReplyRoom(ctx)
 		hook.role, hook.agent = role, agent
 		return hook.err
 	}
@@ -50,6 +52,15 @@ func TestStewardSwitchOwnerCallsHookOnce(t *testing.T) {
 	}
 	if !strings.Contains(reply.Text, "new-agent") {
 		t.Fatalf("reply = %q, want it to name the new agent", reply.Text)
+	}
+	// REGRESSION (sprint 776 real-agent test): the reply said "switched" before
+	// the switch ran, and its failure was posted elsewhere. The reply must say
+	// the switch is in progress, and the hook must learn where to report.
+	if strings.Contains(reply.Text, "switched to") || !strings.Contains(reply.Text, "will be posted here") {
+		t.Fatalf("reply = %q, want an in-progress reply that promises the outcome here", reply.Text)
+	}
+	if hook.room != st.ID {
+		t.Fatalf("hook reply room = %q, want the requesting room %q", hook.room, st.ID)
 	}
 	events, err := readRoomTranscript(st.ID)
 	if err != nil {

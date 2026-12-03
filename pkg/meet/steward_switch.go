@@ -87,10 +87,34 @@ func stewardSwitchOutcome(ctx context.Context, st *State, speaker, agent string)
 	if SwitchPermanentRole == nil {
 		return "steward switch refused: switching the steward agent is not supported by this host, so nothing was switched."
 	}
-	if err := SwitchPermanentRole(ctx, stewardSwitchRole, agent); err != nil {
+	if err := SwitchPermanentRole(withSwitchReplyRoom(ctx, st.ID), stewardSwitchRole, agent); err != nil {
 		return fmt.Sprintf("steward switch to %s failed: %v", agent, err)
 	}
-	return fmt.Sprintf("steward switched to %s.", agent)
+	// The hook only STARTS the switch: the incumbent writes its handoff note
+	// first, which takes up to minutes. Saying "switched" here reported a
+	// success before it happened, and the real failure then went elsewhere
+	// (sprint 776 real-agent test). The host posts the outcome to this room.
+	return fmt.Sprintf("switching the steward to %s: the current agent is writing its handoff note first. The outcome will be posted here.", agent)
+}
+
+type switchReplyRoomKey struct{}
+
+func withSwitchReplyRoom(ctx context.Context, roomID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, switchReplyRoomKey{}, roomID)
+}
+
+// SwitchReplyRoom is the id of the room a SwitchPermanentRole request came
+// from, so the host can post the switch's outcome where the owner asked.
+// Empty when the request did not come from a room.
+func SwitchReplyRoom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(switchReplyRoomKey{}).(string)
+	return id
 }
 
 // postStewardSwitchReply appends the outcome as a reply event from @steward in

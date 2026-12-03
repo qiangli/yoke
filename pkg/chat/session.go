@@ -222,6 +222,20 @@ func (o SessionOptions) launchOptions() Options {
 // It fails loudly when the tool has no steerable launch, rather than quietly
 // starting a one-shot that will exit before the first steer arrives. A caller
 // that asked for a conversation must not be handed a monologue.
+// PreflightStart reports whether Start would refuse to launch agent with opt,
+// without launching anything: the same name resolution and the same launch
+// resolver (including the unsafe-launch guard) that Start runs first. A caller
+// that is about to stop a working agent to make room for this one (a steward
+// switch) asks here first, so a refusal costs nothing.
+func PreflightStart(agent string, opt SessionOptions) error {
+	name, err := ResolveAgent(agent, "")
+	if err != nil {
+		return err
+	}
+	_, err = resolveLaunch(name, opt.launchOptions())
+	return err
+}
+
 func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, error) {
 	// THE ACP RUNG, and the one line of Start that ACP added.
 	//
