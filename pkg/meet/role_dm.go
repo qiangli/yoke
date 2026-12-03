@@ -1,6 +1,7 @@
 package meet
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -68,10 +69,76 @@ func roleDMMemory(human, role string) (*agentmem.Store, error) {
 	return agentmem.Open("", key)
 }
 
+// stewardStartRemedy is the exact remedy a private steward chat posts when
+// the role cannot be started: the one command that starts it by hand, or the
+// service unit that keeps it running.
+const stewardStartRemedy = "Run `bashy steward start` to start the steward, or enable the steward service unit so it starts automatically."
+
+// roleHolderUnavailableError reports that a role has no holder and could not
+// be lazily started, so the caller can reply in the chat instead of failing.
+type roleHolderUnavailableError struct {
+	role  string
+	cause error
+}
+
+func (e *roleHolderUnavailableError) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("meet: no agent currently holds the %s role (%v). %s", e.role, e.cause, stewardStartRemedy)
+	}
+	return fmt.Sprintf("meet: no agent currently holds the %s role. %s", e.role, stewardStartRemedy)
+}
+
+func (e *roleHolderUnavailableError) Unwrap() error { return e.cause }
+
+// roleNoHolderReply is the in-chat reply for an unavailable role holder.
+func roleNoHolderReply(role string, cause error) string {
+	return (&roleHolderUnavailableError{role: role, cause: cause}).Error()
+}
+
 func roleDMTurnTarget(role string) (string, error) {
 	holder, ok := bus.RoleHolderFor(role)
 	if !ok {
 		return "", fmt.Errorf("meet: no agent currently holds the %s role", role)
+	}
+	return canonAgent(strings.TrimSpace(holder)), nil
+}
+
+// lazyStartRoleHolder applies the shared permanent room's lazy-start policy
+// to a role-keyed private chat: resolve the configured permanent room for
+// the role, then let ensurePermanentRoleStarted invoke the host hook and
+// verify the new holder.
+func lazyStartRoleHolder(ctx context.Context, role string) (string, error) {
+	config, ok, err := configuredPermanentRoom(role)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("meet: no permanent room is configured for @%s", role)
+	}
+	shared, err := EnsurePermanentRoom(config.Name, CreateOptions{
+		Topic: config.Topic, Agenda: config.Agenda, Out: OutStore,
+		Secretary: config.Secretary, SecretaryBand: config.SecretaryBand, Board: config.Board,
+	})
+	if err != nil {
+		return "", err
+	}
+	return ensurePermanentRoleStarted(ctx, shared, strings.ToLower(strings.TrimSpace(role)))
+}
+
+// ensureRoleDMTarget resolves the current holder of a role, lazily starting
+// it through the host hook when nobody holds it yet.
+func ensureRoleDMTarget(ctx context.Context, role string) (string, error) {
+	if holder, err := roleDMTurnTarget(role); err == nil {
+		return holder, nil
+	}
+	holder, err := lazyStartRoleHolder(ctx, role)
+	if err != nil {
+		// A host hook may claim the seat on the board without recording it
+		// in the shared room; the board holder is delivery enough.
+		if boardHolder, berr := roleDMTurnTarget(role); berr == nil {
+			return boardHolder, nil
+		}
+		return "", &roleHolderUnavailableError{role: role, cause: err}
 	}
 	return canonAgent(strings.TrimSpace(holder)), nil
 }
