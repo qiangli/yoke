@@ -69,6 +69,7 @@ func OutpostAgentFiles() []string {
 // top-level (tunnel) pairing, the canonical cloudbox identity and the
 // satellite attachments.
 type outpostAgent struct {
+	OAuth2Email string                    `json:"oauth2_email"`
 	ServerAddr  string                    `json:"server_addr"`
 	PortalURL   string                    `json:"portal_url"`
 	AccessToken string                    `json:"access_token"`
@@ -96,6 +97,15 @@ func pairingRecord() (outpostAgent, bool) {
 		}
 	}
 	return outpostAgent{}, false
+}
+
+// PairedOwnerEmail returns the owner recorded by the host's pairing.
+func PairedOwnerEmail() string {
+	a, _ := pairingRecord()
+	if a.Cloudbox != nil {
+		return strings.TrimSpace(a.Cloudbox.OwnerEmail)
+	}
+	return strings.TrimSpace(a.OAuth2Email)
 }
 
 // PortalBase is the cloudbox portal this host is paired with (agent.json

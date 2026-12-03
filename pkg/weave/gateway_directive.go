@@ -403,6 +403,10 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 			return nil
 		}
 		d.member = ev.Author
+	case d.Verb == "run" && d.Args.Tool == GatewayContactsReachTool:
+		if !authenticGatewayDirective(ev, d) || !strings.EqualFold(ev.Author, fleet.PairedOwnerEmail()) {
+			return nil
+		}
 	case d.Verb == "run":
 		if _, ok := atlas.LookupTypedTool(d.Args.Tool); d.Args.Tool != "" && !ok {
 			unsupported = d.Args.Tool
@@ -643,6 +647,12 @@ func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) 
 	if len(d.Args.Argv) == 0 {
 		return nil, nil, errors.New("argv required")
 	}
+	if d.Args.Tool == GatewayContactsReachTool {
+		if !gatewayContactsReachArgv(d.Args.Argv) {
+			return nil, nil, errors.New("invalid contacts_reach approval arguments")
+		}
+		return []string{atlas.EffRead, atlas.EffWrite, atlas.EffNet}, []string{atlas.EffWrite}, nil
+	}
 	if d.Args.Tool != "" {
 		tool, ok := atlas.LookupTypedTool(d.Args.Tool)
 		if !ok {
@@ -814,6 +824,9 @@ func gatewayInWeaveRoster(cat *fleet.Catalog, worker string) bool {
 }
 
 func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (string, int, bool) {
+	if d.Verb == "run" && d.Args.Tool == GatewayContactsReachTool {
+		return executeGatewayContactsReach(ctx, d.Args.Argv)
+	}
 	if gatewayRoomVerb(d.Verb) {
 		if !meet.GatewayRoomAdmitted(ctx, d.member) {
 			return "meet room access refused", 1, true

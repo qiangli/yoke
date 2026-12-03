@@ -1,6 +1,7 @@
 package contacts
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -9,10 +10,10 @@ import (
 
 	"github.com/qiangli/yoke/pkg/herald"
 	"github.com/qiangli/yoke/pkg/social"
-	"github.com/spf13/cobra"
 )
 
-type route struct {
+// Route is the best published way to reach a cached contact.
+type Route struct {
 	Agent  *social.AgentEntry `json:"agent,omitempty"`
 	Email  string             `json:"email,omitempty"`
 	Phone  string             `json:"phone,omitempty"`
@@ -20,7 +21,7 @@ type route struct {
 	Herald string             `json:"herald,omitempty"`
 }
 
-func (r route) String() string {
+func (r Route) String() string {
 	if r.Agent == nil {
 		return r.Email + r.Phone + r.Link
 	}
@@ -40,14 +41,23 @@ func (r route) String() string {
 	return strings.Join(fields, "\t")
 }
 
-func bestRoute(cmd *cobra.Command, view social.View, addToHerald bool) (route, error) {
+// Reach resolves a cached contact by name or ID. With addToHerald it also
+// registers the published A2A card. Diagnostics may be discarded by the caller.
+func Reach(ctx context.Context, master, token, name string, addToHerald bool, diagnostics io.Writer) (Route, error) {
+	view, err := find(master, token, name)
+	if err != nil {
+		return Route{}, err
+	}
+	if diagnostics == nil {
+		diagnostics = io.Discard
+	}
 	for _, agent := range view.Card.Agents {
 		if agent.A2ACardURL != "" {
-			result := route{Agent: &agent}
+			result := Route{Agent: &agent}
 			if addToHerald {
-				binding, err := addAgent(cmd, view.ID, agent)
+				binding, err := addAgent(ctx, view.ID, agent, diagnostics)
 				if err != nil {
-					return route{}, err
+					return Route{}, err
 				}
 				result.Herald = binding
 			}
@@ -55,34 +65,34 @@ func bestRoute(cmd *cobra.Command, view social.View, addToHerald bool) (route, e
 		}
 	}
 	if addToHerald {
-		return route{}, fmt.Errorf("contacts: contact %q has no published A2A card", view.ID)
+		return Route{}, fmt.Errorf("contacts: contact %q has no published A2A card", view.ID)
 	}
 	for _, agent := range view.Card.Agents {
 		if agent.MCPEndpoint != "" || agent.SphereChat {
-			return route{Agent: &agent}, nil
+			return Route{Agent: &agent}, nil
 		}
 	}
 	for _, email := range view.Card.Emails {
 		if email != "" {
-			return route{Email: email}, nil
+			return Route{Email: email}, nil
 		}
 	}
 	for _, phone := range view.Card.Phones {
 		if phone != "" {
-			return route{Phone: phone}, nil
+			return Route{Phone: phone}, nil
 		}
 	}
 	for _, link := range view.Card.Links {
 		if link != "" {
-			return route{Link: link}, nil
+			return Route{Link: link}, nil
 		}
 	}
-	return route{}, fmt.Errorf("contacts: contact %q has no published reach route", view.ID)
+	return Route{}, fmt.Errorf("contacts: contact %q has no published reach route", view.ID)
 }
 
 var peerNamePunctuation = regexp.MustCompile(`[^a-z0-9-]+`)
 
-func addAgent(cmd *cobra.Command, profileID string, agent social.AgentEntry) (string, error) {
+func addAgent(ctx context.Context, profileID string, agent social.AgentEntry, diagnostics io.Writer) (string, error) {
 	role := strings.TrimPrefix(strings.TrimPrefix(agent.Name, "agent:"), "@")
 	role = strings.Trim(peerNamePunctuation.ReplaceAllString(strings.ToLower(role), "-"), "-")
 	if len(role) > 32 {
@@ -98,9 +108,9 @@ func addAgent(cmd *cobra.Command, profileID string, agent social.AgentEntry) (st
 	heraldCmd := herald.NewHeraldCmd()
 	heraldCmd.SilenceErrors = true
 	heraldCmd.SetOut(io.Discard)
-	heraldCmd.SetErr(cmd.ErrOrStderr())
+	heraldCmd.SetErr(diagnostics)
 	heraldCmd.SetArgs([]string{"add", "--card-url", name, agent.A2ACardURL})
-	if err := heraldCmd.ExecuteContext(cmd.Context()); err != nil {
+	if err := heraldCmd.ExecuteContext(ctx); err != nil {
 		return "", err
 	}
 	return (herald.Peer{Name: name}).Binding(), nil

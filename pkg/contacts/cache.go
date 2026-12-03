@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/boundary"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
@@ -130,4 +132,40 @@ func (b contactBook) find(name string) (social.View, error) {
 		return social.View{}, fmt.Errorf("contacts: %q is not in the contact book", name)
 	}
 	return match, nil
+}
+
+func connection(master, token string) (cache, *boundary.Client, *social.Client, error) {
+	member, memberErr := fleet.NewMemberClient(master, token)
+	if memberErr == nil {
+		cache, err := newCache(member.BaseURL, member.Token)
+		return cache, member, &social.Client{BaseURL: member.BaseURL, HTTP: member.HTTP}, err
+	}
+	base, _ := fleet.ResolveMaster(master, token)
+	cache, err := newCache(base, "")
+	return cache, nil, &social.Client{BaseURL: base}, err
+}
+
+func load(master, token string) (contactBook, error) {
+	cache, _, _, err := connection(master, token)
+	if err != nil {
+		return contactBook{}, err
+	}
+	return cache.load()
+}
+
+func find(master, token, name string) (social.View, error) {
+	book, err := load(master, token)
+	if err != nil {
+		return social.View{}, err
+	}
+	return book.find(name)
+}
+
+// List returns the current viewer's cached cards without refreshing them.
+func List(master, token string) ([]social.View, error) {
+	book, err := load(master, token)
+	if err != nil {
+		return nil, err
+	}
+	return book.views(), nil
 }

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/boundary"
-	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/spf13/cobra"
 )
@@ -22,35 +20,11 @@ func NewContactsCmd() *cobra.Command {
 	root.PersistentFlags().StringVar(&master, "master", "", "profile API base URL")
 	root.PersistentFlags().StringVar(&token, "token", "", "owner credential")
 	root.PersistentFlags().BoolVar(&asJSON, "json", false, "machine-readable output")
-	connection := func() (cache, *boundary.Client, *social.Client, error) {
-		member, memberErr := fleet.NewMemberClient(master, token)
-		if memberErr == nil {
-			cache, err := newCache(member.BaseURL, member.Token)
-			return cache, member, &social.Client{BaseURL: member.BaseURL, HTTP: member.HTTP}, err
-		}
-		base, _ := fleet.ResolveMaster(master, token)
-		cache, err := newCache(base, "")
-		return cache, nil, &social.Client{BaseURL: base}, err
-	}
-	load := func() (contactBook, error) {
-		cache, _, _, err := connection()
-		if err != nil {
-			return contactBook{}, err
-		}
-		return cache.load()
-	}
-	find := func(name string) (social.View, error) {
-		book, err := load()
-		if err != nil {
-			return social.View{}, err
-		}
-		return book.find(name)
-	}
 
 	root.AddCommand(&cobra.Command{
 		Use: "list", Short: "List cached contacts", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			book, err := load()
+			book, err := load(master, token)
 			if err != nil {
 				return err
 			}
@@ -59,7 +33,7 @@ func NewContactsCmd() *cobra.Command {
 	}, &cobra.Command{
 		Use: "show NAME", Short: "Show a contact by name or profile ID", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			view, err := find(args[0])
+			view, err := find(master, token, args[0])
 			if err != nil {
 				return err
 			}
@@ -68,7 +42,7 @@ func NewContactsCmd() *cobra.Command {
 	}, &cobra.Command{
 		Use: "sync", Short: "Refresh cards from active memberships and public follows", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cache, member, public, err := connection()
+			cache, member, public, err := connection(master, token)
 			if err != nil {
 				return err
 			}
@@ -87,7 +61,7 @@ func NewContactsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cache, _, public, err := connection()
+			cache, _, public, err := connection(master, token)
 			if err != nil {
 				return err
 			}
@@ -123,7 +97,7 @@ func NewContactsCmd() *cobra.Command {
 			if format != "vcard" && format != "json" {
 				return fmt.Errorf("contacts: unknown export format %q (vcard or json)", format)
 			}
-			book, err := load()
+			book, err := load(master, token)
 			if err != nil {
 				return err
 			}
@@ -143,11 +117,7 @@ func NewContactsCmd() *cobra.Command {
 	reach := &cobra.Command{
 		Use: "reach NAME", Short: "Show the best published route to a contact", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			view, err := find(args[0])
-			if err != nil {
-				return err
-			}
-			route, err := bestRoute(cmd, view, addToHerald)
+			route, err := Reach(cmd.Context(), master, token, args[0], addToHerald, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
