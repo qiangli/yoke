@@ -18,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	shapestate "github.com/qiangli/yoke/pkg/shape/state"
@@ -895,9 +896,16 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 	cmd.Dir = workdir
 	if d.Verb == "delegate" {
 		cmd.Env = chat.DelegateWorkerEnv(delegateTool, append(os.Environ(), launchEnv...))
-	} else if client := shapestate.CleanClient(d.Args.Client); client != "" {
-		// The shape decision log reads this, so the ledger names the client.
-		cmd.Env = append(os.Environ(), shapestate.ClientEnv+"="+client)
+	} else {
+		cmd.Env = os.Environ()
+		// Apply the same contact policy when a gateway run uses a CLI route.
+		switch argv[1] {
+		case "contacts", "sphere", "peer", "herald":
+			cmd.Env = append(cmd.Env, "BASHY_AGENT="+book.GatewayAgent)
+		}
+		if client := shapestate.CleanClient(d.Args.Client); client != "" {
+			cmd.Env = append(cmd.Env, shapestate.ClientEnv+"="+client)
+		}
 	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {

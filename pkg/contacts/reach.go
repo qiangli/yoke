@@ -2,23 +2,24 @@ package contacts
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/herald"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
 // Route is the best published way to reach a cached contact.
 type Route struct {
-	Agent  *social.AgentEntry `json:"agent,omitempty"`
-	Email  string             `json:"email,omitempty"`
-	Phone  string             `json:"phone,omitempty"`
-	Link   string             `json:"link,omitempty"`
-	Herald string             `json:"herald,omitempty"`
+	Agent    *social.AgentEntry `json:"agent,omitempty"`
+	Email    string             `json:"email,omitempty"`
+	Phone    string             `json:"phone,omitempty"`
+	Link     string             `json:"link,omitempty"`
+	SphereTo string             `json:"sphere_to,omitempty"`
+	Contact  string             `json:"contact,omitempty"`
+	Herald   string             `json:"herald,omitempty"`
 }
 
 func (r Route) String() string {
@@ -32,8 +33,8 @@ func (r Route) String() string {
 	if r.Agent.MCPEndpoint != "" {
 		fields = append(fields, r.Agent.MCPEndpoint)
 	}
-	if r.Agent.SphereChat {
-		fields = append(fields, "sphere chat")
+	if r.SphereTo != "" {
+		fields = append(fields, "bashy sphere chat send --to "+r.SphereTo+" -- "+r.Contact+" TEXT")
 	}
 	if r.Herald != "" {
 		fields = append(fields, r.Herald)
@@ -44,7 +45,11 @@ func (r Route) String() string {
 // Reach resolves a cached contact by name or ID. With addToHerald it also
 // registers the published A2A card. Diagnostics may be discarded by the caller.
 func Reach(ctx context.Context, master, token, name string, addToHerald bool, diagnostics io.Writer) (Route, error) {
-	view, err := find(master, token, name)
+	cached, err := book.Load(master, token)
+	if err != nil {
+		return Route{}, err
+	}
+	view, err := cached.Find(name)
 	if err != nil {
 		return Route{}, err
 	}
@@ -52,9 +57,13 @@ func Reach(ctx context.Context, master, token, name string, addToHerald bool, di
 		diagnostics = io.Discard
 	}
 	for _, agent := range view.Card.Agents {
-		if agent.A2ACardURL != "" {
-			result := Route{Agent: &agent}
+		if social.ValidAgentRole(agent.Name) && agent.A2ACardURL != "" {
+			result := agentRoute(view.ID, agent)
 			if addToHerald {
+				route := "herald:" + book.HeraldPeerName(view.ID, agent.Name)
+				if err := book.Authorize(book.Agent(ctx), book.Reach, cached.Target(view.ID), route); err != nil {
+					return Route{}, err
+				}
 				binding, err := addAgent(ctx, view.ID, agent, diagnostics)
 				if err != nil {
 					return Route{}, err
@@ -65,11 +74,14 @@ func Reach(ctx context.Context, master, token, name string, addToHerald bool, di
 		}
 	}
 	if addToHerald {
+		if err := book.Authorize(book.Agent(ctx), book.Reach, cached.Target(view.ID), "herald"); err != nil {
+			return Route{}, err
+		}
 		return Route{}, fmt.Errorf("contacts: contact %q has no published A2A card", view.ID)
 	}
 	for _, agent := range view.Card.Agents {
-		if agent.MCPEndpoint != "" || agent.SphereChat {
-			return Route{Agent: &agent}, nil
+		if social.ValidAgentRole(agent.Name) && (agent.MCPEndpoint != "" || agent.SphereChat) {
+			return agentRoute(view.ID, agent), nil
 		}
 	}
 	for _, email := range view.Card.Emails {
@@ -90,18 +102,19 @@ func Reach(ctx context.Context, master, token, name string, addToHerald bool, di
 	return Route{}, fmt.Errorf("contacts: contact %q has no published reach route", view.ID)
 }
 
-var peerNamePunctuation = regexp.MustCompile(`[^a-z0-9-]+`)
+func agentRoute(id string, agent social.AgentEntry) Route {
+	route := Route{Agent: &agent}
+	if agent.SphereChat {
+		route.SphereTo = "steward"
+		route.Contact = id
+	}
+	return route
+}
 
 func addAgent(ctx context.Context, profileID string, agent social.AgentEntry, diagnostics io.Writer) (string, error) {
-	role := strings.TrimPrefix(strings.TrimPrefix(agent.Name, "agent:"), "@")
-	role = strings.Trim(peerNamePunctuation.ReplaceAllString(strings.ToLower(role), "-"), "-")
-	if len(role) > 32 {
-		role = role[:32]
-	}
-	key := sha256.Sum256([]byte(profileID + "\x00" + agent.Name))
-	name := fmt.Sprintf("contact-%s-%x", role, key[:8])
-	book := herald.NewBook("")
-	if existing, err := book.Get(name); err == nil && existing.AgentCardURL == agent.A2ACardURL {
+	name := book.HeraldPeerName(profileID, agent.Name)
+	peers := herald.NewBook("")
+	if existing, err := peers.Get(name); err == nil && existing.AgentCardURL == agent.A2ACardURL {
 		return existing.Binding(), nil
 	}
 

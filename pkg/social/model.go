@@ -39,6 +39,13 @@ type AgentEntry struct {
 	SphereChat  bool   `json:"sphere_chat,omitempty"`
 }
 
+// ValidAgentRole accepts the stable addresses published by contact hosts.
+func ValidAgentRole(address string) bool {
+	name, named := strings.CutPrefix(address, "agent:")
+	return address == "@steward" || (named && name != "" && strings.TrimSpace(name) == name &&
+		!strings.ContainsAny(name, ":\r\n\x00"))
+}
+
 // Card is one complete audience card.
 type Card struct {
 	DisplayName string       `json:"display_name,omitempty"`
@@ -112,6 +119,9 @@ func ValidateCard(c Card) error {
 	for _, a := range c.Agents {
 		if a.Name == "" || len(a.Name) > MaxAgentName {
 			return fmt.Errorf("agent name required (max %d chars)", MaxAgentName)
+		}
+		if !ValidAgentRole(a.Name) {
+			return fmt.Errorf("agent %q: expected @steward or agent:<name>", a.Name)
 		}
 		if len(a.A2ACardURL) > MaxURLLen || len(a.MCPEndpoint) > MaxURLLen {
 			return fmt.Errorf("agent %q: URL too long (max %d)", a.Name, MaxURLLen)

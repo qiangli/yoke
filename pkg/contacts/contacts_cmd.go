@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/spf13/cobra"
 )
@@ -24,11 +25,11 @@ func NewContactsCmd() *cobra.Command {
 	root.AddCommand(&cobra.Command{
 		Use: "list", Short: "List cached contacts", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			book, err := load(master, token)
+			cached, err := book.Load(master, token)
 			if err != nil {
 				return err
 			}
-			return printList(cmd, book, asJSON)
+			return printList(cmd, cached, asJSON)
 		},
 	}, &cobra.Command{
 		Use: "show NAME", Short: "Show a contact by name or profile ID", Args: cobra.ExactArgs(1),
@@ -42,17 +43,17 @@ func NewContactsCmd() *cobra.Command {
 	}, &cobra.Command{
 		Use: "sync", Short: "Refresh cards from active memberships and public follows", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cache, member, public, err := connection(master, token)
+			store, member, public, err := book.Connection(master, token)
 			if err != nil {
 				return err
 			}
-			book, err := cache.update(func(book *contactBook) error {
+			cached, err := store.Update(func(book *book.Book) error {
 				return refresh(cmd.Context(), book, member, public)
 			})
 			if err != nil {
 				return err
 			}
-			return printList(cmd, book, asJSON)
+			return printList(cmd, cached, asJSON)
 		},
 	}, &cobra.Command{
 		Use: "add ID|URL", Short: "Follow a public profile", Args: cobra.ExactArgs(1),
@@ -61,12 +62,12 @@ func NewContactsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cache, _, public, err := connection(master, token)
+			store, _, public, err := book.Connection(master, token)
 			if err != nil {
 				return err
 			}
 			var view social.View
-			_, err = cache.update(func(book *contactBook) error {
+			_, err = store.Update(func(book *book.Book) error {
 				selected, err := getProfile(cmd.Context(), public, id)
 				if social.IsNotFound(err) {
 					return errors.New("contacts: profile not visible")
@@ -97,14 +98,14 @@ func NewContactsCmd() *cobra.Command {
 			if format != "vcard" && format != "json" {
 				return fmt.Errorf("contacts: unknown export format %q (vcard or json)", format)
 			}
-			book, err := load(master, token)
+			cached, err := book.Load(master, token)
 			if err != nil {
 				return err
 			}
 			if format == "json" {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(book.views())
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(cached.Views())
 			}
-			for _, view := range book.views() {
+			for _, view := range cached.Views() {
 				if _, err := fmt.Fprint(cmd.OutOrStdout(), social.RenderVCard(view)); err != nil {
 					return err
 				}
@@ -129,7 +130,7 @@ func NewContactsCmd() *cobra.Command {
 		},
 	}
 	reach.Flags().BoolVar(&addToHerald, "herald", false, "add the first published A2A route to herald")
-	root.AddCommand(export, reach)
+	root.AddCommand(export, reach, scopeCommand(&asJSON), logCommand(&asJSON))
 	return root
 }
 
@@ -141,11 +142,11 @@ func printView(cmd *cobra.Command, view social.View, asJSON bool) error {
 	return err
 }
 
-func printList(cmd *cobra.Command, book contactBook, asJSON bool) error {
+func printList(cmd *cobra.Command, cached book.Book, asJSON bool) error {
 	if asJSON {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(book.views())
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(cached.Views())
 	}
-	for _, view := range book.views() {
+	for _, view := range cached.Views() {
 		name := strings.Join(strings.Fields(view.Card.DisplayName), " ")
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", view.ID, name); err != nil {
 			return err

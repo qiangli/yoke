@@ -6,12 +6,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // fakePeer serves an A2A agent card advertising cardVersion over JSON-RPC, and
@@ -439,5 +444,74 @@ func TestCLIAddListRemove(t *testing.T) {
 	// An unknown peer must be a clear error, not a crash.
 	if code := Run(ctx, []string{"send", "nobody", "do a thing", "--fleet-root", root}); code == 0 {
 		t.Error("sending to an unknown peer should exit non-zero")
+	}
+}
+
+func TestContactHeraldSendScopeAndRoleSwitch(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_AGENT", "reviewer")
+	first, firstSends := fakePeer(t, ProtocolVersion)
+	second, secondSends := fakePeer(t, ProtocolVersion)
+	var cardReads atomic.Int32
+	card := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		base := first
+		if cardReads.Add(1) > 1 {
+			base = second
+		}
+		_ = json.NewEncoder(w).Encode(a2a.AgentCard{
+			Name: "research", SupportedInterfaces: []*a2a.AgentInterface{{
+				URL: base + "/a2a", ProtocolBinding: a2a.TransportProtocolJSONRPC,
+				ProtocolVersion: a2a.ProtocolVersion(ProtocolVersion),
+			}},
+		})
+	}))
+	defer card.Close()
+	resolver := agentcard.DefaultResolver
+	agentcard.DefaultResolver = agentcard.NewResolver(card.Client())
+	t.Cleanup(func() { agentcard.DefaultResolver = resolver })
+
+	const id, address = "p-research", "agent:research"
+	peer := Peer{Name: book.HeraldPeerName(id, address), URL: card.URL, AgentCardURL: card.URL + "/research"}
+	store, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(cached *book.Book) error {
+		cached.Cards[id] = social.View{ID: id, Card: social.Card{Agents: []social.AgentEntry{{
+			Name: address, A2ACardURL: peer.AgentCardURL,
+		}}}}
+		cached.Circles = map[string]string{id: "team"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	var options SendOptions
+	if _, err := exec.LookPath("sh"); err == nil {
+		options.Gate = "exit 0"
+	}
+	if _, err := Send(ctx, peer, "request", options); err == nil {
+		t.Fatal("contact send went through without a scope")
+	}
+	if cardReads.Load() != 0 {
+		t.Fatal("refused send fetched the role card")
+	}
+	if err := book.SetRule(book.Rule{Agent: "reviewer", Action: book.HeraldSend, Target: "circle:team", Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err := Send(ctx, peer, "request", options)
+		if err != nil || (options.Gate != "" && (!res.Gate.Ran || !res.Gate.Passed)) {
+			t.Fatalf("gated send %d: %+v, %v", i, res, err)
+		}
+	}
+	if len(firstSends()) != 1 || len(secondSends()) != 1 {
+		t.Fatal("the stable role card did not route to both successive holders")
+	}
+	peer.AgentCardURL += "/old"
+	if _, err := Send(ctx, peer, "request", SendOptions{}); err == nil || cardReads.Load() != 2 {
+		t.Fatalf("stale contact registration fetched the card: %v", err)
 	}
 }

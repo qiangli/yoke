@@ -240,7 +240,7 @@ Without --gate, completed peer work exits 0 and is clearly reported as
 UNVERIFIED.`),
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			p, err := bookFor(cmd).Get(args[0])
+			p, err := bookFor(cmd).Get(strings.TrimPrefix(args[0], ToolName+":"))
 			if err != nil {
 				return err
 			}

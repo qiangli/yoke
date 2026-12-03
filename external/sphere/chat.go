@@ -1,13 +1,15 @@
 package sphere
 
 import (
+	"context"
+
 	"github.com/qiangli/yoke/external/meshagent"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/spf13/cobra"
 )
 
 func runChat(parent *cobra.Command, args []string) error {
-	cmd := newChatCommand(contacts.ChatAddress, func(cmd *cobra.Command, args ...string) error {
+	cmd := newChatCommand(contacts.ChatAddress, contacts.AuthorizeChat, func(cmd *cobra.Command, args ...string) error {
 		return meshagent.Exec(cmd.Context(), args...)
 	})
 	cmd.SetArgs(args)
@@ -16,7 +18,7 @@ func runChat(parent *cobra.Command, args []string) error {
 	return cmd.ExecuteContext(parent.Context())
 }
 
-func newChatCommand(resolve func(string) (string, error), exec func(*cobra.Command, ...string) error) *cobra.Command {
+func newChatCommand(resolve func(string) (string, error), authorize func(context.Context, string, string) error, exec func(*cobra.Command, ...string) error) *cobra.Command {
 	root := &cobra.Command{Use: "chat", Short: "Send and read direct messages", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	var role, since string
@@ -24,6 +26,9 @@ func newChatCommand(resolve func(string) (string, error), exec func(*cobra.Comma
 	send := &cobra.Command{Use: "send CONTACT TEXT", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		address, err := resolve(args[0])
 		if err != nil {
+			return err
+		}
+		if err := authorize(cmd.Context(), address, role); err != nil {
 			return err
 		}
 		return exec(cmd, "chat", "send", "--to="+role, "--", address, args[1])

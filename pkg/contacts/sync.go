@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/boundary"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
@@ -43,26 +44,27 @@ func getProfile(ctx context.Context, client *social.Client, id string) (social.V
 	return view, err
 }
 
-func memberEmails(ctx context.Context, client *boundary.Client) ([]string, error) {
+func memberEmails(ctx context.Context, client *boundary.Client) ([]string, map[string]string, error) {
 	members, stale, err := client.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if stale {
-		return nil, errors.New("contacts: membership list is offline")
+		return nil, nil, errors.New("contacts: membership list is offline")
 	}
 	raw, err := client.Do(ctx, http.MethodGet, "/api/v1/members/of", nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var env struct {
 		Of []boundary.MemberOf `json:"of"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	var emails []string
+	circles := make(map[string]string)
 	appendActive := func(email, status string) {
 		if email = strings.ToLower(strings.TrimSpace(email)); status == "active" && email != "" {
 			emails = append(emails, email)
@@ -70,19 +72,23 @@ func memberEmails(ctx context.Context, client *boundary.Client) ([]string, error
 	}
 	for _, row := range members {
 		appendActive(row.Email, row.Status)
+		if row.Status == "active" && row.Circle != "" {
+			circles[strings.ToLower(strings.TrimSpace(row.Email))] = row.Circle
+		}
 	}
 	for _, row := range env.Of {
 		appendActive(row.OwnerEmail, row.Status)
 	}
 	slices.Sort(emails)
-	return slices.Compact(emails), nil
+	return slices.Compact(emails), circles, nil
 }
 
-func refresh(ctx context.Context, book *contactBook, member *boundary.Client, public *social.Client) error {
+func refresh(ctx context.Context, book *book.Book, member *boundary.Client, public *social.Client) error {
 	fresh := make(map[string]social.View)
 	addresses := make(map[string]string)
+	circles := make(map[string]string)
 	if member != nil {
-		if err := refreshMembers(ctx, member, fresh, addresses); err != nil {
+		if err := refreshMembers(ctx, member, fresh, addresses, circles); err != nil {
 			return err
 		}
 	}
@@ -101,12 +107,13 @@ func refresh(ctx context.Context, book *contactBook, member *boundary.Client, pu
 	}
 	book.Cards = fresh
 	book.Members = addresses
+	book.Circles = circles
 	return nil
 }
 
-func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[string]social.View, addresses map[string]string) error {
+func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[string]social.View, addresses, circles map[string]string) error {
 	client := &social.Client{BaseURL: member.BaseURL, Token: member.Token, HTTP: member.HTTP}
-	emails, err := memberEmails(ctx, member)
+	emails, localCircles, err := memberEmails(ctx, member)
 	if err != nil {
 		return err
 	}
@@ -123,6 +130,9 @@ func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[stri
 		}
 		fresh[view.ID] = view
 		addresses[view.ID] = email
+		if circle := localCircles[email]; circle != "" {
+			circles[view.ID] = circle
+		}
 	}
 	return nil
 }

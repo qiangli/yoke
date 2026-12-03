@@ -3,13 +3,21 @@ package weave
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/herald"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 func TestGatewayContactsReachApproval(t *testing.T) {
@@ -115,5 +123,51 @@ func TestGatewayContactsReachRejectsUnboundArguments(t *testing.T) {
 		if _, _, err := gatewayRunEffects(d); err == nil {
 			t.Errorf("accepted invalid arguments %q", argv)
 		}
+	}
+}
+
+func TestGatewayContactsReachChecksScopeAfterApproval(t *testing.T) {
+	isolateGateway(t)
+	t.Setenv("BASHY_AGENT", "conductor")
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"name":"Steward"}`)
+	}))
+	defer server.Close()
+	oldResolver := agentcard.DefaultResolver
+	agentcard.DefaultResolver = agentcard.NewResolver(server.Client())
+	t.Cleanup(func() { agentcard.DefaultResolver = oldResolver })
+	cardURL := server.URL + "/roles/steward"
+	const id = "p-contact"
+	store, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Update(func(cached *book.Book) error {
+		cached.Cards[id] = social.View{ID: id, Card: social.Card{Agents: []social.AgentEntry{{
+			Name: "@steward", A2ACardURL: cardURL,
+		}}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	argv := []string{"contacts", "reach", "--json", "--herald", "--", id}
+	peer := book.HeraldPeerName(id, "@steward")
+	out, code, _ := executeGatewayContactsReach(context.Background(), argv)
+	if code == 0 || !strings.Contains(out, "'mcp' reach 'p-contact'") {
+		t.Fatalf("unscoped gateway reach: %d, %s", code, out)
+	}
+	if _, err := herald.NewBook("").Get(peer); err == nil {
+		t.Fatal("refused gateway invocation wrote the address book")
+	}
+	if err := book.SetRule(book.Rule{Agent: book.GatewayAgent, Action: book.Reach, Target: id, Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if out, code, _ := executeGatewayContactsReach(context.Background(), argv); code != 0 || !strings.Contains(out, peer) {
+		t.Fatalf("scoped gateway reach: %d, %s", code, out)
 	}
 }

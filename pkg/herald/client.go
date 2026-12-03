@@ -11,6 +11,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2aclient"
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 )
 
 // Card is what a peer says about itself.
@@ -153,6 +154,9 @@ type SendOptions struct {
 func Send(ctx context.Context, p Peer, prompt string, opts SendOptions) (Result, error) {
 	start := time.Now()
 	res := Result{SchemaVersion: SchemaVersion, Peer: p.Name}
+	if err := book.AuthorizeHerald(ctx, p.Name, p.AgentCardURL); err != nil {
+		return res, err
+	}
 
 	raw, err := resolvePeerCard(ctx, p)
 	if err != nil {

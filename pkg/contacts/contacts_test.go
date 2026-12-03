@@ -2,21 +2,26 @@ package contacts_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
 	"github.com/qiangli/yoke/pkg/contacts"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
 	"github.com/qiangli/yoke/pkg/herald"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/spf13/cobra"
 )
@@ -33,6 +38,8 @@ func run(base, token string, cmd *cobra.Command, args ...string) (string, error)
 func TestContactBook(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_AGENT", "")
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
 	t.Setenv("BASHY_FLEET_TOKEN", "")
 	t.Setenv("BASHY_API_KEY", "")
@@ -64,7 +71,7 @@ func TestContactBook(t *testing.T) {
 
 	f.SeedProfile(address("alice"), social.Profile{ID: "p-alice", Visibility: "public", Cards: map[string]social.Card{
 		"public": {DisplayName: "Alice Public", Emails: []string{address("public")}},
-		"team":   {DisplayName: "Alice Team", Agents: []social.AgentEntry{{Name: "@steward", A2ACardURL: cardURL}}},
+		"team":   {DisplayName: "Alice Team", Agents: []social.AgentEntry{{Name: "@steward", A2ACardURL: cardURL, SphereChat: true}}},
 		"family": {DisplayName: "Alice Family", Phones: []string{"555-0100"}},
 	}})
 	f.SeedProfile(address("pending"), social.Profile{ID: "p-pending", Visibility: "public", Cards: map[string]social.Card{
@@ -79,7 +86,7 @@ func TestContactBook(t *testing.T) {
 	if err := json.Unmarshal([]byte(member(alice, "invite", address("bob"), "--circle", "team", "--json")), &invite); err != nil {
 		t.Fatal(err)
 	}
-	member(bob, "accept", invite.Invitation.ID)
+	member(bob, "accept", invite.Invitation.ID, "--circle", "work")
 	member(bob, "add", address("pending"))
 
 	read := func(token string, args ...string) string {
@@ -115,7 +122,9 @@ func TestContactBook(t *testing.T) {
 	assertContains(read(bob, "show", "alice team"), cardURL)
 	assertContains(read(bob, "list"), "p-alice")
 	assertAbsent(read(pat, "list"), "Alice")
-	assertContains(read(bob, "reach", "p-alice"), "@steward")
+	routeText := read(bob, "reach", "p-alice")
+	assertContains(routeText, "@steward")
+	assertContains(routeText, "bashy sphere chat send --to steward -- p-alice TEXT")
 
 	t.Setenv("BASHY_CLOUDBOX_URL", f.URL())
 	t.Setenv("BASHY_FLEET_TOKEN", bob)
@@ -145,6 +154,80 @@ func TestContactBook(t *testing.T) {
 		t.Fatal("herald did not fetch the published card")
 	}
 	assertContains(read(bob, "reach", "p-alice", "--herald"), route.Herald)
+
+	// The owner's local circle is work, independent of Alice's team card.
+	ctx := context.Background()
+	read(bob, "scope", "allow", "reviewer", "chat", "circle:team")
+	read(bob, "scope", "allow", "*", "chat", "circle:work")
+	t.Setenv("BASHY_AGENT", "reviewer")
+	if err := contacts.AuthorizeChat(ctx, address("alice"), "steward"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(f.URL(), bob, contacts.NewContactsCmd(), "reach", "p-alice", "--herald"); err == nil ||
+		!strings.Contains(err.Error(), "contacts scope allow") {
+		t.Fatalf("unscoped reach = %v", err)
+	}
+	if _, err := run(f.URL(), bob, contacts.NewContactsCmd(), "scope", "allow", "reviewer", "reach", "p-alice"); err == nil {
+		t.Fatal("agent granted its own scope")
+	}
+	if _, err := run(f.URL(), bob, contacts.NewContactsCmd(), "log", "--json"); err == nil {
+		t.Fatal("agent accessed the owner audit log")
+	}
+	t.Setenv("BASHY_AGENT", "")
+	read(bob, "scope", "allow", "reviewer", "reach", "p-alice")
+	read(bob, "scope", "deny", "reviewer", "chat", address("alice"))
+	t.Setenv("BASHY_AGENT", "reviewer")
+	assertContains(read(bob, "reach", "p-alice", "--herald"), route.Herald)
+	if err := contacts.AuthorizeChat(ctx, address("alice"), "steward"); err == nil {
+		t.Fatal("agent-specific denial did not take precedence over default")
+	}
+	t.Setenv("BASHY_AGENT", "")
+	if err := contacts.AuthorizeChat(ctx, address("alice"), "steward"); err != nil {
+		t.Fatalf("owner denied: %v", err)
+	}
+	var entries []book.Decision
+	if err := json.Unmarshal([]byte(read(bob, "log", "--since", "1h", "--json")), &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 4 || entries[0].Decision != "allowed" || entries[1].Decision != "refused" ||
+		entries[2].Decision != "allowed" || entries[3].Decision != "refused" {
+		t.Fatalf("audit decisions = %+v", entries)
+	}
+	for _, entry := range entries {
+		if entry.Agent != "reviewer" || entry.Contact != "p-alice" || entry.Route == "" || entry.Time.IsZero() {
+			t.Fatalf("unattributed decision: %+v", entry)
+		}
+	}
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := room.ReadDelta(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bells := 0
+	for _, event := range events {
+		if event.Type == "notify" && event.Topic == "contacts.scope" && event.To == owner.Username {
+			bells++
+		}
+	}
+	if bells != 2 {
+		t.Fatalf("owner bells = %d, want 2", bells)
+	}
+	assertContains(read(bob, "scope", "list", "--json"), "circle:work")
+	if out := read(bob, "log", "--since", time.Now().Add(time.Hour).Format(time.RFC3339), "--json"); strings.TrimSpace(out) != "[]" {
+		t.Fatalf("future audit entries: %s", out)
+	}
+	for _, file := range []string{"contact-scopes.json", "contact-actions.jsonl"} {
+		info, err := os.Stat(filepath.Join(home, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Fatalf("%s permissions = %v", file, info.Mode().Perm())
+		}
+	}
 
 	vcard := read(bob, "export", "--format", "vcard")
 	if strings.Count(vcard, "BEGIN:VCARD") != 2 {

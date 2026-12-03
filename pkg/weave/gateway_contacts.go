@@ -3,10 +3,12 @@ package weave
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/contacts"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
@@ -26,8 +28,12 @@ func executeGatewayContactsReach(ctx context.Context, argv []string) (string, in
 	if ctx.Err() != nil {
 		return "contact registration cancelled", 1, true
 	}
-	route, err := contacts.Reach(ctx, "", "", strings.TrimSpace(argv[5]), true, nil)
+	route, err := contacts.Reach(book.WithGatewayAgent(ctx), "", "", strings.TrimSpace(argv[5]), true, nil)
 	if err != nil {
+		var refusal *book.ScopeError
+		if errors.As(err, &refusal) {
+			return refusal.Error(), 1, true
+		}
 		return "could not register the contact's A2A card", 1, true
 	}
 	out, err := json.Marshal(route)

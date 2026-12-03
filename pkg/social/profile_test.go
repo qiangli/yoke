@@ -152,3 +152,16 @@ func TestSelectCardAndCaps(t *testing.T) {
 		t.Fatal("unknown field accepted")
 	}
 }
+
+func TestProfileAgentRoleAddresses(t *testing.T) {
+	for _, name := range []string{"@steward", "agent:research"} {
+		if err := social.ValidateCard(social.Card{Agents: []social.AgentEntry{{Name: name}}}); err != nil {
+			t.Errorf("valid agent role %q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"@research", "tool:model", "agent:", "agent:tool:model"} {
+		if err := social.ValidateCard(social.Card{Agents: []social.AgentEntry{{Name: name}}}); err == nil {
+			t.Errorf("accepted invalid agent role %q", name)
+		}
+	}
+}

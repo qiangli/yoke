@@ -1,6 +1,9 @@
 package sphere
 
 import (
+	"context"
+	"errors"
+
 	"slices"
 	"testing"
 
@@ -22,7 +25,7 @@ func TestChatForwardsResolvedArguments(t *testing.T) {
 				t.Fatalf("unexpected contact %q", name)
 			}
 			return addr, nil
-		}, func(_ *cobra.Command, args ...string) error {
+		}, func(context.Context, string, string) error { return nil }, func(_ *cobra.Command, args ...string) error {
 			got = args
 			return nil
 		})
@@ -30,5 +33,24 @@ func TestChatForwardsResolvedArguments(t *testing.T) {
 		if err := cmd.Execute(); err != nil || !slices.Equal(got, tt.want) {
 			t.Fatalf("chat %v forwarded %v, %v, want %v", tt.args, got, err, tt.want)
 		}
+	}
+}
+
+func TestChatRefusalStopsDispatch(t *testing.T) {
+	denied := errors.New("contact scope refused")
+	cmd := newChatCommand(func(string) (string, error) {
+		return "contact@" + "example.invalid", nil
+	}, func(_ context.Context, email, role string) error {
+		if email != "contact@"+"example.invalid" || role != "steward" {
+			t.Fatalf("unexpected scope check: %q, %q", email, role)
+		}
+		return denied
+	}, func(*cobra.Command, ...string) error {
+		t.Fatal("dispatched a refused contact action")
+		return nil
+	})
+	cmd.SetArgs([]string{"send", "Contact Name", "hello"})
+	if err := cmd.Execute(); !errors.Is(err, denied) {
+		t.Fatalf("scope refusal = %v", err)
 	}
 }
