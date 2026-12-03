@@ -80,8 +80,9 @@ func memberEmails(ctx context.Context, client *boundary.Client) ([]string, error
 
 func refresh(ctx context.Context, book *contactBook, member *boundary.Client, public *social.Client) error {
 	fresh := make(map[string]social.View)
+	addresses := make(map[string]string)
 	if member != nil {
-		if err := refreshMembers(ctx, member, fresh); err != nil {
+		if err := refreshMembers(ctx, member, fresh, addresses); err != nil {
 			return err
 		}
 	}
@@ -99,10 +100,11 @@ func refresh(ctx context.Context, book *contactBook, member *boundary.Client, pu
 		fresh[id] = view
 	}
 	book.Cards = fresh
+	book.Members = addresses
 	return nil
 }
 
-func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[string]social.View) error {
+func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[string]social.View, addresses map[string]string) error {
 	client := &social.Client{BaseURL: member.BaseURL, Token: member.Token, HTTP: member.HTTP}
 	emails, err := memberEmails(ctx, member)
 	if err != nil {
@@ -120,6 +122,7 @@ func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[stri
 			return fmt.Errorf("contacts: invalid profile ID in response")
 		}
 		fresh[view.ID] = view
+		addresses[view.ID] = email
 	}
 	return nil
 }

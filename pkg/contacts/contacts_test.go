@@ -117,6 +117,17 @@ func TestContactBook(t *testing.T) {
 	assertAbsent(read(pat, "list"), "Alice")
 	assertContains(read(bob, "reach", "p-alice"), "@steward")
 
+	t.Setenv("BASHY_CLOUDBOX_URL", f.URL())
+	t.Setenv("BASHY_FLEET_TOKEN", bob)
+	for _, name := range []string{"Alice Team", "p-alice", "ALICE@EXAMPLE.INVALID"} {
+		if email, err := contacts.ChatAddress(name); err != nil || email != address("alice") {
+			t.Fatalf("sphere address for %q = %q, %v", name, email, err)
+		}
+	}
+	if email, err := contacts.ChatAddress("Pat"); err == nil {
+		t.Fatalf("public follow unexpectedly resolved to a routing email: %q", email)
+	}
+
 	var route struct{ Herald string }
 	if err := json.Unmarshal([]byte(read(bob, "reach", "p-alice", "--herald", "--json")), &route); err != nil {
 		t.Fatal(err)

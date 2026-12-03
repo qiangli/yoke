@@ -108,6 +108,18 @@ func PairedOwnerEmail() string {
 	return strings.TrimSpace(a.OAuth2Email)
 }
 
+// PairedMaster returns the canonical pairing's owner and credentials.
+// It ignores the shell credential overrides used for interactive commands.
+func PairedMaster() (owner, base, token string) {
+	a, ok := pairingRecord()
+	if !ok || !a.Cloudbox.Paired() {
+		return "", "", ""
+	}
+	return strings.TrimSpace(a.Cloudbox.OwnerEmail),
+		strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/"),
+		strings.TrimSpace(a.Cloudbox.Token)
+}
+
 // PortalBase is the cloudbox portal this host is paired with (agent.json
 // `cloudbox.portal_url`), or "" when it holds no cloudbox identity. It is the
 // default base for account reads.

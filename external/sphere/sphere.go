@@ -30,6 +30,7 @@ var subVerbs = map[string]string{
 	"shard": "intra-LAN model sharding over the mesh",
 	"pool":  "this node's LLM-pool participation",
 	"peers": "discovery cache, reachability, predictions",
+	"chat":  "send and read peer-to-peer direct messages",
 }
 
 // ResolveOutpost re-exports meshagent.Resolve so callers (e.g. `bashy doctor`)
@@ -54,6 +55,7 @@ Subcommands (pass straight through to outpost):
   bashy peer shard …    intra-LAN model sharding over the mesh
   bashy peer pool  …    this node's LLM-pool participation
   bashy peer peers …    discovery cache, reachability, predictions
+  bashy peer chat  …    send and read peer-to-peer direct messages
   bashy peer status     quick overview (= outpost peers status)
 
 Set $OUTPOST_BIN to point at a specific outpost binary.`,
@@ -71,10 +73,15 @@ Set $OUTPOST_BIN to point at a specific outpost binary.`,
 				sub, rest = "peers", append([]string{"status"}, rest...)
 			}
 			if _, ok := subVerbs[sub]; !ok {
-				fmt.Fprintf(cmd.ErrOrStderr(), "peer: unknown subcommand %q — try: mesh, shard, pool, peers, status\n", sub)
+				fmt.Fprintf(cmd.ErrOrStderr(), "peer: unknown subcommand %q — try: mesh, shard, pool, peers, chat, status\n", sub)
 				return errHandled
 			}
-			err := meshagent.Exec(cmd.Context(), append([]string{sub}, rest...)...)
+			var err error
+			if sub == "chat" {
+				err = runChat(cmd, rest)
+			} else {
+				err = meshagent.Exec(cmd.Context(), append([]string{sub}, rest...)...)
+			}
 			if errors.Is(err, meshagent.ErrNotFound) {
 				fmt.Fprintln(cmd.ErrOrStderr(), joinLines)
 				return errHandled
@@ -96,6 +103,6 @@ var joinLines = strings.Join([]string{
 	"    1. Sign in / sign up:   https://tessaro.sh",
 	"    2. Add this machine     (installs the outpost mesh agent + pairs it)",
 	"",
-	"Then `bashy peer mesh|shard|pool|peers` drives your mesh.",
+	"Then `bashy peer mesh|shard|pool|peers|chat` drives your mesh.",
 	"(Already have outpost installed? Put it on PATH or set $OUTPOST_BIN.)",
 }, "\n")

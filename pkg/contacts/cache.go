@@ -19,6 +19,7 @@ import (
 
 type contactBook struct {
 	Cards     map[string]social.View `json:"cards"`
+	Members   map[string]string      `json:"members,omitempty"`
 	Following map[string]bool        `json:"following,omitempty"`
 }
 
@@ -168,4 +169,26 @@ func List(master, token string) ([]social.View, error) {
 		return nil, err
 	}
 	return book.views(), nil
+}
+
+// ChatAddress resolves a cached member by display name or profile ID. The
+// routing email comes from membership, independently of the card's reach fields.
+func ChatAddress(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if local, domain, ok := strings.Cut(name, "@"); ok && local != "" && domain != "" &&
+		!strings.Contains(domain, "@") && !strings.ContainsAny(name, " \t\r\n") {
+		return strings.ToLower(name), nil
+	}
+	book, err := load("", "")
+	if err != nil {
+		return "", err
+	}
+	view, err := book.find(name)
+	if err != nil {
+		return "", err
+	}
+	if address := book.Members[view.ID]; address != "" {
+		return address, nil
+	}
+	return "", fmt.Errorf("contacts: no cached membership address for %q; run contacts sync or use the account email", name)
 }
