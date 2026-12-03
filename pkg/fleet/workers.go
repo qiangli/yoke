@@ -289,7 +289,7 @@ func PrepareWorkerEnv(rawParent, child []string, t Tool) ([]string, error) {
 		return nil, fmt.Errorf("fleet: worker config dir: %w", err)
 	}
 	if ref := strings.TrimSpace(t.CLI.Launch.Auth.TokenRef); ref != "" {
-		kv, ok := secrets.ResolveAgentKey(rawParent, ref)
+		kv, ok := secrets.ResolveTokenRef(rawParent, ref)
 		if !ok {
 			return nil, fmt.Errorf("fleet: worker %s has no subscription credential for vault ref %q (sign in with the vendor CLI, never an API key)", t.Name, ref)
 		}

@@ -108,3 +108,64 @@ func TestResolveAgentKeyGrantsNothingElse(t *testing.T) {
 		t.Fatal("an empty ref must not resolve")
 	}
 }
+
+// A subscription tool's token_ref IS its vault name by the asset's contract
+// (`claude setup-token` -> `bashy secret set claude-code-oauth-token`), so a host
+// with no secrets.map line for it still resolves it. A host binding, when
+// present, wins; nothing anywhere stays unresolved; and api_key_ref keeps the
+// strict binding walk (ResolveAgentKey does not grow the fallback).
+func TestResolveTokenRefFromVaultByName(t *testing.T) {
+	for _, mode := range []string{"vault-by-name", "binding-wins", "env-wins", "absent", "api-key-ref-unchanged"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", cfg)
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			t.Setenv("BASHY_SECRETS_TOKEN", "fixture-token")
+			secrets := `{"secrets":[{"name":"claude-code-oauth-token","value":"vault-token"},{"name":"host-claude","value":"bound-token"}]}`
+			if mode == "absent" {
+				secrets = `{"secrets":[{"name":"unrelated","value":"x"}]}`
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(secrets))
+			}))
+			defer server.Close()
+			t.Setenv("BASHY_CLOUDBOX_URL", server.URL)
+			if err := os.MkdirAll(filepath.Join(cfg, "bashy"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			tmpl := "GITHUB_TOKEN=@host-github\n" // no line for the claude token
+			if mode == "binding-wins" {
+				tmpl += "CLAUDE_CODE_OAUTH_TOKEN=@host-claude\n"
+			}
+			if err := os.WriteFile(filepath.Join(cfg, "bashy", "secrets.map"), []byte(tmpl), 0600); err != nil {
+				t.Fatal(err)
+			}
+			env := []string{"PATH=/bin"}
+			if mode == "env-wins" {
+				env = append(env, "CLAUDE_CODE_OAUTH_TOKEN=env-token")
+			}
+			if mode == "api-key-ref-unchanged" {
+				if got, ok := ResolveAgentKey(env, "claude-code-oauth-token"); ok {
+					t.Fatalf("ResolveAgentKey must keep the strict binding walk, got %q", got)
+				}
+				return
+			}
+			got, ok := ResolveTokenRef(env, "claude-code-oauth-token")
+			want := map[string]string{
+				"vault-by-name": "CLAUDE_CODE_OAUTH_TOKEN=vault-token",
+				"binding-wins":  "CLAUDE_CODE_OAUTH_TOKEN=bound-token",
+				"env-wins":      "CLAUDE_CODE_OAUTH_TOKEN=env-token",
+			}[mode]
+			if mode == "absent" {
+				if ok {
+					t.Fatalf("a token in no env, binding or vault must not resolve, got %q", got)
+				}
+				return
+			}
+			if !ok || got != want {
+				t.Fatalf("ResolveTokenRef = %q, %v; want %q", got, ok, want)
+			}
+		})
+	}
+}

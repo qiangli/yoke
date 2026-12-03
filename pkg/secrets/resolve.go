@@ -49,3 +49,32 @@ func ResolveAgentKey(parentEnv []string, ref string) (string, bool) {
 	}
 	return GrantAgentKey(projectMissingBindings(present, names), ref)
 }
+
+// ResolveTokenRef resolves a subscription tool's declared token_ref on THIS
+// host, as a NAME=value entry. It walks exactly like ResolveAgentKey (the
+// parent environment, then the host's secrets.map binding). When neither has
+// it, the token_ref is taken at its word: by the tool asset's contract it IS
+// the vault name (`token_ref: claude-code-oauth-token`, stored with
+// `bashy secret set claude-code-oauth-token`), so an implicit binding
+// `<REF_AS_ENV>=@<ref>` is rendered through the same vault / offline-cache
+// path. This is deliberately NOT done for a model's api_key_ref, whose
+// catalog-standard name each host binds under its own vault name (see the
+// package comment above).
+func ResolveTokenRef(parentEnv []string, ref string) (string, bool) {
+	if kv, ok := ResolveAgentKey(parentEnv, ref); ok {
+		return kv, true
+	}
+	names := CredentialEnvNames(ref)
+	if len(names) == 0 {
+		return "", false
+	}
+	name := names[len(names)-1] // the bare form: CLAUDE_CODE_OAUTH_TOKEN
+	present := make([]string, 0, len(parentEnv))
+	for _, kv := range parentEnv {
+		if i := strings.IndexByte(kv, '='); i > 0 && strings.TrimSpace(kv[i+1:]) != "" {
+			present = append(present, kv)
+		}
+	}
+	implicit := []binding{{local: name, ref: strings.TrimSpace(ref), isRef: true}}
+	return GrantAgentKey(projectBindings(present, map[string]bool{name: true}, implicit), ref)
+}
