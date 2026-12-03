@@ -1,0 +1,9 @@
+name: steward
+kind: service
+description: Always-on host steward; agent from rooms.json steward.agent, switch with `bashy steward switch AGENT`
+exec: [bashy, steward, start, --foreground, --agent-from-config]
+restart:
+  policy: on-failure
+  backoff: {min: 10s, max: 10m, healthy_after: 10m}
+  start_limit: {burst: 5, interval: 1h}
+enabled: false
