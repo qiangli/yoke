@@ -178,7 +178,19 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	// the HTTP half of it open would fix one door and leave the other ajar. The
 	// gate costs a loopback caller nothing — see gate.
 	route := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, roomGate(h))
+		mux.Handle(pattern, roomGate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ref := r.PathValue("ref")
+			if pattern == "/observe" {
+				ref = r.URL.Query().Get("room")
+			}
+			if ref != "" {
+				if st, err := roomOf(ref); err == nil && st.DMRole != "" {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			h(w, r)
+		})))
 	}
 	route("/observe", handleObserveWS)
 	route("GET /api/rooms", handleRoomList)
@@ -401,7 +413,13 @@ func handleRoomList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, rooms)
+	visible := rooms[:0]
+	for _, room := range rooms {
+		if room.dmRole == "" {
+			visible = append(visible, room)
+		}
+	}
+	writeJSON(w, http.StatusOK, visible)
 }
 
 func handleAgentList(w http.ResponseWriter, r *http.Request) {

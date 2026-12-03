@@ -32,7 +32,7 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 		visible := make([]RoomSummary, 0)
 		for _, room := range rooms {
 			st, err := loadState(room.ID)
-			if err == nil && st.Status == "open" && roomHumanMember(st, member) != "" {
+			if err == nil && st.Status == "open" && st.DMRole == "" && roomHumanMember(st, member) != "" {
 				visible = append(visible, room)
 			}
 		}
@@ -45,7 +45,7 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 		return nil, errGatewayRoom
 	}
 	st, err := roomOf(ref)
-	if err != nil || st.ID != ref || st.Status != "open" {
+	if err != nil || st.ID != ref || st.Status != "open" || st.DMRole != "" {
 		return nil, errGatewayRoom
 	}
 	memberSeat := roomHumanMember(st, member)

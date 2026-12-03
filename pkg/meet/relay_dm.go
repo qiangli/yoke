@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
@@ -27,6 +28,34 @@ type relayDM struct {
 	Human   string    `json:"human"`
 	Created time.Time `json:"created"`
 	Updated time.Time `json:"updated"`
+
+	room   *State
+	memory *agentmem.Store
+	target string
+}
+
+func (d relayDM) turnKey() string {
+	if d.memory != nil {
+		return d.room.ID
+	}
+	return d.Agent
+}
+
+func (d *relayDM) prepareTurn() (string, error) {
+	d.target = d.Agent
+	if d.memory == nil {
+		return "", nil
+	}
+	holder, err := roleDMTurnTarget(d.Agent)
+	if err != nil {
+		return "", err
+	}
+	d.target = holder
+	events, err := readRoomTranscript(d.room.ID)
+	if err != nil {
+		return "", err
+	}
+	return agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 }
 
 type relayDMEvent struct {
@@ -94,17 +123,6 @@ func dmRoomID(agent, human string) (string, error) {
 	return name, nil
 }
 
-// relayDMDir is the room's own store, so the observe tail keeps working
-// unchanged: a meet room already keeps its transcript at
-// <meetdir>/<id>/transcript.jsonl, which is exactly what this returned before.
-func relayDMDir(agent string) (string, error) {
-	st, err := dmRoomFor(agent, "")
-	if err != nil {
-		return "", err
-	}
-	return storeDir(st.ID)
-}
-
 // dmRoomFor loads, or creates, the durable room for this agent and human.
 func dmRoomFor(agent, human string) (*State, error) {
 	agent = canonAgent(agent)
@@ -130,7 +148,18 @@ func dmRoomFor(agent, human string) (*State, error) {
 }
 
 func ensureRelayDM(agent, human string) (relayDM, error) {
-	st, err := dmRoomFor(agent, human)
+	agent = relayDMAddress(agent)
+	var st *State
+	var memory *agentmem.Store
+	var err error
+	if agent == "steward" {
+		if strings.TrimSpace(human) == "" {
+			return relayDM{}, fmt.Errorf("meet: a private role chat needs a human identity")
+		}
+		st, memory, err = openRoleDM(agent, human)
+	} else {
+		st, err = dmRoomFor(agent, human)
+	}
 	if err != nil {
 		return relayDM{}, err
 	}
@@ -138,7 +167,8 @@ func ensureRelayDM(agent, human string) (relayDM, error) {
 	if who == "" {
 		who = human
 	}
-	return relayDM{Agent: canonAgent(agent), Human: who, Created: st.Created, Updated: nowFn()}, nil
+	return relayDM{Agent: agent, Human: who, Created: st.Created, Updated: nowFn(),
+		room: st, memory: memory, target: agent}, nil
 }
 
 func relayDMEvents(agent string, debugRaw bool) ([]relayDMEvent, error) {
@@ -146,36 +176,40 @@ func relayDMEvents(agent string, debugRaw bool) ([]relayDMEvent, error) {
 	if err != nil {
 		return nil, err
 	}
+	return relayDMRoomEvents(st, debugRaw)
+}
+
+func relayDMRoomEvents(st *State, debugRaw bool) ([]relayDMEvent, error) {
 	events, err := readRoomTranscript(st.ID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]relayDMEvent, 0, len(events))
 	for i, e := range events {
-		role := "assistant"
-		if e.Kind == "human" || strings.EqualFold(e.Speaker, st.Human) {
-			role = "user"
-		}
-		status := ""
-		if e.Status != "" {
-			status = e.Status
-		}
-		// Normalize at RENDER as well as at capture: a DM recorded before this
-		// build (or by a build that did not know the tool's transport) still holds
-		// the raw envelope on disk, and the record is not rewritten to fix a
-		// display. See renderEvent.
-		text := normalizeTurnText(e.Text)
-		ev := relayDMEvent{
-			ID: fmt.Sprintf("%d", i+1), Speaker: e.Speaker, Role: role,
-			Text: text, TS: e.TS, Status: status,
-			Kind: e.Kind, Retracts: e.Retracts,
-		}
-		if debugRaw && text != e.Text {
-			ev.Raw = e.Text
-		}
-		out = append(out, ev)
+		out = append(out, renderRelayDMEvent(st, e, fmt.Sprintf("%d", i+1), debugRaw))
 	}
 	return out, nil
+}
+
+func renderRelayDMEvent(st *State, e Event, id string, debugRaw bool) relayDMEvent {
+	role := "assistant"
+	if e.Kind == "human" || strings.EqualFold(e.Speaker, st.Human) {
+		role = "user"
+	}
+	// Normalize at RENDER as well as at capture: a DM recorded before this
+	// build (or by a build that did not know the tool's transport) still holds
+	// the raw envelope on disk, and the record is not rewritten to fix a
+	// display. See renderEvent.
+	text := normalizeTurnText(e.Text)
+	ev := relayDMEvent{
+		ID: id, Speaker: e.Speaker, Role: role,
+		Text: text, TS: e.TS, Status: e.Status,
+		Kind: e.Kind, Retracts: e.Retracts,
+	}
+	if debugRaw && text != e.Text {
+		ev.Raw = e.Text
+	}
+	return ev
 }
 
 // appendRelayDMEvent writes into the shared room.
@@ -189,13 +223,17 @@ func appendRelayDMEvent(agent string, event relayDMEvent) error {
 	if err != nil {
 		return err
 	}
+	return appendRelayDMRoomEvent(st, canonAgent(agent), event)
+}
+
+func appendRelayDMRoomEvent(st *State, address string, event relayDMEvent) error {
 	ts := event.TS
 	if ts.IsZero() {
 		ts = nowFn()
 	}
 	kind, to := "message", ""
 	if event.Role == "user" || event.Role == "human" {
-		kind, to = "human", canonAgent(agent)
+		kind, to = "human", address
 	}
 	return AppendEvent(st.ID, Event{
 		Round: st.Round, Speaker: event.Speaker, Role: string(RoleParticipant),
@@ -205,7 +243,7 @@ func appendRelayDMEvent(agent string, event relayDMEvent) error {
 
 // listRelayDMs enumerates the durable dm-<a>-<b> rooms rather than a private
 // directory, so the web list and `bashy meet list` agree about what exists.
-func listRelayDMs() ([]relayDM, error) {
+func listRelayDMs(human string) ([]relayDM, error) {
 	sessions, err := listSessions()
 	if err != nil {
 		return nil, err
@@ -215,8 +253,11 @@ func listRelayDMs() ([]relayDM, error) {
 		if !st.Permanent || !strings.HasPrefix(st.Name, "dm-") {
 			continue
 		}
-		agent := ""
-		if len(st.Participants) > 0 {
+		agent := st.DMRole
+		if agent != "" && st.Human != human {
+			continue
+		}
+		if agent == "" && len(st.Participants) > 0 {
 			agent = canonAgent(st.Participants[0])
 		}
 		if agent == "" {
@@ -237,7 +278,7 @@ func handleRelayDMList(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, err)
 			return
 		}
-		lock := relayDMLock(canonAgent(body.Agent))
+		lock := relayDMLock(relayDMAddress(body.Agent))
 		lock.Lock()
 		st, err := ensureRelayDM(body.Agent, actorOf(r))
 		lock.Unlock()
@@ -248,7 +289,7 @@ func handleRelayDMList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, st)
 		return
 	}
-	items, err := listRelayDMs()
+	items, err := listRelayDMs(actorOf(r))
 	if err != nil {
 		apiErr(w, err)
 		return
@@ -257,7 +298,7 @@ func handleRelayDMList(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
-	agent := canonAgent(r.PathValue("agent"))
+	agent := relayDMAddress(r.PathValue("agent"))
 	lock := relayDMLock(agent)
 	lock.Lock()
 	defer lock.Unlock()
@@ -266,7 +307,7 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
-	events, err := relayDMEvents(agent, truthy(r.URL.Query().Get("raw")))
+	events, err := relayDMRoomEvents(st.room, truthy(r.URL.Query().Get("raw")))
 	if err != nil {
 		apiErr(w, err)
 		return
@@ -276,7 +317,7 @@ func handleRelayDMGet(w http.ResponseWriter, r *http.Request) {
 
 func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		agent := canonAgent(r.PathValue("agent"))
+		agent := relayDMAddress(r.PathValue("agent"))
 		var body struct{ Text string }
 		if err := decodeBody(r, &body); err != nil {
 			apiErr(w, err)
@@ -295,12 +336,18 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 			apiErr(w, err)
 			return
 		}
+		brief, err := st.prepareTurn()
+		if err != nil {
+			lock.Unlock()
+			apiErr(w, err)
+			return
+		}
 		// The timestamp is chosen HERE rather than left to the append, because
 		// it is the handle a recall names: events carry no id, and a caller that
 		// cannot name the record it just wrote can only ask to withdraw "the
 		// last one", which is a different message the moment two people type.
 		stamp := nowFn()
-		if err := appendRelayDMEvent(agent, relayDMEvent{
+		if err := appendRelayDMRoomEvent(st.room, agent, relayDMEvent{
 			Speaker: st.Human, Role: "human", Text: body.Text, TS: stamp,
 		}); err != nil {
 			lock.Unlock()
@@ -317,8 +364,14 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 		// live, where the sprint manager you addressed answered from a process
 		// that had never seen its sprint (see live_seat.go). Push when the seat
 		// can be pushed; either way, nothing else answers as this name.
-		if card, live := liveSeat(agent); live {
-			d := deliverToLiveSeat(card, agent, dmSteerText(st.Human, body.Text))
+		if card, live := liveSeat(st.target); live {
+			private := st.room.DMRole != ""
+			prompt := dmSteerText(st.Human, body.Text)
+			if private {
+				prompt = fmt.Sprintf("[meet dm] %s asks in your private chat. Reply with `bashy meet tell %s --as %s TEXT`.\n\n%s",
+					st.Human, st.room.ID, st.target, body.Text)
+			}
+			d := deliverLiveSeat(card, st.target, brief+prompt, private)
 			writeJSON(w, http.StatusAccepted, map[string]any{
 				"agent": agent, "status": "queued", "ts": at,
 				"delivery": d, "note": d.note(),
@@ -330,11 +383,11 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 		// construction — one identity, one conversation store — so the name is a
 		// sufficient key and no job id is needed.
 		turnCtx, cancel := context.WithCancel(ctx)
-		turn := storeDMTurn(agent, cancel)
+		turn := storeDMTurn(st.turnKey(), cancel)
 		go func() {
-			defer clearDMTurn(agent, turn)
+			defer clearDMTurn(st.turnKey(), turn)
 			defer cancel()
-			runRelayDMTurn(turnCtx, st, body.Text)
+			runRelayDMTurn(turnCtx, st, brief+body.Text)
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"agent": agent, "status": "working", "ts": at})
 	}
@@ -363,7 +416,7 @@ func dmSteerText(human, text string) string {
 // host authority.
 func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		agent := canonAgent(r.PathValue("agent"))
+		agent := relayDMAddress(r.PathValue("agent"))
 		var body struct{ Text string }
 		if err := decodeBody(r, &body); err != nil {
 			apiErr(w, err)
@@ -400,14 +453,18 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 		lock := relayDMLock(agent)
 		lock.Lock()
 		st, err := ensureRelayDM(agent, actorOf(r))
+		var brief string
+		if err == nil {
+			brief, err = st.prepareTurn()
+		}
 		lock.Unlock()
 		if err != nil {
 			apiErr(w, err)
 			return
 		}
 
-		_, err = startRelayDMWork(ctx, agent, chat.SessionOptions{
-			Prompt:      body.Text,
+		_, err = startRelayDMWork(ctx, st.target, chat.SessionOptions{
+			Prompt:      brief + body.Text,
 			ReadOnly:    false,
 			Attended:    false,
 			AllowUnsafe: true,
@@ -437,10 +494,7 @@ func handleRelayDMWork(ctx context.Context) http.HandlerFunc {
 }
 
 func appendRelayDMWorkEvent(st relayDM, text string) error {
-	room, err := dmRoomFor(st.Agent, st.Human)
-	if err != nil {
-		return err
-	}
+	room := st.room
 	return AppendEvent(room.ID, Event{
 		Round: room.Round, Speaker: st.Human, Role: string(RoleParticipant),
 		Kind: "human", Text: text, Status: "work-started", TS: nowFn(),
@@ -448,19 +502,15 @@ func appendRelayDMWorkEvent(st relayDM, text string) error {
 }
 
 func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
-	lock := relayDMLock(st.Agent)
+	lock := relayDMLock(st.turnKey())
 	lock.Lock()
 	defer lock.Unlock()
 	turnCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
-	roomState, err := dmRoomFor(st.Agent, st.Human)
-	if err != nil {
-		return
-	}
 	// A DM uses the same ephemeral live channel as a meeting turn. The DM
 	// websocket projects this verbose local view into a bounded progress stream;
 	// the durable transcript still receives only the complete final answer.
-	live := newLiveWriter(roomState, st.Agent, "assistant", "")
+	live := newLiveWriter(st.room, st.target, "assistant", "")
 	live.activity = dmActivitySummary
 	defer live.close(statusError)
 	// A chat seat ACTS: this is the surface a steward drives the machine from,
@@ -468,7 +518,7 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	// authority as `Start work` above, which had it already. See turnAuthority.
 	dmReadOnly, dmAllowUnsafe := turnAuthority()
 	res, err := invokeRelayDM(turnCtx, chat.Options{
-		Agent: st.Agent, Instruction: prompt, Cwd: "",
+		Agent: st.target, Instruction: prompt, Cwd: "",
 		ReadOnly: dmReadOnly, AllowUnsafe: dmAllowUnsafe,
 		Stream: live, EventStream: live.eventStream(),
 	}, nil)
@@ -476,7 +526,7 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	// streamed, exactly as the room engine does at classifyTurn. A DM is the
 	// surface a human is MOST likely to read directly, so storing the raw
 	// envelope here was the most visible form of the same defect.
-	event := relayDMEvent{Speaker: st.Agent, Role: "assistant", Text: strings.TrimSpace(normalizeTurnText(res.Output)), Status: "ok"}
+	event := relayDMEvent{Speaker: st.target, Role: "assistant", Text: strings.TrimSpace(normalizeTurnText(res.Output)), Status: "ok"}
 	if err != nil {
 		event.Status = "error"
 		if event.Text == "" {
@@ -486,9 +536,8 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	if event.Text == "" {
 		event.Text = "(agent returned no text)"
 	}
-	_ = appendRelayDMEvent(st.Agent, event)
+	_ = appendRelayDMRoomEvent(st.room, st.Agent, event)
 	live.close(event.Status)
-	_, _ = ensureRelayDM(st.Agent, st.Human)
 }
 
 const (
@@ -635,16 +684,16 @@ func dmActivitySummary(line string) string {
 }
 
 func handleRelayDMObserve(w http.ResponseWriter, r *http.Request) {
-	agent := canonAgent(r.URL.Query().Get("agent"))
+	agent := relayDMAddress(r.URL.Query().Get("agent"))
 	lock := relayDMLock(agent)
 	lock.Lock()
-	_, ensureErr := ensureRelayDM(agent, actorOf(r))
+	st, ensureErr := ensureRelayDM(agent, actorOf(r))
 	lock.Unlock()
 	if ensureErr != nil {
 		http.Error(w, ensureErr.Error(), http.StatusBadRequest)
 		return
 	}
-	dir, _ := relayDMDir(agent)
+	dir, _ := storeDir(st.room.ID)
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -654,7 +703,7 @@ func handleRelayDMObserve(w http.ResponseWriter, r *http.Request) {
 	rec := &lineTail{path: filepath.Join(dir, "transcript.jsonl")}
 	live := &lineTail{path: filepath.Join(dir, "live.jsonl")}
 	write := func(kind string, data any) error { return conn.WriteJSON(wsFrame{Kind: kind, Data: data}) }
-	if events, err := relayDMEvents(agent, debugRaw); err == nil {
+	if events, err := relayDMRoomEvents(st.room, debugRaw); err == nil {
 		for _, event := range events {
 			if write("dm-event", event) != nil {
 				return
@@ -676,7 +725,7 @@ func handleRelayDMObserve(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			for _, line := range liveLines {
 				var event LiveEvent
-				if json.Unmarshal(line, &event) != nil || event.Speaker != agent {
+				if json.Unmarshal(line, &event) != nil || (st.memory == nil && event.Speaker != agent) {
 					continue
 				}
 				switch event.Kind {
@@ -707,6 +756,14 @@ func handleRelayDMObserve(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, line := range lines {
+			if st.memory != nil {
+				var event Event
+				if json.Unmarshal(line, &event) == nil &&
+					write("dm-event", renderRelayDMEvent(st.room, event, event.TS.Format(time.RFC3339Nano), debugRaw)) != nil {
+					return
+				}
+				continue
+			}
 			var event relayDMEvent
 			if json.Unmarshal(line, &event) == nil {
 				// Same render seam as the backlog above — a tailed line is read
@@ -761,7 +818,7 @@ func clearDMTurn(agent string, t *dmTurn) {
 // before dispatching it, so the common "wait, no" never reaches this handler at
 // all.
 func handleRelayDMRecall(w http.ResponseWriter, r *http.Request) {
-	agent := canonAgent(r.PathValue("agent"))
+	agent := relayDMAddress(r.PathValue("agent"))
 	var body struct {
 		TS string `json:"ts"`
 	}
@@ -769,7 +826,7 @@ func handleRelayDMRecall(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
-	st, err := dmRoomFor(agent, "")
+	st, err := ensureRelayDM(agent, actorOf(r))
 	if err != nil {
 		apiErr(w, err)
 		return
@@ -777,12 +834,12 @@ func handleRelayDMRecall(w http.ResponseWriter, r *http.Request) {
 	// Stop the turn first: the agent is reading the message being withdrawn, and
 	// every token it produces after the sender asked to stop is work nobody
 	// wants and context the conversation has to carry.
-	if v, ok := dmTurns.LoadAndDelete(agent); ok {
+	if v, ok := dmTurns.LoadAndDelete(st.turnKey()); ok {
 		if turn, _ := v.(*dmTurn); turn != nil && turn.cancel != nil {
 			turn.cancel()
 		}
 	}
-	res, err := Recall(st, "", body.TS, actorOf(r))
+	res, err := Recall(st.room, "", body.TS, actorOf(r))
 	if err != nil {
 		apiErr(w, err)
 		return

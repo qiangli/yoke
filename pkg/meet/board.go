@@ -74,7 +74,8 @@ func UnreadRecords(id, reader string, limit int) (directed, other []UnreadRecord
 	}
 	through = int64(len(events))
 	directed, other, older = recordsAfter(events, reader, SeenSeq(id, reader), limit)
-	return directed, other, older, through, nil
+	err = briefRoleDMInbox(id, reader, events, directed)
+	return directed, other, older, through, err
 }
 
 // HistoryRecords returns the full sequence-preserving transcript visible to
