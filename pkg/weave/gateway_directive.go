@@ -782,6 +782,37 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 // gatewayWorkerProbeTimeout bounds the pre-launch subscription check.
 var gatewayWorkerProbeTimeout = 30 * time.Second
 
+// gatewayDelegateTool resolves a delegate worker from the fleet catalog: a
+// CLI tool by name or alias, or an agent whose bound tool is a CLI tool.
+func gatewayDelegateTool(cat *fleet.Catalog, worker string) (fleet.Tool, bool) {
+	if cat == nil || worker == "" {
+		return fleet.Tool{}, false
+	}
+	if tool, ok := cat.Tool(worker); ok && tool.IsCLI() {
+		return tool, true
+	}
+	if agent, ok := cat.Agent(worker); ok {
+		if tool, ok := cat.Tool(agent.Tool); ok && tool.IsCLI() {
+			return tool, true
+		}
+	}
+	return fleet.Tool{}, false
+}
+
+// gatewayInWeaveRoster reports whether worker is a member of the weave
+// roster (rosters/weave.yaml), the operator-reshapable default fleet.
+func gatewayInWeaveRoster(cat *fleet.Catalog, worker string) bool {
+	if cat == nil || worker == "" {
+		return false
+	}
+	for _, m := range cat.RosterMembers(fleet.RosterWeave, nil) {
+		if m == worker {
+			return true
+		}
+	}
+	return false
+}
+
 func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (string, int, bool) {
 	if gatewayRoomVerb(d.Verb) {
 		if !meet.GatewayRoomAdmitted(ctx, d.member) {
@@ -812,21 +843,24 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 		if worker == "" {
 			worker = strings.TrimSpace(os.Getenv("BASHY_GATEWAY_DEFAULT_WORKER"))
 		}
-		if worker != "claude" && worker != "codex" && worker != "agy" && worker != "muse" {
-			return "worker missing or unsupported", 2, true
+		cat := fleetCatalog()
+		tool, resolvable := gatewayDelegateTool(cat, worker)
+		if worker == "" || (!resolvable && !gatewayInWeaveRoster(cat, worker)) {
+			return fmt.Sprintf("worker missing or unsupported: %q is not a fleet catalog tool or weave roster member", worker), 2, true
+		}
+		if !resolvable {
+			return fmt.Sprintf("worker missing or unsupported: %q is in the weave roster but not in the fleet catalog", worker), 2, true
 		}
 		// Honest worker state before any launch (Sprint 646 decision 5, O2):
 		// run the tool's declared subscription check and refuse to start a
 		// worker that is not signed in, reporting missing/expired/plan-limit/
 		// offline instead of whatever a half-started vendor CLI prints.
-		if tool, ok := fleetCatalog().Tool(worker); ok {
-			if rep := fleet.ProbeWorker(ctx, tool, gatewayWorkerProbeTimeout); rep.State != fleet.WorkerOK {
-				detail := strings.TrimSpace(rep.Detail)
-				if detail != "" {
-					detail = ": " + detail
-				}
-				return fmt.Sprintf("worker %s credential state %s%s", worker, rep.State, detail), 1, true
+		if rep := fleet.ProbeWorker(ctx, tool, gatewayWorkerProbeTimeout); rep.State != fleet.WorkerOK {
+			detail := strings.TrimSpace(rep.Detail)
+			if detail != "" {
+				detail = ": " + detail
 			}
+			return fmt.Sprintf("worker %s credential state %s%s", worker, rep.State, detail), 1, true
 		}
 		launch, err := agentlaunch.ResolveWithCatalog(worker, agentlaunch.Options{Workspace: workdir}, fleetCatalog)
 		if err != nil {
