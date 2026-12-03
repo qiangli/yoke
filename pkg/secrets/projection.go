@@ -39,6 +39,15 @@ func projectMissingBindings(parent, names []string) []string {
 	if err != nil {
 		return parent
 	}
+	return projectBindings(parent, wanted, bindings)
+}
+
+// projectBindings renders the wanted names from the given binding lines
+// (vault refs through the vault or the offline cache, commands minted per
+// launch) and appends them to parent. Split out of projectMissingBindings so
+// a caller with an implicit binding (ResolveTokenRef) shares the same path.
+func projectBindings(parent []string, wanted map[string]bool, bindings []binding) []string {
+	var err error
 	selected := make([]binding, 0, len(wanted))
 	needsVault := false
 	for _, b := range bindings {
