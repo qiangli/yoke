@@ -16,12 +16,12 @@ import (
 )
 
 // ledgerClient resolves the cloudbox base and account token the same way as
-// other fleet clients: BASHY_CLOUDBOX_URL overrides fleet.CoordinationBase,
+// other fleet clients: BASHY_CLOUDBOX_URL overrides fleet.PortalBase (the master: the ledger is not served by satellites),
 // and the token is BASHY_FLEET_TOKEN (else BASHY_API_KEY).
 func ledgerClient() (usageledger.Client, error) {
 	base := strings.TrimSpace(os.Getenv("BASHY_CLOUDBOX_URL"))
 	if base == "" {
-		base = strings.TrimSpace(fleet.CoordinationBase())
+		base = strings.TrimSpace(fleet.PortalBase())
 	}
 	if base == "" {
 		return usageledger.Client{}, fmt.Errorf("offer ledger: no cloudbox base (set BASHY_CLOUDBOX_URL or pair this host)")
