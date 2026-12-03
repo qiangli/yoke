@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 
@@ -63,17 +64,19 @@ func newDiscoverCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			target := args[0]
+			p := Peer{URL: target}
 			if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-				p, err := bookFor(cmd).Get(target)
+				var err error
+				p, err = bookFor(cmd).Get(target)
 				if err != nil {
 					return err
 				}
-				target = p.URL
 			}
-			card, err := Discover(cmd.Context(), target)
+			raw, err := resolvePeerCard(cmd.Context(), p)
 			if err != nil {
-				return err
+				return fmt.Errorf("herald: resolving agent card at %s: %w", p.CardURL(), err)
 			}
+			card := cardFrom(raw)
 			if j, _ := cmd.Flags().GetBool("json"); j {
 				return emitJSON(struct {
 					SchemaVersion string `json:"schema_version"`
@@ -115,6 +118,7 @@ func newDiscoverCmd() *cobra.Command {
 
 func newAddCmd() *cobra.Command {
 	var keyRef, display string
+	var cardURL bool
 	c := &cobra.Command{
 		Use:   "add <name> <url>",
 		Short: "Add a peer to the address book",
@@ -127,6 +131,14 @@ a band is earned from a gate this host ran.`),
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			p := Peer{Name: args[0], URL: args[1], APIKeyRef: keyRef, Display: display}
+			if cardURL {
+				u, err := url.Parse(p.URL)
+				if err != nil {
+					return fmt.Errorf("herald: invalid agent card URL: %w", err)
+				}
+				p.AgentCardURL = p.URL
+				p.URL = u.Scheme + "://" + u.Host
+			}
 			b := bookFor(cmd)
 			if err := b.Add(p); err != nil {
 				return err
@@ -134,19 +146,22 @@ a band is earned from a gate this host ran.`),
 			// Reachability is a fact worth checking now rather than at the
 			// first delegation, but an unreachable peer is still recorded:
 			// a laptop peer that is merely asleep should not be un-addable.
-			if _, err := Discover(cmd.Context(), p.URL); err != nil {
-				fmt.Fprintf(os.Stderr, "herald: added %s, but its card is not reachable yet: %v\n", p.Name, err)
+			if _, err := resolvePeerCard(cmd.Context(), p); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "herald: added %s, but its card is not reachable yet: %v\n", p.Name, err)
 			}
 			if j, _ := cmd.Flags().GetBool("json"); j {
-				return emitJSON(struct {
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(struct {
 					SchemaVersion string `json:"schema_version"`
 					Peer          Peer   `json:"peer"`
 				}{SchemaVersion, p})
 			}
-			fmt.Printf("added %s → %s (addressable as %s)\n", p.Name, p.URL, p.Binding())
-			return nil
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "added %s → %s (addressable as %s)\n", p.Name, args[1], p.Binding())
+			return err
 		},
 	}
+	c.Flags().BoolVar(&cardURL, "card-url", false, "use an exact HTTPS agent card URL")
 	c.Flags().StringVar(&keyRef, "api-key-ref", "", "name of the vault secret holding this peer's credential (never the value)")
 	c.Flags().StringVar(&display, "display", "", "human-readable label")
 	addCommonFlags(c)

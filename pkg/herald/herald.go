@@ -50,6 +50,7 @@ package herald
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -90,6 +91,8 @@ type Peer struct {
 	Name string `json:"name" yaml:"name"`
 	// URL is the peer's base URL — the card is fetched from URL+CardPath.
 	URL string `json:"url" yaml:"base_url"`
+	// AgentCardURL overrides discovery at the well-known path.
+	AgentCardURL string `json:"agent_card_url,omitempty" yaml:"agent_card_url,omitempty"`
 	// APIKeyRef names the secret in the bashy vault, never the value.
 	APIKeyRef string `json:"api_key_ref,omitempty" yaml:"api_key_ref,omitempty"`
 	// Display is a human label; falls back to Name.
@@ -105,6 +108,9 @@ func (p Peer) Binding() string { return ToolName + ":" + p.Name }
 
 // CardURL is where the peer's AgentCard should be served.
 func (p Peer) CardURL() string {
+	if p.AgentCardURL != "" {
+		return p.AgentCardURL
+	}
 	return strings.TrimSuffix(p.URL, "/") + CardPath
 }
 
@@ -115,6 +121,12 @@ func (p Peer) Validate() error {
 	}
 	if strings.ContainsAny(p.Name, " \t/:") {
 		return fmt.Errorf("herald: peer name %q may not contain spaces, %q or %q", p.Name, "/", ":")
+	}
+	if p.AgentCardURL != "" {
+		u, err := url.Parse(p.AgentCardURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return fmt.Errorf("herald: peer %q needs an absolute HTTPS agent card URL without credentials or a fragment", p.Name)
+		}
 	}
 	if p.URL == "" {
 		return fmt.Errorf("herald: peer %q needs a base URL", p.Name)

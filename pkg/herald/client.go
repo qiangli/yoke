@@ -60,6 +60,13 @@ func Discover(ctx context.Context, baseURL string) (Card, error) {
 	return cardFrom(raw), nil
 }
 
+func resolvePeerCard(ctx context.Context, p Peer) (*a2a.AgentCard, error) {
+	if p.AgentCardURL != "" {
+		return agentcard.DefaultResolver.Resolve(ctx, p.AgentCardURL, agentcard.WithPath(""))
+	}
+	return agentcard.DefaultResolver.Resolve(ctx, p.URL)
+}
+
 // cardFrom projects the SDK's card onto ours, so the SDK's types stop at this
 // file. a2a-go is a young dependency; nothing downstream should have to know
 // it exists.
@@ -147,12 +154,13 @@ func Send(ctx context.Context, p Peer, prompt string, opts SendOptions) (Result,
 	start := time.Now()
 	res := Result{SchemaVersion: SchemaVersion, Peer: p.Name}
 
-	card, err := Discover(ctx, p.URL)
+	raw, err := resolvePeerCard(ctx, p)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("herald: resolving agent card at %s: %w", p.CardURL(), err)
 	}
+	card := cardFrom(raw)
 
-	client, err := newClient(ctx, p, card)
+	client, err := newClient(ctx, p, raw)
 	if err != nil {
 		return res, err
 	}
@@ -188,11 +196,7 @@ func Send(ctx context.Context, p Peer, prompt string, opts SendOptions) (Result,
 }
 
 // newClient builds an A2A client for a peer, wiring auth from the vault.
-func newClient(ctx context.Context, p Peer, card Card) (*a2aclient.Client, error) {
-	raw, err := agentcard.DefaultResolver.Resolve(ctx, p.URL)
-	if err != nil {
-		return nil, fmt.Errorf("herald: %w", err)
-	}
+func newClient(ctx context.Context, p Peer, raw *a2a.AgentCard) (*a2aclient.Client, error) {
 	c, err := a2aclient.NewFromCard(ctx, raw, protocolOptions()...)
 	if err != nil {
 		return nil, fmt.Errorf("herald: client for %s (herald speaks A2A %s): %w", p.Name, ProtocolVersion, err)

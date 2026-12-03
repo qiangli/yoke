@@ -1050,9 +1050,10 @@ type Model struct {
 
 	Source string `yaml:"source,omitempty" json:"source,omitempty" doc:"model source: cloud or local"`
 
-	Provider  string `yaml:"provider,omitempty" json:"provider,omitempty" doc:"inference provider"`
-	BaseURL   string `yaml:"base_url,omitempty" json:"base_url,omitempty" doc:"provider API base URL"`
-	APIKeyRef string `yaml:"api_key_ref,omitempty" json:"api_key_ref,omitempty" doc:"credential-store key name"`
+	Provider     string `yaml:"provider,omitempty" json:"provider,omitempty" doc:"inference provider"`
+	BaseURL      string `yaml:"base_url,omitempty" json:"base_url,omitempty" doc:"provider API base URL"`
+	AgentCardURL string `yaml:"agent_card_url,omitempty" json:"agent_card_url,omitempty" doc:"A2A agent card URL"`
+	APIKeyRef    string `yaml:"api_key_ref,omitempty" json:"api_key_ref,omitempty" doc:"credential-store key name"`
 	// UpstreamID is the provider-side model id — the value handed to a
 	// tool's --model flag. Its YAML key is `model:`, matching the asset
 	// registry's column.

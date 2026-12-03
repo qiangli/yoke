@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -51,11 +52,12 @@ func (b *Book) List() ([]Peer, error) {
 			continue
 		}
 		out = append(out, Peer{
-			Name:      m.Name,
-			URL:       m.BaseURL,
-			APIKeyRef: m.APIKeyRef,
-			Display:   m.Display,
-			Band:      m.Band,
+			Name:         m.Name,
+			URL:          m.BaseURL,
+			AgentCardURL: m.AgentCardURL,
+			APIKeyRef:    m.APIKeyRef,
+			Display:      m.Display,
+			Band:         m.Band,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -138,6 +140,9 @@ func (p Peer) yaml() string {
 	sb.WriteString("kind: api\n")
 	sb.WriteString("provider: " + ProviderA2A + "\n")
 	sb.WriteString("base_url: " + p.URL + "\n")
+	if p.AgentCardURL != "" {
+		sb.WriteString("agent_card_url: " + strconv.Quote(p.AgentCardURL) + "\n")
+	}
 	if p.APIKeyRef != "" {
 		sb.WriteString("api_key_ref: " + p.APIKeyRef + "\n")
 	}
