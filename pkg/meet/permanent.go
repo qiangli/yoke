@@ -402,6 +402,9 @@ func ensurePermanentRoom(name string, opts CreateOptions, roles map[string]strin
 		}
 	}
 	if found != nil {
+		if found.DMRole != opts.dmRole || (opts.dmRole != "" && found.Human != opts.Human) {
+			return nil, fmt.Errorf("meet: room name %q is already in use", name)
+		}
 		if topic := strings.TrimSpace(opts.Topic); topic != "" {
 			found.Topic = topic
 		}
@@ -420,7 +423,7 @@ func ensurePermanentRoom(name string, opts CreateOptions, roles map[string]strin
 			}
 			found.Secretary = canonAgent(secretary)
 			found.SecretaryPending = false
-		} else if found.Secretary == "" && StartRoomSecretary != nil {
+		} else if found.Secretary == "" && !opts.NoSecretary && StartRoomSecretary != nil {
 			found.SecretaryPending = true
 			found.SecretaryBand = opts.SecretaryBand
 			if found.SecretaryBand == 0 {

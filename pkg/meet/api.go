@@ -90,6 +90,7 @@ type RoomSummary struct {
 	Status  string    `json:"status"`
 	Members []string  `json:"members"`
 	Updated time.Time `json:"updated"`
+	dmRole  string
 }
 
 // JobRef identifies work a caller started but is not waiting for. The long verbs
@@ -130,6 +131,7 @@ type JobRef struct {
 const OutStore = "store"
 
 type CreateOptions struct {
+	dmRole string // permanent role DM, set only by the private chat handler
 	// Name is an optional stable, human-facing room name. Ordinary ad-hoc
 	// meetings leave it empty; rooms owned by another durable object use it so
 	// every surface calls the conversation the same thing. It is deliberately
@@ -195,10 +197,16 @@ func Rooms() ([]RoomSummary, error) {
 		if s.Status != "open" {
 			continue
 		}
+		members := s.attendees()
+		if s.DMRole != "" {
+			if holder, err := roleDMTurnTarget(s.DMRole); err == nil && !containsFold(members, holder) {
+				members = append(members, holder)
+			}
+		}
 		out = append(out, RoomSummary{
 			ID: s.ID, Room: s.Room, Name: s.Name, Permanent: s.Permanent,
 			Board: s.Board, Topic: s.Topic, Status: s.Status,
-			Members: s.attendees(), Updated: lastActivity(s),
+			Members: members, Updated: lastActivity(s), dmRole: s.DMRole,
 		})
 	}
 	return out, nil
@@ -292,6 +300,7 @@ func Create(opts CreateOptions) (*State, error) {
 	}
 	st.Name = strings.TrimSpace(opts.Name)
 	st.DefaultTo = strings.TrimSpace(opts.DefaultTo)
+	st.DMRole = opts.dmRole
 	if strings.TrimSpace(st.Secretary) == "" && !opts.NoSecretary && StartRoomSecretary != nil {
 		st.SecretaryPending = true
 		st.SecretaryBand = opts.SecretaryBand

@@ -329,6 +329,9 @@ type State struct {
 	// dhnt/docs/agent-inbox-unified-delivery.md sections 3-4.
 	DefaultTo string `json:"default_to,omitempty"`
 
+	// DMRole is the address of a private chat whose counterpart can change.
+	DMRole string `json:"dm_role,omitempty"`
+
 	// OpenTo, when set, DELEGATES SEATING to a declared audience: an agent that
 	// matches it may self-seat on its first board post, recorded as a `join`
 	// event so the roster still shows who came. Empty (the default) keeps seating
@@ -818,7 +821,11 @@ func (s *State) save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	mode := os.FileMode(0o755)
+	if s.DMRole != "" {
+		mode = 0o700
+	}
+	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
 	}
 	s.Schema = schemaVersion

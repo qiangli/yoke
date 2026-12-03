@@ -37,7 +37,7 @@ func roomRelayMember(ref, member string) (*State, string, error) {
 		return nil, "", errGatewayRoom
 	}
 	st, err := roomOf(ref)
-	if err != nil || st.ID != ref || st.Status != "open" {
+	if err != nil || st.ID != ref || st.Status != "open" || st.DMRole != "" {
 		return nil, "", errGatewayRoom
 	}
 	seat := roomHumanMember(st, member)

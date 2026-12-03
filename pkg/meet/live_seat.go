@@ -74,12 +74,26 @@ func (d seatDelivery) note() string {
 // has recorded the durable copy. Best-effort in one direction only: a failed
 // push costs immediacy, never the message (the mail is already there).
 func deliverToLiveSeat(card room.Card, agent, text string) seatDelivery {
+	return deliverLiveSeat(card, agent, text, false)
+}
+
+func deliverLiveSeat(card room.Card, agent, text string, private bool) seatDelivery {
 	d := seatDelivery{Agent: agent, Session: card.Mode, PID: card.PID}
 	if d.Session == "" {
 		d.Session = "live"
 	}
 	if strings.TrimSpace(card.CtlSock) == "" {
 		d.Reason = "no control socket — launched outside bashy"
+		return d
+	}
+	if private {
+		// The standard bus steer mirrors the input into the host event log.
+		// A private DM uses the same control-socket relay without that copy.
+		if err := bus.SteerFrame(card.CtlSock, text); err != nil {
+			d.Reason = err.Error()
+		} else {
+			d.Steered = true
+		}
 		return d
 	}
 	// Address the seat by its card id, never by the agent name: the id is the
