@@ -44,19 +44,31 @@ func TestDOMStreamDiffPatchesOneCardOnly(t *testing.T) {
 	base, ctx, errs := domEnv(t, Options{})
 	var out string
 	probe := `(function(){
-	  const cards = document.querySelectorAll("#bd-sprints .bd-sprint");
 	  const q = document.getElementById("bd-filter-q");
+	  q.focus(); q.value = "alp"; q.dispatchEvent(new Event("input", {bubbles:true}));
+	  // Tag AFTER the filter re-render the typing caused: from here on,
+	  // only the difference under test may touch a card.
+	  let cards = document.querySelectorAll("#bd-sprints .bd-sprint");
 	  window.__sibling = cards[1];
 	  window.__changed = cards[0];
-	  q.focus(); q.value = "alp"; q.dispatchEvent(new Event("input", {bubbles:true}));
 	  applyDiff([{kind:"story", key:"s101a", op:"upsert", sprint_id:101,
 	    value:{id:"s101a", number:1, title:"renamed story", status:"doing", sprint_id:101}}]);
+	  window.__siblingAfterFirst = document.querySelectorAll("#bd-sprints .bd-sprint")[1] === window.__sibling;
+	  // A second, successive difference for a different sprint: the
+	  // first patched card must now survive untouched in turn.
+	  cards = document.querySelectorAll("#bd-sprints .bd-sprint");
+	  window.__firstPatched = cards[0];
+	  applyDiff([{kind:"sprint", key:"102", op:"upsert",
+	    value:{id:102, title:"alpha two renamed", epic:"alpha", column:"review", story_total:0, story_open:0, story_closed:0}}]);
+	  cards = document.querySelectorAll("#bd-sprints .bd-sprint");
 	  return JSON.stringify({
 	    transport: document.documentElement.dataset.boardTransport,
-	    changedSame: document.querySelectorAll("#bd-sprints .bd-sprint")[0] === window.__changed,
-	    siblingSame: document.querySelectorAll("#bd-sprints .bd-sprint")[1] === window.__sibling,
+	    changedSame: cards[0] === window.__changed,
+	    firstPatchedKept: cards[0] === window.__firstPatched,
+	    siblingAfterFirst: window.__siblingAfterFirst,
+	    siblingSame: cards[1] === window.__sibling,
 	    focusKept: document.activeElement === q, query: q.value,
-	    sprintText: document.querySelectorAll("#bd-sprints .bd-sprint")[0].textContent.includes("101"),
+	    sprintText: cards[0].textContent.includes("101"),
 	  });
 	})()`
 	if err := chromedp.Run(ctx,
@@ -67,11 +79,13 @@ func TestDOMStreamDiffPatchesOneCardOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var v struct {
-		Transport   string `json:"transport"`
-		ChangedSame bool   `json:"changedSame"`
-		SiblingSame bool   `json:"siblingSame"`
-		FocusKept   bool   `json:"focusKept"`
-		Query       string `json:"query"`
+		Transport        string `json:"transport"`
+		ChangedSame      bool   `json:"changedSame"`
+		FirstPatchedKept  bool   `json:"firstPatchedKept"`
+		SiblingAfterFirst bool   `json:"siblingAfterFirst"`
+		SiblingSame       bool   `json:"siblingSame"`
+		FocusKept        bool   `json:"focusKept"`
+		Query            string `json:"query"`
 	}
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatalf("probe: %v (%s)", err, out)
@@ -82,8 +96,14 @@ func TestDOMStreamDiffPatchesOneCardOnly(t *testing.T) {
 	if v.ChangedSame {
 		t.Error("the changed story's sprint card was not patched")
 	}
-	if !v.SiblingSame {
+	if !v.SiblingAfterFirst {
 		t.Error("a sibling sprint card was replaced by one story difference")
+	}
+	if !v.FirstPatchedKept {
+		t.Error("a successive difference replaced the first patched card, which it did not name")
+	}
+	if v.SiblingSame {
+		t.Error("the second difference did not patch the sprint card it named")
 	}
 	if !v.FocusKept || v.Query != "alp" {
 		t.Errorf("focused filter input disturbed: focus=%v value=%q", v.FocusKept, v.Query)
