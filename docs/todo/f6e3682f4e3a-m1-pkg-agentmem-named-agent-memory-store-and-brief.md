@@ -3,14 +3,19 @@ id: f6e3682f4e3a
 kind: feature
 title: 'M1 pkg/agentmem: named-agent memory store and Brief assembler'
 seq: 3162
-status: todo
+status: done
 priority: p1
 labels:
     - memory
 created: 2026-12-03T02:20:32.757087Z
+weave: 1
+assignee: codex-gpt6.2-sol
 sprint: 776
 sprint_id: 60873d69-7da5-5da8-ae0a-2b28ec9a5fe5
 sprint_title: 'Always-on steward: switchable agent, one chat door, shared agent memory'
+closed: 2026-12-03T02:28:18.748053Z
+resolution: fixed
+closed_by: codex-gpt6.2-sol-a
 ---
 
 New package yoke/pkg/agentmem (stdlib only; must NOT import pkg/meet, pkg/weave or pkg/sprint - those will import it).
