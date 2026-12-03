@@ -12,15 +12,15 @@ import (
 )
 
 type fakeStewardHost struct {
-	status            StewardStatus
-	starts, stops     int
-	startAgent, reply string
+	status                     StewardStatus
+	starts, stops              int
+	startAgent, confirm, reply string
 }
 
 func (f *fakeStewardHost) Status(context.Context) (StewardStatus, error) { return f.status, nil }
-func (f *fakeStewardHost) Start(_ context.Context, agent, reply string) (string, error) {
+func (f *fakeStewardHost) Start(_ context.Context, agent, confirm, reply string) (string, error) {
 	f.starts++
-	f.startAgent, f.reply = agent, reply
+	f.startAgent, f.confirm, f.reply = agent, confirm, reply
 	return "starting " + agent, nil
 }
 func (f *fakeStewardHost) Stop(_ context.Context, reply string) (string, error) {
@@ -52,8 +52,8 @@ func TestStewardControlOwnerStatusStartStop(t *testing.T) {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 
-	w = meetAPIRequest(t, h, http.MethodPost, "/api/steward/start", `{"agent":"codex"}`)
-	if w.Code != http.StatusAccepted || host.starts != 1 || host.startAgent != "codex" {
+	w = meetAPIRequest(t, h, http.MethodPost, "/api/steward/start", `{"agent":"codex","confirm":"4"}`)
+	if w.Code != http.StatusAccepted || host.starts != 1 || host.startAgent != "codex" || host.confirm != "4" {
 		t.Fatalf("start code=%d starts=%d agent=%q body=%s", w.Code, host.starts, host.startAgent, w.Body.String())
 	}
 	if dm, err := roomOf("dm-tester-steward"); err != nil || host.reply != dm.ID {

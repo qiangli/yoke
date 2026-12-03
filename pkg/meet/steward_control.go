@@ -37,14 +37,16 @@ type StewardStatus struct {
 	Agents []StewardAgentOption `json:"agents"`
 }
 
-// StewardHostControl is what the embedding host supplies so the Steward window
+// StewardHostControl is what the embedding host supplies so the Steward app
 // can read and drive the host's steward. meet owns the routes and the owner
 // gate; the host owns the steward. Start and Stop return at once with a line to
 // show; anything slow runs in the background and posts its outcome to
-// replyRoom, the owner's private steward chat.
+// replyRoom, the owner's private steward chat. confirm is the seat's epoch as
+// the person typed it in the app: the host's seat verifier decides what it is
+// worth.
 type StewardHostControl interface {
 	Status(ctx context.Context) (StewardStatus, error)
-	Start(ctx context.Context, agent, replyRoom string) (string, error)
+	Start(ctx context.Context, agent, confirm, replyRoom string) (string, error)
 	Stop(ctx context.Context, replyRoom string) (string, error)
 }
 
@@ -121,14 +123,15 @@ func handleStewardStart(ctx context.Context) http.HandlerFunc {
 			return
 		}
 		var body struct {
-			Agent string `json:"agent"`
+			Agent   string `json:"agent"`
+			Confirm string `json:"confirm"`
 		}
 		if err := decodeBody(r, &body); err != nil {
 			apiErr(w, err)
 			return
 		}
 		// The server's context, not the request's: a start outlives the 202.
-		msg, err := StewardHost.Start(ctx, strings.TrimSpace(body.Agent), stewardReplyRoom(who))
+		msg, err := StewardHost.Start(ctx, strings.TrimSpace(body.Agent), strings.TrimSpace(body.Confirm), stewardReplyRoom(who))
 		if err != nil {
 			apiErr(w, err)
 			return

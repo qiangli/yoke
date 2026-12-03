@@ -10,14 +10,15 @@ import type { StewardStatus } from "@/lib/contracts"
  *
  * It shows the seat and the agent behind @steward, and drives the steward:
  * Switch types the chat's own `switch to AGENT` command (one path, one owner
- * gate), Start asks the host to start it (a terminal opens for the seat's
- * typed confirmation when the seat is free), Stop asks for the handoff note
- * and stops it. Outcomes of the slow actions arrive as chat messages.
+ * gate), Start takes the seat with the epoch the person types here and starts
+ * it (no terminal: the person stays in the app), Stop asks for the handoff
+ * note and stops it. Outcomes of the slow actions arrive as chat messages.
  * Closing this window changes nothing: the steward runs on its own.
  */
 export function StewardPanel() {
   const [status, setStatus] = useState<StewardStatus | null>(null)
   const [agent, setAgent] = useState("")
+  const [confirm, setConfirm] = useState("")
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
   const [error, setError] = useState("")
@@ -124,15 +125,35 @@ export function StewardPanel() {
           </Button>
         </>
       ) : (
-        <Button
-          disabled={busy}
-          onClick={() => act("start", () => startSteward(agent))}
-          size="sm"
-          title="Start the steward on the selected agent; a terminal opens if the seat needs your typed confirmation"
-        >
-          <Play className="size-3.5" />
-          Start
-        </Button>
+        <>
+          <label className="text-muted-foreground" htmlFor="steward-confirm">
+            Type {status?.epoch ?? "the epoch"} to take the seat
+          </label>
+          <input
+            autoComplete="off"
+            className="h-7 w-14 rounded-md border border-border bg-background px-2 text-[12px]"
+            disabled={busy}
+            id="steward-confirm"
+            inputMode="numeric"
+            onChange={(e) => setConfirm(e.target.value)}
+            value={confirm}
+          />
+          <Button
+            disabled={busy || confirm.trim() === ""}
+            onClick={() =>
+              act("start", async () => {
+                const message = await startSteward(agent, confirm)
+                setConfirm("")
+                return message
+              })
+            }
+            size="sm"
+            title="Take the steward seat and start the steward on the selected agent"
+          >
+            <Play className="size-3.5" />
+            Start
+          </Button>
+        </>
       )}
 
       <Button
