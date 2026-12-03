@@ -87,7 +87,7 @@ func stewardSwitchOutcome(ctx context.Context, st *State, speaker, agent string)
 	if SwitchPermanentRole == nil {
 		return "steward switch refused: switching the steward agent is not supported by this host, so nothing was switched."
 	}
-	if err := SwitchPermanentRole(withSwitchReplyRoom(ctx, st.ID), stewardSwitchRole, agent); err != nil {
+	if err := SwitchPermanentRole(WithSwitchReplyRoom(ctx, st.ID), stewardSwitchRole, agent); err != nil {
 		return fmt.Sprintf("steward switch to %s failed: %v", agent, err)
 	}
 	// The hook only STARTS the switch: the incumbent writes its handoff note
@@ -99,7 +99,10 @@ func stewardSwitchOutcome(ctx context.Context, st *State, speaker, agent string)
 
 type switchReplyRoomKey struct{}
 
-func withSwitchReplyRoom(ctx context.Context, roomID string) context.Context {
+// WithSwitchReplyRoom records the room a switch request came from, for
+// SwitchReplyRoom. meet sets it before calling SwitchPermanentRole; hosts use
+// it in tests.
+func WithSwitchReplyRoom(ctx context.Context, roomID string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
