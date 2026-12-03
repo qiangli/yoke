@@ -463,6 +463,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		mux.HandleFunc("GET /sprint/", s.handleBoardPage)
 		mux.Handle("GET /sprint", redirectTo("/sprint/"))
 		mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
+		mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
 		mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
 		mux.HandleFunc("GET /api/sprint/story/{id}", s.handleBoardStory)
 		// The board's one write (Sprint 745): the signed-in owner answers a

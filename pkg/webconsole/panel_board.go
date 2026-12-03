@@ -192,10 +192,22 @@ func doneTodo(status string) bool {
 // an idle browser tab look like a working conductor: the same class of lie as a
 // board read that consumes an agent's mail.
 func (s *server) handleBoardOverview(w http.ResponseWriter, r *http.Request) {
-	b, age, err := s.boards.Get(r.Context(), s.opts.Ctx)
+	v, err := s.boardSnapshot(r)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	writeJSON(w, http.StatusOK, v)
+}
+
+// boardSnapshot is the one projection behind both the polled overview and
+// the streamed board (panel_board_stream.go): same filtering, same
+// can_answer, so the two transports can never disagree about what a
+// caller may see.
+func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
+	b, age, err := s.boards.Get(r.Context(), s.opts.Ctx)
+	if err != nil {
+		return boardView{}, err
 	}
 
 	q := r.URL.Query()
@@ -268,7 +280,7 @@ func (s *server) handleBoardOverview(w http.ResponseWriter, r *http.Request) {
 		v.Panels = append(v.Panels, pv)
 	}
 
-	writeJSON(w, http.StatusOK, v)
+	return v, nil
 }
 
 // handleBoardPanel serves ONE panel's rows, paged. This is where the 8,779 dag

@@ -599,6 +599,7 @@ function renderNeeds(d) {
 function needEl(n, canAnswer) {
   const box = el("div", "bd-need");
   box.dataset.need = n.short;
+  box.dataset.key = "need:" + (n.id || n.short);
   if (n.id) box.dataset.needId = n.id;
   const title = el("div", "t");
   title.append(el("strong", null, n.kind + ": "), document.createTextNode(n.title));
@@ -643,7 +644,7 @@ function needEl(n, canAnswer) {
         btn.disabled = false;
         return;
       }
-      load();
+      if (!streamLive) load(); // the stream delivers this change as a diff
     };
     const opts = n.options || [];
     for (const o of opts) {
@@ -672,6 +673,7 @@ function needEl(n, canAnswer) {
 
 function card(c) {
   const n = el("article", "bd-card " + stateClass(c.state));
+  n.dataset.key = "card:" + (c.layer || "run") + ":" + c.id;
   const head = el("header");
   head.append(el("span", "id", "#" + c.id));
   head.append(el("span", "st", c.state || ""));
@@ -1003,6 +1005,7 @@ function storiesEl(stories, detailHost, sprintID) {
     const chip = el("button", "ref link stage-" + stage + " " + STAGE_CLASS[stage],
       "#" + (t.number || t.id));
     chip.type = "button";
+    chip.dataset.key = "story:" + t.id;
     // The tooltip names the stage AND its evidence, so a colour never has to be
     // decoded from memory.
     chip.title = [t.priority, stage, t.assignee ? "@" + t.assignee : "", t.title]
@@ -1084,6 +1087,7 @@ function storyListEl(sp, stories, detailHost, sprintID) {
       const stage = storyStage(t);
       const row = el("button", "sec link stage-" + stage + " " + STAGE_CLASS[stage]);
       row.type = "button";
+      row.dataset.key = "story:" + t.id;
       row.append(el("div", "sec-k " + STAGE_CLASS[stage],
         "#" + (t.number || t.id) + (t.priority ? " " + t.priority : "")));
       // A wontfix story is closed but delivered nothing: say so on the row,
@@ -1107,6 +1111,7 @@ function storyListEl(sp, stories, detailHost, sprintID) {
 function sprintEl(sp, stories) {
   stories = stories || [];
   const n = el("article", "bd-sprint " + stateClass(sp.column));
+  n.dataset.key = "sprint:" + sp.id;
   const head = el("header");
   head.append(el("span", "id", "#" + sp.id));
   head.append(el("span", "st", sp.column || ""));
@@ -1412,8 +1417,39 @@ function renderMeta(d) {
 }
 
 // ---- loading -----------------------------------------------------------------
+//
+// The board shell (this page's chrome, filter bar and empty columns) is
+// static HTML: it paints before any data request finishes. Data then
+// arrives over ONE stream (server-sent events — see panel_board_stream.go
+// for why SSE and not a WebSocket): a first snapshot, then differences
+// keyed by card, story, run, sprint and request id, and the page patches
+// only the nodes those keys name. On disconnect the page reconnects with
+// backoff and resyncs from a fresh snapshot. If the stream cannot be
+// opened at all, the existing 15s poll is the fallback — never both at
+// once: polling starts only when streaming has failed, and stops the
+// moment a stream opens.
 
 let inflight = null;
+let pollTimer = null;
+let streamAbort = null;
+let streamLive = false;
+
+function applyBoard(d) {
+  $("bd-loading").hidden = true;
+  $("bd-page").setAttribute("aria-busy", "false");
+  renderWarnings(d);
+  renderNeeds(d);
+  renderSummary(d);
+  state.runs = d.runs || [];
+  state.data = d;
+  renderSprints(d);
+  renderRunbooks();
+  renderLanes(d);
+  renderDutyLeaderboard();
+  renderLeaderboard();
+  renderPanels(d);
+  renderMeta(d);
+}
 
 async function load() {
   if (inflight) return;
@@ -1445,18 +1481,182 @@ async function load() {
     $("bd-loading").hidden = true;
     $("bd-page").setAttribute("aria-busy", "false");
   }
-  renderWarnings(d);
-  renderNeeds(d);
-  renderSummary(d);
-  state.runs = d.runs || [];
-  state.data = d;
-  renderSprints(d);
-  renderRunbooks();
-  renderLanes(d);
-  renderDutyLeaderboard();
-  renderLeaderboard();
-  renderPanels(d);
-  renderMeta(d);
+  applyBoard(d);
+}
+
+function startPolling() {
+  if (pollTimer || streamLive) return;
+  document.documentElement.dataset.boardTransport = "polling";
+  load();
+  // Half the server's TTL, as before: often enough that the age line
+  // stays small, rarely enough that the poll never triggers a collect.
+  pollTimer = setInterval(load, 15000);
+}
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+// nodeInUse: replacing a node that holds a focused or edited input would
+// destroy what the person is typing. U1's rule for a Needs-you row — an
+// edited row is never replaced — is this page's rule for every patch.
+function nodeInUse(node) {
+  if (!node) return false;
+  const active = document.activeElement;
+  if (active && node.contains(active) &&
+      (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) return true;
+  for (const input of node.querySelectorAll("input[type=text], input[type=search], textarea")) {
+    if (input.value !== "") return true;
+  }
+  return false;
+}
+
+function keyedNode(kind, key) {
+  return document.querySelector('[data-key="' + kind + ":" + key + '"]');
+}
+
+// applyDiff patches only the nodes the differences name. state.data is
+// updated first, so a section that must re-render (an insertion, whose
+// order matters) renders from the new payload, while an in-place change
+// swaps exactly one node and leaves siblings — and any focused input —
+// untouched.
+function applyDiff(changes) {
+  if (!state.data || !changes || !changes.length) return;
+  const d = state.data;
+  let sprintsDirty = false, lanesDirty = false, panelsDirty = false, needsDirty = false;
+  const patchSprint = (id) => {
+    const sp = (d.sprints || []).find((s) => s.id === id);
+    const node = keyedNode("sprint", String(id));
+    if (!sp) { if (node && !nodeInUse(node)) node.remove(); return; }
+    if (!node) { sprintsDirty = true; return; }
+    if (nodeInUse(node)) return; // edited/focused: never replaced (U1)
+    node.replaceWith(sprintEl(sp, storiesBySprint(d.todos).get(sp.id) || []));
+  };
+  for (const ch of changes) {
+    const val = ch.value || null;
+    if (ch.kind === "sprint") {
+      d.sprints = d.sprints || [];
+      const i = d.sprints.findIndex((s) => s.id === Number(ch.key));
+      if (ch.op === "remove") { if (i >= 0) d.sprints.splice(i, 1); const n = keyedNode("sprint", ch.key); if (n && !nodeInUse(n)) n.remove(); else if (n) sprintsDirty = false; }
+      else if (val) { if (i >= 0) d.sprints[i] = val; else d.sprints.push(val); patchSprint(val.id); }
+    } else if (ch.kind === "story") {
+      d.todos = d.todos || [];
+      const i = d.todos.findIndex((t) => t.id === ch.key);
+      if (ch.op === "remove") { if (i >= 0) d.todos.splice(i, 1); patchSprint(ch.sprint_id); }
+      else if (val) { if (i >= 0) d.todos[i] = val; else d.todos.push(val); patchSprint(val.sprint_id || ch.sprint_id); }
+    } else if (ch.kind === "run") {
+      d.runs = d.runs || [];
+      const i = d.runs.findIndex((r) => (r.repo ? r.repo + "#" + r.id : String(r.id)) === ch.key);
+      if (ch.op === "remove") { if (i >= 0) d.runs.splice(i, 1); }
+      else if (val) { if (i >= 0) d.runs[i] = val; else d.runs.push(val); }
+      state.runs = d.runs;
+      lanesDirty = true; // runs surface as lane cards; re-render that section only
+    } else if (ch.kind === "card") {
+      // Key is "<lane>/<layer>:<id>"; splice the new card into its lane
+      // so renderLanes below renders the difference, not the old card.
+      const slash = ch.key.indexOf("/");
+      const lane = (d.lanes || []).find((l) => l.id === ch.key.slice(0, slash));
+      if (lane) {
+        lane.cards = lane.cards || [];
+        const ci = lane.cards.findIndex((c) => (c.layer + ":" + c.id) === ch.key.slice(slash + 1));
+        if (ch.op === "remove") { if (ci >= 0) lane.cards.splice(ci, 1); }
+        else if (val) { if (ci >= 0) lane.cards[ci] = val; else lane.cards.push(val); }
+      }
+      lanesDirty = true;
+    } else if (ch.kind === "need") {
+      d.needs_you = d.needs_you || [];
+      const i = d.needs_you.findIndex((n) => (n.id || n.short) === ch.key);
+      if (ch.op === "remove") { if (i >= 0) d.needs_you.splice(i, 1); }
+      else if (val) { if (i >= 0) d.needs_you[i] = val; else d.needs_you.push(val); }
+      needsDirty = true;
+    } else if (ch.kind === "panel") {
+      panelsDirty = true;
+    }
+  }
+  // Refresh the story index after mutations for any sprint patched above.
+  if (needsDirty) renderNeeds(d); // reconciles per request; an in-use row survives
+  if (lanesDirty) renderLanes(d);
+  if (panelsDirty) renderPanels(d);
+  if (sprintsDirty) renderSprints(d);
+}
+
+// connectStream opens the one stream. It resolves true once a snapshot
+// has been applied; it returns (never throws to the caller) when the
+// stream ends, so the caller can decide between reconnect and fallback.
+async function connectStream() {
+  const ctl = new AbortController();
+  streamAbort = ctl;
+  const q = state.all ? "?all=1" : "";
+  const r = await fetch(url("api/sprint/stream" + q), {
+    headers: { "Accept": "text/event-stream" }, signal: ctl.signal,
+  });
+  if (!r.ok || !r.body || !r.body.getReader) throw new Error("stream HTTP " + r.status);
+  streamLive = true;
+  stopPolling();
+  document.documentElement.dataset.boardTransport = "streaming";
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let cut;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {
+      const frame = buf.slice(0, cut);
+      buf = buf.slice(cut + 2);
+      let type = "", data = "";
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) type = line.slice(6).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+      }
+      if (!data) continue; // heartbeat comment or empty frame
+      let ev;
+      try { ev = JSON.parse(data); } catch (_) { continue; }
+      if ((type || ev.type) === "snapshot" && ev.board) applyBoard(ev.board);
+      else if ((type || ev.type) === "diff") applyDiff(ev.changes || []);
+    }
+  }
+  streamLive = false;
+}
+
+let streamGen = 0;
+function restartTransport() {
+  streamGen++;
+  if (streamAbort) streamAbort.abort();
+  stopPolling();
+  streamLive = false;
+  streamLoop();
+}
+
+// streamLoop: connect, and on disconnect reconnect with backoff
+// (1s, 2s, 4s, … capped at 15s); every reconnect resyncs because the
+// server always opens with a snapshot. Only a failure to OPEN the
+// stream at all hands over to the fallback poll.
+async function streamLoop() {
+  const gen = streamGen;
+  let opened = false;
+  let delay = 1000;
+  for (;;) {
+    if (gen !== streamGen) return; // superseded by restartTransport
+    try {
+      await connectStream();
+      opened = true;
+      delay = 1000; // a clean run resets the backoff
+    } catch (e) {
+      streamLive = false;
+      if (gen !== streamGen) return;
+      if (!opened) { startPolling(); return; }
+      // A reconnect that cannot open is a stream that cannot be opened:
+      // fall back to the poll rather than spin forever.
+      if (delay > 4000) { startPolling(); return; }
+    }
+    if (gen !== streamGen) return;
+    document.documentElement.dataset.boardTransport = "reconnecting";
+    await new Promise((res) => setTimeout(res, delay));
+    delay = Math.min(delay * 2, 15000);
+  }
 }
 
 // renderDutyLeaderboard is the per-duty band ladder view (Story #1223):
@@ -1822,14 +2022,13 @@ function init() {
   $("f-all").addEventListener("change", () => {
     state.all = $("f-all").checked;
     writeHash();
-    load();
+    restartTransport();
   });
-  $("f-refresh").addEventListener("click", load);
+  $("f-refresh").addEventListener("click", () => { if (pollTimer) load(); else restartTransport(); });
 
-  load();
-  // Half the server's TTL: often enough that the age line stays small, rarely
-  // enough that the poll itself is never what triggers a collect.
-  setInterval(load, 15000);
+  // The shell is already painted (static HTML); start the one stream.
+  // The fallback poll starts only inside streamLoop, if it cannot open.
+  streamLoop();
 }
 
 init();
