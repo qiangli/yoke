@@ -14,3 +14,7 @@ sprint_title: 'Always-on steward: switchable agent, one chat door, shared agent 
 ---
 
 pkg/weave/gateway_directive.go hard-codes claude/codex/agy/muse for the delegate directive, so zcode and ycode are refused. Resolve allowed workers from the fleet catalog + rosters/weave.yaml; keep fleet.ProbeWorker. Root cause: closed list predates zcode/ycode tools. Test: zcode accepted when signed in, refused with a clear error when not. Spec: docs/plan-always-on-steward.md (umbrella).
+
+Tests: go test ./pkg/weave/ -run Gateway (and ./pkg/fleet/ if touched).
+
+Worker rules (manager, sprint 776): stay inside the named package(s); run only the targeted package tests listed (no repo-wide builds/tests on this host; disk is tight); commit trailers Sprint: #776 / Story: #<this seq> / Story-ID: <id> / Agent: <your binding>; push your branch; submit with the diff summary and test output.
