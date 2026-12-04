@@ -16,9 +16,13 @@ func TestDOMSprintInitialLoadingIndicator(t *testing.T) {
 	stubFilterBoard(t)
 	var fail atomic.Bool
 	fail.Store(true)
+	// The stream is the primary path now, so the same delay and failure
+	// gate BOTH endpoints: the stream fails to open, the fallback poll
+	// fails the same way, and the error is the poll's. Serving the board
+	// over only the stream would hide the loading state this test pins.
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/sprint" {
+			if r.URL.Path == "/api/sprint" || r.URL.Path == "/api/sprint/stream" {
 				select {
 				case <-time.After(2 * time.Second):
 				case <-r.Context().Done():
@@ -26,6 +30,11 @@ func TestDOMSprintInitialLoadingIndicator(t *testing.T) {
 				}
 				if fail.Load() {
 					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				if r.URL.Path == "/api/sprint/stream" {
+					writeStreamSnapshot(w, boardMapThrough(next, r))
+					<-r.Context().Done()
 					return
 				}
 			}

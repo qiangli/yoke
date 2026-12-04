@@ -177,21 +177,22 @@ func TestCollapsedSectionStillUpdatesOnRefresh(t *testing.T) {
 		recs = append(recs, capability.RunRecord{Agent: "delta:four", Source: capability.SourceWeave, GatePass: &pass})
 	}
 	seedLeaderboard(t, recs, leaderboardMatrix())
+	// The refresh arrives the way updates arrive now: one keyed card
+	// difference over the stream (applied here through the same
+	// applyDiff the stream calls), plus the leaderboard's own refetch,
+	// which applyBoard triggers on every snapshot.
 	const swapLane = `(function(){
-	  const of = window.fetch;
-	  window.fetch = (u, o) => of(u, o).then((r) => {
-	    if (!new URL(u).pathname.endsWith('/api/sprint')) return r;
-	    return r.json().then((d) => {
-	      d.lanes = [{id: 'working', title: 'Working', cards: [{layer: 'run', id: 'r2', label: 'the refreshed run', state: 'working'}]}];
-	      return new Response(JSON.stringify(d), {status: 200});
-	    });
-	  });
+	  applyDiff([
+	    {kind: "card", key: "working/run:r1", op: "remove"},
+	    {kind: "card", key: "working/run:r2", op: "upsert",
+	     value: {layer: "run", id: "r2", label: "the refreshed run", state: "working"}},
+	  ]);
+	  return renderLeaderboard();
 	})()`
 	var focused string
 	if err := chromedp.Run(ctx,
-		chromedp.Evaluate(swapLane, nil),
 		chromedp.Focus(`#bd-sec-runs > button.bd-panel-head`),
-		chromedp.Evaluate(`load().then(() => new Promise((res) => setTimeout(res, 800)))`, nil, awaitPromise),
+		chromedp.Evaluate(swapLane+`.then(() => new Promise((res) => setTimeout(res, 800)))`, nil, awaitPromise),
 		chromedp.Evaluate(`document.activeElement?.closest('#bd-sec-runs') ? 'runs-button' : String(document.activeElement?.tagName)`, &focused),
 	); err != nil {
 		t.Fatalf("refresh: %v", err)

@@ -28,6 +28,30 @@ func clonePath(req *http.Request, path string) *http.Request {
 	return r2
 }
 
+// boardMapThrough clones the wrapped /api/sprint response (which carries
+// the caller's own mutation of the board) so a stream snapshot carries
+// exactly what a poll would have returned.
+func boardMapThrough(next http.Handler, req *http.Request) map[string]any {
+	rec := newRecorder(next, clonePath(req, "/api/sprint"))
+	var v map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &v)
+	if v == nil {
+		v = map[string]any{}
+	}
+	return v
+}
+
+// writeStreamSnapshot emits one snapshot frame built from board and
+// flushes it; the caller decides how long the stream stays open after.
+func writeStreamSnapshot(w http.ResponseWriter, board map[string]any) {
+	raw, _ := json.Marshal(map[string]any{"type": "snapshot", "seq": 1, "board": board})
+	w.Header().Set("Content-Type", "text/event-stream")
+	fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", raw)
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
 // The streamed board (Story #3527): the shell paints first, a snapshot
 // and then keyed differences arrive over one SSE stream, and a
 // difference patches only the node it names. These are browser tests
@@ -79,13 +103,13 @@ func TestDOMStreamDiffPatchesOneCardOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var v struct {
-		Transport        string `json:"transport"`
-		ChangedSame      bool   `json:"changedSame"`
+		Transport         string `json:"transport"`
+		ChangedSame       bool   `json:"changedSame"`
 		FirstPatchedKept  bool   `json:"firstPatchedKept"`
 		SiblingAfterFirst bool   `json:"siblingAfterFirst"`
 		SiblingSame       bool   `json:"siblingSame"`
-		FocusKept        bool   `json:"focusKept"`
-		Query            string `json:"query"`
+		FocusKept         bool   `json:"focusKept"`
+		Query             string `json:"query"`
 	}
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatalf("probe: %v (%s)", err, out)

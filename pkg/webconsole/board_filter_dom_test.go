@@ -446,7 +446,7 @@ func TestSprintFilterPersistsInHashAndStorageAndResets(t *testing.T) {
 	assertNoJSErrors(t, "persist", errs())
 }
 
-// The 15s refresh must not pull the search box out from under a typing reader:
+// A stream resync must not pull the search box out from under a typing reader:
 // the bar's frame survives a re-render, only the facet groups are rebuilt.
 func TestSprintFilterSurvivesRefreshWithFocus(t *testing.T) {
 	stubFilterBoard(t)
@@ -458,7 +458,10 @@ func TestSprintFilterSurvivesRefreshWithFocus(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Focus(`#bd-filter-q`),
 		chromedp.SendKeys(`#bd-filter-q`, "alp"),
-		chromedp.Evaluate(`load().then(() => new Promise((res) => setTimeout(res, 500)))`, nil, awaitPromise),
+		// A refresh is a stream resync now: a fresh snapshot applied
+		// over the same data, through the same applyBoard the stream
+		// calls on (re)connect — not the fallback poll's load().
+		chromedp.Evaluate(`applyBoard(state.data); new Promise((res) => setTimeout(res, 500))`, nil, awaitPromise),
 		chromedp.Evaluate(`document.activeElement ? document.activeElement.id : ''`, &focused),
 		chromedp.Value(`#bd-filter-q`, &q),
 	); err != nil {

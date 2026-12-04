@@ -5,12 +5,14 @@ package webconsole
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/ask"
@@ -56,6 +58,41 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint/stream":
+				// The stream carries the same patched board the poll
+				// case below serves; once the answer is posted, one diff
+				// removes that request, as the server's stream would.
+				v := boardMapThrough(next, req)
+				v["can_answer"] = true
+				mu.Lock()
+				if len(posted) > 0 {
+					v["needs_you"] = []any{}
+				}
+				mu.Unlock()
+				writeStreamSnapshot(w, v)
+				fl, _ := w.(http.Flusher)
+				tick := time.NewTicker(50 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-req.Context().Done():
+						return
+					case <-tick.C:
+						mu.Lock()
+						done := len(posted) > 0
+						mu.Unlock()
+						if done {
+							raw, _ := json.Marshal(map[string]any{"type": "diff", "seq": 2,
+								"changes": []map[string]any{{"kind": "need", "key": r.ID, "op": "remove"}}})
+							fmt.Fprintf(w, "event: diff\ndata: %s\n\n", raw)
+							if fl != nil {
+								fl.Flush()
+							}
+							<-req.Context().Done()
+							return
+						}
+					}
+				}
 			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint":
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, req)
@@ -126,6 +163,17 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 	}
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodGet && req.URL.Path == "/api/sprint/stream" {
+				// The U1 typing probes below call renderNeeds directly;
+				// the stream only has to deliver these rows first, then
+				// hold open without diffs of its own.
+				v := boardMapThrough(next, req)
+				v["can_answer"] = true
+				v["needs_you"] = needs
+				writeStreamSnapshot(w, v)
+				<-req.Context().Done()
+				return
+			}
 			if req.Method == http.MethodGet && req.URL.Path == "/api/sprint" {
 				rec := httptest.NewRecorder()
 				next.ServeHTTP(rec, req)
