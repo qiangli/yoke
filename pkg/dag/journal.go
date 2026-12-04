@@ -332,22 +332,24 @@ func (j *Journal) Finish(targets []string, report RunReport) error {
 		return err
 	}
 	j.prune()
-	maybePruneDocuments(filepath.Dir(filepath.Dir(j.dir)), now)
+	// j.dir is <cache>/runs/<document>/<run>.
+	maybePruneDocuments(filepath.Dir(filepath.Dir(filepath.Dir(j.dir))), now)
 	return nil
 }
 
-// maybePruneDocuments runs PruneDocuments over the runs root at most once per
-// documentPruneEvery, so the cross-document bound holds without any reader or
-// operator having to ask for it.
-func maybePruneDocuments(runsRoot string, now time.Time) {
-	marker := filepath.Join(runsRoot, documentPruneMarker)
+// maybePruneDocuments runs PruneDocuments over the cache's runs at most once
+// per documentPruneEvery, so the cross-document bound holds without any reader
+// or operator having to ask for it. The marker lives in the cache root, not in
+// runs/, which holds only document directories.
+func maybePruneDocuments(cacheRoot string, now time.Time) {
+	marker := filepath.Join(cacheRoot, documentPruneMarker)
 	if fi, err := os.Stat(marker); err == nil && now.Sub(fi.ModTime()) < documentPruneEvery {
 		return
 	}
 	if err := os.WriteFile(marker, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
 		return
 	}
-	_, _ = pruneDocumentsIn(runsRoot, time.Duration(DefaultKeepDays)*24*time.Hour, now)
+	_, _ = pruneDocumentsIn(filepath.Join(cacheRoot, "runs"), time.Duration(DefaultKeepDays)*24*time.Hour, now)
 }
 
 // PruneDocuments removes whole documents from the run journal: those whose

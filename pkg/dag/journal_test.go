@@ -706,7 +706,7 @@ func TestPruneDocumentsRetention(t *testing.T) {
 func TestMaybePruneDocumentsThrottles(t *testing.T) {
 	base := t.TempDir()
 	now := time.Now()
-	stale := filepath.Join(base, "stale")
+	stale := filepath.Join(base, "runs", "stale")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -723,5 +723,8 @@ func TestMaybePruneDocumentsThrottles(t *testing.T) {
 	maybePruneDocuments(base, now.Add(time.Hour))
 	if _, err := os.Stat(stale); err != nil {
 		t.Fatalf("a second sweep within a day ran: %v", err)
+	}
+	if ents, _ := os.ReadDir(filepath.Join(base, "runs")); len(ents) != 1 {
+		t.Errorf("runs/ holds %d entries, want only the document (marker belongs in the cache root)", len(ents))
 	}
 }
