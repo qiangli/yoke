@@ -55,6 +55,31 @@
     "description": "web (default), cli or service"
   },
   {
+    "path": "shaping.profile_page",
+    "type": "object",
+    "description": "fixed niwota profile page binding (web)"
+  },
+  {
+    "path": "shaping.profile_page.circle",
+    "type": "string",
+    "description": "existing card key"
+  },
+  {
+    "path": "shaping.profile_page.owner",
+    "type": "string",
+    "description": "canonical authenticated owner shaping principal"
+  },
+  {
+    "path": "shaping.profile_page.owner_session",
+    "type": "string",
+    "description": "owner's paired console session principal"
+  },
+  {
+    "path": "shaping.profile_page.profile_id",
+    "type": "string",
+    "description": "paired owner's profile ID"
+  },
+  {
     "path": "shaping.service",
     "type": "string",
     "description": "service kind only: existing container-backed service unit"
