@@ -602,6 +602,31 @@ func wakeRequester(r Request, d Decision) {
 // notifyFn is bus.NotifyEvent, a seam for tests.
 var notifyFn = bus.NotifyEvent
 
+// ForgetNeed withdraws every needs request raised with key, pending or
+// decided: the request and its decision are removed, so raising the same
+// key again asks afresh. It is the approve path's own revoke, used by a
+// full undo (for example `apps remove`) to withdraw the approvals an add,
+// build or registration raised. It returns how many requests were removed.
+func ForgetNeed(key string) (int, error) {
+	if strings.TrimSpace(key) == "" {
+		return 0, errors.New("ask: key: needs a key")
+	}
+	all, err := ListApprovals()
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, r := range all {
+		if r.IsNeed() && r.Approval.Need.Key == key {
+			if err := os.RemoveAll(requestDir(r.ID)); err != nil {
+				return removed, err
+			}
+			removed++
+		}
+	}
+	return removed, nil
+}
+
 // findNeedByKey resolves key:K, the handle a requester can keep instead of an
 // id: the undecided needs request raised with --key K, else the newest decided
 // one.

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -72,7 +74,7 @@ an approval.`,
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.AddCommand(newApproveListCmd(), newApproveShowCmd(), newApproveAllowCmd(),
-		newApproveDenyCmd(), newApproveWaitCmd(), newApproveRequestCmd(), newApproveDelegateCmd())
+		newApproveDenyCmd(), newApproveWaitCmd(), newApproveRequestCmd(), newApproveDelegateCmd(), newApproveForgetCmd())
 	return cmd
 }
 
@@ -582,6 +584,44 @@ revoke the delegation at once with --revoke. Only a human can run this.`,
 	cmd.Flags().StringSliceVar(&allowRisk, "allow-risk", nil, "non-delegable risk tags you allow it to answer anyway")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "end the delegation after this long (default: until revoked)")
 	cmd.Flags().BoolVar(&revoke, "revoke", false, "revoke the delegation now")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
+	return cmd
+}
+
+// newApproveForgetCmd withdraws an approval so the same request asks again.
+// It accepts key:KEY (every needs request raised with that key) or an approval
+// id/prefix. This is the revoke a full undo uses; it never decides anything.
+func newApproveForgetCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "forget ID|key:KEY",
+		Short: "withdraw an approval (pending or decided) so it asks again",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			removed := 0
+			if key, ok := strings.CutPrefix(args[0], "key:"); ok {
+				n, err := ForgetNeed(key)
+				if err != nil {
+					return err
+				}
+				removed = n
+			} else {
+				r, err := findApproval(args[0])
+				if err != nil {
+					return err
+				}
+				if err := os.RemoveAll(filepath.Join(Dir(), r.ID)); err != nil {
+					return err
+				}
+				removed = 1
+			}
+			if asJSON {
+				return json.NewEncoder(c.OutOrStdout()).Encode(map[string]any{"schema_version": ApproveSchemaVersion, "forgotten": removed})
+			}
+			fmt.Fprintf(c.OutOrStdout(), "forgotten: %d\n", removed)
+			return nil
+		},
+	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	return cmd
 }

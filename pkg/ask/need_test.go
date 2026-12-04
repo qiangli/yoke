@@ -363,3 +363,30 @@ func TestNeedOverrideKeepsDecided(t *testing.T) {
 		t.Fatalf("override lock left behind: %v", err)
 	}
 }
+
+// Item 3 (Sprint 781 B22): forget withdraws a decided approval by key, so
+// raising the same key asks again with a new id.
+func TestNeedForgetWithdrawsApproval(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "approval", "--title", "Allow apps add Aspen?", "--key", "apps-add-fixture", "--option", "allow:Allow", "--recommend", "allow")
+	if _, _, err := runApprove(t, "allow", id, "--option", "allow"); err != nil {
+		t.Fatalf("allow: %v", err)
+	}
+	if v := showNeed(t, "key:apps-add-fixture"); v.NeedState != "answered-by-human" {
+		t.Fatalf("decided need state: %+v", v)
+	}
+	out, _, err := runApprove(t, "forget", "key:apps-add-fixture", "--json")
+	if err != nil || !strings.Contains(out, `"forgotten":1`) {
+		t.Fatalf("forget: %v %s", err, out)
+	}
+	if _, _, err := runApprove(t, "show", "key:apps-add-fixture", "--json"); err == nil {
+		t.Fatal("forgotten approval still shows")
+	}
+	again := raise(t, "--kind", "approval", "--title", "Allow apps add Aspen?", "--key", "apps-add-fixture", "--option", "allow:Allow", "--recommend", "allow")
+	if again == id {
+		t.Fatalf("re-raise reused the forgotten approval %s", id)
+	}
+	if v := showNeed(t, again); v.NeedState == "answered-by-human" {
+		t.Fatalf("re-raised approval did not ask again: %+v", v)
+	}
+}
