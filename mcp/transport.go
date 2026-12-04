@@ -113,7 +113,8 @@ func loopbackListenAddress(ctx context.Context, listen string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if host == "localhost" {
+	// "loopback" is the fleet bind word a service unit's {bind} expands to.
+	if host == "localhost" || host == "loopback" {
 		return net.JoinHostPort("127.0.0.1", port), nil
 	}
 	refuse := errors.New(nonLoopbackBindError)

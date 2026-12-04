@@ -98,7 +98,7 @@ func TestTransportStdioHTTPParity(t *testing.T) {
 		t.Fatal("stdio shutdown timed out")
 	}
 
-	for _, listen := range []string{"127.0.0.1:0", "[::1]:0", "localhost:0", ""} {
+	for _, listen := range []string{"127.0.0.1:0", "[::1]:0", "localhost:0", "loopback:0", ""} {
 		t.Run("http_"+listen, func(t *testing.T) {
 			serverCtx, stop := context.WithCancel(ctx)
 			defer stop()

@@ -33,7 +33,7 @@ func TestAppsUnitExecMatchesServeFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.Join(argv, " "), "bashy apps serve --port 22749 --bind 127.0.0.1 --pair=false --launcher="; got != want {
+	if got, want := strings.Join(argv, " "), "bashy app serve --port 22749 --bind 127.0.0.1 --pair=false --launcher="; got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
 	serve := newServeCmd()
