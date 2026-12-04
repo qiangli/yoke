@@ -1,0 +1,329 @@
+package weave
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/feed"
+	"github.com/qiangli/yoke/pkg/meet"
+)
+
+const storageRoomID = "shared-room-fixture"
+
+func storageGit(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func storageFixture(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git store test needs git")
+	}
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_AUTHOR_NAME", "Room fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.test")
+	t.Setenv("GIT_COMMITTER_NAME", "Room fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.test")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_AGENTS_DIR", t.TempDir())
+	t.Setenv("BASHY_FLEET_SEEDS", "roster")
+	t.Setenv("BASHY_AGENT", "")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	oldDetect := bus.DetectHarness
+	bus.DetectHarness = nil
+	t.Cleanup(func() { bus.DetectHarness = oldDetect })
+
+	store := filepath.Join(t.TempDir(), "room.git")
+	storageGit(t, "init", "--bare", "--initial-branch=discussion", store)
+	return store
+}
+
+func storageHostFixture(t *testing.T, home, host, user string) {
+	t.Helper()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_MEET_DIR", filepath.Join(home, "meet"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("USER", user)
+	t.Setenv("LOGNAME", user)
+	t.Setenv("USERNAME", user)
+	cfg := filepath.Join(home, "config", "outpost")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "agent.json"), []byte(fmt.Sprintf(`{"cloudbox":{"host":%q}}`, host)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeStorageRoom(t *testing.T, remote, author, other string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("BASHY_MEET_DIR"), storageRoomID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := meet.State{
+		ID: storageRoomID, Room: 1, Shared: true, Board: true, Storage: remote,
+		Topic: "Storage fixture", Human: author, Observers: []string{other},
+		Status: "open", Created: time.Now(), Cwd: t.TempDir(), Out: meet.OutStore,
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSharedStorageInboxDelivery(t *testing.T) {
+	store := storageFixture(t)
+	a, b := t.TempDir(), t.TempDir()
+	storageHostFixture(t, a, "host-a", "alice")
+	writeStorageRoom(t, store, "alice", "bob@host-b")
+
+	prevRelay := meet.RelayShared
+	meet.RelayShared = func(*meet.State, meet.Event) error {
+		t.Error("a storage-backed post called the session relay")
+		return errors.New("unexpected session relay")
+	}
+	t.Cleanup(func() { meet.RelayShared = prevRelay })
+	ev, err := meet.PostAs(storageRoomID, "alice", "all", "the first room post")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgPath := "rooms/" + storageRoomID + "/msg/" + strings.TrimPrefix(ev.Origin.Source, "session:") + ".json"
+	if got := storageGit(t, "-C", store, "ls-tree", "-r", "--name-only", "HEAD"); got != msgPath {
+		t.Fatalf("stored files = %q, want %q", got, msgPath)
+	}
+	var envelope meet.SharedEvent
+	if err := json.Unmarshal([]byte(storageGit(t, "-C", store, "show", "HEAD:"+msgPath)), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.From != "alice@host-a" || envelope.To != meet.AllSeats || envelope.Kind != "message" ||
+		envelope.Body != ev.Text || !envelope.At.Equal(ev.TS) || envelope.Topic != "Storage fixture" ||
+		!slices.Contains(envelope.Roster, "bob@host-b") {
+		t.Fatalf("stored envelope = %+v", envelope)
+	}
+
+	storageHostFixture(t, b, "host-b", "bob")
+	prevStores := meet.SharedStorageAddresses
+	meet.SharedStorageAddresses = func() []string { return []string{store} }
+	t.Cleanup(func() { meet.SharedStorageAddresses = prevStores })
+	checkout := sessionTestEnv(t, "", &fakeSessionClient{})
+	t.Setenv("BASHY_HOME", b) // sessionTestEnv clears it for the session-only fixtures
+	pull := func() (DeliveryReport, error) {
+		return DeliverRemoteMail(context.Background(), checkout, "bob")
+	}
+	if rep, err := pull(); err != nil || rep.Delivered != 1 || rep.Skipped == "" {
+		t.Fatalf("first storage pass without a session: %+v, %v", rep, err)
+	}
+	mirror, _, err := meet.Room(storageRoomID)
+	if err != nil || mirror.Storage != store || mirror.Topic != "Storage fixture" {
+		t.Fatalf("mirror: %+v, %v", mirror, err)
+	}
+	rooms, err := meet.Rooms()
+	if err != nil || len(rooms) != 1 || !slices.Contains(rooms[0].Members, "bob") {
+		t.Fatalf("inbox rooms: %+v, %v", rooms, err)
+	}
+	assertInbox := func() {
+		t.Helper()
+		directed, other, _, through, err := meet.UnreadRecords(storageRoomID, "bob", 0)
+		if err != nil || len(directed) != 1 || len(other) != 0 || through != 1 ||
+			directed[0].Event.Text != ev.Text || directed[0].Event.Origin.Source != ev.Origin.Source {
+			t.Fatalf("inbox records: %v / %v through %d (%v)", directed, other, through, err)
+		}
+	}
+	assertInbox()
+	meet.SharedStorageAddresses = nil // the mirror now supplies the store address
+	if rep, err := pull(); err != nil || rep.Delivered != 0 {
+		t.Fatalf("second storage pass: %+v, %v", rep, err)
+	}
+	assertInbox()
+	cursors, err := filepath.Glob(filepath.Join(b, "feed", "sinks", "*", "seen.json"))
+	if err != nil || len(cursors) != 1 {
+		t.Fatalf("store cursors: %v, %v", cursors, err)
+	}
+	before, err := os.ReadFile(cursors[0])
+	if err != nil || !bytes.Contains(before, []byte(msgPath)) {
+		t.Fatalf("cursor = %s, %v", before, err)
+	}
+
+	// An existing mirror keeps its own roster, even when a file claims to
+	// seat a new sender. A new room still requires a sender on its roster.
+	for _, room := range []string{storageRoomID, "unopened-room"} {
+		refused := meet.SharedEvent{ID: bus.NewPostID(), RoomID: room,
+			From: "outsider@host-a", Body: "refuse this", Roster: []string{"alice@host-a"},
+		}
+		if room == storageRoomID {
+			refused.Roster = append(refused.Roster, refused.From)
+		}
+		data, err := json.Marshal(refused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "rooms/" + room + "/msg/" + refused.ID + ".json"
+		if err := feed.PutGitStoreFile(context.Background(), store, path, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rep, err := pull(); err == nil || strings.Count(err.Error(), "meet-storage-sender-not-seated") != 2 || rep.Delivered != 0 {
+		t.Fatalf("invalid sender pass: %+v, %v", rep, err)
+	}
+	if _, _, err := meet.Room("unopened-room"); err == nil {
+		t.Fatal("refused sender created a mirror")
+	}
+	assertInbox()
+	after, err := os.ReadFile(cursors[0])
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("refused files advanced the cursor: %s, %v", after, err)
+	}
+}
+
+func TestSharedStorageSendFailureKeepsLocalPost(t *testing.T) {
+	store := storageFixture(t)
+	// A rejecting receive hook emulates a store that can be cloned and read
+	// but whose server refuses writes.
+	hook := filepath.Join(store, "hooks", "pre-receive")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf 'read-only store\\n' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, address, code string }{
+		{"unreachable", filepath.Join(t.TempDir(), "missing.git"), "git-store-write"},
+		{"read-only", store, "git-store-push"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storageHostFixture(t, t.TempDir(), "host-a", "alice")
+			writeStorageRoom(t, tc.address, "alice", "bob@host-b")
+			cmd := meet.NewMeetCmd()
+			cmd.SetArgs([]string{"tell", storageRoomID, "--as", "alice", "preserve this local post"})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tc.code) || !strings.Contains(err.Error(), "saved locally") {
+				t.Fatalf("tell error = %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(os.Getenv("BASHY_MEET_DIR"), storageRoomID, "transcript.jsonl"))
+			if err != nil || bytes.Count(data, []byte("preserve this local post")) != 1 {
+				t.Fatalf("local transcript = %s, %v", data, err)
+			}
+		})
+	}
+}
+
+func TestSharedStorageConcurrentFirstPosts(t *testing.T) {
+	store := storageFixture(t)
+	barrier := t.TempDir()
+	hooks := filepath.Join(barrier, "hooks")
+	if err := os.Mkdir(hooks, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Both pushes advertise the same starting branch before either offers
+	// its update. The retry writes a separate marker, then passes freely.
+	prePush := `#!/bin/sh
+set -eu
+marker="$BASHY_TEST_STORE_BARRIER/$USER"
+if test -f "$marker"; then
+    : > "$marker.retry"
+    exit 0
+fi
+: > "$marker"
+i=0
+until test -f "$BASHY_TEST_STORE_BARRIER/$BASHY_TEST_STORE_PEER"; do
+    i=$((i + 1))
+    test "$i" -lt 15 || exit 1
+    sleep 1
+done
+`
+	if err := os.WriteFile(filepath.Join(hooks, "pre-push"), []byte(prePush), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	storageGit(t, "config", "--global", "core.hooksPath", hooks)
+	t.Setenv("BASHY_TEST_STORE_BARRIER", barrier)
+
+	a, b := t.TempDir(), t.TempDir()
+	storageHostFixture(t, a, "host-a", "alice")
+	writeStorageRoom(t, store, "alice", "bob@host-b")
+	storageHostFixture(t, b, "host-b", "bob")
+	writeStorageRoom(t, store, "bob", "alice@host-a")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	start := func(home, user, peer string) (*exec.Cmd, *bytes.Buffer) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSharedStoragePostProcess$")
+		cmd.Env = append(os.Environ(), "BASHY_TEST_STORE_HOME="+home, "BASHY_TEST_STORE_AUTHOR="+user,
+			"BASHY_TEST_STORE_PEER="+peer)
+		out := new(bytes.Buffer)
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, out
+	}
+	postA, outA := start(a, "alice", "bob")
+	postB, outB := start(b, "bob", "alice")
+	for _, writer := range []struct {
+		cmd *exec.Cmd
+		out *bytes.Buffer
+	}{{postA, outA}, {postB, outB}} {
+		if err := writer.cmd.Wait(); err != nil {
+			t.Errorf("concurrent post: %v\n%s", err, writer.out)
+		}
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if retries, err := filepath.Glob(filepath.Join(barrier, "*.retry")); err != nil || len(retries) != 1 {
+		t.Fatalf("expected one rejected push and retry, got %v (%v)", retries, err)
+	}
+	paths := strings.Fields(storageGit(t, "-C", store, "ls-tree", "-r", "--name-only", "HEAD"))
+	if len(paths) != 2 {
+		t.Fatalf("the store should contain both posts: %v", paths)
+	}
+	for _, host := range []struct{ home, name, author, peer string }{
+		{a, "host-a", "alice", "bob"}, {b, "host-b", "bob", "alice"},
+	} {
+		storageHostFixture(t, host.home, host.name, host.author)
+		if count, err := meet.DeliverSharedStorage(ctx); err != nil || count != 1 {
+			t.Fatalf("%s delivery: %d, %v", host.name, count, err)
+		}
+		directed, other, _, through, err := meet.UnreadRecords(storageRoomID, host.author, 0)
+		if err != nil || len(other) != 1 || len(directed) != 0 || through != 2 || other[0].Event.Text != "post from "+host.peer {
+			t.Fatalf("%s inbox: %v / %v through %d (%v)", host.name, directed, other, through, err)
+		}
+	}
+}
+
+func TestSharedStoragePostProcess(t *testing.T) {
+	home := os.Getenv("BASHY_TEST_STORE_HOME")
+	if home == "" {
+		return
+	}
+	bus.DetectHarness = nil
+	author := os.Getenv("BASHY_TEST_STORE_AUTHOR")
+	host := "host-a"
+	if author == "bob" {
+		host = "host-b"
+	}
+	storageHostFixture(t, home, host, author)
+	if _, err := meet.PostAs(storageRoomID, author, "", "post from "+author); err != nil {
+		t.Fatal(err)
+	}
+}

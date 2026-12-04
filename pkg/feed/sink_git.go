@@ -24,6 +24,7 @@ type gitSink struct {
 	branch string
 	dir    string
 	public string
+	store  bool // a shared store has immutable files and uses the remote's default branch
 }
 
 func openGitSink(cfg SinkConfig) (Sink, error) {
@@ -94,17 +95,39 @@ func gitRemoteRefExists(ctx context.Context, dir, ref string) bool {
 	return err == nil
 }
 
-// sync ensures the cache clone exists and matches the remote branch.
-func (s *gitSink) sync(ctx context.Context) error {
+// fetch ensures the clone exists and refreshes its remote refs. An inbox
+// only reads Git objects and does not need a checkout of the store.
+func (s *gitSink) fetch(ctx context.Context, checkout bool) error {
 	if _, err := os.Stat(filepath.Join(s.dir, ".git")); err != nil {
 		if err := os.MkdirAll(filepath.Dir(s.dir), 0o755); err != nil {
 			return fmt.Errorf("feed: github sink %q: %w", s.name, err)
 		}
-		if _, err := runGit(ctx, "", "clone", s.remote, s.dir); err != nil {
+		args := []string{"clone"}
+		if !checkout {
+			args = append(args, "--no-checkout")
+		}
+		if _, err := runGit(ctx, "", append(args, "--", s.remote, s.dir)...); err != nil {
 			return err
 		}
 	}
-	if _, err := runGit(ctx, s.dir, "fetch", "origin"); err != nil {
+	if s.store {
+		branch, err := runGit(ctx, s.dir, "symbolic-ref", "--short", "HEAD")
+		if err != nil {
+			return err
+		}
+		s.branch = strings.TrimSpace(string(branch))
+	}
+	args := []string{"fetch"}
+	if s.store {
+		args = append(args, "--prune")
+	}
+	_, err := runGit(ctx, s.dir, append(args, "origin")...)
+	return err
+}
+
+// sync ensures the checkout matches the remote branch.
+func (s *gitSink) sync(ctx context.Context) error {
+	if err := s.fetch(ctx, true); err != nil {
 		return err
 	}
 	if gitRemoteRefExists(ctx, s.dir, "origin/"+s.branch) {
@@ -131,6 +154,11 @@ func (s *gitSink) Put(ctx context.Context, relPath string, data []byte) (string,
 		return "", err
 	}
 	full := filepath.Join(s.dir, filepath.FromSlash(rp))
+	if s.store {
+		if err := s.checkStorePath(rp, data); err != nil {
+			return "", err
+		}
+	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return "", fmt.Errorf("feed: github sink %q: %w", s.name, err)
 	}
@@ -155,6 +183,9 @@ func (s *gitSink) Put(ctx context.Context, relPath string, data []byte) (string,
 	}()
 	if pushErr != nil {
 		if err := s.retryPush(ctx); err != nil {
+			if s.store {
+				return "", fmt.Errorf("%w; retry: %w", pushErr, err)
+			}
 			return "", pushErr
 		}
 		if _, err := runGit(ctx, s.dir, "push", "origin", s.branch); err != nil {

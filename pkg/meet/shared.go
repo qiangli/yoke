@@ -34,7 +34,13 @@ const sharedOriginPrefix = "session:"
 // relayIfShared is called after a board post landed locally. A relay refusal
 // is reported loudly: the post is on this host, and nowhere else.
 func relayIfShared(st *State, ev Event) error {
-	if !st.Shared || RelayShared == nil {
+	if !st.Shared {
+		return nil
+	}
+	if st.Storage != "" {
+		return relaySharedStorage(st, ev)
+	}
+	if RelayShared == nil {
 		return nil
 	}
 	if err := RelayShared(st, ev); err != nil {
@@ -45,16 +51,18 @@ func relayIfShared(st *State, ev Event) error {
 
 // SharedEvent is one room post as it arrives from the feed.
 type SharedEvent struct {
-	ID      string // the message's universal id
-	RoomID  string
-	Topic   string
-	Session string
-	Roster  []string // seats as the sender's host knows them (<name>@<host>, persons)
-	From    string   // <name>@<host>
-	To      string   // "" (the room) or a seat
-	Kind    string   // "message" | "invite" | "kick" — defaults to message
-	Body    string
-	At      time.Time
+	ID      string    `json:"id"` // the message's universal id
+	RoomID  string    `json:"room_id"`
+	Topic   string    `json:"topic"`
+	Session string    `json:"session,omitempty"`
+	Roster  []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
+	From    string    `json:"from"`   // <name>@<host>
+	To      string    `json:"to"`     // "" (the room) or a seat
+	Kind    string    `json:"kind"`   // "message" | "invite" | "kick" — defaults to message
+	Body    string    `json:"body"`
+	At      time.Time `json:"at"`
+
+	storage string // source store supplied by the delivery pass, outside the envelope
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -64,10 +72,28 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	if ev.RoomID == "" || ev.ID == "" {
 		return false, fmt.Errorf("meet: shared event needs a room id and a message id")
 	}
+	// Hold the append lock across mirror creation, admission and dedupe so
+	// overlapping passes cannot file the same id or choose different rosters.
+	dir, err := storeDir(ev.RoomID)
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	release, err := lockAppend(dir)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
 	st, err := loadState(ev.RoomID)
 	if err != nil {
 		if !os.IsNotExist(err) && !strings.Contains(err.Error(), "no such") && !strings.Contains(err.Error(), "not found") {
 			return false, err
+		}
+		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
+			return false, storeSenderUnseated(ev)
 		}
 		st, err = createMirror(ev, myHost)
 		if err != nil {
@@ -79,6 +105,14 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		// feed into it.
 		return false, fmt.Errorf("meet: room %s exists here and is not shared", ev.RoomID)
 	}
+	if ev.storage != "" {
+		if st.Storage != ev.storage {
+			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses a different transport; inspect the room with bashy meet show %s", ev.RoomID, ev.RoomID)
+		}
+		if !containsFold(sharedRoster(st, myHost), ev.From) {
+			return false, storeSenderUnseated(ev)
+		}
+	}
 	// Dedupe on the message id.
 	events, err := readTranscript(st.ID)
 	if err != nil && !os.IsNotExist(err) {
@@ -89,15 +123,21 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 			return false, nil
 		}
 	}
-	// Seat what the post names, as this host knows them.
-	changed := seatLocal(st, myHost, ev.Roster...)
-	changed = seatLocal(st, myHost, ev.From) || changed
-	if ev.To != "" {
-		changed = seatLocal(st, myHost, ev.To) || changed
-	}
-	if changed {
-		if err := st.save(); err != nil {
-			return false, err
+	if ev.storage == "" {
+		if st.Storage != "" {
+			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses Git storage; inspect the room with bashy meet show -- %s", st.ID, quoteStorageArg(st.ID))
+		}
+		// The session relay still seats what the post names. A storage
+		// mirror uses the roster established when it was opened.
+		changed := seatLocal(st, myHost, ev.Roster...)
+		changed = seatLocal(st, myHost, ev.From) || changed
+		if ev.To != "" {
+			changed = seatLocal(st, myHost, ev.To) || changed
+		}
+		if changed {
+			if err := st.save(); err != nil {
+				return false, err
+			}
 		}
 	}
 	kind := ev.Kind
@@ -113,7 +153,10 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		Kind: kind, To: localSeatName(ev.To, myHost), Text: ev.Body, TS: at,
 		Origin: &EventOrigin{Source: sharedOriginPrefix + ev.ID},
 	}
-	return true, AppendEvent(st.ID, e)
+	if err := writeEventLocked(dir, e); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // createMirror opens the local copy of a room first seen on the feed: a
@@ -122,7 +165,7 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 	cwd, _ := os.Getwd()
 	st := &State{
 		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
-		Board: true, Shared: true, Session: ev.Session,
+		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
 	}
 	if strings.TrimSpace(st.Topic) == "" {
@@ -172,22 +215,23 @@ func seatLocal(st *State, myHost string, names ...string) bool {
 // agents and persons qualified with this host's name, remote seats verbatim.
 func sharedRoster(st *State, myHost string) []string {
 	out := make([]string, 0, len(st.Participants)+len(st.Observers)+1)
-	qualify := func(n string) string {
-		if bus.IsRemoteAddress(n) || myHost == "" {
-			return n
-		}
-		return n + "@" + myHost
-	}
 	for _, p := range st.Participants {
-		out = append(out, qualify(p))
+		out = append(out, qualifySharedSeat(p, myHost))
 	}
 	if h := strings.TrimSpace(st.Human); h != "" {
-		out = append(out, qualify(h))
+		out = append(out, qualifySharedSeat(h, myHost))
 	}
 	for _, o := range st.Observers {
-		out = append(out, qualify(o))
+		out = append(out, qualifySharedSeat(o, myHost))
 	}
 	return out
+}
+
+func qualifySharedSeat(name, host string) string {
+	if name == "" || host == "" || bus.IsRemoteAddress(name) {
+		return name
+	}
+	return name + "@" + host
 }
 
 // SharedRoster is sharedRoster for callers outside the package (the relay).

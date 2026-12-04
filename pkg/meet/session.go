@@ -308,6 +308,7 @@ type State struct {
 	// nothing schedules a turn across hosts.
 	Shared  bool   `json:"shared,omitempty"`
 	Session string `json:"session,omitempty"`
+	Storage string `json:"storage,omitempty"` // Git repository for a storage-backed board
 
 	// Board marks a room where participants read and post on their OWN turns:
 	// no chair runs the floor and no secretary is spawned. It is a room TYPE, not

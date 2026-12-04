@@ -114,10 +114,17 @@ func readerSeat(reader, me string) string {
 	return reader + me[i:]
 }
 
-// DeliverRemoteMail runs one delivery pass for reader in the checkout at
-// repoRoot. An unpaired host, or one with no origin, is not an error: the
-// report says it was skipped and why, and local mail is unaffected.
+// DeliverRemoteMail pulls the host's shared stores and drains the session
+// relay for reader in repoRoot. An unpaired host or a checkout with no origin
+// skips the session relay and still pulls any configured stores.
 func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
+	stored, storeErr := meet.DeliverSharedStorage(ctx)
+	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
+	rep.Delivered += stored
+	return rep, errors.Join(storeErr, relayErr)
+}
+
+func deliverSessionMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
 	rep := DeliveryReport{AsOf: time.Now().UTC()}
 	sc, err := EnsureRepoSession(ctx, repoRoot)
 	if err != nil {
