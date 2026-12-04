@@ -100,6 +100,7 @@ const candKindRepair = shapecore.KindRepair
 
 // Candidate is the metadata record of one shaping attempt.
 type Candidate struct {
+	Publication         *shapecore.Publication    `json:"publication,omitempty"`
 	Why                 string                    `json:"why,omitempty"`
 	Expect              string                    `json:"expect,omitempty"`
 	Source              shapecore.Source          `json:"source,omitempty,omitzero"`
@@ -526,7 +527,17 @@ func (s *server) runCandidate(a *shapedApp, dir string, c Candidate, operator bo
 		return
 	}
 	ledger := a.workLedger(work, c.BaseRev, c.Principal, c.ID)
-	res, err := a.opts.Delegate.Delegate(ctx, DelegateRequest{Dir: work, Task: shapingTaskWithLedger(a.name, wish{Request: c.Request, Page: c.Page, Element: c.Element}, ledger)})
+	task := shapingTaskWithLedger(a.name, wish{Request: c.Request, Page: c.Page, Element: c.Element}, ledger)
+	svc := a.candidateService()
+	if svc.ProfilePage() != nil {
+		brief, err := svc.ProfileBrief(coreCandidate(c))
+		if err != nil {
+			fail(err)
+			return
+		}
+		task += brief
+	}
+	res, err := a.opts.Delegate.Delegate(ctx, DelegateRequest{Dir: work, Task: task})
 	c.Agent, c.Identity, c.Receipt = res.Agent, res.Identity, res.Receipt
 	if err != nil {
 		fail(fmt.Errorf("shaping agent: %w", err))
@@ -542,6 +553,9 @@ func (s *server) runCandidate(a *shapedApp, dir string, c Candidate, operator bo
 	_, err = a.candidateService().Update(ctx, a.caller(c.Principal), c.ID, func(record *shapecore.Candidate, dir string) error {
 		if record.Status != candRunning {
 			return shapecore.ErrConflict
+		}
+		if svc.ProfilePage() != nil {
+			return nil
 		}
 		na, e := s.newAppIntent(ctx, wr, c.BaseRev, c.Principal, c.Request, res.Output, operator, false)
 		if e != nil {
@@ -668,7 +682,19 @@ func (s *server) shapeCaller(w http.ResponseWriter, r *http.Request) (*shapedApp
 		http.Error(w, "shaping needs a signed-in person; this session has no principal", http.StatusForbidden)
 		return nil, "", false
 	}
-	if a.candidateService().Kind() != "web" && (strings.Contains(r.URL.Path, "/draft") || strings.Contains(r.URL.Path, "/incidents")) {
+	svc := a.candidateService()
+	if binding := svc.ProfilePage(); binding != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+		signed, _ := r.Context().Value(profilePrincipalKey{}).(string)
+		if !binding.OwnsPrincipal(principal) ||
+			(strings.HasPrefix(principal, "cloud:") && "cloud:"+signed != principal) ||
+			strings.Contains(r.URL.Path, "/draft") || strings.Contains(r.URL.Path, "/incidents") {
+			http.NotFound(w, r)
+			return nil, "", false
+		}
+		principal = binding.Owner
+	}
+	if svc.Kind() != "web" && (strings.Contains(r.URL.Path, "/draft") || strings.Contains(r.URL.Path, "/incidents")) {
 		http.Error(w, "native draft editing and incident repair are outside the MVP", http.StatusConflict)
 		return nil, "", false
 	}
@@ -737,7 +763,7 @@ func (s *server) requestShapeCaller(a *shapedApp, r *http.Request, principal str
 			return c
 		}
 	}
-	if c.Tier == "" && !strings.EqualFold(strings.TrimSpace(principal), strings.TrimSpace(a.owner)) {
+	if c.Tier == "" && !strings.EqualFold(strings.TrimSpace(principal), strings.TrimSpace(a.candidateService().Owner())) {
 		c.Tier = "signed-in"
 	}
 	return c
@@ -1040,6 +1066,19 @@ func (s *server) handleShapePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Rev == "" {
 		http.Error(w, "candidate has no result yet", http.StatusConflict)
+		return
+	}
+	if svc := a.candidateService(); svc.ProfilePage() != nil {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		body, err := svc.ProfilePreview(r.Context(), a.caller(c.Principal), c.ID)
+		if err != nil {
+			http.Error(w, "profile page preview failed verification", http.StatusConflict)
+			return
+		}
+		writeProfileDocument(w, r, body)
 		return
 	}
 	if a.candidateService().Kind() != "web" {

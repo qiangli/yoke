@@ -57,10 +57,11 @@ type Card struct {
 
 // Profile is the owner's full profile (owner view; all cards).
 type Profile struct {
-	ID         string          `json:"id"`
-	Email      string          `json:"email"`
-	Visibility string          `json:"visibility"`
-	Cards      map[string]Card `json:"cards,omitempty"`
+	ID         string             `json:"id"`
+	Email      string             `json:"email"`
+	Visibility string             `json:"visibility"`
+	Cards      map[string]Card    `json:"cards,omitempty"`
+	Variants   map[string]Variant `json:"variants,omitempty"`
 }
 
 // View is what a viewer is entitled to see: exactly one card. The wire
@@ -92,7 +93,7 @@ func ValidateProfile(p Profile) error {
 			return fmt.Errorf("profile: card %q: %w", aud, err)
 		}
 	}
-	return nil
+	return validateVariants(p)
 }
 
 func ValidateCard(c Card) error {

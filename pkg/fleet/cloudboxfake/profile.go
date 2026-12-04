@@ -46,9 +46,10 @@ func (f *Fake) SeedProfile(email string, p card.Profile) {
 }
 
 type selfWire struct {
-	ID         string               `json:"id"`
-	Visibility string               `json:"visibility"`
-	Cards      map[string]card.Card `json:"cards"`
+	ID         string                  `json:"id"`
+	Visibility string                  `json:"visibility"`
+	Cards      map[string]card.Card    `json:"cards"`
+	Variants   map[string]card.Variant `json:"variants,omitempty"`
 }
 
 func wireOf(p *card.Profile) selfWire {
@@ -56,7 +57,7 @@ func wireOf(p *card.Profile) selfWire {
 	if cards == nil {
 		cards = map[string]card.Card{}
 	}
-	return selfWire{ID: p.ID, Visibility: p.Visibility, Cards: cards}
+	return selfWire{ID: p.ID, Visibility: p.Visibility, Cards: cards, Variants: p.Variants}
 }
 
 func profileETag(p *card.Profile) string {
@@ -100,15 +101,16 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 		return errf(413, "request_too_large", "body exceeds 128 KiB")
 	}
 	var u struct {
-		Visibility string               `json:"visibility"`
-		Cards      map[string]card.Card `json:"cards"`
+		Visibility string                  `json:"visibility"`
+		Cards      map[string]card.Card    `json:"cards"`
+		Variants   map[string]card.Variant `json:"variants"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&u); err != nil {
 		return errf(400, "bad_request", "body: %v", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(new(any)); err != io.EOF {
 		return errf(400, "bad_request", "body: trailing data")
 	}
 	cards := u.Cards
@@ -118,6 +120,7 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	merged := *p
 	merged.Visibility = u.Visibility
 	merged.Cards = cards
+	merged.Variants = card.ReconcileVariants(*p, cards, u.Variants)
 	if err := card.ValidateProfile(merged); err != nil {
 		return errf(422, "invalid_profile", "%v", err)
 	}
@@ -128,17 +131,17 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	return nil
 }
 
-func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *card.Profile) *apiError {
+func (f *Fake) selectProfile(r *http.Request, target *card.Profile) (string, card.Card, *apiError) {
 	viewer := ""
 	if r.Header.Get("Authorization") != "" {
 		tok, e := f.auth(r)
 		if e != nil {
-			return e
+			return "", card.Card{}, e
 		}
 		viewer = tok.email
 	}
 	if target == nil {
-		return notFound()
+		return "", card.Card{}, notFound()
 	}
 	isOwner := viewer != "" && strings.EqualFold(viewer, target.Email)
 	isMember := false
@@ -149,11 +152,23 @@ func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *card
 			circle = row.Circle
 		}
 	}
-	_, selected, ok := card.SelectCard(*target, viewer, circle, isOwner, isMember)
+	key, selected, ok := card.SelectCard(*target, viewer, circle, isOwner, isMember)
 	if !ok {
-		return notFound()
+		return "", card.Card{}, notFound()
+	}
+	return key, selected, nil
+}
+
+func (f *Fake) serveProfile(w http.ResponseWriter, r *http.Request, target *card.Profile) *apiError {
+	_, selected, e := f.selectProfile(r, target)
+	if e != nil {
+		return e
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		return nil
+	}
 	writeJSON(w, 200, card.View{ID: target.ID, Card: selected})
 	return nil
 }

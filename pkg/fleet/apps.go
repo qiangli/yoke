@@ -46,14 +46,40 @@ type App struct {
 // AppShaping is operator-owned registry policy, never read from candidate source.
 // Build writes {output}: a CLI binary or a service image-ID receipt file.
 // Test may use {artifact}; both commands may use {revision}.
+// ProfilePageBinding fixes the owner identity and the one card a shaped app
+// can read or publish. It belongs to the operator's registry.
+type ProfilePageBinding struct {
+	ProfileID        string `yaml:"profile_id" json:"profile_id" doc:"paired owner's profile ID"`
+	Circle           string `yaml:"circle" json:"circle" doc:"existing card key"`
+	Owner            string `yaml:"owner" json:"owner" doc:"canonical authenticated owner shaping principal"`
+	OwnerSession     string `yaml:"owner_session,omitempty" json:"owner_session,omitempty" doc:"owner's paired console session principal"`
+	ServingPrincipal string `yaml:"serving_principal,omitempty" json:"serving_principal,omitempty" doc:"signed profile serving identity on the app mount"`
+}
+
+// OwnsPrincipal ties the operator's explicitly configured console identity
+// to the same shaping owner and version line as the canonical principal.
+func (b ProfilePageBinding) OwnsPrincipal(principal string) bool {
+	return principal != "" && (strings.EqualFold(principal, b.Owner) ||
+		(b.OwnerSession != "" && strings.EqualFold(principal, b.OwnerSession)))
+}
+
 type AppShaping struct {
-	Kind    string   `yaml:"kind,omitempty" json:"kind,omitempty" doc:"web (default), cli or service"`
-	Build   []string `yaml:"build,omitempty" json:"build,omitempty" doc:"trusted build argv; {output} is required for cli/service"`
-	Test    []string `yaml:"test,omitempty" json:"test,omitempty" doc:"trusted test argv; optional {artifact} and {revision}"`
-	Service string   `yaml:"service,omitempty" json:"service,omitempty" doc:"service kind only: existing container-backed service unit"`
+	ProfilePage *ProfilePageBinding `yaml:"profile_page,omitempty" json:"profile_page,omitempty" doc:"fixed niwota profile page binding (web)"`
+	Kind        string              `yaml:"kind,omitempty" json:"kind,omitempty" doc:"web (default), cli or service"`
+	Build       []string            `yaml:"build,omitempty" json:"build,omitempty" doc:"trusted build argv; {output} is required for cli/service"`
+	Test        []string            `yaml:"test,omitempty" json:"test,omitempty" doc:"trusted test argv; optional {artifact} and {revision}"`
+	Service     string              `yaml:"service,omitempty" json:"service,omitempty" doc:"service kind only: existing container-backed service unit"`
 }
 
 func (s AppShaping) Validate() error {
+	if binding := s.ProfilePage; binding != nil {
+		if (s.Kind != "" && s.Kind != "web") || strings.TrimSpace(binding.ProfileID) == "" ||
+			strings.TrimSpace(binding.Circle) == "" || len(binding.Circle) > 64 ||
+			strings.TrimSpace(binding.Owner) == "" || strings.EqualFold(strings.TrimPrefix(binding.Owner, "cloud:"), binding.ServingPrincipal) ||
+			(binding.OwnerSession != "" && !strings.HasPrefix(binding.OwnerSession, "os:") && !strings.HasPrefix(binding.OwnerSession, "device:")) {
+			return fmt.Errorf("fleet: profile page requires a web app, profile ID, circle and owner")
+		}
+	}
 	switch s.Kind {
 	case "", "web":
 		if len(s.Build) > 0 || len(s.Test) > 0 || s.Service != "" {

@@ -62,8 +62,9 @@ type App struct {
 }
 type Options struct {
 	Home, WorkRoot   string
-	Client           string // calling client of a gateway call; stamped on every decision line this service writes
-	InstalledVersion string // Caller must set this for Incoming release comparisons.
+	Client           string                              // calling client of a gateway call; stamped on every decision line this service writes
+	ProfileDoor      func() (ProfileDoor, string, error) // defaults to the active owner pairing
+	InstalledVersion string                              // Caller must set this for Incoming release comparisons.
 	Delegate         Delegator
 	Verifier         Verifier
 	Activator        Activator
@@ -137,6 +138,7 @@ type CoverageSummary struct {
 	NotCovered []string `json:"not_covered"`
 }
 type Candidate struct {
+	Publication         *Publication     `json:"publication,omitempty"`
 	Why                 string           `json:"why,omitempty"`
 	Expect              string           `json:"expect,omitempty"`
 	Source              Source           `json:"source,omitempty,omitzero"`
@@ -212,6 +214,9 @@ func ValidID(id string) bool {
 	return e == nil
 }
 func (s Service) validate(c Caller) error {
+	if s.ProfilePage() != nil && (!s.isOwner(c) || isStrangerCaller(c)) {
+		return ErrUnauthorized
+	}
 	if strings.TrimSpace(c.Principal) == "" {
 		return errors.New("shape: a principal is required")
 	}
@@ -220,7 +225,12 @@ func (s Service) validate(c Caller) error {
 	}
 	return nil
 }
-func (s Service) Owner() string { return strings.TrimSpace(s.App.Owner) }
+func (s Service) Owner() string {
+	if binding := s.ProfilePage(); binding != nil {
+		return strings.TrimSpace(binding.Owner)
+	}
+	return strings.TrimSpace(s.App.Owner)
+}
 
 func (s Service) QueuePrincipal(p string) string {
 	if s.Kind() == "web" && s.Owner() != "" {
@@ -583,6 +593,12 @@ func (s Service) begin(ctx context.Context, caller Caller, w Wish, recovery bool
 	if e = os.MkdirAll(dir, 0700); e != nil {
 		return c, e
 	}
+	if binding := s.ProfilePage(); binding != nil {
+		if e = s.saveProfileInput(ctx, dir, binding); e != nil {
+			_ = os.RemoveAll(dir)
+			return c, e
+		}
+	}
 	if e = SaveCandidate(dir, c); e != nil {
 		return c, e
 	}
@@ -731,7 +747,15 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	}
 	home, _ := s.home()
 	ledger := PrepareWorkLedger(c.Workspace, home, s.App.Name, c.BaseRev, s.isOwner(caller), caller.Principal, c.ID)
-	res, e := s.Options.Delegate.Delegate(ctx, DelegateRequest{Dir: c.Workspace, Task: s.generationBriefWithLedger(w, ledger)})
+	task := s.generationBriefWithLedger(w, ledger)
+	if s.ProfilePage() != nil {
+		input, err := s.ProfileBrief(c)
+		if err != nil {
+			return s.Complete(ctx, caller, c, err)
+		}
+		task += input
+	}
+	res, e := s.Options.Delegate.Delegate(ctx, DelegateRequest{Dir: c.Workspace, Task: task})
 	c.Agent, c.Identity, c.Receipt = res.Agent, res.Identity, res.Receipt
 	c.Coverage = ParseCoverage(res.Output)
 	c.Why, c.Expect = ParseReasons(res.Output)
@@ -801,10 +825,16 @@ func (s Service) verify(ctx context.Context, c *Candidate, dir string, recordVer
 		}
 		return SaveCandidate(dir, *c)
 	}
-	if s.Verifier() == nil {
-		return errors.New("shape: no verifier configured")
+	var v Verdict
+	var e error
+	if s.ProfilePage() != nil {
+		v = s.verifyProfilePage(ctx, *c, dir)
+	} else {
+		if s.Verifier() == nil {
+			return errors.New("shape: no verifier configured")
+		}
+		v, e = s.Verifier().Verify(ctx, VerifyRequest{App: c.App, Principal: s.candidateActivationPrincipal(*c), SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(dir, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Agent: c.Agent, Spec: c.reviewedSpec()})
 	}
-	v, e := s.Verifier().Verify(ctx, VerifyRequest{App: c.App, Principal: s.candidateActivationPrincipal(*c), SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(dir, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Agent: c.Agent, Spec: c.reviewedSpec()})
 	if e != nil {
 		return e
 	}
@@ -926,7 +956,14 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 	if c.Verdict == nil || !c.Verdict.Pass {
 		return c, ErrVerification
 	}
-	if s.Kind() == "web" && s.Options.Activator == nil {
+	activator := s.Options.Activator
+	if s.ProfilePage() != nil {
+		activator, e = s.profileActivator(c, d)
+		if e != nil {
+			return c, e
+		}
+	}
+	if s.Kind() == "web" && activator == nil {
 		return c, errors.New("shape: no activator configured")
 	}
 	message := OneLine(c.Request)
@@ -947,7 +984,7 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if author == "" {
 			author = c.Principal
 		}
-		e = s.Options.Activator.Activate(ctx, ActivateRequest{App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence})
+		e = activator.Activate(ctx, ActivateRequest{App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence})
 	} else {
 		e = s.activateProgram(ctx, c)
 	}
@@ -982,6 +1019,9 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 }
 func (s Service) finishApproval(ctx context.Context, c Candidate, d string) (Candidate, error) {
 	var e error
+	if s.ProfilePage() != nil {
+		c.Publication = s.publishProfileApproval(ctx, c, d)
+	}
 	if c.ProgramPreview != nil {
 		if e = s.cleanupProgramPreview(ctx, c); e != nil {
 			return c, fmt.Errorf("shape: activated; preview cleanup pending: %w", e)
@@ -1008,6 +1048,9 @@ func (s Service) finishApproval(ctx context.Context, c Candidate, d string) (Can
 		if e = s.Options.Track(ctx, &c); e != nil {
 			return c, fmt.Errorf("shape: activated, but tracking update failed: %w", e)
 		}
+	}
+	if c.Publication != nil && c.Publication.Status == "pending" {
+		return c, nil
 	}
 	if e = s.cleanPreview(qp, c.ID); e == nil {
 		e = os.RemoveAll(d)

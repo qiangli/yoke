@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/pagecontrol"
+	"github.com/qiangli/yoke/pkg/social/profilepage"
 	"github.com/qiangli/yoke/pkg/websession"
 	"github.com/qiangli/yoke/pkg/webterm"
 )
@@ -164,6 +165,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
+	profileReads   profilepage.Reads
 	pageNamespaces pageNamespaces
 	pages          *pagecontrol.Hub
 	opts           Options
@@ -561,7 +563,7 @@ func (s *server) panelHandler(p Panel) (http.Handler, func() error) {
 		return meet.HandlerWith(s.opts.Ctx, meet.MountOptions{Gate: passthrough}), nil
 	}
 	if p.ShapedSource != "" {
-		return s.shapedApp(p).handler(), nil
+		return s.shapedAppHandler(p), nil
 	}
 	if p.SiteSource != "" {
 		return siteHandler(p.SiteSource), nil

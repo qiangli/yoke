@@ -34,7 +34,7 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 		if s.liveRegistered && p.Source == "registered" && firstSegment(r.URL.Path) == strings.Trim(p.Path, "/") {
 			mount := strings.TrimSuffix(p.Path, "/")
 			if p.ShapedSource != "" {
-				coopauth.Mount(mount, s.shapedApp(p).handler()).ServeHTTP(w, r)
+				coopauth.Mount(mount, s.shapedAppHandler(p)).ServeHTTP(w, r)
 				return
 			}
 			if p.SiteSource != "" {

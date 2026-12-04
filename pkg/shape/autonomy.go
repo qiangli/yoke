@@ -281,6 +281,9 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 }
 
 func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool) (AutoOutcome, error) {
+	if s.ProfilePage() != nil {
+		return AutoOutcome{Action: "none", Candidate: c}, nil
+	}
 	level, err := s.Level(c)
 	if err != nil {
 		// A damaged level file is no authority to act: behave as approve.
@@ -414,7 +417,7 @@ func (s Service) undoActive(ctx context.Context, line, reason string) error {
 // unattended activation it may have caused, then is investigated as usual.
 // With no level set nothing was activated unattended, so this does nothing.
 func (s Service) autoIncident(ctx context.Context, w Wish) {
-	if w.Source.Kind != "incident" || s.isBashy() {
+	if w.Source.Kind != "incident" || s.isBashy() || s.ProfilePage() != nil {
 		return
 	}
 	if _, err := s.AutoIncident(ctx, w.Source.Ref); err != nil {

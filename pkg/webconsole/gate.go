@@ -111,6 +111,7 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			r = markHostBridge(r, bridgeCloudOwner)
 		}
 		r = withPrincipal(r, cloudPrincipal(r))
+		r = s.withProfilePrincipal(r)
 		next.ServeHTTP(w, r)
 	}))
 

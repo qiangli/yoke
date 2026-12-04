@@ -262,6 +262,7 @@ type Fake struct {
 	suiteShares      map[string]*SuiteShare
 	groups           map[string]*Group
 	profiles         map[string]*socialProfile
+	profileApps      map[string]profileApp
 	profileApprovals map[string]*profileApproval
 	ownerSessions    map[string]gatewaySession
 	chatPeers        map[string]chatPeer
@@ -290,6 +291,7 @@ func New(t testing.TB) *Fake {
 		shares:      map[string]*Share{}, suites: map[string]*Suite{}, suiteShares: map[string]*SuiteShare{},
 		groups:           map[string]*Group{},
 		profiles:         map[string]*socialProfile{},
+		profileApps:      map[string]profileApp{},
 		profileApprovals: map[string]*profileApproval{},
 		ownerSessions:    map[string]gatewaySession{},
 		idem:             map[string]*idemEntry{},
@@ -648,6 +650,9 @@ func (f *Fake) view(m *Member) Member {
 }
 
 func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
+	if f.serveProfilePageRoute(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, m := r.URL.Path, r.Method
@@ -671,7 +676,7 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.getSelfProfile(w, r)
 	case p == "/api/v1/profile" && m == http.MethodPut:
 		e = f.putSelfProfile(w, r)
-	case p == "/api/v1/profiles" && m == http.MethodGet:
+	case p == "/api/v1/profiles" && (m == http.MethodGet || m == http.MethodHead):
 		e = f.getProfileByEmail(w, r)
 	case p == "/api/v1/members/of" && m == http.MethodGet:
 		e = f.membersOf(w, r)
@@ -736,7 +741,7 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 			e = f.deleteHostShare(w, r, ps[0], ps[1])
 		} else if ps, ok := route(p, "api/v1/tokens/:id"); ok && m == http.MethodDelete {
 			e = f.revokeProfileGrant(w, r, ps[0])
-		} else if ps, ok := route(p, "api/v1/profiles/:id"); ok && m == http.MethodGet {
+		} else if ps, ok := route(p, "api/v1/profiles/:id"); ok && (m == http.MethodGet || m == http.MethodHead) {
 			e = f.getProfile(w, r, ps[0])
 		} else if ps, ok := route(p, "api/v1/members/:id"); ok && m == http.MethodPatch {
 			e = f.patchMember(w, r, ps[0])
@@ -1403,6 +1408,9 @@ func (f *Fake) exchangeToken(s *satServer, w http.ResponseWriter, r *http.Reques
 }
 
 func (f *Fake) serveSatelliteApp(s *satServer, w http.ResponseWriter, r *http.Request) {
+	if f.serveProfileMount(s, w, r) {
+		return
+	}
 	trimmed := strings.TrimPrefix(r.URL.Path, "/matrix/h/")
 	host, afterHost, ok := strings.Cut(trimmed, "/")
 	if !ok || host == "" || !strings.HasPrefix(afterHost, "app/") {

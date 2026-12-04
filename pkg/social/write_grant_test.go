@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
 	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/qiangli/yoke/pkg/social"
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
 func TestPairedProfileWriteApproval(t *testing.T) {
@@ -152,6 +153,65 @@ func TestProfileHubApprovalCommand(t *testing.T) {
 	}
 }
 
+func TestPairedVariantWriteGrant(t *testing.T) {
+	for _, decision := range []string{"approve", "deny"} {
+		t.Run(decision, func(t *testing.T) {
+			ctx := context.Background()
+			f := cloudboxfake.New(t)
+			const email = "owner@example.invalid"
+			selected := social.Card{DisplayName: "Regional contact"}
+			f.SeedProfile(email, social.Profile{ID: "owner-profile", Visibility: social.VisibilityMembers,
+				Cards: map[string]social.Card{"region": selected}})
+			fix := newGrantFixture(t, f)
+			pairing := f.PairHost(t, f.AddOwner(email), "desk")
+			writePairing(t, fix.hub.URL, pairing, email)
+			client, host, err := social.PairedProfile()
+			if err != nil || host != "desk" {
+				t.Fatalf("paired management unavailable: %v", err)
+			}
+			ref, err := card.NewArtifactRef(host, "regional-app", strings.Repeat("1", 40), "sha256:"+strings.Repeat("a", 64))
+			if err != nil {
+				t.Fatal(err)
+			}
+			change := social.VariantTransition{ProfileID: "owner-profile", Circle: "region", Card: selected,
+				Desired: &social.Variant{Current: ref}}
+			err = client.PublishVariant(ctx, change)
+			if err == nil || !strings.Contains(social.PublicationDetail(err), "needs owner approval") {
+				t.Fatal("publication failed to open T1 approval")
+			}
+			approval := fix.pending(t, "visibility", "members")
+			session := f.AddOwnerSession(email)
+			fix.decide(t, session, approval, decision, http.StatusOK)
+			err = client.PublishVariant(ctx, change)
+			p, readErr := client.GetSelf(ctx)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if decision == "deny" {
+				if err == nil || len(p.Variants) != 0 {
+					t.Fatal("denial changed publication")
+				}
+				fix.assertVault(t, 0, 0)
+				return
+			}
+			if err != nil || p.Variants["region"].Current != ref {
+				t.Fatal("redeemed grant did not publish the digest-pinned reference")
+			}
+			if err := client.PublishVariant(ctx, change); err != nil {
+				t.Fatal("exact publication retry failed")
+			}
+			fix.assertVault(t, 1, 1)
+			fix.setEchoFailure(true)
+			undo := social.VariantTransition{ProfileID: change.ProfileID, Circle: change.Circle, Card: selected, Expected: change.Desired}
+			err = client.PublishVariant(ctx, undo)
+			if err == nil || strings.Contains(social.PublicationDetail(err), fix.lastIssued()) {
+				t.Fatal("scoped credential escaped into publication diagnostics")
+			}
+			fix.assertNoLeak(t)
+		})
+	}
+}
+
 type approvalKey struct {
 	ID     string `json:"approval_id"`
 	Digest string `json:"digest"`
@@ -236,7 +296,7 @@ func writePairing(t *testing.T, issuer, token, email string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal(map[string]any{"cloudbox": map[string]string{"portal_url": issuer, "token": token, "owner_email": email}})
+	raw, err := json.Marshal(map[string]any{"cloudbox": map[string]string{"portal_url": issuer, "token": token, "owner_email": email, "host": "desk"}})
 	if err != nil {
 		t.Fatal(err)
 	}

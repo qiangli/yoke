@@ -56,6 +56,9 @@ func ConsoleShapeApp(home string) core.App {
 
 func (a *shapedApp) caller(p string) core.Caller {
 	c := shapeCallerContext(p)
+	if binding := a.candidateService().ProfilePage(); binding != nil && binding.OwnsPrincipal(p) {
+		c.Principal, c.RepresentedUser = binding.Owner, binding.Owner
+	}
 	if a.opts.Actor != "" {
 		c.Actor = a.opts.Actor
 	}

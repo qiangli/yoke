@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
 // APIError mirrors the cloudbox error envelope.
@@ -103,11 +106,12 @@ func (c *Client) doH(ctx context.Context, method, path string, body any, hdr map
 	return raw, resp.Header, nil
 }
 
-// selfWire is the owner wire form: {"id","visibility","cards"}.
+// selfWire is the owner wire form.
 type selfWire struct {
-	ID         string          `json:"id"`
-	Visibility string          `json:"visibility"`
-	Cards      map[string]Card `json:"cards"`
+	ID         string             `json:"id"`
+	Visibility string             `json:"visibility"`
+	Cards      map[string]Card    `json:"cards"`
+	Variants   map[string]Variant `json:"variants,omitempty"`
 }
 
 func (w selfWire) profile() Profile {
@@ -115,7 +119,7 @@ func (w selfWire) profile() Profile {
 	if cards == nil {
 		cards = map[string]Card{}
 	}
-	return Profile{ID: w.ID, Visibility: w.Visibility, Cards: cards}
+	return Profile{ID: w.ID, Visibility: w.Visibility, Cards: cards, Variants: w.Variants}
 }
 
 // GetSelf returns the owner's full profile (all cards).
@@ -148,7 +152,7 @@ type ProfileUpdate struct {
 	Cards      map[string]Card `json:"cards,omitempty"`
 }
 
-// PutSelf is a full replace of visibility+cards guarded by If-Match.
+// PutSelf conditionally replaces visibility, cards and any supplied variant map.
 func (c *Client) PutSelf(ctx context.Context, p Profile, etag string) (Profile, string, error) {
 	return c.putSelf(ctx, p, etag, "")
 }
@@ -157,11 +161,15 @@ func (c *Client) putSelf(ctx context.Context, p Profile, etag, scopedToken strin
 	if p.Cards == nil {
 		p.Cards = map[string]Card{}
 	}
-	// Full replace wire carries only visibility+cards.
+	// A nil map omits the field. An explicitly empty map clears it.
 	payload := struct {
-		Visibility string          `json:"visibility"`
-		Cards      map[string]Card `json:"cards"`
+		Visibility string              `json:"visibility"`
+		Cards      map[string]Card     `json:"cards"`
+		Variants   *map[string]Variant `json:"variants,omitempty"`
 	}{Visibility: p.Visibility, Cards: p.Cards}
+	if p.Variants != nil {
+		payload.Variants = &p.Variants
+	}
 	hdr := map[string]string{}
 	if etag != "" {
 		hdr["If-Match"] = etag
@@ -215,9 +223,12 @@ func (c *Client) updateSelf(ctx context.Context, edit func(*Profile) error) (Pro
 		if err != nil {
 			return Profile{}, err
 		}
+		before := cur
+		before.Cards = maps.Clone(cur.Cards)
 		if err := edit(&cur); err != nil {
 			return Profile{}, err
 		}
+		cur.Variants = card.ReconcileVariants(before, cur.Cards, cur.Variants)
 		if err := ValidateProfile(cur); err != nil {
 			return Profile{}, err
 		}

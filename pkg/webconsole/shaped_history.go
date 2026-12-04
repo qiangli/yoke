@@ -352,6 +352,10 @@ func (s *server) handleShapeHistoryRestore(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	if a.candidateService().ProfilePage() != nil {
+		http.Error(w, "profile pages use the approved predecessor for undo", http.StatusConflict)
+		return
+	}
 	var in struct {
 		Rev    string `json:"rev"`
 		Reason string `json:"reason"`
@@ -397,6 +401,15 @@ func (s *server) handleShapeHistoryUndo(w http.ResponseWriter, r *http.Request) 
 		Reason string `json:"reason"`
 	}
 	if r.ContentLength != 0 && !decodeHistoryBody(w, r, &in) {
+		return
+	}
+	if svc := a.candidateService(); svc.ProfilePage() != nil {
+		publication, err := svc.UndoProfilePage(r.Context(), a.caller(principal))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"app": h.App, "publication": publication})
 		return
 	}
 	if a.candidateService().Kind() != "web" {
