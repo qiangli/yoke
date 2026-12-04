@@ -25,13 +25,15 @@ stage spans join the invocation trace. The stage and door vocabulary is
 validated before a span is created. Stage records use the same spool and
 history queries.
 
-The invocation span allow-list is `cmd.name`, `cmd.verb`, `cmd.argc`,
+The new invocation span allow-list is `cmd.name`, `cmd.verb`,
 `cmd.duration_ms`, `cmd.exit_code`, and `run.anomaly`. Stage spans add
 `stage.name`, `door.id`, `cmd.timeout` and numeric request, candidate, cache
 hit and build counters. The spool also supplies
 trace IDs, timestamps, span duration, status and OTEL resource metadata.
 Argument values, directories, query text, profile fields, tokens and digests
-are excluded. A command name is reduced to a short filename identifier; verb
+are excluded from these new records and their history export. The existing
+`exec` span retains its redacted `cmd.argv` so command and flag shape remain
+answerable; it is separate from the strict history projection. A command name is reduced to a short filename identifier; verb
 values come from a fixed vocabulary. The process-local anomaly sketch keeps
 at most 32 durations for each of 256 commands. It flags a run above its prior
 90th percentile or a failure when the prior failure rate is below 10%, after

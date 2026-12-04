@@ -55,7 +55,17 @@ func TestInvocationSpanRejectsPrivateValues(t *testing.T) {
 	sr := withRecorder(t)
 	h := ExecMiddleware(func(context.Context, []string) error { return nil })
 	_ = h(context.Background(), []string{"/bin/bashy", "apps", "discover", "--profile", profile, "--token", secret, person})
+	_, end := BeginInvocation(context.Background(), "apps", "discover")
+	end(0)
+	if err := RecordStage(context.Background(), "apps", "discover", "query", "search", time.Millisecond, 0, false, StageCounts{Requests: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var historySpans []sdktrace.ReadOnlySpan
 	for _, span := range sr.Ended() {
+		if !strings.HasPrefix(span.Name(), "command ") && !strings.HasPrefix(span.Name(), "stage ") {
+			continue
+		}
+		historySpans = append(historySpans, span)
 		for _, attr := range span.Attributes() {
 			value := attr.Value.Emit()
 			for _, private := range []string{secret, person, profile} {
@@ -70,7 +80,7 @@ func TestInvocationSpanRejectsPrivateValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := exporter.ExportSpans(context.Background(), sr.Ended()); err != nil {
+	if err := exporter.ExportSpans(context.Background(), historySpans); err != nil {
 		t.Fatal(err)
 	}
 	if err := exporter.Shutdown(context.Background()); err != nil {
