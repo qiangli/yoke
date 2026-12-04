@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -289,7 +290,11 @@ func (s Service) publishProfileApproval(ctx context.Context, c Candidate, dir st
 		}
 		desired := social.Variant{Current: ref}
 		if input.Transition.Expected != nil {
-			desired.Previous = &input.Transition.Expected.Current
+			previous := input.Transition.Expected.Current
+			if previous.Host == ref.Host && previous.App == ref.App {
+				version := previous.Version()
+				desired.Previous = &version
+			}
 		}
 		input.Transition.Desired = &desired
 		if writeProfileFile(filepath.Join(root, c.Rev+".html"), body) != nil || writeProfileJSON(record, input) != nil {
@@ -333,8 +338,21 @@ func (s Service) publishProfileTransition(ctx context.Context, input profileInpu
 // ProfileObject serves only retained owner-approved exact bytes, independent
 // of the caller's candidate state. Transport must authorize the request first.
 func (s Service) ProfileObject(ref social.ArtifactRef) ([]byte, error) {
-	host, app, rev, ok := ref.Target()
-	if !ok || app != s.App.Name || s.ProfilePage() == nil {
+	host, app, _, ok := ref.Target()
+	if !ok || app != s.App.Name {
+		return nil, os.ErrNotExist
+	}
+	return s.approvedProfileObject(host, ref.Version())
+}
+
+// ProfileReadObject resolves the approved version for the already-bound app and circle.
+func (s Service) ProfileReadObject(version card.ArtifactVersion) ([]byte, error) {
+	return s.approvedProfileObject("", version)
+}
+
+func (s Service) approvedProfileObject(host string, version card.ArtifactVersion) ([]byte, error) {
+	rev := version.Revision
+	if !plumbing.IsHash(rev) || s.ProfilePage() == nil {
 		return nil, os.ErrNotExist
 	}
 	dir, err := s.profileObjectDir()
@@ -345,9 +363,11 @@ func (s Service) ProfileObject(ref social.ArtifactRef) ([]byte, error) {
 	if err := readProfileJSON(filepath.Join(dir, rev+".json"), &input); err != nil {
 		return nil, err
 	}
-	if input.Host != host || input.Transition.ProfileID != s.ProfilePage().ProfileID ||
+	if (host != "" && input.Host != host) || input.Transition.ProfileID != s.ProfilePage().ProfileID ||
 		input.Transition.Circle != s.ProfilePage().Circle || input.Transition.Desired == nil ||
-		input.Transition.Desired.Current != ref {
+		input.Transition.Desired.Current.Host != input.Host ||
+		input.Transition.Desired.Current.App != s.App.Name ||
+		input.Transition.Desired.Current.Revision != rev || !strings.EqualFold(input.Transition.Desired.Current.Digest, version.Digest) {
 		return nil, os.ErrNotExist
 	}
 	f, err := os.Open(filepath.Join(dir, rev+".html"))
@@ -355,10 +375,9 @@ func (s Service) ProfileObject(ref social.ArtifactRef) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	// Escaping valid contact-card values can expand their original wire size.
-	const maxOwnerDocument = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(f, maxOwnerDocument+1))
-	if err != nil || len(body) > maxOwnerDocument || profilepage.Digest(body) != ref.Digest ||
+	maxOwnerDocument := profilepage.BufferLimit(input.Transition.Card)
+	body, err := io.ReadAll(io.LimitReader(f, int64(maxOwnerDocument)+1))
+	if err != nil || len(body) > maxOwnerDocument || !strings.EqualFold(profilepage.Digest(body), version.Digest) ||
 		profilepage.CheckStatic(body) != nil {
 		return nil, ErrVerification
 	}
@@ -485,10 +504,10 @@ func (s Service) prepareProfileUndo(ctx context.Context, binding *fleet.ProfileP
 		out.Target = base.Hash().String()
 		return out, nil
 	}
-	if _, err := s.ProfileObject(*current.Previous); err != nil {
+	if _, err := s.ProfileObject(current.Current.WithVersion(*current.Previous)); err != nil {
 		return out, ErrVerification
 	}
-	_, _, previous, _ := current.Previous.Target()
+	previous := current.Previous.Revision
 	var record profileInput
 	if err := readProfileJSON(filepath.Join(dir, previous+".json"), &record); err != nil ||
 		!card.SameCard(record.Transition.Card, change.Card) {

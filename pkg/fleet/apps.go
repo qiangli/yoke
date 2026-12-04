@@ -49,11 +49,10 @@ type App struct {
 // ProfilePageBinding fixes the owner identity and the one card a shaped app
 // can read or publish. It belongs to the operator's registry.
 type ProfilePageBinding struct {
-	ProfileID        string `yaml:"profile_id" json:"profile_id" doc:"paired owner's profile ID"`
-	Circle           string `yaml:"circle" json:"circle" doc:"existing card key"`
-	Owner            string `yaml:"owner" json:"owner" doc:"canonical authenticated owner shaping principal"`
-	OwnerSession     string `yaml:"owner_session,omitempty" json:"owner_session,omitempty" doc:"owner's paired console session principal"`
-	ServingPrincipal string `yaml:"serving_principal,omitempty" json:"serving_principal,omitempty" doc:"signed profile serving identity on the app mount"`
+	ProfileID    string `yaml:"profile_id" json:"profile_id" doc:"paired owner's profile ID"`
+	Circle       string `yaml:"circle" json:"circle" doc:"existing card key"`
+	Owner        string `yaml:"owner" json:"owner" doc:"canonical authenticated owner shaping principal"`
+	OwnerSession string `yaml:"owner_session,omitempty" json:"owner_session,omitempty" doc:"owner's paired console session principal"`
 }
 
 // OwnsPrincipal ties the operator's explicitly configured console identity
@@ -75,7 +74,7 @@ func (s AppShaping) Validate() error {
 	if binding := s.ProfilePage; binding != nil {
 		if (s.Kind != "" && s.Kind != "web") || strings.TrimSpace(binding.ProfileID) == "" ||
 			strings.TrimSpace(binding.Circle) == "" || len(binding.Circle) > 64 ||
-			strings.TrimSpace(binding.Owner) == "" || strings.EqualFold(strings.TrimPrefix(binding.Owner, "cloud:"), binding.ServingPrincipal) ||
+			strings.TrimSpace(binding.Owner) == "" ||
 			(binding.OwnerSession != "" && !strings.HasPrefix(binding.OwnerSession, "os:") && !strings.HasPrefix(binding.OwnerSession, "device:")) {
 			return fmt.Errorf("fleet: profile page requires a web app, profile ID, circle and owner")
 		}

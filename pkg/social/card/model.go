@@ -93,7 +93,7 @@ func ValidateProfile(p Profile) error {
 			return fmt.Errorf("profile: card %q: %w", aud, err)
 		}
 	}
-	return validateVariants(p)
+	return ValidateVariants(p.Cards, p.Variants)
 }
 
 func ValidateCard(c Card) error {

@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/social/profilepage"
 	"github.com/qiangli/yoke/pkg/usageledger"
 )
 
@@ -263,6 +264,8 @@ type Fake struct {
 	groups           map[string]*Group
 	profiles         map[string]*socialProfile
 	profileApps      map[string]profileApp
+	profileHosts     map[string]profileHostState
+	profileReads     profilepage.Reads
 	profileApprovals map[string]*profileApproval
 	ownerSessions    map[string]gatewaySession
 	chatPeers        map[string]chatPeer
@@ -292,6 +295,7 @@ func New(t testing.TB) *Fake {
 		groups:           map[string]*Group{},
 		profiles:         map[string]*socialProfile{},
 		profileApps:      map[string]profileApp{},
+		profileHosts:     map[string]profileHostState{},
 		profileApprovals: map[string]*profileApproval{},
 		ownerSessions:    map[string]gatewaySession{},
 		idem:             map[string]*idemEntry{},
@@ -1408,7 +1412,7 @@ func (f *Fake) exchangeToken(s *satServer, w http.ResponseWriter, r *http.Reques
 }
 
 func (f *Fake) serveSatelliteApp(s *satServer, w http.ResponseWriter, r *http.Request) {
-	if f.serveProfileMount(s, w, r) {
+	if f.servePublicProfileMount(w, r) {
 		return
 	}
 	trimmed := strings.TrimPrefix(r.URL.Path, "/matrix/h/")

@@ -736,11 +736,12 @@ func TestSatelliteTokenExchangeAndMountedApp(t *testing.T) {
 	// An exchanged satellite token cannot re-exchange itself.
 	sat.wantErr(403, "insufficient_scope", "POST", "/api/v1/tokens/exchange", xtok, map[string]any{"scopes": []string{"host:proxy"}})
 
-	var forwardedUser, forwardedPrefix, forwardedPath string
+	var forwardedUser, forwardedPrefix, forwardedPath, forwardedStamp string
 	f.MountApp(satID, "studio", "site", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwardedUser = r.Header.Get("X-Periscope-User")
 		forwardedPrefix = r.Header.Get("X-Forwarded-Prefix")
 		forwardedPath = r.URL.Path
+		forwardedStamp = r.Header.Get("X-Periscope-Serving")
 		writeJSON(w, 200, map[string]any{"ok": true})
 	}))
 
@@ -749,9 +750,13 @@ func TestSatelliteTokenExchangeAndMountedApp(t *testing.T) {
 
 	// Owner shares studio/site with circle team -> member reaches app with X-Periscope-User stamped.
 	m.want(201, "POST", "/api/v1/hosts/studio/shares", owner, map[string]any{"app": "site", "circles": []string{"team"}})
-	sat.want(200, "POST", "/matrix/h/studio/app/site/mcp", xtok, nil, "Idempotency-Key", "call")
+	sat.want(200, "POST", "/matrix/h/studio/app/site/mcp", xtok, nil,
+		"Idempotency-Key", "call", "X-Periscope-Serving", "profile-variant")
 	if forwardedUser != "member@example.com" || forwardedPrefix != "/matrix/h/studio/app/site" || forwardedPath != "/mcp" {
 		t.Fatalf("forwarded = user=%q prefix=%q path=%q", forwardedUser, forwardedPrefix, forwardedPath)
+	}
+	if forwardedStamp != "" {
+		t.Fatal("public proxy forwarded a caller-supplied serving stamp")
 	}
 
 	// Past TTL, old exchanged token is rejected with 401 unauthorized.

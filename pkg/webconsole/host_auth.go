@@ -93,10 +93,11 @@ func outpostConfigPath() (string, bool) {
 
 // outpostTrust is the slice of outpost's FileConfig the bridge may rely on.
 type outpostTrust struct {
-	token     string
-	adminAddr string // raw admin_addr from the file
-	owners    map[string]bool
-	ssoSecret []byte // outpost's per-route service_sso key
+	token         string
+	adminAddr     string // raw admin_addr from the file
+	owners        map[string]bool
+	ssoSecret     []byte // outpost's per-route service_sso key
+	profileSecret []byte // outpost's opted-in profile app key
 }
 
 type trustFile struct {
@@ -105,6 +106,13 @@ type trustFile struct {
 	OAuth2Email string            `json:"oauth2_email"`
 	AdminUsers  []string          `json:"admin_users"`
 	ServiceSSO  map[string]string `json:"service_sso"`
+	Apps        []struct {
+		Name               string `json:"name"`
+		Enabled            bool   `json:"enabled"`
+		TrustCloudIdentity bool   `json:"trust_cloud_identity"`
+		ProfileVariants    bool   `json:"profile_variants"`
+		SSOSecret          string `json:"sso_secret"`
+	} `json:"apps"`
 }
 
 // loadOutpostTrust re-reads the config on every call (it is a few KB), so a
@@ -144,6 +152,12 @@ func loadOutpostTrust(cloudApp string) (outpostTrust, bool) {
 	}
 	if secret := strings.TrimSpace(f.ServiceSSO[cloudApp]); secret != "" {
 		t.ssoSecret = []byte(secret)
+	}
+	for _, app := range f.Apps {
+		if app.Name == cloudApp && app.Enabled && app.TrustCloudIdentity && app.ProfileVariants {
+			t.profileSecret = []byte(strings.TrimSpace(app.SSOSecret))
+			break
+		}
 	}
 	return t, true
 }

@@ -120,6 +120,9 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	merged := *p
 	merged.Visibility = u.Visibility
 	merged.Cards = cards
+	if err := card.ValidateVariants(cards, u.Variants); err != nil {
+		return errf(422, "invalid_profile", "%v", err)
+	}
 	merged.Variants = card.ReconcileVariants(*p, cards, u.Variants)
 	if err := card.ValidateProfile(merged); err != nil {
 		return errf(422, "invalid_profile", "%v", err)

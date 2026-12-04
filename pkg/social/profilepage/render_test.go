@@ -84,30 +84,26 @@ func TestProfilePageMarkupCapExcludesCardValues(t *testing.T) {
 func TestProfileReadGrantIsBoundExpiresAndRedeemsOnce(t *testing.T) {
 	var access Reads
 	now := time.Now()
-	ref, err := card.NewArtifactRef("host", "app", strings.Repeat("a", 40), Digest([]byte("bytes")))
-	if err != nil {
-		t.Fatal(err)
+	selection := ReadRequest{Revision: "revision:1", Circle: "region", Digest: Digest([]byte("bytes")), Request: "serving-request"}
+	grant, ok := access.issue(now, "app", selection)
+	if !ok {
+		t.Fatal("could not issue a read")
 	}
-	selection := Selection{"profile", "region", ref, strings.Repeat("b", 32)}
-	grant, err := access.Issue(now, "service@example.invalid", selection)
-	if err != nil {
-		t.Fatal(err)
+	redeem := func(at time.Time, app, request, circle string) bool {
+		version, ok := access.redeem(at, app, circle, request, grant)
+		return ok && version == selection.Version()
 	}
-	redeem := func(at time.Time, principal, request, circle string) bool {
-		ref, ok := access.Redeem(at, principal, request, grant, "profile", circle, "app")
-		return ok && ref == selection.Reference
-	}
-	if redeem(now, "viewer@example.invalid", selection.Request, "region") ||
-		redeem(now, "service@example.invalid", "other request", "region") ||
-		redeem(now, "service@example.invalid", selection.Request, "private") {
+	if redeem(now, "other-app", selection.Request, "region") ||
+		redeem(now, "app", "other request", "region") ||
+		redeem(now, "app", selection.Request, "private") {
 		t.Fatal("accepted an unbound or different serving request")
 	}
-	if !redeem(now, "service@example.invalid", selection.Request, "region") ||
-		redeem(now, "service@example.invalid", selection.Request, "region") {
+	if !redeem(now, "app", selection.Request, "region") ||
+		redeem(now, "app", selection.Request, "region") {
 		t.Fatal("grant did not redeem exactly once")
 	}
-	grant, err = access.Issue(now, "service@example.invalid", selection)
-	if err != nil || redeem(now.Add(readTTL), "service@example.invalid", selection.Request, "region") {
+	grant, ok = access.issue(now, "app", selection)
+	if !ok || redeem(now.Add(readTTL), "app", selection.Request, "region") {
 		t.Fatal("grant remained usable after expiration")
 	}
 }

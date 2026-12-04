@@ -129,7 +129,7 @@ func TestProfilePageWishApproveUndo(t *testing.T) {
 			t.Fatal("approval output exposed a credential")
 		}
 		owner, err := door.GetSelf(ctx)
-		if err != nil || owner.Variants[f.circle].Current.Locator != "" {
+		if err != nil || owner.Variants[f.circle].Current.Revision != "" {
 			t.Fatal("pending publication moved the live reference")
 		}
 		door.refuse = nil

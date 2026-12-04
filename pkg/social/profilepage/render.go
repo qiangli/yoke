@@ -84,8 +84,10 @@ func safeHeading(text string) bool {
 }
 
 type pageLink struct {
-	Label string
-	Href  template.URL
+	Label  string
+	Href   template.URL
+	Scheme string
+	Linked bool
 }
 type pageAgent struct {
 	Name       string
@@ -132,12 +134,12 @@ section{margin-block-end:var(--space-4)}.compact section{margin-block-end:var(--
 <h1>{{.Title}}</h1>
 {{range .Sections}}<section id="{{.ID}}"{{if .Emphasized}} class="emphasis"{{end}}>
 <h2>{{.Heading}}</h2>
-<ul>{{range .Links}}<li><a href="{{.Href}}">{{.Label}}</a></li>{{end}}</ul>
+<ul>{{range .Links}}<li>{{if .Linked}}<a href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</li>{{end}}</ul>
 </section>{{end}}
 <section id="agents"><h2>For agents</h2>
 {{if .Agents}}<ul>{{range .Agents}}<li><h3>{{.Name}}</h3><p>Sphere chat: {{if .SphereChat}}open{{else}}closed{{end}}</p>
-{{with .A2A}}<p>A2A card: <a href="{{.Href}}">{{.Label}}</a></p>{{end}}
-{{with .MCP}}<p>MCP endpoint: <a href="{{.Href}}">{{.Label}}</a></p>{{end}}
+{{with .A2A}}<p>A2A card: {{if .Linked}}<a href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</p>{{end}}
+{{with .MCP}}<p>MCP endpoint: {{if .Linked}}<a href="{{.Href}}">{{.Label}}</a>{{else}}{{.Label}}{{end}}</p>{{end}}
 </li>{{end}}</ul>{{else}}<p>No agent routes are published.</p>{{end}}
 </section>
 </main>
@@ -149,22 +151,41 @@ section{margin-block-end:var(--space-4)}.compact section{margin-block-end:var(--
 // Render compiles a verified layout and one selected card into exact bytes.
 // Revision is the immutable source commit, used in the frozen footer.
 func Render(data []byte, selected card.Card, revision string) ([]byte, error) {
+	body, _, err := render(data, selected, revision, false)
+	return body, err
+}
+
+var defaultRevision = strings.Repeat("0", 40)
+
+// RenderDefault keeps every field visible, displaying unsafe links as text.
+func RenderDefault(selected card.Card) []byte {
+	body, _, _ := render([]byte("{}"), selected, defaultRevision, true)
+	return body
+}
+
+// BufferLimit includes the card values as rendered in the fixed document.
+func BufferLimit(selected card.Card) int {
+	_, fields, _ := render([]byte("{}"), selected, defaultRevision, true)
+	return MaxMarkup + fields
+}
+
+func render(data []byte, selected card.Card, revision string, defaults bool) ([]byte, int, error) {
 	if !revisionPattern.MatchString(revision) {
-		return nil, errors.New("profile page: invalid revision")
+		return nil, 0, errors.New("profile page: invalid revision")
 	}
 	if err := card.ValidateCard(selected); err != nil {
-		return nil, errors.New("profile page: invalid selected card")
+		return nil, 0, errors.New("profile page: invalid selected card")
 	}
 	l, err := parseLayout(data)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	p := page{Title: selected.DisplayName, Revision: revision, Spacing: l.Spacing}
 	if p.Title == "" {
 		p.Title = "Profile"
 	}
-	if !visibleValue(p.Title) {
-		return nil, errors.New("profile page: invalid display name")
+	if !defaults && !visibleValue(p.Title) {
+		return nil, 0, errors.New("profile page: invalid display name")
 	}
 	sections := make(map[string][]pageLink)
 	for _, group := range []struct {
@@ -176,9 +197,9 @@ func Render(data []byte, selected card.Card, revision string) ([]byte, error) {
 			if value == "" {
 				continue
 			}
-			entry, err := makeLink(group.scheme, value)
+			entry, err := makeLink(group.scheme, value, defaults)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
 			sections[group.key] = append(sections[group.key], *entry)
 		}
@@ -194,25 +215,25 @@ func Render(data []byte, selected card.Card, revision string) ([]byte, error) {
 		p.Sections = append(p.Sections, pageSection{key, heading, l.Emphasis == key, sections[key]})
 	}
 	for _, a := range selected.Agents {
-		if !visibleValue(a.Name) {
-			return nil, errors.New("profile page: invalid agent role")
+		if !defaults && !visibleValue(a.Name) {
+			return nil, 0, errors.New("profile page: invalid agent role")
 		}
-		a2a, err := makeLink("", a.A2ACardURL)
+		a2a, err := makeLink("", a.A2ACardURL, defaults)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		mcp, err := makeLink("", a.MCPEndpoint)
+		mcp, err := makeLink("", a.MCPEndpoint, defaults)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		p.Agents = append(p.Agents, pageAgent{a.Name, a.SphereChat, a2a, mcp})
 	}
 	var body bytes.Buffer
 	if err := document.Execute(&body, p); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if err := CheckStatic(body.Bytes()); err != nil {
-		return nil, err
+	if err := CheckStatic(body.Bytes()); err != nil && !defaults {
+		return nil, 0, err
 	}
 	// Measure markup with the same structure and the original card fields
 	// blanked. This excludes each escaped occurrence and its link destination.
@@ -221,26 +242,27 @@ func Render(data []byte, selected card.Card, revision string) ([]byte, error) {
 	}
 	for _, section := range p.Sections {
 		for i := range section.Links {
-			section.Links[i] = pageLink{}
+			link := &section.Links[i]
+			link.Label, link.Href = "", template.URL(link.Scheme)
 		}
 	}
 	for i := range p.Agents {
 		p.Agents[i].Name = ""
 		if p.Agents[i].A2A != nil {
-			*p.Agents[i].A2A = pageLink{}
+			p.Agents[i].A2A.Label, p.Agents[i].A2A.Href = "", ""
 		}
 		if p.Agents[i].MCP != nil {
-			*p.Agents[i].MCP = pageLink{}
+			p.Agents[i].MCP.Label, p.Agents[i].MCP.Href = "", ""
 		}
 	}
 	var markup bytes.Buffer
 	if err := document.Execute(&markup, p); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if markup.Len() > MaxMarkup {
-		return nil, errors.New("profile page: markup exceeds 64 KiB")
+		return nil, 0, errors.New("profile page: markup exceeds 64 KiB")
 	}
-	return body.Bytes(), nil
+	return body.Bytes(), body.Len() - markup.Len(), nil
 }
 
 func visibleValue(value string) bool {
@@ -248,16 +270,19 @@ func visibleValue(value string) bool {
 		strings.IndexFunc(value, unicode.IsControl) == -1
 }
 
-func makeLink(scheme, value string) (*pageLink, error) {
+func makeLink(scheme, value string, defaults bool) (*pageLink, error) {
 	if value == "" {
 		return nil, nil
 	}
 	href := scheme + value
 	if !visibleValue(value) || (scheme == "" && !SafeWebURL(value)) || !safeNavigation(href) {
+		if defaults {
+			return &pageLink{Label: value}, nil
+		}
 		return nil, errors.New("profile page: selected card includes an invalid link")
 	}
 	// Only the validated navigation schemes above reach html/template.
-	return &pageLink{value, template.URL(href)}, nil
+	return &pageLink{Label: value, Href: template.URL(href), Scheme: scheme, Linked: true}, nil
 }
 
 func Digest(document []byte) string {

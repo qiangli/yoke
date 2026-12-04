@@ -24,12 +24,13 @@ const (
 )
 
 type (
-	AgentEntry  = card.AgentEntry
-	Card        = card.Card
-	Profile     = card.Profile
-	View        = card.View
-	Variant     = card.Variant
-	ArtifactRef = card.ArtifactRef
+	AgentEntry      = card.AgentEntry
+	Card            = card.Card
+	Profile         = card.Profile
+	View            = card.View
+	Variant         = card.Variant
+	ArtifactRef     = card.ArtifactRef
+	ArtifactVersion = card.ArtifactVersion
 )
 
 func ValidVisibility(v string) bool      { return card.ValidVisibility(v) }

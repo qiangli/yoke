@@ -232,6 +232,20 @@ func IdentityFrom(r *http.Request) Identity {
 //
 //	payload = <Remote-User>\n<Remote-Groups>\n<X-Forwarded-Prefix>\n<Ts>
 func VerifyOutpost(r *http.Request, secret []byte) bool {
+	user := r.Header.Get(HdrRemoteUser)
+	if user == "" {
+		user = r.Header.Get(HdrRemoteEmail)
+	}
+	return verifyOutpost(r, secret, user+"\n"+r.Header.Get(HdrRemoteGroups))
+}
+
+// VerifyProfileServing verifies outpost's purpose-specific stamp across the local HTTP hop.
+func VerifyProfileServing(r *http.Request, secret []byte) bool {
+	return r.Header.Get("X-Periscope-Serving") == "profile-variant" &&
+		verifyOutpost(r, secret, "profile-variant\n"+r.Method+"\n"+r.URL.Path)
+}
+
+func verifyOutpost(r *http.Request, secret []byte, purpose string) bool {
 	if len(secret) == 0 {
 		return false
 	}
@@ -248,12 +262,7 @@ func VerifyOutpost(r *http.Request, secret []byte) bool {
 	if d := time.Now().Unix() - t; d > int64(clockSkew.Seconds()) || d < -int64(clockSkew.Seconds()) {
 		return false
 	}
-	user := r.Header.Get(HdrRemoteUser)
-	if user == "" {
-		user = r.Header.Get(HdrRemoteEmail)
-	}
-	role := r.Header.Get(HdrRemoteGroups)
-	payload := user + "\n" + role + "\n" + prefix + "\n" + ts
+	payload := purpose + "\n" + prefix + "\n" + ts
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(payload))
 	want := mac.Sum(nil)

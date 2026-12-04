@@ -2,8 +2,6 @@ package webconsole
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -11,7 +9,6 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
-	"github.com/qiangli/yoke/pkg/shape"
 	"github.com/qiangli/yoke/pkg/social/profilepage"
 )
 
@@ -37,6 +34,9 @@ func (s *server) withProfilePrincipal(r *http.Request) *http.Request {
 	secret := []byte(nil)
 	if t, ok := loadOutpostTrust(path.Base(r.Header.Get(coopauth.HdrForwardedPrefix))); ok {
 		secret = t.ssoSecret
+		if len(t.profileSecret) != 0 {
+			secret = t.profileSecret
+		}
 	}
 	if len(secret) == 0 && s.guard != nil {
 		secret = s.guard.Secret
@@ -73,8 +73,12 @@ func (s *server) profileAppHandler(a *shapedApp) http.Handler {
 			return
 		}
 		serving, _ := r.Context().Value(profilePrincipalKey{}).(string)
-		if r.URL.Path == profilepage.IndexPath && serving != "" && strings.EqualFold(serving, binding.ServingPrincipal) {
-			s.serveProfileRead(w, r, svc, serving)
+		if profilepage.ReadRoute(r.URL.Path) {
+			if r.Context().Value(profileServingKey{}) != svc.App.Name {
+				http.NotFound(w, r)
+				return
+			}
+			s.profileReads.Serve(w, r, time.Now, binding.ProfileID+"/"+svc.App.Name, binding.Circle, svc.ProfileReadObject)
 			return
 		}
 		principal, _ := PrincipalFromRequest(r)
@@ -93,35 +97,25 @@ func (s *server) profileAppHandler(a *shapedApp) http.Handler {
 	})
 }
 
-func (s *server) serveProfileRead(w http.ResponseWriter, r *http.Request, svc shape.Service, serving string) {
-	binding := svc.ProfilePage()
-	now := time.Now()
-	switch r.Method {
-	case http.MethodPost:
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
-		decoder.DisallowUnknownFields()
-		var selection profilepage.Selection
-		if decoder.Decode(&selection) != nil || decoder.Decode(new(any)) != io.EOF ||
-			selection.ProfileID != binding.ProfileID || selection.Circle != binding.Circle {
-			break
-		}
-		if _, err := svc.ProfileObject(selection.Reference); err != nil {
-			break
-		}
-		if grant, err := s.profileReads.Issue(now, serving, selection); err == nil {
-			w.Header().Set(profilepage.ReadHeader, grant)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-	case http.MethodGet:
-		ref, ok := s.profileReads.Redeem(now, serving, r.Header.Get(profilepage.RequestHeader),
-			r.Header.Get(profilepage.ReadHeader), binding.ProfileID, binding.Circle, svc.App.Name)
-		if ok {
-			if body, err := svc.ProfileObject(ref); err == nil {
-				writeProfileDocument(w, r, body)
-				return
-			}
+type profileServingKey struct{}
+
+// admitProfileServing verifies the outpost hop before Mount rewrites the path
+// and prefix. The exception is confined to the two routes of a bound app.
+func (s *server) admitProfileServing(r *http.Request) *http.Request {
+	mount := firstSegment(r.URL.Path)
+	rest := strings.TrimPrefix(r.URL.Path, "/"+mount)
+	if !profilepage.ReadRoute(rest) || r.Header.Get(profilepage.ServingHeader) != profilepage.ServingStamp ||
+		!coopauth.IsLoopbackAddr(r.RemoteAddr) || path.Base(r.Header.Get(coopauth.HdrForwardedPrefix)) != mount {
+		return nil
+	}
+	trust, ok := loadOutpostTrust(mount)
+	if !ok || !coopauth.VerifyProfileServing(r, trust.profileSecret) {
+		return nil
+	}
+	for _, p := range s.requestPanels(r) {
+		if strings.Trim(p.Path, "/") == mount && p.ShapedSource != "" && p.Shaping != nil && p.Shaping.ProfilePage != nil {
+			return r.WithContext(context.WithValue(r.Context(), profileServingKey{}, p.Name))
 		}
 	}
-	http.NotFound(w, r)
+	return nil
 }

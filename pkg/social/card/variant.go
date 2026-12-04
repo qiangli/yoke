@@ -6,62 +6,74 @@ import (
 	"maps"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
-	artifactSegment  = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$`)
-	artifactRevision = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	artifactDigest   = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	artifactRevision = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	artifactDigest   = regexp.MustCompile(`^sha256:[0-9a-fA-F]{64}$`)
 )
 
-// ArtifactRef identifies one immutable owner-host document. The locator is
-// routing data and confers no access to the object.
+// ArtifactRef identifies one immutable owner-host document.
 type ArtifactRef struct {
-	Locator string `json:"locator"`
-	Digest  string `json:"digest"`
+	Host     string `json:"host"`
+	App      string `json:"app"`
+	Revision string `json:"revision"`
+	Digest   string `json:"digest"`
 }
 
-// Variant is one live reference and at most one predecessor for an audience.
+// ArtifactVersion identifies a predecessor on the current reference's host and app.
+type ArtifactVersion struct {
+	Revision string `json:"revision"`
+	Digest   string `json:"digest"`
+}
+
 type Variant struct {
-	Current  ArtifactRef  `json:"current"`
-	Previous *ArtifactRef `json:"previous,omitempty"`
+	Current  ArtifactRef      `json:"current"`
+	Previous *ArtifactVersion `json:"previous,omitempty"`
 }
 
-// NewArtifactRef constructs the profile app locator for an approved revision.
+func (r ArtifactRef) Version() ArtifactVersion {
+	return ArtifactVersion{Revision: r.Revision, Digest: r.Digest}
+}
+
+func (r ArtifactRef) WithVersion(v ArtifactVersion) ArtifactRef {
+	r.Revision, r.Digest = v.Revision, v.Digest
+	return r
+}
+
+func (v ArtifactVersion) Valid() bool {
+	return artifactRevision.MatchString(v.Revision) && artifactDigest.MatchString(v.Digest)
+}
+
+func pathSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\") &&
+		strings.IndexFunc(s, unicode.IsControl) == -1
+}
+
 func NewArtifactRef(host, app, revision, digest string) (ArtifactRef, error) {
-	ref := ArtifactRef{Locator: host + "/" + app + "/" + revision, Digest: digest}
-	if !artifactSegment.MatchString(host) || !artifactSegment.MatchString(app) ||
-		!artifactRevision.MatchString(revision) || !artifactDigest.MatchString(digest) {
+	ref := ArtifactRef{Host: host, App: app, Revision: revision, Digest: digest}
+	if _, _, _, ok := ref.Target(); !ok {
 		return ArtifactRef{}, fmt.Errorf("profile: invalid artifact reference")
 	}
 	return ref, nil
 }
 
-// Target decodes a locator for routing by the profile serving host.
 func (r ArtifactRef) Target() (host, app, revision string, ok bool) {
-	host, rest, split := strings.Cut(r.Locator, "/")
-	app, revision, splitAgain := strings.Cut(rest, "/")
-	if !split || !splitAgain {
-		return "", "", "", false
-	}
-	_, err := NewArtifactRef(host, app, revision, r.Digest)
-	return host, app, revision, err == nil
+	return r.Host, r.App, r.Revision, pathSegment(r.Host) && pathSegment(r.App) && r.Version().Valid()
 }
 
-func validateVariants(p Profile) error {
-	for key, v := range p.Variants {
-		if _, ok := p.Cards[key]; !ok {
+// ValidateVariants checks the submitted map before card changes invalidate entries.
+func ValidateVariants(cards map[string]Card, variants map[string]Variant) error {
+	for key, v := range variants {
+		if _, ok := cards[key]; !ok {
 			return fmt.Errorf("profile: variant requires an existing card")
 		}
-		host, app, _, ok := v.Current.Target()
-		if !ok {
+		if _, _, _, ok := v.Current.Target(); !ok {
 			return fmt.Errorf("profile: invalid current artifact reference")
 		}
-		if v.Previous != nil {
-			previousHost, previousApp, _, ok := v.Previous.Target()
-			if !ok || host != previousHost || app != previousApp || *v.Previous == v.Current {
-				return fmt.Errorf("profile: invalid predecessor artifact reference")
-			}
+		if v.Previous != nil && !v.Previous.Valid() {
+			return fmt.Errorf("profile: invalid predecessor artifact reference")
 		}
 	}
 	return nil
