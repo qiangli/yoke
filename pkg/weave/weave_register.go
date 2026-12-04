@@ -68,7 +68,17 @@ func findRegisterItem(root, ref string) (*issue.Store, *issue.Issue, error) {
 	return nil, nil, fmt.Errorf("item %q not found in repo or host stores", ref)
 }
 
-func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, flags *weaveOutputFlags) error {
+// todoOverrides carries the explicit `weave add` flags that win over the
+// values seeded from the todo entry. BodySet distinguishes `--body ""`
+// (replace the todo note with nothing) from an absent flag (keep the note);
+// Verify is simply the run's verify command (the todo carries none).
+type todoOverrides struct {
+	Body    string
+	BodySet bool
+	Verify  string
+}
+
+func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOverrides, flags *weaveOutputFlags) error {
 	mode := flags.mode()
 	cwd, _ := os.Getwd()
 	root, err := weaveRepoRoot(cwd)
@@ -97,7 +107,13 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, flags *weav
 	if prio == "" {
 		prio = "p2"
 	}
+	// An explicit --body replaces the todo note; the linked refs and the
+	// sprint directives are appended afterwards either way, so the run keeps
+	// the context the seed carries even when the operator rewrote the prompt.
 	body := it.Body
+	if ov.BodySet {
+		body = ov.Body
+	}
 	if len(it.Refs) > 0 {
 		body += fmt.Sprintf("\n\nThis issue also touches: %v\n", it.Refs)
 	}
@@ -106,15 +122,16 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, flags *weav
 	var qi *weaveItem
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		qi = &weaveItem{
-			ID:       q.NextID,
-			Title:    it.Title,
-			Body:     body,
-			Priority: prio,
-			Points:   points,
-			Stage:    it.Stage,
-			Register: it.ID,
-			State:    "todo",
-			Created:  timeNowUTC(),
+			ID:            q.NextID,
+			Title:         it.Title,
+			Body:          body,
+			Priority:      prio,
+			Points:        points,
+			Stage:         it.Stage,
+			VerifyCommand: ov.Verify,
+			Register:      it.ID,
+			State:         "todo",
+			Created:       timeNowUTC(),
 		}
 		q.NextID++
 		q.Items = append(q.Items, qi)
