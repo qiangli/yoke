@@ -2099,9 +2099,15 @@ func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 	if !dirty && untrackedFiles == 0 {
 		return false, nil
 	}
-	add := exec.Command(gitBin(), "-C", workspace, "add", "-A")
-	if out, err := add.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
+	// Never `git add -A`: stage tracked changes plus untracked files outside
+	// the preserve exclude list (weave_preserve_scope.go), so manager notes
+	// and untracked gate evidence the brief keeps out of the tree stay out.
+	staged, _, err := weaveStagePreserveScope(workspace)
+	if err != nil {
+		return false, err
+	}
+	if !staged {
+		return false, nil
 	}
 	commit := exec.Command(gitBin(), "-C", workspace, "commit", "-m", msg)
 	commit.Env = weaveCommitIdentityEnv(os.Environ(), agent)
