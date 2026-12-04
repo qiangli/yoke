@@ -148,7 +148,7 @@ func TestSlowDoorStageSpanAndStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	summary := SummarizeHistory(rows)
-	if len(summary) != 1 || summary[0].Stage != "query" || summary[0].Door != "search" || summary[0].Duration.P90MS != 900 {
+	if len(summary) != 1 || summary[0].Stage != "query" || summary[0].Door != "search" || summary[0].Duration.P90MS != 900 || summary[0].Requests != 1 || summary[0].Candidates != 3 {
 		t.Fatalf("slow door stats: %+v", summary)
 	}
 }

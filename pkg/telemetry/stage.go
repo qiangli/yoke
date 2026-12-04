@@ -40,7 +40,7 @@ func RecordStage(ctx context.Context, command, verb, stage, door string, duratio
 }
 
 func RecordStageAt(ctx context.Context, command, verb, stage, door string, duration time.Duration, status int, timeout bool, counts StageCounts, end time.Time) error {
-	if !allowedStage(stage) || !allowedDoor(door) || !allowedVerb(verb) || duration < 0 || duration > 24*time.Hour {
+	if !allowedStage(stage) || !allowedDoor(door) || !allowedVerb(verb) || duration < 0 || duration > 24*time.Hour || !validStageCounts(counts) {
 		return errors.New("invalid stage report")
 	}
 	command = safeCommand(command)
@@ -61,6 +61,15 @@ func RecordStageAt(ctx context.Context, command, verb, stage, door string, durat
 	}
 	span.End(trace.WithTimestamp(end))
 	return nil
+}
+
+func validStageCounts(c StageCounts) bool {
+	for _, n := range []int{c.Requests, c.Candidates, c.CacheHits, c.BuildsStarted, c.BuildsPassed, c.BuildsRegistered} {
+		if n < 0 || n > 1_000_000 {
+			return false
+		}
+	}
+	return true
 }
 
 func allowedStage(stage string) bool {

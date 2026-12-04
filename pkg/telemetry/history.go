@@ -14,15 +14,21 @@ import (
 // HistoryRecord is the stable local projection of an invocation or stage span.
 // It deliberately excludes arguments, paths, query text and profile data.
 type HistoryRecord struct {
-	Command    string    `json:"command"`
-	Verb       string    `json:"verb,omitempty"`
-	Stage      string    `json:"stage,omitempty"`
-	Door       string    `json:"door,omitempty"`
-	At         time.Time `json:"at"`
-	DurationMS int64     `json:"duration_ms"`
-	ExitStatus int       `json:"exit_status"`
-	Timeout    bool      `json:"timeout,omitempty"`
-	Anomaly    bool      `json:"anomaly,omitempty"`
+	Command          string    `json:"command"`
+	Verb             string    `json:"verb,omitempty"`
+	Stage            string    `json:"stage,omitempty"`
+	Door             string    `json:"door,omitempty"`
+	At               time.Time `json:"at"`
+	DurationMS       int64     `json:"duration_ms"`
+	ExitStatus       int       `json:"exit_status"`
+	Timeout          bool      `json:"timeout,omitempty"`
+	Anomaly          bool      `json:"anomaly,omitempty"`
+	Requests         int       `json:"requests,omitempty"`
+	Candidates       int       `json:"candidates,omitempty"`
+	CacheHits        int       `json:"cache_hits,omitempty"`
+	BuildsStarted    int       `json:"builds_started,omitempty"`
+	BuildsPassed     int       `json:"builds_passed,omitempty"`
+	BuildsRegistered int       `json:"builds_registered,omitempty"`
 }
 
 type DurationEstimate struct {
@@ -32,17 +38,23 @@ type DurationEstimate struct {
 }
 
 type HistorySummary struct {
-	Command     string           `json:"command"`
-	Verb        string           `json:"verb,omitempty"`
-	Stage       string           `json:"stage,omitempty"`
-	Door        string           `json:"door,omitempty"`
-	Runs        int              `json:"runs"`
-	Failures    int              `json:"failures"`
-	FailureRate float64          `json:"failure_rate"`
-	Timeouts    int              `json:"timeouts"`
-	Anomalies   int              `json:"anomalies"`
-	LastRun     time.Time        `json:"last_run"`
-	Duration    DurationEstimate `json:"duration"`
+	Command          string           `json:"command"`
+	Verb             string           `json:"verb,omitempty"`
+	Stage            string           `json:"stage,omitempty"`
+	Door             string           `json:"door,omitempty"`
+	Runs             int              `json:"runs"`
+	Failures         int              `json:"failures"`
+	FailureRate      float64          `json:"failure_rate"`
+	Timeouts         int              `json:"timeouts"`
+	Anomalies        int              `json:"anomalies"`
+	LastRun          time.Time        `json:"last_run"`
+	Duration         DurationEstimate `json:"duration"`
+	Requests         int              `json:"requests"`
+	Candidates       int              `json:"candidates"`
+	CacheHits        int              `json:"cache_hits"`
+	BuildsStarted    int              `json:"builds_started"`
+	BuildsPassed     int              `json:"builds_passed"`
+	BuildsRegistered int              `json:"builds_registered"`
 }
 
 // ReadHistory projects only the newest 4 MiB of the existing bounded spool.
@@ -77,15 +89,21 @@ func ReadHistoryFile(path string) ([]HistoryRecord, error) {
 	rows := make([]HistoryRecord, 0, 128)
 	for sc.Scan() {
 		var raw struct {
-			Time     string          `json:"_time"`
-			Command  string          `json:"cmd_name"`
-			Verb     string          `json:"cmd_verb"`
-			Stage    string          `json:"stage_name"`
-			Door     string          `json:"door_id"`
-			Duration int64           `json:"duration_ms"`
-			Exit     json.RawMessage `json:"cmd_exit_code"`
-			Timeout  json.RawMessage `json:"cmd_timeout"`
-			Anomaly  json.RawMessage `json:"run_anomaly"`
+			Time             string          `json:"_time"`
+			Command          string          `json:"cmd_name"`
+			Verb             string          `json:"cmd_verb"`
+			Stage            string          `json:"stage_name"`
+			Door             string          `json:"door_id"`
+			Duration         int64           `json:"duration_ms"`
+			Exit             json.RawMessage `json:"cmd_exit_code"`
+			Timeout          json.RawMessage `json:"cmd_timeout"`
+			Anomaly          json.RawMessage `json:"run_anomaly"`
+			Requests         json.RawMessage `json:"requests_count"`
+			Candidates       json.RawMessage `json:"candidates_count"`
+			CacheHits        json.RawMessage `json:"cache_hits_count"`
+			BuildsStarted    json.RawMessage `json:"builds_started_count"`
+			BuildsPassed     json.RawMessage `json:"builds_passed_count"`
+			BuildsRegistered json.RawMessage `json:"builds_registered_count"`
 		}
 		if json.Unmarshal(sc.Bytes(), &raw) != nil || raw.Command == "" {
 			continue
@@ -105,9 +123,17 @@ func ReadHistoryFile(path string) ([]HistoryRecord, error) {
 		if !allowedDoor(raw.Door) {
 			continue
 		}
-		rows = append(rows, HistoryRecord{Command: command, Verb: raw.Verb, Stage: raw.Stage, Door: raw.Door, At: at, DurationMS: raw.Duration, ExitStatus: exit, Timeout: strings.Trim(string(raw.Timeout), "\"") == "true", Anomaly: strings.Trim(string(raw.Anomaly), "\"") == "true"})
+		rows = append(rows, HistoryRecord{Command: command, Verb: raw.Verb, Stage: raw.Stage, Door: raw.Door, At: at, DurationMS: raw.Duration, ExitStatus: exit, Timeout: strings.Trim(string(raw.Timeout), "\"") == "true", Anomaly: strings.Trim(string(raw.Anomaly), "\"") == "true", Requests: countValue(raw.Requests), Candidates: countValue(raw.Candidates), CacheHits: countValue(raw.CacheHits), BuildsStarted: countValue(raw.BuildsStarted), BuildsPassed: countValue(raw.BuildsPassed), BuildsRegistered: countValue(raw.BuildsRegistered)})
 	}
 	return rows, sc.Err()
+}
+
+func countValue(raw json.RawMessage) int {
+	n, err := strconv.Atoi(strings.Trim(string(raw), "\""))
+	if err != nil || n < 0 || n > 1_000_000 {
+		return 0
+	}
+	return n
 }
 
 func Estimate(rows []HistoryRecord) (DurationEstimate, bool) {
@@ -143,6 +169,12 @@ func SummarizeHistory(rows []HistoryRecord) []HistorySummary {
 			if row.Anomaly {
 				s.Anomalies++
 			}
+			s.Requests += row.Requests
+			s.Candidates += row.Candidates
+			s.CacheHits += row.CacheHits
+			s.BuildsStarted += row.BuildsStarted
+			s.BuildsPassed += row.BuildsPassed
+			s.BuildsRegistered += row.BuildsRegistered
 			if row.At.After(s.LastRun) {
 				s.LastRun = row.At
 			}
