@@ -4755,13 +4755,19 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	autoCommitEligible := (ev.VerifyExit == nil || *ev.VerifyExit == 0) &&
 		(ev.Dirty || ev.UntrackedFiles > 0)
 	if autoCommitEligible {
+		// A clean exit keeps the established full auto-commit: the worker
+		// finished, and its new files ARE the deliverable even when it never
+		// staged them. Only a failed, errored or killed run's WIP commit is
+		// restricted to tracked edits plus what the worker staged, so files
+		// the brief kept out of the tree stay untracked on disk
+		// (weave_preserve_scope.go).
+		preserve := maybeAutoCommitAs
 		msg := weaveAutoCommitMessageWithContext(it, ev)
 		if exitCode != 0 || runErr != nil || killReason != "" {
 			msg = weaveCrashedAutoCommitMessage(it, exitCode, killReason)
+			preserve = weavePreserveRunCommitAs
 		}
-		// Run-branch commit: story scope only, never untracked files the
-		// brief may keep out of the tree (weave_preserve_scope.go).
-		committed, err := weavePreserveRunCommitAs(workspace, msg, weaveWorkerAgent(it))
+		committed, err := preserve(workspace, msg, weaveWorkerAgent(it))
 		autoCommitted = committed
 		if err != nil {
 			autoCommitErr = err.Error()

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// weaveStagePreserveScope stages the content of the run-exit preservation
+// weaveStagePreserveScope stages the content of the failed-run preservation
 // commit (weavePreserveRunCommitAs).
 //
 // It stages tracked edits (`git add -u`) and keeps whatever the worker
@@ -36,9 +36,11 @@ func weaveStagePreserveScope(dir string) (bool, error) {
 	return false, fmt.Errorf("git diff --cached --quiet: %w", err)
 }
 
-// weavePreserveRunCommitAs is the run-exit preservation commit: it lands on
-// the run branch the conductor pulls, so it records only the story scope
-// (weaveStagePreserveScope) and never sweeps untracked files. Forced salvage
+// weavePreserveRunCommitAs is the failed-run preservation commit (non-zero
+// exit, run error or kill): it lands on the run branch the conductor pulls,
+// so it records only the story scope (weaveStagePreserveScope) and never
+// sweeps untracked files. A clean exit keeps maybeAutoCommitAs, whose new
+// files are the finished deliverable. Forced salvage
 // (`abandon --force`, `prune --force`) keeps using maybeAutoCommitAs, whose
 // full capture goes to refs/salvage/* recovery refs — never merged — right
 // before the workspace is destroyed.
