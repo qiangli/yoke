@@ -63,7 +63,11 @@ the lifecycle. It defaults to "code", which is what every existing issue is.`,
 			}
 			_ = tool
 			if fromTodo != "" {
-				return runWeaveAddFromTodo(cmd, fromTodo, points, &flags)
+				ov := todoOverrides{Verify: verify}
+				if cmd.Flags().Changed("body") {
+					ov.Body, ov.BodySet = body, true
+				}
+				return runWeaveAddFromTodo(cmd, fromTodo, points, ov, &flags)
 			}
 			if fromIssue != "" {
 				return runWeaveAddFromIssue(cmd, fromIssue, &flags)

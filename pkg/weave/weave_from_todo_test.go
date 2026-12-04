@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/issue"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -214,5 +215,84 @@ func TestWeaveAddFromTodoRepoAndHost(t *testing.T) {
 	}
 	if abLoaded.Weave != 0 {
 		t.Fatalf("expected abandoned todo Weave link to be cleared (0), got %d", abLoaded.Weave)
+	}
+}
+
+// TestWeaveAddFromTodoBodyAndVerifyOverrides pins the sprint-743 finding:
+// `weave add --from-todo ID --body B --verify V` used to create a run whose
+// body was the todo note and that carried no verify command. An explicit
+// --body now replaces the note (flag PRESENCE decides, so `--body ""` drops
+// the note), the linked refs are appended after that selection, and
+// --verify lands on the run.
+func TestWeaveAddFromTodoBodyAndVerifyOverrides(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     []string
+		refs     []string
+		wantBody string
+		wantNote bool
+		wantVfy  string
+	}{
+		{name: "absent body keeps the todo note", wantNote: true},
+		{name: "explicitly empty body drops the note", args: []string{"--body", ""}, wantNote: false},
+		{name: "nonempty body replaces the note", args: []string{"--body", "explicit body"}, wantBody: "explicit body", wantNote: false},
+		{
+			name:     "verify plus linked refs",
+			args:     []string{"--body", "explicit body", "--verify", "go test ./..."},
+			refs:     []string{"../sh", "coreutils"},
+			wantBody: "explicit body",
+			wantNote: false,
+			wantVfy:  "go test ./...",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := setupIsolationFixture(t)
+			t.Chdir(root)
+			t.Setenv("BASHY_TODO_DIR", filepath.Join(t.TempDir(), "todo"))
+			store := todopkg.RepoStore(root)
+			item, err := todopkg.AddWith(store, "Override todo", "todo note", "p2", nil, "", "", func(it *issue.Issue) {
+				it.Refs = tc.refs
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := append([]string{"add", "--from-todo", item.ID, "--json"}, tc.args...)
+			if out, code := runWeave(t, args...); code != 0 {
+				t.Fatalf("add exit=%d: %s", code, out)
+			}
+			dir, err := weaveQueueDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, err := loadWeaveQueue(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := findWeaveItem(q, 1)
+			if run == nil {
+				t.Fatal("created run missing from queue")
+			}
+			if got := strings.Contains(run.Body, "todo note"); got != tc.wantNote {
+				t.Fatalf("body = %q, want todo note present=%v", run.Body, tc.wantNote)
+			}
+			if tc.wantBody != "" && !strings.HasPrefix(run.Body, tc.wantBody) {
+				t.Fatalf("body = %q, want it to start with %q", run.Body, tc.wantBody)
+			}
+			if tc.wantBody == "" && !tc.wantNote && run.Body != "" {
+				t.Fatalf("explicitly empty body with no refs should stay empty, got %q", run.Body)
+			}
+			for _, ref := range tc.refs {
+				if !strings.Contains(run.Body, ref) {
+					t.Fatalf("body = %q, want linked ref %q appended after the explicit body", run.Body, ref)
+				}
+			}
+			if run.VerifyCommand != tc.wantVfy {
+				t.Fatalf("verify_command = %q, want %q", run.VerifyCommand, tc.wantVfy)
+			}
+			if run.Priority != "p2" || run.Register != item.ID {
+				t.Fatalf("priority=%q register=%q, want seeded p2 / %s", run.Priority, run.Register, item.ID)
+			}
+		})
 	}
 }
