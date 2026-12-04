@@ -53,6 +53,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
@@ -1506,13 +1507,17 @@ func NearMisses(target string, max int) []string {
 // the word `failed`, what was tried, the near misses, and the broadcast escape
 // hatch. Nothing is written before this is returned.
 func unresolvedTargetError(target string) error {
-	msg := fmt.Sprintf("failed: %q matches no role, instance, agent, board reader, or resolvable principal on this host — nothing was posted",
-		strings.TrimSpace(target))
-	if nm := NearMisses(target, 5); len(nm) > 0 {
-		msg += "\n  did you mean: " + strings.Join(nm, ", ")
+	next := "bashy contacts list"
+	if email := book.Email(target); email != "" && strings.Contains(strings.SplitN(email, "@", 2)[1], ".") {
+		next = "bashy member invite -- " + shellQuoteRef(email)
+	} else if book.ValidProfileID(target) {
+		next = "bashy contacts add -- " + shellQuoteRef(target)
 	}
-	msg += "\n  or broadcast to everyone: bashy mb post \"...\""
-	return &RecipientError{Reason: ReasonUnresolved, Target: strings.TrimSpace(target), msg: msg}
+	cause := "matches no role, instance, agent, board reader, resolvable principal, or contact"
+	if names := NearMisses(target, 5); len(names) > 0 {
+		cause += " (similar names include " + strings.Join(names, ", ") + ")"
+	}
+	return recipientFailure(ReasonUnresolved, target, cause, next)
 }
 
 // levenshtein is the edit distance between two strings, for ranking near misses.

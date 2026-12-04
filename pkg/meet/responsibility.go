@@ -157,12 +157,16 @@ func RouteResponsibility(req ResponsibilityRequest) (ResponsibilityReceipt, erro
 	defer lock.Release()
 	for _, to := range append([]string{req.Accountable, req.EscalateTo}, observers...) {
 		if req.Room == "" {
-			if _, err := bus.ResolveRecipient(to); err != nil {
+			rec, err := bus.ResolveRecipient(to)
+			if err != nil {
 				return out, err
+			}
+			if rec.Kind == bus.TargetContact {
+				return out, bus.ContactRouteError(rec)
 			}
 			continue
 		}
-		target, err := resolveSeatTarget(to)
+		target, err := resolveSeatTarget(to, st)
 		if err != nil {
 			return out, err
 		}
@@ -171,13 +175,13 @@ func RouteResponsibility(req ResponsibilityRequest) (ResponsibilityReceipt, erro
 			seat, _ = bus.RoleHolderFor(seat)
 		}
 		if seat != "" && !participantSeat(st, seat) {
-			return out, fmt.Errorf("meet route: %s has no seat in room %s", to, st.ID)
+			return out, roomRecipientNotSeated(st, seat)
 		}
 	}
 	send := func(to, phase, body string) (ResponsibilityDelivery, error) {
 		body = fmt.Sprintf("[route:%s:%s] %s", req.OperationID, phase, body)
 		if req.Room != "" {
-			target, err := resolveSeatTarget(to)
+			target, err := resolveSeatTarget(to, st)
 			if err != nil {
 				return ResponsibilityDelivery{}, err
 			}

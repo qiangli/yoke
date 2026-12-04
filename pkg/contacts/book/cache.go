@@ -19,10 +19,11 @@ import (
 )
 
 type Book struct {
-	Cards     map[string]social.View `json:"cards"`
-	Members   map[string]string      `json:"members,omitempty"`
-	Circles   map[string]string      `json:"circles,omitempty"`
-	Following map[string]bool        `json:"following,omitempty"`
+	Cards         map[string]social.View  `json:"cards"`
+	Members       map[string]string       `json:"members,omitempty"`
+	Circles       map[string]string       `json:"circles,omitempty"`
+	Following     map[string]bool         `json:"following,omitempty"`
+	FormerMembers map[string]FormerMember `json:"former_members,omitempty"`
 }
 
 type Cache struct {

@@ -114,9 +114,8 @@ var RemoteSend func(RemoteMessage) (RemoteReceipt, error)
 var RemoteSender func() (from, fromURN string)
 
 // IsRemoteAddress reports whether a target is spelled as a cross-host
-// address. An email-shaped person handle is not (it has a dot in its host
-// part and the roster will not know it); the roster is the authority, so this
-// is only the cheap pre-check that decides whether to ask it FIRST.
+// address. Its grammar overlaps with email; only the contact book and the
+// session roster can decide which identity actually exists.
 func IsRemoteAddress(target string) bool {
 	t := strings.TrimSpace(target)
 	i := strings.IndexByte(t, '@')
@@ -176,11 +175,8 @@ func sendRemote(req SendRequest, route RemoteRoute) (SendResult, error) {
 	return SendResult{Seq: seq, ID: id, Kind: SendRemote, Label: route.Participant, Deliveries: []Delivery{d}}, nil
 }
 
-// resolveRemote consults the relay's roster. It is asked FIRST for a target
-// spelled as an address (the roster is the authority for `<name>@<host>`),
-// and LAST for a bare name the local ladder could not place — so a name that
-// exists both here and remotely keeps meaning the local one, which is what a
-// sender on this host expects.
+// resolveRemote consults the session roster after contact resolution.
+// A roster lookup is the only way to confirm a qualified relay address.
 func resolveRemote(target string) (RemoteRoute, bool, error) {
 	if RemoteResolve == nil {
 		return RemoteRoute{}, false, nil

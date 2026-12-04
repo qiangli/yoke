@@ -20,22 +20,18 @@ type seatTarget struct {
 	Warning string
 }
 
-// resolveSeatTarget validates what a sender typed with the SAME resolver as
-// `mb send` and `ping`, before anything is written. Ambiguous, retired and
-// invalid-role names are definitive refusals; an instance resolves to its
-// UUID; a role stays a role address so a handover keeps the mail. Anything
-// the bus does not know as a name falls back to Meet's own roster, whose
-// membership check still decides; a validation failure never does.
-func resolveSeatTarget(typed string) (seatTarget, error) {
-	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(typed), "@"))
-	rec, err := bus.ResolveRecipient(t)
-	if err != nil {
-		// Only "no instance or role by this name" may use the legacy roster. An
-		// unreadable instance store, an unknown UUID, an ambiguous, retired or
-		// invalid-role name all fail closed BEFORE anything is appended.
-		if bus.LegacyName(err) {
-			return seatTarget{Seat: canonAgent(t)}, nil
+// resolveSeatTarget adapts the common recipient identity to a room seat.
+// A roster can vouch for a legacy seat that predates the fleet catalog.
+func resolveSeatTarget(typed string, st *State) (seatTarget, error) {
+	rec, err := bus.ResolveRecipient(typed, func(name string) (string, bool) {
+		addr := canonAgent(name)
+		if st != nil && participantSeat(st, addr) {
+			return addr, true
 		}
+		_, ok := registeredAgentFn(name)
+		return addr, ok
+	})
+	if err != nil {
 		return seatTarget{}, fmt.Errorf("meet: %w", err)
 	}
 	switch rec.Kind {
@@ -43,8 +39,15 @@ func resolveSeatTarget(typed string) (seatTarget, error) {
 		return seatTarget{Seat: strings.ToLower(rec.Party.UUID), Party: rec.Party}, nil
 	case bus.TargetRole:
 		return seatTarget{Seat: rec.Label, Role: true, Warning: rec.Warning}, nil
+	case bus.TargetContact:
+		return seatTarget{}, fmt.Errorf("meet: %w", bus.ContactRouteError(rec))
 	}
-	return seatTarget{Seat: canonAgent(t)}, nil
+	return seatTarget{Seat: rec.Addr}, nil
+}
+
+func roomRecipientNotSeated(st *State, seat string) error {
+	return fmt.Errorf("meet: failed: [%s] %s has no seat in room %s; invite it with `bashy meet invite %s %s`",
+		bus.ReasonNotInCircle, seatLabel(seat), st.ID, st.ID, seat)
 }
 
 // instanceSeat reports whether name is an ACTIVE instance UUID; a retired one

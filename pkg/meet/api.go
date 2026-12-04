@@ -522,7 +522,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 			// The common send-time resolver runs BEFORE the membership check and
 			// before anything is appended: ambiguous, retired and invalid-role
 			// addressees are refused here with the bus's lookup instructions.
-			tgt, err := resolveSeatTarget(to)
+			tgt, err := resolveSeatTarget(to, st)
 			if err != nil {
 				return Event{}, err
 			}
@@ -542,8 +542,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 				}
 			}
 			if seat != "" && !participantSeat(st, seat) {
-				return Event{}, fmt.Errorf("meet: failed: %s has no seat in board %s; invite it with `bashy meet invite %s %s`",
-					seatLabel(seat), st.ID, st.ID, seat)
+				return Event{}, roomRecipientNotSeated(st, seat)
 			}
 		}
 		ev := Event{
@@ -604,9 +603,12 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 			// The explicit AND the default addressee resolve here, once, before
 			// anything is appended: a stored DefaultTo handle is as reusable as a
 			// typed one, so it never reaches the log unresolved.
-			tgt, err := resolveSeatTarget(target)
+			tgt, err := resolveSeatTarget(target, st)
 			if err != nil {
 				return Event{}, err
+			}
+			if strings.TrimSpace(to) != "" && !tgt.Role && !participantSeat(st, tgt.Seat) {
+				return Event{}, roomRecipientNotSeated(st, tgt.Seat)
 			}
 			target, toParty, warning = tgt.Seat, tgt.Party, tgt.Warning
 		}
@@ -675,14 +677,30 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 			return postStewardSwitchReply(st, strings.TrimSpace(st.Human), target, ctx)
 		}
 	}
+	roleAddress := false
 	if holder := strings.TrimSpace(st.RoleHolders[strings.ToLower(name)]); holder != "" {
+		roleAddress = true
 		name = holder
 	} else if st.Permanent && strings.EqualFold(name, st.Name) {
+		roleAddress = true
 		holder, err := ensurePermanentRoleStarted(ctx, st, strings.ToLower(name))
 		if err != nil {
 			return Event{}, err
 		}
 		name = holder
+	}
+	resolved, err := resolveSeatTarget(name, st)
+	if err != nil {
+		return Event{}, err
+	}
+	target := resolved.Seat
+	if resolved.Role {
+		if holder, held := bus.RoleHolderFor(target); held {
+			target = holder
+		}
+	}
+	if !roleAddress && !participantSeat(st, target) {
+		return Event{}, roomRecipientNotSeated(st, target)
 	}
 	if err := ensureRoomSecretary(ctx, st); err != nil {
 		return Event{}, err
@@ -692,7 +710,6 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 		return Event{}, err
 	}
 	defer lease.Release()
-	target := canonAgent(name)
 	// THE BOUNDARY. Everything above this line is preparation that leaves no
 	// trace a reader could see, so a recall arriving here still means "not
 	// sent". Checked after the lease rather than before, because waiting for a

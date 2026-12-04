@@ -1955,7 +1955,7 @@ func newDMCmd() *cobra.Command {
 			if revoke {
 				return fmt.Errorf("meet: dm --revoke needs --channel and --sender")
 			}
-			target, err := resolveSeatTarget(args[0])
+			target, err := resolveSeatTarget(args[0], nil)
 			if err != nil {
 				return err
 			}

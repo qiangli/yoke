@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 )
@@ -71,6 +72,8 @@ type Recipient struct {
 	Label string
 	// Party snapshots an instance recipient; nil for every other kind.
 	Party *Party
+	// Contact names a cached profile and its published seat.
+	Contact *book.Recipient
 	// RoleHolder and RoleHolderInstance name the current occupant of a
 	// TargetRole seat at send time so deliverDirect steers and checks its
 	// cursor while Addr keeps the durable seat topic.
@@ -90,7 +93,7 @@ type Recipient struct {
 // no record are definitive: a failure validating a local instance must never
 // degrade into a remote or legacy name guess.
 const (
-	ReasonUnresolved = "unresolved"
+	ReasonUnresolved = "recipient-unknown"
 	ReasonAmbiguous  = "ambiguous"
 	ReasonRetired    = "retired"
 	ReasonRole       = "role"
@@ -102,6 +105,7 @@ const (
 type RecipientError struct {
 	Reason string
 	Target string
+	Next   string
 	msg    string
 }
 
@@ -196,12 +200,15 @@ func SenderParty(from string) *Party {
 	return p
 }
 
+// RecipientRoster looks up established names in a caller's existing roster.
+type RecipientRoster func(name string) (addr string, found bool)
+
 // ResolveRecipient resolves what a sender typed to the identity a post is
 // addressed to. It never writes. Errors are *RecipientError with choices.
-func ResolveRecipient(target string) (Recipient, error) {
-	t := strings.TrimSpace(target)
+func ResolveRecipient(target string, rosters ...RecipientRoster) (Recipient, error) {
+	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(target), "@"))
 	if t == "" {
-		return Recipient{}, &RecipientError{Reason: ReasonUnresolved, msg: "failed: no recipient named — nothing was posted"}
+		return Recipient{}, unresolvedTargetError(t)
 	}
 	if id, ok := ExplicitInstanceID(t); ok {
 		return recipientForUUID(t, id)
@@ -233,6 +240,14 @@ func ResolveRecipient(target string) (Recipient, error) {
 	if name, isAgent := resolveAgentName(t); isAgent {
 		return Recipient{Addr: name, Kind: TargetAgent, Label: name}, nil
 	}
+	// An email-shaped name can also be a board cursor or a relay address.
+	// Look for the actual contact before trusting either of those spellings.
+	email := book.Email(t) != ""
+	if email {
+		if rec, err := resolveContact(t); err != nil || rec.Kind != "" {
+			return rec, err
+		}
+	}
 	if _, has := CursorSeq(t); has {
 		return Recipient{Addr: t, Kind: TargetReader, Label: t}, nil
 	}
@@ -241,6 +256,16 @@ func ResolveRecipient(target string) (Recipient, error) {
 	}
 	if err := roleReferenceError(t); err != nil {
 		return Recipient{}, err
+	}
+	for _, roster := range rosters {
+		if name, ok := roster(t); ok {
+			return Recipient{Addr: name, Kind: TargetAgent, Label: name}, nil
+		}
+	}
+	if !email {
+		if rec, err := resolveContact(t); err != nil || rec.Kind != "" {
+			return rec, err
+		}
 	}
 	return Recipient{}, unresolvedTargetError(t)
 }

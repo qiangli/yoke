@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2aclient/agentcard"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -253,6 +254,13 @@ func TestContactBook(t *testing.T) {
 	assertAbsent(got, "Alice Team")
 	assertContains(got, "Alice Public")
 	assertContains(read(bob, "reach", "p-alice"), address("public"))
+	member(bob, "rm", address("alice"))
+	read(bob, "sync")
+	for _, name := range []string{"p-alice", "Alice Public", address("alice")} {
+		if _, err := bus.ResolveRecipient(name); err == nil || !strings.Contains(err.Error(), "[recipient-membership-ended]") {
+			t.Fatalf("ended membership for %q: %v", name, err)
+		}
+	}
 
 	for _, id := range []string{"p-missing", "p-pat"} {
 		_, err := run(f.URL(), bob, contacts.NewContactsCmd(), "add", id)

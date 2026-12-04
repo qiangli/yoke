@@ -5,31 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/boundary"
-	"github.com/qiangli/yoke/pkg/contacts/book"
+	contactbook "github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
-var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
-
-func validProfileID(id string) bool {
-	return id != "." && id != ".." && profileIDPattern.MatchString(id)
-}
-
 func profileID(input string) (string, error) {
-	if validProfileID(input) {
+	if contactbook.ValidProfileID(input) {
 		return input, nil
 	}
 	page, err := url.Parse(input)
 	if err == nil && page.Scheme == "https" && page.Hostname() != "" && page.User == nil && !page.ForceQuery && page.RawQuery == "" {
 		id := strings.TrimPrefix(strings.TrimSuffix(page.Path, "/"), "/")
-		if validProfileID(id) {
+		if contactbook.ValidProfileID(id) {
 			return id, nil
 		}
 	}
@@ -83,13 +77,32 @@ func memberEmails(ctx context.Context, client *boundary.Client) ([]string, map[s
 	return slices.Compact(emails), circles, nil
 }
 
-func refresh(ctx context.Context, book *book.Book, member *boundary.Client, public *social.Client) error {
+func refresh(ctx context.Context, book *contactbook.Book, member *boundary.Client, public *social.Client) error {
 	fresh := make(map[string]social.View)
 	addresses := make(map[string]string)
 	circles := make(map[string]string)
+	former := book.FormerMembers
 	if member != nil {
-		if err := refreshMembers(ctx, member, fresh, addresses, circles); err != nil {
+		emails, localCircles, err := memberEmails(ctx, member)
+		if err != nil {
 			return err
+		}
+		if err := refreshMembers(ctx, member, emails, localCircles, fresh, addresses, circles); err != nil {
+			return err
+		}
+		former = maps.Clone(former)
+		if former == nil {
+			former = make(map[string]contactbook.FormerMember)
+		}
+		for id, email := range book.Members {
+			if !slices.Contains(emails, email) {
+				former[id] = contactbook.FormerMember{Email: email, Name: book.Cards[id].Card.DisplayName}
+			}
+		}
+		for id, previous := range former {
+			if slices.Contains(emails, previous.Email) {
+				delete(former, id)
+			}
 		}
 	}
 	for id := range book.Following {
@@ -108,15 +121,12 @@ func refresh(ctx context.Context, book *book.Book, member *boundary.Client, publ
 	book.Cards = fresh
 	book.Members = addresses
 	book.Circles = circles
+	book.FormerMembers = former
 	return nil
 }
 
-func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[string]social.View, addresses, circles map[string]string) error {
+func refreshMembers(ctx context.Context, member *boundary.Client, emails []string, localCircles map[string]string, fresh map[string]social.View, addresses, circles map[string]string) error {
 	client := &social.Client{BaseURL: member.BaseURL, Token: member.Token, HTTP: member.HTTP}
-	emails, localCircles, err := memberEmails(ctx, member)
-	if err != nil {
-		return err
-	}
 	for _, email := range emails {
 		view, err := client.GetProfileByEmail(ctx, email)
 		if social.IsNotFound(err) {
@@ -125,7 +135,7 @@ func refreshMembers(ctx context.Context, member *boundary.Client, fresh map[stri
 		if err != nil {
 			return err
 		}
-		if !validProfileID(view.ID) {
+		if !contactbook.ValidProfileID(view.ID) {
 			return fmt.Errorf("contacts: invalid profile ID in response")
 		}
 		fresh[view.ID] = view

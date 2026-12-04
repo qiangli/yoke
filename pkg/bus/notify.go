@@ -368,6 +368,9 @@ func findNotificationSeq(after int64, principal, to, subject string) int64 {
 func resolveNotifyTarget(target string) (addr, kind string, ok bool, err error) {
 	rec, err := ResolveRecipient(target)
 	if err == nil {
+		if rec.Kind == TargetContact {
+			return "", "", false, ContactRouteError(rec)
+		}
 		return rec.Addr, rec.Kind, true, nil
 	}
 	// A cursor cannot resurrect a retired identity or disambiguate a family.

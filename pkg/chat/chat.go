@@ -1459,7 +1459,7 @@ func NewChatCmd() *cobra.Command {
 
 	// The host-room control surface: observe (sessions/timeline/attach) and
 	// participate (steer/command/interrupt). Every launch path joins the same room.
-	cmd.AddCommand(newChatSessionsCmd(), newChatTimelineCmd(), newChatSteerCmd(),
+	cmd.AddCommand(newChatSessionsCmd(), newChatTimelineCmd(), newChatSteerCmd(), newChatSendCmd(), newChatRecipientCmd(),
 		newChatCommandCmd(), newChatGrantCmd(), newChatInterruptCmd(), newChatAttachCmd())
 	return cmd
 }

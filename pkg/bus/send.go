@@ -146,12 +146,23 @@ func Send(req SendRequest) (SendResult, error) {
 	}
 
 	if target := strings.TrimSpace(req.To); target != "" {
-		// A target spelled as <name>@<host> asks the relay's roster FIRST —
-		// that grammar is the roster's, and a local person contact that
-		// happens to look like it must not shadow a colleague on another
-		// host. An ambiguous bare name stops here with choices.
-		if IsRemoteAddress(target) {
-			route, ok, err := resolveRemote(target)
+		// Resolve ONCE, BEFORE validating the body or appending, so a typo'd
+		// addressee is reported as a typo'd addressee rather than as whatever
+		// the body was, and what is stored is the identity resolved here —
+		// an instance's UUID address or a role's seat — never the typed name.
+		rec, rerr := ResolveRecipient(target)
+		if Refusal(rerr) {
+			return SendResult{}, rerr
+		}
+		if rec.Kind == TargetContact {
+			return SendResult{}, ContactRouteError(rec)
+		}
+		// A qualified relay address keeps its existing priority once the
+		// resolver has ruled out a contact. For bare names, try the relay
+		// only if nothing local answered.
+		relayTarget := strings.TrimSpace(strings.TrimPrefix(target, "@"))
+		if relayTarget != "" && (rerr != nil || IsRemoteAddress(relayTarget)) {
+			route, ok, err := resolveRemote(relayTarget)
 			if err != nil {
 				return SendResult{}, err
 			}
@@ -159,24 +170,7 @@ func Send(req SendRequest) (SendResult, error) {
 				return sendRemote(req, route)
 			}
 		}
-		// Resolve ONCE, BEFORE validating the body or appending, so a typo'd
-		// addressee is reported as a typo'd addressee rather than as whatever
-		// the body was, and what is stored is the identity resolved here —
-		// an instance's UUID address or a role's seat — never the typed name.
-		rec, rerr := ResolveRecipient(target)
 		if rerr != nil {
-			if Refusal(rerr) {
-				return SendResult{}, rerr
-			}
-			// Nothing local answers; a bare name may still be ONE colleague
-			// on the session. Several is an ambiguity, not a guess.
-			route, rok, err := resolveRemote(target)
-			if err != nil {
-				return SendResult{}, err
-			}
-			if rok {
-				return sendRemote(req, route)
-			}
 			return SendResult{}, rerr
 		}
 		if err := ValidateCoordinationBody(body); err != nil {
