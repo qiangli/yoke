@@ -260,7 +260,7 @@ func (sf *sessionFlags) canonicalizeRoster() {
 // not something this host drives.
 // splitAttendees moves the seats that are attendees rather than driven
 // agents out of sf.participants and returns them: a registered person, or —
-// only in a shared board — a `<name>@<host>` address the relay can reach. A
+// only in a shared board — a `<name>@<host>` address for the room's transport. A
 // name that is neither stays in the roster for routableRoster to refuse with
 // the right error.
 func (sf *sessionFlags) splitAttendees() []string {
@@ -271,7 +271,7 @@ func (sf *sessionFlags) splitAttendees() []string {
 			agents = append(agents, p)
 			continue
 		}
-		if registeredPersonFn(name) || (sf.shared && bus.RemoteResolve != nil && bus.IsRemoteAddress(name)) {
+		if registeredPersonFn(name) || (sf.shared && (sf.circle != "" || bus.RemoteResolve != nil) && bus.IsRemoteAddress(name)) {
 			attendees = append(attendees, name)
 			continue
 		}

@@ -1,0 +1,133 @@
+package social
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
+	"github.com/qiangli/yoke/pkg/fleet"
+)
+
+const (
+	circleStorageFragment = "#bashy-circle-storage="
+	StorageMissing        = "hub-storage-not-configured"
+	StorageUnreachable    = "hub-storage-unreachable"
+)
+
+var circleName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+
+func validStorageCircle(circle string) bool {
+	return circleName.MatchString(circle) && circle != "public" && circle != "owner"
+}
+
+// ValidCircleStorageAddress accepts a publishable Git HTTPS address. Credentials
+// belong to the Git client, not the contact card.
+func ValidCircleStorageAddress(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		u.Path != "" && u.Path != "/" && !u.ForceQuery && u.RawQuery == "" &&
+		!strings.ContainsAny(address, "#\t\r\n\x00 ")
+}
+
+// CircleStorageLink extracts the single tagged address from a selected circle
+// card. An untagged link is an ordinary profile link.
+func CircleStorageLink(c Card) (circle, address string, err error) {
+	for _, link := range c.Links {
+		base, name, tagged := strings.Cut(link, circleStorageFragment)
+		if !tagged {
+			continue
+		}
+		if circle != "" || !validStorageCircle(name) || !ValidCircleStorageAddress(base) {
+			return "", "", errors.New("invalid or duplicate circle storage link")
+		}
+		circle, address = name, base
+	}
+	return circle, address, nil
+}
+
+func circleStorageFix(circle string) string {
+	return "bashy fix-hub-storage " + quoteStorageArg(circle)
+}
+
+func quoteStorageArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+// NoCircleStorage reports the repair available to the circle's owner.
+func NoCircleStorage(circle string) error {
+	return fmt.Errorf("[%s] circle %q has no available storage address; use %s", StorageMissing, circle, circleStorageFix(circle))
+}
+
+// VerifyStorageFix returns the repair command for a saved store address, even
+// when intake fails before its room is created locally.
+func VerifyStorageFix(address string) string {
+	return gitstore.VerifyCommand(address)
+}
+
+// CircleStorageProfile reads the profile of the account paired with this host.
+func CircleStorageProfile(ctx context.Context) (Profile, error) {
+	base, token, paired := fleet.ResolveSocialAccount("", "")
+	if token == "" {
+		return Profile{}, nil
+	}
+	return (&Client{BaseURL: base, Token: token, paired: paired}).GetSelf(ctx)
+}
+
+// OwnCircleStorage reads the tagged address from an owned circle's card.
+func OwnCircleStorage(p Profile, circle string) (string, error) {
+	if !validStorageCircle(circle) {
+		return "", fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
+	}
+	name, address, err := CircleStorageLink(p.Cards[circle])
+	if err != nil || name != "" && name != circle {
+		return "", fmt.Errorf("[%s] circle %q has an invalid storage link; use %s", StorageUnreachable, circle, circleStorageFix(circle))
+	}
+	if p.Visibility == VisibilityPrivate || address == "" {
+		return "", NoCircleStorage(circle)
+	}
+	return address, nil
+}
+
+// changeCircleStorage applies the edit inside the profile's conditional update
+// so concurrent edits or a second circle setup cannot overwrite its links.
+func changeCircleStorage(p *Profile, circle, address string) error {
+	if p.Visibility == VisibilityPrivate {
+		return fmt.Errorf("[%s] the profile is private; ask the owner to authorize bashy profile visibility members, then use %s",
+			StorageMissing, circleStorageFix(circle))
+	}
+	for audience, c := range p.Cards {
+		if audience == circle {
+			continue
+		}
+		_, other, err := CircleStorageLink(c)
+		if err == nil && sameCircleRepository(other, address) {
+			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
+				StorageUnreachable, circleStorageFix(circle))
+		}
+	}
+
+	c := p.Cards[circle]
+	c.Links = slices.DeleteFunc(slices.Clone(c.Links), func(link string) bool {
+		return strings.Contains(link, circleStorageFragment)
+	})
+	c.Links = append(c.Links, address+circleStorageFragment+circle)
+	if err := ValidateCard(c); err != nil {
+		return fmt.Errorf("[%s] the circle card cannot hold the storage link (%v); inspect its links with bashy profile show --json",
+			StorageUnreachable, err)
+	}
+	p.Cards[circle] = c
+	return nil
+}
+
+func sameCircleRepository(left, right string) bool {
+	if left == right {
+		return true
+	}
+	a, b := newGitHubStorage(left), newGitHubStorage(right)
+	return a != nil && b != nil && strings.EqualFold(a.owner, b.owner) && strings.EqualFold(a.repo, b.repo)
+}

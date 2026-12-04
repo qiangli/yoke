@@ -317,7 +317,7 @@ func NewProfileCmd() *cobra.Command {
 	audienceFlags(agentRm, &rmCircle, &rmPublic)
 	agentCmd.AddCommand(agentRm)
 	cardCmd.AddCommand(agentCmd)
-	root.AddCommand(cardCmd)
+	root.AddCommand(cardCmd, newCircleStorageCmd(client, &asJSON, &dryRun))
 
 	var embCircle string
 	var embPublic bool

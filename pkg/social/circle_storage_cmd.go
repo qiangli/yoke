@@ -1,0 +1,211 @@
+package social
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
+	"github.com/spf13/cobra"
+)
+
+const circleStorageNotice = "Every member of this circle can read every message kept here. Every member of the circle has super admin access to the circle's messages. Include only people you would give that access to."
+
+type storageReport struct {
+	Address string   `json:"address"`
+	Branch  string   `json:"branch,omitempty"`
+	Readers []string `json:"readers,omitempty"`
+	Share   string   `json:"share_list"`
+	Push    bool     `json:"push_verified"`
+	Pull    bool     `json:"pull_verified"`
+	Protect string   `json:"force_push_protection,omitempty"`
+	Notice  string   `json:"notice,omitempty"`
+}
+
+func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error {
+	if jsonOutput {
+		return json.NewEncoder(w).Encode(report)
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "Storage %s (branch %s, push verified %t, pull verified %t)\n", report.Address, report.Branch, report.Push, report.Pull)
+	fmt.Fprintf(&text, "Provider share list: %s\n", report.Share)
+	if len(report.Readers) != 0 {
+		fmt.Fprintf(&text, "Provider-reported readers: %s\n", strings.Join(report.Readers, ", "))
+	}
+	if report.Protect != "" {
+		fmt.Fprintf(&text, "Force-push protection: %s\n", report.Protect)
+	}
+	if report.Notice != "" {
+		fmt.Fprintln(&text, report.Notice)
+	}
+	_, err := io.WriteString(w, text.String())
+	return err
+}
+
+func storageCheckError(step, fix string, err error) error {
+	return fmt.Errorf("[%s] %s check failed: %w; use %s", StorageUnreachable, step, err, fix)
+}
+
+func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *cobra.Command {
+	root := &cobra.Command{Use: "storage", Short: "Set or verify a circle's Git storage"}
+	var create bool
+	var setAddress string
+	set := &cobra.Command{
+		Use: "set CIRCLE", Short: "Create or adopt a repository and set the circle card's storage link", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			circle := args[0]
+			if !validStorageCircle(circle) {
+				return invalidStorageCircle(circle)
+			}
+			if !ValidCircleStorageAddress(setAddress) {
+				return storageCheckError("address", circleStorageFix(circle), fmt.Errorf("set --address to a credential-free HTTPS Git repository URL"))
+			}
+			if *dryRun {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set storage for %s at %s\n%s\n", circle, setAddress, circleStorageNotice)
+				return err
+			}
+			c, err := client()
+			if err != nil {
+				return storageCheckError("credential", circleStorageFix(circle), err)
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				return storageCheckError("credential", circleStorageFix(circle), err)
+			}
+			if err := changeCircleStorage(&p, circle, setAddress); err != nil {
+				return err
+			}
+
+			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "")
+			if err != nil {
+				return err
+			}
+			if repo != nil {
+				report.Protect = repo.protect(ctx, report.Branch)
+			} else {
+				report.Protect = "unavailable from this provider"
+			}
+			if _, err := c.updateSelf(ctx, func(p *Profile) error {
+				return changeCircleStorage(p, circle, setAddress)
+			}); err != nil {
+				return storageCheckError("contact card", circleStorageFix(circle), err)
+			}
+			report.Notice = circleStorageNotice
+			return emitStorageReport(cmd.OutOrStdout(), *asJSON, report)
+		},
+	}
+	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS Git repository address")
+	set.Flags().BoolVar(&create, "create", false, "create a private GitHub repository if the credential owns the account and the repository is missing")
+
+	var verifyAddress string
+	var verifyWrite bool
+	var file string
+	var readers string
+	verify := &cobra.Command{
+		Use: "verify [CIRCLE]", Short: "Verify the Git address, credential and provider share list", Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if (len(args) == 0) == (verifyAddress == "") {
+				return fmt.Errorf("[%s] supply one circle or --address; see bashy profile storage verify --help", StorageMissing)
+			}
+			if *dryRun {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would verify circle storage\n")
+				return err
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+			defer cancel()
+			address := verifyAddress
+			if len(args) == 1 {
+				c, err := client()
+				if err != nil {
+					return storageCheckError("credential", circleStorageFix(args[0]), err)
+				}
+				p, err := c.GetSelf(ctx)
+				if err != nil {
+					return storageCheckError("credential", circleStorageFix(args[0]), err)
+				}
+				address, err = OwnCircleStorage(p, args[0])
+				if err != nil {
+					return err
+				}
+			}
+			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, strings.FieldsFunc(readers, func(r rune) bool { return r == ',' }), file)
+			if err != nil {
+				return err
+			}
+			if err := emitStorageReport(cmd.OutOrStdout(), *asJSON, report); err != nil {
+				return err
+			}
+			if report.Share != "verified" {
+				return storageCheckError("share list", VerifyStorageFix(address), fmt.Errorf("%s; check the repository's access settings and use a provider credential with access to the share list", report.Share))
+			}
+			return nil
+		},
+	}
+	verify.Flags().StringVar(&verifyAddress, "address", "", "verify a repository directly instead of reading the circle card")
+	verify.Flags().StringVar(&file, "file", "", "diagnose a refused message file without printing its body")
+	verify.Flags().BoolVar(&verifyWrite, "write", false, "verify push with an empty commit on the message branch")
+	verify.Flags().StringVar(&readers, "reader", "", "comma-separated provider logins expected to have read access")
+	root.AddCommand(set, verify)
+	return root
+}
+
+func invalidStorageCircle(circle string) error {
+	return fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
+}
+
+func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file string) (storageReport, *githubStorage, error) {
+	report := storageReport{Address: address}
+	fix := VerifyStorageFix(address)
+	if !ValidCircleStorageAddress(address) {
+		return report, nil, storageCheckError("address", "bashy profile storage verify --help", fmt.Errorf("expected a credential-free HTTPS Git repository URL"))
+	}
+	repo := newGitHubStorage(address)
+	if create && repo == nil {
+		return report, nil, storageCheckError("address", fix, fmt.Errorf("repository creation is available for GitHub; adopt an existing HTTPS Git repository"))
+	}
+	if repo != nil && write && file == "" {
+		if err := repo.checkRepository(ctx, create); err != nil {
+			return report, nil, err
+		}
+	}
+	branch, step, err := gitstore.Probe(ctx, address, write, file)
+	if err != nil {
+		if write {
+			fix += " --write"
+		}
+		if step == "stored file" {
+			fix += " --file " + quoteStorageArg(file)
+			err = fmt.Errorf("%w; ask the repository owner to review the file at the branch head", err)
+		}
+		return report, nil, storageCheckError(step, fix, err)
+	}
+	report.Branch, report.Pull, report.Push = branch, true, write
+	if repo == nil {
+		report.Share = "unavailable from this provider"
+		return report, nil, nil
+	}
+	if !write || file != "" {
+		if err := repo.checkRepository(ctx, false); err != nil {
+			return report, repo, err
+		}
+	}
+	report.Readers, err = repo.readers(ctx)
+	if err != nil {
+		report.Share = err.Error()
+		return report, repo, nil
+	}
+	for _, name := range expected {
+		name = strings.TrimSpace(name)
+		if !slices.ContainsFunc(report.Readers, func(reader string) bool { return strings.EqualFold(reader, name) }) {
+			return report, repo, storageCheckError("share list", fix+" --reader "+quoteStorageArg(name), fmt.Errorf("provider did not list %q as a reader; grant that login access in the repository settings", name))
+		}
+	}
+	report.Share = "verified"
+	return report, repo, nil
+}

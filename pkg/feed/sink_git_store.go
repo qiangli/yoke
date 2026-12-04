@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 )
 
 // PutGitStoreFile publishes an immutable file through the Git sink. Each send
@@ -187,7 +188,7 @@ func gitStoreDir(remote string) (string, error) {
 }
 
 func gitStoreAccessError(code, remote string, err error) error {
-	return fmt.Errorf("%s: %w; check the store with git ls-remote -- %s", code, err, shellQuote(remote))
+	return fmt.Errorf("[hub-storage-unreachable] %s: %w; use %s", code, err, gitstore.VerifyCommand(remote))
 }
 
 func shellQuote(value string) string {

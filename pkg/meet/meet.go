@@ -212,6 +212,7 @@ type sessionFlags struct {
 	steerable    bool
 	board        bool
 	shared       bool // --shared: attendees may be <name>@<host> on another host
+	circle       string
 	participants []string
 	agenda       []string
 	context      []string
@@ -398,8 +399,8 @@ func newOpenCmd() *cobra.Command {
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
-				if strings.TrimSpace(sf.topic) != "" || len(sf.participants) > 0 {
-					return fmt.Errorf("meet: reopen a room by reference or create one with --topic/--participant, not both")
+				if strings.TrimSpace(sf.topic) != "" || len(sf.participants) > 0 || sf.circle != "" {
+					return fmt.Errorf("meet: reopen by room reference or create a new room with bashy meet open --topic TOPIC")
 				}
 				st, err := Open(args[0], humanName())
 				if err != nil {
@@ -434,24 +435,16 @@ func newOpenCmd() *cobra.Command {
 			if !sf.board && strings.TrimSpace(sf.chair) == "" {
 				return fmt.Errorf("meet: an open meeting requires an owner (facilitator) — pass --owner NAME from `bashy agent list`")
 			}
-			shared := sf.shared
-			if shared && !sf.board {
-				return fmt.Errorf("meet: --shared rooms are boards (nothing schedules a turn across hosts); pass --board")
+			if err := sf.checkSharedOptions(); err != nil {
+				return err
 			}
 			sf.resolveSecretaryDefault(cmd)
 			st, err := sf.newState()
 			if err != nil {
 				return err
 			}
-			if shared {
-				if SharedSessionID == nil {
-					return fmt.Errorf("meet: --shared needs the relay bashy wires (not available here)")
-				}
-				sid, serr := SharedSessionID()
-				if serr != nil {
-					return fmt.Errorf("meet: --shared: %w", serr)
-				}
-				st.Shared, st.Session = true, sid
+			if err := sf.configureShared(cmd.Context(), st); err != nil {
+				return err
 			}
 			w := cmd.OutOrStdout()
 			sf.printRoster(w)
@@ -515,6 +508,7 @@ func newOpenCmd() *cobra.Command {
 		"share the board across hosts: every post rides this repo's cloudbox session and colleagues on "+
 			"other hosts (same account or another) read and post in a mirror of the room under the same id. "+
 			"Invite them as <name>@<host>; people from the people catalog by name. Requires --board")
+	f.StringVar(&sf.circle, "circle", "", "use circle Git storage (owned circle name or OWNER-PROFILE-ID/CIRCLE; requires --shared --board)")
 	f.StringVar(&fromMB, "from-mb", "",
 		"seed the board from these message-board posts (comma-separated seqs, e.g. 3,7,12), "+
 			"attributed to their original authors, and post a pointer back to mb. Requires --board")

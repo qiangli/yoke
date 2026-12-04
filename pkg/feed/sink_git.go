@@ -5,9 +5,10 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 )
 
 // The git sink shells out to the real git binary (resolved via
@@ -61,33 +62,8 @@ func openGitSink(cfg SinkConfig) (Sink, error) {
 func (s *gitSink) Name() string { return s.name }
 func (s *gitSink) Kind() string { return "github" }
 
-func gitBin() (string, error) {
-	p, err := exec.LookPath("git")
-	if err != nil {
-		return "", fmt.Errorf("feed: git binary not found in PATH: %w", err)
-	}
-	return p, nil
-}
-
 func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
-	bin, err := gitBin()
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	if dir != "" {
-		cmd.Dir = dir
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-		if out == "" {
-			out = err.Error()
-		}
-		return nil, fmt.Errorf("feed: git %s: %s", strings.Join(args, " "), out)
-	}
-	return stdout.Bytes(), nil
+	return gitstore.Run(ctx, dir, args...)
 }
 
 func gitRemoteRefExists(ctx context.Context, dir, ref string) bool {

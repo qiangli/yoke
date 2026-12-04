@@ -131,6 +131,8 @@ type JobRef struct {
 const OutStore = "store"
 
 type CreateOptions struct {
+	// Circle opens a shared board using the circle card's configured store.
+	Circle string
 	dmRole string // permanent role DM, set only by the private chat handler
 	// Name is an optional stable, human-facing room name. Ordinary ad-hoc
 	// meetings leave it empty; rooms owned by another durable object use it so
@@ -274,7 +276,7 @@ func Create(opts CreateOptions) (*State, error) {
 		turnTimeout: opts.TurnTimeout, decisionMode: opts.DecisionMode,
 		minBand: opts.MinBand, minTurnChars: opts.MinTurnChars,
 		maxTurns: opts.MaxTurns, maxStalls: opts.MaxStalls,
-		steerable: opts.Steerable, board: opts.Board,
+		steerable: opts.Steerable, board: opts.Board, shared: opts.Circle != "", circle: opts.Circle,
 	}
 	if strings.TrimSpace(sf.out) == "" {
 		sf.out = "docs"
@@ -294,8 +296,14 @@ func Create(opts CreateOptions) (*State, error) {
 	if strings.TrimSpace(sf.initiator) == "" {
 		sf.initiator = sf.humanSeat()
 	}
+	if err := sf.checkSharedOptions(); err != nil {
+		return nil, err
+	}
 	st, err := sf.newState()
 	if err != nil {
+		return nil, err
+	}
+	if err := sf.configureShared(context.Background(), st); err != nil {
 		return nil, err
 	}
 	st.Name = strings.TrimSpace(opts.Name)

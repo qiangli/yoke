@@ -93,6 +93,12 @@ func TestContactBook(t *testing.T) {
 	member(bob, "accept", invite.Invitation.ID, "--circle", "work")
 	member(bob, "add", address("pending"))
 
+	const circleAddress = "https://git.example.invalid/team/Message%73.git"
+	const circleLink = circleAddress + "#bashy-circle-storage=team"
+	if _, err := run(f.URL(), alice, social.NewProfileCmd(), "card", "set", "--circle", "team", "links="+circleLink); err != nil {
+		t.Fatal(err)
+	}
+
 	read := func(token string, args ...string) string {
 		t.Helper()
 		got, err := run(f.URL(), token, contacts.NewContactsCmd(), args...)
@@ -118,6 +124,13 @@ func TestContactBook(t *testing.T) {
 	assertContains(read(bob, "add", server.URL+"/p-alice"), "Alice Public")
 	assertContains(read(bob, "add", "p-pat"), "Pat")
 	got := read(bob, "sync", "--json")
+	var selected social.View
+	if err := json.Unmarshal([]byte(read(bob, "show", "p-alice", "--json")), &selected); err != nil {
+		t.Fatal(err)
+	}
+	if len(selected.Card.Links) != 1 || selected.Card.Links[0] != circleLink {
+		t.Fatalf("circle member cached links = %q, want %q", selected.Card.Links, circleLink)
+	}
 	assertContains(got, "Alice Team")
 	assertAbsent(got, "Alice Public")
 	assertAbsent(got, "Alice Family")
@@ -132,6 +145,15 @@ func TestContactBook(t *testing.T) {
 
 	t.Setenv("BASHY_CLOUDBOX_URL", f.URL())
 	t.Setenv("BASHY_FLEET_TOKEN", bob)
+	if address, err := contacts.CircleStorage(t.Context(), "p-alice/team"); err != nil || address != circleAddress {
+		t.Fatalf("member circle storage = %q, %v", address, err)
+	}
+	if _, err := contacts.CircleStorage(t.Context(), "p-alice/family"); err == nil || !strings.Contains(err.Error(), social.StorageMissing) {
+		t.Fatalf("other circle storage = %v", err)
+	}
+	if got := contacts.CircleStorageAddresses(); len(got) != 1 || got[0] != circleAddress {
+		t.Fatalf("inbox addresses before a mirror exists = %q", got)
+	}
 	for _, name := range []string{"Alice Team", "p-alice", "ALICE@EXAMPLE.INVALID"} {
 		if email, err := contacts.ChatAddress(name); err != nil || email != address("alice") {
 			t.Fatalf("sphere address for %q = %q, %v", name, email, err)

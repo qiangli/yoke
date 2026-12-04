@@ -12,14 +12,45 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
-// SharedStorageAddresses supplies additional addresses this host can pull
-// before it has a mirror room. Tests supply these directly. Circle and group
-// discovery can wire the same hook.
-var SharedStorageAddresses func() []string
+// SharedStorageAddresses supplies configured circle addresses before this host
+// has a mirror room. Tests can supply an isolated store list.
+var SharedStorageAddresses = contacts.CircleStorageAddresses
+
+func (sf *sessionFlags) checkSharedOptions() error {
+	if sf.shared && !sf.board || sf.circle != "" && !sf.shared {
+		return fmt.Errorf("meet: [shared-board-required] use bashy meet open --shared --board --topic TOPIC for shared rooms")
+	}
+	return nil
+}
+
+func (sf *sessionFlags) configureShared(ctx context.Context, st *State) error {
+	if sf.circle != "" {
+		address, err := contacts.CircleStorage(ctx, sf.circle)
+		if err != nil {
+			return err
+		}
+		st.Shared, st.Storage = true, address
+		return nil
+	}
+	if !sf.shared {
+		return nil
+	}
+	if SharedSessionID == nil {
+		return fmt.Errorf("meet: --shared needs the relay bashy wires (not available here)")
+	}
+	sid, err := SharedSessionID()
+	if err != nil {
+		return fmt.Errorf("meet: --shared: %w", err)
+	}
+	st.Shared, st.Session = true, sid
+	return nil
+}
 
 var storeIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
@@ -67,7 +98,8 @@ func relaySharedStorage(st *State, ev Event) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := feed.PutGitStoreFile(ctx, st.Storage, storeMessagePath(st.ID, id), data); err != nil {
-		return fmt.Errorf("meet: post %s saved locally in %s; %w", id, st.ID, err)
+		return fmt.Errorf("meet: [%s] post %s saved locally in %s: %w; use %s --write",
+			social.StorageUnreachable, id, st.ID, err, social.VerifyStorageFix(st.Storage))
 	}
 	return nil
 }
@@ -119,8 +151,8 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 				!validStoreID(ev.RoomID) || !validStoreID(ev.ID) || path != storeMessagePath(ev.RoomID, ev.ID) ||
 				strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
 				strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
-				return fmt.Errorf("meet-storage-envelope: invalid post %q; in the store checkout remove it with git rm -- %s && git commit -m 'Remove invalid shared-room post' && git push",
-					path, quoteStorageArg(path))
+				return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
+					path, social.VerifyStorageFix(store), quoteStorageArg(path))
 			}
 			ev.storage = store
 			ev.Session = ""
@@ -141,8 +173,8 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 }
 
 func storeSenderUnseated(ev SharedEvent) error {
-	return fmt.Errorf("meet-storage-sender-not-seated: %q in room %s; in the store checkout remove the refused post with git rm -- %s && git commit -m 'Remove unseated shared-room post' && git push",
-		ev.From, ev.RoomID, storeMessagePath(ev.RoomID, ev.ID))
+	return fmt.Errorf("meet-storage-sender-not-seated: %q in room %s; use %s --file %s",
+		ev.From, ev.RoomID, social.VerifyStorageFix(ev.storage), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 }
 
 func quoteStorageArg(value string) string {

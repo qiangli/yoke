@@ -38,23 +38,23 @@ func getProfile(ctx context.Context, client *social.Client, id string) (social.V
 	return view, err
 }
 
-func memberEmails(ctx context.Context, client *boundary.Client) ([]string, map[string]string, error) {
+func memberEmails(ctx context.Context, client *boundary.Client) ([]string, map[string]string, map[string]bool, error) {
 	members, stale, err := client.List(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if stale {
-		return nil, nil, errors.New("contacts: membership list is offline")
+		return nil, nil, nil, errors.New("contacts: membership list is offline")
 	}
 	raw, err := client.Do(ctx, http.MethodGet, "/api/v1/members/of", nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var env struct {
 		Of []boundary.MemberOf `json:"of"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	var emails []string
@@ -70,25 +70,35 @@ func memberEmails(ctx context.Context, client *boundary.Client) ([]string, map[s
 			circles[strings.ToLower(strings.TrimSpace(row.Email))] = row.Circle
 		}
 	}
+	owners := make(map[string]bool)
 	for _, row := range env.Of {
 		appendActive(row.OwnerEmail, row.Status)
+		if email := strings.ToLower(strings.TrimSpace(row.OwnerEmail)); row.Status == "active" && email != "" {
+			owners[email] = true
+		}
 	}
 	slices.Sort(emails)
-	return slices.Compact(emails), circles, nil
+	return slices.Compact(emails), circles, owners, nil
 }
 
 func refresh(ctx context.Context, book *contactbook.Book, member *boundary.Client, public *social.Client) error {
 	fresh := make(map[string]social.View)
 	addresses := make(map[string]string)
 	circles := make(map[string]string)
+	circleOwners := make(map[string]bool)
 	former := book.FormerMembers
 	if member != nil {
-		emails, localCircles, err := memberEmails(ctx, member)
+		emails, localCircles, owners, err := memberEmails(ctx, member)
 		if err != nil {
 			return err
 		}
 		if err := refreshMembers(ctx, member, emails, localCircles, fresh, addresses, circles); err != nil {
 			return err
+		}
+		for id, email := range addresses {
+			if owners[email] {
+				circleOwners[id] = true
+			}
 		}
 		former = maps.Clone(former)
 		if former == nil {
@@ -121,6 +131,7 @@ func refresh(ctx context.Context, book *contactbook.Book, member *boundary.Clien
 	book.Cards = fresh
 	book.Members = addresses
 	book.Circles = circles
+	book.CircleOwners = circleOwners
 	book.FormerMembers = former
 	return nil
 }
