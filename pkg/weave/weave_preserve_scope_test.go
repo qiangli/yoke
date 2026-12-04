@@ -128,3 +128,66 @@ func TestWeavePreserveRunCommitRootAndNested(t *testing.T) {
 		t.Fatalf("nested notes must remain untracked: %q", st)
 	}
 }
+
+// Notes the run-exit commit leaves untracked — at the root AND inside a
+// nested submodule — must never be lost by the cleanup that follows, and must
+// never reach the delivery branch. Non-forced cleanup retains the workspace;
+// `abandon --force` either retains them or salvages them privately into
+// refs/salvage/* (never refs/heads), per its no-data-loss contract.
+func TestWeaveExcludedNotesSurviveCleanupRootAndNested(t *testing.T) {
+	root, workspace := setupAbandonNestedFixture(t)
+	if err := weaveHydrateSubmodules(root, workspace, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(workspace, filepath.FromSlash(nestedLeafPath))
+	mustWrite(t, filepath.Join(workspace, "seed.txt"), "worker edit\n")
+	mustWrite(t, filepath.Join(workspace, "ROOT-NOTES.txt"), "root manager notes\n")
+	mustWrite(t, filepath.Join(leaf, "NESTED-NOTES.txt"), "nested manager notes\n")
+
+	// Run exit (non-zero): the WIP commit on the delivery branch.
+	gitT(t, workspace, "config", "user.email", "t@t")
+	gitT(t, workspace, "config", "user.name", "t")
+	committed, err := weavePreserveRunCommitAs(workspace, "wip(weave #1): work preserved from a run that exited 7", "")
+	if err != nil || !committed {
+		t.Fatalf("run-exit preserve: committed=%v err=%v", committed, err)
+	}
+	if tree := gitT(t, workspace, "ls-tree", "-r", "--name-only", "agent/weave-issue-1"); strings.Contains(tree, "NOTES") {
+		t.Fatalf("delivery branch holds notes:\n%s", tree)
+	}
+
+	// Non-forced cleanup must retain the workspace and its untracked notes.
+	if out, code := runWeave(t, "prune", "--yes", "--json"); code != 0 && !strings.Contains(out, "skipped") {
+		t.Fatalf("prune: exit=%d %s", code, out)
+	}
+	if _, code := runWeave(t, "abandon", "1", "--yes", "--json"); code == 0 {
+		t.Fatal("non-forced abandon must refuse a run holding unmerged work")
+	}
+	for _, p := range []string{filepath.Join(workspace, "ROOT-NOTES.txt"), filepath.Join(leaf, "NESTED-NOTES.txt")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("non-forced cleanup lost %s: %v", p, err)
+		}
+	}
+
+	// Forced teardown: retained on disk, or recoverable from a private
+	// salvage ref — never lost.
+	if out, code := runWeave(t, "abandon", "1", "--yes", "--force", "--json"); code != 0 {
+		t.Fatalf("--force abandon: exit=%d %s", code, out)
+	}
+	recoverable := func(onDisk, ref, path, want string) {
+		t.Helper()
+		if b, err := os.ReadFile(onDisk); err == nil && string(b) == want+"\n" {
+			return
+		}
+		out, err := exec.Command("git", "-C", root, "show", ref+":"+path).Output()
+		if err != nil || trimNL(string(out)) != want {
+			t.Fatalf("%s lost: not on disk and not in %s (err=%v)", path, ref, err)
+		}
+	}
+	recoverable(filepath.Join(workspace, "ROOT-NOTES.txt"), "refs/salvage/abandoned-1", "ROOT-NOTES.txt", "root manager notes")
+	recoverable(filepath.Join(leaf, "NESTED-NOTES.txt"), nestedLeafRef, "NESTED-NOTES.txt", "nested manager notes")
+	if heads := gitT(t, root, "for-each-ref", "--format=%(refname)", "refs/heads/"); strings.Contains(heads, "agent/weave-issue-1") {
+		if tree := gitT(t, root, "ls-tree", "-r", "--name-only", "agent/weave-issue-1"); strings.Contains(tree, "NOTES") {
+			t.Fatalf("salvage leaked notes onto the delivery branch in root:\n%s", tree)
+		}
+	}
+}
