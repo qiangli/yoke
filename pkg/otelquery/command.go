@@ -46,6 +46,18 @@ func AddCommands(root *cobra.Command) {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema_version": "bashy-stage-history-v1", "rows": telemetry.SummarizeHistory(rows)})
 		},
 	})
+	var removeCommand string
+	remove := &cobra.Command{Use: "history-remove", Short: "Remove local history for one removed registered app", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			n, err := telemetry.RemoveCommandHistory(removeCommand)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"removed": n})
+		},
+	}
+	remove.Flags().StringVar(&removeCommand, "command", "", "registered apps command")
+	root.AddCommand(remove)
 	var stageCommand, stageVerb, stageName, stageDoor string
 	var stageMS int64
 	var stageStatus int

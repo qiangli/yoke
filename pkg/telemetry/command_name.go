@@ -5,7 +5,7 @@ import "path/filepath"
 // safeCommand permits a bounded command identifier in the new history records.
 func safeCommand(raw string) string {
 	name := filepath.Base(raw)
-	if len(name) == 0 || len(name) > 48 || name == "." || name == ".." {
+	if len(name) == 0 || len(name) > 64 || name == "." || name == ".." {
 		return "other"
 	}
 	for _, c := range name {

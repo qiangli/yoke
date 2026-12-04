@@ -15,6 +15,9 @@ emits one safe JSON line per retained invocation. An empty row set means no
 history yet. Queries inspect at most the newest 4 MiB of the spool, so old
 records can expire before spool rotation. The estimate uses the nearest-rank
 90th percentile and lower middle median of those recent records.
+`bashy otel history-remove --command app-NAME` removes only that registered
+app command's records under the spool lock. The generic `apps` discovery and
+build aggregates remain available to estimate future work.
 
 A Bash# skill can report one completed stage without linking a telemetry
 package: `bashy otel stage --command apps --verb discover --name query
