@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -77,29 +76,52 @@ func Resolve() (string, bool) {
 }
 
 // resolve accepts the host executable path so tests never need to execute themselves.
+//
+// A candidate that is the host executable itself is never returned: bashy's
+// `outpost` adapter is a binary named outpost, so its own sibling (or a PATH
+// entry pointing at it) would make Exec run itself until the per-user process
+// limit is exhausted.
 func resolve(exe string) (string, bool) {
 	name := "outpost"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
+	var self os.FileInfo
 	if exe != "" {
 		// Follow the host link (e.g. Homebrew's bin link) to its versioned pair.
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
-		if p := filepath.Join(filepath.Dir(exe), name); isExec(p) {
+		self, _ = os.Stat(exe)
+	}
+	notSelf := func(p string) bool {
+		if self == nil {
+			return true
+		}
+		fi, err := os.Stat(p)
+		return err != nil || !os.SameFile(self, fi)
+	}
+	if exe != "" {
+		if p := filepath.Join(filepath.Dir(exe), name); isExec(p) && notSelf(p) {
 			return p, true
 		}
 	}
 	if p := strings.TrimSpace(os.Getenv("OUTPOST_BIN")); p != "" {
-		return p, isExec(p)
+		return p, isExec(p) && notSelf(p)
 	}
-	if p, err := exec.LookPath("outpost"); err == nil && p != "" {
-		return p, true
+	// Walk PATH rather than exec.LookPath: the first hit may be the adapter
+	// itself, and a real outpost later on PATH must still win.
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		if p := filepath.Join(dir, name); isExec(p) && notSelf(p) {
+			return p, true
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		for _, rel := range []string{filepath.Join("bin", name), filepath.Join(".local", "bin", name)} {
-			if cand := filepath.Join(home, rel); isExec(cand) {
+			if cand := filepath.Join(home, rel); isExec(cand) && notSelf(cand) {
 				return cand, true
 			}
 		}
@@ -107,7 +129,7 @@ func resolve(exe string) (string, bool) {
 	// A copy Ensure provisioned earlier (the console's Pair button, or an
 	// explicit provisioning) — bashy's own cache, last so an operator's
 	// install on PATH keeps winning.
-	if cached := binmgr.CachedBinary("outpost"); cached != "" && isExec(cached) {
+	if cached := binmgr.CachedBinary("outpost"); cached != "" && isExec(cached) && notSelf(cached) {
 		return cached, true
 	}
 	return "", false

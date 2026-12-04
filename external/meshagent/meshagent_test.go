@@ -59,6 +59,35 @@ func TestResolveSiblingWins(t *testing.T) {
 	}
 }
 
+// The bashy adapter binary is itself named outpost; resolving it as its own
+// sibling made Exec re-exec itself until fork failed with EAGAIN.
+func TestResolveNeverReturnsSelf(t *testing.T) {
+	dir, other := t.TempDir(), t.TempDir()
+	name := "outpost"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	self := filepath.Join(dir, name)
+	real := filepath.Join(other, name)
+	for _, p := range []string{self, real} {
+		if err := os.WriteFile(p, []byte("not executed"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("OUTPOST_BIN", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+other)
+	got, ok := resolve(self)
+	if !ok || got != real {
+		t.Fatalf("resolve(self) = %q, %v; want %q", got, ok, real)
+	}
+	t.Setenv("OUTPOST_BIN", self)
+	if got, ok := resolve(self); ok {
+		t.Fatalf("$OUTPOST_BIN pointing at self resolved: %q", got)
+	}
+}
+
 func TestSpecUsesHostReleaseAndOutpostAsset(t *testing.T) {
 	old := HostVersion
 	t.Cleanup(func() { HostVersion = old })
