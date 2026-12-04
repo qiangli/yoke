@@ -44,6 +44,9 @@ at most 32 durations for each of 256 commands. It flags a run above its prior
 five samples. Contention drops sketch updates and increments
 `DroppedRunSamples`; it does not delay the command. Spool drops retain their
 existing `telemetry.spool.dropped` counters.
+The bounded history projection applies the same rule across short-lived stage
+reporter processes, so `history-export` and `stats history` include stage
+outlier flags even when a reporter had no process-local prior samples.
 
 The recording overhead gate uses a 10 ms typical command, with a 100 µs
 limit per trivial command (1%) and therefore also below the 1 ms fastest

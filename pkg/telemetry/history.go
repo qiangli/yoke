@@ -125,7 +125,44 @@ func ReadHistoryFile(path string) ([]HistoryRecord, error) {
 		}
 		rows = append(rows, HistoryRecord{Command: command, Verb: raw.Verb, Stage: raw.Stage, Door: raw.Door, At: at, DurationMS: raw.Duration, ExitStatus: exit, Timeout: strings.Trim(string(raw.Timeout), "\"") == "true", Anomaly: strings.Trim(string(raw.Anomaly), "\"") == "true", Requests: countValue(raw.Requests), Candidates: countValue(raw.Candidates), CacheHits: countValue(raw.CacheHits), BuildsStarted: countValue(raw.BuildsStarted), BuildsPassed: countValue(raw.BuildsPassed), BuildsRegistered: countValue(raw.BuildsRegistered)})
 	}
-	return rows, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	markHistoryAnomalies(rows)
+	return rows, nil
+}
+
+// Stage reporters can be short-lived processes, so their process-local sketch
+// cannot compare separate runs. The bounded query projection marks outliers
+// against the preceding retained records for the same command/verb/stage/door.
+func markHistoryAnomalies(rows []HistoryRecord) {
+	type key struct{ command, verb, stage, door string }
+	prior := map[key][]HistoryRecord{}
+	for i := range rows {
+		row := &rows[i]
+		k := key{row.Command, row.Verb, row.Stage, row.Door}
+		window := prior[k]
+		if len(window) >= 5 {
+			values := make([]int64, len(window))
+			failures := 0
+			for j, old := range window {
+				values[j] = old.DurationMS
+				if old.ExitStatus != 0 {
+					failures++
+				}
+			}
+			sort.Slice(values, func(a, b int) bool { return values[a] < values[b] })
+			p90 := values[(9*len(values)+9)/10-1]
+			if row.DurationMS > p90 || row.ExitStatus != 0 && failures*10 < len(window) {
+				row.Anomaly = true
+			}
+		}
+		window = append(window, *row)
+		if len(window) > 32 {
+			window = window[len(window)-32:]
+		}
+		prior[k] = window
+	}
 }
 
 func countValue(raw json.RawMessage) int {

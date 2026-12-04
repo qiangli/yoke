@@ -43,6 +43,29 @@ func TestHistoryProjectionAndEstimate(t *testing.T) {
 	}
 }
 
+func TestStageOutlierIsMarkedInExportProjection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spans.jsonl")
+	var lines []byte
+	for i := 0; i < 6; i++ {
+		ms := 10
+		if i == 5 {
+			ms = 100
+		}
+		line, _ := json.Marshal(map[string]any{"_time": "2026-12-03T00:00:00Z", "cmd_name": "apps", "cmd_verb": "discover", "stage_name": "query", "door_id": "search", "duration_ms": ms, "cmd_exit_code": 0})
+		lines = append(lines, append(line, '\n')...)
+	}
+	if err := os.WriteFile(path, lines, 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ReadHistoryFile(path)
+	if err != nil || len(rows) != 6 || !rows[5].Anomaly {
+		t.Fatalf("rows=%+v err=%v", rows, err)
+	}
+	if got := SummarizeHistory(rows); len(got) != 1 || got[0].Anomalies != 1 {
+		t.Fatalf("stats=%+v", got)
+	}
+}
+
 func TestInvocationSpanRejectsPrivateValues(t *testing.T) {
 	secret := "fixture-private-secret-123456789"
 	person := "private-person-value-12345"
