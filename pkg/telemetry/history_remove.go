@@ -14,7 +14,7 @@ import (
 // RemoveCommandHistory removes only records for one registered app command.
 // It holds the spool's existing cross-process lock while compacting in place.
 func RemoveCommandHistory(command string) (int, error) {
-	if !strings.HasPrefix(command, "app-") || safeCommand(command) != command {
+	if !(strings.HasPrefix(command, "app-") || strings.HasPrefix(command, "site-")) || safeCommand(command) != command {
 		return 0, errors.New("expected a registered apps command")
 	}
 	path := SpoolPath()
