@@ -2103,6 +2103,12 @@ func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 	if out, err := add.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	return weaveCommitStagedAs(workspace, msg, agent)
+}
+
+// weaveCommitStagedAs commits the current index as the worker (see
+// maybeAutoCommitAs for why the identity matters).
+func weaveCommitStagedAs(workspace, msg, agent string) (bool, error) {
 	commit := exec.Command(gitBin(), "-C", workspace, "commit", "-m", msg)
 	commit.Env = weaveCommitIdentityEnv(os.Environ(), agent)
 	if out, err := commit.CombinedOutput(); err != nil {
@@ -4749,11 +4755,19 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	autoCommitEligible := (ev.VerifyExit == nil || *ev.VerifyExit == 0) &&
 		(ev.Dirty || ev.UntrackedFiles > 0)
 	if autoCommitEligible {
+		// A clean exit keeps the established full auto-commit: the worker
+		// finished, and its new files ARE the deliverable even when it never
+		// staged them. Only a failed, errored or killed run's WIP commit is
+		// restricted to tracked edits plus what the worker staged, so files
+		// the brief kept out of the tree stay untracked on disk
+		// (weave_preserve_scope.go).
+		preserve := maybeAutoCommitAs
 		msg := weaveAutoCommitMessageWithContext(it, ev)
 		if exitCode != 0 || runErr != nil || killReason != "" {
 			msg = weaveCrashedAutoCommitMessage(it, exitCode, killReason)
+			preserve = weavePreserveRunCommitAs
 		}
-		committed, err := maybeAutoCommitAs(workspace, msg, weaveWorkerAgent(it))
+		committed, err := preserve(workspace, msg, weaveWorkerAgent(it))
 		autoCommitted = committed
 		if err != nil {
 			autoCommitErr = err.Error()
