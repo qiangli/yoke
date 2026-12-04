@@ -9,7 +9,7 @@ is used only when the person configures the standard OTEL endpoint or exporter.
 
 `bashy stats history --json` and `bashy otel query history` return
 `bashy-stage-history-v1`, with `rows` keyed by `command`, `verb`, `stage`, and
-`door`. Each row has `runs`, `failures`, `timeouts`, `anomalies`, `last_run`,
+`door`. Each row has `runs`, `failures`, `failure_rate`, `timeouts`, `anomalies`, `last_run`,
 and `duration: {runs, median_ms, p90_ms}`. `bashy stats history-export`
 emits one safe JSON line per retained invocation. An empty row set means no
 history yet. Queries inspect at most the newest 4 MiB of the spool, so old

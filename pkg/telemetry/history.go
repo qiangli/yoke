@@ -32,16 +32,17 @@ type DurationEstimate struct {
 }
 
 type HistorySummary struct {
-	Command   string           `json:"command"`
-	Verb      string           `json:"verb,omitempty"`
-	Stage     string           `json:"stage,omitempty"`
-	Door      string           `json:"door,omitempty"`
-	Runs      int              `json:"runs"`
-	Failures  int              `json:"failures"`
-	Timeouts  int              `json:"timeouts"`
-	Anomalies int              `json:"anomalies"`
-	LastRun   time.Time        `json:"last_run"`
-	Duration  DurationEstimate `json:"duration"`
+	Command     string           `json:"command"`
+	Verb        string           `json:"verb,omitempty"`
+	Stage       string           `json:"stage,omitempty"`
+	Door        string           `json:"door,omitempty"`
+	Runs        int              `json:"runs"`
+	Failures    int              `json:"failures"`
+	FailureRate float64          `json:"failure_rate"`
+	Timeouts    int              `json:"timeouts"`
+	Anomalies   int              `json:"anomalies"`
+	LastRun     time.Time        `json:"last_run"`
+	Duration    DurationEstimate `json:"duration"`
 }
 
 // ReadHistory projects only the newest 4 MiB of the existing bounded spool.
@@ -146,6 +147,7 @@ func SummarizeHistory(rows []HistoryRecord) []HistorySummary {
 				s.LastRun = row.At
 			}
 		}
+		s.FailureRate = float64(s.Failures) / float64(s.Runs)
 		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool {
