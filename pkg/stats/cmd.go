@@ -8,6 +8,7 @@ import (
 	"os"
 	"text/tabwriter"
 
+	"github.com/qiangli/yoke/pkg/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -143,5 +144,41 @@ Reads stdin when no FILE is given.`,
 	}
 	passk.Flags().IntVar(&k, "k", 1, "attempts per trial")
 	cmd.AddCommand(passk)
+	cmd.AddCommand(&cobra.Command{
+		Use:   "history",
+		Short: "Recent local command and stage durations from the telemetry spool",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			rows, err := telemetry.ReadHistory()
+			if err != nil {
+				return err
+			}
+			summary := telemetry.SummarizeHistory(rows)
+			return emit(c, map[string]any{"schema_version": "bashy-stage-history-v1", "rows": summary}, func(w *tabwriter.Writer) {
+				fmt.Fprintln(w, "COMMAND\tVERB\tSTAGE\tDOOR\tRUNS\tMEDIAN MS\tP90 MS\tFAILURES\tTIMEOUTS\tANOMALIES\tLAST RUN")
+				for _, r := range summary {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", r.Command, r.Verb, r.Stage, r.Door, r.Runs, r.Duration.MedianMS, r.Duration.P90MS, r.Failures, r.Timeouts, r.Anomalies, r.LastRun.Format("2006-01-02T15:04:05Z07:00"))
+				}
+			})
+		},
+	})
+	cmd.AddCommand(&cobra.Command{
+		Use:   "history-export",
+		Short: "Export bounded local invocation history as safe JSON lines",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			rows, err := telemetry.ReadHistory()
+			if err != nil {
+				return err
+			}
+			enc := json.NewEncoder(c.OutOrStdout())
+			for _, r := range rows {
+				if err := enc.Encode(r); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	return cmd
 }

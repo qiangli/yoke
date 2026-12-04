@@ -7,7 +7,6 @@ package telemetry
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -29,13 +28,8 @@ import (
 // It is a NO-OP when telemetry is not exporting: no span, no allocation, no wrapper. A
 // shell that pays for telemetry it is not sending is a shell nobody uses.
 //
-// What it records is chosen from what we could not see when it mattered:
-//
-//	the argv, so "which command" is answerable at all
-//	the EXIT CODE, because a failure that exits 0 is the bug we keep finding
-//	the duration, because "it hung" and "it was throttled" look identical without it
-//	the cwd, because a wrong-directory failure was common enough to build an advisor for
-//	the agent principal, because "which agent did this" was unanswerable across a fleet run
+// The span carries only a bounded command identifier, argument count, duration,
+// and exit status. Arguments, environment and machine paths never enter it.
 //
 // isServiceStatusPoll selects candidates for the typed producer handshake,
 // not commands that may unconditionally lose their generic telemetry.
@@ -62,21 +56,16 @@ func execStatusCandidate(ctx context.Context, args []string, next interp.ExecHan
 	if reported.Load() {
 		return err
 	}
-	_, span := otel.Tracer(instrumentationName).Start(ctx, "exec "+args[0],
+	name := safeCommand(args[0])
+	_, span := otel.Tracer(instrumentationName).Start(ctx, "exec "+name,
 		trace.WithTimestamp(started), trace.WithSpanKind(trace.SpanKindInternal),
-		trace.WithAttributes(attribute.String("cmd.name", args[0]),
-			attribute.StringSlice("cmd.argv", redactArgv(args)), attribute.Int("cmd.argc", len(args))))
+		trace.WithAttributes(attribute.String("cmd.name", safeCommand(args[0])), attribute.Int("cmd.argc", len(args))))
 	defer span.End(trace.WithTimestamp(ended))
 	if !span.IsRecording() {
 		return err
 	}
-	if dir := handlerDir(ctx); dir != "" {
-		span.SetAttributes(attribute.String("cmd.cwd", dir))
-	}
-	if principal := os.Getenv("BASHY_PRINCIPAL"); principal != "" {
-		span.SetAttributes(attribute.String("agent.principal", principal))
-	}
-	span.SetAttributes(attribute.Int64("cmd.duration_ms", ended.Sub(started).Milliseconds()))
+	duration := ended.Sub(started).Milliseconds()
+	span.SetAttributes(attribute.Int64("cmd.duration_ms", duration))
 	code := 0
 	if err != nil {
 		var status interp.ExitStatus
@@ -84,14 +73,35 @@ func execStatusCandidate(ctx context.Context, args []string, next interp.ExecHan
 			code = int(status)
 		} else {
 			code = -1
-			span.RecordError(err, trace.WithTimestamp(ended))
 		}
 	}
 	span.SetAttributes(attribute.Int("cmd.exit_code", code))
+	if noteInvocation(name, duration, code != 0) {
+		span.SetAttributes(attribute.Bool("run.anomaly", true))
+	}
 	if code != 0 {
 		span.SetStatus(codes.Error, "exit "+itoa(code))
 	}
 	return err
+}
+
+// safeCommand removes paths and rejects values that cannot be a short command
+// identifier. In particular, a URL or an accidental argument is never a name.
+func safeCommand(raw string) string {
+	name := filepath.Base(raw)
+	if len(name) == 0 || len(name) > 48 || name == "." || name == ".." {
+		return "other"
+	}
+	for _, c := range name {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		return "other"
+	}
+	if looksLikeSecretValue(name) {
+		return "other"
+	}
+	return name
 }
 
 func ExecMiddleware(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
@@ -116,11 +126,11 @@ func ExecMiddleware(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 		// means the same middleware works in bashy, in ycode, and in any host that has
 		// set a provider up — and is free in one that has not, because the default global
 		// provider is a no-op whose spans never record.
-		ctx, span := otel.Tracer(instrumentationName).Start(ctx, "exec "+args[0],
+		name := safeCommand(args[0])
+		ctx, span := otel.Tracer(instrumentationName).Start(ctx, "exec "+name,
 			trace.WithSpanKind(trace.SpanKindInternal),
 			trace.WithAttributes(
-				attribute.String("cmd.name", args[0]),
-				attribute.StringSlice("cmd.argv", redactArgv(args)),
+				attribute.String("cmd.name", name),
 				attribute.Int("cmd.argc", len(args)),
 			),
 		)
@@ -132,17 +142,10 @@ func ExecMiddleware(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			return next(ctx, args)
 		}
 
-		if dir := handlerDir(ctx); dir != "" {
-			span.SetAttributes(attribute.String("cmd.cwd", dir))
-		}
-		// Who ran this. Across a fleet run, "which agent did this" was unanswerable.
-		if p := os.Getenv("BASHY_PRINCIPAL"); p != "" {
-			span.SetAttributes(attribute.String("agent.principal", p))
-		}
-
 		started := time.Now()
 		err := next(ctx, args)
-		span.SetAttributes(attribute.Int64("cmd.duration_ms", time.Since(started).Milliseconds()))
+		duration := time.Since(started).Milliseconds()
+		span.SetAttributes(attribute.Int64("cmd.duration_ms", duration))
 
 		// THE EXIT CODE IS THE POINT.
 		//
@@ -157,10 +160,12 @@ func ExecMiddleware(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 				code = int(status)
 			} else {
 				code = -1
-				span.RecordError(err)
 			}
 		}
 		span.SetAttributes(attribute.Int("cmd.exit_code", code))
+		if noteInvocation(name, duration, code != 0) {
+			span.SetAttributes(attribute.Bool("run.anomaly", true))
+		}
 		if code != 0 {
 			span.SetStatus(codes.Error, "exit "+itoa(code))
 		}

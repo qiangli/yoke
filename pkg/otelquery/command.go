@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/telemetry"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +34,84 @@ func AddCommands(root *cobra.Command) {
 		Short: "Agent-facing OTEL query verbs",
 	}
 	root.AddCommand(query)
+	query.AddCommand(&cobra.Command{
+		Use:   "history",
+		Short: "Summarize local command and stage spans from the bounded spool",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			rows, err := telemetry.ReadHistory()
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema_version": "bashy-stage-history-v1", "rows": telemetry.SummarizeHistory(rows)})
+		},
+	})
+	var stageCommand, stageVerb, stageName, stageDoor string
+	var stageMS int64
+	var stageStatus int
+	var stageTimeout bool
+	var counts telemetry.StageCounts
+	stage := &cobra.Command{Use: "stage", Short: "Record a named skill stage using safe numeric attributes", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if stageCommand == "" || stageVerb == "" || stageName == "" {
+				return fmt.Errorf("stage needs --command, --verb and --name")
+			}
+			return telemetry.RecordStage(telemetry.StageContext(cmd.Context()), stageCommand, stageVerb, stageName, stageDoor, time.Duration(stageMS)*time.Millisecond, stageStatus, stageTimeout, counts)
+		},
+	}
+	stage.Flags().StringVar(&stageCommand, "command", "", "registered command")
+	stage.Flags().StringVar(&stageVerb, "verb", "", "command verb")
+	stage.Flags().StringVar(&stageName, "name", "", "declared stage name")
+	stage.Flags().StringVar(&stageDoor, "door", "", "door identifier")
+	stage.Flags().Int64Var(&stageMS, "duration-ms", 0, "stage duration in milliseconds")
+	stage.Flags().IntVar(&stageStatus, "exit-status", 0, "stage exit status")
+	stage.Flags().BoolVar(&stageTimeout, "timeout", false, "stage timed out")
+	stage.Flags().IntVar(&counts.Requests, "requests", 0, "requests sent")
+	stage.Flags().IntVar(&counts.Candidates, "candidates", 0, "candidates found")
+	stage.Flags().IntVar(&counts.CacheHits, "cache-hits", 0, "cache hits")
+	stage.Flags().IntVar(&counts.BuildsStarted, "builds-started", 0, "builds started")
+	stage.Flags().IntVar(&counts.BuildsPassed, "builds-passed", 0, "builds passed")
+	stage.Flags().IntVar(&counts.BuildsRegistered, "builds-registered", 0, "builds registered")
+	root.AddCommand(stage)
+	root.AddCommand(&cobra.Command{Use: "stages", Short: "Record bounded JSON lines of completed skill stages", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var events []struct {
+				Command     string                `json:"command"`
+				Verb        string                `json:"verb"`
+				Stage       string                `json:"stage"`
+				Door        string                `json:"door"`
+				DurationMS  int64                 `json:"duration_ms"`
+				ExitStatus  int                   `json:"exit_status"`
+				Timeout     bool                  `json:"timeout"`
+				EndUnixNano int64                 `json:"end_unix_nano"`
+				Counts      telemetry.StageCounts `json:"counts"`
+			}
+			data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), (64<<10)+1))
+			if err != nil {
+				return err
+			}
+			if len(data) > 64<<10 {
+				return fmt.Errorf("stage report exceeds 64 KiB")
+			}
+			if err = json.Unmarshal(data, &events); err != nil {
+				return err
+			}
+			if len(events) > 256 {
+				return fmt.Errorf("too many stage reports")
+			}
+			ctx := telemetry.StageContext(cmd.Context())
+			for _, ev := range events {
+				end := time.Unix(0, ev.EndUnixNano)
+				if ev.EndUnixNano == 0 {
+					end = time.Now()
+				}
+				if err = telemetry.RecordStageAt(ctx, ev.Command, ev.Verb, ev.Stage, ev.Door, time.Duration(ev.DurationMS)*time.Millisecond, ev.ExitStatus, ev.Timeout, ev.Counts, end); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	})
 	addQuestionCommands(query, &opts)
 	addQuestionCommands(root, &opts)
 }
