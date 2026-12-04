@@ -2099,16 +2099,16 @@ func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 	if !dirty && untrackedFiles == 0 {
 		return false, nil
 	}
-	// Never `git add -A`: stage tracked changes plus untracked files outside
-	// the preserve exclude list (weave_preserve_scope.go), so manager notes
-	// and untracked gate evidence the brief keeps out of the tree stay out.
-	staged, _, err := weaveStagePreserveScope(workspace)
-	if err != nil {
-		return false, err
+	add := exec.Command(gitBin(), "-C", workspace, "add", "-A")
+	if out, err := add.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	if !staged {
-		return false, nil
-	}
+	return weaveCommitStagedAs(workspace, msg, agent)
+}
+
+// weaveCommitStagedAs commits the current index as the worker (see
+// maybeAutoCommitAs for why the identity matters).
+func weaveCommitStagedAs(workspace, msg, agent string) (bool, error) {
 	commit := exec.Command(gitBin(), "-C", workspace, "commit", "-m", msg)
 	commit.Env = weaveCommitIdentityEnv(os.Environ(), agent)
 	if out, err := commit.CombinedOutput(); err != nil {
@@ -4759,7 +4759,9 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		if exitCode != 0 || runErr != nil || killReason != "" {
 			msg = weaveCrashedAutoCommitMessage(it, exitCode, killReason)
 		}
-		committed, err := maybeAutoCommitAs(workspace, msg, weaveWorkerAgent(it))
+		// Run-branch commit: story scope only, never untracked files the
+		// brief may keep out of the tree (weave_preserve_scope.go).
+		committed, err := weavePreserveRunCommitAs(workspace, msg, weaveWorkerAgent(it))
 		autoCommitted = committed
 		if err != nil {
 			autoCommitErr = err.Error()

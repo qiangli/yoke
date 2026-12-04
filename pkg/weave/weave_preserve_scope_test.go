@@ -1,127 +1,130 @@
 package weave
 
 import (
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func writeFileT(t *testing.T, p, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // ClassGo sprint 743: a run exited non-zero and the "work preserved" commit
 // swept an untracked manager-only notes file the brief said never to commit.
-// The preservation commit must keep tracked edits and genuine new worker
-// files, and leave notes, untracked gate evidence and .weaveignore matches
-// untracked and on disk.
-func TestMaybeAutoCommitSkipsUntrackedOutsideStoryScope(t *testing.T) {
+// The run-exit preservation commit records tracked edits and what the worker
+// staged itself; untracked files stay untracked, on disk.
+func TestWeavePreserveRunCommitKeepsUntrackedOutOfBranch(t *testing.T) {
 	workspace := weaveTestRepo(t)
 	weaveTestGit(t, workspace, "checkout", "-qb", "agent/weave-issue-743")
-	writeFileT(t, filepath.Join(workspace, "tracked.go"), "package x\n")
-	writeFileT(t, filepath.Join(workspace, "docs", "MY-NOTES.md"), "tracked notes are repo-owned\n")
+	mustWrite(t, filepath.Join(workspace, "tracked.go"), "package x\n")
+	mustWrite(t, filepath.Join(workspace, "gone.go"), "package x\n")
 	weaveTestGit(t, workspace, "add", ".")
 	weaveTestGit(t, workspace, "commit", "-qm", "base")
 
-	// Operator exclude list, untracked (a manager drops it in the workspace).
-	writeFileT(t, filepath.Join(workspace, ".weaveignore"), "# manager scratch\nscratch/\n*.local.log\n")
-
-	// Worker output: an edit to a tracked file, a new source file, an edit to
-	// a tracked file whose name matches a default exclude.
-	writeFileT(t, filepath.Join(workspace, "tracked.go"), "package x\n\nfunc F() {}\n")
-	writeFileT(t, filepath.Join(workspace, "pkg", "new.go"), "package pkg\n")
-	writeFileT(t, filepath.Join(workspace, "docs", "MY-NOTES.md"), "edited\n")
-
-	// Outside the story scope: must never be auto-committed.
-	outside := []string{
-		"MANAGER-NOTES.txt",
-		"sub/S743_NOTES.txt",
-		".s757-gate.json",
-		"scratch/plan.md",
-		"run.local.log",
-		".weaveignore",
-	}
-	for _, p := range outside {
-		writeFileT(t, filepath.Join(workspace, p), "keep out\n")
-	}
-	// A stray `git add` of a notes file must not ride the wrapper's commit.
-	weaveTestGit(t, workspace, "add", "MANAGER-NOTES.txt")
-
-	committed, err := maybeAutoCommit(workspace, "wip(weave #743): work preserved from a run that exited 1")
-	if err != nil {
+	mustWrite(t, filepath.Join(workspace, "tracked.go"), "package x\n\nfunc F() {}\n")
+	if err := os.Remove(filepath.Join(workspace, "gone.go")); err != nil {
 		t.Fatal(err)
 	}
-	if !committed {
-		t.Fatal("expected a preservation commit")
+	for _, d := range []string{"pkg", "sub"} {
+		if err := os.MkdirAll(filepath.Join(workspace, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(workspace, "pkg", "staged.go"), "package pkg\n")
+	weaveTestGit(t, workspace, "add", "pkg/staged.go")
+	untracked := []string{"MANAGER-NOTES.txt", ".s743-gate.json", "sub/scratch.md"}
+	for _, p := range untracked {
+		mustWrite(t, filepath.Join(workspace, p), "keep out\n")
+	}
+
+	committed, err := weavePreserveRunCommitAs(workspace, "wip(weave #743): work preserved from a run that exited 1", "")
+	if err != nil || !committed {
+		t.Fatalf("preserve run commit: committed=%v err=%v", committed, err)
 	}
 	names := weaveTestGit(t, workspace, "show", "--name-only", "--format=", "HEAD")
-	for _, want := range []string{"tracked.go", "pkg/new.go", "docs/MY-NOTES.md"} {
+	for _, want := range []string{"tracked.go", "gone.go", "pkg/staged.go"} {
 		if !strings.Contains(names, want) {
-			t.Fatalf("preservation commit missing %s:\n%s", want, names)
-		}
-	}
-	for _, bad := range outside {
-		if strings.Contains(names, bad) {
-			t.Fatalf("preservation commit swept out-of-scope %s:\n%s", bad, names)
-		}
-		if _, err := os.Stat(filepath.Join(workspace, bad)); err != nil {
-			t.Fatalf("out-of-scope %s must stay on disk: %v", bad, err)
+			t.Fatalf("preservation commit missing in-scope %s:\n%s", want, names)
 		}
 	}
 	status := weaveTestGit(t, workspace, "status", "--porcelain", "--untracked-files=all")
-	for _, p := range outside {
+	for _, p := range untracked {
+		if strings.Contains(names, p) {
+			t.Fatalf("preservation commit swept untracked %s:\n%s", p, names)
+		}
 		if !strings.Contains(status, "?? "+p) {
-			t.Fatalf("%s should remain untracked; status:\n%s", p, status)
+			t.Fatalf("%s must remain untracked on disk; status:\n%s", p, status)
 		}
 	}
 }
 
-// Only excluded untracked files: nothing in scope, so no commit (and no
-// error from committing an empty index).
-func TestMaybeAutoCommitNoCommitWhenOnlyExcludedFiles(t *testing.T) {
+// Only untracked files: nothing in scope, so no commit and no error (the old
+// path failed `git commit` on an empty index only when add -A found nothing).
+func TestWeavePreserveRunCommitNoopWhenOnlyUntracked(t *testing.T) {
 	workspace := weaveTestRepo(t)
 	weaveTestGit(t, workspace, "checkout", "-qb", "agent/weave-issue-2")
 	head := weaveTestGit(t, workspace, "rev-parse", "HEAD")
-	writeFileT(t, filepath.Join(workspace, "OPERATOR_NOTES.txt"), "manager only\n")
-	committed, err := maybeAutoCommit(workspace, "wip")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if committed {
-		t.Fatal("must not commit when only out-of-scope files are present")
+	mustWrite(t, filepath.Join(workspace, "OPERATOR_NOTES.txt"), "manager only\n")
+	committed, err := weavePreserveRunCommitAs(workspace, "wip", "")
+	if err != nil || committed {
+		t.Fatalf("only-untracked tree: committed=%v err=%v, want no commit", committed, err)
 	}
 	if got := weaveTestGit(t, workspace, "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD moved: %s -> %s", head, got)
 	}
+	if _, err := os.Stat(filepath.Join(workspace, "OPERATOR_NOTES.txt")); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func TestWeavePreserveExcluded(t *testing.T) {
-	pats := append(append([]string(nil), weaveDefaultPreserveExcludes...), "scratch/", "a/b/*.tmp", "build")
-	cases := map[string]bool{
-		"NOTES.txt":           true,
-		"x/MANAGER-NOTES.txt": true,
-		".s757-gate.json":     true,
-		"x/.s12-gate.json":    true,
-		".weaveignore":        true,
-		"scratch/x/y.md":      true,
-		"deep/scratch/z":      true,
-		"a/b/c.tmp":           true,
-		"build":               true,
-		"main.go":             false,
-		"notes.go":            false,
-		"a/c.tmp":             false,
-		"gate.json":           false,
+// Root + nested: the worker committed inside a submodule, edited the root,
+// and left untracked notes at both levels. The run commit records the root
+// edit and the bumped gitlink — the nested work itself lives in the
+// submodule's own commit — and neither level's untracked file.
+func TestWeavePreserveRunCommitRootAndNested(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
 	}
-	for p, want := range cases {
-		if got := weavePreserveExcluded(p, pats); got != want {
-			t.Errorf("weavePreserveExcluded(%q) = %v, want %v", p, got, want)
+	base, superOrigin, _, _ := nestedFixture(t)
+	ws := cloneWorkspace(t, base, superOrigin)
+	gitIdent(t, ws)
+	if err := weaveHydrateSubmodules(superOrigin, ws, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	mid := filepath.Join(ws, "external", "podman", "src")
+	gitIdent(t, mid)
+	mustWrite(t, filepath.Join(mid, "podman.txt"), "worker edit\n")
+	gitRun(t, mid, "commit", "-qam", "nested work")
+	mustWrite(t, filepath.Join(mid, "NESTED-NOTES.txt"), "manager only\n")
+	mustWrite(t, filepath.Join(ws, "root.txt"), "root edit\n")
+	mustWrite(t, filepath.Join(ws, "ROOT-NOTES.txt"), "manager only\n")
+
+	committed, err := weavePreserveRunCommitAs(ws, "wip(weave #9): work preserved", "")
+	if err != nil || !committed {
+		t.Fatalf("preserve run commit: committed=%v err=%v", committed, err)
+	}
+	names := trimNL(string(gitT(t, ws, "show", "--name-only", "--format=", "HEAD")))
+	for _, want := range []string{"root.txt", "external/podman/src"} {
+		if !strings.Contains(names, want) {
+			t.Fatalf("preservation commit missing %s:\n%s", want, names)
 		}
+	}
+	if strings.Contains(names, "NOTES") {
+		t.Fatalf("preservation commit swept untracked notes:\n%s", names)
+	}
+	midHead := trimNL(string(gitT(t, mid, "rev-parse", "HEAD")))
+	if got := trimNL(string(gitT(t, ws, "rev-parse", "HEAD:external/podman/src"))); got != midHead {
+		t.Fatalf("gitlink not bumped to nested commit: %s want %s", got, midHead)
+	}
+	if strings.Contains(string(gitT(t, mid, "show", "--name-only", "--format=", "HEAD")), "NESTED-NOTES") {
+		t.Fatal("nested commit must not hold the notes file")
+	}
+	for _, p := range []string{filepath.Join(ws, "ROOT-NOTES.txt"), filepath.Join(mid, "NESTED-NOTES.txt")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("untracked %s must stay on disk: %v", p, err)
+		}
+	}
+	if st := string(gitT(t, mid, "status", "--porcelain")); !strings.Contains(st, "?? NESTED-NOTES.txt") {
+		t.Fatalf("nested notes must remain untracked: %q", st)
 	}
 }
