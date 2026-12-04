@@ -23,18 +23,28 @@ import (
 func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	stubFilterBoard(t)
 	isolateNeedsStore(t)
+	t.Setenv("BASHY_AGENT", "mgr-741") // the asker: the row carries a chat link to it
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Ship the check-in hotfix?",
 		Options: []ask.ApprovalOption{{ID: "ship", Name: "Ship now"}, {ID: "hold"}}, Recommend: "ship", Risk: []string{"deploy"}})
 	base, ctx, errs := domEnvWrapped(t, Options{}, nil)
 	var text string
 	var buttons int
+	var icon []float64
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.WaitVisible(`#bd-needs .bd-need`, chromedp.ByQuery),
 		chromedp.Text(`#bd-needs`, &text, chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelectorAll("#bd-needs button").length`, &buttons),
+		chromedp.Evaluate(`(() => { const s = document.querySelector("#bd-needs .conversation-link svg");
+			if (!s) return [];
+			const r = s.getBoundingClientRect(); return [r.width, r.height]; })()`, &icon),
 	); err != nil {
 		t.Fatal(err)
+	}
+	// The chat icon was styled only inside sprint cards, so here it filled
+	// the row: a giant icon in the alert.
+	if len(icon) != 2 || icon[0] == 0 || icon[0] > 24 || icon[1] > 24 {
+		t.Errorf("Needs-you chat icon size = %v, want a rendered icon at most 24px square", icon)
 	}
 	if !strings.Contains(text, "Needs you (1)") || !strings.Contains(text, "Ship the check-in hotfix?") ||
 		!strings.Contains(text, "bashy approve allow") || !strings.Contains(text, "risk deploy") {
