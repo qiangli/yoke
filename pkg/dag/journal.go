@@ -447,6 +447,78 @@ func ListAllRuns(cacheDir string, perDoc int) ([]RunEntry, error) {
 	return out, nil
 }
 
+// ListRecentRuns is ListAllRuns bounded by recency: the newest maxRuns runs
+// across every document, at most perDoc from each, newest first.
+//
+// The journal is never pruned, so ListAllRuns grows with every dag document
+// ever run on the host — test runs in temporary directories included. A
+// steward board that showed 25 rows was reading 22,795 documents and 28,753
+// reports on each refresh (7 s warm, over 20 s cold). A document directory's
+// modification time moves when a run directory is added to it, so documents
+// are visited newest first and the walk stops once maxRuns are in hand: a
+// document older than that cannot hold a newer run. maxRuns <= 0 means no
+// bound, which is ListAllRuns.
+func ListRecentRuns(cacheDir string, perDoc, maxRuns int) ([]RunEntry, error) {
+	if maxRuns <= 0 {
+		return ListAllRuns(cacheDir, perDoc)
+	}
+	root := ResolveCacheDir(cacheDir)
+	if root == "" {
+		return nil, nil
+	}
+	base := filepath.Join(root, "runs")
+	docs, err := os.ReadDir(base)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	type doc struct {
+		name string
+		mod  time.Time
+	}
+	recent := make([]doc, 0, len(docs))
+	for _, d := range docs {
+		if !d.IsDir() {
+			continue
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			continue
+		}
+		recent = append(recent, doc{d.Name(), info.ModTime()})
+	}
+	sort.Slice(recent, func(i, j int) bool { return recent[i].mod.After(recent[j].mod) })
+	var out []RunEntry
+	for _, d := range recent {
+		if len(out) >= maxRuns {
+			break
+		}
+		ids, ierr := runIDs(filepath.Join(base, d.name))
+		if ierr != nil {
+			continue
+		}
+		n := 0
+		for _, id := range ids {
+			if perDoc > 0 && n >= perDoc {
+				break
+			}
+			e, rerr := readRunEntry(filepath.Join(base, d.name, id))
+			if rerr != nil {
+				continue
+			}
+			out = append(out, *e)
+			n++
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RunID > out[j].RunID })
+	if len(out) > maxRuns {
+		out = out[:maxRuns]
+	}
+	return out, nil
+}
+
 // LoadRun reads one journaled run and the graph it executed. The graph is
 // optional — a run interrupted before it was written still has a report.
 func LoadRun(docPath, cacheDir, runID string) (*RunEntry, *RunGraph, error) {

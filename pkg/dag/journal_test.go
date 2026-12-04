@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/qiangli/coreutils/cmds/all"
 )
@@ -526,6 +527,64 @@ func TestListAllRunsSpansDocuments(t *testing.T) {
 	if err != nil || len(empty) != 0 {
 		t.Errorf("empty root: got %d runs, err %v", len(empty), err)
 	}
+}
+
+// The board reads a bounded window of the never-pruned journal: the newest
+// runs across documents, the same ones ListAllRuns puts first, and none of
+// a document whose directory has not moved since before the window.
+func TestListRecentRunsBoundsTheWalk(t *testing.T) {
+	cacheDir := t.TempDir()
+	t.Setenv("DAG_CACHE_DIR", cacheDir)
+	for _, body := range []string{"echo one", "echo two", "echo three"} {
+		p := writeDAG(t, "## Tasks\n\n### go\n"+block("bash", body))
+		cmd := NewDagCmd()
+		cmd.SetOut(new(bytes.Buffer))
+		cmd.SetErr(new(bytes.Buffer))
+		cmd.SetArgs([]string{"--file", p, "go"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("seed %q: %v", body, err)
+		}
+	}
+	all, err := ListAllRuns(cacheDir, 5)
+	if err != nil || len(all) != 3 {
+		t.Fatalf("ListAllRuns = %d runs, %v", len(all), err)
+	}
+	// Age every document directory to the order its runs were made, so the
+	// walk's recency signal agrees with the run ids.
+	base := filepath.Join(cacheDir, "runs")
+	for i, e := range all {
+		docs, _ := os.ReadDir(base)
+		for _, d := range docs {
+			ids, _ := runIDs(filepath.Join(base, d.Name()))
+			if len(ids) > 0 && ids[0] == e.RunID {
+				when := time.Now().Add(-time.Duration(i) * time.Hour)
+				if err := os.Chtimes(filepath.Join(base, d.Name()), when, when); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	recent, err := ListRecentRuns(cacheDir, 5, 2)
+	if err != nil {
+		t.Fatalf("ListRecentRuns: %v", err)
+	}
+	if len(recent) != 2 || recent[0].RunID != all[0].RunID || recent[1].RunID != all[1].RunID {
+		t.Fatalf("recent = %v, want the two newest of %v", runIDsOf(recent), runIDsOf(all))
+	}
+	if unbounded, _ := ListRecentRuns(cacheDir, 5, 0); len(unbounded) != len(all) {
+		t.Errorf("maxRuns 0 = %d runs, want all %d", len(unbounded), len(all))
+	}
+	if empty, err := ListRecentRuns(t.TempDir(), 5, 2); err != nil || len(empty) != 0 {
+		t.Errorf("empty root: got %d runs, err %v", len(empty), err)
+	}
+}
+
+func runIDsOf(es []RunEntry) []string {
+	ids := make([]string, len(es))
+	for i, e := range es {
+		ids[i] = e.RunID
+	}
+	return ids
 }
 
 // Distinct target names must never share a log file, however they are spelled.

@@ -44,12 +44,17 @@ func NewDagSource() Source { return dagSource{} }
 // `dag --runs` is the history browser.
 const dagRunsPerFile = 5
 
+// dagRunsMax bounds the whole dag source: the newest runs across the machine.
+// The panel's overview shows 25 rows and calls them recent; reading the
+// entire never-pruned journal to find them cost 7-20 s per board refresh.
+const dagRunsMax = 100
+
 type dagSource struct{}
 
 func (dagSource) Name() string { return "dag" }
 
 func (dagSource) Load(_ context.Context, b *Board, _ Options) error {
-	entries, err := dag.ListAllRuns("", dagRunsPerFile)
+	entries, err := dag.ListRecentRuns("", dagRunsPerFile, dagRunsMax)
 	if err != nil {
 		return err
 	}

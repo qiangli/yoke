@@ -5,6 +5,7 @@ package board
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -356,14 +357,23 @@ type Renderer interface {
 	Render(*Board, Options) ([]byte, error)
 }
 
+// slowSource is the load time past which Collect names a source in Warnings.
+const slowSource = 2 * time.Second
+
 func Collect(ctx context.Context, opts Options, sources []Source, panels *Registry) (*Board, error) {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
 	b := &Board{SchemaVersion: SchemaVersion, Role: "steward", Scope: "machine-global", Title: "Bashy Steward Board", GeneratedAt: opts.Now.UTC()}
 	for _, s := range sources {
+		start := time.Now()
 		if err := s.Load(ctx, b, opts); err != nil {
 			b.Warnings = append(b.Warnings, s.Name()+": "+err.Error())
+		}
+		// A slow source stalls every board reader. Say which one, on the board
+		// itself: the dag source took 7-20 s for weeks before anyone could tell.
+		if d := time.Since(start); d > slowSource {
+			b.Warnings = append(b.Warnings, fmt.Sprintf("%s: slow source, took %.1fs", s.Name(), d.Seconds()))
 		}
 	}
 	b.finalize(opts.Now)
