@@ -649,3 +649,79 @@ func TestJournalReportIsValidJSON(t *testing.T) {
 		}
 	}
 }
+
+// Document retention: a document goes when its last run is older than the
+// bound, or when its dag file is gone (after a grace for a run in progress);
+// a live source, a young document and an unreadable one are kept.
+func TestPruneDocumentsRetention(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(t.TempDir(), "dag.md")
+	if err := os.WriteFile(src, []byte("## Tasks\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	doc := func(name, file string, age time.Duration) {
+		t.Helper()
+		run := filepath.Join(base, name, "1700000000000000000-00000001")
+		if err := os.MkdirAll(run, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if file != "" {
+			b, _ := json.Marshal(RunEntry{RunID: "1700000000000000000-00000001", File: file})
+			if err := os.WriteFile(filepath.Join(run, "report.json"), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		when := now.Add(-age)
+		if err := os.Chtimes(filepath.Join(base, name), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := filepath.Join(t.TempDir(), "deleted", "dag.md")
+	doc("old", src, 40*24*time.Hour)
+	doc("live", src, 2*time.Hour)
+	doc("gone", gone, 2*time.Hour)
+	doc("gone-young", gone, time.Minute)
+	doc("no-report", "", 2*time.Hour)
+
+	n, err := pruneDocumentsIn(base, 30*24*time.Hour, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Errorf("pruned %d documents, want 2 (old, gone)", n)
+	}
+	for name, want := range map[string]bool{"old": false, "gone": false, "live": true, "gone-young": true, "no-report": true} {
+		_, err := os.Stat(filepath.Join(base, name))
+		if got := err == nil; got != want {
+			t.Errorf("%s kept = %v, want %v", name, got, want)
+		}
+	}
+	if n, err := pruneDocumentsIn(filepath.Join(base, "missing"), time.Hour, now); err != nil || n != 0 {
+		t.Errorf("missing root: %d, %v", n, err)
+	}
+}
+
+// The automatic sweep runs at most once per day.
+func TestMaybePruneDocumentsThrottles(t *testing.T) {
+	base := t.TempDir()
+	now := time.Now()
+	stale := filepath.Join(base, "stale")
+	if err := os.MkdirAll(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-40 * 24 * time.Hour)
+	_ = os.Chtimes(stale, old, old)
+	maybePruneDocuments(base, now)
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("first sweep kept the stale document")
+	}
+	if err := os.MkdirAll(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(stale, old, old)
+	maybePruneDocuments(base, now.Add(time.Hour))
+	if _, err := os.Stat(stale); err != nil {
+		t.Fatalf("a second sweep within a day ran: %v", err)
+	}
+}

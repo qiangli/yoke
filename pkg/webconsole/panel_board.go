@@ -223,7 +223,7 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		GeneratedAt: b.GeneratedAt,
 		AgeSeconds:  int(age.Seconds()), TTLSeconds: int(boardTTL.Seconds()),
 		Summary: b.Summary, Rollup: b.Rollup, Agents: b.Agents,
-		Warnings: b.Warnings, Resources: b.Resources, Utilization: b.Utilization,
+		Warnings: b.Warnings, Resources: b.Resources, Utilization: utilizationSummary(b.Utilization),
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		NeedsYou: needsForBoard(time.Now()),
@@ -281,6 +281,29 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	}
 
 	return v, nil
+}
+
+// utilizationReasonMax bounds the verdict's reason on the overview. The page
+// shows it as a tooltip; the full reason named every one of 2,697 pending
+// items (16 KB) on one host.
+const utilizationReasonMax = 280
+
+// utilizationSummary is the overview's copy of the utilization verdict: the
+// verdict, its counts and a short reason. The per-item and per-agent lists
+// (564 KB of the 1.36 MB overview on one host, unread by the page) stay
+// reachable as the utilization panel, paged, at /api/sprint/panel/{id}.
+func utilizationSummary(u *resources.Utilization) *resources.Utilization {
+	if u == nil {
+		return nil
+	}
+	s := *u
+	s.Pending.Items = nil
+	s.IdleAgents = nil
+	s.Assignments = nil
+	if r := []rune(s.Reason); len(r) > utilizationReasonMax {
+		s.Reason = string(r[:utilizationReasonMax]) + "…"
+	}
+	return &s
 }
 
 // handleBoardPanel serves ONE panel's rows, paged. This is where the 8,779 dag

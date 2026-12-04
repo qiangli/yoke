@@ -16,6 +16,7 @@ import (
 	"github.com/qiangli/yoke/pkg/board"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/resources"
 )
 
 // fakeBoard builds a board from an injected Source, the isolation pattern
@@ -458,5 +459,38 @@ func TestBoardArtifactsCarrySprintFilterBar(t *testing.T) {
 	css := do(h, "GET", "/app.css", "127.0.0.1:5555", nil)
 	if css.Code != http.StatusOK || !strings.Contains(css.Body.String(), "#bd-filter") {
 		t.Errorf("app.css = %d, want 200 carrying the #bd-filter rules", css.Code)
+	}
+}
+
+// The overview carries the utilization VERDICT, not its lists: the page reads
+// the verdict and a reason tooltip, and on one host the lists were 564 KB of a
+// 1.36 MB overview. The cached board keeps them for the utilization panel.
+func TestBoardOverviewSummarizesUtilization(t *testing.T) {
+	h, s := newBoardTestServer(t)
+	b := fakeBoard(t)
+	long := strings.Repeat("todo x -> agent (L1), ", 100)
+	b.Utilization = &resources.Utilization{
+		Verdict: "UNDER-UTILIZED", Reason: long,
+		Pending:     resources.PendingWork{Todo: 2, Items: []resources.PendingItem{{}, {}}},
+		IdleAgents:  []resources.IdleAgent{{}},
+		Assignments: []resources.Assignment{{}},
+	}
+	s.boards.mu.Lock()
+	s.boards.board, s.boards.at = b, time.Now()
+	s.boards.mu.Unlock()
+
+	u := getJSON(t, h, "/api/sprint")["utilization"].(map[string]any)
+	if u["verdict"] != "UNDER-UTILIZED" {
+		t.Errorf("verdict = %v", u["verdict"])
+	}
+	if r := []rune(u["reason"].(string)); len(r) > utilizationReasonMax+1 || !strings.HasSuffix(string(r), "…") {
+		t.Errorf("reason not shortened: %d runes", len(r))
+	}
+	p := u["pending"].(map[string]any)
+	if p["todo"].(float64) != 2 || p["items"] != nil || u["idle_agents"] != nil || u["assignments"] != nil {
+		t.Errorf("overview utilization carries its lists: %v", u)
+	}
+	if len(b.Utilization.Pending.Items) != 2 || len(b.Utilization.IdleAgents) != 1 {
+		t.Error("summarizing changed the cached board")
 	}
 }

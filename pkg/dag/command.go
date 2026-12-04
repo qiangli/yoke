@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -25,7 +26,7 @@ import (
 func newDagCmd() *cobra.Command {
 	var (
 		listF, jsonF, plainF, quietF, keepGoing, forceF, explainF, dryRunF, outGroupF, checkF, watchF bool
-		sandboxF, fleetF, meshF, timingsF, runsF, noJournalF, statusF, htmlF, graphF                  bool
+		sandboxF, fleetF, meshF, timingsF, runsF, noJournalF, statusF, htmlF, graphF, pruneJournalF   bool
 		makefileF                                                                                     bool
 		fileArg, showRunF, serveF, skillF, outputF                                                    string
 		cacheDir, cacheExport, cacheImport, chunksPath, remoteCmd, remoteShell                        string
@@ -101,6 +102,21 @@ every target here (--makefile --check fails when it is stale).`,
 				if err := runServeCmd(ctx, out, serveF, cacheDir); err != nil {
 					return emitErr(errOut, mode, err)
 				}
+				return nil
+			}
+
+			// --prune-journal works on the machine-wide run journal, not on one
+			// dag file, so it needs no document.
+			if pruneJournalF {
+				n, err := PruneDocuments(cacheDir, time.Duration(DefaultKeepDays)*24*time.Hour, time.Now())
+				if err != nil {
+					return emitErr(errOut, mode, err)
+				}
+				if mode == weavecli.OutputJSON {
+					emitOK(out, map[string]any{"pruned_documents": n, "keep_days": DefaultKeepDays})
+					return nil
+				}
+				fmt.Fprintf(out, "dag: pruned %d document(s) from the run journal (last run over %d days ago, or dag file gone)\n", n, DefaultKeepDays)
 				return nil
 			}
 
@@ -361,6 +377,7 @@ every target here (--makefile --check fails when it is stale).`,
 	cmd.Flags().BoolVar(&timingsF, "timings", false, "Report recorded per-target durations, total (T) and longest (L); runs nothing")
 	cmd.Flags().BoolVar(&watchF, "watch", false, "Poll Sources/Inputs and re-run affected targets until interrupted")
 	cmd.Flags().BoolVar(&runsF, "runs", false, "List recorded runs for this file, newest first; runs nothing")
+	cmd.Flags().BoolVar(&pruneJournalF, "prune-journal", false, "Remove run-journal documents whose last run is over 30 days old or whose dag file is gone (also done daily after a run); runs nothing")
 	cmd.Flags().BoolVar(&statusF, "status", false, "One-line verdict for the most recent run (exit 1 if it failed); runs nothing")
 	cmd.Flags().StringVar(&showRunF, "show", "", "Show one recorded run by id (or 'last'); runs nothing")
 	cmd.Flags().BoolVar(&htmlF, "html", false, "Render --show as a standalone HTML page (graph + targets)")

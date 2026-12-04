@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -48,6 +49,9 @@ const dagRunsPerFile = 5
 // The panel's overview shows 25 rows and calls them recent; reading the
 // entire never-pruned journal to find them cost 7-20 s per board refresh.
 const dagRunsMax = 100
+
+// todoReadWorkers is how many todo stores the board reads at once.
+const todoReadWorkers = 4
 
 type dagSource struct{}
 
@@ -509,12 +513,36 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 			storyStores[sp.ID][filepath.Clean(filepath.Join(root, "docs", "todo"))] = true
 		}
 	}
-	for _, sc := range stores {
-		args := append(append([]string(nil), sc.args...), "list", "--json")
-		if o.All {
-			args = append(args, "--all")
-		}
-		raw, err := todoExec(args...)
+	// Stores are independent, and on a busy host each read is mostly waiting
+	// on the disk: read a few at once. Results keep the store order, so the
+	// board is the same whatever order the reads finish in.
+	type storeRead struct {
+		raw []byte
+		err error
+	}
+	reads := make([]storeRead, len(stores))
+	work := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < min(todoReadWorkers, len(stores)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range work {
+				args := append(append([]string(nil), stores[i].args...), "list", "--json")
+				if o.All {
+					args = append(args, "--all")
+				}
+				reads[i].raw, reads[i].err = todoExec(args...)
+			}
+		}()
+	}
+	for i := range stores {
+		work <- i
+	}
+	close(work)
+	wg.Wait()
+	for i, sc := range stores {
+		raw, err := reads[i].raw, reads[i].err
 		if err != nil {
 			unreadable = append(unreadable, sc.scope+": "+err.Error())
 			continue

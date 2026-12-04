@@ -28,6 +28,23 @@ const JournalSchemaVersion = 1
 // journal is a disk-fill bug on a timer, so retention is not optional.
 const DefaultKeepRuns = 50
 
+// DefaultKeepDays bounds the journal across documents. DefaultKeepRuns caps
+// each document, but every dag file ever run keeps its directory: on one dev
+// box that was 22,795 documents (28,753 runs, 394 MB), most of them test runs
+// from temporary directories, and every reader of the whole journal paid for
+// them. A document whose last run is older than this, or whose source file is
+// gone, is removed by PruneDocuments.
+const DefaultKeepDays = 30
+
+// documentGoneGrace protects a run that is still being written: a document is
+// pruned for a missing source file only once its directory is this old.
+const documentGoneGrace = time.Hour
+
+// documentPruneEvery throttles the automatic sweep a finishing run performs.
+const documentPruneEvery = 24 * time.Hour
+
+const documentPruneMarker = ".documents-pruned"
+
 // Journal persists what one run produced: the report, the graph it ran, and
 // each attempt's output. It exists because dag is otherwise write-only to the
 // terminal — Cache holds fingerprints and durations, RunReport is returned and
@@ -315,7 +332,82 @@ func (j *Journal) Finish(targets []string, report RunReport) error {
 		return err
 	}
 	j.prune()
+	maybePruneDocuments(filepath.Dir(filepath.Dir(j.dir)), now)
 	return nil
+}
+
+// maybePruneDocuments runs PruneDocuments over the runs root at most once per
+// documentPruneEvery, so the cross-document bound holds without any reader or
+// operator having to ask for it.
+func maybePruneDocuments(runsRoot string, now time.Time) {
+	marker := filepath.Join(runsRoot, documentPruneMarker)
+	if fi, err := os.Stat(marker); err == nil && now.Sub(fi.ModTime()) < documentPruneEvery {
+		return
+	}
+	if err := os.WriteFile(marker, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		return
+	}
+	_, _ = pruneDocumentsIn(runsRoot, time.Duration(DefaultKeepDays)*24*time.Hour, now)
+}
+
+// PruneDocuments removes whole documents from the run journal: those whose
+// last run is older than maxAge, and those whose dag file no longer exists
+// (after documentGoneGrace). It returns how many documents it removed.
+func PruneDocuments(cacheDir string, maxAge time.Duration, now time.Time) (int, error) {
+	root := ResolveCacheDir(cacheDir)
+	if root == "" {
+		return 0, nil
+	}
+	return pruneDocumentsIn(filepath.Join(root, "runs"), maxAge, now)
+}
+
+func pruneDocumentsIn(base string, maxAge time.Duration, now time.Time) (int, error) {
+	docs, err := os.ReadDir(base)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	removed := 0
+	for _, d := range docs {
+		if !d.IsDir() {
+			continue
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			continue
+		}
+		age := now.Sub(info.ModTime())
+		dir := filepath.Join(base, d.Name())
+		drop := maxAge > 0 && age > maxAge
+		if !drop && age > documentGoneGrace {
+			drop = documentSourceGone(dir)
+		}
+		if drop && os.RemoveAll(dir) == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// documentSourceGone reports whether the dag file a document's newest
+// readable run came from no longer exists. A document with no readable
+// report says nothing about its source and is kept (age still bounds it).
+func documentSourceGone(dir string) bool {
+	ids, err := runIDs(dir)
+	if err != nil {
+		return false
+	}
+	for _, id := range ids {
+		e, rerr := readRunEntry(filepath.Join(dir, id))
+		if rerr != nil || e.File == "" {
+			continue
+		}
+		_, serr := os.Stat(e.File)
+		return os.IsNotExist(serr)
+	}
+	return false
 }
 
 // Close releases open log files without writing a report. Finish already closes

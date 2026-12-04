@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,8 +290,11 @@ func TestTodoSourceKeepsReadingAfterOneStoreFails(t *testing.T) {
 	t.Cleanup(func() { todoExec = orig })
 
 	var asked [][]string
+	var askedMu sync.Mutex // the board reads stores concurrently
 	todoExec = func(args ...string) ([]byte, error) {
+		askedMu.Lock()
 		asked = append(asked, args)
+		askedMu.Unlock()
 		if slices.Contains(args, "--user") {
 			return nil, errors.New("unknown flag: --owner")
 		}
