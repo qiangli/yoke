@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -108,7 +109,21 @@ func TestPairedProfileWriteApproval(t *testing.T) {
 			}
 			fix.setEchoFailure(false)
 
-			fix.request(t, http.MethodDelete, "/api/v1/tokens/"+fix.grantID, owner, nil, http.StatusNoContent)
+			fix.storeOwner("profile-owner", owner)
+			ownerArgs := []string{"--owner-secret", "profile-owner", "--json"}
+			out, _, err := fix.profile(append([]string{"grant", "list"}, ownerArgs...)...)
+			var rows []fleet.TokenInfo
+			if err != nil || json.Unmarshal([]byte(out), &rows) != nil || len(rows) != 1 || rows[0].ID != fix.grantID {
+				t.Fatal("owner could not list the redeemed write grant")
+			}
+			if _, _, err := fix.profile(append([]string{"grant", "revoke", rows[0].ID}, ownerArgs...)...); err != nil {
+				t.Fatal("owner could not revoke the redeemed write grant")
+			}
+			out, _, err = fix.profile(append([]string{"grant", "list"}, ownerArgs...)...)
+			if err != nil || strings.TrimSpace(out) != "[]" {
+				t.Fatal("revoked write grant is still listed")
+			}
+			fix.dropOwner("profile-owner")
 			renew := fix.pending(t, args...)
 			if renew.ID == first.ID {
 				t.Fatal("revocation reused the consumed approval")
@@ -127,6 +142,36 @@ func TestPairedProfileWriteApproval(t *testing.T) {
 			fix.assertNoLeak(t)
 		})
 	}
+}
+
+func TestOwnerProfileVisibilityWithoutPairing(t *testing.T) {
+	f := cloudboxfake.New(t)
+	const email = "owner@example.invalid"
+	owner := f.AddOwner(email)
+	f.SeedProfile(email, social.Profile{ID: "owner-profile", Visibility: social.VisibilityPrivate,
+		Cards: map[string]social.Card{social.PublicAudience: {DisplayName: "Existing card"}}})
+	fix := newGrantFixture(t, f)
+	fix.storeOwner("profile-owner", owner)
+	if out, _, err := fix.profile("visibility", "public", "--owner-secret", "profile-owner", "--json"); err != nil ||
+		!strings.Contains(out, "\"visibility\":\"public\"") || !strings.Contains(out, "Existing card") {
+		t.Fatal("named-secret write without pairing failed or lost the existing card")
+	}
+	// A stale pairing must neither select the bearer nor trigger approval.
+	writePairing(t, fix.hub.URL, "fixture-offline-pairing", email)
+	if _, _, err := fix.profile("visibility", "members", "--owner-secret", "profile-owner"); err != nil {
+		t.Fatal("named-secret write with a stale pairing failed")
+	}
+	fix.setEchoFailure(true)
+	if _, _, err := fix.profile("visibility", "private", "--owner-secret", "profile-owner"); err == nil {
+		t.Fatal("expected a simulated write refusal")
+	}
+	fix.dropOwner("profile-owner")
+	t.Setenv("BASHY_FLEET_TOKEN", owner)
+	if _, _, err := fix.profile("visibility", "private", "--owner-secret", "profile-owner"); err == nil {
+		t.Fatal("missing named secret fell back to the ambient credential")
+	}
+	fix.assertVault(t, 0, 0)
+	fix.assertNoLeak(t)
 }
 
 func TestProfileHubApprovalCommand(t *testing.T) {
@@ -226,6 +271,7 @@ type grantFixture struct {
 	transcript  bytes.Buffer
 	log         bytes.Buffer
 	issued      []string
+	ownerValues []string
 	grantID     string
 	echoFailure bool
 	root        string
@@ -270,6 +316,11 @@ func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
 			w.Header()[name] = values
 		}
 		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" && g.echoFailure && slices.Contains(g.ownerValues, bearer) {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": bearer, "error": bearer})
+			return
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" && len(g.issued) > 0 && bearer == g.issued[len(g.issued)-1] {
 			if g.echoFailure {
 				w.WriteHeader(http.StatusForbidden)
@@ -417,6 +468,19 @@ func (g *grantFixture) lastIssued() string {
 	return g.issued[len(g.issued)-1]
 }
 
+func (g *grantFixture) storeOwner(name, value string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ownerValues = append(g.ownerValues, value)
+	g.items[name] = value
+}
+
+func (g *grantFixture) dropOwner(name string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.items, name)
+}
+
 func (g *grantFixture) setEchoFailure(on bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -446,6 +510,11 @@ func (g *grantFixture) assertNoLeak(t *testing.T) {
 		for _, token := range g.issued {
 			if bytes.Contains(data, []byte(token)) {
 				t.Fatalf("scoped token leaked to %s", label)
+			}
+		}
+		for _, token := range g.ownerValues {
+			if bytes.Contains(data, []byte(token)) {
+				t.Fatalf("owner token leaked to %s", label)
 			}
 		}
 	}

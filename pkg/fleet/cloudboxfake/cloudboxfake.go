@@ -668,6 +668,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.usageLedger(w, r)
 	case p == "/api/v1/tokens" && m == http.MethodPost:
 		e = f.createToken(w, r)
+	case p == "/api/v1/tokens" && m == http.MethodGet:
+		e = f.listTokens(w, r)
 	case p == "/mcp" && m == http.MethodPost:
 		e = f.gatewayApprove(w, r)
 	case p == "/api/v1/peer/chat-ticket" && m == http.MethodPost:

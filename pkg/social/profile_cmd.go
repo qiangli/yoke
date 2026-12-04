@@ -3,6 +3,7 @@ package social
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -60,7 +61,7 @@ func ApplyFields(c *Card, pairs []string) error {
 func NewProfileCmd() *cobra.Command {
 	var master, token, format string
 	var asJSON, dryRun bool
-	root := &cobra.Command{Use: "profile", Short: "Your contact card: show, set, visibility, per-circle cards, agents, embed", SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{Use: "profile", Short: "Your contact card, visibility and write grants", SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.PersistentFlags().StringVar(&master, "master", "", "Cloudbox master URL")
 	root.PersistentFlags().StringVar(&token, "token", "", "owner Bearer [REDACTED]")
@@ -187,14 +188,34 @@ func NewProfileCmd() *cobra.Command {
 	}}
 	root.AddCommand(set)
 
+	var visibilityOwner string
 	visibility := &cobra.Command{Use: "visibility [LEVEL]", Short: "show or set visibility (private|members|public)", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := client()
+		ctx := cmd.Context()
+		namedOwner := cmd.Flags().Changed("owner-secret")
+		if namedOwner && len(args) == 0 {
+			return errors.New("profile: --owner-secret requires a visibility level")
+		}
+		var level string
+		if len(args) != 0 {
+			level = strings.ToLower(args[0])
+			if !ValidVisibility(level) {
+				return fmt.Errorf("profile: visibility must be private, members or public")
+			}
+		}
+		var c *Client
+		var err error
+		if namedOwner {
+			if cmd.Flags().Changed("token") {
+				return errors.New("profile: use --owner-secret or --token")
+			}
+			if !dryRun {
+				c, err = ownerProfileClient(ctx, master, visibilityOwner)
+			}
+		} else {
+			c, err = client()
+		}
 		if err != nil {
 			return err
-		}
-		ctx := cmd.Context()
-		if ctx == nil {
-			ctx = context.Background()
 		}
 		if len(args) == 0 {
 			p, err := c.GetSelf(ctx)
@@ -207,20 +228,20 @@ func NewProfileCmd() *cobra.Command {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), p.Visibility)
 			return err
 		}
-		level := strings.ToLower(args[0])
-		if !ValidVisibility(level) {
-			return fmt.Errorf("profile: visibility must be private, members or public")
-		}
 		if dryRun {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"dry_run": true, "visibility": level})
 		}
 		p, err := c.UpdateSelf(ctx, ProfileUpdate{Visibility: &level})
 		if err != nil {
+			if namedOwner {
+				return ownerProfileError("write visibility", err)
+			}
 			return err
 		}
 		return emitProfile(cmd, p)
 	}}
-	root.AddCommand(visibility)
+	visibility.Flags().StringVar(&visibilityOwner, "owner-secret", "", "bashy secret name holding an owner credential for the visibility write")
+	root.AddCommand(visibility, newProfileGrantCmd(&master, &asJSON, &dryRun))
 
 	cardCmd := &cobra.Command{Use: "card", Short: "per-circle cards"}
 	var setCircle string

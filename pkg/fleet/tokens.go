@@ -12,10 +12,12 @@ package fleet
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -125,6 +127,10 @@ func splitScopes(vals []string) []string {
 }
 
 func (c TokenClient) do(method, path string, body any) (*http.Response, error) {
+	return c.doContext(context.Background(), method, path, body)
+}
+
+func (c TokenClient) doContext(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var rdr io.Reader
 	if body != nil {
 		payload, err := json.Marshal(body)
@@ -133,7 +139,7 @@ func (c TokenClient) do(method, path string, body any) (*http.Response, error) {
 		}
 		rdr = bytes.NewReader(payload)
 	}
-	req, err := http.NewRequest(method, c.BaseURL+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rdr)
 	if err != nil {
 		return nil, err
 	}
@@ -201,8 +207,13 @@ func (c TokenClient) Create(name string, scopes []string, ttl string) (MintedTok
 
 // List returns the caller owner's token rows, never their values.
 func (c TokenClient) List() ([]TokenInfo, error) {
+	return c.ListContext(context.Background())
+}
+
+// ListContext is List with caller cancellation.
+func (c TokenClient) ListContext(ctx context.Context) ([]TokenInfo, error) {
 	const op = "GET /api/v1/tokens"
-	resp, err := c.do(http.MethodGet, "/api/v1/tokens", nil)
+	resp, err := c.doContext(ctx, http.MethodGet, "/api/v1/tokens", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +235,16 @@ func (c TokenClient) List() ([]TokenInfo, error) {
 // as 404, and deleting the very token the caller authenticates with is
 // 409.
 func (c TokenClient) Revoke(id string) error {
-	if strings.TrimSpace(id) == "" {
+	return c.RevokeContext(context.Background(), id)
+}
+
+// RevokeContext is Revoke with caller cancellation.
+func (c TokenClient) RevokeContext(ctx context.Context, id string) error {
+	if strings.TrimSpace(id) == "" || id == "." || id == ".." {
 		return fmt.Errorf("fleet: token id is required")
 	}
 	const op = "DELETE /api/v1/tokens/:id"
-	resp, err := c.do(http.MethodDelete, "/api/v1/tokens/"+id, nil)
+	resp, err := c.doContext(ctx, http.MethodDelete, "/api/v1/tokens/"+url.PathEscape(id), nil)
 	if err != nil {
 		return err
 	}

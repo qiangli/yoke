@@ -55,6 +55,7 @@ type Client struct {
 	BaseURL, Token string
 	HTTP           *http.Client
 	paired         bool
+	namedOwner     bool
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
@@ -102,6 +103,9 @@ func (c *Client) doH(ctx context.Context, method, path string, body any, hdr map
 		var e struct{ Code, Error string }
 		_ = json.Unmarshal(raw, &e)
 		return nil, resp.Header, &APIError{resp.StatusCode, e.Code, e.Error}
+	}
+	if c.namedOwner && bytes.Contains(raw, []byte(c.Token)) {
+		return nil, nil, errors.New("profile: hub response contained the owner credential")
 	}
 	return raw, resp.Header, nil
 }
@@ -222,6 +226,9 @@ func (c *Client) updateSelf(ctx context.Context, edit func(*Profile) error) (Pro
 		cur, etag, err := c.getSelf(ctx)
 		if err != nil {
 			return Profile{}, err
+		}
+		if c.namedOwner && etag == "" {
+			return Profile{}, errors.New("profile: the hub omitted the ETag")
 		}
 		before := cur
 		before.Cards = maps.Clone(cur.Cards)

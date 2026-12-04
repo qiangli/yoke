@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -180,6 +181,32 @@ func (f *Fake) revokeProfileGrant(w http.ResponseWriter, r *http.Request, id str
 		}
 	}
 	return errf(404, "not_found", "token not found")
+}
+
+func (f *Fake) listTokens(w http.ResponseWriter, r *http.Request) *apiError {
+	caller, e := f.auth(r, ScopeProfilesWrite)
+	if e != nil {
+		return e
+	}
+	if caller.host != "" || caller.satellite != "" {
+		return errf(403, "owner_required", "an independently authenticated owner must list grants")
+	}
+	type tokenView struct {
+		ID        string    `json:"id"`
+		Name      string    `json:"name"`
+		Scopes    []string  `json:"scopes"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	rows := []tokenView{}
+	for _, a := range f.profileApprovals {
+		t := a.minted
+		if t != nil && t.email == caller.email && !t.revoked && f.now().Before(t.expires) {
+			rows = append(rows, tokenView{t.grantID, "profile-write-" + a.ID, t.scopes, t.expires})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+	writeJSON(w, http.StatusOK, rows)
+	return nil
 }
 
 type gatewaySession struct {
