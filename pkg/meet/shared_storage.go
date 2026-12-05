@@ -123,13 +123,28 @@ func storeMessagePath(room, id string) string {
 	return "rooms/" + room + "/msg/" + id + ".json"
 }
 
+// SharedStorageIntake is the result of one shared-storage intake pass: the
+// posts filed from every configured store, plus the owner stores left
+// pending because the own profile could not be read. A hold is reported
+// here, never as an error, and only when an owner-store link or a local
+// owner-store mirror exists; with no owner store configured the pass
+// behaves exactly as when no owner store exists.
+type SharedStorageIntake struct {
+	Delivered int
+	// Held names each held owner store with the read error and its fix.
+	Held []string
+}
+
 // DeliverSharedStorage pulls every configured store and files all eligible
 // posts. A refused file leaves its cursor pending while other files and
-// stores continue to be delivered.
-func DeliverSharedStorage(ctx context.Context) (int, error) {
+// stores continue to be delivered. When the own profile cannot be read the
+// owner store stays fail-closed — it is neither polled nor written — and the
+// hold is reported in the intake's Held entries instead of its error.
+func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
+	var intake SharedStorageIntake
 	rooms, err := listSessions()
 	if err != nil {
-		return 0, fmt.Errorf("meet-storage-config: %w; check the room store with bashy meet list", err)
+		return intake, fmt.Errorf("meet-storage-config: %w; check the room store with bashy meet list", err)
 	}
 	stores := map[string]struct{}{}
 	ownerStores := map[string]bool{}
@@ -157,9 +172,12 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 		profileErr = fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, profileErr)
 		// Fail closed on the owner store: without the own profile its
 		// address cannot be identified or admitted, so its posts stay
-		// pending and the read failure is reported. Every other store is
-		// polled exactly as when no owner store exists.
-		failures = append(failures, fmt.Errorf("meet-storage-intake: owner store: %w", profileErr))
+		// pending and the read failure is held here instead of failing the
+		// pass. Every other store is polled exactly as when no owner store
+		// exists, and with no owner store configured nothing is held.
+		for store := range ownerStores {
+			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: owner store %q held pending: %v", store, profileErr))
+		}
 	} else if address, err := social.OwnCircleStorage(profile, social.OutpostStorageCircle); err == nil {
 		ownerAddress = address
 		if address != "" {
@@ -168,10 +186,9 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 		}
 	}
 	if len(stores) == 0 {
-		return 0, errors.Join(failures...)
+		return intake, errors.Join(failures...)
 	}
 	host := storageHost()
-	delivered := 0
 	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
@@ -181,9 +198,10 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	for _, store := range addresses {
 		if ownerStores[store] && store != ownerAddress {
 			// A mirror of the owner store whose card link rotated or
-			// vanished stays pending until the owner repairs the link.
+			// vanished stays pending until the owner repairs the link. The
+			// hold is reported in the intake result, never as an error.
 			if profileErr == nil {
-				failures = append(failures, fmt.Errorf("meet-storage-intake: owner store %q: %w", store, social.NoCircleStorage(social.OutpostStorageCircle)))
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: owner store %q held pending: %v", store, social.NoCircleStorage(social.OutpostStorageCircle)))
 			}
 			continue
 		}
@@ -227,7 +245,7 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
 			}
 			if filed {
-				delivered++
+				intake.Delivered++
 			}
 			return nil
 		})
@@ -235,7 +253,8 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			failures = append(failures, err)
 		}
 	}
-	return delivered, errors.Join(failures...)
+	slices.Sort(intake.Held)
+	return intake, errors.Join(failures...)
 }
 
 // admitOwnedStoreSender is the exception to a Git-backed room's fixed

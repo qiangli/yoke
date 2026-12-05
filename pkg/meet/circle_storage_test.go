@@ -112,8 +112,8 @@ func TestPrivateProfileCannotOpenOrDiscoverMemberStores(t *testing.T) {
 	// discovery of new member stores is refused. Configure a missing Git
 	// binary so the poll attempt fails loudly instead of hanging on clone.
 	t.Setenv("PATH", t.TempDir())
-	if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err == nil {
-		t.Errorf("private profile skipped its own member mirror: %d, %v", n, err)
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 0 || err == nil {
+		t.Errorf("private profile skipped its own member mirror: %d, %v", intake.Delivered, err)
 	}
 	peer := book.Recipient{ID: "p-visitor"}
 	cache, _, _, err := book.Connection("", "")

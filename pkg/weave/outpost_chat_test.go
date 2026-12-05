@@ -208,9 +208,9 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	publish("owned-reply", unrostered)
 	publish("external-reply", "visitor@outpost-external")
 	useHost(a, "outpost-a", "alice")
-	n, err := meet.DeliverSharedStorage(context.Background())
-	if n != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
-		t.Fatalf("meeting intake = %d, %v", n, err)
+	intake, err := meet.DeliverSharedStorage(context.Background())
+	if intake.Delivered != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
+		t.Fatalf("meeting intake = %d, %v", intake.Delivered, err)
 	}
 	rooms, err := meet.Rooms()
 	if err != nil {
@@ -228,8 +228,8 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	if !found {
 		t.Fatal("shared meeting is missing from the local rooms")
 	}
-	if n, _ := meet.DeliverSharedStorage(context.Background()); n != 0 {
-		t.Fatalf("meeting retry filed %d duplicates", n)
+	if intake, _ := meet.DeliverSharedStorage(context.Background()); intake.Delivered != 0 {
+		t.Fatalf("meeting retry filed %d duplicates", intake.Delivered)
 	}
 	t.Run("signs as the board instance", func(t *testing.T) {
 		const uuid = "0192f3a4-7c1e-7000-8000-000000000001"
@@ -318,8 +318,8 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	useHost(a, "first", "p-second", false)
 	send("p-second", "two-profile message")
 	useHost(b, "second", "p-first", true)
-	if added, err := meet.DeliverSharedStorage(context.Background()); err != nil || added != 1 {
-		t.Fatalf("contact intake = %d, %v", added, err)
+	if intake, err := meet.DeliverSharedStorage(context.Background()); err != nil || intake.Delivered != 1 {
+		t.Fatalf("contact intake = %d, %v", intake.Delivered, err)
 	}
 	rooms, err := meet.ContactChats("p-first", true)
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 1 || rooms[0].Events[0].Text != "two-profile message" {
@@ -327,8 +327,8 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	}
 	send("p-first", "two-profile reply")
 	useHost(a, "first", "p-second", false)
-	if added, err := meet.DeliverSharedStorage(context.Background()); err != nil || added != 1 {
-		t.Fatalf("contact reply intake = %d, %v", added, err)
+	if intake, err := meet.DeliverSharedStorage(context.Background()); err != nil || intake.Delivered != 1 {
+		t.Fatalf("contact reply intake = %d, %v", intake.Delivered, err)
 	}
 	rooms, err = meet.ContactChats("p-second", true)
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 || rooms[0].Events[1].Text != "two-profile reply" {
@@ -385,8 +385,8 @@ func TestMemberCircleStoreCannotAdmitOwnedPeer(t *testing.T) {
 			if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+storageRoomID+"/msg/"+msg.ID+".json", data); err != nil {
 				t.Fatal(err)
 			}
-			if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
-				t.Fatalf("member store gained owner admission: %d, %v", n, err)
+			if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 0 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
+				t.Fatalf("member store gained owner admission: %d, %v", intake.Delivered, err)
 			}
 		})
 	}
