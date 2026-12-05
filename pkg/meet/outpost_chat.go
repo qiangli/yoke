@@ -6,6 +6,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts"
@@ -46,13 +47,13 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 	msg := SharedEvent{
 		ID: bus.NewPostID(), RoomID: id, Topic: "Chat: " + strings.Join(roster, ", "),
 		Roster: roster, From: from, Kind: "message", Body: bus.RedactCrossHostBody(text), At: nowFn(),
-		storage: store, ownsStorage: func() bool { return true },
+		storage: store, ownsStorage: true,
 	}
 	if err := putSharedStorage(ctx, store, msg); err != nil {
 		return "", err
 	}
-	if _, err := DeliverShared(msg, host); err != nil {
-		return id, fmt.Errorf("chat: post %s is in the store but the local room could not be updated: %w; run bashy chat read", msg.ID, err)
+	if _, err := deliverShared(msg, host, true); err != nil {
+		return id, fmt.Errorf("chat: post %s is in the store but the local room could not be updated: %w; inspect the local room with bashy meet show %s", msg.ID, err, id)
 	}
 	return id, nil
 }
@@ -60,13 +61,24 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 func outpostChatID(roster []string) string {
 	seats := make([]string, len(roster))
 	for i, seat := range roster {
-		seats[i] = strings.ToLower(seat)
+		seats[i] = strings.Map(func(r rune) rune {
+			// EqualFold uses simple Unicode folding. Select the same lowercase
+			// representative throughout the fold cycle, preserving ASCII IDs.
+			canonical := r
+			for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+				if unicode.IsLower(next) && !unicode.IsLower(canonical) ||
+					unicode.IsLower(next) == unicode.IsLower(canonical) && next < canonical {
+					canonical = next
+				}
+			}
+			return canonical
+		}, seat)
 	}
 	slices.Sort(seats)
 	return outpostChatPrefix + chatHash(seats...)
 }
 
-func validateOutpostChatRoster(ev SharedEvent) error {
+func validateOutpostChatRoster(ev SharedEvent, myHost string) error {
 	if len(ev.Roster) != 2 || !containsFold(ev.Roster, ev.From) || ev.RoomID != outpostChatID(ev.Roster) {
 		return fmt.Errorf("meet: room %s has an invalid outpost chat pair; inspect the file with %s --file %s",
 			ev.RoomID, social.VerifyStorageFix(ev.storage), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
@@ -77,7 +89,7 @@ func validateOutpostChatRoster(ev SharedEvent) error {
 		if !strings.EqualFold(seat, ev.From) && !strings.EqualFold(host, senderHost) {
 			peer := ev
 			peer.From = seat
-			return admitOwnedStoreSender(peer)
+			return admitOwnedStoreSender(peer, myHost)
 		}
 	}
 	return fmt.Errorf("meet: room %s has no seat on another outpost; inspect the file with %s --file %s",

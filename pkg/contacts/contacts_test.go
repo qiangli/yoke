@@ -51,6 +51,7 @@ func TestContactBook(t *testing.T) {
 	address := func(name string) string { return name + "@" + "example.invalid" }
 	alice := f.AddOwner(address("alice"))
 	bob := f.AddOwner(address("bob"))
+	f.SeedProfile(address("bob"), social.Profile{ID: "p-bob", Visibility: social.VisibilityMembers})
 	pat := f.AddOwner(address("pat"))
 	f.AddOwner(address("pending"))
 	member := func(token string, args ...string) string {

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 )
 
@@ -119,8 +120,13 @@ var RemoteSender func() (from, fromURN string)
 // SplitSeatAddress recognizes the shared <name>@<host> grammar.
 func SplitSeatAddress(target string) (name, host string, ok bool) {
 	name, host, ok = strings.Cut(strings.TrimSpace(target), "@")
-	if !ok || name == "" || host == "" || strings.ContainsAny(name, " \t\r\n/") || strings.ContainsAny(host, " \t\r\n/@") {
+	if !ok || name == "" || host == "" || strings.ContainsAny(name, " \t\r\n") || strings.ContainsAny(host, " \t\r\n/@") {
 		return "", "", false
+	}
+	if scheme, id, hasSlash := strings.Cut(name, "/"); hasSlash {
+		if _, err := fleet.ParseInstanceUUID(id); !strings.EqualFold(scheme+"/", fleet.InstanceAddressPrefix) || err != nil {
+			return "", "", false
+		}
 	}
 	return name, host, true
 }

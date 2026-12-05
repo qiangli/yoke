@@ -208,6 +208,9 @@ type RecipientRoster func(name string) (addr string, found bool)
 func ResolveRecipient(target string, rosters ...RecipientRoster) (Recipient, error) {
 	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(target), "@"))
 	if name, ok := LocalSeatAddress(t); ok {
+		if rec, err := resolveContact(t); err != nil || rec.Kind != "" {
+			return rec, err
+		}
 		t = name
 	}
 	if t == "" {

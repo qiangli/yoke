@@ -39,9 +39,9 @@ func NewOutpostChatCmd() *cobra.Command {
 				if remoteErr == nil && route.Owned {
 					ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 					defer cancel()
-					speaker, ok := weaveConductorIdentity("")
-					if !ok {
-						speaker = "steward"
+					speaker, err := bus.BoardIdentity("")
+					if err != nil {
+						return err
 					}
 					id, err := meet.SendOutpostChat(ctx, speaker, route, strings.Join(args[1:], " "))
 					if err != nil {
@@ -124,7 +124,7 @@ func renderChats(cmd *cobra.Command, peer, outpost string, read bool) error {
 	if peer == "" {
 		outpostRooms, err := meet.OutpostChats(outpost, read)
 		if err != nil {
-			return fmt.Errorf("chat: [room-read-failed] %w; check bashy meet list and bashy profile storage verify outposts", err)
+			return fmt.Errorf("chat: [room-read-failed] %w; check bashy meet list and bashy profile storage verify owner", err)
 		}
 		rooms = append(rooms, outpostRooms...)
 	}

@@ -66,10 +66,13 @@ func (m chatMembership) address(c contactChat) (string, error) {
 	if !ok || m.book.Members[c.Peer] == "" || c.Peer == c.Self {
 		return "", chatNotInCircle(c.Peer)
 	}
+	if circle == social.OutpostStorageCircle {
+		return "", chatNotInCircle(c.Peer)
+	}
+	if err := social.CheckCircleStorageVisibility(m.self, circle); err != nil {
+		return "", err
+	}
 	if owner == c.Self && m.book.Circles[c.Peer] == circle && circle != "" {
-		if m.self.Visibility == social.VisibilityPrivate {
-			return "", social.NoCircleStorage(circle)
-		}
 		return social.OwnCircleStorage(m.self, circle)
 	}
 	if owner == c.Peer && m.book.CircleOwners[owner] {

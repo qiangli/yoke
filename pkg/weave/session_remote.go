@@ -54,6 +54,14 @@ func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus
 	if !qualified {
 		name, host = "steward", target
 	}
+	var route bus.RemoteRoute
+	var err error
+	if !qualified {
+		route, err = resolveSessionParticipant(ctx, repoRoot, target)
+		if !errors.Is(err, bus.ErrRemoteUnknown) {
+			return route, err
+		}
+	}
 	var peersErr error
 	if bus.IsRemoteAddress(name + "@" + host) {
 		var canonical string
@@ -62,7 +70,9 @@ func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus
 			return bus.RemoteRoute{Participant: name + "@" + canonical, Host: canonical, Owned: true}, nil
 		}
 	}
-	route, err := resolveSessionParticipant(ctx, repoRoot, target)
+	if qualified {
+		route, err = resolveSessionParticipant(ctx, repoRoot, target)
+	}
 	if peersErr != nil && errors.Is(err, bus.ErrRemoteUnknown) {
 		return bus.RemoteRoute{}, fmt.Errorf("%w: owned peer lookup failed: %v", err, peersErr)
 	}

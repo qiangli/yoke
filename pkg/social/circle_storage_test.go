@@ -38,7 +38,7 @@ func TestCircleStorageMissingCredentialNamesApprovalPath(t *testing.T) {
 	t.Setenv("GH_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
 	const address = "https://github.com/fixture/storage.git"
-	_, _, err := checkCircleStore(t.Context(), address, true, true, nil, "", VerifyStorageFix(address))
+	_, _, err := checkCircleStore(t.Context(), address, true, true, nil, "", VerifyStorageFix(address), false)
 	if err == nil || !strings.Contains(err.Error(), "["+StorageUnreachable+"]") ||
 		!strings.Contains(err.Error(), "bashy ask --channel rendezvous --kind secret --name GH_TOKEN") ||
 		!strings.Contains(err.Error(), VerifyStorageFix(address)) {
@@ -58,7 +58,25 @@ func TestPrivateProfileOwnerCanSetAndReadStorage(t *testing.T) {
 	if got, err := OwnCircleStorage(profile, OutpostStorageCircle); got != store || err != nil {
 		t.Fatalf("owner storage = %q, %v", got, err)
 	}
-	if _, _, visible := SelectCard(profile, "member@example.invalid", OutpostStorageCircle, false, true); visible {
-		t.Fatal("a member can see the storage link on a private profile")
+	profile.Visibility = VisibilityMembers
+	profile.Cards[PublicAudience] = Card{DisplayName: "Public"}
+	for _, memberCircle := range []string{"outposts", "team", "owner"} {
+		_, selected, visible := SelectCard(profile, "member@example.invalid", memberCircle, false, true)
+		if !visible || len(selected.Links) != 0 {
+			t.Errorf("member of %q got card %+v, visible %t", memberCircle, selected, visible)
+		}
+	}
+}
+
+func TestPrivateProfileRefusesMemberCircleStorage(t *testing.T) {
+	const address = "https://git.example.invalid/owner/team.git"
+	profile := Profile{Visibility: VisibilityPrivate, Cards: map[string]Card{
+		"team": {Links: []string{address + circleStorageFragment + "team"}},
+	}}
+	if err := changeCircleStorage(&profile, "team", address); err == nil || !strings.Contains(err.Error(), "private") {
+		t.Errorf("private profile accepted a member storage edit: %v", err)
+	}
+	if got, err := OwnCircleStorage(profile, "team"); got != "" || err == nil || !strings.Contains(err.Error(), "private") {
+		t.Errorf("private profile member store = %q, %v", got, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
 const (
@@ -21,13 +22,13 @@ const (
 	StorageMissing        = "hub-storage-not-configured"
 	StorageUnreachable    = "hub-storage-unreachable"
 	StorageTestOverride   = "BASHY_CIRCLE_STORAGE_TEST_LOCAL"
-	OutpostStorageCircle  = "outposts"
+	OutpostStorageCircle  = card.OwnerAudience
 )
 
 var circleName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 func validStorageCircle(circle string) bool {
-	return circleName.MatchString(circle) && circle != "public" && circle != "owner"
+	return circleName.MatchString(circle) && circle != PublicAudience
 }
 
 // ValidCircleStorageAddress accepts a publishable Git HTTPS address. Credentials
@@ -104,10 +105,21 @@ func CircleStorageProfile(ctx context.Context) (Profile, error) {
 	return (&Client{BaseURL: base, Token: token, paired: paired}).GetSelf(ctx)
 }
 
+// CheckCircleStorageVisibility refuses member stores while the profile is private.
+func CheckCircleStorageVisibility(p Profile, circle string) error {
+	if p.Visibility == VisibilityPrivate && circle != OutpostStorageCircle {
+		return fmt.Errorf("[%s] the profile is private; use bashy profile visibility members to enable storage for %q", StorageMissing, circle)
+	}
+	return nil
+}
+
 // OwnCircleStorage reads the tagged address from an owned circle's card.
 func OwnCircleStorage(p Profile, circle string) (string, error) {
 	if !validStorageCircle(circle) {
 		return "", fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
+	}
+	if err := CheckCircleStorageVisibility(p, circle); err != nil {
+		return "", err
 	}
 	name, address, err := CircleStorageLink(p.Cards[circle])
 	if err != nil || name != "" && name != circle {
@@ -116,21 +128,22 @@ func OwnCircleStorage(p Profile, circle string) (string, error) {
 	if address == "" {
 		return "", NoCircleStorage(circle)
 	}
+	if circle == OutpostStorageCircle {
+		if err := separateCircleStorage(p.Cards, circle, address); err != nil {
+			return "", err
+		}
+	}
 	return address, nil
 }
 
 // changeCircleStorage applies the edit inside the profile's conditional update
 // so concurrent edits or a second circle setup cannot overwrite its links.
 func changeCircleStorage(p *Profile, circle, address string) error {
-	for audience, c := range p.Cards {
-		if audience == circle {
-			continue
-		}
-		_, other, err := CircleStorageLink(c)
-		if err == nil && sameCircleRepository(other, address) {
-			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
-				StorageUnreachable, circleStorageFix(circle))
-		}
+	if err := CheckCircleStorageVisibility(*p, circle); err != nil {
+		return err
+	}
+	if err := separateCircleStorage(p.Cards, circle, address); err != nil {
+		return err
 	}
 
 	c := p.Cards[circle]
@@ -143,6 +156,21 @@ func changeCircleStorage(p *Profile, circle, address string) error {
 			StorageUnreachable, err)
 	}
 	p.Cards[circle] = c
+	return nil
+}
+
+func separateCircleStorage(cards map[string]Card, circle, address string) error {
+	for audience, c := range cards {
+		if audience == circle {
+			continue
+		}
+		_, other, err := CircleStorageLink(c)
+		if err == nil && sameCircleRepository(other, address) {
+			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
+				StorageUnreachable, circleStorageFix(circle))
+		}
+	}
+
 	return nil
 }
 

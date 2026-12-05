@@ -76,7 +76,7 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			}
 			notice := circleStorageNotice
 			if circle == OutpostStorageCircle {
-				notice = "Keep Git access to the outposts repository limited to this owner."
+				notice = "This outpost repository is reserved for the owner."
 			}
 			if *dryRun {
 				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set storage for %s at %s\n%s\n", circle, setAddress, notice)
@@ -100,7 +100,7 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			if create {
 				retry += " --create"
 			}
-			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "", retry+" -- "+quoteStorageArg(circle))
+			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "", retry+" -- "+quoteStorageArg(circle), circle == OutpostStorageCircle)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -110,14 +110,11 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			} else {
 				report.Protect = "unavailable from this provider"
 			}
-			updated, err := c.updateSelf(ctx, func(p *Profile) error {
+			_, err = c.updateSelf(ctx, func(p *Profile) error {
 				return changeCircleStorage(p, circle, setAddress)
 			})
 			if err != nil {
 				return storageCheckError("contact card", circleStorageFix(circle), err)
-			}
-			if updated.Visibility == VisibilityPrivate {
-				notice += " Members cannot see the storage link while the profile is private."
 			}
 			report.Notice = notice
 			return emitStorageReport(cmd.OutOrStdout(), *asJSON, report)
@@ -157,7 +154,11 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 					return err
 				}
 			}
+			ownerOnly := len(args) == 1 && args[0] == OutpostStorageCircle
 			retry := VerifyStorageFix(address)
+			if ownerOnly {
+				retry = "bashy profile storage verify owner"
+			}
 			if verifyWrite {
 				retry += " --write"
 			}
@@ -168,7 +169,7 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 				retry += " --reader " + quoteStorageArg(readers)
 			}
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
-			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry)
+			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry, ownerOnly)
 			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
@@ -194,7 +195,7 @@ func invalidStorageCircle(circle string) error {
 	return fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
 }
 
-func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file, credentialRetry string) (storageReport, *githubStorage, error) {
+func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file, credentialRetry string, ownerOnly bool) (storageReport, *githubStorage, error) {
 	report := storageReport{Address: address}
 	fix := VerifyStorageFix(address)
 	if !ValidCircleStorageAddress(address) {
@@ -210,8 +211,16 @@ func checkCircleStore(ctx context.Context, address string, create, write bool, e
 	if repo != nil && repo.token == "" {
 		return report, nil, missingStorageCredential(credentialRetry)
 	}
-	if repo != nil && write && file == "" {
+	if ownerOnly && repo == nil && report.TestOverride == "" {
+		return report, nil, ownerStorageShareError("provider share list is unavailable; choose a private GitHub repository")
+	}
+	if repo != nil && (ownerOnly || write && file == "") {
 		if err := repo.checkRepository(ctx, create); err != nil {
+			return report, repo, err
+		}
+	}
+	if ownerOnly && repo != nil {
+		if err := checkStorageReaders(ctx, &report, repo, expected, fix, true); err != nil {
 			return report, repo, err
 		}
 	}
@@ -231,22 +240,48 @@ func checkCircleStore(ctx context.Context, address string, create, write bool, e
 		report.Share = "unavailable from this provider"
 		return report, nil, nil
 	}
+	if ownerOnly {
+		return report, repo, nil
+	}
 	if !write || file != "" {
 		if err := repo.checkRepository(ctx, false); err != nil {
 			return report, repo, err
 		}
 	}
+	err = checkStorageReaders(ctx, &report, repo, expected, fix, false)
+	return report, repo, err
+}
+
+func ownerStorageShareError(cause string) error {
+	return storageCheckError("share list", "bashy fix-hub-storage owner", fmt.Errorf("%s", cause))
+}
+
+func checkStorageReaders(ctx context.Context, report *storageReport, repo *githubStorage, expected []string, fix string, ownerOnly bool) error {
+	var err error
 	report.Readers, err = repo.readers(ctx)
 	if err != nil {
 		report.Share = err.Error()
-		return report, repo, nil
+		if ownerOnly {
+			return ownerStorageShareError(report.Share + "; use a credential that can read repository access settings")
+		}
+		return nil
+	}
+	if ownerOnly {
+		for _, reader := range report.Readers {
+			if !strings.EqualFold(reader, repo.owner) {
+				return ownerStorageShareError(fmt.Sprintf("the owner store is shared with %q; remove their repository access", reader))
+			}
+		}
 	}
 	for _, name := range expected {
 		name = strings.TrimSpace(name)
+		if ownerOnly && !strings.EqualFold(name, repo.owner) {
+			return ownerStorageShareError(fmt.Sprintf("%q cannot be a reader of the owner store; remove the --reader option", name))
+		}
 		if !slices.ContainsFunc(report.Readers, func(reader string) bool { return strings.EqualFold(reader, name) }) {
-			return report, repo, storageCheckError("share list", fix+" --reader "+quoteStorageArg(name), fmt.Errorf("provider did not list %q as a reader; grant that login access in the repository settings", name))
+			return storageCheckError("share list", fix+" --reader "+quoteStorageArg(name), fmt.Errorf("provider did not list %q as a reader; grant that login access in the repository settings", name))
 		}
 	}
 	report.Share = "verified"
-	return report, repo, nil
+	return nil
 }

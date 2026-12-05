@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
@@ -57,7 +59,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 			peerCalls++
 			data = `{"peers":[{"host":"outpost-a","owned":true},{"host":"outpost-b","owned":true},{"host":"outpost-external","shared":true}]}`
 		case "/api/v1/profile":
-			data = fmt.Sprintf(`{"id":"p-owner","visibility":"private","cards":{"outposts":{"links":[%q]}}}`, store+"#bashy-circle-storage=outposts")
+			data = fmt.Sprintf(`{"id":"p-owner","visibility":"private","cards":{"owner":{"links":[%q]}}}`, store+"#bashy-circle-storage=owner")
 		default:
 			return nil, fmt.Errorf("unexpected fake hub path: %s", req.URL.Path)
 		}
@@ -102,7 +104,18 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	}
 
 	useHost(a, "outpost-a", "alice")
-	t.Setenv("BASHY_MB_DIR", filepath.Join(a, "mb"))
+	cache, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Update(func(b *book.Book) error {
+		b.Members = map[string]string{"p-external": "bob@external.example.invalid"}
+		b.Circles = map[string]string{"p-external": "outposts"}
+		b.Cards["p-external"] = social.View{ID: "p-external"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if route, err := bus.ResolveRemote("OUTPOST-B"); err != nil || route.Participant != "steward@outpost-b" || !route.Owned {
 		t.Fatalf("bare outpost = %+v, %v", route, err)
 	}
@@ -113,6 +126,23 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	if _, err := run("send", "bob@outpost-external", "do not publish"); err == nil {
 		t.Fatal("a shared peer resolved as owned")
 	}
+	t.Setenv(principal.InstanceEnv, "")
+	t.Setenv(bus.AdHocIdentityEnv, "off")
+	t.Run("refuses unattributed speaker", func(t *testing.T) {
+		t.Setenv("BASHY_PRINCIPAL", "")
+		for _, key := range []string{"WEAVE_CONDUCTOR", "BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT"} {
+			t.Setenv(key, "")
+		}
+		oldDetect := bus.DetectHarness
+		t.Cleanup(func() { bus.DetectHarness = oldDetect })
+		bus.DetectHarness = func() (string, bool) { return "fixture-harness", true }
+		if _, err := run("send", "bob@outpost-b", "unattributed fixture"); !errors.Is(err, bus.ErrUnattributed) ||
+			!strings.Contains(err.Error(), "fixture-harness") || !strings.Contains(err.Error(), "--as") {
+			t.Errorf("unattributed send = %v", err)
+		}
+	})
+	// A human speaking as themselves uses the same login identity as the board.
+	t.Setenv("BASHY_PRINCIPAL", "")
 	first := "first private chat message"
 	send := strings.Fields(ok("send", "bob@outpost-b", first))
 	id := send[len(send)-1]
@@ -141,6 +171,9 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 			t.Fatal(err)
 		}
 		slices.Sort(msg.Roster)
+		if msg.Body == first && msg.From != "alice@outpost-a" {
+			t.Errorf("first message sender = %q", msg.From)
+		}
 		if msg.RoomID != id || file != "rooms/"+id+"/msg/"+msg.ID+".json" ||
 			!slices.Equal(msg.Roster, []string{"alice@outpost-a", "bob@outpost-b"}) {
 			t.Fatalf("chat envelope = %+v at %s", msg, file)
@@ -198,6 +231,27 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	if n, _ := meet.DeliverSharedStorage(context.Background()); n != 0 {
 		t.Fatalf("meeting retry filed %d duplicates", n)
 	}
+	t.Run("signs as the board instance", func(t *testing.T) {
+		const uuid = "0192f3a4-7c1e-7000-8000-000000000001"
+		t.Setenv(principal.InstanceEnv, uuid)
+		const body = "post signed by an instance"
+		send := strings.Fields(ok("send", "bob@outpost-b", body))
+		rooms, err := meet.OutpostChats("bob@outpost-b", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, room := range rooms {
+			if room.ID != send[len(send)-1] {
+				continue
+			}
+			for _, event := range room.Events {
+				if event.Text == body && event.Speaker == "instance/"+uuid {
+					return
+				}
+			}
+		}
+		t.Fatal("instance's post was not recorded under the board identity")
+	})
 	if peerCalls != 1 {
 		t.Fatalf("expected one peer lookup for the paired account, got %d", peerCalls)
 	}
@@ -279,5 +333,61 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	rooms, err = meet.ContactChats("p-second", true)
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 || rooms[0].Events[1].Text != "two-profile reply" {
 		t.Fatalf("contact reply rooms = %+v, %v", rooms, err)
+	}
+}
+
+func TestMemberCircleStoreCannotAdmitOwnedPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name, circle string
+		ownerCard    bool
+	}{
+		{name: "team", circle: "team"},
+		{name: "legacy outposts circle", circle: "outposts"},
+		{name: "duplicate owner address", circle: "team", ownerCard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storageFixture(t)
+			storageHostFixture(t, t.TempDir(), "local", "alice")
+			t.Setenv(social.StorageTestOverride, "1")
+			pairing := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "outpost", "agent.json")
+			if err := os.WriteFile(pairing, []byte(`{"cloudbox":{"host":"local","portal_url":"https://member-store.example.invalid","token":"member-store-owner"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cards := map[string]social.Card{tc.circle: {Links: []string{store + "#bashy-circle-storage=" + tc.circle}}}
+			if tc.ownerCard {
+				cards["owner"] = social.Card{Links: []string{store + "#bashy-circle-storage=owner"}}
+			}
+			profile, err := json.Marshal(social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers, Cards: cards})
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := http.DefaultTransport
+			http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				var body string
+				switch req.URL.Path {
+				case "/api/v1/profile":
+					body = string(profile)
+				case "/api/v1/peers":
+					body = `{"peers":[{"host":"owned-peer","owned":true}]}`
+				default:
+					return nil, fmt.Errorf("unexpected request %s", req.URL)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = old })
+
+			writeStorageRoom(t, store, "alice", "seated@owned-peer")
+			msg := meet.SharedEvent{ID: "unseated", RoomID: storageRoomID, From: "unseated@owned-peer", Body: "unseated sender"}
+			data, err := json.Marshal(msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+storageRoomID+"/msg/"+msg.ID+".json", data); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
+				t.Fatalf("member store gained owner admission: %d, %v", n, err)
+			}
+		})
 	}
 }

@@ -144,10 +144,22 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	if len(stores) == 0 {
 		return 0, nil
 	}
+	profile, err := social.CircleStorageProfile(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, err)
+	}
+	ownerAddress, _ := social.OwnCircleStorage(profile, social.OutpostStorageCircle)
+	if profile.Visibility == social.VisibilityPrivate {
+		// Existing mirrors may still reference a store from before the profile became private.
+		for store := range stores {
+			if store != ownerAddress {
+				delete(stores, store)
+			}
+		}
+	}
 	host := storageHost()
 	delivered := 0
 	var failures []error
-	loadOwnProfile := sync.OnceValues(func() (social.Profile, error) { return social.CircleStorageProfile(ctx) })
 	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
@@ -170,14 +182,7 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 			ev.storage = store
 			ev.Session = ""
-			ev.ownsStorage = func() bool {
-				profile, err := loadOwnProfile()
-				if err != nil {
-					return false
-				}
-				address, err := social.OwnCircleStorage(profile, social.OutpostStorageCircle)
-				return err == nil && address == store
-			}
+			ev.ownsStorage = ownerAddress == store
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
 				membership, err := loadMembership()
 				if err != nil {
@@ -217,13 +222,13 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 // roster. The source must be the paired account's dedicated outposts store,
 // whose Git write access is limited to that owner. Contact, visitor and
 // member-shared circle rooms retain their own admission rules.
-func admitOwnedStoreSender(ev SharedEvent) error {
+func admitOwnedStoreSender(ev SharedEvent, myHost string) error {
 	_, host, qualified := bus.SplitSeatAddress(ev.From)
 	if !qualified || ev.storage == "" || ev.contact != nil || ev.ChatCircle != "" ||
-		strings.HasPrefix(ev.RoomID, visitorRoomPrefix) || ev.ownsStorage == nil || !ev.ownsStorage() {
+		strings.HasPrefix(ev.RoomID, visitorRoomPrefix) || !ev.ownsStorage {
 		return storeSenderUnseated(ev)
 	}
-	if _, local := bus.LocalSeatAddress(ev.From); local {
+	if strings.EqualFold(host, myHost) {
 		return nil
 	}
 	owned, err := fleet.OwnedOutpost(host)
