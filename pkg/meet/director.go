@@ -563,6 +563,18 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 		if err := requireDirectorTool(DirectorAnswerRequest); err != nil {
 			return cfg, err
 		}
+		// Authenticate the recorded steward independently of permission to
+		// answer. This scope is only for the seat check, never for a decision:
+		// revoked or missing delegation must still let that steward forward.
+		if need.RequestRoute == nil {
+			return cfg, fmt.Errorf("director: [not-steward] request has no steward route; seat the configured director or run `%s`", directorDefaultDelegationCommand)
+		}
+		seatScope := team.RequestScope{Kind: need.Kind, Sprint: request.Approval.Sprint,
+			Delegate: need.RequestRoute.Holder, Delegation: &team.Decisions{Kinds: []string{need.Kind}}}
+		seat, err := team.RequestDecider(*need.RequestRoute, seatScope, time.Now())
+		if err != nil || seat.Label != "steward" {
+			return cfg, fmt.Errorf("director: [not-steward] the caller does not hold the steward link; seat the configured director or run `%s`", directorDefaultDelegationCommand)
+		}
 		// Narrow only the director's policy. Ordinary delegations elsewhere keep
 		// their established treatment of ordinary risk tags.
 		if len(need.Risk) != 0 || (need.Kind != ask.NeedDecision && need.Kind != ask.NeedInfo) || !directorIdentityMatches(cfg, request) {
@@ -572,10 +584,7 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 			continue
 		}
 		if err := ask.CanDecideNeed(request); err != nil {
-			if err := forwardDirectorRequest(cfg, request, room, from, "Director caller lacks authority: "+err.Error()); err != nil {
-				return cfg, err
-			}
-			continue
+			return cfg, fmt.Errorf("director: [not-steward] the caller cannot answer: %w; seat the configured director or run `%s`", err, directorDefaultDelegationCommand)
 		}
 		prompt := "Decide this chain request only. Do not call tools. Return exactly one JSON object with two string fields: verdict (exactly allow or deny) and reason (a nonempty, unconditional explanation). If uncertain or conditional, do not return an allow or deny verdict.\n\nRequest: " + need.Title
 		if need.Kind == ask.NeedInfo {
