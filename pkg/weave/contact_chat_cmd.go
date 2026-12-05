@@ -2,6 +2,7 @@ package weave
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -33,24 +34,56 @@ func NewOutpostChatCmd() *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · sent · %s\n", rec.Label, id)
 				return err
 			}
+			if bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]) {
+				route, remoteErr := bus.ResolveRemote(args[0])
+				if remoteErr == nil && route.Owned {
+					ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
+					defer cancel()
+					speaker, ok := weaveConductorIdentity("")
+					if !ok {
+						speaker = "steward"
+					}
+					id, err := meet.SendOutpostChat(ctx, speaker, route, strings.Join(args[1:], " "))
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · sent · %s\n", route.Participant, id)
+					return err
+				}
+				if err != nil && remoteErr != nil && strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args[0]), "@")) != "" {
+					if _, local := bus.LocalSeatAddress(args[0]); !local {
+						return errors.Join(err, remoteErr)
+					}
+				}
+			}
 			return localSend(cmd, args)
 		}
 		break
 	}
 	cmd.AddCommand(
 		&cobra.Command{
-			Use: "read [NAME]", Short: "Pull and read messages in contact chats", Args: cobra.MaximumNArgs(1),
+			Use: "read [NAME]", Short: "Pull and read messages in contact and outpost chats", Args: cobra.MaximumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				var peer string
+				var peer, outpost string
 				if len(args) != 0 {
 					rec, err := bus.ResolveRecipient(args[0])
-					if err != nil {
+					switch {
+					case err == nil && rec.Contact != nil:
+						peer = rec.Contact.ID
+					case bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]):
+						route, remoteErr := bus.ResolveRemote(args[0])
+						if remoteErr != nil {
+							return errors.Join(err, remoteErr)
+						}
+						if !route.Owned {
+							return fmt.Errorf("chat: %q is a relay seat; read relay messages with bashy inbox", args[0])
+						}
+						outpost = route.Participant
+					case err != nil:
 						return err
-					}
-					if rec.Contact == nil {
+					default:
 						return fmt.Errorf("chat: [recipient-not-in-circle] %q resolves to a local seat; choose a contact with bashy contacts list", args[0])
 					}
-					peer = rec.Contact.ID
 				}
 				reader, err := bus.BoardIdentity("")
 				if err != nil {
@@ -63,26 +96,37 @@ func NewOutpostChatCmd() *cobra.Command {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 				defer cancel()
 				_, intakeErr := DeliverRemoteMail(ctx, cwd, reader)
-				if err := renderContactChats(cmd, peer, true); err != nil {
+				if err := renderChats(cmd, peer, outpost, true); err != nil {
 					return err
 				}
 				return intakeErr
 			},
 		},
 		&cobra.Command{
-			Use: "list", Short: "List local contact chat rooms", Args: cobra.NoArgs,
+			Use: "list", Short: "List local chat rooms", Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				return renderContactChats(cmd, "", false)
+				return renderChats(cmd, "", "", false)
 			},
 		},
 	)
 	return cmd
 }
 
-func renderContactChats(cmd *cobra.Command, peer string, read bool) error {
-	rooms, err := meet.ContactChats(peer, read)
-	if err != nil {
-		return fmt.Errorf("chat: [room-read-failed] %w; check bashy meet list and bashy contacts sync", err)
+func renderChats(cmd *cobra.Command, peer, outpost string, read bool) error {
+	var rooms []meet.ContactChatRoom
+	if outpost == "" {
+		contactRooms, err := meet.ContactChats(peer, read)
+		if err != nil {
+			return fmt.Errorf("chat: [room-read-failed] %w; check bashy meet list and bashy contacts sync", err)
+		}
+		rooms = contactRooms
+	}
+	if peer == "" {
+		outpostRooms, err := meet.OutpostChats(outpost, read)
+		if err != nil {
+			return fmt.Errorf("chat: [room-read-failed] %w; check bashy meet list and bashy profile storage verify outposts", err)
+		}
+		rooms = append(rooms, outpostRooms...)
 	}
 	out := cmd.OutOrStdout()
 	for _, room := range rooms {

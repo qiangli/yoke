@@ -45,3 +45,20 @@ func TestCircleStorageMissingCredentialNamesApprovalPath(t *testing.T) {
 		t.Fatalf("missing credential: %v", err)
 	}
 }
+
+func TestPrivateProfileOwnerCanSetAndReadStorage(t *testing.T) {
+	profile := Profile{Visibility: VisibilityPrivate, Cards: map[string]Card{}}
+	const store = "https://git.example.invalid/owner/outpost-store.git"
+	if err := changeCircleStorage(&profile, OutpostStorageCircle, store); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateProfile(profile); err != nil {
+		t.Fatalf("edited profile fails the profile wire validation: %v", err)
+	}
+	if got, err := OwnCircleStorage(profile, OutpostStorageCircle); got != store || err != nil {
+		t.Fatalf("owner storage = %q, %v", got, err)
+	}
+	if _, _, visible := SelectCard(profile, "member@example.invalid", OutpostStorageCircle, false, true); visible {
+		t.Fatal("a member can see the storage link on a private profile")
+	}
+}

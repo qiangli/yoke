@@ -74,8 +74,12 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			if !ValidCircleStorageAddress(setAddress) {
 				return storageCheckError("address", circleStorageFix(circle), fmt.Errorf("set --address to a credential-free HTTPS Git repository URL"))
 			}
+			notice := circleStorageNotice
+			if circle == OutpostStorageCircle {
+				notice = "Keep Git access to the outposts repository limited to this owner."
+			}
 			if *dryRun {
-				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set storage for %s at %s\n%s\n", circle, setAddress, circleStorageNotice)
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set storage for %s at %s\n%s\n", circle, setAddress, notice)
 				return err
 			}
 			c, err := client()
@@ -106,12 +110,16 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			} else {
 				report.Protect = "unavailable from this provider"
 			}
-			if _, err := c.updateSelf(ctx, func(p *Profile) error {
+			updated, err := c.updateSelf(ctx, func(p *Profile) error {
 				return changeCircleStorage(p, circle, setAddress)
-			}); err != nil {
+			})
+			if err != nil {
 				return storageCheckError("contact card", circleStorageFix(circle), err)
 			}
-			report.Notice = circleStorageNotice
+			if updated.Visibility == VisibilityPrivate {
+				notice += " Members cannot see the storage link while the profile is private."
+			}
+			report.Notice = notice
 			return emitStorageReport(cmd.OutOrStdout(), *asJSON, report)
 		},
 	}

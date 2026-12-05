@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,8 +67,9 @@ type SharedEvent struct {
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
-	storage string       // source store supplied by the delivery pass, outside the envelope
-	contact *contactChat // local metadata from the circle membership check
+	storage     string       // source store supplied by the delivery pass, outside the envelope
+	contact     *contactChat // local metadata from the circle membership check
+	ownsStorage func() bool  // verifies the source against the paired account's profile
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -81,6 +83,13 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		return false, fmt.Errorf("meet: [contact-chat-envelope-required] room %s requires circle storage; inspect it with bashy chat list", ev.RoomID)
 	}
 	visitorRoom := strings.HasPrefix(ev.RoomID, visitorRoomPrefix)
+	outpostChat := strings.HasPrefix(ev.RoomID, outpostChatPrefix)
+	ownerStore := ev.storage != "" && ev.contact == nil && !visitorRoom && ev.ownsStorage != nil && ev.ownsStorage()
+	if ownerStore || outpostChat {
+		if err := admitOwnedStoreSender(ev); err != nil {
+			return false, err
+		}
+	}
 	if visitorRoom && !validVisitorRoomEvent(ev) {
 		return false, storeSenderUnseated(ev)
 	}
@@ -104,8 +113,16 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		if !os.IsNotExist(err) && !strings.Contains(err.Error(), "no such") && !strings.Contains(err.Error(), "not found") {
 			return false, err
 		}
+		if outpostChat {
+			if err := validateOutpostChatRoster(ev); err != nil {
+				return false, err
+			}
+		}
 		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
-			return false, storeSenderUnseated(ev)
+			if !ownerStore {
+				return false, storeSenderUnseated(ev)
+			}
+			ev.Roster = append(slices.Clone(ev.Roster), ev.From)
 		}
 		mirrorHost := myHost
 		if ev.contact != nil {
@@ -121,6 +138,7 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		// feed into it.
 		return false, fmt.Errorf("meet: room %s exists here and is not shared", ev.RoomID)
 	}
+	admitSender := false
 	if ev.contact != nil {
 		if st.ContactChat == nil || *st.ContactChat != *ev.contact {
 			return false, fmt.Errorf("meet: [contact-chat-room-conflict] room %s has a different pair; inspect it with bashy meet show %s", ev.RoomID, ev.RoomID)
@@ -144,7 +162,8 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 			seated = len(st.Participants) == 0 && st.ContactChat == nil &&
 				containsFold(st.attendees(), ev.From) && containsFold(st.attendees(), ev.To)
 		}
-		if !seated {
+		admitSender = !seated
+		if admitSender && !ownerStore {
 			return false, storeSenderUnseated(ev)
 		}
 	}
@@ -156,6 +175,11 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	for _, e := range events {
 		if e.Origin != nil && e.Origin.Source == sharedOriginPrefix+ev.ID {
 			return false, nil
+		}
+	}
+	if admitSender && seatLocal(st, myHost, ev.From) {
+		if err := st.save(); err != nil {
+			return false, err
 		}
 	}
 	if ev.storage == "" {
@@ -267,19 +291,20 @@ func seatLocal(st *State, myHost string, names ...string) bool {
 func sharedRoster(st *State, myHost string) []string {
 	out := make([]string, 0, len(st.Participants)+len(st.Observers)+1)
 	for _, p := range st.Participants {
-		out = append(out, qualifySharedSeat(p, myHost))
+		out = append(out, QualifySharedSeat(p, myHost))
 	}
 	if h := strings.TrimSpace(st.Human); h != "" {
-		out = append(out, qualifySharedSeat(h, myHost))
+		out = append(out, QualifySharedSeat(h, myHost))
 	}
 	for _, o := range st.Observers {
-		out = append(out, qualifySharedSeat(o, myHost))
+		out = append(out, QualifySharedSeat(o, myHost))
 	}
 	return out
 }
 
-func qualifySharedSeat(name, host string) string {
-	if name == "" || host == "" || bus.IsRemoteAddress(name) {
+// QualifySharedSeat spells a local seat on the wire and preserves qualified seats.
+func QualifySharedSeat(name, host string) string {
+	if _, _, qualified := bus.SplitSeatAddress(name); name == "" || host == "" || qualified {
 		return name
 	}
 	return name + "@" + host

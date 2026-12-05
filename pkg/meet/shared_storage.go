@@ -15,6 +15,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/feed"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social"
 )
@@ -85,25 +86,32 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	host := storageHost()
 	to := ev.To
 	if !isAllSeats(to) {
-		to = qualifySharedSeat(to, host)
+		to = QualifySharedSeat(to, host)
 	}
 	msg := SharedEvent{
 		ID: id, RoomID: st.ID, Topic: st.Topic, Roster: sharedRoster(st, host),
-		From: qualifySharedSeat(ev.Speaker, host), To: to,
+		From: QualifySharedSeat(ev.Speaker, host), To: to,
 		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS,
 	}
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
 	}
+	if err := putSharedStorage(ctx, st.Storage, msg); err != nil {
+		return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)
+	}
+	return nil
+}
+
+func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
-		return fmt.Errorf("meet-storage-envelope: post %s saved locally: %w; inspect the post with bashy meet show %s", id, err, st.ID)
+		return fmt.Errorf("meet-storage-envelope: could not encode post %s: %w; inspect the room with bashy meet show %s", msg.ID, err, msg.RoomID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := feed.PutGitStoreFile(ctx, st.Storage, storeMessagePath(st.ID, id), data); err != nil {
-		return fmt.Errorf("meet: [%s] post %s saved locally in %s: %w; use %s --write",
-			social.StorageUnreachable, id, st.ID, err, social.VerifyStorageFix(st.Storage))
+	if err := feed.PutGitStoreFile(ctx, store, storeMessagePath(msg.RoomID, msg.ID), data); err != nil {
+		return fmt.Errorf("meet: [%s] could not publish post %s in %s: %w; use %s --write",
+			social.StorageUnreachable, msg.ID, msg.RoomID, err, social.VerifyStorageFix(store))
 	}
 	return nil
 }
@@ -139,6 +147,7 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	host := storageHost()
 	delivered := 0
 	var failures []error
+	loadOwnProfile := sync.OnceValues(func() (social.Profile, error) { return social.CircleStorageProfile(ctx) })
 	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
@@ -161,6 +170,14 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 			ev.storage = store
 			ev.Session = ""
+			ev.ownsStorage = func() bool {
+				profile, err := loadOwnProfile()
+				if err != nil {
+					return false
+				}
+				address, err := social.OwnCircleStorage(profile, social.OutpostStorageCircle)
+				return err == nil && address == store
+			}
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
 				membership, err := loadMembership()
 				if err != nil {
@@ -194,6 +211,29 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 		}
 	}
 	return delivered, errors.Join(failures...)
+}
+
+// admitOwnedStoreSender is the exception to a Git-backed room's fixed
+// roster. The source must be the paired account's dedicated outposts store,
+// whose Git write access is limited to that owner. Contact, visitor and
+// member-shared circle rooms retain their own admission rules.
+func admitOwnedStoreSender(ev SharedEvent) error {
+	_, host, qualified := bus.SplitSeatAddress(ev.From)
+	if !qualified || ev.storage == "" || ev.contact != nil || ev.ChatCircle != "" ||
+		strings.HasPrefix(ev.RoomID, visitorRoomPrefix) || ev.ownsStorage == nil || !ev.ownsStorage() {
+		return storeSenderUnseated(ev)
+	}
+	if _, local := bus.LocalSeatAddress(ev.From); local {
+		return nil
+	}
+	owned, err := fleet.OwnedOutpost(host)
+	if err != nil {
+		return fmt.Errorf("%w; owned peer lookup failed (%v); run outpost peers status and retry bashy inbox", storeSenderUnseated(ev), err)
+	}
+	if owned == "" {
+		return storeSenderUnseated(ev)
+	}
+	return nil
 }
 
 func storeSenderUnseated(ev SharedEvent) error {

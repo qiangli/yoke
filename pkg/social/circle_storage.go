@@ -21,6 +21,7 @@ const (
 	StorageMissing        = "hub-storage-not-configured"
 	StorageUnreachable    = "hub-storage-unreachable"
 	StorageTestOverride   = "BASHY_CIRCLE_STORAGE_TEST_LOCAL"
+	OutpostStorageCircle  = "outposts"
 )
 
 var circleName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -112,7 +113,7 @@ func OwnCircleStorage(p Profile, circle string) (string, error) {
 	if err != nil || name != "" && name != circle {
 		return "", fmt.Errorf("[%s] circle %q has an invalid storage link; use %s", StorageUnreachable, circle, circleStorageFix(circle))
 	}
-	if p.Visibility == VisibilityPrivate || address == "" {
+	if address == "" {
 		return "", NoCircleStorage(circle)
 	}
 	return address, nil
@@ -121,10 +122,6 @@ func OwnCircleStorage(p Profile, circle string) (string, error) {
 // changeCircleStorage applies the edit inside the profile's conditional update
 // so concurrent edits or a second circle setup cannot overwrite its links.
 func changeCircleStorage(p *Profile, circle, address string) error {
-	if p.Visibility == VisibilityPrivate {
-		return fmt.Errorf("[%s] the profile is private; ask the owner to authorize bashy profile visibility members, then use %s",
-			StorageMissing, circleStorageFix(circle))
-	}
 	for audience, c := range p.Cards {
 		if audience == circle {
 			continue

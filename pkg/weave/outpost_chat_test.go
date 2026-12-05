@@ -1,0 +1,283 @@
+package weave
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/feed"
+	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/social"
+)
+
+type chatFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f chatFixtureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestSameOwnerChatAcrossOutposts(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store := storageFixture(t)
+	t.Setenv(social.StorageTestOverride, "1")
+	a, b := t.TempDir(), t.TempDir()
+	useHost := func(home, host, speaker string) {
+		t.Helper()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		for _, dir := range []string{"ROOM", "MB", "FLEET"} {
+			t.Setenv("BASHY_"+dir+"_DIR", filepath.Join(home, strings.ToLower(dir)))
+		}
+		storageHostFixture(t, home, host, speaker)
+		t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/"+speaker)
+		pairing := fmt.Sprintf(`{"cloudbox":{"host":%q,"portal_url":"https://hub.example.invalid","token":"fixture-owner"}}`, host)
+		if err := os.WriteFile(filepath.Join(home, "config", "outpost", "agent.json"), []byte(pairing), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peerCalls := 0
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "hub.example.invalid" || req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer fixture-owner" {
+			return nil, fmt.Errorf("unexpected fake hub request: %s %s", req.Method, req.URL)
+		}
+		var data string
+		switch req.URL.Path {
+		case "/api/v1/peers":
+			peerCalls++
+			data = `{"peers":[{"host":"outpost-a","owned":true},{"host":"outpost-b","owned":true},{"host":"outpost-external","shared":true}]}`
+		case "/api/v1/profile":
+			data = fmt.Sprintf(`{"id":"p-owner","visibility":"private","cards":{"outposts":{"links":[%q]}}}`, store+"#bashy-circle-storage=outposts")
+		default:
+			return nil, fmt.Errorf("unexpected fake hub path: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: make(http.Header)}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+	previousResolver := bus.RemoteResolve
+	bus.RemoteResolve = func(target string) (bus.RemoteRoute, error) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return bus.RemoteRoute{}, err
+		}
+		return ResolveRemoteParticipant(context.Background(), cwd, target)
+	}
+	t.Cleanup(func() { bus.RemoteResolve = previousResolver })
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := NewOutpostChatCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	ok := func(args ...string) string {
+		t.Helper()
+		out, err := run(args...)
+		if err != nil {
+			t.Fatalf("chat %v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	checkRead := func(output string, bodies ...string) {
+		t.Helper()
+		for _, body := range bodies {
+			if strings.Count(output, body) != 1 {
+				t.Fatalf("wanted one copy of %q in %q", body, output)
+			}
+		}
+	}
+
+	useHost(a, "outpost-a", "alice")
+	t.Setenv("BASHY_MB_DIR", filepath.Join(a, "mb"))
+	if route, err := bus.ResolveRemote("OUTPOST-B"); err != nil || route.Participant != "steward@outpost-b" || !route.Owned {
+		t.Fatalf("bare outpost = %+v, %v", route, err)
+	}
+	if _, err := run("send", "bob@outpost-typo", "do not publish"); err == nil ||
+		!strings.Contains(err.Error(), "bob@outpost-typo") || !strings.Contains(err.Error(), "outpost peers status") {
+		t.Fatalf("unknown outpost: %v", err)
+	}
+	if _, err := run("send", "bob@outpost-external", "do not publish"); err == nil {
+		t.Fatal("a shared peer resolved as owned")
+	}
+	first := "first private chat message"
+	send := strings.Fields(ok("send", "bob@outpost-b", first))
+	id := send[len(send)-1]
+	second := "second private chat message"
+	if output := ok("send", "bob@outpost-b", second); !strings.Contains(output, id) {
+		t.Fatalf("later send used a different room: %q", output)
+	}
+
+	useHost(b, "outpost-b", "bob")
+	checkRead(ok("read", "alice@outpost-a"), first, second)
+	reply := "reply from the other outpost"
+	if output := ok("send", "alice@outpost-a", reply); !strings.Contains(output, id) {
+		t.Fatalf("reply used a different room: %q", output)
+	}
+
+	useHost(a, "outpost-a", "alice")
+	checkRead(ok("read"), first, second, reply)
+	checkRead(ok("read"), first, second, reply)
+	files := strings.Fields(storageGit(t, "-C", store, "ls-tree", "-r", "--name-only", "HEAD"))
+	if len(files) != 3 {
+		t.Fatalf("expected one file per chat message: %v", files)
+	}
+	for _, file := range files {
+		var msg meet.SharedEvent
+		if err := json.Unmarshal([]byte(storageGit(t, "-C", store, "show", "HEAD:"+file)), &msg); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(msg.Roster)
+		if msg.RoomID != id || file != "rooms/"+id+"/msg/"+msg.ID+".json" ||
+			!slices.Equal(msg.Roster, []string{"alice@outpost-a", "bob@outpost-b"}) {
+			t.Fatalf("chat envelope = %+v at %s", msg, file)
+		}
+	}
+
+	// Open an ordinary shared room that has no seat for the replying agent.
+	// Only the sender should join, and a refusal should keep its cursor pending.
+	writeStorageRoom(t, store, "alice", "bob@outpost-b")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	if _, err := meet.PostAs(storageRoomID, "alice", "all", "shared meeting opener"); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(msgID, from string) {
+		t.Helper()
+		msg := meet.SharedEvent{ID: msgID, RoomID: storageRoomID, From: from, Body: "meeting reply " + msgID}
+		data, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := feed.PutGitStoreFile(context.Background(), store, "rooms/"+storageRoomID+"/msg/"+msgID+".json", data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	useHost(b, "outpost-b", "bob")
+	checkRead(ok("read"), first, second, reply)
+	t.Setenv("BASHY_PRINCIPAL", "")
+	if _, err := meet.PostAs(storageRoomID, "bob", "all", "reply through meet"); err != nil {
+		t.Fatal(err)
+	}
+	const unrostered = "visitor@outpost-b"
+	publish("owned-reply", unrostered)
+	publish("external-reply", "visitor@outpost-external")
+	useHost(a, "outpost-a", "alice")
+	n, err := meet.DeliverSharedStorage(context.Background())
+	if n != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
+		t.Fatalf("meeting intake = %d, %v", n, err)
+	}
+	rooms, err := meet.Rooms()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, room := range rooms {
+		if room.ID == storageRoomID {
+			found = true
+			if !slices.Contains(room.Members, unrostered) || slices.Contains(room.Members, "visitor@outpost-external") {
+				t.Fatalf("meeting attendees = %v", room.Members)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("shared meeting is missing from the local rooms")
+	}
+	if n, _ := meet.DeliverSharedStorage(context.Background()); n != 0 {
+		t.Fatalf("meeting retry filed %d duplicates", n)
+	}
+	if peerCalls != 1 {
+		t.Fatalf("expected one peer lookup for the paired account, got %d", peerCalls)
+	}
+}
+
+func TestContactChatRemainsBetweenProfiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	store := storageFixture(t)
+	t.Setenv(social.StorageTestOverride, "1")
+	t.Setenv("BASHY_CLOUDBOX_URL", "https://hub.example.invalid")
+	t.Setenv("BASHY_API_KEY", "")
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "hub.example.invalid" || req.URL.Path != "/api/v1/profile" || req.Method != http.MethodGet {
+			return nil, fmt.Errorf("unexpected fake profile request: %s %s", req.Method, req.URL)
+		}
+		var data string
+		switch req.Header.Get("Authorization") {
+		case "Bearer fixture-first":
+			data = fmt.Sprintf(`{"id":"p-first","visibility":"members","cards":{"team":{"links":[%q]}}}`, store+"#bashy-circle-storage=team")
+		case "Bearer fixture-second":
+			data = `{"id":"p-second","visibility":"members","cards":{}}`
+		default:
+			return nil, fmt.Errorf("unexpected fake profile credential")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: make(http.Header)}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previousTransport })
+
+	useHost := func(home, profile, peer string, circleOwner bool) {
+		t.Helper()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		storageHostFixture(t, home, "fixture-"+profile, profile)
+		t.Setenv("BASHY_FLEET_TOKEN", "fixture-"+profile)
+		cache, _, _, err := book.Connection("", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.Update(func(b *book.Book) error {
+			b.Members = map[string]string{peer: peer + "@example.invalid"}
+			b.Cards[peer] = social.View{ID: peer}
+			if circleOwner {
+				b.CircleOwners = map[string]bool{peer: true}
+				b.Cards[peer] = social.View{ID: peer, Card: social.Card{Links: []string{store + "#bashy-circle-storage=team"}}}
+			} else {
+				b.Circles = map[string]string{peer: "team"}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(peer, body string) {
+		t.Helper()
+		cmd := NewOutpostChatCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs([]string{"send", peer, body})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := t.TempDir(), t.TempDir()
+	useHost(a, "first", "p-second", false)
+	send("p-second", "two-profile message")
+	useHost(b, "second", "p-first", true)
+	if added, err := meet.DeliverSharedStorage(context.Background()); err != nil || added != 1 {
+		t.Fatalf("contact intake = %d, %v", added, err)
+	}
+	rooms, err := meet.ContactChats("p-first", true)
+	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 1 || rooms[0].Events[0].Text != "two-profile message" {
+		t.Fatalf("contact rooms = %+v, %v", rooms, err)
+	}
+	send("p-first", "two-profile reply")
+	useHost(a, "first", "p-second", false)
+	if added, err := meet.DeliverSharedStorage(context.Background()); err != nil || added != 1 {
+		t.Fatalf("contact reply intake = %d, %v", added, err)
+	}
+	rooms, err = meet.ContactChats("p-second", true)
+	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 || rooms[0].Events[1].Text != "two-profile reply" {
+		t.Fatalf("contact reply rooms = %+v, %v", rooms, err)
+	}
+}
