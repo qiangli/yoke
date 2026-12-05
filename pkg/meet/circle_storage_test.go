@@ -97,39 +97,33 @@ func TestPrivateProfileCannotOpenOrPollMemberStores(t *testing.T) {
 	profile.Visibility = social.VisibilityPrivate
 	hub.SeedProfile(email, profile)
 
+	cmd := meet.NewMeetCmd()
+	cmd.SetArgs([]string{"open", "--board", "--shared", "--circle", "team", "--topic", "fixture", "--dry-run"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "private") {
+		t.Errorf("meet open --circle team: %v", err)
+	}
+	if stores := contacts.CircleStorageAddresses(); len(stores) != 0 {
+		t.Errorf("discovered member stores on private profile: %v", stores)
+	}
+	// Configure a missing Git binary so any attempt to poll the owned store fails immediately.
+	t.Setenv("PATH", t.TempDir())
+	if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err != nil {
+		t.Errorf("private profile polled its own member store: %d, %v", n, err)
+	}
+	peer := book.Recipient{ID: "p-visitor"}
 	cache, _, _, err := book.Connection("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cache.Update(func(b *book.Book) error {
-		b.Members = map[string]string{"p-visitor": "visitor@example.invalid"}
-		b.Circles = map[string]string{"p-visitor": "team"}
-		b.CircleOwners = map[string]bool{"p-visitor": true}
-		b.Cards["p-visitor"] = social.View{ID: "p-visitor", Card: social.Card{
-			Links: []string{"https://store.example.invalid/visitor.git#bashy-circle-storage=team"},
-		}}
+		b.Members = map[string]string{peer.ID: "visitor@example.invalid"}
+		b.Circles = map[string]string{peer.ID: "team"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, circle := range []string{"team", "p-visitor/team"} {
-		cmd := meet.NewMeetCmd()
-		cmd.SetArgs([]string{"open", "--board", "--shared", "--circle", circle, "--topic", "fixture", "--dry-run"})
-		cmd.SetOut(&bytes.Buffer{})
-		cmd.SetErr(&bytes.Buffer{})
-		if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "private") {
-			t.Errorf("meet open --circle %s: %v", circle, err)
-		}
-	}
-	if stores := contacts.CircleStorageAddresses(); len(stores) != 0 {
-		t.Errorf("discovered member stores on private profile: %v", stores)
-	}
-	// Configure a missing Git binary so any attempt to poll either store fails immediately.
-	t.Setenv("PATH", t.TempDir())
-	if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err != nil {
-		t.Errorf("private profile polled member stores: %d, %v", n, err)
-	}
-	peer := book.Recipient{ID: "p-visitor"}
 	if _, err := meet.SendContactChat(t.Context(), peer, "contact chat"); err == nil || !strings.Contains(err.Error(), "private") {
 		t.Errorf("contact chat on private profile: %v", err)
 	}

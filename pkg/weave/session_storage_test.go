@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +17,12 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 const storageRoomID = "shared-room-fixture"
@@ -197,6 +202,125 @@ func TestSharedStorageInboxDelivery(t *testing.T) {
 	after, err := os.ReadFile(cursors[0])
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("refused files advanced the cursor: %s, %v", after, err)
+	}
+}
+
+func TestSharedStorageIntakeWithUnavailableProfile(t *testing.T) {
+	ownerStore, incomingStore := storageFixture(t), storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers, Cards: map[string]social.Card{
+		"owner": {Links: []string{ownerStore + "#bashy-circle-storage=owner"}},
+	}}
+	var profileErr error
+	configureCircleIntake(t, incomingStore, profile, &profileErr)
+	ownerRoom, err := meet.Create(meet.CreateOptions{Topic: "Owner board", Circle: "owner", Board: true,
+		Human: "bob", Participants: []string{"alice@host-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putCircleIntakePost(t, ownerStore, ownerRoom.ID, "owner post")
+	putCircleIntakePost(t, incomingStore, storageRoomID, "contact's circle post")
+
+	profileErr = errors.New("fixture profile read failed")
+	if got := contacts.CircleStorageAddresses(); !slices.Equal(got, []string{incomingStore}) {
+		t.Fatalf("circle stores during profile outage = %v", got)
+	}
+	if n, err := meet.DeliverSharedStorage(t.Context()); n != 1 || !errors.Is(err, profileErr) ||
+		!strings.Contains(err.Error(), "could not read the paired profile") {
+		t.Fatalf("intake during profile outage = %d, %v", n, err)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+	directed, other, _, _, err := meet.UnreadRecords(ownerRoom.ID, "bob", 0)
+	if err != nil || len(directed)+len(other) != 0 {
+		t.Fatalf("owner post was filed during profile outage: %v / %v (%v)", directed, other, err)
+	}
+	profileErr = nil
+	if n, err := meet.DeliverSharedStorage(t.Context()); n != 1 || err != nil {
+		t.Fatalf("retry after profile recovery = %d, %v", n, err)
+	}
+	assertCircleIntakePost(t, ownerRoom.ID, "owner post")
+}
+
+func TestPrivateProfileReceivesIncomingCircleStorage(t *testing.T) {
+	store := storageFixture(t)
+	configureCircleIntake(t, store, social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate}, nil)
+	putCircleIntakePost(t, store, storageRoomID, "contact's circle post")
+	if n, err := meet.DeliverSharedStorage(t.Context()); n != 1 || err != nil {
+		t.Fatalf("incoming circle intake on a private profile = %d, %v", n, err)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+	if address, err := contacts.CircleStorage(t.Context(), "p-contact/team"); address != store || err != nil {
+		t.Fatalf("incoming circle resolution on a private profile = %q, %v", address, err)
+	}
+}
+
+func configureCircleIntake(t *testing.T, incomingStore string, profile social.Profile, profileErr *error) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv(social.StorageTestOverride, "1")
+	storageHostFixture(t, home, "host-b", "bob")
+	const portal = "https://circle-intake.test"
+	const pairing = `{"cloudbox":{"host":"host-b","portal_url":"` + portal + `","token":"fixture-owner"}}`
+	if err := os.WriteFile(filepath.Join(home, "config", "outpost", "agent.json"), []byte(pairing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		var data []byte
+		switch req.URL.String() {
+		case portal + "/api/v1/profile":
+			if profileErr != nil && *profileErr != nil {
+				return nil, *profileErr
+			}
+			var err error
+			data, err = json.Marshal(profile)
+			if err != nil {
+				return nil, err
+			}
+		case portal + "/api/v1/peers":
+			data = []byte(`{"peers":[{"host":"host-a","owned":true}]}`)
+		default:
+			return nil, fmt.Errorf("unexpected hub request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data)), Header: make(http.Header)}, nil
+	})
+	cache, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Update(func(b *book.Book) error {
+		const contact = "p-contact"
+		b.Members = map[string]string{contact: "contact@example.invalid"}
+		b.CircleOwners = map[string]bool{contact: true}
+		b.Cards[contact] = social.View{ID: contact, Card: social.Card{
+			Links: []string{incomingStore + "#bashy-circle-storage=team"},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func putCircleIntakePost(t *testing.T, store, room, body string) {
+	t.Helper()
+	ev := meet.SharedEvent{ID: bus.NewPostID(), RoomID: room, From: "alice@host-a",
+		To: meet.AllSeats, Roster: []string{"alice@host-a", "bob@host-b"}, Body: body}
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+room+"/msg/"+ev.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertCircleIntakePost(t *testing.T, room, body string) {
+	t.Helper()
+	directed, other, _, _, err := meet.UnreadRecords(room, "bob", 0)
+	if err != nil || len(directed) != 1 || len(other) != 0 || directed[0].Event.Text != body {
+		t.Fatalf("inbox for %s = %v / %v (%v)", room, directed, other, err)
 	}
 }
 

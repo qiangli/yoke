@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // Shared rooms — one room on many hosts (Sprint 217, story 8).
@@ -251,6 +252,9 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
 		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage, ContactChat: ev.contact,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
+	}
+	if ev.ownsStorage {
+		st.OwnedStorageCircle = social.OutpostStorageCircle
 	}
 	if strings.TrimSpace(st.Topic) == "" {
 		st.Topic = "shared room " + ev.RoomID

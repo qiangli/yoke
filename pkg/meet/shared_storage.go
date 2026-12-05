@@ -20,9 +20,9 @@ import (
 	"github.com/qiangli/yoke/pkg/social"
 )
 
-// SharedStorageAddresses supplies configured circle addresses before this host
+// SharedStorageAddresses supplies incoming circle addresses before this host
 // has a mirror room. Tests can supply an isolated store list.
-var SharedStorageAddresses = contacts.CircleStorageAddresses
+var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
 
 func (sf *sessionFlags) checkSharedOptions() error {
 	if sf.shared && !sf.board || sf.circle != "" && !sf.shared {
@@ -38,6 +38,9 @@ func (sf *sessionFlags) configureShared(ctx context.Context, st *State) error {
 			return err
 		}
 		st.Shared, st.Storage = true, address
+		if !strings.Contains(sf.circle, "/") {
+			st.OwnedStorageCircle = sf.circle
+		}
 		return nil
 	}
 	if !sf.shared {
@@ -129,9 +132,17 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("meet-storage-config: %w; check the room store with bashy meet list", err)
 	}
 	stores := map[string]struct{}{}
+	ownerStores := map[string]bool{}
+	memberStores := map[string]bool{}
 	for _, st := range rooms {
 		if st.Shared && st.Storage != "" && st.ContactChat == nil {
 			stores[st.Storage] = struct{}{}
+			switch {
+			case st.OwnedStorageCircle == social.OutpostStorageCircle || strings.HasPrefix(st.ID, outpostChatPrefix):
+				ownerStores[st.Storage] = true
+			case st.OwnedStorageCircle != "":
+				memberStores[st.Storage] = true
+			}
 		}
 	}
 	if SharedStorageAddresses != nil {
@@ -141,19 +152,20 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 		}
 	}
-	if len(stores) == 0 {
-		return 0, nil
-	}
-	profile, err := social.CircleStorageProfile(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, err)
+	profileCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	profile, profileErr := social.CircleStorageProfile(profileCtx)
+	cancel()
+	if profileErr != nil {
+		profileErr = fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, profileErr)
 	}
 	ownerAddress, _ := social.OwnCircleStorage(profile, social.OutpostStorageCircle)
-	if profile.Visibility == social.VisibilityPrivate {
-		// Existing mirrors may still reference a store from before the profile became private.
-		for store := range stores {
-			if store != ownerAddress {
-				delete(stores, store)
+	for circle, card := range profile.Cards {
+		if address, err := social.OwnCircleStorage(profile, circle); err == nil {
+			stores[address] = struct{}{}
+		} else if profile.Visibility == social.VisibilityPrivate && circle != social.OutpostStorageCircle {
+			// Older mirrors may have only an address for an owned member circle.
+			if name, address, err := social.CircleStorageLink(card); err == nil && name == circle {
+				memberStores[address] = true
 			}
 		}
 	}
@@ -167,6 +179,17 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	}
 	slices.Sort(addresses)
 	for _, store := range addresses {
+		if ownerStores[store] && store != ownerAddress {
+			err := profileErr
+			if err == nil {
+				err = social.NoCircleStorage(social.OutpostStorageCircle)
+			}
+			failures = append(failures, fmt.Errorf("meet-storage-intake: owner store %q: %w", store, err))
+			continue
+		}
+		if profile.Visibility == social.VisibilityPrivate && memberStores[store] && store != ownerAddress {
+			continue
+		}
 		err := feed.VisitNewGitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
 			parts := strings.Split(path, "/")
 			if len(parts) < 3 || parts[2] != "msg" {
@@ -183,6 +206,9 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			ev.storage = store
 			ev.Session = ""
 			ev.ownsStorage = ownerAddress == store
+			if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
+				return fmt.Errorf("meet-storage-intake: %s: %w", path, profileErr)
+			}
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
 				membership, err := loadMembership()
 				if err != nil {

@@ -310,6 +310,9 @@ type State struct {
 	Session     string       `json:"session,omitempty"`
 	Storage     string       `json:"storage,omitempty"` // Git repository for a storage-backed board
 	ContactChat *contactChat `json:"contact_chat,omitempty"`
+	// OwnedStorageCircle records the local room's source for intake when the
+	// profile cannot identify the store. It does not authorize owner-store posts.
+	OwnedStorageCircle string `json:"owned_storage_circle,omitempty"`
 
 	// Board marks a room where participants read and post on their OWN turns:
 	// no chair runs the floor and no secretary is spawned. It is a room TYPE, not
