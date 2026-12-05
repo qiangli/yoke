@@ -122,6 +122,9 @@ func Append(r Record) error {
 	if err != nil {
 		return err
 	}
+	if err := CheckTestWritePath(path); err != nil {
+		return err
+	}
 	if r.ID == "" {
 		r.ID = NewID()
 	}
