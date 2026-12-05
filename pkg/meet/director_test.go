@@ -5,15 +5,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/ask"
 )
 
 func directorTestRoom(t *testing.T, speaker, text string) *State {
 	t.Helper()
-	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	root := t.TempDir()
+	t.Setenv("BASHY_MEET_DIR", filepath.Join(root, "meet"))
+	t.Setenv("BASHY_HOME", filepath.Join(root, "home"))
+	t.Setenv("BASHY_ASK_DIR", filepath.Join(root, "ask"))
+	t.Setenv("BASHY_ROOM_DIR", filepath.Join(root, "room"))
+	t.Setenv("BASHY_STEWARD_DIR", filepath.Join(root, "steward"))
+	t.Setenv("BASHY_SPRINT", "")
+	t.Setenv("WEAVE_STORY", "")
 	c := &contactChat{Self: "local-profile", Peer: "peer-profile", Circle: "local-profile/work"}
 	st := &State{
 		ID: "chat-director-test", Topic: "Chat with peer-profile", Board: true, Shared: true,
@@ -32,14 +45,50 @@ func directorTestRoom(t *testing.T, speaker, text string) *State {
 	return st
 }
 
+func directorTestDelegation(t *testing.T) {
+	t.Helper()
+	d := ask.Delegation{SchemaVersion: ask.ApproveSchemaVersion, Human: "olivia", To: "genie",
+		Kinds: []string{ask.NeedInfo, ask.NeedDecision}, Created: time.Now()}
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(os.Getenv("BASHY_ASK_DIR"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("BASHY_ASK_DIR"), "delegation.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_AGENT", "genie")
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/genie@olivia")
+}
+
+func raiseDirectorNeed(t *testing.T, spec ask.NeedSpec) ask.Request {
+	t.Helper()
+	oldAgent, oldPrincipal := os.Getenv("BASHY_AGENT"), os.Getenv("BASHY_PRINCIPAL")
+	if err := os.Setenv("BASHY_AGENT", "stub-harness"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Setenv("BASHY_PRINCIPAL", "dhnt:agent/stub-harness@olivia"); err != nil {
+		t.Fatal(err)
+	}
+	request, err := ask.RaiseNeed(spec)
+	_ = os.Setenv("BASHY_AGENT", oldAgent)
+	_ = os.Setenv("BASHY_PRINCIPAL", oldPrincipal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return request
+}
+
 func TestDirectorDispatchesMemberMessageVerbatim(t *testing.T) {
 	directorTestRoom(t, "peer-profile@contact", "inspect the failing build exactly as sent")
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	var harness, task string
-	directorRunHarness = func(_ context.Context, gotHarness, gotTask string) error {
+	directorRunHarness = func(_ context.Context, gotHarness, gotTask string) (directorHarnessTurn, error) {
 		harness, task = gotHarness, gotTask
-		return nil
+		return directorHarnessTurn{}, nil
 	}
 
 	results, err := DirectorInboxPass(t.Context(), "steward-holder")
@@ -67,9 +116,9 @@ func TestDirectorIgnoresAndReportsNonMember(t *testing.T) {
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	called := false
-	directorRunHarness = func(context.Context, string, string) error {
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
 		called = true
-		return nil
+		return directorHarnessTurn{}, nil
 	}
 
 	results, err := DirectorInboxPass(t.Context(), "steward-holder")
@@ -158,7 +207,10 @@ func TestDirectorStartCapPerRoomAndReset(t *testing.T) {
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	starts := 0
-	directorRunHarness = func(context.Context, string, string) error { starts++; return nil }
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		starts++
+		return directorHarnessTurn{}, nil
+	}
 
 	results, err := DirectorInboxPass(t.Context(), "steward-holder")
 	if err == nil || !strings.Contains(err.Error(), "[start-cap-reached]") || starts != 1 {
@@ -196,10 +248,10 @@ func TestDirectorHarnessTimeoutStopsTurnReleasesLeaseAndDoesNotRestart(t *testin
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	starts := 0
-	directorRunHarness = func(ctx context.Context, _, _ string) error {
+	directorRunHarness = func(ctx context.Context, _, _ string) (directorHarnessTurn, error) {
 		starts++
 		<-ctx.Done()
-		return ctx.Err()
+		return directorHarnessTurn{}, ctx.Err()
 	}
 
 	results, err := DirectorInboxPass(t.Context(), "steward-holder")
@@ -222,7 +274,10 @@ func TestDirectorRecordRepairsCursorWithoutSecondStart(t *testing.T) {
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	starts := 0
-	directorRunHarness = func(context.Context, string, string) error { starts++; return nil }
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		starts++
+		return directorHarnessTurn{}, nil
+	}
 	if _, err := DirectorInboxPass(t.Context(), "steward-holder"); err != nil {
 		t.Fatal(err)
 	}
@@ -250,12 +305,146 @@ func TestDirectorTimeoutRecognizesDeadlineEvenWhenHarnessMasksError(t *testing.T
 	_, _ = writeDirectorConfig(cfg)
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
-	directorRunHarness = func(ctx context.Context, _, _ string) error {
+	directorRunHarness = func(ctx context.Context, _, _ string) (directorHarnessTurn, error) {
 		<-ctx.Done()
-		return errors.New("process killed")
+		return directorHarnessTurn{}, errors.New("process killed")
 	}
 	_, err := DirectorInboxPass(t.Context(), "steward-holder")
 	if err == nil || !strings.Contains(err.Error(), "[harness-timeout]") {
 		t.Fatalf("masked timeout = %v", err)
+	}
+}
+
+func TestDirectorAnswersDelegatedHarnessRequestAndResumes(t *testing.T) {
+	directorTestRoom(t, "peer-profile@contact", "do work until blocked")
+	directorTestDelegation(t)
+	oldHarness, oldModel, oldResume := directorRunHarness, directorRunModel, directorResumeHarness
+	t.Cleanup(func() {
+		directorRunHarness, directorRunModel, directorResumeHarness = oldHarness, oldModel, oldResume
+	})
+	var request ask.Request
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		request = raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Which fixture should I use?"})
+		return directorHarnessTurn{Transcript: "work log\nWhich fixture should I use?"}, nil
+	}
+	modelCalls := 0
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelCalls++
+		var body struct {
+			Model  string `json:"model"`
+			Prompt string `json:"prompt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != "local-director-model" ||
+			!strings.Contains(body.Prompt, request.Approval.Need.Title) {
+			http.Error(w, "bad controlled-model request", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"answer": "Use fixture A."})
+	}))
+	t.Cleanup(model.Close)
+	directorRunModel = func(ctx context.Context, modelName, prompt string) (string, error) {
+		body, _ := json.Marshal(map[string]string{"model": modelName, "prompt": prompt})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, model.URL+"/v1/chat/completions", bytes.NewReader(body))
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("controlled model HTTP %d", response.StatusCode)
+		}
+		var reply map[string]string
+		if err := json.NewDecoder(response.Body).Decode(&reply); err != nil {
+			return "", err
+		}
+		return reply["answer"], nil
+	}
+	resumed := false
+	directorResumeHarness = func(_ context.Context, harness string, turn directorHarnessTurn, answer string) error {
+		resumed = harness == "codex" && strings.Contains(turn.Transcript, "work log") && answer == "Use fixture A."
+		return nil
+	}
+	if _, err := DirectorInboxPass(t.Context(), "genie"); err != nil {
+		t.Fatal(err)
+	}
+	decision, ok := ask.LoadDecision(request.ID)
+	if !ok || decision.Reason != "Use fixture A." || modelCalls != 1 || !resumed {
+		t.Fatalf("decision=%+v ok=%v model_calls=%d resumed=%v", decision, ok, modelCalls, resumed)
+	}
+	cfg, err := loadDirectorConfig()
+	if err != nil || cfg.ModelCalls != 1 {
+		t.Fatalf("director config = %+v, %v", cfg, err)
+	}
+}
+
+func TestDirectorForwardsRiskTaggedRequestWithoutModelCall(t *testing.T) {
+	directorTestRoom(t, "peer-profile@contact", "do risky work")
+	directorTestDelegation(t)
+	oldHarness, oldModel, oldResume := directorRunHarness, directorRunModel, directorResumeHarness
+	t.Cleanup(func() {
+		directorRunHarness, directorRunModel, directorResumeHarness = oldHarness, oldModel, oldResume
+	})
+	var request ask.Request
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		request = raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Accept this tagged choice?", Risk: []string{"review"}})
+		return directorHarnessTurn{Transcript: "blocked"}, nil
+	}
+	modelCalls := 0
+	directorRunModel = func(context.Context, string, string) (string, error) {
+		modelCalls++
+		return "must not run", nil
+	}
+	directorResumeHarness = func(context.Context, string, directorHarnessTurn, string) error {
+		t.Fatal("forwarded request resumed the harness")
+		return nil
+	}
+	if _, err := DirectorInboxPass(t.Context(), "genie"); err != nil {
+		t.Fatal(err)
+	}
+	if _, decided := ask.LoadDecision(request.ID); decided || modelCalls != 0 || request.Approval.Need.CurrentLink == "steward" {
+		t.Fatalf("forward changed request: need=%+v decided=%v model_calls=%d", request.Approval.Need, decided, modelCalls)
+	}
+	cfg, _ := loadDirectorConfig()
+	if cfg.ModelCalls != 0 {
+		t.Fatalf("forward incremented model_calls to %d", cfg.ModelCalls)
+	}
+}
+
+func TestDirectorRefusesNonStewardBeforeModelCall(t *testing.T) {
+	directorTestRoom(t, "peer-profile@contact", "do work")
+	directorTestDelegation(t)
+	oldHarness, oldModel := directorRunHarness, directorRunModel
+	t.Cleanup(func() { directorRunHarness, directorRunModel = oldHarness, oldModel })
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		_ = raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Who may answer?"})
+		t.Setenv("BASHY_AGENT", "not-the-steward")
+		t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/not-the-steward@olivia")
+		return directorHarnessTurn{}, nil
+	}
+	modelCalls := 0
+	directorRunModel = func(context.Context, string, string) (string, error) {
+		modelCalls++
+		return "", nil
+	}
+	_, err := DirectorInboxPass(t.Context(), "genie")
+	if err == nil || !strings.Contains(err.Error(), "[not-steward]") ||
+		!strings.Contains(err.Error(), directorDefaultDelegationCommand) || modelCalls != 0 {
+		t.Fatalf("non-steward refusal = %v, model_calls=%d", err, modelCalls)
+	}
+}
+
+func TestDirectorHelpStatesNarrowDefaultDelegation(t *testing.T) {
+	cmd := NewDirectorCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"information requests", "Any risk tag", directorDefaultDelegationCommand} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("director help lacks %q:\n%s", want, out.String())
+		}
 	}
 }

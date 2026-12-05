@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/spf13/cobra"
 )
@@ -81,6 +83,8 @@ const (
 	directorDefaultPeriod  = time.Hour
 	directorDefaultTimeout = 30 * time.Minute
 )
+
+const directorDefaultDelegationCommand = "bashy approve delegate --to genie --kind info --kind decision"
 
 var directorNow = time.Now
 
@@ -208,7 +212,13 @@ func NewDirectorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "director",
 		Short: "show or set this seat's harness and director model",
-		Args:  cobra.NoArgs,
+		Long: `The seat director uses genie on the configured model and holds the steward link.
+Its narrow default delegation covers information requests and untagged plain
+decisions only. Any risk tag, credentials, money, release, deletion, and
+person-only tags pass upward unchanged. Configure that default with:
+
+  ` + directorDefaultDelegationCommand,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadDirectorConfig()
 			missing := errors.Is(err, os.ErrNotExist)
@@ -266,6 +276,7 @@ func NewDirectorCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "guards: start_cap=%d/%s harness_timeout=%s\n", cfg.StartCap, cfg.StartPeriod, cfg.HarnessTimeout)
 			fmt.Fprintf(cmd.OutOrStdout(), "tools: %s\n", joinDirectorTools(cfg.Tools))
 			fmt.Fprintf(cmd.OutOrStdout(), "resume: %s\n", directorResume(cfg.Harness))
+			fmt.Fprintf(cmd.OutOrStdout(), "delegation: %s\n", directorDefaultDelegationCommand)
 			return nil
 		},
 	}
@@ -327,11 +338,62 @@ type DirectorDispatch struct {
 	Err       error
 }
 
-var directorRunHarness = func(ctx context.Context, harness, task string) error {
+type directorHarnessTurn struct {
+	Transcript string
+	SessionID  string
+}
+
+func directorHarnessTool(harness string) string {
+	tool := strings.ToLower(strings.TrimSpace(harness))
+	if i := strings.IndexAny(tool, ":/"); i >= 0 {
+		tool = tool[:i]
+	}
+	return tool
+}
+
+var directorRunHarness = func(ctx context.Context, harness, task string) (directorHarnessTurn, error) {
 	readOnly, allowUnsafe := turnAuthority()
-	_, err := chat.Invoke(ctx, chat.Options{
+	opt := chat.Options{
 		Agent: harness, Instruction: task, ReadOnly: readOnly, AllowUnsafe: allowUnsafe,
+	}
+	turn := directorHarnessTurn{}
+	// Give Claude a known durable session id so an answered request can use the
+	// vendor's real headless --resume path. Muse and Codex declare no headless
+	// resume and therefore stay on the ordinary one-shot launch.
+	if directorHarnessTool(harness) == "claude" && !readOnly {
+		turn.SessionID = uuid.NewString()
+		opt.ExecArgv = []string{"--session-id", turn.SessionID, "--dangerously-skip-permissions", "-p", task}
+	}
+	result, err := chat.Invoke(ctx, opt, nil)
+	turn.Transcript = result.Output
+	return turn, err
+}
+
+var directorRunModel = func(ctx context.Context, model, prompt string) (string, error) {
+	result, err := chat.Invoke(ctx, chat.Options{
+		Agent: "genie:" + strings.TrimSpace(model), Instruction: prompt, ReadOnly: true,
 	}, nil)
+	if err != nil {
+		return "", err
+	}
+	answer := strings.TrimSpace(result.Output)
+	if answer == "" {
+		return "", errors.New("genie returned an empty answer")
+	}
+	return answer, nil
+}
+
+var directorResumeHarness = func(ctx context.Context, harness string, turn directorHarnessTurn, answer string) error {
+	prompt := "Prior harness transcript:\n" + turn.Transcript + "\n\nDirector answer:\n" + answer + "\n\nContinue the blocked work."
+	readOnly, allowUnsafe := turnAuthority()
+	opt := chat.Options{Agent: harness, Instruction: prompt, ReadOnly: readOnly, AllowUnsafe: allowUnsafe}
+	if directorHarnessTool(harness) == "claude" {
+		if turn.SessionID == "" {
+			return errors.New("director: [resume-session-missing] Claude's session id was not recorded; start the turn through `bashy director` so it can resume with `claude --resume SESSION`")
+		}
+		opt.ExecArgv = []string{"--resume", turn.SessionID, "--dangerously-skip-permissions", "-p", answer}
+	}
+	_, err := chat.Invoke(ctx, opt, nil)
 	return err
 }
 
@@ -348,6 +410,79 @@ type directorRecord struct {
 	Outcome       string       `json:"outcome"`
 	Cause         string       `json:"cause,omitempty"`
 	TaskSHA256    string       `json:"task_sha256"`
+}
+
+func pendingDirectorRequests() (map[string]ask.Request, error) {
+	pending, err := ask.PendingNeeds()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]ask.Request, len(pending))
+	for _, request := range pending {
+		out[request.ID] = request
+	}
+	return out, nil
+}
+
+func incrementDirectorModelCalls() (DirectorConfig, error) {
+	cfg, err := loadDirectorConfig()
+	if err != nil {
+		return DirectorConfig{}, err
+	}
+	cfg.ModelCalls++
+	return writeDirectorConfig(cfg)
+}
+
+func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn directorHarnessTurn, before map[string]ask.Request, room, from string) (DirectorConfig, error) {
+	pending, err := ask.PendingNeeds()
+	if err != nil {
+		return cfg, err
+	}
+	for _, request := range pending {
+		if _, existed := before[request.ID]; existed || request.Approval == nil || request.Approval.Need == nil {
+			continue
+		}
+		need := request.Approval.Need
+		if need.CurrentLink != "steward" {
+			if err := requireDirectorTool(DirectorForward); err != nil {
+				return cfg, err
+			}
+			result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorForward, Cause: "forwarded-request"}
+			if err := recordDirectorAction(cfg, result, need.Title); err != nil {
+				return cfg, err
+			}
+			continue
+		}
+		if err := requireDirectorTool(DirectorAnswerRequest); err != nil {
+			return cfg, err
+		}
+		if err := ask.CanDecideNeed(request); err != nil {
+			return cfg, fmt.Errorf("director: [not-steward] the caller does not hold the steward link: %w; seat the configured director or run `%s`", err, directorDefaultDelegationCommand)
+		}
+		prompt := "Answer this chain request only. Do not call tools.\n\nRequest: " + need.Title
+		if turn.Transcript != "" {
+			prompt += "\n\nHarness transcript:\n" + turn.Transcript
+		}
+		cfg, err = incrementDirectorModelCalls()
+		if err != nil {
+			return cfg, err
+		}
+		answer, modelErr := directorRunModel(ctx, cfg.Model, prompt)
+		if modelErr != nil {
+			return cfg, fmt.Errorf("director: [model-call-failed] genie on model %q could not answer: %w; verify it with `bashy genie -m %s 'reply OK'`", cfg.Model, modelErr, cfg.Model)
+		}
+		if _, err := ask.Decide(request.ID, ask.Decision{Verdict: ask.VerdictAllow, Reason: answer}, ask.DecideOpts{}); err != nil {
+			return cfg, fmt.Errorf("director: [answer-record-failed] request %s was not answered: %w; inspect it with `bashy approve show %s`", request.ID, err, request.ID)
+		}
+		if err := directorResumeHarness(ctx, cfg.Harness, turn, answer); err != nil {
+			return cfg, fmt.Errorf("director: [harness-resume-failed] request %s was answered but harness %q did not continue: %w; start a fresh turn with the prior transcript and `bashy approve show %s`", request.ID, cfg.Harness, err, request.ID)
+		}
+		result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorAnswerRequest, Cause: "answered-request"}
+		if err := recordDirectorAction(cfg, result, need.Title); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
 }
 
 func recordDirectorAction(cfg DirectorConfig, result DirectorDispatch, task string) error {
@@ -539,7 +674,12 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 		// only the closed operation selected above.
 		timeout, _ := time.ParseDuration(cfg.HarnessTimeout)
 		turnCtx, cancel := context.WithTimeout(ctx, timeout)
-		runErr := directorRunHarness(turnCtx, cfg.Harness, event.Text)
+		before, pendingErr := pendingDirectorRequests()
+		if pendingErr != nil {
+			cancel()
+			return append(out, result), pendingErr
+		}
+		turn, runErr := directorRunHarness(turnCtx, cfg.Harness, event.Text)
 		timedOut := errors.Is(turnCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if timedOut {
@@ -559,6 +699,13 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 			_ = recordDirectorAction(cfg, result, event.Text)
 			out = append(out, result)
 			return out, result.Err
+		}
+		cfg, err = answerDirectorRequests(ctx, cfg, turn, before, st.ID, event.Speaker)
+		if err != nil {
+			result.Err = err
+			_ = recordDirectorAction(cfg, result, event.Text)
+			out = append(out, result)
+			return out, err
 		}
 		if err := recordDirectorAction(cfg, result, event.Text); err != nil {
 			result.Err = err

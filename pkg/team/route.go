@@ -195,9 +195,10 @@ func (entry Link) covers(scope RequestScope, now time.Time) bool {
 		(len(d.Sprints) > 0 && !slices.Contains(d.Sprints, scope.Sprint)) {
 		return false
 	}
-	// The existing delegation covers ordinary tags automatically. Reserved
-	// tags never reach the steward, regardless of this scope.
-	return entry.Label == "steward" || allows(d.AllowRisk, scope.Risk)
+	// A delegation covers no risk tag implicitly. Reserved person-only tags are
+	// already moved to the final part of the chain; every other tag likewise
+	// skips the steward unless the person explicitly allowed it.
+	return allows(d.AllowRisk, scope.Risk)
 }
 
 func conductorRoleScope(sprint string) string {

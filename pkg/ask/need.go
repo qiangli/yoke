@@ -338,6 +338,17 @@ func PendingNeeds() ([]Request, error) {
 // ErrNotYours refuses a decision by someone outside the request's authority.
 var ErrNotYours = errors.New("approve: the caller cannot answer this request")
 
+// CanDecideNeed checks whether the current caller may answer r without
+// recording a decision. Directors use it before spending a model call: an
+// unseated process or an agent below the request is refused by the same K2 rule
+// as Decide, rather than asking a model and failing only afterwards.
+func CanDecideNeed(r Request) error {
+	if !r.IsNeed() {
+		return errors.New("approve: only a typed needs request can be answered by the director")
+	}
+	return checkNeedDecider(r, &Decision{}, DecideOpts{})
+}
+
 // Caller says who decides. Human is set by a front end that authenticated a
 // person (the board); otherwise the process environment decides.
 type Caller struct {
@@ -445,8 +456,10 @@ const delegationFile = "delegation.json"
 func delegationPath() string { return filepath.Join(Dir(), delegationFile) }
 
 // covers reports whether a request falls inside the delegation's scope: its
-// kind and sprint match and every risk tag on it is delegable (not in the
-// default non-delegable set, unless the human allowed that tag).
+// kind and sprint match and every risk tag was explicitly allowed. The
+// director default is deliberately narrow: an untagged information request or
+// plain decision may be answered, while any tagged request climbs unless the
+// person widened it.
 func (d Delegation) covers(n *Need, sprint string) bool {
 	if len(d.Kinds) > 0 && !slices.Contains(d.Kinds, n.Kind) {
 		return false
@@ -455,7 +468,7 @@ func (d Delegation) covers(n *Need, sprint string) bool {
 		return false
 	}
 	for _, risk := range normTags(n.Risk) {
-		if slices.Contains(NonDelegable, risk) && !slices.Contains(d.AllowRisk, risk) {
+		if !slices.Contains(d.AllowRisk, risk) {
 			return false
 		}
 	}
