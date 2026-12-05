@@ -161,7 +161,7 @@ func Send(req SendRequest) (SendResult, error) {
 		// resolver has ruled out a contact. For bare names, try the relay
 		// only if nothing local answered.
 		relayTarget := strings.TrimSpace(strings.TrimPrefix(target, "@"))
-		if relayTarget != "" && (rerr != nil || IsRemoteAddress(relayTarget)) {
+		if _, local := LocalSeatAddress(relayTarget); !local && relayTarget != "" && (rerr != nil || IsRemoteAddress(relayTarget)) {
 			route, ok, err := resolveRemote(relayTarget)
 			if err != nil {
 				return SendResult{}, err

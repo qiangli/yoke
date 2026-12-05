@@ -3,6 +3,11 @@ package weave
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -204,5 +209,65 @@ func TestEnsureRepoSessionJoinsEachSeat(t *testing.T) {
 	}
 	if _, err := EnsureRepoSession(context.Background(), repo); err != nil || len(fake.joins) != first+1 {
 		t.Fatalf("second seat joined twice: %v %d", err, len(fake.joins))
+	}
+}
+
+func TestMBSendPrefersRosterOverBareOwnedOutpost(t *testing.T) {
+	const target = "keyboard"
+	const colleague = target + "@colleague-host"
+	detail, _ := json.Marshal(map[string]string{"participant": colleague})
+	fake := &fakeSessionClient{
+		tasks:        []TaskSummary{{ID: "task-1", TargetRepo: "github.com/qiangli/bashy", Status: "active"}},
+		rosterEvents: []Event{{Kind: "join", Detail: detail}},
+	}
+	repo := sessionTestEnv(t, "git@github.com:qiangli/bashy.git", fake)
+	t.Chdir(repo)
+	t.Setenv("BASHY_MB_DIR", t.TempDir())
+	storageHostFixture(t, t.TempDir(), "sender-host", "sender")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_FLEET_SEEDS", "roster")
+	oldDetect := bus.DetectHarness
+	bus.DetectHarness = nil
+	t.Cleanup(func() { bus.DetectHarness = oldDetect })
+	pairing := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "outpost", "agent.json")
+	if err := os.WriteFile(pairing, []byte(`{"cloudbox":{"host":"sender-host","portal_url":"https://roster-peers.example.invalid","token":"roster-owner"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "roster-peers.example.invalid" || req.URL.Path != "/api/v1/peers" {
+			return nil, fmt.Errorf("unexpected request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"peers":[{"host":"keyboard","owned":true}]}`))}, nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = oldTransport })
+	oldResolve, oldSend := bus.RemoteResolve, bus.RemoteSend
+	bus.RemoteResolve = func(to string) (bus.RemoteRoute, error) {
+		return ResolveRemoteParticipant(t.Context(), repo, to)
+	}
+	bus.RemoteSend = func(msg bus.RemoteMessage) (bus.RemoteReceipt, error) {
+		return SendRemoteMessage(t.Context(), repo, msg)
+	}
+	t.Cleanup(func() { bus.RemoteResolve, bus.RemoteSend = oldResolve, oldSend })
+
+	cmd := bus.NewMessageBoardCmd()
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs([]string{"send", target, "hello colleague"})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var delivered messageDetail
+	for _, req := range fake.appends {
+		if req.Kind == MessageEventKind {
+			if err := json.Unmarshal(req.Detail, &delivered); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if delivered.To != colleague {
+		t.Fatalf("mb send %s addressed %+v, want %s", target, delivered, colleague)
+	}
+	if route, err := ResolveRemoteParticipant(t.Context(), repo, "steward@"+target); err != nil || !route.Owned {
+		t.Fatalf("qualified owned outpost = %+v, %v", route, err)
 	}
 }

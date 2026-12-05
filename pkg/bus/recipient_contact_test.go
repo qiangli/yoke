@@ -2,6 +2,8 @@ package bus
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -124,5 +126,29 @@ func TestResolveRecipientContactBook(t *testing.T) {
 				t.Fatal("definitive refusal fell through to the relay")
 			}
 		})
+	}
+}
+
+func TestContactEmailOnThisOutpostDomain(t *testing.T) {
+	isolate(t)
+	instStore(t)
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	dir := filepath.Join(config, "outpost")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(`{"cloudbox":{"host":"paired.example.invalid"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const email = "alice@paired.example.invalid"
+	recipientBook(t, func(b *book.Book) error {
+		b.Cards["p-alice"] = social.View{ID: "p-alice"}
+		b.Members = map[string]string{"p-alice": email}
+		return nil
+	})
+	rec, err := ResolveRecipient(email, func(name string) (string, bool) { return name, name == "alice" })
+	if err != nil || rec.Kind != TargetContact || rec.Addr != "p-alice" {
+		t.Fatalf("contact whose email looks like a local seat = %+v, %v", rec, err)
 	}
 }

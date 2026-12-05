@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/principal"
 )
@@ -42,11 +43,43 @@ type messageDetail struct {
 	At        string   `json:"at,omitempty"`
 }
 
-// ResolveRemoteParticipant answers bus.RemoteResolve for the checkout at
-// repoRoot: `<name>@<host>` must match a roster signature exactly; a bare
-// name matches when exactly one participant carries it. The sender's own
-// signature is never a match — mail to yourself is local.
+// ResolveRemoteParticipant answers bus.RemoteResolve using the paired
+// account's owned outposts and the checkout's session roster.
 func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus.RemoteRoute, error) {
+	target = strings.TrimSpace(target)
+	if _, local := bus.LocalSeatAddress(target); local || target == "" {
+		return bus.RemoteRoute{}, bus.ErrRemoteUnknown
+	}
+	name, host, qualified := bus.SplitSeatAddress(target)
+	if !qualified {
+		name, host = "steward", target
+	}
+	var route bus.RemoteRoute
+	var err error
+	if !qualified {
+		route, err = resolveSessionParticipant(ctx, repoRoot, target)
+		if !errors.Is(err, bus.ErrRemoteUnknown) {
+			return route, err
+		}
+	}
+	var peersErr error
+	if bus.IsRemoteAddress(name + "@" + host) {
+		var canonical string
+		canonical, peersErr = fleet.OwnedOutpost(host)
+		if canonical != "" {
+			return bus.RemoteRoute{Participant: name + "@" + canonical, Host: canonical, Owned: true}, nil
+		}
+	}
+	if qualified {
+		route, err = resolveSessionParticipant(ctx, repoRoot, target)
+	}
+	if peersErr != nil && errors.Is(err, bus.ErrRemoteUnknown) {
+		return bus.RemoteRoute{}, fmt.Errorf("%w: owned peer lookup failed: %v", err, peersErr)
+	}
+	return route, err
+}
+
+func resolveSessionParticipant(ctx context.Context, repoRoot, target string) (bus.RemoteRoute, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return bus.RemoteRoute{}, bus.ErrRemoteUnknown
@@ -98,6 +131,15 @@ func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus
 func SendRemoteMessage(ctx context.Context, repoRoot string, m bus.RemoteMessage) (bus.RemoteReceipt, error) {
 	if m.ID == "" || m.From == "" || (m.To == "" && m.Room == "") {
 		return bus.RemoteReceipt{}, errors.New("remote message needs id, from, and a recipient (to) or a room")
+	}
+	// Direct mail without a session came from owned-outpost resolution.
+	// Preserve the existing relay roster requirement for mb and notify.
+	if m.Session == "" && m.Room == "" {
+		route, err := resolveSessionParticipant(ctx, repoRoot, m.To)
+		if err != nil {
+			return bus.RemoteReceipt{}, fmt.Errorf("remote: %s has no usable relay route (%w); use bashy chat send -- %s TEXT for an owned outpost", m.To, err, shellQuote(m.To))
+		}
+		m.To, m.Session = route.Participant, route.Session
 	}
 	sc, err := EnsureRepoSession(ctx, repoRoot)
 	if err != nil {
@@ -163,8 +205,8 @@ func RelaySharedRoomPost(ctx context.Context, repoRoot string, st *meet.State, e
 		from = me
 	}
 	to := strings.TrimSpace(ev.To)
-	if to != "" && !bus.IsRemoteAddress(to) && !strings.EqualFold(to, "all") {
-		to = to + "@" + host // a local seat, qualified for the other hosts
+	if !strings.EqualFold(to, "all") {
+		to = meet.QualifySharedSeat(to, host)
 	}
 	if strings.EqualFold(to, "all") {
 		to = ""

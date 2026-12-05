@@ -15,8 +15,10 @@ const (
 	VisibilityPublic  = "public"
 )
 
-// PublicAudience is the cards-map key for the public card.
-const PublicAudience = "public"
+const (
+	PublicAudience = "public"
+	OwnerAudience  = "owner"
+)
 
 // Size caps (no upload; hosted delta stays small).
 const (
@@ -144,6 +146,9 @@ func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool, isMe
 			return PublicAudience, c, true
 		}
 		return "", Card{}, false
+	}
+	if circle == OwnerAudience {
+		circle = ""
 	}
 	switch p.Visibility {
 	case VisibilityPrivate:

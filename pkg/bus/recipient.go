@@ -216,6 +216,12 @@ type RecipientRoster func(name string) (addr string, found bool)
 // addressed to. It never writes. Errors are *RecipientError with choices.
 func ResolveRecipient(target string, rosters ...RecipientRoster) (Recipient, error) {
 	t := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(target), "@"))
+	if name, ok := LocalSeatAddress(t); ok {
+		if rec, err := resolveContact(t); err != nil || rec.Kind != "" {
+			return rec, err
+		}
+		t = name
+	}
 	if t == "" {
 		return Recipient{}, unresolvedTargetError(t)
 	}

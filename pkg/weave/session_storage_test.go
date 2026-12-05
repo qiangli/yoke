@@ -3,9 +3,13 @@ package weave
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +19,12 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 const storageRoomID = "shared-room-fixture"
@@ -200,6 +207,321 @@ func TestSharedStorageInboxDelivery(t *testing.T) {
 	}
 }
 
+func TestSharedStorageIntakeWithUnavailableProfile(t *testing.T) {
+	ownerStore, incomingStore, teamStore := storageFixture(t), storageFixture(t), storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate, Cards: map[string]social.Card{
+		"owner": {Links: []string{ownerStore + "#bashy-circle-storage=owner"}},
+		"team":  {Links: []string{teamStore + "#bashy-circle-storage=team"}},
+	}}
+	var profileErr error
+	configureCircleIntake(t, incomingStore, profile, &profileErr)
+	ownerRoom, err := meet.Create(meet.CreateOptions{Topic: "Owner board", Circle: "owner", Board: true,
+		Human: "bob", Participants: []string{"alice@host-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putCircleIntakePost(t, ownerStore, ownerRoom.ID, "owner post")
+	putCircleIntakePost(t, incomingStore, storageRoomID, "contact's circle post")
+	putCircleIntakePost(t, teamStore, "team-room-fixture", "member circle post")
+
+	profileErr = errors.New("fixture profile read failed")
+	if got := contacts.CircleStorageAddresses(); !slices.Equal(got, []string{incomingStore}) {
+		t.Fatalf("circle stores during profile outage = %v", got)
+	}
+	// The hold never fails the pass: the contact post delivers while the
+	// result names the held owner store with the read error and its fix.
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+		t.Fatalf("intake during profile outage = %+v, %v", intake, err)
+	} else if len(intake.Held) != 1 || !strings.Contains(intake.Held[0], ownerStore) ||
+		!strings.Contains(intake.Held[0], "could not read the paired profile") {
+		t.Fatalf("held owner store during profile outage = %q", intake.Held)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+	directed, other, _, _, err := meet.UnreadRecords(ownerRoom.ID, "bob", 0)
+	if err != nil || len(directed)+len(other) != 0 {
+		t.Fatalf("owner post was filed during profile outage: %v / %v (%v)", directed, other, err)
+	}
+	if _, _, err := meet.Room("team-room-fixture"); err == nil {
+		t.Fatal("member store was polled during profile outage")
+	}
+	profileErr = nil
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil || len(intake.Held) != 0 {
+		t.Fatalf("retry after profile recovery = %+v, %v", intake, err)
+	}
+	assertCircleIntakePost(t, ownerRoom.ID, "owner post")
+	if _, _, err := meet.Room("team-room-fixture"); err == nil {
+		t.Fatal("private profile polled its own member store after recovery")
+	}
+}
+
+// While the own profile cannot be read, an owner store stays fail-closed —
+// neither polled nor written — and the pass still succeeds: other stores
+// deliver while the report names the held owner store with the read error
+// and its fix.
+func TestSharedStorageOutageHoldReachesDeliveryReport(t *testing.T) {
+	ownerStore, incomingStore, teamStore := storageFixture(t), storageFixture(t), storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers, Cards: map[string]social.Card{
+		"owner": {Links: []string{ownerStore + "#bashy-circle-storage=owner"}},
+		"team":  {Links: []string{teamStore + "#bashy-circle-storage=team"}},
+	}}
+	var profileErr error
+	configureCircleIntake(t, incomingStore, profile, &profileErr)
+	ownerRoom, err := meet.Create(meet.CreateOptions{Topic: "Owner board", Circle: "owner", Board: true,
+		Human: "bob", Participants: []string{"alice@host-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putCircleIntakePost(t, ownerStore, ownerRoom.ID, "owner post")
+	putCircleIntakePost(t, incomingStore, storageRoomID, "contact's circle post")
+	putCircleIntakePost(t, teamStore, "team-room-fixture", "member circle post")
+
+	profileErr = errors.New("fixture profile read failed")
+	home := os.Getenv("BASHY_HOME")
+	checkout := sessionTestEnv(t, "", &fakeSessionClient{})
+	t.Setenv("BASHY_HOME", home) // sessionTestEnv clears it for the session-only fixtures
+	rep, err := DeliverRemoteMail(context.Background(), checkout, "bob")
+	if err != nil || rep.Delivered != 1 {
+		t.Fatalf("storage pass during profile outage: %+v, %v", rep, err)
+	}
+	if len(rep.Held) != 1 || !strings.Contains(rep.Held[0], ownerStore) ||
+		!strings.Contains(rep.Held[0], "could not read the paired profile") ||
+		!strings.Contains(rep.Held[0], "bashy profile show") {
+		t.Fatalf("held owner store during profile outage: %q", rep.Held)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+	directed, other, _, _, err := meet.UnreadRecords(ownerRoom.ID, "bob", 0)
+	if err != nil || len(directed)+len(other) != 0 {
+		t.Fatalf("owner post was filed during profile outage: %v / %v (%v)", directed, other, err)
+	}
+	if _, _, err := meet.Room("team-room-fixture"); err == nil {
+		t.Fatal("member store was polled during profile outage")
+	}
+}
+
+func TestPrivateProfileContactChatInAnotherOwnersCircle(t *testing.T) {
+	incomingStore := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate}
+	configureCircleIntake(t, incomingStore, profile, nil)
+	peer := book.Recipient{ID: "p-contact"}
+
+	// The peer's post arrives before any local mirror exists. The room id is
+	// the stable pair hash the membership check recomputes on intake.
+	sum := sha256.Sum256([]byte("p-contact/team\x00p-contact\x00p-owner"))
+	roomID := "chat-" + hex.EncodeToString(sum[:])
+	peerPost := meet.SharedEvent{ID: bus.NewPostID(), RoomID: roomID, ChatCircle: "p-contact/team",
+		Roster: []string{"p-owner", "p-contact"}, From: "p-contact", Body: "hello from the peer"}
+	data, err := json.Marshal(peerPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), incomingStore, "rooms/"+roomID+"/msg/"+peerPost.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+		t.Fatalf("contact chat intake on a private profile = %d, %v", intake.Delivered, err)
+	}
+	rooms, err := meet.ContactChats(peer.ID, true)
+	if err != nil || len(rooms) != 1 || rooms[0].ID != roomID || rooms[0].Circle != "p-contact/team" {
+		t.Fatalf("contact chat mirror = %+v, %v", rooms, err)
+	}
+	if len(rooms[0].Events) != 1 || rooms[0].Events[0].Text != "hello from the peer" {
+		t.Fatalf("contact chat transcript = %+v", rooms[0].Events)
+	}
+
+	// The private profile can still reply in the peer's circle: resolving,
+	// recording and publishing the post consults no visibility gate.
+	if got, err := meet.SendContactChat(t.Context(), peer, "hello from a private profile"); err != nil || got != roomID {
+		t.Fatalf("contact chat send on a private profile = %q, %v", got, err)
+	}
+	rooms, err = meet.ContactChats(peer.ID, true)
+	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 ||
+		rooms[0].Events[1].Text != "hello from a private profile" {
+		t.Fatalf("contact chat transcript after reply = %+v, %v", rooms, err)
+	}
+}
+
+func TestPrivateProfileVisitorQuestionInAnotherOwnersCircle(t *testing.T) {
+	incomingStore := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate}
+	configureCircleIntake(t, incomingStore, profile, nil)
+	peer := book.Recipient{ID: "p-contact"}
+
+	// A private profile can still ask in another owner's circle: the send
+	// path resolves the peer's store without consulting visibility.
+	if _, err := meet.SendVisitorQuestion(t.Context(), "fixture-app", peer, "question from a private profile"); err != nil {
+		t.Fatalf("visitor send on a private profile: %v", err)
+	}
+
+	// The serving peer answers from its own host, addressed to this profile
+	// on the peer's circle store. Intake files it into the dedicated room.
+	sum := sha256.Sum256([]byte("fixture-app\x00p-contact/team\x00p-contact\x00p-owner"))
+	peerRoom := "visitor-questions-" + hex.EncodeToString(sum[:])
+	answer := meet.SharedEvent{ID: bus.NewPostID(), RoomID: peerRoom, ChatCircle: "p-contact/team",
+		VisitorApp: "fixture-app", Roster: []string{"p-contact", "p-owner"},
+		From: "p-contact", To: "p-owner", Body: "answer from the circle host"}
+	data, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), incomingStore, "rooms/"+peerRoom+"/msg/"+answer.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+		t.Fatalf("visitor intake on a private profile = %d, %v", intake.Delivered, err)
+	}
+	// The answer is addressed to the profile, so it is read back as the
+	// profile: a local seat is not its addressee.
+	directed, other, _, err := meet.HistoryRecords(peerRoom, "p-owner", 0)
+	if err != nil || len(directed)+len(other) != 1 {
+		t.Fatalf("visitor inbox = %v / %v (%v)", directed, other, err)
+	}
+	for _, rec := range append(directed, other...) {
+		if rec.Event.Text != "answer from the circle host" {
+			t.Fatalf("visitor inbox = %v / %v", directed, other)
+		}
+	}
+}
+
+func TestSharedStorageIntakeOutageWithoutMirror(t *testing.T) {
+	store := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers}
+	var profileErr error
+	configureCircleIntake(t, store, profile, &profileErr)
+	putCircleIntakePost(t, store, storageRoomID, "contact's circle post")
+
+	// No local mirror names the owner store, so intake behaves exactly as
+	// when no owner store exists: the post delivers with no error and
+	// nothing is held.
+	profileErr = errors.New("fixture profile read failed")
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil || len(intake.Held) != 0 {
+		t.Fatalf("intake during profile outage without a mirror = %+v, %v", intake, err)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+}
+
+func TestSharedStorageIntakeHoldsContactChatDuringOutage(t *testing.T) {
+	store := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers}
+	var profileErr error
+	configureCircleIntake(t, store, profile, &profileErr)
+	// A contact-chat post cannot be authorized while the profile is
+	// unreadable, so it stays pending while ordinary posts still deliver.
+	sum := sha256.Sum256([]byte("p-contact/team\x00p-contact\x00p-owner"))
+	chatRoom := "chat-" + hex.EncodeToString(sum[:])
+	chatPost := meet.SharedEvent{ID: bus.NewPostID(), RoomID: chatRoom, ChatCircle: "p-contact/team",
+		Roster: []string{"p-owner", "p-contact"}, From: "p-contact", Body: "held contact post"}
+	data, err := json.Marshal(chatPost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+chatRoom+"/msg/"+chatPost.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+
+	profileErr = errors.New("fixture profile read failed")
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 0 || err == nil ||
+		!strings.Contains(err.Error(), "could not read the paired profile") {
+		t.Fatalf("intake during profile outage = %d, %v", intake.Delivered, err)
+	}
+	if _, _, err := meet.Room(chatRoom); err == nil {
+		t.Fatal("contact post was filed during profile outage")
+	}
+	// Once the profile reads again the pending post authorizes and files.
+	profileErr = nil
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+		t.Fatalf("retry after profile recovery = %d, %v", intake.Delivered, err)
+	}
+	rooms, err := meet.ContactChats("p-contact", true)
+	if err != nil || len(rooms) != 1 || rooms[0].ID != chatRoom ||
+		len(rooms[0].Events) != 1 || rooms[0].Events[0].Text != "held contact post" {
+		t.Fatalf("contact chat mirror after recovery = %+v, %v", rooms, err)
+	}
+}
+
+func TestPrivateProfileReceivesIncomingCircleStorage(t *testing.T) {
+	store := storageFixture(t)
+	configureCircleIntake(t, store, social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate}, nil)
+	putCircleIntakePost(t, store, storageRoomID, "contact's circle post")
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+		t.Fatalf("incoming circle intake on a private profile = %d, %v", intake.Delivered, err)
+	}
+	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
+	if address, err := contacts.CircleStorage(t.Context(), "p-contact/team"); address != store || err != nil {
+		t.Fatalf("incoming circle resolution on a private profile = %q, %v", address, err)
+	}
+}
+
+func configureCircleIntake(t *testing.T, incomingStore string, profile social.Profile, profileErr *error) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv(social.StorageTestOverride, "1")
+	storageHostFixture(t, home, "host-b", "bob")
+	const portal = "https://circle-intake.test"
+	const pairing = `{"cloudbox":{"host":"host-b","portal_url":"` + portal + `","token":"fixture-owner"}}`
+	if err := os.WriteFile(filepath.Join(home, "config", "outpost", "agent.json"), []byte(pairing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		var data []byte
+		switch req.URL.String() {
+		case portal + "/api/v1/profile":
+			if profileErr != nil && *profileErr != nil {
+				return nil, *profileErr
+			}
+			var err error
+			data, err = json.Marshal(profile)
+			if err != nil {
+				return nil, err
+			}
+		case portal + "/api/v1/peers":
+			data = []byte(`{"peers":[{"host":"host-a","owned":true}]}`)
+		default:
+			return nil, fmt.Errorf("unexpected hub request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data)), Header: make(http.Header)}, nil
+	})
+	cache, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Update(func(b *book.Book) error {
+		const contact = "p-contact"
+		b.Members = map[string]string{contact: "contact@example.invalid"}
+		b.CircleOwners = map[string]bool{contact: true}
+		b.Cards[contact] = social.View{ID: contact, Card: social.Card{
+			Links: []string{incomingStore + "#bashy-circle-storage=team"},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func putCircleIntakePost(t *testing.T, store, room, body string) {
+	t.Helper()
+	ev := meet.SharedEvent{ID: bus.NewPostID(), RoomID: room, From: "alice@host-a",
+		To: meet.AllSeats, Roster: []string{"alice@host-a", "bob@host-b"}, Body: body}
+	data, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+room+"/msg/"+ev.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertCircleIntakePost(t *testing.T, room, body string) {
+	t.Helper()
+	directed, other, _, _, err := meet.UnreadRecords(room, "bob", 0)
+	if err != nil || len(directed) != 1 || len(other) != 0 || directed[0].Event.Text != body {
+		t.Fatalf("inbox for %s = %v / %v (%v)", room, directed, other, err)
+	}
+}
+
 func TestSharedStorageSendFailureKeepsLocalPost(t *testing.T) {
 	store := storageFixture(t)
 	// A rejecting receive hook emulates a store that can be cloned and read
@@ -304,8 +626,8 @@ done
 		{a, "host-a", "alice", "bob"}, {b, "host-b", "bob", "alice"},
 	} {
 		storageHostFixture(t, host.home, host.name, host.author)
-		if count, err := meet.DeliverSharedStorage(ctx); err != nil || count != 1 {
-			t.Fatalf("%s delivery: %d, %v", host.name, count, err)
+		if intake, err := meet.DeliverSharedStorage(ctx); err != nil || intake.Delivered != 1 {
+			t.Fatalf("%s delivery: %d, %v", host.name, intake.Delivered, err)
 		}
 		directed, other, _, through, err := meet.UnreadRecords(storageRoomID, host.author, 0)
 		if err != nil || len(other) != 1 || len(directed) != 0 || through != 2 || other[0].Event.Text != "post from "+host.peer {

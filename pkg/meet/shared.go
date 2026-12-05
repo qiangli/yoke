@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // Shared rooms — one room on many hosts (Sprint 217, story 8).
@@ -66,14 +68,19 @@ type SharedEvent struct {
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
-	storage string       // source store supplied by the delivery pass, outside the envelope
-	contact *contactChat // local metadata from the circle membership check
+	storage     string       // source store supplied by the delivery pass, outside the envelope
+	contact     *contactChat // local metadata from the circle membership check
+	ownsStorage bool         // source matches the paired account's dedicated store
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
 // creating the mirror on first sight. Returns false when the event was
 // already filed (the uuid is on the transcript) or is this host's own post.
 func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
+	return deliverShared(ev, myHost, false)
+}
+
+func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) {
 	if ev.RoomID == "" || ev.ID == "" {
 		return false, fmt.Errorf("meet: shared event needs a room id and a message id")
 	}
@@ -81,6 +88,7 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		return false, fmt.Errorf("meet: [contact-chat-envelope-required] room %s requires circle storage; inspect it with bashy chat list", ev.RoomID)
 	}
 	visitorRoom := strings.HasPrefix(ev.RoomID, visitorRoomPrefix)
+	outpostChat := strings.HasPrefix(ev.RoomID, outpostChatPrefix)
 	if visitorRoom && !validVisitorRoomEvent(ev) {
 		return false, storeSenderUnseated(ev)
 	}
@@ -99,13 +107,41 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	}
 	defer release()
 
+	if _, fromHost, qualified := bus.SplitSeatAddress(ev.From); !localSend && qualified && strings.EqualFold(fromHost, myHost) {
+		events, err := readTranscript(ev.RoomID)
+		if err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		if hasSharedMessage(events, ev.ID) {
+			return false, nil
+		}
+		if ev.storage != "" {
+			return false, storeSenderUnseated(ev)
+		}
+		return false, fmt.Errorf("meet: [shared-local-sender] incoming post %s claims local seat %q; inspect the room with bashy meet show %s", ev.ID, ev.From, ev.RoomID)
+	}
+	ownerStore := ev.storage != "" && ev.contact == nil && !visitorRoom && ev.ownsStorage
+	if ownerStore || outpostChat {
+		if err := admitOwnedStoreSender(ev, myHost); err != nil {
+			return false, err
+		}
+	}
+
 	st, err := loadState(ev.RoomID)
 	if err != nil {
 		if !os.IsNotExist(err) && !strings.Contains(err.Error(), "no such") && !strings.Contains(err.Error(), "not found") {
 			return false, err
 		}
+		if outpostChat {
+			if err := validateOutpostChatRoster(ev, myHost); err != nil {
+				return false, err
+			}
+		}
 		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
-			return false, storeSenderUnseated(ev)
+			if !ownerStore {
+				return false, storeSenderUnseated(ev)
+			}
+			ev.Roster = append(slices.Clone(ev.Roster), ev.From)
 		}
 		mirrorHost := myHost
 		if ev.contact != nil {
@@ -121,6 +157,7 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		// feed into it.
 		return false, fmt.Errorf("meet: room %s exists here and is not shared", ev.RoomID)
 	}
+	admitSender := false
 	if ev.contact != nil {
 		if st.ContactChat == nil || *st.ContactChat != *ev.contact {
 			return false, fmt.Errorf("meet: [contact-chat-room-conflict] room %s has a different pair; inspect it with bashy meet show %s", ev.RoomID, ev.RoomID)
@@ -144,7 +181,8 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 			seated = len(st.Participants) == 0 && st.ContactChat == nil &&
 				containsFold(st.attendees(), ev.From) && containsFold(st.attendees(), ev.To)
 		}
-		if !seated {
+		admitSender = !seated
+		if admitSender && !ownerStore {
 			return false, storeSenderUnseated(ev)
 		}
 	}
@@ -153,9 +191,12 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return false, err
 	}
-	for _, e := range events {
-		if e.Origin != nil && e.Origin.Source == sharedOriginPrefix+ev.ID {
-			return false, nil
+	if hasSharedMessage(events, ev.ID) {
+		return false, nil
+	}
+	if admitSender && seatLocal(st, myHost, ev.From) {
+		if err := st.save(); err != nil {
+			return false, err
 		}
 	}
 	if ev.storage == "" {
@@ -197,6 +238,12 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	return true, nil
 }
 
+func hasSharedMessage(events []Event, id string) bool {
+	return slices.ContainsFunc(events, func(e Event) bool {
+		return e.Origin != nil && e.Origin.Source == sharedOriginPrefix+id
+	})
+}
+
 // createMirror opens the local copy of a room first seen on the feed: a
 // shared board, no human of its own, no secretary, convened by nobody here.
 func createMirror(ev SharedEvent, myHost string) (*State, error) {
@@ -205,6 +252,9 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
 		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage, ContactChat: ev.contact,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
+	}
+	if ev.ownsStorage {
+		st.OwnedStorageCircle = social.OutpostStorageCircle
 	}
 	if strings.TrimSpace(st.Topic) == "" {
 		st.Topic = "shared room " + ev.RoomID
@@ -236,8 +286,8 @@ func validVisitorRoomEvent(ev SharedEvent) bool {
 // for it: `<name>@<myHost>` is the local `<name>`; anything else stays as is.
 func localSeatName(seat, myHost string) string {
 	seat = strings.TrimSpace(seat)
-	if myHost != "" && strings.HasSuffix(strings.ToLower(seat), "@"+strings.ToLower(myHost)) {
-		return seat[:len(seat)-len(myHost)-1]
+	if name, host, ok := bus.SplitSeatAddress(seat); ok && strings.EqualFold(host, myHost) {
+		return name
 	}
 	return seat
 }
@@ -249,7 +299,7 @@ func seatLocal(st *State, myHost string, names ...string) bool {
 	changed := false
 	for _, n := range names {
 		n = localSeatName(n, myHost)
-		if n == "" || st.seated(n) {
+		if n == "" || containsFold(st.attendees(), n) {
 			continue
 		}
 		if _, ok := registeredAgentFn(n); ok {
@@ -267,19 +317,20 @@ func seatLocal(st *State, myHost string, names ...string) bool {
 func sharedRoster(st *State, myHost string) []string {
 	out := make([]string, 0, len(st.Participants)+len(st.Observers)+1)
 	for _, p := range st.Participants {
-		out = append(out, qualifySharedSeat(p, myHost))
+		out = append(out, QualifySharedSeat(p, myHost))
 	}
 	if h := strings.TrimSpace(st.Human); h != "" {
-		out = append(out, qualifySharedSeat(h, myHost))
+		out = append(out, QualifySharedSeat(h, myHost))
 	}
 	for _, o := range st.Observers {
-		out = append(out, qualifySharedSeat(o, myHost))
+		out = append(out, QualifySharedSeat(o, myHost))
 	}
 	return out
 }
 
-func qualifySharedSeat(name, host string) string {
-	if name == "" || host == "" || bus.IsRemoteAddress(name) {
+// QualifySharedSeat spells a local seat on the wire and preserves qualified seats.
+func QualifySharedSeat(name, host string) string {
+	if _, _, qualified := bus.SplitSeatAddress(name); name == "" || host == "" || qualified {
 		return name
 	}
 	return name + "@" + host

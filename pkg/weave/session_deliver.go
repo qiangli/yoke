@@ -37,8 +37,12 @@ type DeliveryReport struct {
 	Cursor    string `json:"cursor,omitempty"`
 	// Approvals counts remote approval directives this host answered (a
 	// receipt posted, applied or rejected) — see session_approval.go.
-	Approvals int       `json:"approvals,omitempty"`
-	AsOf      time.Time `json:"as_of"`
+	Approvals int `json:"approvals,omitempty"`
+	// Held names owner stores the shared-storage intake left pending
+	// because the own profile could not be read, each entry naming the
+	// store, the read error and its fix. A hold never fails the pass.
+	Held []string  `json:"held,omitempty"`
+	AsOf time.Time `json:"as_of"`
 	// Skipped is set when there is no relay to drain (not paired, no origin):
 	// an unpaired host reads its inbox exactly as before, silently.
 	Skipped string `json:"skipped,omitempty"`
@@ -118,9 +122,10 @@ func readerSeat(reader, me string) string {
 // relay for reader in repoRoot. An unpaired host or a checkout with no origin
 // skips the session relay and still pulls any configured stores.
 func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
-	stored, storeErr := meet.DeliverSharedStorage(ctx)
+	intake, storeErr := meet.DeliverSharedStorage(ctx)
 	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
-	rep.Delivered += stored
+	rep.Delivered += intake.Delivered
+	rep.Held = append(rep.Held, intake.Held...)
 	return rep, errors.Join(storeErr, relayErr)
 }
 

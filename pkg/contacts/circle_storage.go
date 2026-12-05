@@ -16,6 +16,9 @@ import (
 // remote store. The circle tag comes from the owner-selected contact card.
 func CircleStorage(ctx context.Context, ref string) (string, error) {
 	owner, circle, remote := strings.Cut(ref, "/")
+	if remote && circle == social.OutpostStorageCircle {
+		return "", social.NoCircleStorage(ref)
+	}
 	if !remote {
 		profile, err := social.CircleStorageProfile(ctx)
 		if err != nil {

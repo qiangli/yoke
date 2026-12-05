@@ -74,6 +74,9 @@ func isMailboxSink(target string) bool {
 // delivered: the relay accepting the envelope is not proof the host read it.
 func notifyMailbox(principal, target, subject string) (SendResult, RemoteRoute, error) {
 	addr := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(target), MailboxSinkPrefix))
+	if name, local := LocalSeatAddress(addr); local {
+		return SendResult{}, RemoteRoute{}, fmt.Errorf("notify: %q names this outpost; use bashy notify %s SUBJECT for a local seat", target, shellQuoteRef(name))
+	}
 	if !IsRemoteAddress(addr) {
 		return SendResult{}, RemoteRoute{}, fmt.Errorf("notify: %q is not a PERSON@HOST address (use mb:PERSON@HOST)", target)
 	}

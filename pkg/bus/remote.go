@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 )
 
 var localAbsPathRe = regexp.MustCompile(`(?:^|[\s"'\x60(\[=:,])((?:/|~/)[A-Za-z0-9._~-][^\s"'\x60)\]]*|[A-Za-z]:[\\/][^\s"'\x60)\]]+)`)
@@ -54,6 +57,8 @@ type RemoteRoute struct {
 	Host        string
 	// Session names the relay (the task id) the route was found on.
 	Session string
+	// Owned marks a seat on another outpost of this account.
+	Owned bool
 }
 
 // RemoteMessage is the envelope handed to the relay.
@@ -96,12 +101,11 @@ var ErrRemoteAmbiguous = errors.New("remote: name matches more than one particip
 // ErrRemoteUnknown is returned when nothing on the session answers to the
 // target. It is the remote counterpart of unresolvedTargetError and, like it,
 // means NOTHING was posted anywhere.
-var ErrRemoteUnknown = errors.New("remote: no participant answers to that name on the session")
+var ErrRemoteUnknown = errors.New("remote: no participant answers to that name on the session or owned outposts; run outpost peers status and use the exact seat@outpost spelling")
 
 // RemoteResolve maps a target — `<name>@<host>` or a bare `<name>` — to a
-// route on the session the calling checkout belongs to. Nil when the host
-// wired no relay. A bare name resolves only when exactly one participant
-// carries it; several → ErrRemoteAmbiguous; none → ErrRemoteUnknown.
+// route on an owned outpost or on the calling checkout's session. Nil when
+// the host wired no remote resolution.
 var RemoteResolve func(target string) (RemoteRoute, error)
 
 // RemoteSend appends the envelope to the relay. Nil when the host wired no
@@ -113,20 +117,40 @@ var RemoteSend func(RemoteMessage) (RemoteReceipt, error)
 // recipient host understands. Nil → the local From is used as is.
 var RemoteSender func() (from, fromURN string)
 
-// IsRemoteAddress reports whether a target is spelled as a cross-host
-// address. Its grammar overlaps with email; only the contact book and the
-// session roster can decide which identity actually exists.
+// SplitSeatAddress recognizes the shared <name>@<host> grammar.
+func SplitSeatAddress(target string) (name, host string, ok bool) {
+	name, host, ok = strings.Cut(strings.TrimSpace(target), "@")
+	if !ok || name == "" || host == "" || strings.ContainsAny(name, " \t\r\n") || strings.ContainsAny(host, " \t\r\n/@") {
+		return "", "", false
+	}
+	if scheme, id, hasSlash := strings.Cut(name, "/"); hasSlash {
+		if _, err := fleet.ParseInstanceUUID(id); !strings.EqualFold(scheme+"/", fleet.InstanceAddressPrefix) || err != nil {
+			return "", "", false
+		}
+	}
+	return name, host, true
+}
+
+// LocalSeatAddress recognizes a qualified seat on this paired outpost.
+func LocalSeatAddress(target string) (name string, ok bool) {
+	name, host, ok := SplitSeatAddress(target)
+	return name, ok && strings.EqualFold(host, principal.DefaultEnv().PairedName)
+}
+
+// IsRemoteAddress reports whether a target has the seat address grammar
+// and names a host other than this paired outpost.
 func IsRemoteAddress(target string) bool {
-	t := strings.TrimSpace(target)
-	i := strings.IndexByte(t, '@')
-	if i <= 0 || i == len(t)-1 {
-		return false
+	_, host, ok := SplitSeatAddress(target)
+	return ok && !strings.EqualFold(host, principal.DefaultEnv().PairedName)
+}
+
+// ResolveRemote asks the installed remote resolver after local resolution.
+func ResolveRemote(target string) (RemoteRoute, error) {
+	target = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(target), "@"))
+	if _, local := LocalSeatAddress(target); RemoteResolve == nil || target == "" || local {
+		return RemoteRoute{}, ErrRemoteUnknown
 	}
-	name, host := t[:i], t[i+1:]
-	if strings.ContainsAny(name, " \t/") || strings.ContainsAny(host, " \t/@") {
-		return false
-	}
-	return true
+	return RemoteResolve(target)
 }
 
 // sendRemote is the cross-host half of Send. Order matters and is the
@@ -176,12 +200,9 @@ func sendRemote(req SendRequest, route RemoteRoute) (SendResult, error) {
 }
 
 // resolveRemote consults the session roster after contact resolution.
-// A roster lookup is the only way to confirm a qualified relay address.
+// Other callers can use ResolveRemote to retain the reason for a miss.
 func resolveRemote(target string) (RemoteRoute, bool, error) {
-	if RemoteResolve == nil {
-		return RemoteRoute{}, false, nil
-	}
-	route, err := RemoteResolve(target)
+	route, err := ResolveRemote(target)
 	if err == nil {
 		return route, true, nil
 	}
