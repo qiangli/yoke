@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -484,7 +485,17 @@ func ResolveTool(name string) string {
 // /etc/passwd login shell (see docs/agent-adoption/matrix.md §F5).
 func Operable(tool string) (bool, string) {
 	if _, err := exec.LookPath(tool); err != nil {
-		return false, "not installed"
+		// Preserve every existing PATH success. For a miss, reuse the launcher's
+		// binary resolution (including explicit overrides and managed pins),
+		// without provisioning or rendering a full agent turn.
+		bin, _, _, resolveErr := agentlaunch.ExecBinary(tool, newCatalog)
+		fix := fmt.Sprintf("configure with `bashy tools set %s --set cli.binary=/path/to/executable`", tool)
+		if resolveErr != nil {
+			return false, fmt.Sprintf("not installed: looked for %q on PATH; launcher resolution: %v; %s", tool, resolveErr, fix)
+		}
+		if _, err := exec.LookPath(bin); err != nil {
+			return false, fmt.Sprintf("not installed: looked for %q on PATH and launcher binary %q: %v; %s", tool, bin, err, fix)
+		}
 	}
 	if tool == "codex" && runtime.GOOS == "darwin" {
 		return true, "drivable; shell = /bin/zsh login shell (run `bashy install-agent codex` to route through bashy)"
