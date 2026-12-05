@@ -25,6 +25,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/spf13/cobra"
 )
@@ -67,6 +70,8 @@ func requireDirectorTool(tool DirectorTool) error {
 // Bashy home.  A second config file or a seat operand would permit one process
 // to sit across parties, which the circle model explicitly forbids.
 type DirectorConfig struct {
+	Dispatch       bool           `json:"dispatch"`
+	Answering      bool           `json:"answering"`
 	SchemaVersion  string         `json:"schema_version"`
 	Harness        string         `json:"harness"`
 	Model          string         `json:"model"`
@@ -120,6 +125,12 @@ func loadDirectorConfig() (DirectorConfig, error) {
 	if err := json.Unmarshal(b, &cfg); err != nil {
 		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] cannot read %s: %w; replace it with `bashy director --harness NAME --model MODEL`", path, err)
 	}
+	// Existing configured seats dispatch; answering always requires opt-in.
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(b, &fields)
+	if _, present := fields["dispatch"]; !present {
+		cfg.Dispatch = true
+	}
 	if cfg.SchemaVersion != directorSchema || strings.TrimSpace(cfg.Harness) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] the seat configuration is incomplete; replace it with `bashy director --harness NAME --model MODEL`")
 	}
@@ -152,7 +163,7 @@ func saveDirectorConfig(harness, model string) (DirectorConfig, error) {
 	if harness == "" || model == "" {
 		return DirectorConfig{}, fmt.Errorf("director: [config-incomplete] harness and model must both be set; list harnesses with `bashy agent list --all`, then run `bashy director --harness NAME --model MODEL`")
 	}
-	cfg := DirectorConfig{SchemaVersion: directorSchema, Harness: harness, Model: model, Tools: DirectorTools(),
+	cfg := DirectorConfig{Dispatch: true, SchemaVersion: directorSchema, Harness: harness, Model: model, Tools: DirectorTools(),
 		StartCap: directorDefaultCap, StartPeriod: directorDefaultPeriod.String(), HarnessTimeout: directorDefaultTimeout.String()}
 	return writeDirectorConfig(cfg)
 }
@@ -211,12 +222,15 @@ func directorResume(harness string) string {
 func NewDirectorCmd() *cobra.Command {
 	var harness, model, identity, startPeriod, harnessTimeout string
 	var startCap int
-	var asJSON, resetStarts bool
+	var asJSON, resetStarts, dispatch, answering bool
 	cmd := &cobra.Command{
 		Use:   "director",
 		Short: "show or set this seat's harness and director model",
-		Long: `The seat director uses genie on the configured model and holds the steward link.
-It answers untagged decisions and information requests as the configured --identity agent,
+		Long: `The seat director holds the live steward seat as the configured --identity agent.
+Dispatch is on when configured: it reads the seat inbox and starts the harness within
+the start cap and harness timeout. Answering is separate and off by default; every
+harness request at the steward link is forwarded unchanged with a note and no model call.
+With --answering, it answers untagged decisions and information requests,
 only under the owner's active delegation covering the request's kind and sprint.
 Any risk tag, credentials, money, release, deletion, and
 person-only tags pass upward unchanged. The owner grants delegation from a process
@@ -238,7 +252,7 @@ with no agent identity, replacing NAME with the director's exact --identity
 			case err != nil && !missing:
 				return err
 			case missing:
-				cfg = DirectorConfig{Harness: strings.TrimSpace(harness), Model: strings.TrimSpace(model), StartCap: directorDefaultCap,
+				cfg = DirectorConfig{Dispatch: true, Harness: strings.TrimSpace(harness), Model: strings.TrimSpace(model), StartCap: directorDefaultCap,
 					StartPeriod: directorDefaultPeriod.String(), HarnessTimeout: directorDefaultTimeout.String()}
 			case changingIdentity:
 				cfg.Harness, cfg.Model = strings.TrimSpace(harness), strings.TrimSpace(model)
@@ -269,7 +283,13 @@ with no agent identity, replacing NAME with the director's exact --identity
 			if cmd.Flags().Changed("identity") {
 				cfg.Identity = strings.TrimSpace(identity)
 			}
-			if changingIdentity || changingGuards || missing || cmd.Flags().Changed("identity") {
+			if cmd.Flags().Changed("dispatch") {
+				cfg.Dispatch = dispatch
+			}
+			if cmd.Flags().Changed("answering") {
+				cfg.Answering = answering
+			}
+			if changingIdentity || changingGuards || missing || cmd.Flags().Changed("identity") || cmd.Flags().Changed("dispatch") || cmd.Flags().Changed("answering") {
 				cfg, err = writeDirectorConfig(cfg)
 				if err != nil {
 					return err
@@ -282,6 +302,7 @@ with no agent identity, replacing NAME with the director's exact --identity
 				}{cfg, directorResume(cfg.Harness)})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "director: harness=%s model=%s model_calls=%d identity=%s\n", cfg.Harness, cfg.Model, cfg.ModelCalls, cfg.Identity)
+			fmt.Fprintf(cmd.OutOrStdout(), "dispatch=%t answering=%t\n", cfg.Dispatch, cfg.Answering)
 			fmt.Fprintf(cmd.OutOrStdout(), "guards: start_cap=%d/%s harness_timeout=%s\n", cfg.StartCap, cfg.StartPeriod, cfg.HarnessTimeout)
 			fmt.Fprintf(cmd.OutOrStdout(), "tools: %s\n", joinDirectorTools(cfg.Tools))
 			fmt.Fprintf(cmd.OutOrStdout(), "resume: %s\n", directorResume(cfg.Harness))
@@ -296,6 +317,8 @@ with no agent identity, replacing NAME with the director's exact --identity
 	cmd.Flags().StringVar(&startPeriod, "start-period", "", "period for the per-room harness start cap")
 	cmd.Flags().StringVar(&harnessTimeout, "harness-timeout", "", "wall-time limit for one harness turn")
 	cmd.Flags().BoolVar(&resetStarts, "reset-starts", false, "reset the start-cap accounting window now")
+	cmd.Flags().BoolVar(&dispatch, "dispatch", true, "read the seat inbox and start its harness")
+	cmd.Flags().BoolVar(&answering, "answering", false, "answer harness requests under the owner's delegation")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit a machine-readable configuration")
 	return cmd
 }
@@ -307,9 +330,6 @@ func newDirectorPassCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if strings.TrimSpace(reader) == "" {
-				return fmt.Errorf("director: [reader-required] the steward holder is missing; retry the scheduled pass with `bashy meet director-pass --reader NAME`")
-			}
 			results, err := DirectorInboxPass(cmd.Context(), reader)
 			for _, result := range results {
 				switch {
@@ -542,35 +562,55 @@ func directorIdentityMatches(cfg DirectorConfig, request ask.Request) bool {
 
 var errDirectorNotSteward = errors.New("director: [not-steward]")
 
+var directorHostSeats = steward.HostSeats
+
+// Authorization is based exclusively on the live role store and the process
+// identity. A request's historical holder and the cursor reader grant nothing.
+func requireDirectorSteward(cfg DirectorConfig) error {
+	caller, identified := principal.NewResolver(fleet.New(), principal.Env{}).Self()
+	seat, live, _ := directorHostSeats(time.Now())
+	if !identified || caller.Kind != principal.KindAgent || strings.TrimSpace(cfg.Identity) == "" || caller.Name != cfg.Identity || seat.Holder != cfg.Identity || live != steward.LivenessLive {
+		return fmt.Errorf("%w caller does not hold the steward link: caller=%q configured=%q live_holder=%q liveness=%s; inspect and repair the seat with `bashy steward status` and `bashy steward claim --help`, then run `bashy director --identity NAME` as its live holder; answering additionally requires `%s`", errDirectorNotSteward, caller.Name, cfg.Identity, seat.Holder, live, directorDefaultDelegationCommand)
+	}
+	return nil
+}
+
 func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn directorHarnessTurn, before map[string]ask.Request, room, from string) (DirectorConfig, error) {
+	if err := requireDirectorSteward(cfg); err != nil {
+		return cfg, err
+	}
 	pending, err := ask.PendingNeeds()
 	if err != nil {
 		return cfg, err
+	}
+	// Preflight the entire batch before any record, forward, or model call.
+	for _, request := range pending {
+		if _, existed := before[request.ID]; existed || request.Approval == nil || request.Approval.Need == nil {
+			continue
+		}
+		need := request.Approval.Need
+		if need.RequestRoute == nil {
+			return cfg, fmt.Errorf("%w request %s has no chain route; inspect it with `bashy approve show %s` and raise it through `bashy ask`", errDirectorNotSteward, request.ID, request.ID)
+		}
+		if cfg.Answering && need.CurrentLink == "steward" && len(need.Risk) == 0 && (need.Kind == ask.NeedDecision || need.Kind == ask.NeedInfo) && directorIdentityMatches(cfg, request) {
+			if err := ask.CanDecideNeed(request); err != nil {
+				return cfg, fmt.Errorf("%w the caller cannot answer: %w; inspect the live seat with `bashy steward status`", errDirectorNotSteward, err)
+			}
+		}
 	}
 	for _, request := range pending {
 		if _, existed := before[request.ID]; existed || request.Approval == nil || request.Approval.Need == nil {
 			continue
 		}
 		need := request.Approval.Need
-		// Authenticate the calling process FIRST, even for requests at another
-		// link. Resolve only the steward seat, independently of decision grants:
-		// revoking a grant must not stop its holder from forwarding a request.
-		if need.RequestRoute == nil {
-			return cfg, fmt.Errorf("%w request has no steward route; seat the configured director or run `%s`", errDirectorNotSteward, directorDefaultDelegationCommand)
-		}
-		holder := cfg.Identity
-		if need.CurrentLink == "steward" {
-			holder = need.RequestRoute.Holder
-		}
-		seatScope := team.RequestScope{Kind: need.Kind, Sprint: request.Approval.Sprint,
-			Delegate: holder, Delegation: &team.Decisions{Kinds: []string{need.Kind}}}
-		seatRoute := team.RequestRoute{Chain: []string{"steward", "owner"}, CurrentLink: "steward"}
-		seat, err := team.RequestDecider(seatRoute, seatScope, time.Now())
-		if err != nil || seat.Label != "steward" {
-			return cfg, fmt.Errorf("%w the caller does not hold the steward link; seat the configured director or run `%s`", errDirectorNotSteward, directorDefaultDelegationCommand)
-		}
 		if need.CurrentLink != "steward" {
 			continue // Not the director's request: no record and no climb.
+		}
+		if !cfg.Answering {
+			if err := forwardDirectorRequest(cfg, request, room, from, "Director answering is off; enable with `bashy director --answering` under the owner's delegation: `"+directorDefaultDelegationCommand+"`."); err != nil {
+				return cfg, err
+			}
+			continue
 		}
 		if err := requireDirectorTool(DirectorAnswerRequest); err != nil {
 			return cfg, err
@@ -582,9 +622,6 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 				return cfg, err
 			}
 			continue
-		}
-		if err := ask.CanDecideNeed(request); err != nil {
-			return cfg, fmt.Errorf("%w the caller cannot answer: %w; seat the configured director or run `%s`", errDirectorNotSteward, err, directorDefaultDelegationCommand)
 		}
 		prompt := "Decide this chain request only. Do not call tools. Return exactly one JSON object with two string fields: verdict (exactly allow or deny) and reason (a nonempty, unconditional explanation). If uncertain or conditional, do not return an allow or deny verdict.\n\nRequest: " + need.Title
 		if need.Kind == ask.NeedInfo {
@@ -718,10 +755,18 @@ func directorRoomStarts(records []directorRecord, cfg DirectorConfig, room strin
 // pass. It applies Meet dispatch's same lease/cursor rule to circle contact
 // rooms: start one turn, then advance; on launch failure, leave work unread.
 func DirectorInboxPass(ctx context.Context, reader string) ([]DirectorDispatch, error) {
-	if _, err := loadDirectorConfig(); errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	} else if err != nil {
+	cfg, err := loadDirectorConfig()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, requireDirectorSteward(DirectorConfig{})
+	}
+	if err != nil {
 		return nil, err
+	}
+	if err := requireDirectorSteward(cfg); err != nil {
+		return nil, err
+	}
+	if !cfg.Dispatch {
+		return nil, nil
 	}
 	states, err := listSessions()
 	if err != nil {
@@ -743,8 +788,17 @@ func DirectorInboxPass(ctx context.Context, reader string) ([]DirectorDispatch, 
 
 func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]DirectorDispatch, error) {
 	cfg, err := loadDirectorConfig()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, requireDirectorSteward(DirectorConfig{})
+	}
 	if err != nil {
 		return nil, err
+	}
+	if err := requireDirectorSteward(cfg); err != nil {
+		return nil, err
+	}
+	if !cfg.Dispatch {
+		return nil, nil
 	}
 	if err := requireDirectorTool(DirectorReadInbox); err != nil {
 		return nil, err
@@ -824,9 +878,6 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 			result.Err = fmt.Errorf("director: [harness-timeout] harness %q exceeded %s and was stopped; change the limit with `bashy director --harness-timeout DURATION`", cfg.Harness, cfg.HarnessTimeout)
 			if rerr := recordDirectorAction(cfg, result, event.Text); rerr != nil {
 				return append(out, result), rerr
-			}
-			if err := MarkSeenThrough(st.ID, reader, record.Seq); err != nil {
-				return append(out, result), err
 			}
 			out = append(out, result)
 			return out, result.Err

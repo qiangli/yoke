@@ -74,6 +74,20 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 			}
 			directorResumeHarness = func(context.Context, string, directorHarnessTurn, string) error { resumes++; return nil }
 			got, err := answerDirectorRequests(t.Context(), cfg, directorHarnessTurn{}, nil, "room", "peer")
+			if tc.identity != "genie" {
+				if !errors.Is(err, errDirectorNotSteward) || calls != 0 || resumes != 0 {
+					t.Fatalf("invalid identity acted: err=%v calls=%d resumes=%d", err, calls, resumes)
+				}
+				after, findErr := ask.Find(request.ID)
+				if findErr != nil || after.Approval.Need.CurrentLink != request.Approval.Need.CurrentLink {
+					t.Fatalf("refusal moved request: %+v %v", after, findErr)
+				}
+				dir, _ := directorDir()
+				if _, statErr := os.Stat(filepath.Join(dir, "record.jsonl")); !errors.Is(statErr, os.ErrNotExist) {
+					t.Fatalf("refusal recorded: %v", statErr)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
