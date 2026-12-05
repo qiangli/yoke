@@ -16,6 +16,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/feed"
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/meet"
 )
 
@@ -23,7 +24,7 @@ const storageRoomID = "shared-room-fixture"
 
 func storageGit(t *testing.T, args ...string) string {
 	t.Helper()
-	out, err := exec.Command("git", args...).CombinedOutput()
+	out, err := exec.Command(gitstore.Bin(), args...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
@@ -32,8 +33,10 @@ func storageGit(t *testing.T, args ...string) string {
 
 func storageFixture(t *testing.T) string {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("Git store test needs git")
+	// The store runs the git bashy provisions, so the fixture does too. A
+	// host with no git is a venue defect, not a reason to skip.
+	if out, err := exec.Command(gitstore.Bin(), "--version").CombinedOutput(); err != nil {
+		t.Fatalf("no usable git for the store (%s): %v\n%s", gitstore.Bin(), err, out)
 	}
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))

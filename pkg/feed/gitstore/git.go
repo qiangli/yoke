@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/qiangli/yoke/external/gitscm"
 )
 
 // VerifyCommand describes the transport's diagnostic entry point.
@@ -19,12 +22,24 @@ func VerifyCommand(address string) string {
 	return "bashy profile storage verify --address '" + strings.ReplaceAll(address, "'", "'\\''") + "'"
 }
 
+// Bin names the git executable the store runs: the one bashy provisions
+// (MinGit on Windows, which is never on PATH) or the platform git. It is a
+// variable so a test can point it at a fake.
+var Bin = gitscm.Path
+
 func gitBin() (string, error) {
-	p, err := exec.LookPath("git")
-	if err != nil {
-		return "", fmt.Errorf("feed: git binary not found in PATH: %w", err)
+	name := Bin()
+	if filepath.IsAbs(name) {
+		return name, nil
 	}
-	return p, nil
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	fix := "install git with this system's package manager"
+	if runtime.GOOS == "windows" {
+		fix = "provision it with bashy git-scm --version"
+	}
+	return "", fmt.Errorf("git-store-no-git: no git executable on this host; %s, then retry", fix)
 }
 
 // Run executes Git without shell interpretation.
