@@ -33,6 +33,45 @@ func ClimbPending(now time.Time) error {
 	return result
 }
 
+// ForwardNeed moves one pending typed request to its next eligible chain link
+// without changing the request itself. It is the explicit counterpart to the
+// deadline-driven ClimbPending path for a holder that declines to decide.
+func ForwardNeed(id string) error {
+	lock, err := lockApprovalRoutes()
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	r, err := Load(id)
+	if err != nil {
+		return err
+	}
+	if !r.IsNeed() || !r.Pending(time.Now()) {
+		return fmt.Errorf("approve: %s is not a pending typed needs request — inspect it with bashy approve show %s", id, id)
+	}
+	n := r.Approval.Need
+	if n.Route != RouteChain || n.RequestRoute == nil || n.CurrentLink == "owner" {
+		return nil
+	}
+	now := time.Now()
+	// ClimbRequest follows the recorded chain and applies the next link's
+	// current scope and liveness. Setting this request's deadline to now makes
+	// this one holder-declined move immediate without sweeping other requests.
+	n.NextClimb = now
+	moved, err := team.ClimbRequest(n.RequestRoute, n.requestScope(r.Approval.Sprint, now), r.Created, now)
+	if err != nil || !moved {
+		return err
+	}
+	if n.CurrentLink == "owner" {
+		n.Holder = n.Human
+		n.OwnerNoticePending = true
+	}
+	if err := replaceRequest(r); err != nil {
+		return err
+	}
+	return notifyChainHolder(r)
+}
+
 func dueForClimb(r Request, now time.Time) bool {
 	if !r.IsNeed() || !r.Pending(now) {
 		return false

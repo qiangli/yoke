@@ -350,6 +350,17 @@ func PendingNeeds() ([]Request, error) {
 // ErrNotYours refuses a decision by someone outside the request's authority.
 var ErrNotYours = errors.New("approve: only the human this request is for, or their delegate inside its scope, may answer it")
 
+// CanDecideNeed checks whether the current caller may answer r without
+// recording a decision. Directors use it before spending a model call: an
+// unseated process or an agent below the request is refused by the same K2 rule
+// as Decide, rather than asking a model and failing only afterwards.
+func CanDecideNeed(r Request) error {
+	if !r.IsNeed() {
+		return errors.New("approve: only a typed needs request can be answered by the director")
+	}
+	return checkNeedDecider(r, &Decision{}, DecideOpts{})
+}
+
 // Caller says who decides. Human is set by a front end that authenticated a
 // person (the board); otherwise the process environment decides.
 type Caller struct {
