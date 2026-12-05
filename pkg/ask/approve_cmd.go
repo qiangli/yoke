@@ -101,6 +101,10 @@ type approvalView struct {
 	Options   []ApprovalOption `json:"options,omitempty"`
 	NeedState string           `json:"need_state,omitempty"`
 	Prior     []Decision       `json:"prior_decisions,omitempty"`
+	Holder    string           `json:"holder,omitempty"`
+	HeldAt    string           `json:"held_at,omitempty"`
+	Wait      string           `json:"wait_command,omitempty"`
+	Continue  bool             `json:"continue_other_work,omitempty"`
 }
 
 func viewOf(r Request) approvalView {
@@ -118,7 +122,6 @@ func viewOf(r Request) approvalView {
 		v.Sprint, v.Session, v.Mode = a.Sprint, a.Session, a.Mode
 		if a.Need != nil {
 			v.Need, v.Options = a.Need, a.Options
-			v.NeedState = NeedState(r, time.Now())
 			v.Prior = PriorDecisions(r.ID)
 		}
 	}
@@ -127,7 +130,15 @@ func viewOf(r Request) approvalView {
 		v.Decision = &d
 		if v.Need == nil {
 			v.Resume = ResumeFlag(v.Token, d)
+		} else {
+			v.NeedState = answeredNeedState(d)
 		}
+	} else if v.Need != nil {
+		now := time.Now()
+		v.Holder, v.HeldAt = v.Need.requestHolder(v.Sprint, now)
+		v.NeedState = v.Need.pendingState(v.HeldAt, now)
+		v.Wait = "bashy approve wait " + r.ID
+		v.Continue = true
 	}
 	return v
 }
@@ -256,6 +267,13 @@ func newApproveShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "human:     %s\n", n.Human)
 				if n.Delegate != "" {
 					fmt.Fprintf(w, "delegate:  %s\n", n.Delegate)
+				}
+				if n.RequestRoute != nil {
+					fmt.Fprintf(w, "chain:     %s\n", strings.Join(n.Chain, " -> "))
+					fmt.Fprintf(w, "link:      %s (%s)\n", n.CurrentLink, n.Holder)
+					for _, hop := range n.Hops {
+						fmt.Fprintf(w, "hop:       %s %s %s\n", hop.At.Format(time.RFC3339), hop.Link, hop.Why)
+					}
 				}
 			}
 			fmt.Fprintf(w, "requester: %s\n", requesterLabel(v.Requester))
@@ -389,6 +407,8 @@ func newApproveWaitCmd() *cobra.Command {
 			v.State, v.Decision = d.Verdict, &d
 			if v.Need == nil {
 				v.Resume = ResumeFlag(v.Token, d)
+			} else {
+				v.NeedState = answeredNeedState(d)
 			}
 			w := c.OutOrStdout()
 			if asJSON {
@@ -418,7 +438,7 @@ func newApproveRequestCmd() *cobra.Command {
 	var effects []string
 	var ttl time.Duration
 	var asJSON bool
-	var kind, title, recommend, deadline, urgency, key string
+	var kind, title, recommend, deadline, urgency, key, from string
 	var options, refs, risk []string
 	cmd := &cobra.Command{
 		Use:   "request [flags] -- ARGV... | request --kind K --title T [--option ID[:LABEL]]...",
@@ -430,12 +450,15 @@ func newApproveRequestCmd() *cobra.Command {
 				}
 				return nil
 			}
+			if c.Flags().Changed("from") {
+				return errors.New("approve: --from requires a typed request; run bashy approve request --help")
+			}
 			return cobra.MinimumNArgs(1)(c, args)
 		},
 		RunE: func(c *cobra.Command, args []string) error {
 			if kind != "" {
 				spec := NeedSpec{Kind: kind, Title: title, Recommend: recommend, Refs: refs,
-					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint}
+					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from}
 				for _, o := range options {
 					id, label, _ := strings.Cut(o, ":")
 					if strings.TrimSpace(id) == "" {
@@ -455,10 +478,14 @@ func newApproveRequestCmd() *cobra.Command {
 					return err
 				}
 				w := c.OutOrStdout()
+				v := viewOf(r)
 				if asJSON {
-					return json.NewEncoder(w).Encode(viewOf(r))
+					return json.NewEncoder(w).Encode(v)
 				}
 				fmt.Fprintln(w, r.ID)
+				if v.Holder != "" {
+					fmt.Fprintf(c.ErrOrStderr(), "%s (%s) has the request. Continue other work or run %s.\n", v.Holder, v.HeldAt, v.Wait)
+				}
 				return nil
 			}
 			r, err := Raise(ApprovalSpec{
@@ -481,6 +508,7 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&token, "token", "", "token to carry through (default: hash of ARGV)")
 	cmd.Flags().StringSliceVar(&effects, "effects", nil, "declared effects of the operation")
 	cmd.Flags().StringVar(&sprint, "sprint", "", "sprint the request belongs to")
+	cmd.Flags().StringVar(&from, "from", "", "raise a typed request from this role")
 	cmd.Flags().StringVar(&session, "session", "", "live session the request belongs to")
 	cmd.Flags().DurationVar(&ttl, "ttl", DefaultApprovalTTL, "how long it waits for a decision")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")

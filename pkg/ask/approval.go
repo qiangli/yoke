@@ -209,6 +209,11 @@ func Raise(spec ApprovalSpec) (Request, error) {
 		return Request{}, err
 	}
 	room.Record(room.EventApproval, r.Requester.Principal, approvalTarget(r), "pending", r.Approval.summary())
+	if n := spec.need; n != nil && n.RequestRoute != nil && n.CurrentLink != "owner" {
+		// The request is already in the queue. A doorbell may be unavailable
+		// for a seat without a bus reader.
+		_ = notifyFn(firstNonEmpty(n.From, n.Human), n.Holder, "Approval waiting: bashy approve show "+r.ID)
+	}
 	return r, nil
 }
 
@@ -339,17 +344,15 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		d.Always = false
 	}
 	if r.IsNeed() {
-		// A needs request is answered only by its human or, inside its scope,
-		// the human's delegate; never "always", which belongs to resume tokens.
+		// "Always" belongs to resume tokens, not a needs decision.
 		d.Always = false
 		if err := checkNeedDecider(r, &d, opt); err != nil {
 			return Request{}, err
 		}
-		if d.Via == "" {
-			d.Via = opt.Via
-		}
+		d.Via = firstNonEmpty(d.Via, opt.Via, ViaHuman)
+	} else {
+		d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
 	}
-	d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
 	if d.By == "" {
 		d.By = principalName()
 	}

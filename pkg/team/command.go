@@ -45,15 +45,26 @@ func currentCaller(write bool) (caller, error) {
 	if !instance && identified && ref.Kind == principal.KindAgent {
 		id, instance = bus.ExplicitInstanceID(ref.Name)
 	}
-	actor := caller{name: ref.Name, instance: id}
+	actor := caller{instance: id}
+	if ref.Kind == principal.KindAgent {
+		actor.name = ref.Name
+	}
+	var declared string
+	for _, key := range []string{"BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT"} {
+		if declared = strings.TrimSpace(os.Getenv(key)); declared != "" {
+			break
+		}
+	}
+	if actor.name == "" {
+		actor.name = declared
+	}
 	if !instance && (!identified || ref.Kind == principal.KindPerson) {
 		// A person stamp must not mask an agent launcher or harness.
 		_, harness := fleet.DetectTool()
-		declared := false
-		for _, key := range []string{"BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT"} {
-			declared = declared || strings.TrimSpace(os.Getenv(key)) != ""
+		actor.person = !harness && declared == ""
+		if actor.person {
+			actor.name = ref.Name
 		}
-		actor.person = !harness && !declared
 	}
 	if !write || actor.person {
 		return actor, nil
@@ -116,7 +127,7 @@ func argsExactly(n int) cobra.PositionalArgs {
 	}
 }
 
-func loadGraph() (graph, error) {
+func loadGraph(now time.Time) (graph, error) {
 	path, err := storePath()
 	if err != nil {
 		return nil, refuse("bashy inspect", "locate the Bashy home: %v", err)
@@ -125,7 +136,6 @@ func loadGraph() (graph, error) {
 	if err != nil {
 		return nil, refuse("bashy ls -l "+quote(path), "read the team store: %v", err)
 	}
-	now := time.Now()
 	fixed, err := spine(now, r)
 	if err != nil {
 		return nil, err
@@ -138,22 +148,13 @@ func newChainCmd(jsonOut *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "chain", Short: "Follow a reporting line to the owner", Args: argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			g, err := loadGraph()
+			g, err := loadGraph(time.Now())
 			if err != nil {
 				return err
 			}
-			label := normalizeLabel(from)
-			if label == "" {
-				actor, _ := currentCaller(false)
-				label = g.callerRole(actor)
-			}
-			path, err := g.walk(label, "owner")
+			path, _, err := g.callerPath(from, RequestSprint(""), "bashy team chain")
 			if err != nil {
-				fix := "bashy team show"
-				if entry, exists := g[label]; exists && !reserved(entry.Label) {
-					fix = "bashy team set " + label + " --reports-to steward"
-				}
-				return refuse(fix, "%s: %v", label, err)
+				return err
 			}
 			if *jsonOut {
 				return writeJSON(cmd, path)
@@ -173,7 +174,7 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "show", Short: "Show roles and point totals by scope", Args: argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			g, err := loadGraph()
+			g, err := loadGraph(time.Now())
 			if err != nil {
 				return err
 			}

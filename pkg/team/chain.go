@@ -2,10 +2,8 @@ package team
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -199,38 +197,25 @@ func (g graph) mayManage(actor caller, label string) bool {
 	})
 }
 
-func (g graph) callerRole(actor caller) string {
-	// A worker with multiple roles starts at its deepest custom link.
-	from, depth := "", 0
+func (g graph) callerRole(actor caller, sprint, command string) (string, error) {
+	var matches []string
 	for _, label := range sortedLabels(g) {
-		entry := g[label]
-		if reserved(label) || !entry.heldBy(actor) {
-			continue
-		}
-		if path, err := g.walk(label, "steward"); err == nil && len(path) > depth {
-			from, depth = label, len(path)
+		if (!actor.person || label == "owner") && g[label].matchesCaller(actor) {
+			matches = append(matches, label)
 		}
 	}
-	if from != "" {
-		return from
-	}
-	for _, label := range []string{"steward", "assistant", "owner"} {
-		if g[label].heldBy(actor) {
-			return label
-		}
-	}
-	if number, _, ok := strings.Cut(os.Getenv("WEAVE_STORY"), "/"); ok {
-		if id, err := strconv.ParseInt(number, 10, 64); err == nil {
-			label := fmt.Sprintf("conductor:%d", id)
-			if _, ok := g[label]; ok {
-				return label
+	switch len(matches) {
+	case 0:
+		if label := conductorRole(sprint); label != "" {
+			if _, exists := g[label]; exists {
+				return label, nil
 			}
 		}
+		return "steward", nil
+	case 1:
+		return matches[0], nil
+	default:
+		return "", refuse(command+" --from "+matches[0],
+			"the caller holds multiple roles (%s); select one with --from ROLE", strings.Join(matches, ", "))
 	}
-	for _, label := range sortedLabels(g) {
-		if reserved(label) && g[label].heldBy(actor) {
-			return label
-		}
-	}
-	return "steward"
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
@@ -22,13 +23,17 @@ func init() {
 		if !ok {
 			return nil
 		}
-		kinds := delegation.Kinds
-		if len(kinds) == 0 {
-			kinds = slices.Clone(NeedKinds)
-		}
-		return &team.Decisions{
-			Kinds: kinds, Sprints: delegation.Sprints, AllowRisk: delegation.AllowRisk, Expires: delegation.Expires,
-		}
+		return delegation.decisions()
+	}
+}
+
+func (d Delegation) decisions() *team.Decisions {
+	kinds := d.Kinds
+	if len(kinds) == 0 {
+		kinds = NeedKinds
+	}
+	return &team.Decisions{
+		Kinds: kinds, Sprints: d.Sprints, AllowRisk: d.AllowRisk, Expires: d.Expires,
 	}
 }
 
@@ -36,7 +41,7 @@ func init() {
 // question an agent or sprint manager puts to its human (Sprint 745). It shares
 // the approval queue, id space and decision record with every other approval;
 // what it adds is a kind, options, a recommendation, refs, a deadline, risk tags
-// and a route (delegate first, or the human).
+// and a route through the chain of command.
 const SourceNeeds = "needs"
 
 // Need kinds.
@@ -62,12 +67,14 @@ var NonDelegable = []string{"deploy", "security", "credentials", "money", "delet
 const (
 	RouteDelegate = "delegate"
 	RouteHuman    = "human"
+	RouteChain    = "chain"
 )
 
-// ViaDelegate marks a decision made by the human's delegate on their behalf;
-// ViaBoard one made by the human on the sprint board web UI.
+// ViaDelegate and ViaAgent mark decisions made by agents on the person's
+// behalf. ViaBoard marks a decision made on the sprint board web UI.
 const (
 	ViaDelegate = "delegate"
+	ViaAgent    = "agent"
 	ViaBoard    = "board"
 )
 
@@ -93,6 +100,7 @@ type Need struct {
 	From      string    `json:"from,omitempty"`
 	Route     string    `json:"route"`
 	Delegate  string    `json:"delegate,omitempty"`
+	*team.RequestRoute
 }
 
 // NeedSpec is what a caller supplies to raise a needs request.
@@ -107,6 +115,7 @@ type NeedSpec struct {
 	Risk      []string
 	Key       string
 	Sprint    string
+	FromRole  string
 }
 
 // IsNeed reports whether this approval is a typed needs request.
@@ -122,8 +131,16 @@ var detectAgentTool = fleet.DetectTool
 // shell. An agent is a session that declared BASHY_AGENT or runs under an agent
 // harness the fleet recognises.
 func callerAgent() string {
-	if a := strings.TrimSpace(os.Getenv("BASHY_AGENT")); a != "" {
-		return a
+	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT"} {
+		if agent := strings.TrimSpace(os.Getenv(key)); agent != "" {
+			return agent
+		}
+	}
+	if id, ok := principal.SelfInstanceUUID(); ok {
+		return "instance/" + id
+	}
+	if kind, name, _, err := principal.ParseURN(os.Getenv("BASHY_PRINCIPAL")); err == nil && kind == principal.KindAgent {
+		return name
 	}
 	if tool, ok := detectAgentTool(); ok && tool != "" {
 		return tool
@@ -131,9 +148,23 @@ func callerAgent() string {
 	return ""
 }
 
-// RaiseNeed validates spec and raises a needs request, routed to the human's
-// delegate when one covers it and to the human otherwise. Raising again with the
-// same key while the first is undecided returns the first.
+// A launch stamp may name an agent. A request is still for the person
+// represented by the stamp, or for the local account when it has no owner.
+func needHuman() string {
+	if kind, name, owner, err := principal.ParseURN(os.Getenv("BASHY_PRINCIPAL")); err == nil {
+		if kind == principal.KindPerson {
+			return name
+		}
+		if owner != principal.LocalOwner {
+			return owner
+		}
+		return firstNonEmpty(os.Getenv("USER"), os.Getenv("LOGNAME"), "unknown")
+	}
+	return principalName()
+}
+
+// RaiseNeed routes a needs request through the chain of command. Raising again
+// with the same key while the first is undecided returns the first.
 func RaiseNeed(spec NeedSpec) (Request, error) {
 	if !slices.Contains(NeedKinds, spec.Kind) {
 		return Request{}, fmt.Errorf("approve: --kind must be one of %s, got %q", strings.Join(NeedKinds, ", "), spec.Kind)
@@ -160,28 +191,47 @@ func RaiseNeed(spec NeedSpec) (Request, error) {
 	if key == "" {
 		key = spec.Kind + "\x00" + spec.Title
 	}
-	sprint := spec.Sprint
-	if sprint == "" {
-		sprint = strings.TrimSpace(os.Getenv("BASHY_SPRINT"))
+	sprint := team.RequestSprint(spec.Sprint)
+	need := &Need{
+		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
+		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
+		Urgency: spec.Urgency, Risk: spec.Risk,
+		Key: key, Human: needHuman(), From: callerAgent(), Route: RouteChain,
+	}
+	now := time.Now()
+	route, sprint, err := team.RouteRequest(spec.FromRole, need.requestScope(sprint, now), now)
+	if err != nil {
+		return Request{}, err
 	}
 	if existing, ok := findPendingNeed(key); ok {
 		return existing, nil
 	}
-	need := &Need{
-		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
-		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
-		Urgency: spec.Urgency, Risk: append([]string(nil), spec.Risk...),
-		Key: key, Human: principalName(), From: callerAgent(), Route: RouteHuman,
+	if route.CurrentLink == "owner" {
+		route.Holder = need.Human
 	}
-	if d, ok := ActiveDelegation(time.Now()); ok && d.covers(need, sprint) {
-		need.Route, need.Delegate = RouteDelegate, d.To
-	}
-	r, err := Raise(ApprovalSpec{
+	need.RequestRoute = &route
+	return Raise(ApprovalSpec{
 		Source: SourceNeeds, Argv: []string{"needs", spec.Kind, need.Title},
 		Sprint: sprint, Options: spec.Options, TTL: NeedTTL,
 		Prompt: need.Title, Token: PlanToken([]string{key}), need: need,
 	})
-	return r, err
+}
+
+func (n *Need) requestScope(sprint string, now time.Time) team.RequestScope {
+	scope := team.RequestScope{Kind: n.Kind, Sprint: sprint, Risk: n.Risk}
+	for _, tag := range n.Risk {
+		if slices.Contains(NonDelegable, tag) {
+			scope.FinalTags = append(scope.FinalTags, tag)
+		}
+	}
+	if d, ok := ActiveDelegation(now); ok && sameHuman(d.Human, n.Human) {
+		scope.Delegate, scope.Delegation = d.To, d.decisions()
+	}
+	return scope
+}
+
+func (n *Need) stewardDeadlinePassed(now time.Time) bool {
+	return n.CurrentLink == "steward" && !n.Deadline.IsZero() && now.After(n.Deadline)
 }
 
 // normTags lower-cases and trims risk tags, so "Deploy" and " deploy" are the
@@ -219,31 +269,42 @@ func findPendingNeed(key string) (Request, bool) {
 	return Request{}, false
 }
 
-// NeedState is the state a needs request is in: pending (with the delegate or
-// the human), escalated (the delegate's deadline passed), or the verdict.
+// NeedState describes who has a pending request or who answered it.
 func NeedState(r Request, now time.Time) string {
 	if d, ok := LoadDecision(r.ID); ok {
-		if d.Via == ViaDelegate {
-			return "answered-by-delegate"
-		}
-		return "answered-by-human"
+		return answeredNeedState(d)
 	}
 	n := r.Approval.Need
-	if n.Route == RouteDelegate {
-		if !n.Deadline.IsZero() && now.After(n.Deadline) {
-			return "escalated"
-		}
-		if d, ok := ActiveDelegation(now); !ok || d.To != n.Delegate || !d.covers(n, r.Approval.Sprint) {
-			// Delegation revoked, expired, given to another agent or narrowed
-			// so this request is out of scope: it is the human's again.
-			return "escalated"
-		}
+	_, heldAt := n.requestHolder(r.Approval.Sprint, now)
+	return n.pendingState(heldAt, now)
+}
+
+func answeredNeedState(d Decision) string {
+	switch d.Via {
+	case ViaDelegate:
+		return "answered-by-delegate"
+	case ViaAgent:
+		return "answered-by-agent"
+	default:
+		return "answered-by-human"
+	}
+}
+
+func (n *Need) pendingState(heldAt string, now time.Time) string {
+	switch heldAt {
+	case "steward":
 		return "delegated"
+	case "owner":
+		if n.Route == RouteDelegate || (n.Route == RouteChain && n.RequestRoute != nil && n.CurrentLink != "owner") {
+			return "escalated"
+		}
+		if !n.Deadline.IsZero() && now.After(n.Deadline) {
+			return "overdue"
+		}
+		return "open"
+	default:
+		return "assigned"
 	}
-	if !n.Deadline.IsZero() && now.After(n.Deadline) {
-		return "overdue"
-	}
-	return "open"
 }
 
 // NeedsHuman reports whether an undecided needs request is waiting on the human
@@ -274,9 +335,8 @@ func PendingNeeds() ([]Request, error) {
 	return out, nil
 }
 
-// ErrNotYours refuses a decision by someone who is neither the request's human
-// nor, inside its scope, their delegate.
-var ErrNotYours = errors.New("approve: only the human this request is for, or their delegate inside its scope, may answer it")
+// ErrNotYours refuses a decision by someone outside the request's authority.
+var ErrNotYours = errors.New("approve: the caller cannot answer this request")
 
 // Caller says who decides. Human is set by a front end that authenticated a
 // person (the board); otherwise the process environment decides.
@@ -284,12 +344,8 @@ type Caller struct {
 	Human string
 }
 
-// checkNeedDecider authorises d on a needs request and fills its on-behalf
-// fields. The rules:
-//   - a human caller must be the request's human;
-//   - an agent caller must be the active delegate, the request must still be
-//     routed to it and inside the delegation's scope;
-//   - everyone else is refused.
+// checkNeedDecider authorizes the person or a permitted agent and records
+// who the agent acted for.
 func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	n := r.Approval.Need
 	if d.OptionID != "" && !hasOption(r.Approval.Options, d.OptionID) {
@@ -297,26 +353,64 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	}
 	if opt.Caller.Human != "" {
 		if !sameHuman(opt.Caller.Human, n.Human) {
-			return ErrNotYours
+			holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
+			return needDeciderRefusal(r.ID, holder)
 		}
 		d.By = opt.Caller.Human
 		return nil
 	}
 	agent := callerAgent()
 	if agent == "" {
-		if !sameHuman(principalName(), n.Human) {
-			return ErrNotYours
+		if !sameHuman(needHuman(), n.Human) {
+			holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
+			return needDeciderRefusal(r.ID, holder)
 		}
-		d.By = principalName()
+		d.By = needHuman()
+		return nil
+	}
+	if n.Route == RouteChain && n.RequestRoute != nil {
+		now := time.Now()
+		scope := n.requestScope(r.Approval.Sprint, now)
+		link, err := team.RequestDecider(*n.RequestRoute, scope, now)
+		if err != nil {
+			return err
+		}
+		if link.Label == "" || (link.Label == "steward" && n.stewardDeadlinePassed(now)) {
+			holder, _ := n.requestHolder(r.Approval.Sprint, now)
+			return needDeciderRefusal(r.ID, holder)
+		}
+		d.By, d.OnBehalfOf, d.Via = link.Holder, n.Human, ViaAgent
+		if link.Label == "steward" {
+			d.Via = ViaDelegate
+		}
 		return nil
 	}
 	del, ok := ActiveDelegation(time.Now())
 	if !ok || del.To != agent || n.Route != RouteDelegate || n.Delegate != agent ||
 		!del.covers(n, r.Approval.Sprint) || NeedState(r, time.Now()) != "delegated" {
-		return fmt.Errorf("%w (%s is not %s's delegate for this request)", ErrNotYours, agent, n.Human)
+		holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
+		return needDeciderRefusal(r.ID, holder)
 	}
 	d.By, d.OnBehalfOf, d.Via = agent, n.Human, ViaDelegate
 	return nil
+}
+
+func needDeciderRefusal(id, holder string) error {
+	return fmt.Errorf("%w: %s has the request\n  fix: continue other work or run bashy approve wait %s", ErrNotYours, holder, id)
+}
+
+func (n *Need) requestHolder(sprint string, now time.Time) (string, string) {
+	if n.Route == RouteDelegate && n.Delegate != "" && (n.Deadline.IsZero() || !now.After(n.Deadline)) {
+		if d, ok := ActiveDelegation(now); ok && d.To == n.Delegate && d.covers(n, sprint) {
+			return n.Delegate, "steward"
+		}
+	}
+	if n.Route == RouteChain && n.RequestRoute != nil && n.CurrentLink != "owner" && !n.stewardDeadlinePassed(now) {
+		if holder, eligible := team.RequestHolder(n.CurrentLink, n.requestScope(sprint, now), now); eligible {
+			return holder, n.CurrentLink
+		}
+	}
+	return n.Human, "owner"
 }
 
 func sameHuman(a, b string) bool {

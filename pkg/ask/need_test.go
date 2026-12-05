@@ -13,7 +13,9 @@ import (
 // asHuman and asAgent pin who the process is, whatever harness runs the tests.
 func asHuman(t *testing.T) {
 	t.Helper()
-	t.Setenv("BASHY_AGENT", "")
+	for _, name := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("BASHY_PRINCIPAL", "olivia")
 	old := detectAgentTool
 	detectAgentTool = func() (string, bool) { return "", false }
@@ -30,6 +32,10 @@ func isolateNeeds(t *testing.T) {
 	t.Helper()
 	isolateApprovals(t)
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	t.Setenv("BASHY_STEWARD_DIR", filepath.Join(os.Getenv("BASHY_HOME"), "steward"))
+	t.Setenv("BASHY_SPRINT", "")
+	t.Setenv("WEAVE_STORY", "")
 	asHuman(t)
 }
 
@@ -68,7 +74,7 @@ func TestNeedRaiseTypedAndIdempotent(t *testing.T) {
 	v := showNeed(t, id)
 	n := v.Need
 	if n == nil || n.Kind != "decision" || n.Recommend != "ship" || n.Human != "olivia" || n.From != "mgr-741" ||
-		n.Route != RouteHuman || v.NeedState != "open" || len(v.Options) != 2 || v.Sprint != "741" {
+		n.Route != RouteChain || n.CurrentLink != "owner" || v.NeedState != "open" || len(v.Options) != 2 || v.Sprint != "741" {
 		t.Fatalf("unexpected need view: %+v need=%+v", v, n)
 	}
 	if time.Until(n.Deadline) < 3*time.Hour {
@@ -156,14 +162,14 @@ func TestNeedDelegateInScopeOnBehalf(t *testing.T) {
 	outKind := raise(t, "--kind", "action", "--title", "Rotate the key", "--sprint", "741")
 	outSprint := raise(t, "--kind", "decision", "--title", "Other sprint", "--sprint", "700")
 
-	if v := showNeed(t, in); v.Need.Route != RouteDelegate || v.Need.Delegate != "steward-agent" || v.NeedState != "delegated" {
+	if v := showNeed(t, in); v.Need.Route != RouteChain || v.Need.CurrentLink != "steward" || v.Holder != "steward-agent" || v.NeedState != "delegated" {
 		t.Fatalf("in-scope request not routed to the delegate: %+v %s", v.Need, v.NeedState)
 	}
 	if NeedsHuman(mustFind(t, in), time.Now()) {
 		t.Fatal("a delegated request must not alert the human")
 	}
 	for _, id := range []string{risky, outKind, outSprint} {
-		if v := showNeed(t, id); v.Need.Route != RouteHuman {
+		if v := showNeed(t, id); v.Need.CurrentLink != "owner" {
 			t.Fatalf("%s (%s) must go to the human, got route %s", id, v.Need.Title, v.Need.Route)
 		}
 	}
@@ -304,15 +310,16 @@ func TestNeedRiskTagsAreCaseInsensitive(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := raise(t, "--kind", "decision", "--title", "Deploy to production?", "--risk", " Deploy ")
-	if v := showNeed(t, id); v.Need.Route != RouteHuman || len(v.Need.Risk) != 1 || v.Need.Risk[0] != "deploy" {
+	if v := showNeed(t, id); v.Need.CurrentLink != "owner" || len(v.Need.Risk) != 1 || v.Need.Risk[0] != "deploy" {
 		t.Fatalf("mixed-case deploy tag routed to %s with risk %v", v.Need.Route, v.Need.Risk)
 	}
 	if _, err := SetDelegation(Delegation{To: "steward-agent", AllowRisk: []string{"DEPLOY"}}); err != nil {
 		t.Fatal(err)
 	}
+	writeChainFixture(t, nil, "assistant-agent")
 	id2 := raise(t, "--kind", "decision", "--title", "Deploy staging?", "--risk", "deploy")
-	if v := showNeed(t, id2); v.Need.Route != RouteDelegate {
-		t.Fatalf("an allowed tag must be delegable regardless of case, got %s", v.Need.Route)
+	if v := showNeed(t, id2); v.Need.CurrentLink != "assistant" {
+		t.Fatalf("an allowed tag must reach the assistant regardless of case, got %s", v.Need.CurrentLink)
 	}
 }
 
