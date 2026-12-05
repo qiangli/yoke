@@ -8,6 +8,7 @@ package meet
 // chat.Invoke, the same launcher used by Meet and Relay DM turns.
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,14 +63,26 @@ func requireDirectorTool(tool DirectorTool) error {
 // Bashy home.  A second config file or a seat operand would permit one process
 // to sit across parties, which the circle model explicitly forbids.
 type DirectorConfig struct {
-	SchemaVersion string         `json:"schema_version"`
-	Harness       string         `json:"harness"`
-	Model         string         `json:"model"`
-	Tools         []DirectorTool `json:"tools"`
-	Updated       time.Time      `json:"updated"`
+	SchemaVersion  string         `json:"schema_version"`
+	Harness        string         `json:"harness"`
+	Model          string         `json:"model"`
+	ModelCalls     uint64         `json:"model_calls"`
+	Tools          []DirectorTool `json:"tools"`
+	StartCap       int            `json:"start_cap"`
+	StartPeriod    string         `json:"start_period"`
+	HarnessTimeout string         `json:"harness_timeout"`
+	StartsResetAt  time.Time      `json:"starts_reset_at,omitempty"`
+	Updated        time.Time      `json:"updated"`
 }
 
-const directorSchema = "bashy-seat-director-v1"
+const (
+	directorSchema         = "bashy-seat-director-v1"
+	directorDefaultCap     = 10
+	directorDefaultPeriod  = time.Hour
+	directorDefaultTimeout = 30 * time.Minute
+)
+
+var directorNow = time.Now
 
 func directorDir() (string, error) {
 	base, err := BaseDir()
@@ -102,6 +116,24 @@ func loadDirectorConfig() (DirectorConfig, error) {
 	if cfg.SchemaVersion != directorSchema || strings.TrimSpace(cfg.Harness) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] the seat configuration is incomplete; replace it with `bashy director --harness NAME --model MODEL`")
 	}
+	if cfg.StartCap == 0 { // Configs written by the first R6 delivery.
+		cfg.StartCap = directorDefaultCap
+	}
+	if cfg.StartPeriod == "" {
+		cfg.StartPeriod = directorDefaultPeriod.String()
+	}
+	if cfg.HarnessTimeout == "" {
+		cfg.HarnessTimeout = directorDefaultTimeout.String()
+	}
+	if cfg.StartCap < 1 {
+		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] start_cap must be positive; repair it with `bashy director --start-cap %d`", directorDefaultCap)
+	}
+	if d, err := time.ParseDuration(cfg.StartPeriod); err != nil || d <= 0 {
+		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] start_period must be a positive duration; repair it with `bashy director --start-period %s`", directorDefaultPeriod)
+	}
+	if d, err := time.ParseDuration(cfg.HarnessTimeout); err != nil || d <= 0 {
+		return DirectorConfig{}, fmt.Errorf("director: [config-invalid] harness_timeout must be a positive duration; repair it with `bashy director --harness-timeout %s`", directorDefaultTimeout)
+	}
 	// Never trust a persisted tool list.  It is a projection for operators and
 	// records; the executable policy is the compiled closed list above.
 	cfg.Tools = DirectorTools()
@@ -113,7 +145,15 @@ func saveDirectorConfig(harness, model string) (DirectorConfig, error) {
 	if harness == "" || model == "" {
 		return DirectorConfig{}, fmt.Errorf("director: [config-incomplete] harness and model must both be set; list harnesses with `bashy agent list --all`, then run `bashy director --harness NAME --model MODEL`")
 	}
-	cfg := DirectorConfig{SchemaVersion: directorSchema, Harness: harness, Model: model, Tools: DirectorTools(), Updated: time.Now().UTC()}
+	cfg := DirectorConfig{SchemaVersion: directorSchema, Harness: harness, Model: model, Tools: DirectorTools(),
+		StartCap: directorDefaultCap, StartPeriod: directorDefaultPeriod.String(), HarnessTimeout: directorDefaultTimeout.String()}
+	return writeDirectorConfig(cfg)
+}
+
+func writeDirectorConfig(cfg DirectorConfig) (DirectorConfig, error) {
+	cfg.SchemaVersion = directorSchema
+	cfg.Tools = DirectorTools()
+	cfg.Updated = directorNow().UTC()
 	dir, err := directorDir()
 	if err != nil {
 		return DirectorConfig{}, err
@@ -134,7 +174,7 @@ func saveDirectorConfig(harness, model string) (DirectorConfig, error) {
 	// The lock makes a direct replacement safe between writers, and unlike
 	// rename-over-existing it works on native Windows too.
 	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
-		return DirectorConfig{}, fmt.Errorf("director: [config-write-failed] cannot save this seat's configuration: %w; check the directory and retry `bashy director --harness %s --model %s`", err, harness, model)
+		return DirectorConfig{}, fmt.Errorf("director: [config-write-failed] cannot save this seat's configuration: %w; check the directory and retry `bashy director --harness %s --model %s`", err, cfg.Harness, cfg.Model)
 	}
 	return cfg, nil
 }
@@ -162,28 +202,59 @@ func directorResume(harness string) string {
 // the same `director` name and argv, so CLI and MCP cannot drift onto separate
 // setters.
 func NewDirectorCmd() *cobra.Command {
-	var harness, model string
-	var asJSON bool
+	var harness, model, startPeriod, harnessTimeout string
+	var startCap int
+	var asJSON, resetStarts bool
 	cmd := &cobra.Command{
 		Use:   "director",
 		Short: "show or set this seat's harness and director model",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			var cfg DirectorConfig
-			var err error
+			cfg, err := loadDirectorConfig()
+			missing := errors.Is(err, os.ErrNotExist)
+			changingIdentity := cmd.Flags().Changed("harness") || cmd.Flags().Changed("model")
+			changingGuards := cmd.Flags().Changed("start-cap") || cmd.Flags().Changed("start-period") || cmd.Flags().Changed("harness-timeout") || resetStarts
 			switch {
-			case harness == "" && model == "":
-				cfg, err = loadDirectorConfig()
-				if errors.Is(err, os.ErrNotExist) {
-					return fmt.Errorf("director: [not-configured] this seat has no director; list harnesses with `bashy agent list --all`, then run `bashy director --harness NAME --model MODEL`")
-				}
-			case harness == "" || model == "":
+			case changingIdentity && (strings.TrimSpace(harness) == "" || strings.TrimSpace(model) == ""):
 				return fmt.Errorf("director: [config-incomplete] --harness and --model must be supplied together; list harnesses with `bashy agent list --all`, then run `bashy director --harness NAME --model MODEL`")
-			default:
-				cfg, err = saveDirectorConfig(harness, model)
-			}
-			if err != nil {
+			case missing && !changingIdentity:
+				return fmt.Errorf("director: [not-configured] this seat has no director; list harnesses with `bashy agent list --all`, then run `bashy director --harness NAME --model MODEL`")
+			case err != nil && !missing:
 				return err
+			case missing:
+				cfg = DirectorConfig{Harness: strings.TrimSpace(harness), Model: strings.TrimSpace(model), StartCap: directorDefaultCap,
+					StartPeriod: directorDefaultPeriod.String(), HarnessTimeout: directorDefaultTimeout.String()}
+			case changingIdentity:
+				cfg.Harness, cfg.Model = strings.TrimSpace(harness), strings.TrimSpace(model)
+			}
+			if cmd.Flags().Changed("start-cap") {
+				if startCap < 1 {
+					return fmt.Errorf("director: [start-cap-invalid] --start-cap must be positive; retry with `bashy director --start-cap %d`", directorDefaultCap)
+				}
+				cfg.StartCap = startCap
+			}
+			if cmd.Flags().Changed("start-period") {
+				d, parseErr := time.ParseDuration(startPeriod)
+				if parseErr != nil || d <= 0 {
+					return fmt.Errorf("director: [start-period-invalid] --start-period must be a positive duration; retry with `bashy director --start-period %s`", directorDefaultPeriod)
+				}
+				cfg.StartPeriod = d.String()
+			}
+			if cmd.Flags().Changed("harness-timeout") {
+				d, parseErr := time.ParseDuration(harnessTimeout)
+				if parseErr != nil || d <= 0 {
+					return fmt.Errorf("director: [harness-timeout-invalid] --harness-timeout must be a positive duration; retry with `bashy director --harness-timeout %s`", directorDefaultTimeout)
+				}
+				cfg.HarnessTimeout = d.String()
+			}
+			if resetStarts {
+				cfg.StartsResetAt = directorNow().UTC()
+			}
+			if changingIdentity || changingGuards || missing {
+				cfg, err = writeDirectorConfig(cfg)
+				if err != nil {
+					return err
+				}
 			}
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
@@ -191,7 +262,8 @@ func NewDirectorCmd() *cobra.Command {
 					Resume string `json:"resume"`
 				}{cfg, directorResume(cfg.Harness)})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "director: harness=%s model=%s\n", cfg.Harness, cfg.Model)
+			fmt.Fprintf(cmd.OutOrStdout(), "director: harness=%s model=%s model_calls=%d\n", cfg.Harness, cfg.Model, cfg.ModelCalls)
+			fmt.Fprintf(cmd.OutOrStdout(), "guards: start_cap=%d/%s harness_timeout=%s\n", cfg.StartCap, cfg.StartPeriod, cfg.HarnessTimeout)
 			fmt.Fprintf(cmd.OutOrStdout(), "tools: %s\n", joinDirectorTools(cfg.Tools))
 			fmt.Fprintf(cmd.OutOrStdout(), "resume: %s\n", directorResume(cfg.Harness))
 			return nil
@@ -199,6 +271,10 @@ func NewDirectorCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&harness, "harness", "", "registered harness or agent binding for this seat")
 	cmd.Flags().StringVar(&model, "model", "", "model used by this seat's director")
+	cmd.Flags().IntVar(&startCap, "start-cap", 0, "maximum harness starts in one room per start period")
+	cmd.Flags().StringVar(&startPeriod, "start-period", "", "period for the per-room harness start cap")
+	cmd.Flags().StringVar(&harnessTimeout, "harness-timeout", "", "wall-time limit for one harness turn")
+	cmd.Flags().BoolVar(&resetStarts, "reset-starts", false, "reset the start-cap accounting window now")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit a machine-readable configuration")
 	return cmd
 }
@@ -241,12 +317,14 @@ func joinDirectorTools(tools []DirectorTool) string {
 
 // DirectorDispatch is one contact message's outcome.
 type DirectorDispatch struct {
-	Room    string
-	From    string
-	Harness string
-	Tool    DirectorTool
-	Ignored bool
-	Err     error
+	Room      string
+	From      string
+	Harness   string
+	MessageID string
+	Tool      DirectorTool
+	Cause     string
+	Ignored   bool
+	Err       error
 }
 
 var directorRunHarness = func(ctx context.Context, harness, task string) error {
@@ -262,10 +340,13 @@ type directorRecord struct {
 	At            time.Time    `json:"at"`
 	Room          string       `json:"room"`
 	From          string       `json:"from"`
+	MessageID     string       `json:"message_id,omitempty"`
 	Harness       string       `json:"harness,omitempty"`
 	Model         string       `json:"model"`
+	ModelCalls    uint64       `json:"model_calls"`
 	Tool          DirectorTool `json:"tool"`
 	Outcome       string       `json:"outcome"`
+	Cause         string       `json:"cause,omitempty"`
 	TaskSHA256    string       `json:"task_sha256"`
 }
 
@@ -286,13 +367,16 @@ func recordDirectorAction(cfg DirectorConfig, result DirectorDispatch, task stri
 	}
 	defer release()
 	outcome := "started"
-	if result.Ignored {
+	if result.Cause != "" {
+		outcome = result.Cause
+	} else if result.Ignored {
 		outcome = "ignored-non-member"
 	} else if result.Err != nil {
 		outcome = "failed"
 	}
-	rec := directorRecord{SchemaVersion: directorSchema, At: time.Now().UTC(), Room: result.Room, From: result.From,
-		Harness: result.Harness, Model: cfg.Model, Tool: result.Tool, Outcome: outcome,
+	rec := directorRecord{SchemaVersion: directorSchema, At: directorNow().UTC(), Room: result.Room, From: result.From,
+		MessageID: result.MessageID, Harness: result.Harness, Model: cfg.Model, ModelCalls: cfg.ModelCalls,
+		Tool: result.Tool, Outcome: outcome, Cause: result.Cause,
 		TaskSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(task)))}
 	f, err := os.OpenFile(filepath.Join(dir, "record.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -300,6 +384,63 @@ func recordDirectorAction(cfg DirectorConfig, result DirectorDispatch, task stri
 	}
 	defer f.Close()
 	return json.NewEncoder(f).Encode(rec)
+}
+
+func loadDirectorRecords() ([]directorRecord, error) {
+	dir, err := directorDir()
+	if err != nil {
+		return nil, err
+	}
+	release, err := lockAppend(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	f, err := os.Open(filepath.Join(dir, "record.jsonl"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var records []directorRecord
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		var rec directorRecord
+		if err := json.Unmarshal(scanner.Bytes(), &rec); err != nil {
+			return nil, fmt.Errorf("director: [record-invalid] cannot read the director record: %w; inspect it with `bashy director --json`", err)
+		}
+		records = append(records, rec)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+func directorMessageStarted(records []directorRecord, messageID string) bool {
+	for _, rec := range records {
+		if rec.MessageID == messageID && (rec.Outcome == "started" || rec.Outcome == "harness-timeout") {
+			return true
+		}
+	}
+	return false
+}
+
+func directorRoomStarts(records []directorRecord, cfg DirectorConfig, room string, now time.Time) int {
+	period, _ := time.ParseDuration(cfg.StartPeriod)
+	cutoff := now.Add(-period)
+	if cfg.StartsResetAt.After(cutoff) {
+		cutoff = cfg.StartsResetAt
+	}
+	n := 0
+	for _, rec := range records {
+		if rec.Room == room && rec.At.After(cutoff) && (rec.Outcome == "started" || rec.Outcome == "harness-timeout") {
+			n++
+		}
+	}
+	return n
 }
 
 // DirectorInboxPass is called by the steward holder's existing scheduled inbox
@@ -351,7 +492,8 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 	var out []DirectorDispatch
 	for _, record := range other {
 		event := record.Event
-		result := DirectorDispatch{Room: st.ID, From: event.Speaker, Harness: cfg.Harness, Tool: DirectorStartHarness}
+		messageID := st.ID + ":" + strconv.FormatInt(record.Seq, 10)
+		result := DirectorDispatch{Room: st.ID, From: event.Speaker, Harness: cfg.Harness, MessageID: messageID, Tool: DirectorStartHarness}
 		if !strings.EqualFold(strings.TrimSpace(event.Speaker), want) {
 			result.Ignored = true
 			result.Tool = DirectorRecord
@@ -372,11 +514,48 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 			out = append(out, result)
 			return out, err
 		}
+		records, err := loadDirectorRecords()
+		if err != nil {
+			return append(out, result), err
+		}
+		// The durable record is written before the cursor. If a crash or cursor
+		// write failure lands between them, repair the cursor without starting
+		// the same message a second time.
+		if directorMessageStarted(records, messageID) {
+			if err := MarkSeenThrough(st.ID, reader, record.Seq); err != nil {
+				return out, err
+			}
+			continue
+		}
+		if directorRoomStarts(records, cfg, st.ID, directorNow().UTC()) >= cfg.StartCap {
+			result.Cause = "start-cap-reached"
+			result.Err = fmt.Errorf("director: [start-cap-reached] room %s reached %d starts per %s; raise it with `bashy director --start-cap N --start-period DURATION` or reset it with `bashy director --reset-starts`", st.ID, cfg.StartCap, cfg.StartPeriod)
+			_ = recordDirectorAction(cfg, result, event.Text)
+			out = append(out, result)
+			return out, result.Err
+		}
 		// The circle message becomes the HARNESS task verbatim.  It is never
 		// evaluated as an instruction to the director; the director executes
 		// only the closed operation selected above.
-		if err := directorRunHarness(ctx, cfg.Harness, event.Text); err != nil {
-			result.Err = fmt.Errorf("director: [harness-start-failed] harness %q could not start: %w; inspect registered harnesses with `bashy agent list --all` and set this seat with `bashy director --harness NAME --model MODEL`", cfg.Harness, err)
+		timeout, _ := time.ParseDuration(cfg.HarnessTimeout)
+		turnCtx, cancel := context.WithTimeout(ctx, timeout)
+		runErr := directorRunHarness(turnCtx, cfg.Harness, event.Text)
+		timedOut := errors.Is(turnCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if timedOut {
+			result.Cause = "harness-timeout"
+			result.Err = fmt.Errorf("director: [harness-timeout] harness %q exceeded %s and was stopped; change the limit with `bashy director --harness-timeout DURATION`", cfg.Harness, cfg.HarnessTimeout)
+			if rerr := recordDirectorAction(cfg, result, event.Text); rerr != nil {
+				return append(out, result), rerr
+			}
+			if err := MarkSeenThrough(st.ID, reader, record.Seq); err != nil {
+				return append(out, result), err
+			}
+			out = append(out, result)
+			return out, result.Err
+		}
+		if runErr != nil {
+			result.Err = fmt.Errorf("director: [harness-start-failed] harness %q could not start: %w; inspect registered harnesses with `bashy agent list --all` and set this seat with `bashy director --harness NAME --model MODEL`", cfg.Harness, runErr)
 			_ = recordDirectorAction(cfg, result, event.Text)
 			out = append(out, result)
 			return out, result.Err
