@@ -157,8 +157,10 @@ func TestAgentCanOnlyChangeItsReportingSubtree(t *testing.T) {
 		"set", "architect:791", "--reports-to", "sibling")
 	refuseWrite(t, path, "outside its reporting subtree", "bashy mb send steward",
 		"assign", "sibling", "--to", "worker-fixture")
+	// An agent signal outranks a person principal under the one resolver
+	// (Sprint 791): the caller is still worker-fixture, and still refused.
 	t.Setenv("BASHY_PRINCIPAL", "dhnt:person/test-owner")
-	refuseWrite(t, path, "agent context", "bashy agent whoami",
+	refuseWrite(t, path, "outside its reporting subtree", "bashy mb send steward",
 		"add", "above-me", "--reports-to", "steward")
 }
 

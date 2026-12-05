@@ -36,7 +36,7 @@ func (d Delegation) decisions() *team.Decisions {
 		kinds = NeedKinds
 	}
 	return &team.Decisions{
-		Kinds: kinds, Sprints: d.Sprints, AllowRisk: d.AllowRisk, Expires: d.Expires,
+		Kinds: kinds, Sprints: d.Sprints, AllowRisk: d.AllowRisk, Expires: d.Expires, Delegate: d.To,
 	}
 }
 

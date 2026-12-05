@@ -21,7 +21,7 @@ func isolateApprovals(t *testing.T) {
 	// The test process is the PERSON unless a test says otherwise: an agent
 	// may decide only as the person's delegate, so a suite run from inside an
 	// agent harness must not inherit that harness's identity.
-	for _, k := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE"} {
+	for _, k := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_PRINCIPAL"} {
 		t.Setenv(k, "")
 	}
 	old := detectAgentTool

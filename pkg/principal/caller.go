@@ -48,8 +48,19 @@ func ResolveCallerWith(detect func() (string, bool)) CallerIdentity {
 	}
 	raw := strings.TrimSpace(os.Getenv("BASHY_PRINCIPAL"))
 	kind, name, _, urnErr := ParseURN(raw)
-	if c.Agent == "" && urnErr == nil && kind == KindAgent && name != c.Instance {
-		c.Agent = name
+	if c.Agent == "" && urnErr == nil && kind == KindAgent {
+		if id, ok := instanceID(name); !ok || id != c.Instance {
+			c.Agent = name
+		}
+	}
+	// An agent name that is itself an instance id names the instance.
+	if id, ok := instanceID(c.Agent); ok {
+		if c.Instance == "" {
+			c.Instance = id
+		}
+		if id == c.Instance {
+			c.Agent = ""
+		}
 	}
 	if c.Agent == "" && c.Instance == "" {
 		if tool, ok := detect(); ok && tool != "" {

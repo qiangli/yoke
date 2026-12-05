@@ -31,6 +31,9 @@ type Decisions struct {
 	Sprints   []string  `json:"sprints,omitempty"`
 	AllowRisk []string  `json:"allow_risk,omitempty"`
 	Expires   time.Time `json:"expires,omitzero"`
+	// Delegate is the agent a person's delegation names (steward link only):
+	// the scope applies only while that agent holds the link (Sprint 791).
+	Delegate string `json:"delegate,omitempty"`
 }
 
 // StewardDecisions is provided by the approvals package, which owns the

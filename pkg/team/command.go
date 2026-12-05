@@ -12,7 +12,6 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/qiangli/yoke/pkg/bus"
-	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/role"
 )
@@ -39,9 +38,9 @@ type caller struct {
 }
 
 func currentCaller(write bool) (caller, error) {
-	ref, identified := principal.NewResolver(fleet.New(), principal.Env{}).Self()
 	// Who is calling comes from the ONE resolver ask uses too (Sprint 791),
-	// so the chain and the approvals queue never disagree about a caller.
+	// for reads and writes alike, so the chain and the approvals queue never
+	// disagree about a caller.
 	who := principal.ResolveCaller()
 	actor := caller{name: who.Agent, instance: who.Instance}
 	if actor.instance == "" {
@@ -50,18 +49,14 @@ func currentCaller(write bool) (caller, error) {
 	if !who.IsAgent() {
 		actor.person, actor.name = true, who.Person
 	}
-	id, instance := actor.instance, actor.instance != ""
 	if !write || actor.person {
 		return actor, nil
 	}
-	var as string
-	if instance {
-		as = "instance/" + id
-	} else if identified && ref.Kind == principal.KindAgent {
-		as = ref.Name
-	} else if ref.Kind == principal.KindPerson {
-		return caller{}, refuse("bashy agent whoami", "an agent context cannot write under a person principal")
-	} else {
+	as := who.Agent
+	if actor.instance != "" {
+		as = "instance/" + actor.instance
+	}
+	if as == "" {
 		return caller{}, refuse("bashy agent whoami", "the caller has no agent identity")
 	}
 	name, err := bus.ResolveAuthoredActor(as)

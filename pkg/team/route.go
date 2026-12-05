@@ -62,6 +62,9 @@ func (entry Link) matchesCaller(actor caller) bool {
 	if actor.person != (entry.Label == "owner") { // see heldBy: kinds must match
 		return false
 	}
+	if entry.instance != "" { // an instance-held seat is matched only by that instance
+		return entry.heldBy(actor)
+	}
 	return entry.heldBy(actor) || (actor.instance == "" && actor.name != "" &&
 		!entry.Liveness.Takeable() && strings.EqualFold(entry.Holder, actor.name))
 }
@@ -238,12 +241,18 @@ func requestGraph(scope RequestScope, now time.Time) (graph, error) {
 		return nil, err
 	}
 	steward := g["steward"]
-	steward.Decides = scope.Delegation
-	// A standalone approval delegation can serve the steward link on hosts
-	// that have never seated a steward. A lapsed seat retains its liveness.
-	if steward.Liveness == role.LivenessVacant && scope.Delegation != nil && scope.Delegate != "" {
+	// The person's delegation is the steward link's decides scope only while
+	// the agent it names holds that link; on a vacant seat that agent fills
+	// it. Any other agent seated there decides nothing delegated (Sprint 791).
+	steward.Decides = nil
+	switch {
+	case scope.Delegation == nil || scope.Delegate == "":
+	case steward.Liveness == role.LivenessVacant:
+		steward.Decides = scope.Delegation
 		steward.Holder, steward.Liveness = scope.Delegate, role.LivenessLive
 		steward.instance, _ = bus.ExplicitInstanceID(scope.Delegate)
+	case steward.heldByAgentNamed(scope.Delegate):
+		steward.Decides = scope.Delegation
 	}
 	g["steward"] = steward
 	return g, nil

@@ -120,7 +120,9 @@ func spine(now time.Time, r roster) (graph, error) {
 	}
 	if StewardDecisions != nil {
 		entry := g["steward"]
-		entry.Decides = StewardDecisions(now)
+		if d := StewardDecisions(now); d != nil && (entry.Liveness == role.LivenessVacant || entry.heldByAgentNamed(d.Delegate)) {
+			entry.Decides = d
+		}
 		g["steward"] = entry
 	}
 	for _, deputy := range deputies {
@@ -253,11 +255,24 @@ func (g graph) mayManage(actor caller, label string) bool {
 }
 
 func (g graph) callerRole(actor caller, sprint, command string) (string, error) {
-	var matches []string
+	var matches, unverified []string
 	for _, label := range sortedLabels(g) {
-		if (!actor.person || label == "owner") && g[label].matchesCaller(actor) {
+		entry := g[label]
+		switch {
+		case (!actor.person || label == "owner") && entry.matchesCaller(actor):
 			matches = append(matches, label)
+		case !actor.person && actor.instance == "" && entry.instance != "" && actor.name != "" &&
+			strings.EqualFold(entry.Holder, actor.name) && !entry.Liveness.Takeable():
+			// The caller's name holds this seat by instance, but this process
+			// carries no instance: it is not that holder, and choosing for it
+			// would be a guess (Sprint 791).
+			unverified = append(unverified, label)
 		}
+	}
+	if len(unverified) > 0 {
+		all := append(matches, unverified...)
+		return "", refuse(command+" --from "+all[0],
+			"the caller holds multiple roles (%s); select one with --from ROLE", strings.Join(all, ", "))
 	}
 	switch len(matches) {
 	case 0:
@@ -273,4 +288,19 @@ func (g graph) callerRole(actor caller, sprint, command string) (string, error) 
 		return "", refuse(command+" --from "+matches[0],
 			"the caller holds multiple roles (%s); select one with --from ROLE", strings.Join(matches, ", "))
 	}
+}
+
+// heldByAgentNamed reports whether the link's seat is held by the agent a
+// delegation names, by instance when the name is an instance address and the
+// seat is instance-held, else by name. A person's delegation to agent B never
+// lets a different agent seated on the link decide for the person.
+func (entry Link) heldByAgentNamed(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || entry.Holder == "" {
+		return false
+	}
+	if id, ok := bus.ExplicitInstanceID(name); ok {
+		return entry.instance != "" && strings.EqualFold(entry.instance, id)
+	}
+	return strings.EqualFold(entry.Holder, name)
 }

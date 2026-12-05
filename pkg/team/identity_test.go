@@ -1,7 +1,12 @@
 package team
 
 import (
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/steward"
 
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/role"
@@ -79,5 +84,69 @@ func TestHolderMatchComparesActorKind(t *testing.T) {
 		if got := c.link.matchesCaller(c.actor); got != c.want {
 			t.Errorf("%s matchesCaller %+v = %v, want %v", c.link.Label, c.actor, got, c.want)
 		}
+	}
+}
+
+// F5a: a person's delegation to agent-b applies to the steward link only while
+// agent-b holds it. With agent-a seated, the request must not land on agent-a
+// (wrongly accepted); with agent-b seated, it lands on agent-b (not wrongly
+// refused).
+func TestDelegationBindsToTheNamedAgent(t *testing.T) {
+	fixture(t)
+	t.Setenv("BASHY_AGENT", "vendor-harness")
+	now := time.Now()
+	holder := "agent-a"
+	hostSeats = func(time.Time) (bus.HostRole, steward.Liveness, []steward.DeputyOccupancy) {
+		return bus.HostRole{Label: "steward", Holder: holder}, steward.LivenessLive, nil
+	}
+	scope := RequestScope{Kind: "decision", Delegate: "agent-b", Delegation: &Decisions{Kinds: []string{"decision"}, Delegate: "agent-b"}}
+	r, _, err := RouteRequest("", scope, now)
+	if err != nil || r.CurrentLink == "steward" || r.Holder == "agent-a" {
+		t.Fatalf("agent-a decided under agent-b's delegation: %+v (%v)", r, err)
+	}
+	holder = "agent-b"
+	r, _, err = RouteRequest("", scope, now)
+	if err != nil || r.CurrentLink != "steward" || r.Holder != "agent-b" {
+		t.Fatalf("the named delegate was refused: %+v (%v)", r, err)
+	}
+}
+
+// F5b: a caller whose name matches an instance-held seat but who carries no
+// instance is not that holder; routing refuses with the fix instead of
+// treating it as the seat and skipping it.
+func TestInstanceHeldSeatIsNotMatchedByName(t *testing.T) {
+	fixture(t)
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 7, Holder: "claude", HolderInstance: "1b48ac73-a409-4eea-8251-b250bb6472ad", Liveness: role.LivenessLive}}, nil
+	}
+	t.Setenv("BASHY_AGENT", "claude")
+	_, _, err := RouteRequest("", RequestScope{Kind: "decision", Sprint: "7"}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "--from conductor:7") {
+		t.Fatalf("a same-name caller without the instance was not refused: %v", err)
+	}
+}
+
+// F3: the write path authenticates as the same caller the read path resolves.
+func TestWritePathUsesTheOneResolver(t *testing.T) {
+	old := principal.DetectAgentTool
+	t.Cleanup(func() { principal.DetectAgentTool = old })
+	principal.DetectAgentTool = func() (string, bool) { return "", false }
+	for _, tc := range identityCases {
+		if !tc.agent || tc.harness != "" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			clearIdentity(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			actor, err := currentCaller(true)
+			if err == nil && actor.name != tc.who {
+				t.Fatalf("write path wrote as %q, want %q", actor.name, tc.who)
+			}
+			if err != nil && !strings.Contains(err.Error(), `"`+tc.who+`"`) {
+				t.Fatalf("write path authenticated as someone other than %q: %v", tc.who, err)
+			}
+		})
 	}
 }

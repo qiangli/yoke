@@ -114,7 +114,10 @@ func SelfInstanceUUID() (string, bool) {
 			}
 		}
 	}
-	if id := strings.TrimSpace(os.Getenv(InstanceEnv)); id != "" {
+	// Only a well-formed instance id counts (Sprint 791): normalised to the
+	// lower-case UUID, an "instance/" prefix accepted, anything else ignored, so
+	// every package compares the same spelling.
+	if id, ok := instanceID(os.Getenv(InstanceEnv)); ok {
 		return id, true
 	}
 	return "", false
@@ -254,4 +257,15 @@ func competingOwnerDetail(inst fleet.Instance) string {
 		label = inst.UUID
 	}
 	return fmt.Sprintf("%s is already driven by a live session in %s; hand off or open a new instance", label, where)
+}
+
+// instanceID normalises an instance id: optional "instance/" prefix, a UUID
+// in any case, returned lower-case.
+func instanceID(raw string) (string, bool) {
+	raw = strings.TrimPrefix(strings.TrimSpace(raw), "instance/")
+	if raw == "" {
+		return "", false
+	}
+	id, err := fleet.ParseInstanceUUID(raw)
+	return id, err == nil
 }
