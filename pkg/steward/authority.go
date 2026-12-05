@@ -6,6 +6,7 @@ package steward
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"time"
 
@@ -820,7 +821,23 @@ func (s *Store) releaseLocked(holder principal.Ref, epoch uint64, note string, n
 // from it.
 func (s *Store) Heartbeat(holder principal.Ref, epoch uint64, now time.Time) error {
 	now = mustUTC(now)
-	return s.withLock(func() error { return s.heartbeatLocked(holder, epoch, now) })
+	if err := s.withLock(func() error { return s.heartbeatLocked(holder, epoch, now) }); err != nil {
+		return err
+	}
+	checkHeartbeatApprovals(now)
+	return nil
+}
+
+// AfterHeartbeat lets approvals check deadlines after a successful heartbeat,
+// outside the steward lock because routing reads the current seat.
+var AfterHeartbeat func(time.Time) error
+
+func checkHeartbeatApprovals(now time.Time) {
+	if AfterHeartbeat != nil {
+		if err := AfterHeartbeat(now); err != nil {
+			slog.Warn("steward approval check", "error", err)
+		}
+	}
 }
 
 func (s *Store) heartbeatLocked(holder principal.Ref, epoch uint64, now time.Time) error {

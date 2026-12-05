@@ -10,6 +10,7 @@ package bus
 
 import (
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,18 @@ import (
 
 	"github.com/qiangli/yoke/pkg/room"
 )
+
+// BeforeInboxRead lets the approvals queue reconcile before inbox reads its
+// notifications. The approval package wires it when linked by a front end.
+var BeforeInboxRead func(time.Time) error
+
+func reconcileInboxApprovals() {
+	if BeforeInboxRead != nil {
+		if err := BeforeInboxRead(time.Now()); err != nil {
+			slog.Warn("inbox approval check", "error", err)
+		}
+	}
+}
 
 // NewInboxCmd returns the top-level `inbox` command.
 func NewInboxCmd() *cobra.Command {
@@ -44,6 +57,7 @@ place, and --wait is bounded: a timeout is an empty successful read.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			reconcileInboxApprovals()
 			if wait < 0 {
 				return fmt.Errorf("inbox: --wait must not be negative")
 			}
@@ -137,6 +151,7 @@ func SnapshotInbox(reader string) (InboxSnapshot, error) {
 			return snap, err
 		}
 	} else {
+		reconcileInboxApprovals()
 		if _, err := EnsureSubscription(reader); err != nil {
 			return snap, err
 		}

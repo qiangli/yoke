@@ -153,6 +153,10 @@ func PlanToken(argv []string) string {
 // session is returned as is. A resumed @confirm that re-yields therefore lists
 // ONE approval, not one per attempt.
 func Raise(spec ApprovalSpec) (Request, error) {
+	return raiseApproval(spec, time.Now())
+}
+
+func raiseApproval(spec ApprovalSpec, now time.Time) (Request, error) {
 	if spec.Source == "" {
 		return Request{}, errors.New("ask: an approval needs a source")
 	}
@@ -175,7 +179,6 @@ func Raise(spec ApprovalSpec) (Request, error) {
 	if sprint == "" {
 		sprint = strings.TrimSpace(os.Getenv("BASHY_SPRINT"))
 	}
-	now := time.Now()
 	requester := currentRequester()
 	if p := strings.TrimSpace(spec.Principal); p != "" {
 		requester.Principal = p
@@ -205,14 +208,22 @@ func Raise(spec ApprovalSpec) (Request, error) {
 	}
 	// Reap on the way in, as ask does, so the store stays self-cleaning.
 	_, _ = List()
+	n := spec.need
+	if n != nil && n.OwnerNoticePending {
+		lock, err := lockApprovalRoutes()
+		if err != nil {
+			return Request{}, err
+		}
+		defer lock.Release()
+	}
 	if err := save(r); err != nil {
 		return Request{}, err
 	}
 	room.Record(room.EventApproval, r.Requester.Principal, approvalTarget(r), "pending", r.Approval.summary())
-	if n := spec.need; n != nil && n.RequestRoute != nil && n.CurrentLink != "owner" {
-		// The request is already in the queue. A doorbell may be unavailable
-		// for a seat without a bus reader.
-		_ = notifyFn(firstNonEmpty(n.From, n.Human), n.Holder, "Approval waiting: bashy approve show "+r.ID)
+	if n != nil && n.RequestRoute != nil {
+		if err := notifyChainHolder(r); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
 	}
 	return r, nil
 }
@@ -323,8 +334,8 @@ type DecideOpts struct {
 // Decide settles an approval exactly once.
 //
 // The decision file is published with a hard link, so the first decider wins and
-// every later one gets ErrDecided — a CAS without a lock. A reader never sees a
-// partial decision because the content is complete before it is linked.
+// every later one gets ErrDecided. Chain decisions also use the route lock so
+// a timeout cannot move the request between authorization and the verdict.
 func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 	r, err := Find(idOrPrefix)
 	if err != nil {
@@ -332,6 +343,23 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 	}
 	if !r.IsApproval() || r.Approval == nil {
 		return Request{}, fmt.Errorf("ask: %s is a value request, not an approval — use `bashy ask claim`", shortID(r.ID))
+	}
+	var unlock func() error
+	if r.IsNeed() && r.Approval.Need.Route == RouteChain {
+		lock, err := lockApprovalRoutes()
+		if err != nil {
+			return Request{}, err
+		}
+		unlock = lock.Release
+		defer func() {
+			if unlock != nil {
+				_ = unlock()
+			}
+		}()
+		r, err = Load(r.ID)
+		if err != nil {
+			return Request{}, err
+		}
 	}
 	if opt.Token != "" && !strings.EqualFold(opt.Token, r.Approval.Token) {
 		return Request{}, fmt.Errorf("ask: token %s does not match approval %s (token %s) — the plan changed",
@@ -366,6 +394,10 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 			}
 		}
 		return Request{}, err
+	}
+	if unlock != nil {
+		_ = unlock()
+		unlock = nil
 	}
 	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
 		fmt.Sprintf("%s via %s (token %s)", d.Verdict, d.Via, r.Approval.Token))

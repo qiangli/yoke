@@ -497,9 +497,19 @@ func TestLapsedSeatIsClaimableAndFencesTheIncumbent(t *testing.T) {
 func TestLiveHeartbeatKeepsTheSeat(t *testing.T) {
 	s := newStore(t)
 	ep := mustClaim(t, s, agent("a"), at(0))
+	oldHook := AfterHeartbeat
+	var checked time.Time
+	AfterHeartbeat = func(now time.Time) error {
+		checked = now
+		return nil
+	}
+	t.Cleanup(func() { AfterHeartbeat = oldHook })
 
 	if err := s.Heartbeat(agent("a"), ep, at(TTL-time.Minute)); err != nil {
 		t.Fatalf("Heartbeat: %v", err)
+	}
+	if !checked.Equal(at(TTL - time.Minute)) {
+		t.Fatalf("approval check at %s, want heartbeat time", checked)
 	}
 	// The heartbeat moved the clock forward, so what would have lapsed has not.
 	v, _ := s.Status(at(TTL + time.Minute))

@@ -156,6 +156,10 @@ func Load(id string) (Request, error) {
 // that asserts a dead request is live is worse than one that is merely stale. It
 // also means cleanup happens on every invocation without anything scheduling it.
 func List() ([]Request, error) {
+	return list(time.Now())
+}
+
+func list(now time.Time) ([]Request, error) {
 	root := Dir()
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -164,7 +168,6 @@ func List() ([]Request, error) {
 		}
 		return nil, err
 	}
-	now := time.Now()
 	var out []Request
 	for _, e := range entries {
 		if !e.IsDir() {

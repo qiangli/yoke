@@ -14,10 +14,13 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
 func init() {
+	bus.BeforeInboxRead = ClimbPending
+	steward.AfterHeartbeat = ClimbPending
 	team.StewardDecisions = func(now time.Time) *team.Decisions {
 		delegation, ok := ActiveDelegation(now)
 		if !ok {
@@ -100,6 +103,8 @@ type Need struct {
 	From      string    `json:"from,omitempty"`
 	Route     string    `json:"route"`
 	Delegate  string    `json:"delegate,omitempty"`
+
+	OwnerNoticePending bool `json:"owner_notice_pending,omitempty"`
 	*team.RequestRoute
 }
 
@@ -171,6 +176,10 @@ func needHuman() string {
 // RaiseNeed routes a needs request through the chain of command. Raising again
 // with the same key while the first is undecided returns the first.
 func RaiseNeed(spec NeedSpec) (Request, error) {
+	return raiseNeed(spec, time.Now())
+}
+
+func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 	if !slices.Contains(NeedKinds, spec.Kind) {
 		return Request{}, fmt.Errorf("approve: --kind must be one of %s, got %q", strings.Join(NeedKinds, ", "), spec.Kind)
 	}
@@ -203,7 +212,6 @@ func RaiseNeed(spec NeedSpec) (Request, error) {
 		Urgency: spec.Urgency, Risk: spec.Risk,
 		Key: key, Human: needHuman(), From: callerAgent(), Route: RouteChain,
 	}
-	now := time.Now()
 	scope := need.requestScope(sprint, now)
 	scope.At = spec.At
 	route, sprint, err := team.RouteRequest(spec.FromRole, scope, now)
@@ -215,17 +223,18 @@ func RaiseNeed(spec NeedSpec) (Request, error) {
 	}
 	if route.CurrentLink == "owner" {
 		route.Holder = need.Human
+		need.OwnerNoticePending = true
 	}
 	need.RequestRoute = &route
-	return Raise(ApprovalSpec{
+	return raiseApproval(ApprovalSpec{
 		Source: SourceNeeds, Argv: []string{"needs", spec.Kind, need.Title},
 		Sprint: sprint, Options: spec.Options, TTL: NeedTTL,
 		Prompt: need.Title, Token: PlanToken([]string{key}), need: need,
-	})
+	}, now)
 }
 
 func (n *Need) requestScope(sprint string, now time.Time) team.RequestScope {
-	scope := team.RequestScope{Kind: n.Kind, Sprint: sprint, Risk: n.Risk}
+	scope := team.RequestScope{Kind: n.Kind, Urgency: n.Urgency, Sprint: sprint, Risk: n.Risk}
 	for _, tag := range n.Risk {
 		if slices.Contains(NonDelegable, tag) {
 			scope.FinalTags = append(scope.FinalTags, tag)

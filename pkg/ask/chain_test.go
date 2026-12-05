@@ -40,7 +40,7 @@ func assertLanding(t *testing.T, v approvalView, link, holder string, hops ...st
 	t.Helper()
 	n := v.Need
 	if n == nil || n.Route != RouteChain || n.RequestRoute == nil || n.CurrentLink != link ||
-		n.Holder != holder || v.Holder != holder || v.HeldAt != link || !n.NextClimb.IsZero() {
+		n.Holder != holder || v.Holder != holder || v.HeldAt != link || n.NextClimb.IsZero() != (link == "owner") {
 		t.Fatalf("view %+v, need %+v, want %s at %s", v, n, holder, link)
 	}
 	var got []string

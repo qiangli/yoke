@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -116,6 +117,7 @@ func weaveReapQueueBlocking(dir, root, base string) ([]weaveReapAction, error) {
 }
 
 func weaveReapQueueWait(dir, root, base string, wait time.Duration) ([]weaveReapAction, error) {
+	checkReaperApprovals()
 	// list/doctor/board call the reaper while rendering a snapshot. With no
 	// queue there is nothing to reconcile, and taking queue.lock would create
 	// the very per-repository state a read-only command is inspecting.
@@ -141,6 +143,12 @@ func weaveReapQueueWait(dir, root, base string, wait time.Duration) ([]weaveReap
 	}
 	weaveDeliverOwnerNotices(dir)
 	return actions, nil
+}
+
+func checkReaperApprovals() {
+	if err := ask.ClimbPending(time.Now()); err != nil {
+		slog.Warn("weave reaper approval check", "error", err)
+	}
 }
 
 // weaveReapOrphanedAllocations turns a pre-agent allocation whose launcher died

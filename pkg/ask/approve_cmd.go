@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/team"
 	"github.com/spf13/cobra"
 )
 
@@ -60,17 +61,23 @@ A typed "needs you" request is raised the same way, without an argv:
       --ref sprint:741 --deadline 4h --risk deploy
   bashy approve allow 3fa9c1d2 --option ship --reason "tests green"
 
-It goes first to the human's delegate when one covers it (see
-` + "`approve delegate`" + `), and to the human otherwise; risk tags deploy,
-security, credentials, money, delete and access stay with the human unless
-the human allows them. A delegate's answer is recorded on the human's behalf;
-the human can --override it or revoke the delegation at any time.
+It goes to the first eligible link in the team chain and climbs when a hop
+deadline expires. Risk tags deploy, security, credentials, money, delete and
+access go to the final stop. An agent's answer is recorded on the human's
+behalf, and the human can --override it.
+
+` + team.HopTimeoutHelp + `
 
 Decisions are recorded once (first decider wins) and announced on the room
 timeline as approval events. The default permission mode, auto, never raises
 an approval.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(c *cobra.Command, _ []string) {
+			if err := ClimbPending(time.Now()); err != nil {
+				fmt.Fprintln(c.ErrOrStderr(), err)
+			}
+		},
 	}
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.AddCommand(newApproveListCmd(), newApproveShowCmd(), newApproveAllowCmd(),
@@ -271,6 +278,9 @@ func newApproveShowCmd() *cobra.Command {
 				if n.RequestRoute != nil {
 					fmt.Fprintf(w, "chain:     %s\n", strings.Join(n.Chain, " -> "))
 					fmt.Fprintf(w, "link:      %s (%s)\n", n.CurrentLink, n.Holder)
+					if !n.NextClimb.IsZero() {
+						fmt.Fprintf(w, "next climb: %s\n", n.NextClimb.Format(time.RFC3339))
+					}
 					for _, hop := range n.Hops {
 						fmt.Fprintf(w, "hop:       %s %s %s\n", hop.At.Format(time.RFC3339), hop.Link, hop.Why)
 					}
@@ -403,6 +413,10 @@ func newApproveWaitCmd() *cobra.Command {
 				}
 				return err
 			}
+			// The request may have climbed while wait was blocked.
+			if latest, err := Load(r.ID); err == nil {
+				r = latest
+			}
 			v := viewOf(r)
 			v.State, v.Decision = d.Verdict, &d
 			if v.Need == nil {
@@ -443,6 +457,7 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "request [flags] -- ARGV... | request --kind K --title T [--option ID[:LABEL]]...",
 		Short: "raise an approval for ARGV, or a typed needs request with --kind (prints its id)",
+		Long:  "Raise an approval for ARGV, or a typed needs request with --kind. " + team.HopTimeoutHelp,
 		Args: func(c *cobra.Command, args []string) error {
 			if kind != "" {
 				if len(args) > 0 {
@@ -484,7 +499,11 @@ func newApproveRequestCmd() *cobra.Command {
 				}
 				fmt.Fprintln(w, r.ID)
 				if v.Holder != "" {
-					fmt.Fprintf(c.ErrOrStderr(), "%s (%s) has the request. Continue other work or run %s.\n", v.Holder, v.HeldAt, v.Wait)
+					fmt.Fprintf(c.ErrOrStderr(), "%s (%s) has the request. ", v.Holder, v.HeldAt)
+					if !v.Need.NextClimb.IsZero() {
+						fmt.Fprintf(c.ErrOrStderr(), "Next climb at %s. ", v.Need.NextClimb.Format(time.RFC3339))
+					}
+					fmt.Fprintf(c.ErrOrStderr(), "Continue other work or run %s.\n", v.Wait)
 				}
 				return nil
 			}

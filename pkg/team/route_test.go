@@ -69,3 +69,27 @@ func TestRouteRequestToSeatedSteward(t *testing.T) {
 		t.Fatalf("lapsed steward route: %+v (%v)", r, err)
 	}
 }
+
+func TestClimbSkipsLapsedConductor(t *testing.T) {
+	fixture(t)
+	t.Setenv("BASHY_APPROVE_HOP_NORMAL", "")
+	start := time.Now()
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 1, Holder: "previous-conductor", Liveness: role.LivenessLapsed}}, nil
+	}
+	r := RequestRoute{
+		Chain:       []string{"manager", "conductor:1", "steward", "assistant", "owner"},
+		CurrentLink: "manager",
+		NextClimb:   start,
+	}
+	scope := RequestScope{Kind: "info", Sprint: "1", Delegate: "steward-agent", Delegation: &Decisions{Kinds: []string{"info"}}}
+	if moved, err := ClimbRequest(&r, scope, start.Add(-2*time.Hour), start); err != nil || !moved {
+		t.Fatalf("climb: moved %v, %v", moved, err)
+	}
+	if r.CurrentLink != "steward" || !r.NextClimb.Equal(start.Add(2*time.Hour)) || !slices.Equal(r.Hops, []Hop{
+		{Link: "conductor:1", At: start, Why: "skipped-lapsed"},
+		{Link: "steward", At: start, Why: "climbed-timeout"},
+	}) {
+		t.Fatalf("route: %+v", r)
+	}
+}

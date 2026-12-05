@@ -66,6 +66,7 @@ func (entry Link) matchesCaller(actor caller) bool {
 // RequestScope supplies the approval policy owned by the caller of RouteRequest.
 type RequestScope struct {
 	Kind       string
+	Urgency    string
 	Sprint     string
 	Risk       []string
 	FinalTags  []string
@@ -129,25 +130,103 @@ func RouteRequest(from string, scope RequestScope, now time.Time) (RequestRoute,
 			}
 		}
 	}
-	if hasRole && len(path) > 1 {
-		path = path[1:]
+	labels := r.Chain
+	if hasRole && len(labels) > 1 {
+		labels = labels[1:]
 	}
 	if len(scope.FinalTags) != 0 {
-		if index := slices.IndexFunc(path, func(entry Link) bool { return entry.Label == "assistant" }); index >= 0 {
-			path = path[index:]
+		if index := slices.Index(labels, "assistant"); index >= 0 {
+			labels = labels[index:]
 			r.Hops = append(r.Hops, Hop{Link: "assistant", At: now, Why: "tag-to-final"})
 		}
 	}
-	for _, entry := range path {
-		why := entry.skipReason(scope, now)
-		if why == "" {
-			r.CurrentLink, r.Holder = entry.Label, entry.address()
-			r.Hops = append(r.Hops, Hop{Link: entry.Label, At: now, Why: "landed"})
-			break
-		}
-		r.Hops = append(r.Hops, Hop{Link: entry.Label, At: now, Why: why})
+	if err := r.land(g, labels, scope, now, "landed"); err != nil {
+		return RequestRoute{}, "", err
 	}
 	return r, scope.Sprint, nil
+}
+
+// HopTimeoutHelp documents the per-urgency environment overrides.
+const HopTimeoutHelp = "Hop deadlines default to 15m urgent, 2h normal and 8h low. " +
+	"Set BASHY_APPROVE_HOP_URGENT, BASHY_APPROVE_HOP_NORMAL or BASHY_APPROVE_HOP_LOW to a positive duration (for example, 30m)."
+
+func hopTimeout(urgency string) (time.Duration, error) {
+	key, fallback := "BASHY_APPROVE_HOP_NORMAL", 2*time.Hour
+	switch urgency {
+	case "urgent":
+		key, fallback = "BASHY_APPROVE_HOP_URGENT", 15*time.Minute
+	case "low":
+		key, fallback = "BASHY_APPROVE_HOP_LOW", 8*time.Hour
+	}
+	if value := os.Getenv(key); value != "" {
+		d, err := time.ParseDuration(value)
+		if err != nil || d <= 0 {
+			return 0, fmt.Errorf("approve: %s must be a positive duration — unset %s or set it to %s", key, key, fallback)
+		}
+		return d, nil
+	}
+	return fallback, nil
+}
+
+func (r *RequestRoute) land(g graph, labels []string, scope RequestScope, now time.Time, reason string) error {
+	var skipped []Hop
+	for _, label := range labels {
+		entry, exists := g[label]
+		if !exists {
+			entry = Link{Role: Role{Label: label}, Liveness: role.LivenessVacant}
+		}
+		if why := entry.skipReason(scope, now); why != "" {
+			skipped = append(skipped, Hop{Link: label, At: now, Why: why})
+			continue
+		}
+		var deadline time.Time
+		if label != "owner" {
+			timeout, err := hopTimeout(scope.Urgency)
+			if err != nil {
+				return err
+			}
+			deadline = now.Add(timeout)
+		}
+		r.CurrentLink, r.Holder, r.NextClimb = label, entry.address(), deadline
+		r.Hops = append(r.Hops, skipped...)
+		r.Hops = append(r.Hops, Hop{Link: label, At: now, Why: reason})
+		return nil
+	}
+	return nil
+}
+
+// ClimbRequest moves a due route to the next eligible link in its recorded
+// chain. The caller holds the approvals lock and persists the updated route.
+// created is the fallback for older requests without a recorded landing time.
+func ClimbRequest(r *RequestRoute, scope RequestScope, created, now time.Time) (bool, error) {
+	current := slices.Index(r.Chain, r.CurrentLink)
+	if current < 0 || current == len(r.Chain)-1 || r.CurrentLink == "owner" {
+		return false, nil
+	}
+	deadline := r.NextClimb
+	if deadline.IsZero() {
+		// K2 recorded the landing in the hop log before it set deadlines.
+		if len(r.Hops) > 0 && !r.Hops[len(r.Hops)-1].At.IsZero() {
+			created = r.Hops[len(r.Hops)-1].At
+		}
+		timeout, err := hopTimeout(scope.Urgency)
+		if err != nil {
+			return false, err
+		}
+		deadline = created.Add(timeout)
+	}
+	if now.Before(deadline) {
+		return false, nil
+	}
+	g, err := requestGraph(scope, now)
+	if err != nil {
+		return false, err
+	}
+	previous := r.CurrentLink
+	if err := r.land(g, r.Chain[current+1:], scope, now, "climbed-timeout"); err != nil {
+		return false, err
+	}
+	return previous != r.CurrentLink, nil
 }
 
 func requestGraph(scope RequestScope, now time.Time) (graph, error) {
