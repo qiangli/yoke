@@ -50,7 +50,7 @@ func ForwardNeed(id string) error {
 		return fmt.Errorf("approve: %s is not a pending typed needs request — inspect it with bashy approve show %s", id, id)
 	}
 	n := r.Approval.Need
-	if n.Route != RouteChain || n.RequestRoute == nil || n.CurrentLink == "owner" {
+	if n.RequestRoute == nil || n.CurrentLink == "owner" {
 		return nil
 	}
 	now := time.Now()
@@ -66,6 +66,7 @@ func ForwardNeed(id string) error {
 		n.Holder = n.Human
 		n.OwnerNoticePending = true
 	}
+	n.syncLegacyRoute()
 	if err := replaceRequest(r); err != nil {
 		return err
 	}

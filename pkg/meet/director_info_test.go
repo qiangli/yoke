@@ -142,6 +142,11 @@ func TestDirectorInformationAndDelegation(t *testing.T) {
 				t.Fatal("did not forward")
 			}
 			beforeNeed, afterNeed := *request.Approval.Need, *after.Approval.Need
+			if afterNeed.Route != ask.RouteHuman || afterNeed.Delegate != "" {
+				t.Fatalf("owner route not synchronized: %+v", afterNeed)
+			}
+			// Legacy route/delegate are routing metadata, not request payload.
+			beforeNeed.Route, beforeNeed.Delegate = afterNeed.Route, afterNeed.Delegate
 			beforeNeed.RequestRoute, afterNeed.RequestRoute = nil, nil
 			beforeNeed.OwnerNoticePending, afterNeed.OwnerNoticePending = false, false
 			beforeJSON, _ := json.Marshal(beforeNeed)

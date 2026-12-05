@@ -451,6 +451,21 @@ func TestDirectorForwardsRiskTaggedRequestWithoutModelCall(t *testing.T) {
 	if cfg.ModelCalls != 0 {
 		t.Fatalf("forward incremented model_calls to %d", cfg.ModelCalls)
 	}
+	// Explicit forwarding must leave legacy readers the same route/delegate
+	// as a deadline-driven climb of an equivalent request.
+	timed := raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Accept another tagged choice?", Risk: []string{"review"}})
+	if err := ask.ClimbPending(timed.Approval.Need.NextClimb); err != nil {
+		t.Fatal(err)
+	}
+	climbed, err := ask.Find(timed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, want := forwarded.Approval.Need, climbed.Approval.Need
+	if want.CurrentLink == "steward" || got.CurrentLink != want.CurrentLink || got.Holder != want.Holder ||
+		got.Route != want.Route || got.Delegate != want.Delegate {
+		t.Fatalf("forward route differs from ClimbPending: forward=%+v climbed=%+v", got, want)
+	}
 }
 
 func TestDirectorRefusesNonStewardBeforeModelCall(t *testing.T) {

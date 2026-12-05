@@ -120,6 +120,10 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 			}
 			// All content apart from the chain routing metadata is preserved.
 			beforeNeed, afterNeed := *request.Approval.Need, *after.Approval.Need
+			if afterNeed.Route != ask.RouteHuman || afterNeed.Delegate != "" {
+				t.Fatalf("owner route not synchronized: %+v", afterNeed)
+			}
+			beforeNeed.Route, beforeNeed.Delegate = afterNeed.Route, afterNeed.Delegate
 			beforeNeed.RequestRoute = nil
 			afterNeed.RequestRoute = nil
 			beforeNeed.OwnerNoticePending = false

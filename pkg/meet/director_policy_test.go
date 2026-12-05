@@ -274,6 +274,13 @@ func TestDirectorRequestPolicyTable(t *testing.T) {
 					}
 					route := *after.Approval.Need.RequestRoute
 					beforeNeed, afterNeed := *request.Approval.Need, *after.Approval.Need
+					if reply.outcome == "FORWARDED" {
+						if afterNeed.Route != ask.RouteHuman || afterNeed.Delegate != "" {
+							t.Fatalf("owner route not synchronized: %+v", afterNeed)
+						}
+						// Forwarding changes both chain and legacy routing metadata.
+						beforeNeed.Route, beforeNeed.Delegate = afterNeed.Route, afterNeed.Delegate
+					}
 					beforeNeed.RequestRoute, afterNeed.RequestRoute = nil, nil
 					beforeNeed.OwnerNoticePending, afterNeed.OwnerNoticePending = false, false
 					if !reflect.DeepEqual(beforeNeed, afterNeed) {
