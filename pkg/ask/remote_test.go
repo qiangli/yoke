@@ -103,3 +103,21 @@ func TestApplyRemoteFailsClosed(t *testing.T) {
 		t.Fatalf("seat policy deny: rc=%+v err=%v", rc, err)
 	}
 }
+
+// A remote person's verdict on a needs request is the person's decision even
+// when the process applying it was launched by an agent (BASHY_INSTANCE set):
+// the local identity says who ran the hub, not who answered. Sprint 791 K2
+// regression: the chain route attributed it to the local agent and refused.
+func TestApplyRemoteNeedFromAgentLaunchedProcess(t *testing.T) {
+	isolateNeeds(t)
+	t.Setenv("BASHY_PRINCIPAL", "qiangli")
+	r, err := RaiseNeed(NeedSpec{Kind: "approval", Title: "Connect the calendar?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_INSTANCE", "11111111-1111-4111-8111-111111111111")
+	rc, err := ApplyRemote(remoteDirective(r), testRemotePolicy)
+	if err != nil || !rc.Applied() || rc.Decision == nil || !rc.Decision.Allowed() {
+		t.Fatalf("remote allow from an agent-launched process: rc=%+v err=%v", rc, err)
+	}
+}
