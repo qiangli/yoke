@@ -20,6 +20,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
 	"github.com/qiangli/yoke/pkg/secrets"
@@ -174,6 +175,90 @@ func TestOwnerProfileVisibilityWithoutPairing(t *testing.T) {
 	fix.assertNoLeak(t)
 }
 
+func TestOwnerSecretProfileWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"set", []string{"set", "display_name=New name"}},
+		{"card/set", []string{"card", "set", "--circle", "team", "display_name=Team card"}},
+		{"card/remove", []string{"card", "remove", "--public"}},
+		{"embed", []string{"embed", "https://example.invalid/embed"}},
+		{"storage/set", []string{"storage", "set"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cloudboxfake.New(t)
+			const email = "owner@example.invalid"
+			owner := f.AddOwner(email)
+			pairing := f.PairHost(t, owner, "desk")
+			f.SeedProfile(email, social.Profile{ID: "owner-profile", Visibility: social.VisibilityMembers,
+				Cards: map[string]social.Card{social.PublicAudience: {DisplayName: "Existing card"}}})
+			fix := newGrantFixture(t, f)
+			writePairing(t, fix.hub.URL, pairing, email)
+			fix.storeOwner("profile-owner", owner)
+
+			args := append(slices.Clone(tc.args), "--owner-secret", "profile-owner")
+			if tc.name == "storage/set" {
+				t.Setenv(social.StorageTestOverride, "1")
+				t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+				t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+				repo := filepath.Join(t.TempDir(), "storage.git")
+				if _, err := gitstore.Run(context.Background(), "", "init", "--bare", repo); err != nil {
+					t.Fatal(err)
+				}
+				// fix-hub-storage forwards these options before the circle operand.
+				args = append(args, "--address", repo, "--", "team")
+			}
+			if _, _, err := fix.profile(args...); err != nil {
+				fix.assertNoLeak(t)
+				t.Fatalf("named-secret write failed: %v", err)
+			}
+			fix.setEchoFailure(true)
+			_, _, err := fix.profile(args...)
+			fix.assertNoLeak(t)
+			if err == nil || !strings.Contains(err.Error(), "(HTTP 403)") {
+				t.Fatal("expected a sanitized write refusal")
+			}
+			if strings.Contains(err.Error(), owner) {
+				t.Fatal("owner token leaked to the returned error")
+			}
+
+			fix.mu.Lock()
+			defer fix.mu.Unlock()
+			if !slices.Equal(fix.profileWriteAuth, []string{"Bearer " + owner, "Bearer " + owner}) {
+				t.Fatal("both writes must authenticate with the secret instead of the pairing token")
+			}
+			if len(fix.issued) != 0 {
+				t.Fatal("named-secret write redeemed a paired grant")
+			}
+		})
+	}
+}
+
+func TestOwnerSecretProfileWriteTokenConflict(t *testing.T) {
+	fix := newGrantFixture(t, cloudboxfake.New(t))
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"set", []string{"set", "display_name=New name"}},
+		{"card/set", []string{"card", "set", "display_name=New name"}},
+		{"card/remove", []string{"card", "remove"}},
+		{"embed", []string{"embed", "https://example.invalid/embed"}},
+		{"storage/set", []string{"storage", "set", "team", "--address", "https://example.invalid/storage.git"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range [][]string{nil, {"--dry-run"}} {
+				args := append(slices.Clone(tc.args), "--owner-secret", "unused", "--token=")
+				_, _, err := fix.profile(append(args, mode...)...)
+				if err == nil || !strings.Contains(err.Error(), "--owner-secret and --token were both supplied; use --owner-secret or --token") {
+					t.Fatalf("expected conflicting flags to be refused during flag handling, got %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestProfileHubApprovalCommand(t *testing.T) {
 	f := cloudboxfake.New(t)
 	const email = "owner@example.invalid"
@@ -265,16 +350,17 @@ type approvalKey struct {
 }
 
 type grantFixture struct {
-	hub         *httptest.Server
-	mu          sync.Mutex
-	items       map[string]string
-	transcript  bytes.Buffer
-	log         bytes.Buffer
-	issued      []string
-	ownerValues []string
-	grantID     string
-	echoFailure bool
-	root        string
+	hub              *httptest.Server
+	mu               sync.Mutex
+	items            map[string]string
+	transcript       bytes.Buffer
+	log              bytes.Buffer
+	issued           []string
+	ownerValues      []string
+	profileWriteAuth []string
+	grantID          string
+	echoFailure      bool
+	root             string
 }
 
 func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
@@ -297,6 +383,9 @@ func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/secrets") {
 			g.vault(w, r)
 			return
+		}
+		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" {
+			g.profileWriteAuth = append(g.profileWriteAuth, r.Header.Get("Authorization"))
 		}
 		rec := httptest.NewRecorder()
 		f.Master.Config.Handler.ServeHTTP(rec, r)

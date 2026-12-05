@@ -76,6 +76,22 @@ func NewProfileCmd() *cobra.Command {
 		}
 		return &Client{BaseURL: base, Token: credential, paired: paired}, nil
 	}
+	writeClient := func(cmd *cobra.Command) (*Client, error) {
+		if !cmd.Flags().Changed("owner-secret") {
+			return client()
+		}
+		if cmd.Flags().Changed("token") {
+			return nil, errors.New("profile: --owner-secret and --token were both supplied; use --owner-secret or --token")
+		}
+		if dryRun {
+			return nil, nil
+		}
+		name, err := cmd.Flags().GetString("owner-secret")
+		if err != nil {
+			return nil, err
+		}
+		return ownerProfileClient(cmd.Context(), master, name)
+	}
 	emitView := func(cmd *cobra.Command, v View) error {
 		switch {
 		case asJSON:
@@ -115,7 +131,7 @@ func NewProfileCmd() *cobra.Command {
 		return err
 	}
 	mutate := func(cmd *cobra.Command, audience string, edit func(*Profile) error) error {
-		c, err := client()
+		c, err := writeClient(cmd)
 		if err != nil {
 			return err
 		}
@@ -124,6 +140,9 @@ func NewProfileCmd() *cobra.Command {
 		}
 		updated, err := c.updateSelf(cmd.Context(), edit)
 		if err != nil {
+			if c.namedOwner {
+				return ownerProfileError("write profile", err)
+			}
 			return err
 		}
 		return emitProfile(cmd, updated)
@@ -186,9 +205,9 @@ func NewProfileCmd() *cobra.Command {
 	set := &cobra.Command{Use: "set FIELD=VALUE...", Short: "set fields on your public card", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		return editCard(cmd, PublicAudience, func(card *Card) error { return ApplyFields(card, args) })
 	}}
+	addOwnerWriteFlag(set)
 	root.AddCommand(set)
 
-	var visibilityOwner string
 	visibility := &cobra.Command{Use: "visibility [LEVEL]", Short: "show or set visibility (private|members|public)", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 		namedOwner := cmd.Flags().Changed("owner-secret")
@@ -202,18 +221,7 @@ func NewProfileCmd() *cobra.Command {
 				return fmt.Errorf("profile: visibility must be private, members or public")
 			}
 		}
-		var c *Client
-		var err error
-		if namedOwner {
-			if cmd.Flags().Changed("token") {
-				return errors.New("profile: use --owner-secret or --token")
-			}
-			if !dryRun {
-				c, err = ownerProfileClient(ctx, master, visibilityOwner)
-			}
-		} else {
-			c, err = client()
-		}
+		c, err := writeClient(cmd)
 		if err != nil {
 			return err
 		}
@@ -240,7 +248,7 @@ func NewProfileCmd() *cobra.Command {
 		}
 		return emitProfile(cmd, p)
 	}}
-	visibility.Flags().StringVar(&visibilityOwner, "owner-secret", "", "bashy secret name holding an owner credential for the visibility write")
+	addOwnerWriteFlag(visibility)
 	root.AddCommand(visibility, newProfileGrantCmd(&master, &asJSON, &dryRun))
 
 	cardCmd := &cobra.Command{Use: "card", Short: "per-circle cards"}
@@ -254,6 +262,7 @@ func NewProfileCmd() *cobra.Command {
 		return editCard(cmd, aud, func(card *Card) error { return ApplyFields(card, args) })
 	}}
 	audienceFlags(cardSet, &setCircle, &setPublic)
+	addOwnerWriteFlag(cardSet)
 	var removeCircle string
 	var removePublic bool
 	cardRemove := &cobra.Command{Use: "remove [--circle C|--public]", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -264,6 +273,7 @@ func NewProfileCmd() *cobra.Command {
 		return mutate(cmd, aud, func(p *Profile) error { delete(p.Cards, aud); return nil })
 	}}
 	audienceFlags(cardRemove, &removeCircle, &removePublic)
+	addOwnerWriteFlag(cardRemove)
 	cardCmd.AddCommand(cardSet, cardRemove)
 
 	agentCmd := &cobra.Command{Use: "agent", Short: "agent-reach entries on a card"}
@@ -317,7 +327,7 @@ func NewProfileCmd() *cobra.Command {
 	audienceFlags(agentRm, &rmCircle, &rmPublic)
 	agentCmd.AddCommand(agentRm)
 	cardCmd.AddCommand(agentCmd)
-	root.AddCommand(cardCmd, newCircleStorageCmd(client, &asJSON, &dryRun))
+	root.AddCommand(cardCmd, newCircleStorageCmd(client, writeClient, &asJSON, &dryRun))
 
 	var embCircle string
 	var embPublic bool
@@ -332,6 +342,11 @@ func NewProfileCmd() *cobra.Command {
 		return editCard(cmd, aud, func(card *Card) error { card.Embed = args[0]; return nil })
 	}}
 	audienceFlags(embed, &embCircle, &embPublic)
+	addOwnerWriteFlag(embed)
 	root.AddCommand(embed)
 	return root
+}
+
+func addOwnerWriteFlag(cmd *cobra.Command) {
+	cmd.Flags().String("owner-secret", "", "bashy secret name holding an owner credential for the profile write")
 }

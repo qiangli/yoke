@@ -60,12 +60,17 @@ func storageCheckError(step, fix string, err error) error {
 	return fmt.Errorf("[%s] %s check failed: %w; use %s", StorageUnreachable, step, err, fix)
 }
 
-func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *cobra.Command {
+func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra.Command) (*Client, error), asJSON, dryRun *bool) *cobra.Command {
 	root := &cobra.Command{Use: "storage", Short: "Set or verify a circle's Git storage"}
 	var create bool
 	var setAddress string
 	set := &cobra.Command{
-		Use: "set CIRCLE", Short: "Create or adopt a repository and set the circle card's storage link", Args: cobra.ExactArgs(1),
+		Use:   "set CIRCLE",
+		Short: "Create or adopt a repository and set the circle card's storage link",
+		Long: "Create or adopt a repository and set the circle card's storage link.\n\n" +
+			"To repair storage using an owner credential from a Bashy secret, run\n" +
+			"bashy fix-hub-storage CIRCLE --address HTTPS_URL --owner-secret NAME.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			circle := args[0]
 			if !validStorageCircle(circle) {
@@ -74,18 +79,29 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			if !ValidCircleStorageAddress(setAddress) {
 				return storageCheckError("address", circleStorageFix(circle), fmt.Errorf("set --address to a credential-free HTTPS Git repository URL"))
 			}
+			namedOwner := cmd.Flags().Changed("owner-secret")
+			var c *Client
+			var err error
+			if namedOwner || !*dryRun {
+				c, err = writeClient(cmd)
+				if err != nil {
+					if namedOwner {
+						return err
+					}
+					return storageCheckError("credential", circleStorageFix(circle), err)
+				}
+			}
 			if *dryRun {
 				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set storage for %s at %s\n%s\n", circle, setAddress, circleStorageNotice)
 				return err
-			}
-			c, err := client()
-			if err != nil {
-				return storageCheckError("credential", circleStorageFix(circle), err)
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
 			defer cancel()
 			p, err := c.GetSelf(ctx)
 			if err != nil {
+				if namedOwner {
+					err = ownerProfileError("read profile", err)
+				}
 				return storageCheckError("credential", circleStorageFix(circle), err)
 			}
 			if err := changeCircleStorage(&p, circle, setAddress); err != nil {
@@ -109,12 +125,16 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 			if _, err := c.updateSelf(ctx, func(p *Profile) error {
 				return changeCircleStorage(p, circle, setAddress)
 			}); err != nil {
+				if namedOwner {
+					err = ownerProfileError("write profile", err)
+				}
 				return storageCheckError("contact card", circleStorageFix(circle), err)
 			}
 			report.Notice = circleStorageNotice
 			return emitStorageReport(cmd.OutOrStdout(), *asJSON, report)
 		},
 	}
+	addOwnerWriteFlag(set)
 	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS Git repository address")
 	set.Flags().BoolVar(&create, "create", false, "create a private GitHub repository if the credential owns the account and the repository is missing")
 
