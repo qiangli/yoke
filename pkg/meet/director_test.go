@@ -444,6 +444,10 @@ func TestDirectorRefusesNonStewardBeforeModelCall(t *testing.T) {
 		!strings.Contains(err.Error(), directorDefaultDelegationCommand) || modelCalls != 0 {
 		t.Fatalf("non-steward refusal = %v, model_calls=%d", err, modelCalls)
 	}
+	records, recordErr := loadDirectorRecords()
+	if recordErr != nil || len(records) != 0 {
+		t.Fatalf("inbox wrapper recorded a refused caller: %+v, %v", records, recordErr)
+	}
 }
 
 func TestDirectorHelpStatesNarrowDefaultDelegation(t *testing.T) {

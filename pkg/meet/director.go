@@ -540,6 +540,8 @@ func directorIdentityMatches(cfg DirectorConfig, request ask.Request) bool {
 	return err == nil && link.Label == "steward" && link.Holder == cfg.Identity
 }
 
+var errDirectorNotSteward = errors.New("director: [not-steward]")
+
 func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn directorHarnessTurn, before map[string]ask.Request, room, from string) (DirectorConfig, error) {
 	pending, err := ask.PendingNeeds()
 	if err != nil {
@@ -550,30 +552,28 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 			continue
 		}
 		need := request.Approval.Need
+		// Authenticate the calling process FIRST, even for requests at another
+		// link. Resolve only the steward seat, independently of decision grants:
+		// revoking a grant must not stop its holder from forwarding a request.
+		if need.RequestRoute == nil {
+			return cfg, fmt.Errorf("%w request has no steward route; seat the configured director or run `%s`", errDirectorNotSteward, directorDefaultDelegationCommand)
+		}
+		holder := cfg.Identity
+		if need.CurrentLink == "steward" {
+			holder = need.RequestRoute.Holder
+		}
+		seatScope := team.RequestScope{Kind: need.Kind, Sprint: request.Approval.Sprint,
+			Delegate: holder, Delegation: &team.Decisions{Kinds: []string{need.Kind}}}
+		seatRoute := team.RequestRoute{Chain: []string{"steward", "owner"}, CurrentLink: "steward"}
+		seat, err := team.RequestDecider(seatRoute, seatScope, time.Now())
+		if err != nil || seat.Label != "steward" {
+			return cfg, fmt.Errorf("%w the caller does not hold the steward link; seat the configured director or run `%s`", errDirectorNotSteward, directorDefaultDelegationCommand)
+		}
 		if need.CurrentLink != "steward" {
-			if err := requireDirectorTool(DirectorForward); err != nil {
-				return cfg, err
-			}
-			result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorForward, Cause: "forwarded-request"}
-			if err := recordDirectorAction(cfg, result, need.Title); err != nil {
-				return cfg, err
-			}
-			continue
+			continue // Not the director's request: no record and no climb.
 		}
 		if err := requireDirectorTool(DirectorAnswerRequest); err != nil {
 			return cfg, err
-		}
-		// Authenticate the recorded steward independently of permission to
-		// answer. This scope is only for the seat check, never for a decision:
-		// revoked or missing delegation must still let that steward forward.
-		if need.RequestRoute == nil {
-			return cfg, fmt.Errorf("director: [not-steward] request has no steward route; seat the configured director or run `%s`", directorDefaultDelegationCommand)
-		}
-		seatScope := team.RequestScope{Kind: need.Kind, Sprint: request.Approval.Sprint,
-			Delegate: need.RequestRoute.Holder, Delegation: &team.Decisions{Kinds: []string{need.Kind}}}
-		seat, err := team.RequestDecider(*need.RequestRoute, seatScope, time.Now())
-		if err != nil || seat.Label != "steward" {
-			return cfg, fmt.Errorf("director: [not-steward] the caller does not hold the steward link; seat the configured director or run `%s`", directorDefaultDelegationCommand)
 		}
 		// Narrow only the director's policy. Ordinary delegations elsewhere keep
 		// their established treatment of ordinary risk tags.
@@ -584,7 +584,7 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 			continue
 		}
 		if err := ask.CanDecideNeed(request); err != nil {
-			return cfg, fmt.Errorf("director: [not-steward] the caller cannot answer: %w; seat the configured director or run `%s`", err, directorDefaultDelegationCommand)
+			return cfg, fmt.Errorf("%w the caller cannot answer: %w; seat the configured director or run `%s`", errDirectorNotSteward, err, directorDefaultDelegationCommand)
 		}
 		prompt := "Decide this chain request only. Do not call tools. Return exactly one JSON object with two string fields: verdict (exactly allow or deny) and reason (a nonempty, unconditional explanation). If uncertain or conditional, do not return an allow or deny verdict.\n\nRequest: " + need.Title
 		if need.Kind == ask.NeedInfo {
@@ -612,7 +612,7 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 		if err := directorResumeHarness(ctx, cfg.Harness, turn, answer); err != nil {
 			return cfg, fmt.Errorf("director: [harness-resume-failed] request %s was answered but harness %q did not continue: %w; start a fresh turn with the prior transcript and `bashy approve show %s`", request.ID, cfg.Harness, err, request.ID)
 		}
-		result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorAnswerRequest, Cause: "answered-request"}
+		result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorAnswerRequest, Cause: "answered-request", RequestID: request.ID}
 		if err := recordDirectorAction(cfg, result, need.Title); err != nil {
 			return cfg, err
 		}
@@ -840,7 +840,9 @@ func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]D
 		cfg, err = answerDirectorRequests(ctx, cfg, turn, before, st.ID, event.Speaker)
 		if err != nil {
 			result.Err = err
-			_ = recordDirectorAction(cfg, result, event.Text)
+			if !errors.Is(err, errDirectorNotSteward) {
+				_ = recordDirectorAction(cfg, result, event.Text)
+			}
 			out = append(out, result)
 			return out, err
 		}
