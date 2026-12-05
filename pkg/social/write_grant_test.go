@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -181,6 +182,7 @@ func TestOwnerSecretProfileWrites(t *testing.T) {
 		args []string
 	}{
 		{"set", []string{"set", "display_name=New name"}},
+		{"visibility", []string{"visibility", "public"}},
 		{"card/set", []string{"card", "set", "--circle", "team", "display_name=Team card"}},
 		{"card/remove", []string{"card", "remove", "--public"}},
 		{"embed", []string{"embed", "https://example.invalid/embed"}},
@@ -209,18 +211,34 @@ func TestOwnerSecretProfileWrites(t *testing.T) {
 				// fix-hub-storage forwards these options before the circle operand.
 				args = append(args, "--address", repo, "--", "team")
 			}
-			if _, _, err := fix.profile(args...); err != nil {
-				fix.assertNoLeak(t)
-				t.Fatalf("named-secret write failed: %v", err)
-			}
-			fix.setEchoFailure(true)
-			_, _, err := fix.profile(args...)
-			fix.assertNoLeak(t)
-			if err == nil || !strings.Contains(err.Error(), "(HTTP 403)") {
-				t.Fatal("expected a sanitized write refusal")
-			}
-			if strings.Contains(err.Error(), owner) {
-				t.Fatal("owner token leaked to the returned error")
+			for _, outcome := range []struct {
+				name   string
+				refuse bool
+			}{
+				{name: "success"},
+				{name: "refused", refuse: true},
+			} {
+				t.Run(outcome.name, func(t *testing.T) {
+					fix.setEchoFailure(outcome.refuse)
+					stdout, stderr, err := fix.profile(args...)
+					if strings.Contains(stdout, owner) {
+						t.Error("owner token leaked to stdout")
+					}
+					if strings.Contains(stderr, owner) {
+						t.Error("owner token leaked to stderr")
+					}
+					if err != nil && strings.Contains(err.Error(), owner) {
+						t.Error("owner token leaked to the returned error")
+					}
+					fix.assertNoLeak(t)
+					if outcome.refuse {
+						if err == nil || !strings.Contains(err.Error(), "(HTTP 403)") {
+							t.Fatal("expected a sanitized write refusal")
+						}
+					} else if err != nil {
+						t.Fatalf("named-secret write failed: %v", err)
+					}
+				})
 			}
 
 			fix.mu.Lock()
@@ -349,12 +367,29 @@ type approvalKey struct {
 	Risk   string `json:"risk"`
 }
 
+type grantLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *grantLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *grantLogBuffer) snapshot() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
+}
+
 type grantFixture struct {
 	hub              *httptest.Server
 	mu               sync.Mutex
 	items            map[string]string
 	transcript       bytes.Buffer
-	log              bytes.Buffer
+	log              grantLogBuffer
 	issued           []string
 	ownerValues      []string
 	profileWriteAuth []string
@@ -369,13 +404,20 @@ func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
 	for name, value := range map[string]string{
 		"HOME": g.root, "XDG_CONFIG_HOME": g.root, "BASHY_HOME": g.root,
 		"BASHY_ASK_DIR": filepath.Join(g.root, "ask"), "BASHY_ROOM_DIR": filepath.Join(g.root, "room"),
+		"BASHY_AUDIT":   filepath.Join(g.root, "audit", "audit.jsonl"),
 		"BASHY_API_KEY": "", "BASHY_FLEET_TOKEN": "", "BASHY_SECRETS_TOKEN": "fixture-vault",
 	} {
 		t.Setenv(name, value)
 	}
-	old := log.Writer()
+	oldSlog := slog.Default()
+	oldLogWriter, oldLogFlags := log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&g.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	log.SetOutput(&g.log)
-	t.Cleanup(func() { log.SetOutput(old) })
+	t.Cleanup(func() {
+		slog.SetDefault(oldSlog)
+		log.SetOutput(oldLogWriter)
+		log.SetFlags(oldLogFlags)
+	})
 
 	g.hub = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -384,8 +426,15 @@ func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
 			g.vault(w, r)
 			return
 		}
-		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" {
+		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		profileWrite := r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile"
+		if profileWrite {
 			g.profileWriteAuth = append(g.profileWriteAuth, r.Header.Get("Authorization"))
+			if g.echoFailure && slices.Contains(g.ownerValues, bearer) {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": bearer, "error": bearer})
+				return
+			}
 		}
 		rec := httptest.NewRecorder()
 		f.Master.Config.Handler.ServeHTTP(rec, r)
@@ -404,13 +453,7 @@ func newGrantFixture(t *testing.T, f *cloudboxfake.Fake) *grantFixture {
 		for name, values := range rec.Header() {
 			w.Header()[name] = values
 		}
-		bearer := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" && g.echoFailure && slices.Contains(g.ownerValues, bearer) {
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]string{"code": bearer, "error": bearer})
-			return
-		}
-		if r.Method == http.MethodPut && r.URL.Path == "/api/v1/profile" && len(g.issued) > 0 && bearer == g.issued[len(g.issued)-1] {
+		if profileWrite && len(g.issued) > 0 && bearer == g.issued[len(g.issued)-1] {
 			if g.echoFailure {
 				w.WriteHeader(http.StatusForbidden)
 				_ = json.NewEncoder(w).Encode(map[string]string{"code": bearer, "error": bearer})
@@ -608,7 +651,8 @@ func (g *grantFixture) assertNoLeak(t *testing.T) {
 		}
 	}
 	check("CLI streams, tool transcript or gateway approval record", g.transcript.Bytes())
-	check("log", g.log.Bytes())
+	check("default log or slog output", g.log.snapshot())
+	// Look for audit, approval and event records anywhere under the test home.
 	err := filepath.WalkDir(g.root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
