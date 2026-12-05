@@ -372,7 +372,9 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 			holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
 			return needDeciderRefusal(r.ID, holder)
 		}
-		d.By = opt.Caller.Human
+		if d.By == "" { // keep a channel's own record of who answered (remote seat)
+			d.By = opt.Caller.Human
+		}
 		return nil
 	}
 	agent := callerAgent()

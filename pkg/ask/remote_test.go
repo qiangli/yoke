@@ -148,3 +148,27 @@ func TestApplyRemoteNeedRefusesUnadmittedFromAgentLaunchedProcess(t *testing.T) 
 		t.Fatal("a refused directive must record no decision")
 	}
 }
+
+// A remote verdict on a needs request comes from that request's own person:
+// a different person the policy admits is refused and records nothing, and an
+// accepted verdict keeps the remote seat as By (Sprint 791 K7 finding 1.1).
+func TestApplyRemoteNeedOnlyFromItsOwnPerson(t *testing.T) {
+	isolateNeeds(t)
+	t.Setenv("BASHY_PRINCIPAL", "alice")
+	r, err := RaiseNeed(NeedSpec{Kind: "approval", Title: "Ship it?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := RemotePolicy{Approvers: []string{"bob", "alice"}}
+	rc, err := ApplyRemote(remoteDirective(r, func(d *RemoteDirective) { d.By = "person:bob@host-b" }), pol)
+	if err == nil || rc.Applied() {
+		t.Fatalf("bob settled alice's request: rc=%+v", rc)
+	}
+	if _, decided := LoadDecision(r.ID); decided {
+		t.Fatal("a refused remote verdict was recorded")
+	}
+	rc, err = ApplyRemote(remoteDirective(r, func(d *RemoteDirective) { d.By = "person:alice@host-b"; d.ID = "dir-2" }), pol)
+	if err != nil || !rc.Applied() || !strings.Contains(rc.Decision.By, "person:alice@host-b") {
+		t.Fatalf("alice's own remote verdict: rc=%+v err=%v", rc, err)
+	}
+}

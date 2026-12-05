@@ -255,12 +255,23 @@ func TestNeedDeadlineEscalatesDelegated(t *testing.T) {
 	}
 }
 
+// A legacy (argv) approval keeps its view and resume flag. Since Sprint 791 an
+// agent decides it only as the person's delegate: the agent that yielded the
+// confirm cannot allow it itself (that made every confirm self-approvable).
 func TestNeedLegacyApprovalUnchanged(t *testing.T) {
 	isolateNeeds(t)
 	asAgent(t, "any-agent")
 	out := raise(t, "--", "rm", "-rf", "build")
+	if _, _, err := runApprove(t, "allow", out); err == nil || !strings.Contains(err.Error(), "bashy approve delegate --to any-agent") {
+		t.Fatalf("an agent allowed its own confirm without a delegation: %v", err)
+	}
+	asHuman(t)
+	if _, err := SetDelegation(Delegation{To: "any-agent", Kinds: []string{NeedApproval}}); err != nil {
+		t.Fatal(err)
+	}
+	asAgent(t, "any-agent")
 	if _, _, err := runApprove(t, "allow", out); err != nil {
-		t.Fatalf("legacy approval decide changed: %v", err)
+		t.Fatalf("the person's delegate could not allow: %v", err)
 	}
 	if v := showNeed(t, out); v.Need != nil || !strings.HasPrefix(v.Resume, "--confirm=") {
 		t.Fatalf("legacy view changed: %+v", v)

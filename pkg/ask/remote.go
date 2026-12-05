@@ -149,10 +149,15 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 	}
 	opts := DecideOpts{Token: d.Token, Via: ViaRemote, TraceID: d.TraceID}
 	if r.IsNeed() && r.Approval.Need != nil {
-		// The policy admitted d.By as the person. Decide for that person,
-		// never as whatever agent launched this process: the local identity
-		// says who RAN the hub, not who answered.
-		opts.Caller = Caller{Human: r.Approval.Need.Human}
+		// Decide as the person the policy admitted, never as whatever agent
+		// launched this process (the local identity says who RAN the hub, not
+		// who answered) — and only when that admitted person IS the request's
+		// person: a needs request is answered by its own person.
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(d.By), "person:"), "@")
+		if !sameHuman(name, r.Approval.Need.Human) {
+			return Request{}, Decision{}, fmt.Errorf("remote approver %q is not %s, the person this request is for", d.By, r.Approval.Need.Human)
+		}
+		opts.Caller = Caller{Human: name}
 	}
 	if _, err := Decide(r.ID, Decision{Verdict: d.Verdict, Always: d.Always, By: by, Reason: d.Reason}, opts); err != nil {
 		return Request{}, Decision{}, err

@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"errors"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"testing"
 	"time"
 
@@ -13,6 +14,12 @@ func isolateQueue(t *testing.T) {
 	t.Helper()
 	t.Setenv(ask.DirEnv, t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	// The test goroutine that answers plays the PERSON; an agent identity
+	// inherited from the harness running the suite would make its local
+	// decision an agent's, which needs a delegation (Sprint 791).
+	for _, k := range append([]string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_PRINCIPAL"}, fleet.MarkerEnvs()...) {
+		t.Setenv(k, "")
+	}
 }
 
 func permReq() PermissionRequest {

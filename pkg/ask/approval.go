@@ -386,7 +386,14 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		// keep their own attribution.
 		if opt.Via == "" && d.Via == "" && d.By == "" {
 			if agent := callerAgent(); agent != "" {
-				d.By, d.OnBehalfOf, d.Via = agent, firstNonEmpty(r.Requester.Principal, needHuman()), ViaAgent
+				// An agent answers a person's approval only as that person's
+				// delegate; otherwise every guard that redeems an allow would
+				// be self-approvable (an agent allowing its own yielded
+				// confirm).
+				if err := checkAgentApprovalDecider(r, agent, time.Now()); err != nil {
+					return Request{}, err
+				}
+				d.By, d.OnBehalfOf, d.Via = agent, firstNonEmpty(r.Requester.Principal, needHuman()), ViaDelegate
 			}
 		}
 		d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
@@ -663,4 +670,20 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// checkAgentApprovalDecider admits an agent's local decision on an approval
+// only when the person's active delegation names that agent and covers
+// approvals (and the request's sprint, when the delegation is scoped).
+func checkAgentApprovalDecider(r Request, agent string, now time.Time) error {
+	del, ok := ActiveDelegation(now)
+	covers := ok && strings.EqualFold(strings.TrimSpace(del.To), agent) &&
+		(len(del.Kinds) == 0 || slices.Contains(del.Kinds, NeedApproval)) &&
+		(len(del.Sprints) == 0 || slices.Contains(del.Sprints, r.Approval.Sprint)) &&
+		(strings.TrimSpace(r.Requester.Principal) == "" || sameHuman(del.Human, r.Requester.Principal))
+	if covers {
+		return nil
+	}
+	return fmt.Errorf("approve: %s is an agent and no delegation from %s covers approval %s — a person answers it (bashy approve allow %s from the person's own session), or the person delegates first: bashy approve delegate --to %s --kind approval",
+		agent, firstNonEmpty(r.Requester.Principal, "the person"), shortID(r.ID), shortID(r.ID), agent)
 }

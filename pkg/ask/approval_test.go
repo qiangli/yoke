@@ -18,6 +18,15 @@ func isolateApprovals(t *testing.T) {
 	t.Helper()
 	isolate(t)
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	// The test process is the PERSON unless a test says otherwise: an agent
+	// may decide only as the person's delegate, so a suite run from inside an
+	// agent harness must not inherit that harness's identity.
+	for _, k := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE"} {
+		t.Setenv(k, "")
+	}
+	old := detectAgentTool
+	detectAgentTool = func() (string, bool) { return "", false }
+	t.Cleanup(func() { detectAgentTool = old })
 }
 
 func approvalEvents(t *testing.T) []room.Event {
