@@ -3,8 +3,10 @@ package meet
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -112,8 +114,8 @@ func (m chatMembership) create(c contactChat, address string) (*State, error) {
 	}, "")
 }
 
-// SendContactChat records a local event before publishing it. Repeating the
-// same text for this pair and circle reuses the original event and timestamp.
+// SendContactChat records a local event before publishing it. A send whose
+// earlier attempt did not reach the store publishes that same event.
 func SendContactChat(ctx context.Context, peer book.Recipient, text string) (string, error) {
 	if err := bus.ValidateCoordinationBody(text); err != nil || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("chat: [invalid-message] send 1 to %d bytes of non-blank UTF-8 with bashy chat send NAME TEXT", bus.MaxCoordinationBodyBytes)
@@ -130,7 +132,69 @@ func SendContactChat(ctx context.Context, peer book.Recipient, text string) (str
 	if err != nil {
 		return "", fmt.Errorf("chat: [room-write-failed] %w; inspect the room store with bashy meet list", err)
 	}
-	return st.ID, relaySharedStorage(ctx, st, event)
+	// An event stays pending until the store has it. Sending the same text
+	// again publishes the pending event instead of recording a second one;
+	// once it is published, the same text is a new message.
+	relayErr := relaySharedStorage(ctx, st, event)
+	if err := setChatPending(st.ID, event.Origin.Source, relayErr != nil); err != nil && relayErr == nil {
+		return st.ID, fmt.Errorf("chat: [room-write-failed] message sent, but its local send record was not updated (%w); inspect the room store with bashy meet show %s", err, st.ID)
+	}
+	return st.ID, relayErr
+}
+
+const chatPendingFile = "chat-pending.json"
+
+// chatPending lists the origins of local events the store does not have yet.
+func chatPending(room string) (map[string]bool, error) {
+	dir, err := storeDir(room)
+	if err != nil {
+		return nil, err
+	}
+	pending := map[string]bool{}
+	data, err := os.ReadFile(filepath.Join(dir, chatPendingFile))
+	if os.IsNotExist(err) {
+		return pending, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &pending); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func setChatPending(room, origin string, waiting bool) error {
+	dir, err := storeDir(room)
+	if err != nil {
+		return err
+	}
+	release, err := lockAppend(dir)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pending, err := chatPending(room)
+	if err != nil {
+		return err
+	}
+	if pending[origin] == waiting {
+		return nil
+	}
+	if waiting {
+		pending[origin] = true
+	} else {
+		delete(pending, origin)
+	}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, chatPendingFile)
+	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
 }
 
 // Reuse an existing conversation when both sides have a membership (accepting
@@ -209,22 +273,29 @@ func (m chatMembership) recordChat(c contactChat, address, text string) (*State,
 			return nil, Event{}, err
 		}
 	}
-	origin := sharedOriginPrefix + chatHash(id, c.Self, text)
-	events, err := readRoomTranscript(id)
+	speaker := m.localSeat(c)
+	body := bus.RedactCrossHostBody(text)
+	pending, err := chatPending(id)
 	if err != nil {
 		return nil, Event{}, err
 	}
-	for _, event := range events {
-		if event.Origin != nil && event.Origin.Source == origin {
-			return st, event, nil
+	if len(pending) != 0 {
+		events, err := readRoomTranscript(id)
+		if err != nil {
+			return nil, Event{}, err
+		}
+		for _, event := range events {
+			if event.Origin != nil && pending[event.Origin.Source] && event.Speaker == speaker && event.Text == body {
+				return st, event, nil
+			}
 		}
 	}
-	speaker := m.localSeat(c)
+	origin := sharedOriginPrefix + chatHash(id, c.Self, bus.NewPostID())
 	if !containsFold(st.attendees(), speaker) {
 		return nil, Event{}, fmt.Errorf("the local seat is missing from room %s; inspect it with bashy meet show %s", id, id)
 	}
 	event := Event{Speaker: speaker, Kind: "message", Role: string(RoleParticipant),
-		Text: bus.RedactCrossHostBody(text), TS: nowFn(), Origin: &EventOrigin{Source: origin}}
+		Text: body, TS: nowFn(), Origin: &EventOrigin{Source: origin}}
 	return st, event, writeEventLocked(dir, event)
 }
 
