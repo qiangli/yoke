@@ -1,6 +1,7 @@
 package gitstore
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -24,5 +25,16 @@ func TestStoreRunsTheProvisionedGit(t *testing.T) {
 	}
 	if want := Bin(); bin != want && !strings.HasSuffix(bin, want) {
 		t.Fatalf("store git = %q, provisioned git = %q", bin, want)
+	}
+}
+
+// A stored message path is longer than Windows allows by default.
+func TestWindowsStoreCommandsAllowLongPaths(t *testing.T) {
+	args := []string{"add", "--", "rooms/room/msg/id.json"}
+	if got := platformArgs("windows", args); !slices.Equal(got, append([]string{"-c", "core.longpaths=true"}, args...)) {
+		t.Fatalf("windows args = %q", got)
+	}
+	if got := platformArgs("linux", args); !slices.Equal(got, args) {
+		t.Fatalf("linux args = %q", got)
 	}
 }

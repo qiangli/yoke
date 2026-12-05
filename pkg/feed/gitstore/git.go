@@ -42,13 +42,24 @@ func gitBin() (string, error) {
 	return "", fmt.Errorf("git-store-no-git: no git executable on this host; %s, then retry", fix)
 }
 
+// platformArgs adds what one system needs for every store command. A stored
+// message lives at rooms/<room>/msg/<id>.json under the clone, and both ids
+// are long hashes: on Windows that passes the 260-character path limit and
+// Git for Windows refuses it ("Filename too long") unless long paths are on.
+func platformArgs(goos string, args []string) []string {
+	if goos != "windows" {
+		return args
+	}
+	return append([]string{"-c", "core.longpaths=true"}, args...)
+}
+
 // Run executes Git without shell interpretation.
 func Run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	bin, err := gitBin()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, bin, platformArgs(runtime.GOOS, args)...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if dir != "" {
 		cmd.Dir = dir
