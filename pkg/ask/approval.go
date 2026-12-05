@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/principal"
 	"os"
 	"path/filepath"
 	"slices"
@@ -677,7 +678,7 @@ func firstNonEmpty(vals ...string) string {
 // approvals (and the request's sprint, when the delegation is scoped).
 func checkAgentApprovalDecider(r Request, agent string, now time.Time) error {
 	del, ok := ActiveDelegation(now)
-	covers := ok && strings.EqualFold(strings.TrimSpace(del.To), agent) &&
+	covers := ok && delegationNamesCaller(del.To) &&
 		(len(del.Kinds) == 0 || slices.Contains(del.Kinds, NeedApproval)) &&
 		(len(del.Sprints) == 0 || slices.Contains(del.Sprints, r.Approval.Sprint)) &&
 		(strings.TrimSpace(r.Requester.Principal) == "" || sameHuman(del.Human, r.Requester.Principal))
@@ -686,4 +687,21 @@ func checkAgentApprovalDecider(r Request, agent string, now time.Time) error {
 	}
 	return fmt.Errorf("approve: %s is an agent and no delegation from %s covers approval %s — a person answers it (bashy approve allow %s from the person's own session), or the person delegates first: bashy approve delegate --to %s --kind approval",
 		agent, firstNonEmpty(r.Requester.Principal, "the person"), shortID(r.ID), shortID(r.ID), agent)
+}
+
+// delegationNamesCaller reports whether a delegation's To names the calling
+// agent, by the one resolver's caller: its agent name, or its instance in any
+// spelling. Matching both keeps ask in step with pkg/team, which matches a
+// link by instance when instance-held and by name otherwise (Sprint 791).
+func delegationNamesCaller(to string) bool {
+	to = strings.TrimSpace(to)
+	if to == "" {
+		return false
+	}
+	c := principal.ResolveCallerWith(detectAgentTool)
+	if c.Agent != "" && strings.EqualFold(to, c.Agent) {
+		return true
+	}
+	id, ok := principal.InstanceID(to)
+	return ok && c.Instance != "" && id == c.Instance
 }

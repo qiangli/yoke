@@ -296,7 +296,7 @@ func (g graph) callerRole(actor caller, sprint, command string) (string, error) 
 // lets a different agent seated on the link decide for the person.
 func (entry Link) heldByAgentNamed(name string) bool {
 	name = strings.TrimSpace(name)
-	if name == "" || entry.Holder == "" {
+	if name == "" || entry.Holder == "" || entry.Liveness == role.LivenessLapsed || entry.Liveness == role.LivenessVacant {
 		return false
 	}
 	if id, ok := bus.ExplicitInstanceID(name); ok {

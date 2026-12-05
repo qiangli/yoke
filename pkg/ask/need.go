@@ -397,7 +397,7 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		return nil
 	}
 	del, ok := ActiveDelegation(time.Now())
-	if !ok || del.To != agent || n.Route != RouteDelegate || n.Delegate != agent ||
+	if !ok || !delegationNamesCaller(del.To) || n.Route != RouteDelegate || !delegationNamesCaller(n.Delegate) ||
 		!del.covers(n, r.Approval.Sprint) || NeedState(r, time.Now()) != "delegated" {
 		return needDeciderRefusal(agent, n.Human)
 	}

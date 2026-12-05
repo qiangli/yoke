@@ -33,3 +33,17 @@ func TestResolveCallerNormalisesInstances(t *testing.T) {
 		}
 	}
 }
+
+// K9 F2C: the instance spellings bus.ExplicitInstanceID accepts, in any case.
+func TestResolveCallerAcceptsEveryInstanceSpelling(t *testing.T) {
+	const lower = "1b48ac73-a409-4eea-8251-b250bb6472ad"
+	for _, spelling := range []string{"instance:" + lower, "@instance/" + lower, "dhnt:agent/" + lower, "INSTANCE/" + lower, "@" + lower} {
+		for _, k := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_PRINCIPAL"} {
+			t.Setenv(k, "")
+		}
+		t.Setenv("BASHY_AGENT", spelling)
+		if c := ResolveCallerWith(func() (string, bool) { return "", false }); c.Instance != lower || c.Agent != "" {
+			t.Fatalf("%q resolved to %+v, want instance %s", spelling, c, lower)
+		}
+	}
+}

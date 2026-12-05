@@ -150,3 +150,37 @@ func TestWritePathUsesTheOneResolver(t *testing.T) {
 		})
 	}
 }
+
+// K9 F2: identity variables that the write path would authenticate as a
+// different agent are refused; the write path never acts as another identity.
+func TestWritePathRefusesConflictingIdentity(t *testing.T) {
+	old := principal.DetectAgentTool
+	t.Cleanup(func() { principal.DetectAgentTool = old })
+	principal.DetectAgentTool = func() (string, bool) { return "", false }
+	clearIdentity(t)
+	t.Setenv("BASHY_AGENT_ID", "y1")
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/x1")
+	if actor, err := currentCaller(true); err == nil && !strings.EqualFold(actor.name, "y1") {
+		t.Fatalf("write path acted as %q for a caller resolved as y1", actor.name)
+	}
+}
+
+// K9 F4A and F4C: a person-only tag reaches the assistant only under the
+// allowance of a delegation naming the assistant's holder; a lapsed seat
+// never carries a delegation.
+func TestAllowanceBindsToTheAssistantHolder(t *testing.T) {
+	assistant := Link{Role: Role{Label: "assistant", Holder: "assistant-agent"}, Liveness: role.LivenessUnknown}
+	scope := RequestScope{FinalTags: []string{"deploy"}, Delegation: &Decisions{AllowRisk: []string{"deploy"}}}
+	scope.Delegate = "director-agent"
+	if assistant.covers(scope, time.Now()) {
+		t.Fatal("an allowance for director-agent reached assistant-agent")
+	}
+	scope.Delegate = "assistant-agent"
+	if !assistant.covers(scope, time.Now()) {
+		t.Fatal("the named assistant's allowance was refused")
+	}
+	lapsed := Link{Role: Role{Label: "steward", Holder: "agent-b"}, Liveness: role.LivenessLapsed}
+	if lapsed.heldByAgentNamed("agent-b") {
+		t.Fatal("a lapsed seat carried the delegation")
+	}
+}

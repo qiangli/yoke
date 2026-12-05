@@ -262,10 +262,21 @@ func competingOwnerDetail(inst fleet.Instance) string {
 // instanceID normalises an instance id: optional "instance/" prefix, a UUID
 // in any case, returned lower-case.
 func instanceID(raw string) (string, bool) {
-	raw = strings.TrimPrefix(strings.TrimSpace(raw), "instance/")
+	raw = strings.TrimSpace(raw)
+	// The same spellings bus.ExplicitInstanceID accepts, in any case.
+	for _, prefix := range []string{"@instance/", "instance/", "instance:", "dhnt:agent/", "@"} {
+		if len(raw) >= len(prefix) && strings.EqualFold(raw[:len(prefix)], prefix) {
+			raw = raw[len(prefix):]
+			break
+		}
+	}
 	if raw == "" {
 		return "", false
 	}
 	id, err := fleet.ParseInstanceUUID(raw)
 	return id, err == nil
 }
+
+// InstanceID is instanceID for other packages: the normalised instance UUID a
+// name or address denotes, if it denotes one.
+func InstanceID(raw string) (string, bool) { return instanceID(raw) }

@@ -140,8 +140,18 @@ func TestChainReservedTagRequiresPersonAllowance(t *testing.T) {
 		t.Fatal("the person's notify route must see the request")
 	}
 
+	// An allowance in a delegation naming another agent does not reach the
+	// assistant seat (Sprint 791 K9 F4A): the request still goes to the person.
 	asHuman(t)
 	if _, err := SetDelegation(Delegation{To: "director-agent", AllowRisk: []string{"deploy"}}); err != nil {
+		t.Fatal(err)
+	}
+	asAgent(t, "vendor-harness")
+	other := raise(t, "--kind", "approval", "--title", "Deploy, allowance for another agent", "--risk", "deploy")
+	assertLanding(t, showNeed(t, other), "owner", "olivia", "assistant tag-to-final", "assistant skipped-scope", "owner landed")
+
+	asHuman(t)
+	if _, err := SetDelegation(Delegation{To: "assistant-agent", AllowRisk: []string{"deploy"}}); err != nil {
 		t.Fatal(err)
 	}
 	asAgent(t, "vendor-harness")
@@ -198,7 +208,15 @@ func TestChainCallerWithSeveralConductors(t *testing.T) {
 	if pending, err := PendingNeeds(); err != nil || len(pending) != 0 {
 		t.Fatalf("ambiguous request was queued: %v, %v", pending, err)
 	}
+	// --from must name a role this process holds (Sprint 791 K9 F3A): without
+	// conductor:2's instance it is refused; with it, the request starts there.
+	if _, _, err := runApprove(t, "request", "--kind", "info", "--title", "Unheld role", "--from", "conductor:2"); err == nil ||
+		!strings.Contains(err.Error(), "does not hold conductor:2") {
+		t.Fatalf("--from an unheld role was accepted: %v", err)
+	}
+	t.Setenv("BASHY_INSTANCE", second)
 	id := raise(t, "--kind", "info", "--title", "Explicit role", "--from", "conductor:2")
+	t.Setenv("BASHY_INSTANCE", "")
 	v := showNeed(t, id)
 	assertLanding(t, v, "steward", "director-agent", "steward landed")
 	if v.Need.Chain[0] != "conductor:2" || v.Sprint != "2" {

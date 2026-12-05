@@ -63,7 +63,15 @@ func currentCaller(write bool) (caller, error) {
 	if err != nil {
 		return caller{}, refuse("bashy agent whoami", "authenticate %q: %v", as, err)
 	}
-	actor.name = name
+	// The authenticated author must be the one resolver's caller; identity
+	// variables that disagree are refused, never resolved two ways (Sprint 791).
+	if actor.instance == "" && !strings.EqualFold(name, who.Agent) {
+		return caller{}, refuse("bashy agent whoami",
+			"conflicting identity variables: this process resolves to %q but authenticates as %q; set one agent identity", who.Agent, name)
+	}
+	if who.Agent == "" {
+		actor.name = name
+	}
 	return actor, nil
 }
 

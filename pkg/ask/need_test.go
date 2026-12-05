@@ -324,7 +324,7 @@ func TestNeedRiskTagsAreCaseInsensitive(t *testing.T) {
 	if v := showNeed(t, id); v.Need.CurrentLink != "owner" || len(v.Need.Risk) != 1 || v.Need.Risk[0] != "deploy" {
 		t.Fatalf("mixed-case deploy tag routed to %s with risk %v", v.Need.Route, v.Need.Risk)
 	}
-	if _, err := SetDelegation(Delegation{To: "steward-agent", AllowRisk: []string{"DEPLOY"}}); err != nil {
+	if _, err := SetDelegation(Delegation{To: "assistant-agent", AllowRisk: []string{"DEPLOY"}}); err != nil {
 		t.Fatal(err)
 	}
 	writeChainFixture(t, nil, "assistant-agent")

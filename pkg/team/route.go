@@ -122,6 +122,15 @@ func RouteRequest(from string, scope RequestScope, now time.Time) (RequestRoute,
 			return RequestRoute{}, "", refuse("bashy team show", "start link %s: %v", at, err)
 		}
 	} else {
+		if label := normalizeLabel(from); label != "" {
+			// --from names a role this process holds; it is not a way to
+			// start above a live link the caller does not hold (Sprint 791).
+			actor, _ := currentCaller(false)
+			if entry, ok := g[label]; !ok || !entry.matchesCaller(actor) {
+				return RequestRoute{}, "", refuse("bashy team chain",
+					"--from %s: this process does not hold %s; name a role it holds, or omit --from", from, label)
+			}
+		}
 		path, hasRole, err = g.callerPath(from, scope.Sprint, "bashy approve request")
 		if err != nil {
 			return RequestRoute{}, "", err
@@ -288,7 +297,11 @@ func (entry Link) seatSkip() string {
 
 func (entry Link) covers(scope RequestScope, now time.Time) bool {
 	if entry.Label == "assistant" {
-		return len(scope.FinalTags) == 0 || (scope.Delegation != nil && allows(scope.Delegation.AllowRisk, scope.FinalTags))
+		// A person-only tag is the assistant's only under the person's
+		// allowance, and only while the agent that delegation names holds
+		// the assistant seat (Sprint 791).
+		return len(scope.FinalTags) == 0 || (scope.Delegation != nil && entry.heldByAgentNamed(scope.Delegate) &&
+			allows(scope.Delegation.AllowRisk, scope.FinalTags))
 	}
 	d := entry.Decides
 	if strings.HasPrefix(entry.Scope, "sprint:") && entry.Scope != conductorRoleScope(scope.Sprint) {

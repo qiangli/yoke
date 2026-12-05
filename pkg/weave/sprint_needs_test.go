@@ -24,7 +24,7 @@ func TestReaperClimbsApprovalWithNoWeaveQueue(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(teamDir, "roles.json"), []byte(`{"assistant":"assistant-agent"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r, err := ask.RaiseNeed(ask.NeedSpec{Kind: ask.NeedInfo, Title: "Needs review", FromRole: "steward", Urgency: "urgent"})
+	r, err := ask.RaiseNeed(ask.NeedSpec{Kind: ask.NeedInfo, Title: "Needs review", At: "assistant", Urgency: "urgent"})
 	if err != nil {
 		t.Fatal(err)
 	}
