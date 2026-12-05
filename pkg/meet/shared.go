@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 )
 
 // Shared rooms — one room on many hosts (Sprint 217, story 8).
@@ -57,6 +58,7 @@ type SharedEvent struct {
 	Topic      string    `json:"topic"`
 	Session    string    `json:"session,omitempty"`
 	ChatCircle string    `json:"chat_circle,omitempty"`
+	VisitorApp string    `json:"visitor_app,omitempty"`
 	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
 	From       string    `json:"from"`   // <name>@<host>
 	To         string    `json:"to"`     // "" (the room) or a seat
@@ -77,6 +79,10 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	}
 	if strings.HasPrefix(ev.RoomID, contactChatPrefix) && ev.contact == nil {
 		return false, fmt.Errorf("meet: [contact-chat-envelope-required] room %s requires circle storage; inspect it with bashy chat list", ev.RoomID)
+	}
+	visitorRoom := strings.HasPrefix(ev.RoomID, visitorRoomPrefix)
+	if visitorRoom && !validVisitorRoomEvent(ev) {
+		return false, storeSenderUnseated(ev)
 	}
 	// Hold the append lock across mirror creation, admission and dedupe so
 	// overlapping passes cannot file the same id or choose different rosters.
@@ -133,7 +139,12 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		if st.Storage != ev.storage {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses a different transport; inspect the room with bashy meet show %s", ev.RoomID, ev.RoomID)
 		}
-		if !containsFold(sharedRoster(st, myHost), ev.From) {
+		seated := containsFold(sharedRoster(st, myHost), ev.From)
+		if visitorRoom {
+			seated = len(st.Participants) == 0 && st.ContactChat == nil &&
+				containsFold(st.attendees(), ev.From) && containsFold(st.attendees(), ev.To)
+		}
+		if !seated {
 			return false, storeSenderUnseated(ev)
 		}
 	}
@@ -198,7 +209,13 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 	if strings.TrimSpace(st.Topic) == "" {
 		st.Topic = "shared room " + ev.RoomID
 	}
-	seatLocal(st, myHost, ev.Roster...)
+	if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
+		// Profile IDs are globally scoped people, not host-local agent seats.
+		// Keep both as observers even if a local agent happens to share a name.
+		st.Observers = append(st.Observers, ev.Roster...)
+	} else {
+		seatLocal(st, myHost, ev.Roster...)
+	}
 	if err := st.Validate(); err != nil {
 		return nil, err
 	}
@@ -206,6 +223,13 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 		return nil, err
 	}
 	return st, nil
+}
+
+func validVisitorRoomEvent(ev SharedEvent) bool {
+	return ev.storage != "" && strings.TrimSpace(ev.VisitorApp) != "" && strings.TrimSpace(ev.ChatCircle) != "" &&
+		len(ev.Roster) == 2 && strings.TrimSpace(ev.To) != "" &&
+		book.ValidProfileID(ev.From) && book.ValidProfileID(ev.To) &&
+		!strings.EqualFold(ev.From, ev.To) && containsFold(ev.Roster, ev.From) && containsFold(ev.Roster, ev.To)
 }
 
 // localSeatName maps a seat as another host spelled it to this host's name

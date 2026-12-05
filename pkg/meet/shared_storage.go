@@ -161,7 +161,16 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 			ev.storage = store
 			ev.Session = ""
-			if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
+				membership, err := loadMembership()
+				if err != nil {
+					return err
+				}
+				local, err := membership.authorizeVisitorRoom(&ev)
+				if err != nil || !local {
+					return err
+				}
+			} else if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
 				membership, err := loadMembership()
 				if err != nil {
 					return err
