@@ -321,13 +321,18 @@ func TestDirectorTimeoutRecognizesDeadlineEvenWhenHarnessMasksError(t *testing.T
 func TestDirectorAnswersDelegatedHarnessRequestAndResumes(t *testing.T) {
 	directorTestRoom(t, "peer-profile@contact", "do work until blocked")
 	directorTestDelegation(t)
+	cfg, _ := loadDirectorConfig()
+	cfg.Identity = "genie"
+	if _, err := writeDirectorConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
 	oldHarness, oldModel, oldResume := directorRunHarness, directorRunModel, directorResumeHarness
 	t.Cleanup(func() {
 		directorRunHarness, directorRunModel, directorResumeHarness = oldHarness, oldModel, oldResume
 	})
 	var request ask.Request
 	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
-		request = raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Which fixture should I use?"})
+		request = raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "May I use fixture A?"})
 		return directorHarnessTurn{Transcript: "work log\nWhich fixture should I use?"}, nil
 	}
 	modelCalls := 0
@@ -342,7 +347,7 @@ func TestDirectorAnswersDelegatedHarnessRequestAndResumes(t *testing.T) {
 			http.Error(w, "bad controlled-model request", http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"answer": "Use fixture A."})
+		_ = json.NewEncoder(w).Encode(map[string]string{"answer": `{"verdict":"allow","reason":"Use fixture A."}`})
 	}))
 	t.Cleanup(model.Close)
 	directorRunModel = func(ctx context.Context, modelName, prompt string) (string, error) {
@@ -364,14 +369,14 @@ func TestDirectorAnswersDelegatedHarnessRequestAndResumes(t *testing.T) {
 	}
 	resumed := false
 	directorResumeHarness = func(_ context.Context, harness string, turn directorHarnessTurn, answer string) error {
-		resumed = harness == "codex" && strings.Contains(turn.Transcript, "work log") && answer == "Use fixture A."
+		resumed = harness == "codex" && strings.Contains(turn.Transcript, "work log") && answer == `{"verdict":"allow","reason":"Use fixture A."}`
 		return nil
 	}
 	if _, err := DirectorInboxPass(t.Context(), "genie"); err != nil {
 		t.Fatal(err)
 	}
 	decision, ok := ask.LoadDecision(request.ID)
-	if !ok || decision.Reason != "Use fixture A." || modelCalls != 1 || !resumed {
+	if !ok || decision.Verdict != ask.VerdictAllow || decision.By != "genie" || decision.OnBehalfOf != "olivia" || decision.Reason != "Use fixture A." || modelCalls != 1 || !resumed {
 		t.Fatalf("decision=%+v ok=%v model_calls=%d resumed=%v", decision, ok, modelCalls, resumed)
 	}
 	cfg, err := loadDirectorConfig()
