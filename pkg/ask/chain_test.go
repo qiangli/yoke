@@ -39,7 +39,11 @@ func setSprintSeats(t *testing.T, seats ...role.SprintSeat) {
 func assertLanding(t *testing.T, v approvalView, link, holder string, hops ...string) {
 	t.Helper()
 	n := v.Need
-	if n == nil || n.Route != RouteChain || n.RequestRoute == nil || n.CurrentLink != link ||
+	wantRoute, wantDelegate := RouteDelegate, holder // the pre-chain fields keep their meaning
+	if link == "owner" {
+		wantRoute, wantDelegate = RouteHuman, ""
+	}
+	if n == nil || n.Route != wantRoute || n.Delegate != wantDelegate || n.RequestRoute == nil || n.CurrentLink != link ||
 		n.Holder != holder || v.Holder != holder || v.HeldAt != link || n.NextClimb.IsZero() != (link == "owner") {
 		t.Fatalf("view %+v, need %+v, want %s at %s", v, n, holder, link)
 	}
@@ -87,9 +91,11 @@ func TestChainCustomRoleStartsAtParent(t *testing.T) {
 	if !slices.Equal(v.Need.Chain, []string{"site", "regional", "steward", "assistant", "owner"}) {
 		t.Fatalf("chain: %v", v.Need.Chain)
 	}
+	// The refusal keeps the wording the hitl contract pins; the holder is in
+	// `approve show` (v.Holder above).
 	if _, _, err := runApprove(t, "allow", id); !errors.Is(err, ErrNotYours) ||
-		!strings.Contains(err.Error(), "regional-agent has the request") || !strings.Contains(err.Error(), v.Wait) {
-		t.Fatalf("agent below the request should be refused with the holder and fix: %v", err)
+		!strings.Contains(err.Error(), "(site-agent is not olivia's delegate for this request)") {
+		t.Fatalf("agent below the request should be refused: %v", err)
 	}
 	second := raise(t, "--kind", "info", "--title", "Check another site")
 	asAgent(t, "regional-agent")

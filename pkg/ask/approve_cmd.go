@@ -275,18 +275,18 @@ func newApproveShowCmd() *cobra.Command {
 				if n.Delegate != "" {
 					fmt.Fprintf(w, "delegate:  %s\n", n.Delegate)
 				}
-				if n.RequestRoute != nil {
-					fmt.Fprintf(w, "chain:     %s\n", strings.Join(n.Chain, " -> "))
-					fmt.Fprintf(w, "link:      %s (%s)\n", n.CurrentLink, n.Holder)
-					if !n.NextClimb.IsZero() {
-						fmt.Fprintf(w, "next climb: %s\n", n.NextClimb.Format(time.RFC3339))
-					}
-					for _, hop := range n.Hops {
-						fmt.Fprintf(w, "hop:       %s %s %s\n", hop.At.Format(time.RFC3339), hop.Link, hop.Why)
-					}
-				}
 			}
 			fmt.Fprintf(w, "requester: %s\n", requesterLabel(v.Requester))
+			if n := v.Need; n != nil && n.RequestRoute != nil {
+				fmt.Fprintf(w, "chain:     %s\n", strings.Join(n.Chain, " -> "))
+				fmt.Fprintf(w, "link:      %s (%s)\n", n.CurrentLink, n.Holder)
+				if !n.NextClimb.IsZero() {
+					fmt.Fprintf(w, "next climb: %s\n", n.NextClimb.Format(time.RFC3339))
+				}
+				for _, hop := range n.Hops {
+					fmt.Fprintf(w, "hop:       %s %s %s\n", hop.At.Format(time.RFC3339), hop.Link, hop.Why)
+				}
+			}
 			if v.Prompt != "" {
 				fmt.Fprintf(w, "prompt:    %s\n", v.Prompt)
 			}

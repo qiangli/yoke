@@ -38,7 +38,7 @@ func dueForClimb(r Request, now time.Time) bool {
 		return false
 	}
 	n := r.Approval.Need
-	return n.Route == RouteChain && n.RequestRoute != nil &&
+	return n.RequestRoute != nil &&
 		((n.CurrentLink == "owner" && n.OwnerNoticePending) ||
 			(n.CurrentLink != "owner" && !now.Before(n.NextClimb)))
 }
@@ -72,6 +72,7 @@ func climbPendingRequest(id string, now time.Time) error {
 			n.Holder = n.Human
 			n.OwnerNoticePending = true
 		}
+		n.syncLegacyRoute()
 		if err := replaceRequest(r); err != nil {
 			return err
 		}

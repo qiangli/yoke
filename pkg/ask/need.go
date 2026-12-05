@@ -70,7 +70,9 @@ var NonDelegable = []string{"deploy", "security", "credentials", "money", "delet
 const (
 	RouteDelegate = "delegate"
 	RouteHuman    = "human"
-	RouteChain    = "chain"
+	// RouteChain is no longer stored: a chain-routed request is one with a
+	// RequestRoute, and Route keeps its original meaning (see syncLegacyRoute).
+	RouteChain = "chain"
 )
 
 // ViaDelegate and ViaAgent mark decisions made by agents on the person's
@@ -210,7 +212,7 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
 		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
 		Urgency: spec.Urgency, Risk: spec.Risk,
-		Key: key, Human: needHuman(), From: callerAgent(), Route: RouteChain,
+		Key: key, Human: needHuman(), From: callerAgent(),
 	}
 	scope := need.requestScope(sprint, now)
 	scope.At = spec.At
@@ -226,6 +228,7 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 		need.OwnerNoticePending = true
 	}
 	need.RequestRoute = &route
+	need.syncLegacyRoute()
 	return raiseApproval(ApprovalSpec{
 		Source: SourceNeeds, Argv: []string{"needs", spec.Kind, need.Title},
 		Sprint: sprint, Options: spec.Options, TTL: NeedTTL,
@@ -311,7 +314,7 @@ func (n *Need) pendingState(heldAt string, now time.Time) string {
 	case "steward":
 		return "delegated"
 	case "owner":
-		if n.Route == RouteDelegate || (n.Route == RouteChain && n.RequestRoute != nil && n.CurrentLink != "owner") {
+		if (n.RequestRoute == nil && n.Route == RouteDelegate) || (n.RequestRoute != nil && n.CurrentLink != "owner") {
 			return "escalated"
 		}
 		if !n.Deadline.IsZero() && now.After(n.Deadline) {
@@ -352,7 +355,7 @@ func PendingNeeds() ([]Request, error) {
 }
 
 // ErrNotYours refuses a decision by someone outside the request's authority.
-var ErrNotYours = errors.New("approve: the caller cannot answer this request")
+var ErrNotYours = errors.New("approve: only the human this request is for, or their delegate inside its scope, may answer it")
 
 // Caller says who decides. Human is set by a front end that authenticated a
 // person (the board); otherwise the process environment decides.
@@ -369,8 +372,7 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	}
 	if opt.Caller.Human != "" {
 		if !sameHuman(opt.Caller.Human, n.Human) {
-			holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
-			return needDeciderRefusal(r.ID, holder)
+			return ErrNotYours
 		}
 		if d.By == "" { // keep a channel's own record of who answered (remote seat)
 			d.By = opt.Caller.Human
@@ -380,13 +382,12 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	agent := callerAgent()
 	if agent == "" {
 		if !sameHuman(needHuman(), n.Human) {
-			holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
-			return needDeciderRefusal(r.ID, holder)
+			return ErrNotYours
 		}
 		d.By = needHuman()
 		return nil
 	}
-	if n.Route == RouteChain && n.RequestRoute != nil {
+	if n.RequestRoute != nil {
 		now := time.Now()
 		scope := n.requestScope(r.Approval.Sprint, now)
 		link, err := team.RequestDecider(*n.RequestRoute, scope, now)
@@ -394,8 +395,7 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 			return err
 		}
 		if link.Label == "" || (link.Label == "steward" && n.stewardDeadlinePassed(now)) {
-			holder, _ := n.requestHolder(r.Approval.Sprint, now)
-			return needDeciderRefusal(r.ID, holder)
+			return needDeciderRefusal(agent, n.Human)
 		}
 		d.By, d.OnBehalfOf, d.Via = link.Holder, n.Human, ViaAgent
 		if link.Label == "steward" {
@@ -406,24 +406,26 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 	del, ok := ActiveDelegation(time.Now())
 	if !ok || del.To != agent || n.Route != RouteDelegate || n.Delegate != agent ||
 		!del.covers(n, r.Approval.Sprint) || NeedState(r, time.Now()) != "delegated" {
-		holder, _ := n.requestHolder(r.Approval.Sprint, time.Now())
-		return needDeciderRefusal(r.ID, holder)
+		return needDeciderRefusal(agent, n.Human)
 	}
 	d.By, d.OnBehalfOf, d.Via = agent, n.Human, ViaDelegate
 	return nil
 }
 
-func needDeciderRefusal(id, holder string) error {
-	return fmt.Errorf("%w: %s has the request\n  fix: continue other work or run bashy approve wait %s", ErrNotYours, holder, id)
+// needDeciderRefusal is the pre-chain wording, which the hitl contract pins
+// byte for byte (Sprint 791 kept it; `bashy approve show` names who holds the
+// request).
+func needDeciderRefusal(agent, human string) error {
+	return fmt.Errorf("%w (%s is not %s's delegate for this request)", ErrNotYours, agent, human)
 }
 
 func (n *Need) requestHolder(sprint string, now time.Time) (string, string) {
-	if n.Route == RouteDelegate && n.Delegate != "" && (n.Deadline.IsZero() || !now.After(n.Deadline)) {
+	if n.RequestRoute == nil && n.Route == RouteDelegate && n.Delegate != "" && (n.Deadline.IsZero() || !now.After(n.Deadline)) {
 		if d, ok := ActiveDelegation(now); ok && d.To == n.Delegate && d.covers(n, sprint) {
 			return n.Delegate, "steward"
 		}
 	}
-	if n.Route == RouteChain && n.RequestRoute != nil && n.CurrentLink != "owner" && !n.stewardDeadlinePassed(now) {
+	if n.RequestRoute != nil && n.CurrentLink != "owner" && !n.stewardDeadlinePassed(now) {
 		if holder, eligible := team.RequestHolder(n.CurrentLink, n.requestScope(sprint, now), now); eligible {
 			return holder, n.CurrentLink
 		}
@@ -776,4 +778,20 @@ func findNeedByKey(key string) (Request, error) {
 		}
 	}
 	return Request{}, fmt.Errorf("ask: no needs request with key %q", key)
+}
+
+// syncLegacyRoute keeps Route and Delegate meaning exactly what they meant
+// before the chain (Sprint 791): "human" while the request rests with the
+// person, "delegate" plus Delegate while an agent link holds it on the
+// person's behalf. The chain fields (chain, current_link, holder, hops,
+// next_climb) are the full picture; readers of route/delegate keep working.
+func (n *Need) syncLegacyRoute() {
+	if n == nil || n.RequestRoute == nil {
+		return
+	}
+	if n.CurrentLink == "" || n.CurrentLink == "owner" {
+		n.Route, n.Delegate = RouteHuman, ""
+		return
+	}
+	n.Route, n.Delegate = RouteDelegate, n.Holder
 }

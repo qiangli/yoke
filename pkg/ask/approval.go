@@ -345,7 +345,7 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		return Request{}, fmt.Errorf("ask: %s is a value request, not an approval — use `bashy ask claim`", shortID(r.ID))
 	}
 	var unlock func() error
-	if r.IsNeed() && r.Approval.Need.Route == RouteChain {
+	if r.IsNeed() && r.Approval.Need.RequestRoute != nil {
 		lock, err := lockApprovalRoutes()
 		if err != nil {
 			return Request{}, err

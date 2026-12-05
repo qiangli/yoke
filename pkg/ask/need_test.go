@@ -74,7 +74,7 @@ func TestNeedRaiseTypedAndIdempotent(t *testing.T) {
 	v := showNeed(t, id)
 	n := v.Need
 	if n == nil || n.Kind != "decision" || n.Recommend != "ship" || n.Human != "olivia" || n.From != "mgr-741" ||
-		n.Route != RouteChain || n.CurrentLink != "owner" || v.NeedState != "open" || len(v.Options) != 2 || v.Sprint != "741" {
+		n.Route != RouteHuman || n.Delegate != "" || n.CurrentLink != "owner" || v.NeedState != "open" || len(v.Options) != 2 || v.Sprint != "741" {
 		t.Fatalf("unexpected need view: %+v need=%+v", v, n)
 	}
 	if time.Until(n.Deadline) < 3*time.Hour {
@@ -162,7 +162,7 @@ func TestNeedDelegateInScopeOnBehalf(t *testing.T) {
 	outKind := raise(t, "--kind", "action", "--title", "Rotate the key", "--sprint", "741")
 	outSprint := raise(t, "--kind", "decision", "--title", "Other sprint", "--sprint", "700")
 
-	if v := showNeed(t, in); v.Need.Route != RouteChain || v.Need.CurrentLink != "steward" || v.Holder != "steward-agent" || v.NeedState != "delegated" {
+	if v := showNeed(t, in); v.Need.Route != RouteDelegate || v.Need.Delegate != "steward-agent" || v.Need.CurrentLink != "steward" || v.Holder != "steward-agent" || v.NeedState != "delegated" {
 		t.Fatalf("in-scope request not routed to the delegate: %+v %s", v.Need, v.NeedState)
 	}
 	if NeedsHuman(mustFind(t, in), time.Now()) {
