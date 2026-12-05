@@ -1,0 +1,16 @@
+package role
+
+import "time"
+
+// SprintSeat is the sprint board's current view of a conductor seat.
+type SprintSeat struct {
+	Number         int64
+	Epic           string
+	Holder         string
+	HolderInstance string
+	Liveness       Liveness
+}
+
+// SprintSeats is provided by weave, which owns the sprint board. It includes
+// vacant seats so roles grafted to a sprint survive a conductor handoff.
+var SprintSeats func(time.Time) ([]SprintSeat, error)

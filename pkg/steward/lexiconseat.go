@@ -40,29 +40,35 @@ func init() {
 // unclaimed seat would drop exactly the message that says "nobody is stewarding
 // this host".
 func rolesForBoard() []bus.HostRole {
-	role := bus.HostRole{
+	seat, _, deputies := HostSeats(time.Now())
+	out := []bus.HostRole{seat}
+	for _, occ := range deputies {
+		out = append(out, bus.HostRole{Label: occ.Address, Topic: occ.Topic, Holder: occ.Holder})
+	}
+	return out
+}
+
+// HostSeats projects the steward and deputies from the existing registry
+// without creating a seat or changing its authority.
+func HostSeats(now time.Time) (bus.HostRole, Liveness, []DeputyOccupancy) {
+	seat := bus.HostRole{
 		Label: "steward",
 		Topic: stewardAssignment().Topic(),
 	}
 	st, err := openExistingSeat()
-	if err == nil {
-		if view, err := st.Status(time.Now()); err == nil && !view.Authority.Vacant {
-			role.Holder = view.Authority.Holder.Name
-			role.HolderInstance = instanceUUIDOf(view.Authority.Holder)
+	if err != nil {
+		return seat, LivenessVacant, nil
+	}
+	liveness := LivenessUnknown
+	if view, err := st.Status(now); err == nil {
+		liveness = view.Liveness
+		if !view.Authority.Vacant {
+			seat.Holder = view.Authority.Holder.Name
+			seat.HolderInstance = instanceUUIDOf(view.Authority.Holder)
 		}
 	}
-	out := []bus.HostRole{role}
-	// deputy:<scope> is role mail through the same addressing. The address is
-	// the SCOPE, so it survives vacancy and handoff; Holder is the current
-	// instance UUID snapshot, empty while vacant — never a reusable label.
-	if err == nil {
-		if occs, err := st.DeputyOccupancies(time.Now()); err == nil {
-			for _, occ := range occs {
-				out = append(out, bus.HostRole{Label: occ.Address, Topic: occ.Topic, Holder: occ.Holder})
-			}
-		}
-	}
-	return out
+	deputies, _ := st.DeputyOccupancies(now)
+	return seat, liveness, deputies
 }
 
 // seatsForLexicon reports this host's steward seat.

@@ -13,7 +13,24 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 )
+
+func init() {
+	team.StewardDecisions = func(now time.Time) *team.Decisions {
+		delegation, ok := ActiveDelegation(now)
+		if !ok {
+			return nil
+		}
+		kinds := delegation.Kinds
+		if len(kinds) == 0 {
+			kinds = slices.Clone(NeedKinds)
+		}
+		return &team.Decisions{
+			Kinds: kinds, Sprints: delegation.Sprints, AllowRisk: delegation.AllowRisk, Expires: delegation.Expires,
+		}
+	}
+}
 
 // SourceNeeds marks an approval raised as a typed "needs you" request: a
 // question an agent or sprint manager puts to its human (Sprint 745). It shares

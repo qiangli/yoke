@@ -29,6 +29,17 @@ type DeputyScope struct {
 	Epic    string `json:"epic,omitempty"`
 }
 
+// CoversSprint reports whether the sprint number or its epic is in scope.
+func (s DeputyScope) CoversSprint(number int64, epic string) bool {
+	for _, n := range s.Sprints {
+		if int64(n) == number {
+			return true
+		}
+	}
+	epic = strings.TrimSpace(epic)
+	return epic != "" && strings.EqualFold(strings.TrimSpace(s.Epic), epic)
+}
+
 // Label is the durable address qualifier for deputy:<scope>: comma-joined
 // sorted sprint ids, or "epic:<name>".
 func (s DeputyScope) Label() string {

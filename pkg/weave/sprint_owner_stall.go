@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -222,8 +221,7 @@ func defaultSprintSupervisorAddress(sprintID int64, epic, owner string) (string,
 			if o.Vacant || (ownerUUID != "" && o.Holder == ownerUUID) {
 				continue
 			}
-			if slices.Contains(o.Scope.Sprints, int(sprintID)) ||
-				(strings.TrimSpace(epic) != "" && strings.EqualFold(strings.TrimSpace(o.Scope.Epic), strings.TrimSpace(epic))) {
+			if o.Scope.CoversSprint(sprintID, epic) {
 				return o.Address, true
 			}
 		}

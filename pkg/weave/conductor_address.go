@@ -23,6 +23,33 @@ func init() {
 	// init, and a bare assignment here would silently replace it depending on
 	// link order.
 	bus.RegisterHostRoles(conductorRoles)
+	role.SprintSeats = sprintSeats
+}
+
+func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
+	dir, err := sprintStoreDir()
+	if err != nil {
+		return nil, err
+	}
+	q, err := loadWeaveQueue(dir)
+	if err != nil {
+		return nil, err
+	}
+	var seats []role.SprintSeat
+	for _, s := range q.Stories {
+		if s == nil || s.ID <= 0 {
+			continue
+		}
+		seat := s.seatAt(now)
+		entry := role.SprintSeat{
+			Number: s.ID, Epic: s.Epic, Holder: seat.Holder, Liveness: seat.Live(now),
+		}
+		if s.Lease != nil {
+			entry.HolderInstance = s.Lease.Instance
+		}
+		seats = append(seats, entry)
+	}
+	return seats, nil
 }
 
 // conductorRoles lists the sprints on this HOST that currently have a conductor.

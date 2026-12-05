@@ -70,7 +70,7 @@ func IsRoleName(name string) bool {
 	// a worker is addressed through the conductor that owns it, and inventing an
 	// inbox for it here would create an address nothing sends to.
 	switch role.Kind(kind) {
-	case role.Steward, role.Conductor:
+	case role.Steward, role.Conductor, role.Team:
 		return true
 	}
 	return false

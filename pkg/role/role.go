@@ -70,6 +70,8 @@ const (
 	Conductor Kind = "conductor"
 	// Steward runs one host.
 	Steward Kind = "steward"
+	// Team identifies inbox topics for custom team roles.
+	Team Kind = "team"
 )
 
 // Assignment identifies the specific responsibility: a kind plus what it is
