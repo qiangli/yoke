@@ -76,11 +76,14 @@ func (g *githubStorage) path() string {
 	return "/repos/" + g.owner + "/" + g.repo
 }
 
+func missingStorageCredential(retry string) error {
+	ask := `bashy ask --channel rendezvous --kind secret --name GH_TOKEN --prompt 'GitHub token with access to the circle repository'`
+	fix := `value_file=$(` + ask + `) && GH_TOKEN="$(cat -- "$value_file")" ` + retry
+	return storageCheckError("credential", fix, fmt.Errorf("GitHub credential is missing"))
+}
+
 func (g *githubStorage) checkRepository(ctx context.Context, create bool) error {
 	fix := VerifyStorageFix(g.address)
-	if g.token == "" {
-		return storageCheckError("credential", fix, fmt.Errorf("provide GH_TOKEN or GITHUB_TOKEN with access to the private repository"))
-	}
 
 	var repo struct{ Visibility string }
 	status, _, err := g.request(ctx, http.MethodGet, g.path(), nil, &repo)

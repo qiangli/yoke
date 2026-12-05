@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +20,7 @@ const (
 	circleStorageFragment = "#bashy-circle-storage="
 	StorageMissing        = "hub-storage-not-configured"
 	StorageUnreachable    = "hub-storage-unreachable"
+	StorageTestOverride   = "BASHY_CIRCLE_STORAGE_TEST_LOCAL"
 )
 
 var circleName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -28,10 +32,31 @@ func validStorageCircle(circle string) bool {
 // ValidCircleStorageAddress accepts a publishable Git HTTPS address. Credentials
 // belong to the Git client, not the contact card.
 func ValidCircleStorageAddress(address string) bool {
+	if circleStorageTestAddress(address) {
+		return true
+	}
 	u, err := url.Parse(address)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		u.Path != "" && u.Path != "/" && !u.ForceQuery && u.RawQuery == "" &&
-		!strings.ContainsAny(address, "#\t\r\n\x00 ")
+	return err == nil && u.Scheme == "https" && validStorageURL(u, address)
+}
+
+func validStorageURL(u *url.URL, address string) bool {
+	return u.Hostname() != "" && u.User == nil && u.Path != "" && u.Path != "/" &&
+		!u.ForceQuery && u.RawQuery == "" && !strings.ContainsAny(address, "#\t\r\n\x00 ")
+}
+
+// circleStorageTestAddress only grants an exception for local test stores.
+func circleStorageTestAddress(address string) bool {
+	if os.Getenv(StorageTestOverride) != "1" || strings.ContainsAny(address, "#\t\r\n\x00") {
+		return false
+	}
+	if filepath.IsAbs(address) {
+		// Windows UNC and Unix double-slash paths can refer to network shares.
+		volume := filepath.VolumeName(address)
+		return !strings.HasPrefix(address, "//") && (volume == "" || len(volume) == 2 && volume[1] == ':')
+	}
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "http" && validStorageURL(u, address) &&
+		(strings.EqualFold(u.Hostname(), "localhost") || net.ParseIP(u.Hostname()).IsLoopback())
 }
 
 // CircleStorageLink extracts the single tagged address from a selected circle

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
@@ -73,7 +74,7 @@ func storageHost() string {
 	return "localhost"
 }
 
-func relaySharedStorage(st *State, ev Event) error {
+func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	id := ""
 	if ev.Origin != nil {
 		id, _ = strings.CutPrefix(ev.Origin.Source, sharedOriginPrefix)
@@ -91,11 +92,14 @@ func relaySharedStorage(st *State, ev Event) error {
 		From: qualifySharedSeat(ev.Speaker, host), To: to,
 		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS,
 	}
+	if c := st.ContactChat; c != nil {
+		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
+	}
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("meet-storage-envelope: post %s saved locally: %w; inspect the post with bashy meet show %s", id, err, st.ID)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if err := feed.PutGitStoreFile(ctx, st.Storage, storeMessagePath(st.ID, id), data); err != nil {
 		return fmt.Errorf("meet: [%s] post %s saved locally in %s: %w; use %s --write",
@@ -118,7 +122,7 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	}
 	stores := map[string]struct{}{}
 	for _, st := range rooms {
-		if st.Shared && st.Storage != "" {
+		if st.Shared && st.Storage != "" && st.ContactChat == nil {
 			stores[st.Storage] = struct{}{}
 		}
 	}
@@ -135,6 +139,7 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	host := storageHost()
 	delivered := 0
 	var failures []error
+	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
 		addresses = append(addresses, store)
@@ -156,6 +161,16 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 			ev.storage = store
 			ev.Session = ""
+			if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+				membership, err := loadMembership()
+				if err != nil {
+					return err
+				}
+				local, err := membership.authorizeContactChat(&ev)
+				if err != nil || !local {
+					return err
+				}
+			}
 			filed, err := DeliverShared(ev, host)
 			if err != nil {
 				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)

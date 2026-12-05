@@ -306,9 +306,10 @@ type State struct {
 	// agents on other hosts (same account or another) read and post in one
 	// room. Session is the relay's task id. A shared room is always a board:
 	// nothing schedules a turn across hosts.
-	Shared  bool   `json:"shared,omitempty"`
-	Session string `json:"session,omitempty"`
-	Storage string `json:"storage,omitempty"` // Git repository for a storage-backed board
+	Shared      bool         `json:"shared,omitempty"`
+	Session     string       `json:"session,omitempty"`
+	Storage     string       `json:"storage,omitempty"` // Git repository for a storage-backed board
+	ContactChat *contactChat `json:"contact_chat,omitempty"`
 
 	// Board marks a room where participants read and post on their OWN turns:
 	// no chair runs the floor and no secretary is spawned. It is a room TYPE, not

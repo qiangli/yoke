@@ -12,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 // The exported API — one truth, three callers.
@@ -200,6 +201,19 @@ func Rooms() ([]RoomSummary, error) {
 			continue
 		}
 		members := s.attendees()
+		if s.ContactChat != nil && containsFold(members, "steward") {
+			if holder, err := roleDMTurnTarget("steward"); err == nil && !containsFold(members, holder) {
+				members = append(members, holder)
+			}
+			if bus.HostRoles != nil {
+				for _, role := range bus.HostRoles() {
+					if role.Label == "steward" && role.HolderInstance != "" {
+						members = append(members, fleet.InstanceAddressPrefix+role.HolderInstance)
+						break
+					}
+				}
+			}
+		}
 		if s.DMRole != "" {
 			if holder, err := roleDMTurnTarget(s.DMRole); err == nil && !containsFold(members, holder) {
 				members = append(members, holder)

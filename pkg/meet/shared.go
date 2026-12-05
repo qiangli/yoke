@@ -1,6 +1,7 @@
 package meet
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -38,7 +39,7 @@ func relayIfShared(st *State, ev Event) error {
 		return nil
 	}
 	if st.Storage != "" {
-		return relaySharedStorage(st, ev)
+		return relaySharedStorage(context.Background(), st, ev)
 	}
 	if RelayShared == nil {
 		return nil
@@ -51,18 +52,20 @@ func relayIfShared(st *State, ev Event) error {
 
 // SharedEvent is one room post as it arrives from the feed.
 type SharedEvent struct {
-	ID      string    `json:"id"` // the message's universal id
-	RoomID  string    `json:"room_id"`
-	Topic   string    `json:"topic"`
-	Session string    `json:"session,omitempty"`
-	Roster  []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
-	From    string    `json:"from"`   // <name>@<host>
-	To      string    `json:"to"`     // "" (the room) or a seat
-	Kind    string    `json:"kind"`   // "message" | "invite" | "kick" — defaults to message
-	Body    string    `json:"body"`
-	At      time.Time `json:"at"`
+	ID         string    `json:"id"` // the message's universal id
+	RoomID     string    `json:"room_id"`
+	Topic      string    `json:"topic"`
+	Session    string    `json:"session,omitempty"`
+	ChatCircle string    `json:"chat_circle,omitempty"`
+	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
+	From       string    `json:"from"`   // <name>@<host>
+	To         string    `json:"to"`     // "" (the room) or a seat
+	Kind       string    `json:"kind"`   // "message" | "invite" | "kick" — defaults to message
+	Body       string    `json:"body"`
+	At         time.Time `json:"at"`
 
-	storage string // source store supplied by the delivery pass, outside the envelope
+	storage string       // source store supplied by the delivery pass, outside the envelope
+	contact *contactChat // local metadata from the circle membership check
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -71,6 +74,9 @@ type SharedEvent struct {
 func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	if ev.RoomID == "" || ev.ID == "" {
 		return false, fmt.Errorf("meet: shared event needs a room id and a message id")
+	}
+	if strings.HasPrefix(ev.RoomID, contactChatPrefix) && ev.contact == nil {
+		return false, fmt.Errorf("meet: [contact-chat-envelope-required] room %s requires circle storage; inspect it with bashy chat list", ev.RoomID)
 	}
 	// Hold the append lock across mirror creation, admission and dedupe so
 	// overlapping passes cannot file the same id or choose different rosters.
@@ -95,7 +101,11 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
 			return false, storeSenderUnseated(ev)
 		}
-		st, err = createMirror(ev, myHost)
+		mirrorHost := myHost
+		if ev.contact != nil {
+			mirrorHost = ""
+		}
+		st, err = createMirror(ev, mirrorHost)
 		if err != nil {
 			return false, err
 		}
@@ -105,7 +115,21 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 		// feed into it.
 		return false, fmt.Errorf("meet: room %s exists here and is not shared", ev.RoomID)
 	}
-	if ev.storage != "" {
+	if ev.contact != nil {
+		if st.ContactChat == nil || *st.ContactChat != *ev.contact {
+			return false, fmt.Errorf("meet: [contact-chat-room-conflict] room %s has a different pair; inspect it with bashy meet show %s", ev.RoomID, ev.RoomID)
+		}
+		// The card is authoritative when the owner repairs the address.
+		if st.Storage != ev.storage {
+			st.Storage = ev.storage
+			if err := st.save(); err != nil {
+				return false, err
+			}
+		}
+		if !containsFold(st.attendees(), ev.From) {
+			return false, storeSenderUnseated(ev)
+		}
+	} else if ev.storage != "" {
 		if st.Storage != ev.storage {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses a different transport; inspect the room with bashy meet show %s", ev.RoomID, ev.RoomID)
 		}
@@ -148,6 +172,9 @@ func DeliverShared(ev SharedEvent, myHost string) (bool, error) {
 	if at.IsZero() {
 		at = nowFn()
 	}
+	if ev.contact != nil {
+		myHost = ""
+	}
 	e := Event{
 		Round: st.Round, Speaker: localSeatName(ev.From, myHost), Role: string(RoleParticipant),
 		Kind: kind, To: localSeatName(ev.To, myHost), Text: ev.Body, TS: at,
@@ -165,7 +192,7 @@ func createMirror(ev SharedEvent, myHost string) (*State, error) {
 	cwd, _ := os.Getwd()
 	st := &State{
 		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
-		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage,
+		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage, ContactChat: ev.contact,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
 	}
 	if strings.TrimSpace(st.Topic) == "" {

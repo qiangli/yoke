@@ -16,14 +16,15 @@ import (
 const circleStorageNotice = "Every member of this circle can read every message kept here. Every member of the circle has super admin access to the circle's messages. Include only people you would give that access to."
 
 type storageReport struct {
-	Address string   `json:"address"`
-	Branch  string   `json:"branch,omitempty"`
-	Readers []string `json:"readers,omitempty"`
-	Share   string   `json:"share_list"`
-	Push    bool     `json:"push_verified"`
-	Pull    bool     `json:"pull_verified"`
-	Protect string   `json:"force_push_protection,omitempty"`
-	Notice  string   `json:"notice,omitempty"`
+	Address      string   `json:"address"`
+	Branch       string   `json:"branch,omitempty"`
+	Readers      []string `json:"readers,omitempty"`
+	Share        string   `json:"share_list"`
+	Push         bool     `json:"push_verified"`
+	Pull         bool     `json:"pull_verified"`
+	Protect      string   `json:"force_push_protection,omitempty"`
+	Notice       string   `json:"notice,omitempty"`
+	TestOverride string   `json:"test_override,omitempty"`
 }
 
 func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error {
@@ -39,11 +40,20 @@ func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error
 	if report.Protect != "" {
 		fmt.Fprintf(&text, "Force-push protection: %s\n", report.Protect)
 	}
+	if report.TestOverride != "" {
+		fmt.Fprintf(&text, "Test storage override: %s\n", report.TestOverride)
+	}
 	if report.Notice != "" {
 		fmt.Fprintln(&text, report.Notice)
 	}
 	_, err := io.WriteString(w, text.String())
 	return err
+}
+
+func logStorageTestOverride(w io.Writer, report storageReport) {
+	if report.TestOverride != "" {
+		fmt.Fprintln(w, "profile storage: test override active", report.TestOverride)
+	}
 }
 
 func storageCheckError(step, fix string, err error) error {
@@ -82,7 +92,12 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 				return err
 			}
 
-			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "")
+			retry := "bashy profile storage set --address " + quoteStorageArg(setAddress)
+			if create {
+				retry += " --create"
+			}
+			report, repo, err := checkCircleStore(ctx, setAddress, create, true, nil, "", retry+" -- "+quoteStorageArg(circle))
+			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
 			}
@@ -134,14 +149,26 @@ func newCircleStorageCmd(client func() (*Client, error), asJSON, dryRun *bool) *
 					return err
 				}
 			}
-			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, strings.FieldsFunc(readers, func(r rune) bool { return r == ',' }), file)
+			retry := VerifyStorageFix(address)
+			if verifyWrite {
+				retry += " --write"
+			}
+			if file != "" {
+				retry += " --file " + quoteStorageArg(file)
+			}
+			if readers != "" {
+				retry += " --reader " + quoteStorageArg(readers)
+			}
+			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
+			report, _, err := checkCircleStore(ctx, address, false, verifyWrite, expected, file, retry)
+			logStorageTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
 			}
 			if err := emitStorageReport(cmd.OutOrStdout(), *asJSON, report); err != nil {
 				return err
 			}
-			if report.Share != "verified" {
+			if report.Share != "verified" && (report.TestOverride == "" || len(expected) != 0) {
 				return storageCheckError("share list", VerifyStorageFix(address), fmt.Errorf("%s; check the repository's access settings and use a provider credential with access to the share list", report.Share))
 			}
 			return nil
@@ -159,19 +186,25 @@ func invalidStorageCircle(circle string) error {
 	return fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
 }
 
-func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file string) (storageReport, *githubStorage, error) {
+func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file, credentialRetry string) (storageReport, *githubStorage, error) {
 	report := storageReport{Address: address}
 	fix := VerifyStorageFix(address)
 	if !ValidCircleStorageAddress(address) {
 		return report, nil, storageCheckError("address", "bashy profile storage verify --help", fmt.Errorf("expected a credential-free HTTPS Git repository URL"))
 	}
+	if circleStorageTestAddress(address) {
+		report.TestOverride = StorageTestOverride + "=1"
+	}
 	repo := newGitHubStorage(address)
 	if create && repo == nil {
 		return report, nil, storageCheckError("address", fix, fmt.Errorf("repository creation is available for GitHub; adopt an existing HTTPS Git repository"))
 	}
+	if repo != nil && repo.token == "" {
+		return report, nil, missingStorageCredential(credentialRetry)
+	}
 	if repo != nil && write && file == "" {
 		if err := repo.checkRepository(ctx, create); err != nil {
-			return report, nil, err
+			return report, repo, err
 		}
 	}
 	branch, step, err := gitstore.Probe(ctx, address, write, file)

@@ -1,0 +1,300 @@
+package meet
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/social"
+)
+
+const contactChatPrefix = "chat-"
+
+type contactChat struct {
+	Self   string `json:"self"`
+	Peer   string `json:"peer"`
+	Circle string `json:"circle"`
+}
+
+func (c contactChat) roster() []string {
+	roster := []string{c.Self, c.Peer}
+	slices.Sort(roster)
+	return roster
+}
+
+func (c contactChat) roomID() string {
+	roster := c.roster()
+	return contactChatPrefix + chatHash(c.Circle, roster[0], roster[1])
+}
+
+func chatHash(parts ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
+}
+
+type chatMembership struct {
+	self social.Profile
+	book book.Book
+}
+
+func loadChatMembership(ctx context.Context) (chatMembership, error) {
+	self, err := social.CircleStorageProfile(ctx)
+	if err != nil {
+		return chatMembership{}, fmt.Errorf("chat: [hub-storage-unreachable] could not read the paired profile: %w; check it with bashy profile show --json", err)
+	}
+	if !book.ValidProfileID(self.ID) {
+		return chatMembership{}, fmt.Errorf("chat: [hub-storage-unreachable] paired profile has no valid ID; check it with bashy profile show --json")
+	}
+	cached, err := book.Load("", "")
+	if err != nil {
+		return chatMembership{}, fmt.Errorf("chat: [hub-storage-unreachable] could not read circle membership (%v); run bashy contacts sync", err)
+	}
+	return chatMembership{self, cached}, nil
+}
+
+// address checks that the peer belongs to the specific circle named by the
+// message. An incoming membership is established by the selected owner's card.
+func (m chatMembership) address(c contactChat) (string, error) {
+	owner, circle, ok := strings.Cut(c.Circle, "/")
+	if !ok || m.book.Members[c.Peer] == "" || c.Peer == c.Self {
+		return "", chatNotInCircle(c.Peer)
+	}
+	if owner == c.Self && m.book.Circles[c.Peer] == circle && circle != "" {
+		return social.OwnCircleStorage(m.self, circle)
+	}
+	if owner == c.Peer && m.book.CircleOwners[owner] {
+		name, address, err := social.CircleStorageLink(m.book.Cards[owner].Card)
+		if err != nil {
+			return "", fmt.Errorf("chat: [hub-storage-unreachable] invalid storage link on %q; run bashy contacts sync", owner)
+		}
+		if address != "" && name == circle {
+			return address, nil
+		}
+		return "", social.NoCircleStorage(c.Circle)
+	}
+	return "", chatNotInCircle(c.Peer)
+}
+
+func chatNotInCircle(peer string) error {
+	return fmt.Errorf("chat: [recipient-not-in-circle] %q has no active circle for this conversation; run bashy fix-recipient-membership %s", peer, quoteStorageArg(peer))
+}
+
+func (m chatMembership) localSeat(c contactChat) string {
+	_, circle, _ := strings.Cut(c.Circle, "/")
+	audience := circle
+	if !strings.HasPrefix(c.Circle, c.Self+"/") {
+		audience = m.book.Circles[c.Peer]
+	}
+	card, ok := m.self.Cards[audience]
+	if !ok {
+		card = m.self.Cards[social.PublicAudience]
+	}
+	for _, agent := range card.Agents {
+		if agent.Name == "@steward" {
+			return "steward"
+		}
+	}
+	if name := principal.DefaultEnv().LocalUser; name != "" {
+		return name
+	}
+	return "anonymous"
+}
+
+func (m chatMembership) create(c contactChat, address string) (*State, error) {
+	return createMirror(SharedEvent{
+		RoomID: c.roomID(), Topic: "Chat with " + c.Peer,
+		Roster: []string{m.localSeat(c), c.Peer + "@contact"}, storage: address, contact: &c,
+	}, "")
+}
+
+// SendContactChat records a local event before publishing it. Repeating the
+// same text for this pair and circle reuses the original event and timestamp.
+func SendContactChat(ctx context.Context, peer book.Recipient, text string) (string, error) {
+	if err := bus.ValidateCoordinationBody(text); err != nil || strings.TrimSpace(text) == "" {
+		return "", fmt.Errorf("chat: [invalid-message] send 1 to %d bytes of non-blank UTF-8 with bashy chat send NAME TEXT", bus.MaxCoordinationBodyBytes)
+	}
+	m, err := loadChatMembership(ctx)
+	if err != nil {
+		return "", err
+	}
+	c, address, err := m.route(peer.ID)
+	if err != nil {
+		return "", err
+	}
+	st, event, err := m.recordChat(c, address, text)
+	if err != nil {
+		return "", fmt.Errorf("chat: [room-write-failed] %w; inspect the room store with bashy meet list", err)
+	}
+	return st.ID, relaySharedStorage(ctx, st, event)
+}
+
+// Reuse an existing conversation when both sides have a membership (accepting
+// an invitation can put the inviter in a local guest circle, too).
+func (m chatMembership) route(peer string) (contactChat, string, error) {
+	pair := contactChat{Self: m.self.ID, Peer: peer}
+	var owned, incoming contactChat
+	if circle := m.book.Circles[peer]; circle != "" {
+		owned = pair
+		owned.Circle = pair.Self + "/" + circle
+	}
+	if m.book.CircleOwners[peer] {
+		incoming = pair
+		circle, _, _ := social.CircleStorageLink(m.book.Cards[peer].Card)
+		incoming.Circle = peer + "/" + circle
+	}
+	var firstErr error
+	for _, c := range []contactChat{owned, incoming} {
+		if c.Circle == "" {
+			continue
+		}
+		st, err := loadState(c.roomID())
+		if err != nil && !os.IsNotExist(err) {
+			return c, "", fmt.Errorf("chat: [room-read-failed] %w; inspect the room store with bashy meet list", err)
+		}
+		if st != nil && st.ContactChat != nil && *st.ContactChat == c && st.Status == "open" {
+			address, err := m.address(c)
+			return c, address, err
+		}
+	}
+	for _, c := range []contactChat{owned, incoming} {
+		if c.Circle == "" {
+			continue
+		}
+		address, err := m.address(c)
+		if err == nil {
+			return c, address, nil
+		}
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+	if firstErr == nil {
+		firstErr = chatNotInCircle(peer)
+	}
+	return pair, "", firstErr
+}
+
+func (m chatMembership) recordChat(c contactChat, address, text string) (*State, Event, error) {
+	id := c.roomID()
+	dir, err := storeDir(id)
+	if err != nil {
+		return nil, Event{}, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, Event{}, err
+	}
+	release, err := lockAppend(dir)
+	if err != nil {
+		return nil, Event{}, err
+	}
+	defer release()
+	st, err := loadState(id)
+	if os.IsNotExist(err) {
+		st, err = m.create(c, address)
+	}
+	if err != nil {
+		return nil, Event{}, err
+	}
+	if st.ContactChat == nil || *st.ContactChat != c || st.Status != "open" {
+		return nil, Event{}, fmt.Errorf("room %s conflicts with this conversation; inspect it with bashy meet show %s", id, id)
+	}
+	if st.Storage != address {
+		st.Storage = address
+		if err := st.save(); err != nil {
+			return nil, Event{}, err
+		}
+	}
+	origin := sharedOriginPrefix + chatHash(id, c.Self, text)
+	events, err := readRoomTranscript(id)
+	if err != nil {
+		return nil, Event{}, err
+	}
+	for _, event := range events {
+		if event.Origin != nil && event.Origin.Source == origin {
+			return st, event, nil
+		}
+	}
+	speaker := m.localSeat(c)
+	if !containsFold(st.attendees(), speaker) {
+		return nil, Event{}, fmt.Errorf("the local seat is missing from room %s; inspect it with bashy meet show %s", id, id)
+	}
+	event := Event{Speaker: speaker, Kind: "message", Role: string(RoleParticipant),
+		Text: bus.RedactCrossHostBody(text), TS: nowFn(), Origin: &EventOrigin{Source: origin}}
+	return st, event, writeEventLocked(dir, event)
+}
+
+// authorizeContactChat verifies the room id, pair and store before a post can
+// open a mirror. A circle store contains conversations for other pairs too.
+func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
+	if !slices.Contains(ev.Roster, m.self.ID) {
+		return false, nil
+	}
+	c := contactChat{Self: m.self.ID, Circle: ev.ChatCircle}
+	for _, seat := range ev.Roster {
+		if seat != c.Self {
+			c.Peer = seat
+		}
+	}
+	if len(ev.Roster) != 2 || !book.ValidProfileID(c.Peer) || c.roomID() != ev.RoomID ||
+		!slices.Contains(ev.Roster, ev.From) || ev.To != "" {
+		return false, storeSenderUnseated(*ev)
+	}
+	address, err := m.address(c)
+	if err != nil {
+		return false, err
+	}
+	if address != ev.storage {
+		return false, fmt.Errorf("chat: [hub-storage-unreachable] room %s arrived from a different circle store; run %s", ev.RoomID, social.VerifyStorageFix(address))
+	}
+	local, peer := m.localSeat(c), c.Peer+"@contact"
+	if ev.From == c.Self {
+		ev.From = local
+	} else {
+		ev.From = peer
+	}
+	ev.Roster, ev.Topic, ev.contact = []string{local, peer}, "Chat with "+c.Peer, &c
+	return true, nil
+}
+
+// ContactChats returns local room history for current contacts. A named read
+// supplies a resolved profile id. The caller runs inbox intake before reading.
+func ContactChats(peer string, read bool) ([]ContactChatRoom, error) {
+	var rooms []ContactChatRoom
+	states, err := listSessions()
+	if err != nil {
+		return nil, err
+	}
+	cached, err := book.Load("", "")
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range states {
+		c := st.ContactChat
+		if c == nil || cached.Members[c.Peer] == "" || peer != "" && peer != c.Peer {
+			continue
+		}
+		label := cached.Cards[c.Peer].Card.DisplayName
+		if label == "" {
+			label = c.Peer
+		}
+		room := ContactChatRoom{ID: st.ID, Contact: label, Circle: c.Circle}
+		if read {
+			room.Events, err = readRoomTranscript(st.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		rooms = append(rooms, room)
+	}
+	return rooms, nil
+}
+
+type ContactChatRoom struct {
+	ID, Contact, Circle string
+	Events              []Event
+}

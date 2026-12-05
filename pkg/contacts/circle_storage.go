@@ -34,8 +34,7 @@ func CircleStorage(ctx context.Context, ref string) (string, error) {
 			return address, nil
 		}
 	}
-	return "", fmt.Errorf("[%s] no storage on the selected card for circle %q; use bashy contacts sync and ask the circle owner to configure storage",
-		social.StorageMissing, ref)
+	return "", social.NoCircleStorage(ref)
 }
 
 // CircleStorageAddresses lists store addresses for inbox intake, including
