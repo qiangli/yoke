@@ -7,10 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/itchyny/gojq"
 	"github.com/qiangli/coreutils/tool"
@@ -19,26 +22,42 @@ import (
 var cmd = &tool.Tool{
 	Name:     "jq",
 	Synopsis: "Filter and transform JSON, backed by pure-Go gojq.",
-	Usage:    "jq [-c] [-e] [-n] [-r] [filter] [file ...]",
+	Usage:    "jq [options] [filter | -f FILE] [file ...] [--args | --jsonargs values ...]",
 }
 
 func init() { cmd.Run = run; tool.Register(cmd) }
 
 func run(rc *tool.RunContext, args []string) int {
-	fs := tool.NewFlags(cmd.Name)
-	compact := fs.BoolP("compact-output", "c", false, "output without pretty-printing")
-	exitStatus := fs.BoolP("exit-status", "e", false, "exit 1 when the last value is false or null")
-	nullInput := fs.BoolP("null-input", "n", false, "use null as the single input value")
-	rawOutput := fs.BoolP("raw-output", "r", false, "output raw strings, not JSON strings")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	o, operands, code := parseOptions(rc, args)
 	if code >= 0 {
 		return code
 	}
 
 	filter := "."
-	if len(operands) > 0 {
+	if o.fromFile {
+		source, err := os.ReadFile(rc.Path(o.filterFile))
+		if err != nil {
+			return tool.UsageError(rc, cmd, "--from-file: %v", err)
+		}
+		filter = string(source)
+	} else if len(operands) > 0 {
 		filter = operands[0]
-		operands = operands[1:]
+	}
+	files, positional, err := o.positional(operands)
+	if err != nil {
+		return tool.UsageError(rc, cmd, "%v", err)
+	}
+	named, err := o.named(rc)
+	if err != nil {
+		return tool.UsageError(rc, cmd, "%v", err)
+	}
+	variables := []string{"$ARGS"}
+	values := []any{map[string]any{"positional": positional, "named": named}}
+	for name, value := range named {
+		if name != "ARGS" {
+			variables = append(variables, "$"+name)
+			values = append(values, value)
+		}
 	}
 
 	query, err := gojq.Parse(filter)
@@ -46,15 +65,22 @@ func run(rc *tool.RunContext, args []string) int {
 		fmt.Fprintf(rc.Err, "jq: invalid query: %v\n", err)
 		return 2
 	}
-	compiled, err := gojq.Compile(query, gojq.WithEnvironLoader(func() []string { return rc.Env }))
+
+	next, stop := iter.Pull(inputValues(rc, files, o.rawInput, o.slurp))
+	defer stop()
+	inputs := inputIter(next)
+	compiled, err := gojq.Compile(query,
+		gojq.WithEnvironLoader(func() []string { return rc.Env }),
+		gojq.WithVariables(variables),
+		gojq.WithInputIter(inputs))
 	if err != nil {
 		fmt.Fprintf(rc.Err, "jq: compile error: %v\n", err)
 		return 2
 	}
 
-	inputs, ok := readInputs(rc, operands, *nullInput)
-	if !ok {
-		return 1
+	var mainInputs gojq.Iter = inputs
+	if o.nullInput {
+		mainInputs = gojq.NewIter[any](nil)
 	}
 
 	var saw bool
@@ -63,8 +89,16 @@ func run(rc *tool.RunContext, args []string) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	for _, input := range inputs {
-		iter := compiled.RunWithContext(ctx, input)
+	for {
+		input, ok := mainInputs.Next()
+		if !ok {
+			break
+		}
+		if err, ok := input.(error); ok {
+			fmt.Fprintf(rc.Err, "jq: %v\n", err)
+			return 1
+		}
+		iter := compiled.RunWithContext(ctx, input, values...)
 		for {
 			v, ok := iter.Next()
 			if !ok {
@@ -77,7 +111,7 @@ func run(rc *tool.RunContext, args []string) int {
 				fmt.Fprintf(rc.Err, "jq: %v\n", err)
 				return 1
 			}
-			if err := writeValue(rc.Out, v, *rawOutput, *compact); err != nil {
+			if err := o.writeValue(rc.Out, v); err != nil {
 				fmt.Fprintf(rc.Err, "jq: %v\n", err)
 				return 1
 			}
@@ -86,7 +120,7 @@ func run(rc *tool.RunContext, args []string) int {
 		}
 	}
 
-	if *exitStatus {
+	if o.exitStatus {
 		if !saw {
 			return 4
 		}
@@ -97,82 +131,50 @@ func run(rc *tool.RunContext, args []string) int {
 	return 0
 }
 
-func readInputs(rc *tool.RunContext, names []string, nullInput bool) ([]any, bool) {
-	if nullInput {
-		return []any{nil}, true
+func (o options) writeValue(w io.Writer, v any) error {
+	suffix := "\n"
+	if o.joinOutput {
+		suffix = ""
 	}
-	if len(names) == 0 {
-		vals, err := decodeJSONValues(rc.In, "<stdin>")
-		if err != nil {
-			fmt.Fprintf(rc.Err, "jq: %v\n", err)
-			return nil, false
-		}
-		return vals, true
-	}
-
-	var vals []any
-	for _, name := range names {
-		var r io.Reader
-		var closer io.Closer
-		if name == "-" {
-			r = rc.In
-		} else {
-			f, err := os.Open(rc.Path(name))
-			if err != nil {
-				fmt.Fprintf(rc.Err, "jq: %s: %v\n", name, err)
-				return nil, false
-			}
-			r, closer = f, f
-		}
-		fileVals, err := decodeJSONValues(r, name)
-		if closer != nil {
-			_ = closer.Close()
-		}
-		if err != nil {
-			fmt.Fprintf(rc.Err, "jq: %v\n", err)
-			return nil, false
-		}
-		vals = append(vals, fileVals...)
-	}
-	return vals, true
-}
-
-func decodeJSONValues(r io.Reader, name string) ([]any, error) {
-	if r == nil {
-		r = bytes.NewReader(nil)
-	}
-	dec := json.NewDecoder(r)
-	dec.UseNumber()
-	var vals []any
-	for {
-		var v any
-		if err := dec.Decode(&v); err != nil {
-			if errors.Is(err, io.EOF) {
-				return vals, nil
-			}
-			return nil, fmt.Errorf("invalid json in %s: %w", name, err)
-		}
-		vals = append(vals, v)
-	}
-}
-
-func writeValue(w io.Writer, v any, raw, compact bool) error {
-	if raw {
+	if o.rawOutput || o.joinOutput {
 		if s, ok := v.(string); ok {
-			_, err := fmt.Fprintln(w, s)
+			_, err := io.WriteString(w, s+suffix)
 			return err
 		}
 	}
+
 	b, err := gojq.Marshal(v)
 	if err != nil {
 		return err
 	}
-	if !compact {
-		var pretty bytes.Buffer
-		if err := json.Indent(&pretty, b, "", "  "); err == nil {
-			b = pretty.Bytes()
-		}
+	if o.asciiOutput {
+		b = escapeNonASCII(b)
 	}
-	_, err = w.Write(append(b, '\n'))
+	if o.indent != "" {
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, b, "", o.indent); err != nil {
+			return err
+		}
+		b = pretty.Bytes()
+	}
+	_, err = w.Write(append(b, suffix...))
 	return err
+}
+
+func escapeNonASCII(b []byte) []byte {
+	var out strings.Builder
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		switch {
+		case r < utf8.RuneSelf:
+			out.WriteByte(byte(r))
+		case r <= 0xffff:
+			fmt.Fprintf(&out, "\\u%04x", r)
+		default:
+			high, low := utf16.EncodeRune(r)
+			fmt.Fprintf(&out, "\\u%04x\\u%04x", high, low)
+		}
+		b = b[size:]
+	}
+	return []byte(out.String())
 }
