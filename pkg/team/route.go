@@ -59,6 +59,9 @@ func (g graph) callerPath(from, sprint, command string) ([]Link, bool, error) {
 // matchesCaller is for discovery. Authorizing a decision still requires the
 // instance ID on a seat that was assigned to an instance.
 func (entry Link) matchesCaller(actor caller) bool {
+	if actor.person != (entry.Label == "owner") { // see heldBy: kinds must match
+		return false
+	}
 	return entry.heldBy(actor) || (actor.instance == "" && actor.name != "" &&
 		!entry.Liveness.Takeable() && strings.EqualFold(entry.Holder, actor.name))
 }

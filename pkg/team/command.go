@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,31 +40,17 @@ type caller struct {
 
 func currentCaller(write bool) (caller, error) {
 	ref, identified := principal.NewResolver(fleet.New(), principal.Env{}).Self()
-	id, instance := principal.SelfInstanceUUID()
-	if !instance && identified && ref.Kind == principal.KindAgent {
-		id, instance = bus.ExplicitInstanceID(ref.Name)
+	// Who is calling comes from the ONE resolver ask uses too (Sprint 791),
+	// so the chain and the approvals queue never disagree about a caller.
+	who := principal.ResolveCaller()
+	actor := caller{name: who.Agent, instance: who.Instance}
+	if actor.instance == "" {
+		actor.instance, _ = bus.ExplicitInstanceID(who.Agent)
 	}
-	actor := caller{instance: id}
-	if ref.Kind == principal.KindAgent {
-		actor.name = ref.Name
+	if !who.IsAgent() {
+		actor.person, actor.name = true, who.Person
 	}
-	var declared string
-	for _, key := range []string{"BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT"} {
-		if declared = strings.TrimSpace(os.Getenv(key)); declared != "" {
-			break
-		}
-	}
-	if actor.name == "" {
-		actor.name = declared
-	}
-	if !instance && (!identified || ref.Kind == principal.KindPerson) {
-		// A person stamp must not mask an agent launcher or harness.
-		_, harness := fleet.DetectTool()
-		actor.person = !harness && declared == ""
-		if actor.person {
-			actor.name = ref.Name
-		}
-	}
+	id, instance := actor.instance, actor.instance != ""
 	if !write || actor.person {
 		return actor, nil
 	}

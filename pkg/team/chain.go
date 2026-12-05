@@ -230,6 +230,12 @@ func (entry Link) heldBy(actor caller) bool {
 	if entry.Holder == "" || entry.Liveness == role.LivenessLapsed || entry.Liveness == role.LivenessVacant {
 		return false
 	}
+	// The kind of actor must match the kind of holder (Sprint 791): only the
+	// person holds the owner link, and a person can hold no other link, so a
+	// person-kind principal carrying an agent holder's name is not that holder.
+	if actor.person != (entry.Label == "owner") {
+		return false
+	}
 	if entry.instance != "" {
 		return actor.instance != "" && strings.EqualFold(actor.instance, entry.instance)
 	}

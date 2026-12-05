@@ -143,19 +143,12 @@ var detectAgentTool = fleet.DetectTool
 // shell. An agent is a session that declared BASHY_AGENT or runs under an agent
 // harness the fleet recognises.
 func callerAgent() string {
-	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT"} {
-		if agent := strings.TrimSpace(os.Getenv(key)); agent != "" {
-			return agent
-		}
+	c := principal.ResolveCallerWith(detectAgentTool)
+	if c.Agent != "" {
+		return c.Agent
 	}
-	if id, ok := principal.SelfInstanceUUID(); ok {
-		return "instance/" + id
-	}
-	if kind, name, _, err := principal.ParseURN(os.Getenv("BASHY_PRINCIPAL")); err == nil && kind == principal.KindAgent {
-		return name
-	}
-	if tool, ok := detectAgentTool(); ok && tool != "" {
-		return tool
+	if c.Instance != "" {
+		return "instance/" + c.Instance
 	}
 	return ""
 }
