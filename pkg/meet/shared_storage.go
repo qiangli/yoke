@@ -20,9 +20,9 @@ import (
 	"github.com/qiangli/yoke/pkg/social"
 )
 
-// SharedStorageAddresses supplies incoming circle addresses before this host
+// SharedStorageAddresses supplies configured circle addresses before this host
 // has a mirror room. Tests can supply an isolated store list.
-var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
+var SharedStorageAddresses = contacts.CircleStorageAddresses
 
 func (sf *sessionFlags) checkSharedOptions() error {
 	if sf.shared && !sf.board || sf.circle != "" && !sf.shared {
@@ -133,15 +133,11 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	}
 	stores := map[string]struct{}{}
 	ownerStores := map[string]bool{}
-	memberStores := map[string]bool{}
 	for _, st := range rooms {
 		if st.Shared && st.Storage != "" && st.ContactChat == nil {
 			stores[st.Storage] = struct{}{}
-			switch {
-			case st.OwnedStorageCircle == social.OutpostStorageCircle || strings.HasPrefix(st.ID, outpostChatPrefix):
+			if st.OwnedStorageCircle == social.OutpostStorageCircle || strings.HasPrefix(st.ID, outpostChatPrefix) {
 				ownerStores[st.Storage] = true
-			case st.OwnedStorageCircle != "":
-				memberStores[st.Storage] = true
 			}
 		}
 	}
@@ -152,26 +148,30 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			}
 		}
 	}
+	var failures []error
 	profileCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	profile, profileErr := social.CircleStorageProfile(profileCtx)
 	cancel()
+	ownerAddress := ""
 	if profileErr != nil {
 		profileErr = fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, profileErr)
-	}
-	ownerAddress, _ := social.OwnCircleStorage(profile, social.OutpostStorageCircle)
-	for circle, card := range profile.Cards {
-		if address, err := social.OwnCircleStorage(profile, circle); err == nil {
+		// Fail closed on the owner store: without the own profile its
+		// address cannot be identified or admitted, so its posts stay
+		// pending and the read failure is reported. Every other store is
+		// polled exactly as when no owner store exists.
+		failures = append(failures, fmt.Errorf("meet-storage-intake: owner store: %w", profileErr))
+	} else if address, err := social.OwnCircleStorage(profile, social.OutpostStorageCircle); err == nil {
+		ownerAddress = address
+		if address != "" {
 			stores[address] = struct{}{}
-		} else if profile.Visibility == social.VisibilityPrivate && circle != social.OutpostStorageCircle {
-			// Older mirrors may have only an address for an owned member circle.
-			if name, address, err := social.CircleStorageLink(card); err == nil && name == circle {
-				memberStores[address] = true
-			}
+			ownerStores[address] = true
 		}
+	}
+	if len(stores) == 0 {
+		return 0, errors.Join(failures...)
 	}
 	host := storageHost()
 	delivered := 0
-	var failures []error
 	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
@@ -180,14 +180,11 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 	slices.Sort(addresses)
 	for _, store := range addresses {
 		if ownerStores[store] && store != ownerAddress {
-			err := profileErr
-			if err == nil {
-				err = social.NoCircleStorage(social.OutpostStorageCircle)
+			// A mirror of the owner store whose card link rotated or
+			// vanished stays pending until the owner repairs the link.
+			if profileErr == nil {
+				failures = append(failures, fmt.Errorf("meet-storage-intake: owner store %q: %w", store, social.NoCircleStorage(social.OutpostStorageCircle)))
 			}
-			failures = append(failures, fmt.Errorf("meet-storage-intake: owner store %q: %w", store, err))
-			continue
-		}
-		if profile.Visibility == social.VisibilityPrivate && memberStores[store] && store != ownerAddress {
 			continue
 		}
 		err := feed.VisitNewGitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
@@ -206,9 +203,6 @@ func DeliverSharedStorage(ctx context.Context) (int, error) {
 			ev.storage = store
 			ev.Session = ""
 			ev.ownsStorage = ownerAddress == store
-			if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
-				return fmt.Errorf("meet-storage-intake: %s: %w", path, profileErr)
-			}
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
 				membership, err := loadMembership()
 				if err != nil {

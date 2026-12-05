@@ -22,7 +22,7 @@ func CircleStorage(ctx context.Context, ref string) (string, error) {
 	if !remote {
 		profile, err := social.CircleStorageProfile(ctx)
 		if err != nil {
-			return "", fmt.Errorf("[%s] could not read the profile; use bashy profile show --json: %w",
+			return "", fmt.Errorf("[%s] could not read the circle card; use bashy profile show --json: %w",
 				social.StorageUnreachable, err)
 		}
 		return social.OwnCircleStorage(profile, ref)
@@ -43,9 +43,20 @@ func CircleStorage(ctx context.Context, ref string) (string, error) {
 // CircleStorageAddresses lists store addresses for inbox intake, including
 // circles whose first message has not yet created a local mirror.
 func CircleStorageAddresses() []string {
+	var addresses []string
+	if cached, err := book.Load("", ""); err == nil {
+		for id := range cached.CircleOwners {
+			if cached.Members[id] == "" {
+				continue
+			}
+			if _, address, err := social.CircleStorageLink(cached.Cards[id].Card); err == nil && address != "" {
+				addresses = append(addresses, address)
+			}
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	addresses := IncomingCircleStorageAddresses()
 	if p, err := social.CircleStorageProfile(ctx); err == nil {
 		for circle := range p.Cards {
 			if address, err := social.OwnCircleStorage(p, circle); err == nil {
@@ -55,24 +66,4 @@ func CircleStorageAddresses() []string {
 	}
 	slices.Sort(addresses)
 	return slices.Compact(addresses)
-}
-
-// IncomingCircleStorageAddresses reads other owners' stores from active
-// incoming memberships in the contact book.
-func IncomingCircleStorageAddresses() []string {
-	cached, err := book.Load("", "")
-	if err != nil {
-		return nil
-	}
-	var addresses []string
-	for id := range cached.CircleOwners {
-		if cached.Members[id] == "" {
-			continue
-		}
-		name, address, err := social.CircleStorageLink(cached.Cards[id].Card)
-		if err == nil && name != social.OutpostStorageCircle && address != "" {
-			addresses = append(addresses, address)
-		}
-	}
-	return addresses
 }

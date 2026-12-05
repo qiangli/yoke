@@ -76,7 +76,10 @@ func TestPrivateProfileRefusesMemberCircleStorage(t *testing.T) {
 	if err := changeCircleStorage(&profile, "team", address); err == nil || !strings.Contains(err.Error(), "private") {
 		t.Errorf("private profile accepted a member storage edit: %v", err)
 	}
-	if got, err := OwnCircleStorage(profile, "team"); got != "" || err == nil || !strings.Contains(err.Error(), "private") {
+	// A private profile reads no member store: the refusal is the same
+	// unavailable-store repair as on a profile whose link is simply unset.
+	// Only the owner's own store is exempt, via IsOwnerStore.
+	if got, err := OwnCircleStorage(profile, "team"); got != "" || err == nil || !strings.Contains(err.Error(), "["+StorageMissing+"]") {
 		t.Errorf("private profile member store = %q, %v", got, err)
 	}
 }

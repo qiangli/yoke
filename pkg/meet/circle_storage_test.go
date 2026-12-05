@@ -71,7 +71,7 @@ func TestCircleStorageRoomResolution(t *testing.T) {
 	}
 }
 
-func TestPrivateProfileCannotOpenOrPollMemberStores(t *testing.T) {
+func TestPrivateProfileCannotOpenOrDiscoverMemberStores(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -101,16 +101,19 @@ func TestPrivateProfileCannotOpenOrPollMemberStores(t *testing.T) {
 	cmd.SetArgs([]string{"open", "--board", "--shared", "--circle", "team", "--topic", "fixture", "--dry-run"})
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
-	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), "private") {
+	if err := cmd.ExecuteContext(t.Context()); err == nil || !strings.Contains(err.Error(), social.StorageMissing) {
 		t.Errorf("meet open --circle team: %v", err)
 	}
 	if stores := contacts.CircleStorageAddresses(); len(stores) != 0 {
 		t.Errorf("discovered member stores on private profile: %v", stores)
 	}
-	// Configure a missing Git binary so any attempt to poll the owned store fails immediately.
+	// An already-open member mirror is still polled on a private profile:
+	// intake visits the room's store exactly as on a members profile. Only
+	// discovery of new member stores is refused. Configure a missing Git
+	// binary so the poll attempt fails loudly instead of hanging on clone.
 	t.Setenv("PATH", t.TempDir())
-	if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err != nil {
-		t.Errorf("private profile polled its own member store: %d, %v", n, err)
+	if n, err := meet.DeliverSharedStorage(t.Context()); n != 0 || err == nil {
+		t.Errorf("private profile skipped its own member mirror: %d, %v", n, err)
 	}
 	peer := book.Recipient{ID: "p-visitor"}
 	cache, _, _, err := book.Connection("", "")
@@ -124,10 +127,10 @@ func TestPrivateProfileCannotOpenOrPollMemberStores(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := meet.SendContactChat(t.Context(), peer, "contact chat"); err == nil || !strings.Contains(err.Error(), "private") {
+	if _, err := meet.SendContactChat(t.Context(), peer, "contact chat"); err == nil || !strings.Contains(err.Error(), social.StorageMissing) {
 		t.Errorf("contact chat on private profile: %v", err)
 	}
-	if _, err := meet.SendVisitorQuestion(t.Context(), "fixture-app", peer, "visitor question"); err == nil || !strings.Contains(err.Error(), "private") {
+	if _, err := meet.SendVisitorQuestion(t.Context(), "fixture-app", peer, "visitor question"); err == nil || !strings.Contains(err.Error(), social.StorageMissing) {
 		t.Errorf("visitor room on private profile: %v", err)
 	}
 }
