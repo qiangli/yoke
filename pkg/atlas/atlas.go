@@ -1097,6 +1097,8 @@ func init() {
 	addVerb("meet", Entry{Stage: StagePlan, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON, CapSpawnsProcesses},
 		Web: &WebSurface{Label: "Meet", Mount: "meet", Mode: WebInProcess, Port: 8637,
 			Start: []string{"meet", "serve"}, DefaultOn: true}})
+	addVerb("director", Entry{Stage: StagePlan, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON},
+		Effects: []string{EffRead, EffWrite}, Reversibility: RevReversible})
 	addVerb("supervise", Entry{Stage: StageCode, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapSpawnsProcesses}})
 	addVerb("capability", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
 	// leaderboard: the account of what the fleet actually did, where capability
@@ -1876,7 +1878,7 @@ func init() {
 		"ping", "bus", "notify", "app", "share", "model", "tool", "chat", "invoke",
 		"llm", "kb", "graph", "craft", "ask", "oci", "sandbox", "loom", "ycode", "feed",
 		// orchestration / knowledge / fleet verbs outside the v1.0.0 table
-		"agentic", "capability", "claim", "coach", "define", "delegate", "dks", "db",
+		"agentic", "capability", "claim", "coach", "define", "delegate", "director", "dks", "db",
 		"gate", "handoff", "leaderboard", "login", "mirror", "otel", "peer",
 		"person", "resume", "search", "providers", "secret", "src", "stats", "steward", "tessaro", "account",
 		// engines, forges and managed externals fronted by a verb
