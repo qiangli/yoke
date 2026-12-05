@@ -121,3 +121,30 @@ func TestApplyRemoteNeedFromAgentLaunchedProcess(t *testing.T) {
 		t.Fatalf("remote allow from an agent-launched process: rc=%+v err=%v", rc, err)
 	}
 }
+
+// The negative half of the test above: deciding as the need's person is only
+// for a directive the remote policy admitted. A directive from someone the
+// policy does not admit is refused and records nothing, also when the applying
+// process was launched by an agent and holds a delegation.
+func TestApplyRemoteNeedRefusesUnadmittedFromAgentLaunchedProcess(t *testing.T) {
+	isolateNeeds(t)
+	t.Setenv("BASHY_PRINCIPAL", "qiangli")
+	if _, err := SetDelegation(Delegation{To: "steward-agent", AllowRisk: []string{"deploy"}}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := RaiseNeed(NeedSpec{Kind: "approval", Title: "Deploy?", Risk: []string{"deploy"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_INSTANCE", "11111111-1111-4111-8111-111111111111")
+	t.Setenv("BASHY_AGENT", "steward-agent")
+	for _, by := range []string{"person:mallory@hostB", "mallory", "steward-agent", ""} {
+		rc, err := ApplyRemote(remoteDirective(r, func(d *RemoteDirective) { d.By = by }), testRemotePolicy)
+		if err == nil || rc.Applied() {
+			t.Fatalf("unadmitted approver %q must be refused: rc=%+v", by, rc)
+		}
+	}
+	if _, decided := LoadDecision(r.ID); decided {
+		t.Fatal("a refused directive must record no decision")
+	}
+}
