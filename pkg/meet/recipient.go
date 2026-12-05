@@ -2,9 +2,11 @@ package meet
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 // seatTarget is an addressee after the common send-time validation.
@@ -23,6 +25,29 @@ type seatTarget struct {
 // resolveSeatTarget adapts the common recipient identity to a room seat.
 // A roster can vouch for a legacy seat that predates the fleet catalog.
 func resolveSeatTarget(typed string, st *State) (seatTarget, error) {
+	if st != nil {
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(typed), "@"))
+		if name != "" && !explicitRecipient(name) {
+			matches := matchingRoomSeats(st, name)
+			switch len(matches) {
+			case 0:
+				// Try the host's resolver below.
+			case 1:
+				if err := bus.CheckRecipientStore(); err != nil {
+					return seatTarget{}, fmt.Errorf("meet: %w", err)
+				}
+				seat := matches[0]
+				if _, instance := bus.ExplicitInstanceID(seat); !instance {
+					return seatTarget{Seat: seat}, nil
+				}
+				// Validate and snapshot the selected instance by UUID.
+				typed = seat
+			default:
+				return seatTarget{}, fmt.Errorf("meet: failed: [%s] %q matches multiple seats in room %s; use --to with an exact seat name or UUID from %s, or rename any nickname that also matches the exact name",
+					bus.ReasonAmbiguous, name, st.ID, strings.Join(matches, ", "))
+			}
+		}
+	}
 	rec, err := bus.ResolveRecipient(typed, func(name string) (string, bool) {
 		addr := canonAgent(name)
 		if st != nil && participantSeat(st, addr) {
@@ -43,6 +68,50 @@ func resolveSeatTarget(typed string, st *State) (seatTarget, error) {
 		return seatTarget{}, fmt.Errorf("meet: %w", bus.ContactRouteError(rec))
 	}
 	return seatTarget{Seat: rec.Addr}, nil
+}
+
+// Explicit UUIDs and role addresses retain the bus's validation and semantics.
+func explicitRecipient(name string) bool {
+	if _, ok := bus.ExplicitInstanceID(name); ok {
+		return true
+	}
+	if bus.HostRoles != nil {
+		for _, role := range bus.HostRoles() {
+			if strings.EqualFold(name, role.Label) || strings.EqualFold(name, role.Topic) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchingRoomSeats(st *State, name string) []string {
+	canonical := canonAgent(name)
+	agents, _ := fleet.New().Agents()
+	nicknames := make(map[string]bool)
+	for _, agent := range agents {
+		if strings.EqualFold(name, agent.NickName()) {
+			nicknames[strings.ToLower(agent.Name)] = true
+		}
+	}
+	var matches []string
+	for _, seat := range slices.Concat(st.Participants, st.Observers, []string{st.Human}) {
+		if containsFold(matches, seat) {
+			continue
+		}
+		if id, ok := bus.ExplicitInstanceID(seat); ok {
+			inst, err := bus.InstanceStoreFn().Get(id)
+			if err == nil && inst.Active() && !containsFold(matches, id) &&
+				(strings.EqualFold(name, inst.Label) || strings.EqualFold(name, inst.Handle)) {
+				matches = append(matches, id)
+			}
+			continue
+		}
+		if strings.EqualFold(name, seat) || strings.EqualFold(canonical, seat) || nicknames[strings.ToLower(seat)] {
+			matches = append(matches, seat)
+		}
+	}
+	return matches
 }
 
 func roomRecipientNotSeated(st *State, seat string) error {

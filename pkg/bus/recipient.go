@@ -134,6 +134,15 @@ func storeError(err error) error {
 // InstanceStoreFn opens the instance store; a var so tests can pin it.
 var InstanceStoreFn = func() *fleet.InstanceStore { return fleet.NewInstanceStore("") }
 
+// CheckRecipientStore verifies that a caller can safely resolve a name from
+// its own roster. An unreadable instance store must fail closed.
+func CheckRecipientStore() error {
+	if _, err := InstanceStoreFn().List(); err != nil {
+		return storeError(err)
+	}
+	return nil
+}
+
 // ExplicitInstanceID extracts a UUID from the spellings that can only mean an
 // instance: a bare UUID, instance/<uuid>, instance:<uuid> or dhnt:agent/<uuid>.
 func ExplicitInstanceID(s string) (string, bool) {
