@@ -1,0 +1,8 @@
+name: webapp
+roles:
+  - name: architect
+    budget: 10
+  - name: ux-designer
+    budget: 8
+  - name: code-reviewer
+    budget: 8

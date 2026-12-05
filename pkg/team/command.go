@@ -104,7 +104,7 @@ func NewTeamCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return refuse(commandHelp(cmd), "%v", err)
 	})
-	cmd.AddCommand(newChainCmd(&jsonOut), newShowCmd(&jsonOut))
+	cmd.AddCommand(newChainCmd(&jsonOut), newShowCmd(&jsonOut), newApplyCmd(&jsonOut), newSaveCmd(&jsonOut), newTemplatesCmd(&jsonOut))
 	for _, verb := range []string{"add", "set", "rm", "assign", "vacate"} {
 		cmd.AddCommand(newWriteCmd(verb, &jsonOut))
 	}
@@ -162,11 +162,94 @@ func newChainCmd(jsonOut *bool) *cobra.Command {
 			for _, entry := range path {
 				fmt.Fprintln(cmd.OutOrStdout(), seatLine(entry))
 			}
+			fmt.Fprintln(cmd.OutOrStdout(), BlockingQuestionLine)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "start at this role")
 	return cmd
+}
+
+func newApplyCmd(jsonOut *bool) *cobra.Command {
+	var scope string
+	cmd := &cobra.Command{
+		Use: "apply TEMPLATE", Short: "Apply a template's roles under a scope's conductor", Args: argsExactly(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if scope == "" {
+				return refuse("bashy team apply "+normalizeLabel(args[0])+" --scope sprint:1", "apply requires --scope")
+			}
+			actor, err := currentCaller(true)
+			if err != nil {
+				return err
+			}
+			tmpl, _, err := loadTemplate(args[0])
+			if err != nil {
+				return err
+			}
+			created, err := ApplyTemplate(actor, tmpl, scope)
+			if err != nil {
+				return err
+			}
+			if *jsonOut {
+				return writeJSON(cmd, created)
+			}
+			for _, r := range created {
+				fmt.Fprintf(cmd.OutOrStdout(), "apply: %s -> %s [%s]\n", r.Label, r.ReportsTo, r.Scope)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&scope, "scope", "", "scope to apply to (sprint:N, host, task:ID)")
+	return cmd
+}
+
+func newSaveCmd(jsonOut *bool) *cobra.Command {
+	var scope string
+	cmd := &cobra.Command{
+		Use: "save TEMPLATE", Short: "Save the roles in a scope as a reusable template", Args: argsExactly(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if scope == "" {
+				return refuse("bashy team save "+normalizeLabel(args[0])+" --scope sprint:1", "save requires --scope")
+			}
+			if _, err := currentCaller(true); err != nil {
+				return err
+			}
+			tmpl, err := SaveTemplate(args[0], scope)
+			if err != nil {
+				return err
+			}
+			if *jsonOut {
+				return writeJSON(cmd, tmpl)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "save: %s (%d roles)\n", tmpl.Name, len(tmpl.Roles))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&scope, "scope", "", "scope to save from (sprint:N, host, task:ID)")
+	return cmd
+}
+
+func newTemplatesCmd(jsonOut *bool) *cobra.Command {
+	return &cobra.Command{
+		Use: "templates", Short: "List role templates (shipped and saved)", Args: argsExactly(0),
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			list, err := ListTemplates()
+			if err != nil {
+				return err
+			}
+			if *jsonOut {
+				return writeJSON(cmd, list)
+			}
+			for _, t := range list {
+				var names []string
+				for _, r := range t.Roles {
+					names = append(names, r.Name)
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "%s (%s): %s\n", t.Name, t.Source, strings.Join(names, ", "))
+			}
+			return nil
+		},
+	}
 }
 
 func newShowCmd(jsonOut *bool) *cobra.Command {

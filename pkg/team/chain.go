@@ -1,6 +1,7 @@
 package team
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -13,6 +14,54 @@ import (
 )
 
 const maxDepth = 6
+
+// BlockingQuestionLine is the one line every discovery surface prints verbatim.
+const BlockingQuestionLine = "A blocking question goes to `bashy approve request`, not to the console: it reaches the first link of your chain that can answer."
+
+// ChainInfo is the caller's chain or why no chain could be shown.
+type ChainInfo struct {
+	Links            []Link   `json:"links,omitempty"`
+	Roles            []string `json:"roles,omitempty"`
+	Fix              string   `json:"fix,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	BlockingQuestion string   `json:"blocking_question"`
+}
+
+// CallerChain returns the caller's path to the owner (same data as team chain --json).
+func CallerChain(from string) ([]Link, error) {
+	g, err := loadGraph(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	path, _, err := g.callerPath(from, RequestSprint(""), "bashy team chain")
+	return path, err
+}
+
+// CallerChainInfo never fails: errors are reported in the struct.
+func CallerChainInfo(from string) ChainInfo {
+	info := ChainInfo{BlockingQuestion: BlockingQuestionLine}
+	path, err := CallerChain(from)
+	if err != nil {
+		info.Error = err.Error()
+		var denied *refusal
+		if errors.As(err, &denied) {
+			info.Fix = denied.fix
+			// Extract "(a, b)" role list from cause if present.
+			if i := strings.Index(denied.cause, "("); i >= 0 {
+				if j := strings.Index(denied.cause[i:], ")"); j >= 0 {
+					for _, r := range strings.Split(denied.cause[i+1:i+j], ",") {
+						if r = strings.TrimSpace(r); r != "" {
+							info.Roles = append(info.Roles, r)
+						}
+					}
+				}
+			}
+		}
+		return info
+	}
+	info.Links = path
+	return info
+}
 
 // Link is a role projected with its current seat liveness.
 type Link struct {
