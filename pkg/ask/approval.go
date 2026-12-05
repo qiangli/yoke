@@ -379,6 +379,16 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		}
 		d.Via = firstNonEmpty(d.Via, opt.Via, ViaHuman)
 	} else {
+		// A local decision made by an agent process is the agent's, on the
+		// requesting person's behalf; recording it as the human hid who
+		// decided (Sprint 791: genie's allow was recorded by=unknown
+		// via=human). Remote, board, ACP and other channels set opt.Via and
+		// keep their own attribution.
+		if opt.Via == "" && d.Via == "" && d.By == "" {
+			if agent := callerAgent(); agent != "" {
+				d.By, d.OnBehalfOf, d.Via = agent, firstNonEmpty(r.Requester.Principal, needHuman()), ViaAgent
+			}
+		}
 		d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
 	}
 	if d.By == "" {
