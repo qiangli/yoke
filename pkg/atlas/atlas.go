@@ -1210,6 +1210,11 @@ func init() {
 	// planning, coding, testing, deploying. Two agents writing one project is how
 	// an untested change reaches main.
 	addVerb("claim", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
+	// team: the host chain of command (Sprint 791). Reads the chain and grafts
+	// roles under the steward. No privileged effect: every write is checked by
+	// the caller's own seat (pkg/team), like claim, so an agent can reach it
+	// over MCP to find who answers its question.
+	addVerb("team", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
 	// steward: WHO ANSWERS FOR THIS HOST, and what actually happened on it. Exactly one
 	// seat per host/user, held under a monotonic fencing epoch, over an append-only
 	// hash-chained journal that outlives whoever holds it — board, status, log, history
@@ -1758,6 +1763,11 @@ func init() {
 	// Compensable fresh creates fail rather than clobber an existing target.
 	// Removing the newly created node compensates their persistent change.
 	rev(RevCompensable, "link", "mkfifo", "mknod", "mktemp")
+	// team: chain/show read; add/set/assign write ~/.bashy team state, and team rm
+	// undoes team add (Sprint 791).
+	rev(RevCompensable, "team")
+	eff(EffRead, "team")
+	eff(EffWrite, "team")
 
 	// irreversible — destruction, metered spend, a sent/durable message, a
 	// history rewrite, an in-place edit that can lose data, a clobber-by-design
@@ -1857,6 +1867,7 @@ func init() {
 	// model/tool/chat/llm/verify/kb/graph/craft have readers named in the
 	// Story 1533 report; they graduate when the bar records them.
 	stab(StabilityExperimental,
+		"team", // Sprint 791: the host chain of command
 		// curated-hidden in bashy (status: experimental) — never promoted here
 		"supervise", "judge", "pair", "sdlc", "schedule", "herald", "mcp",
 		"lexicon", "sota", "check", "conform", "verify", "run", "podman", "docker", "self",

@@ -244,6 +244,7 @@ var packages = map[string]Package{
 	"localedef":  libPkg("localedef", "POSIX charmap and locale-source parser and compiler behind localedef; no separate verb"),
 	"supervise":  cmdPkg("supervise"),
 	"timezones":  cmdPkg("tz"),
+	"team":       cmdPkg("team"),
 	"todo":       cmdPkg("todo"),
 	"treesitter": cmdPkg("ast"),
 	"who": libPkg("who", "PID-liveness for the bashy-owned login records `who` reads — a login row is only true "+
