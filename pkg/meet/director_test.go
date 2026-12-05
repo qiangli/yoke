@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/steward"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
@@ -44,11 +46,39 @@ func directorTestRoom(t *testing.T, speaker, text string) *State {
 	if _, err := saveDirectorConfig("codex", "local-director-model"); err != nil {
 		t.Fatal(err)
 	}
+	directorTestSeat(t, "genie", steward.LivenessLive)
+	t.Setenv("BASHY_AGENT", "genie")
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/genie@olivia")
+	cfg, err := loadDirectorConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Identity = "genie"
+	if _, err := writeDirectorConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
 	return st
+}
+
+func directorTestSeat(t *testing.T, holder string, live steward.Liveness) {
+	t.Helper()
+	old := directorHostSeats
+	t.Cleanup(func() { directorHostSeats = old })
+	directorHostSeats = func(time.Time) (bus.HostRole, steward.Liveness, []steward.DeputyOccupancy) {
+		return bus.HostRole{Label: "steward", Holder: holder}, live, nil
+	}
 }
 
 func directorTestDelegation(t *testing.T) {
 	t.Helper()
+	cfg, err := loadDirectorConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Answering = true
+	if _, err := writeDirectorConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
 	d := ask.Delegation{SchemaVersion: ask.ApproveSchemaVersion, Human: "olivia", To: "genie",
 		Kinds: []string{ask.NeedInfo, ask.NeedDecision}, Created: time.Now()}
 	b, err := json.Marshal(d)
@@ -463,5 +493,173 @@ func TestDirectorHelpStatesNarrowDefaultDelegation(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("director help lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+func TestDirectorSwitchesAreIndependent(t *testing.T) {
+	st := directorTestRoom(t, "peer-profile@contact", "work")
+	cfg, err := loadDirectorConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Dispatch || cfg.Answering {
+		t.Fatalf("defaults=%+v", cfg)
+	}
+	for _, tc := range []struct {
+		args                []string
+		dispatch, answering bool
+	}{
+		{[]string{"--answering"}, true, true},
+		{[]string{"--dispatch=false"}, false, true},
+		{[]string{"--answering=false"}, false, false},
+		{[]string{"--dispatch"}, true, false},
+	} {
+		cmd := NewDirectorCmd()
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetArgs(tc.args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err = loadDirectorConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Dispatch != tc.dispatch || cfg.Answering != tc.answering {
+			t.Fatalf("%v: %+v", tc.args, cfg)
+		}
+	}
+	cfg.Dispatch = false
+	if _, err := writeDirectorConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	old := directorRunHarness
+	t.Cleanup(func() { directorRunHarness = old })
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		t.Fatal("dispatch disabled started harness")
+		return directorHarnessTurn{}, nil
+	}
+	if results, err := DirectorInboxPass(t.Context(), "genie"); err != nil || len(results) != 0 {
+		t.Fatalf("disabled pass=%+v %v", results, err)
+	}
+	if SeenSeq(st.ID, "genie") != 0 {
+		t.Fatal("disabled dispatch moved cursor")
+	}
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/another@olivia")
+	if _, err := DirectorInboxPass(t.Context(), "genie"); !errors.Is(err, errDirectorNotSteward) {
+		t.Fatalf("disabled dispatch bypassed entry check: %v", err)
+	}
+	// Old configurations also dispatch, but never acquire answering implicitly.
+	path, _ := directorConfigPath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	delete(fields, "dispatch")
+	delete(fields, "answering")
+	data, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = loadDirectorConfig()
+	if err != nil || !cfg.Dispatch || cfg.Answering {
+		t.Fatalf("legacy defaults=%+v %v", cfg, err)
+	}
+}
+
+func TestDirectorBatchPreflightBeforeAnyRequestAction(t *testing.T) {
+	for _, answering := range []bool{false, true} {
+		t.Run(fmt.Sprint(answering), func(t *testing.T) {
+			directorTestRoom(t, "peer-profile@contact", "work")
+			directorTestDelegation(t)
+			cfg, err := loadDirectorConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Answering = answering
+			if _, err := writeDirectorConfig(cfg); err != nil {
+				t.Fatal(err)
+			}
+			first := raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "First valid request"})
+			second := raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Second request without route"})
+			second.Approval.Need.RequestRoute = nil
+			data, err := json.Marshal(second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ask.Dir(), second.ID, "request.json"), data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			oldModel, oldResume := directorRunModel, directorResumeHarness
+			t.Cleanup(func() { directorRunModel, directorResumeHarness = oldModel, oldResume })
+			calls := 0
+			directorRunModel = func(context.Context, string, string) (string, error) {
+				calls++
+				return `{"verdict":"allow","reason":"Approved."}`, nil
+			}
+			directorResumeHarness = func(context.Context, string, directorHarnessTurn, string) error { t.Fatal("batch resumed"); return nil }
+			_, err = answerDirectorRequests(t.Context(), cfg, directorHarnessTurn{}, nil, "room", "peer")
+			if !errors.Is(err, errDirectorNotSteward) || calls != 0 {
+				t.Fatalf("batch partially acted: %v calls=%d", err, calls)
+			}
+			after, err := ask.Find(first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Approval.Need.CurrentLink != first.Approval.Need.CurrentLink {
+				t.Fatal("first request climbed")
+			}
+			if _, ok := ask.LoadDecision(first.ID); ok {
+				t.Fatal("first request decided")
+			}
+			dir, _ := directorDir()
+			if _, err := os.Stat(filepath.Join(dir, "record.jsonl")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("batch recorded: %v", err)
+			}
+		})
+	}
+}
+
+func TestDirectorUnconfiguredPassRefusesBeforeSideEffects(t *testing.T) {
+	st := directorTestRoom(t, "peer-profile@contact", "work")
+	path, _ := directorConfigPath()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	old := directorRunHarness
+	t.Cleanup(func() { directorRunHarness = old })
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		t.Fatal("unconfigured pass started")
+		return directorHarnessTurn{}, nil
+	}
+	for _, entry := range []string{"verb", "inbox", "dispatch"} {
+		var err error
+		switch entry {
+		case "verb":
+			cmd := newDirectorPassCmd()
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			err = cmd.Execute()
+		case "inbox":
+			_, err = DirectorInboxPass(t.Context(), "genie")
+		case "dispatch":
+			_, err = dispatchContactDirector(t.Context(), st, "genie")
+		}
+		if !errors.Is(err, errDirectorNotSteward) {
+			t.Fatalf("%s: %v", entry, err)
+		}
+	}
+	if SeenSeq(st.ID, "genie") != 0 {
+		t.Fatal("unconfigured pass moved cursor")
+	}
+	dir, _ := directorDir()
+	if _, err := os.Stat(filepath.Join(dir, "record.jsonl")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unconfigured pass recorded: %v", err)
 	}
 }
