@@ -291,3 +291,41 @@ func TestRoleMailWaitsForHolderAndSurvivesHandoff(t *testing.T) {
 	run(t, "set", label, "--expires", "2000-01-01T00:00:00Z")
 	check("")
 }
+
+// The sprint board keeps a conductor seat for every sprint ever created. The
+// unscoped show must not list hundreds of idle vacant seats, but a vacant seat
+// that a custom role reports to, or one asked for by scope, stays visible.
+func TestShowHidesIdleVacantConductorSeats(t *testing.T) {
+	fixture(t)
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{
+			{Number: 1, Liveness: role.LivenessVacant},
+			{Number: 2, Liveness: role.LivenessVacant},
+			{Number: 3, Holder: "conductor-fixture", Liveness: role.LivenessLive},
+		}, nil
+	}
+	hostSeats = func(time.Time) (bus.HostRole, steward.Liveness, []steward.DeputyOccupancy) {
+		return bus.HostRole{Label: "steward", Holder: "genie"}, steward.LivenessLive, nil
+	}
+	run(t, "add", "architect:2", "--reports-to", "conductor:2")
+	labels := func(args ...string) map[string]bool {
+		t.Helper()
+		var show struct{ Roles []Link }
+		out := run(t, append([]string{"show", "--json"}, args...)...)
+		if err := json.Unmarshal([]byte(out), &show); err != nil {
+			t.Fatalf("show JSON: %v: %s", err, out)
+		}
+		got := map[string]bool{}
+		for _, link := range show.Roles {
+			got[link.Label] = true
+		}
+		return got
+	}
+	all := labels()
+	if all["conductor:1"] || !all["conductor:2"] || !all["conductor:3"] || !all["architect:2"] {
+		t.Fatalf("unscoped show = %v", all)
+	}
+	if !labels("--scope", "sprint:1")["conductor:1"] {
+		t.Fatal("scoped show hid the vacant seat it was asked for")
+	}
+}

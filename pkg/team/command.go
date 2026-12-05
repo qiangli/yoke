@@ -15,6 +15,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 type refusal struct{ cause, fix string }
@@ -184,9 +185,21 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 				Roles        []Link           `json:"roles"`
 				BudgetTotals map[string]int64 `json:"budget_totals"`
 			}{Roles: []Link{}, BudgetTotals: map[string]int64{}}
+			parents := make(map[string]bool, len(g))
+			for _, entry := range g {
+				parents[entry.ReportsTo] = true
+			}
 			for _, key := range sortedLabels(g) {
 				entry := g[key]
 				if scope != "" && scope != entry.Scope {
+					continue
+				}
+				// The board keeps a conductor seat for every sprint ever made.
+				// A vacant one with nothing under it says nothing about the
+				// team, so the full view leaves it out; --scope sprint:N still
+				// shows it.
+				if scope == "" && strings.HasPrefix(key, "conductor:") &&
+					entry.Liveness == role.LivenessVacant && !parents[key] {
 					continue
 				}
 				out.Roles = append(out.Roles, entry)
