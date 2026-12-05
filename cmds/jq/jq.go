@@ -136,7 +136,8 @@ func (o options) writeValue(w io.Writer, v any) error {
 	if o.joinOutput {
 		suffix = ""
 	}
-	if o.rawOutput || o.joinOutput {
+	// jq 1.7 writes a raw string with -a as an escaped JSON string.
+	if (o.rawOutput || o.joinOutput) && !o.asciiOutput {
 		if s, ok := v.(string); ok {
 			_, err := io.WriteString(w, s+suffix)
 			return err

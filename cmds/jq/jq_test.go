@@ -171,7 +171,7 @@ func TestJQInvocationFlags(t *testing.T) {
 		// code points use a surrogate pair in JSON.
 		{"ascii output alias", "", []string{"-na", `"µ😀"`}, "\"\\u00b5\\ud83d\\ude00\"\n"},
 		{"ascii output long", "", []string{"-nc", "--ascii-output", `{"μ":"µ"}`}, "{\"\\u03bc\":\"\\u00b5\"}\n"},
-		{"ascii output preserves raw strings", "", []string{"-nar", `"µ"`}, "µ\n"},
+		{"ascii output quotes raw strings", "", []string{"-nar", `"µ"`}, "\"\\u00b5\"\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
