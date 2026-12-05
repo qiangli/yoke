@@ -189,7 +189,7 @@ func (entry Link) covers(scope RequestScope, now time.Time) bool {
 		return false
 	}
 	if d == nil && (strings.HasPrefix(entry.Label, "conductor:") || strings.HasPrefix(entry.Label, "deputy:")) {
-		return len(scope.Risk) == 0 && (scope.Kind == "info" || scope.Kind == "decision")
+		return len(scope.Risk) == 0 && (scope.Kind == "info" || scope.Kind == "decision" || scope.Kind == "action")
 	}
 	if d == nil || (!d.Expires.IsZero() && now.After(d.Expires)) || !slices.Contains(d.Kinds, scope.Kind) ||
 		(len(d.Sprints) > 0 && !slices.Contains(d.Sprints, scope.Sprint)) {

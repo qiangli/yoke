@@ -6,7 +6,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/ask"
 )
 
 // THE REAPER — the pass that makes the lifecycle invariant true at RUNTIME.
@@ -305,10 +309,58 @@ func weaveReapSubmissions(q *weaveQueue, root, base string, now time.Time) []wea
 		}
 		it.NeedsSteward = true
 		it.StewardReason = reason
+		weaveRaiseNeedsSteward(root, q.Root, it)
 		actions = append(actions, weaveReapAction{Issue: it.ID, From: "submitted", To: "submitted",
 			Flag: "needs-steward", Reason: reason})
 	}
 	return actions
+}
+
+// weaveRaiseNeed is ask.RaiseNeed, a seam so tests can observe raises.
+var weaveRaiseNeed = ask.RaiseNeed
+
+// weaveRaiseNeedsSteward raises one chain-routed action request at the
+// flagged run's parent link (the conductor of its sprint, else the steward,
+// via K2 routing on the sprint). The idempotency key makes repeated sweeps
+// yield exactly one pending request. Raising never fails the sweep.
+func weaveRaiseNeedsSteward(root, queueRoot string, it *weaveItem) {
+	if it == nil || !it.NeedsSteward {
+		return
+	}
+	repo := strings.TrimSpace(queueRoot)
+	if repo != "" {
+		repo = filepath.Base(filepath.Clean(repo))
+	}
+	if (repo == "" || repo == ".") && root != "" {
+		repo = filepath.Base(filepath.Clean(root))
+	}
+	if repo == "" || repo == "." {
+		repo = "unknown"
+	}
+	sprint := ""
+	if s := sprintForWeaveRun(root, "", it); s != nil && s.ID > 0 {
+		sprint = strconv.FormatInt(s.ID, 10)
+	} else if it.ArenaSprint > 0 {
+		sprint = strconv.FormatInt(it.ArenaSprint, 10)
+	}
+	reason := strings.TrimSpace(it.StewardReason)
+	title := fmt.Sprintf("Run %d needs steward", it.ID)
+	if t := strings.TrimSpace(it.Title); t != "" {
+		title = fmt.Sprintf("Run %d (%s) needs steward", it.ID, t)
+	}
+	if reason != "" {
+		title += ": " + reason
+	}
+	_, err := weaveRaiseNeed(ask.NeedSpec{
+		Kind:  ask.NeedAction,
+		Title: title,
+		Refs:  []string{fmt.Sprintf("run:%d", it.ID)},
+		Key:   fmt.Sprintf("weave-run:%s:%d:needs-steward", repo, it.ID),
+		Sprint: sprint,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "weave reaper: raise needs-steward request for run %d: %v\n", it.ID, err)
+	}
 }
 
 // weaveSubmittedSince is when the item entered its waiting-to-be-pulled life:

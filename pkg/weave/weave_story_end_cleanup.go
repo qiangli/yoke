@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -599,6 +600,24 @@ func reclaimStoryResources(opts storyReclaimOptions) ([]sprintPruneAction, error
 	}
 
 	var acts []sprintPruneAction
+	// Scoped team roles end with their scope: task roles on story close,
+	// sprint roles on sprint end. Host roles stay.
+	teamScope := ""
+	switch {
+	case opts.StoryID != "" && !opts.SprintScopedOnly:
+		teamScope = "task:" + opts.StoryID
+	case opts.StoryID == "" && opts.SprintID > 0:
+		teamScope = fmt.Sprintf("sprint:%d", opts.SprintID)
+	}
+	if teamScope != "" {
+		if removed, terr := team.RemoveScopedRoles(teamScope); terr != nil {
+			acts = append(acts, sprintPruneAction{Kind: "team-role", Target: teamScope, Err: terr.Error()})
+		} else {
+			for _, label := range removed {
+				acts = append(acts, sprintPruneAction{Kind: "team-role", Target: label, Done: true, BytesComplete: true})
+			}
+		}
+	}
 	sprintStoryIDs := sprintCollectStoryIDs(opts.Sprint)
 
 	// 1. Reclaim story announcements and story-tagged leases in coord.

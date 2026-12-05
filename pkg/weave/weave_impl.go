@@ -5804,6 +5804,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					pr := weaveNormalizePairReview(weavePairReviewResult{}, errors.New("no workspace recorded for adversarial review"))
 					it.PairVerdict, it.PairReason, it.PairExit = string(pr.Verdict), pr.Reason, pr.ExitCode
 					it.NeedsSteward, it.StewardReason = true, pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairExit = pr.ExitCode
 					results = append(results, result{Issue: it.ID, Branch: it.Branch, Status: "harness-error", Detail: pr.Reason,
 						PairVerdict: string(pr.Verdict), PairReason: pr.Reason, PairExit: pr.ExitCode})
@@ -5813,6 +5814,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					pr := weaveNormalizePairReview(weavePairReviewResult{}, fmt.Errorf("workspace missing: %v", err))
 					it.PairVerdict, it.PairReason, it.PairExit = string(pr.Verdict), pr.Reason, pr.ExitCode
 					it.NeedsSteward, it.StewardReason = true, pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairExit = pr.ExitCode
 					results = append(results, result{Issue: it.ID, Branch: it.Branch, Status: "harness-error", Detail: pr.Reason,
 						PairVerdict: string(pr.Verdict), PairReason: pr.Reason, PairExit: pr.ExitCode})
@@ -5850,6 +5852,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					it.State = "submitted"
 					it.NeedsSteward = true
 					it.StewardReason = pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairResult.Status = "harness-error"
 					results = append(results, pairResult)
 					continue
@@ -5857,6 +5860,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					it.State = "submitted"
 					it.NeedsSteward = true
 					it.StewardReason = pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairResult.Status = "broken-before"
 					results = append(results, pairResult)
 					continue
@@ -5864,6 +5868,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					it.State = "submitted"
 					it.NeedsSteward = true
 					it.StewardReason = pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairResult.Status = "unmeasured"
 					results = append(results, pairResult)
 					continue
@@ -5880,6 +5885,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 					it.State = "submitted"
 					it.NeedsSteward = true
 					it.StewardReason = pr.verdictLine()
+					weaveRaiseNeedsSteward(root, q.Root, it)
 					pairExit = pr.ExitCode
 					pairResult.Status, pairResult.Detail = "harness-error", pr.Reason
 					pairResult.PairVerdict, pairResult.PairReason, pairResult.PairExit = string(pr.Verdict), pr.Reason, pr.ExitCode
