@@ -352,15 +352,27 @@ func weaveRaiseNeedsSteward(root, queueRoot string, it *weaveItem) {
 		title += ": " + reason
 	}
 	_, err := weaveRaiseNeed(ask.NeedSpec{
-		Kind:  ask.NeedAction,
-		Title: title,
-		Refs:  []string{fmt.Sprintf("run:%d", it.ID)},
-		Key:   fmt.Sprintf("weave-run:%s:%d:needs-steward", repo, it.ID),
+		Kind:   ask.NeedAction,
+		Title:  title,
+		Refs:   []string{fmt.Sprintf("run:%d", it.ID)},
+		Key:    fmt.Sprintf("weave-run:%s:%d:needs-steward", repo, it.ID),
 		Sprint: sprint,
+		// The run's parent link, not the chain of whoever ran this sweep.
+		At: reaperStartLink(sprint),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "weave reaper: raise needs-steward request for run %d: %v\n", it.ID, err)
 	}
+}
+
+// reaperStartLink is where a stalled run's request starts: the conductor of
+// its sprint, else the steward. Vacant or lapsed links are skipped upward by
+// the chain route as usual.
+func reaperStartLink(sprint string) string {
+	if strings.TrimSpace(sprint) != "" {
+		return "conductor:" + strings.TrimSpace(sprint)
+	}
+	return "steward"
 }
 
 // weaveSubmittedSince is when the item entered its waiting-to-be-pulled life:

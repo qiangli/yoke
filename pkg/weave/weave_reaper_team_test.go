@@ -142,3 +142,50 @@ func TestReclaimTodoCloseRemovesTaskRoles(t *testing.T) {
 		t.Fatal("host role was removed on todo close")
 	}
 }
+
+// The request belongs to the RUN's chain, not to whoever ran the sweep. A
+// sweep run by an agent that conducts two other sprints (which would make a
+// caller-chain request ambiguous and refused) still lands on the run's
+// conductor. Conductor review fix, Sprint 791 K4.
+func TestReaperRequestIgnoresTheSweepersOwnRoles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv(ask.DirEnv, filepath.Join(home, "ask"))
+	t.Setenv("BASHY_ROOM_DIR", filepath.Join(home, "room"))
+	t.Setenv("BASHY_SPRINT_DIR", filepath.Join(home, "sprint"))
+	t.Setenv("BASHY_PRINCIPAL", "olivia")
+	for _, k := range []string{"BASHY_AGENT_ID", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_SPRINT", "WEAVE_STORY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("BASHY_AGENT", "sweeper")
+	sprintDir := filepath.Join(home, "sprint")
+	if err := os.MkdirAll(sprintDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveWeaveQueue(sprintDir, &weaveQueue{Stories: []*weaveStory{{ID: 791}}}); err != nil {
+		t.Fatal(err)
+	}
+	oldSeats := role.SprintSeats
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{
+			{Number: 790, Holder: "sweeper", Liveness: role.LivenessLive},
+			{Number: 791, Holder: "conductor-fixture", Liveness: role.LivenessLive},
+			{Number: 792, Holder: "sweeper", Liveness: role.LivenessLive},
+		}, nil
+	}
+	t.Cleanup(func() { role.SprintSeats = oldSeats })
+
+	now := time.Now().UTC()
+	q := &weaveQueue{Root: "/tmp/repo", Items: []*weaveItem{{
+		ID: 3, Title: "flagged work", State: "submitted", ArenaSprint: 791,
+		Created: now.Add(-2 * time.Hour), FinishedAt: now.Add(-2 * time.Hour),
+	}}}
+	weaveReapPass(q, "", "", now)
+	pending, err := ask.PendingNeeds()
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %d (%v), want 1", len(pending), err)
+	}
+	if r := pending[0].Approval.Need.RequestRoute; r == nil || r.CurrentLink != "conductor:791" || r.Holder != "conductor-fixture" {
+		t.Fatalf("request landed at %+v, want conductor:791", r)
+	}
+}

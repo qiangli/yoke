@@ -71,6 +71,9 @@ type RequestScope struct {
 	FinalTags  []string
 	Delegate   string
 	Delegation *Decisions
+	// At, when set, is the first link tried (inclusive); the caller's own
+	// roles are not consulted. See ask.NeedSpec.At.
+	At string
 }
 
 // Hop records one routing decision.
@@ -101,9 +104,21 @@ func RouteRequest(from string, scope RequestScope, now time.Time) (RequestRoute,
 			g[label] = Link{Role: Role{Label: label, ReportsTo: "steward", Scope: conductorRoleScope(scope.Sprint)}, Liveness: role.LivenessVacant}
 		}
 	}
-	path, hasRole, err := g.callerPath(from, scope.Sprint, "bashy approve request")
-	if err != nil {
-		return RequestRoute{}, "", err
+	var path []Link
+	var hasRole bool
+	if at := normalizeLabel(scope.At); at != "" {
+		if from != "" {
+			return RequestRoute{}, "", refuse("bashy approve request --from "+from, "a request starts either from a role or at a link, not both")
+		}
+		path, err = g.walk(at, "owner")
+		if err != nil {
+			return RequestRoute{}, "", refuse("bashy team show", "start link %s: %v", at, err)
+		}
+	} else {
+		path, hasRole, err = g.callerPath(from, scope.Sprint, "bashy approve request")
+		if err != nil {
+			return RequestRoute{}, "", err
+		}
 	}
 	r := RequestRoute{}
 	for _, entry := range path {

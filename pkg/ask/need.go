@@ -116,6 +116,11 @@ type NeedSpec struct {
 	Key       string
 	Sprint    string
 	FromRole  string
+	// At starts the walk AT this link (inclusive) instead of the caller's
+	// chain: for requests raised on behalf of something else, such as the
+	// reaper raising for a stalled run, whose parent link is known and must
+	// not depend on whoever ran the sweep. Exclusive with FromRole.
+	At string
 }
 
 // IsNeed reports whether this approval is a typed needs request.
@@ -199,7 +204,9 @@ func RaiseNeed(spec NeedSpec) (Request, error) {
 		Key: key, Human: needHuman(), From: callerAgent(), Route: RouteChain,
 	}
 	now := time.Now()
-	route, sprint, err := team.RouteRequest(spec.FromRole, need.requestScope(sprint, now), now)
+	scope := need.requestScope(sprint, now)
+	scope.At = spec.At
+	route, sprint, err := team.RouteRequest(spec.FromRole, scope, now)
 	if err != nil {
 		return Request{}, err
 	}
