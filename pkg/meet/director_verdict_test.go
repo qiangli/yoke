@@ -8,6 +8,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,6 +20,7 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, identity, answer, verdict string
 		modelErr                              bool
+		noDelegation                          bool
 		calls                                 uint64
 	}{
 		{name: "allow", kind: ask.NeedDecision, identity: "genie", answer: `{"verdict":"allow","reason":"Within scope."}`, verdict: ask.VerdictAllow, calls: 1},
@@ -30,7 +33,8 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 		{name: "failed call with allow text", kind: ask.NeedDecision, identity: "genie", answer: `{"verdict":"allow","reason":"Within scope."}`, modelErr: true, calls: 1},
 		{name: "missing identity", kind: ask.NeedDecision},
 		{name: "wrong identity", kind: ask.NeedDecision, identity: "someone-else"},
-		{name: "information", kind: ask.NeedInfo, identity: "genie"},
+		{name: "information", kind: ask.NeedInfo, identity: "genie", answer: `{"verdict":"allow","reason":"Use the cache if offline."}`, verdict: ask.VerdictAllow, calls: 1},
+		{name: "information without delegation", kind: ask.NeedInfo, identity: "genie", noDelegation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			directorTestRoom(t, "peer-profile@contact", "work")
@@ -49,6 +53,11 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 				t.Fatalf("identity = %q", cfg.Identity)
 			}
 			request := raiseDirectorNeed(t, ask.NeedSpec{Kind: tc.kind, Title: "May this work proceed?"})
+			if tc.noDelegation {
+				if err := os.Remove(filepath.Join(os.Getenv("BASHY_ASK_DIR"), "delegation.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			oldModel, oldResume := directorRunModel, directorResumeHarness
 			t.Cleanup(func() { directorRunModel, directorResumeHarness = oldModel, oldResume })
 			var calls uint64
@@ -77,6 +86,9 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 			}
 			decision, decided := ask.LoadDecision(request.ID)
 			if tc.verdict != "" {
+				if tc.kind == ask.NeedInfo && (decision.Reason != "Use the cache if offline." || decision.Via != ask.ViaDelegate) {
+					t.Fatalf("information answer attribution: %+v", decision)
+				}
 				if !decided || decision.Verdict != tc.verdict || decision.By != tc.identity || decision.OnBehalfOf != "olivia" || resumes != 1 {
 					t.Fatalf("decision=%+v decided=%v resumes=%d", decision, decided, resumes)
 				}
@@ -114,6 +126,49 @@ func TestDirectorDecisionOutcomes(t *testing.T) {
 				t.Fatalf("model note=%q want=%q", records[0].Note, tc.answer)
 			}
 		})
+	}
+}
+
+func TestDirectorStewardWithoutDelegationForwardsWithoutModelCall(t *testing.T) {
+	directorTestRoom(t, "peer-profile@contact", "work")
+	directorTestDelegation(t)
+	cfg, err := loadDirectorConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Identity = "genie"
+	request := raiseDirectorNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Which cache?"})
+	if err := os.Remove(filepath.Join(os.Getenv("BASHY_ASK_DIR"), "delegation.json")); err != nil {
+		t.Fatal(err)
+	}
+	oldModel, oldResume := directorRunModel, directorResumeHarness
+	t.Cleanup(func() { directorRunModel, directorResumeHarness = oldModel, oldResume })
+	directorRunModel = func(context.Context, string, string) (string, error) {
+		t.Fatal("steward without delegation called the model")
+		return "", nil
+	}
+	directorResumeHarness = func(context.Context, string, directorHarnessTurn, string) error {
+		t.Fatal("forward resumed the harness")
+		return nil
+	}
+	got, err := answerDirectorRequests(t.Context(), cfg, directorHarnessTurn{}, nil, "room", "peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := ask.Find(request.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, decided := ask.LoadDecision(request.ID); decided || after.Approval.Need.CurrentLink == "steward" || got.ModelCalls != 0 {
+		t.Fatalf("request=%+v decided=%v model_calls=%d", after, decided, got.ModelCalls)
+	}
+	records, err := loadDirectorRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].RequestID != request.ID || records[0].Tool != DirectorForward ||
+		!strings.Contains(records[0].Note, "delegation") || !strings.Contains(records[0].Note, directorDefaultDelegationCommand) {
+		t.Fatalf("forward note: %+v", records)
 	}
 }
 
