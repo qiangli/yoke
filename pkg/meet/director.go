@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,7 @@ type DirectorConfig struct {
 	SchemaVersion  string         `json:"schema_version"`
 	Harness        string         `json:"harness"`
 	Model          string         `json:"model"`
+	Identity       string         `json:"identity,omitempty"`
 	ModelCalls     uint64         `json:"model_calls"`
 	Tools          []DirectorTool `json:"tools"`
 	StartCap       int            `json:"start_cap"`
@@ -207,15 +209,16 @@ func directorResume(harness string) string {
 // the same `director` name and argv, so CLI and MCP cannot drift onto separate
 // setters.
 func NewDirectorCmd() *cobra.Command {
-	var harness, model, startPeriod, harnessTimeout string
+	var harness, model, identity, startPeriod, harnessTimeout string
 	var startCap int
 	var asJSON, resetStarts bool
 	cmd := &cobra.Command{
 		Use:   "director",
 		Short: "show or set this seat's harness and director model",
 		Long: `The seat director uses genie on the configured model and holds the steward link.
-Its narrow default delegation covers information requests and untagged plain
-decisions only. Any risk tag, credentials, money, release, deletion, and
+It decides only untagged plain decisions, as the configured --identity agent.
+It forwards information requests until the chain supports answers.
+Any risk tag, credentials, money, release, deletion, and
 person-only tags pass upward unchanged. Configure that default with:
 
   ` + directorDefaultDelegationCommand,
@@ -261,7 +264,10 @@ person-only tags pass upward unchanged. Configure that default with:
 			if resetStarts {
 				cfg.StartsResetAt = directorNow().UTC()
 			}
-			if changingIdentity || changingGuards || missing {
+			if cmd.Flags().Changed("identity") {
+				cfg.Identity = strings.TrimSpace(identity)
+			}
+			if changingIdentity || changingGuards || missing || cmd.Flags().Changed("identity") {
 				cfg, err = writeDirectorConfig(cfg)
 				if err != nil {
 					return err
@@ -273,7 +279,7 @@ person-only tags pass upward unchanged. Configure that default with:
 					Resume string `json:"resume"`
 				}{cfg, directorResume(cfg.Harness)})
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "director: harness=%s model=%s model_calls=%d\n", cfg.Harness, cfg.Model, cfg.ModelCalls)
+			fmt.Fprintf(cmd.OutOrStdout(), "director: harness=%s model=%s model_calls=%d identity=%s\n", cfg.Harness, cfg.Model, cfg.ModelCalls, cfg.Identity)
 			fmt.Fprintf(cmd.OutOrStdout(), "guards: start_cap=%d/%s harness_timeout=%s\n", cfg.StartCap, cfg.StartPeriod, cfg.HarnessTimeout)
 			fmt.Fprintf(cmd.OutOrStdout(), "tools: %s\n", joinDirectorTools(cfg.Tools))
 			fmt.Fprintf(cmd.OutOrStdout(), "resume: %s\n", directorResume(cfg.Harness))
@@ -283,6 +289,7 @@ person-only tags pass upward unchanged. Configure that default with:
 	}
 	cmd.Flags().StringVar(&harness, "harness", "", "registered harness or agent binding for this seat")
 	cmd.Flags().StringVar(&model, "model", "", "model used by this seat's director")
+	cmd.Flags().StringVar(&identity, "identity", "", "agent identity authorized to decide for this seat's owner; empty forwards requests")
 	cmd.Flags().IntVar(&startCap, "start-cap", 0, "maximum harness starts in one room per start period")
 	cmd.Flags().StringVar(&startPeriod, "start-period", "", "period for the per-room harness start cap")
 	cmd.Flags().StringVar(&harnessTimeout, "harness-timeout", "", "wall-time limit for one harness turn")
@@ -329,6 +336,8 @@ func joinDirectorTools(tools []DirectorTool) string {
 
 // DirectorDispatch is one contact message's outcome.
 type DirectorDispatch struct {
+	RequestID string
+	Note      string
 	Room      string
 	From      string
 	Harness   string
@@ -374,14 +383,7 @@ var directorRunModel = func(ctx context.Context, model, prompt string) (string, 
 	result, err := chat.Invoke(ctx, chat.Options{
 		Agent: "genie:" + strings.TrimSpace(model), Instruction: prompt, ReadOnly: true,
 	}, nil)
-	if err != nil {
-		return "", err
-	}
-	answer := strings.TrimSpace(result.Output)
-	if answer == "" {
-		return "", errors.New("genie returned an empty answer")
-	}
-	return answer, nil
+	return result.Output, err
 }
 
 var directorResumeHarness = func(ctx context.Context, harness string, turn directorHarnessTurn, answer string) error {
@@ -399,6 +401,8 @@ var directorResumeHarness = func(ctx context.Context, harness string, turn direc
 }
 
 type directorRecord struct {
+	RequestID     string       `json:"request_id,omitempty"`
+	Note          string       `json:"note,omitempty"`
 	SchemaVersion string       `json:"schema_version"`
 	At            time.Time    `json:"at"`
 	Room          string       `json:"room"`
@@ -434,6 +438,94 @@ func incrementDirectorModelCalls() (DirectorConfig, error) {
 	return writeDirectorConfig(cfg)
 }
 
+// Only one complete, unambiguous object is a decision. In particular, duplicate
+// keys, extra fields, prose and conditional verdicts cannot authorize work.
+func parseDirectorDecision(text string) (ask.Decision, bool) {
+	d := json.NewDecoder(strings.NewReader(text))
+	token, err := d.Token()
+	if err != nil || token != json.Delim('{') {
+		return ask.Decision{}, false
+	}
+	fields := map[string]string{}
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return ask.Decision{}, false
+		}
+		name, ok := key.(string)
+		if !ok || (name != "verdict" && name != "reason") {
+			return ask.Decision{}, false
+		}
+		if _, duplicate := fields[name]; duplicate {
+			return ask.Decision{}, false
+		}
+		var value string
+		if err := d.Decode(&value); err != nil {
+			return ask.Decision{}, false
+		}
+		fields[name] = value
+	}
+	if token, err = d.Token(); err != nil || token != json.Delim('}') {
+		return ask.Decision{}, false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return ask.Decision{}, false
+	}
+	reason := strings.TrimSpace(fields["reason"])
+	if reason == "" {
+		return ask.Decision{}, false
+	}
+	// Fail closed on explicit uncertainty or conditions even with a valid enum.
+	words := strings.FieldsFunc(strings.ToLower(reason), func(r rune) bool { return r < 'a' || r > 'z' })
+	for _, word := range words {
+		if slices.Contains([]string{"maybe", "perhaps", "possibly", "probably", "if", "unless", "uncertain"}, word) {
+			return ask.Decision{}, false
+		}
+	}
+	switch fields["verdict"] {
+	case "allow":
+		return ask.Decision{Verdict: ask.VerdictAllow, Reason: reason}, true
+	case "deny":
+		return ask.Decision{Verdict: ask.VerdictDeny, Reason: reason}, true
+	default:
+		return ask.Decision{}, false
+	}
+}
+
+func forwardDirectorRequest(cfg DirectorConfig, request ask.Request, room, from, note string) error {
+	if err := requireDirectorTool(DirectorForward); err != nil {
+		return err
+	}
+	// Keep the model's exact text with the request ID before moving the route.
+	// The request payload remains untouched; ask owns all route mutations.
+	result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorForward,
+		Cause: "forwarded-request", RequestID: request.ID, Note: note}
+	if err := recordDirectorAction(cfg, result, request.Approval.Need.Title); err != nil {
+		return err
+	}
+	if err := ask.ForwardNeed(request.ID); err != nil {
+		return fmt.Errorf("director: [forward-request-failed] request %s could not move up the chain: %w; inspect it with `bashy approve show %s`", request.ID, err, request.ID)
+	}
+	return nil
+}
+
+// Resolve the acting seat as well as checking permission: CanDecideNeed also
+// accepts a human or a higher link, neither of which is the configured director.
+func directorIdentityMatches(cfg DirectorConfig, request ask.Request) bool {
+	n := request.Approval.Need
+	if strings.TrimSpace(cfg.Identity) == "" || n.RequestRoute == nil {
+		return false
+	}
+	now := time.Now()
+	scope := team.RequestScope{Kind: n.Kind, Urgency: n.Urgency, Sprint: request.Approval.Sprint, Risk: n.Risk}
+	if d, ok := ask.ActiveDelegation(now); ok && d.Human == n.Human {
+		scope.Delegate = d.To
+		scope.Delegation = &team.Decisions{Kinds: d.Kinds, Sprints: d.Sprints, AllowRisk: d.AllowRisk, Expires: d.Expires}
+	}
+	link, err := team.RequestDecider(*n.RequestRoute, scope, now)
+	return err == nil && link.Label == "steward" && link.Holder == cfg.Identity
+}
+
 func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn directorHarnessTurn, before map[string]ask.Request, room, from string) (DirectorConfig, error) {
 	pending, err := ask.PendingNeeds()
 	if err != nil {
@@ -462,20 +554,13 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 		}
 		// Narrow only the director's policy. Ordinary delegations elsewhere keep
 		// their established treatment of ordinary risk tags.
-		if len(need.Risk) != 0 || (need.Kind != ask.NeedInfo && need.Kind != ask.NeedDecision) {
-			if err := requireDirectorTool(DirectorForward); err != nil {
-				return cfg, err
-			}
-			if err := ask.ForwardNeed(request.ID); err != nil {
-				return cfg, fmt.Errorf("director: [forward-request-failed] request %s could not move up the chain: %w; inspect it with `bashy approve show %s`", request.ID, err, request.ID)
-			}
-			result := DirectorDispatch{Room: room, From: from, Harness: cfg.Harness, Tool: DirectorForward, Cause: "forwarded-request"}
-			if err := recordDirectorAction(cfg, result, need.Title); err != nil {
+		if len(need.Risk) != 0 || need.Kind != ask.NeedDecision || !directorIdentityMatches(cfg, request) {
+			if err := forwardDirectorRequest(cfg, request, room, from, "Director cannot decide this need; configure an authorized agent with `bashy director --identity NAME` for untagged decisions."); err != nil {
 				return cfg, err
 			}
 			continue
 		}
-		prompt := "Answer this chain request only. Do not call tools.\n\nRequest: " + need.Title
+		prompt := "Decide this chain request only. Do not call tools. Return exactly one JSON object with two string fields: verdict (exactly allow or deny) and reason (a nonempty, unconditional explanation). If uncertain or conditional, do not return an allow or deny verdict.\n\nRequest: " + need.Title
 		if turn.Transcript != "" {
 			prompt += "\n\nHarness transcript:\n" + turn.Transcript
 		}
@@ -484,10 +569,15 @@ func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn direct
 			return cfg, err
 		}
 		answer, modelErr := directorRunModel(ctx, cfg.Model, prompt)
-		if modelErr != nil {
-			return cfg, fmt.Errorf("director: [model-call-failed] genie on model %q could not answer: %w; verify it with `bashy genie -m %s 'reply OK'`", cfg.Model, modelErr, cfg.Model)
+		decision, valid := parseDirectorDecision(answer)
+		if modelErr != nil || !valid {
+			if err := forwardDirectorRequest(cfg, request, room, from, answer); err != nil {
+				return cfg, err
+			}
+			continue
 		}
-		if _, err := ask.Decide(request.ID, ask.Decision{Verdict: ask.VerdictAllow, Reason: answer}, ask.DecideOpts{}); err != nil {
+		decision.By, decision.OnBehalfOf, decision.Via = cfg.Identity, need.Human, ask.ViaDelegate
+		if _, err := ask.Decide(request.ID, decision, ask.DecideOpts{}); err != nil {
 			return cfg, fmt.Errorf("director: [answer-record-failed] request %s was not answered: %w; inspect it with `bashy approve show %s`", request.ID, err, request.ID)
 		}
 		if err := directorResumeHarness(ctx, cfg.Harness, turn, answer); err != nil {
@@ -526,6 +616,7 @@ func recordDirectorAction(cfg DirectorConfig, result DirectorDispatch, task stri
 		outcome = "failed"
 	}
 	rec := directorRecord{SchemaVersion: directorSchema, At: directorNow().UTC(), Room: result.Room, From: result.From,
+		RequestID: result.RequestID, Note: result.Note,
 		MessageID: result.MessageID, Harness: result.Harness, Model: cfg.Model, ModelCalls: cfg.ModelCalls,
 		Tool: result.Tool, Outcome: outcome, Cause: result.Cause,
 		TaskSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(task)))}
