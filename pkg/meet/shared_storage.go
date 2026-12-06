@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chatbuffer"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -38,6 +39,10 @@ func (sf *sessionFlags) configureShared(ctx context.Context, st *State) error {
 			return err
 		}
 		st.Shared, st.Storage = true, address
+		st.Circle = sf.circle
+		if _, name, ok := strings.Cut(sf.circle, "/"); ok {
+			st.Circle = name
+		}
 		if !strings.Contains(sf.circle, "/") {
 			st.OwnedStorageCircle = sf.circle
 		}
@@ -113,6 +118,10 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 		From: QualifySharedSeat(ev.Speaker, host), To: to,
 		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS, ownsStorage: ownerStore,
 	}
+	msg.Circle = st.Circle
+	if msg.Circle == "" {
+		msg.Circle = st.OwnedStorageCircle
+	}
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
 		msg.FromSeat = ev.FromSeat
@@ -124,6 +133,25 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 }
 
 func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error {
+	// Circle rooms post through the hub delivery buffer first. Only a
+	// hub-unreachable failure may fall back, and only for the owner's own
+	// outposts (direct store write); a member's outpost fails loudly.
+	if attempted, err := postToBuffer(ctx, msg); attempted {
+		if err == nil {
+			return nil
+		}
+		if !chatbuffer.IsUnreachable(err) {
+			return fmt.Errorf("meet: post %s saved locally in %s: %w", msg.ID, msg.RoomID, err)
+		}
+		if !msg.ownsStorage {
+			return fmt.Errorf("meet: post %s saved locally in %s: %w", msg.ID, msg.RoomID, err)
+		}
+		// Owner fallback: fall through to the direct store write below.
+	}
+	return putDirectStore(ctx, store, msg)
+}
+
+func putDirectStore(ctx context.Context, store string, msg SharedEvent) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("meet-storage-envelope: could not encode post %s: %w; inspect the room with bashy meet show %s", msg.ID, err, msg.RoomID)
@@ -135,6 +163,25 @@ func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error 
 			social.StorageUnreachable, msg.ID, msg.RoomID, err, sharedStoreVerify(store, msg.ownsStorage))
 	}
 	return nil
+}
+
+// isMinimalStoreEnvelope reports whether a store envelope lacks the full
+// SharedEvent fields: the hub's minimal envelope for hub-originated posts
+// carries only id, room_id, from, to, kind, body and at, with no topic and
+// no roster keys. A full envelope marshalled by a peer always carries the
+// topic and roster keys (even when empty), so it keeps the existing intake
+// and admission rules.
+func isMinimalStoreEnvelope(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	_, hasTopic := fields["topic"]
+	_, hasRoster := fields["roster"]
+	return !hasTopic && !hasRoster
 }
 
 func storeMessagePath(room, id string) string {
@@ -207,6 +254,16 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		}
 	}
 	if len(stores) == 0 {
+		delivered, berrs := deliverBufferForLocalSeats(ctx, rooms)
+		intake.Delivered += delivered
+		for _, e := range berrs {
+			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
+			} else {
+				failures = append(failures, e)
+			}
+		}
+		slices.Sort(intake.Held)
 		return intake, errors.Join(failures...)
 	}
 	host := storageHost()
@@ -232,7 +289,38 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				return nil
 			}
 			var ev SharedEvent
-			if data == nil || json.Unmarshal(data, &ev) != nil ||
+			minimalEnvelope := false
+			if data != nil && json.Unmarshal(data, &ev) != nil {
+				// The hub writes a minimal envelope whose `to` may be a list.
+				var flex struct {
+					ID     string          `json:"id"`
+					RoomID string          `json:"room_id"`
+					From   string          `json:"from"`
+					To     json.RawMessage `json:"to"`
+					Kind   string          `json:"kind"`
+					Body   string          `json:"body"`
+					At     time.Time       `json:"at"`
+				}
+				if json.Unmarshal(data, &flex) != nil {
+					return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
+						path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
+				}
+				ev = SharedEvent{ID: flex.ID, RoomID: flex.RoomID, From: flex.From, Kind: flex.Kind, Body: flex.Body, At: flex.At}
+				var to string
+				if json.Unmarshal(flex.To, &to) == nil {
+					ev.To = to
+				} else {
+					var tos []string
+					if json.Unmarshal(flex.To, &tos) == nil && len(tos) > 0 {
+						ev.To = tos[0]
+					}
+				}
+				minimalEnvelope = true
+			}
+			if isMinimalStoreEnvelope(data) {
+				minimalEnvelope = true
+			}
+			if data == nil ||
 				!validStoreID(ev.RoomID) || !validStoreID(ev.ID) || path != storeMessagePath(ev.RoomID, ev.ID) ||
 				strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
 				strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
@@ -273,6 +361,16 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					return err
 				}
 			}
+			if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+				st, serr := loadState(ev.RoomID)
+				if serr != nil || st == nil || !knownRoomSender(st, host, ev.From) {
+					return fmt.Errorf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID)
+				}
+				ev.Roster = sharedRoster(st, host)
+				if st.Storage == "" {
+					ev.storage = ""
+				}
+			}
 			filed, err := DeliverShared(ev, host)
 			if err != nil {
 				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
@@ -286,6 +384,20 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			failures = append(failures, fmt.Errorf("meet: intake from %q: %w; check the store with %s",
 				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
+	}
+	// Buffer intake: one long-poll wait per local seat (never a timer),
+	// file + ack, cursor persisted across restarts. The Git store read
+	// path above is unchanged and still serves history.
+	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms); delivered > 0 || len(berrs) > 0 {
+		intake.Delivered += delivered
+		for _, e := range berrs {
+			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
+			} else {
+				failures = append(failures, e)
+			}
+		}
+		slices.Sort(intake.Held)
 	}
 	slices.Sort(intake.Held)
 	return intake, errors.Join(failures...)

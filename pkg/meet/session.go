@@ -312,6 +312,7 @@ type State struct {
 	// room. Session is the relay's task id. A shared room is always a board:
 	// nothing schedules a turn across hosts.
 	Shared      bool         `json:"shared,omitempty"`
+	Circle      string       `json:"circle,omitempty"` // circle name for the hub delivery buffer
 	Session     string       `json:"session,omitempty"`
 	Storage     string       `json:"storage,omitempty"` // Git repository for a storage-backed board
 	ContactChat *contactChat `json:"contact_chat,omitempty"`

@@ -60,6 +60,7 @@ type SharedEvent struct {
 	Topic      string    `json:"topic"`
 	Session    string    `json:"session,omitempty"`
 	ChatCircle string    `json:"chat_circle,omitempty"`
+	Circle     string    `json:"circle,omitempty"`    // circle name for the hub delivery buffer
 	FromSeat   string    `json:"from_seat,omitempty"` // originating seat for profile-addressed chat
 	VisitorApp string    `json:"visitor_app,omitempty"`
 	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
@@ -77,6 +78,7 @@ type SharedEvent struct {
 	contact        *contactChat // local metadata from the circle membership check
 	ownerProfileID string       // from the local owner-store lookup, never the envelope
 	ownsStorage    bool         // source matches the paired account's dedicated store
+	buffered       bool         // delivered through the hub buffer, not read from a store file
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -121,7 +123,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		if hasSharedMessage(events, ev.ID) {
 			return false, nil
 		}
-		if ev.storage != "" {
+		if ev.storage != "" || ev.buffered {
 			return false, storeSenderUnseated(ev)
 		}
 		return false, fmt.Errorf("meet: [shared-local-sender] incoming post %s claims local seat %q; inspect the room with bashy meet show %s", ev.ID, ev.From, ev.RoomID)
@@ -143,7 +145,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 				return false, err
 			}
 		}
-		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
+		if (ev.storage != "" || ev.buffered) && !containsFold(ev.Roster, ev.From) {
 			if !ownerStore {
 				return false, storeSenderUnseated(ev)
 			}
@@ -178,8 +180,8 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		if !containsFold(st.attendees(), ev.From) {
 			return false, storeSenderUnseated(ev)
 		}
-	} else if ev.storage != "" {
-		if st.Storage != ev.storage {
+	} else if ev.storage != "" || ev.buffered {
+		if ev.storage != "" && st.Storage != ev.storage {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses a different transport; inspect the room with bashy meet show %s", ev.RoomID, ev.RoomID)
 		}
 		seated := containsFold(sharedRoster(st, myHost), ev.From)
@@ -205,7 +207,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 			return false, err
 		}
 	}
-	if ev.storage == "" {
+	if ev.storage == "" && !ev.buffered {
 		if st.Storage != "" {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses Git storage; inspect the room with bashy meet show -- %s", st.ID, quoteStorageArg(st.ID))
 		}
@@ -279,7 +281,7 @@ func hasSharedMessage(events []Event, id string) bool {
 func createMirror(ev SharedEvent, myHost string) (*State, error) {
 	cwd, _ := os.Getwd()
 	st := &State{
-		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
+		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic, Circle: ev.Circle,
 		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage, ContactChat: ev.contact,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
 	}
