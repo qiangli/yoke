@@ -78,6 +78,7 @@ type SharedEvent struct {
 	contact        *contactChat // local metadata from the circle membership check
 	ownerProfileID string       // from the local owner-store lookup, never the envelope
 	ownsStorage    bool         // source matches the paired account's dedicated store
+	buffered       bool         // delivered through the hub buffer, not read from a store file
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -122,7 +123,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		if hasSharedMessage(events, ev.ID) {
 			return false, nil
 		}
-		if ev.storage != "" {
+		if ev.storage != "" || ev.buffered {
 			return false, storeSenderUnseated(ev)
 		}
 		return false, fmt.Errorf("meet: [shared-local-sender] incoming post %s claims local seat %q; inspect the room with bashy meet show %s", ev.ID, ev.From, ev.RoomID)
@@ -144,7 +145,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 				return false, err
 			}
 		}
-		if ev.storage != "" && !containsFold(ev.Roster, ev.From) {
+		if (ev.storage != "" || ev.buffered) && !containsFold(ev.Roster, ev.From) {
 			if !ownerStore {
 				return false, storeSenderUnseated(ev)
 			}
@@ -179,8 +180,8 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		if !containsFold(st.attendees(), ev.From) {
 			return false, storeSenderUnseated(ev)
 		}
-	} else if ev.storage != "" {
-		if st.Storage != ev.storage {
+	} else if ev.storage != "" || ev.buffered {
+		if ev.storage != "" && st.Storage != ev.storage {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses a different transport; inspect the room with bashy meet show %s", ev.RoomID, ev.RoomID)
 		}
 		seated := containsFold(sharedRoster(st, myHost), ev.From)
@@ -206,7 +207,7 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 			return false, err
 		}
 	}
-	if ev.storage == "" {
+	if ev.storage == "" && !ev.buffered {
 		if st.Storage != "" {
 			return false, fmt.Errorf("meet-storage-room-conflict: room %s uses Git storage; inspect the room with bashy meet show -- %s", st.ID, quoteStorageArg(st.ID))
 		}

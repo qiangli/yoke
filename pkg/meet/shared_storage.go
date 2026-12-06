@@ -238,7 +238,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		delivered, berrs := deliverBufferForLocalSeats(ctx, rooms)
 		intake.Delivered += delivered
 		for _, e := range berrs {
-			if chatbuffer.IsUnreachable(e) {
+			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {
 				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
 			} else {
 				failures = append(failures, e)
@@ -270,7 +270,38 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				return nil
 			}
 			var ev SharedEvent
-			if data == nil || json.Unmarshal(data, &ev) != nil ||
+			minimalEnvelope := false
+			if data != nil && json.Unmarshal(data, &ev) != nil {
+				// The hub writes a minimal envelope whose `to` may be a list.
+				var flex struct {
+					ID     string          `json:"id"`
+					RoomID string          `json:"room_id"`
+					From   string          `json:"from"`
+					To     json.RawMessage `json:"to"`
+					Kind   string          `json:"kind"`
+					Body   string          `json:"body"`
+					At     time.Time       `json:"at"`
+				}
+				if json.Unmarshal(data, &flex) != nil {
+					return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
+						path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
+				}
+				ev = SharedEvent{ID: flex.ID, RoomID: flex.RoomID, From: flex.From, Kind: flex.Kind, Body: flex.Body, At: flex.At}
+				var to string
+				if json.Unmarshal(flex.To, &to) == nil {
+					ev.To = to
+				} else {
+					var tos []string
+					if json.Unmarshal(flex.To, &tos) == nil && len(tos) > 0 {
+						ev.To = tos[0]
+					}
+				}
+				minimalEnvelope = true
+			}
+			if len(ev.Roster) == 0 && ev.Topic == "" && ev.Session == "" && ev.ChatCircle == "" {
+				minimalEnvelope = true
+			}
+			if data == nil ||
 				!validStoreID(ev.RoomID) || !validStoreID(ev.ID) || path != storeMessagePath(ev.RoomID, ev.ID) ||
 				strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
 				strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
@@ -311,6 +342,16 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					return err
 				}
 			}
+			if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+				st, serr := loadState(ev.RoomID)
+				if serr != nil || st == nil || !knownRoomSender(st, host, ev.From) {
+					return fmt.Errorf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID)
+				}
+				ev.Roster = sharedRoster(st, host)
+				if st.Storage == "" {
+					ev.storage = ""
+				}
+			}
 			filed, err := DeliverShared(ev, host)
 			if err != nil {
 				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
@@ -331,7 +372,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms); delivered > 0 || len(berrs) > 0 {
 		intake.Delivered += delivered
 		for _, e := range berrs {
-			if chatbuffer.IsUnreachable(e) {
+			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {
 				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
 			} else {
 				failures = append(failures, e)

@@ -19,16 +19,20 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
+// MaxRequestBytes is the wire contract's whole-request size limit.
+const MaxRequestBytes = 8 * 1024
+
 // Post is one buffered post on the wire.
 type Post struct {
-	Room      string    `json:"room"`
-	ID        string    `json:"id"`
-	From      string    `json:"from"`
-	To        []string  `json:"to"`
-	Body      string    `json:"body"`
-	At        time.Time `json:"at,omitempty"`
-	ExpiresAt string    `json:"expires_at,omitempty"`
-	Stored    bool      `json:"stored,omitempty"`
+	Room      string          `json:"room"`
+	ID        string          `json:"id"`
+	From      string          `json:"from"`
+	To        []string        `json:"to"`
+	Body      string          `json:"body"`
+	Envelope  json.RawMessage `json:"envelope,omitempty"`
+	At        time.Time       `json:"at,omitempty"`
+	ExpiresAt string          `json:"expires_at,omitempty"`
+	Stored    bool            `json:"stored,omitempty"`
 }
 
 // PostResult is the hub's answer to a post.
@@ -174,6 +178,11 @@ func circlePath(circle string) string { return "/api/v1/chat/circles/" + url.Pat
 
 // Post posts one post, idempotent on Post.ID.
 func (c *Client) Post(ctx context.Context, circle string, p Post) (PostResult, error) {
+	if encoded, err := json.Marshal(p); err != nil {
+		return PostResult{}, fmt.Errorf("chat-buffer: encode post %s: %w; fix: retry with bashy inbox", p.ID, err)
+	} else if len(encoded) > MaxRequestBytes {
+		return PostResult{}, &Error{Status: 413, Code: "too-large", Message: fmt.Sprintf("post %s request is %d bytes, over the 8 KiB whole-request limit", p.ID, len(encoded)), Fix: "bashy chat send NAME TEXT with a shorter body"}
+	}
 	raw, _, err := c.do(ctx, http.MethodPost, circlePath(circle)+"/posts", p)
 	if err != nil {
 		return PostResult{}, err

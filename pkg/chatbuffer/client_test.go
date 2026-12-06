@@ -45,7 +45,7 @@ func newFakeHub(t *testing.T) (*fakeHub, *httptest.Server) {
 			}
 		}
 		p.At = time.Now().UTC()
-		p.ExpiresAt = p.At.Add(24 * time.Hour).Format(time.RFC3339)
+		p.ExpiresAt = p.At.Add(7 * 24 * time.Hour).Format(time.RFC3339)
 		h.posts[circle] = append(h.posts[circle], p)
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(PostResult{ID: p.ID, ExpiresAt: p.ExpiresAt})
@@ -130,6 +130,37 @@ func TestHubErrorCarriesFix(t *testing.T) {
 	var he *Error
 	if !AsError(err, &he) || he.Fix == "" {
 		t.Fatalf("want *Error with Fix, got %T %v", err, err)
+	}
+}
+
+func TestPostEnvelopeRoundTripsThroughWait(t *testing.T) {
+	_, srv := newFakeHub(t)
+	c := New(srv.URL, "tok")
+	ctx := context.Background()
+	env := json.RawMessage(`{"id":"p-env","room_id":"room1","topic":"Topic A","roster":["alice@hostA","bob@hostB"],"from":"alice@hostA","to":"bob@hostB","kind":"message","body":"hello","at":"2026-01-01T00:00:00Z"}`)
+	if _, err := c.Post(ctx, "circle1", Post{Room: "room1", ID: "p-env", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "hello", Envelope: env}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.Wait(ctx, "circle1", "bob@hostB", "", 1)
+	if err != nil || len(res.Posts) != 1 {
+		t.Fatalf("wait: %+v err=%v", res, err)
+	}
+	if string(res.Posts[0].Envelope) != string(env) {
+		t.Fatalf("envelope = %s, want %s", res.Posts[0].Envelope, env)
+	}
+}
+
+func TestPostOversizeWholeRequestFailsWithFix(t *testing.T) {
+	_, srv := newFakeHub(t)
+	c := New(srv.URL, "tok")
+	env := json.RawMessage(`{"id":"big","room_id":"r","body":"` + strings.Repeat("x", 9000) + `"}`)
+	_, err := c.Post(context.Background(), "c1", Post{Room: "r", ID: "big", From: "a@h", To: []string{"b@h"}, Body: "hi", Envelope: env})
+	if err == nil || !strings.Contains(err.Error(), "fix:") || !strings.Contains(err.Error(), "bashy") {
+		t.Fatalf("oversize whole request must fail with cause and fix, got %v", err)
+	}
+	var he *Error
+	if !AsError(err, &he) || he.Status != 413 {
+		t.Fatalf("want 413 *Error, got %v", err)
 	}
 }
 

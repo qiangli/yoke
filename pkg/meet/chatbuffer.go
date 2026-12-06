@@ -3,6 +3,8 @@ package meet
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,34 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chatbuffer"
 )
+
+// heldBufferError marks a post held pending: not filed, not acknowledged,
+// and the buffer cursor is not advanced past it.
+type heldBufferError struct{ msg string }
+
+func (e *heldBufferError) Error() string { return e.msg }
+
+// IsBufferHeld reports whether err is a held-post error.
+func IsBufferHeld(err error) bool {
+	var he *heldBufferError
+	return errors.As(err, &he)
+}
+
+func bufferHeldError(p chatbuffer.Post) error {
+	return &heldBufferError{msg: fmt.Sprintf("meet-buffer-intake: [buffer-post-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", p.ID, p.Room, p.From, p.Room)}
+}
+
+// knownRoomSender reports whether from is on the known room's roster.
+func knownRoomSender(st *State, host, from string) bool {
+	if st == nil {
+		return false
+	}
+	candidates := sharedRoster(st, host)
+	for _, a := range st.attendees() {
+		candidates = append(candidates, a, QualifySharedSeat(a, host))
+	}
+	return containsFold(candidates, from)
+}
 
 // bufferClientFn supplies the hub delivery-buffer client. Tests replace it.
 // A nil client means no hub credential is configured: sends keep the direct
@@ -62,9 +92,19 @@ func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
 	if client == nil {
 		return false, nil
 	}
-	_, err = client.Post(ctx, circle, chatbuffer.Post{
-		Room: msg.RoomID, ID: msg.ID, From: msg.From, To: bufferRecipients(msg), Body: msg.Body,
-	})
+	envelope, err := json.Marshal(msg)
+	if err != nil {
+		return true, fmt.Errorf("chat-buffer: could not encode the envelope for post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, err, msg.RoomID)
+	}
+	post := chatbuffer.Post{
+		Room: msg.RoomID, ID: msg.ID, From: msg.From, To: bufferRecipients(msg), Body: msg.Body, Envelope: envelope,
+	}
+	if encoded, merr := json.Marshal(post); merr != nil {
+		return true, fmt.Errorf("chat-buffer: could not encode post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, merr, msg.RoomID)
+	} else if len(encoded) > chatbuffer.MaxRequestBytes {
+		return true, fmt.Errorf("chat-buffer: [too-large] post %s in room %s is %d bytes, over the 8 KiB whole-request limit; fix: shorten the post with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, len(encoded), msg.RoomID)
+	}
+	_, err = client.Post(ctx, circle, post)
 	if err != nil {
 		return true, err
 	}
@@ -137,14 +177,50 @@ func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
 	host := storageHost()
 	delivered := 0
 	for _, p := range res.Posts {
-		ev := SharedEvent{
-			ID: p.ID, RoomID: p.Room, Circle: circle,
-			Roster: append([]string{p.From}, p.To...),
-			From:   p.From, Body: p.Body, At: p.At, Kind: "message",
+		var ev SharedEvent
+		if len(p.Envelope) > 0 {
+			if err := json.Unmarshal(p.Envelope, &ev); err != nil {
+				return delivered, fmt.Errorf("meet-buffer-intake: post %s in room %s has an unreadable envelope (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", p.ID, p.Room, err, p.Room)
+			}
+			if ev.ID == "" {
+				ev.ID = p.ID
+			}
+			if ev.RoomID == "" {
+				ev.RoomID = p.Room
+			}
+			if ev.From == "" {
+				ev.From = p.From
+			}
+			if ev.Body == "" {
+				ev.Body = p.Body
+			}
+			if ev.At.IsZero() {
+				ev.At = p.At
+			}
+			if ev.Kind == "" {
+				ev.Kind = "message"
+			}
+			if ev.Circle == "" && ev.ChatCircle == "" {
+				ev.Circle = circle
+			}
+			if ev.To == "" && len(p.To) == 1 {
+				ev.To = p.To[0]
+			}
+		} else {
+			st, serr := loadState(p.Room)
+			if serr != nil || st == nil || !knownRoomSender(st, host, p.From) {
+				return delivered, bufferHeldError(p)
+			}
+			ev = SharedEvent{
+				ID: p.ID, RoomID: p.Room, Circle: circle,
+				Roster: sharedRoster(st, host),
+				From:   p.From, Body: p.Body, At: p.At, Kind: "message",
+			}
+			if len(p.To) == 1 {
+				ev.To = p.To[0]
+			}
 		}
-		if len(p.To) == 1 {
-			ev.To = p.To[0]
-		}
+		ev.buffered = true
 		if st, serr := loadState(p.Room); serr == nil && st != nil && st.ContactChat != nil {
 			ev.contact = st.ContactChat
 			ev.ChatCircle = st.ContactChat.Circle

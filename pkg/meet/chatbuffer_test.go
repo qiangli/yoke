@@ -13,21 +13,31 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chatbuffer"
+	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 )
 
 // fakeBufferHub is a minimal in-memory hub for meet-level tests.
 type fakeBufferHub struct {
 	mu    sync.Mutex
-	posts []chatbuffer.Post
+	posts map[string][]chatbuffer.Post // circle -> posts
 	acked map[string]bool
+}
+
+func (h *fakeBufferHub) allPosts() []chatbuffer.Post {
+	var out []chatbuffer.Post
+	for _, ps := range h.posts {
+		out = append(out, ps...)
+	}
+	return out
 }
 
 func startFakeBuffer(t *testing.T) (*fakeBufferHub, *chatbuffer.Client) {
 	t.Helper()
-	h := &fakeBufferHub{acked: map[string]bool{}}
+	h := &fakeBufferHub{posts: map[string][]chatbuffer.Post{}, acked: map[string]bool{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/chat/circles/{circle}/posts", func(w http.ResponseWriter, r *http.Request) {
+		circle := r.PathValue("circle")
 		var p chatbuffer.Post
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 			w.WriteHeader(400)
@@ -35,7 +45,7 @@ func startFakeBuffer(t *testing.T) (*fakeBufferHub, *chatbuffer.Client) {
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		for _, e := range h.posts {
+		for _, e := range h.posts[circle] {
 			if e.ID == p.ID {
 				w.WriteHeader(201)
 				_ = json.NewEncoder(w).Encode(chatbuffer.PostResult{ID: p.ID, ExpiresAt: e.ExpiresAt})
@@ -43,12 +53,13 @@ func startFakeBuffer(t *testing.T) (*fakeBufferHub, *chatbuffer.Client) {
 			}
 		}
 		p.At = time.Now().UTC()
-		p.ExpiresAt = p.At.Add(24 * time.Hour).Format(time.RFC3339)
-		h.posts = append(h.posts, p)
+		p.ExpiresAt = p.At.Add(7 * 24 * time.Hour).Format(time.RFC3339)
+		h.posts[circle] = append(h.posts[circle], p)
 		w.WriteHeader(201)
 		_ = json.NewEncoder(w).Encode(chatbuffer.PostResult{ID: p.ID, ExpiresAt: p.ExpiresAt})
 	})
 	list := func(w http.ResponseWriter, r *http.Request) {
+		circle := r.PathValue("circle")
 		seat := r.URL.Query().Get("seat")
 		after := r.URL.Query().Get("after")
 		h.mu.Lock()
@@ -56,7 +67,7 @@ func startFakeBuffer(t *testing.T) (*fakeBufferHub, *chatbuffer.Client) {
 		out := []chatbuffer.Post{}
 		cursor := after
 		seenAfter := after == ""
-		for _, p := range h.posts {
+		for _, p := range h.posts[circle] {
 			if !seenAfter {
 				if p.ID == after {
 					seenAfter = true
@@ -131,6 +142,127 @@ func TestBufferSendHubDownOwnerFallsBackMemberFails(t *testing.T) {
 	}
 }
 
+func TestPostToBufferSendsFullEnvelope(t *testing.T) {
+	hub, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	msg := SharedEvent{ID: "env-1", RoomID: "buf-room-env", Circle: "team", Topic: "Envelope topic",
+		Roster: []string{"alice@hostA", "bob@hostB"}, From: "alice@hostA", To: "bob@hostB", Kind: "message", Body: "hello envelope", At: time.Now().UTC()}
+	attempted, err := postToBuffer(context.Background(), msg)
+	if !attempted || err != nil {
+		t.Fatalf("postToBuffer: attempted=%v err=%v", attempted, err)
+	}
+	hub.mu.Lock()
+	posts := hub.allPosts()
+	hub.mu.Unlock()
+	if len(posts) != 1 || len(posts[0].Envelope) == 0 {
+		t.Fatalf("hub posts = %+v, want one with envelope", posts)
+	}
+	var env SharedEvent
+	if err := json.Unmarshal(posts[0].Envelope, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Topic != "Envelope topic" || len(env.Roster) != 2 || env.Body != "hello envelope" || posts[0].Body != "hello envelope" {
+		t.Fatalf("envelope = %+v post=%+v", env, posts[0])
+	}
+}
+
+func TestPostToBufferOversizeEnvelopeFailsWithFix(t *testing.T) {
+	_, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	msg := SharedEvent{ID: "env-big", RoomID: "buf-room-big", Circle: "team", Topic: strings.Repeat("t", 9000),
+		Roster: []string{"alice@hostA", "bob@hostB"}, From: "alice@hostA", To: "bob@hostB", Kind: "message", Body: "hi"}
+	_, err := postToBuffer(context.Background(), msg)
+	if err == nil || !strings.Contains(err.Error(), "fix:") || chatbuffer.IsUnreachable(err) {
+		t.Fatalf("oversize envelope must fail loudly (not unreachable) with fix, got %v", err)
+	}
+}
+
+func TestBufferEnvelopeIntakeOpensMirrorWithTopicAndRoster(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	_, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	ctx := context.Background()
+	envEvent := SharedEvent{ID: "env-post-1", RoomID: "buf-room-topic", Circle: "team", Topic: "Mirror topic",
+		Roster: []string{"alice@hostA", "bob@hostB"}, From: "alice@hostA", To: "bob@hostB", Kind: "message", Body: "first post", At: time.Now().UTC()}
+	raw, _ := json.Marshal(envEvent)
+	if _, err := client.Post(ctx, "team", chatbuffer.Post{Room: "buf-room-topic", ID: "env-post-1", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "first post", Envelope: raw}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := DeliverFromBuffer(ctx, "team", "bob@hostB")
+	if err != nil || n != 1 {
+		t.Fatalf("intake: n=%d err=%v", n, err)
+	}
+	st, err := loadState("buf-room-topic")
+	if err != nil || st.Topic != "Mirror topic" {
+		t.Fatalf("mirror state = %+v err=%v, want topic from envelope", st, err)
+	}
+	if events, _ := readRoomTranscript("buf-room-topic"); len(events) != 1 || events[0].Text != "first post" {
+		t.Fatalf("transcript = %+v", events)
+	}
+	// Dedupe by id on redelivery path is covered by cursor; envelope roster seated alice.
+	if !containsFold(sharedRoster(st, storageHost()), "alice@hostA") && !containsFold(st.attendees(), "alice@hostA") {
+		t.Fatalf("mirror roster does not seat sender: participants=%v observers=%v attendees=%v", st.Participants, st.Observers, st.attendees())
+	}
+}
+
+func TestBufferNoEnvelopeHeldForUnknownRoomAndAcceptedForKnownRoom(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	hub, client := startFakeBuffer(t)
+	useBuffer(t, client)
+	ctx := context.Background()
+	// Unknown room, no envelope: held, not acked, no mirror.
+	if _, err := client.Post(ctx, "team", chatbuffer.Post{Room: "buf-room-unknown", ID: "noenv-1", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "held post"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := DeliverFromBuffer(ctx, "team", "bob@hostB")
+	if err == nil || !IsBufferHeld(err) || !strings.Contains(err.Error(), "fix:") || n != 0 {
+		t.Fatalf("unknown no-envelope post must be held with cause and fix: n=%d err=%v", n, err)
+	}
+	hub.mu.Lock()
+	acked := hub.acked["noenv-1"]
+	hub.mu.Unlock()
+	if acked {
+		t.Fatal("held post must not be acked")
+	}
+	if _, err := loadState("buf-room-unknown"); err == nil {
+		t.Fatal("held post must not open a mirror")
+	}
+	// Open the room via an envelope post in a fresh circle.
+	envEvent := SharedEvent{ID: "open-1", RoomID: "buf-room-known", Circle: "teamB", Topic: "Known topic",
+		Roster: []string{"alice@hostA", "bob@hostB"}, From: "alice@hostA", To: "bob@hostB", Kind: "message", Body: "opener", At: time.Now().UTC()}
+	raw, _ := json.Marshal(envEvent)
+	if _, err := client.Post(ctx, "teamB", chatbuffer.Post{Room: "buf-room-known", ID: "open-1", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "opener", Envelope: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := DeliverFromBuffer(ctx, "teamB", "bob@hostB"); err != nil || n != 1 {
+		t.Fatalf("opener intake: n=%d err=%v", n, err)
+	}
+	// A no-envelope post from a roster sender to the known room is accepted.
+	if _, err := client.Post(ctx, "teamC", chatbuffer.Post{Room: "buf-room-known", ID: "noenv-2", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "second post"}); err != nil {
+		t.Fatal(err)
+	}
+	n2, err2 := DeliverFromBuffer(ctx, "teamC", "bob@hostB")
+	if err2 != nil || n2 != 1 {
+		t.Fatalf("known-room no-envelope intake: n=%d err=%v", n2, err2)
+	}
+	if events, _ := readRoomTranscript("buf-room-known"); len(events) != 2 {
+		t.Fatalf("known room transcript = %+v, want opener + second post", events)
+	}
+	// A no-envelope post from a non-roster sender to the known room is held.
+	if _, err := client.Post(ctx, "teamD", chatbuffer.Post{Room: "buf-room-known", ID: "noenv-9", From: "mallory@hostX", To: []string{"bob@hostB"}, Body: "intruder"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeliverFromBuffer(ctx, "teamD", "bob@hostB"); err == nil || !IsBufferHeld(err) {
+		t.Fatalf("non-roster no-envelope post must be held, got %v", err)
+	}
+}
+
 func TestBufferIntakeDeliversOnceAcksAndCursorSurvivesRestart(t *testing.T) {
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
@@ -139,7 +271,9 @@ func TestBufferIntakeDeliversOnceAcksAndCursorSurvivesRestart(t *testing.T) {
 	hub, client := startFakeBuffer(t)
 	useBuffer(t, client)
 	ctx := context.Background()
-	if _, err := client.Post(ctx, "team", chatbuffer.Post{Room: "buf-room-1", ID: "post-1", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "hello via buffer"}); err != nil {
+	env1, _ := json.Marshal(SharedEvent{ID: "post-1", RoomID: "buf-room-1", Circle: "team", Topic: "Buffer room",
+		Roster: []string{"alice@hostA", "bob@hostB"}, From: "alice@hostA", To: "bob@hostB", Kind: "message", Body: "hello via buffer", At: time.Now().UTC()})
+	if _, err := client.Post(ctx, "team", chatbuffer.Post{Room: "buf-room-1", ID: "post-1", From: "alice@hostA", To: []string{"bob@hostB"}, Body: "hello via buffer", Envelope: env1}); err != nil {
 		t.Fatal(err)
 	}
 	n, err := DeliverFromBuffer(ctx, "team", "bob@hostB")
@@ -168,5 +302,62 @@ func TestBufferIntakeDeliversOnceAcksAndCursorSurvivesRestart(t *testing.T) {
 	cur, err := loadBufferCursor("team", "bob@hostB")
 	if err != nil || cur != "post-1" {
 		t.Fatalf("persisted cursor = %q err=%v, want post-1", cur, err)
+	}
+}
+
+func TestGitIntakeAcceptsMinimalEnvelopeForKnownRoomAndHoldsUnknown(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+	fleettest.Ring(t)
+	store := filepath.Join(t.TempDir(), "room.git")
+	if out, err := exec.Command("git", "init", "--bare", "--initial-branch=discussion", store).CombinedOutput(); err != nil {
+		t.Fatalf("init bare store: %v %s", err, out)
+	}
+	// Known room whose roster seats alice@hostA.
+	st := &State{ID: "git-room-known", Topic: "Git known topic", Participants: []string{"alice@hostA", "bob@hostB"},
+		Board: true, Shared: true, Storage: store, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	prev := SharedStorageAddresses
+	SharedStorageAddresses = func() []string { return []string{store} }
+	t.Cleanup(func() { SharedStorageAddresses = prev })
+	// No hub client: buffer intake is a no-op in this test.
+	useBuffer(t, nil)
+	ctx := context.Background()
+	// Minimal envelope (hub-originated shape, to as array) for the known room.
+	minimal := `{"id":"min-1","room_id":"git-room-known","from":"alice@hostA","to":["bob@hostB"],"kind":"message","body":"minimal hello","at":"2026-01-01T00:00:00Z"}`
+	if err := feed.PutStoreFile(ctx, store, "rooms/git-room-known/msg/min-1.json", []byte(minimal)); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal envelope for an unknown room must be held, not filed as a mirror.
+	minimalUnknown := `{"id":"min-2","room_id":"git-room-unknown","from":"alice@hostA","to":["bob@hostB"],"kind":"message","body":"unknown hello","at":"2026-01-01T00:00:00Z"}`
+	if err := feed.PutStoreFile(ctx, store, "rooms/git-room-unknown/msg/min-2.json", []byte(minimalUnknown)); err != nil {
+		t.Fatal(err)
+	}
+	intake, err := DeliverSharedStorage(ctx)
+	if intake.Delivered != 1 {
+		t.Fatalf("intake = %+v err=%v, want exactly the known-room minimal post delivered", intake, err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "held") || !strings.Contains(err.Error(), "bashy") {
+		t.Fatalf("unknown minimal post must be held with cause and fix, got %v", err)
+	}
+	if events, _ := readRoomTranscript("git-room-known"); len(events) != 1 || events[0].Text != "minimal hello" {
+		t.Fatalf("known room transcript = %+v", events)
+	}
+	if _, err := loadState("git-room-unknown"); err == nil {
+		t.Fatal("unknown minimal post must not open a mirror")
+	}
+	// Second pass: known post deduped by cursor/dedupe, unknown stays held.
+	intake, _ = DeliverSharedStorage(ctx)
+	if intake.Delivered != 0 {
+		t.Fatalf("second intake delivered %d, want 0", intake.Delivered)
 	}
 }
