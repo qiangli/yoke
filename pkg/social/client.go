@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,20 @@ func (c *Client) doH(ctx context.Context, method, path string, body any, hdr map
 		h = AccountHTTPClient()
 	}
 	resp, err := h.Do(req)
+	// A read the hub rate-limited is retried after the hub's Retry-After
+	// (capped), so a burst of reads such as contacts sync paces itself
+	// instead of failing on the first 429. Writes are never retried.
+	for attempt := 0; err == nil && resp.StatusCode == http.StatusTooManyRequests && method == http.MethodGet && attempt < rateLimitRetries; attempt++ {
+		wait := retryAfter(resp.Header.Get("Retry-After"))
+		resp.Body.Close()
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		retry := req.Clone(ctx)
+		resp, err = h.Do(retry)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -356,4 +371,25 @@ func (c *Client) unlinkCircleStore(ctx context.Context, circle string) error {
 		return nil
 	}
 	return err
+}
+
+// rateLimitRetries bounds the retries of one rate-limited read.
+const rateLimitRetries = 8
+
+// rateLimitWait is the wait when the hub sends no usable Retry-After, and
+// rateLimitMaxWait caps one wait; both are variables for tests.
+var (
+	rateLimitWait    = time.Second
+	rateLimitMaxWait = 10 * time.Second
+)
+
+func retryAfter(v string) time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+		d := time.Duration(n) * time.Second
+		if d == 0 {
+			d = rateLimitWait
+		}
+		return min(d, rateLimitMaxWait)
+	}
+	return rateLimitWait
 }
