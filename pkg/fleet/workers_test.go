@@ -483,3 +483,40 @@ func TestWorkersProbeAlerts(t *testing.T) {
 		t.Fatal("alert log must never carry credential material")
 	}
 }
+
+func TestMuseWorkerSavedLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name, record string
+		want         WorkerState
+	}{
+		{"device login", `{"providers":{"meta":{"mechanism":"oauth","obtained_via":"device_code","storage":"keychain"}}}`, WorkerOK},
+		{"stored key", `{"providers":{"meta":{"mechanism":"api_key"}}}`, WorkerMissing},
+		{"signed out", "", WorkerMissing},
+		{"unreadable record", "{", WorkerOffline},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", home)
+			src := filepath.Join(home, "muse")
+			if err := os.Mkdir(src, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.record != "" {
+				if err := os.WriteFile(filepath.Join(src, "auth.json"), []byte(tc.record), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tool, _ := New().Tool("muse")
+			// A fresh login prompts for approval even when a session exists.
+			if err := os.WriteFile(filepath.Join(home, "probe"), []byte("#!/bin/sh\necho Waiting for approval\nexit 1\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			tool.CLI.Binary = filepath.Join(home, "probe")
+			rep := ProbeWorker(context.Background(), tool, time.Second)
+			if rep.State != tc.want {
+				t.Fatalf("state = %s, want %s (%s)", rep.State, tc.want, rep.Detail)
+			}
+		})
+	}
+}

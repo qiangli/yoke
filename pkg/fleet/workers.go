@@ -321,6 +321,53 @@ func PrepareWorkerEnv(rawParent, child []string, t Tool) ([]string, error) {
 	return child, nil
 }
 
+// Muse login starts device authorization even for a signed-in account.
+// Inspect the vendor's login record used by chat without reading the OS
+// credential store or making a billable model request.
+func museLoginReport(t Tool, binary string, env []string) WorkerReport {
+	report := WorkerReport{Name: t.Name, State: WorkerOffline}
+	if _, err := exec.LookPath(binary); err != nil {
+		report.Detail = "vendor CLI is not installed"
+		return report
+	}
+	var login struct {
+		Providers struct {
+			Meta struct {
+				Mechanism   string
+				ObtainedVia string `json:"obtained_via"`
+			}
+		}
+	}
+	var dir string
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, t.CLI.Launch.ConfigDirEnv+"="); ok {
+			dir = value
+			break
+		}
+	}
+	if !filepath.IsAbs(dir) {
+		report.Detail = "cannot locate Muse worker config"
+		return report
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "auth.json"))
+	switch {
+	case err == nil:
+		if json.Unmarshal(data, &login) != nil {
+			report.Detail = "cannot decode Muse login record"
+			return report
+		}
+	case !os.IsNotExist(err):
+		report.Detail = "cannot read Muse login record"
+		return report
+	}
+	if login.Providers.Meta.Mechanism == "oauth" && login.Providers.Meta.ObtainedVia == "device_code" {
+		report.State, report.Detail = WorkerOK, "Muse browser sign-in recorded locally"
+	} else {
+		report.State, report.Detail = WorkerMissing, "no Muse browser sign-in recorded; run muse login"
+	}
+	return report
+}
+
 // ProbeWorker runs one tool's declared subscription check in the same
 // worker environment a delegation would see (scrubbed launcher env plus the
 // per-worker config dir and vault token), then classifies the outcome.
@@ -340,6 +387,9 @@ func ProbeWorker(ctx context.Context, t Tool, timeout time.Duration) WorkerRepor
 	if err != nil {
 		rep.State, rep.Detail = WorkerMissing, err.Error()
 		return rep
+	}
+	if t.Name == "muse" && t.CLI.Launch.Auth.CheckExec == "login" {
+		return museLoginReport(t, bin, prepared)
 	}
 	res := RunWorkerCheck(ctx, bin, argv, prepared, timeout)
 	rep.State = ClassifyWorker(t, res)
