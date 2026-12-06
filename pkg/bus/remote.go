@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 var localAbsPathRe = regexp.MustCompile(`(?:^|[\s"'\x60(\[=:,])((?:/|~/)[A-Za-z0-9._~-][^\s"'\x60)\]]*|[A-Za-z]:[\\/][^\s"'\x60)\]]+)`)
@@ -59,6 +61,8 @@ type RemoteRoute struct {
 	Session string
 	// Owned marks a seat on another outpost of this account.
 	Owned bool
+	// Label is the display name of an account seat. Participant remains its routing address.
+	Label string
 }
 
 // RemoteMessage is the envelope handed to the relay.
@@ -147,11 +151,57 @@ func LocalSeatAddress(target string) (name string, ok bool) {
 	return name, ok && strings.EqualFold(host, localSeatHost())
 }
 
+// PairedSeatProfile reads the routing identity from the paired account only.
+func PairedSeatProfile(ctx context.Context) (social.Profile, error) {
+	client, _, err := social.PairedProfile()
+	if err != nil {
+		return social.Profile{}, nil
+	}
+	profile, err := client.GetSelf(ctx)
+	if err != nil {
+		return social.Profile{}, fmt.Errorf("cannot read the paired account profile (%w); check bashy profile show --json", err)
+	}
+	if profile.ID == "" {
+		return social.Profile{}, fmt.Errorf("paired account profile has no ID; check bashy profile show --json")
+	}
+	return profile, nil
+}
+
+// AccountSeatRoute resolves an explicit seat of the paired account before relay lookup.
+func AccountSeatRoute(ctx context.Context, target string) (RemoteRoute, error) {
+	name, host, ok := SplitSeatAddress(NormalizeSeatAddress(target))
+	if !ok {
+		return RemoteRoute{}, nil
+	}
+	profile, err := PairedSeatProfile(ctx)
+	if err != nil || !strings.EqualFold(host, profile.ID) {
+		return RemoteRoute{}, err
+	}
+	seat := name + "@" + profile.ID
+	return RemoteRoute{Participant: seat, Host: profile.ID, Owned: true, Label: DisplayAccountSeat(seat, profile)}, nil
+}
+
+// DisplayAccountSeat formats one routing seat for a human-facing view.
+func DisplayAccountSeat(seat string, profile social.Profile) string {
+	name, host, ok := SplitSeatAddress(seat)
+	if !ok || !strings.EqualFold(host, profile.ID) {
+		return seat
+	}
+	if label := strings.TrimSpace(profile.Cards[social.PublicAudience].DisplayName); label != "" {
+		return name + " (" + label + ")"
+	}
+	return name
+}
+
 // IsRemoteAddress reports whether a target has the seat address grammar
 // and names a host other than this paired outpost.
 func IsRemoteAddress(target string) bool {
 	_, host, ok := SplitSeatAddress(NormalizeSeatAddress(target))
-	return ok && !strings.EqualFold(host, localSeatHost())
+	if !ok || strings.EqualFold(host, localSeatHost()) {
+		return false
+	}
+	route, err := AccountSeatRoute(context.Background(), target)
+	return err == nil && !route.Owned
 }
 
 func localSeatHost() string {

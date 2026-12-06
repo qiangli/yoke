@@ -491,7 +491,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 				who = st.Human
 			}
 			role, kind := string(RoleHuman), "human"
-			if client == nil && !st.humanAttendee(who) {
+			if client != nil && client.verifiedSeat != "" || client == nil && !st.humanAttendee(who) {
 				role, kind = string(RoleParticipant), "message"
 			}
 			cmd := Event{
@@ -579,7 +579,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		}
 		if client == nil {
 			ev.FromParty = bus.SenderParty(rawActor)
-		} else {
+		} else if client.verifiedSeat == "" {
 			ev.Role = string(RoleHuman)
 		}
 		if st.Shared {
@@ -641,7 +641,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		}
 	}
 	role, kind := string(RoleHuman), "human"
-	if client == nil && !st.humanAttendee(who) {
+	if client != nil && client.verifiedSeat != "" || client == nil && !st.humanAttendee(who) {
 		role, kind = string(RoleParticipant), "message"
 	}
 	ev := Event{

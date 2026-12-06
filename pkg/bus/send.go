@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,6 +81,7 @@ type SendResult struct {
 	// host the message reaches); Seq is this host's handle for the same post.
 	ID   string `json:"id,omitempty"`
 	Kind string `json:"kind"`
+	Room string `json:"room,omitempty"`
 
 	// Label is the addressee as the SENDER should see it — the name they typed,
 	// not the routing address. A confirmation reading
@@ -89,6 +91,9 @@ type SendResult struct {
 
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 }
+
+// SendOwnerRoom is installed by meet, which owns the shared room store.
+var SendOwnerRoom func(context.Context, string, RemoteRoute, string) (string, error)
 
 // Send appends one post to the board and then pushes it to whatever live
 // sessions it can reach.
@@ -146,6 +151,20 @@ func Send(req SendRequest) (SendResult, error) {
 	}
 
 	if target := strings.TrimSpace(req.To); target != "" {
+		route, err := AccountSeatRoute(context.Background(), target)
+		if err != nil {
+			return SendResult{}, err
+		}
+		if route.Owned {
+			if SendOwnerRoom == nil {
+				return SendResult{}, fmt.Errorf("owner room transport unavailable; run bashy chat send -- %s TEXT", shellQuoteRef(target))
+			}
+			room, err := SendOwnerRoom(context.Background(), req.From, route, body)
+			if err != nil {
+				return SendResult{}, err
+			}
+			return SendResult{Kind: "room", Room: room, Label: route.Label, Deliveries: []Delivery{{To: route.Label, State: StateAccepted}}}, nil
+		}
 		// Resolve ONCE, BEFORE validating the body or appending, so a typo'd
 		// addressee is reported as a typo'd addressee rather than as whatever
 		// the body was, and what is stored is the identity resolved here —

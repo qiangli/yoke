@@ -75,6 +75,7 @@ type SharedEvent struct {
 	contactSpeaker string       // display attribution for an incoming contact chat
 	contactNote    string       // reason for dropping an incoming contact seat claim
 	contact        *contactChat // local metadata from the circle membership check
+	ownerProfileID string       // from the local owner-store lookup, never the envelope
 	ownsStorage    bool         // source matches the paired account's dedicated store
 }
 

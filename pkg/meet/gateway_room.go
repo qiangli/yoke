@@ -1,18 +1,22 @@
 package meet
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // RoomOAuthClient describes the OAuth registration used to carry a room post.
 type RoomOAuthClient struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	verifiedSeat string
+	ID           string `json:"id"`
+	Name         string `json:"name"`
 }
 
 var errGatewayRoom = errors.New("meet room unavailable to this member")
@@ -20,11 +24,36 @@ var errGatewayRoom = errors.New("meet room unavailable to this member")
 // GatewayRoom serves the typed operations after the host has checked its Meet
 // app audience. Room visibility is limited to existing human attendees. A
 // gateway client never creates a seat or supplies its own acting identity.
-func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int) ([]byte, error) {
+func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int, verifiedSeat ...string) ([]byte, error) {
 	if member == "" || clientID == "" || after < 0 {
 		return nil, errGatewayRoom
 	}
+	author := member
+	var account string
+	if len(verifiedSeat) > 1 {
+		return nil, fmt.Errorf("%w: multiple gateway seats; reconnect the client and call hosts()", errGatewayRoom)
+	}
+	if len(verifiedSeat) == 1 && verifiedSeat[0] != "" {
+		var ok bool
+		_, account, ok = bus.SplitSeatAddress(verifiedSeat[0])
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid gateway seat; reconnect the client and call hosts()", errGatewayRoom)
+		}
+		author = verifiedSeat[0]
+	}
+	// The caller can identify its verified seat even when the display card is unavailable.
+	profileForView := func() (social.Profile, error) {
+		profile, err := bus.PairedSeatProfile(context.Background())
+		if account != "" && (err != nil || profile.ID == "") {
+			return social.Profile{ID: account}, nil
+		}
+		return profile, err
+	}
 	if verb == "room_list" {
+		profile, err := profileForView()
+		if err != nil {
+			return nil, err
+		}
 		rooms, err := Rooms()
 		if err != nil {
 			return nil, errGatewayRoom
@@ -33,6 +62,16 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 		for _, room := range rooms {
 			st, err := loadState(room.ID)
 			if err == nil && st.Status == "open" && st.DMRole == "" && roomHumanMember(st, member) != "" {
+				for i, seat := range room.Members {
+					room.Members[i] = bus.DisplayAccountSeat(seat, profile)
+				}
+				if isOutpostChat(st) {
+					names := sharedRoster(st, storageHost())
+					for i, seat := range names {
+						names[i] = bus.DisplayAccountSeat(seat, profile)
+					}
+					room.Topic = "Chat: " + strings.Join(names, ", ")
+				}
 				visible = append(visible, room)
 			}
 		}
@@ -55,11 +94,16 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 	// OAuth attribution observed here is what later offers this client to
 	// its own person in the Shape button's picker.
 	shapeSeen(ShapeParty{Member: memberSeat, Client: clientName, ClientID: clientID})
-	switch verb {
-	case "room_brief":
+	if verb == "room_brief" {
 		return gatewayRoomBrief(st, member, clientName, clientID)
+	}
+	profile, err := profileForView()
+	if err != nil {
+		return nil, err
+	}
+	switch verb {
 	case "room_read":
-		return gatewayRoomPage(st.ID, member, memberSeat, after)
+		return gatewayRoomPage(st.ID, member, memberSeat, author, after, profile)
 	case "room_post":
 		if err := bus.ValidateCoordinationBody(text); err != nil {
 			return nil, err
@@ -72,16 +116,19 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 			text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), to))
 		}
 		client := &RoomOAuthClient{ID: clientID, Name: clientName}
+		if author != member {
+			client.verifiedSeat = author
+		}
 		var ev Event
 		if to == "" {
 			ev, err = postRoomRelay(st.ID, member, text, RoomRelayOrigin{Source: RoomRelayVendor}, client)
 		} else {
-			ev, err = postAs(st, member, to, text, client)
+			ev, err = postAs(st, author, to, text, client)
 		}
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(ev)
+		return json.Marshal(displayRoomEvent(ev, profile))
 	default:
 		return nil, errGatewayRoom
 	}
@@ -102,7 +149,17 @@ func roomHumanMember(st *State, member string) string {
 	return ""
 }
 
-func gatewayRoomPage(id, member, seat string, after int) ([]byte, error) {
+func displayRoomEvent(ev Event, profile social.Profile) Event {
+	ev.Speaker = bus.DisplayAccountSeat(ev.Speaker, profile)
+	ev.To = bus.DisplayAccountSeat(ev.To, profile)
+	ev.FromSeat = bus.DisplayAccountSeat(ev.FromSeat, profile)
+	for i, seat := range ev.AlsoTo {
+		ev.AlsoTo[i] = bus.DisplayAccountSeat(seat, profile)
+	}
+	return ev
+}
+
+func gatewayRoomPage(id, member, seat, author string, after int, profile social.Profile) ([]byte, error) {
 	events, err := readRoomTranscript(id)
 	if err != nil {
 		return nil, errGatewayRoom
@@ -114,7 +171,7 @@ func gatewayRoomPage(id, member, seat string, after int) ([]byte, error) {
 	}{Events: make([]UnreadRecord, 0), Next: min(after, len(events))}
 	for page.Next < len(events) {
 		event := events[page.Next]
-		if addressedEvent(event) && !authoredBy(event, member) && !directedEvent(event, member) && !directedEvent(event, seat) {
+		if addressedEvent(event) && !authoredBy(event, author) && !directedEvent(event, author) && !authoredBy(event, member) && !directedEvent(event, member) && !directedEvent(event, seat) {
 			page.Next++
 			continue
 		}
@@ -123,7 +180,7 @@ func gatewayRoomPage(id, member, seat string, after int) ([]byte, error) {
 			break
 		}
 		page.Next++
-		page.Events = append(page.Events, UnreadRecord{Seq: int64(page.Next), Event: event})
+		page.Events = append(page.Events, UnreadRecord{Seq: int64(page.Next), Event: displayRoomEvent(event, profile)})
 	}
 	return json.Marshal(page)
 }

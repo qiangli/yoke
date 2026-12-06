@@ -13,6 +13,8 @@ import (
 	"github.com/qiangli/yoke/pkg/social"
 )
 
+func init() { bus.SendOwnerRoom = SendOutpostChat }
+
 const outpostChatPrefix = "outpost-chat-"
 
 // SendOutpostChat publishes a message in the shared room for this pair.
@@ -22,15 +24,16 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 	if err := bus.ValidateCoordinationBody(text); err != nil || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("chat: [invalid-message] send 1 to %d bytes of non-blank UTF-8 with bashy chat send NAME TEXT", bus.MaxCoordinationBodyBytes)
 	}
-	host, store, err := social.OwnerCircleStorage(ctx)
+	host, store, profileID, err := social.OwnerCircleStorageProfile(ctx)
 	if err != nil {
 		return "", err
 	}
 	from := QualifySharedSeat(speaker, host)
-	if _, fromHost, ok := bus.SplitSeatAddress(from); !ok || host == "" || !strings.EqualFold(host, fromHost) {
+	_, fromHost, qualified := bus.SplitSeatAddress(from)
+	if !qualified || !(strings.EqualFold(fromHost, host) || strings.EqualFold(fromHost, profileID)) {
 		return "", fmt.Errorf("chat: local speaker %q has no paired seat; check bashy whoami and outpost peers status", speaker)
 	}
-	if _, peerHost, ok := bus.SplitSeatAddress(route.Participant); !route.Owned || !ok || strings.EqualFold(host, peerHost) {
+	if _, peerHost, ok := bus.SplitSeatAddress(route.Participant); !route.Owned || !ok || strings.EqualFold(from, route.Participant) || strings.EqualFold(host, peerHost) && strings.EqualFold(host, fromHost) {
 		return "", fmt.Errorf("chat: %q is not a seat on another owned outpost; check outpost peers status", route.Participant)
 	}
 	roster := []string{from, route.Participant}
@@ -50,7 +53,7 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 	msg := SharedEvent{
 		ID: bus.NewPostID(), RoomID: id, Topic: "Chat: " + strings.Join(roster, ", "),
 		Roster: roster, From: from, Kind: "message", Body: bus.RedactCrossHostBody(text), At: nowFn(),
-		storage: store, ownsStorage: true,
+		storage: store, ownsStorage: true, ownerProfileID: profileID,
 	}
 	if party := bus.SenderParty(speaker); party != nil {
 		msg.FromParty = &bus.Party{UUID: party.UUID, Label: party.Label}
@@ -195,9 +198,10 @@ func validateOutpostChatRoster(ev SharedEvent, myHost string) error {
 			ev.RoomID, social.VerifyOwnerStorage, quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 	}
 	_, senderHost, _ := bus.SplitSeatAddress(ev.From)
+	isAccountPair := strings.EqualFold(senderHost, ev.ownerProfileID) && ev.ownerProfileID != ""
 	for _, seat := range ev.Roster {
 		_, host, _ := bus.SplitSeatAddress(seat)
-		if !strings.EqualFold(seat, ev.From) && !strings.EqualFold(host, senderHost) {
+		if !strings.EqualFold(seat, ev.From) && (!strings.EqualFold(host, senderHost) || isAccountPair) {
 			peer := ev
 			peer.From = seat
 			return admitOwnedStoreSender(peer, myHost)

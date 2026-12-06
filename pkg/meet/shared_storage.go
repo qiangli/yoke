@@ -245,6 +245,9 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			ev.storage = store
 			ev.Session = ""
 			ev.ownsStorage = ownerAddress == store
+			if ev.ownsStorage {
+				ev.ownerProfileID = profile.ID
+			}
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
 				if profileErr != nil {
 					return profileErr
@@ -298,7 +301,7 @@ func admitOwnedStoreSender(ev SharedEvent, myHost string) error {
 		strings.HasPrefix(ev.RoomID, visitorRoomPrefix) || !ev.ownsStorage {
 		return storeSenderUnseated(ev)
 	}
-	if strings.EqualFold(host, myHost) {
+	if strings.EqualFold(host, myHost) || strings.EqualFold(host, ev.ownerProfileID) {
 		return nil
 	}
 	owned, err := fleet.OwnedOutpost(host)

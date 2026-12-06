@@ -46,7 +46,10 @@ type messageDetail struct {
 // ResolveRemoteParticipant answers bus.RemoteResolve using the paired
 // account's owned outposts and the checkout's session roster.
 func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus.RemoteRoute, error) {
-	target = strings.TrimSpace(target)
+	target = bus.NormalizeSeatAddress(target)
+	if route, err := bus.AccountSeatRoute(ctx, target); err != nil || route.Owned {
+		return route, err
+	}
 	if _, local := bus.LocalSeatAddress(target); local || target == "" {
 		return bus.RemoteRoute{}, bus.ErrRemoteUnknown
 	}
@@ -63,7 +66,7 @@ func ResolveRemoteParticipant(ctx context.Context, repoRoot, target string) (bus
 		}
 	}
 	var peersErr error
-	if bus.IsRemoteAddress(name + "@" + host) {
+	if _, local := bus.LocalSeatAddress(name + "@" + host); !local {
 		var canonical string
 		canonical, peersErr = fleet.OwnedOutpost(host)
 		if canonical != "" {

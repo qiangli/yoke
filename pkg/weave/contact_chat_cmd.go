@@ -23,7 +23,7 @@ func NewOutpostChatCmd() *cobra.Command {
 		}
 		localSend := sub.RunE
 		sub.RunE = func(cmd *cobra.Command, args []string) error {
-			rec, err := bus.ResolveRecipient(args[0])
+			rec, account, err := chatRecipient(cmd.Context(), args[0])
 			if err == nil && rec.Contact != nil {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 				defer cancel()
@@ -34,8 +34,12 @@ func NewOutpostChatCmd() *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · sent · %s\n", rec.Label, id)
 				return err
 			}
-			if bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]) {
-				route, remoteErr := bus.ResolveRemote(args[0])
+			if account.Owned || bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]) {
+				route := account
+				var remoteErr error
+				if !route.Owned {
+					route, remoteErr = bus.ResolveRemote(args[0])
+				}
 				if remoteErr == nil && route.Owned {
 					ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 					defer cancel()
@@ -47,7 +51,11 @@ func NewOutpostChatCmd() *cobra.Command {
 					if err != nil {
 						return err
 					}
-					_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · sent · %s\n", route.Participant, id)
+					label := route.Participant
+					if route.Label != "" {
+						label = route.Label
+					}
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s · sent · %s\n", label, id)
 					return err
 				}
 				if err != nil && remoteErr != nil && strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(args[0]), "@")) != "" {
@@ -66,13 +74,18 @@ func NewOutpostChatCmd() *cobra.Command {
 			RunE: func(cmd *cobra.Command, args []string) error {
 				var peer, outpost string
 				var local *bus.Recipient
+				var accountRoom bool
 				if len(args) != 0 {
-					rec, err := bus.ResolveRecipient(args[0])
+					rec, account, err := chatRecipient(cmd.Context(), args[0])
 					switch {
 					case err == nil && rec.Contact != nil:
 						peer = rec.Contact.ID
-					case bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]):
-						route, remoteErr := bus.ResolveRemote(args[0])
+					case account.Owned || bus.LegacyName(err) || err == nil && bus.IsRemoteAddress(args[0]):
+						route := account
+						var remoteErr error
+						if !route.Owned {
+							route, remoteErr = bus.ResolveRemote(args[0])
+						}
 						if remoteErr != nil {
 							return errors.Join(err, remoteErr)
 						}
@@ -80,6 +93,7 @@ func NewOutpostChatCmd() *cobra.Command {
 							return fmt.Errorf("chat: %q is a relay seat; read relay messages with bashy inbox", args[0])
 						}
 						outpost = route.Participant
+						accountRoom = account.Owned
 					case err == nil:
 						// A local seat: its mail is the local board thread
 						// between the reader and this seat (see renderLocalChat).
@@ -101,7 +115,14 @@ func NewOutpostChatCmd() *cobra.Command {
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 				defer cancel()
-				report, intakeErr := DeliverRemoteMail(ctx, cwd, reader)
+				var report DeliveryReport
+				var intakeErr error
+				if accountRoom {
+					intake, err := meet.DeliverSharedStorage(ctx)
+					report.Held, intakeErr = intake.Held, err
+				} else {
+					report, intakeErr = DeliverRemoteMail(ctx, cwd, reader)
+				}
 				for _, held := range report.Held {
 					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), held); err != nil {
 						return errors.Join(intakeErr, err)
@@ -129,6 +150,15 @@ func NewOutpostChatCmd() *cobra.Command {
 	return cmd
 }
 
+func chatRecipient(ctx context.Context, target string) (bus.Recipient, bus.RemoteRoute, error) {
+	route, err := bus.AccountSeatRoute(ctx, target)
+	if route.Owned || err != nil {
+		return bus.Recipient{}, route, err
+	}
+	rec, err := bus.ResolveRecipient(target)
+	return rec, route, err
+}
+
 func renderChats(cmd *cobra.Command, peer, outpost string, read bool) error {
 	var rooms []meet.ContactChatRoom
 	if outpost == "" {
@@ -145,13 +175,24 @@ func renderChats(cmd *cobra.Command, peer, outpost string, read bool) error {
 		}
 		rooms = append(rooms, outpostRooms...)
 	}
+	if len(rooms) == 0 {
+		return nil
+	}
+	profile, err := bus.PairedSeatProfile(cmd.Context())
+	if err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 	for _, room := range rooms {
-		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", room.ID, room.Contact, room.Circle); err != nil {
+		names := strings.Split(room.Contact, ", ")
+		for i, seat := range names {
+			names[i] = bus.DisplayAccountSeat(seat, profile)
+		}
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", room.ID, strings.Join(names, ", "), room.Circle); err != nil {
 			return err
 		}
 		for _, event := range room.Events {
-			if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", event.TS.Format(time.RFC3339), event.Speaker, event.Text); err != nil {
+			if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", event.TS.Format(time.RFC3339), bus.DisplayAccountSeat(event.Speaker, profile), event.Text); err != nil {
 				return err
 			}
 		}
@@ -263,12 +304,16 @@ func renderLocalChat(cmd *cobra.Command, reader string, rec bus.Recipient, typed
 		peer.add(name)
 	}
 
+	profile, err := bus.PairedSeatProfile(cmd.Context())
+	if err != nil {
+		return err
+	}
 	out := cmd.OutOrStdout()
 	label := rec.Label
 	if label == "" {
 		label = typed
 	}
-	if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", "local", label, "local"); err != nil {
+	if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", "local", bus.DisplayAccountSeat(label, profile), "local"); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -288,7 +333,7 @@ func renderLocalChat(cmd *cobra.Command, reader string, rec bus.Recipient, typed
 			continue
 		}
 		seen[key] = true
-		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", p.At, p.From, p.Body); err != nil {
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", p.At, bus.DisplayAccountSeat(p.From, profile), p.Body); err != nil {
 			return err
 		}
 	}
