@@ -60,6 +60,7 @@ type SharedEvent struct {
 	Topic      string    `json:"topic"`
 	Session    string    `json:"session,omitempty"`
 	ChatCircle string    `json:"chat_circle,omitempty"`
+	Circle     string    `json:"circle,omitempty"`    // circle name for the hub delivery buffer
 	FromSeat   string    `json:"from_seat,omitempty"` // originating seat for profile-addressed chat
 	VisitorApp string    `json:"visitor_app,omitempty"`
 	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
@@ -279,7 +280,7 @@ func hasSharedMessage(events []Event, id string) bool {
 func createMirror(ev SharedEvent, myHost string) (*State, error) {
 	cwd, _ := os.Getwd()
 	st := &State{
-		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic,
+		ID: ev.RoomID, Room: assignRoom(), Topic: ev.Topic, Circle: ev.Circle,
 		Board: true, Shared: true, Session: ev.Session, Storage: ev.storage, ContactChat: ev.contact,
 		Status: "open", Cwd: cwd, Out: OutStore, TurnTimeout: "20m", Created: nowFn(),
 	}

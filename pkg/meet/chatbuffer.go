@@ -1,0 +1,223 @@
+package meet
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chatbuffer"
+)
+
+// bufferClientFn supplies the hub delivery-buffer client. Tests replace it.
+// A nil client means no hub credential is configured: sends keep the direct
+// store path (the Git history path is unchanged either way).
+var bufferClientFn = func(ctx context.Context) (*chatbuffer.Client, error) {
+	return chatbuffer.FromAccount()
+}
+
+func bufferCircleOf(msg SharedEvent) string {
+	if msg.Circle != "" {
+		return msg.Circle
+	}
+	if msg.ChatCircle != "" {
+		if _, circle, ok := strings.Cut(msg.ChatCircle, "/"); ok && circle != "" {
+			return circle
+		}
+		return msg.ChatCircle
+	}
+	if msg.ownsStorage {
+		return "owner"
+	}
+	return ""
+}
+
+func bufferRecipients(msg SharedEvent) []string {
+	if strings.TrimSpace(msg.To) != "" {
+		return []string{msg.To}
+	}
+	var out []string
+	for _, seat := range msg.Roster {
+		if seat != "" && !strings.EqualFold(seat, msg.From) {
+			out = append(out, seat)
+		}
+	}
+	return out
+}
+
+// postToBuffer posts one shared post to the hub buffer. It reports whether
+// the buffer was attempted at all (a configured client and a known circle).
+func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
+	circle := bufferCircleOf(msg)
+	if circle == "" {
+		return false, nil
+	}
+	client, err := bufferClientFn(ctx)
+	if err != nil {
+		return true, fmt.Errorf("chat-buffer: could not build the hub client (%w); fix: check the hub with bashy profile show --json, then retry with bashy inbox", err)
+	}
+	if client == nil {
+		return false, nil
+	}
+	_, err = client.Post(ctx, circle, chatbuffer.Post{
+		Room: msg.RoomID, ID: msg.ID, From: msg.From, To: bufferRecipients(msg), Body: msg.Body,
+	})
+	if err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func bufferCursorPath(circle, seat string) (string, error) {
+	base, err := baseDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(circle + "\x00" + seat))
+	return filepath.Join(base, "buffer-cursors", fmt.Sprintf("%x", sum[:8])), nil
+}
+
+func loadBufferCursor(circle, seat string) (string, error) {
+	p, err := bufferCursorPath(circle, seat)
+	if err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(p)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("meet-buffer-cursor: could not read the buffer cursor (%w); fix: retry intake with bashy inbox", err)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func saveBufferCursor(circle, seat, cursor string) error {
+	p, err := bufferCursorPath(circle, seat)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return fmt.Errorf("meet-buffer-cursor: could not create the buffer cursor directory (%w); fix: retry intake with bashy inbox", err)
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(cursor+"\n"), 0o600); err != nil {
+		return fmt.Errorf("meet-buffer-cursor: could not write the buffer cursor (%w); fix: retry intake with bashy inbox", err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("meet-buffer-cursor: could not save the buffer cursor (%w); fix: retry intake with bashy inbox", err)
+	}
+	return nil
+}
+
+// DeliverFromBuffer waits once on the hub buffer for seat in circle (long
+// poll with the persisted cursor, never a timer), files each post into its
+// room transcript once (dedupe by post id in DeliverShared), acks it, and
+// persists the returned cursor so a restart resumes where this pass ended.
+func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
+	client, err := bufferClientFn(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("chat-buffer: could not build the hub client (%w); fix: check the hub with bashy profile show --json, then retry with bashy inbox", err)
+	}
+	if client == nil {
+		return 0, nil
+	}
+	cursor, err := loadBufferCursor(circle, seat)
+	if err != nil {
+		return 0, err
+	}
+	res, err := client.Wait(ctx, circle, seat, cursor, 25)
+	if err != nil {
+		return 0, err
+	}
+	host := storageHost()
+	delivered := 0
+	for _, p := range res.Posts {
+		ev := SharedEvent{
+			ID: p.ID, RoomID: p.Room, Circle: circle,
+			Roster: append([]string{p.From}, p.To...),
+			From:   p.From, Body: p.Body, At: p.At, Kind: "message",
+		}
+		if len(p.To) == 1 {
+			ev.To = p.To[0]
+		}
+		if st, serr := loadState(p.Room); serr == nil && st != nil && st.ContactChat != nil {
+			ev.contact = st.ContactChat
+			ev.ChatCircle = st.ContactChat.Circle
+			ev.storage = st.Storage
+			ev.Roster = st.ContactChat.roster()
+			// Contact roster seats are profile ids; the wire From/To stay
+			// as the hub delivered them for dedupe and display.
+		}
+		filed, err := DeliverShared(ev, host)
+		if err != nil {
+			return delivered, fmt.Errorf("meet-buffer-intake: post %s in room %s could not be filed (%w); fix: retry intake with bashy inbox", p.ID, p.Room, err)
+		}
+		if filed {
+			delivered++
+		}
+		if err := client.Ack(ctx, circle, p.ID, seat); err != nil {
+			return delivered, fmt.Errorf("meet-buffer-intake: post %s was filed but not acknowledged (%w); fix: retry intake with bashy inbox", p.ID, err)
+		}
+	}
+	if res.Cursor != "" && res.Cursor != cursor {
+		if err := saveBufferCursor(circle, seat, res.Cursor); err != nil {
+			return delivered, err
+		}
+	}
+	return delivered, nil
+}
+
+// deliverBufferForLocalSeats runs one buffer wait per (circle, local seat)
+// pair found on the local shared rooms.
+func deliverBufferForLocalSeats(ctx context.Context, rooms []*State) (int, []error) {
+	host := storageHost()
+	type pair struct{ circle, seat string }
+	seen := map[pair]bool{}
+	var pairs []pair
+	for _, st := range rooms {
+		if st == nil || !st.Shared {
+			continue
+		}
+		circle := st.Circle
+		if circle == "" && st.ContactChat != nil {
+			_, c, _ := strings.Cut(st.ContactChat.Circle, "/")
+			circle = c
+		}
+		if circle == "" {
+			circle = st.OwnedStorageCircle
+		}
+		if circle == "" {
+			continue
+		}
+		for _, seat := range sharedRoster(st, host) {
+			local := seat
+			if _, h, ok := bus.SplitSeatAddress(seat); ok {
+				if !strings.EqualFold(h, host) {
+					continue
+				}
+			} else {
+				local = QualifySharedSeat(seat, host)
+			}
+			p := pair{circle, local}
+			if !seen[p] {
+				seen[p] = true
+				pairs = append(pairs, p)
+			}
+		}
+	}
+	delivered := 0
+	var failures []error
+	for _, p := range pairs {
+		n, err := DeliverFromBuffer(ctx, p.circle, p.seat)
+		delivered += n
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return delivered, failures
+}

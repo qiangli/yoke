@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chatbuffer"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/feed"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -38,6 +39,10 @@ func (sf *sessionFlags) configureShared(ctx context.Context, st *State) error {
 			return err
 		}
 		st.Shared, st.Storage = true, address
+		st.Circle = sf.circle
+		if _, name, ok := strings.Cut(sf.circle, "/"); ok {
+			st.Circle = name
+		}
 		if !strings.Contains(sf.circle, "/") {
 			st.OwnedStorageCircle = sf.circle
 		}
@@ -113,6 +118,10 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 		From: QualifySharedSeat(ev.Speaker, host), To: to,
 		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS, ownsStorage: ownerStore,
 	}
+	msg.Circle = st.Circle
+	if msg.Circle == "" {
+		msg.Circle = st.OwnedStorageCircle
+	}
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
 		msg.FromSeat = ev.FromSeat
@@ -124,6 +133,25 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 }
 
 func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error {
+	// Circle rooms post through the hub delivery buffer first. Only a
+	// hub-unreachable failure may fall back, and only for the owner's own
+	// outposts (direct store write); a member's outpost fails loudly.
+	if attempted, err := postToBuffer(ctx, msg); attempted {
+		if err == nil {
+			return nil
+		}
+		if !chatbuffer.IsUnreachable(err) {
+			return fmt.Errorf("meet: post %s saved locally in %s: %w", msg.ID, msg.RoomID, err)
+		}
+		if !msg.ownsStorage {
+			return fmt.Errorf("meet: post %s saved locally in %s: %w", msg.ID, msg.RoomID, err)
+		}
+		// Owner fallback: fall through to the direct store write below.
+	}
+	return putDirectStore(ctx, store, msg)
+}
+
+func putDirectStore(ctx context.Context, store string, msg SharedEvent) error {
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return fmt.Errorf("meet-storage-envelope: could not encode post %s: %w; inspect the room with bashy meet show %s", msg.ID, err, msg.RoomID)
@@ -207,6 +235,16 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		}
 	}
 	if len(stores) == 0 {
+		delivered, berrs := deliverBufferForLocalSeats(ctx, rooms)
+		intake.Delivered += delivered
+		for _, e := range berrs {
+			if chatbuffer.IsUnreachable(e) {
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
+			} else {
+				failures = append(failures, e)
+			}
+		}
+		slices.Sort(intake.Held)
 		return intake, errors.Join(failures...)
 	}
 	host := storageHost()
@@ -286,6 +324,20 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			failures = append(failures, fmt.Errorf("meet: intake from %q: %w; check the store with %s",
 				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
+	}
+	// Buffer intake: one long-poll wait per local seat (never a timer),
+	// file + ack, cursor persisted across restarts. The Git store read
+	// path above is unchanged and still serves history.
+	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms); delivered > 0 || len(berrs) > 0 {
+		intake.Delivered += delivered
+		for _, e := range berrs {
+			if chatbuffer.IsUnreachable(e) {
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-buffer-intake: %v", e))
+			} else {
+				failures = append(failures, e)
+			}
+		}
+		slices.Sort(intake.Held)
 	}
 	slices.Sort(intake.Held)
 	return intake, errors.Join(failures...)
