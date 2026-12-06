@@ -131,17 +131,34 @@ func SplitSeatAddress(target string) (name, host string, ok bool) {
 	return name, host, true
 }
 
+// NormalizeSeatAddress accepts the optional mention prefix on user-supplied seats.
+func NormalizeSeatAddress(target string) string {
+	target = strings.TrimSpace(target)
+	candidate := strings.TrimPrefix(target, "@")
+	if _, _, ok := SplitSeatAddress(candidate); ok {
+		return candidate
+	}
+	return target
+}
+
 // LocalSeatAddress recognizes a qualified seat on this paired outpost.
 func LocalSeatAddress(target string) (name string, ok bool) {
-	name, host, ok := SplitSeatAddress(target)
-	return name, ok && strings.EqualFold(host, principal.DefaultEnv().PairedName)
+	name, host, ok := SplitSeatAddress(NormalizeSeatAddress(target))
+	return name, ok && strings.EqualFold(host, localSeatHost())
 }
 
 // IsRemoteAddress reports whether a target has the seat address grammar
 // and names a host other than this paired outpost.
 func IsRemoteAddress(target string) bool {
-	_, host, ok := SplitSeatAddress(target)
-	return ok && !strings.EqualFold(host, principal.DefaultEnv().PairedName)
+	_, host, ok := SplitSeatAddress(NormalizeSeatAddress(target))
+	return ok && !strings.EqualFold(host, localSeatHost())
+}
+
+func localSeatHost() string {
+	if host, _, _ := fleet.PairedOutpost(); host != "" {
+		return host
+	}
+	return principal.DefaultEnv().PairedName
 }
 
 // ResolveRemote asks the installed remote resolver after local resolution.

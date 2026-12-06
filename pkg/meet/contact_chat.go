@@ -49,6 +49,10 @@ func loadChatMembership(ctx context.Context) (chatMembership, error) {
 	if err != nil {
 		return chatMembership{}, fmt.Errorf("chat: [hub-storage-unreachable] could not read the paired profile: %w; check it with bashy profile show --json", err)
 	}
+	return chatMembershipForProfile(self)
+}
+
+func chatMembershipForProfile(self social.Profile) (chatMembership, error) {
 	if !book.ValidProfileID(self.ID) {
 		return chatMembership{}, fmt.Errorf("chat: [hub-storage-unreachable] paired profile has no valid ID; check it with bashy profile show --json")
 	}
@@ -327,6 +331,14 @@ func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
 	}
 	local, peer := m.localSeat(c), c.Peer+"@contact"
 	if ev.From == c.Self {
+		ev.contactSpeaker = c.Self + "@contact"
+		if ev.FromSeat != "" {
+			if _, _, ok := bus.SplitSeatAddress(ev.FromSeat); !ok || strings.TrimSpace(ev.FromSeat) != ev.FromSeat {
+				return false, fmt.Errorf("chat: post %s has an invalid originating outpost; inspect it with %s --file %s",
+					ev.ID, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+			}
+			ev.contactSpeaker = ev.FromSeat
+		}
 		ev.From = local
 	} else {
 		ev.From = peer

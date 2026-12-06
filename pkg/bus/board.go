@@ -1002,6 +1002,17 @@ func unattributedSessionGuidance() string {
 // pass. No attribution is better than a guessed one — the whole point of a
 // receipt is that it names somebody.
 func BoardIdentity(as string) (string, error) {
+	return boardIdentity(as, unattributedSessionGuidance)
+}
+
+// ChatIdentity resolves the board identity with guidance for the chat CLI.
+func ChatIdentity() (string, error) {
+	return boardIdentity("", func() string {
+		return "Register with bashy agent add NAME --tool T --model M, then open its session with bashy instance open NAME and check bashy whoami before retrying bashy chat."
+	})
+}
+
+func boardIdentity(as string, guidance func() string) (string, error) {
 	// A native agent session with no identity of its own is given its ad hoc
 	// instance first, so the checks below find it stamped like any other.
 	adoptAdHocIdentity(as)
@@ -1062,7 +1073,7 @@ func BoardIdentity(as string) (string, error) {
 		if tool, ok := DetectHarness(); ok {
 			return "", fmt.Errorf("%w: running under %s, with no agent identity to sign with\n%s\n"+
 				"  refusing rather than signing as the login user: the board's one guarantee is that a post names who sent it",
-				ErrUnattributed, tool, unattributedSessionGuidance())
+				ErrUnattributed, tool, guidance())
 		}
 	}
 	if n := loginName(); n != "" {

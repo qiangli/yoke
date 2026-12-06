@@ -383,18 +383,26 @@ func TestPrivateProfileVisitorQuestionInAnotherOwnersCircle(t *testing.T) {
 }
 
 func TestSharedStorageIntakeOutageWithoutMirror(t *testing.T) {
+	t.Chdir(t.TempDir())
 	store := storageFixture(t)
 	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers}
 	var profileErr error
 	configureCircleIntake(t, store, profile, &profileErr)
 	putCircleIntakePost(t, store, storageRoomID, "contact's circle post")
 
-	// No local mirror names the owner store, so intake behaves exactly as
-	// when no owner store exists: the post delivers with no error and
-	// nothing is held.
 	profileErr = errors.New("fixture profile read failed")
-	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil || len(intake.Held) != 0 {
+	if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil ||
+		len(intake.Held) != 1 || !strings.Contains(intake.Held[0], "fixture profile read failed") {
 		t.Fatalf("intake during profile outage without a mirror = %+v, %v", intake, err)
+	}
+	cmd := NewOutpostChatCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"read"})
+	if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), "fixture profile read failed") ||
+		!strings.Contains(out.String(), "bashy profile show --json") {
+		t.Fatalf("chat read during profile outage = %q, %v", out.String(), err)
 	}
 	assertCircleIntakePost(t, storageRoomID, "contact's circle post")
 }
@@ -650,5 +658,106 @@ func TestSharedStoragePostProcess(t *testing.T) {
 	storageHostFixture(t, home, host, author)
 	if _, err := meet.PostAs(storageRoomID, author, "", "post from "+author); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestOwnerMeetPostRechecksProfile(t *testing.T) {
+	store, replacement := storageFixture(t), storageFixture(t)
+	cards := map[string]social.Card{"owner": {Links: []string{store + "#bashy-circle-storage=owner"}}}
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate, Cards: cards}
+	var profileErr error
+	configureCircleIntake(t, store, profile, &profileErr)
+	room, err := meet.Create(meet.CreateOptions{Topic: "Owner board", Circle: "owner", Board: true, Human: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := meet.PostAs(room.ID, "bob", "all", "before rotation"); err != nil {
+		t.Fatal(err)
+	}
+	chatID, err := meet.SendOutpostChat(t.Context(), "bob", bus.RemoteRoute{Owned: true, Participant: "alice@host-a"}, "outpost chat before rotation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := storageGit(t, "-C", store, "rev-parse", "HEAD")
+	for _, tc := range []struct {
+		name, address, repair string
+		profileFailure        error
+	}{
+		{name: "rotation", address: replacement, repair: "bashy profile storage verify owner"},
+		{name: "removal", repair: "bashy fix-hub-storage"},
+		{name: "outage", repair: "fixture profile read failed", profileFailure: errors.New("fixture profile read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.address != "" {
+				cards["owner"] = social.Card{Links: []string{tc.address + "#bashy-circle-storage=owner"}}
+			} else {
+				delete(cards, "owner")
+			}
+			profileErr = tc.profileFailure
+			for _, id := range []string{room.ID, chatID} {
+				if _, err := meet.PostAs(id, "bob", "all", "after "+tc.name); err == nil || !strings.Contains(err.Error(), tc.repair) {
+					t.Errorf("post in %s = %v", id, err)
+				}
+			}
+		})
+	}
+	if got := storageGit(t, "-C", store, "rev-parse", "HEAD"); got != head {
+		t.Errorf("old store advanced from %s to %s", head, got)
+	}
+}
+
+func TestIntakeOutpostChatReportsProfileReadFailure(t *testing.T) {
+	store := storageFixture(t)
+	var profileErr error
+	configureCircleIntake(t, store, social.Profile{ID: "p-owner"}, &profileErr)
+	// A configured store can contain an outpost chat whose ownership cannot
+	// be established while the profile is unavailable.
+	putCircleIntakePost(t, store, "outpost-chat-fixture", "pending ownership check")
+	profileErr = errors.New("fixture profile read failed")
+	intake, err := meet.DeliverSharedStorage(t.Context())
+	if intake.Delivered != 0 || err == nil || !strings.Contains(err.Error(), profileErr.Error()) ||
+		strings.Contains(err.Error(), "sender-not-seated") {
+		t.Fatalf("outpost chat intake = %+v, %v", intake, err)
+	}
+}
+
+func TestIntakeDoesNotPollContactsOwnerStorageLink(t *testing.T) {
+	store := storageFixture(t)
+	configureCircleIntake(t, store, social.Profile{ID: "p-owner"}, nil)
+	cache, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Update(func(b *book.Book) error {
+		b.Cards["p-contact"] = social.View{ID: "p-contact", Card: social.Card{
+			Links: []string{store + "#bashy-circle-storage=owner"},
+		}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	putCircleIntakePost(t, store, storageRoomID, "reserved card fixture")
+	if addresses := contacts.CircleStorageAddresses(); len(addresses) != 0 {
+		t.Errorf("intake addresses = %v", addresses)
+	}
+	if intake, err := meet.DeliverSharedStorage(t.Context()); err != nil || intake.Delivered != 0 {
+		t.Fatalf("contact owner-store intake = %+v, %v", intake, err)
+	}
+}
+
+func TestHalfPairedHostCannotUseOwnerStoreFromEnvironmentAccount(t *testing.T) {
+	store := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Cards: map[string]social.Card{
+		"owner": {Links: []string{store + "#bashy-circle-storage=owner"}},
+	}}
+	configureCircleIntake(t, store, profile, nil)
+	pairing := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "outpost", "agent.json")
+	if err := os.WriteFile(pairing, []byte(`{"cloudbox":{"host":"host-b"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_CLOUDBOX_URL", "https://circle-intake.test")
+	t.Setenv("BASHY_FLEET_TOKEN", "fixture-fallback")
+	if _, err := contacts.CircleStorage(t.Context(), "owner"); err == nil || !strings.Contains(err.Error(), "outpost peers status") {
+		t.Errorf("owner store on half-paired host = %v", err)
 	}
 }

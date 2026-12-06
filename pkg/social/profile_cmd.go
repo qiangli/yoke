@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -152,6 +153,15 @@ func NewProfileCmd() *cobra.Command {
 			card := p.Cards[audience]
 			if err := edit(&card); err != nil {
 				return err
+			}
+			if links := taggedStorageLinks(card); len(links) != 0 && !slices.Equal(links, taggedStorageLinks(p.Cards[audience])) {
+				circle, address, err := CircleStorageLink(card)
+				if err != nil || circle != audience || circle == OutpostStorageCircle || p.Visibility == VisibilityPrivate {
+					return fmt.Errorf("[%s] the card cannot install this storage link; use %s", StorageUnreachable, circleStorageFix(audience))
+				}
+				if err := separateCircleStorage(p.Cards, audience, address); err != nil {
+					return err
+				}
 			}
 			p.Cards[audience] = card
 			return nil

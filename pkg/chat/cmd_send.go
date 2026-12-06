@@ -18,7 +18,7 @@ func newChatSendCmd() *cobra.Command {
 				_, err := bus.ResolveRecipient(args[0])
 				return err
 			}
-			from, err := bus.BoardIdentity("")
+			from, err := bus.ChatIdentity()
 			if err != nil {
 				return err
 			}

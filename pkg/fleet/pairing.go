@@ -121,6 +121,20 @@ func PairedMaster() (owner, base, token string) {
 		strings.TrimSpace(a.Cloudbox.Token)
 }
 
+// PairedOutpost returns the host and credentials from the same canonical
+// pairing used by PairedMaster. A legacy seat name alone grants no ownership.
+func PairedOutpost() (host, base, token string) {
+	a, ok := pairingRecord()
+	if !ok || !a.Cloudbox.Paired() {
+		return "", "", ""
+	}
+	host = strings.TrimSpace(a.Cloudbox.Host)
+	if host == "" {
+		host = strings.TrimSpace(a.AgentName)
+	}
+	return host, strings.TrimRight(strings.TrimSpace(a.Cloudbox.PortalURL), "/"), strings.TrimSpace(a.Cloudbox.Token)
+}
+
 // PortalBase is the cloudbox portal this host is paired with (agent.json
 // `cloudbox.portal_url`), or "" when it holds no cloudbox identity. It is the
 // default base for account reads.

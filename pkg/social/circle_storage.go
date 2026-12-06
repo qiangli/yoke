@@ -23,6 +23,7 @@ const (
 	StorageUnreachable    = "hub-storage-unreachable"
 	StorageTestOverride   = "BASHY_CIRCLE_STORAGE_TEST_LOCAL"
 	OutpostStorageCircle  = card.OwnerAudience
+	VerifyOwnerStorage    = "bashy profile storage verify owner"
 )
 
 var circleName = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
@@ -105,16 +106,18 @@ func CircleStorageProfile(ctx context.Context) (Profile, error) {
 	return (&Client{BaseURL: base, Token: token, paired: paired}).GetSelf(ctx)
 }
 
-// IsOwnerStore reports whether address is the owner's own store: the link
-// tagged with the reserved owner audience on this profile's own card. It
-// never consults visibility; callers express the owner-store exception by
-// calling it instead of adding a visibility check.
-func IsOwnerStore(p Profile, address string) bool {
-	if address == "" {
-		return false
+// OwnerCircleStorage resolves the owner card through the outpost's pairing.
+func OwnerCircleStorage(ctx context.Context) (host, address string, err error) {
+	host, base, token := fleet.PairedOutpost()
+	if host == "" || base == "" || token == "" {
+		return "", "", fmt.Errorf("[%s] owner storage needs a paired outpost identity; check outpost peers status and pair this outpost", StorageUnreachable)
 	}
-	name, own, err := CircleStorageLink(p.Cards[OutpostStorageCircle])
-	return err == nil && name == OutpostStorageCircle && own == address
+	profile, err := (&Client{BaseURL: base, Token: token, paired: true}).GetSelf(ctx)
+	if err != nil {
+		return "", "", fmt.Errorf("[%s] could not read the paired profile: %w; check it with bashy profile show --json", StorageUnreachable, err)
+	}
+	address, err = OwnCircleStorage(profile, OutpostStorageCircle)
+	return host, address, err
 }
 
 // OwnCircleStorage reads the tagged address from an owned circle's card.
@@ -129,7 +132,7 @@ func OwnCircleStorage(p Profile, circle string) (string, error) {
 	if address == "" {
 		return "", NoCircleStorage(circle)
 	}
-	if p.Visibility == VisibilityPrivate && !IsOwnerStore(p, address) {
+	if p.Visibility == VisibilityPrivate && circle != OutpostStorageCircle {
 		return "", NoCircleStorage(circle)
 	}
 	if circle == OutpostStorageCircle {
@@ -147,15 +150,8 @@ func changeCircleStorage(p *Profile, circle, address string) error {
 		return fmt.Errorf("[%s] the profile is private; ask the owner to authorize bashy profile visibility members, then use %s",
 			StorageMissing, circleStorageFix(circle))
 	}
-	for audience, c := range p.Cards {
-		if audience == circle {
-			continue
-		}
-		_, other, err := CircleStorageLink(c)
-		if err == nil && sameCircleRepository(other, address) {
-			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
-				StorageUnreachable, circleStorageFix(circle))
-		}
+	if err := separateCircleStorage(p.Cards, circle, address); err != nil {
+		return err
 	}
 
 	c := p.Cards[circle]
@@ -169,6 +165,17 @@ func changeCircleStorage(p *Profile, circle, address string) error {
 	}
 	p.Cards[circle] = c
 	return nil
+}
+
+// taggedStorageLinks isolates the links managed by profile storage set.
+func taggedStorageLinks(c Card) []string {
+	var links []string
+	for _, link := range c.Links {
+		if strings.Contains(link, circleStorageFragment) {
+			links = append(links, link)
+		}
+	}
+	return links
 }
 
 // separateCircleStorage keeps one repository to one circle: the owner store

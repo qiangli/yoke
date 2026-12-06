@@ -39,7 +39,7 @@ func NewOutpostChatCmd() *cobra.Command {
 				if remoteErr == nil && route.Owned {
 					ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 					defer cancel()
-					speaker, err := bus.BoardIdentity("")
+					speaker, err := bus.ChatIdentity()
 					if err != nil {
 						return err
 					}
@@ -85,7 +85,7 @@ func NewOutpostChatCmd() *cobra.Command {
 						return fmt.Errorf("chat: [recipient-not-in-circle] %q resolves to a local seat; choose a contact with bashy contacts list", args[0])
 					}
 				}
-				reader, err := bus.BoardIdentity("")
+				reader, err := bus.ChatIdentity()
 				if err != nil {
 					return err
 				}
@@ -95,9 +95,14 @@ func NewOutpostChatCmd() *cobra.Command {
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 				defer cancel()
-				_, intakeErr := DeliverRemoteMail(ctx, cwd, reader)
+				report, intakeErr := DeliverRemoteMail(ctx, cwd, reader)
+				for _, held := range report.Held {
+					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), held); err != nil {
+						return errors.Join(intakeErr, err)
+					}
+				}
 				if err := renderChats(cmd, peer, outpost, true); err != nil {
-					return err
+					return errors.Join(intakeErr, err)
 				}
 				return intakeErr
 			},

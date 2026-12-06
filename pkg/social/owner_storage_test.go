@@ -25,7 +25,8 @@ func TestOwnerStorageVerifiesExclusiveRepositoryAccess(t *testing.T) {
 	const email = "owner@example.invalid"
 	hub := cloudboxfake.New(t)
 	token := hub.AddOwner(email)
-	t.Setenv("GH_TOKEN", "test-provider-token")
+	t.Setenv("BASHY_CLOUDBOX_URL", hub.URL())
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-vault-token")
 	t.Setenv(social.StorageTestOverride, "")
 	store := filepath.Join(t.TempDir(), "owner-chat.git")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
@@ -40,8 +41,14 @@ func TestOwnerStorageVerifiesExclusiveRepositoryAccess(t *testing.T) {
 	sharesStatus := http.StatusOK
 	oldTransport := http.DefaultTransport
 	http.DefaultTransport = storageTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v1/secrets/github-circle-fixture.owner-chat" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"value":"fixture-provider-token"}`)), Header: make(http.Header)}, nil
+		}
 		if req.URL.Host != "api.github.com" {
 			return oldTransport.RoundTrip(req)
+		}
+		if req.Header.Get("Authorization") != "Bearer fixture-provider-token" {
+			return nil, fmt.Errorf("provider call did not use the repository credential")
 		}
 		status := http.StatusOK
 		var body string
@@ -115,5 +122,20 @@ func TestOwnerStorageCardIsHiddenFromActiveOutpostsMember(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "reserved") || !strings.Contains(err.Error(), "pick") {
 			t.Errorf("member %s owner: %v", action, err)
 		}
+	}
+}
+
+func TestCardSetCannotInstallCircleStorageLink(t *testing.T) {
+	hub := cloudboxfake.New(t)
+	token := hub.AddOwner("owner@example.invalid")
+	const address = "https://github.com/fixture/owner-chat.git"
+	for _, circle := range []string{"owner", "team"} {
+		out, err := runProfile(t, hub.URL(), token, "card", "set", "--circle", circle, "links="+address+"#bashy-circle-storage="+circle)
+		if err == nil || !strings.Contains(err.Error(), "bashy fix-hub-storage") {
+			t.Errorf("card set %s = %q, %v", circle, out, err)
+		}
+	}
+	if out := mustProfile(t, hub.URL(), token, "show", "--json"); strings.Contains(out, address) {
+		t.Fatalf("card set persisted the repository: %s", out)
 	}
 }

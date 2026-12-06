@@ -3,11 +3,18 @@ package feed
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 )
 
 func gitTestEnv(t *testing.T) string {
@@ -207,5 +214,110 @@ func TestGitSinkPublicURL(t *testing.T) {
 	back, err := s.Get(ctx, url)
 	if err != nil || !bytes.Equal(back, data) {
 		t.Fatalf("Get(public URL) = %q,%v", back, err)
+	}
+}
+
+func TestCircleGitStoreUsesVaultForPublishAndIntake(t *testing.T) {
+	root := gitTestEnv(t)
+	const address = "https://github.com/fixture/shared.git"
+	bare := filepath.Join(root, "circle.git")
+	runGitTest(t, "init", "--bare", "--initial-branch=discussion", bare)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "url."+bare+".insteadOf")
+	t.Setenv("GIT_CONFIG_VALUE_0", address)
+	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var memberCalls, ownerCalls atomic.Int32
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/secrets/github-circle-fixture.shared" {
+			t.Errorf("unexpected repository secret %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer fixture-member-vault":
+			memberCalls.Add(1)
+			fmt.Fprint(w, `{"value":"fixture-member-credential"}`)
+		case "Bearer fixture-owner-vault":
+			ownerCalls.Add(1)
+			fmt.Fprint(w, `{"value":"fixture-owner-credential"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer vault.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", vault.URL)
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-member-vault")
+	const path = "rooms/fixture/msg/one.json"
+	const body = `{"body":"message fixture"}`
+	if err := PutGitStoreFile(t.Context(), address, path, []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-owner-vault")
+	visits := 0
+	err := VisitNewGitStoreFiles(t.Context(), address, "rooms", 1024, func(gotPath string, data []byte) error {
+		visits++
+		if gotPath != path || string(data) != body {
+			t.Errorf("visited %s = %q", gotPath, data)
+		}
+		return nil
+	})
+	if err != nil || visits != 1 || memberCalls.Load() != 3 || ownerCalls.Load() != 2 {
+		t.Fatalf("delivery: visits=%d member vault reads=%d owner vault reads=%d err=%v",
+			visits, memberCalls.Load(), ownerCalls.Load(), err)
+	}
+	if _, err := os.Stat(os.Getenv("GIT_CONFIG_GLOBAL")); !os.IsNotExist(err) {
+		t.Fatalf("store wrote to the host Git configuration: %v", err)
+	}
+}
+
+func TestGitStoreFailuresNameRunnableVerifyCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell executable")
+	}
+	root := gitTestEnv(t)
+	const remote = "https://github.com/fixture/shared.git"
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"value":"fixture-only-token"}`)
+	}))
+	defer vault.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", vault.URL)
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-vault-token")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	fake := filepath.Join(root, "git")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+case "$1" in
+  "$FIXTURE_FAIL_GIT") echo 'fixture remote unavailable' >&2; exit 1 ;;
+  symbolic-ref) echo discussion ;;
+  rev-parse) exit 1 ;;
+  show)
+    [ "$FIXTURE_FAIL_GIT" = push ] || exit 1
+    cat rooms/fixture/msg/one.json ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := gitstore.Bin
+	gitstore.Bin = func() string { return fake }
+	t.Cleanup(func() { gitstore.Bin = old })
+
+	for _, stage := range []struct{ operation, code string }{
+		{"clone", "git-store-write"},
+		{"push", "git-store-push"},
+	} {
+		t.Run(stage.operation, func(t *testing.T) {
+			t.Setenv("FIXTURE_FAIL_GIT", stage.operation)
+			err := PutGitStoreFile(t.Context(), remote, "rooms/fixture/msg/one.json", []byte("fixture message"))
+			if err == nil || !strings.Contains(err.Error(), stage.code) ||
+				!strings.Contains(err.Error(), "fixture remote unavailable") ||
+				!strings.Contains(err.Error(), gitstore.VerifyCommand(remote)) {
+				t.Fatalf("store %s error: %v", stage.operation, err)
+			}
+		})
 	}
 }

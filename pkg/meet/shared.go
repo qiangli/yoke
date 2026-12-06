@@ -60,6 +60,7 @@ type SharedEvent struct {
 	Topic      string    `json:"topic"`
 	Session    string    `json:"session,omitempty"`
 	ChatCircle string    `json:"chat_circle,omitempty"`
+	FromSeat   string    `json:"from_seat,omitempty"` // originating seat for profile-addressed chat
 	VisitorApp string    `json:"visitor_app,omitempty"`
 	Roster     []string  `json:"roster"` // seats as the sender's host knows them (<name>@<host>, persons)
 	From       string    `json:"from"`   // <name>@<host>
@@ -68,9 +69,10 @@ type SharedEvent struct {
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
-	storage     string       // source store supplied by the delivery pass, outside the envelope
-	contact     *contactChat // local metadata from the circle membership check
-	ownsStorage bool         // source matches the paired account's dedicated store
+	storage        string       // source store supplied by the delivery pass, outside the envelope
+	contactSpeaker string       // display attribution for an incoming contact chat
+	contact        *contactChat // local metadata from the circle membership check
+	ownsStorage    bool         // source matches the paired account's dedicated store
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -227,8 +229,12 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	if ev.contact != nil {
 		myHost = ""
 	}
+	speaker := localSeatName(ev.From, myHost)
+	if ev.contactSpeaker != "" {
+		speaker = ev.contactSpeaker
+	}
 	e := Event{
-		Round: st.Round, Speaker: localSeatName(ev.From, myHost), Role: string(RoleParticipant),
+		Round: st.Round, Speaker: speaker, Role: string(RoleParticipant),
 		Kind: kind, To: localSeatName(ev.To, myHost), Text: ev.Body, TS: at,
 		Origin: &EventOrigin{Source: sharedOriginPrefix + ev.ID},
 	}

@@ -1,6 +1,8 @@
 package social
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,12 +37,14 @@ func TestCircleStorageAddressTestOverride(t *testing.T) {
 }
 
 func TestCircleStorageMissingCredentialNamesApprovalPath(t *testing.T) {
-	t.Setenv("GH_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "")
+	vault := httptest.NewServer(http.NotFoundHandler())
+	defer vault.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", vault.URL)
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-vault-token")
 	const address = "https://github.com/fixture/storage.git"
 	_, _, err := checkCircleStore(t.Context(), address, true, true, nil, "", VerifyStorageFix(address), false)
 	if err == nil || !strings.Contains(err.Error(), "["+StorageUnreachable+"]") ||
-		!strings.Contains(err.Error(), "bashy ask --channel rendezvous --kind secret --name GH_TOKEN") ||
+		!strings.Contains(err.Error(), "bashy secret set github-circle-fixture.storage") ||
 		!strings.Contains(err.Error(), VerifyStorageFix(address)) {
 		t.Fatalf("missing credential: %v", err)
 	}
@@ -78,8 +82,19 @@ func TestPrivateProfileRefusesMemberCircleStorage(t *testing.T) {
 	}
 	// A private profile reads no member store: the refusal is the same
 	// unavailable-store repair as on a profile whose link is simply unset.
-	// Only the owner's own store is exempt, via IsOwnerStore.
+	// Only the owner circle is exempt.
 	if got, err := OwnCircleStorage(profile, "team"); got != "" || err == nil || !strings.Contains(err.Error(), "["+StorageMissing+"]") {
 		t.Errorf("private profile member store = %q, %v", got, err)
+	}
+}
+
+func TestPrivateProfileRejectsMemberStoreThatDuplicatesOwnerStore(t *testing.T) {
+	const address = "https://github.com/fixture/circle.git"
+	p := Profile{Visibility: VisibilityPrivate, Cards: map[string]Card{
+		"owner": {Links: []string{address + "#bashy-circle-storage=owner"}},
+		"team":  {Links: []string{address + "#bashy-circle-storage=team"}},
+	}}
+	if _, err := OwnCircleStorage(p, "team"); err == nil || !strings.Contains(err.Error(), "fix-hub-storage") {
+		t.Fatalf("private member storage = %v", err)
 	}
 }

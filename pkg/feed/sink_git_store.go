@@ -41,6 +41,10 @@ func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) erro
 	local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if committed, readErr := runGit(local, dir, "show", "HEAD:"+path); readErr == nil && bytes.Equal(committed, data) {
+		if _, _, github := gitstore.GitHubRepository(remote); github {
+			return fmt.Errorf("git-store-push: unpublished commit kept in %s: %w; use %s before retrying",
+				shellQuote(dir), err, gitstore.VerifyCommand(remote))
+		}
 		clone := "git -C " + shellQuote(dir)
 		ref := shellQuote("refs/remotes/origin/" + s.branch)
 		return fmt.Errorf("git-store-push: %w; restore write access if needed and retry this commit with %s fetch origin && (! %s show-ref --verify --quiet %s || %s rebase %s) && %s push origin %s",
