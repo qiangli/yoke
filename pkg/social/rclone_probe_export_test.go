@@ -26,3 +26,11 @@ func SetRcloneCircleStoreProbeForTest(t *testing.T) func() []string {
 		return append([]string(nil), calls...)
 	}
 }
+
+// SetGitHubAPIBaseURLForTest points GitHub API requests at a test server.
+func SetGitHubAPIBaseURLForTest(t *testing.T, baseURL string) {
+	t.Helper()
+	old := githubAPIBaseURL
+	t.Cleanup(func() { githubAPIBaseURL = old })
+	githubAPIBaseURL = baseURL
+}

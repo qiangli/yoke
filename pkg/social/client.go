@@ -18,8 +18,8 @@ import (
 
 // APIError mirrors the cloudbox error envelope.
 type APIError struct {
-	Status        int
-	Code, Message string
+	Status             int
+	Code, Message, Fix string
 }
 
 func (e *APIError) Error() string {
@@ -100,9 +100,9 @@ func (c *Client) doH(ctx context.Context, method, path string, body any, hdr map
 		return nil, nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		var e struct{ Code, Error string }
+		var e struct{ Code, Error, Fix string }
 		_ = json.Unmarshal(raw, &e)
-		return nil, resp.Header, &APIError{resp.StatusCode, e.Code, e.Error}
+		return nil, resp.Header, &APIError{Status: resp.StatusCode, Code: e.Code, Message: e.Error, Fix: e.Fix}
 	}
 	if c.namedOwner && bytes.Contains(raw, []byte(c.Token)) {
 		return nil, nil, errors.New("profile: hub response contained the owner credential")
@@ -291,4 +291,69 @@ func (c *Client) GetProfileByEmail(ctx context.Context, email string) (View, err
 		return View{}, fmt.Errorf("profile: decode: %w", err)
 	}
 	return v, nil
+}
+
+type hubCircleStore struct {
+	Kind      string `json:"kind"`
+	Address   string `json:"address"`
+	PublicKey string `json:"public_key"`
+	Title     string `json:"title"`
+	Verified  bool   `json:"verified"`
+}
+
+func circleStoreRoute(circle string) string {
+	return "/api/v1/chat/circles/" + url.PathEscape(circle) + "/store"
+}
+
+func (c *Client) linkCircleStore(ctx context.Context, circle, kind, address string) (hubCircleStore, error) {
+	raw, err := c.do(ctx, http.MethodPost, circleStoreRoute(circle), map[string]string{
+		"kind":    kind,
+		"address": address,
+	})
+	if err != nil {
+		return hubCircleStore{}, err
+	}
+	var out hubCircleStore
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return hubCircleStore{}, fmt.Errorf("hub store link decode: %w", err)
+	}
+	out.PublicKey = strings.TrimSpace(out.PublicKey)
+	out.Title = strings.TrimSpace(out.Title)
+	if out.Title == "" {
+		out.Title = "bashy circle " + circle
+	}
+	if out.PublicKey == "" {
+		return hubCircleStore{}, errors.New("hub returned an empty deploy key")
+	}
+	return out, nil
+}
+
+func (c *Client) verifyCircleStore(ctx context.Context, circle string) error {
+	_, err := c.do(ctx, http.MethodPost, circleStoreRoute(circle)+"/verify", nil)
+	return err
+}
+
+func (c *Client) getCircleStore(ctx context.Context, circle string) (hubCircleStore, bool, error) {
+	raw, err := c.do(ctx, http.MethodGet, circleStoreRoute(circle), nil)
+	if IsNotFound(err) {
+		return hubCircleStore{}, false, nil
+	}
+	if err != nil {
+		return hubCircleStore{}, false, err
+	}
+	var out hubCircleStore
+	if len(bytes.TrimSpace(raw)) != 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return hubCircleStore{}, false, fmt.Errorf("hub store decode: %w", err)
+		}
+	}
+	return out, true, nil
+}
+
+func (c *Client) unlinkCircleStore(ctx context.Context, circle string) error {
+	_, err := c.do(ctx, http.MethodDelete, circleStoreRoute(circle), nil)
+	if IsNotFound(err) {
+		return nil
+	}
+	return err
 }
