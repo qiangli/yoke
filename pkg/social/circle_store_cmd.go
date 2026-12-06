@@ -1,0 +1,572 @@
+package social
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/spf13/cobra"
+)
+
+// CircleStore describes a circle's configured backing store.
+type CircleStore struct {
+	Circle  string `json:"circle"`
+	Kind    string `json:"kind"`
+	Address string `json:"address"`
+}
+
+// NewCircleStoreCmd constructs the `store` subcommand tree for setting,
+// showing and verifying a circle's backing store. Bashy mounts it under the
+// existing `member` command group (`bashy member store ...`).
+func NewCircleStoreCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:           "store",
+		Short:         "Set, show or verify a circle's backing store",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.PersistentFlags().String("master", "", "hub URL")
+	root.PersistentFlags().String("token", "", "owner credential")
+	root.PersistentFlags().Bool("json", false, "machine-readable output")
+	root.PersistentFlags().Bool("dry-run", false, "print the action without applying it")
+
+	readClient := func(cmd *cobra.Command, fix string) (*Client, error) {
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		master := storeFlagString(cmd, "master")
+		token := storeFlagString(cmd, "token")
+		if storeFlagChanged(cmd, "account") {
+			acct := storeFlagString(cmd, "account")
+			_, base, cred, err := fleet.ResolveAccountSelection(ctx, acct, master, token)
+			if err != nil {
+				return nil, storageCheckError("credential", fix, sanitizeStoreText(err.Error()))
+			}
+			return &Client{BaseURL: base, Token: cred}, nil
+		}
+		base, cred, paired := fleet.ResolveSocialAccount(master, token)
+		if cred == "" {
+			return nil, storageCheckError("credential", "bashy login, then "+fix, errors.New("no hub credential configured"))
+		}
+		return &Client{BaseURL: base, Token: cred, paired: paired}, nil
+	}
+
+	writeClient := func(cmd *cobra.Command, circle, setFix string) (*Client, error) {
+		if storeFlagChanged(cmd, "owner-secret") && storeFlagChanged(cmd, "token") {
+			return nil, storageCheckError("credential", setFix+" (pass --owner-secret NAME or --token, not both)",
+				fmt.Errorf("--owner-secret and --token were both supplied for circle %q", circle))
+		}
+		if storeFlagChanged(cmd, "owner-secret") && storeFlagChanged(cmd, "account") {
+			return nil, storageCheckError("credential", setFix+" (pass --owner-secret NAME or --account, not both)",
+				fmt.Errorf("--owner-secret and --account were both supplied for circle %q", circle))
+		}
+		dryRun := storeFlagBool(cmd, "dry-run")
+		if !storeFlagChanged(cmd, "owner-secret") {
+			if dryRun {
+				return nil, nil
+			}
+			return readClient(cmd, setFix)
+		}
+		name := storeFlagString(cmd, "owner-secret")
+		if strings.TrimSpace(name) == "" {
+			return nil, storageCheckError("credential", "bashy secret list, then "+setFix+" --owner-secret NAME",
+				errors.New("--owner-secret requires a non-empty bashy secret name"))
+		}
+		if dryRun {
+			return nil, nil
+		}
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		c, err := ownerProfileClient(ctx, storeFlagString(cmd, "master"), name)
+		if err != nil {
+			return nil, ownerSecretClientError(setFix, err)
+		}
+		return c, nil
+	}
+
+	var setKind, setAddress string
+	var create bool
+	set := &cobra.Command{
+		Use:   "set CIRCLE",
+		Short: "Set a circle's backing store",
+		Long: "Verify and set a circle's backing store.\n\n" +
+			"Use --kind github with a credential-free HTTPS GitHub repository URL.\n" +
+			"--kind defaults to github when --address is a GitHub URL.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				return nil
+			}
+			verb := circleStoreVerb(cmd)
+			return fmt.Errorf("[%s] circle name is required (got %d arguments); use %s set CIRCLE --kind github --address HTTPS_URL",
+				StorageMissing, len(args), verb)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			verb := circleStoreVerb(cmd)
+			circle := args[0]
+			if err := checkStoreCircle(circle); err != nil {
+				return err
+			}
+			setFix := circleStoreSetFix(verb, circle)
+			kind, err := resolveCircleStoreKind(circle, setKind, setAddress, setFix)
+			if err != nil {
+				return err
+			}
+			if !ValidCircleStorageAddress(setAddress) || (newGitHubStorage(setAddress) == nil && !circleStorageTestAddress(setAddress)) {
+				return storageCheckError("address", setFix, fmt.Errorf("set --address to a credential-free HTTPS GitHub repository URL"))
+			}
+
+			namedOwner := storeFlagChanged(cmd, "owner-secret")
+			dryRun := storeFlagBool(cmd, "dry-run")
+			asJSON := storeFlagBool(cmd, "json")
+
+			c, err := writeClient(cmd, circle, setFix)
+			if err != nil {
+				return err
+			}
+
+			notice := circleStorageNotice
+			if circle == OutpostStorageCircle {
+				notice = "This outpost repository is reserved for the owner."
+			}
+			if dryRun {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would set %s store (%s) at %s\n%s\n", circle, kind, setAddress, notice)
+				return err
+			}
+
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
+			defer cancel()
+
+			retry := fmt.Sprintf("%s set %s --kind %s --address %s", verb, quoteStorageArg(circle), kind, quoteStorageArg(setAddress))
+			if create {
+				retry += " --create"
+			}
+			if namedOwner {
+				retry += " --owner-secret " + quoteStorageArg(storeFlagString(cmd, "owner-secret"))
+			}
+
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				if namedOwner {
+					err = ownerCircleStoreError("read circle store", err)
+				} else {
+					err = sanitizeStoreError(err)
+				}
+				return storageCheckError("credential", retry, err)
+			}
+			msgs := circleStoreMessages(verb, retry)
+			if err := changeCircleStorageWith(&p, circle, setAddress, msgs); err != nil {
+				return err
+			}
+
+			verifyFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(circle))
+			ownerShareFix := fmt.Sprintf("%s set %s --kind github --address HTTPS_URL", verb, quoteStorageArg(OutpostStorageCircle))
+			report, repo, err := checkCircleStoreWith(ctx, setAddress, create, true, nil, "", circle == OutpostStorageCircle, storageProbeFixes{
+				verify:        verifyFix,
+				addressHelp:   setFix,
+				credential:    retry,
+				ownerShareFix: ownerShareFix,
+			})
+			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
+			if err != nil {
+				return err
+			}
+			if repo != nil {
+				report.Protect = repo.protect(ctx, report.Branch)
+			} else {
+				report.Protect = "unavailable from this provider"
+			}
+			_, err = c.updateSelf(ctx, func(p *Profile) error {
+				return changeCircleStorageWith(p, circle, setAddress, msgs)
+			})
+			if err != nil {
+				if namedOwner {
+					err = ownerCircleStoreError("save circle store", err)
+				} else {
+					err = sanitizeStoreError(err)
+				}
+				return storageCheckError("circle store", retry, err)
+			}
+			report.Circle = circle
+			report.Kind = kind
+			report.Notice = notice
+			return emitStorageReport(cmd.OutOrStdout(), asJSON, report)
+		},
+	}
+	set.Flags().StringVar(&setKind, "kind", "", "backing store kind: github, drive or s3 (defaults to github for GitHub URLs)")
+	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS store URL")
+	set.Flags().String("owner-secret", "", "bashy secret name holding an owner credential")
+	set.Flags().BoolVar(&create, "create", false, "create a private GitHub repository if the credential owns the account and the repository is missing")
+
+	show := &cobra.Command{
+		Use:   "show [CIRCLE]",
+		Short: "Show configured circle backing stores",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) <= 1 {
+				return nil
+			}
+			verb := circleStoreVerb(cmd)
+			return fmt.Errorf("[%s] expected at most one circle name (got %d arguments); use %s show [CIRCLE] --json",
+				StorageMissing, len(args), verb)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			verb := circleStoreVerb(cmd)
+			asJSON := storeFlagBool(cmd, "json")
+			if len(args) == 1 {
+				if err := checkStoreCircle(args[0]); err != nil {
+					return err
+				}
+			}
+			showFix := verb + " show"
+			if len(args) == 1 {
+				showFix += " " + quoteStorageArg(args[0])
+			}
+			c, err := readClient(cmd, showFix)
+			if err != nil {
+				return err
+			}
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
+			defer cancel()
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				return storageCheckError("credential", showFix, sanitizeStoreError(err))
+			}
+			if len(args) == 1 {
+				circle := args[0]
+				msgs := circleStoreMessages(verb, circleStoreSetFix(verb, circle))
+				address, err := ownCircleStorage(p, circle, msgs)
+				if err != nil {
+					return err
+				}
+				row := CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address}
+				if asJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(row)
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", row.Circle, row.Kind, row.Address)
+				return err
+			}
+
+			rows := []CircleStore{}
+			for _, circle := range SortedAudiences(p.Cards) {
+				if circle == PublicAudience || len(taggedStorageLinks(p.Cards[circle])) == 0 {
+					continue
+				}
+				msgs := circleStoreMessages(verb, circleStoreSetFix(verb, circle))
+				address, err := ownCircleStorage(p, circle, msgs)
+				if err != nil {
+					if p.Visibility == VisibilityPrivate && circle != OutpostStorageCircle {
+						continue
+					}
+					return err
+				}
+				rows = append(rows, CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address})
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"stores": rows})
+			}
+			for _, row := range rows {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", row.Circle, row.Kind, row.Address); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	}
+
+	var verifyWrite bool
+	var file, readers string
+	verify := &cobra.Command{
+		Use:   "verify CIRCLE",
+		Short: "Verify a circle's backing store",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				return nil
+			}
+			verb := circleStoreVerb(cmd)
+			return fmt.Errorf("[%s] circle name is required (got %d arguments); use %s verify CIRCLE",
+				StorageMissing, len(args), verb)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			verb := circleStoreVerb(cmd)
+			circle := args[0]
+			if err := checkStoreCircle(circle); err != nil {
+				return err
+			}
+			if storeFlagBool(cmd, "dry-run") {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would verify %s store\n", circle)
+				return err
+			}
+			verifyFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(circle))
+			c, err := readClient(cmd, verifyFix)
+			if err != nil {
+				return err
+			}
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
+			defer cancel()
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				return storageCheckError("credential", verifyFix, sanitizeStoreError(err))
+			}
+			setFix := circleStoreSetFix(verb, circle)
+			address, err := ownCircleStorage(p, circle, circleStoreMessages(verb, setFix))
+			if err != nil {
+				return err
+			}
+
+			ownerOnly := circle == OutpostStorageCircle
+			retry := verifyFix
+			if verifyWrite {
+				retry += " --write"
+			}
+			if file != "" {
+				retry += " --file " + quoteStorageArg(file)
+			}
+			if readers != "" {
+				retry += " --reader " + quoteStorageArg(readers)
+			}
+			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
+			ownerShareFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(OutpostStorageCircle))
+			report, _, err := checkCircleStoreWith(ctx, address, false, verifyWrite, expected, file, ownerOnly, storageProbeFixes{
+				verify:        verifyFix,
+				addressHelp:   setFix,
+				credential:    retry,
+				ownerShareFix: ownerShareFix,
+			})
+			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
+			if err != nil {
+				return err
+			}
+			report.Circle = circle
+			report.Kind = circleStoreKind(address)
+			asJSON := storeFlagBool(cmd, "json")
+			if err := emitStorageReport(cmd.OutOrStdout(), asJSON, report); err != nil {
+				return err
+			}
+			if report.Share != "verified" && (report.TestOverride == "" || len(expected) != 0) {
+				return storageCheckError("share list", verifyFix, fmt.Errorf("%s; check the repository's access settings and use a provider credential with access to the share list", report.Share))
+			}
+			return nil
+		},
+	}
+	verify.Flags().StringVar(&file, "file", "", "diagnose a refused message file without printing its body")
+	verify.Flags().BoolVar(&verifyWrite, "write", false, "verify push with an empty commit on the message branch")
+	verify.Flags().StringVar(&readers, "reader", "", "comma-separated provider logins expected to have read access")
+
+	root.AddCommand(set, show, verify)
+	return root
+}
+
+func circleStoreVerb(cmd *cobra.Command) string {
+	for c := cmd; c != nil; c = c.Parent() {
+		if c.Name() == "store" && c.Parent() != nil {
+			path := c.CommandPath()
+			if strings.HasPrefix(path, "bashy ") {
+				return path
+			}
+			return "bashy " + path
+		}
+	}
+	return "bashy member store"
+}
+
+func circleStoreSetFix(verb, circle string) string {
+	return fmt.Sprintf("%s set %s --kind github --address HTTPS_URL", verb, quoteStorageArg(circle))
+}
+
+func checkStoreCircle(circle string) error {
+	if validStorageCircle(circle) {
+		return nil
+	}
+	if circle == PublicAudience {
+		return fmt.Errorf("[%s] circle %q is public and cannot have a private backing store; choose a circle from bashy member ls or 'owner'",
+			StorageMissing, circle)
+	}
+	return fmt.Errorf("[%s] invalid circle %q (expected 1-32 lowercase letters, digits or hyphens, or 'owner'); choose a circle from bashy member ls",
+		StorageMissing, circle)
+}
+
+func resolveCircleStoreKind(circle, rawKind, address, setFix string) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(rawKind))
+	switch kind {
+	case "drive":
+		return "", fmt.Errorf("[%s] circle %q store kind \"drive\" is not built yet (Drive is story 9e31b467, S3 is story 6457c353); use %s",
+			StorageMissing, circle, setFix)
+	case "s3":
+		return "", fmt.Errorf("[%s] circle %q store kind \"s3\" is not built yet (S3 is story 6457c353, Drive is story 9e31b467); use %s",
+			StorageMissing, circle, setFix)
+	case "github":
+		if strings.TrimSpace(address) == "" {
+			return "", storageCheckError("address", setFix, fmt.Errorf("--address is required for circle %q", circle))
+		}
+		return "github", nil
+	case "":
+		if strings.TrimSpace(address) == "" {
+			return "", storageCheckError("address", setFix, fmt.Errorf("--address is required for circle %q", circle))
+		}
+		if isGitHubURL(address) {
+			return "github", nil
+		}
+		return "", fmt.Errorf("[%s] store --kind is required for circle %q when --address is not a GitHub URL (--kind defaults to github for GitHub URLs); use %s",
+			StorageMissing, circle, setFix)
+	default:
+		return "", fmt.Errorf("[%s] unknown store kind %q for circle %q (supported: github; planned: drive in story 9e31b467, s3 in story 6457c353); use %s",
+			StorageMissing, rawKind, circle, setFix)
+	}
+}
+
+func isGitHubURL(address string) bool {
+	u, err := url.Parse(strings.TrimSpace(address))
+	return err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "github.com")
+}
+
+func circleStoreKind(address string) string {
+	if newGitHubStorage(address) != nil || circleStorageTestAddress(address) {
+		return "github"
+	}
+	return "git"
+}
+
+func circleStoreMessages(verb, retrySet string) storageMessages {
+	return storageMessages{
+		missing: func(circle string) error {
+			return fmt.Errorf("[%s] circle %q has no backing store configured; use %s",
+				StorageMissing, circle, circleStoreSetFix(verb, circle))
+		},
+		invalidLink: func(circle string) error {
+			return fmt.Errorf("[%s] circle %q has an invalid store configuration; use %s",
+				StorageUnreachable, circle, circleStoreSetFix(verb, circle))
+		},
+		privateErr: func(circle string) error {
+			return fmt.Errorf("[%s] circle %q cannot share a backing store while member visibility is private; ask the owner to authorize bashy profile visibility members, then use %s",
+				StorageMissing, circle, retrySet)
+		},
+		duplicateErr: func(circle string) error {
+			return fmt.Errorf("[%s] the repository already backs a different circle; choose a separate repository with %s",
+				StorageUnreachable, circleStoreSetFix(verb, circle))
+		},
+		capacityErr: func(circle string, err error) error {
+			return fmt.Errorf("[%s] circle %q cannot store that address (%v); shorten the URL or inspect %s show %s --json",
+				StorageUnreachable, circle, err, verb, quoteStorageArg(circle))
+		},
+	}
+}
+
+func ownerSecretClientError(setFix string, err error) error {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "could not open bashy secret"):
+		return storageCheckError("credential", "bashy secret list, then "+setFix+" --owner-secret NAME",
+			errors.New("could not open bashy secret"))
+	case strings.Contains(msg, "could not read the owner credential"):
+		return storageCheckError("credential", "bashy secret set NAME, then "+setFix+" --owner-secret NAME",
+			errors.New("could not read the owner credential from bashy secret"))
+	case strings.Contains(msg, "invalid owner hub URL"):
+		return storageCheckError("credential", setFix+" --master HTTPS_URL --owner-secret NAME",
+			errors.New("invalid hub URL"))
+	default:
+		return storageCheckError("credential", "bashy secret list, then "+setFix+" --owner-secret NAME",
+			errors.New("could not resolve --owner-secret"))
+	}
+}
+
+func ownerCircleStoreError(op string, err error) error {
+	var apiErr *APIError
+	var tokenErr *fleet.TokenError
+	switch {
+	case errors.As(err, &apiErr):
+		return fmt.Errorf("circle store: could not %s (HTTP %d)", op, apiErr.Status)
+	case errors.As(err, &tokenErr):
+		return fmt.Errorf("circle store: could not %s (HTTP %d)", op, tokenErr.Status)
+	default:
+		return fmt.Errorf("circle store: could not %s", op)
+	}
+}
+
+func sanitizeStoreError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var pending approvalPending
+	if errors.As(err, &pending) {
+		return err
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return &APIError{Status: apiErr.Status, Code: apiErr.Code, Message: strings.ReplaceAll(apiErr.Message, "card", "circle store")}
+	}
+	return sanitizeStoreText(err.Error())
+}
+
+func sanitizeStoreText(msg string) error {
+	msg = strings.TrimPrefix(msg, "profile: ")
+	msg = strings.ReplaceAll(msg, "cards", "circle stores")
+	msg = strings.ReplaceAll(msg, "card", "circle store")
+	return errors.New(msg)
+}
+
+func logCircleStoreTestOverride(w io.Writer, report storageReport) {
+	if report.TestOverride != "" {
+		fmt.Fprintln(w, "circle store: test override active", report.TestOverride)
+	}
+}
+
+func storeFlagChanged(cmd *cobra.Command, name string) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if f := c.LocalFlags().Lookup(name); f != nil && f.Changed {
+			return true
+		}
+		if f := c.PersistentFlags().Lookup(name); f != nil && f.Changed {
+			return true
+		}
+	}
+	return false
+}
+
+func storeFlagString(cmd *cobra.Command, name string) string {
+	for c := cmd; c != nil; c = c.Parent() {
+		if f := c.LocalFlags().Lookup(name); f != nil && f.Changed {
+			return f.Value.String()
+		}
+		if f := c.PersistentFlags().Lookup(name); f != nil && f.Changed {
+			return f.Value.String()
+		}
+	}
+	if f := cmd.Flags().Lookup(name); f != nil {
+		return f.Value.String()
+	}
+	return ""
+}
+
+func storeFlagBool(cmd *cobra.Command, name string) bool {
+	for c := cmd; c != nil; c = c.Parent() {
+		if f := c.LocalFlags().Lookup(name); f != nil && f.Changed {
+			return f.Value.String() == "true"
+		}
+		if f := c.PersistentFlags().Lookup(name); f != nil && f.Changed {
+			return f.Value.String() == "true"
+		}
+	}
+	v, _ := cmd.Flags().GetBool(name)
+	return v
+}
