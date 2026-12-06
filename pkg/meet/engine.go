@@ -205,12 +205,27 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	// the explicit close still wins.
 	defer live.close(statusError)
 	turnReadOnly, turnAllowUnsafe := turnAuthority()
+	// Legacy rooms may hold a relative --context path; resolve it against
+	// the room's cwd (where the room was opened), not the caller's cwd.
+	files := make([]string, len(st.Context))
+	for i, f := range st.Context {
+		if !filepath.IsAbs(f) && st.Cwd != "" {
+			f = filepath.Join(st.Cwd, f)
+		}
+		files[i] = f
+	}
 	res, err := chat.Invoke(ctx, chat.Options{
-		Agent:       name,
+		Agent: name,
+		// A meet turn is recorded in the transcript, which is the room's
+		// record: skip the reader-budget reduction (Full) so a long reply is
+		// stored whole instead of as an elision marker whose spill lives in
+		// a different store than the transcript and cannot be recovered
+		// from the room. Recover a legacy elided turn with: bashy out <handle>
+		Full:        true,
 		Role:        role,
 		Instruction: instruction,
 		Context:     []string{transcriptContext(events)},
-		Files:       st.Context, // every participant reviews the same source set
+		Files:       files, // every participant reviews the same source set
 		Cwd:         st.Cwd,
 		Timeout:     budget,
 		Stream:      live,
@@ -758,6 +773,9 @@ func converge(ctx context.Context, st *State, runner chat.Runner) (*Synthesis, e
 	events, _ := readTranscript(st.ID)
 	secretaryReadOnly, secretaryAllowUnsafe := turnAuthority()
 	res, err := chat.Invoke(ctx, chat.Options{
+		// Full: the synthesis is parsed whole and filed as the record; a
+		// reduced elision marker would parse as an empty synthesis.
+		Full:  true,
 		Agent: st.Secretary, Role: string(RoleSecretary), Instruction: convergeInstruction(st.decisionMode()),
 		Context: []string{transcriptContext(events)}, Cwd: st.Cwd, Timeout: turnTimeout(st), KillOnParentExit: true,
 		// The secretary writes the minutes, and under a manager seat it also

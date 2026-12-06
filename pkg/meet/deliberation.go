@@ -136,7 +136,7 @@ func deliberateWith(ctx context.Context, ref, actor string, p DeliberationPlan, 
 		payload, _ := json.Marshal(history)
 		turnCtx, stop := context.WithTimeout(ctx, p.TurnTimeout)
 		defer stop()
-		response, e := invoke(turnCtx, chat.Options{Agent: name, Role: role, Task: question,
+		response, e := invoke(turnCtx, chat.Options{Full: true, Agent: name, Role: role, Task: question,
 			Instruction: `Brainstorm a proposal only. Do not adopt or execute actions. Return JSON: {"text":"...","evidence":[{"source":"reference","claim":"..."}],"dissent":["unresolved concern"]}. Only facilitator may additionally return "request":{"expert":"selected expert","question":"missing evidence"}. Critic must identify weaknesses and unresolved dissent. Facilitator may conclude only when missing evidence is addressed; preserve dissent.`,
 			Context:     []string{string(payload)}, Files: st.Context, Cwd: st.Cwd, Timeout: p.TurnTimeout, ReadOnly: true, KillOnParentExit: true})
 		if turnCtx.Err() != nil {
