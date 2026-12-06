@@ -138,7 +138,7 @@ func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := feed.PutGitStoreFile(ctx, store, storeMessagePath(msg.RoomID, msg.ID), data); err != nil {
+	if err := feed.PutStoreFile(ctx, store, storeMessagePath(msg.RoomID, msg.ID), data); err != nil {
 		return fmt.Errorf("meet: [%s] could not publish post %s in %s: %w; use %s --write",
 			social.StorageUnreachable, msg.ID, msg.RoomID, err, sharedStoreVerify(store, msg.ownsStorage))
 	}
@@ -234,7 +234,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 			continue
 		}
-		err := feed.VisitNewGitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
+		err := feed.VisitNewStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
 			parts := strings.Split(path, "/")
 			if len(parts) < 3 || parts[2] != "msg" {
 				return nil

@@ -10,10 +10,13 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
+	"github.com/qiangli/yoke/pkg/feed/rclonestore"
 	"github.com/spf13/cobra"
 )
 
 const circleStorageNotice = "Every member of this circle can read every message kept here. Every member of the circle has super admin access to the circle's messages. Include only people you would give that access to."
+
+var probeRcloneCircleStore = rclonestore.Probe
 
 type storageReport struct {
 	Address      string   `json:"address"`
@@ -32,7 +35,11 @@ func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error
 		return json.NewEncoder(w).Encode(report)
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "Storage %s (branch %s, push verified %t, pull verified %t)\n", report.Address, report.Branch, report.Push, report.Pull)
+	if rclonestore.ValidAddress(report.Address) {
+		fmt.Fprintf(&text, "Storage %s (write, read and delete verified)\n", report.Address)
+	} else {
+		fmt.Fprintf(&text, "Storage %s (branch %s, push verified %t, pull verified %t)\n", report.Address, report.Branch, report.Push, report.Pull)
+	}
 	fmt.Fprintf(&text, "Provider share list: %s\n", report.Share)
 	if len(report.Readers) != 0 {
 		fmt.Fprintf(&text, "Provider-reported readers: %s\n", strings.Join(report.Readers, ", "))
@@ -61,13 +68,13 @@ func storageCheckError(step, fix string, err error) error {
 }
 
 func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra.Command) (*Client, error), asJSON, dryRun *bool) *cobra.Command {
-	root := &cobra.Command{Use: "storage", Short: "Set or verify a circle's Git storage"}
+	root := &cobra.Command{Use: "storage", Short: "Set or verify a circle's Git or rclone storage"}
 	var create bool
 	var setAddress string
 	set := &cobra.Command{
 		Use:   "set CIRCLE",
-		Short: "Create or adopt a repository and set the circle card's storage link",
-		Long: "Create or adopt a repository and set the circle card's storage link.\n\n" +
+		Short: "Set the circle card's link to a repository or rclone folder",
+		Long: "Set the circle card's link to a repository or rclone folder.\n\n" +
 			"To repair storage using an owner credential from a Bashy secret, run\n" +
 			"bashy fix-hub-storage CIRCLE --address HTTPS_URL --owner-secret NAME.",
 		Args: cobra.ExactArgs(1),
@@ -77,7 +84,7 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 				return invalidStorageCircle(circle)
 			}
 			if !ValidCircleStorageAddress(setAddress) {
-				return storageCheckError("address", circleStorageFix(circle), fmt.Errorf("set --address to a credential-free HTTPS Git repository URL"))
+				return storageCheckError("address", "bashy profile storage set --help", fmt.Errorf("set --address to a credential-free HTTPS Git repository URL or rclone:REMOTE:FOLDER"))
 			}
 			namedOwner := cmd.Flags().Changed("owner-secret")
 			var c *Client
@@ -123,7 +130,7 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			}
 			if repo != nil {
 				report.Protect = repo.protect(ctx, report.Branch)
-			} else {
+			} else if !rclonestore.ValidAddress(setAddress) {
 				report.Protect = "unavailable from this provider"
 			}
 			_, err = c.updateSelf(ctx, func(p *Profile) error {
@@ -140,7 +147,7 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 		},
 	}
 	addOwnerWriteFlag(set)
-	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS Git repository address")
+	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS Git URL or rclone:REMOTE:FOLDER")
 	set.Flags().BoolVar(&create, "create", false, "create a private GitHub repository if the credential owns the account and the repository is missing")
 
 	var verifyAddress string
@@ -148,7 +155,7 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 	var file string
 	var readers string
 	verify := &cobra.Command{
-		Use: "verify [CIRCLE]", Short: "Verify the Git address, credential and provider share list", Args: cobra.MaximumNArgs(1),
+		Use: "verify [CIRCLE]", Short: "Verify Git storage or probe rclone folder access", Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if (len(args) == 0) == (verifyAddress == "") {
 				return fmt.Errorf("[%s] supply one circle or --address; see bashy profile storage verify --help", StorageMissing)
@@ -197,13 +204,13 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			if err := emitStorageReport(cmd.OutOrStdout(), *asJSON, report); err != nil {
 				return err
 			}
-			if report.Share != "verified" && (report.TestOverride == "" || len(expected) != 0) {
+			if !rclonestore.ValidAddress(address) && report.Share != "verified" && (report.TestOverride == "" || len(expected) != 0) {
 				return storageCheckError("share list", VerifyStorageFix(address), fmt.Errorf("%s; check the repository's access settings and use a provider credential with access to the share list", report.Share))
 			}
 			return nil
 		},
 	}
-	verify.Flags().StringVar(&verifyAddress, "address", "", "verify a repository directly instead of reading the circle card")
+	verify.Flags().StringVar(&verifyAddress, "address", "", "verify a repository or rclone folder directly")
 	verify.Flags().StringVar(&file, "file", "", "diagnose a refused message file without printing its body")
 	verify.Flags().BoolVar(&verifyWrite, "write", false, "verify push with an empty commit on the message branch")
 	verify.Flags().StringVar(&readers, "reader", "", "comma-separated provider logins expected to have read access")
@@ -222,7 +229,25 @@ func checkCircleStore(ctx context.Context, address string, create, write bool, e
 		fix = VerifyOwnerStorage
 	}
 	if !ValidCircleStorageAddress(address) {
-		return report, nil, storageCheckError("address", "bashy profile storage verify --help", fmt.Errorf("expected a credential-free HTTPS Git repository URL"))
+		return report, nil, storageCheckError("address", "bashy profile storage verify --help", fmt.Errorf("expected a credential-free HTTPS Git repository URL or rclone:REMOTE:FOLDER"))
+	}
+	if rclonestore.ValidAddress(address) {
+		switch {
+		case ownerOnly:
+			return report, nil, ownerStorageShareError("rclone cannot confirm the required owner-only share list; choose a private GitHub repository")
+		case create:
+			return report, nil, storageCheckError("address", "bashy profile storage set --help", fmt.Errorf("--create applies to GitHub repositories; set the rclone folder without --create"))
+		case len(expected) != 0:
+			return report, nil, storageCheckError("share list", fix, fmt.Errorf("rclone cannot verify provider readers; check access from each outpost with bashy rclone lsd REMOTE:"))
+		case file != "":
+			return report, nil, storageCheckError("stored file", fix, fmt.Errorf("--file diagnoses Git blobs; inspect the rclone object with bashy rclone lsjson --stat %s",
+				quoteStorageArg(strings.TrimRight(strings.TrimPrefix(address, rclonestore.Prefix), "/")+"/"+file)))
+		}
+		if err := probeRcloneCircleStore(ctx, address); err != nil {
+			return report, nil, err
+		}
+		report.Share, report.Push, report.Pull = "unavailable from rclone", true, true
+		return report, nil, nil
 	}
 	if circleStorageTestAddress(address) {
 		report.TestOverride = StorageTestOverride + "=1"

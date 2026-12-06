@@ -1,6 +1,9 @@
 package social
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -96,5 +99,59 @@ func TestPrivateProfileRejectsMemberStoreThatDuplicatesOwnerStore(t *testing.T) 
 	}}
 	if _, err := OwnCircleStorage(p, "team"); err == nil || !strings.Contains(err.Error(), "fix-hub-storage") {
 		t.Fatalf("private member storage = %v", err)
+	}
+}
+
+func TestRcloneCircleStorageAddress(t *testing.T) {
+	for _, address := range []string{"rclone:gdrive:circles/family", "rclone:s3:bucket/family"} {
+		if !ValidCircleStorageAddress(address) {
+			t.Errorf("rejected %q", address)
+			continue
+		}
+		p := Profile{Visibility: VisibilityMembers, Cards: map[string]Card{}}
+		if err := changeCircleStorage(&p, "family", address); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := OwnCircleStorage(p, "family"); got != address || err != nil {
+			t.Fatalf("saved address = %q, %v", got, err)
+		}
+		if err := changeCircleStorage(&p, "friends", address+"/"); err == nil {
+			t.Fatal("accepted the same folder for another circle")
+		}
+	}
+	for _, address := range []string{"rclone:gdrive:", "rclone:gdrive", "rclone::local:/tmp/circle",
+		"rclone:s3,option=value:bucket/family", "rclone:gdrive:../family", "rclone:gdrive:family#fragment"} {
+		if ValidCircleStorageAddress(address) {
+			t.Errorf("accepted %q", address)
+		}
+	}
+}
+
+func TestVerifyRcloneCircleStorage(t *testing.T) {
+	const address = "rclone:gdrive:circles/family"
+	old := probeRcloneCircleStore
+	t.Cleanup(func() { probeRcloneCircleStore = old })
+	calls := 0
+	probeRcloneCircleStore = func(_ context.Context, got string) error {
+		calls++
+		if got != address {
+			t.Fatalf("probe address = %q, want %q", got, address)
+		}
+		return nil
+	}
+	asJSON, dryRun := true, false
+	cmd := newCircleStorageCmd(nil, nil, &asJSON, &dryRun)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"verify", "--address", address})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var report storageReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || !report.Push || !report.Pull || report.Share != "unavailable from rclone" {
+		t.Fatalf("probe calls = %d, report = %+v", calls, report)
 	}
 }

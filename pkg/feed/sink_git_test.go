@@ -255,12 +255,12 @@ func TestCircleGitStoreUsesVaultForPublishAndIntake(t *testing.T) {
 	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-member-vault")
 	const path = "rooms/fixture/msg/one.json"
 	const body = `{"body":"message fixture"}`
-	if err := PutGitStoreFile(t.Context(), address, path, []byte(body)); err != nil {
+	if err := PutStoreFile(t.Context(), address, path, []byte(body)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-owner-vault")
 	visits := 0
-	err := VisitNewGitStoreFiles(t.Context(), address, "rooms", 1024, func(gotPath string, data []byte) error {
+	err := VisitNewStoreFiles(t.Context(), address, "rooms", 1024, func(gotPath string, data []byte) error {
 		visits++
 		if gotPath != path || string(data) != body {
 			t.Errorf("visited %s = %q", gotPath, data)
