@@ -266,27 +266,47 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	t.Setenv("BASHY_API_KEY", "")
 	previousTransport := http.DefaultTransport
 	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "hub.example.invalid" || req.URL.Path != "/api/v1/profile" || req.Method != http.MethodGet {
+		if req.URL.Host != "hub.example.invalid" || req.Method != http.MethodGet {
 			return nil, fmt.Errorf("unexpected fake profile request: %s %s", req.Method, req.URL)
 		}
 		var data string
 		switch req.Header.Get("Authorization") {
 		case "Bearer fixture-first":
-			data = fmt.Sprintf(`{"id":"p-first","visibility":"members","cards":{"team":{"links":[%q]}}}`, store+"#bashy-circle-storage=team")
+			switch req.URL.Path {
+			case "/api/v1/profile":
+				data = fmt.Sprintf(`{"id":"p-first","visibility":"members","cards":{"team":{"links":[%q]}}}`, store+"#bashy-circle-storage=team")
+			case "/api/v1/peers":
+				data = `{"peers":[{"host":"fixture-first","owned":true},{"host":"fixture-second","shared":true}]}`
+			}
 		case "Bearer fixture-second":
-			data = `{"id":"p-second","visibility":"members","cards":{}}`
-		default:
-			return nil, fmt.Errorf("unexpected fake profile credential")
+			switch req.URL.Path {
+			case "/api/v1/profile":
+				data = `{"id":"p-second","visibility":"members","cards":{}}`
+			case "/api/v1/peers":
+				data = `{"peers":[{"host":"fixture-first","shared":true}]}`
+			}
+		}
+		if data == "" {
+			return nil, fmt.Errorf("unexpected fake hub request: %s", req.URL.Path)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: make(http.Header)}, nil
 	})
 	t.Cleanup(func() { http.DefaultTransport = previousTransport })
 
+	pair := func(home, host, profile string) {
+		t.Helper()
+		storageHostFixture(t, home, host, profile)
+		path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "outpost", "agent.json")
+		record := fmt.Sprintf(`{"cloudbox":{"host":%q,"portal_url":"https://hub.example.invalid","token":%q}}`, host, "fixture-"+profile)
+		if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	useHost := func(home, profile, peer string, circleOwner bool) {
 		t.Helper()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
-		storageHostFixture(t, home, "fixture-"+profile, profile)
+		pair(home, "fixture-"+profile, profile)
 		t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/seat-"+profile)
 		t.Setenv(principal.InstanceEnv, "")
 		t.Setenv("BASHY_FLEET_TOKEN", "fixture-"+profile)
@@ -365,33 +385,67 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 		}
 	}
 	read("p-second")
-	legacy := meet.SharedEvent{ID: bus.NewPostID(), RoomID: rooms[0].ID, ChatCircle: rooms[0].Circle,
-		Roster: []string{"p-first", "p-second"}, From: "p-first", Body: "old envelope"}
-	data, err := json.Marshal(legacy)
-	if err != nil {
-		t.Fatal(err)
+	post := func(from, seat, body string) string {
+		t.Helper()
+		ev := meet.SharedEvent{ID: bus.NewPostID(), RoomID: rooms[0].ID, ChatCircle: rooms[0].Circle,
+			Roster: []string{"p-first", "p-second"}, From: from, FromSeat: seat, Body: body}
+		data, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "rooms/" + ev.RoomID + "/msg/" + ev.ID + ".json"
+		if err := feed.PutGitStoreFile(t.Context(), store, path, data); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+legacy.RoomID+"/msg/"+legacy.ID+".json", data); err != nil {
-		t.Fatal(err)
-	}
+	post("p-first", "", "old envelope")
+	ownedClaim := post("p-second", "seat-peer@FIXTURE-FIRST", "peer claims an owned outpost")
+	localClaim := post("p-second", "seat-peer@reader-outpost", "peer claims the reader outpost")
+	unownedClaim := post("p-first", "seat-first@fixture-second", "self claims an unowned outpost")
 	useHost(t.TempDir(), "first", "p-second", false)
-	storageHostFixture(t, os.Getenv("HOME"), "second-owner-outpost", "second-seat")
-	if intake, err := meet.DeliverSharedStorage(t.Context()); err != nil || intake.Delivered != 3 {
+	pair(os.Getenv("HOME"), "reader-outpost", "first")
+	if intake, err := meet.DeliverSharedStorage(t.Context()); err != nil || intake.Delivered != 6 {
 		t.Fatalf("second owner outpost intake = %+v, %v", intake, err)
 	}
+	if intake, err := meet.DeliverSharedStorage(t.Context()); err != nil || intake.Delivered != 0 {
+		t.Fatalf("repeat intake = %+v, %v", intake, err)
+	}
 	rooms, err = meet.ContactChats("p-second", true)
-	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 3 {
+	if err != nil || len(rooms) != 1 {
 		t.Fatalf("second owner outpost transcript = %+v, %v", rooms, err)
 	}
 	wantSpeaker := map[string]string{
-		"two-profile message": "seat-first@fixture-first",
-		"two-profile reply":   "seat-second@fixture-second",
-		"old envelope":        "p-first@contact",
+		"two-profile message":            "seat-first@fixture-first",
+		"two-profile reply":              "seat-second@fixture-second",
+		"old envelope":                   "p-first@contact",
+		"peer claims an owned outpost":   "p-second@contact",
+		"peer claims the reader outpost": "p-second@contact",
+		"self claims an unowned outpost": "p-first@contact",
+	}
+	wantNotes := map[string]string{
+		ownedClaim:   "claimed a seat on your own outpost",
+		localClaim:   "claimed a seat on your own outpost",
+		unownedClaim: "claimed a seat outside your owned outposts",
 	}
 	for _, event := range rooms[0].Events {
+		if event.Kind == "note" {
+			for path, cause := range wantNotes {
+				if strings.Contains(event.Text, "--file '"+path+"'") &&
+					strings.Contains(event.Text, cause) && strings.Contains(event.Text, social.VerifyStorageFix(store)) {
+					delete(wantNotes, path)
+					break
+				}
+			}
+			continue
+		}
 		if want := wantSpeaker[event.Text]; event.Speaker != want {
 			t.Errorf("second owner outpost speaker for %q = %q, want %q", event.Text, event.Speaker, want)
 		}
+		delete(wantSpeaker, event.Text)
+	}
+	if len(wantSpeaker) != 0 || len(wantNotes) != 0 || len(rooms[0].Events) != 9 {
+		t.Errorf("transcript has %d events, missing messages %v and notes %v", len(rooms[0].Events), wantSpeaker, wantNotes)
 	}
 }
 

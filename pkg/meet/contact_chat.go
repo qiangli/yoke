@@ -326,7 +326,7 @@ func (m chatMembership) recordChat(c contactChat, address, text, fromSeat string
 
 // authorizeContactChat verifies the room id, pair and store before a post can
 // open a mirror. A circle store contains conversations for other pairs too.
-func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
+func (m chatMembership) authorizeContactChat(ev *SharedEvent, myHost string) (bool, error) {
 	if !slices.Contains(ev.Roster, m.self.ID) {
 		return false, nil
 	}
@@ -347,14 +347,33 @@ func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
 	if address != ev.storage {
 		return false, fmt.Errorf("chat: [hub-storage-unreachable] room %s arrived from a different circle store; run %s", ev.RoomID, social.VerifyStorageFix(address))
 	}
+	fromSelf := ev.From == c.Self
 	if ev.FromSeat != "" {
-		if _, _, ok := bus.SplitSeatAddress(ev.FromSeat); !ok || strings.TrimSpace(ev.FromSeat) != ev.FromSeat {
+		_, host, ok := bus.SplitSeatAddress(ev.FromSeat)
+		if !ok || strings.TrimSpace(ev.FromSeat) != ev.FromSeat {
 			return false, fmt.Errorf("chat: post %s has an invalid originating seat %q; inspect it with %s --file %s",
 				ev.ID, ev.FromSeat, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 		}
+		owned := strings.EqualFold(host, myHost)
+		if !owned {
+			name, err := fleet.OwnedOutpost(host)
+			if err != nil {
+				return false, fmt.Errorf("chat: could not check outpost ownership for post %s: %w; run outpost peers status and retry bashy inbox", ev.ID, err)
+			}
+			owned = name != ""
+		}
+		if owned != fromSelf {
+			cause := "claimed a seat on your own outpost"
+			if fromSelf {
+				cause = "claimed a seat outside your owned outposts"
+			}
+			ev.contactNote = fmt.Sprintf("chat: post %s %s; inspect it with %s --file %s",
+				ev.ID, cause, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+			ev.FromSeat = ""
+		}
 	}
 	local, peer := m.localSeat(c), c.Peer+"@contact"
-	if ev.From == c.Self {
+	if fromSelf {
 		ev.contactSpeaker = c.Self + "@contact"
 		ev.From = local
 	} else {

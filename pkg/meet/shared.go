@@ -71,6 +71,7 @@ type SharedEvent struct {
 
 	storage        string       // source store supplied by the delivery pass, outside the envelope
 	contactSpeaker string       // display attribution for an incoming contact chat
+	contactNote    string       // reason for dropping an incoming contact seat claim
 	contact        *contactChat // local metadata from the circle membership check
 	ownsStorage    bool         // source matches the paired account's dedicated store
 }
@@ -240,6 +241,20 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	}
 	if ev.contact != nil {
 		e.FromSeat = ev.FromSeat
+	}
+	if ev.contactNote != "" {
+		// Record the note first, with its own origin in case writing the
+		// message fails and intake retries the post.
+		source := "contact-seat-note:" + ev.ID
+		if !slices.ContainsFunc(events, func(event Event) bool {
+			return event.Origin != nil && event.Origin.Source == source
+		}) {
+			note := Event{Round: st.Round, Speaker: "chat", Kind: "note", Text: ev.contactNote, TS: at,
+				Origin: &EventOrigin{Source: source}}
+			if err := writeEventLocked(dir, note); err != nil {
+				return false, fmt.Errorf("chat: could not record the seat claim note for post %s: %w; retry with bashy inbox", ev.ID, err)
+			}
+		}
 	}
 	if err := writeEventLocked(dir, e); err != nil {
 		return false, err

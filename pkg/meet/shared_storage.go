@@ -265,7 +265,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				if err != nil {
 					return err
 				}
-				local, err := membership.authorizeContactChat(&ev)
+				local, err := membership.authorizeContactChat(&ev, host)
 				if err != nil || !local {
 					return err
 				}
