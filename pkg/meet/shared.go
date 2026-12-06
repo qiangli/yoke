@@ -69,6 +69,8 @@ type SharedEvent struct {
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
+	FromParty *bus.Party `json:"from_party,omitempty"` // instance identity for an owned-outpost chat seat
+
 	storage        string       // source store supplied by the delivery pass, outside the envelope
 	contactSpeaker string       // display attribution for an incoming contact chat
 	contactNote    string       // reason for dropping an incoming contact seat claim
@@ -241,6 +243,9 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	}
 	if ev.contact != nil {
 		e.FromSeat = ev.FromSeat
+	}
+	if outpostChat && validOutpostChatParty(ev.From, ev.FromParty) {
+		e.FromParty = ev.FromParty
 	}
 	if ev.contactNote != "" {
 		// Record the note first, with its own origin in case writing the
