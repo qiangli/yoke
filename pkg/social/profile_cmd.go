@@ -308,6 +308,7 @@ func NewProfileCmd() *cobra.Command {
 		})
 	}}
 	audienceFlags(agentAdd, &agCircle, &agPublic)
+	addOwnerWriteFlag(agentAdd)
 	agentAdd.Flags().StringVar(&a2a, "a2a", "", "A2A card URL")
 	agentAdd.Flags().StringVar(&mcp, "mcp", "", "MCP endpoint")
 	agentAdd.Flags().BoolVar(&sphereChat, "sphere-chat", false, "sphere chat is open to this agent")
@@ -335,6 +336,7 @@ func NewProfileCmd() *cobra.Command {
 		})
 	}}
 	audienceFlags(agentRm, &rmCircle, &rmPublic)
+	addOwnerWriteFlag(agentRm)
 	agentCmd.AddCommand(agentRm)
 	cardCmd.AddCommand(agentCmd)
 	root.AddCommand(cardCmd, newCircleStorageCmd(client, writeClient, &asJSON, &dryRun))
