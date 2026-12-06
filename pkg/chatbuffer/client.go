@@ -30,7 +30,7 @@ type Post struct {
 	To        []string        `json:"to"`
 	Body      string          `json:"body"`
 	Envelope  json.RawMessage `json:"envelope,omitempty"`
-	At        time.Time       `json:"at,omitempty"`
+	At        time.Time       `json:"at,omitzero"`
 	ExpiresAt string          `json:"expires_at,omitempty"`
 	Stored    bool            `json:"stored,omitempty"`
 }
