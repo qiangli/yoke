@@ -287,6 +287,8 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
 		storageHostFixture(t, home, "fixture-"+profile, profile)
+		t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/seat-"+profile)
+		t.Setenv(principal.InstanceEnv, "")
 		t.Setenv("BASHY_FLEET_TOKEN", "fixture-"+profile)
 		cache, _, _, err := book.Connection("", "")
 		if err != nil {
@@ -315,6 +317,24 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	read := func(peer string) {
+		t.Helper()
+		var out strings.Builder
+		cmd := NewOutpostChatCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"read", peer})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{
+			"\tseat-first@fixture-first\ttwo-profile message\n",
+			"\tseat-second@fixture-second\ttwo-profile reply\n",
+		} {
+			if !strings.Contains(out.String(), line) {
+				t.Errorf("chat read %s missing %q in %q", peer, line, out.String())
+			}
+		}
+	}
 	a, b := t.TempDir(), t.TempDir()
 	useHost(a, "first", "p-second", false)
 	send("p-second", "two-profile message")
@@ -326,7 +346,11 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 1 || rooms[0].Events[0].Text != "two-profile message" {
 		t.Fatalf("contact rooms = %+v, %v", rooms, err)
 	}
+	if got := rooms[0].Events[0].Speaker; got != "seat-first@fixture-first" {
+		t.Errorf("incoming message speaker = %q, want seat-first@fixture-first", got)
+	}
 	send("p-first", "two-profile reply")
+	read("p-first")
 	useHost(a, "first", "p-second", false)
 	if intake, err := meet.DeliverSharedStorage(context.Background()); err != nil || intake.Delivered != 1 {
 		t.Fatalf("contact reply intake = %d, %v", intake.Delivered, err)
@@ -335,6 +359,12 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 || rooms[0].Events[1].Text != "two-profile reply" {
 		t.Fatalf("contact reply rooms = %+v, %v", rooms, err)
 	}
+	for i, want := range []string{"seat-first@fixture-first", "seat-second@fixture-second"} {
+		if got := rooms[0].Events[i].Speaker; got != want {
+			t.Errorf("original sender transcript speaker %d = %q, want %q", i, got, want)
+		}
+	}
+	read("p-second")
 	legacy := meet.SharedEvent{ID: bus.NewPostID(), RoomID: rooms[0].ID, ChatCircle: rooms[0].Circle,
 		Roster: []string{"p-first", "p-second"}, From: "p-first", Body: "old envelope"}
 	data, err := json.Marshal(legacy)
@@ -354,8 +384,8 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 		t.Fatalf("second owner outpost transcript = %+v, %v", rooms, err)
 	}
 	wantSpeaker := map[string]string{
-		"two-profile message": "first@fixture-first",
-		"two-profile reply":   "p-second@contact",
+		"two-profile message": "seat-first@fixture-first",
+		"two-profile reply":   "seat-second@fixture-second",
 		"old envelope":        "p-first@contact",
 	}
 	for _, event := range rooms[0].Events {

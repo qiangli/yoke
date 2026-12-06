@@ -68,6 +68,10 @@ type Event struct {
 	// exact source identifier, never infer identity from rendered prose.
 	Origin *EventOrigin `json:"origin,omitempty"`
 
+	// FromSeat names the sending seat in a profile-addressed contact chat.
+	// Speaker retains the room identity used for admission and dispatch.
+	FromSeat string `json:"from_seat,omitempty"`
+
 	// OAuthClient is recorded when a signed-in person posts through the gateway.
 	OAuthClient *RoomOAuthClient `json:"oauth_client,omitempty"`
 	// Relay records the entry point and retry key of a model-free room post.

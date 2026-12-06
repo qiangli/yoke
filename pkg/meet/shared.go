@@ -238,6 +238,9 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		Kind: kind, To: localSeatName(ev.To, myHost), Text: ev.Body, TS: at,
 		Origin: &EventOrigin{Source: sharedOriginPrefix + ev.ID},
 	}
+	if ev.contact != nil {
+		e.FromSeat = ev.FromSeat
+	}
 	if err := writeEventLocked(dir, e); err != nil {
 		return false, err
 	}

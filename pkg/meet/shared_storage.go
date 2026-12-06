@@ -115,15 +115,7 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	}
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
-		sourceHost, _, _ := fleet.PairedOutpost()
-		if sourceHost == "" {
-			sourceHost = principal.DefaultEnv().PairedName
-		}
-		if seat := QualifySharedSeat(ev.Speaker, sourceHost); sourceHost != "" {
-			if _, host, ok := bus.SplitSeatAddress(seat); ok && strings.EqualFold(host, sourceHost) {
-				msg.FromSeat = seat
-			}
-		}
+		msg.FromSeat = ev.FromSeat
 	}
 	if err := putSharedStorage(ctx, st.Storage, msg); err != nil {
 		return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)
