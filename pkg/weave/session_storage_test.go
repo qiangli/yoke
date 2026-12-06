@@ -474,6 +474,9 @@ func configureCircleIntake(t *testing.T, incomingStore string, profile social.Pr
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if isBufferPath(req.URL.Path) {
+			return bufferNotOffered(), nil
+		}
 		var data []byte
 		switch req.URL.String() {
 		case portal + "/api/v1/profile":

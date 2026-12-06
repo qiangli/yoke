@@ -164,6 +164,40 @@ func TestPostOversizeWholeRequestFailsWithFix(t *testing.T) {
 	}
 }
 
+func TestNoBufferStatusesAreClassified(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{404, `{"code":"not-found","error":"no such route","fix":"bashy inbox"}`},
+		{405, `{"code":"method-not-allowed","error":"not allowed","fix":"bashy inbox"}`},
+		{501, `{"code":"not-implemented","error":"not implemented","fix":"bashy inbox"}`},
+		{400, `{"code":"feature-absent","error":"chat buffer is not offered","fix":"bashy inbox"}`},
+		{400, `{"code":"no_buffer","error":"chat buffer is not offered","fix":"bashy inbox"}`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		c := New(srv.URL, "tok")
+		_, err := c.Post(context.Background(), "c1", Post{Room: "r", ID: "p", From: "a@h", To: []string{"b@h"}, Body: "hi"})
+		srv.Close()
+		if err == nil || !IsNoBuffer(err) || IsUnreachable(err) {
+			t.Fatalf("status %d: want no-buffer error, got %v", tc.status, err)
+		}
+	}
+	// A real hub error (403) is not no-buffer.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte(`{"code":"forbidden","error":"not a member","fix":"bashy inbox"}`))
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL, "tok").Post(context.Background(), "c1", Post{Room: "r", ID: "p", From: "a@h", To: []string{"b@h"}, Body: "hi"})
+	if err == nil || IsNoBuffer(err) {
+		t.Fatalf("403 must not be no-buffer, got %v", err)
+	}
+}
+
 func TestUnreachableIsClassified(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	url := srv.URL

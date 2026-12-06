@@ -107,6 +107,92 @@ func useBuffer(t *testing.T, c *chatbuffer.Client) {
 	t.Cleanup(func() { bufferClientFn = prev })
 }
 
+func TestNoBufferHubFallsBackToDirectStoreForEverySeatAndProbesOnce(t *testing.T) {
+	var probes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes++
+		w.WriteHeader(404)
+		_, _ = w.Write([]byte(`{"code":"not-found","error":"chat buffer is not offered","fix":"bashy inbox"}`))
+	}))
+	t.Cleanup(srv.Close)
+	clearBufferAbsenceForTest()
+	useBuffer(t, chatbuffer.New(srv.URL, "tok"))
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+	store := filepath.Join(t.TempDir(), "room.git")
+	if out, err := exec.Command("git", "init", "--bare", "--initial-branch=discussion", store).CombinedOutput(); err != nil {
+		t.Fatalf("init bare store: %v %s", err, out)
+	}
+	ctx := context.Background()
+	// Member and owner seats both keep the previous direct-store behaviour.
+	for _, msg := range []SharedEvent{
+		{ID: "nb-mem", RoomID: "room-nb-member", Circle: "team", From: "carol@hostC", Roster: []string{"carol@hostC", "bob@hostB"}, Body: "member hi"},
+		{ID: "nb-own", RoomID: "room-nb-owner", Circle: "owner", From: "alice@hostA", Roster: []string{"alice@hostA", "bob@hostB"}, Body: "owner hi", ownsStorage: true},
+		{ID: "nb-mem2", RoomID: "room-nb-member", Circle: "team", From: "carol@hostC", Roster: []string{"carol@hostC", "bob@hostB"}, Body: "member again"},
+	} {
+		if err := putSharedStorage(ctx, store, msg); err != nil {
+			t.Fatalf("no-buffer send %s must fall back to the direct store: %v", msg.ID, err)
+		}
+	}
+	out, err := exec.Command("git", "-C", store, "ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "rooms/room-nb-member/msg/nb-mem.json") || !strings.Contains(string(out), "rooms/room-nb-owner/msg/nb-own.json") {
+		t.Fatalf("no-buffer store files = %q err=%v", out, err)
+	}
+	if probes != 1 {
+		t.Fatalf("buffer probes = %d, want 1 (absence remembered for a short while)", probes)
+	}
+	// Buffer intake on a no-buffer hub is a silent no-op.
+	if n, err := DeliverFromBuffer(ctx, "team", "bob@hostB"); err != nil || n != 0 {
+		t.Fatalf("no-buffer intake: n=%d err=%v", n, err)
+	}
+	if probes != 1 {
+		t.Fatalf("buffer probes after intake = %d, want 1", probes)
+	}
+}
+
+func clearBufferAbsenceForTest() {
+	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
+	bufferAbsence = map[string]time.Time{}
+}
+
+func TestGitIntakeFullEnvelopeWithoutTopicOrRosterKeepsExistingAdmission(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	t.Setenv("GIT_AUTHOR_NAME", "Fixture")
+	t.Setenv("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "Fixture")
+	t.Setenv("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+	fleettest.Ring(t)
+	store := filepath.Join(t.TempDir(), "room.git")
+	if out, err := exec.Command("git", "init", "--bare", "--initial-branch=discussion", store).CombinedOutput(); err != nil {
+		t.Fatalf("init bare store: %v %s", err, out)
+	}
+	prev := SharedStorageAddresses
+	SharedStorageAddresses = func() []string { return []string{store} }
+	t.Cleanup(func() { SharedStorageAddresses = prev })
+	useBuffer(t, nil)
+	// A full SharedEvent marshalled by a peer (topic/roster keys present,
+	// values empty) is not a hub minimal envelope: existing admission
+	// (sender-not-seated) applies, not the minimal-envelope hold.
+	full, _ := json.Marshal(SharedEvent{ID: "full-1", RoomID: "git-room-full", From: "alice@hostA", Body: "full hello"})
+	if err := feed.PutStoreFile(context.Background(), store, "rooms/git-room-full/msg/full-1.json", full); err != nil {
+		t.Fatal(err)
+	}
+	_, err := DeliverSharedStorage(context.Background())
+	if err == nil || strings.Contains(err.Error(), "minimal-envelope-held") || !strings.Contains(err.Error(), "sender-not-seated") {
+		t.Fatalf("full envelope must keep existing admission, got %v", err)
+	}
+}
+
 func TestBufferSendHubDownOwnerFallsBackMemberFails(t *testing.T) {
 	// Hub down: closed server.
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

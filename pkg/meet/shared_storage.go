@@ -165,6 +165,25 @@ func putDirectStore(ctx context.Context, store string, msg SharedEvent) error {
 	return nil
 }
 
+// isMinimalStoreEnvelope reports whether a store envelope lacks the full
+// SharedEvent fields: the hub's minimal envelope for hub-originated posts
+// carries only id, room_id, from, to, kind, body and at, with no topic and
+// no roster keys. A full envelope marshalled by a peer always carries the
+// topic and roster keys (even when empty), so it keeps the existing intake
+// and admission rules.
+func isMinimalStoreEnvelope(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	_, hasTopic := fields["topic"]
+	_, hasRoster := fields["roster"]
+	return !hasTopic && !hasRoster
+}
+
 func storeMessagePath(room, id string) string {
 	return "rooms/" + room + "/msg/" + id + ".json"
 }
@@ -298,7 +317,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				}
 				minimalEnvelope = true
 			}
-			if len(ev.Roster) == 0 && ev.Topic == "" && ev.Session == "" && ev.ChatCircle == "" {
+			if isMinimalStoreEnvelope(data) {
 				minimalEnvelope = true
 			}
 			if data == nil ||

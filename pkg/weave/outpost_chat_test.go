@@ -29,6 +29,14 @@ func (f chatFixtureTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return f(req)
 }
 
+// bufferNotOffered models a hub that does not offer the chat delivery
+// buffer: the buffer route answers 404.
+func bufferNotOffered() *http.Response {
+	return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"code":"not-found","error":"chat buffer is not offered","fix":"bashy inbox"}`)), Header: make(http.Header)}
+}
+
+func isBufferPath(path string) bool { return strings.HasPrefix(path, "/api/v1/chat/") }
+
 func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	t.Chdir(t.TempDir())
 	store := storageFixture(t)
@@ -368,6 +376,9 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	t.Setenv("BASHY_API_KEY", "")
 	previousTransport := http.DefaultTransport
 	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if isBufferPath(req.URL.Path) {
+			return bufferNotOffered(), nil
+		}
 		if req.URL.Host != "hub.example.invalid" || req.Method != http.MethodGet {
 			return nil, fmt.Errorf("unexpected fake profile request: %s %s", req.Method, req.URL)
 		}
@@ -578,6 +589,9 @@ func TestMemberCircleStoreCannotAdmitOwnedPeer(t *testing.T) {
 			}
 			old := http.DefaultTransport
 			http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+				if isBufferPath(req.URL.Path) {
+					return bufferNotOffered(), nil
+				}
 				var body string
 				switch req.URL.Path {
 				case "/api/v1/profile":

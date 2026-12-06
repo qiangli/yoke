@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chatbuffer"
@@ -40,6 +42,47 @@ func knownRoomSender(st *State, host, from string) bool {
 		candidates = append(candidates, a, QualifySharedSeat(a, host))
 	}
 	return containsFold(candidates, from)
+}
+
+// bufferAbsence remembers, for a short while, that a hub does not offer
+// the delivery buffer, so each send does not probe again.
+const bufferAbsenceTTL = 5 * time.Minute
+
+var (
+	bufferAbsenceMu sync.Mutex
+	bufferAbsence   = map[string]time.Time{}
+)
+
+func bufferIsAbsent(base string) bool {
+	if base == "" {
+		return false
+	}
+	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
+	until, ok := bufferAbsence[base]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(bufferAbsence, base)
+		return false
+	}
+	return true
+}
+
+func rememberBufferAbsent(base string) {
+	if base == "" {
+		return
+	}
+	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
+	bufferAbsence[base] = time.Now().Add(bufferAbsenceTTL)
+}
+
+func forgetBufferAbsent(base string) {
+	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
+	delete(bufferAbsence, base)
 }
 
 // bufferClientFn supplies the hub delivery-buffer client. Tests replace it.
@@ -92,6 +135,9 @@ func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
 	if client == nil {
 		return false, nil
 	}
+	if bufferIsAbsent(client.BaseURL) {
+		return false, nil
+	}
 	envelope, err := json.Marshal(msg)
 	if err != nil {
 		return true, fmt.Errorf("chat-buffer: could not encode the envelope for post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, err, msg.RoomID)
@@ -106,8 +152,13 @@ func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
 	}
 	_, err = client.Post(ctx, circle, post)
 	if err != nil {
+		if chatbuffer.IsNoBuffer(err) {
+			rememberBufferAbsent(client.BaseURL)
+			return false, nil
+		}
 		return true, err
 	}
+	forgetBufferAbsent(client.BaseURL)
 	return true, nil
 }
 
@@ -166,14 +217,22 @@ func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
 	if client == nil {
 		return 0, nil
 	}
+	if bufferIsAbsent(client.BaseURL) {
+		return 0, nil
+	}
 	cursor, err := loadBufferCursor(circle, seat)
 	if err != nil {
 		return 0, err
 	}
 	res, err := client.Wait(ctx, circle, seat, cursor, 25)
 	if err != nil {
+		if chatbuffer.IsNoBuffer(err) {
+			rememberBufferAbsent(client.BaseURL)
+			return 0, nil
+		}
 		return 0, err
 	}
+	forgetBufferAbsent(client.BaseURL)
 	host := storageHost()
 	delivered := 0
 	for _, p := range res.Posts {

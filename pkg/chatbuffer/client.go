@@ -71,6 +71,27 @@ func (e *UnreachableError) Error() string {
 }
 func (e *UnreachableError) Unwrap() error { return e.Err }
 
+// IsNoBuffer reports whether the hub does not offer the delivery buffer:
+// the buffer route answered 404/405/501, or the hub reports the feature
+// absent. That means "no buffer", not an outage: callers keep the direct
+// store path for every seat.
+func IsNoBuffer(err error) bool {
+	var he *Error
+	if !AsError(err, &he) {
+		return false
+	}
+	switch he.Status {
+	case 404, 405, 501:
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(he.Code)) {
+	case "not-found", "not_found", "no-buffer", "no_buffer", "buffer-absent", "feature-absent", "feature_absent", "buffer-not-offered", "not-implemented", "not_implemented":
+		return true
+	}
+	return strings.Contains(strings.ToLower(he.Message), "chat buffer is not offered") ||
+		strings.Contains(strings.ToLower(he.Message), "delivery buffer is not offered")
+}
+
 // IsUnreachable reports whether err is a hub transport failure.
 func IsUnreachable(err error) bool {
 	var ue *UnreachableError
