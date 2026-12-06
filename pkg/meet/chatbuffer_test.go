@@ -39,7 +39,20 @@ func startFakeBuffer(t *testing.T) (*fakeBufferHub, *chatbuffer.Client) {
 	mux.HandleFunc("POST /api/v1/chat/circles/{circle}/posts", func(w http.ResponseWriter, r *http.Request) {
 		circle := r.PathValue("circle")
 		var p chatbuffer.Post
-		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		// Like the hub, refuse fields outside the post contract.
+		var wire struct {
+			Room     string          `json:"room"`
+			ID       string          `json:"id"`
+			From     string          `json:"from"`
+			To       []string        `json:"to"`
+			Body     string          `json:"body"`
+			Envelope json.RawMessage `json:"envelope"`
+		}
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&wire); err == nil {
+			p = chatbuffer.Post{Room: wire.Room, ID: wire.ID, From: wire.From, To: wire.To, Body: wire.Body, Envelope: wire.Envelope}
+		} else {
 			w.WriteHeader(400)
 			return
 		}

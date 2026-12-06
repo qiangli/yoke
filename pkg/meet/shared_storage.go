@@ -231,6 +231,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 	profile, profileErr := social.CircleStorageProfile(profileCtx)
 	cancel()
 	ownerAddress := ""
+	heldBefore := len(intake.Held)
 	if profileErr != nil {
 		profileErr = fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, profileErr)
 		for store := range ownerStores {
@@ -253,8 +254,9 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 		}
 	}
+	contactSelf := contactProfile{profile: profile, err: profileErr, reported: len(intake.Held) > heldBefore}
 	if len(stores) == 0 {
-		delivered, berrs := deliverBufferForLocalSeats(ctx, rooms)
+		delivered, berrs := deliverBufferForLocalSeats(ctx, rooms, contactSelf)
 		intake.Delivered += delivered
 		for _, e := range berrs {
 			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {
@@ -388,7 +390,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 	// Buffer intake: one long-poll wait per local seat (never a timer),
 	// file + ack, cursor persisted across restarts. The Git store read
 	// path above is unchanged and still serves history.
-	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms); delivered > 0 || len(berrs) > 0 {
+	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms, contactSelf); delivered > 0 || len(berrs) > 0 {
 		intake.Delivered += delivered
 		for _, e := range berrs {
 			if chatbuffer.IsUnreachable(e) || IsBufferHeld(e) {

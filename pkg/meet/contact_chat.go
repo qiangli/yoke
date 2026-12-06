@@ -341,6 +341,15 @@ func (m chatMembership) authorizeContactChat(ev *SharedEvent, myHost string) (bo
 		return false, storeSenderUnseated(*ev)
 	}
 	address, err := m.address(c)
+	if ev.buffered {
+		// The hub checked that sender and reader are in this circle; the
+		// circle store only keeps history, so a missing store link does
+		// not stop delivery. The local contact book must still know the peer.
+		if m.book.Members[c.Peer] == "" {
+			return false, chatNotInCircle(c.Peer)
+		}
+		ev.storage, err = address, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -355,7 +364,10 @@ func (m chatMembership) authorizeContactChat(ev *SharedEvent, myHost string) (bo
 				ev.ID, ev.FromSeat, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 		}
 		owned := strings.EqualFold(host, myHost)
-		if !owned {
+		// A buffered seat is bound by the hub to the poster's own outpost,
+		// and outpost names are unique, so a peer's post needs no lookup of
+		// this account's outposts; only a claim to be this account does.
+		if !owned && (fromSelf || !ev.buffered) {
 			name, err := fleet.OwnedOutpost(host)
 			if err != nil {
 				return false, fmt.Errorf("chat: could not check outpost ownership for post %s: %w; run outpost peers status and retry bashy inbox", ev.ID, err)

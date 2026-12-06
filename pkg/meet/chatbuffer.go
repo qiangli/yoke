@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chatbuffer"
+	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // heldBufferError marks a post held pending: not filed, not acknowledged,
@@ -97,9 +100,8 @@ func bufferCircleOf(msg SharedEvent) string {
 		return msg.Circle
 	}
 	if msg.ChatCircle != "" {
-		if _, circle, ok := strings.Cut(msg.ChatCircle, "/"); ok && circle != "" {
-			return circle
-		}
+		// A contact chat names the circle owner explicitly: a bare circle
+		// name would resolve to the member's own circle of that name.
 		return msg.ChatCircle
 	}
 	if msg.ownsStorage {
@@ -108,7 +110,33 @@ func bufferCircleOf(msg SharedEvent) string {
 	return ""
 }
 
+// contactHumanSeat is a person's seat on the hub buffer. A contact chat is
+// addressed to the person; the hub lets their own outposts read it.
+func contactHumanSeat(profileID string) string { return "human@" + profileID }
+
+// bufferSender is the seat a post is sent from. A contact chat's envelope
+// names the sender by profile id; on the wire a paired outpost sends from
+// its own agent seat and any other credential from the person's seat.
+func bufferSender(msg SharedEvent) string {
+	if msg.ChatCircle == "" {
+		return msg.From
+	}
+	if msg.FromSeat != "" {
+		return msg.FromSeat
+	}
+	return contactHumanSeat(msg.From)
+}
+
 func bufferRecipients(msg SharedEvent) []string {
+	if msg.ChatCircle != "" {
+		var out []string
+		for _, id := range msg.Roster {
+			if id != "" && id != msg.From {
+				out = append(out, contactHumanSeat(id))
+			}
+		}
+		return out
+	}
 	if strings.TrimSpace(msg.To) != "" {
 		return []string{msg.To}
 	}
@@ -143,7 +171,7 @@ func postToBuffer(ctx context.Context, msg SharedEvent) (bool, error) {
 		return true, fmt.Errorf("chat-buffer: could not encode the envelope for post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, err, msg.RoomID)
 	}
 	post := chatbuffer.Post{
-		Room: msg.RoomID, ID: msg.ID, From: msg.From, To: bufferRecipients(msg), Body: msg.Body, Envelope: envelope,
+		Room: msg.RoomID, ID: msg.ID, From: bufferSender(msg), To: bufferRecipients(msg), Body: msg.Body, Envelope: envelope,
 	}
 	if encoded, merr := json.Marshal(post); merr != nil {
 		return true, fmt.Errorf("chat-buffer: could not encode post %s in room %s (%w); fix: inspect the room with bashy meet show %s, then retry with bashy inbox", msg.ID, msg.RoomID, merr, msg.RoomID)
@@ -210,6 +238,13 @@ func saveBufferCursor(circle, seat, cursor string) error {
 // room transcript once (dedupe by post id in DeliverShared), acks it, and
 // persists the returned cursor so a restart resumes where this pass ended.
 func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
+	return deliverFromBuffer(ctx, circle, seat, true, nil)
+}
+
+// deliverFromBuffer is one buffer pass. wait selects a long poll; a contact
+// pass reads without waiting, because it covers every contact circle. A
+// contact post is admitted through the contact chat membership check.
+func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, membership func() (chatMembership, error)) (int, error) {
 	client, err := bufferClientFn(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("chat-buffer: could not build the hub client (%w); fix: check the hub with bashy profile show --json, then retry with bashy inbox", err)
@@ -224,7 +259,12 @@ func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := client.Wait(ctx, circle, seat, cursor, 25)
+	var res chatbuffer.Result
+	if wait {
+		res, err = client.Wait(ctx, circle, seat, cursor, 25)
+	} else {
+		res, err = client.Read(ctx, circle, seat, cursor)
+	}
 	if err != nil {
 		if chatbuffer.IsNoBuffer(err) {
 			rememberBufferAbsent(client.BaseURL)
@@ -280,13 +320,27 @@ func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
 			}
 		}
 		ev.buffered = true
-		if st, serr := loadState(p.Room); serr == nil && st != nil && st.ContactChat != nil {
-			ev.contact = st.ContactChat
-			ev.ChatCircle = st.ContactChat.Circle
-			ev.storage = st.Storage
-			ev.Roster = st.ContactChat.roster()
-			// Contact roster seats are profile ids; the wire From/To stay
-			// as the hub delivered them for dedupe and display.
+		if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+			if membership == nil {
+				membership = func() (chatMembership, error) { return loadChatMembership(ctx) }
+			}
+			m, err := membership()
+			if err != nil {
+				return delivered, err
+			}
+			// The hub bound the sending seat to the posting credential;
+			// the envelope's seat claim is not trusted over it.
+			ev.FromSeat = p.From
+			// A contact post addresses the room; the wire recipient is
+			// only the person's buffer seat.
+			ev.To = ""
+			local, err := m.authorizeContactChat(&ev, host)
+			if err != nil {
+				return delivered, fmt.Errorf("meet-buffer-intake: post %s in room %s: %w", p.ID, p.Room, err)
+			}
+			if !local {
+				return delivered, bufferHeldError(p)
+			}
 		}
 		filed, err := DeliverShared(ev, host)
 		if err != nil {
@@ -309,7 +363,15 @@ func DeliverFromBuffer(ctx context.Context, circle, seat string) (int, error) {
 
 // deliverBufferForLocalSeats runs one buffer wait per (circle, local seat)
 // pair found on the local shared rooms.
-func deliverBufferForLocalSeats(ctx context.Context, rooms []*State) (int, []error) {
+// contactProfile is the paired profile the intake pass already read, so the
+// contact pass neither reads it again nor reports an outage twice.
+type contactProfile struct {
+	profile  social.Profile
+	err      error
+	reported bool // the outage is already in the intake's held list
+}
+
+func deliverBufferForLocalSeats(ctx context.Context, rooms []*State, self contactProfile) (int, []error) {
 	host := storageHost()
 	type pair struct{ circle, seat string }
 	seen := map[pair]bool{}
@@ -318,11 +380,10 @@ func deliverBufferForLocalSeats(ctx context.Context, rooms []*State) (int, []err
 		if st == nil || !st.Shared {
 			continue
 		}
-		circle := st.Circle
-		if circle == "" && st.ContactChat != nil {
-			_, c, _ := strings.Cut(st.ContactChat.Circle, "/")
-			circle = c
+		if st.ContactChat != nil {
+			continue // contact chats are read on the person's seat below
 		}
+		circle := st.Circle
 		if circle == "" {
 			circle = st.OwnedStorageCircle
 		}
@@ -349,6 +410,71 @@ func deliverBufferForLocalSeats(ctx context.Context, rooms []*State) (int, []err
 	var failures []error
 	for _, p := range pairs {
 		n, err := DeliverFromBuffer(ctx, p.circle, p.seat)
+		delivered += n
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	n, errs := deliverContactBuffer(ctx, rooms, self)
+	return delivered + n, append(failures, errs...)
+}
+
+// deliverContactBuffer reads the person's seat in every circle shared with a
+// contact: the circles this account owns that hold a contact, and each
+// circle a contact owns that this account belongs to (named by the store
+// link on the owner's card), plus every open contact room's circle. A
+// first message opens its room here, so no room has to exist beforehand.
+func deliverContactBuffer(ctx context.Context, rooms []*State, self contactProfile) (int, []error) {
+	cached, err := book.Load("", "")
+	if err != nil || len(cached.Members) == 0 {
+		return 0, nil
+	}
+	if self.err != nil {
+		// Like the store pass, a profile outage holds contact intake
+		// pending; the next pass retries.
+		if self.reported {
+			return 0, nil
+		}
+		return 0, []error{&heldBufferError{msg: fmt.Sprintf("meet-buffer-intake: [buffer-post-held] contact chats held pending: %v", self.err)}}
+	}
+	m, err := chatMembershipForProfile(self.profile)
+	if err != nil {
+		return 0, []error{err}
+	}
+	seen := map[string]bool{}
+	var circles []string
+	add := func(circle string) {
+		if circle != "" && !seen[circle] {
+			seen[circle] = true
+			circles = append(circles, circle)
+		}
+	}
+	peers := make([]string, 0, len(m.book.Members))
+	for peer := range m.book.Members {
+		peers = append(peers, peer)
+	}
+	slices.Sort(peers)
+	for _, peer := range peers {
+		if circle := m.book.Circles[peer]; circle != "" && circle != social.OutpostStorageCircle {
+			add(m.self.ID + "/" + circle)
+		}
+		if m.book.CircleOwners[peer] {
+			if circle, _, err := social.CircleStorageLink(m.book.Cards[peer].Card); err == nil && circle != "" {
+				add(peer + "/" + circle)
+			}
+		}
+	}
+	for _, st := range rooms {
+		if st != nil && st.ContactChat != nil && st.Status == "open" {
+			add(st.ContactChat.Circle)
+		}
+	}
+	seat := contactHumanSeat(m.self.ID)
+	membership := func() (chatMembership, error) { return m, nil }
+	delivered := 0
+	var failures []error
+	for _, circle := range circles {
+		n, err := deliverFromBuffer(ctx, circle, seat, false, membership)
 		delivered += n
 		if err != nil {
 			failures = append(failures, err)
