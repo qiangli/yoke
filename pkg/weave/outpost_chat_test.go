@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/feed"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social"
@@ -33,7 +34,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	store := storageFixture(t)
 	t.Setenv(social.StorageTestOverride, "1")
 	a, b := t.TempDir(), t.TempDir()
-	useHost := func(home, host, speaker string) {
+	useHost := func(t *testing.T, home, host, speaker string) {
 		t.Helper()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
@@ -103,7 +104,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 		}
 	}
 
-	useHost(a, "outpost-a", "alice")
+	useHost(t, a, "outpost-a", "alice")
 	cache, _, _, err := book.Connection("", "")
 	if err != nil {
 		t.Fatal(err)
@@ -151,14 +152,14 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 		t.Fatalf("later send used a different room: %q", output)
 	}
 
-	useHost(b, "outpost-b", "bob")
+	useHost(t, b, "outpost-b", "bob")
 	checkRead(ok("read", "@alice@outpost-a"), first, second)
 	reply := "reply from the other outpost"
 	if output := ok("send", "alice@outpost-a", reply); !strings.Contains(output, id) {
 		t.Fatalf("reply used a different room: %q", output)
 	}
 
-	useHost(a, "outpost-a", "alice")
+	useHost(t, a, "outpost-a", "alice")
 	checkRead(ok("read"), first, second, reply)
 	checkRead(ok("read"), first, second, reply)
 	files := strings.Fields(storageGit(t, "-C", store, "ls-tree", "-r", "--name-only", "HEAD"))
@@ -198,7 +199,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	useHost(b, "outpost-b", "bob")
+	useHost(t, b, "outpost-b", "bob")
 	checkRead(ok("read"), first, second, reply)
 	t.Setenv("BASHY_PRINCIPAL", "")
 	if _, err := meet.PostAs(storageRoomID, "bob", "all", "reply through meet"); err != nil {
@@ -207,7 +208,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	const unrostered = "visitor@outpost-b"
 	publish("owned-reply", unrostered)
 	publish("external-reply", "visitor@outpost-external")
-	useHost(a, "outpost-a", "alice")
+	useHost(t, a, "outpost-a", "alice")
 	intake, err := meet.DeliverSharedStorage(context.Background())
 	if intake.Delivered != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") ||
 		!strings.Contains(err.Error(), "bashy profile storage verify owner --file") || strings.Contains(err.Error(), "--address") {
@@ -256,6 +257,69 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	if peerCalls != 1 {
 		t.Fatalf("expected one peer lookup for the paired account, got %d", peerCalls)
 	}
+
+	t.Run("instance labels and UUIDs share a room", func(t *testing.T) {
+		store = storageFixture(t)
+		runChat := func(args ...string) string {
+			t.Helper()
+			out, err := run(args...)
+			if err != nil {
+				t.Fatalf("chat %v: %v\n%s", args, err, out)
+			}
+			return out
+		}
+		type seat struct {
+			home, host, id, label string
+		}
+		sender := seat{t.TempDir(), "outpost-a", "0192f3a4-7c1e-7000-8000-000000000010", "claude+2"}
+		receiver := seat{t.TempDir(), "outpost-b", "0192f3a4-7c1e-7000-8000-000000000020", "claude+2"}
+		switchSeat := func(s seat) {
+			useHost(t, s.home, s.host, "fixture-seat")
+			t.Setenv(principal.InstanceEnv, s.id)
+			t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/"+s.id)
+			t.Setenv(fleet.InstanceDirEnv, filepath.Join(s.home, "instances"))
+			store := bus.InstanceStoreFn()
+			if _, err := store.Get(s.id); errors.Is(err, fleet.ErrInstanceUnknown) {
+				family := fleet.Family{Name: "claude", Bindings: []string{"claude:fixture-model"}}
+				if _, err := store.Open(family, fleet.OpenOptions{UUID: s.id, Label: s.label}); err != nil {
+					t.Fatal(err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+		switchSeat(sender)
+		const opener = "instance opens a chat"
+		fields := strings.Fields(runChat("send", receiver.label+"@"+receiver.host, opener))
+		room := fields[len(fields)-1]
+		switchSeat(receiver)
+		address := []string{sender.label + "@" + sender.host, "instance/" + sender.id + "@" + sender.host}
+		for _, peer := range address {
+			out := runChat("read", peer)
+			if strings.Count(out, opener) != 1 || !strings.Contains(out, room) {
+				t.Errorf("read %s did not show the original room and message: %q", peer, out)
+			}
+		}
+		for i, peer := range address {
+			if out := runChat("send", peer, fmt.Sprintf("instance reply %d", i)); !strings.Contains(out, room) {
+				t.Errorf("reply to %s opened a different room: %q", peer, out)
+			}
+		}
+		switchSeat(sender)
+		for _, peer := range []string{receiver.label + "@" + receiver.host, "instance/" + receiver.id + "@" + receiver.host} {
+			out := runChat("read", peer)
+			for _, body := range []string{opener, "instance reply 0", "instance reply 1"} {
+				if strings.Count(out, body) != 1 {
+					t.Errorf("read %s did not show one copy of %q: %q", peer, body, out)
+				}
+			}
+		}
+		for _, peer := range []string{"claude+3@" + receiver.host, "instance/" + sender.id + "@" + receiver.host} {
+			if out := runChat("read", peer); strings.Contains(out, room) {
+				t.Errorf("different instance %s matched the room: %q", peer, out)
+			}
+		}
+	})
 }
 
 func TestContactChatRemainsBetweenProfiles(t *testing.T) {
