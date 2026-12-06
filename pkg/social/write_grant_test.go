@@ -668,3 +668,55 @@ func (g *grantFixture) assertNoLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOwnerAgentWritesWithNamedSecret(t *testing.T) {
+	const email = "owner@example.invalid"
+	const name = "agent:assistant@home"
+	for _, verb := range []string{"add", "rm"} {
+		t.Run(verb, func(t *testing.T) {
+			hub := cloudboxfake.New(t)
+			owner := hub.AddOwner(email)
+			entries := []social.AgentEntry{{Name: name}}
+			cards := map[string]social.Card{card.PublicAudience: {Agents: entries}}
+			if verb == "rm" {
+				cards[card.OwnerAudience] = social.Card{Agents: entries}
+			}
+			hub.SeedProfile(email, social.Profile{Visibility: social.VisibilityMembers, Cards: cards})
+			fix := newGrantFixture(t, hub)
+			fix.storeOwner("profile-owner", owner)
+			out, _, err := fix.profile("card", "agent", verb, "--circle", "owner", "--owner-secret", "profile-owner", name, "--json")
+			fix.assertNoLeak(t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct{ Profile social.Profile }
+			if err := json.Unmarshal([]byte(out), &result); err != nil {
+				t.Fatal(err)
+			}
+			got := result.Profile.Cards
+			if !slices.Equal(got[card.PublicAudience].Agents, entries) {
+				t.Fatal("public entries changed")
+			}
+			want := entries
+			if verb == "rm" {
+				want = nil
+			}
+			if !slices.Equal(got[card.OwnerAudience].Agents, want) {
+				t.Errorf("owner entries = %v, want %v", got[card.OwnerAudience].Agents, want)
+			}
+		})
+	}
+}
+
+func TestMemberWithReservedCircleGetsPublicCard(t *testing.T) {
+	for _, visibility := range []string{social.VisibilityMembers, social.VisibilityPublic} {
+		p := social.Profile{Visibility: visibility, Cards: map[string]social.Card{
+			card.OwnerAudience:  {Agents: []social.AgentEntry{{Name: "agent:assistant@home"}}},
+			card.PublicAudience: {DisplayName: "Public"},
+		}}
+		audience, got, ok := social.SelectCard(p, "member@example.invalid", card.OwnerAudience, false, true)
+		if !ok || audience != card.PublicAudience || got.DisplayName != "Public" || len(got.Agents) != 0 {
+			t.Errorf("%s: member received audience %q, card %+v", visibility, audience, got)
+		}
+	}
+}
