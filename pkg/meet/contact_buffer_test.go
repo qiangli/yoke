@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,5 +112,33 @@ func TestContactChatBufferIntakeOpensRoomForFirstMessage(t *testing.T) {
 	}
 	if _, err := deliverFromBuffer(ctx, partnerCircle, "human@"+contractorProfile, false, func() (chatMembership, error) { return stranger, nil }); err == nil {
 		t.Fatal("a post from someone not in the contact book was filed")
+	}
+}
+
+// A contact owner's history store that this member cannot read is held, not
+// a failed intake: the hub buffer still delivers new messages.
+func TestUnreadableContactOwnerStoreIsHeldNotFatal(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BASHY_MEET_DIR", filepath.Join(root, "meet"))
+	t.Setenv("BASHY_HOME", filepath.Join(root, "home"))
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	missing := filepath.Join(root, "no-such-store.git")
+	prev := SharedStorageAddresses
+	SharedStorageAddresses = func() []string { return []string{missing} }
+	t.Cleanup(func() { SharedStorageAddresses = prev })
+	intake, err := DeliverSharedStorage(context.Background())
+	if err != nil {
+		t.Fatalf("unreadable contact owner store failed the intake: %v", err)
+	}
+	found := false
+	for _, h := range intake.Held {
+		if strings.Contains(h, missing) && strings.Contains(h, "ask the circle owner") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("held = %v, want the store held with its fix", intake.Held)
 	}
 }

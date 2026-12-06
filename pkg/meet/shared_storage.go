@@ -218,9 +218,16 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 		}
 	}
+	// Stores reached only through a contact's card belong to another owner.
+	// A member may lack read access to one (the owner keeps history there);
+	// the hub buffer still delivers, so a failed pull is held, not fatal.
+	incomingOnly := map[string]bool{}
 	if SharedStorageAddresses != nil {
 		for _, store := range SharedStorageAddresses() {
 			if store != "" {
+				if _, own := stores[store]; !own {
+					incomingOnly[store] = true
+				}
 				stores[store] = struct{}{}
 			}
 		}
@@ -382,7 +389,10 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 			return nil
 		})
-		if err != nil {
+		if err != nil && incomingOnly[store] && strings.Contains(err.Error(), "["+social.StorageUnreachable+"] git-store-pull:") {
+			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: history store %q of a circle you belong to held pending (new messages still arrive through the hub): %v; ask the circle owner for read access, then check it with %s",
+				store, err, sharedStoreVerify(store, false)))
+		} else if err != nil {
 			failures = append(failures, fmt.Errorf("meet: intake from %q: %w; check the store with %s",
 				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
