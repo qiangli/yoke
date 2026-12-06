@@ -12,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social"
 )
@@ -135,7 +136,22 @@ func SendContactChat(ctx context.Context, peer book.Recipient, text string) (str
 	if err != nil {
 		return "", err
 	}
-	st, event, err := m.recordChat(c, address, text)
+	host, _, _ := fleet.PairedOutpost()
+	if host == "" {
+		host = principal.DefaultEnv().PairedName
+	}
+	fromSeat := ""
+	if host != "" {
+		speaker, err := bus.ChatIdentity()
+		if err != nil {
+			return "", err
+		}
+		seat := QualifySharedSeat(speaker, host)
+		if _, seatHost, ok := bus.SplitSeatAddress(seat); ok && strings.EqualFold(seatHost, host) {
+			fromSeat = seat
+		}
+	}
+	st, event, err := m.recordChat(c, address, text, fromSeat)
 	if err != nil {
 		return "", fmt.Errorf("chat: [room-write-failed] %w; inspect the room store with bashy meet list", err)
 	}
@@ -250,7 +266,7 @@ func (m chatMembership) route(peer string) (contactChat, string, error) {
 	return pair, "", firstErr
 }
 
-func (m chatMembership) recordChat(c contactChat, address, text string) (*State, Event, error) {
+func (m chatMembership) recordChat(c contactChat, address, text, fromSeat string) (*State, Event, error) {
 	id := c.roomID()
 	dir, err := storeDir(id)
 	if err != nil {
@@ -292,7 +308,9 @@ func (m chatMembership) recordChat(c contactChat, address, text string) (*State,
 			return nil, Event{}, err
 		}
 		for _, event := range events {
-			if event.Origin != nil && pending[event.Origin.Source] && event.Speaker == speaker && event.Text == body {
+			// Pending records created before seat attribution still retry by room speaker.
+			if event.Origin != nil && pending[event.Origin.Source] && event.Speaker == speaker &&
+				(event.FromSeat == "" || event.FromSeat == fromSeat) && event.Text == body {
 				return st, event, nil
 			}
 		}
@@ -301,14 +319,14 @@ func (m chatMembership) recordChat(c contactChat, address, text string) (*State,
 	if !containsFold(st.attendees(), speaker) {
 		return nil, Event{}, fmt.Errorf("the local seat is missing from room %s; inspect it with bashy meet show %s", id, id)
 	}
-	event := Event{Speaker: speaker, Kind: "message", Role: string(RoleParticipant),
+	event := Event{Speaker: speaker, FromSeat: fromSeat, Kind: "message", Role: string(RoleParticipant),
 		Text: body, TS: nowFn(), Origin: &EventOrigin{Source: origin}}
 	return st, event, writeEventLocked(dir, event)
 }
 
 // authorizeContactChat verifies the room id, pair and store before a post can
 // open a mirror. A circle store contains conversations for other pairs too.
-func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
+func (m chatMembership) authorizeContactChat(ev *SharedEvent, myHost string) (bool, error) {
 	if !slices.Contains(ev.Roster, m.self.ID) {
 		return false, nil
 	}
@@ -329,16 +347,34 @@ func (m chatMembership) authorizeContactChat(ev *SharedEvent) (bool, error) {
 	if address != ev.storage {
 		return false, fmt.Errorf("chat: [hub-storage-unreachable] room %s arrived from a different circle store; run %s", ev.RoomID, social.VerifyStorageFix(address))
 	}
-	local, peer := m.localSeat(c), c.Peer+"@contact"
-	if ev.From == c.Self {
-		ev.contactSpeaker = c.Self + "@contact"
-		if ev.FromSeat != "" {
-			if _, _, ok := bus.SplitSeatAddress(ev.FromSeat); !ok || strings.TrimSpace(ev.FromSeat) != ev.FromSeat {
-				return false, fmt.Errorf("chat: post %s has an invalid originating outpost; inspect it with %s --file %s",
-					ev.ID, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
-			}
-			ev.contactSpeaker = ev.FromSeat
+	fromSelf := ev.From == c.Self
+	if ev.FromSeat != "" {
+		_, host, ok := bus.SplitSeatAddress(ev.FromSeat)
+		if !ok || strings.TrimSpace(ev.FromSeat) != ev.FromSeat {
+			return false, fmt.Errorf("chat: post %s has an invalid originating seat %q; inspect it with %s --file %s",
+				ev.ID, ev.FromSeat, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 		}
+		owned := strings.EqualFold(host, myHost)
+		if !owned {
+			name, err := fleet.OwnedOutpost(host)
+			if err != nil {
+				return false, fmt.Errorf("chat: could not check outpost ownership for post %s: %w; run outpost peers status and retry bashy inbox", ev.ID, err)
+			}
+			owned = name != ""
+		}
+		if owned != fromSelf {
+			cause := "claimed a seat on your own outpost"
+			if fromSelf {
+				cause = "claimed a seat outside your owned outposts"
+			}
+			ev.contactNote = fmt.Sprintf("chat: post %s %s; inspect it with %s --file %s",
+				ev.ID, cause, social.VerifyStorageFix(address), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+			ev.FromSeat = ""
+		}
+	}
+	local, peer := m.localSeat(c), c.Peer+"@contact"
+	if fromSelf {
+		ev.contactSpeaker = c.Self + "@contact"
 		ev.From = local
 	} else {
 		ev.From = peer
@@ -373,6 +409,11 @@ func ContactChats(peer string, read bool) ([]ContactChatRoom, error) {
 			room.Events, err = readRoomTranscript(st.ID)
 			if err != nil {
 				return nil, err
+			}
+			for i, event := range room.Events {
+				if event.FromSeat != "" {
+					room.Events[i].Speaker = event.FromSeat
+				}
 			}
 		}
 		rooms = append(rooms, room)
