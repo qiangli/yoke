@@ -246,6 +246,9 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	}
 	if ev.contact != nil {
 		e.FromSeat = ev.FromSeat
+		if ev.FromSeat != "" && validOutpostChatParty(ev.FromSeat, ev.FromParty) {
+			e.FromParty = ev.FromParty
+		}
 	}
 	if outpostChat && validOutpostChatParty(ev.From, ev.FromParty) {
 		e.FromParty = ev.FromParty

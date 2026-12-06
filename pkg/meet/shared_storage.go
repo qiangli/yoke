@@ -125,6 +125,13 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
 		msg.FromSeat = ev.FromSeat
+		// Carry the sending instance's label so a reader on another outpost
+		// can show it, as owned-outpost chat does (story 2d29e36f).
+		if name, _, ok := bus.SplitSeatAddress(ev.FromSeat); ok {
+			if party := bus.SenderParty(name); party != nil {
+				msg.FromParty = &bus.Party{UUID: party.UUID, Label: party.Label}
+			}
+		}
 	}
 	if err := putSharedStorage(ctx, st.Storage, msg); err != nil {
 		return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)

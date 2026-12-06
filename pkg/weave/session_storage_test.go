@@ -764,3 +764,44 @@ func TestHalfPairedHostCannotUseOwnerStoreFromEnvironmentAccount(t *testing.T) {
 		t.Errorf("owner store on half-paired host = %v", err)
 	}
 }
+
+// A contact chat post from a second instance carries its label (from_party),
+// and the reader shows label@outpost, not instance/<uuid>@outpost (story
+// 2d29e36f, gate cell git_chat_P2_A4). A party that does not match the seat
+// is ignored.
+func TestContactChatShowsSenderInstanceLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name, partyID, want string
+	}{
+		{"matching party", "6415b694-965e-4f35-8635-8f51fb5bc86f", "claude+2@circle-b"},
+		{"mismatched party", "11111111-2222-4333-8444-555555555555", "instance/6415b694-965e-4f35-8635-8f51fb5bc86f@circle-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := storageFixture(t)
+			configureCircleIntake(t, store, social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers}, nil)
+			sum := sha256.Sum256([]byte("p-contact/team\x00p-contact\x00p-owner"))
+			chatRoom := "chat-" + hex.EncodeToString(sum[:])
+			post := meet.SharedEvent{ID: bus.NewPostID(), RoomID: chatRoom, ChatCircle: "p-contact/team",
+				Roster: []string{"p-owner", "p-contact"}, From: "p-contact", Body: "labelled contact post",
+				FromSeat:  "instance/6415b694-965e-4f35-8635-8f51fb5bc86f@circle-b",
+				FromParty: &bus.Party{UUID: tc.partyID, Label: "claude+2"}}
+			data, err := json.Marshal(post)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+chatRoom+"/msg/"+post.ID+".json", data); err != nil {
+				t.Fatal(err)
+			}
+			if intake, err := meet.DeliverSharedStorage(t.Context()); intake.Delivered != 1 || err != nil {
+				t.Fatalf("intake = %d, %v", intake.Delivered, err)
+			}
+			rooms, err := meet.ContactChats("p-contact", true)
+			if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 1 {
+				t.Fatalf("contact chat = %+v, %v", rooms, err)
+			}
+			if got := rooms[0].Events[0].Speaker; got != tc.want {
+				t.Fatalf("speaker = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
