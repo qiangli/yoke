@@ -345,6 +345,9 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 			if strings.Count(out, opener) != 1 || !strings.Contains(out, room) {
 				t.Errorf("read %s did not show the original room and message: %q", peer, out)
 			}
+			if want := "\t" + sender.label + "@" + sender.host + "\t" + opener + "\n"; !strings.Contains(out, want) {
+				t.Errorf("read %s missing speaker line %q in %q", peer, want, out)
+			}
 		}
 		for i, peer := range address {
 			if out := runChat("send", peer, fmt.Sprintf("instance reply %d", i)); !strings.Contains(out, room) {
@@ -357,6 +360,14 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 			for _, body := range []string{opener, "instance reply 0", "instance reply 1"} {
 				if strings.Count(out, body) != 1 {
 					t.Errorf("read %s did not show one copy of %q: %q", peer, body, out)
+				}
+			}
+			for _, want := range []string{
+				"\t" + sender.label + "@" + sender.host + "\t" + opener + "\n",
+				"\t" + receiver.label + "@" + receiver.host + "\tinstance reply 0\n",
+			} {
+				if !strings.Contains(out, want) {
+					t.Errorf("read %s missing speaker line %q in %q", peer, want, out)
 				}
 			}
 		}
