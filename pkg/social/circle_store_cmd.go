@@ -17,18 +17,20 @@ import (
 
 // CircleStore describes a circle's configured backing store.
 type CircleStore struct {
-	Circle  string `json:"circle"`
-	Kind    string `json:"kind"`
-	Address string `json:"address"`
+	Circle    string `json:"circle"`
+	Kind      string `json:"kind"`
+	Address   string `json:"address"`
+	HubLinked bool   `json:"hub_linked"`
+	DeployKey bool   `json:"deploy_key"`
 }
 
 // NewCircleStoreCmd constructs the `store` subcommand tree for setting,
-// showing and verifying a circle's backing store. Bashy mounts it under the
-// existing `member` command group (`bashy member store ...`).
+// showing, verifying and unlinking a circle's backing store. Bashy mounts it
+// under the existing `member` command group (`bashy member store ...`).
 func NewCircleStoreCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "store",
-		Short:         "Set, show or verify a circle's backing store",
+		Short:         "Set, show, verify or unlink a circle's backing store",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -186,6 +188,7 @@ func NewCircleStoreCmd() *cobra.Command {
 				addressHelp:   setFix,
 				credential:    retry,
 				ownerShareFix: ownerShareFix,
+				allowHostGH:   true,
 			})
 			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
@@ -193,6 +196,27 @@ func NewCircleStoreCmd() *cobra.Command {
 			}
 			if repo != nil {
 				report.Protect = repo.protect(ctx, report.Branch)
+				repo.fix = retry
+				linked, err := c.linkCircleStore(ctx, circle, kind, setAddress)
+				if err != nil {
+					if namedOwner {
+						err = ownerCircleStoreError("link circle store", err)
+					}
+					return hubCircleStoreError("hub store link", retry, err, namedOwner)
+				}
+				if err := repo.installWriteDeployKey(ctx, linked.Title, linked.PublicKey); err != nil {
+					return err
+				}
+				if err := c.verifyCircleStore(ctx, circle); err != nil {
+					if namedOwner {
+						err = ownerCircleStoreError("verify circle store", err)
+					}
+					return hubCircleStoreError("hub store probe", retry, err, namedOwner)
+				}
+				tr := true
+				report.HubLinked = &tr
+				report.DeployKey = &tr
+				report.HubVerified = &tr
 			} else {
 				report.Protect = "unavailable from this provider"
 			}
@@ -262,11 +286,15 @@ func NewCircleStoreCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				row := CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address}
+				row, err := buildCircleStoreRow(ctx, c, circle, address, showFix)
+				if err != nil {
+					return err
+				}
 				if asJSON {
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(row)
 				}
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", row.Circle, row.Kind, row.Address)
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\thub_linked=%t\tdeploy_key=%t\n",
+					row.Circle, row.Kind, row.Address, row.HubLinked, row.DeployKey)
 				return err
 			}
 
@@ -283,13 +311,18 @@ func NewCircleStoreCmd() *cobra.Command {
 					}
 					return err
 				}
-				rows = append(rows, CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address})
+				row, err := buildCircleStoreRow(ctx, c, circle, address, showFix)
+				if err != nil {
+					return err
+				}
+				rows = append(rows, row)
 			}
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"stores": rows})
 			}
 			for _, row := range rows {
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", row.Circle, row.Kind, row.Address); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\thub_linked=%t\tdeploy_key=%t\n",
+					row.Circle, row.Kind, row.Address, row.HubLinked, row.DeployKey); err != nil {
 					return err
 				}
 			}
@@ -362,10 +395,24 @@ func NewCircleStoreCmd() *cobra.Command {
 				addressHelp:   setFix,
 				credential:    retry,
 				ownerShareFix: ownerShareFix,
+				allowHostGH:   true,
 			})
 			logCircleStoreTestOverride(cmd.ErrOrStderr(), report)
 			if err != nil {
 				return err
+			}
+			if repo != nil {
+				setSpecificFix := fmt.Sprintf("%s set %s --kind git --address %s", verb, quoteStorageArg(circle), quoteStorageArg(address))
+				if err := c.verifyCircleStore(ctx, circle); err != nil {
+					if IsNotFound(err) {
+						return storageCheckError("hub store probe", setSpecificFix, fmt.Errorf("circle %q store is not linked on the hub", circle))
+					}
+					return hubCircleStoreError("hub store probe", setSpecificFix, err, false)
+				}
+				tr := true
+				report.HubLinked = &tr
+				report.HubVerified = &tr
+				report.DeployKey = &tr
 			}
 			report.Circle = circle
 			report.Kind = circleStoreKind(address)
@@ -383,8 +430,161 @@ func NewCircleStoreCmd() *cobra.Command {
 	verify.Flags().BoolVar(&verifyWrite, "write", false, "verify push with an empty commit on the message branch")
 	verify.Flags().StringVar(&readers, "reader", "", "comma-separated provider logins expected to have read access")
 
-	root.AddCommand(set, show, verify)
+	unlink := &cobra.Command{
+		Use:   "unlink CIRCLE",
+		Short: "Unlink a circle's store from the hub and remove its deploy key",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				return nil
+			}
+			verb := circleStoreVerb(cmd)
+			return fmt.Errorf("[%s] circle name is required (got %d arguments); use %s unlink CIRCLE",
+				StorageMissing, len(args), verb)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			verb := circleStoreVerb(cmd)
+			circle := args[0]
+			if err := checkStoreCircle(circle); err != nil {
+				return err
+			}
+			unlinkFix := fmt.Sprintf("%s unlink %s", verb, quoteStorageArg(circle))
+			namedOwner := storeFlagChanged(cmd, "owner-secret")
+			dryRun := storeFlagBool(cmd, "dry-run")
+			asJSON := storeFlagBool(cmd, "json")
+
+			c, err := writeClient(cmd, circle, unlinkFix)
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				_, err := fmt.Fprintf(cmd.OutOrStdout(), "Would unlink %s store\n", circle)
+				return err
+			}
+
+			baseCtx := cmd.Context()
+			if baseCtx == nil {
+				baseCtx = context.Background()
+			}
+			ctx, cancel := context.WithTimeout(baseCtx, 60*time.Second)
+			defer cancel()
+
+			retry := unlinkFix
+			if namedOwner {
+				retry += " --owner-secret " + quoteStorageArg(storeFlagString(cmd, "owner-secret"))
+			}
+
+			p, err := c.GetSelf(ctx)
+			if err != nil {
+				if namedOwner {
+					err = ownerCircleStoreError("read circle store", err)
+				} else {
+					err = sanitizeStoreError(err)
+				}
+				return storageCheckError("credential", retry, err)
+			}
+			setFix := circleStoreSetFix(verb, circle)
+			msgs := circleStoreMessages(verb, setFix)
+			address, addrErr := ownCircleStorage(p, circle, msgs)
+
+			hubRec, hubLinked, hubErr := c.getCircleStore(ctx, circle)
+			if hubErr != nil {
+				if namedOwner {
+					hubErr = ownerCircleStoreError("read circle store", hubErr)
+				}
+				return hubCircleStoreError("hub store link", retry, hubErr, namedOwner)
+			}
+			if addrErr != nil {
+				if !hubLinked || hubRec.Address == "" {
+					return addrErr
+				}
+				address = hubRec.Address
+			}
+
+			title := "bashy circle " + circle
+			if hubLinked && hubRec.Title != "" {
+				title = hubRec.Title
+			}
+			if repo := newGitHubStorage(address); repo != nil {
+				tok, err := resolveGitHubToken(ctx, address, true)
+				if err != nil {
+					return storageCheckError("credential", retry, err)
+				}
+				repo.token = tok
+				repo.fix = retry
+				if err := repo.removeDeployKeysByTitle(ctx, title); err != nil {
+					return err
+				}
+			}
+			if err := c.unlinkCircleStore(ctx, circle); err != nil {
+				if namedOwner {
+					err = ownerCircleStoreError("unlink circle store", err)
+				}
+				return hubCircleStoreError("hub store link", retry, err, namedOwner)
+			}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+					"circle":     circle,
+					"kind":       circleStoreKind(address),
+					"address":    address,
+					"unlinked":   true,
+					"hub_linked": false,
+					"deploy_key": false,
+				})
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Unlinked %s store (%s) from hub and removed deploy key\n", circle, address)
+			return err
+		},
+	}
+	unlink.Flags().String("owner-secret", "", "bashy secret name holding an owner credential")
+
+	root.AddCommand(set, show, verify, unlink)
 	return root
+}
+
+func buildCircleStoreRow(ctx context.Context, c *Client, circle, address, showFix string) (CircleStore, error) {
+	row := CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address}
+	repo := newGitHubStorage(address)
+	if repo == nil {
+		return row, nil
+	}
+	hubRec, linked, err := c.getCircleStore(ctx, circle)
+	if err != nil {
+		return row, hubCircleStoreError("hub store link", showFix, err, false)
+	}
+	if linked && (hubRec.Address == "" || sameCircleRepository(hubRec.Address, address)) {
+		row.HubLinked = true
+	}
+	title := "bashy circle " + circle
+	var wantKey string
+	if row.HubLinked {
+		if hubRec.Title != "" {
+			title = hubRec.Title
+		}
+		wantKey = hubRec.PublicKey
+	}
+	tok, tokErr := resolveGitHubToken(ctx, address, true)
+	if tokErr == nil && tok != "" {
+		repo.token = tok
+		repo.fix = showFix
+		hasKey, keyErr := repo.hasWriteDeployKey(ctx, title, wantKey)
+		if keyErr != nil {
+			return row, keyErr
+		}
+		row.DeployKey = hasKey
+	}
+	return row, nil
+}
+
+func hubCircleStoreError(step, defaultFix string, err error, namedOwner bool) error {
+	if namedOwner {
+		return storageCheckError(step, defaultFix, err)
+	}
+	fix := defaultFix
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && strings.TrimSpace(apiErr.Fix) != "" {
+		fix = strings.ReplaceAll(strings.TrimSpace(apiErr.Fix), "card", "circle store")
+	}
+	return storageCheckError(step, fix, sanitizeStoreError(err))
 }
 
 func circleStoreVerb(cmd *cobra.Command) string {

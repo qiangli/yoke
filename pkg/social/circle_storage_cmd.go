@@ -27,6 +27,9 @@ type storageReport struct {
 	Share        string   `json:"share_list"`
 	Push         bool     `json:"push_verified"`
 	Pull         bool     `json:"pull_verified"`
+	HubLinked    *bool    `json:"hub_linked,omitempty"`
+	HubVerified  *bool    `json:"hub_verified,omitempty"`
+	DeployKey    *bool    `json:"deploy_key,omitempty"`
 	Protect      string   `json:"force_push_protection,omitempty"`
 	Notice       string   `json:"notice,omitempty"`
 	TestOverride string   `json:"test_override,omitempty"`
@@ -53,6 +56,13 @@ func emitStorageReport(w io.Writer, jsonOutput bool, report storageReport) error
 	}
 	if report.Protect != "" {
 		fmt.Fprintf(&text, "Force-push protection: %s\n", report.Protect)
+	}
+	if report.HubLinked != nil {
+		deployKey := false
+		if report.DeployKey != nil {
+			deployKey = *report.DeployKey
+		}
+		fmt.Fprintf(&text, "Hub link: %t (deploy key: %t)\n", *report.HubLinked, deployKey)
 	}
 	if report.TestOverride != "" {
 		fmt.Fprintf(&text, "Test storage override: %s\n", report.TestOverride)
@@ -234,6 +244,7 @@ type storageProbeFixes struct {
 	addressHelp   string
 	credential    string
 	ownerShareFix string
+	allowHostGH   bool
 }
 
 func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file, credentialRetry string, ownerOnly bool) (storageReport, *githubStorage, error) {
@@ -282,7 +293,7 @@ func checkCircleStoreWith(ctx context.Context, address string, create, write boo
 	}
 	if repo != nil {
 		repo.fix = fix
-		token, err := gitstore.GitHubToken(ctx, address)
+		token, err := resolveGitHubToken(ctx, address, fixes.allowHostGH)
 		if err != nil {
 			return report, nil, storageCheckError("credential", fixes.credential, err)
 		}
