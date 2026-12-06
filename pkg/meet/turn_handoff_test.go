@@ -1,0 +1,107 @@
+package meet
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+func TestTurnPromptPermitsRoomCommands(t *testing.T) {
+	st := newTestSession(t)
+	p := turnPrompt(st, "what next?")
+	for _, want := range []string{
+		"no file edits, no builds, no commits in a turn",
+		`bashy meet tell ROOM --as SELF --to SEAT "..."`,
+		"bashy approve request --kind decision --title",
+		"bashy meet adopt ROOM",
+		"Start work",
+		"report",
+		"bashy meet tell ROOM --as SELF",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("turn prompt missing %q:\n%s", want, p)
+		}
+	}
+}
+
+func directedTo(t *testing.T, st *State) map[string]int {
+	t.Helper()
+	events, err := readTranscript(st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]int{}
+	for _, e := range events {
+		if strings.TrimSpace(e.To) != "" {
+			out[e.To]++
+		}
+	}
+	return out
+}
+
+func runFakeTurn(t *testing.T, st *State, speaker, reply string) {
+	t.Helper()
+	if _, err := runTurn(context.Background(), st, speaker, "question", fakeRunner{reply: reply}); err != nil {
+		t.Fatalf("runTurn: %v", err)
+	}
+}
+
+func TestTurnReplyAtSeatDeliversOnce(t *testing.T) {
+	st := newTestSession(t) // participants codex, opencode
+	runFakeTurn(t, st, "opencode", "@codex, please review")
+	got := directedTo(t, st)
+	if got["codex"] != 1 {
+		t.Fatalf("directed = %v, want exactly one delivery to codex", got)
+	}
+	if got["opencode"] != 0 || len(got) != 1 {
+		t.Fatalf("directed = %v, want none to others", got)
+	}
+}
+
+func TestTurnReplyUnknownSeatNotDeliveredAndNoted(t *testing.T) {
+	st := newTestSession(t)
+	runFakeTurn(t, st, "opencode", "@unknown, please review")
+	if got := directedTo(t, st); len(got) != 0 {
+		t.Fatalf("directed = %v, want no delivery for @unknown", got)
+	}
+	events, err := readTranscript(st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var noted bool
+	for _, e := range events {
+		if e.Kind == "note" && strings.Contains(e.Text, "@unknown") &&
+			strings.Contains(e.Text, "not a seat") && strings.Contains(e.Text, "codex") &&
+			strings.Contains(e.Text, "opencode") && strings.Contains(e.Text, "bashy meet tell") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Fatalf("no transcript note for @unknown with cause, roster and fix: %+v", events)
+	}
+}
+
+func TestTurnReplyAtSeatInCodeSpanNotDelivered(t *testing.T) {
+	st := newTestSession(t)
+	runFakeTurn(t, st, "opencode", "Run `@codex, please review` literally")
+	if got := directedTo(t, st); len(got) != 0 {
+		t.Fatalf("directed = %v, want no delivery for @Name inside a code span", got)
+	}
+}
+
+func TestTurnReplyAtSeatOutpostDelivers(t *testing.T) {
+	st := newTestSession(t)
+	runFakeTurn(t, st, "opencode", "@codex@outpost-x, please review")
+	if got := directedTo(t, st); got["codex"] != 1 || len(got) != 1 {
+		t.Fatalf("directed = %v, want exactly one delivery to codex for @codex@outpost-x", got)
+	}
+}
+
+func TestTurnReplyTwoSeatsDeliversToBoth(t *testing.T) {
+	st := newTestSession(t)
+	runFakeTurn(t, st, "codex", "@codex, please review\n@opencode, please check")
+	got := directedTo(t, st)
+	if got["codex"] != 1 || got["opencode"] != 1 {
+		t.Fatalf("directed = %v, want one delivery to each of codex and opencode", got)
+	}
+}

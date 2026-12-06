@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentctl"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/chat"
 )
 
-const turnGuard = "You are a participant in a planning meeting. Read the topic, agenda, and transcript, then contribute one concise, focused turn (a few sentences). Long earlier turns are shown as a head/tail PREVIEW with a `file://` link — read that file for the full text only if the preview is not enough. Do not edit files or run mutating commands — return your meeting contribution as text only."
+const turnGuard = "You are a participant in a planning meeting. Read the topic, agenda, and transcript, then contribute one concise, focused turn (a few sentences). Long earlier turns are shown as a head/tail PREVIEW with a `file://` link — read that file for the full text only if the preview is not enough. In a turn: no file edits, no builds, no commits in a turn — return your meeting contribution as text only, except that you may run the room's own commands: hand off with `bashy meet tell ROOM --as SELF --to SEAT \"...\"`, raise an approval with `bashy approve request --kind decision --title \"...\" --option ID:\"...\"`, and start work only through a bridge: `bashy meet adopt ROOM` (preview, then `--action ID --accept ID=CRITERION --confirm`; agreed actions become sprint stories run by weave) or the one-to-one DM \"Start work\" session for that seat (the Start work button on the 1:1 DM, backed by startRelayDMWork). Do not do the work in this turn. When work finishes, report its result back into the room with `bashy meet tell ROOM --as SELF \"...\"`. Addressing a seat as @Name at the start of a line or as \"@Name,\" also hands this reply to that seat."
 
 // Context-offloading budgets (LangChain Deep Agents pattern): recent turns are
 // shown as full head/tail previews; older turns collapse to a one-line reference,
@@ -350,7 +351,110 @@ func runTurn(ctx context.Context, st *State, name, question string, runner chat.
 	if aerr != nil {
 		return ev, aerr
 	}
+	deliverTurnMentions(st, ev)
 	return ev, err
+}
+
+var turnMentionRe = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9][A-Za-z0-9._-]*)?)(,)?`)
+
+// maskCodeSpans blanks fenced and inline code spans so an @Name written as
+// code is never treated as an address.
+func maskCodeSpans(text string) string {
+	lines := strings.Split(text, "\n")
+	inFence := false
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+			lines[i] = strings.Repeat(" ", len(line))
+			continue
+		}
+		if inFence {
+			lines[i] = strings.Repeat(" ", len(line))
+			continue
+		}
+		var b strings.Builder
+		inCode := false
+		for _, r := range line {
+			if r == '`' {
+				inCode = !inCode
+				b.WriteRune(' ')
+				continue
+			}
+			if inCode {
+				b.WriteRune(' ')
+			} else {
+				b.WriteRune(r)
+			}
+		}
+		lines[i] = b.String()
+	}
+	return strings.Join(lines, "\n")
+}
+
+// turnMentions returns @Name addressees in order, once each: a name at the
+// start of a line, or written as "@Name," anywhere.
+func turnMentions(masked string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range strings.Split(masked, "\n") {
+		for _, m := range turnMentionRe.FindAllStringSubmatchIndex(line, -1) {
+			atLineStart := strings.TrimSpace(line[:m[0]]) == ""
+			hasComma := m[4] >= 0
+			if !atLineStart && !hasComma {
+				continue
+			}
+			name := line[m[2]:m[3]]
+			key := strings.ToLower(name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// resolveRoomMention resolves a typed @Name through the same resolver
+// meet tell uses, but only a seat of THIS room counts.
+func resolveRoomMention(st *State, typed string) (string, bool) {
+	if tgt, err := resolveSeatTarget(typed, st); err == nil {
+		seat := tgt.Seat
+		if tgt.Role {
+			if holder, held := bus.RoleHolderFor(seat); held {
+				seat = holder
+			}
+		}
+		if participantSeat(st, seat) {
+			return seat, true
+		}
+	}
+	if base, _, found := strings.Cut(typed, "@"); found {
+		if matches := matchingRoomSeats(st, base); len(matches) == 1 {
+			return matches[0], true
+		}
+	}
+	return "", false
+}
+
+// deliverTurnMentions hands a recorded turn reply to each seat it addresses,
+// exactly as `meet tell --to Name` would, once per seat. An @Name that is not
+// a seat of this room stays plain text and is noted with cause and fix.
+func deliverTurnMentions(st *State, ev Event) {
+	if ev.Status != statusOK && ev.Status != statusShort {
+		return
+	}
+	for _, typed := range turnMentions(maskCodeSpans(ev.Text)) {
+		seat, ok := resolveRoomMention(st, typed)
+		if !ok {
+			roster := strings.Join(st.Participants, ", ")
+			_, _ = record(st, "note", ev.Speaker, "", fmt.Sprintf(
+				"meet: @%s was not delivered: %q is not a seat of room %s; address a seat from the roster (%s) as @Name, or hand off with `bashy meet tell %s --as %s --to SEAT \"...\"`",
+				typed, typed, st.ID, roster, st.ID, ev.Speaker))
+			continue
+		}
+		_, _ = PostAs(st.ID, ev.Speaker, seat, ev.Text)
+	}
 }
 
 // shortErr produces a compact failure reason from an agent's output+error,
