@@ -177,7 +177,7 @@ func newCircleStorageCmd(client func() (*Client, error), writeClient func(*cobra
 			ownerOnly := len(args) == 1 && args[0] == OutpostStorageCircle
 			retry := VerifyStorageFix(address)
 			if ownerOnly {
-				retry = "bashy profile storage verify owner"
+				retry = VerifyOwnerStorage
 			}
 			if verifyWrite {
 				retry += " --write"
@@ -218,6 +218,9 @@ func invalidStorageCircle(circle string) error {
 func checkCircleStore(ctx context.Context, address string, create, write bool, expected []string, file, credentialRetry string, ownerOnly bool) (storageReport, *githubStorage, error) {
 	report := storageReport{Address: address}
 	fix := VerifyStorageFix(address)
+	if ownerOnly {
+		fix = VerifyOwnerStorage
+	}
 	if !ValidCircleStorageAddress(address) {
 		return report, nil, storageCheckError("address", "bashy profile storage verify --help", fmt.Errorf("expected a credential-free HTTPS Git repository URL"))
 	}
@@ -228,8 +231,13 @@ func checkCircleStore(ctx context.Context, address string, create, write bool, e
 	if create && repo == nil {
 		return report, nil, storageCheckError("address", fix, fmt.Errorf("repository creation is available for GitHub; adopt an existing HTTPS Git repository"))
 	}
-	if repo != nil && repo.token == "" {
-		return report, nil, missingStorageCredential(credentialRetry)
+	if repo != nil {
+		repo.fix = fix
+		token, err := gitstore.GitHubToken(ctx, address)
+		if err != nil {
+			return report, nil, storageCheckError("credential", credentialRetry, err)
+		}
+		repo.token = token
 	}
 	if ownerOnly && repo == nil && report.TestOverride == "" {
 		return report, nil, ownerStorageShareError("provider share list is unavailable; choose a private GitHub repository")

@@ -137,14 +137,14 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 		t.Cleanup(func() { bus.DetectHarness = oldDetect })
 		bus.DetectHarness = func() (string, bool) { return "fixture-harness", true }
 		if _, err := run("send", "bob@outpost-b", "unattributed fixture"); !errors.Is(err, bus.ErrUnattributed) ||
-			!strings.Contains(err.Error(), "fixture-harness") || !strings.Contains(err.Error(), "--as") {
+			!strings.Contains(err.Error(), "fixture-harness") || !strings.Contains(err.Error(), "bashy whoami") || strings.Contains(err.Error(), "--as") {
 			t.Errorf("unattributed send = %v", err)
 		}
 	})
 	// A human speaking as themselves uses the same login identity as the board.
 	t.Setenv("BASHY_PRINCIPAL", "")
 	first := "first private chat message"
-	send := strings.Fields(ok("send", "bob@outpost-b", first))
+	send := strings.Fields(ok("send", "@bob@outpost-b", first))
 	id := send[len(send)-1]
 	second := "second private chat message"
 	if output := ok("send", "bob@outpost-b", second); !strings.Contains(output, id) {
@@ -152,7 +152,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	}
 
 	useHost(b, "outpost-b", "bob")
-	checkRead(ok("read", "alice@outpost-a"), first, second)
+	checkRead(ok("read", "@alice@outpost-a"), first, second)
 	reply := "reply from the other outpost"
 	if output := ok("send", "alice@outpost-a", reply); !strings.Contains(output, id) {
 		t.Fatalf("reply used a different room: %q", output)
@@ -209,7 +209,8 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	publish("external-reply", "visitor@outpost-external")
 	useHost(a, "outpost-a", "alice")
 	intake, err := meet.DeliverSharedStorage(context.Background())
-	if intake.Delivered != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") {
+	if intake.Delivered != 2 || err == nil || !strings.Contains(err.Error(), "meet-storage-sender-not-seated") ||
+		!strings.Contains(err.Error(), "bashy profile storage verify owner --file") || strings.Contains(err.Error(), "--address") {
 		t.Fatalf("meeting intake = %d, %v", intake.Delivered, err)
 	}
 	rooms, err := meet.Rooms()
@@ -333,6 +334,34 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 	rooms, err = meet.ContactChats("p-second", true)
 	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 2 || rooms[0].Events[1].Text != "two-profile reply" {
 		t.Fatalf("contact reply rooms = %+v, %v", rooms, err)
+	}
+	legacy := meet.SharedEvent{ID: bus.NewPostID(), RoomID: rooms[0].ID, ChatCircle: rooms[0].Circle,
+		Roster: []string{"p-first", "p-second"}, From: "p-first", Body: "old envelope"}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+legacy.RoomID+"/msg/"+legacy.ID+".json", data); err != nil {
+		t.Fatal(err)
+	}
+	useHost(t.TempDir(), "first", "p-second", false)
+	storageHostFixture(t, os.Getenv("HOME"), "second-owner-outpost", "second-seat")
+	if intake, err := meet.DeliverSharedStorage(t.Context()); err != nil || intake.Delivered != 3 {
+		t.Fatalf("second owner outpost intake = %+v, %v", intake, err)
+	}
+	rooms, err = meet.ContactChats("p-second", true)
+	if err != nil || len(rooms) != 1 || len(rooms[0].Events) != 3 {
+		t.Fatalf("second owner outpost transcript = %+v, %v", rooms, err)
+	}
+	wantSpeaker := map[string]string{
+		"two-profile message": "first@fixture-first",
+		"two-profile reply":   "p-second@contact",
+		"old envelope":        "p-first@contact",
+	}
+	for _, event := range rooms[0].Events {
+		if want := wantSpeaker[event.Text]; event.Speaker != want {
+			t.Errorf("second owner outpost speaker for %q = %q, want %q", event.Text, event.Speaker, want)
+		}
 	}
 }
 

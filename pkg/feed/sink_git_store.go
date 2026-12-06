@@ -41,6 +41,10 @@ func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) erro
 	local, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if committed, readErr := runGit(local, dir, "show", "HEAD:"+path); readErr == nil && bytes.Equal(committed, data) {
+		if _, _, github := gitstore.GitHubRepository(remote); github {
+			return fmt.Errorf("git-store-push: unpublished commit kept in %s: %w; see bashy profile storage verify --help to check write access before retrying",
+				shellQuote(dir), err)
+		}
 		clone := "git -C " + shellQuote(dir)
 		ref := shellQuote("refs/remotes/origin/" + s.branch)
 		return fmt.Errorf("git-store-push: %w; restore write access if needed and retry this commit with %s fetch origin && (! %s show-ref --verify --quiet %s || %s rebase %s) && %s push origin %s",
@@ -49,7 +53,7 @@ func PutGitStoreFile(ctx context.Context, remote, path string, data []byte) erro
 	if cleanupErr := os.RemoveAll(dir); cleanupErr != nil {
 		err = errors.Join(err, fmt.Errorf("git-store-cleanup: remove the send clone with rm -rf -- %s: %w", shellQuote(dir), cleanupErr))
 	}
-	return gitStoreAccessError("git-store-write", remote, err)
+	return gitStoreAccessError("git-store-write", err)
 }
 
 // checkStorePath refuses symlinks and conflicting contents in the checkout
@@ -99,7 +103,7 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 
 	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
 	if err := s.fetch(ctx, false); err != nil {
-		return gitStoreAccessError("git-store-pull", remote, err)
+		return gitStoreAccessError("git-store-pull", err)
 	}
 	ref := "refs/remotes/origin/" + s.branch
 	if !gitRemoteRefExists(ctx, s.dir, ref) {
@@ -107,7 +111,7 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 	}
 	tree, err := runGit(ctx, s.dir, "ls-tree", "-rlz", ref, "--", prefix)
 	if err != nil {
-		return gitStoreAccessError("git-store-list", remote, err)
+		return gitStoreAccessError("git-store-list", err)
 	}
 	cursor := filepath.Join(base, "seen.json")
 	seen := map[string]string{}
@@ -129,7 +133,7 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 		meta, path, _ := strings.Cut(string(entry), "\t")
 		fields := strings.Fields(meta)
 		if len(fields) != 4 {
-			failures = append(failures, gitStoreAccessError("git-store-list", remote, fmt.Errorf("invalid tree entry %q", entry)))
+			failures = append(failures, gitStoreAccessError("git-store-list", fmt.Errorf("invalid tree entry %q", entry)))
 			continue
 		}
 		oid := fields[2]
@@ -142,7 +146,7 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 			if size <= maxBytes {
 				data, err = runGit(ctx, s.dir, "cat-file", "blob", oid)
 				if err != nil {
-					failures = append(failures, gitStoreAccessError("git-store-read", remote, err))
+					failures = append(failures, gitStoreAccessError("git-store-read", err))
 					continue
 				}
 			}
@@ -187,8 +191,8 @@ func gitStoreDir(remote string) (string, error) {
 	return dir, nil
 }
 
-func gitStoreAccessError(code, remote string, err error) error {
-	return fmt.Errorf("[hub-storage-unreachable] %s: %w; use %s", code, err, gitstore.VerifyCommand(remote))
+func gitStoreAccessError(code string, err error) error {
+	return fmt.Errorf("[hub-storage-unreachable] %s: %w; see bashy profile storage verify --help", code, err)
 }
 
 func shellQuote(value string) string {

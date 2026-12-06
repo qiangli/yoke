@@ -22,7 +22,7 @@ import (
 
 // SharedStorageAddresses supplies configured circle addresses before this host
 // has a mirror room. Tests can supply an isolated store list.
-var SharedStorageAddresses = contacts.CircleStorageAddresses
+var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
 
 func (sf *sessionFlags) checkSharedOptions() error {
 	if sf.shared && !sf.board || sf.circle != "" && !sf.shared {
@@ -68,6 +68,9 @@ func validStoreID(id string) bool {
 }
 
 func storageHost() string {
+	if host, _, _ := fleet.PairedOutpost(); host != "" {
+		return host
+	}
 	env := principal.DefaultEnv()
 	if env.Paired && env.PairedName != "" {
 		return env.PairedName
@@ -86,7 +89,21 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	if !validStoreID(id) || !validStoreID(st.ID) {
 		return fmt.Errorf("meet-storage-id: post saved locally; inspect its room and origin with bashy meet show -- %s", quoteStorageArg(st.ID))
 	}
+	ownerStore := st.OwnedStorageCircle == social.OutpostStorageCircle || strings.HasPrefix(st.ID, outpostChatPrefix)
 	host := storageHost()
+	if ownerStore {
+		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		pairedHost, address, err := social.OwnerCircleStorage(readCtx)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)
+		}
+		if address != st.Storage {
+			return fmt.Errorf("meet: post %s saved locally in %s: the room uses a superseded owner store; run %s and open an owner room with bashy meet open --board --shared --circle owner --topic TOPIC",
+				id, st.ID, social.VerifyOwnerStorage)
+		}
+		host = pairedHost
+	}
 	to := ev.To
 	if !isAllSeats(to) {
 		to = QualifySharedSeat(to, host)
@@ -94,10 +111,19 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	msg := SharedEvent{
 		ID: id, RoomID: st.ID, Topic: st.Topic, Roster: sharedRoster(st, host),
 		From: QualifySharedSeat(ev.Speaker, host), To: to,
-		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS,
+		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS, ownsStorage: ownerStore,
 	}
 	if c := st.ContactChat; c != nil {
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
+		sourceHost, _, _ := fleet.PairedOutpost()
+		if sourceHost == "" {
+			sourceHost = principal.DefaultEnv().PairedName
+		}
+		if seat := QualifySharedSeat(ev.Speaker, sourceHost); sourceHost != "" {
+			if _, host, ok := bus.SplitSeatAddress(seat); ok && strings.EqualFold(host, sourceHost) {
+				msg.FromSeat = seat
+			}
+		}
 	}
 	if err := putSharedStorage(ctx, st.Storage, msg); err != nil {
 		return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)
@@ -114,7 +140,7 @@ func putSharedStorage(ctx context.Context, store string, msg SharedEvent) error 
 	defer cancel()
 	if err := feed.PutGitStoreFile(ctx, store, storeMessagePath(msg.RoomID, msg.ID), data); err != nil {
 		return fmt.Errorf("meet: [%s] could not publish post %s in %s: %w; use %s --write",
-			social.StorageUnreachable, msg.ID, msg.RoomID, err, social.VerifyStorageFix(store))
+			social.StorageUnreachable, msg.ID, msg.RoomID, err, sharedStoreVerify(store, msg.ownsStorage))
 	}
 	return nil
 }
@@ -125,10 +151,7 @@ func storeMessagePath(room, id string) string {
 
 // SharedStorageIntake is the result of one shared-storage intake pass: the
 // posts filed from every configured store, plus the owner stores left
-// pending because the own profile could not be read. A hold is reported
-// here, never as an error, and only when an owner-store link or a local
-// owner-store mirror exists; with no owner store configured the pass
-// behaves exactly as when no owner store exists.
+// pending because their owner-store configuration could not be established.
 type SharedStorageIntake struct {
 	Delivered int
 	// Held names each held owner store with the read error and its fix.
@@ -164,32 +187,38 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		}
 	}
 	var failures []error
+	ownerHost, _, _ := fleet.PairedOutpost()
 	profileCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	profile, profileErr := social.CircleStorageProfile(profileCtx)
 	cancel()
 	ownerAddress := ""
 	if profileErr != nil {
 		profileErr = fmt.Errorf("meet: [%s] could not read the paired profile: %w; check it with bashy profile show --json", social.StorageUnreachable, profileErr)
-		// Fail closed on the owner store: without the own profile its
-		// address cannot be identified or admitted, so its posts stay
-		// pending and the read failure is held here instead of failing the
-		// pass. Every other store is polled exactly as when no owner store
-		// exists, and with no owner store configured nothing is held.
 		for store := range ownerStores {
 			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: owner store %q held pending: %v", store, profileErr))
 		}
-	} else if address, err := social.OwnCircleStorage(profile, social.OutpostStorageCircle); err == nil {
-		ownerAddress = address
-		if address != "" {
-			stores[address] = struct{}{}
-			ownerStores[address] = true
+		if len(ownerStores) == 0 && ownerHost != "" {
+			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: owner store discovery held pending: %v", profileErr))
+		}
+	} else {
+		for circle := range profile.Cards {
+			if circle == social.OutpostStorageCircle && ownerHost == "" {
+				continue
+			}
+			if address, err := social.OwnCircleStorage(profile, circle); err == nil {
+				stores[address] = struct{}{}
+				if circle == social.OutpostStorageCircle {
+					ownerAddress = address
+					ownerStores[address] = true
+				}
+			}
 		}
 	}
 	if len(stores) == 0 {
 		return intake, errors.Join(failures...)
 	}
 	host := storageHost()
-	loadMembership := sync.OnceValues(func() (chatMembership, error) { return loadChatMembership(ctx) })
+	loadMembership := sync.OnceValues(func() (chatMembership, error) { return chatMembershipForProfile(profile) })
 	addresses := make([]string, 0, len(stores))
 	for store := range stores {
 		addresses = append(addresses, store)
@@ -216,12 +245,18 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
 				strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
 				return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
-					path, social.VerifyStorageFix(store), quoteStorageArg(path))
+					path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
+			}
+			if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
+				return profileErr
 			}
 			ev.storage = store
 			ev.Session = ""
 			ev.ownsStorage = ownerAddress == store
 			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
+				if profileErr != nil {
+					return profileErr
+				}
 				membership, err := loadMembership()
 				if err != nil {
 					return err
@@ -231,6 +266,9 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					return err
 				}
 			} else if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+				if profileErr != nil {
+					return profileErr
+				}
 				membership, err := loadMembership()
 				if err != nil {
 					return err
@@ -250,7 +288,8 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			return nil
 		})
 		if err != nil {
-			failures = append(failures, err)
+			failures = append(failures, fmt.Errorf("meet: intake from %q: %w; check the store with %s",
+				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
 	}
 	slices.Sort(intake.Held)
@@ -282,7 +321,14 @@ func admitOwnedStoreSender(ev SharedEvent, myHost string) error {
 
 func storeSenderUnseated(ev SharedEvent) error {
 	return fmt.Errorf("meet-storage-sender-not-seated: %q in room %s; use %s --file %s",
-		ev.From, ev.RoomID, social.VerifyStorageFix(ev.storage), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+		ev.From, ev.RoomID, sharedStoreVerify(ev.storage, ev.ownsStorage || strings.HasPrefix(ev.RoomID, outpostChatPrefix)), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+}
+
+func sharedStoreVerify(store string, owner bool) string {
+	if owner {
+		return social.VerifyOwnerStorage
+	}
+	return social.VerifyStorageFix(store)
 }
 
 func quoteStorageArg(value string) string {

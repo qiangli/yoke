@@ -8,34 +8,23 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 )
 
-var githubStoragePart = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-
 type githubStorage struct {
-	address, owner, repo, token string
+	owner, repo, token, fix string
 }
 
 func newGitHubStorage(address string) *githubStorage {
-	u, _ := url.Parse(address)
-	if u == nil || !strings.EqualFold(u.Host, "github.com") {
+	owner, repo, ok := gitstore.GitHubRepository(address)
+	if !ok {
 		return nil
 	}
-	owner, repo, ok := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
-	repo = strings.TrimSuffix(repo, ".git")
-	if !ok || !githubStoragePart.MatchString(owner) || !githubStoragePart.MatchString(repo) {
-		return nil
-	}
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
-	return &githubStorage{address, owner, repo, token}
+	return &githubStorage{owner: owner, repo: repo}
 }
 
 func (g *githubStorage) request(ctx context.Context, method, path string, body, out any) (int, bool, error) {
@@ -76,24 +65,16 @@ func (g *githubStorage) path() string {
 	return "/repos/" + g.owner + "/" + g.repo
 }
 
-func missingStorageCredential(retry string) error {
-	ask := `bashy ask --channel rendezvous --kind secret --name GH_TOKEN --prompt 'GitHub token with access to the circle repository'`
-	fix := `value_file=$(` + ask + `) && GH_TOKEN="$(cat -- "$value_file")" ` + retry
-	return storageCheckError("credential", fix, fmt.Errorf("GitHub credential is missing"))
-}
-
 func (g *githubStorage) checkRepository(ctx context.Context, create bool) error {
-	fix := VerifyStorageFix(g.address)
-
 	var repo struct{ Visibility string }
 	status, _, err := g.request(ctx, http.MethodGet, g.path(), nil, &repo)
 	if status == http.StatusNotFound && create {
 		var user struct{ Login string }
 		if _, _, err := g.request(ctx, http.MethodGet, "/user", nil, &user); err != nil {
-			return storageCheckError("credential", fix, err)
+			return storageCheckError("credential", g.fix, err)
 		}
 		if !strings.EqualFold(g.owner, user.Login) {
-			return storageCheckError("credential", fix, fmt.Errorf("creation requires the GitHub account in the address or an existing private organization repository"))
+			return storageCheckError("credential", g.fix, fmt.Errorf("creation requires the GitHub account in the address or an existing private organization repository"))
 		}
 		status, _, err = g.request(ctx, http.MethodPost, "/user/repos", map[string]any{
 			"name": g.repo, "private": true, "auto_init": true,
@@ -107,10 +88,10 @@ func (g *githubStorage) checkRepository(ctx context.Context, create bool) error 
 		case http.StatusNotFound:
 			step = "address or credential"
 		}
-		return storageCheckError(step, fix, err)
+		return storageCheckError(step, g.fix, err)
 	}
 	if repo.Visibility != "private" {
-		return storageCheckError("share list", fix, fmt.Errorf("GitHub repository visibility must be private"))
+		return storageCheckError("share list", g.fix, fmt.Errorf("GitHub repository visibility must be private"))
 	}
 	return nil
 }

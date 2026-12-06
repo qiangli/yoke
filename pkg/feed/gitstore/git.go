@@ -55,12 +55,16 @@ func platformArgs(goos string, args []string) []string {
 
 // Run executes Git without shell interpretation.
 func Run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return run(ctx, os.Environ(), nil, dir, args...)
+}
+
+func run(ctx context.Context, env []string, redact *strings.Replacer, dir string, args ...string) ([]byte, error) {
 	bin, err := gitBin()
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, bin, platformArgs(runtime.GOOS, args)...)
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -70,6 +74,9 @@ func Run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 		out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
 		if out == "" {
 			out = err.Error()
+		}
+		if redact != nil {
+			out = redact.Replace(out)
 		}
 		return nil, fmt.Errorf("feed: git %s: %s", strings.Join(args, " "), out)
 	}
@@ -112,7 +119,7 @@ func Probe(ctx context.Context, remote string, write bool, file string) (branch,
 		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Verify circle storage access"); err != nil {
 		return branch, "credential", err
 	}
-	if _, err := Run(ctx, checkout, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
+	if _, err := RunRemote(ctx, remote, checkout, "push", "origin", "HEAD:refs/heads/"+branch); err != nil {
 		return branch, "credential", err
 	}
 	commit, err := Run(ctx, checkout, "rev-parse", "HEAD")
@@ -145,14 +152,14 @@ func gitProbeReadStep(err error) string {
 }
 
 func cloneAndFetch(ctx context.Context, remote, dir string) (string, error) {
-	if _, err := Run(ctx, "", "clone", "--no-checkout", "--", remote, dir); err != nil {
+	if _, err := RunRemote(ctx, remote, "", "clone", "--no-checkout", "--", remote, dir); err != nil {
 		return "", err
 	}
 	branch, err := Run(ctx, dir, "symbolic-ref", "--short", "HEAD")
 	if err != nil {
 		return "", err
 	}
-	_, err = Run(ctx, dir, "fetch", "--prune", "origin")
+	_, err = RunRemote(ctx, remote, dir, "fetch", "--prune", "origin")
 	return strings.TrimSpace(string(branch)), err
 }
 

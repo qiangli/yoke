@@ -9,8 +9,6 @@ import (
 	"unicode"
 
 	"github.com/qiangli/yoke/pkg/bus"
-	"github.com/qiangli/yoke/pkg/contacts"
-	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social"
 )
 
@@ -23,17 +21,16 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 	if err := bus.ValidateCoordinationBody(text); err != nil || strings.TrimSpace(text) == "" {
 		return "", fmt.Errorf("chat: [invalid-message] send 1 to %d bytes of non-blank UTF-8 with bashy chat send NAME TEXT", bus.MaxCoordinationBodyBytes)
 	}
-	host := principal.DefaultEnv().PairedName
+	host, store, err := social.OwnerCircleStorage(ctx)
+	if err != nil {
+		return "", err
+	}
 	from := QualifySharedSeat(speaker, host)
 	if _, fromHost, ok := bus.SplitSeatAddress(from); !ok || host == "" || !strings.EqualFold(host, fromHost) {
 		return "", fmt.Errorf("chat: local speaker %q has no paired seat; check bashy whoami and outpost peers status", speaker)
 	}
-	if !route.Owned || !bus.IsRemoteAddress(route.Participant) {
+	if _, peerHost, ok := bus.SplitSeatAddress(route.Participant); !route.Owned || !ok || strings.EqualFold(host, peerHost) {
 		return "", fmt.Errorf("chat: %q is not a seat on another owned outpost; check outpost peers status", route.Participant)
-	}
-	store, err := contacts.CircleStorage(ctx, social.OutpostStorageCircle)
-	if err != nil {
-		return "", err
 	}
 	roster := []string{from, route.Participant}
 	id := outpostChatID(roster)
@@ -81,7 +78,7 @@ func outpostChatID(roster []string) string {
 func validateOutpostChatRoster(ev SharedEvent, myHost string) error {
 	if len(ev.Roster) != 2 || !containsFold(ev.Roster, ev.From) || ev.RoomID != outpostChatID(ev.Roster) {
 		return fmt.Errorf("meet: room %s has an invalid outpost chat pair; inspect the file with %s --file %s",
-			ev.RoomID, social.VerifyStorageFix(ev.storage), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+			ev.RoomID, social.VerifyOwnerStorage, quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 	}
 	_, senderHost, _ := bus.SplitSeatAddress(ev.From)
 	for _, seat := range ev.Roster {
@@ -93,7 +90,7 @@ func validateOutpostChatRoster(ev SharedEvent, myHost string) error {
 		}
 	}
 	return fmt.Errorf("meet: room %s has no seat on another outpost; inspect the file with %s --file %s",
-		ev.RoomID, social.VerifyStorageFix(ev.storage), quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
+		ev.RoomID, social.VerifyOwnerStorage, quoteStorageArg(storeMessagePath(ev.RoomID, ev.ID)))
 }
 
 // OutpostChats reads the local mirrors. A filtered read matches the original

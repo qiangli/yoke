@@ -66,6 +66,13 @@ func runGit(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	return gitstore.Run(ctx, dir, args...)
 }
 
+func (s *gitSink) runRemote(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	if s.store {
+		return gitstore.RunRemote(ctx, s.remote, dir, args...)
+	}
+	return runGit(ctx, dir, args...)
+}
+
 func gitRemoteRefExists(ctx context.Context, dir, ref string) bool {
 	_, err := runGit(ctx, dir, "rev-parse", "--verify", "--quiet", ref)
 	return err == nil
@@ -82,7 +89,7 @@ func (s *gitSink) fetch(ctx context.Context, checkout bool) error {
 		if !checkout {
 			args = append(args, "--no-checkout")
 		}
-		if _, err := runGit(ctx, "", append(args, "--", s.remote, s.dir)...); err != nil {
+		if _, err := s.runRemote(ctx, "", append(args, "--", s.remote, s.dir)...); err != nil {
 			return err
 		}
 	}
@@ -97,7 +104,7 @@ func (s *gitSink) fetch(ctx context.Context, checkout bool) error {
 	if s.store {
 		args = append(args, "--prune")
 	}
-	_, err := runGit(ctx, s.dir, append(args, "origin")...)
+	_, err := s.runRemote(ctx, s.dir, append(args, "origin")...)
 	return err
 }
 
@@ -149,14 +156,11 @@ func (s *gitSink) Put(ctx context.Context, relPath string, data []byte) (string,
 		return "", err
 	}
 	if len(bytes.TrimSpace(st)) > 0 {
-		if _, err := runGit(ctx, s.dir, "commit", "-m", "feed: post "+rp); err != nil {
+		if _, err := runGit(ctx, s.dir, s.commitArgs("commit", "-m", "feed: post "+rp)...); err != nil {
 			return "", err
 		}
 	}
-	pushErr := func() error {
-		_, err := runGit(ctx, s.dir, "push", "origin", s.branch)
-		return err
-	}()
+	_, pushErr := s.runRemote(ctx, s.dir, "push", "origin", s.branch)
 	if pushErr != nil {
 		if err := s.retryPush(ctx); err != nil {
 			if s.store {
@@ -164,7 +168,7 @@ func (s *gitSink) Put(ctx context.Context, relPath string, data []byte) (string,
 			}
 			return "", pushErr
 		}
-		if _, err := runGit(ctx, s.dir, "push", "origin", s.branch); err != nil {
+		if _, err := s.runRemote(ctx, s.dir, "push", "origin", s.branch); err != nil {
 			return "", err
 		}
 	}
@@ -174,12 +178,19 @@ func (s *gitSink) Put(ctx context.Context, relPath string, data []byte) (string,
 	return buildGitURL(s.remote, s.branch, rp), nil
 }
 
+func (s *gitSink) commitArgs(args ...string) []string {
+	if !s.store {
+		return args
+	}
+	return append([]string{"-c", "user.name=Bashy Storage", "-c", "user.email=storage@example.invalid", "-c", "commit.gpgsign=false"}, args...)
+}
+
 func (s *gitSink) retryPush(ctx context.Context) error {
-	if _, err := runGit(ctx, s.dir, "fetch", "origin"); err != nil {
+	if _, err := s.runRemote(ctx, s.dir, "fetch", "origin"); err != nil {
 		return err
 	}
 	if gitRemoteRefExists(ctx, s.dir, "origin/"+s.branch) {
-		if _, err := runGit(ctx, s.dir, "rebase", "origin/"+s.branch); err != nil {
+		if _, err := runGit(ctx, s.dir, s.commitArgs("rebase", "origin/"+s.branch)...); err != nil {
 			_, _ = runGit(ctx, s.dir, "rebase", "--abort")
 			return err
 		}

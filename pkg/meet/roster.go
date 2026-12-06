@@ -266,7 +266,7 @@ func (sf *sessionFlags) canonicalizeRoster() {
 func (sf *sessionFlags) splitAttendees() []string {
 	var attendees, agents []string
 	for _, p := range sf.participants {
-		name := strings.TrimSpace(p)
+		name := bus.NormalizeSeatAddress(p)
 		if local, ok := bus.LocalSeatAddress(name); ok {
 			name, p = local, local
 		}
@@ -443,6 +443,7 @@ func invitationFor(st *State, agent string) Invitation {
 // (the REPL) mutates the same State it is about to run a round with, rather than
 // a second copy of it that its own next save would clobber.
 func inviteTo(st *State, actor, agent string) error {
+	agent = bus.NormalizeSeatAddress(agent)
 	if name, ok := bus.LocalSeatAddress(agent); ok {
 		agent = name
 	}
