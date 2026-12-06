@@ -1,14 +1,11 @@
 package feed
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 
-	"github.com/qiangli/yoke/external/rclone"
+	"github.com/qiangli/yoke/pkg/feed/rclonestore"
 )
 
 type rcloneSink struct {
@@ -46,23 +43,7 @@ func (s *rcloneSink) dest(relPath string) string {
 	return strings.TrimSuffix(s.target, "/") + "/" + relPath
 }
 
-func runRclone(ctx context.Context, args ...string) ([]byte, error) {
-	bin, err := rclone.Path(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		out := strings.TrimSpace(stderr.String() + "\n" + stdout.String())
-		if out == "" {
-			out = err.Error()
-		}
-		return nil, fmt.Errorf("feed: rclone %s: %s", strings.Join(args, " "), out)
-	}
-	return stdout.Bytes(), nil
-}
+var runRclone = rclonestore.Run
 
 // Put uploads data to <target>/<relPath> via `rclone copyto`. A configured
 // public URL takes precedence; otherwise it tries `rclone link`. Remotes
@@ -73,21 +54,8 @@ func (s *rcloneSink) Put(ctx context.Context, relPath string, data []byte) (stri
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp("", "feed-rclone-put-*")
-	if err != nil {
-		return "", fmt.Errorf("feed: rclone sink %q: temp file: %w", s.name, err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return "", fmt.Errorf("feed: rclone sink %q: temp file: %w", s.name, err)
-	}
-	if err := tmp.Close(); err != nil {
-		return "", fmt.Errorf("feed: rclone sink %q: temp file: %w", s.name, err)
-	}
 	dest := s.dest(rp)
-	if _, err := s.run(ctx, "copyto", tmpName, dest); err != nil {
+	if err := rclonestore.Upload(ctx, s.run, s.name, dest, data); err != nil {
 		return "", err
 	}
 	if u := rclonePublicURL(ctx, s.run, dest, s.public, rp); u != "" {

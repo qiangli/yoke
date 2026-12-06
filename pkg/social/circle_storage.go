@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/feed/gitstore"
+	"github.com/qiangli/yoke/pkg/feed/rclonestore"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/social/card"
 )
@@ -32,10 +33,10 @@ func validStorageCircle(circle string) bool {
 	return circleName.MatchString(circle) && circle != PublicAudience
 }
 
-// ValidCircleStorageAddress accepts a publishable Git HTTPS address. Credentials
-// belong to the Git client, not the contact card.
+// ValidCircleStorageAddress accepts a publishable Git HTTPS or rclone address.
+// Credentials belong to the storage client, not the contact card.
 func ValidCircleStorageAddress(address string) bool {
-	if circleStorageTestAddress(address) {
+	if circleStorageTestAddress(address) || rclonestore.ValidAddress(address) {
 		return true
 	}
 	u, err := url.Parse(address)
@@ -188,6 +189,10 @@ func separateCircleStorage(cards map[string]Card, circle, address string) error 
 		}
 		_, other, err := CircleStorageLink(c)
 		if err == nil && sameCircleRepository(other, address) {
+			if rclonestore.ValidAddress(address) {
+				return fmt.Errorf("[%s] the folder already serves a different circle; set a separate folder with bashy profile storage set %s --address rclone:REMOTE:FOLDER",
+					StorageUnreachable, quoteStorageArg(circle))
+			}
 			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
 				StorageUnreachable, circleStorageFix(circle))
 		}
@@ -199,6 +204,9 @@ func separateCircleStorage(cards map[string]Card, circle, address string) error 
 func sameCircleRepository(left, right string) bool {
 	if left == right {
 		return true
+	}
+	if rclonestore.ValidAddress(left) && rclonestore.ValidAddress(right) {
+		return strings.TrimRight(left, "/") == strings.TrimRight(right, "/")
 	}
 	a, b := newGitHubStorage(left), newGitHubStorage(right)
 	return a != nil && b != nil && strings.EqualFold(a.owner, b.owner) && strings.EqualFold(a.repo, b.repo)
