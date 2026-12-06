@@ -181,7 +181,19 @@ func NewProfileCmd() *cobra.Command {
 		return circle, nil
 	}
 
-	show := &cobra.Command{Use: "show [EMAIL|ID]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var showCircle string
+	var showPublic bool
+	show := &cobra.Command{Use: "show [EMAIL|ID] [--circle C|--public]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		selected := cmd.Flags().Changed("circle") || cmd.Flags().Changed("public")
+		if selected && len(args) != 0 {
+			return fmt.Errorf("profile: audience flags select an owner card; use 'profile show --circle C' or 'profile show --public' without EMAIL|ID")
+		}
+		if cmd.Flags().Changed("circle") && showCircle == "" {
+			return fmt.Errorf("profile: --circle needs a circle name; use 'profile show --circle C'")
+		}
+		if _, err := audience(showCircle, showPublic); err != nil {
+			return fmt.Errorf("%w; use 'profile show --circle C' or 'profile show --public'", err)
+		}
 		c, err := client()
 		if err != nil {
 			return err
@@ -194,6 +206,17 @@ func NewProfileCmd() *cobra.Command {
 			p, err := c.GetSelf(ctx)
 			if err != nil {
 				return err
+			}
+			if selected {
+				aud, _ := audience(showCircle, showPublic)
+				card, ok := p.Cards[aud]
+				if !ok {
+					if aud == PublicAudience {
+						return fmt.Errorf("profile: no public card to render; use 'profile card set --public display_name=...'")
+					}
+					return fmt.Errorf("profile: no card for circle %q to render; use 'profile card set --circle %s display_name=...'", aud, aud)
+				}
+				return emitView(cmd, View{ID: p.ID, Audience: aud, Card: card})
 			}
 			if format == "vcard" || format == "markdown" {
 				aud, card, ok := SelectCard(p, "", "", true, false)
@@ -210,6 +233,7 @@ func NewProfileCmd() *cobra.Command {
 		}
 		return emitView(cmd, v)
 	}}
+	audienceFlags(show, &showCircle, &showPublic)
 	root.AddCommand(show)
 
 	set := &cobra.Command{Use: "set FIELD=VALUE...", Short: "set fields on your public card", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {

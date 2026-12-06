@@ -125,6 +125,68 @@ func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
 	}
 }
 
+func TestOwnerProfileShowAudienceCardFormats(t *testing.T) {
+	f := cloudboxfake.New(t)
+	owner := f.AddOwner("owner@example.com")
+	mustProfile(t, f.URL(), owner, "card", "set", "--public", "display_name=Public Card", "emails=public@example.com")
+	mustProfile(t, f.URL(), owner, "card", "set", "--circle", "family", "display_name=Family Card", "emails=family@example.com")
+
+	for _, tc := range []struct {
+		name, flag, value, wantName, wantEmail, otherName string
+	}{
+		{"circle", "--circle", "family", "Family Card", "family@example.com", "Public Card"},
+		{"public", "--public", "", "Public Card", "public@example.com", "Family Card"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"show", tc.flag}
+			if tc.value != "" {
+				args = append(args, tc.value)
+			}
+			t.Run("markdown", func(t *testing.T) {
+				out := mustProfile(t, f.URL(), owner, append(args, "--format", "markdown")...)
+				if !strings.Contains(out, "# "+tc.wantName) || !strings.Contains(out, tc.wantEmail) || strings.Contains(out, tc.otherName) {
+					t.Fatalf("wrong audience markdown: %q", out)
+				}
+			})
+			t.Run("vcard", func(t *testing.T) {
+				out := mustProfile(t, f.URL(), owner, append(args, "--format", "vcard")...)
+				if !strings.Contains(out, "FN:"+tc.wantName) || !strings.Contains(out, "EMAIL:"+tc.wantEmail) || strings.Contains(out, tc.otherName) {
+					t.Fatalf("wrong audience vcard: %q", out)
+				}
+			})
+			t.Run("json", func(t *testing.T) {
+				out := mustProfile(t, f.URL(), owner, append(args, "--json")...)
+				var env struct {
+					Profile social.View `json:"profile"`
+				}
+				if err := json.Unmarshal([]byte(out), &env); err != nil || env.Profile.Card.DisplayName != tc.wantName || len(env.Profile.Card.Emails) != 1 || env.Profile.Card.Emails[0] != tc.wantEmail || strings.Contains(out, tc.otherName) {
+					t.Fatalf("wrong audience json: %q (%v)", out, err)
+				}
+			})
+		})
+	}
+}
+
+func TestOwnerProfileShowMissingAudienceCardNamesFix(t *testing.T) {
+	f := cloudboxfake.New(t)
+	owner := f.AddOwner("owner@example.com")
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		cause, fix string
+	}{
+		{"circle", []string{"show", "--circle", "family"}, "family", "profile card set --circle family"},
+		{"public", []string{"show", "--public"}, "public", "profile card set --public"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := runProfile(t, f.URL(), owner, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.cause) || !strings.Contains(err.Error(), tc.fix) {
+				t.Fatalf("missing card error = %v, want cause and fix", err)
+			}
+		})
+	}
+}
+
 func TestSelectCardAndCaps(t *testing.T) {
 	p := social.Profile{Visibility: "members", Cards: map[string]social.Card{
 		"public": {DisplayName: "Pub"}, "family": {DisplayName: "Fam"}}}
