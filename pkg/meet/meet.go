@@ -291,11 +291,21 @@ func (sf *sessionFlags) humanSeat() string {
 }
 
 func (sf *sessionFlags) newState() (*State, error) {
+	resolved := make([]string, 0, len(sf.context))
 	for _, f := range sf.context {
 		if _, err := os.Stat(f); err != nil {
-			return nil, fmt.Errorf("meet: --context %s: %w", f, err)
+			return nil, fmt.Errorf("meet: --context %s: %w — fix: pass an existing file, e.g. bashy meet open --context <path>", f, err)
 		}
+		// Store the absolute path: turns run from the room's cwd, which is not
+		// necessarily the directory `meet open` ran in, so a relative path
+		// stored verbatim fails every seat when read back from elsewhere.
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return nil, fmt.Errorf("meet: --context %s: resolve absolute path: %w — fix: pass an existing file, e.g. bashy meet open --context <path>", f, err)
+		}
+		resolved = append(resolved, abs)
 	}
+	sf.context = resolved
 	// A board keeps no minutes and spawns no secretary — the default --secretary
 	// "claude" is a meeting default, not a board one. Clear it before the roster
 	// is canonicalized/routability-checked so a board never seats or arms one.
