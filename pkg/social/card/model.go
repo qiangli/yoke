@@ -37,7 +37,7 @@ type AgentEntry struct {
 	Name        string `json:"name"`
 	A2ACardURL  string `json:"a2a_card_url,omitempty"`
 	MCPEndpoint string `json:"mcp_endpoint,omitempty"`
-	SphereChat  bool   `json:"sphere_chat,omitempty"`
+	SphereChat  bool   `json:"sphere_chat"` // always sent: the hub card contract requires it on every agent entry
 }
 
 // ValidAgentRole accepts the stable addresses published by contact hosts.
