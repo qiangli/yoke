@@ -99,15 +99,18 @@ func NewCircleStoreCmd() *cobra.Command {
 	set := &cobra.Command{
 		Use:   "set CIRCLE",
 		Short: "Set a circle's backing store",
-		Long: "Verify and set a circle's backing store.\n\n" +
-			"Use --kind github with a credential-free HTTPS GitHub repository URL.\n" +
-			"--kind defaults to github when --address is a GitHub URL.",
+		Long: "Verify and set a circle's backing store (one repository or folder per circle).\n\n" +
+			"Store kinds are git, drive and dhnt:\n" +
+			"  git    credential-free HTTPS Git remote URL (GitHub, GitLab, self-hosted or outpost-hosted; 'github' is an alias; default for Git URLs)\n" +
+			"  drive  rclone address rclone:<remote>:<path> (presets include gdrive, onedrive, dropbox, s3, webdav; story 9e31b467)\n" +
+			"  dhnt   default dhnt store, no --address needed (story 6457c353)\n\n" +
+			"Today only --kind git is available.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				return nil
 			}
 			verb := circleStoreVerb(cmd)
-			return fmt.Errorf("[%s] circle name is required (got %d arguments); use %s set CIRCLE --kind github --address HTTPS_URL",
+			return fmt.Errorf("[%s] circle name is required (got %d arguments); use %s set CIRCLE --kind git --address HTTPS_URL",
 				StorageMissing, len(args), verb)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -121,8 +124,11 @@ func NewCircleStoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !ValidCircleStorageAddress(setAddress) || (newGitHubStorage(setAddress) == nil && !circleStorageTestAddress(setAddress)) {
-				return storageCheckError("address", setFix, fmt.Errorf("set --address to a credential-free HTTPS GitHub repository URL"))
+			if !ValidCircleStorageAddress(setAddress) {
+				return storageCheckError("address", setFix, fmt.Errorf("set --address to a credential-free HTTPS Git repository URL"))
+			}
+			if isGitHubHost(setAddress) && newGitHubStorage(setAddress) == nil {
+				return storageCheckError("address", setFix, fmt.Errorf("set --address to a credential-free HTTPS GitHub repository URL (https://github.com/OWNER/REPO.git)"))
 			}
 
 			namedOwner := storeFlagChanged(cmd, "owner-secret")
@@ -173,7 +179,7 @@ func NewCircleStoreCmd() *cobra.Command {
 			}
 
 			verifyFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(circle))
-			ownerShareFix := fmt.Sprintf("%s set %s --kind github --address HTTPS_URL", verb, quoteStorageArg(OutpostStorageCircle))
+			ownerShareFix := fmt.Sprintf("%s set %s --kind git --address HTTPS_URL", verb, quoteStorageArg(OutpostStorageCircle))
 			report, repo, err := checkCircleStoreWith(ctx, setAddress, create, true, nil, "", circle == OutpostStorageCircle, storageProbeFixes{
 				verify:        verifyFix,
 				addressHelp:   setFix,
@@ -206,8 +212,8 @@ func NewCircleStoreCmd() *cobra.Command {
 			return emitStorageReport(cmd.OutOrStdout(), asJSON, report)
 		},
 	}
-	set.Flags().StringVar(&setKind, "kind", "", "backing store kind: github, drive or s3 (defaults to github for GitHub URLs)")
-	set.Flags().StringVar(&setAddress, "address", "", "credential-free HTTPS store URL")
+	set.Flags().StringVar(&setKind, "kind", "", "backing store kind: git, drive or dhnt ('github' is an alias of git; defaults to git for Git URLs)")
+	set.Flags().StringVar(&setAddress, "address", "", "store address: credential-free HTTPS Git URL for git, or rclone:<remote>:<path> for drive (omitted for dhnt)")
 	set.Flags().String("owner-secret", "", "bashy secret name holding an owner credential")
 	set.Flags().BoolVar(&create, "create", false, "create a private GitHub repository if the credential owns the account and the repository is missing")
 
@@ -333,6 +339,9 @@ func NewCircleStoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if isGitHubHost(address) && newGitHubStorage(address) == nil {
+				return storageCheckError("address", setFix, fmt.Errorf("invalid GitHub repository URL; set --address to https://github.com/OWNER/REPO.git"))
+			}
 
 			ownerOnly := circle == OutpostStorageCircle
 			retry := verifyFix
@@ -347,7 +356,7 @@ func NewCircleStoreCmd() *cobra.Command {
 			}
 			expected := strings.FieldsFunc(readers, func(r rune) bool { return r == ',' })
 			ownerShareFix := fmt.Sprintf("%s verify %s", verb, quoteStorageArg(OutpostStorageCircle))
-			report, _, err := checkCircleStoreWith(ctx, address, false, verifyWrite, expected, file, ownerOnly, storageProbeFixes{
+			report, repo, err := checkCircleStoreWith(ctx, address, false, verifyWrite, expected, file, ownerOnly, storageProbeFixes{
 				verify:        verifyFix,
 				addressHelp:   setFix,
 				credential:    retry,
@@ -363,7 +372,7 @@ func NewCircleStoreCmd() *cobra.Command {
 			if err := emitStorageReport(cmd.OutOrStdout(), asJSON, report); err != nil {
 				return err
 			}
-			if report.Share != "verified" && (report.TestOverride == "" || len(expected) != 0) {
+			if report.Share != "verified" && (repo != nil || len(expected) != 0) {
 				return storageCheckError("share list", verifyFix, fmt.Errorf("%s; check the repository's access settings and use a provider credential with access to the share list", report.Share))
 			}
 			return nil
@@ -391,7 +400,7 @@ func circleStoreVerb(cmd *cobra.Command) string {
 }
 
 func circleStoreSetFix(verb, circle string) string {
-	return fmt.Sprintf("%s set %s --kind github --address HTTPS_URL", verb, quoteStorageArg(circle))
+	return fmt.Sprintf("%s set %s --kind git --address HTTPS_URL", verb, quoteStorageArg(circle))
 }
 
 func checkStoreCircle(circle string) error {
@@ -410,41 +419,72 @@ func resolveCircleStoreKind(circle, rawKind, address, setFix string) (string, er
 	kind := strings.ToLower(strings.TrimSpace(rawKind))
 	switch kind {
 	case "drive":
-		return "", fmt.Errorf("[%s] circle %q store kind \"drive\" is not built yet (Drive is story 9e31b467, S3 is story 6457c353); use %s",
+		return "", fmt.Errorf("[%s] circle %q store kind \"drive\" (rclone:<remote>:<path>) is not built yet (drive is story 9e31b467, dhnt is story 6457c353); use %s",
+			StorageMissing, circle, setFix)
+	case "dhnt":
+		return "", fmt.Errorf("[%s] circle %q store kind \"dhnt\" is not built yet (dhnt is story 6457c353, drive is story 9e31b467); use %s",
 			StorageMissing, circle, setFix)
 	case "s3":
-		return "", fmt.Errorf("[%s] circle %q store kind \"s3\" is not built yet (S3 is story 6457c353, Drive is story 9e31b467); use %s",
-			StorageMissing, circle, setFix)
-	case "github":
+		return "", fmt.Errorf("[%s] %q is not a store kind for circle %q: an owner's own S3 is a --kind drive preset (rclone:<remote>:<path>, story 9e31b467); today use %s",
+			StorageMissing, strings.TrimSpace(rawKind), circle, setFix)
+	case "git", "github":
 		if strings.TrimSpace(address) == "" {
 			return "", storageCheckError("address", setFix, fmt.Errorf("--address is required for circle %q", circle))
 		}
-		return "github", nil
+		return "git", nil
 	case "":
 		if strings.TrimSpace(address) == "" {
 			return "", storageCheckError("address", setFix, fmt.Errorf("--address is required for circle %q", circle))
 		}
-		if isGitHubURL(address) {
-			return "github", nil
+		if isGitURL(address) {
+			return "git", nil
 		}
-		return "", fmt.Errorf("[%s] store --kind is required for circle %q when --address is not a GitHub URL (--kind defaults to github for GitHub URLs); use %s",
+		return "", fmt.Errorf("[%s] store --kind is required for circle %q when --address is not a Git URL (--kind defaults to git for Git URLs); use %s",
 			StorageMissing, circle, setFix)
 	default:
-		return "", fmt.Errorf("[%s] unknown store kind %q for circle %q (supported: github; planned: drive in story 9e31b467, s3 in story 6457c353); use %s",
+		return "", fmt.Errorf("[%s] unknown store kind %q for circle %q (supported: git, or alias github; planned: drive in story 9e31b467, dhnt in story 6457c353); use %s",
 			StorageMissing, rawKind, circle, setFix)
 	}
 }
 
-func isGitHubURL(address string) bool {
+func isGitURL(address string) bool {
+	trimmed := strings.TrimSpace(address)
+	if trimmed == "" {
+		return false
+	}
+	if circleStorageTestAddress(trimmed) {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "git@") && strings.Contains(trimmed, ":") {
+		return true
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || u.Path == "" || u.Path == "/" {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "http", "git", "ssh":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGitHubHost(address string) bool {
 	u, err := url.Parse(strings.TrimSpace(address))
 	return err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "github.com")
 }
 
 func circleStoreKind(address string) string {
-	if newGitHubStorage(address) != nil || circleStorageTestAddress(address) {
-		return "github"
+	lower := strings.ToLower(strings.TrimSpace(address))
+	switch {
+	case lower == "" || lower == "dhnt" || strings.HasPrefix(lower, "dhnt:"):
+		return "dhnt"
+	case strings.HasPrefix(lower, "rclone:"):
+		return "drive"
+	default:
+		return "git"
 	}
-	return "git"
 }
 
 func circleStoreMessages(verb, retrySet string) storageMessages {
