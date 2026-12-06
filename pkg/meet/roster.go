@@ -270,7 +270,7 @@ func (sf *sessionFlags) splitAttendees() []string {
 		if local, ok := bus.LocalSeatAddress(name); ok {
 			name, p = local, local
 		}
-		if _, ok := registeredAgentFn(name); ok {
+		if routableSeat(name) == nil {
 			agents = append(agents, p)
 			continue
 		}
@@ -316,11 +316,48 @@ func (sf *sessionFlags) routableRoster() error {
 // agent is returned untouched: it is an alias for nothing, so there is nothing
 // to resolve.
 //
+// Main-line instance labels (e.g. claude, claude+2) keep their instance seat
+// identity: a live instance label is preserved, and a +N extension suffix is
+// retained across base canonicalization so two instances never collapse.
+//
 // Everything that seats, records, or FILTERS BY a seat goes through here, so
 // they all agree on what a name means. An observer filtering on `Sable` must
 // match turns recorded as `claude-fable5`, or it watches a blank screen and
 // concludes nobody spoke.
 func canonAgent(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return name
+	}
+	if _, ok := bus.ExplicitInstanceID(trimmed); ok {
+		return name
+	}
+	if base, ext, ok := bus.ParseExtensionLabel(trimmed); ok && !strings.Contains(base, "+") {
+		if inst, found, err := bus.ResolveLiveInstanceByLabel(trimmed); err == nil && found {
+			if label := strings.TrimSpace(inst.Label); label != "" {
+				return label
+			}
+		}
+		if bus.IsMainLineTool != nil && bus.IsMainLineTool(base) {
+			return base + "+" + ext
+		}
+		return canonAgentBase(base) + "+" + ext
+	}
+	unprefixed := strings.TrimPrefix(trimmed, "@")
+	if inst, found, err := bus.ResolveLiveInstanceByLabel(trimmed); err == nil && found &&
+		strings.EqualFold(strings.TrimSpace(inst.Label), unprefixed) {
+		return strings.TrimSpace(inst.Label)
+	}
+	if bus.IsMainLineTool != nil && bus.IsMainLineTool(trimmed) {
+		return trimmed
+	}
+	if a, ok := fleet.New().Agent(trimmed); ok {
+		return a.Name
+	}
+	return name
+}
+
+func canonAgentBase(name string) string {
 	if a, ok := fleet.New().Agent(name); ok {
 		return a.Name
 	}
@@ -386,12 +423,13 @@ func requireOrganizer(st *State, actor string) error {
 }
 
 // routableSeat refuses every non-human identity that is not a durable fleet
-// agent. An executable is a transport, not an identity: accepting a bare PATH
-// name made minutes impossible to attribute, bypassed model/band policy, and
-// left no catalog record for a web roster to display. Persistent agents and
-// ephemeral task agents are both valid because fleet.Agents includes both.
-// Installation remains a warning evaluated when the seat is invoked; it is not
-// registration and cannot substitute for it.
+// agent, active instance (UUID or main-line/extension label), or main-line
+// extension of a routable base. An executable is a transport, not an identity:
+// accepting a bare PATH name made minutes impossible to attribute, bypassed
+// model/band policy, and left no catalog record for a web roster to display.
+// Persistent agents and ephemeral task agents are both valid because
+// fleet.Agents includes both. Installation remains a warning evaluated when the
+// seat is invoked; it is not registration and cannot substitute for it.
 func routableSeat(name string) error {
 	if strings.TrimSpace(name) == "" {
 		return fmt.Errorf("meet: no agent named")
@@ -403,6 +441,14 @@ func routableSeat(name string) error {
 		return err
 	} else if isInst {
 		return nil
+	}
+	if bus.IsMainLineTool != nil && bus.IsMainLineTool(name) {
+		return nil
+	}
+	if base, _, ok := bus.ParseExtensionLabel(name); ok && !strings.Contains(base, "+") {
+		if routableSeat(base) == nil {
+			return nil
+		}
 	}
 	return fmt.Errorf("meet: %q is not a registered agent — choose one from "+
 		"`bashy agent list` or register an ephemeral agent first", name)
@@ -468,8 +514,9 @@ func inviteTo(st *State, actor, agent string) error {
 	// the seat name is stamped onto every Event this agent produces, and an alias
 	// re-attributes those turns the day it floats to another model.
 	name := canonAgent(strings.TrimSpace(agent))
+	nameKey := seatIdentityKey(name)
 	for _, p := range st.Participants {
-		if strings.EqualFold(p, name) {
+		if strings.EqualFold(p, name) || seatIdentityKey(p) == nameKey {
 			return nil // already seated
 		}
 	}
@@ -514,10 +561,11 @@ func kickFrom(st *State, actor, agent string) error {
 		return err
 	}
 	name := canonAgent(strings.TrimSpace(agent))
+	nameKey := seatIdentityKey(name)
 	kept := make([]string, 0, len(st.Participants))
 	found := ""
 	for _, p := range st.Participants {
-		if found == "" && strings.EqualFold(p, name) {
+		if found == "" && (strings.EqualFold(p, name) || seatIdentityKey(p) == nameKey) {
 			found = p
 			continue
 		}

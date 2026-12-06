@@ -308,7 +308,7 @@ func seatLocal(st *State, myHost string, names ...string) bool {
 		if n == "" || containsFold(st.attendees(), n) {
 			continue
 		}
-		if _, ok := registeredAgentFn(n); ok {
+		if routableSeat(n) == nil {
 			st.Participants = append(st.Participants, canonAgent(n))
 		} else {
 			st.Observers = append(st.Observers, n)

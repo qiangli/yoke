@@ -101,13 +101,20 @@ func humanName() string {
 	return "you"
 }
 
+func seatTool(name string) string {
+	if base, _, ok := bus.ParseExtensionLabel(name); ok && !strings.Contains(base, "+") {
+		name = base
+	}
+	return capability.ResolveTool(name)
+}
+
 func drivability(name string) string {
 	// Shared operability gate with the capability router (pkg/capability): the
 	// codex login-shell caveat is surfaced by shellRouting below, not here.
 	// The name is resolved to its harness first — a participant seated by
 	// nickname is still driven by a binary, and LookPath does not know the
 	// nickname.
-	if ok, _ := capability.Operable(capability.ResolveTool(name)); !ok {
+	if ok, _ := capability.Operable(seatTool(name)); !ok {
 		return "not installed"
 	}
 	return "installed"
@@ -126,7 +133,7 @@ func shellRouting(name string) string {
 	// `codex-gpt-5.5`, and the nickname drawn for that binding are all the
 	// same binary reading the same /etc/passwd — a caveat that only fires for
 	// one spelling of the name is a caveat that does not fire.
-	if capability.ResolveTool(name) == "codex" {
+	if seatTool(name) == "codex" {
 		return "shell: ⚠ codex reads /etc/passwd — run `bashy install-agent codex` (chsh) to route via bashy"
 	}
 	return "shell: bashy ✓ (env-forced)"
