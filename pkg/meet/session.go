@@ -549,28 +549,29 @@ func (s *State) Validate() error {
 		if p = strings.TrimSpace(p); p == "" {
 			return fmt.Errorf("meet: empty --participant")
 		}
-		if seen[strings.ToLower(p)] {
+		key := seatIdentityKey(p)
+		if seen[key] {
 			return fmt.Errorf("meet: %s is seated twice; one seat per participant "+
 				"(duplicate seats dilute a vote and add no diversity)", p)
 		}
-		seen[strings.ToLower(p)] = true
+		seen[key] = true
 	}
 
 	// The secretary records what was decided. A secretary that also argues has an
 	// interest in the record; a secretary that also chairs can declare the meeting
 	// over and then write the minutes saying so.
-	if s.recorded() && seen[strings.ToLower(s.secretary())] {
+	if s.recorded() && seen[seatIdentityKey(s.secretary())] {
 		return fmt.Errorf("meet: %s cannot be both secretary and participant — "+
 			"the secretary records the decisions and must not have a stake in them", s.Secretary)
 	}
-	if s.recorded() && s.chaired() && strings.EqualFold(s.chair(), s.secretary()) {
+	if s.recorded() && s.chaired() && seatIdentityKey(s.chair()) == seatIdentityKey(s.secretary()) {
 		return fmt.Errorf("meet: %s cannot be both facilitator and secretary — "+
 			"the facilitator decides when the meeting is done and the secretary writes down what it decided; "+
 			"one agent doing both can conclude a meeting and then author the record of it.\n"+
 			"      Use a different --owner, or drop --owner to let the human direct the discussion", s.Secretary)
 	}
 	// A chair that also argues biases every speaker selection toward its own thread.
-	if s.chaired() && seen[strings.ToLower(s.chair())] {
+	if s.chaired() && seen[seatIdentityKey(s.chair())] {
 		return fmt.Errorf("meet: %s cannot be both facilitator and participant — "+
 			"the facilitator picks who speaks next and would be picking itself", s.chair())
 	}
@@ -607,6 +608,21 @@ func (s *State) Validate() error {
 			"whoever opens a room is in it, and only someone in it may close it (%s)", n, where)
 	}
 	return nil
+}
+
+// seatIdentityKey returns the deduplication key for a seated identity.
+// Distinct instances on one main line (claude vs claude+2) keep distinct keys;
+// different spellings of the very same instance (label vs UUID) share one key
+// so the same instance cannot be seated twice.
+func seatIdentityKey(seat string) string {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(seat), "@"))
+	if id, ok := bus.ExplicitInstanceID(trimmed); ok {
+		return "instance:" + strings.ToLower(id)
+	}
+	if inst, found, err := bus.ResolveLiveInstanceByLabel(trimmed); err == nil && found {
+		return "instance:" + strings.ToLower(inst.UUID)
+	}
+	return "seat:" + strings.ToLower(trimmed)
 }
 
 func (s *State) initiatorName() string { return strings.TrimSpace(s.Initiator) }

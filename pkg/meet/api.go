@@ -516,12 +516,17 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		if who == "" {
 			return Event{}, fmt.Errorf("meet: --as NAME is required on a board")
 		}
+		rawActor := who
 		if client == nil {
 			actor, err := bus.ResolveAuthoredActor(who)
 			if err != nil {
 				return Event{}, err
 			}
+			rawActor = actor
 			who = canonAgent(actor)
+			if seat, ok := resolveParticipantSeat(st, who); ok {
+				who = seat
+			}
 		}
 		if client == nil && !participantSeat(st, who) {
 			// An open board delegates seating to a declared audience: a matching
@@ -573,7 +578,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 			ToParty: toParty, Warning: warning, OAuthClient: client,
 		}
 		if client == nil {
-			ev.FromParty = bus.SenderParty(who)
+			ev.FromParty = bus.SenderParty(rawActor)
 		} else {
 			ev.Role = string(RoleHuman)
 		}
@@ -650,15 +655,29 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	return recordFull(st, ev)
 }
 
-func participantSeat(st *State, name string) bool {
-	name = canonAgent(strings.TrimSpace(strings.TrimPrefix(name, "@")))
+func resolveParticipantSeat(st *State, name string) (string, bool) {
+	trimmed := canonAgent(strings.TrimSpace(strings.TrimPrefix(name, "@")))
 	for _, p := range st.Participants {
-		if strings.EqualFold(p, name) {
-			return true
+		if strings.EqualFold(p, trimmed) {
+			return p, true
 		}
 	}
+	if key := seatIdentityKey(trimmed); strings.HasPrefix(key, "instance:") {
+		for _, p := range st.Participants {
+			if seatIdentityKey(p) == key {
+				return p, true
+			}
+		}
+	}
+	return "", false
+}
+
+func participantSeat(st *State, name string) bool {
+	if _, ok := resolveParticipantSeat(st, name); ok {
+		return true
+	}
 	// People at the table post and are addressed on their own behalf.
-	return st.humanAttendee(name)
+	return st.humanAttendee(canonAgent(strings.TrimSpace(strings.TrimPrefix(name, "@"))))
 }
 
 // Address puts a message to ONE agent and returns its reply — the REPL's

@@ -119,16 +119,20 @@ func roomRecipientNotSeated(st *State, seat string) error {
 		bus.ReasonNotInCircle, seatLabel(seat), st.ID, st.ID, seat)
 }
 
-// instanceSeat reports whether name is an ACTIVE instance UUID; a retired one
-// is an error carrying the bus's actionable retired-recipient text.
+// instanceSeat reports whether name is an ACTIVE instance UUID or live
+// instance label/handle; a retired or ambiguous one is an error carrying the
+// bus's actionable text.
 func instanceSeat(name string) (bool, error) {
-	id, ok := bus.ExplicitInstanceID(name)
-	if !ok {
-		return false, nil
+	if id, ok := bus.ExplicitInstanceID(name); ok {
+		rec, err := bus.ResolveRecipient(id)
+		if err != nil {
+			return false, fmt.Errorf("meet: %w", err)
+		}
+		return rec.Kind == bus.TargetInstance, nil
 	}
-	rec, err := bus.ResolveRecipient(id)
+	inst, found, err := bus.ResolveLiveInstanceByLabel(name)
 	if err != nil {
 		return false, fmt.Errorf("meet: %w", err)
 	}
-	return rec.Kind == bus.TargetInstance, nil
+	return found && inst.Active(), nil
 }
