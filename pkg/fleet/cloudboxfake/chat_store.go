@@ -51,6 +51,12 @@ func (f *Fake) chatStoreAddress(key chatCircleKey) string {
 }
 
 func (f *Fake) serveChatStore(w http.ResponseWriter, r *http.Request, key chatCircleKey, route string, link chatStoreLink) *apiError {
+	// The hub reserves the owner and public audiences: they are not circles,
+	// so its store routes refuse them (api.ValidCircle). Mirror that here so a
+	// client that links them fails in tests the way it fails live.
+	if key.name == "owner" || key.name == "public" {
+		return chatError(400, "invalid_circle", "The URL does not contain a valid circle slug.", "Use the circle slug under the authenticated owner's account.")
+	}
 	circle := f.chatCircleState(key)
 	switch {
 	case r.Method == http.MethodPost && route == "store":

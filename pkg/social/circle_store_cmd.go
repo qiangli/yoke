@@ -194,7 +194,13 @@ func NewCircleStoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if repo != nil {
+			// The owner circle holds the owner's own outposts, which reach the
+			// repository directly with the owner's credential. The hub forwarder
+			// serves members without a store account, and the hub reserves the
+			// owner audience, so the owner store is never linked to the hub.
+			if repo != nil && circle == OutpostStorageCircle {
+				report.Protect = repo.protect(ctx, report.Branch)
+			} else if repo != nil {
 				report.Protect = repo.protect(ctx, report.Branch)
 				repo.fix = retry
 				linked, err := c.linkCircleStore(ctx, circle, kind, setAddress)
@@ -401,7 +407,7 @@ func NewCircleStoreCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if repo != nil {
+			if repo != nil && circle != OutpostStorageCircle { // the owner store is never hub-linked (see set)
 				setSpecificFix := fmt.Sprintf("%s set %s --kind git --address %s", verb, quoteStorageArg(circle), quoteStorageArg(address))
 				if err := c.verifyCircleStore(ctx, circle); err != nil {
 					if IsNotFound(err) {
@@ -486,7 +492,12 @@ func NewCircleStoreCmd() *cobra.Command {
 			msgs := circleStoreMessages(verb, setFix)
 			address, addrErr := ownCircleStorage(p, circle, msgs)
 
-			hubRec, hubLinked, hubErr := c.getCircleStore(ctx, circle)
+			var hubRec hubCircleStore
+			var hubLinked bool
+			var hubErr error
+			if circle != OutpostStorageCircle {
+				hubRec, hubLinked, hubErr = c.getCircleStore(ctx, circle)
+			}
 			if hubErr != nil {
 				if namedOwner {
 					hubErr = ownerCircleStoreError("read circle store", hubErr)
@@ -515,7 +526,9 @@ func NewCircleStoreCmd() *cobra.Command {
 					return err
 				}
 			}
-			if err := c.unlinkCircleStore(ctx, circle); err != nil {
+			if circle == OutpostStorageCircle {
+				// Never linked to the hub (see set); nothing to unlink there.
+			} else if err := c.unlinkCircleStore(ctx, circle); err != nil {
 				if namedOwner {
 					err = ownerCircleStoreError("unlink circle store", err)
 				}
@@ -544,7 +557,7 @@ func NewCircleStoreCmd() *cobra.Command {
 func buildCircleStoreRow(ctx context.Context, c *Client, circle, address, showFix string) (CircleStore, error) {
 	row := CircleStore{Circle: circle, Kind: circleStoreKind(address), Address: address}
 	repo := newGitHubStorage(address)
-	if repo == nil {
+	if repo == nil || circle == OutpostStorageCircle { // the owner store is never hub-linked (see set)
 		return row, nil
 	}
 	hubRec, linked, err := c.getCircleStore(ctx, circle)
