@@ -19,7 +19,9 @@ type call struct {
 func (c call) do(method, path, tok string, body any, hdr ...string) (int, map[string]any, http.Header) {
 	c.t.Helper()
 	var rdr io.Reader
-	if body != nil {
+	if raw, ok := body.(json.RawMessage); ok {
+		rdr = bytes.NewReader(raw)
+	} else if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
 			c.t.Fatal(err)
