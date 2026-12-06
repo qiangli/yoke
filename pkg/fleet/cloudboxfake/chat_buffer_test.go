@@ -2,6 +2,7 @@ package cloudboxfake
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
@@ -18,6 +19,7 @@ const chatFixture = "/api/v1/chat/circles/team"
 func chatAccounts(t *testing.T) (*Fake, call, string, string, string) {
 	t.Helper()
 	f := New(t)
+	f.EnableChatBuffer()
 	c := call{t, f.URL()}
 	owner := f.AddOwner("owner@fixture.invalid")
 	member := f.AddOwner("member@fixture.invalid")
@@ -261,5 +263,25 @@ func TestChatRoomsAndHistory(t *testing.T) {
 			t.Fatalf("history = %v, want %s", page, id)
 		}
 		history += "&before=" + str(page, "next")
+	}
+}
+
+// Off by default: a fake hub without EnableChatBuffer answers the buffer
+// routes 404, like a hub released before the buffer.
+func TestChatBufferOffByDefault(t *testing.T) {
+	f := New(t)
+	owner := f.AddOwner("owner@fixture.invalid")
+	req, err := http.NewRequest("GET", f.URL()+chatFixture+"/posts?seat=x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+owner)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("buffer route without EnableChatBuffer = %d, want 404", resp.StatusCode)
 	}
 }

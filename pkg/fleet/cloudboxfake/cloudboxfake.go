@@ -272,6 +272,7 @@ type Fake struct {
 	chatPeers        map[string]chatPeer
 	chatKey          ed25519.PrivateKey
 	chatCircles      map[chatCircleKey]*chatCircle
+	chatBufferOn     bool
 	idem             map[string]*idemEntry
 	admitRules       map[string][]AdmitRule
 
@@ -658,6 +659,11 @@ func (f *Fake) view(m *Member) Member {
 
 func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, chatPrefix) {
+		if !f.chatBufferEnabled() {
+			// Like a hub released before the delivery buffer: the route is absent.
+			http.NotFound(w, r)
+			return
+		}
 		f.serveChatCircle(w, r)
 		return
 	}
@@ -1582,4 +1588,19 @@ func (f *Fake) PairHost(t testing.TB, ownerToken, host string) string {
 	var paired struct{ Token string }
 	post("/api/v1/hosts/pair", "", map[string]string{"code": invite.Code, "host": host}, &paired)
 	return paired.Token
+}
+
+// EnableChatBuffer makes the fake serve the circle chat delivery buffer,
+// store link, rooms and history routes. Off by default, like a hub released
+// before the buffer, so callers keep exercising the direct store path.
+func (f *Fake) EnableChatBuffer() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.chatBufferOn = true
+}
+
+func (f *Fake) chatBufferEnabled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.chatBufferOn
 }
