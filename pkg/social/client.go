@@ -141,7 +141,13 @@ func (c *Client) getSelf(ctx context.Context) (Profile, string, error) {
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return Profile{}, "", fmt.Errorf("profile: decode: %w", err)
 	}
-	return w.profile(), hdr.Get("ETag"), nil
+	return w.profile(), strongETag(hdr.Get("ETag")), nil
+}
+
+// strongETag drops the weak-validator prefix. A proxy that compresses a
+// response rewrites "tag" as W/"tag"; If-Match takes only the strong form.
+func strongETag(tag string) string {
+	return strings.TrimPrefix(strings.TrimSpace(tag), "W/")
 }
 
 // GetSelfWithETag returns the owner's profile and its ETag.
@@ -176,7 +182,7 @@ func (c *Client) putSelf(ctx context.Context, p Profile, etag, scopedToken strin
 	}
 	hdr := map[string]string{}
 	if etag != "" {
-		hdr["If-Match"] = etag
+		hdr["If-Match"] = strongETag(etag)
 	}
 	writer := *c
 	if scopedToken != "" {
@@ -195,7 +201,7 @@ func (c *Client) putSelf(ctx context.Context, p Profile, etag, scopedToken strin
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return Profile{}, "", fmt.Errorf("profile: decode: %w", err)
 	}
-	return w.profile(), rhdr.Get("ETag"), nil
+	return w.profile(), strongETag(rhdr.Get("ETag")), nil
 }
 
 // AccountHTTPClient does not forward account credentials on redirects.
