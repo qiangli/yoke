@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/qiangli/yoke/pkg/agentctl"
 	"github.com/qiangli/yoke/pkg/bus"
@@ -343,15 +345,24 @@ func classifyTurn(st *State, name, question, out string, exit int, err error, el
 // own error.
 func runTurn(ctx context.Context, st *State, name, question string, runner chat.Runner) (Event, error) {
 	var aerr error
+	var recorded *Event
+	var unknown []string
 	ev, err := invokeAgent(ctx, st, name, "", turnPrompt(st, question), question, runner,
 		func(e Event) (Event, error) {
+			e, unknown = annotateTurnMentions(st, e)
 			aerr = appendEvent(st.ID, e)
+			if aerr == nil {
+				recorded = &e
+			}
 			return e, aerr
 		})
 	if aerr != nil {
 		return ev, aerr
 	}
-	deliverTurnMentions(st, ev)
+	if recorded != nil {
+		ev = *recorded
+	}
+	noteUndeliveredMentions(st, ev.Speaker, unknown)
 	return ev, err
 }
 
@@ -398,6 +409,13 @@ func turnMentions(masked string) []string {
 	seen := map[string]bool{}
 	for _, line := range strings.Split(masked, "\n") {
 		for _, m := range turnMentionRe.FindAllStringSubmatchIndex(line, -1) {
+			// An @ glued to a name character is part of that name (an email
+			// such as someone@example.com, or a.b@c), not a mention.
+			if m[0] > 0 {
+				if r, _ := utf8.DecodeLastRuneInString(line[:m[0]]); unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-' {
+					continue
+				}
+			}
 			atLineStart := strings.TrimSpace(line[:m[0]]) == ""
 			hasComma := m[4] >= 0
 			if !atLineStart && !hasComma {
@@ -437,23 +455,47 @@ func resolveRoomMention(st *State, typed string) (string, bool) {
 	return "", false
 }
 
-// deliverTurnMentions hands a recorded turn reply to each seat it addresses,
-// exactly as `meet tell --to Name` would, once per seat. An @Name that is not
-// a seat of this room stays plain text and is noted with cause and fix.
-func deliverTurnMentions(st *State, ev Event) {
+// annotateTurnMentions marks the turn itself with the seats it addresses:
+// the first in To, any others in AlsoTo. The single recorded turn is then
+// the addressed seat's directed mail (UnreadRecords/dispatch feed on To),
+// with no second copy of the body in the transcript. It returns the typed
+// names that are not seats of this room.
+func annotateTurnMentions(st *State, ev Event) (Event, []string) {
 	if ev.Status != statusOK && ev.Status != statusShort {
-		return
+		return ev, nil
 	}
+	var seats []string
+	var unknown []string
+	seenSeat := map[string]bool{}
 	for _, typed := range turnMentions(maskCodeSpans(ev.Text)) {
 		seat, ok := resolveRoomMention(st, typed)
 		if !ok {
-			roster := strings.Join(st.Participants, ", ")
-			_, _ = record(st, "note", ev.Speaker, "", fmt.Sprintf(
-				"meet: @%s was not delivered: %q is not a seat of room %s; address a seat from the roster (%s) as @Name, or hand off with `bashy meet tell %s --as %s --to SEAT \"...\"`",
-				typed, typed, st.ID, roster, st.ID, ev.Speaker))
+			unknown = append(unknown, typed)
 			continue
 		}
-		_, _ = PostAs(st.ID, ev.Speaker, seat, ev.Text)
+		if seenSeat[seat] {
+			continue
+		}
+		seenSeat[seat] = true
+		seats = append(seats, seat)
+	}
+	if len(seats) > 0 {
+		ev.To = seats[0]
+		if len(seats) > 1 {
+			ev.AlsoTo = seats[1:]
+		}
+	}
+	return ev, unknown
+}
+
+// noteUndeliveredMentions records, for each @Name that is not a seat of this
+// room, a transcript note naming the cause and the fix.
+func noteUndeliveredMentions(st *State, speaker string, unknown []string) {
+	for _, typed := range unknown {
+		roster := strings.Join(st.Participants, ", ")
+		_, _ = record(st, "note", speaker, "", fmt.Sprintf(
+			"meet: @%s was not delivered: %q is not a seat of room %s; address a seat from the roster (%s) as @Name, or hand off with `bashy meet tell %s --as %s --to SEAT \"...\"`",
+			typed, typed, st.ID, roster, st.ID, speaker))
 	}
 }
 

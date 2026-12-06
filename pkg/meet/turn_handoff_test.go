@@ -26,17 +26,28 @@ func TestTurnPromptPermitsRoomCommands(t *testing.T) {
 
 func directedTo(t *testing.T, st *State) map[string]int {
 	t.Helper()
+	out := map[string]int{}
+	for _, reader := range []string{"codex", "opencode"} {
+		directed, _, _, err := HistoryRecords(st.ID, reader, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[reader] = len(directed)
+	}
+	return out
+}
+
+func transcriptTextCount(t *testing.T, st *State, substr string) int {
+	t.Helper()
 	events, err := readTranscript(st.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := map[string]int{}
+	n := 0
 	for _, e := range events {
-		if strings.TrimSpace(e.To) != "" {
-			out[e.To]++
-		}
+		n += strings.Count(e.Text, substr)
 	}
-	return out
+	return n
 }
 
 func runFakeTurn(t *testing.T, st *State, speaker, reply string) {
@@ -53,15 +64,18 @@ func TestTurnReplyAtSeatDeliversOnce(t *testing.T) {
 	if got["codex"] != 1 {
 		t.Fatalf("directed = %v, want exactly one delivery to codex", got)
 	}
-	if got["opencode"] != 0 || len(got) != 1 {
+	if got["opencode"] != 0 {
 		t.Fatalf("directed = %v, want none to others", got)
+	}
+	if n := transcriptTextCount(t, st, "please review"); n != 1 {
+		t.Fatalf("transcript holds reply text %d times, want exactly once (no copied delivery)", n)
 	}
 }
 
 func TestTurnReplyUnknownSeatNotDeliveredAndNoted(t *testing.T) {
 	st := newTestSession(t)
 	runFakeTurn(t, st, "opencode", "@unknown, please review")
-	if got := directedTo(t, st); len(got) != 0 {
+	if got := directedTo(t, st); got["codex"] != 0 || got["opencode"] != 0 {
 		t.Fatalf("directed = %v, want no delivery for @unknown", got)
 	}
 	events, err := readTranscript(st.ID)
@@ -84,7 +98,7 @@ func TestTurnReplyUnknownSeatNotDeliveredAndNoted(t *testing.T) {
 func TestTurnReplyAtSeatInCodeSpanNotDelivered(t *testing.T) {
 	st := newTestSession(t)
 	runFakeTurn(t, st, "opencode", "Run `@codex, please review` literally")
-	if got := directedTo(t, st); len(got) != 0 {
+	if got := directedTo(t, st); got["codex"] != 0 || got["opencode"] != 0 {
 		t.Fatalf("directed = %v, want no delivery for @Name inside a code span", got)
 	}
 }
@@ -92,16 +106,36 @@ func TestTurnReplyAtSeatInCodeSpanNotDelivered(t *testing.T) {
 func TestTurnReplyAtSeatOutpostDelivers(t *testing.T) {
 	st := newTestSession(t)
 	runFakeTurn(t, st, "opencode", "@codex@outpost-x, please review")
-	if got := directedTo(t, st); got["codex"] != 1 || len(got) != 1 {
+	if got := directedTo(t, st); got["codex"] != 1 || got["opencode"] != 0 {
 		t.Fatalf("directed = %v, want exactly one delivery to codex for @codex@outpost-x", got)
 	}
 }
 
 func TestTurnReplyTwoSeatsDeliversToBoth(t *testing.T) {
 	st := newTestSession(t)
-	runFakeTurn(t, st, "codex", "@codex, please review\n@opencode, please check")
+	runFakeTurn(t, st, "claude", "@codex, please review\n@opencode, please check")
 	got := directedTo(t, st)
 	if got["codex"] != 1 || got["opencode"] != 1 {
 		t.Fatalf("directed = %v, want one delivery to each of codex and opencode", got)
+	}
+	if n := transcriptTextCount(t, st, "please review"); n != 1 {
+		t.Fatalf("transcript holds reply text %d times, want exactly once", n)
+	}
+}
+
+func TestTurnReplyEmailIsNotAMention(t *testing.T) {
+	st := newTestSession(t)
+	runFakeTurn(t, st, "opencode", "contact someone@example.com, or a.b@c, please")
+	if got := directedTo(t, st); got["codex"] != 0 || got["opencode"] != 0 {
+		t.Fatalf("directed = %v, want no delivery for an email address", got)
+	}
+	events, err := readTranscript(st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Kind == "note" && strings.Contains(e.Text, "was not delivered") {
+			t.Fatalf("email was noted as an undelivered mention: %+v", e)
+		}
 	}
 }

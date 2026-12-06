@@ -125,7 +125,7 @@ func recordsAfter(events []Event, reader string, at int64, limit int) (directed,
 }
 
 func addressedEvent(e Event) bool {
-	return strings.TrimSpace(e.To) != ""
+	return strings.TrimSpace(e.To) != "" || len(e.AlsoTo) > 0
 }
 
 func authoredBy(e Event, reader string) bool {
@@ -138,22 +138,28 @@ func directedEvent(e Event, reader string) bool {
 	if reader == "" {
 		return false
 	}
-	// A broadcast is directed at EVERY reader. The author is not one of them —
-	// recordsAfter drops a reader's own records before it gets here — so this
-	// cannot hand somebody back their own announcement as work.
-	if isAllSeats(e.To) {
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(e.To), reader) {
-		return true
-	}
-	// A seat address is resolved HERE, at read time, and never at write time.
-	// Mail addressed to `conductor:99` is directed at whoever holds that lease
-	// when it is read, so a handover re-targets it instead of orphaning it
-	// against the name of whoever held it when it was sent.
-	if holder, ok := bus.RoleHolderFor(strings.TrimSpace(e.To)); ok &&
-		strings.EqualFold(strings.TrimSpace(holder), reader) {
-		return true
+	for _, to := range append([]string{e.To}, e.AlsoTo...) {
+		to = strings.TrimSpace(to)
+		if to == "" {
+			continue
+		}
+		// A broadcast is directed at EVERY reader. The author is not one of them —
+		// recordsAfter drops a reader's own records before it gets here — so this
+		// cannot hand somebody back their own announcement as work.
+		if isAllSeats(to) {
+			return true
+		}
+		if strings.EqualFold(to, reader) {
+			return true
+		}
+		// A seat address is resolved HERE, at read time, and never at write time.
+		// Mail addressed to `conductor:99` is directed at whoever holds that lease
+		// when it is read, so a handover re-targets it instead of orphaning it
+		// against the name of whoever held it when it was sent.
+		if holder, ok := bus.RoleHolderFor(to); ok &&
+			strings.EqualFold(strings.TrimSpace(holder), reader) {
+			return true
+		}
 	}
 	return false
 }
