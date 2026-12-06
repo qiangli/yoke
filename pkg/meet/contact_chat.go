@@ -391,7 +391,6 @@ func ContactChats(peer string, read bool) ([]ContactChatRoom, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := storageHost()
 	cached, err := book.Load("", "")
 	if err != nil {
 		return nil, err
@@ -414,8 +413,6 @@ func ContactChats(peer string, read bool) ([]ContactChatRoom, error) {
 			for i, event := range room.Events {
 				if event.FromSeat != "" {
 					room.Events[i].Speaker = event.FromSeat
-					// An instance seat reads as its label, as in owned-outpost chat.
-					room.Events[i].Speaker = outpostChatDisplaySpeaker(room.Events[i], host)
 				}
 			}
 		}
