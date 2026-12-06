@@ -65,6 +65,7 @@ func NewOutpostChatCmd() *cobra.Command {
 			Use: "read [NAME]", Short: "Pull and read messages in contact and outpost chats", Args: cobra.MaximumNArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				var peer, outpost string
+				var local *bus.Recipient
 				if len(args) != 0 {
 					rec, err := bus.ResolveRecipient(args[0])
 					switch {
@@ -79,6 +80,11 @@ func NewOutpostChatCmd() *cobra.Command {
 							return fmt.Errorf("chat: %q is a relay seat; read relay messages with bashy inbox", args[0])
 						}
 						outpost = route.Participant
+					case err == nil:
+						// A local seat: its mail is the local board thread
+						// between the reader and this seat (see renderLocalChat).
+						r := rec
+						local = &r
 					case err != nil:
 						return err
 					default:
@@ -100,6 +106,12 @@ func NewOutpostChatCmd() *cobra.Command {
 					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), held); err != nil {
 						return errors.Join(intakeErr, err)
 					}
+				}
+				if local != nil {
+					if err := renderLocalChat(cmd, reader, *local, args[0]); err != nil {
+						return errors.Join(intakeErr, err)
+					}
+					return intakeErr
 				}
 				if err := renderChats(cmd, peer, outpost, true); err != nil {
 					return errors.Join(intakeErr, err)
@@ -142,6 +154,142 @@ func renderChats(cmd *cobra.Command, peer, outpost string, read bool) error {
 			if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", event.TS.Format(time.RFC3339), event.Speaker, event.Text); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// identityAliases is the set of spellings one board participant answers to:
+// its stored address, display label, instance UUID and seat labels.
+type identityAliases struct {
+	names map[string]bool
+	ids   map[string]bool
+}
+
+func newIdentityAliases(values ...string) identityAliases {
+	a := identityAliases{names: map[string]bool{}, ids: map[string]bool{}}
+	for _, v := range values {
+		a.add(v)
+	}
+	return a
+}
+
+func (a *identityAliases) add(v string) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "@"))
+	if v == "" {
+		return
+	}
+	a.names[strings.ToLower(v)] = true
+	if id, ok := bus.ExplicitInstanceID(v); ok {
+		a.ids[strings.ToLower(id)] = true
+		a.names[strings.ToLower("instance/"+id)] = true
+	}
+	if name, host, ok := bus.SplitSeatAddress(v); ok && host != "" {
+		a.add(name)
+	}
+}
+
+func (a *identityAliases) addParty(p *bus.Party) {
+	if p == nil {
+		return
+	}
+	a.add(p.UUID)
+	a.add(p.Label)
+	a.add(p.Family)
+}
+
+func (a *identityAliases) addInstance(id string) {
+	if id == "" {
+		return
+	}
+	if inst, err := bus.InstanceStoreFn().Get(id); err == nil {
+		a.add(inst.MailAddress())
+		a.add(inst.Label)
+		a.add(inst.Handle)
+	}
+}
+
+func (a identityAliases) matches(values ...string) bool {
+	for _, v := range values {
+		v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "@"))
+		if v == "" {
+			continue
+		}
+		if a.names[strings.ToLower(v)] {
+			return true
+		}
+		if id, ok := bus.ExplicitInstanceID(v); ok && a.ids[strings.ToLower(id)] {
+			return true
+		}
+		if name, _, ok := bus.SplitSeatAddress(v); ok && a.names[strings.ToLower(name)] {
+			// A qualified seat spelling matches its bare seat name only when
+			// that name is already an alias; the host part is not trusted here.
+			if _, local := bus.LocalSeatAddress(v); local {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// renderLocalChat presents the local mail (bus board) thread between reader
+// and a local seat, read-only and once per message. It mirrors the send path:
+// bashy chat send to a local seat posts to the board via bus.Send, so the
+// conversation lives there, not in a contact/outpost room.
+func renderLocalChat(cmd *cobra.Command, reader string, rec bus.Recipient, typed string) error {
+	posts, err := bus.Posts()
+	if err != nil {
+		return fmt.Errorf("chat: [local-mail-read-failed] could not read the local mail board (%w); check it with bashy mb", err)
+	}
+	me := newIdentityAliases(reader)
+	if id, ok := bus.ExplicitInstanceID(reader); ok {
+		me.addInstance(id)
+	}
+	for _, seat := range bus.SenderSeats(reader) {
+		me.add(seat)
+	}
+	peer := newIdentityAliases(typed, rec.Addr, rec.Label, rec.RoleHolder, rec.RoleHolderInstance)
+	peer.addParty(rec.Party)
+	if rec.Party != nil {
+		peer.addInstance(rec.Party.UUID)
+	}
+	if id, ok := bus.ExplicitInstanceID(rec.Addr); ok {
+		peer.addInstance(id)
+	}
+	for _, seat := range bus.SenderSeats(rec.Addr) {
+		peer.add(seat)
+	}
+	if name, ok := bus.LocalSeatAddress(typed); ok {
+		peer.add(name)
+	}
+
+	out := cmd.OutOrStdout()
+	label := rec.Label
+	if label == "" {
+		label = typed
+	}
+	if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", "local", label, "local"); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, p := range posts {
+		key := p.ID
+		if key == "" {
+			key = fmt.Sprintf("seq:%d", p.Seq)
+		}
+		if seen[key] {
+			continue
+		}
+		fromPeer := peer.matches(p.From) || (p.FromParty != nil && peer.matches(p.FromParty.UUID, p.FromParty.Label))
+		fromMe := me.matches(p.From) || (p.FromParty != nil && me.matches(p.FromParty.UUID, p.FromParty.Label))
+		toPeer := peer.matches(p.To, p.Seat) || (p.ToParty != nil && peer.matches(p.ToParty.UUID, p.ToParty.Label))
+		toMe := me.matches(p.To, p.Seat) || (p.ToParty != nil && me.matches(p.ToParty.UUID, p.ToParty.Label))
+		if !(fromMe && toPeer || fromPeer && toMe) {
+			continue
+		}
+		seen[key] = true
+		if _, err := fmt.Fprintf(out, "%s\t%s\t%s\n", p.At, p.From, p.Body); err != nil {
+			return err
 		}
 	}
 	return nil
