@@ -297,9 +297,10 @@ func TestExtensionE2EAgentRoute(t *testing.T) {
 	waitBanner(ctx4, "Bashy · claude-x")
 
 	// A socket disconnect clears route and banner.
-	svc.hub.mu.Lock()
-	conn := svc.hub.conn
-	svc.hub.mu.Unlock()
+	hb := e2eHub(svc)
+	hb.mu.Lock()
+	conn := hb.conn
+	hb.mu.Unlock()
 	_ = conn.Close()
 	waitBanner(ctx4, "") // the other driven tab loses its banner with the socket too
 }

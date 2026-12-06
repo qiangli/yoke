@@ -9,8 +9,10 @@ repository, Apache-2.0).
 bashy live is bashy's companion for web pages: it lets the bashy program
 on **your own computer** work on pages in the browser you install it in.
 Mostly that means filling in forms; it can also open pages, read a page's
-text, click, take screenshots and read cookies for a site. It acts only after you
-press **Connect** in its popup and only while bashy is running.
+text, click, take screenshots and read cookies for a site. It connects to
+bashy when you install it and acts only while bashy is running and only on
+what bashy is asked to do. Press **Disconnect** in its popup to stop it; it
+stays off until you press **Connect** again.
 
 The popup also has a **Shape** button. When you press it, the extension
 sends bashy the tab you are looking at (its address, its title and its tab
@@ -35,7 +37,7 @@ you named. It sends this only when you press the button.
 ## What it stores
 
 The extension keeps these settings in the browser's local extension
-storage: whether you pressed Connect, the port and tab it connects to, the
+storage: whether it is connected or you pressed Disconnect, the port and tab it connects to, the
 popup's "console" checkbox, and the name you last typed in the Shape
 button's To field. It also keeps a random identifier for this installed
 copy, which it sends only to bashy on your computer so that bashy can tell

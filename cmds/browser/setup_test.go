@@ -36,7 +36,7 @@ func TestSetupLiveWalksTheHumanThrough(t *testing.T) {
 	if opened == "" || revealed != abs || copied != abs {
 		t.Fatalf("desktop steps not taken: opened=%q revealed=%q copied=%q", opened, revealed, copied)
 	}
-	for _, want := range []string{"1. chrome://extensions", "2. drag the folder", "3. on the tab", "opened chrome://extensions, opened the folder, copied its path"} {
+	for _, want := range []string{"1. chrome://extensions", "2. drag the folder", "3. nothing more: the extension connects by itself", "opened chrome://extensions, opened the folder, copied its path"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("setup output lacks %q:\n%s", want, out)
 		}

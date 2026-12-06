@@ -28,10 +28,9 @@ if (isWindowed) {
   popoutEl.style.display = "none";
 }
 
-// Each browser has its own hub port, 58081 + (first letter - 'b'): brave
-// 58081, chrome 58082, edge 58084. A port the
-// user typed is kept; otherwise the field shows this browser's default.
-const DEFAULT_HUB_PORT = /\bEdg\//.test(navigator.userAgent) ? 58084 : navigator.brave ? 58081 : 58082;
+// One hub on 58082 serves every browser and profile. A port the user typed
+// is kept; otherwise the field shows that one.
+const DEFAULT_HUB_PORT = 58082;
 portEl.value = DEFAULT_HUB_PORT;
 chrome.storage.local.get(["port", "portSetByUser"], ({ port, portSetByUser }) => {
   if (portSetByUser && typeof port === "number" && port > 0) portEl.value = port;
@@ -116,7 +115,10 @@ async function refreshStatus() {
   const resp = await chrome.runtime.sendMessage({ type: "ycode-live:status" });
   await renderRoute(resp);
   if (resp && resp.connected) {
-    setStatus("connected", `connected on port ${resp.port}`);
+    // The hub numbers this browser's profiles; say which this one is, so
+    // the human can tell an agent how to reach it.
+    const flags = resp.profile ? ` as ${resp.browser} profile ${resp.profile} (bashy browser --browser ${resp.browser}${resp.profile > 1 ? " --profile " + resp.profile : ""})` : "";
+    setStatus("connected", `connected on port ${resp.port}${flags}`);
   } else if (resp && resp.busy) {
     setStatus("disconnected", `waiting: ${resp.busy}`);
   } else {
@@ -127,10 +129,13 @@ async function refreshStatus() {
 connectBtn.addEventListener("click", async () => {
   const port = parseInt(portEl.value, 10) || DEFAULT_HUB_PORT;
   await chrome.storage.local.set({ port });
+  const { portSetByUser } = await chrome.storage.local.get("portSetByUser");
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
   const tabId = tabs.length > 0 ? tabs[0].id : null;
   setStatus("connecting", `connecting to 127.0.0.1:${port}...`);
-  await chrome.runtime.sendMessage({ type: "ycode-live:connect", port, tabId });
+  // A port the user never typed is sent as 0: the worker then also tries
+  // this browser's own port, for a hub older than the shared one.
+  await chrome.runtime.sendMessage({ type: "ycode-live:connect", port: portSetByUser ? port : 0, tabId });
   setTimeout(refreshStatus, 600);
 });
 

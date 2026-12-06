@@ -485,10 +485,9 @@ func openSheetBeside(port int, path string) (string, error) {
 		return "", fmt.Errorf("no live hub port")
 	}
 	client := &http.Client{Timeout: 10 * time.Second}
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	post := func(endpoint string, body any, out any) error {
 		b, _ := json.Marshal(body)
-		resp, err := client.Post(base+endpoint, "application/json", bytes.NewReader(b))
+		resp, err := client.Post(live.HubURL(port, endpoint), "application/json", bytes.NewReader(b))
 		if err != nil {
 			return err
 		}

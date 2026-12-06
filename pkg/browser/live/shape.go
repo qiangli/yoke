@@ -64,6 +64,9 @@ type ShapeMessage struct {
 	// its port; Port is that port, for a hub on a non-default one.
 	Browser string
 	Port    int
+	// Profile is the browser profile's number on a hub that proxies
+	// several (1, 2, 3 …); 0 for a hub's own single connection.
+	Profile int
 
 	TabID int
 	URL   string
@@ -321,6 +324,9 @@ func (h *hub) handleShape(conn *websocket.Conn, origin string, raw json.RawMessa
 		return
 	}
 	m := newShapeMessage(h.port, in)
+	if h.parent != nil {
+		m.Browser, m.Profile = h.browser, h.profile
+	}
 
 	// One delivery at a time, so two quick presses arrive in the order pressed.
 	h.shapeMu.Lock()

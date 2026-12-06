@@ -17,7 +17,6 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/page"
-	"github.com/chromedp/cdproto/target"
 	"github.com/chromedp/chromedp"
 
 	"github.com/qiangli/yoke/pkg/browser/wire"
@@ -262,79 +261,68 @@ func TestExtensionE2EInstalledCLI(t *testing.T) {
 	}
 }
 
-func TestExtensionE2EProfileTakeoverFromPopup(t *testing.T) {
-	isolateGate(t)
+// Two real profiles of one browser stay connected to one hub on one port,
+// each under its own number; a call reaches the profile it names and a
+// call that names none still reaches the first.
+func TestExtensionE2ETwoProfilesStayConnected(t *testing.T) {
 	svc, _ := startExtensionE2E(t, map[string]string{"/": "<title>First profile</title>"}, "/")
+	page2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<title>Second profile</title>"))
+	}))
+	t.Cleanup(page2.Close)
 	dir := t.TempDir()
 	extractFixtureExtension(t, dir, svc.Port())
 	alloc, stop := chromedp.NewExecAllocator(context.Background(),
 		liveE2EAllocatorOptions(dir, t.TempDir(), e2eChrome(t))...)
 	second, closeSecond := chromedp.NewContext(alloc)
 	t.Cleanup(func() { closeFixtureBrowser(second, closeSecond, stop) })
-	ctx, cancel := context.WithTimeout(second, 30*time.Second)
-	defer cancel()
-	// The second extension starts with the same automatic pairing intent.
-	// Only an explicit Connect from its popup may replace the first profile.
-	if err := chromedp.Run(second, chromedp.Navigate("about:blank")); err != nil {
+	if err := chromedp.Run(second, chromedp.Navigate(page2.URL)); err != nil {
 		t.Fatal(err)
 	}
-	_, base := ourWorker(t, ctx)
-	popupURL := base + "popup.html"
-	browser := cdp.WithExecutor(ctx, chromedp.FromContext(second).Browser)
-	popupID, err := target.CreateTarget(popupURL).Do(browser)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := target.ActivateTarget(popupID).Do(browser); err != nil {
-		t.Fatal(err)
-	}
-	popup, closePopup := chromedp.NewContext(ctx, chromedp.WithTargetID(popupID))
-	defer closePopup()
-	if err := chromedp.Run(popup,
-		chromedp.WaitReady("#port", chromedp.ByQuery),
-		chromedp.Evaluate(fmt.Sprintf(`document.querySelector("#port").value = %q`, strconv.Itoa(svc.Port())), nil),
-	); err != nil {
-		t.Fatalf("open second profile popup: %v", err)
-	}
-	for deadline := time.Now().Add(5 * time.Second); ; {
-		svc.hub.mu.Lock()
-		refused := svc.hub.refusedLogged
-		svc.hub.mu.Unlock()
-		if refused {
-			break
+	connected := func() []string {
+		var out []string
+		for _, s := range svc.hub.subList() {
+			if s.connected() && s.ExtVersion() != "" {
+				out = append(out, s.who())
+			}
 		}
+		return out
+	}
+	for deadline := time.Now().Add(20 * time.Second); len(connected()) != 2; time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("hub did not refuse the second profile's automatic connection")
+			t.Fatalf("connected profiles = %v, want two (the second profile must not be refused)", connected())
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	readTabs := func() string {
+	if got, want := strings.Join(connected(), ", "), "chrome profile 1, chrome profile 2"; got != want {
+		t.Fatalf("connected profiles = %q, want %q", got, want)
+	}
+	tabs := func(target Target) string {
 		t.Helper()
-		r, err := svc.Execute(ctx, wire.Action{Type: wire.ActionTabs, TabAction: "list"})
+		s := &Service{port: svc.port, role: roleHub, hub: svc.hub, target: target}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		r, err := s.Execute(ctx, wire.Action{Type: wire.ActionTabs, TabAction: "list"})
 		if err != nil || !r.Success {
-			t.Fatalf("tabs list: %+v, %v", r, err)
+			t.Fatalf("tabs list for %+v: %+v, %v", target, r, err)
 		}
 		return r.Data
 	}
-	if current := readTabs(); !strings.Contains(current, "First profile") {
-		t.Fatalf("an unpaired profile changed the route: %s", current)
+	for _, c := range []struct {
+		target    Target
+		has, lack string
+	}{
+		{Target{Browser: "chrome", Profile: 1}, "First profile", "Second profile"},
+		{Target{Profile: 2}, "Second profile", "First profile"},
+		{Target{}, "First profile", "Second profile"},
+	} {
+		if got := tabs(c.target); !strings.Contains(got, c.has) || strings.Contains(got, c.lack) {
+			t.Errorf("tabs for %+v = %s; want %q and not %q", c.target, got, c.has, c.lack)
+		}
 	}
-	if err := chromedp.Run(popup,
-		chromedp.Evaluate(`document.querySelector("#connect").click()`, nil),
-		chromedp.Poll(`document.querySelector("#status").className === "connected"`, nil,
-			chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
-	); err != nil {
-		t.Fatal(err)
-	}
-	if current := readTabs(); !strings.Contains(current, popupURL) || strings.Contains(current, "First profile") {
-		t.Fatalf("Connect did not replace the first profile: %s", current)
-	}
-	if err := chromedp.Run(popup,
-		chromedp.Evaluate(`document.querySelector("#disconnect").click()`, nil),
-		chromedp.Poll(`document.querySelector("#status").textContent === "disconnected"`, nil,
-			chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
-	); err != nil {
-		t.Fatal(err)
+	// The first profile is still there after the second was used.
+	if got := connected(); len(got) != 2 {
+		t.Fatalf("after the calls, connected profiles = %v", got)
 	}
 }
 

@@ -62,4 +62,7 @@ type extHello struct {
 	// Instance identifies one installed copy (one per browser profile),
 	// so the hub reloads each stale copy once; empty before 0.11.6.
 	Instance string `json:"instance,omitempty"`
+	// Browser is the extension's own name for its browser (brave, chrome,
+	// edge); with Instance it names the profile a /mux connection is.
+	Browser string `json:"browser,omitempty"`
 }

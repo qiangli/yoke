@@ -137,7 +137,7 @@ func targetParams(a wire.Action) map[string]any {
 // result object.
 func (s *Service) callRaw(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
 	s.mu.Lock()
-	role, h, client := s.role, s.hub, s.http
+	role, h, client := s.role, s.targetHub(s.hub), s.http
 	s.mu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -309,7 +309,7 @@ func (g guardBackend) Site(ctx context.Context) string {
 		}
 	}
 	g.s.mu.Lock()
-	h := g.s.hub
+	h := g.s.targetHub(g.s.hub)
 	g.s.mu.Unlock()
 	if h != nil {
 		if u, err := url.Parse(h.LastTabURL()); err == nil {

@@ -73,7 +73,9 @@ function loadBackground(opts = {}) {
     storage: {
       local: {
         get(keys, cb) {
-          const r = Promise.resolve({});
+          // opts.fresh plays a new install: nothing stored. Otherwise the
+          // user has pressed Disconnect before, so the worker starts idle.
+          const r = Promise.resolve(opts.fresh ? {} : { liveIntent: { want: false } });
           if (typeof cb === "function") r.then((v) => cb(v));
           return r;
         },
@@ -945,4 +947,85 @@ test("the worker opens the assistant in split view, or as the next tab, and noth
     assert.equal(resp.ok, false, url);
     assert.equal(refused.created, undefined, "opened " + url);
   }
+});
+
+// ---------------------------------------------------------------------------
+// One hub for every browser profile: /mux first, /ws for an older hub.
+// ---------------------------------------------------------------------------
+
+// redial fires the pending reconnect and returns the socket it opened.
+function redial(bg) {
+  const before = bg.sockets.length;
+  const t = bg.timers.filter((x) => !x.cleared && !x.fired).pop();
+  assert.ok(t, "no reconnect is pending");
+  t.fired = true;
+  t.fn();
+  assert.equal(bg.sockets.length, before + 1, "the reconnect opened no socket");
+  return bg.sockets[bg.sockets.length - 1];
+}
+const last = (bg) => bg.sockets[bg.sockets.length - 1];
+// fail plays a dial nothing accepted: the socket closes without opening.
+const fail = (ws) => { ws.readyState = 3; ws.onclose({ code: 1006, reason: "" }); };
+const open = async (ws) => { ws.readyState = 1; ws.onopen(); await tick(); await tick(); };
+
+test("a profile dials /mux on the shared port, says who it is, and shows the number the hub gives it", async () => {
+  const bg = loadBackground(); // an Edge copy
+  await bg.send({ type: "ycode-live:connect", port: 0, tabId: 7 });
+  const ws = last(bg);
+  assert.equal(ws.url, "ws://127.0.0.1:58082/mux", "every browser dials the one hub, and never asks to take over");
+  await open(ws);
+  const hello = plain(ws.sent.find((f) => f.method === "_hello"));
+  assert.equal(hello.result.browser, "edge");
+  assert.equal(hello.result.instance, "00000000-0000-4000-8000-000000000000");
+  await ws.onmessage({ data: JSON.stringify({ id: 0, method: "_profile", params: { browser: "edge", profile: 2 } }) });
+  const before = ws.sent.length;
+  const status = plain(await bg.send({ type: "ycode-live:status" }));
+  assert.deepEqual([status.connected, status.port, status.browser, status.profile], [true, 58082, "edge", 2]);
+  assert.equal(ws.sent.length, before, "the hub's _profile note must not be answered");
+});
+
+test("a hub without /mux is reached on this browser's own port by /ws, and /mux is tried again later", async () => {
+  const bg = loadBackground();
+  await bg.send({ type: "ycode-live:connect", port: 0, tabId: 7 });
+  fail(last(bg)); // an older hub answers 404 on /mux
+  const legacy = last(bg);
+  assert.equal(legacy.url, "ws://127.0.0.1:58084/ws?takeover=1", "the press still takes over on a one-connection hub");
+  await open(legacy);
+  const status = plain(await bg.send({ type: "ycode-live:status" }));
+  assert.deepEqual([status.connected, status.port, status.profile], [true, 58084, 0]);
+  // bashy is updated and its hub restarts: back to /mux.
+  legacy.readyState = 3;
+  legacy.onclose({ code: 1006, reason: "" });
+  assert.equal(redial(bg).url, "ws://127.0.0.1:58082/mux");
+});
+
+test("with no hub at all it backs off and starts again at /mux", async () => {
+  const bg = loadBackground();
+  await bg.send({ type: "ycode-live:connect", port: 0, tabId: 7 });
+  fail(last(bg));
+  assert.equal(last(bg).url, "ws://127.0.0.1:58084/ws?takeover=1");
+  fail(last(bg));
+  assert.equal(bg.sockets.length, 2, "the second failure must wait, not spin");
+  const next = redial(bg);
+  assert.equal(next.url, "ws://127.0.0.1:58082/mux");
+  fail(next);
+  assert.equal(last(bg).url, "ws://127.0.0.1:58084/ws", "an automatic redial never takes over");
+});
+
+test("a port the user typed is used for both /mux and /ws", async () => {
+  const bg = loadBackground();
+  await bg.send({ type: "ycode-live:connect", port: 60123, tabId: 7 });
+  assert.equal(last(bg).url, "ws://127.0.0.1:60123/mux");
+  fail(last(bg));
+  assert.equal(last(bg).url, "ws://127.0.0.1:60123/ws?takeover=1");
+});
+
+test("a fresh install connects by itself to the shared hub; a Disconnect is kept", async () => {
+  const bg = loadBackground({ fresh: true });
+  await tick();
+  assert.equal(bg.sockets.length, 1, "a fresh install dialed no hub");
+  assert.equal(bg.sockets[0].url, "ws://127.0.0.1:58082/mux");
+  const idle = loadBackground();
+  await tick();
+  assert.equal(idle.sockets.length, 0, "a profile the user disconnected must stay disconnected");
 });

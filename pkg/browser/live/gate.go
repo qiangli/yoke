@@ -99,6 +99,9 @@ func saveGate(port int, g GateState) error {
 const pausedMessage = "browser hub is paused by the user — turn it on from the tray or run: bashy browser hub resume"
 
 func (h *hub) isPaused() bool {
+	if h.parent != nil {
+		return h.parent.isPaused()
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.gate.Paused
@@ -137,6 +140,11 @@ func (h *hub) handleGate(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 		if g.Paused && conn != nil {
 			closeWithCode(conn, CloseHubPaused, pausedMessage)
+		}
+		if g.Paused {
+			for _, s := range h.subList() {
+				s.drop(CloseHubPaused, pausedMessage)
+			}
 		}
 		if err := saveGate(h.port, g); err != nil {
 			logWarn("live: persist gate", "error", err)

@@ -202,6 +202,32 @@ and the command that reaches the same tab:
 bashy browser --mode live --browser edge --id 4711 text
 ```
 
+### Several browsers and profiles
+
+One hub on port 58082 serves every browser and every profile. Each
+profile has its own copy of the extension; each copy connects to that hub
+when it is installed and says which browser it is. The hub numbers a
+browser's profiles 1, 2, 3 … in the order they first connect, and a
+profile keeps its number. Nothing is typed in the browser.
+
+```sh
+bashy browser hub status                               # the profiles this hub knows, and the flags for each
+bashy browser --mode live tabs                         # no name: Chrome's first connected profile, or the only one connected
+bashy browser --mode live --profile 2 tabs             # Chrome's second profile
+bashy browser --mode live --browser edge tabs          # Edge's first profile
+bashy browser --mode live --browser edge --profile 2 tabs
+```
+
+A call with no name stays with the profile it reached before while that
+one is connected; name the browser and profile when more than one is.
+The profile's own popup shows its number. A call for a profile that never
+connected fails with the profiles the hub knows and the flags for each.
+
+An extension older than 0.15.0 connects one profile at a time on its
+browser's own port (brave 58081, chrome 58082, edge 58084), and
+`--browser` still reaches it there. `--live-port` names a hub on another
+port and is used as given.
+
 A steer is one typed line. A note with line breaks, or a long one (the hub
 accepts up to 8 KB and tells the human when it cut one), is kept whole in
 the DM room and the steer says to run `bashy inbox`.

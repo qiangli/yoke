@@ -246,7 +246,14 @@ func shapeTab(m live.ShapeMessage) string {
 // shapeReach is the command that addresses the same tab from the agent's side.
 func shapeReach(m live.ShapeMessage) string {
 	sel := "--browser " + m.Browser
-	if m.Browser == "" || live.BrowserPort(m.Browser) != m.Port {
+	switch {
+	case m.Profile > 0:
+		// A profile behind the proxying hub: named, never by port.
+		sel = live.Target{Browser: m.Browser, Profile: m.Profile}.Flags()
+		if m.Port != live.DefaultPort {
+			sel += " --live-port " + strconv.Itoa(m.Port)
+		}
+	case m.Browser == "" || live.BrowserPort(m.Browser) != m.Port:
 		sel = "--live-port " + strconv.Itoa(m.Port)
 	}
 	return fmt.Sprintf("bashy browser --mode live %s --id %d text", sel, m.TabID)

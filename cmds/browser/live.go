@@ -99,7 +99,7 @@ func browserSetup(rc *tool.RunContext, args []string, asJSON, noOpen, unpacked b
 			}
 			fmt.Fprintln(rc.Out, "one-time, in Chrome:")
 			fmt.Fprintln(rc.Out, "  1. Add to Chrome (Edge: allow extensions from other stores first)")
-			fmt.Fprintln(rc.Out, "  2. on the tab to drive, click the extension icon → Connect this tab")
+			fmt.Fprintln(rc.Out, "  2. nothing more: the extension connects by itself (its popup has Disconnect, and Connect this tab to pick a tab by hand)")
 			fmt.Fprintln(rc.Out, "then: bashy browser hub. The store keeps it current.")
 			fmt.Fprintln(rc.Out, "(developing the extension? `bashy browser setup live --unpacked` loads this binary's copy)")
 			return 0
@@ -132,7 +132,7 @@ func browserSetup(rc *tool.RunContext, args []string, asJSON, noOpen, unpacked b
 		fmt.Fprintln(rc.Out, "one-time, in Chrome:")
 		fmt.Fprintln(rc.Out, "  1. chrome://extensions → turn on Developer mode (top right)")
 		fmt.Fprintln(rc.Out, "  2. drag the folder onto that page — or Load unpacked and paste the path")
-		fmt.Fprintln(rc.Out, "  3. on the tab to drive, click the extension icon → Connect this tab")
+		fmt.Fprintln(rc.Out, "  3. nothing more: the extension connects by itself (its popup has Disconnect, and Connect this tab to pick a tab by hand)")
 		fmt.Fprintln(rc.Out, "then: bashy browser hub. Already installed? Nothing to do — the extension")
 		fmt.Fprintln(rc.Out, "reconnects by itself and the hub reloads it onto these files.")
 		return 0
@@ -230,9 +230,20 @@ func browserHubGate(rc *tool.RunContext, ctx context.Context, verb string, port 
 	if g.Paused {
 		state = "paused"
 	}
+	// The browser profiles this hub proxies, so an agent can name one.
+	profiles, _ := live.HubProfiles(ctx, port)
 	if asJSON {
-		return writeJSON(rc, map[string]any{"port": port, "state": state, "paused": g.Paused, "by": g.By, "at": g.At, "hub_running": running})
+		return writeJSON(rc, map[string]any{"port": port, "state": state, "paused": g.Paused, "by": g.By, "at": g.At, "hub_running": running, "profiles": profiles})
 	}
+	defer func() {
+		for _, p := range profiles {
+			st := "connected"
+			if !p.Connected {
+				st = "not connected"
+			}
+			fmt.Fprintf(rc.Out, "  %s profile %d: %s — bashy browser --mode live %s tabs\n", p.Browser, p.Profile, st, live.Target{Browser: p.Browser, Profile: p.Profile}.Flags())
+		}
+	}()
 	fmt.Fprintf(rc.Out, "browser hub on 127.0.0.1:%d: %s", port, state)
 	if g.By != "" {
 		fmt.Fprintf(rc.Out, " (set by %s)", g.By)

@@ -106,7 +106,8 @@ func run(rc *tool.RunContext, args []string) int {
 	mode := fs.String("mode", "solo", "browser mode: solo (zero-setup headless Chrome), probe, or live")
 	probeURL := fs.String("probe-url", probe.DefaultURL, "Chrome remote debugging URL for probe mode")
 	livePort := fs.Int("live-port", live.DefaultPort, "loopback port of the live-mode hub")
-	browserName := fs.String("browser", "", "live mode: brave, chrome, edge or safari — that browser's hub port, 58081 + (first letter - 'b'): brave 58081, chrome 58082, edge 58084; safari is reserved 58100; --live-port wins")
+	browserName := fs.String("browser", "", "live mode: brave, chrome, edge or safari. The hub on --live-port (58082) reaches every browser whose extension connected to it; an older extension is reached on its browser's own port (brave 58081, edge 58084, safari reserved 58100)")
+	profile := fs.Int("profile", 0, "live mode: which profile of the browser, 1, 2, 3 … (default 1). Each profile with the bashy live extension gets a number the first time it connects; its popup shows it and 'bashy browser hub status' lists them")
 	chromePath := fs.String("chrome-path", "", "Chrome/Chromium/Edge executable path (normally auto-detected or provisioned)")
 	userDataDir := fs.String("user-data-dir", "", "browser profile directory (probe defaults to a persistent bashy cache path)")
 	headed := fs.Bool("headed", false, "run solo Chrome headed instead of headless")
@@ -148,15 +149,20 @@ func run(rc *tool.RunContext, args []string) int {
 	if code >= 0 {
 		return code
 	}
-	if *browserName != "" {
-		portSet := fs.Changed("live-port")
-		p := live.BrowserPort(*browserName)
-		if p == 0 {
+	if len(operands) > 0 && operands[0] == "hub" {
+		// The hub's own verbs are about a port, not a profile behind it.
+		if p := live.BrowserPort(*browserName); *browserName != "" && p == 0 {
 			return tool.UsageError(rc, cmd, "--browser %q: expected brave, chrome, edge or safari", *browserName)
-		}
-		if !portSet {
+		} else if p != 0 && !fs.Changed("live-port") {
 			*livePort = p
 		}
+	} else if *browserName != "" || fs.Changed("profile") {
+		port, target, err := liveRoute(rc.Ctx, *browserName, *profile, *livePort, fs.Changed("live-port"))
+		if err != nil {
+			return tool.UsageError(rc, cmd, "%v", err)
+		}
+		*livePort = port
+		live.SetTarget(target)
 	}
 	if len(operands) == 0 {
 		return tool.UsageError(rc, cmd, "missing subcommand; expected one of: %s", strings.Join(subcommandNames(), ", "))
@@ -1064,4 +1070,32 @@ func writeJSON(rc *tool.RunContext, v any) int {
 	}
 	fmt.Fprintln(rc.Out, string(b))
 	return 0
+}
+
+// liveRoute is where --browser and --profile send a live call: the hub
+// port and the profile to name there. The hub on 58082 proxies every
+// browser profile whose extension connected to it; a browser's first
+// profile that it does not know is reached on that browser's own port,
+// where an older extension connects. A given --live-port is used as is.
+func liveRoute(ctx context.Context, browser string, profile, livePort int, portSet bool) (int, live.Target, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	t := live.Target{Browser: browser, Profile: profile}
+	if profile < 0 || (profile == 0 && browser == "") {
+		return 0, t, fmt.Errorf("--profile %d: expected 1 or more; list the connected profiles with: bashy browser hub status", profile)
+	}
+	if !portSet {
+		return live.Route(ctx, live.DefaultPort, t)
+	}
+	if name := strings.ToLower(strings.TrimSpace(browser)); name != "" && live.BrowserPort(name) == 0 {
+		return 0, t, fmt.Errorf("--browser %q: expected brave, chrome, edge or safari", browser)
+	}
+	if _, ok := live.HubProfiles(ctx, livePort); !ok {
+		if profile > 1 {
+			return 0, t, fmt.Errorf("--profile %d needs a bashy hub on 127.0.0.1:%d and none answers there (or it is an older bashy); start one with: bashy browser --live-port %d hub", profile, livePort, livePort)
+		}
+		return livePort, live.Target{}, nil
+	}
+	return livePort, t, nil
 }

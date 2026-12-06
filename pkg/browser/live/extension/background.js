@@ -19,6 +19,16 @@ const KEEPALIVE_PERIOD_MIN = 25 / 60; // 25 seconds, expressed in minutes
 let ws = null;
 let reconnectMs = RECONNECT_BASE_MS;
 let connectedPort = 0;
+// One hub serves every browser and every profile: each copy of the extension
+// dials /mux on MAIN_PORT and says who it is in its _hello (a random id kept
+// per installed copy, and the browser's name); the hub keeps them apart and
+// tells this copy its profile number. A hub that predates /mux refuses that
+// path, and the copy falls back to /ws on this browser's own port
+// (DEFAULT_PORT), where one profile connects at a time.
+const MAIN_PORT = 58082;
+let userPort = 0; // a port the user typed; 0: MAIN_PORT, then DEFAULT_PORT
+let tryLegacy = false; // the next dial is /ws: the hub last dialed has no /mux
+let hubProfile = 0; // this profile's number at the hub (bashy browser --profile N)
 let activeTabId = null;
 // User intent. Only the popup's connect/disconnect commands flip this.
 // openWS/scheduleReconnect bail when it's false so a disconnect (or a
@@ -177,7 +187,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === "ycode-live:connect") {
-    connectedPort = msg.port || DEFAULT_PORT;
+    userPort = msg.port || 0; // 0: the user typed no port
+    connectedPort = userPort || MAIN_PORT;
+    tryLegacy = false;
     if (msg.tabId) {
       activeTabId = msg.tabId;
     }
@@ -215,6 +227,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       connected: ws !== null && ws.readyState === WebSocket.OPEN,
       busy: hubBusy,
       port: connectedPort,
+      profile: hubProfile,
+      browser: shapeBrowser(),
       tabId: activeTabId,
       routes: [...routes.values()].map((r) => ({ ...r })),
     });
@@ -381,8 +395,8 @@ function onShapeResult(params) {
 
 // --- remembered intent: zero-touch reconnect ---
 //
-// The first Connect is remembered (chrome.storage.local) until the user
-// presses Disconnect. A Chrome restart, a service-worker restart, a hub
+// The extension connects when it is installed and stays that way
+// (remembered in chrome.storage.local) until the user presses Disconnect. A Chrome restart, a service-worker restart, a hub
 // restart, or a hub-requested reload then reconnects by itself: the
 // worker re-reads the intent at startup, and a periodic alarm (which,
 // unlike setTimeout, wakes a suspended MV3 worker) retries while the
@@ -390,19 +404,23 @@ function onShapeResult(params) {
 
 function rememberIntent() {
   try {
-    chrome.storage.local.set({ liveIntent: { want: wantConnected, port: connectedPort, tabId: activeTabId } });
+    chrome.storage.local.set({ liveIntent: { want: wantConnected, port: userPort, tabId: activeTabId } });
   } catch (_) { /* storage unavailable: intent lasts for this worker only */ }
 }
 
 async function restoreIntent() {
   try {
-    const { liveIntent } = await chrome.storage.local.get("liveIntent");
-    if (!liveIntent || !liveIntent.want || wantConnected) return;
+    // No remembered intent at all means a fresh install: connect by itself
+    // (owner, 2026-12-06: installing is the whole setup). A Disconnect is
+    // remembered as want:false and is respected.
+    const liveIntent = (await chrome.storage.local.get("liveIntent")).liveIntent || { want: true };
+    if (!liveIntent.want || wantConnected) return;
     wantConnected = true;
     // A port the user never chose follows this browser's default (an Edge
     // copy that remembered the old shared 58082 moves to 58084).
     const { portSetByUser } = await chrome.storage.local.get("portSetByUser");
-    connectedPort = (portSetByUser && liveIntent.port) || DEFAULT_PORT;
+    userPort = (portSetByUser && liveIntent.port) || 0;
+    connectedPort = userPort || MAIN_PORT;
     if (liveIntent.tabId) activeTabId = liveIntent.tabId; // stale ids fall back in targetTab()
     reconnectMs = RECONNECT_BASE_MS;
     openWS();
@@ -422,9 +440,16 @@ function openWS() {
   if (ws && ws.readyState !== WebSocket.CLOSED) {
     return;
   }
-  const port = connectedPort || DEFAULT_PORT;
-  const url = `ws://127.0.0.1:${port}/ws` + (takeoverNext ? "?takeover=1" : "");
-  takeoverNext = false;
+  // /mux first; /ws on this browser's own port when the hub has no /mux.
+  const viaMux = !tryLegacy;
+  const port = userPort || (viaMux ? MAIN_PORT : DEFAULT_PORT);
+  connectedPort = port;
+  let url = `ws://127.0.0.1:${port}/mux`;
+  if (!viaMux) {
+    url = `ws://127.0.0.1:${port}/ws` + (takeoverNext ? "?takeover=1" : "");
+    takeoverNext = false;
+  }
+  let opened = false;
   try {
     ws = new WebSocket(url);
   } catch (err) {
@@ -436,6 +461,8 @@ function openWS() {
   ws.onopen = () => {
     setBadge("connected");
     reconnectMs = RECONNECT_BASE_MS;
+    opened = true;
+    if (viaMux) takeoverNext = false; // /mux has nobody to take over from
     chrome.alarms.clear("ycode-live-reconnect");
     chrome.alarms.create("ycode-live-keepalive", { periodInMinutes: KEEPALIVE_PERIOD_MIN });
     // _hello envelope — id == 0, method == "_hello", result carries
@@ -468,6 +495,7 @@ function openWS() {
             permissions: manifest.permissions || [],
             install_type: installType,
             instance,
+            browser: shapeBrowser(),
           },
         }));
       } catch (e) {
@@ -488,6 +516,15 @@ function openWS() {
     // drain receipts, alarms or status, or schedule a reconnect for a newer one.
     if (ws !== sock) return;
     ws = null;
+    hubProfile = 0;
+    if (viaMux && !opened && wantConnected) {
+      // No /mux there: an older hub, or none. Try /ws at once; if that
+      // fails too the usual backoff follows and starts again at /mux.
+      tryLegacy = true;
+      openWS();
+      return;
+    }
+    tryLegacy = false;
     clearRoutes();
     chrome.alarms.clear("ycode-live-keepalive");
     for (const finish of [...shapeWaiting.values()]) {
@@ -769,6 +806,10 @@ async function onMessage(ev) {
   }
   if (!req || typeof req.id !== "number") return;
   if (req.method === "_pong" || req.method === "_ping") return;
+  if (req.method === "_profile") {
+    hubProfile = (req.params && req.params.profile) || 0;
+    return;
+  }
   if (req.method === "_shape_result") {
     onShapeResult(req.params);
     return;

@@ -98,6 +98,27 @@ used for unrelated purposes and not used for credit decisions.
 **Privacy policy URL:**
 https://github.com/qiangli/yoke/blob/main/docs/browser-extension-privacy.md
 
+## 0.15.0: several profiles of one browser (after 0.14.0; not uploaded)
+
+0.15.0 lets every profile of every browser stay connected at once. Each
+copy connects to the one bashy hub on 127.0.0.1:58082 and tells it the
+browser's name and the random id it already keeps per installed copy;
+the hub tells the copy its profile number, which the popup shows.
+
+It also connects to bashy on 127.0.0.1 when it is installed, with no
+Connect press (owner decision, 2026-12-06); Disconnect in the popup turns
+it off and is remembered.
+
+- **Permissions: none added.** Still talks only to 127.0.0.1.
+- **Wording to change at upload.** The description's "How it works" line
+  and the host-access justification below say the extension acts only after
+  the user presses Connect. For 0.15.0 they read: "Install it and it
+  connects to bashy on your computer; press Disconnect in the popup to turn
+  it off" and "The extension acts only while bashy runs on the user's own
+  computer, only on the tabs bashy is asked to drive, and the user turns it
+  off with Disconnect in its popup." The privacy page already says this.
+- The upload is the operator's step; nothing was submitted.
+
 ## 0.14.0: open in my assistant (after 0.13.0; not uploaded)
 
 0.14.0 adds an **Open in my assistant** button to a shape request that

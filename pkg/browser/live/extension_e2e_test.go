@@ -71,6 +71,7 @@ func startExtensionE2E(t *testing.T, fixtures map[string]string, path string) (*
 	if os.Getenv("BASHY_BROWSER_LIVE") == "" {
 		t.Skip("live Chrome test disabled; set BASHY_BROWSER_LIVE=1 to run (launches a headless Chrome with the extension)")
 	}
+	isolateGate(t) // profile numbers of throwaway browsers stay out of the real record
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -123,22 +124,26 @@ func startExtensionE2E(t *testing.T, fixtures map[string]string, path string) (*
 	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+path)); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); svc.hub.ExtVersion() == ""; {
+	for deadline := time.Now().Add(20 * time.Second); e2eHub(svc).ExtVersion() == ""; {
 		if time.Now().After(deadline) {
 			t.Fatal("the real extension never connected to the hub (does this Chrome honour --load-extension? set BASHY_BROWSER_EXT_CHROME)")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got, want := svc.hub.ExtVersion(), EmbeddedVersion(); got != want {
+	if got, want := e2eHub(svc).ExtVersion(), EmbeddedVersion(); got != want {
 		t.Fatalf("connected extension v%s, shipped v%s", got, want)
 	}
 	// A --load-extension copy is an unpacked one: the hub must see it as
 	// "development" so it keeps hot-reloading it (store installs are not).
-	if got := svc.hub.ExtInstallType(); got != "development" {
+	if got := e2eHub(svc).ExtInstallType(); got != "development" {
 		t.Fatalf("hello install_type = %q, want development", got)
 	}
 	return svc, ctx
 }
+
+// e2eHub is the hub holding the real extension's connection: it dials /mux,
+// so that is its profile's hub behind the one svc owns.
+func e2eHub(svc *Service) *hub { return svc.targetHub(svc.hub) }
 
 func extractFixtureExtension(t *testing.T, dir string, port int) {
 	t.Helper()
@@ -150,7 +155,7 @@ func extractFixtureExtension(t *testing.T, dir string, port int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot := fmt.Sprintf("\n;connectedPort = %d; wantConnected = true; openWS();\n", port)
+	boot := fmt.Sprintf("\n;userPort = %d; wantConnected = true; openWS();\n", port)
 	if err := os.WriteFile(bg, append(src, boot...), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -176,18 +181,19 @@ func closeFixtureBrowser(ctx context.Context, cancelCtx, cancelAlloc context.Can
 // reconnected.
 func restartWorkerAndSwitchTab(t *testing.T, ctx context.Context, svc *Service) {
 	t.Helper()
-	svc.hub.mu.Lock()
-	old := svc.hub.conn
-	svc.hub.mu.Unlock()
+	hb := e2eHub(svc) // once: looking it up takes the lock held below
+	hb.mu.Lock()
+	old := hb.conn
+	hb.mu.Unlock()
 	worker, base := ourWorker(t, ctx)
 	c := chromedp.FromContext(ctx)
 	if err := target.CloseTarget(worker).Do(cdp.WithExecutor(ctx, c.Browser)); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		svc.hub.mu.Lock()
-		gone := svc.hub.conn != old
-		svc.hub.mu.Unlock()
+		hb.mu.Lock()
+		gone := hb.conn != old
+		hb.mu.Unlock()
 		if gone {
 			break
 		}

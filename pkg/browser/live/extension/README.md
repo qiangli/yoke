@@ -20,7 +20,8 @@ bundles.
    the desktop actions).
 2. In `chrome://extensions`, turn on **Developer mode**, then drag the
    folder onto the page (or **Load unpacked** and paste the path).
-3. On the tab to drive, click the extension icon → **Connect this tab**.
+3. Nothing more: the extension connects by itself when it is installed.
+   Its popup has **Disconnect**, and **Connect this tab** to pick a tab by hand.
 
 Developer mode + Load unpacked is the one human step left; it goes away
 with the Chrome Web Store listing. Once `live.ChromeWebStoreURL` is set,
@@ -34,14 +35,20 @@ A store install is updated by the store: the extension reports its
 install type in `_hello`, and the hub hot-reloads only unpacked
 (`development`) copies.
 
-## After the first Connect
+## After install
 
-- The extension remembers the Connect until you press Disconnect: it
-  reconnects by itself after a Chrome restart, a worker restart, or a
-  hub restart (a periodic alarm retries while the hub is down).
-- One profile holds the hub at a time. While one is connected, another
-  profile's automatic reconnect is refused and retries slowly (the popup
-  shows "waiting"); press Connect in a profile to take the hub over.
+- The extension connects when it is installed and stays connected until
+  you press Disconnect: it reconnects by itself after a Chrome restart, a
+  worker restart, or a hub restart (a periodic alarm retries while the
+  hub is down).
+- Every browser and every profile connects to the one hub on 58082
+  (`/mux`) and all stay connected at once. The hub numbers a browser's
+  profiles 1, 2, 3 … the first time each connects; the popup shows the
+  number and `bashy browser --browser edge --profile 2 …` reaches it.
+- A hub older than that has no `/mux`: the extension then uses `/ws` on
+  its browser's own port (brave 58081, chrome 58082, edge 58084), where
+  one profile connects at a time (the popup shows "waiting" in the
+  others; Connect takes the hub over).
 - Upgrades are zero-touch: when an older extension connects, the hub
   refreshes `~/Downloads/ycode-chrome-ext/` from the binary and asks the
   extension to reload; it reconnects running the new code. (Extensions

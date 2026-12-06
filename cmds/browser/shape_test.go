@@ -530,3 +530,46 @@ func TestRouteIdentityUsesBashyAgentCard(t *testing.T) {
 		t.Fatalf("outside a managed agent: %q %q", agent, chatID)
 	}
 }
+
+// A profile behind the proxying hub is named by browser and number, never by
+// a port; a hub's own single connection keeps its old spelling.
+func TestShapeReachNamesTheProfile(t *testing.T) {
+	for _, c := range []struct {
+		m    live.ShapeMessage
+		want string
+	}{
+		{live.ShapeMessage{Browser: "edge", Profile: 2, Port: live.DefaultPort, TabID: 7}, "bashy browser --mode live --browser edge --profile 2 --id 7 text"},
+		{live.ShapeMessage{Browser: "chrome", Profile: 1, Port: live.DefaultPort, TabID: 7}, "bashy browser --mode live --browser chrome --id 7 text"},
+		{live.ShapeMessage{Browser: "chrome", Profile: 3, Port: 60123, TabID: 7}, "bashy browser --mode live --browser chrome --profile 3 --live-port 60123 --id 7 text"},
+		{live.ShapeMessage{Browser: "edge", Port: live.BrowserPort("edge"), TabID: 7}, "bashy browser --mode live --browser edge --id 7 text"},
+		{live.ShapeMessage{Port: 60123, TabID: 7}, "bashy browser --mode live --live-port 60123 --id 7 text"},
+	} {
+		if got := shapeReach(c.m); got != c.want {
+			t.Errorf("shapeReach(%+v) = %q, want %q", c.m, got, c.want)
+		}
+	}
+}
+
+// --browser and --profile with no hub answering: a first profile goes to its
+// browser's own port as before; a further profile says how to start the hub.
+func TestLiveRouteWithoutAProxyingHub(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	if p, tg, err := liveRoute(context.Background(), "edge", 0, dead, true); err != nil || p != dead || !tg.IsZero() {
+		t.Errorf("liveRoute(edge, --live-port) = %d, %+v, %v; want that port as is", p, tg, err)
+	}
+	_, _, err = liveRoute(context.Background(), "", 2, dead, true)
+	if err == nil || !strings.Contains(err.Error(), "--live-port "+strconv.Itoa(dead)+" hub") {
+		t.Errorf("liveRoute(--profile 2, no hub) error = %v; want the command that starts one", err)
+	}
+	if _, _, err := liveRoute(context.Background(), "opera", 0, dead, true); err == nil {
+		t.Error("liveRoute(opera): want an error")
+	}
+	if _, _, err := liveRoute(context.Background(), "", -1, dead, true); err == nil {
+		t.Error("liveRoute(--profile -1): want an error")
+	}
+}

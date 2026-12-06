@@ -69,6 +69,7 @@ func startEffectsE2E(t *testing.T, fixtures map[string]headerFixture, path strin
 	if os.Getenv("BASHY_BROWSER_LIVE") == "" {
 		t.Skip("live Chrome test disabled; set BASHY_BROWSER_LIVE=1 to run (launches a headless Chrome with the extension)")
 	}
+	isolateGate(t) // profile numbers of throwaway browsers stay out of the real record
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +92,7 @@ func startEffectsE2E(t *testing.T, fixtures map[string]headerFixture, path strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	boot := fmt.Sprintf("\n;connectedPort = %d; wantConnected = true; openWS();\n", port)
+	boot := fmt.Sprintf("\n;userPort = %d; wantConnected = true; openWS();\n", port)
 	if err := os.WriteFile(bg, append(src, boot...), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -117,13 +118,13 @@ func startEffectsE2E(t *testing.T, fixtures map[string]headerFixture, path strin
 	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL+path)); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); svc.hub.ExtVersion() == ""; {
+	for deadline := time.Now().Add(20 * time.Second); e2eHub(svc).ExtVersion() == ""; {
 		if time.Now().After(deadline) {
 			t.Fatal("the real extension never connected to the hub (does this Chrome honour --load-extension? set BASHY_BROWSER_EXT_CHROME)")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if got, want := svc.hub.ExtVersion(), EmbeddedVersion(); got != want {
+	if got, want := e2eHub(svc).ExtVersion(), EmbeddedVersion(); got != want {
 		t.Fatalf("connected extension v%s, shipped v%s", got, want)
 	}
 	return svc, ctx, srv.URL

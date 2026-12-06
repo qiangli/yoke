@@ -100,6 +100,9 @@ const (
 // Service is the live-mode backend. It satisfies browser.Client.
 type Service struct {
 	port int
+	// target is the browser profile this service's calls are for, on a
+	// hub that proxies several (see mux.go).
+	target Target
 
 	mu   sync.Mutex
 	role roleKind
@@ -116,7 +119,22 @@ func New(port int) *Service {
 	if port == 0 {
 		port = DefaultPort
 	}
-	return &Service{port: port}
+	return &Service{port: port, target: defaultTarget}
+}
+
+// NewClientFor is NewClient for one browser profile: it finds the hub that
+// reaches t (see Route) and names t there.
+func NewClientFor(ctx context.Context, t Target) (*Service, error) {
+	port, t, err := Route(ctx, DefaultPort, t)
+	if err != nil {
+		return nil, err
+	}
+	s := New(port)
+	s.target = t
+	if err := s.EnsureReady(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // NewClient returns a ready live Service as a browser.Client. It picks
@@ -130,6 +148,18 @@ func NewClient(ctx context.Context, port int) (*Service, error) {
 }
 
 func (s *Service) Port() int { return s.port }
+
+// targetHub is, in the hub role, the hub s's calls go to: the profile s
+// names behind the hub this process owns, or that hub itself.
+func (s *Service) targetHub(h *hub) *hub {
+	if h == nil {
+		return nil
+	}
+	if t, err := h.pickTarget(s.target); err == nil {
+		return t
+	}
+	return h
+}
 
 // EnsureReady picks a role based on whether the live port is in use:
 //
@@ -191,7 +221,7 @@ func (s *Service) RunHub(ctx context.Context) error {
 func (s *Service) Connected() bool {
 	s.mu.Lock()
 	role := s.role
-	h := s.hub
+	h := s.targetHub(s.hub)
 	s.mu.Unlock()
 	switch role {
 	case roleHub:
@@ -233,7 +263,7 @@ func (s *Service) Execute(ctx context.Context, action wire.Action) (*wire.Result
 func (s *Service) execute(ctx context.Context, action wire.Action) (*wire.Result, error) {
 	s.mu.Lock()
 	role := s.role
-	h := s.hub
+	h := s.targetHub(s.hub)
 	client := s.http
 	s.mu.Unlock()
 
@@ -398,7 +428,7 @@ func (s *Service) dispatchClient(ctx context.Context, c *http.Client, method str
 	if err != nil {
 		return nil, err
 	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/dispatch", s.port)
+	url := hubURL(s.port, "/dispatch", s.target)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -411,6 +441,13 @@ func (s *Service) dispatchClient(ctx context.Context, c *http.Client, method str
 	defer resp.Body.Close()
 	rawBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
+		// The hub's own refusals are {"error": "..."}: say that, not the wrapper.
+		var refused struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(rawBody, &refused) == nil && refused.Error != "" {
+			return nil, errors.New(refused.Error)
+		}
 		return nil, fmt.Errorf("live: hub returned %d: %s", resp.StatusCode, string(rawBody))
 	}
 	var dispatchResp struct {
@@ -656,7 +693,7 @@ func LiveStatus(ctx context.Context, port int) Status {
 		return st
 	}
 	c := &http.Client{Timeout: 2 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/connected", port), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, HubURL(port, "/connected"), nil)
 	if err != nil {
 		st.Message = err.Error()
 		return st
@@ -689,7 +726,10 @@ func LiveStatus(ctx context.Context, port int) Status {
 	case st.Paused:
 		st.Message = pausedMessage
 	case !st.Connected:
-		st.Message = "hub is up but no extension is attached — open the extension popup on your target tab and click Connect (first-time setup: bashy browser setup live)"
+		st.Message = "hub is up but no extension is attached — add the bashy live extension to the browser (it connects by itself; if Disconnect was pressed in its popup, press Connect there). First-time setup: bashy browser setup live"
+		if !defaultTarget.IsZero() {
+			st.Message = "hub is up but " + defaultTarget.String() + " is not attached — open that profile's window, or add the bashy live extension there (it connects by itself). Connected profiles: bashy browser hub status"
+		}
 	case st.Stale:
 		st.Message = staleExtensionError(st.ExtVersion)
 	}

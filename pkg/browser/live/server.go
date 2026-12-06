@@ -69,17 +69,33 @@ type hub struct {
 
 	// shapeMu keeps Shape deliveries in the order pressed (see shape.go).
 	shapeMu sync.Mutex
+
+	// own serves this hub's endpoints. The hub that listens also proxies:
+	// subs are the browser profiles that dialed /mux, each a hub of its
+	// own with no listener (see mux.go). parent, browser, profile and
+	// instance are set on those.
+	own  *http.ServeMux
+	subs map[string]*hub
+	// lastDefault is the profile a call naming none last went to.
+	lastDefault *hub
+	parent      *hub
+	browser     string
+	profile     int
+	instance    string
 }
 
 func newHub(port int) *hub {
-	return &hub{
+	h := &hub{
 		port:      port,
 		addr:      fmt.Sprintf("127.0.0.1:%d", port),
 		up:        websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 		pending:   make(map[int64]chan wsResponse),
 		reloadDir: DefaultExtractDir(),
 		reloaded:  make(map[string]bool),
+		subs:      make(map[string]*hub),
 	}
+	h.own = h.routes()
+	return h
 }
 
 // start binds the listener and spawns the http.Server in the
@@ -98,6 +114,19 @@ func (h *hub) start(ctx context.Context) error {
 	if _, err := ControlToken(); err != nil {
 		logWarn("live: gate control token", "error", err)
 	}
+	h.srv = &http.Server{Handler: http.HandlerFunc(h.serve), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := h.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logWarn("live: http.Server.Serve", "error", err)
+		}
+	}()
+	logInfo("live: listening for extension", "addr", h.addr)
+	return nil
+}
+
+// routes are the endpoints of one hub: the listening one's own, and each
+// proxied profile's, reached through serve.
+func (h *hub) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.handleWS)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -128,14 +157,7 @@ func (h *hub) start(ctx context.Context) error {
 	mux.HandleFunc("/gate", h.handleGate)
 	mux.HandleFunc("/sheet", h.handleSheetRegister)
 	mux.HandleFunc("/sheet/", h.handleSheet)
-	h.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		if err := h.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logWarn("live: http.Server.Serve", "error", err)
-		}
-	}()
-	logInfo("live: listening for extension", "addr", h.addr)
-	return nil
+	return mux
 }
 
 func (h *hub) stop(ctx context.Context) error {
@@ -146,6 +168,9 @@ func (h *hub) stop(ctx context.Context) error {
 	}
 	srv := h.srv
 	h.mu.Unlock()
+	for _, s := range h.subList() {
+		s.drop(websocket.CloseGoingAway, "the bashy hub is stopping")
+	}
 	if srv != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -170,6 +195,16 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 		closeWithCode(conn, CloseHubPaused, pausedMessage)
 		return
 	}
+	if !h.adopt(conn, takeover, r.RemoteAddr) {
+		return
+	}
+	go h.readLoop(conn, r.Header.Get("Origin"))
+	go h.keepAlive(conn)
+}
+
+// adopt makes conn this hub's extension connection. With a connection
+// already up it refuses conn (and reports false) unless takeover is set.
+func (h *hub) adopt(conn *websocket.Conn, takeover bool, remote string) bool {
 	h.mu.Lock()
 	if h.conn != nil && !takeover {
 		logOnce := !h.refusedLogged
@@ -178,9 +213,9 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 		closeWithCode(conn, CloseHubBusy, "another browser profile is connected; press Connect in this profile to take over")
 		if logOnce {
 			logInfo("live: refused extension: another browser profile is connected (press Connect in the wanted profile's popup to take it over)",
-				"remote", r.RemoteAddr)
+				"remote", remote)
 		}
-		return
+		return false
 	}
 	if h.conn != nil {
 		closeWithCode(h.conn, CloseTakenOver, "another browser profile took over the hub")
@@ -193,10 +228,8 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	h.extInstallType = ""
 	h.helloReceived = make(chan struct{})
 	h.mu.Unlock()
-	logInfo("live: extension connected", "remote", r.RemoteAddr, "takeover", takeover)
-
-	go h.readLoop(conn, r.Header.Get("Origin"))
-	go h.keepAlive(conn)
+	logInfo("live: extension connected", "remote", remote, "takeover", takeover, "profile", h.who())
+	return true
 }
 
 // Close codes the hub sends to an extension it will not keep. The
@@ -508,7 +541,7 @@ func (h *hub) call(ctx context.Context, method string, params map[string]any) (w
 	lastTab := h.lastTabURL
 	h.mu.Unlock()
 	if conn == nil {
-		return wsResponse{}, errors.New(notConnectedError(lastTab))
+		return wsResponse{}, errors.New(notConnectedError(lastTab) + h.notConnectedHint())
 	}
 	if err := h.awaitHello(ctx); err != nil {
 		return wsResponse{}, err
