@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -54,14 +54,9 @@ func TestGitHubProbeUsesOnlyTheRepositoryCredential(t *testing.T) {
 	const address = "https://github.com/fixture/shared.git"
 	const name = "github-circle-fixture.shared"
 	const credential = "fixture-only-token"
-	var provisioned atomic.Bool
 	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/secrets/"+name || r.Header.Get("Authorization") != "Bearer fixture-vault-token" {
 			t.Errorf("unexpected vault request: %s", r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		if !provisioned.Load() {
 			http.NotFound(w, r)
 			return
 		}
@@ -108,15 +103,94 @@ if [ "$operation" = clone ]; then mkdir -p "$last"; fi
 	old := Bin
 	Bin = func() string { return fake }
 	t.Cleanup(func() { Bin = old })
-	if _, _, err := Probe(t.Context(), address, true, ""); err == nil ||
-		!strings.Contains(err.Error(), "bashy secret set "+name) {
-		t.Errorf("missing repository credential error = %v", err)
-	}
-	provisioned.Store(true)
 	if branch, _, err := Probe(t.Context(), address, true, ""); err != nil || branch != "discussion" {
 		t.Fatalf("authenticated probe = %q, %v", branch, err)
 	}
 	if os.Getenv("GIT_CONFIG_COUNT") != "1" || os.Getenv("GIT_CONFIG_VALUE_0") != "fixture-host-helper" {
 		t.Fatal("store changed the parent Git environment")
 	}
+}
+
+func TestRunRemoteFallsBackToHostGitWithoutRepositoryCredential(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses shell executables")
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git binary not available")
+	}
+	const address = "https://github.com/fixture/shared.git"
+	const name = "github-circle-fixture.shared"
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/secrets/"+name {
+			t.Errorf("unexpected vault request: %s", r.URL.Path)
+		}
+		http.NotFound(w, r)
+	}))
+	defer vault.Close()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("BASHY_CLOUDBOX_URL", vault.URL)
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-vault-token")
+	t.Setenv("BASHY_API_KEY", "")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "")
+	t.Setenv("GIT_ASKPASS", "")
+	t.Setenv("SSH_ASKPASS", "")
+	t.Setenv("FIXTURE_REAL_GIT", git)
+	fake := filepath.Join(home, "git-probe")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+if "$FIXTURE_REAL_GIT" config --get-urlmatch http.extraHeader https://github.com/fixture/shared.git; then
+  echo unexpected-extra-header >&2
+  exit 1
+fi
+if [ "$1" = "fetch" ]; then
+  echo 'fatal: unable to access repository: Could not resolve host' >&2
+  exit 1
+fi
+printf 'url=https://github.com/fixture/shared.git\n\n' | "$FIXTURE_REAL_GIT" credential fill
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := Bin
+	Bin = func() string { return fake }
+	t.Cleanup(func() { Bin = old })
+
+	t.Run("uses host helper", func(t *testing.T) {
+		config := []byte(`[credential "https://github.com/fixture/shared.git"]
+	helper = "!f() { printf 'username=fixture-host\\npassword=fixture-password\\n'; }; f"
+`)
+		if err := os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), config, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := RunRemote(t.Context(), address, home, "ls-remote", address)
+		if err != nil || !strings.Contains(string(out), "username=fixture-host\n") {
+			t.Fatalf("host Git helper was not used: %v", err)
+		}
+		t.Setenv("BASHY_SECRETS_TOKEN", "")
+		out, err = RunRemote(t.Context(), address, home, "ls-remote", address)
+		if err != nil || !strings.Contains(string(out), "username=fixture-host\n") {
+			t.Fatalf("host Git helper without a configured vault was not used: %v", err)
+		}
+	})
+	if err := os.Remove(os.Getenv("GIT_CONFIG_GLOBAL")); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("auth failure names vault fix", func(t *testing.T) {
+		_, err := RunRemote(t.Context(), address, home, "ls-remote", address)
+		if err == nil || !strings.Contains(err.Error(), "terminal prompts disabled") ||
+			!strings.Contains(err.Error(), "bashy ask --name "+name+" ") ||
+			!strings.Contains(err.Error(), "| bashy secret set "+name) {
+			t.Fatalf("missing host and vault credentials: %v", err)
+		}
+	})
+	t.Run("non-auth failure keeps cause", func(t *testing.T) {
+		_, err := RunRemote(t.Context(), address, home, "fetch", "origin")
+		if err == nil || !strings.Contains(err.Error(), "Could not resolve host") || strings.Contains(err.Error(), name) {
+			t.Fatalf("non-auth transport error: %v", err)
+		}
+	})
 }

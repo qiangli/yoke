@@ -60,6 +60,9 @@ type Config struct {
 // preferred primary; the file is just a no-config convenience.
 func (c Config) Resolve() (Client, error) { return c.ResolveContext(context.Background()) }
 
+// ErrNoToken indicates that no vault credential is configured.
+var ErrNoToken = errors.New("no cloudbox token")
+
 // ResolveContext is Resolve with a context, for the `--account` lookup. The
 // ladder below is unchanged; an account simply fills URL and Token first and
 // then short-circuits every rung, because an explicitly named identity may not
@@ -96,7 +99,7 @@ func (c Config) ResolveContext(ctx context.Context) (Client, error) {
 		tok = os.Getenv("BASHY_API_KEY")
 	}
 	if tok == "" {
-		return Client{}, fmt.Errorf("no cloudbox token: set --token, $BASHY_SECRETS_TOKEN, ~/.config/bashy/secrets-token, or $BASHY_API_KEY (token must carry the secrets:read scope)")
+		return Client{}, fmt.Errorf("%w: set --token, $BASHY_SECRETS_TOKEN, ~/.config/bashy/secrets-token, or $BASHY_API_KEY (token must carry the secrets:read scope)", ErrNoToken)
 	}
 	return Client{
 		BaseURL: base,

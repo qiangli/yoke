@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/feed/gitstore"
 )
 
 func gitTestEnv(t *testing.T) string {
@@ -270,5 +273,51 @@ func TestCircleGitStoreUsesVaultForPublishAndIntake(t *testing.T) {
 	}
 	if _, err := os.Stat(os.Getenv("GIT_CONFIG_GLOBAL")); !os.IsNotExist(err) {
 		t.Fatalf("store wrote to the host Git configuration: %v", err)
+	}
+}
+
+func TestGitStoreFailuresNameRunnableVerifyCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a shell executable")
+	}
+	root := gitTestEnv(t)
+	const remote = "https://github.com/fixture/shared.git"
+	vault := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"value":"fixture-only-token"}`)
+	}))
+	defer vault.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", vault.URL)
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-vault-token")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	fake := filepath.Join(root, "git")
+	if err := os.WriteFile(fake, []byte(`#!/bin/sh
+case "$1" in
+  "$FIXTURE_FAIL_GIT") echo 'fixture remote unavailable' >&2; exit 1 ;;
+  symbolic-ref) echo discussion ;;
+  rev-parse) exit 1 ;;
+  show)
+    [ "$FIXTURE_FAIL_GIT" = push ] || exit 1
+    cat rooms/fixture/msg/one.json ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := gitstore.Bin
+	gitstore.Bin = func() string { return fake }
+	t.Cleanup(func() { gitstore.Bin = old })
+
+	for _, stage := range []struct{ operation, code string }{
+		{"clone", "git-store-write"},
+		{"push", "git-store-push"},
+	} {
+		t.Run(stage.operation, func(t *testing.T) {
+			t.Setenv("FIXTURE_FAIL_GIT", stage.operation)
+			err := PutGitStoreFile(t.Context(), remote, "rooms/fixture/msg/one.json", []byte("fixture message"))
+			if err == nil || !strings.Contains(err.Error(), stage.code) ||
+				!strings.Contains(err.Error(), "fixture remote unavailable") ||
+				!strings.Contains(err.Error(), gitstore.VerifyCommand(remote)) {
+				t.Fatalf("store %s error: %v", stage.operation, err)
+			}
+		})
 	}
 }

@@ -35,11 +35,26 @@ func GitHubRepository(address string) (owner, repo string, ok bool) {
 // GitHubToken reads the current outpost's vault entry for this repository.
 // The entry is shared by Git transport and GitHub repository diagnostics.
 func GitHubToken(ctx context.Context, address string) (string, error) {
+	name, err := githubCredentialName(address)
+	if err != nil {
+		return "", err
+	}
+	token, err := readGitHubToken(ctx, name)
+	if err == nil && token == "" {
+		err = missingGitHubCredential(name)
+	}
+	return token, err
+}
+
+func githubCredentialName(address string) (string, error) {
 	owner, repo, ok := GitHubRepository(address)
 	if !ok {
 		return "", fmt.Errorf("invalid GitHub store address; use a credential-free HTTPS repository URL with bashy profile storage set")
 	}
-	name := "github-circle-" + strings.ToLower(owner+"."+repo)
+	return "github-circle-" + strings.ToLower(owner+"."+repo), nil
+}
+
+func readGitHubToken(ctx context.Context, name string) (string, error) {
 	client, err := (secrets.Config{}).ResolveContext(ctx)
 	if err != nil {
 		return "", fmt.Errorf("cannot open the outpost vault for %s: %w; check bashy secret list", name, err)
@@ -48,23 +63,34 @@ func GitHubToken(ctx context.Context, address string) (string, error) {
 	if err != nil && !errors.Is(err, secrets.ErrSecretNotFound) {
 		return "", fmt.Errorf("could not read repository credential %s from the outpost vault; check bashy secret list", name)
 	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return "", fmt.Errorf("GitHub repository credential %s is missing; run bashy ask --name %s --stdout --prompt 'GitHub token with access to this repository' | bashy secret set %s", name, name, name)
-	}
-	return token, nil
+	return strings.TrimSpace(token), nil
 }
 
-// RunRemote supplies the store token for a network operation in the Git
-// child's environment. Neither the clone nor the host stores the token.
+func missingGitHubCredential(name string) error {
+	return fmt.Errorf("GitHub repository credential %s is missing; run bashy ask --name %s --stdout --prompt 'GitHub token with access to this repository' | bashy secret set %s", name, name, name)
+}
+
+// RunRemote supplies a repository token in the Git child's environment when
+// one is configured. Otherwise Git uses the host's credential configuration.
 func RunRemote(ctx context.Context, remote, dir string, args ...string) ([]byte, error) {
 	u, err := url.Parse(remote)
 	if err != nil || !strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), "github.com") {
 		return Run(ctx, dir, args...)
 	}
-	token, err := GitHubToken(ctx, remote)
+	name, err := githubCredentialName(remote)
 	if err != nil {
 		return nil, err
+	}
+	token, err := readGitHubToken(ctx, name)
+	if err != nil && !errors.Is(err, secrets.ErrNoToken) {
+		return nil, err
+	}
+	if token == "" {
+		out, err := Run(ctx, dir, args...)
+		if err != nil && gitAuthenticationFailed(err) {
+			err = fmt.Errorf("%w; %s", err, missingGitHubCredential(name))
+		}
+		return out, err
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
 	count := os.Getenv("GIT_CONFIG_COUNT")
@@ -92,4 +118,12 @@ func RunRemote(ctx context.Context, remote, dir string, args ...string) ([]byte,
 	}
 	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(index))
 	return run(ctx, env, strings.NewReplacer(token, "[redacted]", basic, "[redacted]"), dir, args...)
+}
+
+func gitAuthenticationFailed(err error) bool {
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "authentication failed") ||
+		strings.Contains(message, "could not read username") ||
+		strings.Contains(message, "could not read password") ||
+		strings.Contains(message, "the requested url returned error: 401")
 }
