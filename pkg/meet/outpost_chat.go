@@ -137,6 +137,38 @@ func validOutpostChatParty(seat string, party *bus.Party) bool {
 	return strings.EqualFold(name, party.Label)
 }
 
+func outpostChatDisplaySpeaker(event Event, host string) string {
+	seat := QualifySharedSeat(event.Speaker, host)
+	name, seatHost, qualified := bus.SplitSeatAddress(seat)
+	if !qualified {
+		return event.Speaker
+	}
+	id, explicit := bus.ExplicitInstanceID(name)
+	hasParty := validOutpostChatParty(seat, event.FromParty)
+	if !explicit && !hasParty {
+		return event.Speaker
+	}
+	var label string
+	if strings.EqualFold(seatHost, host) {
+		if !explicit {
+			id = event.FromParty.UUID
+		}
+		if inst, err := bus.InstanceStoreFn().Get(id); err == nil && inst.Active() {
+			label = inst.Label
+		}
+	} else if hasParty {
+		// The sender's outpost carries its instance identity on the event.
+		// The reader's instance store only describes its own outpost.
+		label = event.FromParty.Label
+	}
+	if display := label + "@" + seatHost; label != "" {
+		if _, _, ok := bus.SplitSeatAddress(display); ok {
+			return display
+		}
+	}
+	return event.Speaker
+}
+
 func outpostChatSeatMatches(seat, target, host string, events []Event) (bool, error) {
 	if strings.EqualFold(seat, target) {
 		return true, nil
@@ -248,6 +280,9 @@ func OutpostChats(peer string, read bool) ([]ContactChatRoom, error) {
 				continue
 			}
 			if read {
+				for i := range events {
+					events[i].Speaker = outpostChatDisplaySpeaker(events[i], host)
+				}
 				room.Events = events
 			}
 		}
