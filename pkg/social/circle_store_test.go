@@ -325,17 +325,9 @@ func TestCircleStoreRefusesUnbuiltAndInvalidKinds(t *testing.T) {
 		wantFix   string
 	}{
 		{
-			name:      "drive_rclone_address",
-			args:      []string{"set", "personal", "--kind", "drive", "--address", "rclone:gdrive:circle-personal"},
-			wantCause: "not built yet",
-			wantStory: "9e31b467",
-			wantFix:   "bashy member store set 'personal' --kind git --address",
-		},
-		{
 			name:      "drive_without_address",
 			args:      []string{"set", "personal", "--kind", "drive"},
-			wantCause: "not built yet",
-			wantStory: "9e31b467",
+			wantCause: "rclone:<remote>:<folder>",
 			wantFix:   "bashy member store set 'personal' --kind git --address",
 		},
 		{
@@ -374,7 +366,7 @@ func TestCircleStoreRefusesUnbuiltAndInvalidKinds(t *testing.T) {
 		},
 		{
 			name:      "missing_kind_non_git_url",
-			args:      []string{"set", "team", "--address", "rclone:gdrive:team-folder"},
+			args:      []string{"set", "team", "--address", "ftp://files.example.invalid/team"},
 			wantCause: "--kind is required",
 			wantFix:   "bashy member store set 'team' --kind git --address",
 		},
@@ -840,5 +832,34 @@ func TestProfileStorageSetShowVerifyUnchanged(t *testing.T) {
 	verifyViaProfile := mustProfile(t, hub.URL(), token, "storage", "verify", "friends")
 	if !strings.Contains(verifyViaProfile, "Storage "+circleAddr) {
 		t.Fatalf("profile storage verify could not verify store set via member store: %q", verifyViaProfile)
+	}
+}
+
+func TestCircleStoreSetDriveKindOnRcloneAddress(t *testing.T) {
+	const (
+		email   = "owner@example.invalid"
+		address = "rclone:gdrive:circles/family"
+	)
+	hub := cloudboxfake.New(t)
+	token := hub.AddOwner(email)
+	hub.SeedProfile(email, social.Profile{ID: "p-owner", Visibility: social.VisibilityMembers, Cards: map[string]social.Card{}})
+	probed := social.SetRcloneCircleStoreProbeForTest(t)
+
+	// Explicit --kind drive.
+	out := mustMemberStore(t, hub.URL(), token, "set", "family", "--kind", "drive", "--address", address)
+	if !strings.Contains(out, "Circle family store (drive) "+address) {
+		t.Fatalf("unexpected set output: %q", out)
+	}
+	// The kind defaults to drive for an rclone address.
+	out = mustMemberStore(t, hub.URL(), token, "set", "family", "--address", address)
+	if !strings.Contains(out, "(drive)") {
+		t.Fatalf("default kind for an rclone address = %q, want drive", out)
+	}
+	if got := probed(); len(got) == 0 || got[0] != address {
+		t.Fatalf("rclone probe calls = %v, want the circle folder %q", got, address)
+	}
+	show := mustMemberStore(t, hub.URL(), token, "show", "family", "--json")
+	if !strings.Contains(show, `"kind":"drive"`) || !strings.Contains(show, address) {
+		t.Fatalf("show = %q, want kind drive and the address", show)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/feed/rclonestore"
 	"io"
 	"net/url"
 	"strings"
@@ -419,8 +420,10 @@ func resolveCircleStoreKind(circle, rawKind, address, setFix string) (string, er
 	kind := strings.ToLower(strings.TrimSpace(rawKind))
 	switch kind {
 	case "drive":
-		return "", fmt.Errorf("[%s] circle %q store kind \"drive\" (rclone:<remote>:<path>) is not built yet (drive is story 9e31b467, dhnt is story 6457c353); use %s",
-			StorageMissing, circle, setFix)
+		if !rclonestore.ValidAddress(strings.TrimSpace(address)) {
+			return "", storageCheckError("address", setFix, fmt.Errorf("--kind drive needs --address rclone:<remote>:<folder> for circle %q (create the remote with bashy rclone config)", circle))
+		}
+		return "drive", nil
 	case "dhnt":
 		return "", fmt.Errorf("[%s] circle %q store kind \"dhnt\" is not built yet (dhnt is story 6457c353, drive is story 9e31b467); use %s",
 			StorageMissing, circle, setFix)
@@ -438,6 +441,9 @@ func resolveCircleStoreKind(circle, rawKind, address, setFix string) (string, er
 		}
 		if isGitURL(address) {
 			return "git", nil
+		}
+		if rclonestore.ValidAddress(strings.TrimSpace(address)) {
+			return "drive", nil
 		}
 		return "", fmt.Errorf("[%s] store --kind is required for circle %q when --address is not a Git URL (--kind defaults to git for Git URLs); use %s",
 			StorageMissing, circle, setFix)
