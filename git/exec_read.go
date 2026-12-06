@@ -1124,7 +1124,8 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 }
 
 func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, error) {
-	msg := ""
+	// Each -m/--message is its own paragraph, joined by a blank line, as git does.
+	var msgs []string
 	amend := false
 	quiet := false
 	all := false
@@ -1138,17 +1139,17 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 				return nil, ErrUnsupported
 			}
 			i++
-			msg = args[i]
+			msgs = append(msgs, args[i])
 		case strings.HasPrefix(arg, "-m"):
-			msg = arg[2:]
+			msgs = append(msgs, arg[2:])
 		case arg == "--message":
 			if i+1 >= len(args) {
 				return nil, ErrUnsupported
 			}
 			i++
-			msg = args[i]
+			msgs = append(msgs, args[i])
 		case strings.HasPrefix(arg, "--message="):
-			msg = strings.TrimPrefix(arg, "--message=")
+			msgs = append(msgs, strings.TrimPrefix(arg, "--message="))
 		case arg == "-q" || arg == "--quiet":
 			quiet = true
 		case arg == "-a" || arg == "--all":
@@ -1170,10 +1171,10 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 					all = true
 				case 'm':
 					if j+1 < len(arg) {
-						msg = arg[j+1:]
+						msgs = append(msgs, arg[j+1:])
 					} else if i+1 < len(args) {
 						i++
-						msg = args[i]
+						msgs = append(msgs, args[i])
 					} else {
 						return nil, ErrUnsupported
 					}
@@ -1192,6 +1193,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			return nil, ErrUnsupported
 		}
 	}
+	msg := strings.Join(msgs, "\n\n")
 
 	repo, err := openRepo(dir)
 	if err != nil {

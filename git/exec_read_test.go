@@ -1019,3 +1019,48 @@ func TestNativeBlame(t *testing.T) {
 		t.Fatalf("blame: want ErrUnsupported, got %v", err)
 	}
 }
+
+// git documents that multiple -m options are concatenated as separate
+// paragraphs. An agent writes `git commit -m SUBJECT -m BODY`; keeping only the
+// last -m published a commit whose subject was the body (todo 8b821925).
+func TestNativeCommit_MultipleMessagesAreParagraphs(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"two -m", []string{"-m", "subject line", "-m", "body paragraph"}, "subject line\n\nbody paragraph"},
+		{"attached and long forms", []string{"-msubject line", "--message", "body one", "--message=body two"}, "subject line\n\nbody one\n\nbody two"},
+		{"clustered -qm then -m", []string{"-qm", "subject line", "-m", "body paragraph"}, "subject line\n\nbody paragraph"},
+		{"one -m", []string{"-m", "only subject"}, "only subject"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := setupTestRepo(t)
+			if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte(tc.name+"\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := nativeAdd(context.Background(), dir, []string{"new.txt"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := nativeCommit(context.Background(), dir, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := gogit.PlainOpen(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			head, err := repo.Head()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := repo.CommitObject(head.Hash())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimRight(c.Message, "\n"); got != tc.want {
+				t.Fatalf("message = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
