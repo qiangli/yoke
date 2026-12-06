@@ -121,23 +121,54 @@ func OwnerCircleStorage(ctx context.Context) (host, address string, err error) {
 	return host, address, err
 }
 
+type storageMessages struct {
+	missing      func(circle string) error
+	invalidLink  func(circle string) error
+	privateErr   func(circle string) error
+	duplicateErr func(circle string) error
+	capacityErr  func(circle string, err error) error
+}
+
+var defaultStorageMessages = storageMessages{
+	missing: NoCircleStorage,
+	invalidLink: func(circle string) error {
+		return fmt.Errorf("[%s] circle %q has an invalid storage link; use %s", StorageUnreachable, circle, circleStorageFix(circle))
+	},
+	privateErr: func(circle string) error {
+		return fmt.Errorf("[%s] the profile is private; ask the owner to authorize bashy profile visibility members, then use %s",
+			StorageMissing, circleStorageFix(circle))
+	},
+	duplicateErr: func(circle string) error {
+		return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
+			StorageUnreachable, circleStorageFix(circle))
+	},
+	capacityErr: func(_ string, err error) error {
+		return fmt.Errorf("[%s] the circle card cannot hold the storage link (%v); inspect its links with bashy profile show --json",
+			StorageUnreachable, err)
+	},
+}
+
 // OwnCircleStorage reads the tagged address from an owned circle's card.
 func OwnCircleStorage(p Profile, circle string) (string, error) {
+	return ownCircleStorage(p, circle, defaultStorageMessages)
+}
+
+func ownCircleStorage(p Profile, circle string, msgs storageMessages) (string, error) {
 	if !validStorageCircle(circle) {
 		return "", fmt.Errorf("[%s] invalid circle %q; choose a circle from bashy member list", StorageMissing, circle)
 	}
 	name, address, err := CircleStorageLink(p.Cards[circle])
 	if err != nil || name != "" && name != circle {
-		return "", fmt.Errorf("[%s] circle %q has an invalid storage link; use %s", StorageUnreachable, circle, circleStorageFix(circle))
+		return "", msgs.invalidLink(circle)
 	}
 	if address == "" {
-		return "", NoCircleStorage(circle)
+		return "", msgs.missing(circle)
 	}
 	if p.Visibility == VisibilityPrivate && circle != OutpostStorageCircle {
-		return "", NoCircleStorage(circle)
+		return "", msgs.missing(circle)
 	}
 	if circle == OutpostStorageCircle {
-		if err := separateCircleStorage(p.Cards, circle, address); err != nil {
+		if err := separateCircleStorageWith(p.Cards, circle, address, msgs.duplicateErr); err != nil {
 			return "", err
 		}
 	}
@@ -147,11 +178,14 @@ func OwnCircleStorage(p Profile, circle string) (string, error) {
 // changeCircleStorage applies the edit inside the profile's conditional update
 // so concurrent edits or a second circle setup cannot overwrite its links.
 func changeCircleStorage(p *Profile, circle, address string) error {
+	return changeCircleStorageWith(p, circle, address, defaultStorageMessages)
+}
+
+func changeCircleStorageWith(p *Profile, circle, address string, msgs storageMessages) error {
 	if p.Visibility == VisibilityPrivate && circle != OutpostStorageCircle {
-		return fmt.Errorf("[%s] the profile is private; ask the owner to authorize bashy profile visibility members, then use %s",
-			StorageMissing, circleStorageFix(circle))
+		return msgs.privateErr(circle)
 	}
-	if err := separateCircleStorage(p.Cards, circle, address); err != nil {
+	if err := separateCircleStorageWith(p.Cards, circle, address, msgs.duplicateErr); err != nil {
 		return err
 	}
 
@@ -161,8 +195,7 @@ func changeCircleStorage(p *Profile, circle, address string) error {
 	})
 	c.Links = append(c.Links, address+circleStorageFragment+circle)
 	if err := ValidateCard(c); err != nil {
-		return fmt.Errorf("[%s] the circle card cannot hold the storage link (%v); inspect its links with bashy profile show --json",
-			StorageUnreachable, err)
+		return msgs.capacityErr(circle, err)
 	}
 	p.Cards[circle] = c
 	return nil
@@ -183,6 +216,10 @@ func taggedStorageLinks(c Card) []string {
 // especially must never share its repository with another circle, or a
 // member store could inherit the owner store's admission rule.
 func separateCircleStorage(cards map[string]Card, circle, address string) error {
+	return separateCircleStorageWith(cards, circle, address, defaultStorageMessages.duplicateErr)
+}
+
+func separateCircleStorageWith(cards map[string]Card, circle, address string, duplicateErr func(string) error) error {
 	for audience, c := range cards {
 		if audience == circle {
 			continue
@@ -193,8 +230,7 @@ func separateCircleStorage(cards map[string]Card, circle, address string) error 
 				return fmt.Errorf("[%s] the folder already serves a different circle; set a separate folder with bashy profile storage set %s --address rclone:REMOTE:FOLDER",
 					StorageUnreachable, quoteStorageArg(circle))
 			}
-			return fmt.Errorf("[%s] the repository already serves a different circle; choose a separate repository with %s",
-				StorageUnreachable, circleStorageFix(circle))
+			return duplicateErr(circle)
 		}
 	}
 
