@@ -109,16 +109,22 @@ func CircleStorageProfile(ctx context.Context) (Profile, error) {
 
 // OwnerCircleStorage resolves the owner card through the outpost's pairing.
 func OwnerCircleStorage(ctx context.Context) (host, address string, err error) {
+	host, address, _, err = OwnerCircleStorageProfile(ctx)
+	return
+}
+
+// OwnerCircleStorageProfile binds the store and its account ID to the same profile read.
+func OwnerCircleStorageProfile(ctx context.Context) (host, address, profileID string, err error) {
 	host, base, token := fleet.PairedOutpost()
 	if host == "" || base == "" || token == "" {
-		return "", "", fmt.Errorf("[%s] owner storage needs a paired outpost identity; check outpost peers status and pair this outpost", StorageUnreachable)
+		return "", "", "", fmt.Errorf("[%s] owner storage needs a paired outpost identity; check outpost peers status and pair this outpost", StorageUnreachable)
 	}
 	profile, err := (&Client{BaseURL: base, Token: token, paired: true}).GetSelf(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("[%s] could not read the paired profile: %w; check it with bashy profile show --json", StorageUnreachable, err)
+		return "", "", "", fmt.Errorf("[%s] could not read the paired profile: %w; check it with bashy profile show --json", StorageUnreachable, err)
 	}
 	address, err = OwnCircleStorage(profile, OutpostStorageCircle)
-	return host, address, err
+	return host, address, profile.ID, err
 }
 
 type storageMessages struct {

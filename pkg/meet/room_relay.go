@@ -71,6 +71,11 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 		Round: st.Round, Speaker: member, Role: string(RoleHuman), Kind: "human",
 		Text: sanitizeTurn(text), TS: nowFn(), Relay: &origin, OAuthClient: client,
 	}
+	if client != nil && client.verifiedSeat != "" {
+		event.Speaker = client.verifiedSeat
+		event.Role = string(RoleParticipant)
+		event.Kind = "message"
+	}
 	if origin.RequestID == "" {
 		return event, appendEvent(st.ID, event)
 	}

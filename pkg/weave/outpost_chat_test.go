@@ -258,6 +258,44 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 		t.Fatalf("expected one peer lookup for the paired account, got %d", peerCalls)
 	}
 
+	t.Run("local chat displays account author", func(t *testing.T) {
+		useHost(t, t.TempDir(), "outpost-a", "reader@p-owner")
+		if _, err := bus.PostMessageSeq(bus.Post{From: "reader@p-owner", To: "local-seat", Body: "local thread"}); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		cmd := NewOutpostChatCmd()
+		cmd.SetContext(t.Context())
+		cmd.SetOut(&out)
+		if err := renderLocalChat(cmd, "reader@p-owner", bus.Recipient{Addr: "local-seat"}, "local-seat"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "\treader\tlocal thread") || strings.Contains(out.String(), "p-owner") {
+			t.Fatalf("local view = %q", out.String())
+		}
+	})
+	t.Run("account products share owner room", func(t *testing.T) {
+		store = storageFixture(t)
+		useHost(t, t.TempDir(), "outpost-a", "reader@p-owner")
+		route, err := ResolveRemoteParticipant(context.Background(), "", "writer@p-owner")
+		if err != nil || !route.Owned || route.Session != "" {
+			t.Fatalf("account route = %+v, %v", route, err)
+		}
+		ok("send", "writer@p-owner", "account message")
+		result, err := bus.Send(bus.SendRequest{From: "reader@p-owner", To: "writer@p-owner", Body: "account bus message"})
+		if err != nil || result.Kind != "room" || result.Label != "writer" {
+			t.Fatalf("bus account send = %+v, %v", result, err)
+		}
+		for _, args := range [][]string{{"read", "writer@p-owner"}, {"list"}} {
+			out := ok(args...)
+			if strings.Contains(out, "p-owner") || !strings.Contains(out, "writer") || !strings.Contains(out, "reader") {
+				t.Fatalf("account view = %q", out)
+			}
+			if args[0] == "read" {
+				checkRead(out, "account message", "account bus message")
+			}
+		}
+	})
 	t.Run("instance labels and UUIDs share a room", func(t *testing.T) {
 		store = storageFixture(t)
 		runChat := func(args ...string) string {

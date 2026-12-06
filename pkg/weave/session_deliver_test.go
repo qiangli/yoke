@@ -235,6 +235,9 @@ func TestMBSendPrefersRosterOverBareOwnedOutpost(t *testing.T) {
 	}
 	oldTransport := http.DefaultTransport
 	http.DefaultTransport = chatFixtureTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == "roster-peers.example.invalid" && req.URL.Path == "/api/v1/profile" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"p-owner"}`))}, nil
+		}
 		if req.URL.Host != "roster-peers.example.invalid" || req.URL.Path != "/api/v1/peers" {
 			return nil, fmt.Errorf("unexpected request: %s", req.URL)
 		}
