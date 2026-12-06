@@ -139,7 +139,7 @@ func dispatchPrompt(directed []UnreadRecord) string {
 		}
 		fmt.Fprintf(&b, "%s: %s\n", speaker, strings.TrimSpace(r.Event.Text))
 	}
-	b.WriteString("\nAnswer them. Reply with your response only.")
+	b.WriteString("\nAnswer them. Reply with your response only. Addressing a seat as @Name at the start of a line or as \"@Name,\" hands this reply to that seat, exactly as `meet tell --to Name` would.")
 	return b.String()
 }
 
