@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/ladder"
 )
@@ -221,20 +222,67 @@ func TestDelegateOrdinaryCaller(t *testing.T) {
 	t.Setenv("BASHY_DELEGATE_CALLER", "")
 	t.Setenv("BASHY_DELEGATE_ALLOW", "")
 	t.Setenv("BASHY_ATTEST_ID", "")
-	cmd := NewDelegateCmd()
-	cmd.SetArgs([]string{"--json", "codex:test-model", "hi"})
-	var b bytes.Buffer
-	cmd.SetOut(&b)
-	if err := cmd.Execute(); err != nil {
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	const agent = "codex:test-model"
+	const peer = "codex:control-model"
+	if err := fleet.New().SaveAgent(fleet.Agent{Name: "control-agent", Tool: "codex", Model: "control-model"}); err != nil {
 		t.Fatal(err)
 	}
-	var res delegateResult
-	if err := json.Unmarshal(b.Bytes(), &res); err != nil {
+	// Give the control row a fixed 0.65 between the two-pass and final scores.
+	if err := capability.RecordProbe(peer, true); err != nil {
 		t.Fatal(err)
 	}
-	assertDelegateEvents(t, 0, "", 0)
-	if res.Identity != "" || res.Receipt != "" || res.Exit != 0 {
-		t.Fatalf("ordinary caller: %+v", res)
+	if err := capability.Record(peer, capability.CapOperability, false, 0, 0, capability.NowRFC()); err != nil {
+		t.Fatal(err)
+	}
+	runCapability := func(args ...string) string {
+		t.Helper()
+		cmd := capability.NewCapabilityCmd()
+		cmd.SetArgs(args)
+		var b bytes.Buffer
+		cmd.SetOut(&b)
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	for i, mode := range []string{"", "", "vendor"} {
+		t.Setenv("DELEGATE_TEST_MODE", mode)
+		cmd := NewDelegateCmd()
+		cmd.SetArgs([]string{"--json", agent, "hi"})
+		var b bytes.Buffer
+		cmd.SetOut(&b)
+		err := cmd.Execute()
+		if (err != nil) != (mode == "vendor") {
+			t.Fatalf("mode %q: %v", mode, err)
+		}
+		var res delegateResult
+		if err := json.Unmarshal(b.Bytes(), &res); err != nil {
+			t.Fatal(err)
+		}
+		if res.Identity != agent || res.Receipt != "" {
+			t.Fatalf("ordinary caller: %+v", res)
+		}
+		if i > 0 {
+			best := runCapability("best", "operability", "--all")
+			target, control := strings.Index(best, agent), strings.Index(best, peer)
+			if target < 0 || control < 0 || (target < control) != (i == 1) {
+				t.Fatalf("unexpected rank after %d runs:\n%s", i+1, best)
+			}
+		}
+	}
+	records, err := ladder.ReadEvents(os.Getenv("BASHY_LADDER_STORE"))
+	if err != nil || len(records) != 3 {
+		t.Fatalf("records=%v err=%v", records, err)
+	}
+	for i, ev := range records {
+		if ev.RatingAgent() != agent || ev.DelegateWallMS < 1 || (ev.Outcome == 1) != (i < 2) {
+			t.Fatalf("run %d: %+v", i, ev)
+		}
+	}
+	show := runCapability("show", agent)
+	if strings.Count(show, " pass duration=") != 2 || strings.Count(show, " fail duration=") != 1 || strings.Contains(show, "duration=unknown") {
+		t.Fatalf("show output:\n%s", show)
 	}
 }
 

@@ -57,17 +57,18 @@ type Event struct {
 		Turns       int `json:"turns"`
 		WallSeconds int `json:"wall_seconds"`
 	} `json:"caps_used,omitempty"`
-	Cost         float64     `json:"cost,omitempty"`
-	Sprint       int         `json:"sprint,omitempty"`
-	Score        float64     `json:"score,omitempty"`
-	Opponent     Rating      `json:"opponent,omitempty"`
-	Supersedes   string      `json:"supersedes,omitempty"`
-	Note         string      `json:"note,omitempty"`
-	FromBand     int         `json:"from_band,omitempty"`
-	ToBand       int         `json:"to_band,omitempty"`
-	ModelVersion string      `json:"model_version,omitempty"`
-	Cert         Certificate `json:"cert,omitempty"`
-	Provisional  int         `json:"provisional,omitempty"`
+	DelegateWallMS int64       `json:"delegate_wall_ms,omitempty"` // Task process wall time for a delegation.
+	Cost           float64     `json:"cost,omitempty"`
+	Sprint         int         `json:"sprint,omitempty"`
+	Score          float64     `json:"score,omitempty"`
+	Opponent       Rating      `json:"opponent,omitempty"`
+	Supersedes     string      `json:"supersedes,omitempty"`
+	Note           string      `json:"note,omitempty"`
+	FromBand       int         `json:"from_band,omitempty"`
+	ToBand         int         `json:"to_band,omitempty"`
+	ModelVersion   string      `json:"model_version,omitempty"`
+	Cert           Certificate `json:"cert,omitempty"`
+	Provisional    int         `json:"provisional,omitempty"`
 	// SeedR and SeedRD are a seed event's starting rating and deviation.
 	SeedR  float64 `json:"seed_r,omitempty"`
 	SeedRD float64 `json:"seed_rd,omitempty"`

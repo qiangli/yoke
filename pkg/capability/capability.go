@@ -399,6 +399,11 @@ func Record(agent string, c Capability, pass bool, latencyMS, costMicro int64, n
 	if err != nil {
 		return err
 	}
+	m.observe(agent, c, pass, latencyMS, costMicro, nowRFC)
+	return m.save()
+}
+
+func (m *Matrix) observe(agent string, c Capability, pass bool, latencyMS, costMicro int64, nowRFC string) {
 	if m.Agents[agent] == nil {
 		m.Agents[agent] = map[Capability]Cell{}
 	}
@@ -425,7 +430,6 @@ func Record(agent string, c Capability, pass bool, latencyMS, costMicro int64, n
 	cell.Samples++
 	cell.UpdatedRFC = nowRFC
 	m.Agents[agent][c] = cell
-	return m.save()
 }
 
 // CommandFor returns the tool command (Sprint #324, fleet `commands:`) whose
