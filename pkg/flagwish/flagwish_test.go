@@ -49,7 +49,7 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 	}
 	for _, want := range []string{
 		"demo: unknown flag: --porfile",
-		"nearest flag is --profile; run: demo --profile 2 tabs 'my page'",
+		"nearest flag is --profile; run: bashy demo --profile 2 tabs 'my page'",
 		"nothing ran. The wish for --porfile is recorded in ",
 	} {
 		if !strings.Contains(errOut, want) {
@@ -61,7 +61,7 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 	}
 	// The value form keeps its value.
 	_, errOut, _ = run(t, "--dryrun=true", "x")
-	if !strings.Contains(errOut, "run: demo --dry-run=true x") {
+	if !strings.Contains(errOut, "run: bashy demo --dry-run=true x") {
 		t.Errorf("--flag=value was not corrected in place:\n%s", errOut)
 	}
 }
@@ -70,7 +70,7 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
 	_, errOut, code := run(t, "--note", "s3cret-text", "--browser=edge", "operand-secret")
-	if code != 2 || !strings.Contains(errOut, "no flag of this command is close to --note; list them with: demo --help") {
+	if code != 2 || !strings.Contains(errOut, "no flag of this command is close to --note; list them with: bashy demo --help") {
 		t.Fatalf("exit %d:\n%s", code, errOut)
 	}
 	_, errOut, _ = run(t, "--note", "again")
@@ -85,7 +85,7 @@ func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 		t.Fatalf("the wish log holds a value or operand:\n%s", s)
 	}
 	c := Counts()
-	if len(c) != 1 || c[0].Tool != "demo" || c[0].Flag != "--note" || c[0].Count != 2 {
+	if len(c) != 1 || c[0].Tool != "bashy demo" || c[0].Flag != "--note" || c[0].Count != 2 {
 		t.Fatalf("counts = %+v", c)
 	}
 }
@@ -195,5 +195,21 @@ func TestCobraVerb(t *testing.T) {
 	root.SetArgs([]string{"done", "--nope"})
 	if err := root.Execute(); !errors.Is(err, own) {
 		t.Fatalf("a verb's own flag error was replaced: %v", err)
+	}
+}
+
+// A test that sets no BASHY_HOME records nothing: made-up flags in a test
+// run must not reach the host's wish log.
+func TestGoTestsDoNotWriteTheHostLog(t *testing.T) {
+	t.Setenv("BASHY_HOME", "")
+	if f := File(); f != "" {
+		t.Fatalf("File() in a test with no BASHY_HOME = %q, want none", f)
+	}
+	if n := Record("demo", "--x", "", nil); n != 0 {
+		t.Fatalf("Record wrote in a test with no BASHY_HOME (count %d)", n)
+	}
+	_, errOut, code := run(t, "--porfile", "2")
+	if code != 2 || !strings.Contains(errOut, "nearest flag is --profile") || strings.Contains(errOut, "recorded") {
+		t.Fatalf("exit %d; the fix must still be named, with no claim of a record:\n%s", code, errOut)
 	}
 }

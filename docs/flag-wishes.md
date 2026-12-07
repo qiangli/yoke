@@ -15,7 +15,7 @@ flag and prints the corrected command, ready to run:
 
 ```
 browser: unknown flag: --porfile
-browser: nearest flag is --profile; run: browser --mode live --profile 2 tabs
+browser: nearest flag is --profile; run: bashy browser --mode live --profile 2 tabs
 browser: nothing ran. The wish for --porfile is recorded in ~/.bashy/wishes/flags.jsonl
 ```
 
@@ -47,7 +47,8 @@ defect; the count shows which ones are met most.
 `$BASHY_HOME/wishes/flags.jsonl` (default `~/.bashy`), one JSON object a
 line: `at`, `tool`, `flag`, `nearest`, and `flags` (the flag names of the
 command line). Values and operands are never written: they can be secrets.
-Recording never fails a command. Nothing is built on one sighting; the
+Recording never fails a command, and a Go test binary that set no
+`BASHY_HOME` records nothing. Nothing is built on one sighting; the
 counts show which wishes recur:
 
 ```sh

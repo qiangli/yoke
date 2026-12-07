@@ -172,9 +172,14 @@ type Wish struct {
 	Flags []string `json:"flags,omitempty"`
 }
 
-// File is where wishes are appended, one JSON object a line.
+// File is where wishes are appended, one JSON object a line. It is empty,
+// and nothing is recorded, in a Go test binary that set no BASHY_HOME: a
+// test's made-up flags are not wishes and must not reach the host's log.
 func File() string {
 	home := os.Getenv("BASHY_HOME")
+	if home == "" && inGoTest() {
+		return ""
+	}
 	if home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
@@ -183,6 +188,11 @@ func File() string {
 		home = filepath.Join(h, ".bashy")
 	}
 	return filepath.Join(home, "wishes", "flags.jsonl")
+}
+
+func inGoTest() bool {
+	exe := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	return strings.HasSuffix(exe, ".test")
 }
 
 // Record appends the wish and reports how many times this tool was asked
@@ -372,7 +382,7 @@ func parse(rc *tool.RunContext, t *tool.Tool, sub []string, fs *pflag.FlagSet, a
 	if !own {
 		// The real program's flag: keep the message, count the wish.
 		_, _ = errOut.Write(buf.Bytes())
-		if n := Record(strings.Join(command, " "), flag, "", args); n > 0 {
+		if n := Record("bashy "+strings.Join(command, " "), flag, "", args); n > 0 {
 			fmt.Fprintf(errOut, "%s: %s is recorded as a missing flag (asked %d time(s) on this host) in %s\n", t.Name, flag, n, File())
 		}
 		// Another dialect's flag (GNU, BSD, POSIX, another shell's builtin)
@@ -381,7 +391,8 @@ func parse(rc *tool.RunContext, t *tool.Tool, sub []string, fs *pflag.FlagSet, a
 			Quote([]string{"bashy", "shape", "wish", "bashy", fmt.Sprintf("%s: accept %s as the real %s does", t.Name, flag, t.Name)}))
 		return operands, code
 	}
-	lines, _ := Explain(command, fs, args, first)
+	// `bashy NAME …` runs from any shell; the bare name only inside bashy.
+	lines, _ := Explain(append([]string{"bashy"}, command...), fs, args, first)
 	fmt.Fprintln(errOut, first)
 	for _, l := range lines {
 		fmt.Fprintln(errOut, l)
