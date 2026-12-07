@@ -2,11 +2,13 @@ package flagwish
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/qiangli/coreutils/tool"
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
@@ -48,7 +50,7 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 	for _, want := range []string{
 		"demo: unknown flag: --porfile",
 		"nearest flag is --profile; run: demo --profile 2 tabs 'my page'",
-		"nothing ran (exit 2). The wish for --porfile is recorded in ",
+		"nothing ran. The wish for --porfile is recorded in ",
 	} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("error lacks %q:\n%s", want, errOut)
@@ -151,5 +153,47 @@ func TestUpstreamFlagIsCountedAndLeadsToShaping(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("error lacks %q:\n%s", want, got)
 		}
+	}
+}
+
+func cobraTree(ran *bool) *cobra.Command {
+	root := &cobra.Command{Use: "todo", SilenceErrors: true, SilenceUsage: true}
+	done := &cobra.Command{Use: "done ID", RunE: func(*cobra.Command, []string) error { *ran = true; return nil }}
+	done.Flags().String("workaround", "", "")
+	root.AddCommand(done)
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	return root
+}
+
+// A cobra verb refuses the same way, and a verb with its own flag-error
+// function keeps it.
+func TestCobraVerb(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	ran := false
+	root := cobraTree(&ran)
+	argv := []string{"done", "abc123", "--workarround", "use x"}
+	Cobra(root, argv)
+	root.SetArgs(argv)
+	err := root.Execute()
+	if err == nil || ran {
+		t.Fatalf("a mistyped flag ran the verb (err %v)", err)
+	}
+	for _, want := range []string{
+		"unknown flag: --workarround",
+		"bashy todo: nearest flag is --workaround; run: bashy todo done abc123 --workaround 'use x'",
+		"bashy todo: nothing ran. The wish for --workarround is recorded in ",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q:\n%v", want, err)
+		}
+	}
+	own := errors.New("my own words")
+	root = cobraTree(&ran)
+	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return own })
+	Cobra(root, []string{"done", "--nope"})
+	root.SetArgs([]string{"done", "--nope"})
+	if err := root.Execute(); !errors.Is(err, own) {
+		t.Fatalf("a verb's own flag error was replaced: %v", err)
 	}
 }

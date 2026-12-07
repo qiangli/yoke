@@ -2,8 +2,8 @@
 
 An agent writes a command from what it knows, and sometimes writes a flag
 the tool does not have. The tool does not guess and does not run: a
-mistyped `--dry-run` or `--profile` must never do something else. It exits
-2, and makes the refusal cost one round trip.
+mistyped `--dry-run` or `--profile` must never do something else. It stays
+a usage error, and the refusal is made to cost one round trip.
 
 Scope: yoke tools and bashy's own verbs. The classic shell and the POSIX
 commands are outside it; their messages and semantics do not change.
@@ -16,7 +16,7 @@ flag and prints the corrected command, ready to run:
 ```
 browser: unknown flag: --porfile
 browser: nearest flag is --profile; run: browser --mode live --profile 2 tabs
-browser: nothing ran (exit 2). The wish for --porfile is recorded in ~/.bashy/wishes/flags.jsonl
+browser: nothing ran. The wish for --porfile is recorded in ~/.bashy/wishes/flags.jsonl
 ```
 
 The nearest flag is, in order: the same name in another style or spelling
@@ -58,5 +58,7 @@ jq -s 'group_by(.tool+" "+.flag) | map({tool:.[0].tool, flag:.[0].flag, n:length
 
 Call `flagwish.Parse` (or `ParseSub` for a sub-verb) in place of
 `tool.Parse` in a bashy-native tool, and `flagwish.ParseUpstream` in a
-stand-in for a real program. A cobra verb gets the same error through
-`flagwish.Explain` in its flag-error function.
+stand-in for a real program. A cobra verb gets the same error from
+`flagwish.Cobra(root, argv)` called before `Execute`; bashy calls it for
+every verb it mounts and every adapter it runs, so a verb needs nothing of
+its own. A cobra verb keeps the exit status it had.

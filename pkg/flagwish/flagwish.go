@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
@@ -308,11 +309,11 @@ func Explain(command []string, fs *pflag.FlagSet, argv []string, msg string) (li
 	n := Record(name, flag, nearest, argv)
 	switch {
 	case n > 1:
-		lines = append(lines, fmt.Sprintf("%s: nothing ran (exit 2). %s was asked of this command %d times on this host; the count is in %s", name, flag, n, File()))
+		lines = append(lines, fmt.Sprintf("%s: nothing ran. %s was asked of this command %d times on this host; the count is in %s", name, flag, n, File()))
 	case n == 1:
-		lines = append(lines, fmt.Sprintf("%s: nothing ran (exit 2). The wish for %s is recorded in %s", name, flag, File()))
+		lines = append(lines, fmt.Sprintf("%s: nothing ran. The wish for %s is recorded in %s", name, flag, File()))
 	default:
-		lines = append(lines, fmt.Sprintf("%s: nothing ran (exit 2)", name))
+		lines = append(lines, fmt.Sprintf("%s: nothing ran", name))
 	}
 	return lines, true
 }
@@ -386,4 +387,28 @@ func parse(rc *tool.RunContext, t *tool.Tool, sub []string, fs *pflag.FlagSet, a
 		fmt.Fprintln(errOut, l)
 	}
 	return operands, code
+}
+
+// Cobra gives a bashy verb built on cobra the same unknown-flag error:
+// call it on the verb's root with the arguments it is about to run, before
+// Execute. The usage error stays; its text gains Explain's lines. A verb
+// that already reports its own flag errors keeps its function: that
+// function owns the message.
+func Cobra(root *cobra.Command, argv []string) {
+	own := root.FlagErrorFunc()
+	command := strings.Fields(root.CommandPath())
+	if len(command) == 0 || command[0] != "bashy" {
+		command = append([]string{"bashy"}, command...)
+	}
+	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		res := own(c, err)
+		if res != err || err == nil {
+			return res
+		}
+		lines, ok := Explain(command, c.Flags(), argv, err.Error())
+		if !ok {
+			return res
+		}
+		return fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
+	})
 }
