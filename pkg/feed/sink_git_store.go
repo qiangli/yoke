@@ -153,7 +153,9 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 		}
 		// A nil blob lets the caller refuse oversized or non-regular files.
 		if err := visit(path, data); err != nil {
-			failures = append(failures, err)
+			if err != ErrStoreFilePending {
+				failures = append(failures, err)
+			}
 			continue
 		}
 		seen[path] = oid

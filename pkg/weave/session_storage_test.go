@@ -764,3 +764,79 @@ func TestHalfPairedHostCannotUseOwnerStoreFromEnvironmentAccount(t *testing.T) {
 		t.Errorf("owner store on half-paired host = %v", err)
 	}
 }
+
+func TestChatReadReportsPendingStorePost(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	store := storageFixture(t)
+	profile := social.Profile{ID: "p-owner", Visibility: social.VisibilityPrivate, Cards: map[string]social.Card{
+		social.OutpostStorageCircle: {Links: []string{store + "#bashy-circle-storage=owner"}},
+	}}
+	configureCircleIntake(t, store, profile, nil)
+
+	const heldRoom = "unknown-room-fixture"
+	const heldBody = "held fixture message"
+	const readableBody = "readable fixture message"
+	put := func(room, id, envelope string) {
+		t.Helper()
+		if err := feed.PutGitStoreFile(t.Context(), store, "rooms/"+room+"/msg/"+id+".json", []byte(envelope)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(heldRoom, "held-post", fmt.Sprintf(`{"id":"held-post","room_id":%q,"from":"alice@host-a","body":%q}`, heldRoom, heldBody))
+
+	roster := []string{"alice@host-a", "bob@host-b"}
+	room := fmt.Sprintf("outpost-chat-%x", sha256.Sum256([]byte(strings.Join(roster, "\x00"))))
+	event, err := json.Marshal(meet.SharedEvent{ID: "readable-post", RoomID: room, From: roster[0], Roster: roster, Body: readableBody})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(room, "readable-post", string(event))
+
+	read := func() (string, string, error) {
+		cmd := NewOutpostChatCmd()
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"read"})
+		err := cmd.Execute()
+		return stdout.String(), stderr.String(), err
+	}
+	for range 2 {
+		out, diagnostics, err := read()
+		if err != nil || strings.Count(out, readableBody) != 1 || strings.Contains(out, heldBody) ||
+			strings.Count(diagnostics, "[minimal-envelope-held]") != 1 ||
+			!strings.Contains(diagnostics, "the room is not known here") ||
+			!strings.Contains(diagnostics, "bashy meet show "+heldRoom) {
+			t.Fatalf("chat read = stdout %q, stderr %q, error %v", out, diagnostics, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("BASHY_MEET_DIR"), heldRoom)); !os.IsNotExist(err) {
+		t.Fatalf("held room should have no local mirror, stat returned %v", err)
+	}
+
+	// Inbox's delivery adapter still supplies the warning its renderer consumes.
+	report, err := DeliverRemoteMail(t.Context(), t.TempDir(), "bob")
+	if len(report.Held) != 1 || err == nil || strings.Count(err.Error(), "[minimal-envelope-held]") != 1 {
+		t.Fatalf("inbox delivery = %+v, %v", report, err)
+	}
+
+	put(room, "invalid-post", "{")
+	_, diagnostics, err := read()
+	if err == nil || !strings.Contains(err.Error(), "invalid post") ||
+		!strings.Contains(err.Error(), "bashy profile storage verify owner --file") ||
+		strings.Contains(err.Error(), "[minimal-envelope-held]") ||
+		strings.Count(diagnostics, "[minimal-envelope-held]") != 1 {
+		t.Fatalf("chat read with invalid storage = stderr %q, error %v", diagnostics, err)
+	}
+
+	if err := os.Rename(store, store+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = read()
+	if err == nil || !strings.Contains(err.Error(), "git-store-pull") ||
+		!strings.Contains(err.Error(), "bashy profile storage verify owner") {
+		t.Fatalf("chat read with unreachable storage = %v", err)
+	}
+}

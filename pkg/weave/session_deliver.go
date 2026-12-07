@@ -122,6 +122,17 @@ func readerSeat(reader, me string) string {
 // relay for reader in repoRoot. An unpaired host or a checkout with no origin
 // skips the session relay and still pulls any configured stores.
 func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
+	rep, err := deliverRemoteMail(ctx, repoRoot, reader)
+	// Inbox renders delivery errors as warnings and does not consume Held.
+	for _, held := range rep.Held {
+		if strings.HasPrefix(held, "meet-storage-intake: [minimal-envelope-held]") {
+			err = errors.Join(err, errors.New(held))
+		}
+	}
+	return rep, err
+}
+
+func deliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
 	intake, storeErr := meet.DeliverSharedStorage(ctx)
 	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
 	rep.Delivered += intake.Delivered

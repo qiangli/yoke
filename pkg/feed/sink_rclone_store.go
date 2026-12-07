@@ -18,6 +18,9 @@ import (
 
 var runRoomRclone = runRclone
 
+// ErrStoreFilePending leaves a visited file eligible for retry without failing intake.
+var ErrStoreFilePending = errors.New("store file pending")
+
 // PutStoreFile publishes a file to a Git or rclone room store.
 func PutStoreFile(ctx context.Context, address, file string, data []byte) error {
 	if !strings.HasPrefix(address, rclonestore.Prefix) {
@@ -150,7 +153,9 @@ func visitNewRcloneStoreFiles(ctx context.Context, s *rcloneSink, remote, prefix
 		}
 		// As in Git intake, nil lets the visitor refuse an oversized object.
 		if err := visit(file, data); err != nil {
-			failures = append(failures, err)
+			if err != ErrStoreFilePending {
+				failures = append(failures, err)
+			}
 			continue
 		}
 		seen[file], changed = version, true
