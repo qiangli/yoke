@@ -3,6 +3,7 @@ package social_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -232,5 +233,65 @@ func TestProfileAgentRoleAddresses(t *testing.T) {
 		if err := social.ValidateCard(social.Card{Agents: []social.AgentEntry{{Name: name}}}); err == nil {
 			t.Errorf("accepted invalid agent role %q", name)
 		}
+	}
+}
+
+func TestCardSetRequiresResultingName(t *testing.T) {
+	const base = "https://profile.example.invalid"
+	prev := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = prev })
+	for _, aud := range []string{"public", "team"} {
+		t.Run(aud, func(t *testing.T) {
+			flags := []string{"--public"}
+			if aud != "public" {
+				flags = []string{"--circle", aud}
+			}
+			var calls []string
+			stored := social.Profile{ID: "fixture", Visibility: "members", Cards: map[string]social.Card{}}
+			http.DefaultTransport = storageTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() != base+"/api/v1/profile" {
+					t.Fatalf("unexpected request: %s", req.URL)
+				}
+				calls = append(calls, req.Method)
+				switch req.Method {
+				case http.MethodGet:
+				case http.MethodPut:
+					if err := json.NewDecoder(req.Body).Decode(&stored); err != nil {
+						t.Fatal(err)
+					}
+				default:
+					t.Fatalf("unexpected method: %s", req.Method)
+				}
+				body, err := json.Marshal(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			})
+			set := func(fields ...string) error {
+				calls = nil
+				args := append([]string{"card", "set"}, flags...)
+				_, err := runProfile(t, base, "fixture-token", append(args, fields...)...)
+				return err
+			}
+			fix := "bashy profile card set " + strings.Join(flags, " ") + " name=NAME"
+			for _, tc := range []struct {
+				fields  []string
+				methods string
+			}{
+				{[]string{"name=First", "display_name=  "}, ""},
+				{[]string{"email=contact@example.invalid"}, "GET"},
+			} {
+				err := set(tc.fields...)
+				if err == nil || !strings.Contains(err.Error(), "card has no name") || !strings.Contains(err.Error(), fix) || strings.Join(calls, " ") != tc.methods {
+					t.Fatalf("fields %v: calls %v, error %v", tc.fields, calls, err)
+				}
+			}
+			for _, fields := range [][]string{{"display_name=", "name=Contact"}, {"phone=555-0100"}} {
+				if err := set(fields...); err != nil || strings.Join(calls, " ") != "GET PUT" || stored.Cards[aud].DisplayName != "Contact" {
+					t.Fatalf("fields %v: calls %v, stored %+v, error %v", fields, calls, stored, err)
+				}
+			}
+		})
 	}
 }

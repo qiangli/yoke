@@ -146,11 +146,20 @@ func printList(cmd *cobra.Command, cached book.Book, asJSON bool) error {
 	if asJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(cached.Views())
 	}
+	nameless := 0
 	for _, view := range cached.Views() {
 		name := strings.Join(strings.Fields(view.Card.DisplayName), " ")
+		if name == "" {
+			name = book.NamelessContact
+			nameless++
+		}
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", view.ID, name); err != nil {
 			return err
 		}
+	}
+	if nameless > 0 {
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "Nameless cards: %d\n", nameless)
+		return err
 	}
 	return nil
 }

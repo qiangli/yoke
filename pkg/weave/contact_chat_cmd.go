@@ -24,6 +24,10 @@ func NewOutpostChatCmd() *cobra.Command {
 		localSend := sub.RunE
 		sub.RunE = func(cmd *cobra.Command, args []string) error {
 			rec, account, err := chatRecipient(cmd.Context(), args[0])
+			var refusal *bus.RecipientError
+			if errors.As(err, &refusal) && refusal.Reason == bus.ReasonNamelessContact {
+				return err
+			}
 			if err == nil && rec.Contact != nil {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 				defer cancel()

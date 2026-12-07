@@ -130,7 +130,7 @@ func TestCardSetCannotInstallCircleStorageLink(t *testing.T) {
 	token := hub.AddOwner("owner@example.invalid")
 	const address = "https://github.com/fixture/owner-chat.git"
 	for _, circle := range []string{"owner", "team"} {
-		out, err := runProfile(t, hub.URL(), token, "card", "set", "--circle", circle, "links="+address+"#bashy-circle-storage="+circle)
+		out, err := runProfile(t, hub.URL(), token, "card", "set", "--circle", circle, "name=Contact", "links="+address+"#bashy-circle-storage="+circle)
 		if err == nil || !strings.Contains(err.Error(), "bashy fix-hub-storage") {
 			t.Errorf("card set %s = %q, %v", circle, out, err)
 		}

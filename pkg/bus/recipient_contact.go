@@ -11,10 +11,15 @@ import (
 const (
 	TargetContact = "contact"
 
+	ReasonNamelessContact = "recipient-card-has-no-name"
 	ReasonNotInCircle     = "recipient-not-in-circle"
 	ReasonMembershipEnded = "recipient-membership-ended"
 	ReasonContactRoute    = "recipient-contact-route"
 )
+
+func namelessContactError(id string) *RecipientError {
+	return &RecipientError{Reason: ReasonNamelessContact, Target: id, msg: fmt.Sprintf("failed: [%s] %q: %s", ReasonNamelessContact, id, book.NamelessContact)}
+}
 
 func resolveContact(name string) (Recipient, error) {
 	cached, err := book.Load("", "")
@@ -28,6 +33,9 @@ func resolveContact(name string) (Recipient, error) {
 		return Recipient{}, nil
 	case 1:
 		c := matches[0]
+		if view, ok := cached.Cards[c.ID]; ok && strings.TrimSpace(view.Card.DisplayName) == "" {
+			return Recipient{}, namelessContactError(c.ID)
+		}
 		if c.Ended {
 			return Recipient{}, recipientFailure(ReasonMembershipEnded, name, "contact membership ended",
 				"bashy member invite -- "+shellQuoteRef(c.Email))
@@ -41,11 +49,7 @@ func resolveContact(name string) (Recipient, error) {
 			}
 			return Recipient{}, recipientFailure(ReasonNotInCircle, name, "contact is not in the circle", next)
 		}
-		label := c.Name
-		if label == "" {
-			label = c.ID
-		}
-		return Recipient{Addr: c.ID, Kind: TargetContact, Label: label, Contact: &c}, nil
+		return Recipient{Addr: c.ID, Kind: TargetContact, Label: c.Name, Contact: &c}, nil
 	default:
 		ids := make([]string, 0, len(matches))
 		for _, c := range matches {

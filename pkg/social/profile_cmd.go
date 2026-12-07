@@ -9,9 +9,24 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qiangli/bash/syntax"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/spf13/cobra"
 )
+
+var errCardHasNoName = errors.New("card has no name")
+
+func missingCardName(audience string) error {
+	flag := "--public"
+	if audience != PublicAudience {
+		circle, err := syntax.Quote(audience, syntax.LangBash)
+		if err != nil {
+			circle = "C"
+		}
+		flag = "--circle " + circle
+	}
+	return fmt.Errorf("profile: %w; run bashy profile card set %s name=NAME", errCardHasNoName, flag)
+}
 
 // ResolveConn resolves the account connection shared with contacts and sphere chat.
 func ResolveConn(master, token string) (string, string) {
@@ -141,7 +156,7 @@ func NewProfileCmd() *cobra.Command {
 		}
 		updated, err := c.updateSelf(cmd.Context(), edit)
 		if err != nil {
-			if c.namedOwner {
+			if c.namedOwner && !errors.Is(err, errCardHasNoName) {
 				return ownerProfileError("write profile", err)
 			}
 			return err
@@ -236,8 +251,31 @@ func NewProfileCmd() *cobra.Command {
 	audienceFlags(show, &showCircle, &showPublic)
 	root.AddCommand(show)
 
+	setFields := func(cmd *cobra.Command, aud string, pairs []string) error {
+		// An explicit clear is invalid regardless of the currently saved name.
+		for _, pair := range slices.Backward(pairs) {
+			k, v, ok := strings.Cut(pair, "=")
+			key := strings.ToLower(strings.TrimSpace(k))
+			if ok && (key == "name" || key == "display_name") {
+				if strings.TrimSpace(v) == "" {
+					return missingCardName(aud)
+				}
+				break
+			}
+		}
+		return editCard(cmd, aud, func(card *Card) error {
+			if err := ApplyFields(card, pairs); err != nil {
+				return err
+			}
+			if strings.TrimSpace(card.DisplayName) == "" {
+				return missingCardName(aud)
+			}
+			return nil
+		})
+	}
+
 	set := &cobra.Command{Use: "set FIELD=VALUE...", Short: "set fields on your public card", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return editCard(cmd, PublicAudience, func(card *Card) error { return ApplyFields(card, args) })
+		return setFields(cmd, PublicAudience, args)
 	}}
 	addOwnerWriteFlag(set)
 	root.AddCommand(set)
@@ -293,7 +331,7 @@ func NewProfileCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return editCard(cmd, aud, func(card *Card) error { return ApplyFields(card, args) })
+		return setFields(cmd, aud, args)
 	}}
 	audienceFlags(cardSet, &setCircle, &setPublic)
 	addOwnerWriteFlag(cardSet)

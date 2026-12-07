@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// The selected card wire view does not disclose which audience supplied it.
+const NamelessContact = "this contact's card has no name, so it cannot be addressed; the card's owner must run bashy profile card set --circle C name=NAME or bashy profile card set --public name=NAME"
+
 var profileIDPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // ValidProfileID reports whether id is a contact profile slug.

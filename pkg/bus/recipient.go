@@ -300,6 +300,12 @@ func recipientForUUID(typed, id string) (Recipient, error) {
 	inst, err := InstanceStoreFn().Get(id)
 	if err != nil {
 		if errors.Is(err, fleet.ErrInstanceUnknown) {
+			if strings.EqualFold(typed, id) {
+				cached, loadErr := book.Load("", "")
+				if view, ok := cached.Cards[typed]; loadErr == nil && ok && strings.TrimSpace(view.Card.DisplayName) == "" {
+					return Recipient{}, namelessContactError(typed)
+				}
+			}
 			return Recipient{}, &RecipientError{Reason: ReasonUnknownID, Target: typed, msg: fmt.Sprintf(
 				"failed: %q names no instance record on this host — a UUID is identity, not a route, so it was not tried as a name or sent to the relay; nothing was posted\n"+
 					"  list live instances: bashy instance list", typed)}

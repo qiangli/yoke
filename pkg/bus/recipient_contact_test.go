@@ -63,12 +63,14 @@ func TestResolveRecipientContactBook(t *testing.T) {
 				Emails:      []string{"published@example.invalid"},
 				Agents:      []social.AgentEntry{{Name: "@steward"}},
 			}},
+			"nameless":        {ID: "nameless", Card: social.Card{}},
 			"overlap-profile": {ID: "overlap-profile", Card: social.Card{DisplayName: "overlap"}},
 			"twin-first":      {ID: "twin-first", Card: social.Card{DisplayName: "Twin"}},
 			"twin-second":     {ID: "twin-second", Card: social.Card{DisplayName: "Twin"}},
 			"public":          {ID: "public", Card: social.Card{DisplayName: "Public Card", Emails: []string{public}}},
 		}
 		b.Members = map[string]string{
+			"nameless":        "nameless@example.invalid",
 			"contact":         email,
 			"overlap-profile": "overlap@example.invalid",
 			"twin-first":      "first@example.invalid",
@@ -83,6 +85,7 @@ func TestResolveRecipientContactBook(t *testing.T) {
 	}{
 		{name: "local fleet agent", typed: "@local-agent", kind: TargetAgent, addr: "local-agent"},
 		{name: "contact by display name", typed: "@Contact Name", kind: TargetContact, addr: "contact", seat: "steward"},
+		{name: "nameless contact by email", typed: "nameless@example.invalid", reason: ReasonNamelessContact},
 		{name: "contact by profile id", typed: "contact", kind: TargetContact, addr: "contact", seat: "steward"},
 		{name: "contact by account email", typed: strings.ToUpper(email), kind: TargetContact, addr: "contact", seat: "steward"},
 		{name: "contact by card email", typed: "published@example.invalid", kind: TargetContact, addr: "contact", seat: "steward"},

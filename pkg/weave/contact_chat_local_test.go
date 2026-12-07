@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/contacts"
+	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // TestChatReadLocalSeatShowsLocalMailThread proves chat read of a local seat
@@ -100,5 +103,49 @@ func TestChatReadLocalSeatShowsLocalMailThread(t *testing.T) {
 	}
 	if strings.Count(out3, "hello local seat") != 1 {
 		t.Fatalf("re-read duplicated a message: %q", out3)
+	}
+}
+
+func TestChatSendAndListNamelessContact(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("BASHY_CLOUDBOX_URL", "https://contacts.example.invalid")
+	t.Setenv("BASHY_FLEET_TOKEN", "fixture")
+	cache, _, _, err := book.Connection("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "00000000-0000-4000-8000-000000000001"
+	_, err = cache.Update(func(b *book.Book) error {
+		b.Cards[id] = social.View{ID: id, Card: social.Card{DisplayName: "  "}}
+		b.Cards["named"] = social.View{ID: "named", Card: social.Card{DisplayName: "Contact"}}
+		b.Members = map[string]string{id: "contact@example.invalid"}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := contacts.NewContactsCmd()
+	var out bytes.Buffer
+	list.SetOut(&out)
+	list.SetArgs([]string{"list"})
+	if err := list.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	const diagnostic = "this contact's card has no name, so it cannot be addressed; the card's owner must run bashy profile card set --circle C name=NAME or bashy profile card set --public name=NAME"
+	for _, line := range []string{id + "\t" + diagnostic + "\n", "named\tContact\n", "Nameless cards: 1\n"} {
+		if !strings.Contains(out.String(), line) {
+			t.Fatalf("missing %q in %q", line, out.String())
+		}
+	}
+	prev := bus.InstanceStoreFn
+	bus.InstanceStoreFn = func() *fleet.InstanceStore { return fleet.NewInstanceStore(filepath.Join(home, "instances")) }
+	t.Cleanup(func() { bus.InstanceStoreFn = prev })
+	cmd := NewOutpostChatCmd()
+	cmd.SetArgs([]string{"send", id, "hello"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("chat send: %v", err)
 	}
 }
