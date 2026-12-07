@@ -491,6 +491,10 @@ func PostMessageSeq(p Post) (int64, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return 0, err
 	}
+	// A known secret value never reaches the board's file: every agent on
+	// the host can read it. Mask first, report after the write.
+	var leaked []string
+	p.Body, leaked = maskKnownSecrets(p.Body)
 	p.SchemaVersion = BoardSchema
 	if p.At == "" {
 		p.At = time.Now().UTC().Format(time.RFC3339)
@@ -525,6 +529,9 @@ func PostMessageSeq(p Post) (int64, error) {
 		return 0, writeErr
 	}
 
+	if len(leaked) > 0 && LeakReporter != nil {
+		LeakReporter(LeakReport{Surface: "board", From: p.From, To: p.To, PostID: p.ID, Names: leaked})
+	}
 	rotateBoardOpportunistic()
 	return p.Seq, nil
 }
