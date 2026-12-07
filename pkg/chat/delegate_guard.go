@@ -165,20 +165,35 @@ func delegateAuth(ctx context.Context, agent, cwd string, l Launch) error {
 	var out boundedAuthOutput
 	cmd.Stdout, cmd.Stderr = &out, &out
 	cmd.WaitDelay = time.Second
+	probeFailure := func(reason string) error {
+		return delegateFailure("auth", fmt.Sprintf("delegate: %s subscription probe %s (no metered fallback)", l.ToolName, reason))
+	}
 	if err := cmd.Start(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return delegateFailure("auth", "delegate: cannot check "+l.ToolName+" login; log in with the vendor CLI")
+		if probeCtx.Err() == context.DeadlineExceeded {
+			return probeFailure("timed out")
+		}
+		return probeFailure("could not start")
 	}
 	err := waitForProcessTree(probeCtx, cmd, func() error { return killProcessTree(cmd) })
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if err == nil && fleet.CheckAuthOutput(tool, 0, string(out.data)) {
-		return nil
+	if err != nil {
+		if probeCtx.Err() == context.DeadlineExceeded {
+			return probeFailure("timed out")
+		}
+		if code := cmd.ProcessState.ExitCode(); code != 0 {
+			return probeFailure(fmt.Sprintf("failed (exit code %d)", code))
+		}
+		return probeFailure("failed while waiting for output")
 	}
-	return delegateFailure("auth", "delegate: "+l.ToolName+" is not logged in with a subscription; log in with the vendor CLI (no metered fallback)")
+	if !fleet.CheckAuthOutput(tool, 0, string(out.data)) {
+		return probeFailure("returned exit code 0 with no matching row")
+	}
+	return nil
 }
 
 // delegateWorkerEnv projects the subscription-worker environment onto a

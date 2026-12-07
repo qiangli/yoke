@@ -499,3 +499,37 @@ func TestDelegateDepthGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestDelegateAgyProbeOutcome(t *testing.T) {
+	pinCatalog(t)
+	bin := filepath.Join(t.TempDir(), "agy")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakeagy").CombinedOutput(); err != nil {
+		t.Fatalf("build fake agy: %v: %s", err, out)
+	}
+	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
+	t.Setenv("CLOUDBOX_TOKEN", "fixture")
+	l := Launch{ToolName: "agy"}
+	ctx := withLaunch(context.WithValue(context.Background(), delegateKey{}, &delegateGuard{}), l)
+	for _, tc := range []struct{ mode, want string }{
+		{"exit", "exit code 91"}, {"empty", "exit code 0 with no matching row"},
+		{"timeout", "timed out"}, {"rows", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Setenv("FAKE_AGY_MODE", tc.mode)
+			err := delegateAuth(ctx, bin, t.TempDir(), l)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var failure *DelegateError
+			if !errors.As(err, &failure) || failure.Kind != "auth" || !strings.Contains(failure.Message, tc.want) || strings.Contains(failure.Message, "private diagnostic") {
+				t.Fatalf("unexpected probe result: %v", err)
+			}
+		})
+	}
+}
