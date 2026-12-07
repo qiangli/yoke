@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+
 	_ "github.com/qiangli/yoke/pkg/dbfts"
 	_ "github.com/qiangli/yoke/pkg/dbgraph"
 	"github.com/qiangli/yoke/pkg/dblifecycle"
 	"github.com/qiangli/yoke/pkg/dbsql"
 	"github.com/qiangli/yoke/pkg/dbstore"
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/ref"
@@ -269,7 +271,7 @@ func run(rc *tool.RunContext, args []string) int {
 	backup, source, ready, idleTTL, requestID := f.backup, f.source, f.ready, f.idleTTL, f.requestID
 	attachment, detach, epoch, jsonFlag, yes := f.attachment, f.detach, f.epoch, f.jsonFlag, f.yes
 	replace, dryRun, explain, wait, timeout := f.replace, f.dryRun, f.explain, f.wait, f.timeout
-	operands, code := tool.Parse(rc, command, fs, args[1:])
+	operands, code := flagwish.ParseSub(rc, command, args[:1], fs, args[1:])
 	if code >= 0 {
 		return code
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/schedule"
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var cmd = &tool.Tool{
@@ -19,7 +20,7 @@ func init() { cmd.Run = run; tool.Register(cmd) }
 
 func run(rc *tool.RunContext, args []string) int {
 	fs := tool.NewFlags(cmd.Name)
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

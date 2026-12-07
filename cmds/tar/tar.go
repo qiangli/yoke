@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens"
 )
 
@@ -65,7 +67,7 @@ func run(rc *tool.RunContext, args []string) int {
 	toStdout := fs.BoolP("to-stdout", "O", false, "extract regular-file contents to standard output instead of the filesystem")
 	asJSON := fs.Bool("json", false, "format output as JSON")
 
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

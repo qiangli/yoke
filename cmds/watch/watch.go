@@ -24,6 +24,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var cmd = &tool.Tool{
@@ -73,7 +75,7 @@ func run(rc *tool.RunContext, args []string) int {
 	// the exit codes. See agentic.go.
 	agentic := &agenticOptions{}
 	registerAgenticFlags(fs, agentic)
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

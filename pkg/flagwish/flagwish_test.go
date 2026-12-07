@@ -1,0 +1,155 @@
+package flagwish
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/coreutils/tool"
+	"github.com/spf13/pflag"
+)
+
+func demoTool() *tool.Tool {
+	t := &tool.Tool{Name: "demo", Synopsis: "a demo", Usage: "Usage: demo [flags]"}
+	t.Run = func(rc *tool.RunContext, args []string) int {
+		fs := pflag.NewFlagSet("demo", pflag.ContinueOnError)
+		fs.Int("profile", 1, "which profile")
+		fs.Bool("dry-run", false, "preview")
+		fs.String("browser", "", "which browser")
+		ops, code := Parse(rc, t, fs, args)
+		if code >= 0 {
+			return code
+		}
+		p, _ := fs.GetInt("profile")
+		_, _ = rc.Out.Write([]byte("ran profile=" + string(rune('0'+p)) + " " + strings.Join(ops, ",") + "\n"))
+		return 0
+	}
+	return t
+}
+
+func run(t *testing.T, args ...string) (out, errOut string, code int) {
+	t.Helper()
+	var o, e bytes.Buffer
+	rc := &tool.RunContext{Stdio: tool.Stdio{In: strings.NewReader(""), Out: &o, Err: &e}}
+	code = demoTool().Run(rc, args)
+	return o.String(), e.String(), code
+}
+
+// A mistyped flag never runs the command: exit 2, the nearest flag, the
+// corrected command in full, and the wish on record. (A unique
+// abbreviation such as --profil is not a mistake: tool.Parse accepts it.)
+func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	out, errOut, code := run(t, "--porfile", "2", "tabs", "my page")
+	if code != 2 || out != "" {
+		t.Fatalf("exit %d, stdout %q: a mistyped flag must run nothing", code, out)
+	}
+	for _, want := range []string{
+		"demo: unknown flag: --porfile",
+		"nearest flag is --profile; run: demo --profile 2 tabs 'my page'",
+		"nothing ran (exit 2). The wish for --porfile is recorded in ",
+	} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("error lacks %q:\n%s", want, errOut)
+		}
+	}
+	if strings.Contains(errOut, "GNU") {
+		t.Errorf("a yoke tool's error talks about GNU flags:\n%s", errOut)
+	}
+	// The value form keeps its value.
+	_, errOut, _ = run(t, "--dryrun=true", "x")
+	if !strings.Contains(errOut, "run: demo --dry-run=true x") {
+		t.Errorf("--flag=value was not corrected in place:\n%s", errOut)
+	}
+}
+
+// A flag with no near neighbour names --help, and repeats are counted.
+func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	_, errOut, code := run(t, "--note", "s3cret-text", "--browser=edge", "operand-secret")
+	if code != 2 || !strings.Contains(errOut, "no flag of this command is close to --note; list them with: demo --help") {
+		t.Fatalf("exit %d:\n%s", code, errOut)
+	}
+	_, errOut, _ = run(t, "--note", "again")
+	if !strings.Contains(errOut, "--note was asked of this command 2 times on this host") {
+		t.Errorf("second sighting not counted:\n%s", errOut)
+	}
+	b, err := os.ReadFile(File())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); strings.Contains(s, "s3cret") || strings.Contains(s, "operand-secret") || strings.Contains(s, "edge") || strings.Contains(s, "again") {
+		t.Fatalf("the wish log holds a value or operand:\n%s", s)
+	}
+	c := Counts()
+	if len(c) != 1 || c[0].Tool != "demo" || c[0].Flag != "--note" || c[0].Count != 2 {
+		t.Fatalf("counts = %+v", c)
+	}
+}
+
+// Everything that is not an unknown flag is tool.Parse unchanged.
+func TestOtherOutcomesAreUnchanged(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	if out, errOut, code := run(t, "--profile", "2", "a"); code != 0 || out != "ran profile=2 a\n" || errOut != "" {
+		t.Fatalf("a valid call: exit %d out %q err %q", code, out, errOut)
+	}
+	_, errOut, code := run(t, "--profile")
+	if code != 2 || !strings.Contains(errOut, "flag needs an argument") || strings.Contains(errOut, "nearest flag") {
+		t.Fatalf("a missing value is not a spelling problem: exit %d\n%s", code, errOut)
+	}
+	if out, _, code := run(t, "--help"); code != 0 || !strings.Contains(out, "Usage: demo") {
+		t.Fatalf("--help: exit %d %q", code, out)
+	}
+	if _, err := os.Stat(File()); err == nil {
+		t.Fatal("a wish was recorded with no unknown flag")
+	}
+	if _, errOut, code := run(t, "-z"); code != 2 || !strings.Contains(errOut, "no flag of this command is close to -z") {
+		t.Fatalf("unknown shorthand: exit %d\n%s", code, errOut)
+	}
+}
+
+// One flag written in another style or spelling is named exactly.
+func TestStyleAndSpellingVariants(t *testing.T) {
+	fs := pflag.NewFlagSet("x", pflag.ContinueOnError)
+	for _, n := range []string{"dry-run", "color", "normalize", "no-input", "max-bytes", "profile"} {
+		fs.Bool(n, false, "")
+	}
+	for wrote, want := range map[string]string{
+		"dryrun": "dry-run", "dry_run": "dry-run", "dryRun": "dry-run", "DRY-RUN": "dry-run",
+		"colour": "color", "normalise": "normalize", "noinput": "no-input", "max_bytes": "max-bytes",
+	} {
+		if got, ok := Nearest(fs, wrote); !ok || got != want {
+			t.Errorf("Nearest(%q) = %q, %v; want %q", wrote, got, ok, want)
+		}
+	}
+	if got, ok := Nearest(fs, "verbose"); ok {
+		t.Errorf("an unrelated flag was matched to %q", got)
+	}
+}
+
+// A stand-in for a real program keeps its message, suggests no other flag,
+// counts the wish and names the command that asks for the flag.
+func TestUpstreamFlagIsCountedAndLeadsToShaping(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	tr := &tool.Tool{Name: "tar", Usage: "Usage: tar"}
+	fs := pflag.NewFlagSet("tar", pflag.ContinueOnError)
+	fs.SetOutput(&bytes.Buffer{})
+	fs.String("exclude", "", "")
+	var o, e bytes.Buffer
+	rc := &tool.RunContext{Stdio: tool.Stdio{In: strings.NewReader(""), Out: &o, Err: &e}}
+	_, code := ParseUpstream(rc, tr, fs, []string{"--exclude-vcs", "-cf", "a.tar", "."})
+	got := e.String()
+	if code != 2 || strings.Contains(got, "nearest flag") {
+		t.Fatalf("exit %d; a real program's flag must not be 'corrected' to another:\n%s", code, got)
+	}
+	for _, want := range []string{
+		"tar: unknown flag: --exclude-vcs",
+		"--exclude-vcs is recorded as a missing flag (asked 1 time(s) on this host)",
+		"have it added: bashy shape wish bashy 'tar: accept --exclude-vcs as the real tar does'",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error lacks %q:\n%s", want, got)
+		}
+	}
+}

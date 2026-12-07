@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens"
 )
 
@@ -24,7 +26,7 @@ func runScriptWorker(rc *tool.RunContext, args []string) int {
 	digest := fs.String("digest", "", "expected sha256 content identity")
 	caps := fs.String("caps", "", "explicit comma-separated allowed capabilities")
 	effects := fs.String("effects", "", "explicit comma-separated allowed effects")
-	operands, code := tool.Parse(rc, scriptCmd, fs, args)
+	operands, code := flagwish.Parse(rc, scriptCmd, fs, args)
 	if code >= 0 {
 		return code
 	}

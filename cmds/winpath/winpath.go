@@ -23,6 +23,7 @@ import (
 
 	"github.com/qiangli/bash/pathconv"
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var wslpathCmd = &tool.Tool{
@@ -60,7 +61,7 @@ func runWslpath(rc *tool.RunContext, args []string) int {
 	win := fs.BoolP("windows", "w", false, "translate from a WSL path to a Windows path")
 	mixed := fs.BoolP("mixed", "m", false, `like -w, but with '/' instead of '\'`)
 	abs := fs.BoolP("absolute", "a", false, "force result to absolute path format (not supported)")
-	operands, code := tool.Parse(rc, wslpathCmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, wslpathCmd, fs, args)
 	if code >= 0 {
 		return code
 	}
@@ -90,7 +91,7 @@ func runCygpath(rc *tool.RunContext, args []string) int {
 	abs := fs.BoolP("absolute", "a", false, "output absolute path (not supported)")
 	typ := fs.StringP("type", "t", "", "print TYPE form (not supported)")
 	file := fs.StringP("file", "f", "", "read paths from FILE (not supported)")
-	operands, code := tool.Parse(rc, cygpathCmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cygpathCmd, fs, args)
 	if code >= 0 {
 		return code
 	}

@@ -19,6 +19,8 @@ import (
 	"github.com/atotto/clipboard"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var cmd = &tool.Tool{
@@ -32,7 +34,7 @@ func init() { cmd.Run = run; tool.Register(cmd) }
 func run(rc *tool.RunContext, args []string) int {
 	fs := tool.NewFlags(cmd.Name)
 	out := fs.BoolP("out", "o", false, "paste: read the clipboard to stdout (default: copy stdin/args to the clipboard)")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.Parse(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

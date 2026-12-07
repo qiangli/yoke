@@ -11,6 +11,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/resources"
 )
 
@@ -48,7 +49,7 @@ func run(rc *tool.RunContext, args []string) int {
 
 	fs := tool.NewFlags(cmd.Name)
 	asJSON := fs.Bool("json", weavecli.IsAgent(), "emit a bashy-resources-v1 envelope")
-	operands, code := tool.Parse(rc, cmd, fs, subargs)
+	operands, code := flagwish.ParseSub(rc, cmd, args[:len(args)-len(subargs)], fs, subargs)
 	if code >= 0 {
 		return code
 	}
@@ -84,7 +85,7 @@ func run(rc *tool.RunContext, args []string) int {
 func runBudget(rc *tool.RunContext, args []string) int {
 	fs := tool.NewFlags(cmd.Name)
 	asJSON := fs.Bool("json", weavecli.IsAgent(), "emit a bashy-resources-v1 envelope")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseSub(rc, cmd, []string{"budget"}, fs, args)
 	if code >= 0 {
 		return code
 	}
@@ -118,7 +119,7 @@ func runWatch(rc *tool.RunContext, args []string) int {
 	recipient := fs.String("recipient", "", "inbox recipient for --notify")
 	stateDir := fs.String("state-dir", "", "directory for the watcher state file")
 	noRegister := fs.Bool("no-register", false, "skip auto-registering host resources")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseSub(rc, cmd, []string{"watch"}, fs, args)
 	if code >= 0 {
 		return code
 	}
@@ -154,7 +155,7 @@ func runSystem(rc *tool.RunContext, args []string) int {
 	minFree := fs.String("min-free", "", "fail if free disk space is below floor (e.g. 100G, 10%, 100G,10%)")
 	mountFilter := fs.String("mount", "", "mount point to check")
 	quiet := fs.BoolP("quiet", "q", false, "suppress output on success")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseSub(rc, cmd, []string{"system"}, fs, args)
 	if code >= 0 {
 		return code
 	}

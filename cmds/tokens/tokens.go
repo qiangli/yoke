@@ -19,6 +19,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 const tokensSchemaVersion = "bashy-tokens-v1"
@@ -54,7 +55,7 @@ func run(rc *tool.RunContext, args []string) int {
 	asJSON := fs.Bool("json", weavecli.IsAgent(), "emit a bashy-tokens-v1 envelope (default under $BASHY_AGENTIC)")
 	fast := fs.Bool("fast", false, "use the dep-free heuristic (~chars/4) instead of exact BPE")
 	enc := fs.String("encoding", "o200k_base", "tiktoken encoding for exact counts (o200k_base | cl100k_base)")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.Parse(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

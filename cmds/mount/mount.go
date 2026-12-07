@@ -27,6 +27,8 @@ import (
 	"syscall"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var mountCmd = &tool.Tool{
@@ -200,7 +202,7 @@ func runMount(rc *tool.RunContext, args []string) int {
 	for _, p := range []string{"shared", "rshared", "private", "rprivate", "slave", "rslave", "unbindable", "runbindable"} {
 		makes = append(makes, fs.Bool("make-"+p, false, "set "+p+" propagation"))
 	}
-	operands, code := tool.Parse(rc, mountCmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, mountCmd, fs, args)
 	if code >= 0 {
 		return code
 	}
@@ -251,7 +253,7 @@ func runUmount(rc *tool.RunContext, args []string) int {
 	fs := tool.NewFlags(umountCmd.Name)
 	force := fs.BoolP("force", "f", false, "force unmount (unreachable NFS)")
 	lazy := fs.BoolP("lazy", "l", false, "detach now, clean up references later")
-	operands, code := tool.Parse(rc, umountCmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, umountCmd, fs, args)
 	if code >= 0 {
 		return code
 	}

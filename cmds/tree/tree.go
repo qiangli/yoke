@@ -16,6 +16,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/ignore"
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens"
 	"github.com/qiangli/yoke/pkg/lens/provider"
 	"github.com/qiangli/yoke/pkg/lens/stream"
@@ -48,7 +49,7 @@ func run(rc *tool.RunContext, args []string) int {
 	jsonView := fs.Bool("json", false, "emit the bashy-graph-v1 stream (one LOCATOR)")
 	agentic := fs.Bool("agentic", false, "opt-in: also skip .gitignore'd and noise paths (node_modules, .git, …)")
 
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

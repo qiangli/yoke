@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var (
@@ -46,7 +48,7 @@ func run(rc *tool.RunContext, t *tool.Tool, args []string) int {
 	check := fs.Bool("check", false, "exit non-zero when clock skew exceeds --max-skew")
 	maxSkew := fs.String("max-skew", "1s", "maximum allowed absolute offset for --check")
 	jsonOut := fs.Bool("json", false, "write a machine-readable JSON envelope")
-	operands, code := tool.Parse(rc, t, fs, args)
+	operands, code := flagwish.Parse(rc, t, fs, args)
 	if code >= 0 {
 		return code
 	}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+
 	"github.com/qiangli/yoke/pkg/browser"
 	"github.com/qiangli/yoke/pkg/browser/guard"
 	"github.com/qiangli/yoke/pkg/browser/guardask"
@@ -22,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/browser/probe"
 	"github.com/qiangli/yoke/pkg/browser/solo"
 	"github.com/qiangli/yoke/pkg/browser/wire"
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var cmd = &tool.Tool{
@@ -145,7 +147,7 @@ func run(rc *tool.RunContext, args []string) int {
 	fromAsk := fs.String("from-ask", "", "type: fill the target BY REFERENCE with the operator answer this guard ask id names (no text)")
 	fromSheet := fs.String("from-sheet", "", "type: fill the target BY REFERENCE with the value the human entered on a copy sheet under this secret name (no text; same site only)")
 
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.Parse(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

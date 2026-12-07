@@ -36,7 +36,9 @@ import (
 	"syscall"
 
 	"github.com/qiangli/coreutils/tool"
+
 	"github.com/qiangli/yoke/pkg/atlas"
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/lens"
 	"github.com/qiangli/yoke/pkg/lens/provider"
@@ -108,7 +110,7 @@ func run(rc *tool.RunContext, args []string) int {
 	capFlag := fs.String("cap", "", "skill script plan: comma-separated allowed capabilities or effects")
 	seatFlag := fs.String("seat", "", "skill script plan: target worker seat name for delegation (must have help:script,no_input:true)")
 
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.Parse(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

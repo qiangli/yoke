@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/nft"
 )
 
@@ -70,7 +72,7 @@ func run(rc *tool.RunContext, args []string) int {
 	file := fs.StringP("file", "f", "", "read commands from FILE (- for standard input)")
 	jsonOut := fs.BoolP("json", "j", false, "format list output as JSON")
 	terse := fs.BoolP("terse", "t", false, "omit set elements when listing")
-	operands, code := tool.ParseRequireOrder(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstreamRequireOrder(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

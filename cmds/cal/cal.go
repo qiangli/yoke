@@ -11,6 +11,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var cmd = &tool.Tool{
@@ -39,7 +41,7 @@ func run(rc *tool.RunContext, args []string) int {
 	monday := fs.BoolP("monday", "m", false, "display Monday as the first day of the week")
 	sunday := fs.BoolP("sunday", "s", false, "display Sunday as the first day of the week")
 	noHighlight := fs.BoolP("no-highlight", "h", false, "suppress highlighting of today")
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/spf13/pflag"
 )
 
@@ -83,7 +85,7 @@ func parseOptions(rc *tool.RunContext, args []string) (options, []string, int) {
 	if err != nil {
 		return o, nil, tool.UsageError(rc, cmd, "%v", err)
 	}
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	o.fromFile = fs.Changed("from-file")
 	for i, operand := range operands {
 		operands[i] = strings.TrimPrefix(operand, "\x00")

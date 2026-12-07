@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/coreutils/tool"
 	"github.com/qiangli/yoke/cmds/fetch/agentwire"
+	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens"
 	"github.com/qiangli/yoke/pkg/webbotauth"
 )
@@ -57,7 +58,7 @@ func run(rc *tool.RunContext, args []string) int {
 	sign := fs.Bool("sign", false, "sign the request with the outpost identity (Web Bot Auth; default $"+webbotauth.EnvSign+")")
 	signatureAgent := fs.String("signature-agent", "", "https URL of this agent's key directory, sent as Signature-Agent (default $"+webbotauth.EnvAgent+")")
 
-	operands, code := tool.Parse(rc, cmd, fs, args)
+	operands, code := flagwish.Parse(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
 	}

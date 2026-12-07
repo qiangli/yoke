@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+
+	"github.com/qiangli/yoke/pkg/flagwish"
 )
 
 var (
@@ -91,7 +93,7 @@ func run(rc *tool.RunContext, t *tool.Tool, args []string, aliasDecompress, alia
 	noName := fs.BoolP("no-name", "n", false, "do not save or restore the original file name and time stamp")
 	name := fs.BoolP("name", "N", false, "save or restore the original file name and time stamp")
 
-	operands, code := tool.Parse(rc, t, fs, args)
+	operands, code := flagwish.ParseUpstream(rc, t, fs, args)
 	if code >= 0 {
 		return code
 	}
