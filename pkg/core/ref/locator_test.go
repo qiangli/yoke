@@ -37,3 +37,14 @@ func TestLocatorWindowsDrive(t *testing.T) {
 		t.Fatalf("canonical Windows path = %q", got)
 	}
 }
+
+func TestRegisterLocatorScheme(t *testing.T) {
+	if _, err := ParseLocator("s14demo:x"); err == nil {
+		t.Fatal("an undeclared scheme parsed")
+	}
+	RegisterLocatorScheme("s14demo")
+	t.Cleanup(func() { delete(locatorSchemes, "s14demo") })
+	if l, err := ParseLocator("s14demo:x"); err != nil || l.Scheme != "s14demo" || l.Target != "x" {
+		t.Fatalf("a registered scheme: %+v, %v", l, err)
+	}
+}

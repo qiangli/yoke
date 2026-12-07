@@ -7,19 +7,13 @@ import (
 	"os"
 	"sort"
 	"strings"
-	_ "unsafe"
 
 	"github.com/qiangli/yoke/pkg/ref"
 )
 
-//go:linkname refLocatorSchemes github.com/qiangli/yoke/pkg/ref.locatorSchemes
-var refLocatorSchemes map[string]bool
-
-func init() {
-	if refLocatorSchemes != nil {
-		refLocatorSchemes["env"] = true
-	}
-}
+// env: is a locator scheme everywhere a locator is parsed, not only where
+// this provider is looked up.
+func init() { ref.RegisterLocatorScheme("env") }
 
 var _ Provider = (*Env)(nil)
 

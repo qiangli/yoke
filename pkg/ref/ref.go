@@ -90,6 +90,9 @@ func NewAppResolver(commands []string, runner AppRunner) *AppResolver {
 	return ref.NewAppResolver(commands, runner)
 }
 
+// RegisterLocatorScheme declares a provider's scheme; see pkg/core/ref.
+func RegisterLocatorScheme(scheme string) { ref.RegisterLocatorScheme(scheme) }
+
 func ParseLocator(s string) (Locator, error) { return ref.ParseLocator(s) }
 
 func ParseLocatorWithSchemes(s string, extra map[string]bool) (Locator, error) {

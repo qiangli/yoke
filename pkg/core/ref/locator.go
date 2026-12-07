@@ -25,6 +25,15 @@ var locatorSchemes = map[string]bool{
 	"story": true, "claim": true, "oci": true, "k8s": true, "cloud": true, "dag": true,
 }
 
+// RegisterLocatorScheme declares a scheme served by a provider outside this
+// package (lens's env:), so every ParseLocator accepts it. Call it from an
+// init function only: the table is not guarded for later writes.
+func RegisterLocatorScheme(scheme string) {
+	if scheme != "" {
+		locatorSchemes[scheme] = true
+	}
+}
+
 // ParseLocator parses the declared v1 schemes and existing entity refs.
 // Additional recipe schemes can be passed to ParseLocatorWithSchemes.
 func ParseLocator(s string) (Locator, error) { return ParseLocatorWithSchemes(s, nil) }
