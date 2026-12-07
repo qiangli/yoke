@@ -169,7 +169,12 @@ func WorkerConfigDir(toolName string) (string, error) {
 // workerLoginFiles mirrors weave's booth login allowlist: only these files
 // are ever seeded from the operator's config into a worker dir. Values are
 // copied, never printed or logged.
-var workerLoginFiles = []string{"auth.json", ".credentials.json", "oauth_creds.json", "google_accounts.json", "antigravity-oauth-token"}
+//
+// An entry may name a file in a subdirectory. agy keeps its sign-in at
+// antigravity-cli/antigravity-oauth-token under its config source; with only
+// the bare name listed it was never found, so every delegated agy check ran
+// signed out (root cause found 2026-12-07 on a real host).
+var workerLoginFiles = []string{"auth.json", ".credentials.json", "oauth_creds.json", "google_accounts.json", "antigravity-oauth-token", "antigravity-cli/antigravity-oauth-token"}
 
 // seedWorkerDir copies the login-file allowlist from the operator's config
 // source into the worker dir, skipping absent files. Best-effort: a missing
@@ -177,11 +182,15 @@ var workerLoginFiles = []string{"auth.json", ".credentials.json", "oauth_creds.j
 // missing rather than failing the launch setup.
 func seedWorkerDir(source, dest string) {
 	for _, name := range workerLoginFiles {
-		b, err := os.ReadFile(filepath.Join(source, name))
+		b, err := os.ReadFile(filepath.Join(source, filepath.FromSlash(name)))
 		if err != nil {
 			continue
 		}
-		_ = os.WriteFile(filepath.Join(dest, name), b, 0o600)
+		target := filepath.Join(dest, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			continue
+		}
+		_ = os.WriteFile(target, b, 0o600)
 	}
 }
 
