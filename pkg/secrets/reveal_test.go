@@ -114,6 +114,9 @@ func TestShowRefusesAgentAndNonTTYBeforeVault(t *testing.T) {
 
 func TestEnvRefusesNonTTY(t *testing.T) {
 	configureSecretsTestEnv(t)
+	for _, k := range []string{"BASHY_AGENT", "WEAVE_AGENT", "BASHY_INSTANCE", "BASHY_INSTANCE_UUID"} {
+		t.Setenv(k, "")
+	}
 	t.Setenv("BASHY_PRINCIPAL", "")
 	t.Setenv("BASHY_AGENT_ID", "")
 	t.Setenv("BASHY_AGENT_BINDING", "")

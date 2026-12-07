@@ -3,6 +3,7 @@ package secrets
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -69,6 +70,19 @@ GWS_CONFIG_ROOT.`,
 				// never this process's stdin or stdout. The value is
 				// fetched before the child starts, so an unknown name
 				// launches nothing.
+				marks, err := readLevels()
+				if err != nil {
+					return err
+				}
+				d := session(child.Env, c.InOrStdin())
+				if err := marks.authorize(stdinName, d); err != nil {
+					return err
+				}
+				bs, e := readTemplate(defaultTemplatePath())
+				if e != nil && !os.IsNotExist(e) && len(marks) > 0 {
+					return fmt.Errorf("cannot read secret bindings: %w; repair the template and retry", e)
+				}
+				child.Env = cleanEnv(child.Env, marks.withheld(bs, d))
 				value, err := client.GetContext(c.Context(), stdinName)
 				if err != nil {
 					return err

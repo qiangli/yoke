@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/src/home"
 )
 
 // allowedRepos is the fetch allowlist: OSS sibling repos by short name to
@@ -42,16 +44,7 @@ func remoteFor(repo string) (string, error) {
 
 // Home returns the bashy home: $BASHY_HOME, defaulting to ~/.bashy/src's
 // parent ~/.bashy.
-func Home() string {
-	if h := strings.TrimSpace(os.Getenv("BASHY_HOME")); h != "" {
-		return h
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ".bashy"
-	}
-	return filepath.Join(home, ".bashy")
-}
+func Home() string { return home.Home() }
 
 // SrcDir returns the checkout root: $BASHY_HOME/src (default ~/.bashy/src).
 func SrcDir(home string) string {
