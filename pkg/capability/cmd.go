@@ -3,8 +3,12 @@ package capability
 import (
 	_ "embed"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/ladder"
 
 	"github.com/spf13/cobra"
 )
@@ -59,7 +63,7 @@ func newBestCmd() *cobra.Command {
 			if key != ByQuality && key != ByValue && key != ByCost {
 				return fmt.Errorf("--by must be quality | value | cost")
 			}
-			m, err := Load()
+			m, _, err := delegationView()
 			if err != nil {
 				return err
 			}
@@ -86,13 +90,39 @@ func newBestCmd() *cobra.Command {
 	return cmd
 }
 
+// delegationView overlays observed process outcomes for display. Persisting the
+// overlay would count the same append-only events again on the next read.
+func delegationView() (*Matrix, []ladder.Event, error) {
+	m, err := Load()
+	if err != nil {
+		return nil, nil, err
+	}
+	path := os.Getenv("BASHY_LADDER_STORE")
+	if path == "" {
+		path = ladder.DefaultStorePath()
+	}
+	events, err := ladder.ReadEvents(path)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, fmt.Errorf("cannot read delegation records: %w (check the ladder file and its permissions)", err)
+	}
+	runs := events[:0]
+	for _, ev := range events {
+		if ev.Kind != ladder.EventKindDelivery || (ev.DelegateWallMS == 0 && !IsDelegateIdentity(ev.Agent)) {
+			continue
+		}
+		runs = append(runs, ev)
+		m.observe(ev.Agent, CapOperability, ev.Outcome == 1, ev.DelegateWallMS, 0, ev.At.Format(time.RFC3339))
+	}
+	return m, runs, nil
+}
+
 func newShowCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "show <agent>",
 		Short: "show one agent's capability row (agent = tool:model)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			m, err := Load()
+			m, runs, err := delegationView()
 			if err != nil {
 				return err
 			}
@@ -107,6 +137,20 @@ func newShowCmd() *cobra.Command {
 				if cell, ok := row[c]; ok {
 					fmt.Fprintf(w, "  %-18s q=%.2f [%s n=%d]\n", c, cell.Quality, cell.Source, cell.Samples)
 				}
+			}
+			for _, ev := range runs {
+				if ev.Agent != args[0] {
+					continue
+				}
+				outcome := "fail"
+				if ev.Outcome == 1 {
+					outcome = "pass"
+				}
+				duration := "unknown"
+				if ev.DelegateWallMS > 0 {
+					duration = (time.Duration(ev.DelegateWallMS) * time.Millisecond).String()
+				}
+				fmt.Fprintf(w, "  delegate %s %s duration=%s\n", ev.At.Format(time.RFC3339), outcome, duration)
 			}
 			return nil
 		},

@@ -127,7 +127,12 @@ func (s *Store) Read() ([]Event, error) {
 	if s == nil {
 		return nil, errors.New("ladder: nil store")
 	}
-	f, err := os.Open(s.path)
+	return ReadEvents(s.path)
+}
+
+// ReadEvents reads an existing event file without creating or modifying it.
+func ReadEvents(path string) ([]Event, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

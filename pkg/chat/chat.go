@@ -670,10 +670,11 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	if startErr != nil {
 		return "", 127, startErr
 	}
-	if g := delegation(ctx); g != nil {
-		g.started = true
-	}
+	started := time.Now()
 	err := waitForProcessTree(ctx, cmd, func() error { return killProcessTree(cmd) })
+	if g := delegation(ctx); g != nil {
+		g.duration = max(time.Nanosecond, time.Since(started))
+	}
 	if parentGuard != nil {
 		parentGuard.Disarm()
 	}

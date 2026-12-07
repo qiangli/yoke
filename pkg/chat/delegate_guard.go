@@ -50,8 +50,7 @@ type delegateGuard struct {
 	idle        time.Duration
 	capRequired bool
 	identity    string
-	tool, model string
-	started     bool
+	duration    time.Duration
 }
 
 func delegation(ctx context.Context) *delegateGuard {
@@ -65,8 +64,12 @@ func (g *delegateGuard) check(l Launch) error {
 		model = l.Model
 	}
 	target := l.ToolName + ":" + model
+	g.identity = target
+	if model == "" {
+		// A tool choosing its own model has no observed model binding.
+		g.identity = l.ToolName
+	}
 	if g.genie {
-		g.tool, g.model = l.ToolName, model
 		g.identity = capability.DelegateIdentity(l.ToolName, model)
 	}
 	allowed := strings.TrimSpace(g.allow) == "" && !g.genie
@@ -268,13 +271,14 @@ func watchDelegateIdle(ctx context.Context, cmdOut, cmdErr io.Writer, idle time.
 }
 
 func finishDelegate(res Result, err error, g *delegateGuard) (delegateResult, error) {
-	// Only the task process marks started; authentication and admission never do.
-	if g.genie && g.started {
+	// Only a started task has a measured duration.
+	if g.duration > 0 {
 		outcome := 0.0
-		if res.ExitCode == 0 {
+		if err == nil && res.ExitCode == 0 {
 			outcome = 1
 		}
-		recordErr := capability.RecordDelegateRun(g.tool, g.model, ladder.Event{
+		recordErr := capability.RecordDelegation(ladder.Event{
+			Agent: g.identity, DelegateWallMS: max(1, g.duration.Milliseconds()),
 			Outcome: outcome, Duty: ladder.DutyCode, Points: ladder.Points(1),
 		}, os.Getenv("BASHY_LADDER_STORE"))
 		err = errors.Join(err, recordErr)

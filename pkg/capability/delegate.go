@@ -49,11 +49,18 @@ func ParseDelegateIdentity(identity string) (tool, model string, ok bool) {
 // the genie-delegate:<tool>-<model> identity, ensuring no cross-crediting into
 // genie's own ycode row or the vendor's tool:model row.
 func RecordDelegateRun(tool, model string, ev ladder.Event, storePath ...string) error {
-	agent := DelegateIdentity(tool, model)
-	if err := ladderRecordCanonicalAgent(agent); err != nil {
+	ev.Agent = DelegateIdentity(tool, model)
+	if err := ladderRecordCanonicalAgent(ev.Agent); err != nil {
 		return err
 	}
-	ev.Agent = agent
+	return RecordDelegation(ev, storePath...)
+}
+
+// RecordDelegation appends a completed delegation under its resolved scoring identity.
+func RecordDelegation(ev ladder.Event, storePath ...string) error {
+	if ev.Agent == "" {
+		return fmt.Errorf("delegate has no resolved tool identity; configure the target tool before recording")
+	}
 	// Delegated work is isolated: never fold into ycode or vendor family.
 	if ev.FamilyID != "" && !IsDelegateIdentity(ev.FamilyID) {
 		ev.FamilyID = ""
