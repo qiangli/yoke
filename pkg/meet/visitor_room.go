@@ -44,7 +44,7 @@ func SendVisitorQuestion(ctx context.Context, app string, admin book.Recipient, 
 		return "", err
 	}
 	id := bus.NewPostID()
-	body := bus.RedactCrossHostBody(text)
+	body := bus.RedactCrossHostSend(text, "room", serving, recipient)
 	event := Event{
 		Speaker: serving, Role: string(RoleHuman), Kind: "message", To: recipient,
 		Text: body, TS: nowFn(), Origin: &EventOrigin{Source: sharedOriginPrefix + id},

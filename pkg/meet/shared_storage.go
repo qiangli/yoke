@@ -116,16 +116,25 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	msg := SharedEvent{
 		ID: id, RoomID: st.ID, Topic: st.Topic, Roster: sharedRoster(st, host),
 		From: QualifySharedSeat(ev.Speaker, host), To: to,
-		Kind: ev.Kind, Body: bus.RedactCrossHostBody(ev.Text), At: ev.TS, ownsStorage: ownerStore,
+		Kind: ev.Kind, At: ev.TS, ownsStorage: ownerStore,
 	}
 	msg.Circle = st.Circle
 	if msg.Circle == "" {
 		msg.Circle = st.OwnedStorageCircle
 	}
+	from, addressee := msg.From, msg.To
+	if isAllSeats(addressee) {
+		addressee = ""
+	}
 	if c := st.ContactChat; c != nil {
+		addressee = c.Peer
+		if ev.FromSeat != "" {
+			from = ev.FromSeat
+		}
 		msg.ChatCircle, msg.Roster, msg.From, msg.To = c.Circle, c.roster(), c.Self, ""
 		msg.FromSeat = ev.FromSeat
 	}
+	msg.Body = bus.RedactCrossHostSend(ev.Text, "room", from, addressee)
 	if err := putSharedStorage(ctx, st.Storage, msg); err != nil {
 		return fmt.Errorf("meet: post %s saved locally in %s: %w", id, st.ID, err)
 	}

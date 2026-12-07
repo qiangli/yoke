@@ -3,8 +3,10 @@ package bus
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // vaultEgressFixture installs a vault-projected name with a rendered value
@@ -34,6 +36,7 @@ func TestSendRemoteRedactsVaultValues(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
 	vaultEgressFixture(t, "DEPLOY_TOKEN", "sycamore-lantern-42")
 	sent, _ := wireRemote(t, nil)
+	reports := recordCrossHostLeaks(t)
 
 	body := "deploy with DEPLOY_TOKEN=sycamore-lantern-42 before the cutover"
 	res, err := Send(SendRequest{From: "tester", To: "plinth@noviwin1", Body: body})
@@ -52,6 +55,16 @@ func TestSendRemoteRedactsVaultValues(t *testing.T) {
 	if !strings.Contains((*sent)[0].Body, "[redacted:DEPLOY_TOKEN]") {
 		t.Fatalf("relay body missing marker: %q", (*sent)[0].Body)
 	}
+	want := LeakReport{Surface: "peer", From: "tester@dragon", To: "plinth@noviwin1", Names: []string{"DEPLOY_TOKEN"}}
+	select {
+	case got := <-reports:
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("report = %+v, want %+v", got, want)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing leak report")
+	}
+	assertNoCrossHostLeak(t, reports)
 	posts, err := Posts()
 	if err != nil {
 		t.Fatal(err)
@@ -79,5 +92,41 @@ func TestRedactCrossHostBodyValuesNotShapes(t *testing.T) {
 	got := RedactCrossHostBody("token sycamore-lantern-42 and a bare sk-shaped-not-registered word")
 	if got != "token [redacted:DEPLOY_TOKEN] and a bare sk-shaped-not-registered word" {
 		t.Fatalf("RedactCrossHostBody = %q", got)
+	}
+}
+
+func TestSendRemoteDoesNotReportUnknownValues(t *testing.T) {
+	isolate(t)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	vaultEgressFixture(t, "DEPLOY_TOKEN", "sycamore-lantern-42")
+	sent, _ := wireRemote(t, nil)
+	reports := recordCrossHostLeaks(t)
+
+	for i, body := range []string{"keep ask-or-decide in the message", "ordinary text"} {
+		if _, err := Send(SendRequest{From: "tester", To: "plinth@noviwin1", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		if len(*sent) != i+1 || (*sent)[i].Body != body {
+			t.Fatalf("relay messages = %+v, want unchanged body %q", *sent, body)
+		}
+	}
+	assertNoCrossHostLeak(t, reports)
+}
+
+func recordCrossHostLeaks(t *testing.T) <-chan LeakReport {
+	t.Helper()
+	reports := make(chan LeakReport, 4)
+	old := LeakReporter
+	t.Cleanup(func() { LeakReporter = old })
+	LeakReporter = func(r LeakReport) { reports <- r }
+	return reports
+}
+
+func assertNoCrossHostLeak(t *testing.T, reports <-chan LeakReport) {
+	t.Helper()
+	select {
+	case got := <-reports:
+		t.Fatalf("unexpected leak report: %+v", got)
+	case <-time.After(25 * time.Millisecond):
 	}
 }

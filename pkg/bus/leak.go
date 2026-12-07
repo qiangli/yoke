@@ -11,14 +11,14 @@ type LeakReport struct {
 	Surface string   // where it was caught, e.g. "board"
 	From    string   // the sender
 	To      string   // the addressee, empty for a post to everyone
-	PostID  string   // the stored post, already masked
+	PostID  string   // the stored board post, if available
 	Names   []string // registered names of the masked values, sorted
 }
 
-// LeakReporter, when set, is told after a post whose body carried a known
-// secret value has been masked and stored. The host wires it to the chain of
-// command, so the sender's supervisor learns of the leak without the sender
-// having to say so. It is called once per post, outside the board lock.
+// LeakReporter, when set, receives one report per body that carried a known
+// secret value. The host wires it to the sender's chain of command. Board
+// reports run after storage, outside the board lock. Cross-host reports run
+// asynchronously, so the reporter must support concurrent calls.
 var LeakReporter func(LeakReport)
 
 var redactedMarker = regexp.MustCompile(`\[redacted:([^\]\s]+)\]`)

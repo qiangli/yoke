@@ -52,7 +52,7 @@ func SendOutpostChat(ctx context.Context, speaker string, route bus.RemoteRoute,
 	}
 	msg := SharedEvent{
 		ID: bus.NewPostID(), RoomID: id, Topic: "Chat: " + strings.Join(roster, ", "),
-		Roster: roster, From: from, Kind: "message", Body: bus.RedactCrossHostBody(text), At: nowFn(),
+		Roster: roster, From: from, Kind: "message", Body: bus.RedactCrossHostSend(text, "peer", from, route.Participant), At: nowFn(),
 		storage: store, ownsStorage: true, ownerProfileID: profileID,
 	}
 	if party := bus.SenderParty(speaker); party != nil {

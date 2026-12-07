@@ -297,7 +297,11 @@ func (m chatMembership) recordChat(c contactChat, address, text, fromSeat string
 		}
 	}
 	speaker := m.localSeat(c)
-	body := bus.RedactCrossHostBody(text)
+	from := fromSeat
+	if from == "" {
+		from = speaker
+	}
+	body := bus.RedactCrossHostSend(text, "chat", from, c.Peer)
 	pending, err := chatPending(id)
 	if err != nil {
 		return nil, Event{}, err
