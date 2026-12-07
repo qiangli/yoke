@@ -39,6 +39,9 @@ tar: --exclude-vcs is recorded as a missing flag (asked 3 time(s) on this host) 
 tar: if the real tar has --exclude-vcs, have it added: bashy shape wish bashy 'tar: accept --exclude-vcs as the real tar does'
 ```
 
+A flag the stand-in knows by name and refuses ("--exclude-vcs is not
+supported by pure-Go coreutils") is counted and answered the same way.
+
 A flag the real program documents and the stand-in refuses is a top-priority
 defect; the count shows which ones are met most.
 
@@ -58,8 +61,9 @@ jq -s 'group_by(.tool+" "+.flag) | map({tool:.[0].tool, flag:.[0].flag, n:length
 ## For tool authors
 
 Call `flagwish.Parse` (or `ParseSub` for a sub-verb) in place of
-`tool.Parse` in a bashy-native tool, and `flagwish.ParseUpstream` in a
-stand-in for a real program. A cobra verb gets the same error from
+`tool.Parse` in a bashy-native tool, and `flagwish.ParseUpstream` (and
+`flagwish.NotSupported` for `tool.NotSupported`) in a stand-in for a real
+program. A cobra verb gets the same error from
 `flagwish.Cobra(root, argv)` called before `Execute`; bashy calls it for
 every verb it mounts and every adapter it runs, so a verb needs nothing of
 its own. A cobra verb keeps the exit status it had.

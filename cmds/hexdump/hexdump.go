@@ -42,7 +42,7 @@ func run(rc *tool.RunContext, args []string) int {
 		return code
 	}
 	if !*canonical && !*oneByteOctal {
-		return tool.NotSupported(rc, cmd, "hexdump formats other than -C/--canonical and -b/--one-byte-octal")
+		return flagwish.NotSupported(rc, cmd, "hexdump formats other than -C/--canonical and -b/--one-byte-octal")
 	}
 	format := canonicalFormat
 	if *oneByteOctal && !*canonical {

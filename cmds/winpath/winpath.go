@@ -66,7 +66,7 @@ func runWslpath(rc *tool.RunContext, args []string) int {
 		return code
 	}
 	if *abs {
-		return tool.NotSupported(rc, wslpathCmd, "-a (force absolute result)")
+		return flagwish.NotSupported(rc, wslpathCmd, "-a (force absolute result)")
 	}
 	m, ok := pickMode(*unix, *win, *mixed)
 	if !ok {
@@ -96,13 +96,13 @@ func runCygpath(rc *tool.RunContext, args []string) int {
 		return code
 	}
 	if *abs {
-		return tool.NotSupported(rc, cygpathCmd, "-a/--absolute")
+		return flagwish.NotSupported(rc, cygpathCmd, "-a/--absolute")
 	}
 	if *typ != "" {
-		return tool.NotSupported(rc, cygpathCmd, "-t/--type")
+		return flagwish.NotSupported(rc, cygpathCmd, "-t/--type")
 	}
 	if *file != "" {
-		return tool.NotSupported(rc, cygpathCmd, "-f/--file")
+		return flagwish.NotSupported(rc, cygpathCmd, "-f/--file")
 	}
 	m, ok := pickMode(*unix, *win, *mixed)
 	if !ok {

@@ -15,6 +15,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -382,13 +383,7 @@ func parse(rc *tool.RunContext, t *tool.Tool, sub []string, fs *pflag.FlagSet, a
 	if !own {
 		// The real program's flag: keep the message, count the wish.
 		_, _ = errOut.Write(buf.Bytes())
-		if n := Record("bashy "+strings.Join(command, " "), flag, "", args); n > 0 {
-			fmt.Fprintf(errOut, "%s: %s is recorded as a missing flag (asked %d time(s) on this host) in %s\n", t.Name, flag, n, File())
-		}
-		// Another dialect's flag (GNU, BSD, POSIX, another shell's builtin)
-		// is a request to shape the tool, and the stack has the verb for it.
-		fmt.Fprintf(errOut, "%s: if the real %s has %s, have it added: %s\n", t.Name, t.Name, flag,
-			Quote([]string{"bashy", "shape", "wish", "bashy", fmt.Sprintf("%s: accept %s as the real %s does", t.Name, flag, t.Name)}))
+		missing(errOut, t.Name, strings.Join(command, " "), flag, args)
 		return operands, code
 	}
 	// `bashy NAME …` runs from any shell; the bare name only inside bashy.
@@ -422,4 +417,35 @@ func Cobra(root *cobra.Command, argv []string) {
 		}
 		return fmt.Errorf("%w\n%s", err, strings.Join(lines, "\n"))
 	})
+}
+
+// missing counts a flag a stand-in tool does not have and names the command
+// that asks for it. Another dialect's flag (GNU, BSD, POSIX, another
+// shell's builtin) is a request to shape the tool, and the stack has the
+// verb for it.
+func missing(errOut io.Writer, name, command, flag string, argv []string) {
+	if n := Record("bashy "+command, flag, "", argv); n > 0 {
+		fmt.Fprintf(errOut, "%s: %s is recorded as a missing flag (asked %d time(s) on this host) in %s\n", name, flag, n, File())
+	}
+	fmt.Fprintf(errOut, "%s: if the real %s has %s, have it added: %s\n", name, name, flag,
+		Quote([]string{"bashy", "shape", "wish", "bashy", fmt.Sprintf("%s: accept %s as the real %s does", name, flag, name)}))
+}
+
+// NotSupported is tool.NotSupported for a yoke tool that stands in for a
+// real program: the same message and exit status. When what names a flag
+// ("--exclude-vcs", "-t/--type", "-a (force absolute result)") the flag is
+// counted as a wish and the shaping command is named, as ParseUpstream does
+// for a flag the tool never heard of. A what that is not a flag ("text list
+// output") is reported as before.
+func NotSupported(rc *tool.RunContext, t *tool.Tool, what string) int {
+	code := tool.NotSupported(rc, t, what)
+	flag := what
+	if i := strings.IndexAny(flag, " \t/=,"); i >= 0 {
+		flag = flag[:i]
+	}
+	if rc.Err == nil || !strings.HasPrefix(flag, "-") || flag == "-" || flag == "--" {
+		return code
+	}
+	missing(rc.Err, t.Name, t.Name, flag, nil)
+	return code
 }

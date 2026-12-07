@@ -213,3 +213,37 @@ func TestGoTestsDoNotWriteTheHostLog(t *testing.T) {
 		t.Fatalf("exit %d; the fix must still be named, with no claim of a record:\n%s", code, errOut)
 	}
 }
+
+// A flag a stand-in names and refuses is a wish too; a refusal that is not
+// about a flag is reported as before.
+func TestNotSupportedFlagIsCountedAndLeadsToShaping(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	tr := &tool.Tool{Name: "tar"}
+	call := func(what string) string {
+		var e bytes.Buffer
+		rc := &tool.RunContext{Stdio: tool.Stdio{Err: &e}}
+		if code := NotSupported(rc, tr, what); code != 2 {
+			t.Fatalf("NotSupported(%q) = %d, want 2", what, code)
+		}
+		return e.String()
+	}
+	got := call("--exclude-vcs")
+	for _, want := range []string{
+		"tar: --exclude-vcs is not supported by pure-Go coreutils",
+		"--exclude-vcs is recorded as a missing flag (asked 1 time(s) on this host)",
+		"have it added: bashy shape wish bashy 'tar: accept --exclude-vcs as the real tar does'",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error lacks %q:\n%s", want, got)
+		}
+	}
+	if got := call("-t/--type"); !strings.Contains(got, "accept -t as the real tar does") {
+		t.Errorf("a flag written with its long form was not picked out:\n%s", got)
+	}
+	if got := call("text list output (use --json)"); strings.Contains(got, "recorded") || strings.Contains(got, "shape wish") {
+		t.Errorf("a refusal that names no flag was treated as a wish:\n%s", got)
+	}
+	if c := Counts(); len(c) != 2 {
+		t.Fatalf("counts = %+v, want the two flags", c)
+	}
+}

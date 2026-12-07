@@ -184,7 +184,7 @@ func validateTarLongOptions(rc *tool.RunContext, args []string) int {
 		}
 		name, _, hasValue := strings.Cut(arg[2:], "=")
 		if !tarLongOptions[name] {
-			return tool.NotSupported(rc, cmd, arg)
+			return flagwish.NotSupported(rc, cmd, arg)
 		}
 		if tarLongOptionsWithValue[name] && !hasValue {
 			i++

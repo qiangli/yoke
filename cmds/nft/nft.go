@@ -115,10 +115,10 @@ func run(rc *tool.RunContext, args []string) int {
 	}
 	if operands[0] == "list" {
 		if *check {
-			return tool.NotSupported(rc, cmd, "--check with list")
+			return flagwish.NotSupported(rc, cmd, "--check with list")
 		}
 		if !*jsonOut {
-			return tool.NotSupported(rc, cmd, "text list output (use --json)")
+			return flagwish.NotSupported(rc, cmd, "text list output (use --json)")
 		}
 		return list(rc, operands[1:], *terse)
 	}
@@ -148,7 +148,7 @@ func list(rc *tool.RunContext, ops []string, terse bool) int {
 	rest := ops[1:]
 	if a.What == "counters" {
 		if len(rest) == 0 || rest[0] != "table" {
-			return tool.NotSupported(rc, cmd, "list counters without 'table'")
+			return flagwish.NotSupported(rc, cmd, "list counters without 'table'")
 		}
 		rest = rest[1:]
 	}
@@ -165,7 +165,7 @@ func list(rc *tool.RunContext, ops []string, terse bool) int {
 	case "chain", "set", "map":
 		want = 2
 	default:
-		return tool.NotSupported(rc, cmd, "list "+a.What)
+		return flagwish.NotSupported(rc, cmd, "list "+a.What)
 	}
 	if len(rest) != want {
 		return tool.UsageError(rc, cmd, "list %s: wrong number of operands", a.What)
