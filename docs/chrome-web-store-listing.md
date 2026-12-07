@@ -115,12 +115,12 @@ it off and is remembered.
   lines and the host-access justification above now say that the extension
   connects on install and is turned off with Disconnect; paste them as
   they stand. The privacy page already says this.
-- **One listing serves Chrome and Edge.** There is no Edge Add-ons
-  listing; Edge installs the same package from the Chrome Web Store.
-- **Upload state (2026-12-06):** `bashy dag chrome-ext-release` built
-  `bashy-live-0.15.1.zip`. The developer dashboard asked the account owner
-  to sign in again ("Verify it's you"), which only the owner can do;
-  nothing was submitted.
+- **Edge.** The same zip goes to Edge Add-ons (kit:
+  `docs/edge-addons/listing-fields.json`); until that listing is live,
+  Edge installs the package from the Chrome Web Store.
+- **Upload state (2026-12-06): held by the owner.** The owner uses 0.15.1
+  in real work first; the upload is story `c6426e0b` in Sprint 651 and
+  waits for the owner's go. Nothing was submitted.
 
 ## 0.14.0: open in my assistant (after 0.13.0; not uploaded)
 
