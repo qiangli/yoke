@@ -383,7 +383,7 @@ func (h *hub) handleMux(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.isPaused() {
-		closeWithCode(conn, CloseHubPaused, pausedMessage)
+		refuse(conn, CloseHubPaused, pausedMessage)
 		return
 	}
 	var first wsResponse
@@ -392,14 +392,14 @@ func (h *hub) handleMux(w http.ResponseWriter, r *http.Request) {
 	for hi.Instance == "" {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			closeWithCode(conn, CloseNoInstance, "bashy live: no _hello naming this copy arrived; update the extension: bashy browser setup live")
+			refuse(conn, CloseNoInstance, "bashy live: no _hello naming this copy arrived; update the extension: bashy browser setup live")
 			return
 		}
 		if json.Unmarshal(raw, &first) != nil || first.ID != 0 || first.Method != "_hello" {
 			continue
 		}
 		if json.Unmarshal(first.Result, &hi) != nil || hi.Instance == "" {
-			closeWithCode(conn, CloseNoInstance, "bashy live: the _hello names no copy; update the extension: bashy browser setup live")
+			refuse(conn, CloseNoInstance, "bashy live: the _hello names no copy; update the extension: bashy browser setup live")
 			return
 		}
 	}

@@ -192,7 +192,7 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	// replaces it; any other dial is refused while a connection is up.
 	takeover := r.URL.Query().Get("takeover") == "1"
 	if h.isPaused() {
-		closeWithCode(conn, CloseHubPaused, pausedMessage)
+		refuse(conn, CloseHubPaused, pausedMessage)
 		return
 	}
 	if !h.adopt(conn, takeover, r.RemoteAddr) {
@@ -210,7 +210,7 @@ func (h *hub) adopt(conn *websocket.Conn, takeover bool, remote string) bool {
 		logOnce := !h.refusedLogged
 		h.refusedLogged = true
 		h.mu.Unlock()
-		closeWithCode(conn, CloseHubBusy, "another browser profile is connected; press Connect in this profile to take over")
+		refuse(conn, CloseHubBusy, "another browser profile is connected; press Connect in this profile to take over")
 		if logOnce {
 			logInfo("live: refused extension: another browser profile is connected (press Connect in the wanted profile's popup to take it over)",
 				"remote", remote)
@@ -241,6 +241,22 @@ const (
 
 func closeWithCode(conn *websocket.Conn, code int, reason string) {
 	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+	_ = conn.Close()
+}
+
+// refuse closes a connection the hub never took, with code. The extension
+// sends its _hello as soon as the socket opens; closing with that unread
+// resets the connection, and on Windows a reset discards the close frame
+// before the extension reads it, so the code (paused, busy) is lost. So
+// refuse reads what the peer sent, up to its answering close, first.
+func refuse(conn *websocket.Conn, code int, reason string) {
+	_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			break
+		}
+	}
 	_ = conn.Close()
 }
 
