@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,7 @@ local Google credential file.`,
 	cmd.PersistentFlags().StringVar(&cfg.Token, "token", "", "Bearer token (default $BASHY_SECRETS_TOKEN, ~/.config/bashy/secrets-token, or $BASHY_API_KEY)")
 	cmd.PersistentFlags().StringVar(&cfg.Account, "account", "", "use this account alias or id's cloudbox endpoint and token for THIS invocation only (see 'bashy account'); conflicts with --url/--token")
 
+	cmd.AddCommand(newLevelCmd())
 	cmd.AddCommand(newEnvCmd(&cfg))
 	cmd.AddCommand(newExecCmd(&cfg))
 	cmd.AddCommand(newLsCmd(&cfg))
@@ -140,24 +142,19 @@ render is cached (mode 0600) and reused only when cloudbox is unreachable,
 with a leading comment on degraded paths. Ambiguous bare vault names fail
 with a non-zero exit instead of emitting exports or using the cache.
 
-Because env prints real values it passes the same reveal gate as show: it
-refuses a non-interactive stdin and any bashy-launched agent session. A
-script or agent that needs a value for a command uses the handle forms
-(secret exec into the child's environment, or secret exec --stdin NAME --
-CMD onto the child's stdin), which keep values out of argv and output.`,
+An agent receives owner-level bindings. Steward-level bindings require the steward
+seat or an attended person and are excluded from the offline cache.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(c *cobra.Command, args []string) error {
-			// Reveal gate FIRST, before any template read or network call:
-			// a refused caller learns nothing, not even whether a template
-			// exists.
-			if err := CheckReveal(os.Environ(), revealInteractive(c.InOrStdin())); err != nil {
-				return err
+			d := session(os.Environ(), c.InOrStdin())
+			if !d.worker && !d.attended && d.agent == "" {
+				return CheckReveal(nil, false)
 			}
 			tmpl := ""
 			if len(args) == 1 {
 				tmpl = args[0]
 			}
-			return runEnv(c.OutOrStdout(), c.ErrOrStderr(), *cfg, tmpl, noCache)
+			return runEnvFor(d, c.OutOrStdout(), c.ErrOrStderr(), *cfg, tmpl, noCache)
 		},
 	}
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "fetch fresh (the default; retained for compatibility)")
@@ -180,6 +177,9 @@ type binding struct {
 }
 
 func runEnv(out, errOut io.Writer, cfg Config, tmplPath string, noCache bool) error {
+	return runEnvFor(session(os.Environ(), os.Stdin), out, errOut, cfg, tmplPath, noCache)
+}
+func runEnvFor(d destination, out, errOut io.Writer, cfg Config, tmplPath string, noCache bool) error {
 	// Network errors fall back to cache; ambiguous template bindings must
 	// fail instead of exporting a vault name as a literal credential.
 	usingDefault := tmplPath == ""
@@ -209,6 +209,13 @@ func runEnv(out, errOut io.Writer, cfg Config, tmplPath string, noCache bool) er
 		fmt.Fprintf(out, "# bashy secret: template %s has no ENV_NAME=ref bindings\n", tmplPath)
 		return nil
 	}
+	marks, e := readLevels()
+	if e != nil {
+		return e
+	}
+	header := cacheHeader(marks, bindings)
+	cacheBindings := filterBindings(bindings, marks.withheld(bindings, destination{}), io.Discard)
+	bindings = filterBindings(bindings, marks.withheld(bindings, d), errOut)
 	minted := func() { rendered, _ := renderCmds(bindings, errOut); _, _ = out.Write(rendered) }
 
 	client, err := cfg.Resolve()
@@ -230,7 +237,15 @@ func runEnv(out, errOut io.Writer, cfg Config, tmplPath string, noCache bool) er
 				fmt.Fprintf(errOut, "bashy secret: %q -> %q not found in vault; skipped\n", m.local, m.ref)
 			}
 			if cachePath != "" && !noCache {
-				_ = writeCache(cachePath, rendered)
+				cacheData, _ := renderEnv(cacheBindings, items)
+				lock, e := levelLock()
+				if e == nil {
+					current, e := readLevels()
+					if e == nil && maps.Equal(current, marks) {
+						_ = writeCache(cachePath, append([]byte(header), cacheData...))
+					}
+					lock.Release()
+				}
 			}
 			_, _ = out.Write(rendered)
 			minted()
@@ -240,7 +255,7 @@ func runEnv(out, errOut io.Writer, cfg Config, tmplPath string, noCache bool) er
 
 	// Degraded: try any cache regardless of age (default template only).
 	if cachePath != "" && !noCache {
-		if data, e := os.ReadFile(cachePath); e == nil {
+		if data, e := os.ReadFile(cachePath); e == nil && bytes.HasPrefix(data, []byte(header)) {
 			fmt.Fprintf(errOut, "bashy secret: cloudbox unreachable (%v); using cached values\n", err)
 			fmt.Fprintf(out, "# bashy secret: served from cache (cloudbox unreachable: %v)\n", err)
 			_, _ = out.Write(data)

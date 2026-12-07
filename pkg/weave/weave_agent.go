@@ -348,9 +348,13 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 	// come from the host secrets.map, just as in interactive shell startup;
 	// arbitrary operator secrets and noncredential map entries stay private.
 	if l == nil {
-		return env
+		return secrets.ProjectAgentEnvFor(it.Instance, env, nil, nil, nil)
 	}
-	env = secrets.ProjectAgentEnv(env, environ, l.PreserveEnv, l.CredentialEnvAliases)
+	identity := it.Instance
+	if identity == "" {
+		identity = l.Nick
+	}
+	env = secrets.ProjectAgentEnvFor(identity, env, environ, l.PreserveEnv, l.CredentialEnvAliases)
 	// The recipe's own pairs last: a managed install's self-update switch
 	// holds whatever the launcher's shell inherited.
 	return agentlaunch.ApplyLaunchEnv(env, agentlaunch.Launch(*l))

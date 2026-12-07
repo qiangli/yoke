@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -11,13 +12,53 @@ import (
 // parser, vault render, and offline cache used by secret env; neither the
 // process environment nor the shared cache is modified by a launch.
 func ProjectAgentEnv(child, parent, names []string, aliases map[string][]string) []string {
+	return ProjectAgentEnvFor("", child, parent, names, aliases)
+}
+
+// ProjectAgentEnvFor uses the destination identity provided by the launcher.
+// An unnamed launch is a worker, even when its parent holds the steward seat.
+func ProjectAgentEnvFor(agent string, child, parent, names []string, aliases map[string][]string) []string {
+	marks, err := readLevels()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return []string{}
+	}
+	bs, err := readTemplate(defaultTemplatePath())
+	if err != nil && !os.IsNotExist(err) && len(marks) > 0 {
+		fmt.Fprintln(os.Stderr, "cannot read secret bindings; repair the template and retry")
+		return []string{}
+	}
+	blocked := marks.withheld(bs, destination{agent: agent})
+	for target, candidates := range aliases {
+		for _, source := range candidates {
+			if e := blocked[strings.TrimSpace(source)]; e != nil {
+				blocked[strings.TrimSpace(target)] = e
+				break
+			}
+		}
+	}
+	child = cleanEnv(child, blocked)
+	parent = cleanEnv(parent, blocked)
 	sources := append([]string(nil), names...)
 	for _, candidates := range aliases {
 		sources = append(sources, candidates...)
 	}
-	projected := projectMissingBindings(parent, sources)
+	wanted := map[string]bool{}
+	for _, name := range sources {
+		name = strings.TrimSpace(name)
+		if err := blocked[name]; err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		} else {
+			wanted[name] = true
+		}
+	}
+	for _, kv := range parent {
+		k, _, _ := strings.Cut(kv, "=")
+		delete(wanted, k)
+	}
+	projected := projectBindings(parent, wanted, bs)
 	child = PreserveEnvNames(child, projected, names)
-	return PreserveEnvAliases(child, projected, aliases)
+	return cleanEnv(PreserveEnvAliases(child, projected, aliases), blocked)
 }
 
 func projectMissingBindings(parent, names []string) []string {
@@ -69,7 +110,10 @@ func projectBindings(parent []string, wanted map[string]bool, bindings []binding
 		}
 		if err != nil {
 			if data, cacheErr := os.ReadFile(cacheFile()); cacheErr == nil {
-				cached = ParseEnv(data)
+				marks, e := readLevels()
+				if e == nil && strings.HasPrefix(string(data), cacheHeader(marks, bindings)) {
+					cached = ParseEnv(data)
+				}
 			}
 		}
 	}

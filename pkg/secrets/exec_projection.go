@@ -55,6 +55,25 @@ func (c Client) RunProjected(ctx context.Context, child *exec.Cmd, googleRoot st
 	originalEnv := child.Env
 	defer func() { child.Env = originalEnv }()
 	env := child.Environ()
+	marks, err := readLevels()
+	if err != nil {
+		return err
+	}
+	d := session(env, child.Stdin)
+	bs, e := readTemplate(defaultTemplatePath())
+	if e != nil && !os.IsNotExist(e) && len(marks) > 0 {
+		return fmt.Errorf("cannot read secret bindings: %w; repair the template and retry", e)
+	}
+	blocked := marks.withheld(bs, d)
+	env = cleanEnv(env, blocked)
+	for _, b := range bindings {
+		if e := marks.authorize(b.name, d); e != nil {
+			return e
+		}
+		if e := blocked[b.env]; e != nil {
+			return e
+		}
+	}
 	var root *os.Root
 	for _, b := range bindings {
 		value, err := c.GetContext(ctx, b.name)

@@ -502,7 +502,7 @@ func fleetRowForEntry(dir, name string, now time.Time, probe bool, cache map[str
 		if !found || ent.ProbedAt.After(now) || now.Sub(ent.ProbedAt) > fleetProbeTTL || ent.Path != row.Path || ent.Binding != fingerprint {
 			parentEnv := os.Environ()
 			childEnv := secrets.ScrubAgentEnv(parentEnv)
-			childEnv = secrets.ProjectAgentEnv(childEnv, parentEnv, launch.PreserveEnv, launch.CredentialEnvAliases)
+			childEnv = secrets.ProjectAgentEnvFor(launch.Nick, childEnv, parentEnv, launch.PreserveEnv, launch.CredentialEnvAliases)
 			childEnv = agentlaunch.ApplyLaunchEnv(childEnv, *launch)
 			status, note := liveProbeReady(row.Path, launch.Args, childEnv)
 			ent = fleetProbeEntry{Path: row.Path, ProbedAt: now, Binding: fingerprint, Capable: status == ReadyOK, Status: status, Reason: note}

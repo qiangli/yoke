@@ -855,6 +855,9 @@ func withChildEnvKV(env []string, name, value string) []string {
 //   - shell forcing: route the agent's shell-outs back through bashy.
 //   - principal stamping: tell the child which agent it is.
 func agentChildEnv(ctx context.Context) []string {
+	return agentChildEnvFor(ctx, "")
+}
+func agentChildEnvFor(ctx context.Context, instance string) []string {
 	parent := os.Environ()
 	env := secrets.ScrubAgentEnv(parent)
 
@@ -869,8 +872,11 @@ func agentChildEnv(ctx context.Context) []string {
 	// Preserving the model's own declared key — and only declared names — makes
 	// the firewall a security boundary rather than an outage.
 	if l, ok := LaunchFrom(ctx); ok {
+		if instance == "" {
+			instance = l.Nick
+		}
 		if delegation(ctx) == nil {
-			env = secrets.ProjectAgentEnv(env, parent, l.PreserveEnv, l.CredentialEnvAliases)
+			env = secrets.ProjectAgentEnvFor(instance, env, parent, l.PreserveEnv, l.CredentialEnvAliases)
 		}
 		// The recipe's own pairs (a managed install's self-update switch).
 		env = agentlaunch.ApplyLaunchEnv(env, toAgentLaunch(l))
@@ -881,7 +887,8 @@ func agentChildEnv(ctx context.Context) []string {
 			// an empty contract to arbitrary operator secrets.
 			if m, found := newCatalog().Model(l.ModelName); found && m.APIKeyRef != "" {
 				if kv, granted := secrets.GrantAgentKey(parent, m.APIKeyRef); granted {
-					env = append(env, kv)
+					name, _, _ := strings.Cut(kv, "=")
+					env = secrets.ProjectAgentEnvFor(instance, env, parent, []string{name}, nil)
 				}
 			}
 		}
@@ -928,7 +935,7 @@ func agentChildEnv(ctx context.Context) []string {
 		// cannot drift.
 		env = agentlaunch.ApplyYcodeDataDir(env, parent, toAgentLaunch(l), chatStateDir(), agentID(l))
 	}
-	return env
+	return secrets.ProjectAgentEnvFor(instance, env, nil, nil, nil)
 }
 
 // chatStateDir is the bashy state root used for per-run agent stores launched by

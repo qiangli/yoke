@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/lexicon"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 func init() {
@@ -99,4 +101,27 @@ func seatsForLexicon() []lexicon.SeatInfo {
 		info.Holder = view.Authority.Holder.Name
 	}
 	return []lexicon.SeatInfo{info}
+}
+
+func init() {
+	secrets.RegisterHarnessMarkers(fleet.MarkerEnvs)
+	secrets.RegisterStewardLookup(func(identity, instance string) bool {
+		seat, live, _ := HostSeats(time.Now())
+		if live != LivenessLive {
+			return false
+		}
+		if seat.HolderInstance != "" {
+			if identity == seat.HolderInstance {
+				return true
+			}
+			// A worker may inherit a parent instance variable. Match the named
+			// destination to the instance record before trusting that variable.
+			if instance != seat.HolderInstance {
+				return false
+			}
+			inst, err := fleet.NewInstanceStore("").Get(instance)
+			return err == nil && inst.Retired == "" && (identity == inst.Label || identity == inst.Family)
+		}
+		return identity != "" && identity == seat.Holder
+	})
 }

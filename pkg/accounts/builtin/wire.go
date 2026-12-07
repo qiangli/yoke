@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/accounts"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/secrets"
+	_ "github.com/qiangli/yoke/pkg/steward" // Register the canonical seat lookup for standalone secret commands.
 )
 
 func init() {
