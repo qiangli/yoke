@@ -43,8 +43,9 @@ out.
 > It can also read a page's text, click, scroll, take screenshots and,
 > when you ask, read a site's cookies after you sign in.
 >
-> How it works: run `bashy browser hub`, then press Connect in this
-> extension's popup on the tab you want bashy to work on. The extension
+> How it works: install it and it connects to bashy on your computer;
+> press Disconnect in the popup to turn it off. Every browser profile
+> with the extension stays connected at once. The extension
 > talks only to bashy on your machine (127.0.0.1). It contacts no other
 > server, has no analytics and runs no remote code. Typed and clipboard
 > values are logged by length only.
@@ -78,13 +79,13 @@ defect (todo filed alongside).
 | Permission | Justification |
 |---|---|
 | `tabs` | List, open, switch and address the tabs bashy is asked to drive. |
-| `activeTab` | Act on the tab the user connects from the popup. |
+| `activeTab` | Act on the tab the user picks in the popup. |
 | `scripting` | Inject the extension's own bundled page script to read text and fill, click or scroll elements. |
-| host access `<all_urls>` | bashy live lets the bashy program on the user's own computer complete multi-step tasks on websites the user chooses at run time, such as filling a form across several pages. activeTab is insufficient: its grant ends when the tab navigates, and every task navigates (form steps, sign-in redirects, confirmation pages), so access would be lost after the first step. A fixed site list is not possible: the user decides which sites bashy works on, and those are unknown when the extension is published. The extension acts only after the user presses Connect in its popup, only on the tabs bashy is asked to drive, and it talks only to bashy on 127.0.0.1. It sends nothing to any server and runs no remote code. *(as submitted 2026-11-16; the dashboard suggested activeTab or a site list, both rejected for this reason)* |
+| host access `<all_urls>` | bashy live lets the bashy program on the user's own computer complete multi-step tasks on websites the user chooses at run time, such as filling a form across several pages. activeTab is insufficient: its grant ends when the tab navigates, and every task navigates (form steps, sign-in redirects, confirmation pages), so access would be lost after the first step. A fixed site list is not possible: the user decides which sites bashy works on, and those are unknown when the extension is published. The extension acts only while bashy runs on the user's own computer, only on the tabs bashy is asked to drive, and the user turns it off with Disconnect in its popup; it talks only to bashy on 127.0.0.1. It sends nothing to any server and runs no remote code. *(submitted 2026-11-16 with "acts only after the user presses Connect"; reworded for 0.15.1, which connects on install)* |
 | `debugger` | Send trusted keystrokes and text input that sites accept only from a real user; capture screenshots of a background tab and full-page screenshots without stealing focus; read the driven tab's network requests, console messages and performance trace when the user asks bashy to debug that page. Attached only to tabs bashy is driving, only while the user has connected the extension. |
 | `cookies` | Read a site's cookies, including HttpOnly ones, when the user asks bashy to complete a login and capture its session. |
 | `clipboardRead`, `clipboardWrite` | Copy and paste actions the user requests through bashy. |
-| `storage` | Remember the user's Connect choice, port and tab. |
+| `storage` | Remember the user's Connect or Disconnect choice, port and tab, and a random id for this installed copy. |
 | `alarms` | Keep the local connection alive and reconnect after the browser suspends the service worker. |
 
 **Remote code:** No. All JavaScript ships in the package.
@@ -110,14 +111,16 @@ Connect press (owner decision, 2026-12-06); Disconnect in the popup turns
 it off and is remembered.
 
 - **Permissions: none added.** Still talks only to 127.0.0.1.
-- **Wording to change at upload.** The description's "How it works" line
-  and the host-access justification below say the extension acts only after
-  the user presses Connect. For 0.15.0 they read: "Install it and it
-  connects to bashy on your computer; press Disconnect in the popup to turn
-  it off" and "The extension acts only while bashy runs on the user's own
-  computer, only on the tabs bashy is asked to drive, and the user turns it
-  off with Disconnect in its popup." The privacy page already says this.
-- The upload is the operator's step; nothing was submitted.
+- **Wording changed for this upload.** The description's "How it works"
+  lines and the host-access justification above now say that the extension
+  connects on install and is turned off with Disconnect; paste them as
+  they stand. The privacy page already says this.
+- **One listing serves Chrome and Edge.** There is no Edge Add-ons
+  listing; Edge installs the same package from the Chrome Web Store.
+- **Upload state (2026-12-06):** `bashy dag chrome-ext-release` built
+  `bashy-live-0.15.1.zip`. The developer dashboard asked the account owner
+  to sign in again ("Verify it's you"), which only the owner can do;
+  nothing was submitted.
 
 ## 0.14.0: open in my assistant (after 0.13.0; not uploaded)
 
