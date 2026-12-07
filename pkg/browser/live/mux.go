@@ -329,7 +329,9 @@ func (h *hub) pickDefault(subs []*hub) *hub {
 	}
 	// subs are in profile order, so the first connected Chrome is its
 	// lowest connected profile: 1 unless that copy is gone.
-	var only *hub
+	// With no Chrome connected it is the first connected profile of the
+	// first other browser, so a machine with only Edge has a default too.
+	var first *hub
 	n := 0
 	for _, s := range subs {
 		if !s.connected() {
@@ -338,10 +340,13 @@ func (h *hub) pickDefault(subs []*hub) *hub {
 		if s.browser == "chrome" {
 			return choose(s)
 		}
-		only, n = s, n+1
+		if first == nil {
+			first = s
+		}
+		n++
 	}
-	if n == 1 {
-		return choose(only)
+	if first != nil {
+		return choose(first)
 	}
 	if n == 0 && last != nil {
 		return last

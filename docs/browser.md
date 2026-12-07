@@ -212,7 +212,7 @@ profile keeps its number. Nothing is typed in the browser.
 
 ```sh
 bashy browser hub status                               # the profiles this hub knows, and the flags for each
-bashy browser --mode live tabs                         # no name: Chrome's first connected profile, or the only one connected
+bashy browser --mode live tabs                         # no name: Chrome's first connected profile; with no Chrome, the first connected one
 bashy browser --mode live --profile 2 tabs             # Chrome's second profile
 bashy browser --mode live --browser edge tabs          # Edge's first profile
 bashy browser --mode live --browser edge --profile 2 tabs

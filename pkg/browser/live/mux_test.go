@@ -320,3 +320,16 @@ func TestDefaultStaysWithItsProfile(t *testing.T) {
 		t.Errorf("a later profile took the default: reached %q", got)
 	}
 }
+
+// A machine with no Chrome still has a default: the lowest connected
+// profile of the browser it does have.
+func TestDefaultWithoutChrome(t *testing.T) {
+	isolateGate(t)
+	_, port := startMuxHub(t)
+	dialProfile(t, port, "/mux", "edge", "e1").number(t)
+	dialProfile(t, port, "/mux", "edge", "e2").number(t)
+	waitConnected(t, port, 2)
+	if got, errText := reach(t, port, Target{}); got != "edge/e1" {
+		t.Fatalf("two Edge profiles and no Chrome: a call with no name reached %q (%s), want edge/e1", got, errText)
+	}
+}

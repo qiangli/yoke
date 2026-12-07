@@ -294,7 +294,10 @@ func TestExtensionE2ETwoProfilesStayConnected(t *testing.T) {
 			t.Fatalf("connected profiles = %v, want two (the second profile must not be refused)", connected())
 		}
 	}
-	if got, want := strings.Join(connected(), ", "), "chrome profile 1, chrome profile 2"; got != want {
+	// The browser under test names itself (Chrome, or Edge when
+	// BASHY_BROWSER_EXT_CHROME is one).
+	name := svc.hub.subList()[0].browser
+	if got, want := strings.Join(connected(), ", "), name+" profile 1, "+name+" profile 2"; got != want {
 		t.Fatalf("connected profiles = %q, want %q", got, want)
 	}
 	tabs := func(target Target) string {
@@ -312,8 +315,8 @@ func TestExtensionE2ETwoProfilesStayConnected(t *testing.T) {
 		target    Target
 		has, lack string
 	}{
-		{Target{Browser: "chrome", Profile: 1}, "First profile", "Second profile"},
-		{Target{Profile: 2}, "Second profile", "First profile"},
+		{Target{Browser: name, Profile: 1}, "First profile", "Second profile"},
+		{Target{Browser: name, Profile: 2}, "Second profile", "First profile"},
 		{Target{}, "First profile", "Second profile"},
 	} {
 		if got := tabs(c.target); !strings.Contains(got, c.has) || strings.Contains(got, c.lack) {
