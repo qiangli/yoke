@@ -106,6 +106,8 @@ type HubProfile struct {
 	Profile   int    `json:"profile"`
 	Connected bool   `json:"connected"`
 	Version   string `json:"version,omitempty"`
+	// Default marks the profile a call that names none reaches.
+	Default bool `json:"default,omitempty"`
 }
 
 // HubProfiles asks the hub on port which browser profiles it proxies. ok is
@@ -366,8 +368,10 @@ func (h *hub) pickDefault(subs []*hub) *hub {
 
 func (h *hub) handleHubs(w http.ResponseWriter, _ *http.Request) {
 	list := []HubProfile{}
-	for _, s := range h.subList() {
-		list = append(list, HubProfile{Browser: s.browser, Profile: s.profile, Connected: s.connected(), Version: s.ExtVersion()})
+	subs := h.subList()
+	def := h.pickDefault(subs)
+	for _, s := range subs {
+		list = append(list, HubProfile{Browser: s.browser, Profile: s.profile, Connected: s.connected(), Version: s.ExtVersion(), Default: s == def})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"profiles": list, "legacy_connected": h.connected(), "paused": h.isPaused()})

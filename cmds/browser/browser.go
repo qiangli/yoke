@@ -163,6 +163,8 @@ func run(rc *tool.RunContext, args []string) int {
 		}
 		*livePort = port
 		live.SetTarget(target)
+	} else if *mode == "live" && len(operands) > 0 && operands[0] != "setup" && operands[0] != "status" {
+		noteDefaultProfile(rc, *livePort)
 	}
 	if len(operands) == 0 {
 		return tool.UsageError(rc, cmd, "missing subcommand; expected one of: %s", strings.Join(subcommandNames(), ", "))
@@ -1070,6 +1072,34 @@ func writeJSON(rc *tool.RunContext, v any) int {
 	}
 	fmt.Fprintln(rc.Out, string(b))
 	return 0
+}
+
+// noteDefaultProfile tells an agent whose live call named no profile which
+// one it reaches, when the hub has several connected: the call still runs,
+// and the note names the flags for each of the others.
+func noteDefaultProfile(rc *tool.RunContext, port int) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	profiles, ok := live.HubProfiles(ctx, port)
+	if !ok {
+		return
+	}
+	reached, others := "", []string{}
+	for _, p := range profiles {
+		if !p.Connected {
+			continue
+		}
+		t := live.Target{Browser: p.Browser, Profile: p.Profile}
+		if p.Default {
+			reached = t.String()
+			continue
+		}
+		others = append(others, fmt.Sprintf("%s (bashy browser %s)", t, t.Flags()))
+	}
+	if reached == "" || len(others) == 0 {
+		return
+	}
+	fmt.Fprintf(rc.Err, "browser: no profile named, so this call goes to %s; also connected: %s. Name the one you mean with --browser and --profile.\n", reached, strings.Join(others, ", "))
 }
 
 // liveRoute is where --browser and --profile send a live call: the hub

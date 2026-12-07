@@ -333,3 +333,26 @@ func TestDefaultWithoutChrome(t *testing.T) {
 		t.Fatalf("two Edge profiles and no Chrome: a call with no name reached %q (%s), want edge/e1", got, errText)
 	}
 }
+
+// The hub's listing marks the profile a call that names none reaches.
+func TestHubsMarksTheDefault(t *testing.T) {
+	isolateGate(t)
+	_, port := startMuxHub(t)
+	dialProfile(t, port, "/mux", "edge", "e1").number(t)
+	dialProfile(t, port, "/mux", "chrome", "c1").number(t)
+	waitConnected(t, port, 2)
+	list, ok := HubProfiles(context.Background(), port)
+	if !ok {
+		t.Fatal("no /hubs")
+	}
+	var marked []string
+	for _, p := range list {
+		if p.Default {
+			marked = append(marked, Target{Browser: p.Browser, Profile: p.Profile}.String())
+		}
+	}
+	reached, _ := reach(t, port, Target{})
+	if len(marked) != 1 || !strings.HasPrefix(reached, strings.Fields(marked[0])[0]+"/") {
+		t.Fatalf("default marked %v, a call with no name reached %q", marked, reached)
+	}
+}

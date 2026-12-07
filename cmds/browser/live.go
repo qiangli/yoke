@@ -241,6 +241,9 @@ func browserHubGate(rc *tool.RunContext, ctx context.Context, verb string, port 
 			if !p.Connected {
 				st = "not connected"
 			}
+			if p.Default && len(profiles) > 1 {
+				st += ", reached when no profile is named"
+			}
 			fmt.Fprintf(rc.Out, "  %s profile %d: %s — bashy browser --mode live %s tabs\n", p.Browser, p.Profile, st, live.Target{Browser: p.Browser, Profile: p.Profile}.Flags())
 		}
 	}()

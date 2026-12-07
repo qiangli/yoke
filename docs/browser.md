@@ -220,6 +220,9 @@ bashy browser --mode live --browser edge --profile 2 tabs
 
 A call with no name stays with the profile it reached before while that
 one is connected; name the browser and profile when more than one is.
+With several connected, such a call still runs, and a line on stderr says
+which profile it went to and gives the flags for each of the others;
+`hub status` marks that profile too.
 The profile's own popup shows its number. A call for a profile that never
 connected fails with the profiles the hub knows and the flags for each.
 
