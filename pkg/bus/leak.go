@@ -18,7 +18,8 @@ type LeakReport struct {
 // LeakReporter, when set, receives one report per body that carried a known
 // secret value. The host wires it to the sender's chain of command. Board
 // reports run after storage, outside the board lock. Cross-host reports run
-// asynchronously, so the reporter must support concurrent calls.
+// in line before the send returns; sends may be concurrent, so the reporter
+// must support concurrent calls.
 var LeakReporter func(LeakReport)
 
 var redactedMarker = regexp.MustCompile(`\[redacted:([^\]\s]+)\]`)

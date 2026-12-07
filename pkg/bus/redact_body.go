@@ -19,7 +19,7 @@ func RedactCrossHostBody(body string) string {
 }
 
 // RedactCrossHostSend masks known secret values and reports the attempt through
-// LeakReporter. Reporting runs independently of the send and is best effort.
+// LeakReporter before returning. A failing reporter never fails the send.
 func RedactCrossHostSend(body, surface, from, to string) string {
 	reporter := LeakReporter
 	if reporter == nil {
@@ -27,7 +27,10 @@ func RedactCrossHostSend(body, surface, from, to string) string {
 	}
 	masked, names := maskKnownSecrets(body)
 	if len(names) > 0 {
-		go func() {
+		// In line, not in a goroutine: a one-shot command (chat send) exits
+		// right after the send, and a report still in flight would be lost.
+		// A reporter that panics must not take the send down with it.
+		func() {
 			defer func() { _ = recover() }()
 			reporter(LeakReport{Surface: surface, From: from, To: to, Names: names})
 		}()
