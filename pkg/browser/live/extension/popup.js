@@ -113,6 +113,12 @@ async function renderRoute(resp) {
 
 async function refreshStatus() {
   const resp = await chrome.runtime.sendMessage({ type: "ycode-live:status" });
+  if (resp && resp.worker !== chrome.runtime.getManifest().version) {
+    // An older worker is still running beside these files (Chrome keeps
+    // it until the copy reloads): reload, so the current one connects.
+    chrome.runtime.reload();
+    return;
+  }
   await renderRoute(resp);
   if (resp && resp.connected) {
     // The hub numbers this browser's profiles; say which this one is, so

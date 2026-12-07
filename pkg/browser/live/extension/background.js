@@ -27,6 +27,10 @@ let connectedPort = 0;
 // (DEFAULT_PORT), where one profile connects at a time.
 const MAIN_PORT = 58082;
 let userPort = 0; // a port the user typed; 0: MAIN_PORT, then DEFAULT_PORT
+// WORKER_VERSION is this file's own version, equal to the manifest's. Chrome
+// can keep running an older cached worker beside newer files; the popup
+// compares the two and reloads the extension when they differ.
+const WORKER_VERSION = "0.15.1";
 let tryLegacy = false; // the next dial is /ws: the hub last dialed has no /mux
 let hubProfile = 0; // this profile's number at the hub (bashy browser --profile N)
 let activeTabId = null;
@@ -229,6 +233,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       port: connectedPort,
       profile: hubProfile,
       browser: shapeBrowser(),
+      worker: WORKER_VERSION,
       tabId: activeTabId,
       routes: [...routes.values()].map((r) => ({ ...r })),
     });

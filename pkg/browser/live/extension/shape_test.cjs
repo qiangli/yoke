@@ -307,6 +307,7 @@ function loadPopup(opts) {
     runtime: {
       getManifest: () => ({ version: "0.12.0" }),
       getURL: (p) => "chrome-extension://test/" + p,
+      reload: () => messages.push({ type: "reload" }),
       sendMessage: async (msg) => {
         messages.push(msg);
         if (msg.type === "ycode-live:focus") return opts.focus || { ok: true };
@@ -319,7 +320,7 @@ function loadPopup(opts) {
           if (opts.shapeThrows) throw new Error(opts.shapeThrows);
           return opts.shape;
         }
-        return { connected: true, port: 58082, routes: opts.route ? [opts.route] : (opts.routes || []) };
+        return { connected: true, port: 58082, worker: opts.worker || "0.12.0", routes: opts.route ? [opts.route] : (opts.routes || []) };
       },
       connect: () => ({ onMessage: { addListener() {} }, postMessage() {} }),
     },
@@ -1028,4 +1029,23 @@ test("a fresh install connects by itself to the shared hub; a Disconnect is kept
   const idle = loadBackground();
   await tick();
   assert.equal(idle.sockets.length, 0, "a profile the user disconnected must stay disconnected");
+});
+
+test("a popup that finds an older worker running reloads the extension", async () => {
+  const stale = loadPopup({ worker: "0.7.2" });
+  await tick();
+  assert.ok(stale.messages.some((m) => m.type === "reload"), "stale worker was not reloaded");
+  const current = loadPopup();
+  await tick();
+  assert.ok(!current.messages.some((m) => m.type === "reload"), "a current worker must not be reloaded");
+});
+
+test("the worker's own version is the manifest's, so the popup can spot a stale worker", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "manifest.json"), "utf8"));
+  const bg = fs.readFileSync(path.join(__dirname, "background.js"), "utf8");
+  const m = /const WORKER_VERSION = "([^"]+)";/.exec(bg);
+  assert.ok(m, "background.js lost WORKER_VERSION");
+  assert.equal(m[1], manifest.version, "bump WORKER_VERSION in background.js with manifest.json");
+  const popup = fs.readFileSync(path.join(__dirname, "popup.js"), "utf8");
+  assert.match(popup, /resp\.worker !== chrome\.runtime\.getManifest\(\)\.version/);
 });

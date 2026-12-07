@@ -98,7 +98,7 @@ used for unrelated purposes and not used for credit decisions.
 **Privacy policy URL:**
 https://github.com/qiangli/yoke/blob/main/docs/browser-extension-privacy.md
 
-## 0.15.0: several profiles of one browser (after 0.14.0; not uploaded)
+## 0.15.1: several profiles of one browser (after 0.14.0; not uploaded)
 
 0.15.0 lets every profile of every browser stay connected at once. Each
 copy connects to the one bashy hub on 127.0.0.1:58082 and tells it the
@@ -193,3 +193,8 @@ later in the same tab. Regions: all.
   (`normal`) is updated by the store.
 - Unpacked copies (`~/Downloads/ycode-chrome-ext`) keep working side by
   side. Only one profile holds the hub at a time.
+
+0.15.1 adds one repair to 0.15.0: when the popup finds an older cached
+worker still running beside the current files (seen on a Load-unpacked
+copy whose folder was updated in place), it reloads the extension, so the
+current worker starts and connects. Upload 0.15.1, not 0.15.0.
