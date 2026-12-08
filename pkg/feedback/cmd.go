@@ -162,7 +162,7 @@ func newRequestCmd() *cobra.Command {
 			}
 			filed, err := issue.File(cmd.Context(), store, issue.Issue{
 				Source: source, Kind: kind, Text: args[0], Reporter: reporter, Tier: tier,
-				Ref: ref, Signature: signature, Count: count,
+				Ref: ref, Signature: signature, Count: count, App: app,
 			})
 			if filed.ID == "" {
 				return err

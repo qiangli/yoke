@@ -272,6 +272,9 @@ type Issue struct {
 	// Count, when above 1, is how many reports an aggregate source has seen;
 	// the filed item's count is raised to at least this (Sprint 812 D3).
 	Count int `yaml:"-" json:"-"`
+	// App names the shaped app whose own issue list received the report, so
+	// the intake router can raise it to that app's triage (feedback request --app).
+	App string `yaml:"-" json:"-"`
 
 	ID    string `yaml:"id" json:"id"`
 	Kind  string `yaml:"kind" json:"kind"`
