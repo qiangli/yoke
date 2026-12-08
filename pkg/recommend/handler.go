@@ -13,6 +13,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/nudge"
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/autoretry"
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/skills"
 )
@@ -131,6 +132,14 @@ func Handler() func(interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 				} else {
 					io.WriteString(hc.Stderr, g.Line())
 				}
+			}
+			if g.Kind == KindCorrect && code != 0 {
+				// key contains only the command name, or "bashy" and the verb.
+				operands := args[1:]
+				if strings.HasPrefix(key, "bashy ") {
+					operands = args[2:]
+				}
+				feedback.Capture(hc.Stderr, key, operands, code, "exit", diagnostic)
 			}
 			return err
 		}

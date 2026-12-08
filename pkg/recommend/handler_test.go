@@ -16,6 +16,7 @@ import (
 	"github.com/qiangli/bash/interp"
 	"github.com/qiangli/bash/syntax"
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -26,6 +27,7 @@ func resetGuidance(t *testing.T) {
 	guidanceSession.emitted = map[string]bool{}
 	guidanceSession.Unlock()
 	t.Setenv("BASHY_HINTS", "on")
+	t.Setenv("BASHY_FEEDBACK", "off")
 	t.Setenv("BASHY_AGENTIC", "1")
 	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("BASHY_COMMANDS_DIR", t.TempDir())
@@ -289,5 +291,40 @@ func TestHandlerForeignExit2IsNotUsage(t *testing.T) {
 	_, hint := runGuidance(t, []string{"make", "all"}, "make: *** [all] Error 1\n", interp.NewExitStatus(2))
 	if hint != "" {
 		t.Fatalf("foreign exit 2 produced guidance: %q", hint)
+	}
+}
+
+func TestHandlerFeedbackPreservesCommandResult(t *testing.T) {
+	resetGuidance(t)
+	args := []string{"bashy", "app", "--name=private-value"}
+	diagnostic := "usage: invalid argument for alice@example.com\n"
+	exit := interp.NewExitStatus(2)
+	_, disabled := runGuidance(t, args, diagnostic, exit)
+	resetGuidance(t)
+	t.Setenv("BASHY_FEEDBACK", "on")
+	_, enabled := runGuidance(t, args, diagnostic, exit)
+	hint, notice, ok := strings.Cut(enabled, "\n")
+	if !ok || hint != disabled || !strings.Contains(notice, "bashy feedback off") {
+		t.Fatalf("feedback changed guidance: off %q, on %q", disabled, enabled)
+	}
+	_, repeat := runGuidance(t, args, diagnostic, exit)
+	if repeat != "" {
+		t.Fatalf("repeat stderr = %q", repeat)
+	}
+	dir := filepath.Join(os.Getenv("BASHY_HOME"), "feedback", "outbox")
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("outbox = %v, %v", files, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, files[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r feedback.Record
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Verb != "bashy app" || r.Code != 2 || r.Count != 2 || strings.Contains(r.Cause, "alice") {
+		t.Fatalf("feedback record = %+v", r)
 	}
 }
