@@ -1,0 +1,29 @@
+# Owner rules example. Copy to <bashy home>/shape/<app>/rules.yaml for one
+# app, or to <bashy home>/approve-rules.yaml as the host default. A rules
+# file is only ever read from the bashy home, never from an app source tree.
+# Unknown keys are refused. Fixture values below are illustrative only.
+rules:
+  # A delegate may approve a small discount on its own.
+  - id: small-discount
+    match:
+      kind: approval
+      labels: [discount]
+    limit:
+      field: discount
+      max: 15
+      unit: percent
+    allow: approve
+  # Changing opening hours is the owner's call alone: a matching rule with
+  # allow: owner never grants a delegate, so the request escalates.
+  - id: opening-hours-change
+    match:
+      kind: decision
+      labels: [opening-hours]
+    allow: owner
+triage:
+  runtime: p0
+  bug: p1
+  feature: p2
+  park:
+    - tier: p2
+      kind: feature

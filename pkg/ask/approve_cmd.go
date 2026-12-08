@@ -454,6 +454,8 @@ func newApproveRequestCmd() *cobra.Command {
 	var asJSON bool
 	var kind, title, recommend, deadline, urgency, key, from string
 	var options, refs, risk []string
+	var labels, fields []string
+	var app string
 	cmd := &cobra.Command{
 		Use:   "request [flags] -- ARGV... | request --kind K --title T [--option ID[:LABEL]]...",
 		Short: "raise an approval for ARGV, or a typed needs request with --kind (prints its id)",
@@ -473,7 +475,15 @@ func newApproveRequestCmd() *cobra.Command {
 		RunE: func(c *cobra.Command, args []string) error {
 			if kind != "" {
 				spec := NeedSpec{Kind: kind, Title: title, Recommend: recommend, Refs: refs,
-					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from}
+					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from,
+					Labels: labels, App: app}
+				for _, fs := range fields {
+					fv, err := ParseFieldValue(fs)
+					if err != nil {
+						return err
+					}
+					spec.Fields = append(spec.Fields, fv)
+				}
 				for _, o := range options {
 					id, label, _ := strings.Cut(o, ":")
 					if strings.TrimSpace(id) == "" {
@@ -540,6 +550,9 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&urgency, "urgency", "normal", "low|normal|urgent (with --kind)")
 	cmd.Flags().StringArrayVar(&risk, "risk", nil, "a risk tag, e.g. deploy, security, credentials, money, delete, access (repeatable)")
 	cmd.Flags().StringVar(&key, "key", "", "idempotency key: raising the same key again returns the open request, and key:K names it in show/allow/deny/wait (default kind+title)")
+	cmd.Flags().StringArrayVar(&labels, "label", nil, "a declared label for owner-rule matching (repeatable, with --kind)")
+	cmd.Flags().StringArrayVar(&fields, "field", nil, "a declared numeric field as field=value:unit for owner-rule limits (repeatable, with --kind)")
+	cmd.Flags().StringVar(&app, "app", "", "the app whose owner rules apply (with --kind)")
 	return cmd
 }
 

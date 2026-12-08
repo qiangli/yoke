@@ -41,7 +41,7 @@ func RaiseTriage(ctx context.Context, todoID, title, tier, urgency string) (stri
 		}
 	}
 	r, err := RaiseNeed(NeedSpec{
-		Kind: kind, Title: title, Refs: []string{ref}, Urgency: urgency,
+		Kind: kind, Title: title, Refs: []string{ref}, Urgency: urgency, Tier: tier,
 		Key: kind + "\x00" + ref + "\x00" + strings.TrimSpace(title),
 	})
 	if err != nil {
