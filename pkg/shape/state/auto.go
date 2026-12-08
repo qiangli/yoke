@@ -28,6 +28,7 @@ type AutoDecision struct {
 	Base      string    `json:"base,omitempty"`
 	Agent     string    `json:"agent,omitempty"`
 	Principal string    `json:"principal,omitempty"`
+	Actor     string    `json:"actor,omitempty"` // caller who made the decision
 	Line      string    `json:"line,omitempty"`
 	Problem   string    `json:"problem,omitempty"`
 	Why       string    `json:"why,omitempty"`

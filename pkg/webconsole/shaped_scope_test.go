@@ -177,7 +177,7 @@ func signedMemberHeaders(secret, prefix, kind, circle, groups, user string) http
 	return h
 }
 
-func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t *testing.T) {
+func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndCoOwnerDecides(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
 	xdg := t.TempDir()
@@ -197,7 +197,8 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t 
 	const manifest = `{
 		"scopes": {
 			"edit": {"circles": ["company"], "groups": ["support"]},
-			"shape": {"circles": ["contractor"], "groups": ["support"]}
+			"shape": {"circles": ["contractor"], "groups": ["support"]},
+			"approve": {"circles": ["company"], "groups": ["leads"]}
 		}
 	}`
 	source, _ := newManagedScopedApp(t, home, "site", manifest)
@@ -219,6 +220,7 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t 
 
 	hdrO := signedMemberHeaders(secret, prefix, "owner", "", "", "o@example.test")
 	hdrA := signedMemberHeaders(secret, prefix, "member", "company", "support", "a@example.test")
+	hdrLead := signedMemberHeaders(secret, prefix, "member", "company", "leads", "lead@example.test")
 	hdrC := signedMemberHeaders(secret, prefix, "member", "contractor", "support", "c@example.test")
 
 	postJSON := func(hdr http.Header, path, body string) *http.Response {
@@ -263,7 +265,7 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t 
 		t.Fatalf("C candidate did not become ready: %+v", candC)
 	}
 
-	// C cannot approve; O sees both A's request and C's candidate on GET /api/shape/site and approves C's candidate.
+	// C cannot approve; O sees both A's request and C's candidate on GET /api/shape/site and the co-owner decides both.
 	if r := postJSON(hdrC, "/api/shape/site/candidates/"+candC.ID+"/approve", `{}`); r.StatusCode != http.StatusForbidden {
 		t.Fatalf("C approve status = %d, want 403", r.StatusCode)
 	}
@@ -279,9 +281,13 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t 
 		t.Fatalf("O state candidates = %+v, want 2", stateBody.Candidates)
 	}
 
-	approveW := postJSON(hdrO, "/api/shape/site/candidates/"+candC.ID+"/approve", `{}`)
+	rejectW := postJSON(hdrLead, "/api/shape/site/candidates/"+filedA.ID+"/reject", `{}`)
+	if rejectW.StatusCode != http.StatusOK {
+		t.Fatalf("co-owner reject = %d", rejectW.StatusCode)
+	}
+	approveW := postJSON(hdrLead, "/api/shape/site/candidates/"+candC.ID+"/approve", `{}`)
 	if approveW.StatusCode != http.StatusOK {
-		t.Fatalf("O approve = %d", approveW.StatusCode)
+		t.Fatalf("co-owner approve = %d", approveW.StatusCode)
 	}
 
 	histW := send(h, http.MethodGet, "/api/shape/site/history", "127.0.0.1:4100", hdrO, "")
@@ -355,5 +361,16 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndOwnerApprovesMemberCandidate(t 
 		if resp.StatusCode != http.StatusForbidden {
 			t.Errorf("member %s = %d, want 403", action, resp.StatusCode)
 		}
+	}
+	undoW := postJSON(hdrLead, "/api/shape/site/history/undo", `{"reason":"roll back member change"}`)
+	if undoW.StatusCode != http.StatusOK {
+		t.Fatalf("co-owner undo = %d", undoW.StatusCode)
+	}
+	var undone struct {
+		Principal string `json:"principal"`
+		Active    string `json:"active"`
+	}
+	if err := json.NewDecoder(undoW.Body).Decode(&undone); err != nil || undone.Principal != "cloud:o@example.test" || undone.Active != hist.Base {
+		t.Fatalf("co-owner undo = %+v, %v", undone, err)
 	}
 }

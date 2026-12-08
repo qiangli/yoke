@@ -343,22 +343,41 @@ func (s Service) AdmitsScope(c Caller, scope string) (bool, error) {
 	return scopes.AdmitsMember(scope, c.Circle, c.Groups, callerEmail(c)), nil
 }
 
-func (s Service) canAccessCandidate(callerPrincipal string, c Candidate) bool {
+// AuthorizeApproval checks who may make decisions on an activation line.
+func (s Service) AuthorizeApproval(caller Caller, principal string) error {
+	if strings.EqualFold(strings.TrimSpace(caller.Principal), strings.TrimSpace(principal)) {
+		return nil
+	}
+	if s.Owner() != "" {
+		ok, err := s.AdmitsScope(caller, appserver.ScopeApprove)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: approval for %s requires the activation principal or approve scope; the owner can grant it with `bashy shape scope set approve --app %s --circle C --group G`", ErrUnauthorized, s.App.Name, s.App.Name)
+}
+
+// CanAccessCandidate reports whether the caller may read the candidate.
+func (s Service) CanAccessCandidate(caller Caller, c Candidate) (bool, error) {
+	callerPrincipal := caller.Principal
 	if c.App != s.App.Name {
-		return false
+		return false, nil
 	}
 	if c.Principal == callerPrincipal {
-		return true
+		return true, nil
 	}
 	if s.Kind() == "web" {
 		if owner := s.Owner(); owner != "" && strings.EqualFold(strings.TrimSpace(callerPrincipal), owner) {
-			return true
+			return true, nil
 		}
 		if c.ActivationPrincipal != "" && strings.EqualFold(strings.TrimSpace(callerPrincipal), c.ActivationPrincipal) {
-			return true
+			return true, nil
+		}
+		if s.Owner() != "" {
+			return s.AdmitsScope(caller, appserver.ScopeApprove)
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s Service) CandidateDir(p, id string) (string, error) {
@@ -402,6 +421,11 @@ func SaveCandidate(dir string, c Candidate) error {
 	return os.Rename(name, filepath.Join(dir, "candidate.json"))
 }
 func (s Service) load(p, id string) (Candidate, string, error) {
+	return s.loadFor(Caller{Principal: p}, id)
+}
+
+func (s Service) loadFor(caller Caller, id string) (Candidate, string, error) {
+	p := caller.Principal
 	d, e := s.CandidateDir(p, id)
 	if e != nil {
 		return Candidate{}, "", e
@@ -419,7 +443,11 @@ func (s Service) load(p, id string) (Candidate, string, error) {
 	if e = json.Unmarshal(b, &c); e != nil {
 		return c, d, e
 	}
-	if !s.canAccessCandidate(p, c) {
+	ok, e := s.CanAccessCandidate(caller, c)
+	if e != nil {
+		return Candidate{}, d, e
+	}
+	if !ok {
 		return Candidate{}, d, fs.ErrNotExist
 	}
 	// Older web candidates predate actor/represented-user metadata.
@@ -431,11 +459,24 @@ func (s Service) load(p, id string) (Candidate, string, error) {
 	}
 	return c, d, nil
 }
+
+// loadForDecision gives scope guidance without revealing whether a candidate
+// exists to a caller who cannot access it.
+func (s Service) loadForDecision(caller Caller, id string) (Candidate, string, error) {
+	c, dir, err := s.loadFor(caller, id)
+	if s.Kind() == "web" && s.Owner() != "" && errors.Is(err, fs.ErrNotExist) {
+		if authErr := s.AuthorizeApproval(caller, s.Owner()); authErr != nil {
+			return c, dir, authErr
+		}
+	}
+	return c, dir, err
+}
+
 func (s Service) Show(ctx context.Context, caller Caller, id string) (Candidate, error) {
 	if e := s.validate(caller); e != nil {
 		return Candidate{}, e
 	}
-	c, _, e := s.load(caller.Principal, id)
+	c, _, e := s.loadFor(caller, id)
 	return c, e
 }
 func (s Service) active(p string) (string, error) {
@@ -891,12 +932,20 @@ func (s Service) verifyCandidate(ctx context.Context, caller Caller, id string) 
 func (s Service) Approve(ctx context.Context, caller Caller, id string) (Candidate, error) {
 	c, e := s.approve(ctx, caller, id)
 	// Log only decisions that name a candidate.
+	var result, detail string
 	switch {
-	case c.Status == Approved:
-		s.LogDecision(c, "activation", "activated", joinDetail(c.ID, c.Rev))
+	case c.Status == Approved && !errors.Is(e, ErrUnauthorized):
+		result, detail = "activated", joinDetail(c.ID, c.Rev)
 	case e != nil && c.ID != "":
-		s.LogDecision(c, "activation", "failed", joinDetail(c.ID, e.Error()))
+		result, detail = "failed", joinDetail(c.ID, e.Error())
+	default:
+		return c, e
 	}
+	decision := s.decision(c, "activation", result, detail)
+	if s.Kind() == "web" {
+		decision.Actor = caller.Principal
+	}
+	s.writeDecision(decision)
 	return c, e
 }
 func (s Service) approve(ctx context.Context, caller Caller, id string) (Candidate, error) {
@@ -908,13 +957,15 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		return Candidate{}, e
 	}
 	defer l.Release()
-	c, d, e := s.load(caller.Principal, id)
+	c, d, e := s.loadForDecision(caller, id)
 	if e != nil {
 		return c, e
 	}
 	actPrincipal := s.candidateActivationPrincipal(c)
-	if s.Kind() == "web" && !strings.EqualFold(strings.TrimSpace(caller.Principal), strings.TrimSpace(actPrincipal)) {
-		return c, fmt.Errorf("%w: only %s may approve candidates for %s", ErrUnauthorized, actPrincipal, s.App.Name)
+	if s.Kind() == "web" {
+		if e := s.AuthorizeApproval(caller, actPrincipal); e != nil {
+			return c, e
+		}
 	}
 	root, e := s.root()
 	if e != nil {
@@ -1071,7 +1122,7 @@ func (s Service) RejectWithReason(ctx context.Context, caller Caller, id, reason
 		return Candidate{}, e
 	}
 	defer l.Release()
-	c, d, e := s.load(caller.Principal, id)
+	c, d, e := s.loadForDecision(caller, id)
 	if e != nil {
 		return c, e
 	}

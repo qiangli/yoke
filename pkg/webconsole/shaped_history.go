@@ -19,6 +19,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 
+	shapecore "github.com/qiangli/yoke/pkg/shape"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 	"github.com/qiangli/yoke/pkg/src"
 )
@@ -175,16 +176,30 @@ func resolveHistoryVersion(h src.VersionHistory, rev string) (string, bool) {
 	return "", false
 }
 
-func (s *server) historyFor(w http.ResponseWriter, r *http.Request) (*shapedApp, string, string, src.VersionHistory, bool) {
-	a, principal, ok := s.shapeReadCaller(w, r)
+func (s *server) historyFor(w http.ResponseWriter, r *http.Request, undo bool) (*shapedApp, string, string, src.VersionHistory, bool) {
+	resolveCaller := s.shapeReadCaller
+	if undo {
+		resolveCaller = s.shapeCaller
+	}
+	a, principal, ok := resolveCaller(w, r)
 	if !ok {
 		return nil, "", "", src.VersionHistory{}, false
 	}
 	svc := a.candidateService()
 	linePrincipal := svc.QueuePrincipal(svc.ActivationPrincipal(principal))
 	if r.Method == http.MethodPost && svc.Kind() == "web" && !strings.EqualFold(linePrincipal, principal) {
-		http.Error(w, "only the owner may change this version history", http.StatusForbidden)
-		return nil, "", "", src.VersionHistory{}, false
+		if !undo {
+			http.Error(w, "only the owner may change this version history", http.StatusForbidden)
+			return nil, "", "", src.VersionHistory{}, false
+		}
+		if err := svc.AuthorizeApproval(s.requestShapeCaller(a, r, principal), linePrincipal); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, shapecore.ErrUnauthorized) {
+				status = http.StatusForbidden
+			}
+			http.Error(w, err.Error(), status)
+			return nil, "", "", src.VersionHistory{}, false
+		}
 	}
 	home, err := a.srcRepo()
 	if err != nil {
@@ -200,7 +215,7 @@ func (s *server) historyFor(w http.ResponseWriter, r *http.Request) (*shapedApp,
 }
 
 func (s *server) handleShapeHistory(w http.ResponseWriter, r *http.Request) {
-	a, principal, _, h, ok := s.historyFor(w, r)
+	a, principal, _, h, ok := s.historyFor(w, r, false)
 	if !ok {
 		return
 	}
@@ -219,7 +234,7 @@ func (s *server) handleShapeHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleShapeHistoryDiff(w http.ResponseWriter, r *http.Request) {
-	a, _, _, h, ok := s.historyFor(w, r)
+	a, _, _, h, ok := s.historyFor(w, r, false)
 	if !ok {
 		return
 	}
@@ -250,7 +265,7 @@ func decodeHistoryBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *server) handleShapeHistoryName(w http.ResponseWriter, r *http.Request) {
-	_, _, home, h, ok := s.historyFor(w, r)
+	_, _, home, h, ok := s.historyFor(w, r, false)
 	if !ok {
 		return
 	}
@@ -318,12 +333,14 @@ func (s *server) restoreVersion(ctx context.Context, a *shapedApp, principal, ho
 
 // undoVersion returns to the previous active revision through the same
 // shared function: the undo of a restore is a restore.
-func (s *server) undoVersion(ctx context.Context, a *shapedApp, principal, home, reason string) (src.ActivateResult, error) {
+func (s *server) undoVersion(ctx context.Context, a *shapedApp, caller shapecore.Caller, home, reason string) (src.ActivateResult, error) {
 	runner, err := restoreRunner(a)
 	if err != nil {
 		return src.ActivateResult{}, err
 	}
-	res, err := src.UndoSealed(ctx, home, a.name, principal, src.RestoreSealedOptions{Runner: runner, Reason: reason})
+	svc := a.candidateService()
+	svc.Options.Home = home
+	res, err := svc.WebUndo(ctx, caller, runner, reason)
 	if err != nil {
 		if errors.Is(err, src.ErrUnknownVersion) {
 			return src.ActivateResult{}, errUnknownHistoryVersion
@@ -348,7 +365,7 @@ func writeRestore(w http.ResponseWriter, h src.VersionHistory, res src.ActivateR
 }
 
 func (s *server) handleShapeHistoryRestore(w http.ResponseWriter, r *http.Request) {
-	a, principal, home, h, ok := s.historyFor(w, r)
+	a, principal, home, h, ok := s.historyFor(w, r, false)
 	if !ok {
 		return
 	}
@@ -393,7 +410,7 @@ func (s *server) handleShapeHistoryRestore(w http.ResponseWriter, r *http.Reques
 // a restore is a restore. With nothing to undo it refuses and the active
 // revision stays where it is.
 func (s *server) handleShapeHistoryUndo(w http.ResponseWriter, r *http.Request) {
-	a, principal, home, h, ok := s.historyFor(w, r)
+	a, principal, home, h, ok := s.historyFor(w, r, true)
 	if !ok {
 		return
 	}
@@ -421,7 +438,7 @@ func (s *server) handleShapeHistoryUndo(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"active": status.SourceRevision, "host": status})
 		return
 	}
-	res, err := s.undoVersion(r.Context(), a, h.Principal, home, in.Reason)
+	res, err := s.undoVersion(r.Context(), a, s.requestShapeCaller(a, r, principal), home, in.Reason)
 	if err != nil {
 		slog.Warn("shape history undo refused", "app", a.name, "principal", principal, "err", err)
 		if errors.Is(err, errUnknownHistoryVersion) {
@@ -439,7 +456,7 @@ func (s *server) handleShapeHistoryUndo(w http.ResponseWriter, r *http.Request) 
 // (serveTree over a private copy of the owner's data), so a preview can
 // never move the active version or touch real data.
 func (s *server) handleShapeHistoryPreview(w http.ResponseWriter, r *http.Request) {
-	a, principal, _, h, ok := s.historyFor(w, r)
+	a, principal, _, h, ok := s.historyFor(w, r, false)
 	if !ok {
 		return
 	}
