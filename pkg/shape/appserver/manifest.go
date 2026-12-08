@@ -62,30 +62,32 @@ type Manifest struct {
 	Properties []string `json:"properties,omitempty"`
 	// Genie places the common Genie button on this app's pages.
 	Genie *Genie `json:"genie,omitempty"`
-	// Scopes grants member audiences edit or shape rights on the owner's app.
+	// Scopes grants member audiences edit, shape, or approve rights on the owner's app.
 	Scopes *Scopes `json:"scopes,omitempty"`
 }
 
 // Scope names an owner may grant on a shared app. "view" is the existing
 // cloudbox share itself and is not stored as a shaping scope entry.
 const (
-	ScopeEdit  = "edit"
-	ScopeShape = "shape"
+	ScopeEdit    = "edit"
+	ScopeShape   = "shape"
+	ScopeApprove = "approve"
 )
 
 // ScopeNames lists the valid shaping scopes in shaped.json.
-var ScopeNames = []string{ScopeEdit, ScopeShape}
+var ScopeNames = []string{ScopeEdit, ScopeShape, ScopeApprove}
 
-// ValidScope reports whether name is a recognized shaping scope ("edit" or "shape").
+// ValidScope reports whether name is a recognized shaping scope ("edit", "shape", or "approve").
 func ValidScope(name string) bool {
-	return name == ScopeEdit || name == ScopeShape
+	return name == ScopeEdit || name == ScopeShape || name == ScopeApprove
 }
 
 // Scopes maps each shaping scope to its member audience. Unknown scope names
 // are refused by Parse's DisallowUnknownFields.
 type Scopes struct {
-	Edit  *Audience `json:"edit,omitempty"`
-	Shape *Audience `json:"shape,omitempty"`
+	Edit    *Audience `json:"edit,omitempty"`
+	Shape   *Audience `json:"shape,omitempty"`
+	Approve *Audience `json:"approve,omitempty"`
 }
 
 // Audience is the cloudbox member-audience grammar: circles AND (groups OR
@@ -131,10 +133,10 @@ func (a *Audience) AdmitsMember(circle string, groups []string, email string) bo
 
 // Empty reports whether no scope grants any audience.
 func (s *Scopes) Empty() bool {
-	return s == nil || (s.Edit.Empty() && s.Shape.Empty())
+	return s == nil || (s.Edit.Empty() && s.Shape.Empty() && s.Approve.Empty())
 }
 
-// AudienceFor returns the audience configured for scope ("edit" or "shape"),
+// AudienceFor returns the audience configured for scope ("edit", "shape", or "approve"),
 // or an error for an unknown scope name.
 func (s *Scopes) AudienceFor(scope string) (*Audience, error) {
 	switch scope {
@@ -148,16 +150,24 @@ func (s *Scopes) AudienceFor(scope string) (*Audience, error) {
 			return nil, nil
 		}
 		return s.Shape, nil
+	case ScopeApprove:
+		if s == nil {
+			return nil, nil
+		}
+		return s.Approve, nil
 	default:
-		return nil, fmt.Errorf("%s: unknown scope %q (want %s or %s)", File, scope, ScopeEdit, ScopeShape)
+		return nil, fmt.Errorf("%s: unknown scope %q (want %s, %s, or %s)", File, scope, ScopeEdit, ScopeShape, ScopeApprove)
 	}
 }
 
-// MemberScope returns the highest shaping scope ("shape", "edit", or "")
+// MemberScope returns the highest shaping scope ("approve", "shape", "edit", or "")
 // granted to a verified member stamp.
 func (s *Scopes) MemberScope(circle string, groups []string, email string) string {
 	if s == nil {
 		return ""
+	}
+	if s.Approve.AdmitsMember(circle, groups, email) {
+		return ScopeApprove
 	}
 	if s.Shape.AdmitsMember(circle, groups, email) {
 		return ScopeShape
@@ -169,14 +179,16 @@ func (s *Scopes) MemberScope(circle string, groups []string, email string) strin
 }
 
 // AdmitsMember reports whether a verified member stamp holds at least scope
-// ("edit" or "shape"). "shape" includes "edit".
+// ("edit", "shape", or "approve"). "approve" includes "shape", and "shape" includes "edit".
 func (s *Scopes) AdmitsMember(scope, circle string, groups []string, email string) bool {
 	got := s.MemberScope(circle, groups, email)
 	switch scope {
+	case ScopeApprove:
+		return got == ScopeApprove
 	case ScopeShape:
-		return got == ScopeShape
+		return got == ScopeShape || got == ScopeApprove
 	case ScopeEdit:
-		return got == ScopeEdit || got == ScopeShape
+		return got != ""
 	default:
 		return false
 	}
@@ -342,6 +354,9 @@ func Parse(b []byte) (Manifest, error) {
 			return Manifest{}, err
 		}
 		if err := cleanAudience(ScopeShape, m.Scopes.Shape); err != nil {
+			return Manifest{}, err
+		}
+		if err := cleanAudience(ScopeApprove, m.Scopes.Approve); err != nil {
 			return Manifest{}, err
 		}
 	}

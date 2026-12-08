@@ -157,6 +157,55 @@ func TestParseScopes(t *testing.T) {
 	}
 }
 
+func TestApproveScope(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		manifest string
+		want     string
+	}{
+		{"approve only", `{"scopes":{"approve":{"emails":[" A@Example.Test "]}}}`, ScopeApprove},
+		{"approve and shape", `{"scopes":{"approve":{"groups":["staff"]},"shape":{"groups":["staff"]}}}`, ScopeApprove},
+		{"shape only", `{"scopes":{"shape":{"groups":["staff"]}}}`, ScopeShape},
+		{"empty approve", `{"scopes":{"approve":{}}}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := Parse([]byte(tt.manifest))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Scopes.Empty(); got != (tt.want == "") {
+				t.Errorf("Empty() = %t, want %t", got, tt.want == "")
+			}
+			audience, err := m.Scopes.AudienceFor(ScopeApprove)
+			if err != nil || audience != m.Scopes.Approve {
+				t.Errorf("AudienceFor(approve) = %v, %v, want %v", audience, err, m.Scopes.Approve)
+			}
+			if got := m.Scopes.MemberScope("company", []string{"staff"}, "a@example.test"); got != tt.want {
+				t.Errorf("MemberScope() = %q, want %q", got, tt.want)
+			}
+			for _, check := range []struct {
+				scope string
+				want  bool
+			}{
+				{ScopeApprove, tt.want == ScopeApprove},
+				{ScopeShape, tt.want == ScopeApprove || tt.want == ScopeShape},
+				{ScopeEdit, tt.want != ""},
+				{"admin", false},
+			} {
+				if got := m.Scopes.AdmitsMember(check.scope, "company", []string{"staff"}, "a@example.test"); got != check.want {
+					t.Errorf("AdmitsMember(%q) = %t, want %t", check.scope, got, check.want)
+				}
+			}
+		})
+	}
+	if !ValidScope(ScopeApprove) || ValidScope("admin") {
+		t.Error("ValidScope must accept approve and refuse admin")
+	}
+	if _, err := (*Scopes)(nil).AudienceFor("admin"); err == nil || !strings.Contains(err.Error(), "edit, shape, or approve") {
+		t.Errorf("AudienceFor(admin) error = %v, want all three valid scope names", err)
+	}
+}
+
 func TestParseServerDigest(t *testing.T) {
 	const ok = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	m, err := Parse([]byte(`{"server":{"main":"server","args":["serve","-addr","$ADDR"],"digest":"` + ok + `"}}`))
