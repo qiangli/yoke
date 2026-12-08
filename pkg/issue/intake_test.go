@@ -68,3 +68,23 @@ func TestFileDedupesNormalizedText(t *testing.T) {
 		t.Fatalf("repeat = %+v, %v, first = %+v", second, err, first)
 	}
 }
+
+// An aggregate source passes the number of reports it has seen; the filed
+// item's count is at least that, on creation and on a re-read (Sprint 812 D3).
+func TestFileRaisesCountToAggregate(t *testing.T) {
+	store := &Store{Root: t.TempDir(), Sub: "docs/todo"}
+	is := Issue{Source: "hub-feedback", Kind: "runtime", Text: "verb x fails", Signature: "sig-1", Tier: "owner", Count: 7}
+	f, err := File(context.Background(), store, is)
+	if err != nil || !f.Created || f.Count != 7 {
+		t.Fatalf("first file = %+v, %v; want created with count 7", f, err)
+	}
+	is.Count = 12
+	f, err = File(context.Background(), store, is)
+	if err != nil || f.Created || f.Count != 12 {
+		t.Fatalf("re-read = %+v, %v; want the same item raised to 12", f, err)
+	}
+	is.Count = 0
+	if f, _ = File(context.Background(), store, is); f.Count != 13 {
+		t.Fatalf("plain repeat = %+v; want 13", f)
+	}
+}

@@ -109,6 +109,9 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 			count, rest = 1, item.Body
 		}
 		count++
+		if is.Count > count {
+			count = is.Count // an aggregate source reports how many it has seen
+		}
 		item.Body = fmt.Sprintf("seen %d times, last at %s\n%s", count, now, rest)
 		if _, err := store.Save(item); err != nil {
 			return Filed{}, err
@@ -122,8 +125,12 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if len(runes) > 100 {
 		title = string(runes[:100]) + "…"
 	}
-	body := fmt.Sprintf("seen 1 times, last at %s\n\nTier: %q\nRef: %q\n\n%s",
-		now, is.Tier, is.Ref, textfence.FenceUntrusted("REQUEST", is.Text))
+	seen := 1
+	if is.Count > seen {
+		seen = is.Count
+	}
+	body := fmt.Sprintf("seen %d times, last at %s\n\nTier: %q\nRef: %q\n\n%s",
+		seen, now, is.Tier, is.Ref, textfence.FenceUntrusted("REQUEST", is.Text))
 	_, err = AddTodo(store, &Issue{Title: title, Body: body, Priority: priority, Status: "todo"}, func(it *Issue) {
 		it.ID, it.Kind = id, kind
 		it.Origin, it.Reporter = feedbackOrigin+is.Source, is.Reporter
@@ -131,5 +138,5 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if err != nil {
 		return Filed{}, err
 	}
-	return Filed{ID: id, Created: true, Count: 1}, nil
+	return Filed{ID: id, Created: true, Count: seen}, nil
 }

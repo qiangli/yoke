@@ -269,6 +269,9 @@ type Issue struct {
 	Tier      string `yaml:"-" json:"-"`
 	Signature string `yaml:"-" json:"-"`
 	Ref       string `yaml:"-" json:"-"`
+	// Count, when above 1, is how many reports an aggregate source has seen;
+	// the filed item's count is raised to at least this (Sprint 812 D3).
+	Count int `yaml:"-" json:"-"`
 
 	ID    string `yaml:"id" json:"id"`
 	Kind  string `yaml:"kind" json:"kind"`

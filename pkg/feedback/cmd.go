@@ -108,35 +108,63 @@ func NewFeedbackCmd() *cobra.Command {
 }
 
 func newRequestCmd() *cobra.Command {
-	var kind, ref string
+	var kind, ref, source, tier, signature, app string
+	var count int
 	cmd := &cobra.Command{
 		Use:   "request TEXT",
-		Short: "File a bug or feature request",
-		Args:  cobra.ExactArgs(1),
+		Short: "File a bug, feature or runtime report as one deduplicated issue",
+		Long: "request files one report through the issue intake: an item whose id derives from\n" +
+			"--signature (or the text), so a repeat raises its count instead of adding an item.\n" +
+			"An aggregate source (a maintainer feed) passes --count, the number it has seen.\n" +
+			"--app files into a shaped app's own issue list; otherwise the current list.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if kind != issue.KindBug && kind != issue.KindFeature {
-				return fmt.Errorf("feedback request: --kind must be bug or feature")
+			switch kind {
+			case issue.KindBug, issue.KindFeature, "runtime":
+			default:
+				return fmt.Errorf("feedback request: --kind must be bug, feature or runtime")
+			}
+			switch tier {
+			case "visitor", "member", "owner":
+			default:
+				return fmt.Errorf("feedback request: --tier must be visitor, member or owner")
+			}
+			if count < 0 {
+				return fmt.Errorf("feedback request: --count must not be negative")
+			}
+			if strings.ContainsAny(app, `/\`) || app == "." || app == ".." {
+				return fmt.Errorf("feedback request: --app must be one app name, got %q", app)
 			}
 			reporter, err := bus.ResolveAuthoredActor("")
 			if err != nil {
 				return err
 			}
-			store, _, err := todo.ResolveStore(reporter, false, false, "")
-			if err != nil {
+			var store *issue.Store
+			if app != "" {
+				store = todo.AppStore("", app)
+			} else if store, _, err = todo.ResolveStore(reporter, false, false, ""); err != nil {
 				return err
 			}
 			filed, err := issue.File(cmd.Context(), store, issue.Issue{
-				Source: "cli", Kind: kind, Text: args[0], Reporter: reporter, Tier: "owner", Ref: ref,
+				Source: source, Kind: kind, Text: args[0], Reporter: reporter, Tier: tier,
+				Ref: ref, Signature: signature, Count: count,
 			})
-			if err != nil {
+			if filed.ID == "" {
 				return err
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), filed.ID)
-			return err
+			if _, werr := fmt.Fprintln(cmd.OutOrStdout(), filed.ID); werr != nil {
+				return werr
+			}
+			return err // a routing failure is reported after the id is printed
 		},
 	}
-	cmd.Flags().StringVar(&kind, "kind", issue.KindFeature, "Request kind (bug or feature)")
-	cmd.Flags().StringVar(&ref, "ref", "", "Source reference")
+	cmd.Flags().StringVar(&kind, "kind", issue.KindFeature, "report kind: bug, feature or runtime (runtime files p0)")
+	cmd.Flags().StringVar(&ref, "ref", "", "source reference")
+	cmd.Flags().StringVar(&source, "source", "cli", "what filed it, for the item's origin (feedback:SOURCE)")
+	cmd.Flags().StringVar(&tier, "tier", "owner", "reporter tier: visitor, member or owner")
+	cmd.Flags().StringVar(&signature, "signature", "", "deduplication key (default: the normalized text)")
+	cmd.Flags().IntVar(&count, "count", 0, "at least this many reports (an aggregate source's count)")
+	cmd.Flags().StringVar(&app, "app", "", "file into this shaped app's issue list (bashy todo --app APP)")
 	return cmd
 }
 
