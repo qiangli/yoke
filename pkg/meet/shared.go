@@ -70,15 +70,22 @@ type SharedEvent struct {
 	Body       string    `json:"body"`
 	At         time.Time `json:"at"`
 
+	Organizer string `json:"organizer,omitempty"`
+	Account   string `json:"account,omitempty"` // posting profile for circle admission
+	OpenGroup string `json:"open_group,omitempty"`
+	Seat      string `json:"seat,omitempty"` // admitted seat, announced by the organizer
+
 	FromParty *bus.Party `json:"from_party,omitempty"` // instance identity for an owned-outpost chat seat
 
-	storage        string       // source store supplied by the delivery pass, outside the envelope
-	contactSpeaker string       // display attribution for an incoming contact chat
-	contactNote    string       // reason for dropping an incoming contact seat claim
-	contact        *contactChat // local metadata from the circle membership check
-	ownerProfileID string       // from the local owner-store lookup, never the envelope
-	ownsStorage    bool         // source matches the paired account's dedicated store
-	buffered       bool         // delivered through the hub buffer, not read from a store file
+	storage          string                  // source store supplied by the delivery pass, outside the envelope
+	contactSpeaker   string                  // display attribution for an incoming contact chat
+	contactNote      string                  // reason for dropping an incoming contact seat claim
+	contact          *contactChat            // local metadata from the circle membership check
+	ownerProfileID   string                  // from the local owner-store lookup, never the envelope
+	ownsStorage      bool                    // source matches the paired account's dedicated store
+	circleProfile    *social.Profile         // paired account, read by store intake
+	publishAdmission func(SharedEvent) error // publisher supplied by store intake
+	buffered         bool                    // delivered through the hub buffer, not read from a store file
 }
 
 // DeliverShared files one feed post into the local mirror of its room,
@@ -124,6 +131,13 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 			return false, nil
 		}
 		if ev.storage != "" || ev.buffered {
+			// The owner produced this admission during intake and already
+			// recorded the join locally.
+			if ev.storage != "" && ev.circleProfile != nil && ev.Seat != "" {
+				if st, err := loadState(ev.RoomID); err == nil && ownsRoomCircle(st, ev) && strings.EqualFold(organizerSeat(st, myHost), ev.From) {
+					return false, nil
+				}
+			}
 			return false, storeSenderUnseated(ev)
 		}
 		return false, fmt.Errorf("meet: [shared-local-sender] incoming post %s claims local seat %q; inspect the room with bashy meet show %s", ev.ID, ev.From, ev.RoomID)
@@ -139,6 +153,9 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	if err != nil {
 		if !os.IsNotExist(err) && !strings.Contains(err.Error(), "no such") && !strings.Contains(err.Error(), "not found") {
 			return false, err
+		}
+		if ev.buffered && (ev.OpenGroup != "" || ev.Seat != "") {
+			return false, &heldBufferError{msg: fmt.Sprintf("post %s in room %s is pending room-store intake", ev.ID, ev.RoomID)}
 		}
 		if outpostChat {
 			if err := validateOutpostChatRoster(ev, myHost); err != nil {
@@ -190,25 +207,8 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 				containsFold(st.attendees(), ev.From) && containsFold(st.attendees(), ev.To)
 		}
 		admitSender = !seated
-		if admitSender && !ownerStore {
-			// A room open to a group self-seats a hub-verified sender whose
-			// account is an active member of that group in the room's
-			// circle; every other unseated sender stays refused.
-			if groupAdmits(st, ev.From) {
-				if changed := seatLocal(st, myHost, ev.From); changed {
-					if err := st.save(); err != nil {
-						return false, err
-					}
-					join := Event{Round: st.Round, Speaker: localSeatName(ev.From, myHost), Role: string(RoleParticipant), Kind: "join",
-						Text: fmt.Sprintf("%s self-seated on the open invite to %s", ev.From, st.OpenTo.describe()), TS: nowFn()}
-					if err := writeEventLocked(dir, join); err != nil {
-						return false, err
-					}
-				}
-				admitSender = false
-			} else {
-				return false, storeSenderUnseated(ev)
-			}
+		if admitSender && !ownerStore && openGroup(st) == "" {
+			return false, storeSenderUnseated(ev)
 		}
 	}
 	// Dedupe on the message id.
@@ -219,7 +219,47 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 	if hasSharedMessage(events, ev.ID) {
 		return false, nil
 	}
-	if admitSender && seatLocal(st, myHost, ev.From) {
+	if ev.buffered && (ev.OpenGroup != "" || ev.Seat != "") {
+		return false, &heldBufferError{msg: fmt.Sprintf("post %s in room %s is pending room-store intake", ev.ID, st.ID)}
+	}
+	if admitSender && !ownerStore {
+		if err := admitGroupPost(st, myHost, ev); err != nil {
+			return false, err
+		}
+		if err := recordGroupJoin(dir, st, myHost, ev.From, ev.ID, events); err != nil {
+			return false, err
+		}
+	}
+	changed := admitSender && seatLocal(st, myHost, ev.From)
+	if ev.storage != "" && ev.contact == nil && !visitorRoom && !outpostChat {
+		organizer := organizerSeat(st, myHost)
+		// Old mirrors have no organizer. Accept the declaration from a
+		// seated sender identified as the owner of this circle's store.
+		if ev.OpenGroup != "" || ev.Seat != "" {
+			owner, _ := circleOwner(st)
+			if owner == "" || ev.Account != owner {
+				organizer = ""
+			} else if organizer == "" && strings.EqualFold(ev.Organizer, ev.From) {
+				st.SharedOrganizer, organizer, changed = ev.From, ev.From, true
+			}
+		}
+		if organizer != "" && strings.EqualFold(organizer, ev.From) {
+			group := openGroup(st)
+			// An admission may precede the opening post in the store. It
+			// can initialize the policy, while regular organizer posts
+			// carry subsequent changes.
+			if social.ValidGroupName(ev.OpenGroup) && group != ev.OpenGroup && (ev.Seat == "" || group == "") {
+				st.OpenTo, changed = &OpenInvite{Group: ev.OpenGroup}, true
+			}
+			if ev.Seat != "" && openGroup(st) != "" && !knownRoomSender(st, myHost, ev.Seat) {
+				if err := recordGroupJoin(dir, st, myHost, ev.Seat, ev.ID, events); err != nil {
+					return false, err
+				}
+				changed = seatLocal(st, myHost, ev.Seat) || changed
+			}
+		}
+	}
+	if changed {
 		if err := st.save(); err != nil {
 			return false, err
 		}
@@ -285,6 +325,20 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		return false, err
 	}
 	return true, nil
+}
+
+func recordGroupJoin(dir string, st *State, host, seat, id string, events []Event) error {
+	source := "group-join:" + id
+	if slices.ContainsFunc(events, func(e Event) bool {
+		return e.Origin != nil && e.Origin.Source == source
+	}) {
+		return nil
+	}
+	return writeEventLocked(dir, Event{
+		Round: st.Round, Speaker: localSeatName(seat, host), Role: string(RoleParticipant), Kind: "join",
+		Text: fmt.Sprintf("%s joined group-open room for %s", seat, openGroup(st)), TS: nowFn(),
+		Origin: &EventOrigin{Source: source},
+	})
 }
 
 func hasSharedMessage(events []Event, id string) bool {

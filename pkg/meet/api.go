@@ -528,20 +528,14 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 				who = seat
 			}
 		}
+		pending := false
 		if client == nil && !participantSeat(st, who) {
-			// An open board delegates seating to a declared audience: a matching
-			// agent self-seats on this, its first post, rather than being refused.
-			// A non-match still gets the ordinary not-seated error.
 			seated, err := selfSeat(st, who)
 			if err != nil {
 				return Event{}, err
 			}
-			if !seated {
-				if st.OpenTo != nil && st.OpenTo.Group != "" {
-					return Event{}, fmt.Errorf("meet: %s has no seat in board %s; the board is open to group %s in circle %s, "+
-						"and %s is not an active member of that group; invite it with `bashy meet invite %s %s` run by a seated member",
-						seatLabel(who), st.ID, st.OpenTo.Group, st.Circle, seatLabel(who), st.ID, who)
-				}
+			pending = !seated && openGroup(st) != "" && canQueueGroupPost(st, who)
+			if !seated && !pending {
 				return Event{}, fmt.Errorf("meet: %s has no seat in board %s; invite it with `bashy meet invite %s %s`",
 					seatLabel(who), st.ID, st.ID, who)
 			}
@@ -576,6 +570,9 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 			if seat != "" && !participantSeat(st, seat) {
 				return Event{}, roomRecipientNotSeated(st, seat)
 			}
+		}
+		if pending {
+			warning = fmt.Sprintf("post pending admission by the circle owner for group %s", openGroup(st))
 		}
 		ev := Event{
 			Round: st.Round, Speaker: who, Role: string(RoleParticipant),

@@ -93,3 +93,27 @@ func (c *Client) IsGroupCircleMember(ctx context.Context, circle, group, email s
 	// hub admits the owner into its own groups.
 	return false, nil
 }
+
+// IsMemberOf reports whether the caller has an active incoming membership
+// from ownerEmail. The reverse view keeps the owner's circle name private.
+func (c *Client) IsMemberOf(ctx context.Context, ownerEmail string) (bool, error) {
+	raw, err := c.do(ctx, http.MethodGet, "/api/v1/members/of", nil)
+	if err != nil {
+		return false, err
+	}
+	var env struct {
+		Of []struct {
+			OwnerEmail string `json:"owner_email"`
+			Status     string `json:"status"`
+		} `json:"of"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false, fmt.Errorf("profile: decode incoming memberships: %w", err)
+	}
+	for _, m := range env.Of {
+		if strings.EqualFold(m.OwnerEmail, ownerEmail) && m.Status == "active" {
+			return true, nil
+		}
+	}
+	return false, nil
+}

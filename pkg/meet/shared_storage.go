@@ -122,6 +122,20 @@ func relaySharedStorage(ctx context.Context, st *State, ev Event) error {
 	if msg.Circle == "" {
 		msg.Circle = st.OwnedStorageCircle
 	}
+	if group := openGroup(st); group != "" {
+		if organizer := organizerSeat(st, host); organizer != "" && strings.EqualFold(msg.From, organizer) {
+			msg.Organizer, msg.OpenGroup = organizer, group
+		}
+		if msg.OpenGroup != "" || !knownRoomSender(st, host, msg.From) {
+			profileCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			profile, err := social.CircleStorageProfile(profileCtx)
+			cancel()
+			if err != nil || profile.ID == "" {
+				return fmt.Errorf("meet: post %s saved locally in %s: could not identify the posting account; check bashy profile show --json", id, st.ID)
+			}
+			msg.Account = profile.ID
+		}
+	}
 	from, addressee := msg.From, msg.To
 	if isAllSeats(addressee) {
 		addressee = ""
@@ -198,11 +212,10 @@ func storeMessagePath(room, id string) string {
 }
 
 // SharedStorageIntake is the result of one shared-storage intake pass: the
-// posts filed from every configured store, plus the owner stores left
-// pending because their owner-store configuration could not be established.
+// posts filed from every configured store, plus posts and stores left pending.
 type SharedStorageIntake struct {
 	Delivered int
-	// Held names each held owner store with the read error and its fix.
+	// Held names posts and stores awaiting admission or transport repair.
 	Held []string
 }
 
@@ -381,7 +394,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 			if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
 				st, serr := loadState(ev.RoomID)
-				if serr != nil || st == nil || (!knownRoomSender(st, host, ev.From) && !groupAdmits(st, ev.From)) {
+				if serr != nil || st == nil || (!knownRoomSender(st, host, ev.From) && openGroup(st) == "") {
 					intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID))
 					return feed.ErrStoreFilePending
 				}
@@ -390,7 +403,18 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					ev.storage = ""
 				}
 			}
+			if profileErr == nil {
+				ev.publishAdmission = func(admission SharedEvent) error {
+					return putSharedStorage(ctx, store, admission)
+				}
+				ev.circleProfile = &profile
+			}
 			filed, err := DeliverShared(ev, host)
+			var held *groupPostHeld
+			if errors.As(err, &held) {
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [group-post-held] %s: %v", path, held))
+				return feed.ErrStoreFilePending
+			}
 			if err != nil {
 				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
 			}
