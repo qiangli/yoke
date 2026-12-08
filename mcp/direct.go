@@ -29,6 +29,7 @@ type directState struct {
 	policy   *Policy
 	names    []string
 	static   map[string]bool
+	views    map[string]string // resource URI to HTML
 	reserved map[string]bool
 }
 
@@ -61,8 +62,17 @@ type RegisteredCommand struct {
 	Name, Synopsis, Usage string
 	Effects, OS           []string
 	Schema                *tool.ArgSchema
+	UI                    *CommandUI
 	Run                   func(ctx context.Context, argv []string, stdin, dir string) (stdout, stderr string, exit int)
 }
+
+// CommandUI is the MCP Apps resource for a registered command.
+type CommandUI struct {
+	URI  string
+	HTML string
+}
+
+const commandUIMIME = "text/html;profile=mcp-app"
 
 var directToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
@@ -193,6 +203,7 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 	var ready []prepared
 	var retained []string
 	seen := map[string]bool{}
+	views := map[string]string{}
 	for _, command := range commands {
 		if !directToolName.MatchString(command.Name) {
 			continue
@@ -204,7 +215,19 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 		if command.Run == nil {
 			return fmt.Errorf("registered command %s has no runner", command.Name)
 		}
-		if command.Static && state.static[command.Name] {
+		uri := "ui://bashy/" + command.Name
+		oldHTML, hadUI := state.views[uri]
+		if command.UI != nil {
+			view := *command.UI
+			if view.URI != "" && view.URI != uri {
+				return fmt.Errorf("registered command %s has an invalid UI URI; set CommandUI.URI to %s and refresh the tools", command.Name, uri)
+			}
+			view.URI = uri
+			command.UI = &view
+			views[uri] = view.HTML
+		}
+		if command.Static && state.static[command.Name] && hadUI == (command.UI != nil) &&
+			(!hadUI || oldHTML == command.UI.HTML) {
 			retained = append(retained, command.Name)
 			continue
 		}
@@ -227,6 +250,15 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 		description, err := sdkTool(doc.Tool)
 		if err != nil {
 			return err
+		}
+		if command.UI != nil {
+			if description.Meta == nil {
+				description.Meta = mcpsdk.Meta{}
+			}
+			description.Meta["ui"] = map[string]any{
+				"resourceUri": command.UI.URI,
+				"visibility":  []string{"model", "app"},
+			}
 		}
 		// Resolve before mutation so invalid defaults return an error instead
 		// of letting the SDK panic midway through replacing the snapshot.
@@ -264,7 +296,7 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 	for _, item := range ready {
 		command := item.command
 		state.policy.synthetic.Store(command.Name, command.Effects)
-		mcpsdk.AddTool(srv, item.description, func(ctx context.Context, req *mcpsdk.CallToolRequest, _ map[string]any) (*mcpsdk.CallToolResult, RunToolOutput, error) {
+		run := func(ctx context.Context, req *mcpsdk.CallToolRequest, _ map[string]any) (*mcpsdk.CallToolResult, RunToolOutput, error) {
 			// Recheck the captured effects: a refresh can replace the lookup while
 			// an invocation of this older handler is already in flight.
 			if err := state.policy.Check(command.Name, command.Effects); err != nil {
@@ -367,11 +399,49 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 				}
 				return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stderr: timeoutNote(command.Name, timeout), ExitCode: TimeoutExitCode}, nil
 			}
-		})
+		}
+		if command.UI == nil {
+			mcpsdk.AddTool(srv, item.description, run)
+		} else {
+			view := *command.UI
+			if oldHTML, exists := state.views[view.URI]; !exists || oldHTML != view.HTML {
+				registerCommandUI(srv, command.Name, view)
+			}
+			mcpsdk.AddTool(srv, item.description, func(ctx context.Context, req *mcpsdk.CallToolRequest, args map[string]any) (*mcpsdk.CallToolResult, any, error) {
+				result, out, err := run(ctx, req, args)
+				if err == nil && strings.HasPrefix(strings.TrimLeft(out.Stdout, " \t\r\n"), "{") && json.Valid([]byte(out.Stdout)) {
+					result.Content = []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stdout}}
+					return result, json.RawMessage(out.Stdout), nil
+				}
+				return result, out, err
+			})
+		}
 		state.names = append(state.names, command.Name)
 		state.static[command.Name] = command.Static
 	}
+	for uri := range state.views {
+		if _, exists := views[uri]; !exists {
+			srv.RemoveResources(uri)
+		}
+	}
+	state.views = views
 	return nil
+}
+
+func registerCommandUI(srv *mcpsdk.Server, name string, view CommandUI) {
+	srv.AddResource(&mcpsdk.Resource{URI: view.URI, Name: name, MIMEType: commandUIMIME},
+		func(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+			return &mcpsdk.ReadResourceResult{Contents: []*mcpsdk.ResourceContents{{
+				URI: view.URI, MIMEType: commandUIMIME, Text: view.HTML,
+				Meta: mcpsdk.Meta{"ui": map[string]any{
+					"prefersBorder": true,
+					"csp": map[string]any{
+						"connectDomains":  []string{},
+						"resourceDomains": []string{},
+					},
+				}},
+			}}}, nil
+		})
 }
 
 type scriptInput struct {

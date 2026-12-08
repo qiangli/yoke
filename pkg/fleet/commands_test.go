@@ -301,7 +301,7 @@ func TestCommandsCRUD(t *testing.T) {
 	opts := []Option{WithRoot(root), WithReservedNames(reservedFixture)}
 	tree := func() *cobra.Command { return NewCommandsCmd(opts...) }
 
-	if out, err := runCmd(t, tree(), "add", "gl", "--set", "script=git log --oneline", "--set", "effects.0=read", "--set", "synopsis=compact log", "--set", "provides.0=fixture.read", "--set", "accepts.0.path=/kind", "--set", "accepts.0.pattern=^text$", "--set", "requires=os=linux,darwin,windows"); err != nil || !strings.Contains(out, "gl (script: read)") {
+	if out, err := runCmd(t, tree(), "add", "gl", "--set", "script=git log --oneline", "--set", "effects.0=read", "--set", "synopsis=compact log", "--set", "ui=views/log.html", "--set", "provides.0=fixture.read", "--set", "accepts.0.path=/kind", "--set", "accepts.0.pattern=^text$", "--set", "requires=os=linux,darwin,windows"); err != nil || !strings.Contains(out, "gl (script: read)") {
 		t.Fatalf("add: %v %q", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(root, "commands", "gl.yaml")); err != nil {
@@ -309,6 +309,9 @@ func TestCommandsCRUD(t *testing.T) {
 	}
 	if out, err := runCmd(t, tree(), "show", "gl", "--field", "synopsis"); err != nil || strings.TrimSpace(out) != "compact log" {
 		t.Errorf("show --field: %v %q", err, out)
+	}
+	if out, err := runCmd(t, tree(), "show", "gl", "--field", "ui"); err != nil || strings.TrimSpace(out) != "views/log.html" {
+		t.Errorf("show UI declaration: %v %q", err, out)
 	}
 	if out, err := runCmd(t, tree(), "show", "gl", "--field", "provides"); err != nil || !strings.Contains(out, "fixture.read") {
 		t.Errorf("show provider declaration: %v %q", err, out)

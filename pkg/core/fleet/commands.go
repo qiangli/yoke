@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -51,6 +52,7 @@ type Command struct {
 	Download *CommandDownload `yaml:"download,omitempty" json:"download,omitempty" doc:"pinned release to provision (binmgr); the sha256 in the record is the trust root"`
 	Script   string           `yaml:"script,omitempty" json:"script,omitempty" doc:"inline body run as bashy -c BODY NAME ARGS ($0 = NAME)"`
 	Dialect  string           `yaml:"dialect,omitempty" json:"dialect,omitempty" doc:"script dialect: bashpp (default) or bash"`
+	UI       string           `yaml:"ui,omitempty" json:"ui,omitempty" doc:"path to one HTML file relative to this command record, served as an MCP Apps view (text/html;profile=mcp-app)"`
 
 	// The persisted argument schema (command_schema.go). nil = a pre-schema
 	// record: untyped pass-through, exactly as before the field existed.
@@ -83,7 +85,8 @@ type Command struct {
 	Env     []string `yaml:"env,omitempty" json:"env,omitempty" doc:"extra KEY=VALUE entries for the child process"`
 	Cwd     string   `yaml:"cwd,omitempty" json:"cwd,omitempty" doc:"working directory for the child (absolute); default the caller's"`
 
-	Ring assetring.Ring `yaml:"-" json:"ring"`
+	Ring   assetring.Ring `yaml:"-" json:"ring"`
+	source assetring.Source
 }
 
 // CommandDownload pins a release binary. The record IS the pin: a digest
@@ -138,9 +141,36 @@ func ParseCommand(name string, body []byte, src assetring.Source) (Command, erro
 	}
 	if src != nil {
 		c.Ring = src.Ring()
+		if c.UI != "" {
+			c.source = src
+		}
 	}
 	c.ApplyDefaults()
 	return c, nil
+}
+
+// ReadUI reads the view from the source that supplied the winning record.
+// An empty declaration has no view.
+func (c Command) ReadUI() (string, error) {
+	if c.UI == "" {
+		return "", nil
+	}
+	if err := c.validateUI(); err != nil {
+		return "", err
+	}
+	if c.source != nil {
+		if html, ok := c.source.File(c.Name, c.UI); ok {
+			return string(html), nil
+		}
+	}
+	return "", fmt.Errorf("fleet: command %q: ui %q is missing from the record source; run `bashy commands show %s` and check the relative HTML path", c.Name, c.UI, c.Name)
+}
+
+func (c Command) validateUI() error {
+	if c.UI != "" && (!fs.ValidPath(c.UI) || c.UI == "." || strings.ContainsAny(c.UI, `\:`)) {
+		return fmt.Errorf("fleet: command %q: ui must be a path relative to the record; run `bashy commands set %s --set ui=PATH` with a relative path", c.Name, c.Name)
+	}
+	return nil
 }
 
 func (c *Command) ApplyDefaults() {
@@ -225,6 +255,9 @@ func (c Command) AtlasSpec() atlas.RegisteredSpec {
 // answer to "does this name already resolve to something you ship" (see
 // WithReservedNames); the ring's own names are checked by the caller.
 func (c Command) Validate(reserved ReservedName) error {
+	if err := c.validateUI(); err != nil {
+		return err
+	}
 	if c.Output != "" && (!strings.HasPrefix(c.Output, "file:") || strings.TrimPrefix(c.Output, "file:") == "") {
 		return fmt.Errorf("fleet: command %q: output must be file:<glob>", c.Name)
 	}

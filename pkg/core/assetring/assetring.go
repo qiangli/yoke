@@ -248,8 +248,11 @@ func (s fileFS) Body(name string) ([]byte, bool) {
 	return data, true
 }
 
-// File has no meaning for a single-file entry: there are no siblings.
-func (s fileFS) File(string, string) ([]byte, bool) { return nil, false }
+// File reads a companion relative to the directory containing the record.
+func (s fileFS) File(_ string, rel string) ([]byte, bool) {
+	data, err := fs.ReadFile(s.fsys, rel)
+	return data, err == nil
+}
 
 func (s fileFS) Files(name string) ([]string, error) {
 	if _, ok := s.Body(name); !ok {
@@ -283,7 +286,19 @@ func (s fileDir) Body(name string) ([]byte, bool) {
 	return s.inner().Body(name)
 }
 
-func (s fileDir) File(string, string) ([]byte, bool) { return nil, false }
+func (s fileDir) File(_ string, rel string) ([]byte, bool) {
+	path, err := filepath.Localize(rel)
+	if err != nil {
+		return nil, false
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+	data, err := root.ReadFile(path)
+	return data, err == nil
+}
 
 func (s fileDir) Files(name string) ([]string, error) {
 	if _, err := os.Stat(s.dir); err != nil {

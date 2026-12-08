@@ -67,7 +67,7 @@ func TestFileFS(t *testing.T) {
 	fsys := fstest.MapFS{
 		"codex.yaml":   {Data: []byte("name: codex")},
 		"claude.yaml":  {Data: []byte("name: claude")},
-		"notes.md":     {Data: []byte("ignored")},
+		"view.html":    {Data: []byte("<main>View</main>")},
 		".hidden.yaml": {Data: []byte("ignored")},
 	}
 	s := FileFS(fsys, RingEmbedded, ".yaml")
@@ -82,9 +82,8 @@ func TestFileFS(t *testing.T) {
 	if b, ok := s.Body("codex"); !ok || string(b) != "name: codex" {
 		t.Fatalf("Body(codex) = %q, %v", b, ok)
 	}
-	// A single-file entry has no siblings.
-	if _, ok := s.File("codex", "anything"); ok {
-		t.Fatal("File() must be false for a file source")
+	if b, ok := s.File("codex", "view.html"); !ok || string(b) != "<main>View</main>" {
+		t.Fatalf("File(codex, view.html) = %q, %v", b, ok)
 	}
 	if _, ok := s.Body("../codex"); ok {
 		t.Fatal("traversal escaped the source")
