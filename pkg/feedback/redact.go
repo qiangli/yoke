@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"regexp"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 )
 
 var (
@@ -17,8 +19,8 @@ var (
 // flag names and reduces diagnostics to common error words and redaction tags.
 func Redact(verb string, argv []string, cause string) (string, []string, string) {
 	words := strings.Fields(verb)
-	if len(words) > 8 {
-		words = words[:8]
+	if len(words) > feedbackwire.MaxVerbWords {
+		words = words[:feedbackwire.MaxVerbWords]
 	}
 	for i, word := range words {
 		if !verbWord.MatchString(word) || longHex.MatchString(word) || opaqueName(word) {
@@ -36,7 +38,7 @@ func Redact(verb string, argv []string, cause string) (string, []string, string)
 		}
 		name, value, _ := strings.Cut(arg, "=")
 		if !operandsOnly && flagName.MatchString(name) && !longHex.MatchString(name) && !opaqueName(name) {
-			if !seen[name] && len(flags) < 32 {
+			if !seen[name] && len(flags) < feedbackwire.MaxFlags {
 				flags = append(flags, name)
 				seen[name] = true
 			}
@@ -67,8 +69,8 @@ func diagnosticWord(field string) string {
 }
 
 func redactCause(cause string, values map[string]bool) string {
-	if len(cause) > 8192 {
-		cause = cause[:8192]
+	if len(cause) > feedbackwire.MaxCauseInput {
+		cause = cause[:feedbackwire.MaxCauseInput]
 	}
 	var out []string
 	credential := false

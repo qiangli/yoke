@@ -18,25 +18,12 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 )
 
-const Schema = "dhnt-defect-v1"
+const Schema = feedbackwire.Schema
 
-type Record struct {
-	Schema    string    `json:"schema"`
-	Signature string    `json:"signature"`
-	Verb      string    `json:"verb"`
-	Flags     []string  `json:"flags"`
-	Code      int       `json:"code"`
-	Class     string    `json:"class"`
-	Cause     string    `json:"cause"`
-	OS        string    `json:"os"`
-	Arch      string    `json:"arch"`
-	Version   string    `json:"version"`
-	Count     int       `json:"count"`
-	FirstSeen time.Time `json:"first_seen"`
-	LastSeen  time.Time `json:"last_seen"`
-}
+type Record = feedbackwire.Record
 
 func directory() (string, error) {
 	home := os.Getenv("BASHY_HOME")
@@ -64,6 +51,11 @@ func Enabled() bool {
 	return err == nil && enabled(dir)
 }
 
+// Tests that exercise unrelated commands should only use an explicit outbox.
+func usingRealOutboxInTest() bool {
+	return os.Getenv("BASHY_HOME") == "" && strings.HasSuffix(strings.TrimSuffix(os.Args[0], ".exe"), ".test")
+}
+
 func clientVersion() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		if info.Main.Version != "" && info.Main.Version != "(devel)" {
@@ -81,9 +73,7 @@ func clientVersion() string {
 // Capture attempts one local write without waiting for a competing writer.
 // It runs inline so a short-lived CLI can persist a defect before it exits.
 func Capture(stderr io.Writer, verb string, argv []string, code int, class, cause string) {
-	// Tests that exercise unrelated command failures must not write to the
-	// developer's real outbox.
-	if os.Getenv("BASHY_HOME") == "" && strings.HasSuffix(strings.TrimSuffix(os.Args[0], ".exe"), ".test") {
+	if usingRealOutboxInTest() {
 		return
 	}
 	dir, err := directory()
@@ -166,7 +156,7 @@ func readRecord(path string) (Record, error) {
 	if err != nil {
 		return r, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 64*1024 {
+	if !info.Mode().IsRegular() || info.Size() > feedbackwire.MaxBody {
 		return r, errors.New("invalid feedback record file")
 	}
 	data, err := os.ReadFile(path)

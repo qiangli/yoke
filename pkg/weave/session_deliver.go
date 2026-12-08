@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/meet"
 )
 
@@ -133,6 +134,10 @@ func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryRe
 }
 
 func deliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
+	feedback.DrainInBackground(ctx, func() feedback.Client {
+		base, token, _ := sessionCredentials(nil)
+		return feedback.Client{BaseURL: base, Token: token}
+	})
 	intake, storeErr := meet.DeliverSharedStorage(ctx)
 	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
 	rep.Delivered += intake.Delivered

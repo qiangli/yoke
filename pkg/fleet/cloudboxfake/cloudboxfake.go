@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 	"github.com/qiangli/yoke/pkg/social/profilepage"
 	"github.com/qiangli/yoke/pkg/usageledger"
 )
@@ -275,6 +276,9 @@ type Fake struct {
 	chatBufferOn     bool
 	idem             map[string]*idemEntry
 	admitRules       map[string][]AdmitRule
+
+	feedbackSeen  map[feedbackKey]struct{}
+	feedbackItems map[string]*feedbackAggregate
 
 	usageEntries []usageEntry
 	usageLatest  map[usageKey]int
@@ -547,7 +551,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 func (f *Fake) withIdempotency(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := r.Header.Get("Idempotency-Key")
-		if r.Method != http.MethodPost || key == "" || strings.HasPrefix(r.URL.Path, chatPrefix) {
+		if r.Method != http.MethodPost || key == "" || r.URL.Path == feedbackwire.PostPath || strings.HasPrefix(r.URL.Path, chatPrefix) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -675,6 +679,10 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 	p, m := r.URL.Path, r.Method
 	var e *apiError
 	switch {
+	case p == feedbackwire.PostPath && m == http.MethodPost:
+		e = f.postFeedback(w, r)
+	case p == feedbackwire.AdminPath && m == http.MethodGet:
+		e = f.getFeedback(w, r)
 	case p == usageledger.ReportPath && m == http.MethodPost:
 		e = f.reportUsage(w, r)
 	case p == usageledger.LedgerPath && m == http.MethodGet:
