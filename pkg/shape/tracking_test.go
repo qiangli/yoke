@@ -256,3 +256,27 @@ func TestFeedWishLinksTodoAndPersistsSource(t *testing.T) {
 		t.Fatalf("linked item: %+v", linked)
 	}
 }
+
+// A wish linked with --todo to an item in the app's own issue list tracks
+// there, so the triage seat's delegation reaches shaping (Sprint 812).
+func TestTrackingLinksTodoInAppIssueList(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_TODO_DIR", "")
+	t.Chdir(t.TempDir()) // not inside a git repository
+	st := todo.AppStore(home, "shop")
+	it, err := todo.Add(st, "visitor asks for a new opening day", "", "", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := Candidate{ID: "1234567890abcdef", App: "shop", Actor: "contractor-agent", RepresentedUser: "owner", Request: "open on a new day", Todo: it.ID}
+	if err := NewTracking(home)(context.Background(), &c); err != nil {
+		t.Fatal(err)
+	}
+	if c.TrackingRoot != st.Dir() {
+		t.Fatalf("tracking root = %s, want the app issue list %s", c.TrackingRoot, st.Dir())
+	}
+	got, err := todo.ResolveRef(st, it.ID)
+	if err != nil || len(got.Shape) != 1 || got.Shape[0].Candidate != c.ID {
+		t.Fatalf("app todo not linked to the candidate: %v %+v", err, got)
+	}
+}

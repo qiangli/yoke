@@ -151,6 +151,10 @@ func NewTracking(home string) func(context.Context, *Candidate) error {
 				return err
 			}
 			store = &issue.Store{Root: root, Sub: "."}
+		} else if c.Todo != "" && appIssueHas(home, c.App, c.Todo) {
+			// A todo from the app's own issue list (Sprint 812: every issue
+			// detector files there, and the triage seat delegates from it).
+			store = todo.AppStore(home, c.App)
 		} else if root, ok := todo.FindGitRoot(); ok && (c.Story != "" || c.Todo != "") {
 			store = todo.RepoStore(root)
 		} else {
@@ -211,4 +215,13 @@ func ResolveShapeEvidence(home, reference string) (string, error) {
 		home = src.Home()
 	}
 	return evidence.Path(home, revision), nil
+}
+
+// appIssueHas reports whether ref names an item in the app's own issue list.
+func appIssueHas(home, app, ref string) bool {
+	if app == "" || ref == "" {
+		return false
+	}
+	_, err := todo.ResolveRef(todo.AppStore(home, app), ref)
+	return err == nil
 }
