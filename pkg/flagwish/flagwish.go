@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -200,6 +201,10 @@ func inGoTest() bool {
 // for this flag on this host, this one included (0 when the log could not
 // be written: recording never fails a command).
 func Record(toolName, flag, nearest string, argv []string) int {
+	return record(os.Stderr, toolName, flag, nearest, argv)
+}
+
+func record(stderr io.Writer, toolName, flag, nearest string, argv []string) int {
 	path := File()
 	if path == "" || toolName == "" || flag == "" {
 		return 0
@@ -220,6 +225,7 @@ func Record(toolName, flag, nearest string, argv []string) int {
 	if cerr := f.Close(); werr != nil || cerr != nil {
 		return 0
 	}
+	feedback.Capture(stderr, toolName, append([]string{flag}, argv...), 2, "flag-wish", "unknown flag")
 	n := 0
 	for _, c := range Counts() {
 		if c.Tool == toolName && c.Flag == flag {
@@ -299,6 +305,10 @@ func Counts() []Count {
 // followed them. It records the wish. ok is false when msg is not an
 // unknown-flag error.
 func Explain(command []string, fs *pflag.FlagSet, argv []string, msg string) (lines []string, ok bool) {
+	return explain(os.Stderr, command, fs, argv, msg)
+}
+
+func explain(stderr io.Writer, command []string, fs *pflag.FlagSet, argv []string, msg string) (lines []string, ok bool) {
 	flag, ok := Unknown(msg)
 	if !ok || len(command) == 0 {
 		return nil, false
@@ -317,7 +327,7 @@ func Explain(command []string, fs *pflag.FlagSet, argv []string, msg string) (li
 	} else {
 		lines = append(lines, fmt.Sprintf("%s: no flag of this command is close to %s; list them with: %s --help", name, flag, name))
 	}
-	n := Record(name, flag, nearest, argv)
+	n := record(stderr, name, flag, nearest, argv)
 	switch {
 	case n > 1:
 		lines = append(lines, fmt.Sprintf("%s: nothing ran. %s was asked of this command %d times on this host; the count is in %s", name, flag, n, File()))
@@ -387,7 +397,7 @@ func parse(rc *tool.RunContext, t *tool.Tool, sub []string, fs *pflag.FlagSet, a
 		return operands, code
 	}
 	// `bashy NAME …` runs from any shell; the bare name only inside bashy.
-	lines, _ := Explain(append([]string{"bashy"}, command...), fs, args, first)
+	lines, _ := explain(errOut, append([]string{"bashy"}, command...), fs, args, first)
 	fmt.Fprintln(errOut, first)
 	for _, l := range lines {
 		fmt.Fprintln(errOut, l)
@@ -411,7 +421,7 @@ func Cobra(root *cobra.Command, argv []string) {
 		if res != err || err == nil {
 			return res
 		}
-		lines, ok := Explain(command, c.Flags(), argv, err.Error())
+		lines, ok := explain(c.ErrOrStderr(), command, c.Flags(), argv, err.Error())
 		if !ok {
 			return res
 		}
@@ -424,7 +434,7 @@ func Cobra(root *cobra.Command, argv []string) {
 // shell's builtin) is a request to shape the tool, and the stack has the
 // verb for it.
 func missing(errOut io.Writer, name, command, flag string, argv []string) {
-	if n := Record("bashy "+command, flag, "", argv); n > 0 {
+	if n := record(errOut, "bashy "+command, flag, "", argv); n > 0 {
 		fmt.Fprintf(errOut, "%s: %s is recorded as a missing flag (asked %d time(s) on this host) in %s\n", name, flag, n, File())
 	}
 	fmt.Fprintf(errOut, "%s: if the real %s has %s, have it added: %s\n", name, name, flag,

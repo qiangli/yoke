@@ -2,12 +2,15 @@ package flagwish
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -69,6 +72,7 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 // A flag with no near neighbour names --help, and repeats are counted.
 func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_FEEDBACK", "")
 	_, errOut, code := run(t, "--note", "s3cret-text", "--browser=edge", "operand-secret")
 	if code != 2 || !strings.Contains(errOut, "no flag of this command is close to --note; list them with: bashy demo --help") {
 		t.Fatalf("exit %d:\n%s", code, errOut)
@@ -87,6 +91,22 @@ func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 	c := Counts()
 	if len(c) != 1 || c[0].Tool != "bashy demo" || c[0].Flag != "--note" || c[0].Count != 2 {
 		t.Fatalf("counts = %+v", c)
+	}
+	var output bytes.Buffer
+	cmd := feedback.NewFeedbackCmd()
+	cmd.SetOut(&output)
+	cmd.SetArgs([]string{"ls", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var defects []feedback.Record
+	if err := json.Unmarshal(output.Bytes(), &defects); err != nil || len(defects) != 1 {
+		t.Fatalf("defects = %+v, %v", defects, err)
+	}
+	d := defects[0]
+	if d.Class != "flag-wish" || d.Count != 2 || d.Code != 2 ||
+		!reflect.DeepEqual(d.Flags, []string{"--note", "--browser"}) {
+		t.Fatalf("flag-wish defect = %+v", d)
 	}
 }
 
