@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -154,11 +153,9 @@ func NewTracking(home string) func(context.Context, *Candidate) error {
 			store = &issue.Store{Root: root, Sub: "."}
 		} else if root, ok := todo.FindGitRoot(); ok && (c.Story != "" || c.Todo != "") {
 			store = todo.RepoStore(root)
-		} else if home != "" && strings.TrimSpace(os.Getenv("BASHY_TODO_DIR")) == "" {
-			store = &issue.Store{Root: filepath.Join(home, "todo"), Sub: todo.OwnerSubdir(c.Actor)}
 		} else {
 			var err error
-			store, err = todo.UserStore(c.Actor)
+			store, err = todo.UserStoreAt(home, c.Actor)
 			if err != nil {
 				return err
 			}

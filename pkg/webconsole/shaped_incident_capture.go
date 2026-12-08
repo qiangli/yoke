@@ -5,17 +5,22 @@ package webconsole
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/todo"
 )
 
 // Self-repair, slice A: error capture and the fixing page (S549.R1).
@@ -57,11 +62,39 @@ func (a *shapedApp) recordIncident(principal string, kind IncidentKind, rel stri
 	if err != nil {
 		return Incident{}, false
 	}
+	a.onIncident(principal, in, start)
+	return in, true
+}
+
+// onIncident dispatches the existing repair and files the runtime report in
+// the app owner's todo store. Filing failures are reported as warnings.
+func (a *shapedApp) onIncident(principal string, in Incident, start bool) {
 	a.logTrigger(principal, in, start)
 	if start && startRepair != nil {
 		startRepair(a, principal, in)
 	}
-	return in, true
+	if in.State == IncidentExternal {
+		return
+	}
+	owner := a.candidateService().Owner()
+	if owner == "" {
+		owner = a.caller(principal).Actor
+	}
+	home, err := a.opts.home()
+	if err == nil {
+		var store *issue.Store
+		store, err = todo.UserStoreAt(home, owner)
+		if err == nil {
+			_, err = issue.File(context.Background(), store, issue.Issue{
+				Source: "console", Kind: "runtime", Tier: "owner", Reporter: principal,
+				Signature: a.name + "\x00" + string(in.Kind), Ref: in.ID,
+				Text: fmt.Sprintf("%s %s incident\n%s", a.name, in.Kind, redactEvidence(in.Message)),
+			})
+		}
+	}
+	if err != nil {
+		slog.Warn("shaped app: could not file incident todo", "app", a.name, "incident", in.ID, "err", err)
+	}
 }
 
 // incidentLine is the one-line error the user would see.
@@ -323,10 +356,7 @@ func (s *server) handleShapeIncidentReport(w http.ResponseWriter, r *http.Reques
 		http.Error(w, err.Error(), code)
 		return
 	}
-	a.logTrigger(principal, in, start)
-	if start && startRepair != nil {
-		startRepair(a, principal, in)
-	}
+	a.onIncident(principal, in, start)
 	writeJSON(w, http.StatusCreated, map[string]any{"incident": in.ID, "state": string(in.State)})
 }
 
