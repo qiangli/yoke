@@ -384,7 +384,7 @@ func newWriteCmd(verb string, jsonOut *bool) *cobra.Command {
 	case "add", "set":
 		flags.String("reports-to", "", "parent role")
 		flags.String("scope", "", "role scope (host, sprint:N, task:ID)")
-		flags.String("decides", "", "comma-separated request kinds")
+		flags.String("decides", "", "comma-separated request kinds (decision, approval, action, info, triage)")
 		flags.String("allow-risk", "", "comma-separated risk tags")
 		flags.Int32("budget", 0, "budget in points")
 		flags.String("expires", "", "end time in RFC3339 (empty clears)")

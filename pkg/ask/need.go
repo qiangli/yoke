@@ -53,10 +53,13 @@ const (
 	NeedApproval = "approval"
 	NeedAction   = "action"
 	NeedInfo     = "info"
+	// NeedTriage is a routing tag, not a new seat type: the first role in
+	// the chain whose decides lists it takes the request (Sprint 812).
+	NeedTriage = "triage"
 )
 
 // NeedKinds is the closed set of kinds.
-var NeedKinds = []string{NeedDecision, NeedApproval, NeedAction, NeedInfo}
+var NeedKinds = []string{NeedDecision, NeedApproval, NeedAction, NeedInfo, NeedTriage}
 
 // Urgency levels.
 var NeedUrgencies = []string{"low", "normal", "urgent"}
