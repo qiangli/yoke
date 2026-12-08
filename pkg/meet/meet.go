@@ -1305,6 +1305,7 @@ func newInviteCmd() *cobra.Command {
 			"Inviting somebody already seated is a no-op, not a second seat.\n\n" +
 			"On a BOARD, give a selector instead of an agent to open seating to an audience:\n" +
 			"  bashy meet invite <ref> --any            # anyone may self-seat on first post\n" +
+			"  bashy meet invite <ref> --group devs     # any active member of group devs in the room's circle may self-seat (shared circle boards only)\n" +
 			"  bashy meet invite <ref> --band 4         # any L4 may self-seat\n" +
 			"  bashy meet invite <ref> --tool codex     # any codex agent may self-seat\n" +
 			"A matching agent self-seats on its first post; nobody is pushed in. The selector\n" +
@@ -1371,6 +1372,7 @@ func newInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&notify, "notify", "mb", "notification transport: mb | none")
 	f := cmd.Flags()
 	f.BoolVar(&inv.Any, "any", false, "open seating to ANYONE (a board): any registered agent may self-seat")
+	f.StringVar(&inv.Group, "group", "", "open seating to this group (a shared circle board): any active member of the group in the room's circle may self-seat")
 	f.IntVar(&inv.Band, "band", 0, "open seating to agents at this capability band (a board)")
 	f.StringVar(&inv.Tool, "tool", "", "open seating to agents on this tool (a board)")
 	f.StringVar(&inv.Provider, "provider", "", "open seating to agents on this provider (a board)")

@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // operableFn is the host-routability gate, indirected so a test can seat agents
@@ -673,6 +674,7 @@ type OpenInvite struct {
 	Provider string `json:"provider,omitempty"`
 	Family   string `json:"family,omitempty"`
 	Version  string `json:"version,omitempty"`
+	Group    string `json:"group,omitempty"`
 }
 
 // empty reports an invite that names no audience at all — neither a selector nor
@@ -683,7 +685,7 @@ func (inv *OpenInvite) empty() bool {
 		return true
 	}
 	return !inv.Any && inv.Band == 0 && inv.Tool == "" &&
-		inv.Provider == "" && inv.Family == "" && inv.Version == ""
+		inv.Provider == "" && inv.Family == "" && inv.Version == "" && inv.Group == ""
 }
 
 // describe renders the audience the way `mb` describes it, for the invite body
@@ -695,6 +697,9 @@ func (inv *OpenInvite) describe() string {
 	}
 	if inv.Any {
 		return "anyone"
+	}
+	if inv.Group != "" {
+		return "group " + inv.Group
 	}
 	var parts []string
 	if inv.Band != 0 {
@@ -724,6 +729,23 @@ func matchesOpenInvite(agent string, inv *OpenInvite) bool {
 	return AudienceMatch(strings.TrimSpace(agent), *inv)
 }
 
+// groupAdmits reports whether account may self-seat under st's group open
+// invite: the room is open to a group and the account is an active member
+// of that group in the room's circle.
+func groupAdmits(st *State, account string) bool {
+	if st == nil || st.OpenTo == nil || st.OpenTo.Group == "" || st.Circle == "" {
+		return false
+	}
+	account = strings.TrimSpace(account)
+	if account == "" {
+		return false
+	}
+	if GroupMember != nil {
+		return GroupMember(st.Circle, st.OpenTo.Group, account)
+	}
+	return defaultGroupMember(st.Circle, st.OpenTo.Group, account)
+}
+
 // SetOpenTo records an open invite on a board and returns the resolved audience.
 // Organizer-only, exactly like Invite/Kick: this is the organizer delegating
 // seating, so it is a roster act, not a post any member may make.
@@ -746,8 +768,20 @@ func SetOpenTo(ref, actor string, inv OpenInvite) (*State, error) {
 			"and only a board admits a seat on its own post. Open one with `bashy meet open --board`", st.ID)
 	}
 	if inv.empty() {
-		return nil, fmt.Errorf("meet: an open invite must name an audience: --any, or a selector " +
+		return nil, fmt.Errorf("meet: an open invite must name an audience: --any, --group G, or a selector " +
 			"(--band/--tool/--provider/--family/--version)")
+	}
+	if inv.Group != "" {
+		if !social.ValidGroupName(inv.Group) {
+			return nil, fmt.Errorf("meet: invalid group name %q; use --group with a name of 1-32 lowercase letters, digits or hyphens, excluding public and owner", inv.Group)
+		}
+		if inv.Any || inv.Band != 0 || inv.Tool != "" || inv.Provider != "" || inv.Family != "" || inv.Version != "" {
+			return nil, fmt.Errorf("meet: --group is the whole audience; drop the selectors, or drop --group and keep them")
+		}
+		if !st.Shared || st.Circle == "" {
+			return nil, fmt.Errorf("meet: --group %s opens seating to a group in a circle, but %s is not a shared circle board; "+
+				"open one with `bashy meet open --board --shared --circle CIRCLE`, or invite one seat with `bashy meet invite %s NAME`", inv.Group, st.ID, st.ID)
+		}
 	}
 	if inv.Any && !(inv.Band == 0 && inv.Tool == "" && inv.Provider == "" && inv.Family == "" && inv.Version == "") {
 		return nil, fmt.Errorf("meet: --any is the whole audience; drop the selectors, or drop --any and keep them")
@@ -782,7 +816,7 @@ func selfSeat(st *State, agent string) (bool, error) {
 	if participantSeat(st, name) {
 		return false, nil // already seated — nothing to self-seat
 	}
-	if !matchesOpenInvite(name, st.OpenTo) {
+	if !matchesOpenInvite(name, st.OpenTo) && !groupAdmits(st, name) {
 		return false, nil
 	}
 	prev := st.Participants

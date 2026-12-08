@@ -381,7 +381,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 			if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
 				st, serr := loadState(ev.RoomID)
-				if serr != nil || st == nil || !knownRoomSender(st, host, ev.From) {
+				if serr != nil || st == nil || (!knownRoomSender(st, host, ev.From) && !groupAdmits(st, ev.From)) {
 					intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID))
 					return feed.ErrStoreFilePending
 				}
