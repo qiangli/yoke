@@ -85,10 +85,13 @@ func (t Tracker) Record(ctx context.Context, change issue.ShapeChange, request, 
 			item = &issue.Issue{ID: issue.NewID(), Kind: issue.KindTask, Title: title, Status: todo.StatusTodo, Seq: seq + 1, Created: time.Now().UTC()}
 		}
 	}
-	switch item.Origin {
-	case "":
+	switch {
+	case item.Origin == "":
 		item.Origin = "shape"
-	case "shape", "feed":
+	case item.Origin == "shape", item.Origin == "feed":
+	// An issue filed by a detector (Sprint 812: feedback:site, feedback:console,
+	// feedback:cli, feedback:hub-feedback, ...) is shaped from its own todo.
+	case strings.HasPrefix(item.Origin, "feedback:"):
 	default:
 		return "", fmt.Errorf("shape tracking: linked item already has origin %q", item.Origin)
 	}

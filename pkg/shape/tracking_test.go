@@ -264,7 +264,9 @@ func TestTrackingLinksTodoInAppIssueList(t *testing.T) {
 	t.Setenv("BASHY_TODO_DIR", "")
 	t.Chdir(t.TempDir()) // not inside a git repository
 	st := todo.AppStore(home, "shop")
-	it, err := todo.Add(st, "visitor asks for a new opening day", "", "", nil, "", "")
+	it, err := todo.AddWith(st, "visitor asks for a new opening day", "", "", nil, "", "", func(i *issue.Issue) {
+		i.Origin = "feedback:site" // as the issue intake files it
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
