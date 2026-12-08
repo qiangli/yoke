@@ -445,8 +445,10 @@ func TestGitIntakeAcceptsMinimalEnvelopeForKnownRoomAndHoldsUnknown(t *testing.T
 	if intake.Delivered != 1 {
 		t.Fatalf("intake = %+v err=%v, want exactly the known-room minimal post delivered", intake, err)
 	}
-	if err == nil || !strings.Contains(err.Error(), "held") || !strings.Contains(err.Error(), "bashy") {
-		t.Fatalf("unknown minimal post must be held with cause and fix, got %v", err)
+	// Since b1dd3c07 a hold is recorded on the intake, not returned as an
+	// error (a held post must not make a successful read fail).
+	if err != nil || len(intake.Held) != 1 || !strings.Contains(intake.Held[0], "held") || !strings.Contains(intake.Held[0], "fix: ") || !strings.Contains(intake.Held[0], "bashy meet show git-room-unknown") {
+		t.Fatalf("unknown minimal post must be held with cause and fix, got held=%q err=%v", intake.Held, err)
 	}
 	if events, _ := readRoomTranscript("git-room-known"); len(events) != 1 || events[0].Text != "minimal hello" {
 		t.Fatalf("known room transcript = %+v", events)
