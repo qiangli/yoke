@@ -62,7 +62,7 @@ type TriageSection struct {
 }
 
 type RulesFile struct {
-	Rules  []Rule       `yaml:"rules" json:"rules,omitempty"`
+	Rules  []Rule        `yaml:"rules" json:"rules,omitempty"`
 	Triage TriageSection `yaml:"triage" json:"triage,omitempty"`
 }
 
@@ -286,6 +286,12 @@ func checkDelegatedAllow(req Request) (ruleVerdict, string, error) {
 	app := ""
 	if req.Approval != nil && req.Approval.Need != nil {
 		app = req.Approval.Need.App
+	}
+	// Owner rules govern app-scoped requests only (a shaped app's issue
+	// workflow, Sprint 812). A request that names no app — a sprint gate, a
+	// host action — keeps the delegation as it was.
+	if strings.TrimSpace(app) == "" {
+		return ruleVerdict{allowed: true, ruleID: NoRule}, "", nil
 	}
 	rf, path, err := LoadRules(app)
 	if err != nil {

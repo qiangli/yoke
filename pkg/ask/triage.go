@@ -17,6 +17,13 @@ import (
 // todo:ID, and re-raising the same todo and title returns the first
 // undecided request.
 func RaiseTriage(ctx context.Context, todoID, title, tier, urgency string) (string, error) {
+	return RaiseTriageApp(ctx, "", todoID, title, tier, urgency, nil)
+}
+
+// RaiseTriageApp is RaiseTriage for a request filed against a shaped app:
+// the app and labels feed the owner rules (pkg/ask rules.go), which govern
+// app-scoped requests only.
+func RaiseTriageApp(ctx context.Context, app, todoID, title, tier, urgency string, labels []string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -41,7 +48,7 @@ func RaiseTriage(ctx context.Context, todoID, title, tier, urgency string) (stri
 		}
 	}
 	r, err := RaiseNeed(NeedSpec{
-		Kind: kind, Title: title, Refs: []string{ref}, Urgency: urgency, Tier: tier,
+		Kind: kind, Title: title, Refs: []string{ref}, Urgency: urgency, App: app, Labels: labels, Tier: tier,
 		Key: kind + "\x00" + ref + "\x00" + strings.TrimSpace(title),
 	})
 	if err != nil {

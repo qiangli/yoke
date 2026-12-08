@@ -112,3 +112,16 @@ func TestRaiseTriageRuntimeIsUrgentInfoNotice(t *testing.T) {
 		t.Fatal("triage with an unknown urgency must fail")
 	}
 }
+
+func TestRaiseTriageAppCarriesAppAndLabels(t *testing.T) {
+	isolateNeeds(t)
+	triageFixture(t, adminRole("autofix-agent", "triage"))
+	asAgent(t, "intake-agent")
+	id, err := RaiseTriageApp(context.Background(), "shop", "todo:9", "Open on a new day", "feature", "", []string{"hours"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := mustFind(t, id).Approval.Need; n.App != "shop" || !slices.Equal(n.Labels, []string{"hours"}) {
+		t.Fatalf("need = app %q labels %v", n.App, n.Labels)
+	}
+}

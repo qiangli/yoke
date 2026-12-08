@@ -35,6 +35,9 @@ func delegatedAllow(t *testing.T, spec NeedSpec) (string, error) {
 	if _, err := SetDelegation(Delegation{To: "steward-agent"}); err != nil {
 		t.Fatal(err)
 	}
+	if spec.App == "" {
+		spec.App = "shop" // owner rules govern app-scoped requests only
+	}
 	r, err := RaiseNeed(spec)
 	if err != nil {
 		t.Fatal(err)
@@ -306,5 +309,19 @@ func TestApproveRequestLabelAndFieldFlags(t *testing.T) {
 	}
 	if _, _, err := runApprove(t, "request", "--kind", "approval", "--title", "Bad field", "--field", "nope"); err == nil {
 		t.Fatal("a malformed --field must fail")
+	}
+}
+
+// A request that names no app is outside the owner rules: a delegated allow
+// stands even when a host default rules file exists (Sprint 812 scope).
+func TestRulesIgnoreRequestsWithoutApp(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "approve-rules.yaml"), []byte("rules: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v, _, err := checkDelegatedAllow(Request{Approval: &Approval{Need: &Need{}}})
+	if err != nil || !v.allowed || v.ruleID != NoRule {
+		t.Fatalf("verdict = %+v, %v; want allowed with no rule", v, err)
 	}
 }
