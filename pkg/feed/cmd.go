@@ -659,7 +659,8 @@ func oneLine(s string) string { return scrub(s, false) }
 // ---- read ----
 
 func newReadCmd(env Env) *cobra.Command {
-	var all bool
+	var all, asJSON bool
+	var since string
 	cmd := &cobra.Command{
 		Use:   "read [ID|--all]",
 		Short: "advance your read cursor past a post (or everything spooled)",
@@ -668,6 +669,12 @@ number, so reading a post also marks every earlier spool entry read. ID may be
 a unique prefix.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(c *cobra.Command, a []string) error {
+			if since != "" && !asJSON {
+				return errors.New("feed: --since requires --json")
+			}
+			if asJSON && len(a) == 0 && !all {
+				return writeReadJSON(c.OutOrStdout(), env.dir(), subscriberName(asFlag(c)), since)
+			}
 			if all == (len(a) == 1) {
 				return errors.New("feed: give a post ID or --all")
 			}
@@ -705,6 +712,7 @@ a unique prefix.`,
 			if err != nil {
 				return err
 			}
+			jsonCursor := cur
 			if target > cur {
 				oldCur := cur
 				if err := WriteCursor(dir, sub, target); err != nil {
@@ -731,12 +739,88 @@ a unique prefix.`,
 					cancel()
 				}
 			}
+			if asJSON {
+				return writeReadPostsJSON(c.OutOrStdout(), entries, jsonCursor, target, since)
+			}
 			fmt.Fprintf(c.OutOrStdout(), "cursor %d\n", cur)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "mark everything spooled as read")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit a JSON array of posts")
+	cmd.Flags().StringVar(&since, "since", "", "include posts at or after this RFC3339 time or UTC date (--json)")
 	return cmd
+}
+
+type readPost struct {
+	ID       string `json:"id"`
+	Author   string `json:"author,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Time     string `json:"time"`
+	Title    string `json:"title"`
+	Headline string `json:"headline"`
+	Summary  string `json:"summary,omitempty"`
+	Command  string `json:"command"`
+}
+
+func writeReadJSON(w io.Writer, dir, subscriber, since string) error {
+	entries, err := ReadSpool(dir)
+	if err != nil {
+		return err
+	}
+	cur, err := ReadCursor(dir, subscriber)
+	if err != nil {
+		return err
+	}
+	return writeReadPostsJSON(w, entries, cur, 0, since)
+}
+
+func writeReadPostsJSON(w io.Writer, entries []SpoolEntry, cursor, through int64, since string) error {
+	var cutoff time.Time
+	var err error
+	if since != "" {
+		cutoff, err = parseReadSince(since)
+		if err != nil {
+			return err
+		}
+	}
+	posts := make([]readPost, 0)
+	for _, e := range entries {
+		if through > 0 && e.Seq > through {
+			continue
+		}
+		// Without an explicit time window, the cursor remains the definition of
+		// unread. A caller supplying --since owns that window (for example today
+		// and its last_seen mark), so do not also hide entries behind this cursor.
+		if since == "" && e.Seq <= cursor {
+			continue
+		}
+		postTime := e.Created
+		parsed, parseErr := time.Parse(time.RFC3339, postTime)
+		if parseErr != nil {
+			postTime = e.Fetched
+			parsed, parseErr = time.Parse(time.RFC3339, postTime)
+		}
+		if !cutoff.IsZero() && (parseErr != nil || parsed.Before(cutoff)) {
+			continue
+		}
+		posts = append(posts, readPost{
+			ID: e.ID, Author: e.Author, Source: e.Source, Time: postTime,
+			Title: e.Headline, Headline: e.Headline, Summary: e.Dek,
+			Command: "bashy feed read " + e.ID,
+		})
+	}
+	return json.NewEncoder(w).Encode(posts)
+}
+
+func parseReadSince(value string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t, nil
+	}
+	if t, err := time.Parse("2006-01-02", value); err == nil {
+		return t, nil
+	}
+	return time.Time{}, fmt.Errorf("feed: invalid --since %q (want RFC3339 or YYYY-MM-DD)", value)
 }
 
 // ---- group ----

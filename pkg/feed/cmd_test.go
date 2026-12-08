@@ -496,6 +496,76 @@ func TestCmdTreeSmoke(t *testing.T) {
 	}
 }
 
+func TestReadJSONListsPostsWithoutAdvancingCursor(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASHY_PRINCIPAL", "reader")
+	created := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	for i, headline := range []string{"Earlier", "Later"} {
+		p := &Post{
+			ID: fmt.Sprintf("post-%d", i+1), Author: "alice", Headline: headline,
+			Dek: headline + " summary", Created: created.Add(time.Duration(i) * time.Hour).Format(time.RFC3339),
+		}
+		raw, err := p.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Ingest(dir, "https://feed.example/alice", "posts/"+p.ID+".md", raw, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := NewCmdWith(Env{
+			Dir:   func() string { return dir },
+			Cloud: func() (string, string) { return "", "" },
+		})
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%v: %v (%s)", args, err, out.String())
+		}
+		return out.String()
+	}
+
+	var posts []readPost
+	if err := json.Unmarshal([]byte(run("read", "--json")), &posts); err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 2 || posts[0].ID != "post-1" || posts[0].Author != "alice" ||
+		posts[0].Source != "https://feed.example/alice" || posts[0].Title != "Earlier" ||
+		posts[0].Summary != "Earlier summary" || posts[0].Command != "bashy feed read post-1" {
+		t.Fatalf("posts = %+v", posts)
+	}
+	if cur, err := ReadCursor(dir, "reader"); err != nil || cur != 0 {
+		t.Fatalf("bare --json advanced cursor: %d, %v", cur, err)
+	}
+
+	posts = nil
+	if err := json.Unmarshal([]byte(run("read", "--json", "--since", "2026-12-08T10:30:00Z")), &posts); err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || posts[0].ID != "post-2" {
+		t.Fatalf("since posts = %+v", posts)
+	}
+
+	posts = nil
+	if err := json.Unmarshal([]byte(run("read", "post-1", "--json")), &posts); err != nil {
+		t.Fatal(err)
+	}
+	if len(posts) != 1 || posts[0].ID != "post-1" {
+		t.Fatalf("marked posts = %+v", posts)
+	}
+	if cur, err := ReadCursor(dir, "reader"); err != nil || cur != 1 {
+		t.Fatalf("ID --json cursor: %d, %v", cur, err)
+	}
+	if got := run("read", "--all"); strings.TrimSpace(got) != "cursor 2" {
+		t.Fatalf("human output changed: %q", got)
+	}
+}
+
 func TestRealRcloneSinkAndFollow(t *testing.T) {
 	if _, err := rclone.Path(context.Background(), ""); err != nil {
 		t.Skipf("rclone binary does not resolve and there is no network to fetch it: %v", err)
