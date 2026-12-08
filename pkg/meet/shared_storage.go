@@ -412,7 +412,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			filed, err := DeliverShared(ev, host)
 			var held *groupPostHeld
 			if errors.As(err, &held) {
-				intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: %s: %v", path, held))
+				intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [group-post-held] %s: %v", path, held))
 				return feed.ErrStoreFilePending
 			}
 			if err != nil {

@@ -348,7 +348,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 		filed, err := DeliverShared(ev, host)
 		var held *groupPostHeld
 		if errors.As(err, &held) {
-			return delivered, &heldBufferError{msg: held.Error()}
+			return delivered, &heldBufferError{msg: "meet-buffer-intake: [group-post-held] " + held.Error()}
 		}
 		if err != nil {
 			return delivered, fmt.Errorf("meet-buffer-intake: post %s in room %s could not be filed (%w); fix: retry intake with bashy inbox", p.ID, p.Room, err)
