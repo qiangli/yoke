@@ -397,3 +397,34 @@ func TestTodoAddReporterOriginAndID(t *testing.T) {
 		t.Fatalf("items = %d, err = %v", len(items), err)
 	}
 }
+
+// A shaped app's issue list lives at <bashy home>/shape/APP/docs/todo, and
+// --app addresses it from anywhere (Sprint 812).
+func TestAppStoreAndAppFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	st := AppStore(home, "shop")
+	if st.Dir() != filepath.Join(home, "shape", "shop", "docs", "todo") {
+		t.Fatalf("AppStore dir = %s", st.Dir())
+	}
+	it, err := Add(st, "visitor asks for a new opening day", "", "", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	cmd := NewTodoCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--app", "shop", "show", it.ID})
+	if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), "visitor asks for a new opening day") {
+		t.Fatalf("todo --app shop show: %v\n%s", err, out.String())
+	}
+	cmd = NewTodoCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--app", "../x", "list"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("an app name with a path separator was accepted")
+	}
+}

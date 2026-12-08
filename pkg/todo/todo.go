@@ -34,6 +34,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/scope"
+	"github.com/qiangli/yoke/pkg/src/home"
 )
 
 // Statuses — a personal task's lifecycle. Unlike the committed issue register (which
@@ -144,6 +145,23 @@ func UserStoreAt(home, owner string) (*issue.Store, error) {
 		return UserStore(owner)
 	}
 	return &issue.Store{Root: filepath.Join(home, "todo"), Sub: OwnerSubdir(owner)}, nil
+}
+
+// AppRoot is a shaped app's issue root in the bashy home: <home>/shape/APP,
+// beside the owner's rules for that app (yoke ask). Its list is the standard
+// <root>/docs/todo layout, so `todo --app APP` and `todo --base-dir ROOT`
+// address the same store (Sprint 812).
+func AppRoot(bashyHome, app string) string {
+	if bashyHome == "" {
+		bashyHome = home.Home()
+	}
+	return filepath.Join(bashyHome, "shape", app)
+}
+
+// AppStore is the issue store of one shaped app (AppRoot, docs/todo): the
+// queue every issue detector files into and the triage seat reads.
+func AppStore(bashyHome, app string) *issue.Store {
+	return &issue.Store{Root: AppRoot(bashyHome, app), Sub: RepoSub}
 }
 
 // RepoStore returns the committed per-repo store (<repoRoot>/.bashy/todo/).

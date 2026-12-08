@@ -158,10 +158,8 @@ func TestIncidentCaptureBrokenAPI(t *testing.T) {
 		t.Fatalf("startRepair calls = %v for %v, want one for device:alice", repaired, repairedBy)
 	}
 
-	todos, err := todo.UserStoreAt(e.home, "device:alice")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The incident files into the app's own issue list (Sprint 812).
+	todos := todo.AppStore(e.home, "notes")
 	items, err := todos.List()
 	if err != nil {
 		t.Fatal(err)

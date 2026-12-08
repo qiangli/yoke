@@ -144,7 +144,7 @@ func toListItems(items []*issue.Issue, scope string) []listItem {
 // Every command prints a one-line header with the resolved folder, so there is never
 // any doubt about which list you are on.
 func NewTodoCmd() *cobra.Command {
-	var baseDir string
+	var baseDir, appName string
 	var forceRepo, forceUser bool
 	root := &cobra.Command{
 		Use:   "todo",
@@ -170,9 +170,20 @@ func NewTodoCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&forceRepo, "repo", false, "force THIS repo's committed list (docs/todo/); error if not in a git repo")
 	root.PersistentFlags().BoolVar(&forceUser, "user", false, "force your personal host list (~/.bashy/todo/<owner>/), even inside a repo")
 	root.PersistentFlags().StringVar(&baseDir, "base-dir", "", "show the list of ANOTHER project root (<root>/docs/todo/) — travel repos without cd")
+	root.PersistentFlags().StringVar(&appName, "app", "", "the issue list of a shaped app (<bashy home>/shape/APP/docs/todo/): where its issue detectors file and its triage seat reads")
 
 	sf := func() (*issue.Store, string, error) {
-		st, label, err := ResolveStore(DefaultOwner, forceRepo, forceUser, baseDir)
+		dir := baseDir
+		if appName != "" {
+			if baseDir != "" || forceRepo || forceUser {
+				return nil, "", fmt.Errorf("todo: --app selects one app's issue list; drop --base-dir, --repo and --user, or drop --app")
+			}
+			if strings.ContainsAny(appName, `/\`) || appName == "." || appName == ".." {
+				return nil, "", fmt.Errorf("todo: --app must be one app name, got %q", appName)
+			}
+			dir = AppRoot("", appName)
+		}
+		st, label, err := ResolveStore(DefaultOwner, forceRepo, forceUser, dir)
 		if err != nil {
 			return nil, "", err
 		}

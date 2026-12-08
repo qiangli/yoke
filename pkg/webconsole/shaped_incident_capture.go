@@ -76,15 +76,12 @@ func (a *shapedApp) onIncident(principal string, in Incident, start bool) {
 	if in.State == IncidentExternal {
 		return
 	}
-	owner := a.candidateService().Owner()
-	if owner == "" {
-		owner = a.caller(principal).Actor
-	}
 	home, err := a.opts.home()
 	if err == nil {
-		var store *issue.Store
-		store, err = todo.UserStoreAt(home, owner)
-		if err == nil {
+		// The app's own issue list (todo.AppStore), where every detector files
+		// and its triage seat reads (Sprint 812).
+		store := todo.AppStore(home, a.name)
+		{
 			_, err = issue.File(context.Background(), store, issue.Issue{
 				Source: "console", Kind: "runtime", Tier: "owner", Reporter: principal,
 				Signature: a.name + "\x00" + string(in.Kind), Ref: in.ID,
