@@ -109,6 +109,14 @@ type Need struct {
 	Route     string    `json:"route"`
 	Delegate  string    `json:"delegate,omitempty"`
 
+	// Labels and Fields are what the requester declares for owner-rule
+	// matching (Sprint 812); App names whose per-app rules apply, Tier the
+	// triage tier that raised it. All generic: no app or domain vocabulary.
+	Labels []string     `json:"labels,omitempty"`
+	Fields []FieldValue `json:"fields,omitempty"`
+	App    string       `json:"app,omitempty"`
+	Tier   string       `json:"tier,omitempty"`
+
 	OwnerNoticePending bool `json:"owner_notice_pending,omitempty"`
 	*team.RequestRoute
 }
@@ -131,6 +139,11 @@ type NeedSpec struct {
 	// reaper raising for a stalled run, whose parent link is known and must
 	// not depend on whoever ran the sweep. Exclusive with FromRole.
 	At string
+	// Labels, Fields, App and Tier feed owner-rule matching (Sprint 812).
+	Labels []string
+	Fields []FieldValue
+	App    string
+	Tier   string
 }
 
 // IsNeed reports whether this approval is a typed needs request.
@@ -199,6 +212,25 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 			return Request{}, errors.New("approve: empty --risk tag")
 		}
 	}
+	spec.Labels = normTags(spec.Labels)
+	for _, l := range spec.Labels {
+		if l == "" {
+			return Request{}, errors.New("approve: empty --label — drop the empty label or name what the request is about")
+		}
+	}
+	seenField := map[string]bool{}
+	for _, f := range spec.Fields {
+		if strings.TrimSpace(f.Name) == "" {
+			return Request{}, errors.New("approve: a --field needs a name — write it as field=value:unit")
+		}
+		if seenField[strings.ToLower(f.Name)] {
+			return Request{}, fmt.Errorf("approve: --field %q is declared twice — declare each field once", f.Name)
+		}
+		seenField[strings.ToLower(f.Name)] = true
+	}
+	if spec.App != "" && !validAppName(spec.App) {
+		return Request{}, fmt.Errorf("approve: --app %q is not a plain name — name the app as one path component", spec.App)
+	}
 	key := spec.Key
 	if key == "" {
 		key = spec.Kind + "\x00" + spec.Title
@@ -208,6 +240,9 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
 		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
 		Urgency: spec.Urgency, Risk: spec.Risk,
+		Labels: append([]string(nil), spec.Labels...),
+		Fields: append([]FieldValue(nil), spec.Fields...),
+		App:    strings.TrimSpace(spec.App), Tier: strings.ToLower(strings.TrimSpace(spec.Tier)),
 		Key: key, Human: needHuman(), From: callerAgent(),
 	}
 	scope := need.requestScope(sprint, now)

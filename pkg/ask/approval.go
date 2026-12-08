@@ -109,6 +109,9 @@ type Decision struct {
 	// overrode it.
 	Overrides      string `json:"overrides,omitempty"`
 	DeciderVersion string `json:"decider_version,omitempty"`
+	// RuleID is the owner rule that granted a delegated allow, or NoRule
+	// ("no rule") when none did — the owner's own decisions included.
+	RuleID string `json:"rule_id,omitempty"`
 }
 
 // Allowed reports a positive decision.
@@ -377,6 +380,35 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		d.Always = false
 		if err := checkNeedDecider(r, &d, opt); err != nil {
 			return Request{}, err
+		}
+		// A delegated agent's allow must be granted by an owner rule
+		// (Sprint 812); the owner's own decisions are never checked. A
+		// refused allow records nothing and escalates to the owner.
+		delegated := opt.Caller.Human == "" && callerAgent() != ""
+		switch {
+		case d.Verdict != VerdictAllow:
+			// Rules gate allows only; a delegate's deny stands as decided.
+		case delegated:
+			verdict, path, err := checkDelegatedAllow(r)
+			if err != nil {
+				if escErr := escalateToOwner(r); escErr != nil {
+					return Request{}, escErr
+				}
+				return Request{}, fmt.Errorf("approve: delegated allow refused: %w — the request now waits on the owner; fix the rules file and let the owner decide, or widen the rule", err)
+			}
+			if !verdict.allowed {
+				fix := "the owner can allow it directly with `bashy approve allow " + shortID(r.ID) + "`, or add a matching rule with allow: approve"
+				if path != "" {
+					fix += " in " + path
+				}
+				if escErr := escalateToOwner(r); escErr != nil {
+					return Request{}, escErr
+				}
+				return Request{}, fmt.Errorf("approve: delegated allow refused by owner rules: %s — the request now waits on the owner; %s", verdict.cause, fix)
+			}
+			d.RuleID = verdict.ruleID
+		default:
+			d.RuleID = NoRule
 		}
 		d.Via = firstNonEmpty(d.Via, opt.Via, ViaHuman)
 	} else {
