@@ -307,7 +307,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			}
 		} else {
 			st, serr := loadState(p.Room)
-			if serr != nil || st == nil || (!knownRoomSender(st, host, p.From) && !groupAdmits(st, p.From)) {
+			if serr != nil || st == nil || (!knownRoomSender(st, host, p.From) && openGroup(st) == "") {
 				return delivered, bufferHeldError(p)
 			}
 			ev = SharedEvent{
@@ -320,6 +320,9 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			}
 		}
 		ev.buffered = true
+		if ev.Account != "" && ev.From != p.From {
+			return delivered, bufferHeldError(p)
+		}
 		if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
 			if membership == nil {
 				membership = func() (chatMembership, error) { return loadChatMembership(ctx) }
@@ -343,6 +346,10 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			}
 		}
 		filed, err := DeliverShared(ev, host)
+		var held *groupPostHeld
+		if errors.As(err, &held) {
+			return delivered, &heldBufferError{msg: held.Error()}
+		}
 		if err != nil {
 			return delivered, fmt.Errorf("meet-buffer-intake: post %s in room %s could not be filed (%w); fix: retry intake with bashy inbox", p.ID, p.Room, err)
 		}

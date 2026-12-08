@@ -729,23 +729,6 @@ func matchesOpenInvite(agent string, inv *OpenInvite) bool {
 	return AudienceMatch(strings.TrimSpace(agent), *inv)
 }
 
-// groupAdmits reports whether account may self-seat under st's group open
-// invite: the room is open to a group and the account is an active member
-// of that group in the room's circle.
-func groupAdmits(st *State, account string) bool {
-	if st == nil || st.OpenTo == nil || st.OpenTo.Group == "" || st.Circle == "" {
-		return false
-	}
-	account = strings.TrimSpace(account)
-	if account == "" {
-		return false
-	}
-	if GroupMember != nil {
-		return GroupMember(st.Circle, st.OpenTo.Group, account)
-	}
-	return defaultGroupMember(st.Circle, st.OpenTo.Group, account)
-}
-
 // SetOpenTo records an open invite on a board and returns the resolved audience.
 // Organizer-only, exactly like Invite/Kick: this is the organizer delegating
 // seating, so it is a roster act, not a post any member may make.
@@ -778,9 +761,12 @@ func SetOpenTo(ref, actor string, inv OpenInvite) (*State, error) {
 		if inv.Any || inv.Band != 0 || inv.Tool != "" || inv.Provider != "" || inv.Family != "" || inv.Version != "" {
 			return nil, fmt.Errorf("meet: --group is the whole audience; drop the selectors, or drop --group and keep them")
 		}
-		if !st.Shared || st.Circle == "" {
+		if !st.Shared || st.Circle == "" || st.Storage == "" {
 			return nil, fmt.Errorf("meet: --group %s opens seating to a group in a circle, but %s is not a shared circle board; "+
 				"open one with `bashy meet open --board --shared --circle CIRCLE`, or invite one seat with `bashy meet invite %s NAME`", inv.Group, st.ID, st.ID)
+		}
+		if err := checkGroupOrganizer(st, actor); err != nil {
+			return nil, err
 		}
 	}
 	if inv.Any && !(inv.Band == 0 && inv.Tool == "" && inv.Provider == "" && inv.Family == "" && inv.Version == "") {
@@ -816,7 +802,7 @@ func selfSeat(st *State, agent string) (bool, error) {
 	if participantSeat(st, name) {
 		return false, nil // already seated — nothing to self-seat
 	}
-	if !matchesOpenInvite(name, st.OpenTo) && !groupAdmits(st, name) {
+	if st.OpenTo.Group != "" || !matchesOpenInvite(name, st.OpenTo) {
 		return false, nil
 	}
 	prev := st.Participants

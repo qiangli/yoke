@@ -1305,7 +1305,7 @@ func newInviteCmd() *cobra.Command {
 			"Inviting somebody already seated is a no-op, not a second seat.\n\n" +
 			"On a BOARD, give a selector instead of an agent to open seating to an audience:\n" +
 			"  bashy meet invite <ref> --any            # anyone may self-seat on first post\n" +
-			"  bashy meet invite <ref> --group devs     # any active member of group devs in the room's circle may self-seat (shared circle boards only)\n" +
+			"  bashy meet invite <ref> --group devs     # the circle owner admits active members of devs on their first post\n" +
 			"  bashy meet invite <ref> --band 4         # any L4 may self-seat\n" +
 			"  bashy meet invite <ref> --tool codex     # any codex agent may self-seat\n" +
 			"A matching agent self-seats on its first post; nobody is pushed in. The selector\n" +
@@ -1372,7 +1372,7 @@ func newInviteCmd() *cobra.Command {
 	cmd.Flags().StringVar(&notify, "notify", "mb", "notification transport: mb | none")
 	f := cmd.Flags()
 	f.BoolVar(&inv.Any, "any", false, "open seating to ANYONE (a board): any registered agent may self-seat")
-	f.StringVar(&inv.Group, "group", "", "open seating to this group (a shared circle board): any active member of the group in the room's circle may self-seat")
+	f.StringVar(&inv.Group, "group", "", "open seating to this group (a shared circle board): the circle owner admits active group members")
 	f.IntVar(&inv.Band, "band", 0, "open seating to agents at this capability band (a board)")
 	f.StringVar(&inv.Tool, "tool", "", "open seating to agents on this tool (a board)")
 	f.StringVar(&inv.Provider, "provider", "", "open seating to agents on this provider (a board)")
@@ -1392,7 +1392,23 @@ func runOpenInvite(cmd *cobra.Command, ref, actor string, inv OpenInvite) error 
 		return err
 	}
 	w := cmd.OutOrStdout()
-	fmt.Fprintf(w, "%s is open to %s — a matching agent self-seats on its first post\n", st.ID, inv.describe())
+	if inv.Group != "" {
+		host := storageHost()
+		ev := Event{
+			Round: st.Round, Speaker: localSeatName(organizerSeat(st, host), host), Role: string(RoleParticipant),
+			Kind: "message", Text: fmt.Sprintf("Opened seating to group %s", inv.Group), TS: nowFn(),
+			Origin: &EventOrigin{Source: sharedOriginPrefix + bus.NewPostID()},
+		}
+		if err := AppendEvent(st.ID, ev); err != nil {
+			return err
+		}
+		if err := relayIfShared(st, ev); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "%s is open to %s — new posts await admission by the circle owner\n", st.ID, inv.describe())
+	} else {
+		fmt.Fprintf(w, "%s is open to %s — a matching agent self-seats on its first post\n", st.ID, inv.describe())
+	}
 	fmt.Fprintf(w, "join: bashy meet tell %s --as <you> \"...\"\n", st.roomRef())
 	if PostMB == nil {
 		fmt.Fprintln(w, "notification unavailable: no message-board seam is wired")

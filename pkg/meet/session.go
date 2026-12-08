@@ -311,11 +311,12 @@ type State struct {
 	// agents on other hosts (same account or another) read and post in one
 	// room. Session is the relay's task id. A shared room is always a board:
 	// nothing schedules a turn across hosts.
-	Shared      bool         `json:"shared,omitempty"`
-	Circle      string       `json:"circle,omitempty"` // circle name for the hub delivery buffer
-	Session     string       `json:"session,omitempty"`
-	Storage     string       `json:"storage,omitempty"` // Git repository for a storage-backed board
-	ContactChat *contactChat `json:"contact_chat,omitempty"`
+	Shared          bool         `json:"shared,omitempty"`
+	Circle          string       `json:"circle,omitempty"` // circle name for the hub delivery buffer
+	Session         string       `json:"session,omitempty"`
+	Storage         string       `json:"storage,omitempty"` // Git repository for a storage-backed board
+	ContactChat     *contactChat `json:"contact_chat,omitempty"`
+	SharedOrganizer string       `json:"shared_organizer,omitempty"`
 	// OwnedStorageCircle records the local room's source for intake when the
 	// profile cannot identify the store. It does not authorize owner-store posts.
 	OwnedStorageCircle string `json:"owned_storage_circle,omitempty"`
@@ -343,13 +344,9 @@ type State struct {
 	// DMRole is the address of a private chat whose counterpart can change.
 	DMRole string `json:"dm_role,omitempty"`
 
-	// OpenTo, when set, DELEGATES SEATING to a declared audience: an agent that
-	// matches it may self-seat on its first board post, recorded as a `join`
-	// event so the roster still shows who came. Empty (the default) keeps seating
-	// organizer-push-only — the default does not change. It is the organizer
-	// delegating to a declared audience, never an unconditional self-join
-	// (agent-reachability-im-layer §4a). Only a board carries one; a chaired or
-	// round-robin meeting spawns turns and cannot admit a seat it will not drive.
+	// OpenTo delegates seating to a declared audience on a board. A
+	// matching selector lets an agent self-seat. A circle group requires
+	// admission from the circle owner's organizer seat.
 	OpenTo *OpenInvite `json:"open_to,omitempty"`
 
 	Status      string    `json:"status"`
