@@ -134,14 +134,21 @@ func (f *Fake) putSelfProfile(w http.ResponseWriter, r *http.Request) *apiError 
 	return nil
 }
 
+func (f *Fake) profileViewer(r *http.Request) (string, *apiError) {
+	if r.Header.Get("Authorization") == "" {
+		return "", nil
+	}
+	tok, err := f.auth(r)
+	if err != nil {
+		return "", err
+	}
+	return tok.email, nil
+}
+
 func (f *Fake) selectProfile(r *http.Request, target *card.Profile) (string, card.Card, *apiError) {
-	viewer := ""
-	if r.Header.Get("Authorization") != "" {
-		tok, e := f.auth(r)
-		if e != nil {
-			return "", card.Card{}, e
-		}
-		viewer = tok.email
+	viewer, err := f.profileViewer(r)
+	if err != nil {
+		return "", card.Card{}, err
 	}
 	if target == nil {
 		return "", card.Card{}, notFound()

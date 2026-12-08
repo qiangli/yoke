@@ -5,27 +5,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/qiangli/bash/syntax"
 	"github.com/qiangli/yoke/pkg/fleet"
+	profilecard "github.com/qiangli/yoke/pkg/social/card"
 	"github.com/spf13/cobra"
 )
 
 var errCardHasNoName = errors.New("card has no name")
 
 func missingCardName(audience string) error {
-	flag := "--public"
-	if audience != PublicAudience {
-		circle, err := syntax.Quote(audience, syntax.LangBash)
-		if err != nil {
-			circle = "C"
-		}
-		flag = "--circle " + circle
+	return fmt.Errorf("profile: %w; run bashy profile card set %s name=NAME", errCardHasNoName, cardAudienceFlag(audience))
+}
+
+func cardAudienceFlag(audience string) string {
+	if audience == PublicAudience {
+		return "--public"
 	}
-	return fmt.Errorf("profile: %w; run bashy profile card set %s name=NAME", errCardHasNoName, flag)
+	flag := "--circle "
+	if group, ok := strings.CutPrefix(audience, profilecard.GroupAudiencePrefix); ok {
+		flag, audience = "--group ", group
+	}
+	name, err := syntax.Quote(audience, syntax.LangBash)
+	if err != nil {
+		name = "NAME"
+	}
+	return flag + name
 }
 
 // ResolveConn resolves the account connection shared with contacts and sphere chat.
@@ -182,32 +191,47 @@ func NewProfileCmd() *cobra.Command {
 			return nil
 		})
 	}
-	audienceFlags := func(cmd *cobra.Command, circle *string, public *bool) {
-		cmd.Flags().StringVar(circle, "circle", "", "audience: this circle's card")
-		cmd.Flags().BoolVar(public, "public", false, "audience: the public card")
+	audienceFlags := func(cmd *cobra.Command, group bool) {
+		cmd.Flags().String("circle", "", "audience: this circle's card")
+		cmd.Flags().Bool("public", false, "audience: the public card")
+		flags := []string{"circle", "public"}
+		if group {
+			cmd.Flags().String("group", "", "audience: this group's card")
+			flags = append(flags, "group")
+		}
+		cmd.MarkFlagsMutuallyExclusive(flags...)
 	}
-	audience := func(circle string, public bool) (string, error) {
-		if circle != "" && public {
-			return "", fmt.Errorf("profile: use --circle or --public, not both")
+	audience := func(cmd *cobra.Command) (string, error) {
+		if cmd.Flags().Changed("group") {
+			group, _ := cmd.Flags().GetString("group")
+			if !profilecard.ValidGroupName(group) {
+				return "", fmt.Errorf("profile: invalid group name %q; use --group with a name of 1–32 lowercase letters, digits or hyphens, excluding public and owner", group)
+			}
+			return profilecard.GroupAudiencePrefix + group, nil
 		}
-		if public || circle == "" {
-			return PublicAudience, nil
+		if cmd.Flags().Changed("circle") {
+			circle, _ := cmd.Flags().GetString("circle")
+			if circle == "" || strings.HasPrefix(circle, profilecard.GroupAudiencePrefix) {
+				return "", fmt.Errorf("profile: invalid circle name %q; use --circle with a circle name or --group with a group name", circle)
+			}
+			return circle, nil
 		}
-		return circle, nil
+		return PublicAudience, nil
 	}
 
-	var showCircle string
-	var showPublic bool
-	show := &cobra.Command{Use: "show [EMAIL|ID] [--circle C|--public]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		selected := cmd.Flags().Changed("circle") || cmd.Flags().Changed("public")
+	runShow := func(cmd *cobra.Command, args []string) error {
+		showURL, _ := cmd.Flags().GetBool("url")
+		groupSelected := cmd.Flags().Changed("group")
+		selected := cmd.Parent().Name() == "card" || groupSelected || cmd.Flags().Changed("circle") || cmd.Flags().Changed("public")
 		if selected && len(args) != 0 {
-			return fmt.Errorf("profile: audience flags select an owner card; use 'profile show --circle C' or 'profile show --public' without EMAIL|ID")
+			return fmt.Errorf("profile: audience flags select an owner card; omit EMAIL|ID")
 		}
-		if cmd.Flags().Changed("circle") && showCircle == "" {
-			return fmt.Errorf("profile: --circle needs a circle name; use 'profile show --circle C'")
+		if showURL && !groupSelected {
+			return fmt.Errorf("profile: --url needs a group; run bashy profile show --group NAME --url")
 		}
-		if _, err := audience(showCircle, showPublic); err != nil {
-			return fmt.Errorf("%w; use 'profile show --circle C' or 'profile show --public'", err)
+		aud, err := audience(cmd)
+		if err != nil {
+			return err
 		}
 		c, err := client()
 		if err != nil {
@@ -222,14 +246,19 @@ func NewProfileCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if showURL {
+				group, _ := strings.CutPrefix(aud, profilecard.GroupAudiencePrefix)
+				link := "https://niwota.info/teamspace/" + url.PathEscape(p.ID) + "/" + url.PathEscape(group)
+				if asJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"url": link})
+				}
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), link)
+				return err
+			}
 			if selected {
-				aud, _ := audience(showCircle, showPublic)
 				card, ok := p.Cards[aud]
 				if !ok {
-					if aud == PublicAudience {
-						return fmt.Errorf("profile: no public card to render; use 'profile card set --public display_name=...'")
-					}
-					return fmt.Errorf("profile: no card for circle %q to render; use 'profile card set --circle %s display_name=...'", aud, aud)
+					return fmt.Errorf("profile: no card for %q to render; run bashy profile card set %s display_name=NAME", aud, cardAudienceFlag(aud))
 				}
 				return emitView(cmd, View{ID: p.ID, Audience: aud, Card: card})
 			}
@@ -247,8 +276,10 @@ func NewProfileCmd() *cobra.Command {
 			return err
 		}
 		return emitView(cmd, v)
-	}}
-	audienceFlags(show, &showCircle, &showPublic)
+	}
+	show := &cobra.Command{Use: "show [EMAIL|ID] [--circle C|--public|--group NAME] [--url]", Args: cobra.MaximumNArgs(1), RunE: runShow}
+	audienceFlags(show, true)
+	show.Flags().Bool("url", false, "print the team address for --group")
 	root.AddCommand(show)
 
 	setFields := func(cmd *cobra.Command, aud string, pairs []string) error {
@@ -323,38 +354,34 @@ func NewProfileCmd() *cobra.Command {
 	addOwnerWriteFlag(visibility)
 	root.AddCommand(visibility, newProfileGrantCmd(&master, &asJSON, &dryRun))
 
-	cardCmd := &cobra.Command{Use: "card", Short: "per-circle cards"}
-	var setCircle string
-	var setPublic bool
-	cardSet := &cobra.Command{Use: "set [--circle C|--public] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		aud, err := audience(setCircle, setPublic)
+	cardCmd := &cobra.Command{Use: "card", Short: "cards for circles, groups and the public"}
+	cardSet := &cobra.Command{Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(cmd)
 		if err != nil {
 			return err
 		}
 		return setFields(cmd, aud, args)
 	}}
-	audienceFlags(cardSet, &setCircle, &setPublic)
+	audienceFlags(cardSet, true)
 	addOwnerWriteFlag(cardSet)
-	var removeCircle string
-	var removePublic bool
-	cardRemove := &cobra.Command{Use: "remove [--circle C|--public]", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		aud, err := audience(removeCircle, removePublic)
+	cardRemove := &cobra.Command{Use: "remove [--circle C|--public|--group NAME]", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		aud, err := audience(cmd)
 		if err != nil {
 			return err
 		}
 		return mutate(cmd, aud, func(p *Profile) error { delete(p.Cards, aud); return nil })
 	}}
-	audienceFlags(cardRemove, &removeCircle, &removePublic)
+	audienceFlags(cardRemove, true)
 	addOwnerWriteFlag(cardRemove)
-	cardCmd.AddCommand(cardSet, cardRemove)
+	cardShow := &cobra.Command{Use: "show [--circle C|--public|--group NAME]", Args: cobra.NoArgs, RunE: runShow}
+	audienceFlags(cardShow, true)
+	cardCmd.AddCommand(cardSet, cardRemove, cardShow)
 
 	agentCmd := &cobra.Command{Use: "agent", Short: "agent-reach entries on a card"}
-	var agCircle, rmCircle string
-	var agPublic, rmPublic bool
 	var a2a, mcp string
 	var sphereChat bool
 	agentAdd := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		aud, err := audience(agCircle, agPublic)
+		aud, err := audience(cmd)
 		if err != nil {
 			return err
 		}
@@ -369,14 +396,14 @@ func NewProfileCmd() *cobra.Command {
 			return ValidateCard(*card)
 		})
 	}}
-	audienceFlags(agentAdd, &agCircle, &agPublic)
+	audienceFlags(agentAdd, false)
 	addOwnerWriteFlag(agentAdd)
 	agentAdd.Flags().StringVar(&a2a, "a2a", "", "A2A card URL")
 	agentAdd.Flags().StringVar(&mcp, "mcp", "", "MCP endpoint")
 	agentAdd.Flags().BoolVar(&sphereChat, "sphere-chat", false, "sphere chat is open to this agent")
 	agentCmd.AddCommand(agentAdd)
 	agentRm := &cobra.Command{Use: "rm NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		aud, err := audience(rmCircle, rmPublic)
+		aud, err := audience(cmd)
 		if err != nil {
 			return err
 		}
@@ -397,16 +424,14 @@ func NewProfileCmd() *cobra.Command {
 			return nil
 		})
 	}}
-	audienceFlags(agentRm, &rmCircle, &rmPublic)
+	audienceFlags(agentRm, false)
 	addOwnerWriteFlag(agentRm)
 	agentCmd.AddCommand(agentRm)
 	cardCmd.AddCommand(agentCmd)
 	root.AddCommand(cardCmd, newCircleStorageCmd(client, writeClient, &asJSON, &dryRun))
 
-	var embCircle string
-	var embPublic bool
-	embed := &cobra.Command{Use: "embed URL", Short: "set the one embedded content URL on a card", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		aud, err := audience(embCircle, embPublic)
+	embed := &cobra.Command{Use: "embed [--circle C|--public|--group NAME] URL", Short: "set the embed link on a card", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		aud, err := audience(cmd)
 		if err != nil {
 			return err
 		}
@@ -415,7 +440,7 @@ func NewProfileCmd() *cobra.Command {
 		}
 		return editCard(cmd, aud, func(card *Card) error { card.Embed = args[0]; return nil })
 	}}
-	audienceFlags(embed, &embCircle, &embPublic)
+	audienceFlags(embed, true)
 	addOwnerWriteFlag(embed)
 	root.AddCommand(embed)
 	return root

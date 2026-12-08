@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,8 +160,14 @@ func (f *Fake) serveProfilePageRoute(w http.ResponseWriter, r *http.Request) boo
 	if strings.HasPrefix(r.URL.Path, "/matrix/h/") {
 		return f.servePublicProfileMount(w, r)
 	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
 	id := strings.TrimPrefix(r.URL.Path, "/")
-	if id == "" || strings.Contains(id, "/") || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+	var group string
+	if parts, ok := route(r.URL.Path, "teamspace/:id/:group"); ok {
+		id, group = parts[0], parts[1]
+	} else if id == "" || strings.Contains(id, "/") {
 		return false
 	}
 
@@ -171,7 +179,17 @@ func (f *Fake) serveProfilePageRoute(w http.ResponseWriter, r *http.Request) boo
 			break
 		}
 	}
-	key, selected, err := f.selectProfile(r, target)
+	var key, circle string
+	var selected card.Card
+	var members []string
+	var err *apiError
+	if group == "" {
+		key, selected, err = f.selectProfile(r, target)
+		circle = key
+	} else {
+		key = card.GroupAudiencePrefix + group
+		circle, selected, members, err = f.selectTeamPage(r, target, group)
+	}
 	var ref card.ArtifactRef
 	var owner string
 	if err == nil {
@@ -182,7 +200,7 @@ func (f *Fake) serveProfilePageRoute(w http.ResponseWriter, r *http.Request) boo
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header()["Content-Length"] = nil
 	if err != nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -191,12 +209,74 @@ func (f *Fake) serveProfilePageRoute(w http.ResponseWriter, r *http.Request) boo
 		}
 		return true
 	}
-	body := f.readProfileVariant(r.Context(), owner, key, ref, selected)
+	body := f.readProfileVariant(r.Context(), owner, circle, ref, selected)
 	if body == nil {
-		body = profilepage.RenderDefault(selected)
+		if members != nil {
+			body = profilepage.RenderTeamDefault(selected, members)
+		} else {
+			body = profilepage.RenderDefault(selected)
+		}
 	}
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
 	return true
+}
+
+// selectTeamPage uses the owner's active circle membership as well as the
+// owner group's roster. The caller holds f.mu.
+func (f *Fake) selectTeamPage(r *http.Request, target *card.Profile, group string) (string, card.Card, []string, *apiError) {
+	viewer, err := f.profileViewer(r)
+	if err != nil || viewer == "" || target == nil || !card.ValidGroupName(group) {
+		return "", card.Card{}, nil, notFound()
+	}
+	row := f.memberRow(target.Email, viewer)
+	team := f.groups[target.Email+"/"+group]
+	if row == nil || row.Status != "active" || row.Circle == "" || team == nil || !slices.Contains(team.Members, viewer) {
+		return "", card.Card{}, nil, notFound()
+	}
+	selected := target.Cards[card.GroupAudiencePrefix+group]
+	if selected.DisplayName != "" {
+		return row.Circle, selected, nil, nil
+	}
+
+	// The default page exposes only active teammates in the viewer's circle.
+	members := []string{}
+	for _, email := range team.Members {
+		if member := f.memberRow(target.Email, email); member != nil && member.Status == "active" && member.Circle == row.Circle {
+			members = append(members, email)
+		}
+	}
+	selected.DisplayName = group
+	base := f.URL()
+	room := base + "/rooms/" + url.PathEscape(row.Circle) + "/" + url.PathEscape(group)
+	app := f.teamAppLink(target.Email, viewer, group)
+	selected.Links = []string{room, app}
+	return row.Circle, selected, members, nil
+}
+
+// teamAppLink uses the team recipe's app name and the existing app proxy.
+// Use the app page address when the sandbox has no mounted satellite app.
+func (f *Fake) teamAppLink(owner, viewer, group string) string {
+	var link string
+	for _, sat := range f.sats {
+		if sat.sat.State != "enabled" || sat.sat.Endpoint == "" {
+			continue
+		}
+		for host := range sat.hosts {
+			record := f.hosts[host]
+			if record == nil || record.OwnerEmail != owner || sat.apps[host+"\x00"+group] == nil ||
+				!f.canReachLocked(viewer, host, group) {
+				continue
+			}
+			candidate := sat.sat.Endpoint + "/matrix/h/" + url.PathEscape(host) + "/app/" + url.PathEscape(group)
+			if link == "" || candidate < link {
+				link = candidate
+			}
+		}
+	}
+	if link == "" {
+		link = f.URL() + "/apps/" + url.PathEscape(group)
+	}
+	return link
 }
