@@ -41,7 +41,7 @@ func DefaultSessionManager() SessionManager {
 	return SessionManager{
 		Available: func(ctx context.Context, endpoint string) bool { return New(endpoint).Available(ctx) },
 		Resolve:   r.Resolve,
-		Launch:    LaunchBrowser,
+		Launch:    launchPendingBrowser,
 	}
 }
 
@@ -54,6 +54,7 @@ func (m SessionManager) EnsureRunning(ctx context.Context, cfg SessionConfig) (L
 		return LaunchResult{}, fmt.Errorf("probe: incomplete session manager")
 	}
 	if m.Available(ctx, endpoint) {
+		touchProbeOwner(endpoint)
 		return LaunchResult{}, nil
 	}
 	port, err := localProbePort(endpoint)
@@ -64,11 +65,15 @@ func (m SessionManager) EnsureRunning(ctx context.Context, cfg SessionConfig) (L
 	if err != nil {
 		return LaunchResult{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return LaunchResult{}, err
+	}
 	userDataDir := cfg.UserDataDir
 	process, err := m.Launch(path, port, userDataDir)
 	if err != nil {
 		return LaunchResult{}, fmt.Errorf("probe: auto-launch: %w", err)
 	}
+	defer process.handoff.close()
 	if process.UserDataDir != "" {
 		userDataDir = process.UserDataDir
 	}
@@ -76,7 +81,10 @@ func (m SessionManager) EnsureRunning(ctx context.Context, cfg SessionConfig) (L
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if m.Available(ctx, endpoint) {
-			return result, nil
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			return result, process.handoff.share()
 		}
 		if exited, exitErr := process.exited(); exited {
 			return result, browserLaunchFailure(endpoint, "exited before becoming ready", exitErr, process.stderrText())

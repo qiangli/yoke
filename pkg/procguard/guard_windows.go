@@ -124,6 +124,13 @@ func resumeProcess(pid uint32) error {
 	return nil
 }
 
+// Stop terminates the guarded process tree. The caller still owns Wait.
+func (g *Guard) Stop() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closeLocked(false)
+}
+
 // Disarm releases the job after the guarded command has been reaped. Like the
 // POSIX guard, it is a parent-death trigger, not a reaper: descendants the
 // command deliberately left running after a normal exit are not killed here

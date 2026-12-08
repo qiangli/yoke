@@ -127,6 +127,7 @@ func selectPageTarget(targets []pageTarget) string {
 // first (pkg/browser/guard); the field check reuses the live extension's
 // guard.js in a CDP isolated world.
 func (c *Client) Execute(ctx context.Context, action wire.Action) (*wire.Result, error) {
+	touchProbeOwner(c.url)
 	gb := cdpactions.GuardBackend{Ready: c.ready, Current: c.current, Human: true}
 	return guard.Execute(ctx, gb, action, func(ctx context.Context, a wire.Action) (*wire.Result, error) {
 		cdpCtx, err := c.ready(ctx)

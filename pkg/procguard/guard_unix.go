@@ -122,6 +122,11 @@ func (g *Guard) Started(startErr error) {
 	}
 }
 
+// Stop terminates the guarded process tree. The caller still owns Wait.
+func (g *Guard) Stop() {
+	g.Disarm()
+}
+
 // Disarm closes the parent-death trigger after the guarded command has been
 // reaped. The guard is the reaped command itself; no watcher child remains.
 func (g *Guard) Disarm() {

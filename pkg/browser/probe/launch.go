@@ -24,14 +24,14 @@ func LaunchChrome(chromePath string, port int, userDataDir string) (pid int, res
 	return process.PID, process.Path, nil
 }
 
-// BrowserProcess retains the diagnostics from a detached browser until the
-// session either becomes ready or reports why the child exited.
+// BrowserProcess identifies the managed browser process and retains startup diagnostics.
 type BrowserProcess struct {
 	PID         int
 	Path        string
 	UserDataDir string
 	done        <-chan error
 	stderr      *lockedBuffer
+	handoff     *probeHandoff
 }
 
 func (p *BrowserProcess) exited() (bool, error) {
@@ -76,15 +76,22 @@ func (b *lockedBuffer) String() string {
 	return string(b.b)
 }
 
-// LaunchBrowser starts the resolved browser and retains its stderr for the
-// session readiness check. Linux root gets Chromium's own --no-sandbox flag;
-// any binmgr-provisioned shared libraries are visible to this child only.
+// LaunchBrowser starts a probe with an idle-limited shared lifetime.
 func LaunchBrowser(chromePath string, port int, userDataDir string) (*BrowserProcess, error) {
+	process, err := launchPendingBrowser(chromePath, port, userDataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer process.handoff.close()
+	if err := process.handoff.share(); err != nil {
+		return nil, err
+	}
+	return process, nil
+}
+
+func launchPendingBrowser(chromePath string, port int, userDataDir string) (*BrowserProcess, error) {
 	if port <= 0 {
 		port = 9222
-	}
-	if portInUse(port) {
-		return nil, fmt.Errorf("port %d is already in use", port)
 	}
 	resolved := chromePath
 	if resolved == "" {
@@ -94,44 +101,17 @@ func LaunchBrowser(chromePath string, port int, userDataDir string) (*BrowserPro
 			return nil, err
 		}
 	}
-	if resolved == "" {
-		return nil, fmt.Errorf("Chromium-family browser not found")
-	}
 	if _, err := os.Stat(resolved); err != nil {
-		return nil, fmt.Errorf("Chrome at %q: %w", resolved, err)
+		return nil, fmt.Errorf("probe: browser executable unavailable: %w; run bashy browser status", err)
 	}
-	home, _ := os.UserHomeDir()
-	resolvedProfile, ephemeral, createdTemp, err := resolveLaunchProfile(port, userDataDir, home, runtime.GOOS)
-	if err != nil {
-		return nil, err
-	}
-	userDataDir = resolvedProfile
 	libraryPath, err := binmgr.PrepareChromeRuntime(context.Background(), resolved)
 	if err != nil {
-		if createdTemp {
-			_ = os.RemoveAll(userDataDir)
-		}
-		return nil, fmt.Errorf("prepare Chrome runtime: %w", err)
+		return nil, fmt.Errorf("probe: prepare Chrome runtime: %w", err)
 	}
-	cmd := chromeCommand(resolved, port, userDataDir, runtime.GOOS, os.Geteuid(), libraryPath, ephemeral)
-	stderr := &lockedBuffer{}
-	cmd.Stderr = stderr
-	cmd.SysProcAttr = browserDetachedSysProcAttr()
-	if err := startBrowserDetached(cmd); err != nil {
-		if createdTemp {
-			_ = os.RemoveAll(userDataDir)
-		}
-		return nil, fmt.Errorf("launch chrome: %w", err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		waitErr := cmd.Wait()
-		if createdTemp {
-			_ = os.RemoveAll(userDataDir)
-		}
-		done <- waitErr
-	}()
-	return &BrowserProcess{PID: cmd.Process.Pid, Path: resolved, UserDataDir: userDataDir, done: done, stderr: stderr}, nil
+	return startProbeOwner(ownerConfig{
+		Path: resolved, Port: port, Profile: userDataDir, LibraryPath: libraryPath,
+		Idle: probeIdleTimeout,
+	})
 }
 
 // AutomationKeychainArgs disables OS credential-store prompts (macOS Keychain
@@ -403,8 +383,7 @@ func platformChromeNames(goos string) []string {
 	return names
 }
 
-// DefaultUserDataDir is stable across one-shot CLI invocations, which is what
-// lets probe mode retain one page until `browser stop` is called.
+// DefaultUserDataDir is the stable location for an existing cached profile.
 func DefaultUserDataDir(port int) string {
 	if port <= 0 {
 		port = 9222
