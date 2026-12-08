@@ -146,7 +146,7 @@ func TestContactEmailOnThisOutpostDomain(t *testing.T) {
 	}
 	const email = "alice@paired.example.invalid"
 	recipientBook(t, func(b *book.Book) error {
-		b.Cards["p-alice"] = social.View{ID: "p-alice"}
+		b.Cards["p-alice"] = social.View{ID: "p-alice", Card: social.Card{DisplayName: "Alice"}}
 		b.Members = map[string]string{"p-alice": email}
 		return nil
 	})

@@ -440,13 +440,14 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 		}
 		if _, err := cache.Update(func(b *book.Book) error {
 			b.Members = map[string]string{peer: peer + "@example.invalid"}
-			b.Cards[peer] = social.View{ID: peer}
+			card := social.Card{DisplayName: peer}
 			if circleOwner {
 				b.CircleOwners = map[string]bool{peer: true}
-				b.Cards[peer] = social.View{ID: peer, Card: social.Card{Links: []string{store + "#bashy-circle-storage=team"}}}
+				card.Links = []string{store + "#bashy-circle-storage=team"}
 			} else {
 				b.Circles = map[string]string{peer: "team"}
 			}
+			b.Cards[peer] = social.View{ID: peer, Card: card}
 			return nil
 		}); err != nil {
 			t.Fatal(err)

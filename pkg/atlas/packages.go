@@ -350,6 +350,7 @@ var packages = map[string]Package{
 
 	"agentctl":    supPkg("control contract for driving a third-party agent CLI"),
 	"agentlaunch": supPkg("launch-line rendering for agent CLIs"),
+	"agentmem":    supPkg("keyed agent memory storage and bounded brief assembly"),
 	"agentpty":    supPkg("runs an agent CLI attached to a pty"),
 	"assetring":   supPkg("compatibility import path for the core/assetring catalog shared by the declarative externals"),
 	"autofix":     supPkg("adapts a plausible-but-wrong command into one that runs here"),
