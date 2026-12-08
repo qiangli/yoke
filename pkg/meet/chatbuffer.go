@@ -307,7 +307,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 			}
 		} else {
 			st, serr := loadState(p.Room)
-			if serr != nil || st == nil || !knownRoomSender(st, host, p.From) {
+			if serr != nil || st == nil || (!knownRoomSender(st, host, p.From) && !groupAdmits(st, p.From)) {
 				return delivered, bufferHeldError(p)
 			}
 			ev = SharedEvent{

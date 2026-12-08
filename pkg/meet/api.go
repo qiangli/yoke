@@ -537,6 +537,11 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 				return Event{}, err
 			}
 			if !seated {
+				if st.OpenTo != nil && st.OpenTo.Group != "" {
+					return Event{}, fmt.Errorf("meet: %s has no seat in board %s; the board is open to group %s in circle %s, "+
+						"and %s is not an active member of that group; invite it with `bashy meet invite %s %s` run by a seated member",
+						seatLabel(who), st.ID, st.OpenTo.Group, st.Circle, seatLabel(who), st.ID, who)
+				}
 				return Event{}, fmt.Errorf("meet: %s has no seat in board %s; invite it with `bashy meet invite %s %s`",
 					seatLabel(who), st.ID, st.ID, who)
 			}

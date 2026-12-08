@@ -191,7 +191,24 @@ func deliverShared(ev SharedEvent, myHost string, localSend bool) (bool, error) 
 		}
 		admitSender = !seated
 		if admitSender && !ownerStore {
-			return false, storeSenderUnseated(ev)
+			// A room open to a group self-seats a hub-verified sender whose
+			// account is an active member of that group in the room's
+			// circle; every other unseated sender stays refused.
+			if groupAdmits(st, ev.From) {
+				if changed := seatLocal(st, myHost, ev.From); changed {
+					if err := st.save(); err != nil {
+						return false, err
+					}
+					join := Event{Round: st.Round, Speaker: localSeatName(ev.From, myHost), Role: string(RoleParticipant), Kind: "join",
+						Text: fmt.Sprintf("%s self-seated on the open invite to %s", ev.From, st.OpenTo.describe()), TS: nowFn()}
+					if err := writeEventLocked(dir, join); err != nil {
+						return false, err
+					}
+				}
+				admitSender = false
+			} else {
+				return false, storeSenderUnseated(ev)
+			}
 		}
 	}
 	// Dedupe on the message id.

@@ -96,6 +96,14 @@ var FetchMB func(seqs []int64) ([]MBPost, error)
 // nobody and seating stays organizer-push-only.
 var AudienceMatch func(agent string, inv OpenInvite) bool
 
+// GroupMember reports whether account is an active member of group in
+// circle. bashy wires it to the circle/group data in pkg/social (the hub
+// groups and active circle membership behind the --group audience); meet's
+// default implementation queries that same data with the paired account.
+// Nil or false in a bare embedding, where a group open invite admits nobody
+// and seating stays organizer-push-only.
+var GroupMember func(circle, group, account string) bool
+
 // PostMB posts to the message board and returns the sequence it was assigned.
 // It is the WRITE half of the mb seam used for a board's OWN announcements — the
 // pointer a board posts BACK to mb when it seeds from a thread, the group invite
