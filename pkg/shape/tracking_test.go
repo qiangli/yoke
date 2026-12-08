@@ -268,7 +268,10 @@ func TestTrackingLinksTodoInAppIssueList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Candidate{ID: "1234567890abcdef", App: "shop", Actor: "contractor-agent", RepresentedUser: "owner", Request: "open on a new day", Todo: it.ID}
+	// The service sets a default tracking root (the caller's own store);
+	// the app's issue list must still win for a todo filed there.
+	c := Candidate{ID: "1234567890abcdef", App: "shop", Actor: "contractor-agent", RepresentedUser: "owner", Request: "open on a new day", Todo: it.ID,
+		TrackingRoot: filepath.Join(home, "todo", "someone")}
 	if err := NewTracking(home)(context.Background(), &c); err != nil {
 		t.Fatal(err)
 	}

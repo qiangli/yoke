@@ -145,16 +145,17 @@ func NewTracking(home string) func(context.Context, *Candidate) error {
 			return errors.New("shape tracking: --story and --todo are mutually exclusive")
 		}
 		var store *issue.Store
-		if c.TrackingRoot != "" {
+		if c.Todo != "" && appIssueHas(home, c.App, c.Todo) {
+			// A todo from the app's own issue list wins over a default
+			// tracking root (Sprint 812: every issue detector files there,
+			// and the triage seat delegates from it).
+			store = todo.AppStore(home, c.App)
+		} else if c.TrackingRoot != "" {
 			root, err := filepath.Abs(c.TrackingRoot)
 			if err != nil {
 				return err
 			}
 			store = &issue.Store{Root: root, Sub: "."}
-		} else if c.Todo != "" && appIssueHas(home, c.App, c.Todo) {
-			// A todo from the app's own issue list (Sprint 812: every issue
-			// detector files there, and the triage seat delegates from it).
-			store = todo.AppStore(home, c.App)
 		} else if root, ok := todo.FindGitRoot(); ok && (c.Story != "" || c.Todo != "") {
 			store = todo.RepoStore(root)
 		} else {
