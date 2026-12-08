@@ -1,6 +1,6 @@
 // Package card implements the contact-card profile model (Sprint 777 story 2):
 // one profile per owner, a visibility level, and a complete card per audience
-// (a circle name or "public"). Cards never inherit from each other.
+// (a circle name, "public", or a group audience). Cards never inherit from each other.
 package card
 
 import (
@@ -19,6 +19,19 @@ const (
 	PublicAudience = "public"
 	OwnerAudience  = "owner"
 )
+
+// GroupAudiencePrefix separates group cards from circle cards with the same name.
+const GroupAudiencePrefix = "group:"
+
+// ValidGroupName reports whether name can identify an owner group.
+func ValidGroupName(name string) bool {
+	if name == "public" || name == "owner" || len(name) < 1 || len(name) > 32 {
+		return false
+	}
+	return strings.IndexFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
+	}) == -1
+}
 
 // Size caps (no upload; hosted delta stays small).
 const (
@@ -91,6 +104,9 @@ func ValidateProfile(p Profile) error {
 		if aud == "" || len(aud) > MaxAudienceLen {
 			return fmt.Errorf("profile: invalid audience %q", aud)
 		}
+		if group, ok := strings.CutPrefix(aud, GroupAudiencePrefix); ok && !ValidGroupName(group) {
+			return fmt.Errorf("profile: invalid group audience %q; use a valid group name", aud)
+		}
 		if err := ValidateCard(c); err != nil {
 			return fmt.Errorf("profile: card %q: %w", aud, err)
 		}
@@ -147,7 +163,7 @@ func SelectCard(p Profile, viewerEmail string, circle string, isOwner bool, isMe
 		}
 		return "", Card{}, false
 	}
-	if circle == OwnerAudience {
+	if circle == OwnerAudience || strings.HasPrefix(circle, GroupAudiencePrefix) {
 		circle = ""
 	}
 	switch p.Visibility {

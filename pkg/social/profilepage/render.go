@@ -151,7 +151,7 @@ section{margin-block-end:var(--space-4)}.compact section{margin-block-end:var(--
 // Render compiles a verified layout and one selected card into exact bytes.
 // Revision is the immutable source commit, used in the frozen footer.
 func Render(data []byte, selected card.Card, revision string) ([]byte, error) {
-	body, _, err := render(data, selected, revision, false)
+	body, _, err := render(data, selected, revision, false, nil)
 	return body, err
 }
 
@@ -159,17 +159,23 @@ var defaultRevision = strings.Repeat("0", 40)
 
 // RenderDefault keeps every field visible, displaying unsafe links as text.
 func RenderDefault(selected card.Card) []byte {
-	body, _, _ := render([]byte("{}"), selected, defaultRevision, true)
+	body, _, _ := render([]byte("{}"), selected, defaultRevision, true, nil)
+	return body
+}
+
+// RenderTeamDefault renders the default card with the viewer-visible roster.
+func RenderTeamDefault(selected card.Card, members []string) []byte {
+	body, _, _ := render([]byte("{}"), selected, defaultRevision, true, members)
 	return body
 }
 
 // BufferLimit includes the card values as rendered in the fixed document.
 func BufferLimit(selected card.Card) int {
-	_, fields, _ := render([]byte("{}"), selected, defaultRevision, true)
+	_, fields, _ := render([]byte("{}"), selected, defaultRevision, true, nil)
 	return MaxMarkup + fields
 }
 
-func render(data []byte, selected card.Card, revision string, defaults bool) ([]byte, int, error) {
+func render(data []byte, selected card.Card, revision string, defaults bool, members []string) ([]byte, int, error) {
 	if !revisionPattern.MatchString(revision) {
 		return nil, 0, errors.New("profile page: invalid revision")
 	}
@@ -214,6 +220,13 @@ func render(data []byte, selected card.Card, revision string, defaults bool) ([]
 		}
 		p.Sections = append(p.Sections, pageSection{key, heading, l.Emphasis == key, sections[key]})
 	}
+	if len(members) != 0 {
+		roster := pageSection{ID: "members", Heading: "Members"}
+		for _, member := range members {
+			roster.Links = append(roster.Links, pageLink{Label: member})
+		}
+		p.Sections = append(p.Sections, roster)
+	}
 	for _, a := range selected.Agents {
 		if !defaults && !visibleValue(a.Name) {
 			return nil, 0, errors.New("profile page: invalid agent role")
@@ -234,6 +247,9 @@ func render(data []byte, selected card.Card, revision string, defaults bool) ([]
 	}
 	if err := CheckStatic(body.Bytes()); err != nil && !defaults {
 		return nil, 0, err
+	}
+	if members != nil {
+		return body.Bytes(), 0, nil
 	}
 	// Measure markup with the same structure and the original card fields
 	// blanked. This excludes each escaped occurrence and its link destination.
