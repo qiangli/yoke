@@ -85,8 +85,8 @@ type Command struct {
 	Env     []string `yaml:"env,omitempty" json:"env,omitempty" doc:"extra KEY=VALUE entries for the child process"`
 	Cwd     string   `yaml:"cwd,omitempty" json:"cwd,omitempty" doc:"working directory for the child (absolute); default the caller's"`
 
-	Ring   assetring.Ring `yaml:"-" json:"ring"`
-	source assetring.Source
+	Ring   assetring.Ring   `yaml:"-" json:"ring"`
+	source assetring.Source `yaml:"-" json:"-"`
 }
 
 // CommandDownload pins a release binary. The record IS the pin: a digest

@@ -370,6 +370,11 @@
     "description": "duration bounding an offered invocation; empty uses the runner default"
   },
   {
+    "path": "ui",
+    "type": "string",
+    "description": "path to one HTML file relative to this command record, served as an MCP Apps view (text/html;profile=mcp-app)"
+  },
+  {
     "path": "unit",
     "type": "string",
     "description": "offer output unit when offered: call (default), seconds or bytes, read from the result's field of that name"
