@@ -531,7 +531,7 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&session, "session", "", "live session the request belongs to")
 	cmd.Flags().DurationVar(&ttl, "ttl", DefaultApprovalTTL, "how long it waits for a decision")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
-	cmd.Flags().StringVar(&kind, "kind", "", "raise a typed needs request: decision|approval|action|info")
+	cmd.Flags().StringVar(&kind, "kind", "", "raise a typed needs request: decision|approval|action|info|triage")
 	cmd.Flags().StringVar(&title, "title", "", "the question, as the human will read it (with --kind)")
 	cmd.Flags().StringArrayVar(&options, "option", nil, "an option ID[:LABEL] (repeatable, with --kind)")
 	cmd.Flags().StringVar(&recommend, "recommend", "", "the recommended option ID (with --kind)")
