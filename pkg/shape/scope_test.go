@@ -304,3 +304,82 @@ func TestPerPersonVersionsUnchangedWithoutOwner(t *testing.T) {
 		t.Fatalf("per-person activations = %+v", activated)
 	}
 }
+
+func TestApproveScopeDecisionsOnOwnerLine(t *testing.T) {
+	const manifest = `{"scopes": {
+		"shape": {"circles": ["team"], "groups": ["editors"]},
+		"approve": {"circles": ["team"], "groups": ["leads"]}
+	}}`
+	for _, name := range []string{"co-owner", "owner"} {
+		t.Run(name, func(t *testing.T) {
+			svc, home, base, _ := newScopedOwnerFixture(t, manifest)
+			ctx := context.Background()
+			editor := Caller{Principal: "editor@example.test", Actor: "editor", Tier: "member", Circle: "team", Groups: []string{"editors"}}
+			approver := Caller{Principal: "lead@example.test", Actor: "lead", Tier: "member", Circle: "team", Groups: []string{"leads"}}
+			if name == "owner" {
+				approver = Caller{Principal: svc.Owner(), Actor: "owner", Tier: "owner"}
+			}
+			candidate, err := svc.Wish(ctx, editor, Wish{Request: "add banner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejected, err := svc.Wish(ctx, editor, Wish{Request: "add footer"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireDenied := func(action string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "bashy shape scope set approve --app site --circle C --group G") {
+					t.Fatalf("%s error = %v, want approve scope guidance", action, err)
+				}
+			}
+			_, err = svc.Approve(ctx, editor, candidate.ID)
+			requireDenied("approve", err)
+			if _, err := svc.Show(ctx, approver, candidate.ID); err != nil {
+				t.Fatalf("show as %s: %v", name, err)
+			}
+			got, err := svc.Reject(ctx, approver, rejected.ID)
+			if err != nil || got.Status != Rejected {
+				t.Fatalf("reject as %s: %s, %v", name, got.Status, err)
+			}
+			got, err = svc.Approve(ctx, approver, candidate.ID)
+			if err != nil || got.Status != Approved {
+				t.Fatalf("approve as %s: %s, %v", name, got.Status, err)
+			}
+			hist, err := src.History(home, svc.App.Name, svc.Owner())
+			if err != nil || hist.Active != candidate.Rev || len(hist.Entries) != 1 || hist.Entries[0].Author != editor.Principal {
+				t.Fatalf("owner history after approval: %+v, %v", hist, err)
+			}
+
+			_, err = svc.WebUndo(ctx, editor, passCheckRunner{}, "")
+			requireDenied("undo", err)
+			undone, err := svc.WebUndo(ctx, approver, passCheckRunner{}, "remove banner")
+			if err != nil || undone.Principal != svc.Owner() || undone.Revision != base || undone.Previous != candidate.Rev {
+				t.Fatalf("undo as %s: %+v, %v", name, undone, err)
+			}
+			hist, err = src.History(home, svc.App.Name, svc.Owner())
+			if err != nil || hist.Active != base {
+				t.Fatalf("owner history after undo: %+v, %v", hist, err)
+			}
+			recorded := map[string]bool{}
+			for _, d := range autoLog(t, svc) {
+				if d.Line != svc.Owner() {
+					continue
+				}
+				switch d.Event {
+				case "activation":
+					recorded[d.Event] = recorded[d.Event] || (d.Result == "activated" && d.Actor == approver.Principal && d.Principal == editor.Principal)
+				case "reject":
+					recorded[d.Event] = d.Principal == approver.Principal
+				case "undo":
+					recorded[d.Event] = d.Actor == approver.Principal && d.Principal == svc.Owner()
+				}
+			}
+			for _, event := range []string{"activation", "reject", "undo"} {
+				if !recorded[event] {
+					t.Errorf("%s decision missing %s on owner's line", event, approver.Principal)
+				}
+			}
+		})
+	}
+}

@@ -520,6 +520,7 @@ func itoaSmall(n int) string {
 // the rev argument. The undo verbs pass "undo". When overrides the commit
 // time; zero means the server clock now (UTC).
 type RestoreOptions struct {
+	Actor    string // Caller who made the decision.
 	Undo     bool
 	System   bool
 	Reason   string
@@ -669,7 +670,7 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	}
 	decision := state.AutoDecision{
 		App: app, Source: source, Event: event, Result: "activated",
-		Principal: principal, Line: principal, By: by, Rev: revision, Base: out.Previous,
+		Principal: principal, Actor: opts.Actor, Line: principal, By: by, Rev: revision, Base: out.Previous,
 		Ref: opts.Incident, Problem: problem, Detail: opts.Reason, Spec: verdict.Spec,
 	}
 	if err := state.LogAuto(home, decision); err != nil {

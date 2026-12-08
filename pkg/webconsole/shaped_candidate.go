@@ -199,24 +199,6 @@ func (a *shapedApp) candidatesDir(principal string) (string, error) {
 	return filepath.Join(root, a.name, principalKey(a.candidateService().QueuePrincipal(principal))), nil
 }
 
-func (a *shapedApp) canAccessCandidate(principal string, c Candidate) bool {
-	if c.App != a.name {
-		return false
-	}
-	if c.Principal == principal {
-		return true
-	}
-	if a.candidateService().Kind() == "web" {
-		if owner := strings.TrimSpace(a.owner); owner != "" && strings.EqualFold(strings.TrimSpace(principal), owner) {
-			return true
-		}
-		if c.ActivationPrincipal != "" && strings.EqualFold(strings.TrimSpace(principal), strings.TrimSpace(c.ActivationPrincipal)) {
-			return true
-		}
-	}
-	return false
-}
-
 func validCandidateID(id string) bool {
 	if len(id) != 16 {
 		return false
@@ -237,7 +219,11 @@ func (a *shapedApp) candidateDir(principal, id string) (string, error) {
 }
 
 func (a *shapedApp) loadCandidate(principal, id string) (Candidate, string, error) {
-	dir, err := a.candidateDir(principal, id)
+	return a.loadCandidateFor(a.caller(principal), id)
+}
+
+func (a *shapedApp) loadCandidateFor(caller shapecore.Caller, id string) (Candidate, string, error) {
+	dir, err := a.candidateDir(caller.Principal, id)
 	if err != nil {
 		return Candidate{}, "", err
 	}
@@ -249,7 +235,11 @@ func (a *shapedApp) loadCandidate(principal, id string) (Candidate, string, erro
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Candidate{}, "", err
 	}
-	if !a.canAccessCandidate(principal, c) {
+	ok, err := a.candidateService().CanAccessCandidate(caller, coreCandidate(c))
+	if err != nil {
+		return Candidate{}, "", err
+	}
+	if !ok {
 		return Candidate{}, "", fs.ErrNotExist
 	}
 	return c, dir, nil
@@ -267,15 +257,15 @@ func saveCandidate(dir string, c Candidate) error {
 	return os.Rename(tmp, filepath.Join(dir, "candidate.json"))
 }
 
-func (a *shapedApp) listCandidates(principal string) []Candidate {
-	d, err := a.candidatesDir(principal)
+func (a *shapedApp) listCandidates(caller shapecore.Caller) []Candidate {
+	d, err := a.candidatesDir(caller.Principal)
 	if err != nil {
 		return nil
 	}
 	ents, _ := os.ReadDir(d)
 	out := []Candidate{}
 	for _, e := range ents {
-		if c, _, err := a.loadCandidate(principal, e.Name()); err == nil {
+		if c, _, err := a.loadCandidateFor(caller, e.Name()); err == nil {
 			out = append(out, c)
 		}
 	}
@@ -739,7 +729,7 @@ func (s *server) handleShapeState(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app": a.name, "principal": principal, "active": active,
-		"candidates": a.listCandidates(principal), "draft": draft,
+		"candidates": a.listCandidates(s.requestShapeCaller(a, r, principal)), "draft": draft,
 	})
 }
 
@@ -912,7 +902,7 @@ func (s *server) candidateFor(w http.ResponseWriter, r *http.Request) (*shapedAp
 	if !ok {
 		return nil, Candidate{}, "", false
 	}
-	c, dir, err := a.loadCandidate(principal, r.PathValue("id"))
+	c, dir, err := a.loadCandidateFor(s.requestShapeCaller(a, r, principal), r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return nil, Candidate{}, "", false
@@ -1016,13 +1006,16 @@ func (a *shapedApp) removeCandidate(principal, id, dir string) error {
 }
 
 func (s *server) handleShapeApprove(w http.ResponseWriter, r *http.Request) {
-	a, c, _, ok := s.candidateFor(w, r)
+	a, principal, ok := s.shapeCaller(w, r)
 	if !ok {
 		return
 	}
-	callerPrincipal, _ := PrincipalFromRequest(r)
-	v, e := a.candidateService().Approve(r.Context(), a.caller(callerPrincipal), c.ID)
+	v, e := a.candidateService().Approve(r.Context(), s.requestShapeCaller(a, r, principal), r.PathValue("id"))
 	if e != nil {
+		if errors.Is(e, fs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
 		if errors.Is(e, shapecore.ErrUnauthorized) {
 			http.Error(w, e.Error(), http.StatusForbidden)
 			return
@@ -1037,19 +1030,26 @@ func (s *server) handleShapeApprove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, webCandidate(v))
 }
 func (s *server) handleShapeReject(w http.ResponseWriter, r *http.Request) {
-	a, c, _, ok := s.candidateFor(w, r)
+	a, principal, ok := s.shapeCaller(w, r)
 	if !ok {
 		return
 	}
-	callerPrincipal, _ := PrincipalFromRequest(r)
 	var in struct {
 		Reason string `json:"reason"`
 	}
 	if r.ContentLength != 0 && !decodeHistoryBody(w, r, &in) {
 		return
 	}
-	v, e := a.candidateService().RejectWithReason(r.Context(), a.caller(callerPrincipal), c.ID, in.Reason)
+	v, e := a.candidateService().RejectWithReason(r.Context(), s.requestShapeCaller(a, r, principal), r.PathValue("id"), in.Reason)
 	if e != nil {
+		if errors.Is(e, fs.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		if errors.Is(e, shapecore.ErrUnauthorized) {
+			http.Error(w, e.Error(), http.StatusForbidden)
+			return
+		}
 		http.Error(w, "reject: "+e.Error(), http.StatusConflict)
 		return
 	}
