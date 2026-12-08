@@ -351,6 +351,19 @@ var packages = map[string]Package{
 	"agentctl":    supPkg("control contract for driving a third-party agent CLI"),
 	"agentlaunch": supPkg("launch-line rendering for agent CLIs"),
 	"agentmem":    supPkg("keyed agent memory storage and bounded brief assembly"),
+	// Classified 2026-12-08 for the rc.48 release gate: these packages landed in Sprints 740-812
+	// without a census record. Their own verbs (contacts, feedback, offer, profile, files) are
+	// registered in bashy's front door, not in this atlas, so each names the yoke verb it serves.
+	"chatbuffer":  libPkg("chat", "client for the hub chat delivery buffer (Sprint 795 wire contract); reached through chat and room delivery"),
+	"contacts":    libPkg("chat", "local contact book of selected profile cards; bashy contacts and chat addressing read it"),
+	"social":      libPkg("chat", "profile cards, groups and circle membership; bashy profile and member verbs and chat addressing use it"),
+	"decision":    libPkg("ask", "local decision records for replay and human-labelled examples, written by the ask approval chain"),
+	"feedback":    libPkg("todo", "redacted client defect outbox; bashy feedback files reports into an app's issue list"),
+	"offer":       libPkg("share", "offered tools and shared files to peers; bashy offer and files are its front doors"),
+	"sharedfiles": libPkg("share", "owner and peer sides of the shared files CLI under share/offer"),
+	"usageledger": libPkg("share", "wire types, client and hourly aggregation for offered-tool usage reports (Sprint 740)"),
+	"flagwish":    supPkg("unknown-flag wish recording for yoke tools and bashy verbs"),
+	"testenv":     supPkg("process-wide TestMain setup for tests"),
 	"agentpty":    supPkg("runs an agent CLI attached to a pty"),
 	"assetring":   supPkg("compatibility import path for the core/assetring catalog shared by the declarative externals"),
 	"autofix":     supPkg("adapts a plausible-but-wrong command into one that runs here"),
