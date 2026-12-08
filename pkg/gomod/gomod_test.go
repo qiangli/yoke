@@ -407,3 +407,51 @@ func TestRunDriftExitCodes(t *testing.T) {
 		t.Fatalf("dir latest: %d", code)
 	}
 }
+
+func TestSyncPreservesVersionedGenieReplace(t *testing.T) {
+	t.Setenv("GOWORK", "")
+	root := t.TempDir()
+	const genie = "github.com/qiangli/ycode/examples/genie"
+	const oldPin = "v0.0.0-20261207233007-5edbed83f6bd"
+	const newPin = "v0.0.0-20261208020255-c3223542aabd"
+	const ycodeHEAD = "c3223542aabd0000000000000000000000000000"
+	const selector = genie + " v0.0.0 => " + genie + " "
+	consumer := filepath.Join(root, "bashy")
+	goMod := filepath.Join(consumer, "go.mod")
+	write(t, filepath.Join(root, "go.work"), "go 1.24\nuse (\n ./bashy\n ./ycode/examples/genie\n)\n")
+	write(t, goMod, "module github.com/qiangli/bashy\n\ngo 1.24\n\nrequire "+genie+
+		" v0.0.0\n\nreplace "+selector+oldPin+"\n")
+	write(t, filepath.Join(root, "ycode/examples/genie/go.mod"), "module "+genie+"\n\ngo 1.24\n")
+	ws, err := Load(consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(_, _ string) (string, error) { return ycodeHEAD, nil }
+	run := func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+		switch strings.Join(args[:2], " ") {
+		case "mod download":
+			if args[len(args)-1] != genie+"@"+ycodeHEAD {
+				t.Fatalf("download command = %q", args)
+			}
+			return []byte(`{"Version":"` + newPin + `"}`), nil
+		case "mod tidy":
+			return nil, nil
+		default:
+			return RunGo(ctx, dir, env, args...)
+		}
+	}
+	changes, err := ws.Sync(context.Background(), ws.Module(consumer), nil, resolve, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(goMod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "replace " + selector + newPin; !strings.Contains(string(got), want+"\n") {
+		t.Fatalf("go.mod after sync:\n%s\nwant %s", got, want)
+	}
+	if len(changes) != 1 || changes[0].From != oldPin || changes[0].To != newPin {
+		t.Fatalf("changes = %+v", changes)
+	}
+}

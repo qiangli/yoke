@@ -83,7 +83,11 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 			if err != nil {
 				return nil, err
 			}
-			args = []string{"mod", "edit", "-replace=" + d.Sibling + "=" + r.Via + "@" + v}
+			old := d.Sibling
+			if r.ReplaceOldVersion != "" {
+				old += "@" + r.ReplaceOldVersion
+			}
+			args = []string{"mod", "edit", "-replace=" + old + "=" + r.Via + "@" + v}
 		}
 		steps = append(steps, step{args, Change{Module: m.Path, Sibling: d.Sibling, From: d.Version}})
 	}

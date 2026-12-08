@@ -40,13 +40,15 @@ type Workspace struct {
 // Require is a module's pin on another workspace module. Version is the
 // effective pinned version: a versioned replace (a fork) wins over the
 // require line. Via is the replacement module path, or the local path when
-// the replace points at a directory (then Version is empty).
+// the replace points at a directory (then Version is empty). ReplaceOldVersion
+// is the version qualifier on the left side of the selected replace.
 type Require struct {
-	Path    string
-	Version string
-	Via     string
-	Local   bool
-	Sibling *Module
+	Path              string
+	Version           string
+	Via               string
+	ReplaceOldVersion string
+	Local             bool
+	Sibling           *Module
 }
 
 // FindWorkspace returns the go.work governing start, following the go
@@ -158,8 +160,12 @@ func (ws *Workspace) SiblingRequires(m *Module) []Require {
 			}
 			replaced = true
 			req.Via = rp.New.Path
+			req.ReplaceOldVersion = rp.Old.Version
 			req.Local = rp.New.Version == ""
 			req.Version = rp.New.Version
+			if rp.Old.Version != "" {
+				break
+			}
 		}
 		// A local replace inside the module's own repo wires that repo's
 		// nested modules together; it is not a pin on a sibling.
