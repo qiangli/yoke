@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [repo/page] Verify localhost resolution in the actual storage client — When using peer.satellite.localhost for signed S3 URLs, a successful curl or browser request does not prove Go client resolution. S515.2 Windows Go 1.27.2 Gitea failed with no such host while outpost routing worked. Open SeaweedFS 4.48 also rejected signed writ  (kb:verify-localhost-resolution-in-the-actual-storage-client)
+- [repo/page] Prune dry runs must use read-only room membership — WHEN building a cleanup preview, room.Members reconciles stale cards and creates the members directory, so it mutates state. Use room.PeekMembers for candidate scans and recheck under the member-claims guard before applying deletion.  (kb:prune-dry-runs-must-use-read-only-room-membership)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 
