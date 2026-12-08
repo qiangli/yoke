@@ -413,6 +413,13 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 					result.Content = []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stdout}}
 					return result, json.RawMessage(out.Stdout), nil
 				}
+				// A command with a view is presented to a person: a host that
+				// does not render the view shows the text, so the text is
+				// exactly what the CLI printed. The envelope stays the
+				// structured content; a failed run keeps the envelope text.
+				if err == nil && result != nil && !result.IsError && out.ExitCode == 0 {
+					result.Content = []mcpsdk.Content{&mcpsdk.TextContent{Text: out.Stdout}}
+				}
 				return result, out, err
 			})
 		}

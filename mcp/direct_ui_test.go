@@ -99,8 +99,9 @@ func TestRegisteredCommandUI(t *testing.T) {
 	}
 	for _, output := range []string{"null", "[]", "{} {}", "{", "log\n{}"} {
 		fallback := call(cs, ctx, output)
-		if got, want := wire(fallback.StructuredContent), wire(RunToolOutput{Stdout: output}); got != wire(map[string]any{"stdout": output, "stderr": "", "exit_code": 0}) || fallback.Content[0].(*mcpsdk.TextContent).Text != want {
-			t.Errorf("result for %q = %s, want %s", output, got, want)
+		// A view command's text is what the CLI printed; the envelope stays structured.
+		if got := wire(fallback.StructuredContent); got != wire(map[string]any{"stdout": output, "stderr": "", "exit_code": 0}) || fallback.Content[0].(*mcpsdk.TextContent).Text != output {
+			t.Errorf("result for %q = %s with text %q, want the envelope and text %q", output, got, fallback.Content[0].(*mcpsdk.TextContent).Text, output)
 		}
 	}
 
