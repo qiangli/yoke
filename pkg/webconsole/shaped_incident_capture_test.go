@@ -24,6 +24,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/shape/contain"
 	shape "github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/websession"
 )
 
@@ -115,6 +116,7 @@ type apiErrorBody struct {
 }
 
 func TestIncidentCaptureBrokenAPI(t *testing.T) {
+	t.Setenv("BASHY_TODO_DIR", "")
 	e := newIncidentCaptureEnv(t)
 	const peer = "192.0.2.20:5555"
 	wideDir := filepath.Join(t.TempDir(), "granted")
@@ -154,6 +156,22 @@ func TestIncidentCaptureBrokenAPI(t *testing.T) {
 	}
 	if len(repaired) != 1 || repairedBy[0] != "device:alice" || repaired[0].ID != got.Incident {
 		t.Fatalf("startRepair calls = %v for %v, want one for device:alice", repaired, repairedBy)
+	}
+
+	todos, err := todo.UserStoreAt(e.home, "device:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := todos.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("incident filed %d todos, want 1", len(items))
+	}
+	if item := items[0]; item.Origin != "feedback:console" || item.Priority != "p0" || item.Kind != "bug" ||
+		item.Reporter != "device:alice" || !strings.Contains(item.Body, got.Incident) {
+		t.Fatalf("unexpected incident todo: %+v", item)
 	}
 
 	// The incident is alice's: kind, path, status, base revision, and its

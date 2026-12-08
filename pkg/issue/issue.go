@@ -262,6 +262,14 @@ type ShapeChange struct {
 // without any tool at all. A register nobody can read with `cat` is a register that
 // rots.
 type Issue struct {
+	// Intake fields are used by File. File writes the report and its provenance
+	// into the existing todo fields.
+	Source    string `yaml:"-" json:"-"`
+	Text      string `yaml:"-" json:"-"`
+	Tier      string `yaml:"-" json:"-"`
+	Signature string `yaml:"-" json:"-"`
+	Ref       string `yaml:"-" json:"-"`
+
 	ID    string `yaml:"id" json:"id"`
 	Kind  string `yaml:"kind" json:"kind"`
 	Title string `yaml:"title" json:"title"`
@@ -371,7 +379,8 @@ func Parse(b []byte) (*Issue, error) {
 	body = strings.TrimPrefix(body, "\r")
 	body = strings.TrimPrefix(body, "\n")
 	it.Body = strings.TrimRight(strings.TrimPrefix(body, "\n"), "\n")
-	if it.Sprint == 0 {
+	// Feedback bodies carry verbatim reports. Sprint references there are data.
+	if it.Sprint == 0 && !strings.HasPrefix(it.Origin, feedbackOrigin) {
 		it.Sprint = sprintFromBody(it.Body)
 	}
 	return &it, nil

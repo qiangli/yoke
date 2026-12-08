@@ -8,6 +8,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/qiangli/yoke/internal/textfence"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 	"io"
@@ -72,8 +73,7 @@ func ParseCoverage(output string) *CoverageSummary {
 
 // FenceUntrusted quotes text using a caller-supplied, trusted marker label.
 func FenceUntrusted(label, text string) string {
-	end := label + ">>>"
-	return "<<<" + label + "\n" + strings.ReplaceAll(text, end, label+`\>>>`) + "\n" + end + "\n"
+	return textfence.FenceUntrusted(label, text)
 }
 
 func ShapingContext(page, element string) string {

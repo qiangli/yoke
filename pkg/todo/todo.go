@@ -137,6 +137,15 @@ func UserStore(owner string) (*issue.Store, error) {
 	return &issue.Store{Root: root, Sub: OwnerSubdir(owner)}, nil
 }
 
+// UserStoreAt returns the owner's personal store under the supplied bashy home.
+// BASHY_TODO_DIR takes precedence, as it does for UserStore.
+func UserStoreAt(home, owner string) (*issue.Store, error) {
+	if home == "" || strings.TrimSpace(os.Getenv("BASHY_TODO_DIR")) != "" {
+		return UserStore(owner)
+	}
+	return &issue.Store{Root: filepath.Join(home, "todo"), Sub: OwnerSubdir(owner)}, nil
+}
+
 // RepoStore returns the committed per-repo store (<repoRoot>/.bashy/todo/).
 func RepoStore(repoRoot string) *issue.Store {
 	return &issue.Store{Root: repoRoot, Sub: RepoSub}
@@ -195,10 +204,6 @@ func addPrepared(st *issue.Store, title, body, priority string, due *time.Time, 
 	if err := ValidateCadence(recurring); err != nil {
 		return nil, err
 	}
-	next := 1
-	if m, err := MaxSeq(st); err == nil {
-		next = m + 1
-	}
 	assignee, err := canonicalAssignee(assignee)
 	if err != nil {
 		return nil, err
@@ -207,26 +212,10 @@ func addPrepared(st *issue.Store, title, body, priority string, due *time.Time, 
 	if assignee != "" {
 		status = StatusAssigned
 	}
-	it := &issue.Issue{
-		ID:        issue.NewID(),
-		Kind:      issue.KindTask,
-		Seq:       next,
-		Title:     title,
-		Body:      body,
-		Priority:  priority,
-		Due:       due,
-		Recurring: recurring,
-		Assignee:  assignee,
-		Status:    status,
-		Created:   time.Now().UTC(),
-	}
-	if prepare != nil {
-		prepare(it)
-	}
-	if _, err := st.Save(it); err != nil {
-		return nil, err
-	}
-	return it, nil
+	return issue.AddTodo(st, &issue.Issue{
+		Title: title, Body: body, Priority: priority, Due: due,
+		Recurring: recurring, Assignee: assignee, Status: status,
+	}, prepare)
 }
 
 // PriorityRank maps a priority tier to a sort rank where LOWER is more urgent:
@@ -249,17 +238,7 @@ func PriorityRank(p string) int {
 
 // MaxSeq is the highest running number assigned in the store (0 if none).
 func MaxSeq(st *issue.Store) (int, error) {
-	items, err := st.List()
-	if err != nil {
-		return 0, err
-	}
-	max := 0
-	for _, it := range items {
-		if it.Seq > max {
-			max = it.Seq
-		}
-	}
-	return max, nil
+	return st.MaxSeq()
 }
 
 // EnsureSeq backfills a stable running number onto any items that predate the Seq

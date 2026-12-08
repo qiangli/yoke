@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/todo"
 )
 
 func TestRedact(t *testing.T) {
@@ -97,5 +99,29 @@ func TestCaptureAndCommands(t *testing.T) {
 	capture("bashy other")
 	if strings.Count(stderr.String(), "\n") != 1 || !strings.Contains(stderr.String(), "bashy feedback off") {
 		t.Fatalf("notice = %q", stderr.String())
+	}
+}
+
+func TestRequestFilesTodoAndPrintsID(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BASHY_TODO_DIR", t.TempDir())
+	t.Setenv("USER", "intake-tester")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_INSTANCE", "")
+	id := strings.TrimSpace(command(t, "request", "Please add a calendar", "--kind", "feature", "--ref", "page:hours"))
+	if !strings.HasPrefix(id, "fb-") || len(id) != 15 {
+		t.Fatalf("printed id = %q", id)
+	}
+	store, err := todo.UserStore("intake-tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Resolve(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Reporter != "intake-tester" || item.Origin != "feedback:cli" || item.Kind != "feature" || item.Priority != "" ||
+		!strings.Contains(item.Body, `Ref: "page:hours"`) {
+		t.Fatalf("unexpected todo: %+v", item)
 	}
 }

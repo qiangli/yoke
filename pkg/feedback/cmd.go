@@ -10,11 +10,15 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/todo"
 )
 
 // NewFeedbackCmd builds the feedback command for the client's CLI.
 func NewFeedbackCmd() *cobra.Command {
-	root := &cobra.Command{Use: "feedback", Short: "Inspect and control local defect feedback"}
+	root := &cobra.Command{Use: "feedback", Short: "File requests and manage local defect feedback"}
 	for _, action := range []string{"ls", "show", "off", "on", "status"} {
 		cmd := &cobra.Command{Use: action, Args: cobra.NoArgs}
 		switch action {
@@ -99,7 +103,41 @@ func NewFeedbackCmd() *cobra.Command {
 		}
 		root.AddCommand(cmd)
 	}
+	root.AddCommand(newRequestCmd())
 	return root
+}
+
+func newRequestCmd() *cobra.Command {
+	var kind, ref string
+	cmd := &cobra.Command{
+		Use:   "request TEXT",
+		Short: "File a bug or feature request",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if kind != issue.KindBug && kind != issue.KindFeature {
+				return fmt.Errorf("feedback request: --kind must be bug or feature")
+			}
+			reporter, err := bus.ResolveAuthoredActor("")
+			if err != nil {
+				return err
+			}
+			store, _, err := todo.ResolveStore(reporter, false, false, "")
+			if err != nil {
+				return err
+			}
+			filed, err := issue.File(cmd.Context(), store, issue.Issue{
+				Source: "cli", Kind: kind, Text: args[0], Reporter: reporter, Tier: "owner", Ref: ref,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), filed.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&kind, "kind", issue.KindFeature, "Request kind (bug or feature)")
+	cmd.Flags().StringVar(&ref, "ref", "", "Source reference")
+	return cmd
 }
 
 func validSignature(s string) bool {
