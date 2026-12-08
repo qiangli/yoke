@@ -1,7 +1,6 @@
 package feedback
 
 import (
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/todo"
 )
@@ -38,10 +38,13 @@ func NewFeedbackCmd() *cobra.Command {
 				out := cmd.OutOrStdout()
 				if len(args) == 1 {
 					sig := args[0]
-					if !validSignature(sig) {
+					if !feedbackwire.ValidSignature(sig) {
 						return errors.New("expected a 16-digit hexadecimal signature")
 					}
 					r, err := readRecord(filepath.Join(outbox, sig+".json"))
+					if errors.Is(err, os.ErrNotExist) {
+						r, err = readRecord(filepath.Join(outbox, "pending", sig+".json"))
+					}
 					if err != nil {
 						return err
 					}
@@ -51,7 +54,7 @@ func NewFeedbackCmd() *cobra.Command {
 					}
 					return enc.Encode(r)
 				}
-				records, err := list(outbox)
+				records, err := pendingRecords(outbox)
 				if err != nil {
 					return err
 				}
@@ -67,11 +70,23 @@ func NewFeedbackCmd() *cobra.Command {
 			}
 		case "status":
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+				dir, err := directory()
+				if err != nil {
+					return err
+				}
 				status := "off"
-				if Enabled() {
+				if enabled(dir) {
 					status = "on"
 				}
-				_, err := fmt.Fprintln(cmd.OutOrStdout(), status)
+				pending, err := pendingRecords(filepath.Join(dir, "outbox"))
+				if err != nil {
+					return err
+				}
+				sent, err := os.ReadDir(filepath.Join(dir, "sent"))
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\npending: %d\nsent: %d\n", status, len(pending), len(sent))
 				return err
 			}
 		case "off", "on":
@@ -168,9 +183,16 @@ func newRequestCmd() *cobra.Command {
 	return cmd
 }
 
-func validSignature(s string) bool {
-	_, err := hex.DecodeString(s)
-	return len(s) == 16 && err == nil && strings.ToLower(s) == s
+func pendingRecords(outbox string) ([]Record, error) {
+	active, err := list(outbox)
+	if err != nil {
+		return nil, err
+	}
+	frozen, err := list(filepath.Join(outbox, "pending"))
+	if err != nil {
+		return nil, err
+	}
+	return append(active, frozen...), nil
 }
 
 func list(outbox string) ([]Record, error) {
@@ -183,15 +205,32 @@ func list(outbox string) ([]Record, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		sig, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || !validSignature(sig) {
+		sig, ok := recordFileSignature(entry.Name())
+		if !ok {
 			continue
 		}
-		r, err := readRecord(filepath.Join(outbox, entry.Name()))
+		r, err := readOutboxRecord(outbox, sig)
+		if errors.Is(err, os.ErrNotExist) {
+			// A concurrent drain can move the record after ReadDir.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		records = append(records, r)
 	}
 	return records, nil
+}
+
+func recordFileSignature(name string) (string, bool) {
+	sig, ok := strings.CutSuffix(name, ".json")
+	return sig, ok && feedbackwire.ValidSignature(sig)
+}
+
+func readOutboxRecord(outbox, sig string) (Record, error) {
+	record, err := readRecord(filepath.Join(outbox, sig+".json"))
+	if err == nil && record.Signature != sig {
+		return Record{}, errors.New("feedback record signature does not match its filename")
+	}
+	return record, err
 }
