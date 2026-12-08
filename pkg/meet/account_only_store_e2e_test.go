@@ -170,17 +170,16 @@ func TestAccountOnlyPostReachesOutpostThroughStore(t *testing.T) {
 		t.Fatalf("transcript after second intake = %d events, want 1", len(events))
 	}
 
-	// 4. An assistant's post through the chat send path (hub buffer post
-	// with the full room envelope, as meet's postToBuffer sends) on the
-	// connector seat appears once as product@<profile-id>.
-	envelope, err := json.Marshal(SharedEvent{ID: "assistant-post-1", RoomID: roomID, Circle: circle, Topic: "Account-only e2e",
+	// 4. An assistant's post goes through meet's own buffer send path
+	// (postToBuffer, the path shared rooms use) with the member's connector
+	// credential, and appears once as product@<profile-id>.
+	useBuffer(t, memberClient)
+	attempted, err := postToBuffer(ctx, SharedEvent{ID: "assistant-post-1", RoomID: roomID, Circle: circle, Topic: "Account-only e2e",
 		Roster: []string{memberSeat, ownerSeat}, From: memberSeat, To: ownerSeat, Kind: "message", Body: "assistant hello", At: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
+	if !attempted || err != nil {
+		t.Fatalf("postToBuffer attempted=%v err=%v, want the post sent through the hub buffer", attempted, err)
 	}
-	if _, err := memberClient.Post(ctx, circle, chatbuffer.Post{Room: roomID, ID: "assistant-post-1", From: memberSeat, To: []string{ownerSeat}, Body: "assistant hello", Envelope: envelope}); err != nil {
-		t.Fatal(err)
-	}
+	useBuffer(t, nil) // intake reads the Git store again
 	if n := countStorePost(t, store, roomID, "assistant-post-1"); n != 1 {
 		t.Fatalf("store files for assistant-post-1 = %d, want 1", n)
 	}
