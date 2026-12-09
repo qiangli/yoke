@@ -187,23 +187,16 @@ func testTempRoot() string {
 	return "/tmp"
 }
 
+// meetTestHomeEnv marks a helper process re-executed by a test
+// (os.Args[0] -test.run=...): it inherits the parent's isolated home
+// instead of making its own, because helpers are often killed by the test
+// and could never remove one.
+const meetTestHomeEnv = "YOKE_MEET_TEST_ISOLATED"
+
 func TestMain(m *testing.M) {
-	home, err := os.MkdirTemp(testTempRoot(), "yoke-meet-home-*")
-	if err != nil {
-		panic(err)
-	}
-	shims, err := os.MkdirTemp(testTempRoot(), "yoke-meet-shims-*")
-	if err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("HOME", home); err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("USERPROFILE", home); err != nil {
-		panic(err)
-	}
-	if err := os.Setenv("BASHY_SHIM_DIR", filepath.Join(shims, "shims")); err != nil {
-		panic(err)
+	var home, shims string
+	if os.Getenv(meetTestHomeEnv) != "1" {
+		home, shims = meetTestHome()
 	}
 	os.Setenv(chat.UnsafeLaunchEnv, "1")
 	productionLookup := registeredAgentFn
@@ -219,7 +212,35 @@ func TestMain(m *testing.M) {
 		return fleet.Agent{}, false
 	}
 	code := m.Run()
-	_ = os.RemoveAll(home)
-	_ = os.RemoveAll(shims)
+	if home != "" {
+		_ = os.RemoveAll(home)
+		_ = os.RemoveAll(shims)
+	}
 	os.Exit(code)
+}
+
+// meetTestHome creates the isolated HOME and shim dirs once, in the top-level
+// test process, and marks the environment so re-executed helpers reuse them.
+func meetTestHome() (string, string) {
+	home, err := os.MkdirTemp(testTempRoot(), "yoke-meet-home-*")
+	if err != nil {
+		panic(err)
+	}
+	shims, err := os.MkdirTemp(testTempRoot(), "yoke-meet-shims-*")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv(meetTestHomeEnv, "1"); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("USERPROFILE", home); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("BASHY_SHIM_DIR", filepath.Join(shims, "shims")); err != nil {
+		panic(err)
+	}
+	return home, shims
 }
