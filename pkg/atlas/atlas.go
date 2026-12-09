@@ -1906,11 +1906,11 @@ func init() {
 	addVerb("profile", Entry{Stage: StageCross, Group: GroupPlatform, Tier: TierUserland, Caps: []string{CapJSON, CapNeedsNetwork}})
 	addVerb("paired-host", Entry{Stage: StageCross, Group: GroupPlatform, Tier: TierUserland, Caps: []string{CapJSON, CapNeedsNetwork}})
 	eff(EffRead, "approve", "profile", "paired-host")
-	eff(EffWrite, "approve", "profile")
+	eff(EffWrite, "approve", "profile", "paired-host")
 	eff(EffNet, "profile", "paired-host")
 	rev(RevReversible, "profile")
 	rev(RevIrreversible, "approve")
-	rev(RevReadonly, "paired-host")
+	rev(RevIdempotent, "paired-host")
 	stab(StabilityExperimental, "approve", "profile", "paired-host")
 
 	// --- origin + posix -------------------------------------------------------
