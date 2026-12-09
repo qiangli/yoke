@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,7 +35,11 @@ type gatewayDirective struct {
 	Caller         string `json:"caller"`
 	member         string
 	memberRequest  bool
-	Args           struct {
+	// gated plain runs: the plan bashy's gateway gate described for this
+	// argv, and the digest an approval settled (see gatewayConductor.plan).
+	planText   string
+	planDigest string
+	Args       struct {
 		Argv []string `json:"argv"`
 		// Tool names the typed gateway tool a run stands for (atlas.TypedTools).
 		// It selects that tool's effects and gate in place of the verb's, and
@@ -102,12 +107,61 @@ type gatewayConductor struct {
 	// execute is replaceable in tests; a successful delegated answer is asserted,
 	// while a deterministic command's exit code is verified by the host.
 	execute func(context.Context, gatewayDirective) (string, int, bool)
+	// plan asks bashy's gateway gate how it classifies a plain run argv
+	// (`bashy gateway plan`): the group decides refusal, approval or run.
+	plan func(context.Context, gatewayDirective) (gatewayPlanInfo, string, int)
+}
+
+// gatewayPlanInfo is `bashy gateway plan`'s answer for one argv.
+type gatewayPlanInfo struct {
+	Group   string   `json:"group"`
+	Effects []string `json:"effects"`
+	Plan    string   `json:"plan"`
+	Digest  string   `json:"digest"`
+}
+
+// gatewayPlainRun reports whether d is a plain run (not a typed tool): every
+// plain run goes through bashy's gateway gate, so the host's group table,
+// effect cap and containment apply on the pull route exactly as on sync.
+func gatewayPlainRun(d gatewayDirective) bool {
+	return d.Verb == "run" && d.Args.Tool == "" && len(d.Args.Argv) > 0
+}
+
+func gatewayGateArgv(verb string, d gatewayDirective) []string {
+	argv := []string{"bashy", "gateway", verb, "--task", d.TaskID, "--key", d.IdempotencyKey, "--caller", d.Caller}
+	if verb == "run" && d.planDigest != "" {
+		argv = append(argv, "--approved-plan", d.planDigest)
+	}
+	return append(append(argv, "--"), d.Args.Argv...)
+}
+
+func planGatewayDirective(ctx context.Context, d gatewayDirective, workdir string) (gatewayPlanInfo, string, int) {
+	argv := gatewayGateArgv("plan", d)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir, cmd.Env = workdir, os.Environ()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return gatewayPlanInfo{}, strings.TrimSpace(stderr.String()), ee.ExitCode()
+		}
+		return gatewayPlanInfo{}, "gateway gate unavailable: " + err.Error() + "; upgrade bashy on this host", 126
+	}
+	var info gatewayPlanInfo
+	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
+		return gatewayPlanInfo{}, "gateway gate answered without a plan; upgrade bashy on this host", 126
+	}
+	return info, "", 0
 }
 
 func newGatewayConductor(client SessionClient, dir string) *gatewayConductor {
 	g := &gatewayConductor{admission: meet.GatewayAppAdmission, client: client, dir: dir, active: make(map[string]gatewayRun)}
 	g.execute = func(ctx context.Context, d gatewayDirective) (string, int, bool) {
 		return executeGatewayDirective(ctx, d, g.workdir)
+	}
+	g.plan = func(ctx context.Context, d gatewayDirective) (gatewayPlanInfo, string, int) {
+		return planGatewayDirective(ctx, d, g.workdir)
 	}
 	return g
 }
@@ -464,7 +518,27 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 
 func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	defer g.wg.Done()
-	effects, gated, gateErr := gatewayRunEffects(d)
+	var effects, gated []string
+	var gateErr error
+	var refusal string
+	refusalExit := 0
+	if gatewayPlainRun(d) {
+		info, text, exit := g.plan(ctx, d)
+		switch {
+		case exit != 0:
+			refusal, refusalExit = text, exit
+		case info.Group == "approve":
+			effects, gated = info.Effects, info.Effects
+			if len(gated) == 0 {
+				gated = []string{atlas.EffWrite}
+			}
+			d.planText, d.planDigest = info.Plan, info.Digest
+		default:
+			effects = info.Effects
+		}
+	} else {
+		effects, gated, gateErr = gatewayRunEffects(d)
+	}
 	if d.memberRequest && (d.Verb == "delegate" || gatewayHasEffect(effects, atlas.EffExec)) && !gatewayHasEffect(gated, atlas.EffExec) {
 		fmt.Fprintf(os.Stderr, "weave conduct: would refuse %s without owner approval; approve the request on the receiving host or in the owner's chat\n", d.Verb)
 		gated = append(append([]string(nil), gated...), atlas.EffExec)
@@ -480,6 +554,10 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	}
 	if gateErr != nil {
 		g.finishResult(context.Background(), d, gateErr.Error(), 126, true, "gated-effect")
+		return
+	}
+	if refusalExit != 0 {
+		g.finishResult(context.Background(), d, refusal, refusalExit, true, "gateway-refused")
 		return
 	}
 	// A destroy/spend/cred/priv effect never executes on a stored candidate:
@@ -566,6 +644,9 @@ func (g *gatewayConductor) cancelRecord(ctx context.Context, d gatewayDirective,
 func (g *gatewayConductor) awaitApproval(ctx context.Context, d gatewayDirective, gated []string) bool {
 	argv := d.Args.Argv
 	prompt := "gateway run " + strings.Join(argv, " ") + " on " + d.Host
+	if d.planText != "" {
+		prompt += "\n" + d.planText
+	}
 	source := ask.SourceGateway
 	if d.memberRequest && gatewayHasEffect(gated, atlas.EffExec) {
 		source = ask.SourceGatewayMember
@@ -930,6 +1011,8 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 		}
 	} else if len(argv) == 0 {
 		return "argv required", 2, true
+	} else if gatewayPlainRun(d) {
+		argv = gatewayGateArgv("run", d)
 	} else {
 		argv = append([]string{"bashy"}, argv...)
 	}
@@ -940,7 +1023,7 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 	} else {
 		cmd.Env = os.Environ()
 		// Apply the same contact policy when a gateway run uses a CLI route.
-		switch argv[1] {
+		switch d.Args.Argv[0] {
 		case "contacts", "sphere", "peer", "herald":
 			cmd.Env = append(cmd.Env, "BASHY_AGENT="+book.GatewayAgent)
 		}

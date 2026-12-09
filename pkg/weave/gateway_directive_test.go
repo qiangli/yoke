@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/chat"
 )
 
@@ -30,7 +31,35 @@ type gatewayTestClient struct {
 func newOwnerGatewayTestConductor(c SessionClient, dir string) *gatewayConductor {
 	g := newGatewayConductor(c, dir)
 	g.admission = func(context.Context, string, string) (bool, bool) { return true, true }
+	g.plan = fakeGatewayPlan
 	return g
+}
+
+// fakeGatewayPlan stands in for `bashy gateway plan`: read runs, write needs
+// approval, destroy (and the other never effects) and unknown names are
+// refused, mirroring the shipped group table.
+func fakeGatewayPlan(_ context.Context, d gatewayDirective) (gatewayPlanInfo, string, int) {
+	entry, ok := atlas.Lookup(d.Args.Argv[0])
+	if !ok {
+		return gatewayPlanInfo{}, "run_tool: unknown command; call list_tools", 127
+	}
+	effects := atlas.NarrowEffects(d.Args.Argv, entry.Effects)
+	group := "allow"
+	for _, e := range effects {
+		switch e {
+		case atlas.EffDestroy, atlas.EffCred, "priv":
+			return gatewayPlanInfo{}, "never group; run it at the machine", 126
+		case atlas.EffWrite, atlas.EffExec, atlas.EffSpend, atlas.EffNet:
+			if e != atlas.EffNet {
+				group = "approve"
+			}
+		}
+	}
+	info := gatewayPlanInfo{Group: group, Effects: effects}
+	if group == "approve" {
+		info.Plan, info.Digest = "command "+d.Args.Argv[0], "digest-"+d.Args.Argv[0]
+	}
+	return info, "", 0
 }
 
 func (c *gatewayTestClient) ListTasks(context.Context) ([]TaskSummary, error) {
@@ -305,8 +334,10 @@ func TestGatewayRunEffectGate(t *testing.T) {
 		needsSearch bool
 	}{
 		{"read", "ls", true, "done", "", false},
-		{"destroy", "rm", false, "needs-approval", "", true},
-		{"unknown", "not-an-atlas-verb", false, "failed", "gated-effect", false},
+		// Owner decision 2026-12-09: the never group is refused, not approved.
+		{"destroy", "rm", false, "failed", "gateway-refused", false},
+		{"write", "cp", false, "needs-approval", "", true},
+		{"unknown", "not-an-atlas-verb", false, "failed", "gateway-refused", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateGateway(t)
@@ -509,7 +540,7 @@ func TestGatewayApproveDigestSettles(t *testing.T) {
 		runs++
 		return "shaped", 0, true
 	}
-	approvalID, digest := gatewayGatedRun(t, g, c, "task", "key", []string{"rm", "candidate"})
+	approvalID, digest := gatewayGatedRun(t, g, c, "task", "key", []string{"cp", "a", "b"})
 	if approvalID == "" || digest == "" {
 		t.Fatal("approval event carries no binding")
 	}
@@ -539,7 +570,7 @@ func TestGatewayStaleDigestRefused(t *testing.T) {
 		executed = true
 		return "must not run", 0, true
 	}
-	approvalID, _ := gatewayGatedRun(t, g, c, "task", "key", []string{"rm", "candidate"})
+	approvalID, _ := gatewayGatedRun(t, g, c, "task", "key", []string{"cp", "a", "b"})
 	ev := gatewayApproveEvent(t, "2", "task", "key", sessionHostName(), approvalID, strings.Repeat("0", 64), "approve", "approver")
 	if err := g.apply(context.Background(), "task", ev); err != nil {
 		t.Fatal(err)
@@ -593,7 +624,7 @@ func TestGatewayWrongHostRefused(t *testing.T) {
 		t.Fatal("a foreign decision must not execute the candidate")
 		return "", 0, false
 	}
-	approvalID, digest := gatewayGatedRun(t, g, c, "task", "key", []string{"rm", "candidate"})
+	approvalID, digest := gatewayGatedRun(t, g, c, "task", "key", []string{"cp", "a", "b"})
 	before := len(c.snapshot())
 	ev := gatewayApproveEvent(t, "2", "task", "key", "some-other-host", approvalID, digest, "approve", "approver")
 	if err := g.apply(context.Background(), "task", ev); err != nil {
@@ -654,7 +685,7 @@ func TestGatewayUnansweredDenial(t *testing.T) {
 		t.Fatal("an unanswered approval must not execute the candidate")
 		return "", 0, false
 	}
-	approvalID, _ := gatewayGatedRun(t, g, c, "task", "key", []string{"rm", "candidate"})
+	approvalID, _ := gatewayGatedRun(t, g, c, "task", "key", []string{"cp", "a", "b"})
 	g.wg.Wait()
 	r, err := readGatewayRecord(gatewayRecordPath(g.dir, "key"))
 	if err != nil {
@@ -702,6 +733,7 @@ func TestGatewayMemberApproval(t *testing.T) {
 			isolateGateway(t)
 			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}, tasks: []TaskSummary{{ID: "task", Owner: "member"}}}
 			g := newGatewayConductor(c, t.TempDir())
+			g.plan = fakeGatewayPlan
 			runs := 0
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) { runs++; return "ok", 0, true }
 			d := gatewayDirective{Verb: verb, TaskID: "task", IdempotencyKey: "key", Host: sessionHostName(), Caller: "owner"}
@@ -749,5 +781,25 @@ func TestGatewayMemberApproval(t *testing.T) {
 				t.Fatalf("execute calls = %d", runs)
 			}
 		})
+	}
+}
+
+// A plain run on the pull route executes through bashy's gateway gate, and
+// an approved one carries the plan digest it was approved for.
+func TestGatewayPlainRunGoesThroughGate(t *testing.T) {
+	d := gatewayDirective{Verb: "run", TaskID: "task", IdempotencyKey: "key", Caller: "owner"}
+	d.Args.Argv = []string{"cp", "a", "b"}
+	got := strings.Join(gatewayGateArgv("run", d), " ")
+	if got != "bashy gateway run --task task --key key --caller owner -- cp a b" {
+		t.Fatalf("argv = %q", got)
+	}
+	d.planDigest = "abc"
+	got = strings.Join(gatewayGateArgv("run", d), " ")
+	if got != "bashy gateway run --task task --key key --caller owner --approved-plan abc -- cp a b" {
+		t.Fatalf("approved argv = %q", got)
+	}
+	d.Args.Tool = "shape_show"
+	if gatewayPlainRun(d) {
+		t.Fatal("a typed tool run keeps its own gate")
 	}
 }
