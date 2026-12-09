@@ -182,6 +182,20 @@ func TestCommandArgv(t *testing.T) {
 	if got := ex.Argv("bashy", "", []string{"a", "b"}); !slices.Equal(got, []string{"/usr/bin/jq", "-S", "a", "b", "--tail"}) {
 		t.Errorf("splice = %v", got)
 	}
+	// An app registered as `bashy --bashsharp app.bsh` runs the bashy that is
+	// executing it, not a PATH lookup: the outpost daemon's PATH lacks the
+	// install directory (2026-12-08, `bashy: command not found` for today).
+	self := Command{Name: "today", Exec: []string{"bashy", "--bashsharp", "/src/today.bsh"}}
+	if got := self.Argv("/home/u/.local/bin/bashy", "", []string{"--json"}); !slices.Equal(got, []string{"/home/u/.local/bin/bashy", "--bashsharp", "/src/today.bsh", "--json"}) {
+		t.Errorf("bashy exec = %v", got)
+	}
+	if got := self.Argv("", "", nil); got[0] != "bashy" {
+		t.Errorf("no self keeps the bare name: %v", got)
+	}
+	other := Command{Name: "jq2", Exec: []string{"jq", "bashy"}}
+	if got := other.Argv("/opt/bashy", "", nil); !slices.Equal(got, []string{"jq", "bashy"}) {
+		t.Errorf("only argv[0] is rewritten: %v", got)
+	}
 	ap := Command{Name: "e", Exec: []string{"/bin/echo", "x"}}
 	if got := ap.Argv("bashy", "", []string{"y"}); !slices.Equal(got, []string{"/bin/echo", "x", "y"}) {
 		t.Errorf("append = %v", got)

@@ -412,7 +412,14 @@ func (c Command) Argv(self, bin string, args []string) []string {
 	case atlas.RegisteredExec:
 		out := make([]string, 0, len(c.Exec)+len(args))
 		spliced := false
-		for _, a := range c.Exec {
+		for i, a := range c.Exec {
+			// A record that runs bashy itself (`bashy --bashsharp app.bsh`)
+			// re-enters the running bashy, as a script record does: a
+			// service-started host (the outpost daemon) need not have the
+			// install directory on PATH.
+			if i == 0 && a == "bashy" && self != "" {
+				a = self
+			}
 			if a == ArgsToken {
 				out = append(out, args...)
 				spliced = true
