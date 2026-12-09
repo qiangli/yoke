@@ -45,7 +45,7 @@ func EachVaultValue(ctx context.Context, remote bool, timeout time.Duration, fn 
 	}
 	ch := make(chan listed, 1)
 	go func() {
-		items, err := c.List()
+		items, err := c.listContext(ctx)
 		ch <- listed{items, err}
 	}()
 	select {
@@ -55,11 +55,19 @@ func EachVaultValue(ctx context.Context, remote bool, timeout time.Duration, fn 
 		if l.err != nil {
 			return l.err
 		}
+		var firstErr error
 		for _, it := range l.items {
-			if it.Value != "" {
-				fn(it.Value)
+			value, err := openMachine(it.Name, it.Value)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if value != "" {
+				fn(value)
 			}
 		}
+		return firstErr
 	}
-	return nil
 }

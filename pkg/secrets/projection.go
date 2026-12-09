@@ -1,6 +1,7 @@
 package secrets
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -106,7 +107,10 @@ func projectBindings(parent []string, wanted map[string]bool, bindings []binding
 		client, resolveErr := (Config{}).Resolve()
 		err = resolveErr
 		if err == nil {
-			items, err = client.List()
+			items, err = client.listContext(context.Background())
+			if err == nil {
+				items, _ = openBindings(items, selected, os.Stderr)
+			}
 		}
 		if err != nil {
 			if data, cacheErr := os.ReadFile(cacheFile()); cacheErr == nil {
