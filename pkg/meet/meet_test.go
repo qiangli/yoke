@@ -205,10 +205,6 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("BASHY_SHIM_DIR", filepath.Join(shims, "shims")); err != nil {
 		panic(err)
 	}
-	defer func() {
-		_ = os.RemoveAll(home)
-		_ = os.RemoveAll(shims)
-	}()
 	os.Setenv(chat.UnsafeLaunchEnv, "1")
 	productionLookup := registeredAgentFn
 	registeredAgentFn = func(name string) (fleet.Agent, bool) {
@@ -222,5 +218,8 @@ func TestMain(m *testing.M) {
 		}
 		return fleet.Agent{}, false
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	_ = os.RemoveAll(shims)
+	os.Exit(code)
 }
