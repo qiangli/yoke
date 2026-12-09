@@ -254,15 +254,7 @@ func SaveSubscription(s Subscription) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeFileAtomic(path, append(b, '\n'), 0o600)
 }
 
 // LoadSubscription reads one subscription.

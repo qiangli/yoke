@@ -183,15 +183,7 @@ func writePending(subscriber string, items []Pending) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeFileAtomic(path, []byte(b.String()), 0o600)
 }
 
 func nowRFC() string { return time.Now().UTC().Format(time.RFC3339) }

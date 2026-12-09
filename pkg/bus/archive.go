@@ -112,11 +112,7 @@ func writeArchiveWatermark(seq int64) error {
 	if err := os.MkdirAll(archiveDir(), 0o755); err != nil {
 		return err
 	}
-	tmp := archiveWatermarkPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(seq, 10)+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, archiveWatermarkPath())
+	return writeFileAtomic(archiveWatermarkPath(), []byte(strconv.FormatInt(seq, 10)+"\n"), 0o644)
 }
 
 // archiveMonthKey names the monthly file a post rotates into: YYYY-MM, from
@@ -344,11 +340,7 @@ func rewritePosts(posts []Post) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
-	tmp := postsPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, postsPath())
+	return writeFileAtomic(postsPath(), []byte(b.String()), 0o644)
 }
 
 // shouldAttemptRotation is the cheap check (one stat) that keeps the
