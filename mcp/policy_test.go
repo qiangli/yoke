@@ -48,7 +48,7 @@ func TestPolicyCalls(t *testing.T) {
 		{"rm denied", "rm", false, 126, "denied: effect destroy requires --allow destroy", true},
 		{"rm allowed", "rm", true, 0, "", false},
 		{"echo allowed", "echo", false, 0, "", false},
-		{"unknown", "mcp-no-such-command", false, 2, "unknown command: mcp-no-such-command", false},
+		{"unknown", "mcp-no-such-command", false, 2, "unknown command: mcp-no-such-command; call list_tools for the commands this host runs", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			records := make(chan Record, 2)
@@ -147,7 +147,7 @@ func TestPolicyCheckOrder(t *testing.T) {
 	if err := p.Check("rm", effects); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.Check("mcp-no-such-command", nil); err == nil || err.Error() != "unknown command: mcp-no-such-command" {
+	if err := p.Check("mcp-no-such-command", nil); err == nil || err.Error() != "unknown command: mcp-no-such-command; call list_tools for the commands this host runs" {
 		t.Fatalf("unknown = %v", err)
 	}
 	if err := (*Policy)(nil).Check("rm", []string{"destroy"}); err == nil {

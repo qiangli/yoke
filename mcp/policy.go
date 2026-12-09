@@ -82,7 +82,7 @@ func privileged(effect string) bool {
 // vocabulary order, independently of the order supplied by the caller.
 func (p *Policy) Check(name string, effects []string) error {
 	if !p.knownCommand(name) {
-		return fmt.Errorf("unknown command: %s", name)
+		return fmt.Errorf("unknown command: %s; call list_tools for the commands this host runs", name)
 	}
 	for _, effect := range atlas.Effects() {
 		if !privileged(effect) || (p != nil && p.Allow[effect]) {
