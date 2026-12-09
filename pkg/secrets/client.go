@@ -172,7 +172,17 @@ func (c Client) List() ([]Item, error) {
 
 // ListContext returns all of the caller's secrets and respects cancellation.
 func (c Client) ListContext(ctx context.Context) ([]Item, error) {
-	return c.listContext(ctx)
+	items, err := c.listContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i, it := range items {
+		items[i].Value, err = openMachine(it.Name, it.Value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return items, nil
 }
 
 func (c Client) listContext(ctx context.Context) ([]Item, error) {
@@ -219,7 +229,17 @@ func (c Client) GetContext(ctx context.Context, name string) (string, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&it); err != nil {
 		return "", err
 	}
-	return it.Value, nil
+	return openMachine(name, it.Value)
+}
+
+// PutMachineOnly encrypts the value locally before upserting the entry.
+func (c Client) PutMachineOnly(ctx context.Context, it Item) error {
+	value, err := sealMachine(it.Name, it.Value)
+	if err != nil {
+		return err
+	}
+	it.Value = value
+	return c.PutContext(ctx, []Item{it})
 }
 
 // Put upserts one or more secrets in a single request.

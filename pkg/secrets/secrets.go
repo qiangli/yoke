@@ -66,6 +66,13 @@ agent transcript or shell history, compose gen (local-only) with set:
 
   bashy secret gen | bashy secret set DB_PASSWORD
 
+Use bashy secret set --machine-only NAME to encrypt a new or replacement
+value locally. Use bashy secret machine-only NAME to convert an existing
+value. Use --machine-only again when rotating it. These values are omitted
+from the plaintext offline cache. To read them on another machine, run
+bashy secret key export FILE, transfer that file privately, and run
+bashy secret key import FILE on the receiving machine.
+
 Name secrets <provider>/<account>/<purpose> (for example do/orbit/agent or
 docr/dhnt/push). Keep long-lived local secret files under ~/.ssh/ and use
 bashy secret exec for one-off commands.
@@ -96,7 +103,21 @@ local Google credential file.`,
 	cmd.AddCommand(newAccountsCmd(&cfg))
 	cmd.AddCommand(newGetCmd(&cfg))
 	cmd.AddCommand(newCheckCmd(&cfg))
-	cmd.AddCommand(newSetCmd(&cfg))
+	cmd.AddCommand(newSetCmd(&cfg), newMachineKeyCmd())
+	cmd.AddCommand(&cobra.Command{Use: "machine-only NAME", Short: "Re-store an existing secret encrypted for your machines", Args: cobra.ExactArgs(1), RunE: func(c *cobra.Command, args []string) error {
+		client, err := cfg.ResolveContext(c.Context())
+		if err != nil {
+			return err
+		}
+		value, err := client.GetContext(c.Context(), args[0])
+		if err != nil {
+			return err
+		}
+		if err = client.PutMachineOnly(c.Context(), Item{Name: args[0], Value: value}); err != nil {
+			return err
+		}
+		return invalidateCache()
+	}})
 	cmd.AddCommand(newImportCmd(&cfg))
 	cmd.AddCommand(newRmCmd(&cfg))
 	// gen takes no cfg: it is the one subcommand that never resolves a
@@ -221,7 +242,7 @@ func runEnvFor(d destination, out, errOut io.Writer, cfg Config, tmplPath string
 	client, err := cfg.Resolve()
 	if err == nil {
 		var items []Item
-		items, err = client.List()
+		items, err = client.listContext(context.Background())
 		if err == nil {
 			names := make(map[string]bool, len(items))
 			for _, it := range items {
@@ -232,12 +253,15 @@ func runEnvFor(d destination, out, errOut io.Writer, cfg Config, tmplPath string
 					return fmt.Errorf("%s: did you mean @%s?", bd.local, bd.literal)
 				}
 			}
-			rendered, missing := renderEnv(bindings, items)
+			opened, cacheable := openBindings(items, bindings, errOut)
+			rendered, missing := renderEnv(bindings, opened)
 			for _, m := range missing {
-				fmt.Fprintf(errOut, "bashy secret: %q -> %q not found in vault; skipped\n", m.local, m.ref)
+				if !names[m.ref] {
+					fmt.Fprintf(errOut, "bashy secret: %q -> %q not found in vault; skipped\n", m.local, m.ref)
+				}
 			}
 			if cachePath != "" && !noCache {
-				cacheData, _ := renderEnv(cacheBindings, items)
+				cacheData, _ := renderEnv(cacheBindings, cacheable)
 				lock, e := levelLock()
 				if e == nil {
 					current, e := readLevels()
@@ -443,7 +467,7 @@ func newLsCmd(cfg *Config) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items, err := client.List()
+			items, err := client.listContext(c.Context())
 			if err != nil {
 				return err
 			}
@@ -496,6 +520,7 @@ child's stdin:
 // --- set ---------------------------------------------------------------
 
 func newSetCmd(cfg *Config) *cobra.Command {
+	var machineOnly bool
 	cmd := &cobra.Command{
 		Use:   "set NAME [VALUE]",
 		Short: "Set one secret; with no VALUE, read it from stdin (keeps it out of shell history)",
@@ -524,7 +549,13 @@ To enter a secret interactively on a channel an agent cannot read:
 			if value == "" {
 				return emptyValueError(c, args[0])
 			}
-			if err := client.Put([]Item{{Name: args[0], Value: value}}); err != nil {
+			it := Item{Name: args[0], Value: value}
+			if machineOnly {
+				err = client.PutMachineOnly(c.Context(), it)
+			} else {
+				err = client.Put([]Item{it})
+			}
+			if err != nil {
 				return err
 			}
 			if err := invalidateCache(); err != nil {
@@ -534,6 +565,7 @@ To enter a secret interactively on a channel an agent cannot read:
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&machineOnly, "machine-only", false, "Encrypt on this machine before storing")
 	return cmd
 }
 
