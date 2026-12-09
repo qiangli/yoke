@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +25,12 @@ type gatewayTestClient struct {
 	events     []AppendEventReq
 	failResult bool
 	tasks      []TaskSummary
+}
+
+func newOwnerGatewayTestConductor(c SessionClient, dir string) *gatewayConductor {
+	g := newGatewayConductor(c, dir)
+	g.admission = func(context.Context, string, string) (bool, bool) { return true, true }
+	return g
 }
 
 func (c *gatewayTestClient) ListTasks(context.Context) ([]TaskSummary, error) {
@@ -106,7 +116,7 @@ func TestGatewayPollSettlesToolsMissingFromOldConductor(t *testing.T) {
 				}},
 				tasks: []TaskSummary{{ID: taskID}},
 			}
-			g := newGatewayConductor(c, t.TempDir())
+			g := newOwnerGatewayTestConductor(c, t.TempDir())
 			executed := false
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 				executed = true
@@ -156,7 +166,7 @@ func TestGatewayPollSettlesToolsMissingFromOldConductor(t *testing.T) {
 
 func TestGatewayDuplicateKeyKeepsFirstTask(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	g.execute = func(ctx context.Context, d gatewayDirective) (string, int, bool) {
@@ -190,7 +200,7 @@ func TestGatewayDuplicateKeyKeepsFirstTask(t *testing.T) {
 
 func TestGatewayCancelRaceSuppressesResult(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	started := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
@@ -221,7 +231,7 @@ func TestGatewayCancelRaceSuppressesResult(t *testing.T) {
 
 func TestGatewayCancelBeforeRunReservesKey(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		t.Fatal("cancelled task executed")
 		return "", 0, false
@@ -237,7 +247,7 @@ func TestGatewayCancelBeforeRunReservesKey(t *testing.T) {
 
 func TestGatewayResultEventsMarkVerification(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) { return "worker says done", 0, false }
 	if err := g.apply(context.Background(), "task", gatewayEvent(t, "1", "task", "key", "delegate")); err != nil {
 		t.Fatal(err)
@@ -302,7 +312,7 @@ func TestGatewayRunEffectGate(t *testing.T) {
 			isolateGateway(t)
 			gatewayApprovalWait = 5 * time.Second
 			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-			g := newGatewayConductor(c, t.TempDir())
+			g := newOwnerGatewayTestConductor(c, t.TempDir())
 			runs := 0
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 				runs++
@@ -384,7 +394,7 @@ func TestGatewaySubscriptionArgs(t *testing.T) {
 
 func TestGatewayAckUsesDirectiveSequence(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	ev := gatewayEvent(t, "event-id", "task", "key", "say")
 	ev.Seq = 42
 	if err := g.apply(context.Background(), "task", ev); err != nil {
@@ -403,7 +413,7 @@ func TestGatewayAckUsesDirectiveSequence(t *testing.T) {
 
 func TestGatewayResultRetriesAfterWriteFailure(t *testing.T) {
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}, failResult: true}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) { return "done", 0, true }
 	if err := g.apply(context.Background(), "task", gatewayEvent(t, "1", "task", "key", "run")); err != nil {
 		t.Fatal(err)
@@ -493,7 +503,7 @@ func TestGatewayApproveDigestSettles(t *testing.T) {
 		directiveMockSessionClient: &directiveMockSessionClient{},
 		tasks:                      []TaskSummary{{ID: "task", Owner: "approver"}},
 	}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	runs := 0
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		runs++
@@ -523,7 +533,7 @@ func TestGatewayStaleDigestRefused(t *testing.T) {
 		directiveMockSessionClient: &directiveMockSessionClient{},
 		tasks:                      []TaskSummary{{ID: "task", Owner: "approver"}},
 	}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	executed := false
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		executed = true
@@ -578,7 +588,7 @@ func TestGatewayWrongHostRefused(t *testing.T) {
 		directiveMockSessionClient: &directiveMockSessionClient{},
 		tasks:                      []TaskSummary{{ID: "task", Owner: "approver"}},
 	}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		t.Fatal("a foreign decision must not execute the candidate")
 		return "", 0, false
@@ -639,7 +649,7 @@ func TestGatewayUnansweredDenial(t *testing.T) {
 	isolateGateway(t)
 	gatewayApprovalWait = 150 * time.Millisecond
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, t.TempDir())
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		t.Fatal("an unanswered approval must not execute the candidate")
 		return "", 0, false
@@ -666,4 +676,78 @@ func hasApprovalEvent(events []AppendEventReq) bool {
 		}
 	}
 	return false
+}
+
+func TestGatewayMemberApproval(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/hosts/self/grants" || r.Header.Get("Authorization") != "Bearer test-token" {
+			http.Error(w, "invalid grant request", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `{"owner":"owner","members":[{"email":"member","circle":"team"}],"apps":{"bashy-mcp":[{"circles":["team"]}]}}`)
+	}))
+	defer server.Close()
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	dir := filepath.Join(cfg, "outpost")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"attachments":[{"endpoint":%q,"token":"test-token"}]}`, server.URL)
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"run", "delegate"} {
+		t.Run(verb, func(t *testing.T) {
+			isolateGateway(t)
+			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}, tasks: []TaskSummary{{ID: "task", Owner: "member"}}}
+			g := newGatewayConductor(c, t.TempDir())
+			runs := 0
+			g.execute = func(context.Context, gatewayDirective) (string, int, bool) { runs++; return "ok", 0, true }
+			d := gatewayDirective{Verb: verb, TaskID: "task", IdempotencyKey: "key", Host: sessionHostName(), Caller: "owner"}
+			d.Args.Argv = []string{"python"}
+			d.Args.Worker, d.Args.Prompt = "worker", "test prompt"
+			body, _ := json.Marshal(d)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer func() { cancel(); g.wg.Wait() }()
+			denied := d
+			denied.TaskID, denied.IdempotencyKey = "other-task", "other-key"
+			deniedBody, _ := json.Marshal(denied)
+			if err := g.apply(ctx, denied.TaskID, Event{Author: "stranger", Detail: deniedBody}); err != nil {
+				t.Fatal(err)
+			}
+			waitGatewayState(t, g, denied.IdempotencyKey, "failed")
+			if err := g.apply(ctx, "task", Event{Author: "member", Detail: body}); err != nil {
+				t.Fatal(err)
+			}
+			waitGatewayState(t, g, "key", "needs-approval")
+			record, err := readGatewayRecord(gatewayRecordPath(g.dir, "key"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			authors := []string{"stranger", "member"}
+			if verb == "run" {
+				authors = append(authors, "owner")
+			}
+			for _, author := range authors {
+				ev := gatewayApproveEvent(t, author, "task", "decision-key", d.Host, record.ApprovalID, record.Digest, "approve", author)
+				if err := g.apply(ctx, "task", ev); err != nil {
+					t.Fatal(err)
+				}
+				if _, decided := ask.LoadDecision(record.ApprovalID); decided != (author == "owner") {
+					t.Fatalf("%s: decided=%t", author, decided)
+				}
+			}
+			if verb == "delegate" {
+				_, err := ask.Decide(record.ApprovalID, ask.Decision{Verdict: ask.VerdictAllow, By: "owner"}, ask.DecideOpts{Via: ask.ViaHuman, Token: record.Digest})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.wg.Wait()
+			if runs != 1 {
+				t.Fatalf("execute calls = %d", runs)
+			}
+		})
+	}
 }

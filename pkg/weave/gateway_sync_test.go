@@ -16,7 +16,7 @@ func syncClaimedConductor(t *testing.T, key, taskID string) (*gatewayConductor, 
 		t.Fatal(err)
 	}
 	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-	g := newGatewayConductor(c, dir)
+	g := newOwnerGatewayTestConductor(c, dir)
 	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 		t.Fatal("pull route executed a sync-claimed task")
 		return "", 0, false

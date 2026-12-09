@@ -20,7 +20,7 @@ type gatewayRoomGrants struct {
 	Apps    map[string][]appserver.Audience
 }
 
-func (g gatewayRoomGrants) admits(member string) bool {
+func (g gatewayRoomGrants) admits(app, member string) bool {
 	if member == "" {
 		return false
 	}
@@ -37,7 +37,7 @@ func (g gatewayRoomGrants) admits(member string) bool {
 				groups = append(groups, group)
 			}
 		}
-		for _, rule := range g.Apps["meet"] {
+		for _, rule := range g.Apps[app] {
 			// A stored rule with no selectors admits any active member.
 			if rule.Empty() || rule.AdmitsMember(candidate.Circle, groups, member) {
 				return true
@@ -50,6 +50,16 @@ func (g gatewayRoomGrants) admits(member string) bool {
 
 // GatewayRoomAdmitted checks the current Meet audience on the hosting outpost.
 func GatewayRoomAdmitted(ctx context.Context, member string) bool {
+	admitted, _ := GatewayAppAdmission(ctx, "meet", member)
+	return admitted
+}
+
+// GatewayAppAdmission checks the paired grant sources and identifies the owner.
+func GatewayAppAdmission(ctx context.Context, app, member string) (admitted, owner bool) {
+	member = strings.TrimSpace(member)
+	if member == "" {
+		return false, false
+	}
 	// Recheck the current app audience at execution, including after a room
 	// directive has waited on the task feed. An unavailable issuer grants
 	// nothing. Credentials are used only at their configured origin.
@@ -71,9 +81,9 @@ func GatewayRoomAdmitted(ctx context.Context, member string) bool {
 		var grants gatewayRoomGrants
 		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&grants)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && err == nil && grants.admits(member) {
-			return true
+		if resp.StatusCode == http.StatusOK && err == nil && grants.admits(app, member) {
+			return true, strings.EqualFold(grants.Owner, member)
 		}
 	}
-	return false
+	return false, false
 }

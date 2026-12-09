@@ -33,6 +33,7 @@ type gatewayDirective struct {
 	Host           string `json:"host"`
 	Caller         string `json:"caller"`
 	member         string
+	memberRequest  bool
 	Args           struct {
 		Argv []string `json:"argv"`
 		// Tool names the typed gateway tool a run stands for (atlas.TypedTools).
@@ -91,19 +92,20 @@ type gatewayResult struct {
 type gatewayRun struct{ cancel context.CancelFunc }
 
 type gatewayConductor struct {
-	client  SessionClient
-	dir     string
-	workdir string
-	mu      sync.Mutex
-	wg      sync.WaitGroup
-	active  map[string]gatewayRun
+	admission func(context.Context, string, string) (bool, bool)
+	client    SessionClient
+	dir       string
+	workdir   string
+	mu        sync.Mutex
+	wg        sync.WaitGroup
+	active    map[string]gatewayRun
 	// execute is replaceable in tests; a successful delegated answer is asserted,
 	// while a deterministic command's exit code is verified by the host.
 	execute func(context.Context, gatewayDirective) (string, int, bool)
 }
 
 func newGatewayConductor(client SessionClient, dir string) *gatewayConductor {
-	g := &gatewayConductor{client: client, dir: dir, active: make(map[string]gatewayRun)}
+	g := &gatewayConductor{admission: meet.GatewayAppAdmission, client: client, dir: dir, active: make(map[string]gatewayRun)}
 	g.execute = func(ctx context.Context, d gatewayDirective) (string, int, bool) {
 		return executeGatewayDirective(ctx, d, g.workdir)
 	}
@@ -420,7 +422,18 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		}
 		unsupported = d.Verb
 	}
-	if unsupported != "" {
+	if d.Verb == "run" || d.Verb == "delegate" {
+		admitted, owner := g.admission(ctx, "bashy-mcp", ev.Author)
+		if !admitted {
+			msg := "gateway access refused; check the outpost connection and ask the owner to grant bashy-mcp access"
+			fmt.Fprintf(os.Stderr, "weave conduct: would refuse %s for %q: %s\n", d.Verb, ev.Author, msg)
+			record.State, record.Reason = "failed", "access-denied"
+			record.Result = &gatewayResult{Text: msg, Exit: 126, Verified: true}
+		}
+		d.member = ev.Author
+		d.memberRequest = !owner
+	}
+	if unsupported != "" && record.Result == nil {
 		record.State = "failed"
 		record.Reason = "unsupported-tool"
 		record.Result = &gatewayResult{Text: gatewayToolUpgrade(unsupported), Exit: 126, Verified: true}
@@ -452,6 +465,10 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	defer g.wg.Done()
 	effects, gated, gateErr := gatewayRunEffects(d)
+	if d.memberRequest && (d.Verb == "delegate" || gatewayHasEffect(effects, atlas.EffExec)) && !gatewayHasEffect(gated, atlas.EffExec) {
+		fmt.Fprintf(os.Stderr, "weave conduct: would refuse %s without owner approval; approve the request on the receiving host or in the owner's chat\n", d.Verb)
+		gated = append(append([]string(nil), gated...), atlas.EffExec)
+	}
 	if gateErr == nil && g.setState(context.Background(), d.IdempotencyKey, d.TaskID, "running", "") != nil {
 		return
 	}
@@ -471,6 +488,14 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	if len(gated) > 0 {
 		if !g.awaitApproval(ctx, d, gated) {
 			return
+		}
+		if d.memberRequest {
+			if admitted, _ := g.admission(ctx, "bashy-mcp", d.member); !admitted {
+				msg := "gateway access expired during approval; check the outpost connection and ask the owner to renew bashy-mcp access"
+				fmt.Fprintf(os.Stderr, "weave conduct: would refuse %s for %q: %s\n", d.Verb, d.member, msg)
+				g.finishResult(context.Background(), d, msg, 126, true, "access-denied")
+				return
+			}
 		}
 	}
 	if gatewayRoomWrites(d.Verb) || (d.Verb == "run" && gatewayHasEffect(effects, atlas.EffWrite)) {
@@ -539,14 +564,24 @@ func (g *gatewayConductor) cancelRecord(ctx context.Context, d gatewayDirective,
 // host to settle it. It reports whether the run may proceed; a deny or an
 // unanswered wait records the terminal state itself.
 func (g *gatewayConductor) awaitApproval(ctx context.Context, d gatewayDirective, gated []string) bool {
-	digest := ask.GatewayDigest(d.Args.Argv, d.Host, d.TaskID)
+	argv := d.Args.Argv
+	prompt := "gateway run " + strings.Join(argv, " ") + " on " + d.Host
+	source := ask.SourceGateway
+	if d.memberRequest && gatewayHasEffect(gated, atlas.EffExec) {
+		source = ask.SourceGatewayMember
+	}
+	if d.Verb == "delegate" {
+		argv = []string{"delegate", d.Args.Worker, d.Args.Prompt}
+		prompt = "gateway " + strings.Join(argv, " ") + " on " + d.Host
+	}
+	digest := ask.GatewayDigest(argv, d.Host, d.TaskID)
 	req, err := ask.Raise(ask.ApprovalSpec{
-		Source:  ask.SourceGateway,
-		Argv:    append([]string(nil), d.Args.Argv...),
+		Source:  source,
+		Argv:    append([]string(nil), argv...),
 		Effects: append([]string(nil), gated...),
 		Session: d.TaskID,
 		Token:   digest,
-		Prompt:  "gateway run " + strings.Join(d.Args.Argv, " ") + " on " + d.Host,
+		Prompt:  prompt,
 	})
 	if err != nil {
 		g.finishResult(context.Background(), d, "approval unavailable: "+err.Error(), 126, true, "approval-unavailable")
@@ -754,6 +789,12 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 	if d.Host != sessionHostName() {
 		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": "approval is not for this host", "exit": 1, "verified": true})
 	}
+	admitted, hostOwner := g.admission(ctx, "bashy-mcp", ev.Author)
+	if !admitted {
+		msg := "gateway approval refused; check the outpost connection and ask the owner to grant bashy-mcp access"
+		fmt.Fprintf(os.Stderr, "weave conduct: would refuse approval for %q: %s\n", ev.Author, msg)
+		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": msg, "exit": 1, "verified": true})
+	}
 	// Trust only the server-stamped author, never the opaque caller in detail.
 	tasks, err := g.client.ListTasks(ctx)
 	if err != nil {
@@ -766,7 +807,7 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 			break
 		}
 	}
-	if owner == "" || ev.Author == "" || (ev.Author != owner && !allowedRemoteAuthor(ev.Author, owner)) {
+	if owner == "" || ev.Author == "" || (!hostOwner && ev.Author != owner && !allowedRemoteAuthor(ev.Author, owner)) {
 		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": "approval author is not allowed", "exit": 1, "verified": true})
 	}
 	verdict := ask.VerdictDeny
@@ -783,7 +824,7 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 		ID: ev.ID, Approval: d.Args.ApprovalID, Host: d.Host,
 		Token: d.Args.Digest, Verdict: verdict, By: by,
 		At: time.Now().UTC().Format(time.RFC3339Nano),
-	}, ask.RemotePolicy{Approvers: []string{by}})
+	}, ask.RemotePolicy{GatewayOwner: hostOwner, GatewayTask: d.TaskID, Approvers: []string{by}})
 	if err != nil {
 		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": err.Error(), "exit": 1, "verified": true})
 	}
