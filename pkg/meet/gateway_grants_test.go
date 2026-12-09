@@ -18,7 +18,7 @@ func TestGatewayRoomGrantUsesExistingAppAudience(t *testing.T) {
 	for member, want := range map[string]bool{
 		"owner@example.test": true, "member@example.test": true, "wrong@example.test": false, "stranger@example.test": false,
 	} {
-		if got := g.admits(member); got != want {
+		if got := g.admits("meet", member); got != want {
 			t.Errorf("%s: admitted = %v, want %v", member, got, want)
 		}
 	}

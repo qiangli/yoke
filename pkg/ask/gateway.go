@@ -13,6 +13,9 @@ import (
 // approval instead of executing, on the sync and pull routes alike.
 const SourceGateway = "gateway"
 
+// SourceGatewayMember requires a local decision or the host owner's chat.
+const SourceGatewayMember = "gateway-member"
+
 // GatewayDigest binds a gateway approval to its candidate: the exact argv,
 // the owning host and the gateway task id. The approve directive carries
 // this digest back as the plan token, and ApplyRemote settles the decision

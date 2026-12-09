@@ -60,7 +60,7 @@ func TestGatewayContactsReachApproval(t *testing.T) {
 				directiveMockSessionClient: &directiveMockSessionClient{},
 				tasks:                      []TaskSummary{{ID: d.TaskID, Owner: owner}},
 			}
-			g := newGatewayConductor(c, t.TempDir())
+			g := newOwnerGatewayTestConductor(c, t.TempDir())
 			executions := make(chan gatewayDirective, 2)
 			g.execute = func(_ context.Context, d gatewayDirective) (string, int, bool) {
 				executions <- d

@@ -78,6 +78,8 @@ func (r RemoteReceipt) Applied() bool { return r.Status == RemoteApplied }
 
 // RemotePolicy says who may answer this host's approvals from elsewhere.
 type RemotePolicy struct {
+	GatewayTask  string // Task on which the gateway received the decision.
+	GatewayOwner bool   // The gateway verified this author against the host grant copy.
 	// Approvers are person names (`qiangli`) or full seats
 	// (`person:qiangli@laptop`). Empty admits nobody: remote approval is
 	// opt-in by naming the human, never by default.
@@ -133,6 +135,11 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 	}
 	if !r.IsApproval() || r.Approval == nil {
 		return Request{}, Decision{}, fmt.Errorf("%s is not an approval", shortID(r.ID))
+	}
+	if r.Approval.Source == SourceGatewayMember && (!pol.GatewayOwner || pol.GatewayTask != r.Approval.Session) {
+		msg := "settle this member request on the receiving machine or in the host owner's chat for the original task"
+		room.Record(room.EventApproval, d.By, approvalTarget(r), RemoteRejected, "would refuse remote approval: "+msg)
+		return Request{}, Decision{}, errors.New(msg)
 	}
 	if !strings.EqualFold(d.Token, r.Approval.Token) {
 		return Request{}, Decision{}, fmt.Errorf("token %s does not match approval %s — the plan changed", d.Token, shortID(r.ID))

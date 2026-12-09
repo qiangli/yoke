@@ -55,7 +55,7 @@ func TestGatewayTypedToolGate(t *testing.T) {
 			isolateGateway(t)
 			gatewayApprovalWait = 5 * time.Second
 			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
-			g := newGatewayConductor(c, t.TempDir())
+			g := newOwnerGatewayTestConductor(c, t.TempDir())
 			runs := 0
 			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
 				runs++
