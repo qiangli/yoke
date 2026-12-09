@@ -279,7 +279,18 @@ var readOnlySubcommands = map[string]map[string]bool{
 	"shape":   {"show": true, "diff": true},
 	"site":    {"explore": true, "cite": true, "recipe": true},
 	"todo":    {"list": true, "show": true},
-	"sprint":  {"show": true, "board": true},
+	"sprint":  {"show": true, "board": true, "status": true},
+	// today's own reads (Sprint 822 S5): under the gateway cap a today call
+	// runs these as children, and their worst-case rows (spend, persist)
+	// would refuse a plain read.
+	"chat":    {"read": true, "list": true},
+	"meet":    {"list": true, "brief": true, "show": true},
+	"apps":    {"list": true, "orders": true},
+	"app":     {"show": true},
+	"share":   {"ls": true, "list": true},
+	"feed":    {"read": true},
+	"approve": {"list": true, "show": true},
+	"profile": {"show": true},
 }
 
 // NarrowEffects returns the effects that govern argv. For a listed read-only
@@ -1888,6 +1899,19 @@ func init() {
 		"go", "mod", "cmake", "clang", "zig", "node", "npm", "npx", "pnpm", "yarn",
 		"python", "pip", "uv", "mise", "cargo", "rustc", "rustup", "rust", "pwsh",
 	)
+
+	// Sprint 822 S5: bashy-owned verbs today's follow-ups need, so a vendor
+	// assistant reaches them through run_tool (an unknown name is refused).
+	addVerb("approve", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
+	addVerb("profile", Entry{Stage: StageCross, Group: GroupPlatform, Tier: TierUserland, Caps: []string{CapJSON, CapNeedsNetwork}})
+	addVerb("paired-host", Entry{Stage: StageCross, Group: GroupPlatform, Tier: TierUserland, Caps: []string{CapJSON, CapNeedsNetwork}})
+	eff(EffRead, "approve", "profile", "paired-host")
+	eff(EffWrite, "approve", "profile")
+	eff(EffNet, "profile", "paired-host")
+	rev(RevReversible, "profile")
+	rev(RevIrreversible, "approve")
+	rev(RevReadonly, "paired-host")
+	stab(StabilityExperimental, "approve", "profile", "paired-host")
 
 	// --- origin + posix -------------------------------------------------------
 	//
