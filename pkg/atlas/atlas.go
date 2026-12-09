@@ -291,6 +291,9 @@ var readOnlySubcommands = map[string]map[string]bool{
 	"feed":    {"read": true},
 	"approve": {"list": true, "show": true},
 	"profile": {"show": true},
+	// The Bash# front end runs `skills discover` for a ~~~skill fence.
+	"skills": {"discover": true, "list": true, "show": true},
+	"skill":  {"discover": true, "list": true, "show": true},
 }
 
 // NarrowEffects returns the effects that govern argv. For a listed read-only
@@ -1908,6 +1911,8 @@ func init() {
 	eff(EffRead, "approve", "profile", "paired-host")
 	eff(EffWrite, "approve", "profile", "paired-host")
 	eff(EffNet, "profile", "paired-host")
+	// paired-host is a Bash# command whose Go fence is compiled on first use.
+	eff(EffExec, "paired-host")
 	rev(RevReversible, "profile")
 	rev(RevIrreversible, "approve")
 	rev(RevIdempotent, "paired-host")
