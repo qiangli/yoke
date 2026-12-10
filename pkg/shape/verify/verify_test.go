@@ -407,6 +407,27 @@ func TestCheckEnvSharesBinCache(t *testing.T) {
 	}
 }
 
+// TestCheckEnvSharesAdapterCache: a check's CLI tests reuse the host's built
+// adapters; with HOME in the clone they would otherwise rebuild them from a
+// source tree the clone lacks (Sprint 824 S11).
+func TestCheckEnvSharesAdapterCache(t *testing.T) {
+	home, xdg, explicit := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	for _, tc := range []struct{ name, explicit, xdg, want string }{
+		{"default", "", "", filepath.Join(home, ".cache", "bashy", "adapters")},
+		{"xdg", "", xdg, filepath.Join(xdg, "bashy", "adapters")},
+		{"explicit", explicit, xdg, explicit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BASHY_ADAPTER_CACHE", tc.explicit)
+			t.Setenv("XDG_CACHE_HOME", tc.xdg)
+			if got := checkEnv(filepath.Join(t.TempDir(), "calls.log"))["BASHY_ADAPTER_CACHE"]; got != tc.want {
+				t.Fatalf("check BASHY_ADAPTER_CACHE = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTrustedRunnerChecksSeeTheModuleProxy(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fixture check is POSIX shell")

@@ -689,7 +689,29 @@ func checkEnv(callLog string) map[string]string {
 	if cache, err := binmgr.CacheDir(); err == nil {
 		env["BASHY_BIN_CACHE"] = cache
 	}
+	// The same for bashy's built adapters (jq and the other adapter-backed
+	// verbs a check's CLI tests call): with HOME in the clone they would
+	// rebuild from a source tree the clone does not have.
+	if cache := hostAdapterCache(); cache != "" {
+		env["BASHY_ADAPTER_CACHE"] = cache
+	}
 	return env
+}
+
+// hostAdapterCache is where bashy's adapter scripts keep their built
+// binaries on this host: $BASHY_ADAPTER_CACHE, else the XDG cache, else
+// ~/.cache/bashy/adapters (the scripts' own default).
+func hostAdapterCache() string {
+	if d := strings.TrimSpace(os.Getenv("BASHY_ADAPTER_CACHE")); d != "" {
+		return d
+	}
+	if d := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); d != "" {
+		return filepath.Join(d, "bashy", "adapters")
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return filepath.Join(h, ".cache", "bashy", "adapters")
+	}
+	return ""
 }
 
 // goCaches names the host's Go module and build caches: the verifier's
