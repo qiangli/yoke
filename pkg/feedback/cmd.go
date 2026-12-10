@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -69,6 +70,8 @@ func NewFeedbackCmd() *cobra.Command {
 				return nil
 			}
 		case "status":
+			days := cmd.Flags().Int("days", 7, "Report loop measures for the last N days")
+			asJSON := cmd.Flags().Bool("json", false, "Print JSON")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 				dir, err := directory()
 				if err != nil {
@@ -86,7 +89,23 @@ func NewFeedbackCmd() *cobra.Command {
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
-				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\npending: %d\nsent: %d\n", status, len(pending), len(sent))
+				if *days < 1 || *days > int((1<<63-1)/(24*time.Hour)) {
+					return fmt.Errorf("invalid --days %d: run bashy feedback status --days 7", *days)
+				}
+				now := time.Now()
+				loop, err := measureLoop(now.Add(-time.Duration(*days)*24*time.Hour), now)
+				if err != nil {
+					return err
+				}
+				if *asJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+						"status": status, "pending": len(pending), "sent": len(sent), "loop": loop,
+					})
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\npending: %d\nsent: %d\nloop (last %d days):\n", status, len(pending), len(sent), *days)
+				if err == nil {
+					err = loop.writeText(cmd.OutOrStdout())
+				}
 				return err
 			}
 		case "off", "on":
