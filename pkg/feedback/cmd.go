@@ -71,7 +71,8 @@ func NewFeedbackCmd() *cobra.Command {
 			}
 		case "status":
 			days := cmd.Flags().Int("days", 7, "Report loop measures for the last N days")
-			asJSON := cmd.Flags().Bool("json", false, "Print JSON")
+			asJSON := cmd.Flags().Bool("json", false, "Print JSON (includes the loop measures)")
+			withLoop := cmd.Flags().Bool("loop", false, "Add the feedback loop measures: items in, reopened, closed, time to close, approvals by precedent/agent/person, repeat questions")
 			cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 				dir, err := directory()
 				if err != nil {
@@ -89,8 +90,14 @@ func NewFeedbackCmd() *cobra.Command {
 				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return err
 				}
+				if !*withLoop && !*asJSON {
+					// The default text stays exactly as before: agents and
+					// scripts read it.
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\npending: %d\nsent: %d\n", status, len(pending), len(sent))
+					return err
+				}
 				if *days < 1 || *days > int((1<<63-1)/(24*time.Hour)) {
-					return fmt.Errorf("invalid --days %d: run bashy feedback status --days 7", *days)
+					return fmt.Errorf("invalid --days %d: run bashy feedback status --loop --days 7", *days)
 				}
 				now := time.Now()
 				loop, err := measureLoop(now.Add(-time.Duration(*days)*24*time.Hour), now)

@@ -42,7 +42,7 @@ func TestStatusLoop(t *testing.T) {
 		t.Helper()
 		labels := []string{"items in", "reopened after fix", "closed", "median time to close (seconds)", "approvals by precedent", "approvals by agent", "approvals by person", "repeats asked of a person", "questions refused for shape", "unreadable rows"}
 		keys := strings.Fields("items_in reopened_after_fix closed median_time_to_close_seconds approvals_by_precedent approvals_by_agent approvals_by_person repeats_asked_of_person questions_refused_for_shape unreadable_rows")
-		cmd := append([]string{"status"}, args...)
+		cmd := append([]string{"status", "--loop"}, args...)
 		want := fmt.Sprintf("on\npending: 0\nsent: 0\nloop (last %d days):\n", days)
 		fields := map[string]int{}
 		for i, n := range counts {

@@ -61,7 +61,7 @@ func TestCaptureAndCommands(t *testing.T) {
 	capture := func(verb string) { Capture(&stderr, verb, nil, 2, "exit", "invalid argument") }
 
 	command(t, "off")
-	if Enabled() || !strings.HasPrefix(command(t, "status"), "off\npending: 0\nsent: 0\n") {
+	if Enabled() || command(t, "status") != "off\npending: 0\nsent: 0\n" {
 		t.Fatal("file opt-out ignored")
 	}
 	capture("bashy app")
