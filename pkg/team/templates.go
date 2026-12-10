@@ -185,7 +185,7 @@ func templateLabel(base, scope string) string {
 func ApplyTemplate(actor caller, tmpl Template, scope string) ([]Role, error) {
 	scope = normalizeLabel(scope)
 	if !validScope(scope) {
-		return nil, refuse("bashy team apply "+tmpl.Name+" --scope sprint:1", "invalid scope %q (expected host, sprint:N, or task:ID)", scope)
+		return nil, refuse("bashy team apply "+tmpl.Name+" --scope sprint:1", "invalid scope %q (expected host, sprint:N, task:ID or app:NAME)", scope)
 	}
 	path, err := storePath()
 	if err != nil {
@@ -255,7 +255,7 @@ func SaveTemplate(name, scope string) (Template, error) {
 		return Template{}, refuse("bashy team templates", "invalid template name %q", name)
 	}
 	if !validScope(scope) {
-		return Template{}, refuse("bashy team save "+name+" --scope sprint:1", "invalid scope %q (expected host, sprint:N, or task:ID)", scope)
+		return Template{}, refuse("bashy team save "+name+" --scope sprint:1", "invalid scope %q (expected host, sprint:N, task:ID or app:NAME)", scope)
 	}
 	g, err := loadGraph(time.Now())
 	if err != nil {

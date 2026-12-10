@@ -5,9 +5,12 @@ package webconsole
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -158,7 +161,82 @@ func TestAppDecisionNoContract(t *testing.T) {
 func TestAppDecisionResyncThrottle(t *testing.T) {
 	var b decisionBridge
 	now := time.Now()
-	if !b.due("professional", now) || b.due("professional", now.Add(30*time.Second)) || !b.due("professional", now.Add(61*time.Second)) || !b.due("club", now) {
+	if !b.due("professional", now, readSyncEvery) || b.due("professional", now.Add(30*time.Second), readSyncEvery) ||
+		!b.due("professional", now.Add(61*time.Second), readSyncEvery) || !b.due("club", now, readSyncEvery) {
 		t.Fatal("resync throttle is wrong")
+	}
+}
+
+// An app's delegate link is honoured only for a role the owner scoped to that
+// app; any other link (here an existing host role) is ignored and the owner
+// decides.
+func TestAppDecisionDelegateLinkNeedsOwnerScope(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	if got := delegateLink("professional", "steward"); got != "" {
+		t.Fatalf("an unscoped link was honoured: %q", got)
+	}
+	if got := delegateLink("professional", "contractor"); got != "" {
+		t.Fatalf("an unknown link was honoured: %q", got)
+	}
+	writeRoster(t, `{"roles":{"contractor":{"label":"contractor","reports_to":"steward","scope":"app:professional"},`+
+		`"helper":{"label":"helper","reports_to":"steward","scope":"app:club"}}}`)
+	if got := delegateLink("professional", "contractor"); got != "contractor" {
+		t.Fatalf("an owner-scoped link was ignored: %q", got)
+	}
+	if got := delegateLink("professional", "helper"); got != "" {
+		t.Fatalf("another app's link was honoured: %q", got)
+	}
+}
+
+func writeRoster(t *testing.T, body string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("BASHY_HOME"), "team")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "roles.json"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A settled key (decided, cancelled, expired, or failed to raise) is not
+// raised again within settledFor, so a cancel sticks.
+func TestAppDecisionSettledIsNotRaisedAgain(t *testing.T) {
+	var b decisionBridge
+	now := time.Now()
+	key := decisionKey("professional", "b1")
+	if !b.claim(key, now) {
+		t.Fatal("first claim refused")
+	}
+	b.settle(key, now)
+	if b.claim(key, now.Add(time.Hour)) {
+		t.Fatal("a settled decision was claimed again within the hour")
+	}
+	if !b.claim(key, now.Add(settledFor+time.Minute)) {
+		t.Fatal("a decision settled long ago stays blocked")
+	}
+}
+
+// One sync raises at most maxDecisionsPerSync decisions.
+func TestAppDecisionSyncIsBounded(t *testing.T) {
+	isolateNeedsStore(t)
+	t.Setenv("BASHY_AGENT", "")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /decisions.json", func(w http.ResponseWriter, r *http.Request) {
+		doc := appDecisions{Schema: DecisionsSchema}
+		for i := range maxDecisionsPerSync + 5 {
+			doc.Decisions = append(doc.Decisions, appDecision{ID: fmt.Sprintf("d%d", i), Title: fmt.Sprintf("Decide %d?", i),
+				Options: []appDecisionOption{{ID: "yes"}, {ID: "no"}}, Recommend: "maybe"})
+		}
+		_ = json.NewEncoder(w).Encode(doc)
+	})
+	s := &shapedServers{}
+	s.syncDecisions(&shapedApp{name: "professional", owner: currentOSUser()}, runningProc(t, mux))
+	reqs, _ := ask.List()
+	if len(reqs) != maxDecisionsPerSync {
+		t.Fatalf("raised %d, want %d", len(reqs), maxDecisionsPerSync)
+	}
+	if n := reqs[0].Approval.Need; n.Recommend != "" {
+		t.Fatalf("a recommendation that is not an option was kept: %q", n.Recommend)
 	}
 }

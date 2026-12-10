@@ -64,3 +64,16 @@ func TestReclaimScopedRolesRemovesTaskScope(t *testing.T) {
 		t.Fatal("host scope must not be reclaimable")
 	}
 }
+
+// RoleScope reads a role's scope: the console honours an app's delegated
+// decision link only for a role the owner scoped to that app (Sprint 824 S7).
+func TestRoleScope(t *testing.T) {
+	fixture(t)
+	run(t, "add", "contractor", "--reports-to", "steward", "--scope", "app:professional")
+	if scope, ok := RoleScope("Contractor"); !ok || scope != "app:professional" {
+		t.Fatalf("RoleScope(contractor) = %q, %v", scope, ok)
+	}
+	if _, ok := RoleScope("nobody"); ok {
+		t.Fatal("an unknown role has a scope")
+	}
+}

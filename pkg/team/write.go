@@ -187,6 +187,9 @@ func validScope(scope string) bool {
 		return err == nil && n > 0 && id == strconv.FormatInt(n, 10)
 	case "task":
 		return addressLabel.MatchString(id)
+	case "app":
+		// A role the owner delegates one app's decisions to (Sprint 824 S7).
+		return addressLabel.MatchString(id)
 	default:
 		return scope == "host"
 	}
@@ -199,7 +202,7 @@ func (m *mutation) edit() error {
 		raw, _ := flags.GetString("scope")
 		scope := normalizeLabel(raw)
 		if !validScope(scope) {
-			return refuse(m.withFlag("scope", "host"), "invalid scope %q (expected host, sprint:N, or task:ID)", raw)
+			return refuse(m.withFlag("scope", "host"), "invalid scope %q (expected host, sprint:N, task:ID or app:NAME)", raw)
 		}
 		entry.Scope = scope
 	}

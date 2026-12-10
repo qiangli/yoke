@@ -166,3 +166,22 @@ func hostRoles() []bus.HostRole {
 	}
 	return out
 }
+
+// RoleScope returns the scope of the role labelled label in this host's
+// roster ("app:professional", "sprint:824", ...). ok is false when there is
+// no such role or the roster cannot be read.
+func RoleScope(label string) (scope string, ok bool) {
+	path, err := storePath()
+	if err != nil {
+		return "", false
+	}
+	r, err := load(path)
+	if err != nil {
+		return "", false
+	}
+	role, found := r.Roles[normalizeLabel(label)]
+	if !found {
+		return "", false
+	}
+	return role.Scope, true
+}
