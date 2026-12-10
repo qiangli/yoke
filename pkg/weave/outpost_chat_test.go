@@ -38,6 +38,7 @@ func bufferNotOffered() *http.Response {
 func isBufferPath(path string) bool { return strings.HasPrefix(path, "/api/v1/chat/") }
 
 func TestSameOwnerChatAcrossOutposts(t *testing.T) {
+	fetchStoresEveryPass(t) // writes the store and reads it back at once
 	t.Chdir(t.TempDir())
 	store := storageFixture(t)
 	t.Setenv(social.StorageTestOverride, "1")

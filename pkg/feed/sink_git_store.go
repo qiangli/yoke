@@ -91,6 +91,10 @@ func (s *gitSink) checkStorePath(path string, data []byte) error {
 // prefix. The local cursor tracks the last successfully handled blob at each
 // path. Files that fail intake stay pending, and the rest of the pass continues.
 func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes int, visit func(path string, data []byte) error) error {
+	return visitNewGitStoreFiles(ctx, remote, prefix, maxBytes, 0, visit)
+}
+
+func visitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes int, freshFor time.Duration, visit func(path string, data []byte) error) error {
 	base, err := gitStoreDir(remote)
 	if err != nil {
 		return err
@@ -102,8 +106,11 @@ func VisitNewGitStoreFiles(ctx context.Context, remote, prefix string, maxBytes 
 	defer lock.Release()
 
 	s := gitSink{remote: remote, dir: filepath.Join(base, "inbox"), store: true}
-	if err := s.fetch(ctx, false); err != nil {
-		return gitStoreAccessError("git-store-pull", remote, err)
+	if !storeRefreshedWithin(base, freshFor) || !s.useLocalClone(ctx) {
+		if err := s.fetch(ctx, false); err != nil {
+			return gitStoreAccessError("git-store-pull", remote, err)
+		}
+		markStoreRefreshed(base)
 	}
 	ref := "refs/remotes/origin/" + s.branch
 	if !gitRemoteRefExists(ctx, s.dir, ref) {

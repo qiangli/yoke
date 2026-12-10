@@ -19,6 +19,7 @@ import (
 )
 
 func TestGroupAdmissionAcrossThreeAccounts(t *testing.T) {
+	fetchStoresEveryPass(t) // each step writes the store, then reads it at once
 	fleettest.Ring(t)
 	t.Setenv(social.StorageTestOverride, "1")
 	t.Setenv("BASHY_PRINCIPAL", "")

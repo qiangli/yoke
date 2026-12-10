@@ -24,6 +24,7 @@ import (
 // owner's outpost intake sees it exactly once. No network: the hub is the
 // in-process fake and the store is a local bare repository.
 func TestAccountOnlyPostReachesOutpostThroughStore(t *testing.T) {
+	fetchStoresEveryPass(t) // each step writes the store, then reads it at once
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

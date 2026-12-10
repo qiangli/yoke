@@ -108,6 +108,21 @@ func (s *gitSink) fetch(ctx context.Context, checkout bool) error {
 	return err
 }
 
+// useLocalClone prepares a store read from the existing clone without
+// touching the network. It reports false when there is no usable clone, and
+// the caller fetches instead.
+func (s *gitSink) useLocalClone(ctx context.Context) bool {
+	if _, err := os.Stat(filepath.Join(s.dir, ".git")); err != nil {
+		return false
+	}
+	branch, err := runGit(ctx, s.dir, "symbolic-ref", "--short", "HEAD")
+	if err != nil {
+		return false
+	}
+	s.branch = strings.TrimSpace(string(branch))
+	return true
+}
+
 // sync ensures the checkout matches the remote branch.
 func (s *gitSink) sync(ctx context.Context) error {
 	if err := s.fetch(ctx, true); err != nil {

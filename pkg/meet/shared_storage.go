@@ -25,15 +25,28 @@ import (
 // has a mirror room. Tests can supply an isolated store list.
 var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
 
-// visitStoreFiles fetches one circle store and visits its new files. Tests
-// replace it to time the pass without a network.
-var visitStoreFiles = feed.VisitNewStoreFiles
+// visitStoreFiles visits one circle store's new files. Tests replace it to
+// time the pass without a network.
+var visitStoreFiles = feed.VisitStoreFilesWithin
+
+// StoreFetchWindow is how long a store refreshed from its remote is read
+// from this host's copy instead of being fetched again. New posts arrive
+// through the hub buffer; a store fetch only catches posts that never
+// reached it (the hub was down at send time, the sender had no hub
+// credential, or the buffer copy expired). The owner's pickup cadence is one
+// minute and the one-minute job runs this same pass, so the window stays a
+// little under a minute: the job still fetches every store each minute, and
+// an agent's inbox or chat read in between skips the network round trip.
+// Unvisited posts, held or failed ones included, are still read from the
+// local copy and reported on every pass. Tests that write a store and read
+// it back at once set it to zero.
+var StoreFetchWindow = 50 * time.Second
 
 // visitSharedStore runs one store's fetch outside fileMu and files each of
 // its posts inside it, so stores fetch together while posts file one at a
 // time.
 func visitSharedStore(ctx context.Context, store string, fileMu *sync.Mutex, file func(path string, data []byte) error) error {
-	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
+	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, StoreFetchWindow, func(path string, data []byte) error {
 		fileMu.Lock()
 		defer fileMu.Unlock()
 		return file(path, data)

@@ -12,7 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 )
 
-func useStoreVisitor(t *testing.T, visit func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error) {
+func useStoreVisitor(t *testing.T, visit func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error) {
 	t.Helper()
 	prev := visitStoreFiles
 	visitStoreFiles = visit
@@ -23,6 +23,7 @@ func useStoreVisitor(t *testing.T, visit func(ctx context.Context, address, pref
 // after another. The stores must fetch at the same time, and their failures
 // must still be reported in store order.
 func TestSharedStoresFetchTogether(t *testing.T) {
+	fetchStoresEveryPass(t)
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
 	t.Setenv("BASHY_PRINCIPAL", "")
@@ -35,7 +36,7 @@ func TestSharedStoresFetchTogether(t *testing.T) {
 
 	const fetch = 300 * time.Millisecond
 	var visited atomic.Int32
-	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error {
+	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
 		time.Sleep(fetch)
 		visited.Add(1)
 		if err := file("rooms/r1/meta.json", nil); err != nil {
@@ -68,7 +69,8 @@ func TestSharedStoresFetchTogether(t *testing.T) {
 
 // Stores fetch together, but their posts are filed one at a time.
 func TestSharedStoreFilingIsSerial(t *testing.T) {
-	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error {
+	fetchStoresEveryPass(t)
+	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
 		for i := 0; i < 20; i++ {
 			if err := file("rooms/r1/msg/x.json", nil); err != nil {
 				return err
@@ -100,5 +102,30 @@ func TestSharedStoreFilingIsSerial(t *testing.T) {
 	wg.Wait()
 	if most.Load() != 1 {
 		t.Fatalf("%d posts were filed at once, want 1", most.Load())
+	}
+}
+
+// fetchStoresEveryPass turns the freshness window off for a test that
+// writes a store and reads it back within the same second.
+func fetchStoresEveryPass(t *testing.T) {
+	t.Helper()
+	prev := StoreFetchWindow
+	StoreFetchWindow = 0
+	t.Cleanup(func() { StoreFetchWindow = prev })
+}
+
+// The intake pass hands the store its fetch window.
+func TestIntakePassesTheFetchWindow(t *testing.T) {
+	var got time.Duration
+	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
+		got = freshFor
+		return nil
+	})
+	var fileMu sync.Mutex
+	if err := visitSharedStore(context.Background(), "store", &fileMu, func(string, []byte) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got != StoreFetchWindow || got <= 0 || got >= time.Minute {
+		t.Fatalf("fetch window = %v; want StoreFetchWindow, under the one-minute pickup cadence", got)
 	}
 }

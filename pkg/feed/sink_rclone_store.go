@@ -35,14 +35,46 @@ func PutStoreFile(ctx context.Context, address, file string, data []byte) error 
 
 // VisitNewStoreFiles visits pending files under prefix in a Git or rclone room store.
 func VisitNewStoreFiles(ctx context.Context, address, prefix string, maxBytes int, visit func(path string, data []byte) error) error {
+	return VisitStoreFilesWithin(ctx, address, prefix, maxBytes, 0, visit)
+}
+
+// VisitStoreFilesWithin is VisitNewStoreFiles that skips the network refresh
+// when this host refreshed the store within freshFor: a Git store lists its
+// local clone instead of fetching, and an rclone store reuses its last
+// listing. Files not yet visited, held or failed ones included, are still
+// visited on every call, so their reports repeat; only files that reached
+// the store since the refresh wait for the next one. freshFor <= 0 always
+// refreshes. Only a successful refresh is recorded, so an unreachable store
+// is tried, and reported, on every call.
+func VisitStoreFilesWithin(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, visit func(path string, data []byte) error) error {
 	if !strings.HasPrefix(address, rclonestore.Prefix) {
-		return VisitNewGitStoreFiles(ctx, address, prefix, maxBytes, visit)
+		return visitNewGitStoreFiles(ctx, address, prefix, maxBytes, freshFor, visit)
 	}
 	s, remote, err := openRcloneRoomStore(address)
 	if err != nil {
 		return err
 	}
-	return visitNewRcloneStoreFiles(ctx, s, remote, prefix, maxBytes, visit)
+	return visitNewRcloneStoreFiles(ctx, s, remote, prefix, maxBytes, freshFor, visit)
+}
+
+// storeRefreshedWithin reports whether the store cached under base was
+// refreshed from its remote within freshFor.
+func storeRefreshedWithin(base string, freshFor time.Duration) bool {
+	if freshFor <= 0 {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(base, "refreshed"))
+	return err == nil && time.Since(fi.ModTime()) < freshFor
+}
+
+// markStoreRefreshed records a successful refresh. It is best effort: a
+// stamp that cannot be written only means the next call refreshes again.
+func markStoreRefreshed(base string) {
+	stamp := filepath.Join(base, "refreshed")
+	if os.WriteFile(stamp, nil, 0o600) == nil {
+		now := time.Now()
+		_ = os.Chtimes(stamp, now, now)
+	}
 }
 
 func openRcloneRoomStore(address string) (*rcloneSink, string, error) {
@@ -84,7 +116,7 @@ func (e rcloneStoreEntry) version() string {
 	return fmt.Sprintf("%d:%s", e.Size, e.ModTime)
 }
 
-func visitNewRcloneStoreFiles(ctx context.Context, s *rcloneSink, remote, prefix string, maxBytes int, visit func(path string, data []byte) error) error {
+func visitNewRcloneStoreFiles(ctx context.Context, s *rcloneSink, remote, prefix string, maxBytes int, freshFor time.Duration, visit func(path string, data []byte) error) error {
 	base, err := gitStoreDir(rclonestore.Prefix + s.target)
 	if err != nil {
 		return err
@@ -103,12 +135,22 @@ func visitNewRcloneStoreFiles(ctx context.Context, s *rcloneSink, remote, prefix
 		}
 		dir = s.dest(prefix)
 	}
-	list, err := s.run(ctx, "lsjson", dir, "-R", "--files-only", "--hash")
-	if err != nil {
-		if strings.Contains(err.Error(), "directory not found") {
-			return nil // An unused or emptied circle may have no rooms directory.
+	listCache := filepath.Join(base, "list.json")
+	var list []byte
+	if storeRefreshedWithin(base, freshFor) {
+		list, _ = os.ReadFile(listCache)
+	}
+	if list == nil {
+		list, err = s.run(ctx, "lsjson", dir, "-R", "--files-only", "--hash")
+		if err != nil {
+			if strings.Contains(err.Error(), "directory not found") {
+				return nil // An unused or emptied circle may have no rooms directory.
+			}
+			return rclonestore.AccessError("list", remote, err)
 		}
-		return rclonestore.AccessError("list", remote, err)
+		if os.WriteFile(listCache, list, 0o600) == nil {
+			markStoreRefreshed(base)
+		}
 	}
 	var entries []rcloneStoreEntry
 	if err := json.Unmarshal(list, &entries); err != nil {

@@ -104,6 +104,7 @@ func writeStorageRoom(t *testing.T, remote, author, other string) {
 }
 
 func TestSharedStorageInboxDelivery(t *testing.T) {
+	fetchStoresEveryPass(t) // writes the store and reads it back at once
 	store := storageFixture(t)
 	a, b := t.TempDir(), t.TempDir()
 	storageHostFixture(t, a, "host-a", "alice")
@@ -766,6 +767,7 @@ func TestHalfPairedHostCannotUseOwnerStoreFromEnvironmentAccount(t *testing.T) {
 }
 
 func TestChatReadReportsPendingStorePost(t *testing.T) {
+	fetchStoresEveryPass(t) // writes the store and reads it back at once
 	t.Chdir(t.TempDir())
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	store := storageFixture(t)
@@ -839,4 +841,13 @@ func TestChatReadReportsPendingStorePost(t *testing.T) {
 		!strings.Contains(err.Error(), "bashy profile storage verify owner") {
 		t.Fatalf("chat read with unreachable storage = %v", err)
 	}
+}
+
+// fetchStoresEveryPass turns off the intake's store fetch window for a test
+// that writes a store and reads it back within the same second.
+func fetchStoresEveryPass(t *testing.T) {
+	t.Helper()
+	prev := meet.StoreFetchWindow
+	meet.StoreFetchWindow = 0
+	t.Cleanup(func() { meet.StoreFetchWindow = prev })
 }
