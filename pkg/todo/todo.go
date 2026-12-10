@@ -100,11 +100,14 @@ func Statuses() []string { return append([]string(nil), statuses...) }
 // DefaultOwner is the steward's list — the host's on-shift agent.
 const DefaultOwner = "steward"
 
-// Root is the host-scoped base directory (~/.bashy/todo). BASHY_TODO_DIR overrides
-// it (tests, non-standard homes).
+// Root is the host-scoped base directory (<bashy home>/todo: $BASHY_HOME/todo,
+// else ~/.bashy/todo). BASHY_TODO_DIR overrides it (tests, non-standard homes).
 func Root() (string, error) {
 	if d := strings.TrimSpace(os.Getenv("BASHY_TODO_DIR")); d != "" {
 		return d, nil
+	}
+	if h := strings.TrimSpace(os.Getenv("BASHY_HOME")); h != "" {
+		return filepath.Join(h, "todo"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
