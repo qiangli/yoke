@@ -25,6 +25,21 @@ import (
 // has a mirror room. Tests can supply an isolated store list.
 var SharedStorageAddresses = contacts.IncomingCircleStorageAddresses
 
+// visitStoreFiles fetches one circle store and visits its new files. Tests
+// replace it to time the pass without a network.
+var visitStoreFiles = feed.VisitNewStoreFiles
+
+// visitSharedStore runs one store's fetch outside fileMu and files each of
+// its posts inside it, so stores fetch together while posts file one at a
+// time.
+func visitSharedStore(ctx context.Context, store string, fileMu *sync.Mutex, file func(path string, data []byte) error) error {
+	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
+		fileMu.Lock()
+		defer fileMu.Unlock()
+		return file(path, data)
+	})
+}
+
 func (sf *sessionFlags) checkSharedOptions() error {
 	if sf.shared && !sf.board || sf.circle != "" && !sf.shared {
 		return fmt.Errorf("meet: [shared-board-required] use bashy meet open --shared --board --topic TOPIC for shared rooms")
@@ -304,6 +319,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 		addresses = append(addresses, store)
 	}
 	slices.Sort(addresses)
+	visits := addresses[:0]
 	for _, store := range addresses {
 		if ownerStores[store] && store != ownerAddress {
 			// A mirror of the owner store whose card link rotated or
@@ -314,115 +330,134 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 			}
 			continue
 		}
-		err := feed.VisitNewStoreFiles(ctx, store, "rooms", maxStoreEnvelope, func(path string, data []byte) error {
-			parts := strings.Split(path, "/")
-			if len(parts) < 3 || parts[2] != "msg" {
-				return nil
-			}
-			var ev SharedEvent
-			minimalEnvelope := false
-			if data != nil && json.Unmarshal(data, &ev) != nil {
-				// The hub writes a minimal envelope whose `to` may be a list.
-				var flex struct {
-					ID     string          `json:"id"`
-					RoomID string          `json:"room_id"`
-					From   string          `json:"from"`
-					To     json.RawMessage `json:"to"`
-					Kind   string          `json:"kind"`
-					Body   string          `json:"body"`
-					At     time.Time       `json:"at"`
+		visits = append(visits, store)
+	}
+	// The stores are fetched at the same time: each fetch is a network round
+	// trip of a second or more, and one after another they made an idle pass
+	// take seconds per store. Filing stays one post at a time under fileMu,
+	// so rooms, the intake counts and the held list never see two writers,
+	// and failures are reported in store order.
+	var fileMu sync.Mutex
+	storeErrs := make([]error, len(visits))
+	var wg sync.WaitGroup
+	for i, store := range visits {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			storeErrs[i] = visitSharedStore(ctx, store, &fileMu, func(path string, data []byte) error {
+				parts := strings.Split(path, "/")
+				if len(parts) < 3 || parts[2] != "msg" {
+					return nil
 				}
-				if json.Unmarshal(data, &flex) != nil {
+				var ev SharedEvent
+				minimalEnvelope := false
+				if data != nil && json.Unmarshal(data, &ev) != nil {
+					// The hub writes a minimal envelope whose `to` may be a list.
+					var flex struct {
+						ID     string          `json:"id"`
+						RoomID string          `json:"room_id"`
+						From   string          `json:"from"`
+						To     json.RawMessage `json:"to"`
+						Kind   string          `json:"kind"`
+						Body   string          `json:"body"`
+						At     time.Time       `json:"at"`
+					}
+					if json.Unmarshal(data, &flex) != nil {
+						return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
+							path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
+					}
+					ev = SharedEvent{ID: flex.ID, RoomID: flex.RoomID, From: flex.From, Kind: flex.Kind, Body: flex.Body, At: flex.At}
+					var to string
+					if json.Unmarshal(flex.To, &to) == nil {
+						ev.To = to
+					} else {
+						var tos []string
+						if json.Unmarshal(flex.To, &tos) == nil && len(tos) > 0 {
+							ev.To = tos[0]
+						}
+					}
+					minimalEnvelope = true
+				}
+				if isMinimalStoreEnvelope(data) {
+					minimalEnvelope = true
+				}
+				if data == nil ||
+					!validStoreID(ev.RoomID) || !validStoreID(ev.ID) || path != storeMessagePath(ev.RoomID, ev.ID) ||
+					strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
+					strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
 					return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
 						path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
 				}
-				ev = SharedEvent{ID: flex.ID, RoomID: flex.RoomID, From: flex.From, Kind: flex.Kind, Body: flex.Body, At: flex.At}
-				var to string
-				if json.Unmarshal(flex.To, &to) == nil {
-					ev.To = to
-				} else {
-					var tos []string
-					if json.Unmarshal(flex.To, &tos) == nil && len(tos) > 0 {
-						ev.To = tos[0]
+				if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
+					return profileErr
+				}
+				ev.storage = store
+				ev.Session = ""
+				ev.ownsStorage = ownerAddress == store
+				if ev.ownsStorage {
+					ev.ownerProfileID = profile.ID
+				}
+				if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
+					if profileErr != nil {
+						return profileErr
+					}
+					membership, err := loadMembership()
+					if err != nil {
+						return err
+					}
+					local, err := membership.authorizeVisitorRoom(&ev)
+					if err != nil || !local {
+						return err
+					}
+				} else if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+					if profileErr != nil {
+						return profileErr
+					}
+					membership, err := loadMembership()
+					if err != nil {
+						return err
+					}
+					local, err := membership.authorizeContactChat(&ev, host)
+					if err != nil || !local {
+						return err
 					}
 				}
-				minimalEnvelope = true
-			}
-			if isMinimalStoreEnvelope(data) {
-				minimalEnvelope = true
-			}
-			if data == nil ||
-				!validStoreID(ev.RoomID) || !validStoreID(ev.ID) || path != storeMessagePath(ev.RoomID, ev.ID) ||
-				strings.TrimSpace(ev.From) == "" || (ev.Kind != "" && ev.Kind != "message") ||
-				strings.TrimSpace(ev.Body) == "" || bus.ValidateCoordinationBody(ev.Body) != nil {
-				return fmt.Errorf("meet-storage-envelope: invalid post %q; use %s --file %s",
-					path, sharedStoreVerify(store, ownerStores[store]), quoteStorageArg(path))
-			}
-			if profileErr != nil && strings.HasPrefix(ev.RoomID, outpostChatPrefix) {
-				return profileErr
-			}
-			ev.storage = store
-			ev.Session = ""
-			ev.ownsStorage = ownerAddress == store
-			if ev.ownsStorage {
-				ev.ownerProfileID = profile.ID
-			}
-			if strings.HasPrefix(ev.RoomID, visitorRoomPrefix) {
-				if profileErr != nil {
-					return profileErr
+				if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
+					st, serr := loadState(ev.RoomID)
+					if serr != nil || st == nil || (!knownRoomSender(st, host, ev.From) && openGroup(st) == "") {
+						intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID))
+						return feed.ErrStoreFilePending
+					}
+					ev.Roster = sharedRoster(st, host)
+					if st.Storage == "" {
+						ev.storage = ""
+					}
 				}
-				membership, err := loadMembership()
-				if err != nil {
-					return err
+				if profileErr == nil {
+					ev.publishAdmission = func(admission SharedEvent) error {
+						return putSharedStorage(ctx, store, admission)
+					}
+					ev.circleProfile = &profile
 				}
-				local, err := membership.authorizeVisitorRoom(&ev)
-				if err != nil || !local {
-					return err
-				}
-			} else if ev.ChatCircle != "" || strings.HasPrefix(ev.RoomID, contactChatPrefix) {
-				if profileErr != nil {
-					return profileErr
-				}
-				membership, err := loadMembership()
-				if err != nil {
-					return err
-				}
-				local, err := membership.authorizeContactChat(&ev, host)
-				if err != nil || !local {
-					return err
-				}
-			}
-			if minimalEnvelope && ev.ChatCircle == "" && !strings.HasPrefix(ev.RoomID, visitorRoomPrefix) && !strings.HasPrefix(ev.RoomID, contactChatPrefix) {
-				st, serr := loadState(ev.RoomID)
-				if serr != nil || st == nil || (!knownRoomSender(st, host, ev.From) && openGroup(st) == "") {
-					intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [minimal-envelope-held] post %s in room %s held: the room is not known here or sender %q is not on its roster; fix: inspect the room with bashy meet show %s, then retry with bashy inbox", ev.ID, ev.RoomID, ev.From, ev.RoomID))
+				filed, err := DeliverShared(ev, host)
+				var held *groupPostHeld
+				if errors.As(err, &held) {
+					intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [group-post-held] %s: %v", path, held))
 					return feed.ErrStoreFilePending
 				}
-				ev.Roster = sharedRoster(st, host)
-				if st.Storage == "" {
-					ev.storage = ""
+				if err != nil {
+					return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
 				}
-			}
-			if profileErr == nil {
-				ev.publishAdmission = func(admission SharedEvent) error {
-					return putSharedStorage(ctx, store, admission)
+				if filed {
+					intake.Delivered++
 				}
-				ev.circleProfile = &profile
-			}
-			filed, err := DeliverShared(ev, host)
-			var held *groupPostHeld
-			if errors.As(err, &held) {
-				intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: [group-post-held] %s: %v", path, held))
-				return feed.ErrStoreFilePending
-			}
-			if err != nil {
-				return fmt.Errorf("meet-storage-intake: %s: %w; retry intake with bashy inbox", path, err)
-			}
-			if filed {
-				intake.Delivered++
-			}
-			return nil
-		})
+				return nil
+			})
+		}()
+	}
+	wg.Wait()
+	for i, store := range visits {
+		err := storeErrs[i]
 		if err != nil && incomingOnly[store] && strings.Contains(err.Error(), "["+social.StorageUnreachable+"] git-store-pull:") {
 			intake.Held = append(intake.Held, fmt.Sprintf("meet-storage-intake: history store %q of a circle you belong to held pending (new messages still arrive through the hub): %v; ask the circle owner for read access, then check it with %s",
 				store, err, sharedStoreVerify(store, false)))

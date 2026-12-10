@@ -1,0 +1,104 @@
+package meet
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/fleet/fleettest"
+)
+
+func useStoreVisitor(t *testing.T, visit func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error) {
+	t.Helper()
+	prev := visitStoreFiles
+	visitStoreFiles = visit
+	t.Cleanup(func() { visitStoreFiles = prev })
+}
+
+// An idle pass on a dev box spent about 1.7 s per circle store, one store
+// after another. The stores must fetch at the same time, and their failures
+// must still be reported in store order.
+func TestSharedStoresFetchTogether(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	useBuffer(t, nil)
+	stores := []string{"store-c", "store-a", "store-b"}
+	prev := SharedStorageAddresses
+	SharedStorageAddresses = func() []string { return stores }
+	t.Cleanup(func() { SharedStorageAddresses = prev })
+
+	const fetch = 300 * time.Millisecond
+	var visited atomic.Int32
+	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error {
+		time.Sleep(fetch)
+		visited.Add(1)
+		if err := file("rooms/r1/meta.json", nil); err != nil {
+			return err
+		}
+		if address == "store-b" {
+			return nil
+		}
+		return errors.New("fetch failed for " + address)
+	})
+
+	start := time.Now()
+	_, err := DeliverSharedStorage(context.Background())
+	elapsed := time.Since(start)
+	if visited.Load() != 3 {
+		t.Fatalf("visited %d stores, want 3", visited.Load())
+	}
+	if elapsed >= 2*fetch {
+		t.Fatalf("three stores took %v; one after another would be %v, together about %v", elapsed, 3*fetch, fetch)
+	}
+	if err == nil {
+		t.Fatal("want the two store failures reported")
+	}
+	msg := err.Error()
+	a, c := strings.Index(msg, "store-a"), strings.Index(msg, "store-c")
+	if a < 0 || c < 0 || a > c || strings.Contains(msg, "fetch failed for store-b") {
+		t.Fatalf("failures must name store-a then store-c only, got %v", err)
+	}
+}
+
+// Stores fetch together, but their posts are filed one at a time.
+func TestSharedStoreFilingIsSerial(t *testing.T) {
+	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, file func(string, []byte) error) error {
+		for i := 0; i < 20; i++ {
+			if err := file("rooms/r1/msg/x.json", nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var fileMu sync.Mutex
+	var inFlight, most atomic.Int32
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = visitSharedStore(context.Background(), "store", &fileMu, func(string, []byte) error {
+				n := inFlight.Add(1)
+				for {
+					m := most.Load()
+					if n <= m || most.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				time.Sleep(time.Millisecond)
+				inFlight.Add(-1)
+				return nil
+			})
+		}()
+	}
+	wg.Wait()
+	if most.Load() != 1 {
+		t.Fatalf("%d posts were filed at once, want 1", most.Load())
+	}
+}
