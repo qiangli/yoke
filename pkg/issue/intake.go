@@ -22,6 +22,9 @@ type Filed struct {
 	ID      string
 	Created bool
 	Count   int
+	// Reopened is true when the report recurred on a todo closed as done:
+	// the fix did not hold, so the todo is open again and routed as news.
+	Reopened bool
 }
 
 // Route is an optional callback installed by triage at startup. It runs after
@@ -112,11 +115,22 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		if is.Count > count {
 			count = is.Count // an aggregate source reports how many it has seen
 		}
+		// A report that comes back after the todo was closed as done means the
+		// fix did not hold (Sprint 824 S12, loop link L1): reopen it, say so,
+		// and raise its priority one step. A wontfix stays closed: that was a
+		// decision, and the count still records the recurrence.
+		reopened := item.Status == "done"
+		if reopened {
+			item.Status = "todo"
+			item.Priority = raisePriority(item.Priority)
+			item.Closed, item.Resolution, item.ClosedBy = nil, "", ""
+			rest = fmt.Sprintf("recurred after fix at %s\n%s", now, rest)
+		}
 		item.Body = fmt.Sprintf("seen %d times, last at %s\n%s", count, now, rest)
 		if _, err := store.Save(item); err != nil {
 			return Filed{}, err
 		}
-		return Filed{ID: id, Count: count}, nil
+		return Filed{ID: id, Count: count, Reopened: reopened}, nil
 	}
 
 	title, _, _ := strings.Cut(strings.TrimSpace(is.Text), "\n")
@@ -139,4 +153,19 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		return Filed{}, err
 	}
 	return Filed{ID: id, Created: true, Count: seen}, nil
+}
+
+// raisePriority moves a priority one step up (p3 -> p2 -> p1 -> p0); an
+// unset priority becomes p2, and p0 stays p0.
+func raisePriority(p string) string {
+	switch p {
+	case "p0", "p1":
+		return "p0"
+	case "p2":
+		return "p1"
+	case "p3":
+		return "p2"
+	default:
+		return "p2"
+	}
 }

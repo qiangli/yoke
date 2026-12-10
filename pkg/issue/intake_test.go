@@ -88,3 +88,49 @@ func TestFileRaisesCountToAggregate(t *testing.T) {
 		t.Fatalf("plain repeat = %+v; want 13", f)
 	}
 }
+
+// A report that recurs on a todo closed as done reopens it, raises its
+// priority and says the fix did not hold; a wontfix stays closed (L1).
+func TestFileReopensARecurrenceAfterFix(t *testing.T) {
+	store := &Store{Root: t.TempDir()}
+	report := Issue{Source: "console", Kind: KindBug, Text: "Booking page fails", Signature: "booking-fails"}
+	first, err := File(t.Context(), store, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := store.Resolve(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item.Status, item.Resolution = "done", "fixed"
+	if _, err := store.Save(item); err != nil {
+		t.Fatal(err)
+	}
+	again, err := File(t.Context(), store, report)
+	if err != nil || !again.Reopened || again.Count != 2 {
+		t.Fatalf("recurrence = %+v, %v; want reopened at count 2", again, err)
+	}
+	item, _ = store.Resolve(first.ID)
+	if item.Status != "todo" || item.Priority != "p2" || item.Resolution != "" ||
+		!strings.Contains(item.Body, "recurred after fix at ") {
+		t.Fatalf("reopened todo = %+v", item)
+	}
+
+	item.Status = "wontfix"
+	if _, err := store.Save(item); err != nil {
+		t.Fatal(err)
+	}
+	third, err := File(t.Context(), store, report)
+	item, _ = store.Resolve(first.ID)
+	if err != nil || third.Reopened || item.Status != "wontfix" || third.Count != 3 {
+		t.Fatalf("wontfix recurrence = %+v, %v, status %q", third, err, item.Status)
+	}
+}
+
+func TestRaisePriority(t *testing.T) {
+	for in, want := range map[string]string{"": "p2", "p3": "p2", "p2": "p1", "p1": "p0", "p0": "p0"} {
+		if got := raisePriority(in); got != want {
+			t.Fatalf("raisePriority(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
