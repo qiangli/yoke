@@ -1,5 +1,12 @@
-//go:build !plan9 && !windows && !wasm
-// +build !plan9,!windows,!wasm
+//go:build !plan9 && !windows && !wasm && !aix
+// +build !plan9,!windows,!wasm,!aix
+
+// Yoke modification (S832): the build constraint above also excludes aix.
+// aix is a unix with no flock(2) — golang.org/x/sys/unix does not define
+// unix.Flock there — so upstream's "everything that is not plan9, windows or
+// wasm" constraint did not select a working file for aix, it selected one
+// that cannot compile. os_aix.go carries the aix variant. No other change.
+// See external/go-billy/README.yoke.md.
 
 package osfs
 

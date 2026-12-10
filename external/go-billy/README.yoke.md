@@ -14,6 +14,15 @@ Upstream: `github.com/go-git/go-billy/v5` at `v5.9.0` (Apache-2.0, see
   source was never read; only its public call signature as used by the
   permissive caller (`os_bound.go`) was consulted. No other file was
   changed.
+- `osfs/os_posix.go`: the build constraint gains `&& !aix` (S832), with a
+  modification notice. Nothing else in the file changed.
+- `osfs/os_aix.go` (new, S832): the aix variant of `Lock`/`Unlock`/
+  `rename`/`umask`. aix has no `flock(2)` and `golang.org/x/sys/unix` has
+  no `unix.Flock` there, so upstream's `!plan9 && !windows && !wasm`
+  constraint selected a file that does not compile on aix. `Lock` fails
+  closed with `ErrLockUnsupported` rather than pretending to serialize;
+  `rename` and `umask` are the posix bodies unchanged. Pinned by
+  `git/billy_aixbuild_test.go` in the parent module.
 - Test files (`*_test.go`) and the `test/` helper package were not
   vendored (they only exercise upstream CI); containment is pinned by
   `git/containment_test.go` in the parent module instead.
@@ -43,13 +52,15 @@ The root local replace continues to work with the original import path.
 
 To re-sync with a newer upstream: copy the new version over this
 directory (same file selection), re-apply the `os_bound.go` hunk
-(import + two call sites) against the new `boundjoin.go`, and re-run
+(import + two call sites) against the new `boundjoin.go`, re-apply the
+`&& !aix` constraint on `os_posix.go` and keep `os_aix.go`, and re-run
 the story gates:
 
 ```
 GOWORK=off go test -short ./git/...
 GOWORK=off go list -deps ./git/...      # must not mention cyphar
 GOWORK=off go list -m all               # must not mention cyphar
+GOWORK=off GOOS=aix GOARCH=ppc64 go build github.com/go-git/go-billy/v5/osfs
 ```
 
 Note: `replace` directives do not propagate to downstream modules. Any

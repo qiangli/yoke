@@ -55,14 +55,6 @@ func beginInvocationAt(ctx context.Context, command, verb string, now func() tim
 	}
 }
 
-func allowedVerb(verb string) bool {
-	switch verb {
-	case "discover", "find", "search", "build", "run", "call", "add", "remove", "list", "check", "guide", "shape", "suggest", "stats", "history", "export", "show", "query", "status", "help", "test":
-		return true
-	}
-	return false
-}
-
 // EstimateFor reads the existing local spool only when a caller asks for an
 // estimate. No history lookup occurs on the command execution hot path.
 func EstimateFor(command, verb, stage, door string) (DurationEstimate, bool, error) {

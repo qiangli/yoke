@@ -216,42 +216,6 @@ func looksSecret(flag string) bool {
 	return false
 }
 
-// looksLikeSecretValue catches a credential ANYWHERE in an argv token.
-//
-// The first version matched only a PREFIX, and a test found the hole immediately:
-//
-//	curl -H "Authorization: Bearer sk-live-abcdef…"
-//
-// The flag is `-H`, which looks innocent. The credential is buried mid-string, inside a
-// header. It sailed straight through and would have landed in a collector.
-//
-// The lesson is the one this whole day keeps teaching: THE THING YOU ARE LOOKING FOR IS
-// NOT WHERE YOU EXPECT IT. Scan the whole token, and treat auth-bearing shapes as secret
-// wherever they appear.
-//
-// Deliberately over-broad. Over-redacting a span costs a little debuggability; under-
-// redacting one ships a live credential off the machine — and this repo leaked two keys
-// into a transcript today, which is exactly how confident one should be here.
-func looksLikeSecretValue(s string) bool {
-	if len(s) < 12 {
-		return false
-	}
-	lower := strings.ToLower(s)
-
-	// An auth header carries a credential by definition, whatever shape it takes.
-	if strings.Contains(lower, "bearer ") || strings.Contains(lower, "authorization:") {
-		return true
-	}
-
-	// Known provider key shapes, ANYWHERE in the token — not merely at its start.
-	for _, p := range []string{"sk-", "sk_", "ghp_", "gho_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "akia", "glpat-", "hf_"} {
-		if strings.Contains(lower, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

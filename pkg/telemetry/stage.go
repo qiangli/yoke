@@ -71,19 +71,3 @@ func validStageCounts(c StageCounts) bool {
 	}
 	return true
 }
-
-func allowedStage(stage string) bool {
-	switch stage {
-	case "profile", "inventory", "door", "query", "site_probe", "rank", "reference_fetch", "contained_agent", "tool_test", "conform_lint", "approval_wait", "register", "call", "discover", "build":
-		return true
-	}
-	return false
-}
-
-func allowedDoor(door string) bool {
-	switch door {
-	case "", "search", "toolbox", "registry", "site", "api", "cli", "mcp", "channel", "browser", "inventory":
-		return true
-	}
-	return false
-}
