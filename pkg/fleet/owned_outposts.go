@@ -1,6 +1,8 @@
 package fleet
 
 import (
+	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +30,12 @@ func OwnedOutpost(host string) (string, error) {
 		client := PairedHostsClient{BaseURL: base, Token: token, HTTP: httpClient()}
 		peers, _, err := client.ListPeers()
 		if err != nil {
-			return "", err
+			// Master-mode hubs do not serve the peer board. Without it,
+			// the paired account cannot establish ownership of another outpost.
+			var apiErr *ProvisionError
+			if !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+				return "", err
+			}
 		}
 		ownedOutposts.hosts = ownedOutposts.hosts[:0]
 		for _, peer := range peers {
