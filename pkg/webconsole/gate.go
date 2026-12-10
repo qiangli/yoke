@@ -123,6 +123,9 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 	}))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only this gate's verdict on a relationship stamp counts, never one a
+		// re-dispatched request (the console preview) carried in.
+		r = r.WithContext(context.WithValue(r.Context(), cloudRelationshipKey{}, nil))
 		if s.liveRegistered {
 			r = r.WithContext(context.WithValue(r.Context(), registeredPanelsKey{}, s.currentPanels()))
 		}
@@ -135,6 +138,12 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			return
 		}
 		if tier, ok := s.panelTier(r); ok && (tier == AuthPublic || tier == AuthCustom) {
+			// A public app still knows a vouched owner or member.
+			if coopauth.ArrivedViaCloud(r) {
+				if rel, ok := s.verifyRelationship(r); ok {
+					r = withCloudRelationship(r, rel, ok)
+				}
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

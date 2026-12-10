@@ -98,7 +98,13 @@ func (s *shapedServers) bridgeDecisions(a *shapedApp, p *serverProc, write bool)
 	if write {
 		every = writeSyncEvery
 	}
-	sync := s.decisions.due(a.name, time.Now(), every)
+	// Writes and reads keep separate windows: a read that just synced must
+	// not swallow the sync a write right after it needs.
+	kind := "read"
+	if write {
+		kind = "write"
+	}
+	sync := s.decisions.due(a.name+"\x00"+kind, time.Now(), every)
 	if !sync && !s.decisions.hasAnswers(a.name) {
 		return
 	}
