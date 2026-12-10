@@ -2,7 +2,6 @@ package ask
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/decision"
@@ -24,14 +23,45 @@ func findPrecedent(r Request) (Decision, error) {
 	}
 	question, options := approvalQuestion(r)
 	key := decision.KeyOf(question, options)
-	row, found, err := decision.Lookup(key)
+	history, err := decision.History(key)
 	if err != nil {
 		return Decision{}, err
 	}
-	if found && reusableApproval(r, row) {
-		if row.Via == viaForgotten && row.Choice == "" {
+	var row decision.Record
+	for _, entry := range history {
+		if entry.Kind != ruleTransition {
+			row = entry
+		}
+		// A demotion follows the contrary answer in the journal. Keep the
+		// owner's handoff open even if older answers still match the key.
+		if entry.Via == ruleDemoted {
 			return Decision{}, nil
 		}
+	}
+	if row.Via == viaForgotten && reusableApproval(r, row) {
+		return Decision{}, nil
+	}
+
+	// ask-route's rule pages use the same hash with its fixed routing
+	// options. Accept either key, but only replay a recognizable choice.
+	routeKey := decision.KeyOf(question, []decision.Option{
+		{ID: "rule"}, {ID: "kb"}, {ID: "model"},
+		{ID: "agent"}, {ID: "manager"}, {ID: "person"},
+	})
+	p, err := kb.FindRule(r.Requester.Cwd, key, routeKey)
+	if err != nil {
+		return Decision{}, err
+	}
+	if p != nil && (p.RuleContext == "" || p.RuleContext == approvalRuleContext(r.Approval.Source, n.Human, n.Kind, n.App)) {
+		if d, ok := precedentChoice(r, ruleChoice(p)); ok {
+			if p.RuleVerdict == VerdictAllow || p.RuleVerdict == VerdictDeny {
+				d.Verdict = p.RuleVerdict
+			}
+			d.Precedent = firstNonEmpty(p.ID, p.Slug)
+			return d, nil
+		}
+	}
+	if reusableApproval(r, row) {
 		if d, ok := precedentChoice(r, row.Choice); ok && row.ID != "" {
 			// The verdict can differ from the option id (e.g. a named
 			// option selected via approve allow --option).
@@ -42,25 +72,7 @@ func findPrecedent(r Request) (Decision, error) {
 			return d, nil
 		}
 	}
-
-	// ask-route's rule pages use the same hash with its fixed routing
-	// options. Accept either key, but only replay a recognizable choice.
-	routeKey := decision.KeyOf(question, []decision.Option{
-		{ID: "rule"}, {ID: "kb"}, {ID: "model"},
-		{ID: "agent"}, {ID: "manager"}, {ID: "person"},
-	})
-	p, err := kb.FindRule(r.Requester.Cwd, key, routeKey)
-	if p == nil || err != nil {
-		return Decision{}, err
-	}
-	answer, _, _ := strings.Cut(strings.TrimSpace(p.Body), "\n")
-	choice, _, _ := strings.Cut(answer, ":") // ask-route --from-record writes "choice: reason"
-	d, ok := precedentChoice(r, strings.TrimSpace(choice))
-	if !ok {
-		return Decision{}, nil
-	}
-	d.Precedent = firstNonEmpty(p.ID, p.Slug)
-	return d, nil
+	return Decision{}, nil
 }
 
 // Typed approval records carry the original owner, kind and app in replay
@@ -134,10 +146,8 @@ func prepareOwner(r Request) (Decision, error) {
 
 func canReplayPrecedent(r Request, d Decision) bool {
 	n := r.Approval.Need
-	for _, risk := range normTags(n.Risk) {
-		if slices.Contains(NonDelegable, risk) {
-			return false
-		}
+	if nonDelegable(n.Risk) {
+		return false
 	}
 	// App limits still govern an automatic allow when the current request
 	// has different declared fields or the owner has changed the rules.

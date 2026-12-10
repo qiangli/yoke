@@ -115,6 +115,9 @@ func publishApprovalRow(dir string, row decision.Record, recovery bool) error {
 			return fmt.Errorf("ask: settled approval pending local archive: %w", err)
 		}
 	}
+	if err := learnApprovalRule(row); err != nil {
+		return err
+	}
 	return os.WriteFile(marker, nil, 0600)
 }
 

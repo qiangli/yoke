@@ -29,6 +29,10 @@ type Page struct {
 
 	// RuleKey identifies the exact question and options answered by a rule page.
 	RuleKey string `yaml:"rule_key,omitempty" json:"rule_key,omitempty"`
+	// RuleVerdict preserves the approval verdict when a named choice differs from it.
+	RuleVerdict string `yaml:"rule_verdict,omitempty" json:"rule_verdict,omitempty"`
+	// RuleContext binds learned approvals to the source, owner, kind and app.
+	RuleContext string `yaml:"rule_context,omitempty" json:"rule_context,omitempty"`
 
 	Form        string   `yaml:"form,omitempty"` // note|page (the SHAPE; a legacy record with none reads as page)
 	Type        string   `yaml:"type"`           // lesson|gotcha|runbook|decision|fact (OKF: the one required field)

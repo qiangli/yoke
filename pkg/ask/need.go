@@ -676,6 +676,12 @@ func Override(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 	if err := checkNeedDecider(r, &d, opt); err != nil {
 		return Request{}, err
 	}
+	// Serialize the override and its rule transition with owner handoffs.
+	routeLock, err := lockApprovalRoutes()
+	if err != nil {
+		return Request{}, err
+	}
+	defer routeLock.Release()
 	dir := requestDir(r.ID)
 	unlock, err := lockOverride(dir)
 	if err != nil {
@@ -706,10 +712,11 @@ func Override(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		_ = os.Remove(filepath.Join(dir, fmt.Sprintf("decision.%d.json", n)))
 		return Request{}, err
 	}
+	archiveErr := publishApprovalRow(dir, row, false)
 	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
 		fmt.Sprintf("%s via %s (token %s, overrides %s)", d.Verdict, d.Via, r.Approval.Token, d.Overrides))
 	wakeRequester(r, d)
-	return r, publishApprovalRow(dir, row, false)
+	return r, archiveErr
 }
 
 // lockOverride takes the per-request override lock; a lock older than a minute
