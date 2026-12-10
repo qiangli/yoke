@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/testenv"
 )
 
 // TestMain keeps every test in this package off the developer's real
@@ -48,10 +49,23 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("BASHY_MB_DIR", mbDir)
 
+	// The whole package runs in its own home, as pkg/ask does. Without it,
+	// owner-decision tests appended fixture rows to the account's real
+	// decision journal (~/.bashy/decisions), which the precedent lookup now
+	// reads back.
+	homeDir, err := os.MkdirTemp("", "webconsole-home-")
+	if err != nil {
+		panic(err)
+	}
+	if err := testenv.IsolateHome(homeDir); err != nil {
+		panic(err)
+	}
+
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.RemoveAll(fleetDir)
 	os.RemoveAll(mbDir)
+	os.RemoveAll(homeDir)
 	os.Exit(code)
 }
 
