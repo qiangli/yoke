@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
+	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/todo"
 )
 
 const (
@@ -89,7 +92,7 @@ func DrainInBackground(ctx context.Context, resolve func() Client) {
 	}
 	dir, err := directory()
 	if err != nil {
-		slog.DebugContext(ctx, "feedback: could not resolve outbox directory")
+		slog.ErrorContext(ctx, "feedback: could not resolve outbox directory; fix: run bashy feedback status")
 		return
 	}
 	go func() {
@@ -100,10 +103,10 @@ func DrainInBackground(ctx context.Context, resolve func() Client) {
 			var pathErr *os.PathError
 			var linkErr *os.LinkError
 			if errors.As(err, &pathErr) || errors.As(err, &linkErr) {
-				slog.DebugContext(ctx, "feedback: outbox operation failed")
+				slog.ErrorContext(ctx, "feedback: outbox operation failed; fix: run bashy feedback status")
 				return
 			}
-			slog.DebugContext(ctx, "feedback: drain failed", "error", err)
+			slog.ErrorContext(ctx, "feedback: drain failed; fix: run bashy feedback status", "error", err)
 		}
 	}()
 }
@@ -159,21 +162,6 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		if err != nil {
 			return err
 		}
-		if client.Token == "" {
-			if len(records) == 0 {
-				entries, err := os.ReadDir(outbox)
-				if err != nil {
-					return err
-				}
-				if !hasRecord(entries) {
-					return nil
-				}
-			}
-			client = resolve()
-			if client.Token == "" || client.BaseURL == "" {
-				return nil
-			}
-		}
 		if len(records) == 0 {
 			records, err = freezeBatch(dir, outbox, frozen)
 			if errors.Is(err, lockfile.ErrHeld) {
@@ -186,10 +174,37 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		if !enabled(dir) {
 			return nil
 		}
+		var localErr error
+		for _, record := range records {
+			if !enabled(dir) {
+				return localErr
+			}
+			marker := filepath.Join(frozen, record.Signature+".local")
+			if _, err := os.Stat(marker); err == nil {
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				localErr = errors.Join(localErr, fmt.Errorf("inspect local feedback marker: %w; fix: run bashy feedback status", err))
+				continue
+			}
+			if err := fileLocal(ctx, record); err != nil {
+				localErr = errors.Join(localErr, fmt.Errorf("file feedback %s locally: %w; fix: run bashy feedback request --kind bug --source feedback --signature %s %q", record.Signature, err, record.Signature, record.Verb))
+			} else if err := writeRecord(frozen, marker, []byte("filed\n")); err != nil {
+				localErr = errors.Join(localErr, fmt.Errorf("mark feedback %s filed locally: %w; fix: run bashy feedback status", record.Signature, err))
+			}
+		}
+		if client.Token == "" {
+			client = resolve()
+			if client.Token == "" || client.BaseURL == "" {
+				return localErr
+			}
+		}
+		if !enabled(dir) {
+			return localErr
+		}
 		if err := client.send(ctx, feedbackwire.Batch{Records: records}); err != nil {
 			delay := min(maxBackoff, max(initialBackoff, retry.Delay*2))
 			data, _ := json.Marshal(retryState{After: time.Now().Add(delay), Delay: delay})
-			return errors.Join(err, writeRecord(dir, retryPath, data))
+			return errors.Join(localErr, err, writeRecord(dir, retryPath, data))
 		}
 		if err := os.MkdirAll(sent, 0o700); err != nil {
 			return err
@@ -199,6 +214,9 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 			if err := os.Rename(filepath.Join(frozen, record.Signature+".json"), filepath.Join(sent, name)); err != nil {
 				return err
 			}
+			if err := os.Remove(filepath.Join(frozen, record.Signature+".local")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		if retry.Delay != 0 {
 			if err := os.Remove(retryPath); err != nil {
@@ -206,8 +224,31 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 			}
 			retry = retryState{}
 		}
+		if localErr != nil {
+			return localErr
+		}
 	}
 	return nil
+}
+
+func fileLocal(ctx context.Context, record Record) error {
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		return err
+	}
+	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		return err
+	}
+	text := record.Verb
+	if record.Cause != "" {
+		text += ": " + record.Cause
+	}
+	_, err = issue.File(ctx, store, issue.Issue{
+		Source: "feedback", Kind: issue.KindBug, Text: text, Reporter: reporter,
+		Tier: "owner", Signature: record.Signature, Count: record.Count,
+	})
+	return err
 }
 
 // freezeBatch moves one batch into the pending directory before sending.

@@ -14,10 +14,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
+	"github.com/qiangli/yoke/pkg/todo"
 )
+
+func isolatedDrain(t *testing.T, home string) {
+	t.Helper()
+	t.Chdir(home)
+	t.Setenv("BASHY_TODO_DIR", filepath.Join(home, "todo"))
+}
 
 func status(t *testing.T, want string) {
 	t.Helper()
@@ -33,8 +41,76 @@ func status(t *testing.T, want string) {
 	}
 }
 
+func TestDrainFilesLocalTodoAndCountsNewBatch(t *testing.T) {
+	home := t.TempDir()
+	isolatedDrain(t, home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"accepted":1}`)
+	}))
+	defer server.Close()
+	client := feedback.Client{BaseURL: server.URL, Token: "test", HTTP: server.Client()}
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := 1; want <= 2; want++ {
+		feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
+		if err := feedback.Drain(t.Context(), client); err != nil {
+			t.Fatal(err)
+		}
+		items, err := store.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || !strings.Contains(items[0].Body, fmt.Sprintf("seen %d times", want)) || items[0].Origin != "feedback:feedback" {
+			t.Fatalf("after drain %d: store = %s, items = %+v", want, store.Dir(), items)
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("hub calls = %d, want 2", requests.Load())
+	}
+}
+
+func TestDrainFilesWithoutHubCredentialsOnce(t *testing.T) {
+	home := t.TempDir()
+	isolatedDrain(t, home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
+	for i := 0; i < 2; i++ {
+		if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !strings.Contains(items[0].Body, "seen 1 times") {
+		t.Fatalf("local filing without hub = %+v", items)
+	}
+}
+
 func TestDrainRetriesWithoutDoubleCounting(t *testing.T) {
 	home := t.TempDir()
+	isolatedDrain(t, home)
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_FEEDBACK", "")
 	hub := cloudboxfake.New(t)
@@ -120,7 +196,9 @@ func TestDrainRetriesWithoutDoubleCounting(t *testing.T) {
 }
 
 func TestDrainOffAndUnauthorized(t *testing.T) {
-	t.Setenv("BASHY_HOME", t.TempDir())
+	home := t.TempDir()
+	isolatedDrain(t, home)
+	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_FEEDBACK", "")
 	hub := cloudboxfake.New(t)
 	var requests atomic.Int32
@@ -146,6 +224,18 @@ func TestDrainOffAndUnauthorized(t *testing.T) {
 		t.Fatalf("file off drain = %v, requests = %d", err, requests.Load())
 	}
 	status(t, "off\npending: 1\nsent: 0\n")
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.List()
+	if err != nil || len(items) != 0 {
+		t.Fatalf("off local items = %d, error = %v", len(items), err)
+	}
 	cmd = feedback.NewFeedbackCmd()
 	cmd.SetArgs([]string{"on"})
 	if err := cmd.Execute(); err != nil {
@@ -159,6 +249,7 @@ func TestDrainOffAndUnauthorized(t *testing.T) {
 
 func TestDrainBatchesByRecordsAndBytes(t *testing.T) {
 	home := t.TempDir()
+	isolatedDrain(t, home)
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_FEEDBACK", "")
 	outbox := filepath.Join(home, "feedback", "outbox")
