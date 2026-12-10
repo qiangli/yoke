@@ -294,9 +294,9 @@ var readOnlySubcommands = map[string]map[string]bool{
 	// The Bash# front end runs `skills discover` for a ~~~skill fence.
 	"skills": {"discover": true, "list": true, "show": true},
 	"skill":  {"discover": true, "list": true, "show": true},
-	// Todo fe554cb1: reads of the bashy-owned verbs given rows below, so a
-	// gateway call can list and show while every change keeps the verb's
-	// worst-case effects. token, outpost and limit list no reads.
+	// Todo fe554cb1: reads of bashy-owned verbs (classified in bashy's own
+	// verb table), so a gateway call can list and show while every change
+	// keeps the verb's worst-case effects. token, outpost and limit list none.
 	"contacts":  {"list": true, "show": true, "reach": true, "log": true},
 	"member":    {"ls": true, "check": true, "invitations": true, "of": true},
 	"feedback":  {"ls": true, "show": true, "status": true},
@@ -1935,50 +1935,6 @@ func init() {
 	rev(RevIrreversible, "approve")
 	rev(RevIdempotent, "paired-host")
 	stab(StabilityExperimental, "approve", "profile", "paired-host")
-
-	// Todo fe554cb1: the remaining bashy-owned front-door verbs a vendor
-	// assistant may reasonably name through run_tool. Effects are each verb's
-	// worst case; its reads are listed in readOnlySubcommands. Membership,
-	// sharing and offers grant access to others (priv); token, instance,
-	// satellite and outpost touch credentials (cred), so the gateway's never
-	// group keeps those changes off chat. foreman stays suppressed (Bashy
-	// #40), fleet is a deprecated credential verb, and memory's standalone
-	// front door is post-1.0 (Sprint 284): no rows.
-	acct := Entry{Stage: StageCross, Group: GroupAccount, Tier: TierAccount, Caps: []string{CapJSON, CapNeedsNetwork}}
-	for _, v := range []string{"contacts", "member", "group", "suite", "offer", "files", "desktop", "journey", "satellite", "token"} {
-		addVerb(v, acct)
-	}
-	addVerb("feedback", Entry{Stage: StageCross, Group: GroupDiagnostics, Tier: TierUserland, Caps: []string{CapJSON, CapNeedsNetwork}})
-	addVerb("activity", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
-	addVerb("instance", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
-	addVerb("limit", Entry{Stage: StageCross, Group: GroupShellutils, Tier: TierUserland, Caps: []string{CapSpawnsProcesses}})
-	addVerb("outpost", Entry{Stage: StageDeploy, Group: GroupPlatform, Tier: TierSphere, Caps: []string{CapNeedsNetwork, CapSpawnsProcesses}})
-	addVerb("release", Entry{Stage: StageDeploy, Group: GroupForge, Tier: TierUserland, Caps: []string{CapSpawnsProcesses}})
-	addVerb("remote", Entry{Stage: StageDeploy, Group: GroupNet, Tier: TierSphere, Caps: []string{CapJSON, CapNeedsNetwork}})
-	addVerb("resource", Entry{Stage: StageCross, Group: GroupDiagnostics, Tier: TierWorkplace, Caps: []string{CapJSON}})
-	addVerb("service", Entry{Stage: StageDeploy, Group: GroupPlatform, Tier: TierUserland, Caps: []string{CapJSON, CapDaemon}})
-	eff(EffRead, "contacts", "member", "group", "suite", "offer", "files", "desktop", "journey", "satellite", "token",
-		"feedback", "activity", "instance", "outpost", "release", "remote", "resource", "service")
-	eff(EffWrite, "contacts", "member", "group", "suite", "offer", "files", "desktop", "journey", "satellite", "token",
-		"feedback", "activity", "instance", "outpost", "release", "remote", "resource", "service")
-	eff(EffNet, "contacts", "member", "group", "suite", "offer", "files", "desktop", "journey", "satellite", "token",
-		"feedback", "outpost", "remote")
-	eff(EffPersist, "contacts", "feedback", "activity", "instance", "resource", "service")
-	eff(EffSend, "member", "feedback", "desktop", "activity")
-	eff(EffExec, "desktop", "limit", "outpost", "release", "remote", "service")
-	eff(EffRemote, "offer", "outpost", "remote", "satellite")
-	eff(EffSpend, "offer", "remote")
-	eff(EffDestroy, "member", "group", "suite", "token", "outpost", "resource", "satellite", "service")
-	// desktop is not priv: its one privileged subcommand (policy) is
-	// superadmin-gated by the hub, and a wish (shaping) needs approval only.
-	eff(EffPriv, "contacts", "member", "group", "suite", "offer", "files", "outpost", "remote", "satellite", "token")
-	eff(EffCred, "instance", "outpost", "satellite", "token")
-	rev(RevReversible, "contacts", "files", "desktop", "activity")
-	rev(RevIdempotent, "journey", "release")
-	rev(RevIrreversible, "member", "feedback", "instance", "limit", "outpost", "remote", "satellite", "token",
-		"group", "suite", "offer", "resource", "service")
-	stab(StabilityExperimental, "contacts", "member", "group", "suite", "offer", "files", "desktop", "journey", "satellite", "token",
-		"feedback", "activity", "instance", "limit", "outpost", "release", "remote", "resource", "service")
 
 	// --- origin + posix -------------------------------------------------------
 	//
