@@ -274,8 +274,8 @@ func (a *shapedApp) repairIncident(ctx context.Context, principal, id string) {
 			candidate.Kind, candidate.Status = candKindRequest, candReady
 			candidate.Error = reason
 			_ = saveCandidate(dir, candidate)
-			if reason == repairWaitingReason {
-				a.raiseRepairDecision(principal, in, candidate)
+			if isRepairWaiting(reason) {
+				a.raiseRepairDecision(principal, in, candidate, reason)
 			}
 			return
 		}
@@ -370,12 +370,14 @@ func (a *shapedApp) repairAttempt(ctx context.Context, principal string, in Inci
 	// An app with a behaviour contract: the candidate must pass it and
 	// shape-lint, and then waits for the owner unless autonomy is auto
 	// (shaped_repair_owner.go).
-	if reason, ok := repairGate(ctx, work); ok {
-		if reason != "" {
-			return c, dir, reason, false, ""
-		}
-		if a.repairNeedsOwner(c) {
-			return c, dir, repairWaitingReason, true, ""
+	if g := repairGate(ctx, a.repairRunner(), baseDir, work); g.contract {
+		switch {
+		case g.fail != "":
+			return c, dir, g.fail, false, ""
+		case g.hold != "":
+			return c, dir, g.hold + "; " + repairWaitingReason, true, ""
+		case a.repairNeedsOwner(c):
+			return c, dir, "passed the app's contract; " + repairWaitingReason, true, ""
 		}
 	}
 	home, err := a.srcHome()

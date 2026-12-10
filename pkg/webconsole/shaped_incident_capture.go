@@ -252,6 +252,9 @@ func repairPage(r *http.Request, a *shapedApp, in Incident, msg string) []byte {
 	case IncidentRefused:
 		title = "A fix is waiting for review"
 		text = "The fix changes " + a.name + ", so it is waiting for your review instead of going live on its own."
+		if n := len(in.Attempts); n > 0 && isRepairWaiting(in.Attempts[n-1].Reason) {
+			text = "A fix for " + a.name + " is ready and waiting for the owner's decision before it goes live."
+		}
 		review := launcherBase(r) + "shape/" + url.PathEscape(a.name) + "/"
 		extra = `<p><a href="` + html.EscapeString(review) + `">Review the fix</a></p><p class="inc">Incident ` + html.EscapeString(in.ID) + `</p>`
 	default:

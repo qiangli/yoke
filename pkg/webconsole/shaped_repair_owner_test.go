@@ -5,6 +5,8 @@ package webconsole
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -13,14 +15,13 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	shapecore "github.com/qiangli/yoke/pkg/shape"
 	shape "github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/shape/verify"
 )
 
-// stubRepairGate makes every candidate an app with a contract whose run
-// returns reason.
-func stubRepairGate(t *testing.T, reason string) {
+func stubRepairGate(t *testing.T, g repairGateResult) {
 	t.Helper()
 	old := repairGate
-	repairGate = func(context.Context, string) (string, bool) { return reason, true }
+	repairGate = func(context.Context, verify.Runner, string, string) repairGateResult { return g }
 	t.Cleanup(func() { repairGate = old })
 }
 
@@ -38,18 +39,35 @@ func observeRepair(t *testing.T, app *shapedApp, incidents *incidentStore, base 
 	return got
 }
 
-// A contract-bearing app's passing repair waits for the owner: nothing is
-// activated, the candidate is kept for review, and one decision is raised.
-func TestRepairWithContractWaitsForTheOwner(t *testing.T) {
+func repairDecisions(t *testing.T) []ask.Request {
+	t.Helper()
+	reqs, _ := ask.List()
+	var out []ask.Request
+	for _, r := range reqs {
+		if r.Approval != nil && r.Approval.Need != nil && strings.HasPrefix(r.Approval.Need.Key, "app:notes/repair:") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func skipOnWindows(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses /bin/sh")
 	}
+}
+
+// A passing repair of a contract-bearing app waits for the owner: nothing is
+// activated, the candidate is kept for review, one decision is raised, and a
+// recurrence of the same error does not raise a second one.
+func TestRepairWithContractWaitsForTheOwner(t *testing.T) {
+	skipOnWindows(t)
 	app, incidents, _, base := repairFixture(t, "fix")
 	isolateNeedsStore(t)
 	t.Setenv("BASHY_AGENT", "")
-	stubRepairGate(t, "")
+	stubRepairGate(t, repairGateResult{contract: true})
 	got := observeRepair(t, app, incidents, base)
-	if string(got.State) != "refused" || len(got.Attempts) != 1 || got.Attempts[0].Reason != repairWaitingReason {
+	if string(got.State) != "refused" || len(got.Attempts) != 1 || !isRepairWaiting(got.Attempts[0].Reason) {
 		t.Fatalf("incident: %+v", got)
 	}
 	alice, _ := shape.OpenAt(app.opts.Home, "notes", "device:alice")
@@ -60,27 +78,22 @@ func TestRepairWithContractWaitsForTheOwner(t *testing.T) {
 	if err != nil || c.Kind != candKindRequest || c.Status != candReady {
 		t.Fatalf("review candidate: %+v %v", c, err)
 	}
-	reqs, _ := ask.List()
-	key := "app:notes/repair-" + c.ID
-	found := false
-	for _, r := range reqs {
-		if r.Approval != nil && r.Approval.Need != nil && r.Approval.Need.Key == key {
-			found = r.Approval.Need.Recommend == "apply" && strings.Contains(r.Approval.Need.Title, "passed the app's contract")
-		}
+	ds := repairDecisions(t)
+	if len(ds) != 1 || ds[0].Approval.Need.Recommend != "apply" || !strings.Contains(ds[0].Approval.Need.Title, "passed the app's contract") {
+		t.Fatalf("owner decisions: %+v", ds)
 	}
-	if !found {
-		t.Fatalf("no owner decision %s among %d requests", key, len(reqs))
+	observeRepair(t, app, incidents, base)
+	if ds := repairDecisions(t); len(ds) != 1 {
+		t.Fatalf("a recurrence raised another decision: %d", len(ds))
 	}
 }
 
-// A repair that fails the app's contract is a failed attempt, retried with
+// A repair that fails the base contract is a failed attempt, retried with
 // the reason, and never activated.
 func TestRepairFailingTheContractIsAFailedAttempt(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses /bin/sh")
-	}
+	skipOnWindows(t)
 	app, incidents, delegate, base := repairFixture(t, "fix")
-	stubRepairGate(t, "contract: FAIL C-03 exit 1 != expected 0")
+	stubRepairGate(t, repairGateResult{contract: true, fail: "contract: FAIL C-03 exit 1 != expected 0"})
 	got := observeRepair(t, app, incidents, base)
 	if string(got.State) != "failed" || len(got.Attempts) != 2 || !strings.Contains(got.Attempts[0].Reason, "contract: FAIL C-03") {
 		t.Fatalf("incident: %+v", got)
@@ -90,18 +103,51 @@ func TestRepairFailingTheContractIsAFailedAttempt(t *testing.T) {
 	}
 }
 
-// With the owner's autonomy set to auto, a passing repair activates.
-func TestRepairWithContractActivatesUnderAuto(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture uses /bin/sh")
+// With the owner's autonomy at auto a passing repair activates; a gate that
+// could not judge the candidate still holds it for the owner.
+func TestRepairWithContractUnderAuto(t *testing.T) {
+	skipOnWindows(t)
+	for _, tc := range []struct {
+		gate repairGateResult
+		want string
+	}{{repairGateResult{contract: true}, "activated"}, {repairGateResult{contract: true, hold: "no contained runner to judge the contract"}, "refused"}} {
+		app, incidents, _, base := repairFixture(t, "fix")
+		isolateNeedsStore(t)
+		t.Setenv("BASHY_AGENT", "")
+		stubRepairGate(t, tc.gate)
+		if err := shape.WriteAutonomy(app.opts.Home, shape.AutonomyLevel{App: "notes", User: "device:alice", Level: shapecore.LevelAuto}); err != nil {
+			t.Fatal(err)
+		}
+		if got := observeRepair(t, app, incidents, base); string(got.State) != tc.want {
+			t.Fatalf("gate %+v: incident %+v", tc.gate, got)
+		}
 	}
-	app, incidents, _, base := repairFixture(t, "fix")
-	stubRepairGate(t, "")
-	if err := shape.WriteAutonomy(app.opts.Home, shape.AutonomyLevel{App: "notes", User: "device:alice", Level: shapecore.LevelAuto}); err != nil {
-		t.Fatal(err)
+}
+
+// The real gate: no contract means the app keeps the old behaviour; a
+// candidate that edits its own spec is held; with no contained runner the
+// candidate is held, not failed.
+func TestRepairGateJudgesWithTheBaseContract(t *testing.T) {
+	write := func(root, rel, body string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	got := observeRepair(t, app, incidents, base)
-	if string(got.State) != "activated" {
-		t.Fatalf("incident: %+v", got)
+	base, work := t.TempDir(), t.TempDir()
+	if g := repairGate(context.Background(), nil, base, work); g.contract {
+		t.Fatalf("no contract: %+v", g)
+	}
+	write(base, repairContract, "### C-01\n")
+	write(work, repairContract, "### C-01\n")
+	if g := repairGate(context.Background(), nil, base, work); !g.contract || g.fail != "" || !strings.Contains(g.hold, "no contained runner") {
+		t.Fatalf("no runner: %+v", g)
+	}
+	write(work, repairContract, "### C-01\nweakened\n")
+	if g := repairGate(context.Background(), nil, base, work); !strings.Contains(g.hold, "changes the app's spec") {
+		t.Fatalf("spec edit: %+v", g)
 	}
 }
