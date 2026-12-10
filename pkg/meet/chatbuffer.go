@@ -368,8 +368,12 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 	return delivered, nil
 }
 
-// deliverBufferForLocalSeats runs one buffer wait per (circle, local seat)
-// pair found on the local shared rooms.
+// deliverBufferForLocalSeats reads the buffer once, without waiting, for
+// each (circle, local seat) pair found on the local shared rooms. The intake
+// pass is one-shot (inbox, chat read and the one-minute job all run it): a
+// long poll here held every seat with nothing new for up to 25 s, one seat
+// after another, past inbox's 20 s limit. Callers that want to wait for a
+// reply use DeliverFromBuffer.
 // contactProfile is the paired profile the intake pass already read, so the
 // contact pass neither reads it again nor reports an outage twice.
 type contactProfile struct {
@@ -416,7 +420,7 @@ func deliverBufferForLocalSeats(ctx context.Context, rooms []*State, self contac
 	delivered := 0
 	var failures []error
 	for _, p := range pairs {
-		n, err := DeliverFromBuffer(ctx, p.circle, p.seat)
+		n, err := deliverFromBuffer(ctx, p.circle, p.seat, false, nil)
 		delivered += n
 		if err != nil {
 			failures = append(failures, err)

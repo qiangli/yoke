@@ -2,13 +2,17 @@ package meet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/chatbuffer"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 )
 
@@ -127,5 +131,59 @@ func TestIntakePassesTheFetchWindow(t *testing.T) {
 	}
 	if got != StoreFetchWindow || got <= 0 || got >= time.Minute {
 		t.Fatalf("fetch window = %v; want StoreFetchWindow, under the one-minute pickup cadence", got)
+	}
+}
+
+// The intake pass is one-shot: it reads each local seat without asking the
+// hub to hold the request. A long poll per seat held an idle pass for up to
+// 25 s per seat, past inbox's 20 s limit.
+func TestIntakePassReadsSeatsWithoutWaiting(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	t.Setenv("BASHY_PRINCIPAL", "")
+	fleettest.Ring(t)
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path+"?"+r.URL.RawQuery)
+		mu.Unlock()
+		if r.URL.Query().Get("timeout") != "" {
+			time.Sleep(2 * time.Second) // a hub holds a wait while nothing is new
+		}
+		_ = json.NewEncoder(w).Encode(chatbuffer.Result{Posts: []chatbuffer.Post{}})
+	}))
+	t.Cleanup(srv.Close)
+	clearBufferAbsenceForTest()
+	useBuffer(t, chatbuffer.New(srv.URL, "tok"))
+	host := storageHost()
+	for _, id := range []string{"seat-room-a", "seat-room-b"} {
+		st := &State{ID: id, Topic: id, Circle: "circle-" + id, Participants: []string{"alice@" + host, "bob@other-host"},
+			Board: true, Shared: true, Status: "open", Cwd: t.TempDir(), Created: time.Now().UTC()}
+		if err := st.save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rooms, err := listSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, errs := deliverBufferForLocalSeats(context.Background(), rooms, contactProfile{}); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	elapsed := time.Since(start)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 2 {
+		t.Fatalf("hub requests = %v; want one read per seat", paths)
+	}
+	for _, p := range paths {
+		if strings.Contains(p, "/wait") || strings.Contains(p, "timeout=") {
+			t.Fatalf("one-shot pass asked the hub to wait: %s", p)
+		}
+	}
+	if elapsed >= time.Second {
+		t.Fatalf("two idle seats took %v", elapsed)
 	}
 }

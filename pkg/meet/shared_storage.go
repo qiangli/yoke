@@ -479,7 +479,7 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 				store, err, sharedStoreVerify(store, ownerStores[store])))
 		}
 	}
-	// Buffer intake: one long-poll wait per local seat (never a timer),
+	// Buffer intake: one read per local seat (no wait, never a timer),
 	// file + ack, cursor persisted across restarts. The Git store read
 	// path above is unchanged and still serves history.
 	if delivered, berrs := deliverBufferForLocalSeats(ctx, rooms, contactSelf); delivered > 0 || len(berrs) > 0 {
