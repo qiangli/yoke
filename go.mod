@@ -374,6 +374,12 @@ replace modernc.org/sqlite => github.com/qiangli/sqlite v1.50.2-0.20261018085128
 // from the ./git dep graph while go-git keeps its osfs API.
 replace github.com/go-git/go-billy/v5 => ./external/go-billy
 
+// S832 (story d357b2789007): managed go-git v5.19.3 with the aix build
+// variant upstream lacks (worktree_aix.go: isSymlinkWindowsNonAdmin +
+// fillSystemInfo). Without it ./git — reached from pkg/lens/provider and
+// pkg/fleet — does not compile for GOOS=aix. See external/go-git/README.yoke.md.
+replace github.com/go-git/go-git/v5 => ./external/go-git
+
 // S488.3c: clean-room permissive replacements for the MPL-2.0
 // hashicorp error-aggregation chain reached from the engine build via
 // podman/containers-common callers. Only the caller-used API is
