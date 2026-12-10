@@ -452,7 +452,7 @@ func newApproveRequestCmd() *cobra.Command {
 	var effects []string
 	var ttl time.Duration
 	var asJSON bool
-	var kind, title, recommend, deadline, urgency, key, from string
+	var kind, title, recommend, deadline, urgency, key, from, at string
 	var options, refs, risk []string
 	var labels, fields []string
 	var app string
@@ -467,15 +467,15 @@ func newApproveRequestCmd() *cobra.Command {
 				}
 				return nil
 			}
-			if c.Flags().Changed("from") {
-				return errors.New("approve: --from requires a typed request; run bashy approve request --help")
+			if c.Flags().Changed("from") || c.Flags().Changed("at") {
+				return errors.New("approve: --from and --at require a typed request (--kind); run bashy approve request --help")
 			}
 			return cobra.MinimumNArgs(1)(c, args)
 		},
 		RunE: func(c *cobra.Command, args []string) error {
 			if kind != "" {
 				spec := NeedSpec{Kind: kind, Title: title, Recommend: recommend, Refs: refs,
-					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from,
+					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from, At: at,
 					Labels: labels, App: app}
 				for _, fs := range fields {
 					fv, err := ParseFieldValue(fs)
@@ -538,6 +538,7 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&effects, "effects", nil, "declared effects of the operation")
 	cmd.Flags().StringVar(&sprint, "sprint", "", "sprint the request belongs to")
 	cmd.Flags().StringVar(&from, "from", "", "raise a typed request from this role")
+	cmd.Flags().StringVar(&at, "at", "", "start the request AT this chain link (a role the owner delegates to), for a request raised on behalf of something else, such as an app; exclusive with --from")
 	cmd.Flags().StringVar(&session, "session", "", "live session the request belongs to")
 	cmd.Flags().DurationVar(&ttl, "ttl", DefaultApprovalTTL, "how long it waits for a decision")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")

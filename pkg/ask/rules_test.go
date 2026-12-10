@@ -325,3 +325,21 @@ func TestRulesIgnoreRequestsWithoutApp(t *testing.T) {
 		t.Fatalf("verdict = %+v, %v; want allowed with no rule", v, err)
 	}
 }
+
+// --at starts a typed request at a named chain link, as an app's decision
+// raised by the console on the owner's behalf (Sprint 824 S7): the link is
+// where the route begins, and it needs --kind and excludes --from.
+func TestApproveRequestAtFlag(t *testing.T) {
+	isolateNeeds(t)
+	if _, _, err := runApprove(t, "request", "--at", "steward", "--", "true"); err == nil {
+		t.Fatal("--at without --kind must fail")
+	}
+	if _, _, err := runApprove(t, "request", "--kind", "decision", "--title", "Both", "--at", "steward", "--from", "steward"); err == nil {
+		t.Fatal("--at with --from must fail")
+	}
+	id := raise(t, "--kind", "decision", "--title", "Confirm the booking?", "--option", "confirm", "--option", "decline", "--at", "steward", "--app", "professional")
+	r := mustFind(t, id)
+	if n := r.Approval.Need; n == nil || n.RequestRoute == nil || len(n.RequestRoute.Chain) == 0 || n.RequestRoute.Chain[0] != "steward" {
+		t.Fatalf("route does not start at the named link: %+v", r.Approval.Need)
+	}
+}

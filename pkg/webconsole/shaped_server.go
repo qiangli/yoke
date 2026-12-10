@@ -68,6 +68,8 @@ type shapedServers struct {
 	reaper bool
 	closed bool
 	stop   chan struct{}
+	// decisions bridges apps' owner decisions to the chain (app_decisions.go).
+	decisions decisionBridge
 }
 
 type serverBuild struct {
@@ -214,6 +216,7 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 		return
 	}
 	defer p.touch(-1)
+	a.servers.flushDecisions(a, p)
 	if publicURL, ok := r.Context().Value(appRuntimeURLKey{}).(string); ok {
 		st, err := a.store(principal)
 		if err == nil {
@@ -231,6 +234,14 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 	shapedServerProxyFor(p, facet, func(page string) genieTag {
 		return genieTagFor(r, a.name, a.mount, tree, page, "")
 	}, a.serverCapture(principal, c.Hash.String(), p)).ServeHTTP(w, r)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && facet.Kind != FacetOwner {
+		// A write the owner did not make may need the owner's decision.
+		p.touch(1)
+		go func() {
+			defer p.touch(-1)
+			a.servers.syncDecisions(a, p)
+		}()
+	}
 }
 
 func short(sha string) string {
