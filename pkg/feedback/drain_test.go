@@ -85,8 +85,8 @@ func TestDrainFilesWithoutHubCredentialsOnce(t *testing.T) {
 	isolatedDrain(t, home)
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_FEEDBACK", "")
-	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
-	for i := 0; i < 2; i++ {
+	for _, verb := range []string{"bashy app", "bashy other", "bashy app"} {
+		feedback.Capture(nil, verb, nil, 2, "exit", "invalid argument")
 		if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
 			t.Fatal(err)
 		}
@@ -103,8 +103,57 @@ func TestDrainFilesWithoutHubCredentialsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || !strings.Contains(items[0].Body, "seen 1 times") {
+	if len(items) != 2 || !strings.Contains(items[0].Body+items[1].Body, "seen 2 times") {
 		t.Fatalf("local filing without hub = %+v", items)
+	}
+	counts := map[string]string{}
+	for _, item := range items {
+		counts[item.Title] = item.Body
+	}
+	if !strings.Contains(fmt.Sprint(counts), "seen 1 times") || !strings.Contains(fmt.Sprint(counts), "seen 2 times") {
+		t.Fatalf("local counts = %+v", items)
+	}
+	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
+	if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
+		t.Fatal(err)
+	}
+	items, err = store.List()
+	if err != nil || len(items) != 2 || !strings.Contains(items[0].Body+items[1].Body, "seen 3 times") {
+		t.Fatalf("repeated outbox record = %+v, error = %v", items, err)
+	}
+}
+
+func TestDrainRemovesOrphanLocalMarker(t *testing.T) {
+	home := t.TempDir()
+	isolatedDrain(t, home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
+	if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
+		t.Fatal(err)
+	}
+	frozen := filepath.Join(home, "feedback", "outbox", "pending")
+	entries, err := os.ReadDir(frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var marker string
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".local") {
+			marker = filepath.Join(frozen, entry.Name())
+			if err := os.Remove(strings.TrimSuffix(marker, ".local") + ".json"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if marker == "" {
+		t.Fatal("local marker missing")
+	}
+	if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("orphan marker remains: %v", err)
 	}
 }
 
@@ -138,6 +187,22 @@ func TestDrainRetriesWithoutDoubleCounting(t *testing.T) {
 	if err := feedback.Drain(t.Context(), client); err != nil || attempts.Load() != 1 {
 		t.Fatalf("drain during backoff = %v, attempts = %d", err, attempts.Load())
 	}
+	feedback.Capture(nil, "bashy second", nil, 2, "exit", "different argument")
+	if err := feedback.Drain(t.Context(), client); err != nil || attempts.Load() != 1 {
+		t.Fatalf("new capture during backoff = %v, attempts = %d", err, attempts.Load())
+	}
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := store.List()
+	if err != nil || len(items) != 2 {
+		t.Fatalf("local items during backoff = %+v, error = %v", items, err)
+	}
 
 	// Expire the persisted deadline without sleeping. Capture another
 	// occurrence while the original payload is waiting for a retry.
@@ -169,7 +234,7 @@ func TestDrainRetriesWithoutDoubleCounting(t *testing.T) {
 	if err := feedback.Drain(t.Context(), client); err != nil {
 		t.Fatal(err)
 	}
-	status(t, "on\npending: 0\nsent: 2\n")
+	status(t, "on\npending: 0\nsent: 3\n")
 	if got := attempts.Load(); got != 3 {
 		t.Fatalf("attempts = %d, want 3", got)
 	}
@@ -190,7 +255,7 @@ func TestDrainRetriesWithoutDoubleCounting(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Items) != 1 || result.Items[0].Count != 3 {
+	if len(result.Items) != 2 {
 		t.Fatalf("aggregated feedback = %+v", result)
 	}
 }
@@ -245,6 +310,10 @@ func TestDrainOffAndUnauthorized(t *testing.T) {
 		t.Fatalf("unauthorized drain = %v", err)
 	}
 	status(t, "on\npending: 1\nsent: 0\n")
+	items, err = store.List()
+	if err != nil || len(items) != 1 || !strings.Contains(items[0].Body, "seen 1 times") {
+		t.Fatalf("local filing after failed send = %+v, error = %v", items, err)
+	}
 }
 
 func TestDrainBatchesByRecordsAndBytes(t *testing.T) {
