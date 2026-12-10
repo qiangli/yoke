@@ -477,6 +477,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	limit := 0
 	oneline := false
 	formatStr := ""
+	customFormat, terminator, dateOverride := false, true, false
 	var sinceTime, untilTime *time.Time
 	logOpts := &gogit.LogOptions{
 		Order: gogit.LogOrderCommitterTime,
@@ -495,11 +496,25 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			} else {
 				fmt.Sscanf(args[i][2:], "%d", &limit)
 			}
-		case strings.HasPrefix(args[i], "--format="):
-			formatStr = strings.TrimPrefix(args[i], "--format=")
+		case strings.HasPrefix(args[i], "--format=") || strings.HasPrefix(args[i], "--pretty="):
+			_, formatStr, _ = strings.Cut(args[i], "=")
+			customFormat = true
+			switch {
+			case strings.HasPrefix(formatStr, "format:"):
+				formatStr = strings.TrimPrefix(formatStr, "format:")
+				terminator = false
+			case strings.HasPrefix(formatStr, "tformat:"):
+				formatStr = strings.TrimPrefix(formatStr, "tformat:")
+				terminator = true
+			case formatStr == "" || strings.Contains(formatStr, "%"):
+				terminator = true
+			default:
+				return nil, ErrUnsupported
+			}
 		case args[i] == "--format" && i+1 < len(args):
 			i++
 			formatStr = args[i]
+			customFormat, terminator = formatStr != "", true
 		case strings.HasPrefix(args[i], "--since="):
 			val := strings.TrimPrefix(args[i], "--since=")
 			if t, err := parseGitDate(val); err == nil {
@@ -515,7 +530,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 				return nil, ErrUnsupported
 			}
 		case strings.HasPrefix(args[i], "--date="):
-			// Accept --date= flag (formatting hint) — ignore for native
+			dateOverride = true
 		case strings.HasPrefix(args[i], "--author="):
 			// Author filter — fall through to host git for now
 			return nil, ErrUnsupported
@@ -538,6 +553,9 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 		}
 	}
 
+	if customFormat && (oneline || dateOverride) {
+		return nil, ErrUnsupported
+	}
 	if sinceTime != nil {
 		logOpts.Since = sinceTime
 	}
@@ -568,7 +586,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			return fmt.Errorf("stop")
 		}
 		count++
-		if c.NumParents() > 1 && !oneline && formatStr == "" {
+		if c.NumParents() > 1 && !oneline {
 			// Past a merge host git orders by commit date with its own
 			// tie rules (and the default format adds a "Merge:" line);
 			// go-git walks depth-first. Decline rather than reorder.
@@ -591,7 +609,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			msg := strings.SplitN(c.Message, "\n", 2)[0]
 			b.WriteString(msg)
 			b.WriteByte('\n')
-		} else if formatStr != "" {
+		} else if customFormat {
 			if abbr == nil && strings.Contains(formatStr, "%h") {
 				if abbr, abbrErr = newAbbreviator(repo); abbrErr != nil {
 					return ErrUnsupported
@@ -601,8 +619,13 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			if !ok {
 				return ErrUnsupported
 			}
+			if !terminator && count > 1 {
+				b.WriteByte('\n')
+			}
 			b.WriteString(line)
-			b.WriteByte('\n')
+			if terminator && formatStr != "" {
+				b.WriteByte('\n')
+			}
 		} else {
 			if count > 1 {
 				b.WriteByte('\n')
@@ -621,10 +644,15 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 
 // formatCommit handles basic --format placeholders.
 func formatCommit(format string, c *object.Commit) string {
+	subject, body := commitSubjectBody(c.Message)
 	r := strings.NewReplacer(
 		"%H", c.Hash.String(),
 		"%h", c.Hash.String()[:7],
-		"%s", strings.SplitN(c.Message, "\n", 2)[0],
+		"%s", subject,
+		"%b", body,
+		"%B", c.Message,
+		"%ci", c.Committer.When.Format("2006-01-02 15:04:05 -0700"),
+		"%cI", c.Committer.When.Format(time.RFC3339),
 		"%an", c.Author.Name,
 		"%ae", c.Author.Email,
 		"%cn", c.Committer.Name,
@@ -633,6 +661,29 @@ func formatCommit(format string, c *object.Commit) string {
 		"%cd", c.Committer.When.Format(gitDefaultDate),
 	)
 	return r.Replace(format)
+}
+
+// commitSubjectBody splits the first nonblank paragraph from the message body.
+func commitSubjectBody(message string) (string, string) {
+	var subject []string
+	message = strings.TrimLeft(message, " \t\r\n")
+	for message != "" {
+		line, rest, _ := strings.Cut(message, "\n")
+		message = rest
+		line = strings.TrimRight(line, " \t\r")
+		if line == "" {
+			break
+		}
+		subject = append(subject, line)
+	}
+	for message != "" {
+		line, rest, _ := strings.Cut(message, "\n")
+		if strings.TrimSpace(line) != "" {
+			break
+		}
+		message = rest
+	}
+	return strings.Join(subject, " "), message
 }
 
 // diffStatusLetter maps a go-git status code to its git diff-filter
@@ -2806,7 +2857,7 @@ func mediumHeader(c *object.Commit) string {
 const gitDefaultDate = "Mon Jan 2 15:04:05 2006 -0700"
 
 // formatPlaceholder matches one --format placeholder.
-var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|ad|cd|[Hhsn%]|.)`)
+var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|ad|cd|ci|cI|[HhsbBn%]|.)`)
 
 // formatCommitExact expands a --format string only when every placeholder
 // is one formatCommit renders exactly as host git does (%H %h %s %an %ae
@@ -2819,7 +2870,7 @@ func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (stri
 			return "\n"
 		case "%%":
 			return "%"
-		case "%H", "%h", "%s", "%an", "%ae", "%cn", "%ce", "%ad", "%cd":
+		case "%H", "%h", "%s", "%b", "%B", "%an", "%ae", "%cn", "%ce", "%ad", "%cd", "%ci", "%cI":
 			if m == "%h" {
 				if abbr == nil {
 					ok = false

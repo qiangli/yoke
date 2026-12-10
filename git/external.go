@@ -44,6 +44,10 @@ func RunExternal(ctx context.Context, dir string, args []string) (*ExecResult, e
 	return runHost(ctx, dir, args)
 }
 
+// errCompatibilityFallback marks documented forms whose native handler
+// cannot reproduce host Git behavior for this invocation.
+var errCompatibilityFallback = fmt.Errorf("git: host compatibility required: %w", ErrUnsupported)
+
 // ErrNeedsExternal wraps ErrUnsupported with the actionable hint that
 // the verb or flag combination is outside the native engine and a host
 // git is reachable only via --external=true.
@@ -53,14 +57,16 @@ func ErrNeedsExternal(args []string) error {
 }
 
 // ExecOrExternal is the door contract in one call: the native engine
-// first; on ErrUnsupported, the verbatim argv goes to the host git when
-// external is true, otherwise the call fails with ErrNeedsExternal
-// (which names --external=true) instead of an engine-internal flag error.
+// first. The verbatim argv goes to host Git for compatibility fallbacks,
+// or for any unsupported form when external is true.
 func ExecOrExternal(ctx context.Context, dir string, args []string, external bool) (*ExecResult, error) {
 	if external {
 		return RunExternal(ctx, dir, args)
 	}
 	res, err := Exec(ctx, dir, args)
+	if errors.Is(err, errCompatibilityFallback) {
+		return runHost(ctx, dir, args)
+	}
 	if errors.Is(err, ErrUnsupported) {
 		return nil, ErrNeedsExternal(args)
 	}
@@ -71,7 +77,7 @@ func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error
 	path, lerr := exec.LookPath("git")
 	if lerr != nil {
 		return &ExecResult{
-			Stderr:   fmt.Sprintf("git: external execution requested for %q but no host git binary is on PATH\n", firstArg(args)),
+			Stderr:   fmt.Sprintf("git: %q needs host Git but no git binary is on PATH; add its directory to PATH and retry git %s\n", firstArg(args), firstArg(args)),
 			ExitCode: 128,
 		}, nil
 	}

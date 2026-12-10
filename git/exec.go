@@ -36,6 +36,7 @@ var execHandlers = map[string]execFunc{
 	"rev-parse":    nativeRevParse,
 	"status":       nativeStatus,
 	"log":          nativeLog,
+	"ls-remote":    nativeLsRemote,
 	"diff":         nativeDiff,
 	"merge-base":   nativeMergeBase,
 	"rev-list":     nativeRevList,
@@ -166,7 +167,23 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if !ok {
 		return nil, ErrUnsupported
 	}
-	return h(ctx, dir, args[1:])
+	res, err := h(ctx, dir, args[1:])
+	if errors.Is(err, ErrUnsupported) {
+		switch args[0] {
+		case "ls-remote":
+			return nil, errCompatibilityFallback
+		case "log":
+			for _, arg := range args[1:] {
+				if arg == "--" {
+					break
+				}
+				if strings.HasPrefix(arg, "--format=") || strings.HasPrefix(arg, "--pretty=") {
+					return nil, errCompatibilityFallback
+				}
+			}
+		}
+	}
+	return res, err
 }
 
 // nativeInit implements `git init [-q | --quiet] [--bare] [-b <branch> | --initial-branch=<branch>] [directory]`.
