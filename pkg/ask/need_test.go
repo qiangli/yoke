@@ -404,7 +404,7 @@ func TestNeedForgetWithdrawsApproval(t *testing.T) {
 	if again == id {
 		t.Fatalf("re-raise reused the forgotten approval %s", id)
 	}
-	if v := showNeed(t, again); v.NeedState == "answered-by-human" {
+	if v := showNeed(t, again); v.State != "pending" {
 		t.Fatalf("re-raised approval did not ask again: %+v", v)
 	}
 }

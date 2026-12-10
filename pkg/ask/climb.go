@@ -49,6 +49,9 @@ func ForwardNeed(id string) error {
 	if !r.IsNeed() || !r.Pending(time.Now()) {
 		return fmt.Errorf("approve: %s is not a pending typed needs request — inspect it with bashy approve show %s", id, id)
 	}
+	if _, decided := LoadDecision(id); decided {
+		return nil
+	}
 	n := r.Approval.Need
 	if n.RequestRoute == nil || n.CurrentLink == "owner" {
 		return nil
@@ -67,10 +70,7 @@ func ForwardNeed(id string) error {
 		n.OwnerNoticePending = true
 	}
 	n.syncLegacyRoute()
-	if err := replaceRequest(r); err != nil {
-		return err
-	}
-	return notifyChainHolder(r)
+	return deliverClimbedRequest(r)
 }
 
 func dueForClimb(r Request, now time.Time) bool {
@@ -113,9 +113,37 @@ func climbPendingRequest(id string, now time.Time) error {
 			n.OwnerNoticePending = true
 		}
 		n.syncLegacyRoute()
-		if err := replaceRequest(r); err != nil {
+	}
+	return deliverClimbedRequest(r)
+}
+
+// deliverClimbedRequest resolves the owner handoff before publishing the
+// updated route, so a precedent or rejected question never enters their queue.
+func deliverClimbedRequest(r Request) error {
+	n := r.Approval.Need
+	if n.OwnerNoticePending {
+		d, err := prepareOwner(r)
+		if err != nil {
 			return err
 		}
+		if d.Precedent != "" {
+			_, err := settleApproval(r, d, DecideOpts{}, nil)
+			return err
+		}
+		if err := checkQuestion(r); err != nil {
+			// Close the queued request and let its requester retrieve the
+			// reason and resubmission command via show or wait --json.
+			_, settleErr := settleApproval(r, Decision{
+				By: "bashy", Via: viaQuestionRefused, Verdict: VerdictDeny, Reason: err.Error(),
+			}, DecideOpts{}, nil)
+			return settleErr
+		}
+	}
+	if err := replaceRequest(r); err != nil {
+		return err
+	}
+	if n.RequestRoute == nil {
+		return nil
 	}
 	return notifyChainHolder(r)
 }

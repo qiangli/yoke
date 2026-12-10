@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/decision"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
@@ -96,6 +97,13 @@ const (
 
 // Need is the typed body of a needs request.
 type Need struct {
+	// CheckQuestion applies the structured question check at owner handoff.
+	CheckQuestion bool `json:"check_question,omitempty"`
+	// Default is the offered option proposed if the person gives no preference.
+	// It does not decide the request on timeout.
+	Default string `json:"default,omitempty"`
+	// Precedent cites the source of Recommend when a risky request needs the owner.
+	Precedent string    `json:"precedent,omitempty"`
 	Kind      string    `json:"kind"`
 	Title     string    `json:"title"`
 	Recommend string    `json:"recommend,omitempty"`
@@ -123,6 +131,10 @@ type Need struct {
 
 // NeedSpec is what a caller supplies to raise a needs request.
 type NeedSpec struct {
+	// CheckQuestion opts into requiring options, recommendation and default at owner handoff.
+	CheckQuestion bool
+	// Default names an offered option, without changing timeout behavior.
+	Default   string
 	Kind      string
 	Title     string
 	Options   []ApprovalOption
@@ -238,6 +250,7 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 	sprint := team.RequestSprint(spec.Sprint)
 	need := &Need{
 		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
+		CheckQuestion: spec.CheckQuestion || spec.Default != "", Default: spec.Default,
 		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
 		Urgency: spec.Urgency, Risk: spec.Risk,
 		Labels: append([]string(nil), spec.Labels...),
@@ -335,6 +348,10 @@ func answeredNeedState(d Decision) string {
 		return "answered-by-delegate"
 	case ViaAgent:
 		return "answered-by-agent"
+	case ViaPrecedent:
+		return "answered-by-precedent"
+	case viaQuestionRefused:
+		return "question-refused"
 	default:
 		return "answered-by-human"
 	}
@@ -769,6 +786,9 @@ func wakeRequester(r Request, d Decision) {
 	if d.OnBehalfOf != "" {
 		subject += " by " + d.By + " for " + d.OnBehalfOf
 	}
+	if d.Via == viaQuestionRefused {
+		subject = "Question needs revision: bashy approve show " + r.ID
+	}
 	_ = notifyFn(d.By, n.From, subject)
 }
 
@@ -784,6 +804,11 @@ func ForgetNeed(key string) (int, error) {
 	if strings.TrimSpace(key) == "" {
 		return 0, errors.New("ask: key: needs a key")
 	}
+	lock, err := lockApprovalRoutes()
+	if err != nil {
+		return 0, err
+	}
+	defer lock.Release()
 	all, err := ListApprovals()
 	if err != nil {
 		return 0, err
@@ -791,6 +816,14 @@ func ForgetNeed(key string) (int, error) {
 	removed := 0
 	for _, r := range all {
 		if r.IsNeed() && r.Approval.Need.Key == key {
+			if d, ok := LoadDecision(r.ID); ok {
+				// Record the withdrawal before removing the request. The
+				// next raise must ask afresh even though audit rows survive.
+				row := approvalRecord(r, Decision{By: needHuman(), Via: viaForgotten}, DecideOpts{}, d.RecordID)
+				if err := decision.Append(row); err != nil {
+					return removed, fmt.Errorf("approve: record withdrawal of %s: %w — check BASHY_HOME and run bashy approve show %s", r.ID, err, r.ID)
+				}
+			}
 			if err := os.RemoveAll(requestDir(r.ID)); err != nil {
 				return removed, err
 			}
