@@ -242,6 +242,9 @@ func mustList(t *testing.T, dir string) []*Page {
 // assertions on real byte counts, not on shape.
 func TestSearchJSONIsTokenLean(t *testing.T) {
 	dir := t.TempDir()
+	// Search merges the release defaults even when --dir selects a test store.
+	// Keep the byte comparisons scoped to the single fixture page.
+	t.Setenv(DefaultsDirEnv, filepath.Join(dir, "absent-defaults"))
 	body := strings.Repeat("this sentence is here only to make the body long. ", 40) // ~2 KB
 	mustRun(t, dir, "add", "--title", "json check", "--description",
 		"WHEN asserting json output", "--tags", "json", "--body", body)
