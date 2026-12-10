@@ -95,3 +95,9 @@ func stripInboundPrincipal(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// HostOwnerPrincipal is the console's principal for the host's owner, the OS
+// user ("os:NAME"): the version line an owner-hosted app with no configured
+// owner is served from. Callers that shape such an app on the owner's behalf
+// (the site MCP) activate on this line so the console serves the result.
+func HostOwnerPrincipal() string { return osPrincipal(currentOSUser()) }

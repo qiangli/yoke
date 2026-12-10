@@ -67,3 +67,10 @@ func TestCloudStampedCallerReachesAppAsTheirFacet(t *testing.T) {
 		}
 	}
 }
+
+func TestHostOwnerPrincipalIsTheServedOwnerLine(t *testing.T) {
+	a := &shapedApp{}
+	if got, want := HostOwnerPrincipal(), a.ownerPrincipal(); got != want {
+		t.Fatalf("HostOwnerPrincipal = %q, want the line ownerPrincipal serves %q", got, want)
+	}
+}
