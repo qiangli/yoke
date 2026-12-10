@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -137,6 +138,8 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		return err
 	}
 	defer lock.Release()
+	frozen := filepath.Join(outbox, "pending")
+	localErr := fileLocalRecords(ctx, dir, outbox, frozen)
 
 	retryPath := filepath.Join(dir, "retry.json")
 	var retry retryState
@@ -148,11 +151,10 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		return err
 	}
 	if time.Now().Before(retry.After) {
-		return nil
+		return localErr
 	}
 
 	var client Client
-	frozen := filepath.Join(outbox, "pending")
 	sent := filepath.Join(dir, "sent")
 	for enabled(dir) {
 		if err := ctx.Err(); err != nil {
@@ -165,33 +167,16 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		if len(records) == 0 {
 			records, err = freezeBatch(dir, outbox, frozen)
 			if errors.Is(err, lockfile.ErrHeld) {
-				return nil
+				return localErr
 			}
 			if err != nil || len(records) == 0 {
-				return err
+				return errors.Join(localErr, err)
 			}
 		}
 		if !enabled(dir) {
-			return nil
+			return localErr
 		}
-		var localErr error
-		for _, record := range records {
-			if !enabled(dir) {
-				return localErr
-			}
-			marker := filepath.Join(frozen, record.Signature+".local")
-			if _, err := os.Stat(marker); err == nil {
-				continue
-			} else if !errors.Is(err, os.ErrNotExist) {
-				localErr = errors.Join(localErr, fmt.Errorf("inspect local feedback marker: %w; fix: run bashy feedback status", err))
-				continue
-			}
-			if err := fileLocal(ctx, record); err != nil {
-				localErr = errors.Join(localErr, fmt.Errorf("file feedback %s locally: %w; fix: run bashy feedback request --kind bug --source feedback --signature %s %q", record.Signature, err, record.Signature, record.Verb))
-			} else if err := writeRecord(frozen, marker, []byte("filed\n")); err != nil {
-				localErr = errors.Join(localErr, fmt.Errorf("mark feedback %s filed locally: %w; fix: run bashy feedback status", record.Signature, err))
-			}
-		}
+		localErr = errors.Join(localErr, fileLocalRecords(ctx, dir, outbox, frozen))
 		if client.Token == "" {
 			client = resolve()
 			if client.Token == "" || client.BaseURL == "" {
@@ -229,6 +214,64 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 		}
 	}
 	return nil
+}
+
+func fileLocalRecords(ctx context.Context, dir, outbox, frozen string) error {
+	var result error
+	for _, location := range []string{frozen, outbox} {
+		if !enabled(dir) {
+			return result
+		}
+		entries, err := os.ReadDir(location)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return errors.Join(result, fmt.Errorf("list local feedback records: %w; fix: run bashy feedback status", err))
+		}
+		for _, entry := range entries {
+			if !enabled(dir) {
+				return result
+			}
+			if sig, ok := strings.CutSuffix(entry.Name(), ".local"); ok && feedbackwire.ValidSignature(sig) {
+				if _, err := os.Stat(filepath.Join(location, sig+".json")); errors.Is(err, os.ErrNotExist) {
+					if removeErr := os.Remove(filepath.Join(location, entry.Name())); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+						result = errors.Join(result, fmt.Errorf("remove stale local feedback marker: %w; fix: run bashy feedback status", removeErr))
+					}
+				}
+				continue
+			}
+			sig, ok := recordFileSignature(entry.Name())
+			if !ok {
+				continue
+			}
+			record, err := readOutboxRecord(location, sig)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				result = errors.Join(result, fmt.Errorf("read local feedback record: %w; fix: run bashy feedback status", err))
+				continue
+			}
+			marker := filepath.Join(location, sig+".local")
+			marked, err := os.ReadFile(marker)
+			if err == nil {
+				count, parseErr := strconv.Atoi(strings.TrimSpace(string(marked)))
+				if (location == frozen && string(marked) == "filed\n") || (parseErr == nil && count >= record.Count) {
+					continue
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("inspect local feedback marker: %w; fix: run bashy feedback status", err))
+				continue
+			}
+			if err := fileLocal(ctx, record); err != nil {
+				result = errors.Join(result, fmt.Errorf("file feedback %s locally: %w; fix: run bashy feedback request --kind bug --source feedback --signature %s %q", sig, err, sig, record.Verb))
+			} else if err := writeRecord(location, marker, []byte(strconv.Itoa(record.Count)+"\n")); err != nil {
+				result = errors.Join(result, fmt.Errorf("mark feedback %s filed locally: %w; fix: run bashy feedback status", sig, err))
+			}
+		}
+	}
+	return result
 }
 
 func fileLocal(ctx context.Context, record Record) error {
@@ -306,6 +349,10 @@ func freezeBatch(dir, outbox, frozen string) ([]Record, error) {
 	for _, record := range batch {
 		name := record.Signature + ".json"
 		if err := os.Rename(filepath.Join(outbox, name), filepath.Join(frozen, name)); err != nil {
+			return nil, err
+		}
+		marker := record.Signature + ".local"
+		if err := os.Rename(filepath.Join(outbox, marker), filepath.Join(frozen, marker)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 	}
