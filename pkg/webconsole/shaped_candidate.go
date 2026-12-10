@@ -738,20 +738,15 @@ func (s *server) requestShapeCaller(a *shapedApp, r *http.Request, principal str
 	if r == nil || !coopauth.ArrivedViaCloud(r) {
 		return c
 	}
-	var secrets [][]byte
-	if s.guard != nil && len(s.guard.Secret) > 0 {
-		secrets = append(secrets, s.guard.Secret)
+	rel, ok := cloudRelationshipFrom(r)
+	if !ok {
+		rel, ok = s.verifyRelationship(r)
 	}
-	if t, ok := loadOutpostTrust(s.cloudApp()); ok && len(t.ssoSecret) > 0 {
-		secrets = append(secrets, t.ssoSecret)
-	}
-	for _, secret := range secrets {
-		if rel, ok := coopauth.VerifyRelationship(r, secret); ok {
-			c.Tier = rel.Kind
-			c.Circle = rel.Circle
-			c.Groups = rel.Groups
-			return c
-		}
+	if ok {
+		c.Tier = rel.Kind
+		c.Circle = rel.Circle
+		c.Groups = rel.Groups
+		return c
 	}
 	if c.Tier == "" && !strings.EqualFold(strings.TrimSpace(principal), strings.TrimSpace(a.candidateService().Owner())) {
 		c.Tier = "signed-in"
@@ -1213,4 +1208,38 @@ func (s *server) shapedRoutes(mux *http.ServeMux) {
 	s.historyRoutes(mux)
 	s.draftRoutes(mux)
 	s.registerShapeHandoff(mux)
+}
+
+// verifyRelationship checks outpost's relationship stamp with the console's
+// secrets (the guard's, then the console mount's service SSO secret).
+func (s *server) verifyRelationship(r *http.Request) (coopauth.Relationship, bool) {
+	var secrets [][]byte
+	if s.guard != nil && len(s.guard.Secret) > 0 {
+		secrets = append(secrets, s.guard.Secret)
+	}
+	if t, ok := loadOutpostTrust(s.cloudApp()); ok && len(t.ssoSecret) > 0 {
+		secrets = append(secrets, t.ssoSecret)
+	}
+	for _, secret := range secrets {
+		if rel, ok := coopauth.VerifyRelationship(r, secret); ok {
+			return rel, true
+		}
+	}
+	return coopauth.Relationship{}, false
+}
+
+type cloudRelationshipKey struct{}
+
+// withCloudRelationship keeps the gate's verdict on the relationship stamp
+// for handlers behind a panel mount, which see a rewritten prefix.
+func withCloudRelationship(r *http.Request, rel coopauth.Relationship, ok bool) *http.Request {
+	if !ok {
+		return r
+	}
+	return r.WithContext(context.WithValue(r.Context(), cloudRelationshipKey{}, rel))
+}
+
+func cloudRelationshipFrom(r *http.Request) (coopauth.Relationship, bool) {
+	rel, ok := r.Context().Value(cloudRelationshipKey{}).(coopauth.Relationship)
+	return rel, ok
 }

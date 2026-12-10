@@ -111,6 +111,13 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			r = markHostBridge(r, bridgeCloudOwner)
 		}
 		r = withPrincipal(r, cloudPrincipal(r))
+		// Verify the relationship stamp here, before a panel mount rewrites
+		// X-Forwarded-Prefix: the stamp is signed over the prefix outpost
+		// forwarded, so a check inside a mounted app always failed and an
+		// owner or member reached their app as a plain account.
+		if rel, ok := s.verifyRelationship(r); ok {
+			r = withCloudRelationship(r, rel, ok)
+		}
 		r = s.withProfilePrincipal(r)
 		next.ServeHTTP(w, r)
 	}))
