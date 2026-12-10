@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,21 +13,71 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// NewMemberClient resolves the account-level master and owner credential used
-// for membership checks. A paired host token is identity-only, so the saved
-// owner credential wins when no token was selected explicitly.
+// NewMemberClient resolves the account-level master and owner credential for
+// operations that require account scopes.
 func NewMemberClient(master, token string) (*boundary.Client, error) {
+	c, err := newMemberClient(master, token, false)
+	if err != nil {
+		return nil, err
+	}
+	return c.Client, nil
+}
+
+type memberClient struct {
+	*boundary.Client
+	credential string
+}
+
+func newMemberClient(master, token string, hostRead bool) (*memberClient, error) {
 	selected := token != "" || os.Getenv("BASHY_FLEET_TOKEN") != "" || os.Getenv("BASHY_API_KEY") != ""
 	master, token = ResolveMaster(master, token)
+	credential := "selected token"
 	if !selected {
-		if ownerToken := masterToken(master); ownerToken != "" {
-			token = ownerToken
+		credential = "host token"
+		owner := masterToken(master)
+		if owner != "" && (!hostRead || token == "" || token == owner) {
+			token = owner
+			credential = "master-token"
 		}
 	}
 	if token == "" {
-		return nil, fmt.Errorf("member: no Cloudbox owner token")
+		return nil, fmt.Errorf("cloudbox: no credential resolved; retry with --token TOKEN")
 	}
-	return &boundary.Client{BaseURL: master, Token: token, HTTP: httpClient()}, nil
+	return &memberClient{
+		Client:     &boundary.Client{BaseURL: master, Token: token, HTTP: httpClient()},
+		credential: credential,
+	}, nil
+}
+
+func (c *memberClient) scopeError(err error) error {
+	var apiErr *boundary.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "insufficient_scope" {
+		return err
+	}
+	credential := c.credential
+	if apiErr.GrantedScopes != nil {
+		credential += fmt.Sprintf(" (granted scopes: %q)", apiErr.GrantedScopes)
+	}
+	fix := "retry with --token TOKEN carrying the required scope"
+	if c.credential == "master-token" {
+		fix += fmt.Sprintf(", or replace or remove %q and retry", MasterTokenPath())
+	}
+	refusal := *apiErr
+	refusal.Message = fmt.Sprintf("%s lacks the required scope; %s", credential, fix)
+	if apiErr.Message != "" {
+		refusal.Message = apiErr.Message + ". " + refusal.Message
+	}
+	return &refusal
+}
+
+func (c *memberClient) Do(ctx context.Context, method, path string, body any) (json.RawMessage, error) {
+	raw, err := c.Client.Do(ctx, method, path, body)
+	return raw, c.scopeError(err)
+}
+
+func (c *memberClient) List(ctx context.Context) ([]boundary.Member, bool, error) {
+	rows, stale, err := c.Client.List(ctx)
+	return rows, stale, c.scopeError(err)
 }
 
 // NewMemberCmd constructs the account member verb for a host front door.
@@ -42,12 +93,12 @@ func NewMemberCmd() *cobra.Command {
 	root.PersistentFlags().BoolVar(&noInput, "no-input", false, "never prompt")
 	_ = noInput
 	acct.bindPersistent(root)
-	client := func(ctx context.Context) (*boundary.Client, error) {
+	client := func(ctx context.Context, hostRead bool) (*memberClient, error) {
 		u, t, err := cloudOverrides(ctx, &acct, master, token)
 		if err != nil {
 			return nil, err
 		}
-		return NewMemberClient(u, t)
+		return newMemberClient(u, t, hostRead)
 	}
 	output := func(cmd *cobra.Command, value any, plain string) error {
 		if asJSON {
@@ -56,7 +107,7 @@ func NewMemberCmd() *cobra.Command {
 		_, err := fmt.Fprintln(cmd.OutOrStdout(), plain)
 		return err
 	}
-	write := func(cmd *cobra.Command, c *boundary.Client, method, path string, body any) error {
+	write := func(cmd *cobra.Command, c *memberClient, method, path string, body any) error {
 		if dryRun {
 			return output(cmd, map[string]any{"dry_run": true, "method": method, "path": path, "body": body}, method+" "+path)
 		}
@@ -110,9 +161,13 @@ func NewMemberCmd() *cobra.Command {
 		}
 		return output(cmd, nil, plain)
 	}
-	resolve := func(ctx context.Context, c *boundary.Client, key string) (string, error) {
+	resolve := func(ctx context.Context, key string) (string, error) {
 		if strings.HasPrefix(key, "mem_") {
 			return key, nil
+		}
+		c, err := client(ctx, true)
+		if err != nil {
+			return "", err
 		}
 		rows, stale, err := c.List(ctx)
 		if err != nil {
@@ -130,7 +185,7 @@ func NewMemberCmd() *cobra.Command {
 	}
 	var lsCircle string
 	ls := &cobra.Command{Use: "ls", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), true)
 		if err != nil {
 			return err
 		}
@@ -163,7 +218,7 @@ func NewMemberCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
@@ -177,7 +232,7 @@ func NewMemberCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
@@ -191,7 +246,7 @@ func NewMemberCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
@@ -215,11 +270,11 @@ func NewMemberCmd() *cobra.Command {
 			}
 			body["name"] = setName
 		}
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
-		id, err := resolve(cmd.Context(), c, args[0])
+		id, err := resolve(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
@@ -229,18 +284,18 @@ func NewMemberCmd() *cobra.Command {
 	set.Flags().StringVar(&setName, "name", "", "display name for the member")
 	root.AddCommand(set)
 	root.AddCommand(&cobra.Command{Use: "rm EMAIL", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
-		id, err := resolve(cmd.Context(), c, args[0])
+		id, err := resolve(cmd.Context(), args[0])
 		if err != nil {
 			return err
 		}
 		return write(cmd, c, http.MethodDelete, boundary.MemberPath(id), nil)
 	}})
 	root.AddCommand(&cobra.Command{Use: "of", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), true)
 		if err != nil {
 			return err
 		}
@@ -264,7 +319,7 @@ func NewMemberCmd() *cobra.Command {
 		return nil
 	}})
 	root.AddCommand(&cobra.Command{Use: "invitations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), false)
 		if err != nil {
 			return err
 		}
@@ -288,7 +343,7 @@ func NewMemberCmd() *cobra.Command {
 		return nil
 	}})
 	root.AddCommand(&cobra.Command{Use: "check EMAIL", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := client(cmd.Context())
+		c, err := client(cmd.Context(), true)
 		if err != nil {
 			return err
 		}

@@ -29,12 +29,12 @@ func NewDesktopCmd() *cobra.Command {
 	root.PersistentFlags().Bool("json", true, "machine-readable output")
 	root.PersistentFlags().Int64Var(&expected, "revision", -1, "expected revision; default reads the current revision once")
 	acct.bindPersistent(root)
-	client := func(cmd *cobra.Command) (*boundary.Client, error) {
+	client := func(cmd *cobra.Command, hostRead bool) (*memberClient, error) {
 		u, t, e := cloudOverrides(cmd.Context(), &acct, master, token)
 		if e != nil {
 			return nil, e
 		}
-		return NewMemberClient(u, t)
+		return newMemberClient(u, t, hostRead)
 	}
 	reads := []struct{ op, short string }{
 		{"schema", "List the declared properties, their types and allowed values"},
@@ -47,7 +47,7 @@ func NewDesktopCmd() *cobra.Command {
 	for _, r := range reads {
 		op := r.op
 		root.AddCommand(&cobra.Command{Use: op, Short: r.short, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			c, e := client(cmd)
+			c, e := client(cmd, false)
 			if e != nil {
 				return e
 			}
@@ -60,7 +60,7 @@ func NewDesktopCmd() *cobra.Command {
 		}})
 	}
 	root.AddCommand(&cobra.Command{Use: "result ID", Short: "Read a prior page command outcome without replaying it", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := client(cmd)
+		c, err := client(cmd, false)
 		if err != nil {
 			return err
 		}
@@ -72,7 +72,7 @@ func NewDesktopCmd() *cobra.Command {
 		return err
 	}})
 	write := func(cmd *cobra.Command, op string, body map[string]any, toggle bool) error {
-		c, e := client(cmd)
+		c, e := client(cmd, false)
 		if e != nil {
 			return e
 		}
@@ -122,7 +122,7 @@ func NewDesktopCmd() *cobra.Command {
 	}})
 	var reason string
 	request := &cobra.Command{Use: "request WORDS...", Short: "Suggest a refused wish to the owner (people in the owner's circles; words only, nothing applied)", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, a []string) error {
-		c, err := client(cmd)
+		c, err := client(cmd, false)
 		if err != nil {
 			return err
 		}
@@ -147,7 +147,7 @@ func NewDesktopCmd() *cobra.Command {
 		return write(cmd, "set", map[string]any{"patch": map[string]any{"shapeOnly": mode == "on"}}, mode == "toggle")
 	}})
 	root.AddCommand(&cobra.Command{Use: "invoke PAGE ACTION [JSON]", Short: "Invoke a mounted page handler and wait for completion", Args: cobra.RangeArgs(2, 3), RunE: func(cmd *cobra.Command, args []string) error {
-		c, err := client(cmd)
+		c, err := client(cmd, false)
 		if err != nil {
 			return err
 		}
@@ -209,12 +209,12 @@ func NewDesktopCmd() *cobra.Command {
 func NewJourneyCmd() *cobra.Command {
 	var master, token string
 	var acct accountFlag
-	client := func(cmd *cobra.Command) (*boundary.Client, error) {
+	client := func(cmd *cobra.Command, hostRead bool) (*memberClient, error) {
 		u, t, e := cloudOverrides(cmd.Context(), &acct, master, token)
 		if e != nil {
 			return nil, e
 		}
-		return NewMemberClient(u, t)
+		return newMemberClient(u, t, hostRead)
 	}
 	root := newJourneyCmd("journey", client)
 	root.PersistentFlags().StringVar(&master, "master", "", "Cloudbox URL")
@@ -227,10 +227,10 @@ func NewJourneyCmd() *cobra.Command {
 // newJourneyCmd reads the person's journey (law 2: an invitation is offered
 // only after the rung before it was used) and records what they did with
 // one. status and next only read; shown, take and dismiss record one event.
-func newJourneyCmd(use string, client func(*cobra.Command) (*boundary.Client, error)) *cobra.Command {
+func newJourneyCmd(use string, client func(*cobra.Command, bool) (*memberClient, error)) *cobra.Command {
 	root := &cobra.Command{Use: use, Short: "Read your journey: what you have used and the one invitation earned next", SilenceUsage: true, SilenceErrors: true}
 	read := func(cmd *cobra.Command) ([]byte, error) {
-		c, err := client(cmd)
+		c, err := client(cmd, true)
 		if err != nil {
 			return nil, err
 		}
@@ -272,7 +272,7 @@ func newJourneyCmd(use string, client func(*cobra.Command) (*boundary.Client, er
 	} {
 		event := map[string]string{"shown": "shown", "take": "taken", "dismiss": "dismissed"}[e.event]
 		root.AddCommand(&cobra.Command{Use: e.event + " ID", Short: e.short, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, a []string) error {
-			c, err := client(cmd)
+			c, err := client(cmd, false)
 			if err != nil {
 				return err
 			}

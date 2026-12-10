@@ -82,6 +82,7 @@ func (c *Client) ttl() time.Duration {
 type APIError struct {
 	Status        int
 	Code, Message string
+	GrantedScopes []string
 }
 
 func (e *APIError) Error() string {
@@ -120,9 +121,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) (json.Ra
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		var e struct{ Code, Error string }
+		var e struct {
+			Code, Error   string
+			GrantedScopes []string `json:"granted_scopes"`
+		}
 		_ = json.Unmarshal(raw, &e)
-		return nil, &APIError{resp.StatusCode, e.Code, e.Error}
+		return nil, &APIError{Status: resp.StatusCode, Code: e.Code, Message: e.Error, GrantedScopes: e.GrantedScopes}
 	}
 	return raw, nil
 }
