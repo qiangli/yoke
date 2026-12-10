@@ -27,6 +27,9 @@ type Page struct {
 	ID  string `yaml:"id,omitempty"`
 	Seq int    `yaml:"seq,omitempty"`
 
+	// RuleKey identifies the exact question and options answered by a rule page.
+	RuleKey string `yaml:"rule_key,omitempty" json:"rule_key,omitempty"`
+
 	Form        string   `yaml:"form,omitempty"` // note|page (the SHAPE; a legacy record with none reads as page)
 	Type        string   `yaml:"type"`           // lesson|gotcha|runbook|decision|fact (OKF: the one required field)
 	Title       string   `yaml:"title"`

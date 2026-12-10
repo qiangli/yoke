@@ -99,8 +99,13 @@ func kbRings(dir string) []kbRing {
 	if dir != "" {
 		return []kbRing{{name: "dir", store: openDirStore(dir)}}
 	}
+	cwd, _ := os.Getwd()
+	return kbRingsAt(cwd)
+}
+
+func kbRingsAt(cwd string) []kbRing {
 	var rings []kbRing
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd != "" {
 		if root := repoRootOf(cwd); root != "" {
 			rings = append(rings, kbRing{name: "repo", store: OpenRepo(filepath.Join(root, RepoSub))})
 		}

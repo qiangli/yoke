@@ -255,6 +255,12 @@ func newApproveShowCmd() *cobra.Command {
 				fmt.Fprintf(w, "kind:      %s\n", n.Kind)
 				fmt.Fprintf(w, "title:     %s\n", n.Title)
 				fmt.Fprintf(w, "need:      %s (route %s)\n", v.NeedState, n.Route)
+				if n.Default != "" {
+					fmt.Fprintf(w, "default:   %s\n", n.Default)
+				}
+				if n.Precedent != "" {
+					fmt.Fprintf(w, "precedent: %s (recommends %s)\n", n.Precedent, n.Recommend)
+				}
 				for _, o := range v.Options {
 					mark := ""
 					if o.ID == n.Recommend {
@@ -292,6 +298,9 @@ func newApproveShowCmd() *cobra.Command {
 			}
 			if d := v.Decision; d != nil {
 				fmt.Fprintf(w, "decision:  %s by %s via %s%s%s\n", d.Verdict, d.By, d.Via, alwaysSuffix(d), needSuffix(d))
+				if d.Precedent != "" || d.Via == viaQuestionRefused {
+					fmt.Fprintf(w, "reason:    %s\n", d.Reason)
+				}
 				if v.Resume != "" {
 					fmt.Fprintf(w, "resume:    %s\n", v.Resume)
 				}
@@ -452,7 +461,8 @@ func newApproveRequestCmd() *cobra.Command {
 	var effects []string
 	var ttl time.Duration
 	var asJSON bool
-	var kind, title, recommend, deadline, urgency, key, from, at string
+	var kind, title, recommend, defaultOption, deadline, urgency, key, from, at string
+	var checkQuestion bool
 	var options, refs, risk []string
 	var labels, fields []string
 	var app string
@@ -476,7 +486,7 @@ func newApproveRequestCmd() *cobra.Command {
 			if kind != "" {
 				spec := NeedSpec{Kind: kind, Title: title, Recommend: recommend, Refs: refs,
 					Urgency: urgency, Risk: risk, Key: key, Sprint: sprint, FromRole: from, At: at,
-					Labels: labels, App: app}
+					Labels: labels, App: app, CheckQuestion: checkQuestion, Default: defaultOption}
 				for _, fs := range fields {
 					fv, err := ParseFieldValue(fs)
 					if err != nil {
@@ -508,7 +518,7 @@ func newApproveRequestCmd() *cobra.Command {
 					return json.NewEncoder(w).Encode(v)
 				}
 				fmt.Fprintln(w, r.ID)
-				if v.Holder != "" {
+				if v.Holder != "" && v.Decision == nil {
 					fmt.Fprintf(c.ErrOrStderr(), "%s (%s) has the request. ", v.Holder, v.HeldAt)
 					if !v.Need.NextClimb.IsZero() {
 						fmt.Fprintf(c.ErrOrStderr(), "Next climb at %s. ", v.Need.NextClimb.Format(time.RFC3339))
@@ -545,6 +555,8 @@ func newApproveRequestCmd() *cobra.Command {
 	cmd.Flags().StringVar(&kind, "kind", "", "raise a typed needs request: decision|approval|action|info|triage")
 	cmd.Flags().StringVar(&title, "title", "", "the question, as the human will read it (with --kind)")
 	cmd.Flags().StringArrayVar(&options, "option", nil, "an option ID[:LABEL] (repeatable, with --kind)")
+	cmd.Flags().BoolVar(&checkQuestion, "check-question", false, "require options, recommendation and default before asking the owner")
+	cmd.Flags().StringVar(&defaultOption, "default", "", "offered option proposed if the owner has no preference")
 	cmd.Flags().StringVar(&recommend, "recommend", "", "the recommended option ID (with --kind)")
 	cmd.Flags().StringArrayVar(&refs, "ref", nil, "a reference: sprint:N, story:ID, commit:SHA, a path or URL (repeatable)")
 	cmd.Flags().StringVar(&deadline, "deadline", "", "answer by: RFC 3339 time or a duration from now, e.g. 4h (with --kind)")

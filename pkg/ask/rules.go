@@ -310,11 +310,5 @@ func escalateToOwner(r Request) error {
 		n.OwnerNoticePending = true
 	}
 	n.Route, n.Delegate = RouteHuman, ""
-	if err := replaceRequest(r); err != nil {
-		return err
-	}
-	if err := notifyChainHolder(r); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
-	return nil
+	return deliverClimbedRequest(r)
 }

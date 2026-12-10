@@ -90,6 +90,8 @@ type ApprovalOption struct {
 // Decision is the single answer to an approval. It is written once; the first
 // writer wins and a second Decide fails.
 type Decision struct {
+	// Precedent cites the journal row or KB page used to settle this request.
+	Precedent string `json:"precedent,omitempty"`
 	// RecordID links a redeemed decision to its retained row.
 	RecordID string `json:"record_id,omitempty"`
 	// ApprovalID is supplied on redemption, including for decisions predating the journal.
@@ -213,17 +215,34 @@ func raiseApproval(spec ApprovalSpec, now time.Time) (Request, error) {
 	// Reap on the way in, as ask does, so the store stays self-cleaning.
 	_, _ = List()
 	n := spec.need
+	var precedent Decision
 	if n != nil && n.OwnerNoticePending {
 		lock, err := lockApprovalRoutes()
 		if err != nil {
 			return Request{}, err
 		}
 		defer lock.Release()
+		// A concurrent raise or answer may have landed while acquiring the lock.
+		if existing, ok := findPending(spec.Source, token, spec.Session, spec.Argv); ok {
+			return existing, nil
+		}
+		precedent, err = prepareOwner(r)
+		if err != nil {
+			return Request{}, err
+		}
+		if precedent.Precedent == "" {
+			if err := checkQuestion(r); err != nil {
+				return Request{}, err
+			}
+		}
 	}
 	if err := save(r); err != nil {
 		return Request{}, err
 	}
 	room.Record(room.EventApproval, r.Requester.Principal, approvalTarget(r), "pending", r.Approval.summary())
+	if precedent.Precedent != "" {
+		return settleApproval(r, precedent, DecideOpts{}, nil)
+	}
 	if n != nil && n.RequestRoute != nil {
 		if err := notifyChainHolder(r); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -431,6 +450,17 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		}
 		d.Via = firstNonEmpty(opt.Via, d.Via, ViaHuman)
 	}
+	return settleApproval(r, d, opt, func() {
+		if unlock != nil {
+			_ = unlock()
+			unlock = nil
+		}
+	})
+}
+
+// settleApproval publishes an authorized verdict. Route callers already hold
+// the route lock, and precedence decisions enter only through that path.
+func settleApproval(r Request, d Decision, opt DecideOpts, release func()) (Request, error) {
 	if d.By == "" {
 		d.By = principalName()
 	}
@@ -445,16 +475,18 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		}
 		return Request{}, err
 	}
-	if unlock != nil {
-		_ = unlock()
-		unlock = nil
+	// Keep the handoff lock until the answer is available for the next
+	// lookup, so a concurrent raise sees the settled journal row.
+	archiveErr := publishApprovalRow(requestDir(r.ID), row, false)
+	if release != nil {
+		release()
 	}
 	room.Record(room.EventApproval, d.By, approvalTarget(r), d.Verdict,
 		fmt.Sprintf("%s via %s (token %s)", d.Verdict, d.Via, r.Approval.Token))
 	if r.IsNeed() {
 		wakeRequester(r, d)
 	}
-	return r, publishApprovalRow(requestDir(r.ID), row, false)
+	return r, archiveErr
 }
 
 func writeDecision(dir string, d storedDecision) error {

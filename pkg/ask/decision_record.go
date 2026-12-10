@@ -20,7 +20,7 @@ func approvalDecisionID(r Request, d Decision) string {
 	return r.ID + "/" + d.At.UTC().Format(time.RFC3339Nano)
 }
 
-func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decision.Record {
+func approvalQuestion(r Request) (string, []decision.Option) {
 	a := r.Approval
 	argv, _ := audit.Redact(a.Argv)
 	var options []decision.Option
@@ -34,6 +34,13 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 	if question == "" {
 		question = "Allow " + strings.Join(argv, " ") + "?"
 	}
+	return question, options
+}
+
+func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decision.Record {
+	a := r.Approval
+	argv, _ := audit.Redact(a.Argv)
+	question, options := approvalQuestion(r)
 	person := d.OnBehalfOf == "" && (opt.Caller.Human != "" || d.Via == ViaBoard || d.Via == ViaRemote || ((d.Via == ViaHuman || d.Via == ViaChat) && callerAgent() == ""))
 	who := decision.Decider{ID: d.By, Version: d.DeciderVersion, OnBehalfOf: d.OnBehalfOf, Kind: "agent"}
 	switch {
@@ -41,6 +48,8 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 		who.Kind = "person"
 	case d.Via == ViaReview:
 		who.Kind = "model"
+	case d.Via == ViaPrecedent:
+		who.Kind = "rule"
 	case d.Via == ViaTimeout:
 		who.Kind = "rule"
 		who.Version = "ask-timeout-v1"
@@ -69,7 +78,7 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 		Subject:   decision.Subject{Argv: argv, Effects: a.Effects, Token: a.Token, Cwd: r.Requester.Cwd},
 		Scope:     decision.Scope{Session: a.Session, Sprint: a.Sprint},
 		Replay:    map[string]any{"verdict": d.Verdict, "source": a.Source, "mode": a.Mode, "always": d.Always, "need": a.Need},
-		Ref:       prior,
+		Ref:       firstNonEmpty(prior, d.Precedent),
 		Reverses:  prior != "",
 	}
 }
