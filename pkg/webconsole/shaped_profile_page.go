@@ -60,7 +60,11 @@ func (s *server) shapedAppHandler(p Panel) http.Handler {
 	if a.candidateService().ProfilePage() != nil {
 		return s.profileAppHandler(a)
 	}
-	return a.handler()
+	h := a.handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		principal, _ := PrincipalFromRequest(r)
+		h.ServeHTTP(w, withFacet(r, s.requestFacet(a, r, principal)))
+	})
 }
 
 func (s *server) profileAppHandler(a *shapedApp) http.Handler {

@@ -227,7 +227,8 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 		}
 	}
 	tree, _ := c.Tree()
-	shapedServerProxy(p, func(page string) genieTag {
+	facet := a.facetFor(r, principal)
+	shapedServerProxyFor(p, facet, func(page string) genieTag {
 		return genieTagFor(r, a.name, a.mount, tree, page, "")
 	}, a.serverCapture(principal, c.Hash.String(), p)).ServeHTTP(w, r)
 }
@@ -596,11 +597,17 @@ type serverErrorCapture struct {
 // encoding so an HTML page can be rewritten — it is a loopback hop, and
 // compression there buys nothing.
 func shapedServerProxy(p *serverProc, genie func(page string) genieTag, capture *serverErrorCapture) http.Handler {
+	return shapedServerProxyFor(p, appFacet{Kind: FacetAnonymous}, genie, capture)
+}
+
+// shapedServerProxyFor proxies to the app's server with the caller's facet
+// headers set by the console (any inbound copies are dropped).
+func shapedServerProxyFor(p *serverProc, facet appFacet, genie func(page string) genieTag, capture *serverErrorCapture) http.Handler {
 	rp := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: p.addr})
 	inner := rp.Director
 	rp.Director = func(req *http.Request) {
 		inner(req)
-		req.Header.Del(PrincipalHeader)
+		setFacetHeaders(req.Header, facet)
 		dropCookie(req, sessionCookie)
 		if genie != nil {
 			req.Header.Del("Accept-Encoding")

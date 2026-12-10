@@ -303,7 +303,16 @@ type Server struct {
 	// optional; when present it must be well formed, and the run path
 	// refuses a core that does not match it.
 	Digest string `json:"digest,omitempty"`
+	// Data says whose data directory the server gets. Empty (the default)
+	// gives each principal its own; DataApp gives the app one directory,
+	// the owner's, served by one process for every caller, so what a
+	// visitor sends reaches the owner. Each request then carries the
+	// caller's facet (X-Bashy-Facet and companions) for the app to check.
+	Data string `json:"data,omitempty"`
 }
+
+// DataApp is Server.Data for one app-wide data directory.
+const DataApp = "app"
 
 // Parse decodes and validates a manifest. Unknown fields are an error so a
 // misspelled key fails loudly instead of being served as a manifest-less app.
@@ -376,6 +385,9 @@ func Parse(b []byte) (Manifest, error) {
 	}
 	if !listens {
 		return Manifest{}, fmt.Errorf("%s: server.args must pass $ADDR or $PORT so the server listens where the console proxies", File)
+	}
+	if m.Server.Data != "" && m.Server.Data != DataApp {
+		return Manifest{}, fmt.Errorf("%s: server.data must be %q (one data directory for the app) or omitted (one per person)", File, DataApp)
 	}
 	if m.Server.Digest != "" && !validDigest(m.Server.Digest) {
 		return Manifest{}, fmt.Errorf("%s: server.digest must be sha256: followed by 64 lowercase hex digits", File)

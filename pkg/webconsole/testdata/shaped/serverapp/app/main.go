@@ -1,7 +1,7 @@
 // Command serverapp is the fixture for a shaped app that declares a server
 // (shaped.json): it reports its revision, the path it was asked for and
-// whether the console's session cookie reached it, and keeps one note in
-// its data directory.
+// whether the console's session cookie reached it, the caller's facet
+// headers, and keeps one note in its data directory.
 package main
 
 import (
@@ -36,8 +36,9 @@ func main() {
 		_, cerr := r.Cookie("bashy_console")
 		saved, _ := os.ReadFile(note)
 		w.Header().Set("Cache-Control", "max-age=3600")
-		fmt.Fprintf(w, "version=%s path=%s query=%s console-cookie=%t note=%s\n",
-			version, r.URL.Path, r.URL.RawQuery, cerr == nil, saved)
+		fmt.Fprintf(w, "version=%s path=%s query=%s console-cookie=%t note=%s facet=%s principal=%s groups=%s\n",
+			version, r.URL.Path, r.URL.RawQuery, cerr == nil, saved,
+			r.Header.Get("X-Bashy-Facet"), r.Header.Get("X-Bashy-Principal"), r.Header.Get("X-Bashy-Groups"))
 	})
 	log.Fatal(http.ListenAndServe(*addr, nil))
 }

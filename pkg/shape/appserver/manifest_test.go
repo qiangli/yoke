@@ -221,3 +221,16 @@ func TestParseServerDigest(t *testing.T) {
 		}
 	}
 }
+
+func TestParseServerData(t *testing.T) {
+	m, err := Parse([]byte(`{"server":{"main":"cmd/server","args":["-addr","$ADDR","-data","$DATA"],"data":"app"}}`))
+	if err != nil || m.Server.Data != DataApp {
+		t.Fatalf("app data: %+v %v", m.Server, err)
+	}
+	if m, err := Parse([]byte(`{"server":{"args":["$ADDR"]}}`)); err != nil || m.Server.Data != "" {
+		t.Fatalf("default data: %+v %v", m.Server, err)
+	}
+	if _, err := Parse([]byte(`{"server":{"args":["$ADDR"],"data":"shared"}}`)); err == nil || !strings.Contains(err.Error(), `"app"`) {
+		t.Fatalf("unknown data value accepted: %v", err)
+	}
+}

@@ -269,6 +269,15 @@ func (a *shapedApp) handler() http.Handler {
 			return
 		}
 		principal, _ := PrincipalFromRequest(r)
+		if c, dir, ok, err := a.appData(repo); err != nil {
+			http.Error(w, "shaped app "+a.name+": "+err.Error(), http.StatusServiceUnavailable)
+			return
+		} else if ok {
+			// One app-wide data directory: one process for every caller,
+			// told who each caller is by the facet headers.
+			a.serveTree(w, withFacet(r, a.facetFor(r, principal)), c, mountRel(r), "", dir)
+			return
+		}
 		c, err := a.active(repo, principal)
 		if err != nil {
 			http.Error(w, "shaped app has no base revision", http.StatusServiceUnavailable)
@@ -299,6 +308,34 @@ func (a *shapedApp) handler() http.Handler {
 		}
 		a.serveTree(w, r, c, mountRel(r), principal, dataDir)
 	})
+}
+
+// appData reports an app whose server declares "data": "app": it is served
+// from the owner's active revision with the owner's data directory, whoever
+// calls. ok is false for every other app.
+func (a *shapedApp) appData(r *gogit.Repository) (*object.Commit, string, bool, error) {
+	owner := a.ownerPrincipal()
+	c, err := a.active(r, owner)
+	if err != nil {
+		return nil, "", false, nil
+	}
+	tree, err := c.Tree()
+	if err != nil {
+		return nil, "", false, nil
+	}
+	srv, ok, err := serverManifest(tree)
+	if err != nil || !ok || srv.Data != appserver.DataApp {
+		return nil, "", false, nil
+	}
+	if owner == "" {
+		return nil, "", false, fmt.Errorf("server.data is %q but the console has no owner principal to keep the data", appserver.DataApp)
+	}
+	st, err := a.store(owner)
+	if err != nil {
+		return nil, "", false, err
+	}
+	dir, err := st.DataDir()
+	return c, dir, err == nil, err
 }
 
 // dataDir is the principal's BASHY_APP_DATA. Without a principal the unit gets
