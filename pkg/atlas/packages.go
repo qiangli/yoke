@@ -364,6 +364,7 @@ var packages = map[string]Package{
 	"usageledger": libPkg("share", "wire types, client and hourly aggregation for offered-tool usage reports (Sprint 740)"),
 	"flagwish":    supPkg("unknown-flag wish recording for yoke tools and bashy verbs"),
 	"testenv":     supPkg("process-wide TestMain setup for tests"),
+	"testguard":   supPkg("test-only guard that every TestMain cleans up the temp homes it creates; it has no runtime command surface"),
 	"agentpty":    supPkg("runs an agent CLI attached to a pty"),
 	"assetring":   supPkg("compatibility import path for the core/assetring catalog shared by the declarative externals"),
 	"autofix":     supPkg("adapts a plausible-but-wrong command into one that runs here"),
