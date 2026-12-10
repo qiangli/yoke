@@ -234,8 +234,11 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 	shapedServerProxyFor(p, facet, func(page string) genieTag {
 		return genieTagFor(r, a.name, a.mount, tree, page, "")
 	}, a.serverCapture(principal, c.Hash.String(), p)).ServeHTTP(w, r)
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && facet.Kind != FacetOwner {
-		// A write the owner did not make may need the owner's decision.
+	write := r.Method != http.MethodGet && r.Method != http.MethodHead && facet.Kind != FacetOwner
+	if write || a.servers.decisions.due(a.name, time.Now()) {
+		// A write the owner did not make may need the owner's decision; any
+		// other request re-syncs at most once a minute, which re-attaches a
+		// waiter to a decision raised before the console restarted.
 		p.touch(1)
 		go func() {
 			defer p.touch(-1)

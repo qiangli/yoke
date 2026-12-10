@@ -153,3 +153,12 @@ func TestAppDecisionNoContract(t *testing.T) {
 		t.Fatalf("raised %d requests for an app without decisions", len(reqs))
 	}
 }
+
+// Reads re-sync an app's decisions at most once a minute.
+func TestAppDecisionResyncThrottle(t *testing.T) {
+	var b decisionBridge
+	now := time.Now()
+	if !b.due("professional", now) || b.due("professional", now.Add(30*time.Second)) || !b.due("professional", now.Add(61*time.Second)) || !b.due("club", now) {
+		t.Fatal("resync throttle is wrong")
+	}
+}

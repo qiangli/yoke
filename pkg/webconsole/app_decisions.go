@@ -58,7 +58,8 @@ type appDecisions struct {
 type decisionBridge struct {
 	mu      sync.Mutex
 	waiting map[string]bool
-	answers map[string]string // key -> option not yet posted
+	answers map[string]string    // key -> option not yet posted
+	synced  map[string]time.Time // app -> last sync
 }
 
 func decisionKey(app, id string) string { return "app:" + app + "/" + id }
@@ -173,6 +174,24 @@ func decisionCall(p *serverProc, facet appFacet, method, path string, body []byt
 type decisionHTTPError struct{ code int }
 
 func (e *decisionHTTPError) Error() string { return "HTTP " + http.StatusText(e.code) }
+
+// resyncEvery bounds the decision syncs a busy app's reads cause.
+const resyncEvery = time.Minute
+
+// due reports whether app has not synced its decisions within resyncEvery,
+// and marks it synced now when so.
+func (b *decisionBridge) due(app string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.synced == nil {
+		b.synced = map[string]time.Time{}
+	}
+	if last, ok := b.synced[app]; ok && now.Sub(last) < resyncEvery {
+		return false
+	}
+	b.synced[app] = now
+	return true
+}
 
 func (b *decisionBridge) claim(key string) bool {
 	b.mu.Lock()
