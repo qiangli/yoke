@@ -15,19 +15,15 @@
 #
 # (The js/wasip1 chmod/chgrp/chown and mv canaries are coreutils'.)
 #
-# The aix build is a DELIBERATE canary, not a shipping target. A build tag that
-# says `!windows` is a claim that every other OS is a unix with flock — and aix
-# and solaris lock through fcntl, so such a tag does not merely mislabel them,
-# it fails to COMPILE. Locking code is where this keeps happening (pkg/steward,
-# pkg/policy/coord), and the fail-closed implementations those packages ship
-# for unsupported platforms are only reachable if the package builds there at
-# all. `go build` rather than `go vet`, since aix has no test-runner story and
-# the point is the tag selection.
+# Targets are the supported platforms only: windows, linux, darwin. The former
+# aix fail-closed-lock canary was dropped (owner, 2026-12-10, Sprint 832): bashy
+# supports only Windows, macOS and Linux, and aix is not needed for POSIX
+# certification (Linux x86_64).
 #
 # Scope EXCLUDES the vendored external/ forks (ollama, podman): they pull cgo +
 # platform backends and are upstream's to test. That is the CI scope.
 #
-# Usage: scripts/crossvet.sh            # windows linux darwin + wasm/aix canaries
+# Usage: scripts/crossvet.sh            # windows linux darwin
 #        scripts/crossvet.sh windows    # a subset, for a fast inner loop
 set -e
 cd "$(git rev-parse --show-toplevel)"
@@ -47,20 +43,8 @@ for os in $targets; do
   fi
 done
 
-# The canaries ride with the full run only, not with an explicit subset.
-if [ $# -eq 0 ]; then
-
-  if GOOS=aix GOARCH=ppc64 go build ./pkg/steward/ ./pkg/policy/coord/; then
-    echo "crossvet: GOOS=aix PASS (fail-closed-lock canaries)"
-  else
-    echo "crossvet: GOOS=aix FAIL (fail-closed-lock canaries)"
-    failed="$failed aix"
-  fi
-
-fi
-
 if [ -n "$failed" ]; then
   echo "crossvet: FAIL —$failed"
   exit 1
 fi
-echo "crossvet: PASS ($targets$([ $# -eq 0 ] && echo ' aix'))"
+echo "crossvet: PASS ($targets)"

@@ -170,8 +170,9 @@ a gate, not a lint.
 The body delegates to `scripts/crossvet.sh`, which is also what the pre-push
 hook (`scripts/hooks/pre-push`) execs. One script, two callers: the target
 list cannot drift between the manual gate and the automatic one. Read that
-script for the target rationale (including the deliberate `aix`
-fail-closed-lock canary).
+script for the target rationale: the supported platforms windows, linux and
+darwin (the former `aix` canary was dropped in Sprint 832; aix is not a bashy
+platform).
 
 ```bash
 scripts/crossvet.sh
