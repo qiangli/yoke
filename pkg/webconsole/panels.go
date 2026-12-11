@@ -80,8 +80,9 @@ type Panel struct {
 
 	// ShapedSource is the git checkout of a shaped app (shaped.go). Non-empty
 	// means the console serves the app itself, per principal, from this tree.
-	ShapedSource string            `json:"-"`
-	Shaping      *fleet.AppShaping `json:"-"`
+	ReleaseRevision string            `json:"-"`
+	ShapedSource    string            `json:"-"`
+	Shaping         *fleet.AppShaping `json:"-"`
 	// SiteSource is a linked static directory. The console serves its current
 	// bytes directly; it is never copied into or decorated by the suite.
 	SiteSource string `json:"-"`

@@ -10,6 +10,7 @@ import (
 	"github.com/qiangli/bash/pathconv"
 	"gopkg.in/yaml.v3"
 
+	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/assetring"
 )
 
@@ -37,6 +38,8 @@ type App struct {
 	LoginPath       string   `yaml:"login_path,omitempty" json:"login_path,omitempty" doc:"custom auth only: app-relative login path"`
 	Type            string   `yaml:"type,omitempty" json:"type,omitempty" doc:"app type: proxy (default, a loopback server), shaped (versioned source), or site (live static directory)"`
 	Source          string   `yaml:"source,omitempty" json:"source,omitempty" doc:"shaped/site only: absolute source path; a site stays linked to its live directory"`
+
+	ReleaseRevision string `yaml:"release_revision,omitempty" json:"release_revision,omitempty" doc:"installed CLI build source revision, recorded at source registration"`
 
 	Shaping *AppShaping `yaml:"shaping,omitempty" json:"shaping,omitempty" doc:"trusted shaping kind, build/test argv and service unit"`
 
@@ -311,8 +314,21 @@ func (c *Catalog) SaveApp(a App) error {
 		if err := c.checkApp(prospective); err != nil {
 			return err
 		}
+		previous, registered := c.App(a.Name)
 		if err := importShapedApp(&a); err != nil {
 			return err
+		}
+		if a.ShapingKind() == "cli" && a.ReleaseRevision == "" {
+			if registered && previous.IsShaped() && previous.ShapingKind() == "cli" {
+				// Editing a legacy record must not certify a new source identity.
+				a.ReleaseRevision = previous.ReleaseRevision
+			} else {
+				revision, err := ygit.ResolveCommit(a.Source, "HEAD")
+				if err != nil {
+					return fmt.Errorf("fleet: record installed CLI source: %w", err)
+				}
+				a.ReleaseRevision = revision
+			}
 		}
 	} else if err := c.checkApp(a); err != nil {
 		return err

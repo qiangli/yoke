@@ -983,6 +983,9 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 	}
 	active, e := s.active(actPrincipal)
 	if e != nil {
+		if s.Kind() == "cli" {
+			return c, s.cliReleaseError("installed host source cannot be established: " + e.Error())
+		}
 		return c, e
 	}
 	if c.Status == Approved {
@@ -999,6 +1002,9 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		c.Status = Ready
 	}
 	if active != c.BaseRev {
+		if s.Kind() == "cli" {
+			return c, fmt.Errorf("%w: %w", ErrConflict, s.cliReleaseError("installed host source differs from candidate base (host source changed)"))
+		}
 		return c, fmt.Errorf("%w: active revision changed (base %s, active %s); create a fresh candidate", ErrConflict, c.BaseRev, active)
 	}
 	if e = s.verify(ctx, &c, d, s.logAutoVerdict); e != nil {

@@ -18,6 +18,8 @@ import (
 
 func programFixture(t *testing.T) (Service, Caller, string) {
 	t.Helper()
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	t.Setenv("BASHY_APPS_DIR", "")
 	s, c, input, _, _ := testService(t)
 	s.App.Shaping = &fleet.AppShaping{Kind: "cli", Build: []string{"builder", "{output}"}, Test: []string{filepath.Join(t.TempDir(), "checker"), "{artifact}"}}
 	if e := os.WriteFile(s.App.Shaping.Test[0], []byte("trusted checker"), 0700); e != nil {
@@ -98,7 +100,7 @@ func TestProgramUnknownReleaseRefusesActivation(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, e = s.Approve(context.Background(), c, candidate.ID)
-	if e == nil || !strings.Contains(e.Error(), "release") {
+	if e == nil || !strings.Contains(e.Error(), "bashy app edit 'hello'") {
 		t.Fatalf("unknown installed source accepted: %v", e)
 	}
 	st := s.slotStore()
@@ -108,6 +110,94 @@ func TestProgramUnknownReleaseRefusesActivation(t *testing.T) {
 	}
 	if state.Active != nil {
 		t.Fatal("unknown release activated")
+	}
+}
+func TestProgramSourceRegisteredFirstActivation(t *testing.T) {
+	for _, mode := range []string{"legacy", "recorded", "changed", "unavailable", "mismatched-record"} {
+		t.Run(mode, func(t *testing.T) {
+			s, caller, input := programFixture(t)
+			t.Setenv("BASHY_HOME", s.Options.Home)
+			catalog := fleet.New(fleet.WithoutCloudOverlay())
+			app := fleet.App{Name: s.App.Name, Type: fleet.AppTypeShaped, Source: s.App.SourceDir, Shaping: s.App.Shaping}
+			if err := catalog.SaveApp(app); err != nil {
+				t.Fatal(err)
+			}
+			app, _ = catalog.App(app.Name)
+			base := s.App.ReleaseRevision
+			if app.ReleaseRevision != base {
+				t.Fatalf("registration revision = %q, want %q", app.ReleaseRevision, base)
+			}
+			if mode != "recorded" {
+				app.ReleaseRevision = ""
+				if mode == "mismatched-record" {
+					app.ReleaseRevision = strings.Repeat("f", 40)
+				}
+				// Reproduce an app registered before release_revision existed.
+				data, err := fleet.Marshal(app)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(filepath.Join(catalog.NounDir("apps"), app.Name+".yaml"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.App.ReleaseRevision = "" // the old CLI adapter supplies no revision
+			ctx := context.Background()
+			candidate, err := s.Import(ctx, caller, Wish{Request: "change"}, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "changed":
+				repo, err := gogit.PlainOpen(s.App.SourceDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, plumbing.NewHash(candidate.Rev))); err != nil {
+					t.Fatal(err)
+				}
+			case "unavailable":
+				if err := os.RemoveAll(filepath.Join(s.App.SourceDir, ".git")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = s.Approve(ctx, caller, candidate.ID)
+			if mode == "changed" || mode == "unavailable" || mode == "mismatched-record" {
+				if err == nil || !strings.Contains(err.Error(), "bashy app edit 'hello'") {
+					t.Fatalf("missing actionable source refusal: %v", err)
+				}
+				if err == nil {
+					t.Fatal("untrusted base activated")
+				}
+				state, err := s.slotStore().Status()
+				if err != nil || state.Active != nil || state.Release != nil {
+					t.Fatalf("refusal mutated slot: %+v %v", state, err)
+				}
+				saved, _ := catalog.App(app.Name)
+				if saved.ReleaseRevision != app.ReleaseRevision {
+					t.Fatal("refusal backfilled identity")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, _ := catalog.App(app.Name)
+			if saved.ReleaseRevision != base {
+				t.Fatalf("identity not persisted: %+v", saved)
+			}
+			restored, err := s.HostUndo(ctx, caller)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restored.SourceRevision != base || restored.Slot.Release.Revision != base {
+				t.Fatal(restored)
+			}
+			data, err := os.ReadFile(restored.Slot.Active.Path)
+			if err != nil || string(data) != "released binary" {
+				t.Fatalf("undo did not restore original bytes: %q %v", data, err)
+			}
+		})
 	}
 }
 func TestProgramArtifactAndPolicyCannotDrift(t *testing.T) {
@@ -163,6 +253,8 @@ func TestProgramJournalRecoversArtifactBeforeSourceAndFinalizesAfterSource(t *te
 	if e = s.writeTransition(transition); e != nil {
 		t.Fatal(e)
 	}
+	// A restarted legacy adapter has no in-memory release identity.
+	s.App.ReleaseRevision = ""
 	if e = s.applyProgramTarget(ctx, transition); e != nil {
 		t.Fatal(e)
 	}
@@ -174,7 +266,7 @@ func TestProgramJournalRecoversArtifactBeforeSourceAndFinalizesAfterSource(t *te
 		t.Fatal(e)
 	}
 	st, e := s.slotStore().Status()
-	if e != nil || st.Active == nil || st.Active.Digest != st.Release.Digest {
+	if e != nil || st.Active == nil || st.Active.Digest != st.Release.Digest || st.Release.Revision != verified.BaseRev {
 		t.Fatalf("rollback %+v %v", st, e)
 	}
 	if _, e = s.readTransition(); !os.IsNotExist(e) {
@@ -245,8 +337,8 @@ func TestProgramMismatchedReleaseSourceCannotActivate(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.Approve(context.Background(), c, candidate.ID); e == nil {
-		t.Fatal("mismatched installed source accepted")
+	if _, e = s.Approve(context.Background(), c, candidate.ID); e == nil || !strings.Contains(e.Error(), "bashy app edit") {
+		t.Fatalf("mismatched installed source accepted or missing remedy: %v", e)
 	}
 	active, e := s.hostSource()
 	if e != nil || active != candidate.BaseRev {
