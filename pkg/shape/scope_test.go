@@ -272,7 +272,7 @@ func TestConflictingMemberCandidatesRedoAndUndo(t *testing.T) {
 	if next.ID == cand2.ID || next.Status != Verified || next.Verdict == nil || !next.Verdict.Pass || next.BaseRev != approved1.Rev || next.Request != cand2.Request || next.Agent != cand2.Agent || next.Principal != c2.Principal || next.RepresentedUser != c2.RepresentedUser || next.Source != (Source{Kind: "redo", Ref: cand2.ID}) {
 		t.Fatalf("redo = %+v", next)
 	}
-	for _, want := range []string{next.ID, "another change went live", "bashy shape show site " + next.ID, "bashy shape approve site " + next.ID} {
+	for _, want := range []string{next.ID, "another change went live", "bashy shape show " + shellWord("site") + " " + shellWord(next.ID), "bashy shape approve " + shellWord("site") + " " + shellWord(next.ID)} {
 		if !strings.Contains(next.Why, want) {
 			t.Fatalf("missing %q in %q", want, next.Why)
 		}
