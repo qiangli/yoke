@@ -497,7 +497,7 @@ func (s Service) RecoverProgram(ctx context.Context) error {
 }
 func (s Service) cliReleaseError(cause string) error {
 	name := "'" + strings.ReplaceAll(s.App.Name, "'", "'\"'\"'") + "'"
-	return fmt.Errorf("shape: %s; run `bashy app edit %s` to correct source and release_revision to the installed build, then create and verify a new candidate", cause, name)
+	return fmt.Errorf("shape: %s; run `bashy app set %s --set release_revision=REVISION` with the source revision the installed build was made from, then create and verify a new candidate", cause, name)
 }
 func (s Service) activateProgram(ctx context.Context, c Candidate) error {
 	l, e := s.hostLock()

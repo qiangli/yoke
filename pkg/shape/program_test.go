@@ -100,7 +100,7 @@ func TestProgramUnknownReleaseRefusesActivation(t *testing.T) {
 		t.Fatal(e)
 	}
 	_, e = s.Approve(context.Background(), c, candidate.ID)
-	if e == nil || !strings.Contains(e.Error(), "bashy app edit 'hello'") {
+	if e == nil || !strings.Contains(e.Error(), "bashy app set 'hello' --set release_revision=") {
 		t.Fatalf("unknown installed source accepted: %v", e)
 	}
 	st := s.slotStore()
@@ -163,7 +163,7 @@ func TestProgramSourceRegisteredFirstActivation(t *testing.T) {
 			}
 			_, err = s.Approve(ctx, caller, candidate.ID)
 			if mode == "changed" || mode == "unavailable" || mode == "mismatched-record" {
-				if err == nil || !strings.Contains(err.Error(), "bashy app edit 'hello'") {
+				if err == nil || !strings.Contains(err.Error(), "bashy app set 'hello' --set release_revision=") {
 					t.Fatalf("missing actionable source refusal: %v", err)
 				}
 				if err == nil {
@@ -337,7 +337,7 @@ func TestProgramMismatchedReleaseSourceCannotActivate(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.Approve(context.Background(), c, candidate.ID); e == nil || !strings.Contains(e.Error(), "bashy app edit") {
+	if _, e = s.Approve(context.Background(), c, candidate.ID); e == nil || !strings.Contains(e.Error(), "bashy app set") {
 		t.Fatalf("mismatched installed source accepted or missing remedy: %v", e)
 	}
 	active, e := s.hostSource()

@@ -35,6 +35,11 @@
     "description": "proxy only: loopback port the app listens on; the console proxies /\u003cname\u003e/ to it"
   },
   {
+    "path": "release_revision",
+    "type": "string",
+    "description": "installed CLI build source revision, recorded at source registration"
+  },
+  {
     "path": "shaping",
     "type": "object",
     "description": "trusted shaping kind, build/test argv and service unit"
