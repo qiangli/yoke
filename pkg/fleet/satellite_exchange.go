@@ -120,3 +120,30 @@ func (s *SatelliteTokenSource) Token(ctx context.Context) (string, error) {
 	s.refreshAt = res.ExpiresAt.Add(-min(30*time.Second, lifetime/5))
 	return s.token, nil
 }
+
+// ParseOwnerAppBase accepts an app root, including a direct HTTP loopback
+// root for the local outpost fakes. Offer resource URLs keep their own parser.
+func ParseOwnerAppBase(raw string) (SatelliteAppEndpoint, error) {
+	const fix = "expected owner app route https://SATELLITE/matrix/h/HOST/app/APP (or HTTP loopback /app/APP)"
+	u, err := url.Parse(raw)
+	if err != nil || strings.Contains(raw, "#") || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+		return SatelliteAppEndpoint{}, fmt.Errorf("%s", fix)
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	direct := u.Scheme == "http" && isLoopbackHost(u.Hostname()) && strings.HasPrefix(path, "/app/")
+	if direct {
+		u.Path, u.RawPath = "/matrix/h/loopback"+path+"/mcp", ""
+	} else {
+		u.Path, u.RawPath = path+"/mcp", ""
+	}
+	e, err := ParseSatelliteAppURL(u.String())
+	if err != nil {
+		return SatelliteAppEndpoint{}, fmt.Errorf("%s: %w", fix, err)
+	}
+	u.Path = path
+	e.URL = u.String()
+	if direct {
+		e.Host = ""
+	}
+	return e, nil
+}

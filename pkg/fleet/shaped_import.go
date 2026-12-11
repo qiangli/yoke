@@ -4,6 +4,7 @@
 package fleet
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -27,7 +28,7 @@ const (
 // managed checkout every shaping path consumes. The registry never points at
 // the supplied path: moving or deleting it after registration cannot strand
 // the app.
-func importShapedApp(a *App) error {
+func importShapedApp(a *App) (err error) {
 	if !a.IsShaped() {
 		return nil
 	}
@@ -37,6 +38,14 @@ func importShapedApp(a *App) error {
 	source := strings.TrimSpace(a.Source)
 	if source == "" {
 		return fmt.Errorf("fleet: app %q: a %s app needs --source", a.Name, AppTypeShaped)
+	}
+	owner, ownerErr := ParseOwnerAppBase(source)
+	if ownerErr == nil {
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("%w. Fix: check the checkout and member access, then run `bashy app add %s --type shaped --source %s`", err, shellArg(a.Name), shellArg(owner.URL))
+			}
+		}()
 	}
 	dest := shapedManagedDir(a.Name)
 	absDest, err := filepath.Abs(dest)
@@ -50,6 +59,12 @@ func importShapedApp(a *App) error {
 	if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
 		if err := ensureShapedBase(dest); err != nil {
 			return fmt.Errorf("fleet: app %q: managed checkout: %w", a.Name, err)
+		}
+		if ownerErr == nil {
+			if _, err := ygit.ResolveCommit(dest, string(ShapedUpstreamBranch)); err != nil || (a.Upstream != "" && a.Upstream != owner.URL) {
+				return fmt.Errorf("fleet: app %q already has a different checkout; use a new name with `bashy app add %s --type shaped --source %s`", a.Name, shellArg(a.Name+"-copy"), shellArg(owner.URL))
+			}
+			a.Upstream = owner.URL
 		}
 		a.Source = dest
 		return nil
@@ -67,7 +82,15 @@ func importShapedApp(a *App) error {
 	}
 	defer os.RemoveAll(tmp)
 
-	if st, statErr := os.Stat(source); statErr == nil {
+	if ownerErr == nil {
+		if a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
+			return fmt.Errorf("fleet: owner snapshots require a web app without a profile-page binding")
+		}
+		if err := importOwnerSnapshot(context.Background(), tmp, owner.URL); err != nil {
+			return fmt.Errorf("fleet: import owner snapshot: %w", err)
+		}
+		a.Upstream = owner.URL
+	} else if st, statErr := os.Stat(source); statErr == nil {
 		if !st.IsDir() {
 			return fmt.Errorf("fleet: app %q: source %s is not a directory", a.Name, source)
 		}
@@ -278,3 +301,5 @@ func samePath(a, b string) bool {
 	}
 	return filepath.Clean(a) == filepath.Clean(b)
 }
+
+func shellArg(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

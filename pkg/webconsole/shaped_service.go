@@ -10,7 +10,7 @@ import (
 func (a *shapedApp) candidateService() core.Service {
 	return core.Service{
 		App: core.App{
-			Name: a.name, SourceDir: a.repo, Shaping: a.shaping, Scopes: a.scopes, Owner: a.owner,
+			Name: a.name, SourceDir: a.repo, Upstream: a.upstream, Shaping: a.shaping, Scopes: a.scopes, Owner: a.owner,
 			ReleasePath: a.releasePath, ReleaseRevision: a.releaseRevision, Protected: a.protected, Seed: a.seed,
 		},
 		Options: core.Options{

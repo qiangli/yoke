@@ -15,16 +15,13 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/qiangli/coreutils/pkg/patch"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
 )
 
 const maxTransferBytes = 8 << 20
 
-type SourceFile struct {
-	Path    string `json:"path"`
-	Mode    string `json:"mode"`
-	Content []byte `json:"content"` // JSON base64, including binary files and symlink targets
-}
+type SourceFile = fleet.SnapshotFile
 
 type SourceSnapshot struct {
 	Revision string       `json:"revision"`

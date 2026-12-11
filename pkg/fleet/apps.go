@@ -38,6 +38,7 @@ type App struct {
 	LoginPath       string   `yaml:"login_path,omitempty" json:"login_path,omitempty" doc:"custom auth only: app-relative login path"`
 	Type            string   `yaml:"type,omitempty" json:"type,omitempty" doc:"app type: proxy (default, a loopback server), shaped (versioned source), or site (live static directory)"`
 	Source          string   `yaml:"source,omitempty" json:"source,omitempty" doc:"shaped/site only: absolute source path; a site stays linked to its live directory"`
+	Upstream        string   `yaml:"upstream,omitempty" json:"upstream,omitempty" doc:"owner app route for a shaped copy"`
 
 	ReleaseRevision string `yaml:"release_revision,omitempty" json:"release_revision,omitempty" doc:"installed CLI build source revision, recorded at source registration"`
 
@@ -178,6 +179,15 @@ func (a App) Validate() error {
 			return fmt.Errorf("fleet: shaping policy requires type shaped")
 		}
 	}
+	if a.Upstream != "" {
+		fix := fmt.Sprintf("inspect the registry entry with `bashy app show %s`", shellArg(a.Name))
+		if !a.IsShaped() || a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
+			return fmt.Errorf("fleet: upstream requires a shaped web copy without a profile-page binding. Fix: %s", fix)
+		}
+		if _, err := ParseOwnerAppBase(a.Upstream); err != nil {
+			return fmt.Errorf("fleet: invalid upstream route: %w. Fix: %s", err, fix)
+		}
+	}
 	switch a.Type {
 	case "", AppTypeProxy:
 		if a.Source != "" {
@@ -304,6 +314,10 @@ func (c *Catalog) SaveApp(a App) error {
 	a.Kind = KindApp
 	a.Source = appSourcePath(runtime.GOOS, a.Source)
 	if a.IsShaped() {
+		previous, registered := c.App(a.Name)
+		if registered && previous.Upstream != "" {
+			a.Upstream = previous.Upstream
+		}
 		// Validate policy before acquisition so a reserved mount or malformed
 		// record cannot leave an orphaned managed checkout behind.
 		prospective := a
@@ -314,7 +328,6 @@ func (c *Catalog) SaveApp(a App) error {
 		if err := c.checkApp(prospective); err != nil {
 			return err
 		}
-		previous, registered := c.App(a.Name)
 		if err := importShapedApp(&a); err != nil {
 			return err
 		}

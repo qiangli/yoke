@@ -525,6 +525,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		otelServiceName,
 	)
 	s.root = h
+	s.startUpstreamUpkeep()
 	closer := func() error {
 		s.pages.Close()
 		s.shapes.wg.Wait()

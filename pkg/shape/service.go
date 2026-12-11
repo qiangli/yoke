@@ -57,6 +57,7 @@ type App struct {
 	ReleasePath     string
 	ReleaseRevision string
 	Name, SourceDir string
+	Upstream        string
 	Protected       []string
 	Seed            func() error
 }
@@ -600,7 +601,7 @@ func (s Service) begin(ctx context.Context, caller Caller, w Wish, recovery bool
 		return Candidate{}, err
 	}
 	actPrincipal := s.ActivationPrincipalFor(caller)
-	if expectedBase != "" && actPrincipal != s.Owner() {
+	if expectedBase != "" && actPrincipal != s.Owner() && s.App.Upstream == "" {
 		return Candidate{}, ErrUnauthorized
 	}
 	base, e := s.active(actPrincipal)
@@ -824,6 +825,10 @@ func (s Service) Import(ctx context.Context, caller Caller, w Wish, workspace st
 }
 
 func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base string, apply func(string) error) (Candidate, error) {
+	return s.importChangesAt(ctx, caller, w, base, "", apply)
+}
+
+func (s Service) importChangesAt(ctx context.Context, caller Caller, w Wish, base, checkout string, apply func(string) error) (Candidate, error) {
 	if s.isBashy() {
 		return Candidate{}, ErrBashyActivation
 	}
@@ -832,7 +837,10 @@ func (s Service) importChanges(ctx context.Context, caller Caller, w Wish, base 
 	if e != nil {
 		return c, e
 	}
-	r, e := CloneAt(ctx, s.App.SourceDir, c.Workspace, c.BaseRev)
+	if checkout == "" {
+		checkout = c.BaseRev
+	}
+	r, e := CloneAt(ctx, s.App.SourceDir, c.Workspace, checkout)
 	if e == nil {
 		e = apply(c.Workspace)
 	}
