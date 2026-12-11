@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -56,8 +57,9 @@ func FetchShapedSnapshot(ctx context.Context, route, email string) (ShapedSnapsh
 	if err != nil {
 		return snapshot, err
 	}
+	denied := new(int)
 	httpClient := &http.Client{
-		Transport:     snapshotTransport{base: auth},
+		Transport:     snapshotTransport{base: auth, denied: denied},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "bashy", Version: "1"}, nil)
@@ -66,11 +68,17 @@ func FetchShapedSnapshot(ctx context.Context, route, email string) (ShapedSnapsh
 		DisableStandaloneSSE: true, MaxRetries: -1, MaxEventSize: maxSnapshotResponse,
 	}, nil)
 	if err != nil {
+		if *denied != 0 {
+			return snapshot, ownerAppDenied(endpoint, *denied)
+		}
 		return snapshot, fmt.Errorf("connect to owner app MCP: %w", err)
 	}
 	defer session.Close()
 	reply, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "shape_pull", Arguments: struct{}{}})
 	if err != nil {
+		if *denied != 0 {
+			return snapshot, ownerAppDenied(endpoint, *denied)
+		}
 		return snapshot, fmt.Errorf("call shape_pull: %w", err)
 	}
 	if reply.IsError {
@@ -164,7 +172,18 @@ func (t ownerAppTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 type snapshotTransport struct {
-	base http.RoundTripper
+	base   http.RoundTripper
+	denied *int // the last 401 or 403 the owner's outpost answered
+}
+
+// ErrOwnerAppDenied is a copy refused because the owner's outpost does not
+// admit this account to the app; its message names the cause and the fix.
+var ErrOwnerAppDenied = errors.New("the owner's app does not admit this account")
+
+func ownerAppDenied(endpoint SatelliteAppEndpoint, status int) error {
+	return fmt.Errorf("%w (HTTP %d from app %s): only the owner's members with access to the app can take a copy. "+
+		"Fix: ask the owner to invite you, then run `bashy member invitations` and `bashy member accept`, and run the same `bashy app add` again",
+		ErrOwnerAppDenied, status, endpoint.App)
 }
 
 type snapshotBody struct {
@@ -174,6 +193,9 @@ type snapshotBody struct {
 
 func (t snapshotTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	res, err := t.base.RoundTrip(req)
+	if err == nil && t.denied != nil && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
+		*t.denied = res.StatusCode
+	}
 	if err == nil {
 		res.Body = snapshotBody{Reader: io.LimitReader(res.Body, maxSnapshotResponse+1), Closer: res.Body}
 	}

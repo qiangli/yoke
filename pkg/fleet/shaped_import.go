@@ -5,6 +5,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -42,7 +43,7 @@ func importShapedApp(a *App) (err error) {
 	owner, ownerErr := ParseOwnerAppBase(source)
 	if ownerErr == nil {
 		defer func() {
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrOwnerAppDenied) {
 				err = fmt.Errorf("%w. Fix: check the checkout and member access, then run `bashy app add %s --type shaped --source %s`", err, shellArg(a.Name), shellArg(owner.URL))
 			}
 		}()

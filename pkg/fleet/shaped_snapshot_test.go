@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,5 +99,20 @@ func TestImportShapedOwnerRoute(t *testing.T) {
 	}
 	if updated, _ := catalog.App(app.Name); updated.Upstream != route || pulls.Load() != 1 {
 		t.Fatalf("record edit changed upstream: %+v, pulls = %d", updated, pulls.Load())
+	}
+}
+
+// An account the owner's outpost does not admit is told why and how to fix
+// it, not a bare "Unauthorized" (Sprint 840 copy/1-take, outsider).
+func TestFetchShapedSnapshotDeniedNamesAccessFix(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}))
+		_, err := FetchShapedSnapshot(context.Background(), owner.URL+"/app/owner-app", "outsider@example.test")
+		owner.Close()
+		if !errors.Is(err, ErrOwnerAppDenied) || !strings.Contains(err.Error(), "bashy member accept") || !strings.Contains(err.Error(), "owner-app") {
+			t.Fatalf("status %d: err = %v, want the access cause and the invitation fix", status, err)
+		}
 	}
 }
