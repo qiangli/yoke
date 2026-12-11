@@ -406,3 +406,32 @@ func TestProgramContainerBuildCriteriaFrozen(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleCLICandidateRefusalNamesRewish(t *testing.T) {
+	s, c, input := programFixture(t)
+	ctx := context.Background()
+	other := t.TempDir()
+	if e := os.WriteFile(filepath.Join(other, "index.html"), []byte("Hello, again!"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c1, e := s.Import(ctx, c, Wish{Request: "native greeting"}, input)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c2, e := s.Import(ctx, c, Wish{Request: "it's \"quoted\"\nsecond line"}, other)
+	if e != nil {
+		t.Fatal(e)
+	}
+	first, e := s.Approve(ctx, c, c1.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = s.Approve(ctx, c, c2.ID)
+	assertStaleRewish(t, e, c2, c2.BaseRev, first.Rev)
+	if st, e := s.HostStatus(ctx, c); e != nil || st.SourceRevision != first.Rev {
+		t.Fatalf("live changed: %+v %v", st, e)
+	}
+	if got, e := s.Show(ctx, c, c2.ID); e != nil || got.ID != c2.ID {
+		t.Fatalf("stale candidate not inspectable: %+v %v", got, e)
+	}
+}

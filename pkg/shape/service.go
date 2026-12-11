@@ -1002,10 +1002,7 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		c.Status = Ready
 	}
 	if active != c.BaseRev {
-		if s.Kind() == "cli" {
-			return c, fmt.Errorf("%w: %w", ErrConflict, s.cliReleaseError("installed host source differs from candidate base (host source changed)"))
-		}
-		return c, fmt.Errorf("%w: active revision changed (base %s, active %s); create a fresh candidate", ErrConflict, c.BaseRev, active)
+		return c, staleCandidateError(c, active)
 	}
 	if e = s.verify(ctx, &c, d, s.logAutoVerdict); e != nil {
 		return c, e
@@ -1246,4 +1243,19 @@ func (s Service) Update(ctx context.Context, caller Caller, id string, fn func(*
 		}
 	}
 	return c, SaveCandidate(d, c)
+}
+
+// shellWord quotes one argument for a POSIX shell so the command runs as written.
+func shellWord(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'"'"'`) + "'"
+}
+
+// staleCandidateError refuses an approve whose base is no longer live. The same
+// message serves every app kind: it names the cause and the runnable repair.
+func staleCandidateError(c Candidate, active string) error {
+	wish := "bashy shape wish " + shellWord(c.App) + " " + shellWord(c.Request)
+	if u := c.RepresentedUser; u != "" {
+		wish += " --user " + shellWord(u)
+	}
+	return fmt.Errorf("%w: another change went live after this candidate was made (base %s, live %s); make the same wish again on the live version with `%s`; the kept candidate stays inspectable with `bashy shape show %s %s`", ErrConflict, c.BaseRev, active, wish, shellWord(c.App), shellWord(c.ID))
 }
