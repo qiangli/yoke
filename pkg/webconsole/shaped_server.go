@@ -62,12 +62,14 @@ const (
 // shapedServers is the console's pool of built binaries and running shaped
 // app servers. One per console; its closer stops every server.
 type shapedServers struct {
-	mu     sync.Mutex
-	builds map[string]*serverBuild
-	procs  map[string]*serverProc
-	reaper bool
-	closed bool
-	stop   chan struct{}
+	mu             sync.Mutex
+	builds         map[string]*serverBuild
+	procs          map[string]*serverProc
+	reaper         bool
+	closed         bool
+	stop           chan struct{}
+	upstreamCancel context.CancelFunc
+	upstreamDone   <-chan struct{}
 	// decisions bridges apps' owner decisions to the chain (app_decisions.go).
 	decisions decisionBridge
 }
@@ -412,7 +414,7 @@ func (s *shapedServers) start(a *shapedApp, tree, bin string, srv *appserver.Ser
 	p = &serverProc{key: key, ready: make(chan struct{}), exited: make(chan struct{}),
 		stderr: &tailBuffer{max: serverStderrTailLen}, last: time.Now(), inflight: 1}
 	s.procs[key] = p
-	s.startReaper(a.opts.serverIdle())
+	s.startReaper(a.opts.serverIdle(), nil)
 	s.mu.Unlock()
 
 	p.err = s.launch(a, p, bin, srv, principal, dataDir)
@@ -502,7 +504,7 @@ func freeLoopbackPort() (int, error) {
 }
 
 // startReaper runs the idle sweep once per pool. Called with s.mu held.
-func (s *shapedServers) startReaper(idle time.Duration) {
+func (s *shapedServers) startReaper(idle time.Duration, upkeep *upstreamUpkeep) {
 	if s.reaper {
 		return
 	}
@@ -512,6 +514,35 @@ func (s *shapedServers) startReaper(idle time.Duration) {
 	if tick < 50*time.Millisecond {
 		tick = 50 * time.Millisecond
 	}
+	var updates <-chan time.Time
+	var check func()
+	if upkeep != nil {
+		ctx, cancel := context.WithCancel(upkeep.ctx)
+		s.upstreamCancel = cancel
+		done := make(chan struct{})
+		s.upstreamDone = done
+		timer := time.NewTicker(upkeep.interval)
+		updates = timer.C
+		work := make(chan struct{})
+		check = func() {
+			select {
+			case work <- struct{}{}:
+			default: // The prior sweep is still running.
+			}
+		}
+		go func() {
+			defer close(done)
+			defer timer.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-work:
+					upkeep.run(ctx)
+				}
+			}
+		}()
+	}
 	go func(stop <-chan struct{}) {
 		t := time.NewTicker(tick)
 		defer t.Stop()
@@ -519,6 +550,8 @@ func (s *shapedServers) startReaper(idle time.Duration) {
 			select {
 			case <-stop:
 				return
+			case <-updates:
+				check()
 			case <-t.C:
 				s.reap(time.Now().Add(-idle))
 			}
@@ -574,9 +607,16 @@ func (s *shapedServers) close() error {
 		close(s.stop)
 		s.stop = nil
 	}
+	if s.upstreamCancel != nil {
+		s.upstreamCancel()
+	}
+	done := s.upstreamDone
 	procs := s.procs
 	s.procs = nil
 	s.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 	for _, p := range procs {
 		<-p.ready
 		if p.err == nil {

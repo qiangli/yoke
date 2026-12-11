@@ -97,6 +97,9 @@ type ShapeOptions struct {
 	// ServerIdle stops a shaped app server no request has used for this
 	// long. Zero = 10m.
 	ServerIdle time.Duration
+	// UpstreamInterval controls polling for member copies (default 5m).
+	// BASHY_SHAPE_UPSTREAM_INTERVAL_SECONDS overrides it.
+	UpstreamInterval time.Duration
 	// RepairMaxAttempts is the host bound on self-repair attempts per
 	// incident. The app's shaped.json repair.max_attempts may only lower
 	// it. Nil means DefaultMaxRepairAttempts (2); 0 records and reports the
@@ -139,6 +142,7 @@ func (o ShapeOptions) runner() []string {
 
 // shapedApp is one shaped panel bound to its checkout.
 type shapedApp struct {
+	upstream                     string
 	shaping                      *fleet.AppShaping
 	scopes                       *appserver.Scopes
 	owner                        string
@@ -168,7 +172,7 @@ type shapedApp struct {
 }
 
 func (s *server) shapedApp(p Panel) *shapedApp {
-	a := &shapedApp{releaseRevision: p.ReleaseRevision, name: p.Name, repo: p.ShapedSource, shaping: p.Shaping, scopes: s.opts.Shape.Scopes, owner: s.opts.Shape.Owner, opts: s.opts.Shape, calls: &s.calls, servers: &s.servers, mount: panelMount(p.Path), label: p.Label}
+	a := &shapedApp{releaseRevision: p.ReleaseRevision, name: p.Name, repo: p.ShapedSource, upstream: p.ShapedUpstream, shaping: p.Shaping, scopes: s.opts.Shape.Scopes, owner: s.opts.Shape.Owner, opts: s.opts.Shape, calls: &s.calls, servers: &s.servers, mount: panelMount(p.Path), label: p.Label}
 	if p.Name == "bashy" && p.Shaping != nil && p.Shaping.Kind == "cli" {
 		a.releasePath = selfbin.Resolve("")
 		a.releaseRevision = src.ReleaseCommit()

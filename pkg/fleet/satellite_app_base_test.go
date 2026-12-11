@@ -19,3 +19,31 @@ func TestSatelliteAppBase(t *testing.T) {
 		t.Error("MCP parser accepted bare offer route")
 	}
 }
+
+func TestParseOwnerAppBase(t *testing.T) {
+	for _, tc := range []struct{ raw, normalized, host, app string }{
+		{"https://relay.example.test/matrix/h/owner/app/club/", "https://relay.example.test/matrix/h/owner/app/club", "owner", "club"},
+		{"http://127.0.0.1:18080/app/club/", "http://127.0.0.1:18080/app/club", "", "club"},
+		{"http://localhost:18080/matrix/h/owner/app/club", "http://localhost:18080/matrix/h/owner/app/club", "owner", "club"},
+	} {
+		endpoint, err := ParseOwnerAppBase(tc.raw)
+		if err != nil || endpoint.URL != tc.normalized || endpoint.Host != tc.host || endpoint.App != tc.app {
+			t.Errorf("ParseOwnerAppBase(%q) = %+v, %v", tc.raw, endpoint, err)
+		}
+	}
+	for _, raw := range []string{
+		"http://relay.example.test/matrix/h/owner/app/club",
+		"https://relay.example.test/app/club",
+		"https://user@relay.example.test/matrix/h/owner/app/club",
+		"https://relay.example.test/matrix/h/owner/app/club/mcp",
+		"https://relay.example.test/matrix/h/owner/app/club?q=1",
+		"https://relay.example.test/matrix/h/owner/app/club#",
+		"https://relay.example.test/matrix/h/owner/app/%2e%2e",
+		"http://127.0.0.1:18080/app%2Fclub/",
+		"http://127.0.0.1:18080/app/club%2Fother/",
+	} {
+		if _, err := ParseOwnerAppBase(raw); err == nil {
+			t.Errorf("accepted invalid owner route %q", raw)
+		}
+	}
+}

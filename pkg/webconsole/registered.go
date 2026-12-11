@@ -80,7 +80,7 @@ func discoverRegistered(taken map[string]bool) ([]Panel, []error) {
 				Name: m.Mount, Label: m.Label, Path: "/" + m.Mount + "/",
 				LaunchPath: "/shape/" + m.Mount + "/",
 				Mode:       atlas.WebInProcess, Icon: m.Icon, Tip: m.Tip, Auth: m.Auth,
-				ReleaseRevision: a.ReleaseRevision, ShapedSource: a.Source, Shaping: a.Shaping, Source: "registered", Available: true,
+				ReleaseRevision: a.ReleaseRevision, ShapedSource: a.Source, ShapedUpstream: a.Upstream, Shaping: a.Shaping, Source: "registered", Available: true,
 			})
 			continue
 		}
