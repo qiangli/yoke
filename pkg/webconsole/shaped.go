@@ -168,7 +168,7 @@ type shapedApp struct {
 }
 
 func (s *server) shapedApp(p Panel) *shapedApp {
-	a := &shapedApp{name: p.Name, repo: p.ShapedSource, shaping: p.Shaping, scopes: s.opts.Shape.Scopes, owner: s.opts.Shape.Owner, opts: s.opts.Shape, calls: &s.calls, servers: &s.servers, mount: panelMount(p.Path), label: p.Label}
+	a := &shapedApp{releaseRevision: p.ReleaseRevision, name: p.Name, repo: p.ShapedSource, shaping: p.Shaping, scopes: s.opts.Shape.Scopes, owner: s.opts.Shape.Owner, opts: s.opts.Shape, calls: &s.calls, servers: &s.servers, mount: panelMount(p.Path), label: p.Label}
 	if p.Name == "bashy" && p.Shaping != nil && p.Shaping.Kind == "cli" {
 		a.releasePath = selfbin.Resolve("")
 		a.releaseRevision = src.ReleaseCommit()

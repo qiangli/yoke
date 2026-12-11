@@ -1,6 +1,9 @@
 package fleet
 
 import (
+	ygit "github.com/qiangli/yoke/git"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,5 +50,33 @@ shaping:
 	}
 	if _, err = ParseApp("hello", []byte(strings.Replace(body, "  kind: cli", "  unknown: cli", 1)), nil); err == nil {
 		t.Fatal("unknown shaping policy accepted")
+	}
+}
+
+func TestCLISourceRegistrationRecordsRelease(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	catalog := New(WithRoot(t.TempDir()), WithoutCloudOverlay())
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte("package main\nfunc main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := App{Name: "hello", Type: AppTypeShaped, Source: source, Shaping: &AppShaping{Kind: "cli", Build: []string{"builder", "{output}"}, Test: []string{"checker"}}}
+	if err := catalog.SaveApp(app); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok := catalog.App(app.Name)
+	revision, err := ygit.ResolveCommit(saved.Source, "HEAD")
+	if err != nil || !ok || saved.ReleaseRevision != revision {
+		t.Fatalf("registered identity: %+v %v", saved, err)
+	}
+	// Re-registration preserves the original identity, even with no field in
+	// the supplied record, rather than certifying the current checkout again.
+	if err := catalog.SaveApp(app); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := catalog.App(app.Name)
+	if again.ReleaseRevision != revision {
+		t.Fatal(again)
 	}
 }

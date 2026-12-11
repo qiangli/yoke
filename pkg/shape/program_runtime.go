@@ -406,7 +406,13 @@ func (s Service) applyProgramTarget(ctx context.Context, t programTransition) er
 		if t.TargetSlot == nil {
 			return errors.New("shape: missing staged CLI target")
 		}
-		_, e := s.slotStore().Activate(*t.TargetSlot, t.ReleasePath)
+		store := s.slotStore()
+		// The prepared transition is written only after checking the installed
+		// source. Carry its identity through crash recovery before first retain.
+		if store.ReleaseRevision == "" {
+			store.ReleaseRevision = t.PreviousSource
+		}
+		_, e := store.Activate(*t.TargetSlot, t.ReleasePath)
 		return e
 	}
 	if t.TargetUnit == nil {
@@ -489,6 +495,10 @@ func (s Service) RecoverProgram(ctx context.Context) error {
 	defer l.Release()
 	return s.recoverProgramLocked(ctx)
 }
+func (s Service) cliReleaseError(cause string) error {
+	name := "'" + strings.ReplaceAll(s.App.Name, "'", "'\"'\"'") + "'"
+	return fmt.Errorf("shape: %s; run `bashy app set %s --set release_revision=REVISION` with the source revision the installed build was made from, then create and verify a new candidate", cause, name)
+}
 func (s Service) activateProgram(ctx context.Context, c Candidate) error {
 	l, e := s.hostLock()
 	if e != nil {
@@ -508,9 +518,15 @@ func (s Service) activateProgram(ctx context.Context, c Candidate) error {
 	}
 	previous, e := s.hostSource()
 	if e != nil {
+		if s.Kind() == "cli" {
+			return s.cliReleaseError("installed host source cannot be established: " + e.Error())
+		}
 		return e
 	}
 	if previous != c.BaseRev {
+		if s.Kind() == "cli" {
+			return fmt.Errorf("%w: %w", ErrConflict, s.cliReleaseError("installed host source differs from candidate base (host source changed)"))
+		}
 		return fmt.Errorf("%w: host source changed", ErrConflict)
 	}
 	t := programTransition{Candidate: c, Artifact: artifact, PreviousSource: previous, ReleasePath: s.App.ReleasePath, Phase: "prepared"}
@@ -520,8 +536,30 @@ func (s Service) activateProgram(ctx context.Context, c Candidate) error {
 		if e != nil {
 			return e
 		}
-		if current.Release == nil && (s.App.ReleaseRevision == "" || s.App.ReleaseRevision != c.BaseRev) {
-			return errors.New("shape: installed CLI release source identity is unknown or mismatched; fetch the exact pinned release before activation")
+		if current.Release == nil {
+			catalog := fleet.New()
+			registered, found := catalog.App(s.App.Name)
+			matching := found && registered.IsShaped() && registered.ShapingKind() == "cli" && registered.Source == s.App.SourceDir
+			if matching && registered.ReleaseRevision != "" {
+				if registered.ReleaseRevision != c.BaseRev {
+					return s.cliReleaseError("recorded installed release source differs from candidate base")
+				}
+				if s.App.ReleaseRevision == "" {
+					s.App.ReleaseRevision = registered.ReleaseRevision
+				}
+			}
+			if s.App.ReleaseRevision == "" && matching && !IsBashyTarget(s.App.Name) {
+				// Legacy source registrations: previous was established and
+				// compared with BaseRev above, under the host activation lock.
+				registered.ReleaseRevision = previous
+				if e = catalog.SaveApp(registered); e != nil {
+					return e
+				}
+				s.App.ReleaseRevision = previous
+			}
+			if s.App.ReleaseRevision == "" || s.App.ReleaseRevision != c.BaseRev {
+				return s.cliReleaseError("installed CLI release source identity is unknown or differs from candidate base")
+			}
 		}
 		version, e := store.Stage(artifact.Path, c.Rev, artifact.Evidence)
 		if e != nil {
