@@ -42,11 +42,27 @@ var visitStoreFiles = feed.VisitStoreFilesWithin
 // it back at once set it to zero.
 var StoreFetchWindow = 50 * time.Second
 
+// storeFetchWindow is the window for this host's pass. It applies only when
+// new posts can actually arrive through the hub buffer: with no hub
+// credential, or a hub known to offer no buffer, every post lives only in
+// the stores, so each read fetches (window 0) and a post just sent is seen
+// by the next read.
+func storeFetchWindow(ctx context.Context) time.Duration {
+	if StoreFetchWindow <= 0 {
+		return 0
+	}
+	client, err := bufferClientFn(ctx)
+	if err != nil || client == nil || bufferIsAbsent(client.BaseURL) {
+		return 0
+	}
+	return StoreFetchWindow
+}
+
 // visitSharedStore runs one store's fetch outside fileMu and files each of
 // its posts inside it, so stores fetch together while posts file one at a
 // time.
-func visitSharedStore(ctx context.Context, store string, fileMu *sync.Mutex, file func(path string, data []byte) error) error {
-	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, StoreFetchWindow, func(path string, data []byte) error {
+func visitSharedStore(ctx context.Context, store string, window time.Duration, fileMu *sync.Mutex, file func(path string, data []byte) error) error {
+	return visitStoreFiles(ctx, store, "rooms", maxStoreEnvelope, window, func(path string, data []byte) error {
 		fileMu.Lock()
 		defer fileMu.Unlock()
 		return file(path, data)
@@ -351,13 +367,14 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 	// so rooms, the intake counts and the held list never see two writers,
 	// and failures are reported in store order.
 	var fileMu sync.Mutex
+	window := storeFetchWindow(ctx)
 	storeErrs := make([]error, len(visits))
 	var wg sync.WaitGroup
 	for i, store := range visits {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			storeErrs[i] = visitSharedStore(ctx, store, &fileMu, func(path string, data []byte) error {
+			storeErrs[i] = visitSharedStore(ctx, store, window, &fileMu, func(path string, data []byte) error {
 				parts := strings.Split(path, "/")
 				if len(parts) < 3 || parts[2] != "msg" {
 					return nil

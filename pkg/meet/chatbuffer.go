@@ -61,16 +61,24 @@ func bufferIsAbsent(base string) bool {
 		return false
 	}
 	bufferAbsenceMu.Lock()
-	defer bufferAbsenceMu.Unlock()
 	until, ok := bufferAbsence[base]
-	if !ok {
-		return false
-	}
-	if time.Now().After(until) {
+	if ok && time.Now().After(until) {
 		delete(bufferAbsence, base)
-		return false
+		ok = false
 	}
-	return true
+	bufferAbsenceMu.Unlock()
+	if ok {
+		return true
+	}
+	// Each CLI call is a new process, so the in-memory mark alone is lost
+	// between an intake pass and the next inbox or chat read. The mark is
+	// kept on disk too, for the same TTL.
+	if path := bufferAbsenceFile(base); path != "" {
+		if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) < bufferAbsenceTTL {
+			return true
+		}
+	}
+	return false
 }
 
 func rememberBufferAbsent(base string) {
@@ -78,14 +86,34 @@ func rememberBufferAbsent(base string) {
 		return
 	}
 	bufferAbsenceMu.Lock()
-	defer bufferAbsenceMu.Unlock()
 	bufferAbsence[base] = time.Now().Add(bufferAbsenceTTL)
+	bufferAbsenceMu.Unlock()
+	if path := bufferAbsenceFile(base); path != "" {
+		if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
+			now := time.Now()
+			_ = os.Chtimes(path, now, now)
+		}
+	}
 }
 
 func forgetBufferAbsent(base string) {
 	bufferAbsenceMu.Lock()
-	defer bufferAbsenceMu.Unlock()
 	delete(bufferAbsence, base)
+	bufferAbsenceMu.Unlock()
+	if path := bufferAbsenceFile(base); path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+// bufferAbsenceFile is the on-disk mark that the hub at base offers no
+// delivery buffer, under the meet store root. Empty when there is no root.
+func bufferAbsenceFile(base string) string {
+	root, err := baseDir()
+	if err != nil || root == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(base))
+	return filepath.Join(root, ".buffer-absent", fmt.Sprintf("%x", sum[:8]))
 }
 
 // bufferClientFn supplies the hub delivery-buffer client. Tests replace it.
