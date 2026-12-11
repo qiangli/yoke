@@ -240,7 +240,7 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 	shapedServerProxyFor(p, facet, func(page string) genieTag {
 		return genieTagFor(r, a.name, a.mount, tree, page, "")
 	}, a.serverCapture(principal, c.Hash.String(), p)).ServeHTTP(w, r)
-	if srv.Data == appserver.DataApp {
+	if _, preview := previewOf(r); srv.Data == appserver.DataApp && !preview {
 		// Owner decisions (app_decisions.go): only an app-wide app, whose
 		// server runs the owner's revision on the owner's data.
 		write := r.Method != http.MethodGet && r.Method != http.MethodHead && facet.Kind != FacetOwner

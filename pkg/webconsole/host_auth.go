@@ -97,6 +97,7 @@ type outpostTrust struct {
 	adminAddr     string // raw admin_addr from the file
 	owners        map[string]bool
 	ssoSecret     []byte // outpost's per-route service_sso key
+	appSecret     []byte // outpost's opted-in app key
 	profileSecret []byte // outpost's opted-in profile app key
 }
 
@@ -154,8 +155,11 @@ func loadOutpostTrust(cloudApp string) (outpostTrust, bool) {
 		t.ssoSecret = []byte(secret)
 	}
 	for _, app := range f.Apps {
-		if app.Name == cloudApp && app.Enabled && app.TrustCloudIdentity && app.ProfileVariants {
-			t.profileSecret = []byte(strings.TrimSpace(app.SSOSecret))
+		if app.Name == cloudApp && app.Enabled && app.TrustCloudIdentity {
+			t.appSecret = []byte(strings.TrimSpace(app.SSOSecret))
+			if app.ProfileVariants {
+				t.profileSecret = t.appSecret
+			}
 			break
 		}
 	}

@@ -129,6 +129,9 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 		if s.liveRegistered {
 			r = r.WithContext(context.WithValue(r.Context(), registeredPanelsKey{}, s.currentPanels()))
 		}
+		if s.serveMountedShapePreview(w, r) {
+			return
+		}
 		if serving := s.admitProfileServing(r); serving != nil {
 			next.ServeHTTP(w, serving)
 			return
