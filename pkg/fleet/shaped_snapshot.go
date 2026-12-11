@@ -52,28 +52,12 @@ func FetchShapedSnapshot(ctx context.Context, route, email string) (ShapedSnapsh
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	auth := snapshotTransport{base: http.DefaultTransport}
-	if strings.HasPrefix(endpoint.Satellite, "http://") {
-		if email == "" {
-			email = PairedOwnerEmail()
-		}
-		if email == "" {
-			email = coopauth.SystemUser()
-		}
-		auth.email = strings.TrimPrefix(email, "cloud:")
-	} else {
-		client, err := NewSatelliteClient(endpoint.Satellite, "")
-		if err != nil {
-			return snapshot, err
-		}
-		source := SatelliteTokenSource{Client: client}
-		auth.bearer, err = source.Token(ctx)
-		if err != nil {
-			return snapshot, fmt.Errorf("exchange member credential: %w", err)
-		}
+	auth, err := NewOwnerAppTransport(endpoint, email)
+	if err != nil {
+		return snapshot, err
 	}
 	httpClient := &http.Client{
-		Transport:     auth,
+		Transport:     snapshotTransport{base: auth},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	client := mcp.NewClient(&mcp.Implementation{Name: "bashy", Version: "1"}, nil)
@@ -127,9 +111,52 @@ func FetchShapedSnapshot(ctx context.Context, route, email string) (ShapedSnapsh
 	return snapshot, nil
 }
 
+// NewOwnerAppTransport authenticates requests to a validated owner app endpoint
+// using the paired account. HTTPS exchanges and refreshes the proxy bearer;
+// only an HTTP loopback endpoint receives an explicit identity header.
+func NewOwnerAppTransport(endpoint SatelliteAppEndpoint, email string) (http.RoundTripper, error) {
+	auth := ownerAppTransport{base: http.DefaultTransport}
+	if strings.HasPrefix(endpoint.Satellite, "http://") {
+		if email == "" {
+			email = PairedOwnerEmail()
+		}
+		if email == "" {
+			email = coopauth.SystemUser()
+		}
+		auth.email = strings.TrimPrefix(email, "cloud:")
+	} else {
+		client, err := NewSatelliteClient(endpoint.Satellite, "")
+		if err != nil {
+			return nil, err
+		}
+		auth.tokens = &SatelliteTokenSource{Client: client}
+	}
+	return auth, nil
+}
+
+type ownerAppTransport struct {
+	base   http.RoundTripper
+	email  string
+	tokens *SatelliteTokenSource
+}
+
+func (t ownerAppTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	if t.email != "" {
+		req.Header.Set("X-Periscope-User", t.email)
+	}
+	if t.tokens != nil {
+		token, err := t.tokens.Token(req.Context())
+		if err != nil {
+			return nil, fmt.Errorf("exchange member credential: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	return t.base.RoundTrip(req)
+}
+
 type snapshotTransport struct {
-	base          http.RoundTripper
-	email, bearer string
+	base http.RoundTripper
 }
 
 type snapshotBody struct {
@@ -138,13 +165,6 @@ type snapshotBody struct {
 }
 
 func (t snapshotTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(req.Context())
-	if t.email != "" {
-		req.Header.Set("X-Periscope-User", t.email)
-	}
-	if t.bearer != "" {
-		req.Header.Set("Authorization", "Bearer "+t.bearer)
-	}
 	res, err := t.base.RoundTrip(req)
 	if err == nil {
 		res.Body = snapshotBody{Reader: io.LimitReader(res.Body, maxSnapshotResponse+1), Closer: res.Body}

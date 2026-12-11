@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/lockfile"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/shape/appserver"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
 )
 
@@ -29,6 +30,7 @@ type UpstreamPullResult struct {
 	PreviousRevision string `json:"previous_revision,omitempty"`
 	Revision         string `json:"revision,omitempty"`
 	Candidate        string `json:"candidate,omitempty"`
+	DataModeChange   string `json:"data_mode_change,omitempty"`
 	Cause            string `json:"cause,omitempty"`
 	Fix              string `json:"fix,omitempty"`
 }
@@ -121,8 +123,21 @@ func (s Service) PullUpstream(ctx context.Context, caller Caller) (UpstreamPullR
 		if err != nil {
 			return refuse(err, status)
 		}
+		nextCommit, err := repo.CommitObject(next)
+		if err != nil {
+			return refuse(err, status)
+		}
+		nextMode, err := appserver.SnapshotDataMode(nextCommit)
+		if err != nil {
+			return refuse(fmt.Errorf("invalid owner snapshot data declaration: %w", err), fmt.Sprintf("inspect the owner app with `bashy app show %s` and ask its author to fix shaped.json", app))
+		}
+		previousMode, previousModeErr := appserver.SnapshotDataMode(tip)
 		if err := repo.Storer.CheckAndSetReference(plumbing.NewHashReference(fleet.ShapedUpstreamBranch, next), ref); err != nil {
 			return refuse(err, status)
+		}
+		if previousModeErr == nil && previousMode != nextMode {
+			out.DataModeChange = previousMode + " -> " + nextMode
+			s.LogDecision(Candidate{App: s.App.Name, Principal: caller.Principal, ActivationPrincipal: principal}, "upstream", "data_mode_change", out.DataModeChange)
 		}
 	}
 	if next == integrated.Hash {

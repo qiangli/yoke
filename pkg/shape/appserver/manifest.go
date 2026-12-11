@@ -37,11 +37,14 @@ package appserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // File is the manifest's name at the app root.
@@ -50,6 +53,8 @@ const File = "shaped.json"
 // Manifest is shaped.json.
 type Manifest struct {
 	Server *Server `json:"server,omitempty"`
+	// Copy declares the data source for member copies.
+	Copy *Copy `json:"copy,omitempty"`
 	// Repair tunes the console's self-repair for the app: how many
 	// attempts one incident may take before the previous version stays
 	// active. Absent means the console default.
@@ -64,6 +69,60 @@ type Manifest struct {
 	Genie *Genie `json:"genie,omitempty"`
 	// Scopes grants member audiences edit, shape, or approve rights on the owner's app.
 	Scopes *Scopes `json:"scopes,omitempty"`
+}
+
+// Copy describes how a member copy accesses app data.
+type Copy struct {
+	Data *string `json:"data,omitempty"`
+}
+
+const (
+	DataOwn      = "own"
+	DataUpstream = "upstream"
+	DataMerge    = "merge"
+)
+
+// DataMode returns the effective mode for a member copy.
+func (c *Copy) DataMode() string {
+	if c == nil || c.Data == nil {
+		return DataOwn
+	}
+	return *c.Data
+}
+
+const copyDataFix = "run `vi shaped.json` in the author app and set copy.data to upstream, own, or merge"
+
+func (c *Copy) validate() error {
+	switch c.DataMode() {
+	case DataOwn, DataUpstream, DataMerge:
+		return nil
+	default:
+		return fmt.Errorf("%s: unknown copy.data mode %q. Fix: %s", File, c.DataMode(), copyDataFix)
+	}
+}
+
+// SnapshotDataMode reads the author's declaration from an upstream snapshot.
+func SnapshotDataMode(commit *object.Commit) (string, error) {
+	tree, err := commit.Tree()
+	if err != nil {
+		return "", err
+	}
+	file, err := tree.File(File)
+	if errors.Is(err, object.ErrFileNotFound) {
+		return DataOwn, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	body, err := file.Contents()
+	if err != nil {
+		return "", err
+	}
+	m, err := Parse([]byte(body))
+	if err != nil {
+		return "", err
+	}
+	return m.Copy.DataMode(), nil
 }
 
 // Scope names an owner may grant on a shared app. "view" is the existing
@@ -321,10 +380,17 @@ func Parse(b []byte) (Manifest, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
+		var field *json.UnmarshalTypeError
+		if errors.As(err, &field) && (field.Field == "copy" || field.Field == "copy.data") {
+			return Manifest{}, fmt.Errorf("%s: %w. Fix: %s", File, err, copyDataFix)
+		}
 		return Manifest{}, fmt.Errorf("%s: %w", File, err)
 	}
 	if dec.More() {
 		return Manifest{}, fmt.Errorf("%s: trailing data after the manifest", File)
+	}
+	if err := m.Copy.validate(); err != nil {
+		return Manifest{}, err
 	}
 	if m.Tidy != nil {
 		if m.Tidy.KeepLast < 0 || m.Tidy.KeepDays < 0 {
