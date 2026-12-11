@@ -234,3 +234,24 @@ func TestParseServerData(t *testing.T) {
 		t.Fatalf("unknown data value accepted: %v", err)
 	}
 }
+
+func TestCopyDataMode(t *testing.T) {
+	for _, tc := range []struct{ manifest, mode string }{
+		{`{}`, DataOwn},
+		{`{"copy":{}}`, DataOwn},
+		{`{"copy":{"data":"own"}}`, DataOwn},
+		{`{"copy":{"data":"upstream"}}`, DataUpstream},
+		{`{"copy":{"data":"merge"},"server":{"args":["$ADDR"]}}`, DataMerge},
+	} {
+		m, err := Parse([]byte(tc.manifest))
+		if err != nil || m.Copy.DataMode() != tc.mode {
+			t.Errorf("Parse(%s) data mode = %q, %v, want %q", tc.manifest, m.Copy.DataMode(), err, tc.mode)
+		}
+	}
+	for _, manifest := range []string{`{"copy":{"data":"shared"}}`, `{"copy":{"data":""}}`} {
+		if _, err := Parse([]byte(manifest)); err == nil ||
+			!strings.Contains(err.Error(), "unknown copy.data mode") || !strings.Contains(err.Error(), "vi shaped.json") {
+			t.Errorf("Parse(%s) error = %v; want cause and fix", manifest, err)
+		}
+	}
+}

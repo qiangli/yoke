@@ -203,6 +203,11 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 		http.Error(w, "shaped app "+a.name+" declares a server, which cannot run at sandbox level", http.StatusServiceUnavailable)
 		return
 	}
+	mode, err := a.copyDataMode()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	bin, err := a.servers.build(r.Context(), a, c)
 	if err != nil {
 		a.writeServerError(w, r, principal, http.StatusInternalServerError,
@@ -210,7 +215,7 @@ func (a *shapedApp) serveServer(w http.ResponseWriter, r *http.Request, c *objec
 			err.Error(), c.Hash.String())
 		return
 	}
-	p, err := a.servers.start(a, c.TreeHash.String(), bin, srv, principal, dataDir)
+	p, err := a.servers.start(a, c.TreeHash.String(), bin, srv, principal, dataDir, mode)
 	if err != nil {
 		a.writeServerError(w, r, principal, http.StatusBadGateway,
 			"shaped app "+a.name+": server failed to start:\n"+err.Error(),
@@ -383,8 +388,8 @@ func extractTree(tree *object.Tree, dst string) error {
 // counts one request in flight — taken under the pool lock, so the idle
 // sweep cannot stop it between lookup and use; the caller releases it with
 // touch(-1).
-func (s *shapedServers) start(a *shapedApp, tree, bin string, srv *appserver.Server, principal, dataDir string) (*serverProc, error) {
-	key := a.name + "\x00" + tree + "\x00" + principal + "\x00" + dataDir
+func (s *shapedServers) start(a *shapedApp, tree, bin string, srv *appserver.Server, principal, dataDir, mode string) (*serverProc, error) {
+	key := a.name + "\x00" + tree + "\x00" + principal + "\x00" + dataDir + "\x00" + mode + "\x00" + a.upstream
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -417,7 +422,7 @@ func (s *shapedServers) start(a *shapedApp, tree, bin string, srv *appserver.Ser
 	s.startReaper(a.opts.serverIdle(), nil)
 	s.mu.Unlock()
 
-	p.err = s.launch(a, p, bin, srv, principal, dataDir)
+	p.err = s.launch(a, p, bin, srv, principal, dataDir, mode)
 	if p.err != nil {
 		s.mu.Lock()
 		if s.procs[key] == p {
@@ -429,7 +434,7 @@ func (s *shapedServers) start(a *shapedApp, tree, bin string, srv *appserver.Ser
 	return p, p.err
 }
 
-func (s *shapedServers) launch(a *shapedApp, p *serverProc, bin string, srv *appserver.Server, principal, dataDir string) error {
+func (s *shapedServers) launch(a *shapedApp, p *serverProc, bin string, srv *appserver.Server, principal, dataDir, mode string) error {
 	if dataDir == "" {
 		d, err := os.MkdirTemp("", "shape-anon-*")
 		if err != nil {
@@ -437,32 +442,54 @@ func (s *shapedServers) launch(a *shapedApp, p *serverProc, bin string, srv *app
 		}
 		p.scratch, dataDir = d, d
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	var relay *http.Server
+	var relayURL string
+	cleanup := func() {
+		cancel()
+		if relay != nil {
+			_ = relay.Close()
+		}
+		p.cleanup()
+	}
+	if mode == appserver.DataUpstream {
+		var err error
+		relayURL, relay, err = a.startDataRelay(ctx)
+		if err != nil {
+			cleanup()
+			return err
+		}
+	}
+	// Keep the relay listener bound before picking the child server's port.
 	port, err := freeLoopbackPort()
 	if err != nil {
-		p.cleanup()
+		cleanup()
 		return err
 	}
 	p.addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	env := map[string]string{
+		shape.AppDataEnv: dataDir, "BASHY_APP": a.name, "BASHY_PRINCIPAL": principal,
+		"BASHY_APP_ADDR": p.addr, "BASHY_APP_DATA_MODE": mode,
+	}
+	if relayURL != "" {
+		env["BASHY_APP_UPSTREAM"] = relayURL
+	}
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		p.cleanup()
+		cleanup()
 		return err
 	}
 	go func() { _, _ = io.Copy(p.stderr, pr); _ = pr.Close() }()
-	ctx, cancel := context.WithCancel(context.Background())
-	p.cancel = cancel
 	argv := append([]string{bin}, srv.Argv(p.addr, port, dataDir)...)
 	go func() {
 		defer close(p.exited)
 		defer p.removeRuntime()
-		defer p.cleanup()
+		defer cleanup()
 		_, err := contain.Run(ctx, contain.Spec{
 			Dir: dataDir, Argv: argv, Level: contain.LevelProcess, Cap: "read,write",
 			Effects: []string{"read", "write"}, Timeout: serverRunLimit,
-			EnvSet: map[string]string{
-				shape.AppDataEnv: dataDir, "BASHY_APP": a.name, "BASHY_PRINCIPAL": principal,
-				"BASHY_APP_ADDR": p.addr,
-			},
+			EnvSet: env,
 			Stdout: pw, Stderr: pw,
 		})
 		_ = pw.Close()

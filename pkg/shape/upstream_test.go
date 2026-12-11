@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/shape/state"
 )
 
 func TestPullUpstream(t *testing.T) {
@@ -44,6 +45,13 @@ func TestPullUpstream(t *testing.T) {
 			caller.Email = "member@example.test"
 			base := upstreamTestSnapshot("1", "owner base\n", "owner news 1\n")
 			update := upstreamTestSnapshot("2", "owner base\n", "owner news 2\n")
+			wantDataModeChange := ""
+			if tc.name == "move" {
+				update.Files = append(update.Files, SourceFile{
+					Path: "shaped.json", Mode: "0100644", Content: []byte(`{"copy":{"data":"upstream"}}`),
+				})
+				wantDataModeChange = "own -> upstream"
+			}
 			if tc.conflict {
 				update.Files[0].Content = []byte("owner conflict\n")
 			}
@@ -123,6 +131,24 @@ func TestPullUpstream(t *testing.T) {
 				got.UpstreamRevision != wantUpstream || pulls.Load() != 2 {
 				t.Fatalf("pull = %+v, %v (calls = %d)", got, err, pulls.Load())
 			}
+			if got.DataModeChange != wantDataModeChange {
+				t.Fatalf("mode change = %q, want %q", got.DataModeChange, wantDataModeChange)
+			}
+			if wantDataModeChange != "" {
+				log, err := state.ReadAutoLog(s.Options.Home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, decision := range log {
+					if decision.Event == "upstream" && decision.Result == "data_mode_change" && decision.Detail == wantDataModeChange {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("decision log missing data mode change %q", wantDataModeChange)
+				}
+			}
 			tip := readVendorTip(t, repo)
 			if fleet.SnapshotRevision(tip) != wantUpstream {
 				t.Fatalf("upstream commit = %v", tip)
@@ -178,7 +204,7 @@ func TestPullUpstream(t *testing.T) {
 			assertUpstreamFile(t, repo, got.Revision, "member.txt", memberText)
 			assertUpstreamFile(t, repo, got.Revision, "news.txt", "owner news 2\n")
 			assertUpstreamFile(t, repo, tip.Hash.String(), "member.txt", "owner base\n")
-			if again, err := s.PullUpstream(ctx, caller); err != nil || again.Status != "current" || again.Revision != active || verified != 1 {
+			if again, err := s.PullUpstream(ctx, caller); err != nil || again.Status != "current" || again.Revision != active || again.DataModeChange != "" || verified != 1 {
 				t.Fatalf("repeat pull = %+v, %v", again, err)
 			}
 		})
