@@ -383,3 +383,49 @@ func TestApproveScopeDecisionsOnOwnerLine(t *testing.T) {
 		})
 	}
 }
+
+// assertStaleRewish checks the refusal of an approve whose base went stale:
+// ErrConflict, a runnable re-wish built from the stored request, and a show hint.
+func assertStaleRewish(t *testing.T, err error, c Candidate, base, live string) {
+	t.Helper()
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale approve err = %v, want ErrConflict", err)
+	}
+	m := err.Error()
+	want := "bashy shape wish " + shellWord(c.App) + " " + shellWord(c.Request) + " --user " + shellWord(c.RepresentedUser)
+	for _, s := range []string{base, live, want, "bashy shape show " + shellWord(c.App) + " " + c.ID, "another change went live"} {
+		if !strings.Contains(m, s) {
+			t.Fatalf("stale error %q missing %q", m, s)
+		}
+	}
+	if strings.Contains(m, "release_revision") {
+		t.Fatalf("stale error %q gives the release-identity advice", m)
+	}
+}
+
+func TestStaleSiteCandidateRefusalNamesRewish(t *testing.T) {
+	svc, _, baseRev, _ := newScopedOwnerFixture(t, `{"scopes": {"shape": {"groups": ["support"]}}}`)
+	ctx := context.Background()
+	owner := Caller{Principal: "o@example.test", Actor: "owner", RepresentedUser: "o@example.test", Tier: "owner"}
+	m := Caller{Principal: "c1@example.test", Actor: "agent", RepresentedUser: "c1@example.test", Tier: "member", Circle: "contractor", Groups: []string{"support"}}
+	c1, err := svc.Wish(ctx, m, Wish{Request: "add banner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := svc.Wish(ctx, m, Wish{Request: "add the owner's footer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.Approve(ctx, owner, c1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.Approve(ctx, owner, c2.ID)
+	assertStaleRewish(t, err, c2, baseRev, first.Rev)
+	if live, e := svc.active(svc.Owner()); e != nil || live != first.Rev {
+		t.Fatalf("live = %s, %v; want %s", live, e, first.Rev)
+	}
+	if got, e := svc.Show(ctx, owner, c2.ID); e != nil || got.ID != c2.ID {
+		t.Fatalf("stale candidate not inspectable: %+v %v", got, e)
+	}
+}
