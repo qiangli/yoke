@@ -82,3 +82,48 @@ func TestBashyDelegateRecordsConfiguredAgent(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 }
+
+// The delegate must run in the candidate checkout, so a `go` call inside it
+// finds the candidate's go.mod. The stub reports its own working directory and
+// the --cwd it was given; both must be the absolute checkout, even when the
+// caller's Dir is relative (it would otherwise be resolved twice).
+func TestBashyDelegateRunsInCandidateCheckout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as the fake bashy")
+	}
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte("module example.test/app\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(root, "bashy")
+	script := `#!/bin/sh
+cwd=""
+while [ $# -gt 0 ]; do [ "$1" = "--cwd" ] && cwd="$2"; shift; done
+if [ ! -f "$cwd/go.mod" ] || [ ! -f go.mod ] || [ "$(cd "$cwd" && pwd -P)" != "$(pwd -P)" ]; then
+  echo "go: go.mod file not found in current directory or any parent directory" >&2
+  exit 1
+fi
+printf '%s\n' '{"schema_version":"bashy-chat-v1","identity":"i","exit_code":0,"output":"ok"}'
+`
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(wd, work)
+	if err != nil {
+		t.Skip("no relative path to the temp dir")
+	}
+	for name, dir := range map[string]string{"absolute": work, "relative": rel} {
+		res, err := BashyDelegate{Bashy: fake, Agent: "codex:x"}.Delegate(context.Background(), DelegateRequest{Dir: dir, Task: "t"})
+		if err != nil || res.Output != "ok" {
+			t.Fatalf("%s dir: res=%+v err=%v", name, res, err)
+		}
+	}
+}

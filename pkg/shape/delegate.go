@@ -12,6 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/shape/selfbin"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -80,9 +81,16 @@ func (d BashyDelegate) Delegate(ctx context.Context, req DelegateRequest) (Deleg
 	}
 	bin := selfbin.Resolve(d.Bashy)
 	timeout, idle := d.delegateTimeouts()
+	// cmd.Dir and --cwd both name the checkout. A relative Dir would be
+	// resolved twice (by the OS for the child, again by the child for --cwd),
+	// starting the agent outside the candidate's module.
+	dir := req.Dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
 	cmd := exec.CommandContext(ctx, bin, "delegate", "--json", "--agent", d.Agent,
-		"--timeout", timeout.String(), "--idle-timeout", idle.String(), "--cwd", req.Dir, req.Task)
-	cmd.Dir = req.Dir
+		"--timeout", timeout.String(), "--idle-timeout", idle.String(), "--cwd", dir, req.Task)
+	cmd.Dir = dir
 	cmd.Env = delegateEnv(d.Agent)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
