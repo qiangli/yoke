@@ -76,6 +76,9 @@ func (d BashyDelegate) delegateTimeouts() (timeout, idle time.Duration) {
 
 // Delegate runs the agent and parses the bashy-chat-v1 envelope.
 func (d BashyDelegate) Delegate(ctx context.Context, req DelegateRequest) (DelegateResult, error) {
+	if req.Agent != "" {
+		d.Agent = req.Agent
+	}
 	if strings.TrimSpace(d.Agent) == "" {
 		return DelegateResult{}, errors.New("no shaping agent configured (tool:model)")
 	}

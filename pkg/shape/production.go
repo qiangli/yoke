@@ -31,8 +31,10 @@ type Delegator interface {
 // clone of the app source and a task. Nothing else — no principal data, no
 // principal credentials.
 type DelegateRequest struct {
-	Dir  string
-	Task string
+	// Agent pins a redo to the agent that generated the original candidate.
+	Agent string
+	Dir   string
+	Task  string
 }
 
 // DelegateResult names who did the work.

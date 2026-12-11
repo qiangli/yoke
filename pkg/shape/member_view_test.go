@@ -25,6 +25,7 @@ func TestMemberViewDropsHostPathsAndIdentities(t *testing.T) {
 		TrackingItem:        "T-42",
 		ArtifactPath:        filepath.Join(host, "artifacts", "site"),
 		Actor:               "host-agent",
+		WishCaller:          &Caller{Actor: "host-agent"},
 		ActivationPrincipal: "owner@example.com",
 		Identity:            "agent-identity",
 		Receipt:             "agent-receipt",
@@ -49,7 +50,7 @@ func TestMemberViewDropsHostPathsAndIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"workspace", "tracking_root", "tracking_item", "artifact_path", "actor",
-		"activation_principal", "agent_identity", "agent_receipt", "program_preview"} {
+		"activation_principal", "agent_identity", "agent_receipt", "program_preview", "wish_caller"} {
 		if _, ok := fields[key]; ok {
 			t.Errorf("member view keeps %s", key)
 		}

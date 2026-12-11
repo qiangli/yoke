@@ -100,7 +100,7 @@ type Source struct {
 
 func (s Source) Validate() error {
 	switch s.Kind {
-	case "", "human", "incident", "feed", "schedule", "suggestion":
+	case "", "human", "incident", "feed", "schedule", "suggestion", "redo":
 		return nil
 	default:
 		return fmt.Errorf("shape: unknown source kind %q", s.Kind)
@@ -108,6 +108,7 @@ func (s Source) Validate() error {
 }
 
 type Wish struct {
+	redoAgent    string
 	patch        PatchMetadata
 	Source       Source `json:"source,omitempty,omitzero"`
 	Request      string `json:"request"`
@@ -138,6 +139,9 @@ type CoverageSummary struct {
 	NotCovered []string `json:"not_covered"`
 }
 type Candidate struct {
+	SupersededBy string `json:"superseded_by,omitempty"`
+	// WishCaller preserves the generation identity and scope context for a redo.
+	WishCaller          *Caller          `json:"wish_caller,omitempty"`
 	Publication         *Publication     `json:"publication,omitempty"`
 	Why                 string           `json:"why,omitempty"`
 	Expect              string           `json:"expect,omitempty"`
@@ -782,6 +786,7 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	if e != nil {
 		return c, e
 	}
+	c.WishCaller = &caller
 	r, e := CloneAt(ctx, s.App.SourceDir, c.Workspace, c.BaseRev)
 	if e != nil {
 		return s.Complete(ctx, caller, c, e)
@@ -796,7 +801,10 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 		}
 		task += input
 	}
-	res, e := s.Options.Delegate.Delegate(ctx, DelegateRequest{Dir: c.Workspace, Task: task})
+	res, e := s.Options.Delegate.Delegate(ctx, DelegateRequest{Dir: c.Workspace, Task: task, Agent: w.redoAgent})
+	if e == nil && w.redoAgent != "" && res.Agent != w.redoAgent {
+		e = fmt.Errorf("shape: redo delegate returned agent %q, want %q", res.Agent, w.redoAgent)
+	}
 	c.Agent, c.Identity, c.Receipt = res.Agent, res.Identity, res.Receipt
 	c.Coverage = ParseCoverage(res.Output)
 	c.Why, c.Expect = ParseReasons(res.Output)
@@ -931,6 +939,11 @@ func (s Service) verifyCandidate(ctx context.Context, caller Caller, id string) 
 }
 func (s Service) Approve(ctx context.Context, caller Caller, id string) (Candidate, error) {
 	c, e := s.approve(ctx, caller, id)
+	// Generation must run after approve releases both activation locks.
+	var stale *staleApproval
+	if errors.As(e, &stale) {
+		c, e = s.redoStale(ctx, c, stale.active)
+	}
 	// Log only decisions that name a candidate.
 	var result, detail string
 	switch {
@@ -1002,7 +1015,7 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		c.Status = Ready
 	}
 	if active != c.BaseRev {
-		return c, staleCandidateError(c, active)
+		return c, &staleApproval{active: active, err: staleCandidateError(c, active)}
 	}
 	if e = s.verify(ctx, &c, d, s.logAutoVerdict); e != nil {
 		return c, e
@@ -1258,4 +1271,71 @@ func staleCandidateError(c Candidate, active string) error {
 		wish += " --user " + shellWord(u)
 	}
 	return fmt.Errorf("%w: another change went live after this candidate was made (base %s, live %s); make the same wish again on the live version with `%s`; the kept candidate stays inspectable with `bashy shape show %s %s`", ErrConflict, c.BaseRev, active, wish, shellWord(c.App), shellWord(c.ID))
+}
+
+// staleApproval carries the live revision out of the locked approval path.
+type staleApproval struct {
+	active string
+	err    error
+}
+
+func (e *staleApproval) Error() string { return e.err.Error() }
+func (e *staleApproval) Unwrap() error { return e.err }
+
+func (s Service) redoStale(ctx context.Context, stale Candidate, active string) (Candidate, error) {
+	refuse := func(err error) (Candidate, error) {
+		return stale, fmt.Errorf("%w; redo failed: %v", staleCandidateError(stale, active), err)
+	}
+	if strings.TrimSpace(stale.Agent) == "" {
+		return refuse(errors.New("candidate has no agent provenance"))
+	}
+	if strings.TrimSpace(stale.Request) == "" {
+		return refuse(errors.New("candidate has no stored request"))
+	}
+	caller := Caller{Principal: stale.Principal, Actor: stale.Actor, RepresentedUser: stale.RepresentedUser}
+	if stale.WishCaller != nil {
+		caller = *stale.WishCaller
+	}
+	if s.Options.Delegate == nil {
+		s.Options.Delegate = BashyDelegate{Agent: stale.Agent}
+	}
+	next, err := s.Wish(ctx, caller, Wish{
+		Request: stale.Request, Page: stale.Page, Element: stale.Element,
+		Source: Source{Kind: "redo", Ref: stale.ID}, redoAgent: stale.Agent,
+	})
+	if err != nil {
+		return refuse(err)
+	}
+	if next.Kind == KindRequest {
+		return refuse(errors.New("wish requires shape scope"))
+	}
+	next, err = s.verifyCandidate(ctx, caller, next.ID)
+	if err != nil {
+		if next.Verdict != nil && next.Verdict.Detail != "" {
+			err = fmt.Errorf("%w: %s", err, next.Verdict.Detail)
+		}
+		return refuse(err)
+	}
+	next.Why = fmt.Sprintf("Redone as %s on the live version because another change went live. Review and approve this new candidate: bashy shape show %s %s; bashy shape approve %s %s", next.ID, shellWord(next.App), shellWord(next.ID), shellWord(next.App), shellWord(next.ID))
+	l, err := s.lock(caller)
+	if err != nil {
+		return refuse(err)
+	}
+	defer l.Release()
+	_, dir, err := s.load(caller.Principal, next.ID)
+	if err != nil {
+		return refuse(err)
+	}
+	if err = SaveCandidate(dir, next); err != nil {
+		return refuse(err)
+	}
+	old, dir, err := s.load(caller.Principal, stale.ID)
+	if err != nil {
+		return refuse(err)
+	}
+	old.SupersededBy = next.ID
+	if err = SaveCandidate(dir, old); err != nil {
+		return refuse(err)
+	}
+	return next, nil
 }

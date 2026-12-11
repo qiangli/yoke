@@ -100,6 +100,7 @@ const candKindRepair = shapecore.KindRepair
 
 // Candidate is the metadata record of one shaping attempt.
 type Candidate struct {
+	SupersededBy        string                    `json:"superseded_by,omitempty"`
 	Publication         *shapecore.Publication    `json:"publication,omitempty"`
 	Why                 string                    `json:"why,omitempty"`
 	Expect              string                    `json:"expect,omitempty"`
