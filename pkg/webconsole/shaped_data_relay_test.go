@@ -78,7 +78,7 @@ func TestServerCopyDataModeUsesUpstreamTip(t *testing.T) {
 func TestOwnerDataRelayForwardsWithMemberIdentity(t *testing.T) {
 	const member = "member@example.test"
 	spoofed := []string{"Authorization", "Proxy-Authorization", "Cookie", "Forwarded",
-		"Remote-Email", "Remote-User", "X-Outpost-Identity-Sig", "X-Periscope-Role", "X-Bashy-Facet", "X-Forwarded-Prefix"}
+		"Remote-Email", "Remote-User", "X-Outpost-Identity-Sig", "X-Periscope-Role", "X-Bashy-Facet"}
 	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPatch || r.URL.EscapedPath() != "/app/club/api/a%2Fb" || r.URL.RawQuery != "q=a%2Bb&q=2" {
 			t.Errorf("owner received %s %s", r.Method, r.URL.RequestURI())
@@ -88,6 +88,11 @@ func TestOwnerDataRelayForwardsWithMemberIdentity(t *testing.T) {
 		}
 		if got := r.Header.Values("X-Periscope-User"); len(got) != 1 || got[0] != member {
 			t.Errorf("owner identity = %v, want member identity", got)
+		}
+		// The loopback route stands in for hub ingress: the forwarded prefix
+		// is the owner app route's, never the copy's spoofed value.
+		if got := r.Header.Values("X-Forwarded-Prefix"); len(got) != 1 || got[0] != "/app/club" {
+			t.Errorf("owner forwarded prefix = %v, want the route's /app/club", got)
 		}
 		for _, name := range spoofed {
 			if r.Header.Get(name) != "" {

@@ -124,6 +124,10 @@ func NewOwnerAppTransport(endpoint SatelliteAppEndpoint, email string) (http.Rou
 			email = coopauth.SystemUser()
 		}
 		auth.email = strings.TrimPrefix(email, "cloud:")
+		// The outpost honours a cloud identity only on hub ingress, which it
+		// recognises by the forwarded prefix; the loopback fake stands in for
+		// the hub, so it sends both, as the hub and the e2e stubs do.
+		auth.prefix = "/app/" + endpoint.App
 	} else {
 		client, err := NewSatelliteClient(endpoint.Satellite, "")
 		if err != nil {
@@ -137,6 +141,7 @@ func NewOwnerAppTransport(endpoint SatelliteAppEndpoint, email string) (http.Rou
 type ownerAppTransport struct {
 	base   http.RoundTripper
 	email  string
+	prefix string
 	tokens *SatelliteTokenSource
 }
 
@@ -144,6 +149,9 @@ func (t ownerAppTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	req = req.Clone(req.Context())
 	if t.email != "" {
 		req.Header.Set("X-Periscope-User", t.email)
+		if t.prefix != "" {
+			req.Header.Set("X-Forwarded-Prefix", t.prefix)
+		}
 	}
 	if t.tokens != nil {
 		token, err := t.tokens.Token(req.Context())

@@ -47,8 +47,8 @@ func TestImportShapedOwnerRoute(t *testing.T) {
 	router.Handle("/app/owner-app/mcp", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Header.Get("X-Periscope-User") != "member@example.test" {
-			t.Errorf("missing member identity")
+		if req.Header.Get("X-Periscope-User") != "member@example.test" || req.Header.Get("X-Forwarded-Prefix") != "/app/owner-app" {
+			t.Errorf("missing member identity or hub-ingress prefix: %q %q", req.Header.Get("X-Periscope-User"), req.Header.Get("X-Forwarded-Prefix"))
 			http.Error(w, "member required", http.StatusForbidden)
 			return
 		}
