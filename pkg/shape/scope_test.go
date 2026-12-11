@@ -393,7 +393,7 @@ func assertStaleRewish(t *testing.T, err error, c Candidate, base, live string) 
 	}
 	m := err.Error()
 	want := "bashy shape wish " + shellWord(c.App) + " " + shellWord(c.Request) + " --user " + shellWord(c.RepresentedUser)
-	for _, s := range []string{base, live, want, "bashy shape show " + shellWord(c.App) + " " + c.ID, "another change went live"} {
+	for _, s := range []string{base, live, want, "bashy shape show " + shellWord(c.App) + " " + shellWord(c.ID), "another change went live"} {
 		if !strings.Contains(m, s) {
 			t.Fatalf("stale error %q missing %q", m, s)
 		}
