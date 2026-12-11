@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,6 +124,7 @@ func fetchStoresEveryPass(t *testing.T) {
 func TestIntakePassesTheFetchWindow(t *testing.T) {
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	useBuffer(t, chatbuffer.New("http://hub.invalid", "token"))
+	markBufferRead("http://hub.invalid")
 	var got time.Duration
 	useStoreVisitor(t, func(ctx context.Context, address, prefix string, maxBytes int, freshFor time.Duration, file func(string, []byte) error) error {
 		got = freshFor
@@ -137,28 +139,43 @@ func TestIntakePassesTheFetchWindow(t *testing.T) {
 	}
 }
 
-// Regression (Sprint 832, 6ff6d72c): with no hub buffer every post lives
-// only in the stores, so a read must fetch; a post just sent by another
-// owner is otherwise hidden for up to the window (circle-chat e2e
+// Regression (Sprint 832, 6ff6d72c): the window needs positive evidence
+// that posts reach this host through the hub buffer. With no hub
+// credential, a hub without a buffer, or a failed buffer read, a post may
+// live only in the stores, so a read must fetch; a post just sent by
+// another owner is otherwise hidden for up to the window (circle-chat e2e
 // direct_chat_once_and_reply: "expected B's inbox to contain ... got 0").
-func TestStoreFetchWindowIsZeroWithoutABuffer(t *testing.T) {
+// The evidence is on disk: each CLI call is a new process.
+func TestStoreFetchWindowNeedsARecentBufferRead(t *testing.T) {
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	clearBufferAbsenceForTest()
+	t.Cleanup(clearBufferAbsenceForTest)
+	const hub = "http://hub.invalid"
 	useBuffer(t, nil)
+	markBufferRead(hub)
 	if w := storeFetchWindow(context.Background()); w != 0 {
 		t.Fatalf("no hub credential: window = %v, want 0", w)
 	}
-	useBuffer(t, chatbuffer.New("http://hub.invalid", "token"))
-	rememberBufferAbsent("http://hub.invalid")
-	// A new CLI process: the in-memory mark is gone, the on-disk one stays.
-	bufferAbsenceMu.Lock()
-	delete(bufferAbsence, "http://hub.invalid")
-	bufferAbsenceMu.Unlock()
+	useBuffer(t, chatbuffer.New(hub, "token"))
+	markBufferUnread(hub)
 	if w := storeFetchWindow(context.Background()); w != 0 {
-		t.Fatalf("hub without a buffer (marked by an earlier process): window = %v, want 0", w)
+		t.Fatalf("buffer never read on this host: window = %v, want 0", w)
 	}
-	forgetBufferAbsent("http://hub.invalid")
+	markBufferRead(hub)
 	if w := storeFetchWindow(context.Background()); w != StoreFetchWindow {
-		t.Fatalf("hub with a buffer: window = %v, want %v", w, StoreFetchWindow)
+		t.Fatalf("buffer read just now: window = %v, want %v", w, StoreFetchWindow)
+	}
+	old := time.Now().Add(-bufferReadTTL - time.Second)
+	if err := os.Chtimes(bufferReadFile(hub), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if w := storeFetchWindow(context.Background()); w != 0 {
+		t.Fatalf("buffer last read %v ago: window = %v, want 0", bufferReadTTL, w)
+	}
+	markBufferRead(hub)
+	rememberBufferAbsent(hub)
+	if w := storeFetchWindow(context.Background()); w != 0 {
+		t.Fatalf("hub without a buffer: window = %v, want 0", w)
 	}
 }
 

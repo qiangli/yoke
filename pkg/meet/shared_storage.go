@@ -43,8 +43,9 @@ var visitStoreFiles = feed.VisitStoreFilesWithin
 var StoreFetchWindow = 50 * time.Second
 
 // storeFetchWindow is the window for this host's pass. It applies only when
-// new posts can actually arrive through the hub buffer: with no hub
-// credential, or a hub known to offer no buffer, every post lives only in
+// new posts are known to reach this host through the hub buffer: a recent
+// intake read the buffer with no failure. With no hub credential, a hub
+// that offers no buffer, or a failed buffer read, posts may live only in
 // the stores, so each read fetches (window 0) and a post just sent is seen
 // by the next read.
 func storeFetchWindow(ctx context.Context) time.Duration {
@@ -52,7 +53,7 @@ func storeFetchWindow(ctx context.Context) time.Duration {
 		return 0
 	}
 	client, err := bufferClientFn(ctx)
-	if err != nil || client == nil || bufferIsAbsent(client.BaseURL) {
+	if err != nil || client == nil || bufferIsAbsent(client.BaseURL) || !bufferReadRecently(client.BaseURL) {
 		return 0
 	}
 	return StoreFetchWindow

@@ -61,24 +61,16 @@ func bufferIsAbsent(base string) bool {
 		return false
 	}
 	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
 	until, ok := bufferAbsence[base]
-	if ok && time.Now().After(until) {
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
 		delete(bufferAbsence, base)
-		ok = false
+		return false
 	}
-	bufferAbsenceMu.Unlock()
-	if ok {
-		return true
-	}
-	// Each CLI call is a new process, so the in-memory mark alone is lost
-	// between an intake pass and the next inbox or chat read. The mark is
-	// kept on disk too, for the same TTL.
-	if path := bufferAbsenceFile(base); path != "" {
-		if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) < bufferAbsenceTTL {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
 func rememberBufferAbsent(base string) {
@@ -86,34 +78,60 @@ func rememberBufferAbsent(base string) {
 		return
 	}
 	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
 	bufferAbsence[base] = time.Now().Add(bufferAbsenceTTL)
-	bufferAbsenceMu.Unlock()
-	if path := bufferAbsenceFile(base); path != "" {
-		if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
-			now := time.Now()
-			_ = os.Chtimes(path, now, now)
-		}
-	}
 }
 
 func forgetBufferAbsent(base string) {
 	bufferAbsenceMu.Lock()
+	defer bufferAbsenceMu.Unlock()
 	delete(bufferAbsence, base)
-	bufferAbsenceMu.Unlock()
-	if path := bufferAbsenceFile(base); path != "" {
-		_ = os.Remove(path)
-	}
 }
 
-// bufferAbsenceFile is the on-disk mark that the hub at base offers no
-// delivery buffer, under the meet store root. Empty when there is no root.
-func bufferAbsenceFile(base string) string {
+// bufferReadTTL is how long a successful buffer read on this host counts as
+// evidence that new posts reach it through the hub buffer. The one-minute
+// job reads the buffer on every pass, so a working buffer keeps it fresh.
+const bufferReadTTL = 2 * time.Minute
+
+// bufferReadFile is the on-disk stamp of this host's last intake whose
+// buffer reads all succeeded, under the meet store root: each CLI call is a
+// new process. Empty when there is no root.
+func bufferReadFile(base string) string {
+	if base == "" {
+		return ""
+	}
 	root, err := baseDir()
 	if err != nil || root == "" {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(base))
-	return filepath.Join(root, ".buffer-absent", fmt.Sprintf("%x", sum[:8]))
+	return filepath.Join(root, ".buffer-read", fmt.Sprintf("%x", sum[:8]))
+}
+
+// bufferReadRecently reports whether this host read the hub buffer at base
+// without a failure within bufferReadTTL.
+func bufferReadRecently(base string) bool {
+	path := bufferReadFile(base)
+	if path == "" {
+		return false
+	}
+	fi, err := os.Stat(path)
+	return err == nil && time.Since(fi.ModTime()) < bufferReadTTL
+}
+
+func markBufferRead(base string) {
+	if path := bufferReadFile(base); path != "" && os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+}
+
+// markBufferUnread drops the stamp: a buffer read failed, or the hub offers
+// no buffer, so posts may live only in the stores.
+func markBufferUnread(base string) {
+	if path := bufferReadFile(base); path != "" {
+		_ = os.Remove(path)
+	}
 }
 
 // bufferClientFn supplies the hub delivery-buffer client. Tests replace it.
@@ -281,10 +299,12 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 		return 0, nil
 	}
 	if bufferIsAbsent(client.BaseURL) {
+		markBufferUnread(client.BaseURL)
 		return 0, nil
 	}
 	cursor, err := loadBufferCursor(circle, seat)
 	if err != nil {
+		markBufferUnread(client.BaseURL)
 		return 0, err
 	}
 	var res chatbuffer.Result
@@ -294,6 +314,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 		res, err = client.Read(ctx, circle, seat, cursor)
 	}
 	if err != nil {
+		markBufferUnread(client.BaseURL)
 		if chatbuffer.IsNoBuffer(err) {
 			rememberBufferAbsent(client.BaseURL)
 			return 0, nil
@@ -301,6 +322,7 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 		return 0, err
 	}
 	forgetBufferAbsent(client.BaseURL)
+	markBufferRead(client.BaseURL)
 	host := storageHost()
 	delivered := 0
 	for _, p := range res.Posts {
@@ -455,7 +477,14 @@ func deliverBufferForLocalSeats(ctx context.Context, rooms []*State, self contac
 		}
 	}
 	n, errs := deliverContactBuffer(ctx, rooms, self)
-	return delivered + n, append(failures, errs...)
+	failures = append(failures, errs...)
+	if len(failures) > 0 {
+		// A seat the pass could not read may have posts only in the stores.
+		if client, err := bufferClientFn(ctx); err == nil && client != nil {
+			markBufferUnread(client.BaseURL)
+		}
+	}
+	return delivered + n, failures
 }
 
 // deliverContactBuffer reads the person's seat in every circle shared with a
