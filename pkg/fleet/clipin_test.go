@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCopyToolPin_CopiesHelperWhenPresent(t *testing.T) {
@@ -328,5 +329,34 @@ func TestRegisterKnownHelper_Extendable(t *testing.T) {
 	}
 	if !strings.Contains(out, "warning:") || !strings.Contains(out, "custom-helper") {
 		t.Fatalf("expected warning for missing custom-helper, got:\n%s", out)
+	}
+}
+
+func TestCopyToolPinIdenticalBytes(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "tool")
+	dst := filepath.Join(dir, "tool")
+	for _, path := range []string{src, dst} {
+		if err := os.WriteFile(path, []byte("same"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp := time.Unix(1000000000, 0)
+	if err := os.Chtimes(dst, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := CopyToolPin("tool", src, dir); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("reinstall rewrote the identical pin")
 	}
 }

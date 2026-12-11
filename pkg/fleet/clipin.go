@@ -1,7 +1,9 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -81,7 +83,7 @@ func CopyToolPin(toolName, sourceBinary, destDir string) (string, []string, erro
 		mode = 0o755
 	}
 	if err := copyFile(sourceBinary, destBinary, mode); err != nil {
-		return "", nil, fmt.Errorf("fleet: copy binary to %q: %w", destBinary, err)
+		return "", nil, fmt.Errorf("fleet: copy binary to %q: %w; resolve the reported file error (stop the tool if locked), then retry bashy tool install %s", destBinary, err, toolName)
 	}
 
 	var copied []string
@@ -110,7 +112,7 @@ func CopyToolPin(toolName, sourceBinary, destDir string) (string, []string, erro
 			}
 			destHelper := filepath.Join(destDir, filepath.Base(srcHelper))
 			if err := copyFile(srcHelper, destHelper, hMode); err != nil {
-				return "", nil, fmt.Errorf("fleet: copy helper %s to %q: %w", h, destHelper, err)
+				return "", nil, fmt.Errorf("fleet: copy helper %s to %q: %w; resolve the reported file error (stop the helper if locked), then retry bashy tool install %s", h, destHelper, err, toolName)
 			}
 			copied = append(copied, filepath.Base(srcHelper))
 		}
@@ -147,16 +149,43 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 	defer in.Close()
 
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if existing, err := os.Open(dst); err == nil {
+		oldHash, newHash := sha256.New(), sha256.New()
+		_, readErr := io.Copy(oldHash, existing)
+		existing.Close()
+		if readErr == nil {
+			if _, err := io.Copy(newHash, in); err != nil {
+				return err
+			}
+			if bytes.Equal(oldHash.Sum(nil), newHash.Sum(nil)) {
+				return nil
+			}
+			if _, err := in.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Leave the installed inode intact for processes still executing it.
+	out, err := os.CreateTemp(filepath.Dir(dst), ".pin-*")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
+	defer os.Remove(out.Name())
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Sync()
+	}
+	if err == nil {
+		err = out.Chmod(mode)
+	}
+	closeErr := out.Close()
+	if err != nil {
 		return err
 	}
-	return out.Close()
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(out.Name(), dst)
 }
 
 // InstallToolPin installs a pinned copy of toolName into toolsDir (defaulting
