@@ -1052,16 +1052,19 @@ func (s *server) handleShapeReject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, webCandidate(v))
 }
 
-// handleShapePreview serves a candidate exactly as the app would be served,
-// for its owner only. Its api units read and write a COPY of the owner's data
-// so a preview can never change what the active version sees.
 func (s *server) handleShapePreview(w http.ResponseWriter, r *http.Request) {
 	a, c, dir, ok := s.candidateFor(w, r)
 	if !ok {
 		return
 	}
+	prefix := "/shape/" + a.name + "/preview/" + c.ID
+	s.serveShapePreview(w, r, a, c, dir, prefix, coopauth.PrefixPath(r, prefix))
+}
+
+// serveShapePreview renders an authorized candidate using its private data copy.
+func (s *server) serveShapePreview(w http.ResponseWriter, r *http.Request, a *shapedApp, c Candidate, dir, prefix, externalPrefix string) {
 	if c.Rev == "" {
-		http.Error(w, "candidate has no result yet", http.StatusConflict)
+		http.Error(w, fmt.Sprintf("candidate has no result yet; check its progress with `bashy shape show %s %s`", a.name, c.ID), http.StatusConflict)
 		return
 	}
 	if svc := a.candidateService(); svc.ProfilePage() != nil {
@@ -1115,12 +1118,12 @@ func (s *server) handleShapePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	repo, err := gogit.PlainOpen(filepath.Join(dir, "work"))
 	if err != nil {
-		http.Error(w, "candidate unavailable", http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf("candidate workspace is unavailable; create a replacement with `bashy shape wish %s 'Rebuild the preview'`", a.name), http.StatusInternalServerError)
 		return
 	}
 	commit, err := repo.CommitObject(plumbing.NewHash(c.Rev))
 	if err != nil {
-		http.Error(w, "candidate unavailable", http.StatusInternalServerError)
+		http.Error(w, fmt.Sprintf("candidate revision is unavailable; create a replacement with `bashy shape wish %s 'Rebuild the preview'`", a.name), http.StatusInternalServerError)
 		return
 	}
 	previewPrincipal := c.Principal
@@ -1129,17 +1132,16 @@ func (s *server) handleShapePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := a.previewData(previewPrincipal, c.ID)
 	if err != nil {
-		http.Error(w, "preview data unavailable", http.StatusServiceUnavailable)
+		http.Error(w, fmt.Sprintf("preview data is unavailable; inspect the app with `bashy shape status %s` before retrying", a.name), http.StatusServiceUnavailable)
 		return
 	}
-	prefix := "/shape/" + a.name + "/preview/" + c.ID
 	rest := strings.TrimPrefix(r.URL.Path, prefix)
 	if rest == "" {
-		http.Redirect(w, r, coopauth.PrefixPath(r, prefix+"/"), http.StatusFound)
+		http.Redirect(w, r, externalPrefix+"/", http.StatusFound)
 		return
 	}
 	r2 := withPreview(r.Clone(r.Context()), c.ID)
-	r2.URL.Path = rest
+	r2.URL.Path, r2.URL.RawPath = rest, ""
 	if a.name == consoleApp {
 		// The launcher's pages talk to Go handlers that are not in the tree
 		// (console_shaped.go).
@@ -1163,9 +1165,23 @@ func (a *shapedApp) previewData(principal, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := copyTree(src, dst); err != nil {
-		_ = os.RemoveAll(dst)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return "", err
+	}
+	staging, err := os.MkdirTemp(filepath.Dir(dst), ".preview-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staging)
+	if err := copyTree(src, staging); err != nil {
+		return "", err
+	}
+	// Publish the seed only after copying it completely. Concurrent page and
+	// JSON requests can share the winning copy, including any later writes.
+	if err := os.Rename(staging, dst); err != nil {
+		if st, statErr := os.Stat(dst); statErr != nil || !st.IsDir() {
+			return "", err
+		}
 	}
 	return dst, nil
 }
