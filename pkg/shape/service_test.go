@@ -419,10 +419,35 @@ func TestEmptySourceOmitted(t *testing.T) {
 	}
 }
 
+// testStaleRedoService keeps activation counting while advancing the real
+// version line. A no-op activator cannot make a sibling candidate stale.
+func testStaleRedoService(t *testing.T) (Service, Caller, string, *testVerifier, *testActivator) {
+	t.Helper()
+	s, caller, from, verifier, activator := testService(t)
+	r, err := gogit.PlainOpen(s.App.SourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := r.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("pristine"), head.Hash())); err != nil {
+		t.Fatal(err)
+	}
+	production := &ProductionActivator{Home: s.Options.Home, gate: state.GateFunc(func(_, _, _ string) (state.EvidenceRef, error) {
+		return state.EvidenceRef{Verdict: "pass", EvidenceID: "test-evidence"}, nil
+	})}
+	activator.run = func(req ActivateRequest) error {
+		return production.Activate(context.Background(), req)
+	}
+	return s, caller, from, verifier, activator
+}
+
 func TestStaleRedoRefusal(t *testing.T) {
 	for _, reason := range []string{"import", "delegate", "verification", "request", "agent"} {
 		t.Run(reason, func(t *testing.T) {
-			s, caller, from, verifier, activator := testService(t)
+			s, caller, from, verifier, activator := testStaleRedoService(t)
 			ctx := context.Background()
 			calls := 0
 			s.Options.Delegate = profileDelegate(func(_ context.Context, req DelegateRequest) (DelegateResult, error) {
@@ -455,6 +480,9 @@ func TestStaleRedoRefusal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if first.BaseRev != stale.BaseRev {
+				t.Fatalf("candidates do not share a base: %s != %s", first.BaseRev, stale.BaseRev)
+			}
 			if reason == "request" {
 				stale.Request = ""
 				dir, err := s.CandidateDir(caller.Principal, stale.ID)
@@ -468,6 +496,9 @@ func TestStaleRedoRefusal(t *testing.T) {
 			first, err = s.Approve(ctx, caller, first.ID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if live, err := s.active(caller.Principal); err != nil || live != first.Rev || live == stale.BaseRev {
+				t.Fatalf("candidate is not stale: live=%s base=%s err=%v", live, stale.BaseRev, err)
 			}
 			if reason == "verification" {
 				verifier.pass = false
@@ -490,7 +521,7 @@ func TestStaleRedoRefusal(t *testing.T) {
 }
 
 func TestStaleRedoDoesNotRecurse(t *testing.T) {
-	s, caller, from, _, activator := testService(t)
+	s, caller, from, _, activator := testStaleRedoService(t)
 	ctx := context.Background()
 	calls := 0
 	s.Options.Delegate = profileDelegate(func(_ context.Context, req DelegateRequest) (DelegateResult, error) {
@@ -511,6 +542,9 @@ func TestStaleRedoDoesNotRecurse(t *testing.T) {
 		}
 		if _, err = s.Approve(ctx, caller, first.ID); err != nil {
 			t.Fatal(err)
+		}
+		if live, err := s.active(caller.Principal); err != nil || live != first.Rev || live == stale.BaseRev {
+			t.Fatalf("candidate is not stale: live=%s base=%s err=%v", live, stale.BaseRev, err)
 		}
 		next, err := s.Approve(ctx, caller, stale.ID)
 		if err != nil || next.Source.Ref != stale.ID || next.Status != Verified || calls != i+2 || activator.calls != i+1 {

@@ -85,10 +85,11 @@ func newScopedOwnerFixture(t *testing.T, manifest string) (Service, string, stri
 	}
 	del := &fakeMemberDelegate{
 		edit: func(work, task string) error {
+			// Prior wishes also appear in the ledger; match only the current request.
 			body := "<h1>Updated</h1>\n"
-			if strings.Contains(task, "banner") {
+			if strings.Contains(task, FenceUntrusted("REQUEST", "add banner")) {
 				body = "<h1>Banner</h1>\n"
-			} else if strings.Contains(task, "footer") {
+			} else if strings.Contains(task, FenceUntrusted("REQUEST", "add footer")) {
 				body = "<h1>Footer</h1>\n"
 			}
 			return os.WriteFile(filepath.Join(work, "public", "index.html"), []byte(body), 0o600)
