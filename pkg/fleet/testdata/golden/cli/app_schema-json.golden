@@ -123,5 +123,10 @@
     "path": "type",
     "type": "string",
     "description": "app type: proxy (default, a loopback server), shaped (versioned source), or site (live static directory)"
+  },
+  {
+    "path": "upstream",
+    "type": "string",
+    "description": "owner app route for a shaped copy"
   }
 ]

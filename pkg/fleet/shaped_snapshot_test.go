@@ -34,8 +34,10 @@ func TestImportShapedOwnerRoute(t *testing.T) {
 	}}
 	var pulls atomic.Int32
 	server := mcp.NewServer(&mcp.Implementation{Name: "owner", Version: "1"}, nil)
+	// Mirrors the site adapter's shape output: an untyped result, so the
+	// declared output schema does not type the base64 content as an array.
 	type output struct {
-		Result ShapedSnapshot `json:"result"`
+		Result any `json:"result"`
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "shape_pull"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, output, error) {
 		pulls.Add(1)

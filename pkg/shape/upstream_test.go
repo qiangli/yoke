@@ -51,9 +51,9 @@ func TestPullUpstream(t *testing.T) {
 			published.Store(&base)
 			var pulls atomic.Int32
 			server := mcp.NewServer(&mcp.Implementation{Name: "owner", Version: "1"}, nil)
-			mcp.AddTool(server, &mcp.Tool{Name: "shape_pull"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, SourceSnapshot, error) {
+			mcp.AddTool(server, &mcp.Tool{Name: "shape_pull"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, upstreamSiteOutput, error) {
 				pulls.Add(1)
-				return nil, *published.Load(), nil
+				return nil, upstreamSiteOutput{Result: *published.Load()}, nil
 			})
 			handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 				&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
@@ -225,4 +225,11 @@ func assertUpstreamFile(t *testing.T, repo *gogit.Repository, rev, name, want st
 	if err != nil || got != want {
 		t.Fatalf("%s at %s = %q, %v, want %q", name, rev, got, err, want)
 	}
+}
+
+// upstreamSiteOutput mirrors the site adapter's shape output (bashy
+// internal/agentos siteShapeOutput): an untyped result, so the declared
+// output schema does not type the base64 file content as an array.
+type upstreamSiteOutput struct {
+	Result any `json:"result"`
 }
