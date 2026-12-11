@@ -87,7 +87,7 @@ func newScopedOwnerFixture(t *testing.T, manifest string) (Service, string, stri
 		edit: func(work, task string) error {
 			// Prior wishes also appear in the ledger; match only the current request.
 			body := "<h1>Updated</h1>\n"
-			if strings.Contains(task, FenceUntrusted("REQUEST", "add banner")) {
+			if strings.Contains(task, FenceUntrusted("REQUEST", "add banner")) || strings.Contains(task, FenceUntrusted("REQUEST", "add a banner")) {
 				body = "<h1>Banner</h1>\n"
 			} else if strings.Contains(task, FenceUntrusted("REQUEST", "add footer")) {
 				body = "<h1>Footer</h1>\n"
