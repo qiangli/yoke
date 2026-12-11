@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/gomod"
 	"github.com/qiangli/yoke/pkg/shape/contain"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
+	"github.com/qiangli/yoke/pkg/shape/slot"
 )
 
 // ProgramOptions is trusted registry policy, supplied by the host, not source.
@@ -111,6 +112,9 @@ func (runner ContainedProgramRunner) RunProgram(ctx context.Context, r ProgramRu
 	selected, e := exec.LookPath(r.Argv[0])
 	if e == nil {
 		selected, _ = filepath.Abs(selected)
+		if resolved, err := filepath.EvalSymlinks(selected); err == nil {
+			selected = resolved
+		}
 	} else {
 		selected = r.Argv[0]
 	}
@@ -121,7 +125,9 @@ func (runner ContainedProgramRunner) RunProgram(ctx context.Context, r ProgramRu
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
-	env["BASHY_SHAPE_ENTRY"] = selected
+	if programSlotImage(selected) {
+		env[slot.EntryEnvironmentKey] = selected
+	}
 	if filepath.IsAbs(r.Artifact) {
 		env["BASHY_BIN"] = r.Artifact
 	}
@@ -158,6 +164,27 @@ func (runner ContainedProgramRunner) RunProgram(ctx context.Context, r ProgramRu
 		return fmt.Errorf("program check exited %d (%s): %s", result.ExitCode, result.Limited, strings.TrimSpace(detail))
 	}
 	return nil
+}
+
+// programSlotImage recognizes the immutable image layout used by slot.Store.
+func programSlotImage(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	name := filepath.Base(path)
+	app := strings.TrimSuffix(name, ".exe")
+	if app == "" {
+		return false
+	}
+	digestDir := filepath.Dir(path)
+	digest := filepath.Base(digestDir)
+	b, err := hex.DecodeString(digest)
+	if err != nil || len(b) != sha256.Size || digest != strings.ToLower(digest) {
+		return false
+	}
+	return filepath.Base(filepath.Dir(digestDir)) == "artifacts" &&
+		filepath.Base(filepath.Dir(filepath.Dir(digestDir))) == app &&
+		filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(digestDir)))) == "shape-host"
 }
 
 type ProgramReport struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
+	"github.com/qiangli/yoke/pkg/shape/slot"
 )
 
 type programRuntimeTrace struct{ Stage, Home, Temp, ModuleCache, BuildCache string }
@@ -199,8 +201,56 @@ func TestProgramRuntimeCallChild(t *testing.T) {
 	if e = appendProgramRuntimeTrace(args[1], args[2]); e != nil {
 		t.Fatal(e)
 	}
+	if args[2] == "released" && os.Getenv(slot.EntryEnvironmentKey) != "" {
+		t.Fatal("released checker was pinned")
+	}
+	if args[2] == "candidate" {
+		if !slot.PinnedEntry(os.Args[0]) {
+			t.Fatal("slot checker was not pinned")
+		}
+		t.Fatal("candidate image refused shaping authority")
+	}
 	if args[2] == "fail" {
 		t.Fatal("intentional contained failure")
+	}
+}
+func TestProgramCheckerPinsOnlySlotImages(t *testing.T) {
+	exe, e := os.Executable()
+	if e != nil {
+		t.Fatal(e)
+	}
+	source := t.TempDir()
+	trace := filepath.Join(t.TempDir(), "calls.jsonl")
+	run := func(path, mode string) error {
+		return (ContainedProgramRunner{}).RunProgram(context.Background(), ProgramRun{Dir: source, Argv: []string{path, "-test.run=^TestProgramRuntimeCallChild$", "--", "program-runtime-call-child", trace, mode}, Timeout: 10 * time.Second})
+	}
+	if e = run(exe, "released"); e != nil {
+		t.Fatal(e)
+	}
+	digest := strings.Repeat("a", 64)
+	image := filepath.Join(t.TempDir(), "shape-host", "bashy", "artifacts", digest, "bashy")
+	if filepath.Ext(exe) == ".exe" {
+		image += ".exe"
+	}
+	if e = os.MkdirAll(filepath.Dir(image), 0700); e != nil {
+		t.Fatal(e)
+	}
+	in, e := os.Open(exe)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer in.Close()
+	out, e := os.OpenFile(image, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = io.Copy(out, in)
+	closeErr := out.Close()
+	if e != nil || closeErr != nil {
+		t.Fatalf("copy checker: %v %v", e, closeErr)
+	}
+	if e = run(image, "candidate"); e == nil || !strings.Contains(e.Error(), "candidate image refused shaping authority") {
+		t.Fatalf("candidate checker was not refused: %v", e)
 	}
 }
 func TestProgramZeroValueRunnerOwnsAndCleansEachCall(t *testing.T) {
