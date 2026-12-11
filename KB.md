@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [repo/page] Run llmgw gates from its nested module — WHEN a yoke gate names ./pkg/llmgw/..., the root Go module rejects that pattern because pkg/llmgw has its own go.mod. Run go test ./... (and go vet ./...) with cwd pkg/llmgw; keep the root cligw, broker, and fleet gates separate so the nested-module setup error cannot mask their results.  (kb:run-llmgw-gates-from-its-nested-module)
+- [repo/page] Prune dry runs must use read-only room membership — WHEN building a cleanup preview, room.Members reconciles stale cards and creates the members directory, so it mutates state. Use room.PeekMembers for candidate scans and recheck under the member-claims guard before applying deletion.  (kb:prune-dry-runs-must-use-read-only-room-membership)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 
