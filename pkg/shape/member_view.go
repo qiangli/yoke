@@ -28,5 +28,6 @@ func MemberView(c Candidate) Candidate {
 	c.Workspace, c.TrackingRoot, c.TrackingItem, c.ArtifactPath = "", "", "", ""
 	c.Actor, c.ActivationPrincipal, c.Identity, c.Receipt = "", "", "", ""
 	c.ProgramPreview = nil
+	c.WishCaller = nil
 	return c
 }

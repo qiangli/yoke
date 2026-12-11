@@ -85,10 +85,11 @@ func newScopedOwnerFixture(t *testing.T, manifest string) (Service, string, stri
 	}
 	del := &fakeMemberDelegate{
 		edit: func(work, task string) error {
+			// Prior wishes also appear in the ledger; match only the current request.
 			body := "<h1>Updated</h1>\n"
-			if strings.Contains(task, "banner") {
+			if strings.Contains(task, FenceUntrusted("REQUEST", "add banner")) || strings.Contains(task, FenceUntrusted("REQUEST", "add a banner")) {
 				body = "<h1>Banner</h1>\n"
-			} else if strings.Contains(task, "footer") {
+			} else if strings.Contains(task, FenceUntrusted("REQUEST", "add footer")) {
 				body = "<h1>Footer</h1>\n"
 			}
 			return os.WriteFile(filepath.Join(work, "public", "index.html"), []byte(body), 0o600)
@@ -234,10 +235,8 @@ func TestScopedMemberAOCLifecycle(t *testing.T) {
 	}
 }
 
-// TestConflictingMemberCandidatesReturnBothRevisions verifies Acceptance 3:
-// when two scoped members build from the same base and O approves the first,
-// approving the second fails with ErrConflict naming both the base and active revisions.
-func TestConflictingMemberCandidatesReturnBothRevisions(t *testing.T) {
+// A stale member wish is regenerated on the live line, then separately approved.
+func TestConflictingMemberCandidatesRedoAndUndo(t *testing.T) {
 	const manifest = `{"scopes": {"shape": {"groups": ["support"]}}}`
 	svc, _, baseRev, _ := newScopedOwnerFixture(t, manifest)
 	ctx := context.Background()
@@ -263,12 +262,47 @@ func TestConflictingMemberCandidatesReturnBothRevisions(t *testing.T) {
 		t.Fatalf("approve cand1: %v", err)
 	}
 
-	_, err = svc.Approve(ctx, owner, cand2.ID)
-	if !errors.Is(err, ErrConflict) {
-		t.Fatalf("approve stale cand2 err = %v, want ErrConflict", err)
+	if err := svc.SetLevel(owner, "", LevelAuto); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), baseRev) || !strings.Contains(err.Error(), approved1.Rev) {
-		t.Fatalf("conflict error %q must name both base (%s) and active (%s) revisions", err.Error(), baseRev, approved1.Rev)
+	next, err := svc.Approve(ctx, owner, cand2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == cand2.ID || next.Status != Verified || next.Verdict == nil || !next.Verdict.Pass || next.BaseRev != approved1.Rev || next.Request != cand2.Request || next.Agent != cand2.Agent || next.Principal != c2.Principal || next.RepresentedUser != c2.RepresentedUser || next.Source != (Source{Kind: "redo", Ref: cand2.ID}) {
+		t.Fatalf("redo = %+v", next)
+	}
+	for _, want := range []string{next.ID, "another change went live", "bashy shape show " + shellWord("site") + " " + shellWord(next.ID), "bashy shape approve " + shellWord("site") + " " + shellWord(next.ID)} {
+		if !strings.Contains(next.Why, want) {
+			t.Fatalf("missing %q in %q", want, next.Why)
+		}
+	}
+	saved, err := svc.Show(ctx, owner, next.ID)
+	if err != nil || saved.BaseRev != approved1.Rev || saved.Status != Verified {
+		t.Fatalf("saved redo: %+v %v", saved, err)
+	}
+	old, err := svc.Show(ctx, owner, cand2.ID)
+	if err != nil || old.SupersededBy != next.ID {
+		t.Fatalf("stale candidate: %+v %v", old, err)
+	}
+	live, err := svc.active(owner.Principal)
+	if err != nil || live != approved1.Rev {
+		t.Fatalf("redo activated: %s %v", live, err)
+	}
+	next, err = svc.Approve(ctx, owner, next.ID)
+	if err != nil || next.Status != Approved {
+		t.Fatalf("approve redo: %+v %v", next, err)
+	}
+	live, err = svc.active(owner.Principal)
+	if err != nil || live != next.Rev {
+		t.Fatalf("redo not live: %s %v", live, err)
+	}
+	if _, err = svc.WebUndo(ctx, owner, passCheckRunner{}, "undo redo"); err != nil {
+		t.Fatal(err)
+	}
+	live, err = svc.active(owner.Principal)
+	if err != nil || live != approved1.Rev {
+		t.Fatalf("undo: %s %v", live, err)
 	}
 }
 
@@ -404,7 +438,7 @@ func assertStaleRewish(t *testing.T, err error, c Candidate, base, live string) 
 }
 
 func TestStaleSiteCandidateRefusalNamesRewish(t *testing.T) {
-	svc, _, baseRev, _ := newScopedOwnerFixture(t, `{"scopes": {"shape": {"groups": ["support"]}}}`)
+	svc, _, baseRev, delegate := newScopedOwnerFixture(t, `{"scopes": {"shape": {"groups": ["support"]}}}`)
 	ctx := context.Background()
 	owner := Caller{Principal: "o@example.test", Actor: "owner", RepresentedUser: "o@example.test", Tier: "owner"}
 	m := Caller{Principal: "c1@example.test", Actor: "agent", RepresentedUser: "c1@example.test", Tier: "member", Circle: "contractor", Groups: []string{"support"}}
@@ -420,6 +454,7 @@ func TestStaleSiteCandidateRefusalNamesRewish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	delegate.edit = func(string, string) error { return errors.New("delegate unavailable") }
 	_, err = svc.Approve(ctx, owner, c2.ID)
 	assertStaleRewish(t, err, c2, baseRev, first.Rev)
 	if live, e := svc.active(svc.Owner()); e != nil || live != first.Rev {

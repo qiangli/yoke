@@ -418,3 +418,138 @@ func TestEmptySourceOmitted(t *testing.T) {
 		}
 	}
 }
+
+// testStaleRedoService keeps activation counting while advancing the real
+// version line. A no-op activator cannot make a sibling candidate stale.
+func testStaleRedoService(t *testing.T) (Service, Caller, string, *testVerifier, *testActivator) {
+	t.Helper()
+	s, caller, from, verifier, activator := testService(t)
+	r, err := gogit.PlainOpen(s.App.SourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := r.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("pristine"), head.Hash())); err != nil {
+		t.Fatal(err)
+	}
+	production := &ProductionActivator{Home: s.Options.Home, gate: state.GateFunc(func(_, _, _ string) (state.EvidenceRef, error) {
+		return state.EvidenceRef{Verdict: "pass", EvidenceID: "test-evidence"}, nil
+	})}
+	activator.run = func(req ActivateRequest) error {
+		return production.Activate(context.Background(), req)
+	}
+	return s, caller, from, verifier, activator
+}
+
+func TestStaleRedoRefusal(t *testing.T) {
+	for _, reason := range []string{"import", "delegate", "verification", "request", "agent"} {
+		t.Run(reason, func(t *testing.T) {
+			s, caller, from, verifier, activator := testStaleRedoService(t)
+			ctx := context.Background()
+			calls := 0
+			s.Options.Delegate = profileDelegate(func(_ context.Context, req DelegateRequest) (DelegateResult, error) {
+				calls++
+				if calls > 1 {
+					if req.Agent != "fake:model" {
+						t.Fatalf("redo agent = %q", req.Agent)
+					}
+					if reason == "delegate" {
+						return DelegateResult{}, errors.New("delegate unavailable")
+					}
+				}
+				err := os.WriteFile(filepath.Join(req.Dir, "extra.txt"), []byte("wish"), 0600)
+				agent := "fake:model"
+				if calls > 1 && reason == "agent" {
+					agent = "wrong:model"
+				}
+				return DelegateResult{Agent: agent}, err
+			})
+			first, err := s.Import(ctx, caller, Wish{Request: "first"}, from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stale Candidate
+			if reason == "import" {
+				stale, err = s.Import(ctx, caller, Wish{Request: "second"}, from)
+			} else {
+				stale, err = s.Wish(ctx, caller, Wish{Request: "second"})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.BaseRev != stale.BaseRev {
+				t.Fatalf("candidates do not share a base: %s != %s", first.BaseRev, stale.BaseRev)
+			}
+			if reason == "request" {
+				stale.Request = ""
+				dir, err := s.CandidateDir(caller.Principal, stale.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = SaveCandidate(dir, stale); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, err = s.Approve(ctx, caller, first.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if live, err := s.active(caller.Principal); err != nil || live != first.Rev || live == stale.BaseRev {
+				t.Fatalf("candidate is not stale: live=%s base=%s err=%v", live, stale.BaseRev, err)
+			}
+			if reason == "verification" {
+				verifier.pass = false
+			}
+			got, err := s.Approve(ctx, caller, stale.ID)
+			cause := map[string]string{"import": "no agent provenance", "delegate": "delegate unavailable", "verification": "verification failed", "request": "no stored request", "agent": "wrong:model"}[reason]
+			if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), cause) || !strings.Contains(err.Error(), "bashy shape wish") || got.ID != stale.ID {
+				t.Fatalf("refusal: %+v %v", got, err)
+			}
+			old, err := s.Show(ctx, caller, stale.ID)
+			if err != nil || old.SupersededBy != "" {
+				t.Fatalf("stale lost: %+v %v", old, err)
+			}
+			live, err := s.active(caller.Principal)
+			if err != nil || live != first.Rev || activator.calls != 1 {
+				t.Fatalf("live changed: %s %v calls=%d", live, err, activator.calls)
+			}
+		})
+	}
+}
+
+func TestStaleRedoDoesNotRecurse(t *testing.T) {
+	s, caller, from, _, activator := testStaleRedoService(t)
+	ctx := context.Background()
+	calls := 0
+	s.Options.Delegate = profileDelegate(func(_ context.Context, req DelegateRequest) (DelegateResult, error) {
+		calls++
+		return DelegateResult{Agent: "fake:model"}, os.WriteFile(filepath.Join(req.Dir, "extra.txt"), []byte(strings.Repeat("wish", calls)), 0600)
+	})
+	stale, err := s.Wish(ctx, caller, Wish{Request: "add extra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := os.WriteFile(filepath.Join(from, "index.html"), []byte(strings.Repeat("live", i+1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.Import(ctx, caller, Wish{Request: "another change"}, from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Approve(ctx, caller, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if live, err := s.active(caller.Principal); err != nil || live != first.Rev || live == stale.BaseRev {
+			t.Fatalf("candidate is not stale: live=%s base=%s err=%v", live, stale.BaseRev, err)
+		}
+		next, err := s.Approve(ctx, caller, stale.ID)
+		if err != nil || next.Source.Ref != stale.ID || next.Status != Verified || calls != i+2 || activator.calls != i+1 {
+			t.Fatalf("redo: %+v %v calls=%d activations=%d", next, err, calls, activator.calls)
+		}
+		stale = next
+	}
+}

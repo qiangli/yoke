@@ -281,7 +281,7 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 }
 
 func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool) (AutoOutcome, error) {
-	if s.ProfilePage() != nil {
+	if s.ProfilePage() != nil || c.Source.Kind == "redo" {
 		return AutoOutcome{Action: "none", Candidate: c}, nil
 	}
 	level, err := s.Level(c)
@@ -350,6 +350,9 @@ func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool)
 	got, err := s.Approve(ctx, approver, c.ID)
 	if err != nil {
 		return out, err
+	}
+	if got.Status != Approved {
+		return AutoOutcome{Level: level, Action: "reported", Candidate: got, Text: got.Why}, nil
 	}
 	if home, e := s.home(); e == nil {
 		_ = shapestate.WriteAutoActivation(home, shapestate.AutoActivation{App: s.App.Name, Candidate: got.ID, Rev: got.Rev, Base: got.BaseRev, Line: s.candidateActivationPrincipal(got)})
