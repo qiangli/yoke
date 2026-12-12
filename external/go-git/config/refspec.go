@@ -30,13 +30,22 @@ type RefSpec string
 
 // Validate validates the RefSpec
 func (s RefSpec) Validate() error {
+	return s.validate(false)
+}
+
+// ValidateFetch accepts an empty destination for an object-only fetch.
+func (s RefSpec) ValidateFetch() error {
+	return s.validate(true)
+}
+
+func (s RefSpec) validate(allowEmptyDestination bool) error {
 	spec := string(s)
 	if strings.Count(spec, refSpecSeparator) != 1 {
 		return ErrRefSpecMalformedSeparator
 	}
 
 	sep := strings.Index(spec, refSpecSeparator)
-	if sep == len(spec)-1 {
+	if sep == len(spec)-1 && (!allowEmptyDestination || s.Src() == "") {
 		return ErrRefSpecMalformedSeparator
 	}
 

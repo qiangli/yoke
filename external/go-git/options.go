@@ -255,7 +255,7 @@ func (o *FetchOptions) Validate() error {
 	}
 
 	for _, r := range o.RefSpecs {
-		if err := r.Validate(); err != nil {
+		if err := r.ValidateFetch(); err != nil {
 			return err
 		}
 	}

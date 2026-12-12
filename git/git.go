@@ -131,11 +131,10 @@ type CloneOptions struct {
 	Progress     io.Writer
 }
 
-// Clone clones URL into Path (or filepath.Base(URL) with .git stripped
-// when Path is empty).
+// Clone clones URL into Path, defaulting to a directory named after the source.
 func Clone(opts CloneOptions) (*Result, error) {
 	if opts.Path == "" {
-		opts.Path = strings.TrimSuffix(filepath.Base(opts.URL), ".git")
+		opts.Path = cloneDefaultPath(opts.URL)
 	}
 
 	cloneOpts := &gogit.CloneOptions{
@@ -158,13 +157,13 @@ func Clone(opts CloneOptions) (*Result, error) {
 	}
 	cloneOpts.Auth = auth
 
-	r, err := gogit.PlainClone(opts.Path, false, cloneOpts)
+	r, err := plainClone(opts.Path, cloneOpts)
 	if err != nil {
 		// If the branch lookup failed, retry as a tag — go-git won't
 		// auto-fall-back like upstream git does.
 		if opts.Branch != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
 			cloneOpts.ReferenceName = plumbing.NewTagReferenceName(opts.Branch)
-			if retry, err2 := gogit.PlainClone(opts.Path, false, cloneOpts); err2 == nil {
+			if retry, err2 := plainClone(opts.Path, cloneOpts); err2 == nil {
 				return cloneResult(retry, opts.Path)
 			}
 		}
@@ -934,7 +933,7 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	// Tags are followed here, not by go-git, which follows them only
 	// for glob refspecs.
 	fo.Tags = gogit.NoTags
-	err = rem.Fetch(fo)
+	err = rem.FetchContext(bundleFetchContext(r.Storer), fo)
 	for _, tmp := range plan.temps {
 		_ = r.Storer.RemoveReference(tmp)
 	}

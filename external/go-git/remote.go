@@ -1247,6 +1247,9 @@ func (r *Remote) updateLocalReferenceStorage(
 			}
 
 			localName := spec.Dst(ref.Name())
+			if localName == "" {
+				continue // A source-only refspec fetches objects without updating a ref.
+			}
 			// If localName doesn't start with "refs/" then treat as a branch.
 			if !strings.HasPrefix(localName.String(), "refs/") {
 				localName = plumbing.NewBranchReferenceName(localName.String())

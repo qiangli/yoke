@@ -931,11 +931,11 @@ func (r *Repository) clone(ctx context.Context, o *CloneOptions) error {
 	}
 
 	// The initial checkout also needs HEAD when it is detached at a commit
-	// unreachable from any branch or tag. Keep this one-time refspec out of
-	// the remote configuration used by later fetches.
+	// unreachable from any branch or tag. Fetch the object without writing a
+	// ref; updateReferences sets HEAD after resolving the remote advertisement.
 	fetchSpecs := c.Fetch
 	if o.ReferenceName == plumbing.HEAD && !o.Mirror {
-		fetchSpecs = append(append([]config.RefSpec(nil), c.Fetch...), "+HEAD:HEAD")
+		fetchSpecs = append(append([]config.RefSpec(nil), c.Fetch...), "HEAD:")
 	}
 	ref, err := r.fetchAndUpdateReferences(ctx, &FetchOptions{
 		RefSpecs:        fetchSpecs,

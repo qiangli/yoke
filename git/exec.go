@@ -273,9 +273,12 @@ func nativePull(_ context.Context, dir string, args []string) (*ExecResult, erro
 // nativePull: any failure yields ErrUnsupported.
 func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	opts := CloneOptions{}
+	quiet := false
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "-q" || args[i] == "--quiet":
+			quiet = true
 		case args[i] == "--depth" && i+1 < len(args):
 			i++
 			var n int
@@ -306,11 +309,11 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 	if len(rest) == 0 || len(rest) > 2 {
 		return nil, ErrUnsupported
 	}
-	opts.URL = rest[0]
+	opts.URL = bundleURLFromDir(dir, rest[0])
 	if len(rest) == 2 {
 		opts.Path = rest[1]
 	} else {
-		opts.Path = strings.TrimSuffix(filepath.Base(rest[0]), ".git")
+		opts.Path = cloneDefaultPath(opts.URL)
 	}
 	if !filepath.IsAbs(opts.Path) {
 		opts.Path = filepath.Join(dir, opts.Path)
@@ -318,6 +321,9 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 	res, err := Clone(opts)
 	if err != nil {
 		return nil, ErrUnsupported
+	}
+	if quiet {
+		return &ExecResult{}, nil
 	}
 	return &ExecResult{Stdout: res.Message + "\n"}, nil
 }

@@ -100,6 +100,12 @@ type localTransport struct {
 }
 
 func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	if bundle, err := openBundle(ep.Path); err != nil || bundle != nil {
+		if err != nil {
+			return nil, err
+		}
+		return bundle, nil
+	}
 	s, err := t.inner.NewUploadPackSession(ep, auth)
 	if err != nil {
 		return nil, err
