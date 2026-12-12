@@ -36,7 +36,9 @@ go.work; a sibling pin is the go.mod require (or versioned fork replace).
   mod proxy serve          serve the embedded Go module proxy over CAS + Loom
 
 DIR defaults to the current directory; at the workspace root, drift and sync
-cover every module. Exit codes: 3 a pin is stale, 5 a pin cannot be compared.`,
+cover every module. sync refuses a sibling whose own go.mod or go.sum has
+uncommitted changes (its HEAD is about to move): commit and push it first.
+Exit codes: 3 a pin is stale, 5 a pin cannot be compared.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

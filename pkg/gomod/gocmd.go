@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	coregit "github.com/qiangli/yoke/git"
 )
 
 // Runner runs `go args...` in dir with env appended to the environment and
@@ -40,6 +42,42 @@ var RunGo Runner = func(ctx context.Context, dir string, env []string, args ...s
 // go.mod may be updated by the command that was asked to update it.
 var pinnedEnv = []string{"GOWORK=off", "GOFLAGS=-mod=mod"}
 
+// DirtyFunc lists the tracked files of the repo at dir that have worktree or
+// staged modifications, slash-separated and relative to the repo root.
+type DirtyFunc func(repo string) ([]string, error)
+
+// DefaultDirty reads git through yoke's pure-Go git. Tests replace it.
+var DefaultDirty DirtyFunc = func(repo string) ([]string, error) {
+	return coregit.LsFiles(repo, coregit.LsFilesModified)
+}
+
+// dirtyModFiles returns the go.mod / go.sum of the sibling module at dir
+// that are modified in its repository, as paths relative to the repo root.
+// seen caches the listing per repo for one Sync.
+func (ws *Workspace) dirtyModFiles(dir string, seen map[string][]string) (repo string, dirty []string, err error) {
+	repo = ws.RepoDir(dir)
+	modified, ok := seen[repo]
+	if !ok {
+		if modified, err = DefaultDirty(repo); err != nil {
+			return repo, nil, err
+		}
+		seen[repo] = modified
+	}
+	rel, err := filepath.Rel(repo, dir)
+	if err != nil {
+		return repo, nil, err
+	}
+	for _, name := range []string{"go.mod", "go.sum"} {
+		want := filepath.ToSlash(filepath.Join(rel, name))
+		for _, f := range modified {
+			if filepath.ToSlash(f) == want {
+				dirty = append(dirty, want)
+			}
+		}
+	}
+	return repo, dirty, nil
+}
+
 // Change is one pin Sync moved.
 type Change struct {
 	Module  string `json:"module"`
@@ -53,6 +91,10 @@ type Change struct {
 // `go mod edit -replace` — then runs `go mod tidy` once. A local path replace
 // is left alone: dropping it is a migration decision, not a sync. only, when
 // non-empty, limits the siblings (by module path or name).
+//
+// A sibling whose own go.mod or go.sum is modified is refused before anything
+// is touched: committing those files moves its HEAD, so a pin taken now would
+// be stale as soon as the sibling is committed.
 func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve ResolveFunc, run Runner) ([]Change, error) {
 	if run == nil {
 		run = RunGo
@@ -72,10 +114,25 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 		change Change
 	}
 	var steps []step
+	modified := map[string][]string{}
 	for _, d := range ws.Drift(m, resolve) {
 		r := reqs[d.Sibling]
 		if d.State == InSync || d.State == Cycle || d.Head == "" || r.Local || (len(want) > 0 && !want[d.Sibling] && !want[d.Name]) {
 			continue
+		}
+		repo, dirty, err := ws.dirtyModFiles(r.Sibling.Dir, modified)
+		if err != nil {
+			return nil, &Error{Code: weavecli.ExitPrecondFail, Err: err, Msg: fmt.Sprintf(
+				"cannot tell whether sibling %s (%s) has uncommitted go.mod or go.sum changes: %v", d.Sibling, d.Name, err)}
+		}
+		if len(dirty) > 0 {
+			files := strings.Join(dirty, " ")
+			return nil, &Error{Code: weavecli.ExitPrecondFail, Msg: fmt.Sprintf(
+				"sibling %s (%s) has uncommitted changes to %s: committing them moves its HEAD past %s and leaves this pin stale. Nothing was changed. Commit and push the sibling first, then rerun:\n"+
+					"  git -C %s commit -m 'update module pins' -- %s\n"+
+					"  git -C %s push\n"+
+					"  bashy mod sync %s",
+				d.Sibling, d.Name, strings.Join(dirty, ", "), short(d.Head), repo, files, repo, m.Dir)}
 		}
 		args := []string{"get", d.Sibling + "@" + d.Head}
 		if r.Via != "" {

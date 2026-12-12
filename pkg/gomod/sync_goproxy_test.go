@@ -101,6 +101,7 @@ func hermeticGo(t *testing.T, proxyURL string) {
 // upstream.example/f/v3 through a versioned replace at a stale pseudo-version.
 func forkConsumer(t *testing.T) (a string, ws *Workspace) {
 	t.Helper()
+	fakeDirty(t, nil) // the fixture dirs are not git repositories
 	root := t.TempDir()
 	write(t, filepath.Join(root, "go.work"), "go 1.24\n\nuse (\n\t./a\n\t./f\n)\n")
 	write(t, filepath.Join(root, "a/go.mod"), `module example.com/a

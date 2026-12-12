@@ -34,6 +34,7 @@ func write(t *testing.T, path, data string) {
 func fixture(t *testing.T) (root string, ws *Workspace) {
 	t.Helper()
 	t.Setenv("GOWORK", "")
+	fakeDirty(t, nil)
 	root = t.TempDir()
 	write(t, filepath.Join(root, "go.work"), "go 1.24\n\nuse (\n\t./a\n\t./b\n\t./b/nested\n\t./c\n\t./f\n)\n")
 	write(t, filepath.Join(root, "a/go.mod"), `module example.com/a
@@ -61,6 +62,15 @@ replace upstream.example/f/v3 => example.com/f/v3 v3.0.0-20260102000000-ffffffff
 		t.Fatalf("Load: %v %v", ws, err)
 	}
 	return root, ws
+}
+
+// fakeDirty replaces DefaultDirty for the test: files maps a repo's base name
+// to its modified files. The fixture dirs are not git repositories.
+func fakeDirty(t *testing.T, files map[string][]string) {
+	t.Helper()
+	old := DefaultDirty
+	DefaultDirty = func(repo string) ([]string, error) { return files[filepath.Base(repo)], nil }
+	t.Cleanup(func() { DefaultDirty = old })
 }
 
 func fakeGit(root string) ResolveFunc {
@@ -210,6 +220,76 @@ func TestSyncRunsGoGetAndReplaceEdit(t *testing.T) {
 	calls = nil
 	if ch, err := ws.Sync(context.Background(), ws.Module(filepath.Join(root, "a")), []string{"c"}, git, run); err != nil || ch != nil || calls != nil {
 		t.Fatalf("only c (local replace): %v %v %v", ch, err, calls)
+	}
+}
+
+// TestSyncRefusesSiblingWithDirtyGoMod: a sibling whose go.mod or go.sum is
+// uncommitted has a HEAD that is about to move, so pinning it is refused
+// before the go command runs.
+func TestSyncRefusesSiblingWithDirtyGoMod(t *testing.T) {
+	root, ws := fixture(t)
+	a := ws.Module(filepath.Join(root, "a"))
+	var calls []string
+	run := func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	before, err := os.ReadFile(filepath.Join(root, "a", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fakeDirty(t, map[string][]string{"b": {"README.md", "go.mod", "go.sum", "nested/go.mod"}})
+	ch, err := ws.Sync(context.Background(), a, nil, fakeGit(root), run)
+	if ExitCodeOf(err) != weavecli.ExitPrecondFail || ch != nil {
+		t.Fatalf("dirty go.mod: Sync = %+v, %v (code %d); want ExitPrecondFail", ch, err, ExitCodeOf(err))
+	}
+	if len(calls) != 0 {
+		t.Fatalf("go ran despite the refusal: %q", calls)
+	}
+	if after, _ := os.ReadFile(filepath.Join(root, "a", "go.mod")); string(after) != string(before) {
+		t.Fatalf("go.mod changed on refusal:\n%s", after)
+	}
+	repoB := filepath.Join(root, "b")
+	for _, want := range []string{
+		"example.com/b (b)", "go.mod, go.sum", "stale",
+		"git -C " + repoB + " commit", "-- go.mod go.sum",
+		"git -C " + repoB + " push",
+		"bashy mod sync " + filepath.Join(root, "a"),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal lacks %q:\n%s", want, err)
+		}
+	}
+	// b/nested is in sync, so its dirty go.mod is not what was refused.
+	if strings.Contains(err.Error(), "nested/go.mod") {
+		t.Errorf("refusal names a file of another module:\n%s", err)
+	}
+
+	// A dirty file that is not the sibling's go.mod or go.sum does not block.
+	fakeDirty(t, map[string][]string{"b": {"README.md", "nested/go.mod", "cmd/go.mod"}})
+	ch, err = ws.Sync(context.Background(), a, nil, fakeGit(root), run)
+	want := []string{"get example.com/b@" + headB, "mod tidy"}
+	if err != nil || len(ch) != 1 || !reflect.DeepEqual(calls, want) {
+		t.Fatalf("dirty unrelated file: Sync = %+v, %v, calls %q; want %q", ch, err, calls, want)
+	}
+
+	// --only: a dirty sibling that is filtered out is not checked.
+	calls = nil
+	fakeDirty(t, map[string][]string{"b": {"go.mod"}})
+	ch, err = ws.Sync(context.Background(), a, []string{"upstream.example/f/v3"}, staleFork(root), func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+		if args[0] == "mod" && args[1] == "download" {
+			return forkDownload(t, root, dir, args)
+		}
+		return run(ctx, dir, env, args...)
+	})
+	want = []string{"mod edit -replace=upstream.example/f/v3=example.com/f/v3@" + forkPseudo, "mod tidy"}
+	if err != nil || len(ch) != 1 || !reflect.DeepEqual(calls, want) {
+		t.Fatalf("dirty sibling excluded by --only: Sync = %+v, %v, calls %q; want %q", ch, err, calls, want)
+	}
+	// ...and selecting it is refused again.
+	if _, err := ws.Sync(context.Background(), a, []string{"b"}, staleFork(root), run); ExitCodeOf(err) != weavecli.ExitPrecondFail {
+		t.Fatalf("--only b with dirty go.mod: %v, want ExitPrecondFail", err)
 	}
 }
 
