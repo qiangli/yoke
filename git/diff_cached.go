@@ -262,6 +262,11 @@ func treePatch(root string, base, target *object.Tree, paths []string, noRenames
 		if c.From.TreeEntry.Mode == filemode.Submodule || c.To.TreeEntry.Mode == filemode.Submodule {
 			return "", ErrUnsupported
 		}
+		// Host git splits a typechange (regular/executable <-> symlink) into
+		// two diff blocks (delete old mode + add new mode); go-git emits one.
+		if c.From.Name != "" && c.To.Name != "" && entryTypeClass(c.From.TreeEntry.Mode) != entryTypeClass(c.To.TreeEntry.Mode) {
+			return "", ErrUnsupported
+		}
 		// git C-quotes such names in every header line; go-git does not.
 		if quotePath(c.From.Name, false) != c.From.Name || quotePath(c.To.Name, false) != c.To.Name {
 			return "", ErrUnsupported

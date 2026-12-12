@@ -557,10 +557,109 @@ func nativeDiffTree(_ context.Context, dir string, args []string) (*ExecResult, 
 	return &ExecResult{Stdout: b.String()}, nil
 }
 
-// nativeLsTree implements "git ls-tree <tree-ish>".
+// nativeLsTree implements "git ls-tree [options] <tree-ish> [--] [<path>...]".
 func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
+	}
+
+	recursive, onlyTrees, showTrees := false, false, false
+	nameOnly, objectOnly, longFmt, nulTerm := false, false, false, false
+	fullName, fullTree := false, false
+	dashDash := false
+	var treeish string
+	hasTreeish := false
+	var rawPaths []string
+
+	for _, arg := range args {
+		if !dashDash {
+			switch arg {
+			case "--":
+				dashDash = true
+				continue
+			case "-r":
+				recursive = true
+				continue
+			case "-d":
+				onlyTrees = true
+				continue
+			case "-t":
+				showTrees = true
+				continue
+			case "-l", "--long":
+				longFmt = true
+				continue
+			case "-z":
+				nulTerm = true
+				continue
+			case "--name-only", "--name-status":
+				nameOnly = true
+				continue
+			case "--object-only":
+				objectOnly = true
+				continue
+			case "--full-name":
+				fullName = true
+				continue
+			case "--full-tree":
+				fullTree = true
+				fullName = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--") {
+				return nil, ErrUnsupported
+			}
+			if strings.HasPrefix(arg, "-") {
+				if len(arg) == 1 {
+					return nil, ErrUnsupported
+				}
+				for i := 1; i < len(arg); i++ {
+					switch arg[i] {
+					case 'r':
+						recursive = true
+					case 'd':
+						onlyTrees = true
+					case 't':
+						showTrees = true
+					case 'l':
+						longFmt = true
+					case 'z':
+						nulTerm = true
+					default:
+						return nil, ErrUnsupported
+					}
+				}
+				continue
+			}
+		}
+		if !hasTreeish {
+			if arg == "" {
+				return nil, ErrUnsupported
+			}
+			treeish = arg
+			hasTreeish = true
+			continue
+		}
+		if arg == "" || strings.ContainsAny(arg, "*?[:") {
+			return nil, ErrUnsupported
+		}
+		rawPaths = append(rawPaths, arg)
+	}
+
+	if !hasTreeish {
+		return nil, ErrUnsupported
+	}
+	fmtModes := 0
+	for _, on := range []bool{nameOnly, objectOnly, longFmt} {
+		if on {
+			fmtModes++
+		}
+	}
+	if fmtModes > 1 {
+		return nil, ErrUnsupported
+	}
+	if onlyTrees {
+		showTrees = true
 	}
 
 	repo, err := openRepo(dir)
@@ -568,58 +667,318 @@ func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, er
 		return nil, ErrUnsupported
 	}
 
-	recursive := false
-	var treeish string
-	for _, arg := range args {
-		if arg == "-r" {
-			recursive = true
-		} else if strings.HasPrefix(arg, "-") {
-			return nil, ErrUnsupported
-		} else {
-			treeish = arg
+	cwdPrefix := ""
+	var worktreeRoot, absDir string
+	if wt, wtErr := repo.Worktree(); wtErr == nil && wt != nil && wt.Filesystem != nil {
+		worktreeRoot = evalSymlinksPartial(wt.Filesystem.Root())
+		absDir = evalSymlinksPartial(dir)
+		if !fullTree {
+			relDir, relErr := filepath.Rel(worktreeRoot, absDir)
+			if relErr != nil || relDir == ".." || strings.HasPrefix(relDir, ".."+string(filepath.Separator)) {
+				return nil, ErrUnsupported
+			}
+			if relDir != "." && relDir != "" {
+				cwdPrefix = filepath.ToSlash(relDir)
+			}
 		}
 	}
 
-	if treeish == "" {
-		return nil, ErrUnsupported
+	type treePathSpec struct {
+		prefix        string
+		trailingSlash bool
+	}
+	var specs []treePathSpec
+	if len(rawPaths) > 0 {
+		specs = make([]treePathSpec, 0, len(rawPaths))
+		for _, raw := range rawPaths {
+			if worktreeRoot != "" && !fullTree {
+				prefix, dirOnly, ok := resolveWorktreePathSpec(worktreeRoot, absDir, raw)
+				if !ok {
+					return nil, ErrUnsupported
+				}
+				specs = append(specs, treePathSpec{prefix: prefix, trailingSlash: dirOnly})
+			} else {
+				slashed := filepath.ToSlash(raw)
+				trailing := slashed == "." || slashed == ".." ||
+					strings.HasSuffix(slashed, "/") ||
+					strings.HasSuffix(slashed, "/.") ||
+					strings.HasSuffix(slashed, "/..")
+				clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(raw)))
+				if clean == ".." || strings.HasPrefix(clean, "../") || filepath.IsAbs(raw) {
+					return nil, ErrUnsupported
+				}
+				if clean == "." {
+					clean = ""
+				}
+				specs = append(specs, treePathSpec{prefix: clean, trailingSlash: trailing})
+			}
+		}
+	} else if cwdPrefix != "" {
+		specs = []treePathSpec{{prefix: cwdPrefix, trailingSlash: true}}
 	}
 
-	hash, err := repo.ResolveRevision(plumbing.Revision(treeish))
+	hash, res, err := resolveLsTreeObject(repo, treeish)
 	if err != nil {
-		return nil, ErrUnsupported
+		return nil, err
+	}
+	if res != nil {
+		return res, nil
 	}
 
-	tree, err := resolveTree(repo, *hash)
+	tree, notTree, err := peelTreeObject(repo, hash)
 	if err != nil {
-		return nil, ErrUnsupported
+		return &ExecResult{
+			Stderr:   fmt.Sprintf("fatal: Not a valid object name %s\n", treeish),
+			ExitCode: 128,
+		}, nil
+	}
+	if notTree {
+		return &ExecResult{
+			Stderr:   "fatal: not a tree object\n",
+			ExitCode: 128,
+		}, nil
 	}
 
 	var b strings.Builder
-	if recursive {
-		walker := object.NewTreeWalker(tree, true, nil)
-		defer walker.Close()
-		for {
-			name, entry, err := walker.Next()
-			if err != nil {
-				break
-			}
-			entryType := "blob"
-			if entry.Mode == 0o040000 {
-				entryType = "tree"
-			}
-			b.WriteString(fmt.Sprintf("%06o %s %s\t%s\n", entry.Mode, entryType, entry.Hash.String(), name))
+	emit := func(fullPath string, entry object.TreeEntry) error {
+		isTree := entry.Mode == 0o040000
+		entryType := "blob"
+		switch entry.Mode {
+		case 0o040000:
+			entryType = "tree"
+		case 0o160000:
+			entryType = "commit"
 		}
-	} else {
-		for _, entry := range tree.Entries {
-			entryType := "blob"
-			if entry.Mode == 0o040000 {
-				entryType = "tree"
+		disp := fullPath
+		if !fullName && cwdPrefix != "" {
+			if rel, rerr := filepath.Rel(filepath.FromSlash(cwdPrefix), filepath.FromSlash(fullPath)); rerr == nil {
+				disp = filepath.ToSlash(rel)
+				if isTree && (disp == "." || disp == ".." || strings.HasSuffix(disp, "/..")) {
+					disp += "/"
+				}
 			}
-			b.WriteString(fmt.Sprintf("%06o %s %s\t%s\n", entry.Mode, entryType, entry.Hash.String(), entry.Name))
 		}
+		term := "\n"
+		formattedName := disp
+		if nulTerm {
+			term = "\x00"
+		} else {
+			formattedName = quotePath(disp, false)
+		}
+		switch {
+		case nameOnly:
+			b.WriteString(formattedName)
+			b.WriteString(term)
+		case objectOnly:
+			b.WriteString(entry.Hash.String())
+			b.WriteString(term)
+		case longFmt:
+			sizeStr := "-"
+			if entryType == "blob" {
+				eo, eoErr := repo.Storer.EncodedObject(plumbing.BlobObject, entry.Hash)
+				if eoErr != nil {
+					return ErrUnsupported
+				}
+				sizeStr = fmt.Sprintf("%d", eo.Size())
+			}
+			fmt.Fprintf(&b, "%06o %s %s %7s\t%s%s", entry.Mode, entryType, entry.Hash.String(), sizeStr, formattedName, term)
+		default:
+			fmt.Fprintf(&b, "%06o %s %s\t%s%s", entry.Mode, entryType, entry.Hash.String(), formattedName, term)
+		}
+		return nil
+	}
+
+	// evaluate decides whether to emit fullPath and whether to descend into it
+	// (when fullPath is a 040000 tree) across all pathspecs, deduplicating
+	// naturally. Host git treats 160000 gitlink commits as directory-like for
+	// -d and trailing-slash matching, without descending into them.
+	evaluate := func(fullPath string, isTree, isGitlink bool) (shouldEmit, shouldDescend bool) {
+		keepLeaf := !onlyTrees || isGitlink
+		if len(specs) == 0 {
+			if recursive {
+				if isTree {
+					return showTrees, true
+				}
+				return keepLeaf, false
+			}
+			if isTree {
+				return true, false
+			}
+			return keepLeaf, false
+		}
+		for _, s := range specs {
+			if s.prefix == "" {
+				if recursive {
+					if isTree {
+						shouldEmit = shouldEmit || showTrees
+						shouldDescend = true
+					} else if keepLeaf {
+						shouldEmit = true
+					}
+				} else if pathDir(fullPath) == "" {
+					if isTree || keepLeaf {
+						shouldEmit = true
+					}
+				}
+				continue
+			}
+			switch {
+			case isTree && strings.HasPrefix(s.prefix, fullPath+"/"):
+				// Strict ancestor directory of the requested path: descend to reach it.
+				shouldDescend = true
+			case fullPath == s.prefix:
+				if !isTree {
+					if (!s.trailingSlash || isGitlink) && keepLeaf {
+						shouldEmit = true
+					}
+				} else if recursive {
+					if showTrees {
+						shouldEmit = true
+					}
+					shouldDescend = true
+				} else if s.trailingSlash {
+					// e.g. `ls-tree HEAD sub/` lists direct children of sub, not sub itself.
+					shouldDescend = true
+				} else {
+					shouldEmit = true
+				}
+			case strings.HasPrefix(fullPath, s.prefix+"/"):
+				if recursive {
+					if isTree {
+						if showTrees {
+							shouldEmit = true
+						}
+						shouldDescend = true
+					} else if keepLeaf {
+						shouldEmit = true
+					}
+				} else if s.trailingSlash && pathDir(fullPath) == s.prefix {
+					if isTree || keepLeaf {
+						shouldEmit = true
+					}
+				}
+			}
+		}
+		return shouldEmit, shouldDescend
+	}
+
+	var walk func(t *object.Tree, prefix string) error
+	walk = func(t *object.Tree, prefix string) error {
+		for _, entry := range t.Entries {
+			fullPath := entry.Name
+			if prefix != "" {
+				fullPath = prefix + "/" + entry.Name
+			}
+			isTree := entry.Mode == 0o040000
+			isGitlink := entry.Mode == 0o160000
+			shouldEmit, shouldDescend := evaluate(fullPath, isTree, isGitlink)
+			if shouldEmit {
+				if err := emit(fullPath, entry); err != nil {
+					return err
+				}
+			}
+			if isTree && shouldDescend {
+				subTree, subErr := repo.TreeObject(entry.Hash)
+				if subErr != nil {
+					return ErrUnsupported
+				}
+				if err := walk(subTree, fullPath); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(tree, ""); err != nil {
+		return nil, err
 	}
 
 	return &ExecResult{Stdout: b.String()}, nil
+}
+
+func resolveLsTreeObject(repo *gogit.Repository, treeish string) (plumbing.Hash, *ExecResult, error) {
+	if strings.Contains(treeish, "@{") || strings.Contains(treeish, "^{") {
+		return plumbing.ZeroHash, nil, ErrUnsupported
+	}
+	if len(treeish) == 40 && plumbing.IsHash(treeish) {
+		return plumbing.NewHash(treeish), nil, nil
+	}
+	if rev, p, ok := SplitRevPath(treeish); ok {
+		if strings.Contains(rev, "@{") || strings.Contains(rev, "^{") {
+			return plumbing.ZeroHash, nil, ErrUnsupported
+		}
+		rp, err := ResolveRevPath(repo, rev, p)
+		if errors.Is(err, ErrRevPathForm) {
+			return plumbing.ZeroHash, nil, ErrUnsupported
+		}
+		if err != nil {
+			return plumbing.ZeroHash, &ExecResult{
+				Stderr:   fmt.Sprintf("fatal: Not a valid object name %s\n", treeish),
+				ExitCode: 128,
+			}, nil
+		}
+		return rp.Hash, nil, nil
+	}
+	if h, err := repo.ResolveRevision(plumbing.Revision(treeish)); err == nil {
+		return *h, nil, nil
+	}
+	if len(treeish) >= 4 && len(treeish) < 40 && isLowerHex(treeish) {
+		if abbr, err := newAbbreviator(repo); err == nil {
+			var match plumbing.Hash
+			matches := 0
+			for _, id := range abbr.ids {
+				if strings.HasPrefix(id.String(), treeish) {
+					match = id
+					matches++
+					if matches > 1 {
+						break
+					}
+				}
+			}
+			if matches == 1 {
+				return match, nil, nil
+			}
+			if matches > 1 {
+				return plumbing.ZeroHash, nil, ErrUnsupported
+			}
+		}
+	}
+	return plumbing.ZeroHash, &ExecResult{
+		Stderr:   fmt.Sprintf("fatal: Not a valid object name %s\n", treeish),
+		ExitCode: 128,
+	}, nil
+}
+
+func isLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func peelTreeObject(repo *gogit.Repository, hash plumbing.Hash) (tree *object.Tree, notTree bool, err error) {
+	h := hash
+	for i := 0; i < 16; i++ {
+		obj, oerr := repo.Object(plumbing.AnyObject, h)
+		if oerr != nil {
+			return nil, false, oerr
+		}
+		switch o := obj.(type) {
+		case *object.Tag:
+			h = o.Target
+		case *object.Commit:
+			t, terr := o.Tree()
+			return t, false, terr
+		case *object.Tree:
+			return o, false, nil
+		default:
+			return nil, true, nil
+		}
+	}
+	return nil, false, fmt.Errorf("tag chain too deep")
 }
 
 // nativeShowRef implements "git show-ref".

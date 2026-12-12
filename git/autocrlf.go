@@ -258,9 +258,10 @@ func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status, autoc
 	entries := map[string]plumbing.Hash{}
 	trustModes := map[string]bool{} // true: the executable bit cannot be why it differs
 	for _, e := range idx.Entries {
-		if e.Mode == filemode.Regular || e.Mode == filemode.Executable {
+		cm := canonicalEntryMode(e.Mode)
+		if cm == filemode.Regular || cm == filemode.Executable {
 			entries[e.Name] = e.Hash
-			trustModes[e.Name] = !fileMode || diskModeMatches(filepath.Join(root, filepath.FromSlash(e.Name)), e.Mode)
+			trustModes[e.Name] = !fileMode || diskModeMatches(filepath.Join(root, filepath.FromSlash(e.Name)), cm)
 		}
 	}
 	for path, fs := range st {
@@ -271,7 +272,11 @@ func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status, autoc
 		if !ok {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+		full := filepath.Join(root, filepath.FromSlash(path))
+		if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		content, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}

@@ -1,13 +1,16 @@
 package git
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -15,8 +18,9 @@ import (
 
 // porcelainState is the corrected change model behind every native verb
 // whose output callers diff to make decisions (status, ls-files, diff).
-// It starts from worktreeStatus and repairs the shapes go-git's Status
-// cannot express. Anything it cannot reproduce exactly as host git does
+// It compares the index directly against HEAD's tree for X (index vs HEAD)
+// and pairs that with worktreeStatus repairs for Y (worktree vs index) and
+// untracked paths. Anything it cannot reproduce exactly as host git does
 // is reported through unsupported, and the verb declines (ErrUnsupported)
 // rather than print a plausible-looking wrong answer.
 type porcelainState struct {
@@ -34,41 +38,67 @@ func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainS
 		return nil, err
 	}
 	ps := &porcelainState{idx: idx, tracked: map[string][2]byte{}}
+	idxMap := make(map[string]*index.Entry, len(idx.Entries))
 	for _, e := range idx.Entries {
-		if e.Stage != 0 { // a merged entry is stage 0 (go-git's index.Merged is 1)
+		switch {
+		case e.Stage != 0: // a merged entry is stage 0 (go-git's index.Merged is 1)
 			ps.unsupported = "unmerged index entries"
 			return ps, nil
+		case e.IntentToAdd:
+			ps.unsupported = "intent-to-add index entries"
+			return ps, nil
+		case e.SkipWorktree:
+			ps.unsupported = "skip-worktree index entries"
+			return ps, nil
 		}
+		idxMap[e.Name] = e
+	}
+	head, err := headEntries(repo)
+	if err != nil {
+		return nil, err
 	}
 	st, err := worktreeStatus(wt)
 	if err != nil {
 		return nil, err
 	}
-	head := headPaths(repo)
-	inIndex := map[string]bool{}
-	for _, e := range idx.Entries {
-		inIndex[e.Name] = true
-	}
+	wtLetter := map[string]byte{}
 	for path, fs := range st {
 		if fs.Staging == gogit.Untracked && fs.Worktree == gogit.Untracked {
-			// go-git folds "deleted from the index, still on disk" into
-			// plain untracked; host git shows the staged delete as well.
-			if head[path] && !inIndex[path] {
-				ps.tracked[path] = [2]byte{'D', ' '}
-			}
 			ps.untracked = append(ps.untracked, path)
 			continue
 		}
-		x, y := statusLetter(fs.Staging), statusLetter(fs.Worktree)
-		if x != ' ' || y != ' ' {
-			ps.tracked[path] = [2]byte{x, y}
+		if y := statusLetter(fs.Worktree); y != ' ' {
+			wtLetter[path] = y
 		}
 	}
 	sort.Strings(ps.untracked)
 
+	root0 := wt.Filesystem.Root()
+	for name, e := range idxMap {
+		he, inHead := head[name]
+		x := indexVsHeadLetter(he, inHead, e, true)
+		y := wtLetter[name]
+		if y == 0 {
+			y = ' '
+		}
+		if y == 'M' && worktreeTypeChanged(root0, e) {
+			y = 'T'
+		}
+		if x != ' ' || y != ' ' {
+			ps.tracked[name] = [2]byte{x, y}
+		}
+	}
+	for name, he := range head {
+		if _, inIdx := idxMap[name]; !inIdx {
+			// Deleted from the index: X is 'D' whether the file is absent
+			// on disk, still present as untracked, or ignored on disk.
+			x := indexVsHeadLetter(he, true, nil, false)
+			ps.tracked[name] = [2]byte{x, ' '}
+		}
+	}
+
 	// gitattributes text/eol rules normalize line endings in ways not
 	// reproduced here; they only matter for a changed file holding CR.
-	root0 := wt.Filesystem.Root()
 	rules := loadEOLRules(root0)
 	check := func(path string) bool {
 		return fileHasCR(filepath.Join(root0, filepath.FromSlash(path))) && rules.applies(path)
@@ -127,6 +157,69 @@ func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainS
 	return ps, nil
 }
 
+// canonicalEntryMode folds git's legacy 0100664 mode into 0100644, as git
+// and go-git's tree walker do when reading tree entries.
+func canonicalEntryMode(m filemode.FileMode) filemode.FileMode {
+	if m == filemode.Deprecated {
+		return filemode.Regular
+	}
+	return m
+}
+
+// entryTypeClass groups regular and executable files together so a mode-bit
+// flip (100644 <-> 100755) reports 'M' while regular/executable <-> symlink
+// <-> gitlink reports 'T', matching git status and git diff.
+func entryTypeClass(m filemode.FileMode) int {
+	switch canonicalEntryMode(m) {
+	case filemode.Regular, filemode.Executable:
+		return 1
+	case filemode.Symlink:
+		return 2
+	case filemode.Submodule:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func indexVsHeadLetter(he object.TreeEntry, inHead bool, ie *index.Entry, inIdx bool) byte {
+	switch {
+	case inIdx && !inHead:
+		return 'A'
+	case !inIdx && inHead:
+		return 'D'
+	case !inIdx && !inHead:
+		return ' '
+	}
+	hm, im := canonicalEntryMode(he.Mode), canonicalEntryMode(ie.Mode)
+	if he.Hash == ie.Hash && hm == im {
+		return ' '
+	}
+	if entryTypeClass(hm) != entryTypeClass(im) {
+		return 'T'
+	}
+	return 'M'
+}
+
+func worktreeTypeChanged(root string, e *index.Entry) bool {
+	fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name)))
+	if err != nil {
+		return false
+	}
+	onDiskSymlink := fi.Mode()&os.ModeSymlink != 0
+	onDiskRegular := fi.Mode().IsRegular()
+	switch canonicalEntryMode(e.Mode) {
+	case filemode.Regular, filemode.Executable:
+		return onDiskSymlink
+	case filemode.Symlink:
+		return onDiskRegular
+	case filemode.Submodule:
+		return onDiskSymlink || onDiskRegular
+	default:
+		return false
+	}
+}
+
 // unsupportedRenames is the reason a diff given --no-renames may ignore.
 const unsupportedRenames = "staged renames"
 
@@ -144,33 +237,40 @@ func statusLetter(c gogit.StatusCode) byte {
 	}
 }
 
-// headPaths is the set of paths (files and gitlinks) in HEAD's tree.
-func headPaths(repo *gogit.Repository) map[string]bool {
-	out := map[string]bool{}
+// headEntries returns every non-directory entry (blobs and gitlinks) in
+// HEAD's tree. An unborn HEAD returns an empty map and nil error.
+func headEntries(repo *gogit.Repository) (map[string]object.TreeEntry, error) {
+	out := map[string]object.TreeEntry{}
 	ref, err := repo.Head()
 	if err != nil {
-		return out
+		if errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return out, nil
+		}
+		return nil, err
 	}
 	c, err := repo.CommitObject(ref.Hash())
 	if err != nil {
-		return out
+		return nil, err
 	}
 	tree, err := c.Tree()
 	if err != nil {
-		return out
+		return nil, err
 	}
 	w := object.NewTreeWalker(tree, true, nil)
 	defer w.Close()
 	for {
 		name, entry, err := w.Next()
 		if err != nil {
-			break
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, err
 		}
 		if entry.Mode != filemode.Dir {
-			out[name] = true
+			out[name] = entry
 		}
 	}
-	return out
+	return out, nil
 }
 
 // submoduleDirt reports 'm' (tracked content changed), '?' (only

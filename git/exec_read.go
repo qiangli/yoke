@@ -2793,30 +2793,77 @@ func nativeGrep(_ context.Context, dir string, args []string) (*ExecResult, erro
 
 // nativeLsFiles reads the index (not HEAD), in index order, like host
 // git: the default/--cached listing, -s/--stage, -m/--modified,
-// -d/--deleted and -o/--others with --exclude-standard, each with -z.
-// Pathspecs, --ignored, a bare --others (which must list ignored files)
-// and an index with merge conflicts decline.
+// -d/--deleted and -o/--others with --exclude-standard, each with -z,
+// --full-name, and literal file/directory path filters. Wildcard/magic
+// pathspecs, --ignored, a bare --others (which must list ignored files)
+// and an index with unmerged/intent-to-add/skip-worktree entries decline.
 func nativeLsFiles(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	z, stage, modified, deleted, others, excludeStd, cached := false, false, false, false, false, false, false
+	z, stage, modified, deleted, others, excludeStd, cached, fullName := false, false, false, false, false, false, false, false
+	dashDash := false
+	var rawPaths []string
 	for _, arg := range args {
-		switch arg {
-		case "--cached", "-c":
-			cached = true
-		case "-z":
-			z = true
-		case "--stage", "-s":
-			stage = true
-		case "--modified", "-m":
-			modified = true
-		case "--deleted", "-d":
-			deleted = true
-		case "--others", "-o":
-			others = true
-		case "--exclude-standard":
-			excludeStd = true
-		default:
+		if !dashDash {
+			switch arg {
+			case "--":
+				dashDash = true
+				continue
+			case "--cached", "-c":
+				cached = true
+				continue
+			case "-z":
+				z = true
+				continue
+			case "--stage", "-s":
+				stage = true
+				continue
+			case "--modified", "-m":
+				modified = true
+				continue
+			case "--deleted", "-d":
+				deleted = true
+				continue
+			case "--others", "-o":
+				others = true
+				continue
+			case "--exclude-standard":
+				excludeStd = true
+				continue
+			case "--full-name":
+				fullName = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--") {
+				return nil, ErrUnsupported
+			}
+			if strings.HasPrefix(arg, "-") {
+				if len(arg) == 1 {
+					return nil, ErrUnsupported
+				}
+				for i := 1; i < len(arg); i++ {
+					switch arg[i] {
+					case 'c':
+						cached = true
+					case 'z':
+						z = true
+					case 's':
+						stage = true
+					case 'm':
+						modified = true
+					case 'd':
+						deleted = true
+					case 'o':
+						others = true
+					default:
+						return nil, ErrUnsupported
+					}
+				}
+				continue
+			}
+		}
+		if arg == "" || strings.ContainsAny(arg, "*?[:") {
 			return nil, ErrUnsupported
 		}
+		rawPaths = append(rawPaths, arg)
 	}
 	modes := 0
 	for _, on := range []bool{cached || stage, modified, deleted, others} {
@@ -2837,34 +2884,105 @@ func nativeLsFiles(_ context.Context, dir string, args []string) (*ExecResult, e
 		return nil, ErrUnsupported
 	}
 	ps, err := loadPorcelainState(repo, wt)
-	if err != nil || ps.unsupported == "unmerged index entries" {
+	if err != nil {
 		return nil, ErrUnsupported
+	}
+	switch ps.unsupported {
+	case "unmerged index entries", "intent-to-add index entries", "skip-worktree index entries":
+		return nil, ErrUnsupported
+	case "gitattributes eol rules":
+		if modified {
+			return nil, ErrUnsupported
+		}
 	}
 	if z && stage {
 		return nil, ErrUnsupported
 	}
-	name := func(p string) string {
-		if z {
-			return p + "\x00"
+
+	worktreeRoot := evalSymlinksPartial(wt.Filesystem.Root())
+	absDir := evalSymlinksPartial(dir)
+	relDir, err := filepath.Rel(worktreeRoot, absDir)
+	if err != nil || relDir == ".." || strings.HasPrefix(relDir, ".."+string(filepath.Separator)) {
+		return nil, ErrUnsupported
+	}
+	cwdPrefix := ""
+	if relDir != "." && relDir != "" {
+		cwdPrefix = filepath.ToSlash(relDir)
+	}
+
+	type pathFilter struct {
+		prefix  string // repo-root-relative slash path; "" means repo root
+		dirOnly bool
+	}
+	var filters []pathFilter
+	if len(rawPaths) > 0 {
+		filters = make([]pathFilter, 0, len(rawPaths))
+		for _, raw := range rawPaths {
+			prefix, dirOnly, ok := resolveWorktreePathSpec(worktreeRoot, absDir, raw)
+			if !ok {
+				return nil, ErrUnsupported
+			}
+			filters = append(filters, pathFilter{prefix: prefix, dirOnly: dirOnly})
 		}
-		return quotePath(p, false) + "\n"
+	} else if cwdPrefix != "" {
+		filters = []pathFilter{{prefix: cwdPrefix, dirOnly: true}}
+	}
+
+	matches := func(p string) bool {
+		if len(filters) == 0 {
+			return true
+		}
+		for _, f := range filters {
+			if f.prefix == "" {
+				return true
+			}
+			if f.dirOnly {
+				if strings.HasPrefix(p, f.prefix+"/") {
+					return true
+				}
+			} else if p == f.prefix || strings.HasPrefix(p, f.prefix+"/") {
+				return true
+			}
+		}
+		return false
+	}
+
+	name := func(p string) string {
+		disp := p
+		if !fullName && cwdPrefix != "" {
+			if rel, rerr := filepath.Rel(filepath.FromSlash(cwdPrefix), filepath.FromSlash(p)); rerr == nil {
+				disp = filepath.ToSlash(rel)
+			}
+		}
+		if z {
+			return disp + "\x00"
+		}
+		return quotePath(disp, false) + "\n"
 	}
 
 	var b strings.Builder
 	switch {
 	case others:
 		for _, p := range ps.untracked {
-			b.WriteString(name(p))
+			if matches(p) {
+				b.WriteString(name(p))
+			}
 		}
 	case modified, deleted:
 		for _, e := range ps.idx.Entries {
+			if !matches(e.Name) {
+				continue
+			}
 			y := ps.tracked[e.Name][1]
-			if (deleted && y == 'D') || (modified && (y == 'D' || y == 'M')) {
+			if (deleted && y == 'D') || (modified && (y == 'D' || y == 'M' || y == 'T')) {
 				b.WriteString(name(e.Name))
 			}
 		}
 	default:
 		for _, e := range ps.idx.Entries {
+			if !matches(e.Name) {
+				continue
+			}
 			if stage {
 				fmt.Fprintf(&b, "%06o %s %d\t", uint32(e.Mode), e.Hash, e.Stage)
 			}
@@ -2872,6 +2990,58 @@ func nativeLsFiles(_ context.Context, dir string, args []string) (*ExecResult, e
 		}
 	}
 	return &ExecResult{Stdout: b.String()}, nil
+}
+
+// evalSymlinksPartial canonicalizes p by resolving symlinks on the deepest
+// existing prefix of p and re-attaching any non-existent trailing segments,
+// so deleted or historical paths inside symlinked roots (such as macOS
+// /var -> /private/var) resolve cleanly against the worktree root.
+func evalSymlinksPartial(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	var tail []string
+	cur := p
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// resolveWorktreePathSpec resolves a raw path argument relative to absDir into
+// a repo-root-relative slash prefix and whether the spelling requires a
+// directory match (trailing slash, ".", or ".."). ok is false when the path
+// escapes worktreeRoot.
+func resolveWorktreePathSpec(worktreeRoot, absDir, raw string) (prefix string, dirOnly bool, ok bool) {
+	slashed := filepath.ToSlash(raw)
+	dirOnly = slashed == "." || slashed == ".." ||
+		strings.HasSuffix(slashed, "/") ||
+		strings.HasSuffix(slashed, "/.") ||
+		strings.HasSuffix(slashed, "/..")
+	target := raw
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(absDir, filepath.FromSlash(raw))
+	}
+	target = evalSymlinksPartial(target)
+	rel, err := filepath.Rel(worktreeRoot, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false, false
+	}
+	if rel == "." || rel == "" {
+		return "", dirOnly, true
+	}
+	return filepath.ToSlash(rel), dirOnly, true
 }
 
 // nativeBlame declines: host git's default blame format (boundary "^",

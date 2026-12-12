@@ -34,6 +34,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -400,7 +402,7 @@ func Status(repoPath string) (*Result, []StatusEntry, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := openStatusRepository(repoPath)
+	r, err := openRepo(repoPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -408,29 +410,28 @@ func Status(repoPath string) (*Result, []StatusEntry, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("worktree: %w", err)
 	}
-	status, err := worktreeStatus(w)
+	entries, err := statusEntries(r, w)
 	if err != nil {
 		return nil, nil, fmt.Errorf("status: %w", err)
 	}
-	if status.IsClean() {
+	if len(entries) == 0 {
 		return &Result{Success: true, Message: "nothing to commit, working tree clean"}, nil, nil
 	}
-	// Some repositories updated by native Git carry an index cache-tree that
-	// go-git does not fully reconcile. In that case Worktree.Status can report
-	// tracked paths as staged additions even though the index entry is byte-for-
-	// byte identical to HEAD. Native `git status` correctly calls the tree clean;
-	// treating those phantom additions as dirt blocks sprint closure forever.
-	// Compare every claimed staging change to the authoritative index and HEAD
-	// objects before reporting it. Real additions/modifications still differ.
-	stagedClean := indexHeadMatches(r)
-	var entries []StatusEntry
-	// The corrected change model (staged deletes still on disk, dirty
-	// submodule content) whenever it can render the tree; go-git's raw
-	// status otherwise (merge conflicts, staged renames).
+	return &Result{Success: true}, entries, nil
+}
+
+// statusEntries computes StatusEntry rows for an open repository and worktree.
+// It prefers loadPorcelainState (authoritative index-vs-HEAD comparison,
+// staged deletes still on disk, dirty submodule content) and falls back to
+// worktreeStatus supplemented by an authoritative stage-0 index-vs-HEAD check
+// when porcelainState declines (merge conflicts, staged renames, skip-worktree,
+// intent-to-add).
+func statusEntries(r *gogit.Repository, w *gogit.Worktree) ([]StatusEntry, error) {
 	if ps, perr := loadPorcelainState(r, w); perr == nil && ps.unsupported == "" {
+		var entries []StatusEntry
 		for _, file := range ps.sortedTracked() {
 			xy := ps.tracked[file]
-			if xy[0] != ' ' && !stagedClean[file] {
+			if xy[0] != ' ' {
 				entries = append(entries, StatusEntry{File: file, Status: StatusCode(gogit.StatusCode(xy[0])), Staged: true})
 			}
 			if y := xy[1]; y != ' ' {
@@ -443,11 +444,20 @@ func Status(repoPath string) (*Result, []StatusEntry, error) {
 		for _, file := range ps.untracked {
 			entries = append(entries, StatusEntry{File: file, Status: "??", Staged: false})
 		}
-		if len(entries) == 0 {
-			return &Result{Success: true, Message: "nothing to commit, working tree clean"}, nil, nil
-		}
-		return &Result{Success: true}, entries, nil
+		return entries, nil
 	}
+	status, err := worktreeStatus(w)
+	if err != nil {
+		return nil, err
+	}
+	// Some repositories updated by native Git carry an index cache-tree or
+	// legacy 0100664 mode that go-git does not fully reconcile. Compare every
+	// claimed staging change to the authoritative index and HEAD objects, and
+	// supplement with any stage-0 index-vs-HEAD difference go-git skipped
+	// (such as subtrees under skip-worktree entries).
+	stagedClean := indexHeadMatches(r)
+	var entries []StatusEntry
+	seenStaged := map[string]bool{}
 	for file, s := range status {
 		// go-git marks untracked files in BOTH columns; without this
 		// they'd surface as "staged" and render under "Changes to be
@@ -461,12 +471,50 @@ func Status(repoPath string) (*Result, []StatusEntry, error) {
 		}
 		if s.Staging != gogit.Unmodified && !stagedClean[file] {
 			entries = append(entries, StatusEntry{File: file, Status: StatusCode(s.Staging), Staged: true})
+			seenStaged[file] = true
 		}
 	}
-	if len(entries) == 0 {
-		return &Result{Success: true, Message: "nothing to commit, working tree clean"}, nil, nil
+	if head, herr := headEntries(r); herr == nil {
+		if idx, ierr := r.Storer.Index(); ierr == nil {
+			unmerged := map[string]bool{}
+			idxMap := make(map[string]*index.Entry, len(idx.Entries))
+			for _, e := range idx.Entries {
+				if e.Stage != 0 {
+					unmerged[e.Name] = true
+					continue
+				}
+				idxMap[e.Name] = e
+			}
+			var extra []string
+			extraCode := map[string]byte{}
+			for name, e := range idxMap {
+				if unmerged[name] || seenStaged[name] {
+					continue
+				}
+				he, inHead := head[name]
+				if x := indexVsHeadLetter(he, inHead, e, true); x != ' ' {
+					extra = append(extra, name)
+					extraCode[name] = x
+				}
+			}
+			for name, he := range head {
+				if unmerged[name] || seenStaged[name] {
+					continue
+				}
+				if _, inIdx := idxMap[name]; !inIdx {
+					if x := indexVsHeadLetter(he, true, nil, false); x != ' ' {
+						extra = append(extra, name)
+						extraCode[name] = x
+					}
+				}
+			}
+			sort.Strings(extra)
+			for _, name := range extra {
+				entries = append(entries, StatusEntry{File: name, Status: StatusCode(gogit.StatusCode(extraCode[name])), Staged: true})
+			}
+		}
 	}
-	return &Result{Success: true}, entries, nil
+	return entries, nil
 }
 
 // openStatusRepository gives go-git an unconfined filesystem for Git
@@ -553,7 +601,7 @@ func indexHeadMatches(r *gogit.Repository) map[string]bool {
 	}
 	for _, entry := range idx.Entries {
 		headEntry, err := tree.FindEntry(entry.Name)
-		if err == nil && headEntry.Hash == entry.Hash && headEntry.Mode == entry.Mode {
+		if err == nil && headEntry.Hash == entry.Hash && canonicalEntryMode(headEntry.Mode) == canonicalEntryMode(entry.Mode) {
 			matches[entry.Name] = true
 		}
 	}
@@ -588,7 +636,7 @@ func RevParse(opts RevParseOptions) (*RevParseResult, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openRepo(opts.RepoPath)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -600,12 +648,12 @@ func RevParse(opts RevParseOptions) (*RevParseResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	st, err := worktreeStatus(w)
+	entries, err := statusEntries(r, w)
 	if err != nil {
 		return nil, fmt.Errorf("status: %w", err)
 	}
 	full := ref.Hash().String()
-	res := &RevParseResult{Hash: full, Dirty: !st.IsClean()}
+	res := &RevParseResult{Hash: full, Dirty: len(entries) > 0}
 	if opts.Short > 0 {
 		res.Short = full[:min(opts.Short, len(full))]
 	}
@@ -630,6 +678,8 @@ func StatusCode(status gogit.StatusCode) string {
 		return "C "
 	case gogit.UpdatedButUnmerged:
 		return "UU"
+	case gogit.StatusCode('T'):
+		return " T"
 	default:
 		return "  "
 	}
