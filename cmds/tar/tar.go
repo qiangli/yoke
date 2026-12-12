@@ -1,6 +1,6 @@
 // Package tarcmd implements tar(1) — the GNU tar common surface:
 // -c create, -x extract, -t list, -f FILE ('-' = stdin/stdout),
-// -z gzip, -v verbose, -C DIR, --exclude=PATTERN (create), and
+// -z gzip, -J xz, -v verbose, -C DIR, --exclude=PATTERN (create), and
 // --strip-components=N (extract), -O/--to-stdout (extract).
 //
 // Portions adapted from https://github.com/u-root/u-root
@@ -8,7 +8,7 @@
 // Changes: rewired to tool framework; GNU flag surface incl. old-style
 // first-word options ("tar xzf a.tgz"); GNU -t/-tv listing; mode+mtime
 // preservation; symlink/hardlink entries; path-traversal refusal on
-// extract; --strip-components; member-operand selection; gzip
+// extract; --strip-components; member-operand selection; gzip and xz
 // auto-detection on read.
 package tarcmd
 
@@ -33,14 +33,15 @@ import (
 
 	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens"
+	"github.com/ulikunitz/xz"
 )
 
 var cmd = &tool.Tool{
 	Name:     "tar",
-	Synopsis: "Create, list, or extract tar archives (optionally gzip-compressed).",
-	Usage: "tar -c [-zv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] FILE...\n" +
-		"   or: tar -t [-zv] [--json] -f ARCHIVE [MEMBER...]\n" +
-		"   or: tar -x [-zv] -f ARCHIVE [-C DIR] [--strip-components=N] [MEMBER...]",
+	Synopsis: "Create, list, or extract tar archives (optionally gzip- or xz-compressed).",
+	Usage: "tar -c [-zJv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] FILE...\n" +
+		"   or: tar -t [-zJv] [--json] -f ARCHIVE [MEMBER...]\n" +
+		"   or: tar -x [-zJv] -f ARCHIVE [-C DIR] [--strip-components=N] [MEMBER...]",
 }
 
 // Run is wired in init: a literal would create an initialization
@@ -60,6 +61,7 @@ func run(rc *tool.RunContext, args []string) int {
 	list := fs.BoolP("list", "t", false, "list the contents of an archive")
 	file := fs.StringP("file", "f", "", "use archive FILE ('-' means stdin/stdout)")
 	gz := fs.BoolP("gzip", "z", false, "filter the archive through gzip")
+	xzf := fs.BoolP("xz", "J", false, "filter the archive through xz")
 	verbose := fs.BoolP("verbose", "v", false, "verbosely list files processed")
 	chdir := fs.StringP("directory", "C", "", "change to DIR before performing any operations")
 	fs.StringArray("exclude", nil, "exclude files matching PATTERN when creating an archive")
@@ -96,6 +98,16 @@ func run(rc *tool.RunContext, args []string) int {
 	if *toStdout && !*extract {
 		return tool.UsageError(rc, cmd, "-O/--to-stdout is only supported with -x")
 	}
+	if *gz && *xzf {
+		return tool.UsageError(rc, cmd, "Conflicting compression options: use only one of -z and -J")
+	}
+	compression := ""
+	switch {
+	case *gz:
+		compression = "gzip"
+	case *xzf:
+		compression = "xz"
+	}
 	if fs.Changed("exclude") && !*create {
 		return tool.UsageError(rc, cmd, "--exclude is only supported with -c")
 	}
@@ -118,9 +130,9 @@ func run(rc *tool.RunContext, args []string) int {
 		if len(operands) == 0 {
 			return tool.UsageError(rc, cmd, "Cowardly refusing to create an empty archive")
 		}
-		return doCreate(rc, *file, base, orderedOperands, *gz, *verbose)
+		return doCreate(rc, *file, base, orderedOperands, compression, *verbose)
 	}
-	return doRead(rc, *file, base, operands, *gz, *verbose, *extract, *toStdout, int(*strip), *asJSON)
+	return doRead(rc, *file, base, operands, compression, *verbose, *extract, *toStdout, int(*strip), *asJSON)
 }
 
 // expandOldStyle handles GNU tar's "old option style": a first operand
@@ -136,7 +148,7 @@ func expandOldStyle(args []string) []string {
 		return args
 	}
 	for _, r := range first {
-		if !strings.ContainsRune("cxtzvfCO", r) {
+		if !strings.ContainsRune("cxtzJvfCO", r) {
 			return args // not old-style; leave as an operand
 		}
 	}
@@ -165,7 +177,7 @@ type createOperand struct {
 // let an abbreviation bypass the scanner.
 var tarLongOptions = map[string]bool{
 	"create": true, "extract": true, "list": true, "file": true,
-	"gzip": true, "verbose": true, "directory": true, "exclude": true,
+	"gzip": true, "xz": true, "verbose": true, "directory": true, "exclude": true,
 	"strip-components": true, "to-stdout": true, "json": true, "help": true, "version": true,
 }
 
@@ -248,7 +260,7 @@ func orderedCreateOperands(args []string) []createOperand {
 	return operands
 }
 
-func doCreate(rc *tool.RunContext, archive, base string, operands []createOperand, gz, verbose bool) int {
+func doCreate(rc *tool.RunContext, archive, base string, operands []createOperand, compression string, verbose bool) int {
 	var w io.Writer
 	var closers []io.Closer
 	vout := rc.Out
@@ -264,10 +276,19 @@ func doCreate(rc *tool.RunContext, archive, base string, operands []createOperan
 		w = f
 		closers = append(closers, f)
 	}
-	if gz {
+	switch compression {
+	case "gzip":
 		zw := gzip.NewWriter(w)
 		w = zw
 		closers = append([]io.Closer{zw}, closers...)
+	case "xz":
+		xw, err := xz.NewWriter(w)
+		if err != nil {
+			fmt.Fprintf(rc.Err, "tar: %s: %v\n", archive, err)
+			return 1
+		}
+		w = xw
+		closers = append([]io.Closer{xw}, closers...)
 	}
 	tw := tar.NewWriter(w)
 
@@ -561,7 +582,7 @@ func tarNamedClassContains(class string, c byte) bool {
 
 // ----------------------------------------------------------- list/extract
 
-func doRead(rc *tool.RunContext, archive, base string, operands []string, gz, verbose, extract, toStdout bool, strip int, asJSON bool) int {
+func doRead(rc *tool.RunContext, archive, base string, operands []string, compression string, verbose, extract, toStdout bool, strip int, asJSON bool) int {
 	var r io.Reader
 	if archive == "-" {
 		if rc.In == nil {
@@ -579,11 +600,14 @@ func doRead(rc *tool.RunContext, archive, base string, operands []string, gz, ve
 		r = f
 	}
 
-	// gzip: explicit via -z, or auto-detected by magic (GNU tar
+	// gzip and xz: explicit via -z/-J, or auto-detected by magic (GNU tar
 	// recognizes compressed archives automatically when reading).
 	br := bufio.NewReader(r)
-	magic, _ := br.Peek(2)
-	if gz || (len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b) {
+	magic, _ := br.Peek(6)
+	isGzip := len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b
+	isXZ := bytes.HasPrefix(magic, []byte{0xfd, '7', 'z', 'X', 'Z', 0x00})
+	switch {
+	case compression == "gzip" || (compression == "" && isGzip):
 		zr, err := gzip.NewReader(br)
 		if err != nil {
 			fmt.Fprintf(rc.Err, "tar: %s: not in gzip format\n", archive)
@@ -591,7 +615,14 @@ func doRead(rc *tool.RunContext, archive, base string, operands []string, gz, ve
 		}
 		defer zr.Close()
 		r = zr
-	} else {
+	case compression == "xz" || (compression == "" && isXZ):
+		xr, err := xz.NewReader(br)
+		if err != nil {
+			fmt.Fprintf(rc.Err, "tar: %s: not in xz format\n", archive)
+			return 1
+		}
+		r = xr
+	default:
 		r = br
 	}
 
