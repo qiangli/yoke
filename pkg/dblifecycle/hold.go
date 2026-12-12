@@ -28,10 +28,14 @@ func acquireClaim(ctx context.Context, id dbstore.Identity, holder principal.Ref
 	ref := coord.Ref{Kind: kind, Name: name}
 	self := holder
 	// A valid nested caller claim is heartbeated and left in place. An epoch
-	// mismatch is never treated as an absent claim.
+	// mismatch is never treated as an absent claim. A claim held by someone
+	// else is not ours to refresh: it falls through to AcquireRef, which
+	// waits up to `wait` for it. Returning that conflict here refused at once
+	// whatever --wait the caller gave (Sprint 847).
+	var held *coord.Conflict
 	if g, err := coord.Refresh(ctx, ref, self, 0); err == nil {
 		return claimHold{ref: ref, epoch: g.Epoch, holder: self, claim: g.Claim}, nil
-	} else if !errors.Is(err, coord.ErrNotHeld) {
+	} else if !errors.Is(err, coord.ErrNotHeld) && !errors.As(err, &held) {
 		return claimHold{}, err
 	}
 	g, err := coord.AcquireRef(ctx, coord.Request{
