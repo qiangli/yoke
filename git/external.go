@@ -8,8 +8,19 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// HostFallbackEnv marks child processes spawned by runHost so a PATH git
+// shim that delegates back into bashy/yoke git fails fast with exit 128
+// instead of recursing until the host process limit is exhausted.
+const HostFallbackEnv = "BASHY_GIT_HOST_FALLBACK"
+
+// currentExecutable resolves the running binary; tests may override it when
+// platform symlink privileges are unavailable.
+var currentExecutable = os.Executable
 
 // This file is the "one door" for host git (sprint 252, S252.6): every
 // production call site that shells out to a system git binary comes
@@ -74,6 +85,16 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 }
 
 func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	self, _ := currentExecutable()
+	if marker := activeHostFallback(); marker != "" {
+		return &ExecResult{
+			Stderr: fmt.Sprintf(
+				"git: %q needs host Git, but host-git fallback (%s=%s) re-entered %s (git on PATH delegates back here); put a real git first on PATH, or use a native form\n",
+				gitInvocation(args), HostFallbackEnv, marker, fallbackTargetName(self),
+			),
+			ExitCode: 128,
+		}, nil
+	}
 	path, lerr := exec.LookPath("git")
 	if lerr != nil {
 		return &ExecResult{
@@ -81,11 +102,20 @@ func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error
 			ExitCode: 128,
 		}, nil
 	}
+	if isSameExecutable(self, path) {
+		return &ExecResult{
+			Stderr: fmt.Sprintf(
+				"git: %q needs host Git, but git on PATH (%s) resolves to the running %s executable (recursive host-git fallback refused); put a real git first on PATH, or use a native form\n",
+				gitInvocation(args), path, fallbackExecutableName(self),
+			),
+			ExitCode: 128,
+		}, nil
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = os.Environ()
+	cmd.Env = withEnv(os.Environ(), HostFallbackEnv, path)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -97,6 +127,83 @@ func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error
 		return nil, rerr
 	}
 	return &ExecResult{Stdout: stdout.String(), Stderr: stderr.String()}, nil
+}
+
+func activeHostFallback() string {
+	v := strings.TrimSpace(os.Getenv(HostFallbackEnv))
+	switch strings.ToLower(v) {
+	case "", "0", "false", "no", "off":
+		return ""
+	default:
+		return v
+	}
+}
+
+func isSameExecutable(self, candidate string) bool {
+	if self == "" || candidate == "" {
+		return false
+	}
+	selfInfo, selfErr := os.Stat(self)
+	candInfo, candErr := os.Stat(candidate)
+	if selfErr == nil && candErr == nil && os.SameFile(selfInfo, candInfo) {
+		return true
+	}
+	selfReal, err1 := filepath.EvalSymlinks(self)
+	candReal, err2 := filepath.EvalSymlinks(candidate)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	abs1, err1 := filepath.Abs(selfReal)
+	abs2, err2 := filepath.Abs(candReal)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(abs1, abs2)
+	}
+	return abs1 == abs2
+}
+
+func withEnv(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(k, key) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, key+"="+value)
+}
+
+func gitInvocation(args []string) string {
+	if len(args) == 0 {
+		return "git"
+	}
+	return "git " + strings.Join(args, " ")
+}
+
+func fallbackTargetName(self string) string {
+	if CLIName != "" && CLIName != "git" {
+		return CLIName
+	}
+	return fallbackExecutableName(self)
+}
+
+func fallbackExecutableName(self string) string {
+	if CLIName != "" && CLIName != "git" {
+		if fields := strings.Fields(CLIName); len(fields) > 0 {
+			return fields[0]
+		}
+	}
+	base := filepath.Base(self)
+	if runtime.GOOS == "windows" && len(base) > 4 && strings.EqualFold(base[len(base)-4:], ".exe") {
+		base = base[:len(base)-4]
+	}
+	if base != "" && base != "." && base != string(filepath.Separator) {
+		return base
+	}
+	return "bashy"
 }
 
 func firstArg(args []string) string {
