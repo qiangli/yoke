@@ -286,6 +286,13 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 	}
 	lineage := starter.ReadLineage(base)
 	_, oss := allowedRepos[repo]
+	// A user-declared repo (src fetch NAME --from) has its own upstream
+	// history, like an OSS sibling: it needs no starter lineage.
+	if !oss {
+		if up, _, derr := declaredRecord(home, repo); derr == nil && up != "" {
+			oss = true
+		}
+	}
 	if lineage.Commit == "" && plumbing.IsHash(fleet.SnapshotRevision(base)) {
 		return nil, fmt.Errorf("src: %s tracks an owner snapshot; open its upstream controls from `bashy app show %s`", repo, quoteStarterArg(repo))
 	}
