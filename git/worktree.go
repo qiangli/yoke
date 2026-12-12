@@ -182,18 +182,37 @@ func worktreeAdminHEAD(mainGit, name string) (ref string, hash plumbing.Hash, wt
 }
 
 func worktreeAdd(dir string, args []string) (*ExecResult, error) {
-	force := false
+	force, detach := false, false
+	newBranch := ""
 	var positionals []string
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch a {
+		case "--":
+			positionals = append(positionals, args[i+1:]...)
+			i = len(args)
 		case "-f", "--force":
 			force = true
+		case "-d", "--detach":
+			detach = true
+		case "-b":
+			if i+1 >= len(args) {
+				return &ExecResult{Stderr: "error: -b requires a branch name\n", ExitCode: 129}, nil
+			}
+			i++
+			newBranch = args[i]
+			if newBranch == "" {
+				return &ExecResult{Stderr: "fatal: empty branch name\n", ExitCode: 128}, nil
+			}
 		default:
 			if strings.HasPrefix(a, "-") {
 				return nil, ErrUnsupported
 			}
 			positionals = append(positionals, a)
 		}
+	}
+	if detach && newBranch != "" {
+		return &ExecResult{Stderr: "fatal: options '-b' and '--detach' cannot be used together\n", ExitCode: 128}, nil
 	}
 	if len(positionals) < 1 || len(positionals) > 2 {
 		return nil, ErrUnsupported
@@ -216,14 +235,36 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 
-	// Resolve the target: an existing branch checks out that branch,
-	// anything else must resolve to a commit (detached HEAD).
+	// With no explicit commit, Git uses an existing basename branch or
+	// creates it at HEAD. Explicit branches attach; other revisions detach.
 	branch := ""
 	var target *object.Commit
-	if h, rerr := repo.ResolveRevision(plumbing.Revision(plumbing.NewBranchReferenceName(commitRev))); rerr == nil {
-		if c, cerr := repo.CommitObject(*h); cerr == nil {
-			branch = commitRev
-			target = c
+	if len(positionals) == 1 && !detach && newBranch == "" {
+		name := filepath.Base(wtPath)
+		if _, err := repo.Reference(plumbing.NewBranchReferenceName(name), true); err == nil {
+			commitRev = name
+		} else {
+			newBranch = name
+		}
+	}
+	if newBranch != "" {
+		ref := plumbing.NewBranchReferenceName(newBranch)
+		if strings.HasPrefix(newBranch, "-") || ref.Validate() != nil || newBranch == "HEAD" {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a valid branch name\n", newBranch), ExitCode: 128}, nil
+		}
+		if _, err := repo.Reference(ref, false); err == nil {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: a branch named '%s' already exists\n", newBranch), ExitCode: 128}, nil
+		}
+		branch = newBranch
+	} else if !detach {
+		ref := plumbing.NewBranchReferenceName(commitRev)
+		if strings.HasPrefix(commitRev, "refs/heads/") {
+			ref = plumbing.ReferenceName(commitRev)
+		}
+		if r, err := repo.Reference(ref, true); err == nil {
+			if c, err := repo.CommitObject(r.Hash()); err == nil {
+				branch, target = ref.Short(), c
+			}
 		}
 	}
 	if target == nil {
@@ -360,6 +401,12 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if err := os.WriteFile(filepath.Join(wtPath, ".git"), []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
 		cleanup()
 		return nil, ErrUnsupported
+	}
+	if newBranch != "" {
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(newBranch), target.Hash)); err != nil {
+			cleanup()
+			return nil, err
+		}
 	}
 	return &ExecResult{Stdout: ""}, nil
 }

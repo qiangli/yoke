@@ -292,12 +292,14 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 			}
 			i++
 			opts.Branch = args[i]
+		case args[i] == "--shared" || args[i] == "-s":
+			opts.Shared = true
 		case args[i] == "--single-branch":
 			opts.SingleBranch = true
 		case args[i] == "--local" || args[i] == "-l" || args[i] == "--no-hardlinks":
-			// Local-path clone optimizations. go-git always copies objects
-			// into the new repo's own store (no hardlinks, no shared
-			// alternates), so these are effective no-ops — accept them so
+			// Local-path clone optimizations. Without --shared, go-git
+			// copies objects into the new repo's own store (no hardlinks),
+			// so these are effective no-ops — accept them so
 			// `git clone --local --no-hardlinks <path>` (weave's workspace
 			// allocation) doesn't fall back to host git.
 		case strings.HasPrefix(args[i], "-"):

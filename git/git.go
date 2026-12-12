@@ -127,6 +127,7 @@ type CloneOptions struct {
 	Depth        int
 	Branch       string // ref name to check out after clone (branch or tag); empty = remote HEAD
 	SingleBranch bool   // when true with Branch, fetch only that ref
+	Shared       bool   // borrow local source objects through objects/info/alternates
 	Auth         AuthConfig
 	Progress     io.Writer
 }
@@ -139,6 +140,7 @@ func Clone(opts CloneOptions) (*Result, error) {
 
 	cloneOpts := &gogit.CloneOptions{
 		URL:      opts.URL,
+		Shared:   opts.Shared,
 		Progress: opts.Progress,
 	}
 	if opts.Depth > 0 {
@@ -157,13 +159,19 @@ func Clone(opts CloneOptions) (*Result, error) {
 	}
 	cloneOpts.Auth = auth
 
-	r, err := plainClone(opts.Path, cloneOpts)
+	clone := func() (*gogit.Repository, error) {
+		if opts.Shared {
+			return cloneShared(opts.Path, cloneOpts)
+		}
+		return plainClone(opts.Path, cloneOpts)
+	}
+	r, err := clone()
 	if err != nil {
 		// If the branch lookup failed, retry as a tag — go-git won't
 		// auto-fall-back like upstream git does.
 		if opts.Branch != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
 			cloneOpts.ReferenceName = plumbing.NewTagReferenceName(opts.Branch)
-			if retry, err2 := plainClone(opts.Path, cloneOpts); err2 == nil {
+			if retry, err2 := clone(); err2 == nil {
 				return cloneResult(retry, opts.Path)
 			}
 		}

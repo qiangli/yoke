@@ -75,6 +75,14 @@ tracks the OPEN gaps**, prioritized by consumer-workflow impact.
       files with go-git commondir support (plain repos unaffected). Proven
       by `TestNativeWorktree_AddRemoveList` (fresh checkout reads clean
       through go-git).
+      Sprint 847: `add --detach <path> [<commit>]`, `add -b NEW <path>
+      [<start>]`, and basename branch creation are covered against host Git
+      by `TestWorktreeAddForms`; invalid forms leave refs and paths untouched.
+- [x] **`clone --shared` / `clone -s`** — Sprint 847: local clone borrows
+      source objects through `objects/info/alternates`, with an alternates-aware
+      reader installed before fetching. `TestCloneShared` verifies no object
+      copies for loose/packed/bare sources and detached HEAD. As with Git,
+      borrowed objects must remain available in the source repository.
 - [x] **`apply <patch>`** — MED — go-git lacks worktree patch-apply.
       CLOSED 2026-10-08 (sprint 252, S252.5): `apply.go` — real anchored
       hunks with exact context (no fuzz), new/delete/rename files,
