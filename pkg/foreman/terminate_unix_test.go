@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/testenv"
 )
 
 // The fixture is THIS test binary re-executed: it records itself as the serve
@@ -33,7 +34,22 @@ func TestMain(m *testing.M) {
 		runHungServeFixture(root, id)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(runIsolatedTests(m))
+}
+
+// runIsolatedTests keeps sessions off the account's state: every turn passes
+// the default LLM budget meter, whose lock would otherwise be shared with
+// every other package in a parallel test run ("meter busy").
+func runIsolatedTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "foreman-tests-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := testenv.IsolateHome(dir); err != nil {
+		panic(err)
+	}
+	return m.Run()
 }
 
 func runHungServeFixture(root, id string) {
