@@ -228,9 +228,9 @@ func BinmgrTool(t Tool) (binmgr.Tool, error) {
 			URL:            u,
 			SHA256:         strings.ToLower(strings.TrimSpace(a.SHA256)),
 			SHA512:         strings.ToLower(strings.TrimSpace(a.SHA512)),
-			Binary:         strings.TrimSpace(a.Member),
+			Binary:         strings.ReplaceAll(strings.TrimSpace(a.Member), "{version}", version),
 			Tree:           a.Tree,
-			Entrypoint:     strings.TrimSpace(a.Entrypoint),
+			Entrypoint:     strings.ReplaceAll(strings.TrimSpace(a.Entrypoint), "{version}", version),
 		}
 	}
 	return out, nil

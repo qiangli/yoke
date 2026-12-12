@@ -53,6 +53,73 @@ func TestResolveManagedToolPointsAtThePin(t *testing.T) {
 	}
 }
 
+func TestZcodeSourcePinResolvesWithoutDownload(t *testing.T) {
+	t.Setenv("BASHY_BIN_CACHE", t.TempDir())
+	t.Setenv(fleet.ToolBinaryOverrideEnv("zcode"), "")
+	l, err := ResolveWithCatalog("zcode-glm-5.3", Options{DryRun: true}, func() *fleet.Catalog {
+		return fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.ToolName != "zcode" || l.ManagedTool == nil || l.ManagedTool.Version != "a4b4445141eb7d3b3e99eada9292775383bfc44e" {
+		t.Fatalf("zcode did not resolve to pinned source: %+v", l)
+	}
+	entry, err := binmgr.InstallPath(*l.ManagedTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := zcodeBuildPath(entry); l.SetupWrapped != want {
+		t.Fatalf("zcode launch path = %q; want %q", l.SetupWrapped, want)
+	}
+	if _, err := os.Stat(l.SetupWrapped); !os.IsNotExist(err) {
+		t.Fatalf("dry run installed zcode: %v", err)
+	}
+}
+
+func TestZcodeSourceArchiveLive(t *testing.T) {
+	if os.Getenv("YOKE_LIVE_ZCODE_SOURCE") != "1" {
+		t.Skip("set YOKE_LIVE_ZCODE_SOURCE=1 to verify the official pinned source archive")
+	}
+	tool, ok := fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay()).Tool("zcode")
+	if !ok {
+		t.Fatal("zcode seed missing")
+	}
+	pin, err := fleet.BinmgrTool(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := binmgr.Ensure(context.Background(), pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(entry)), "apps", "zcode-cli", "packages", "cli", "package.json")); err != nil {
+		t.Fatalf("verified source tree missing CLI package: %v", err)
+	}
+}
+
+func TestZcodeSourceBuildLive(t *testing.T) {
+	if os.Getenv("YOKE_LIVE_ZCODE_BUILD") != "1" {
+		t.Skip("set YOKE_LIVE_ZCODE_BUILD=1 to build the pinned official CLI")
+	}
+	l, err := ResolveWithCatalog("zcode-glm-5.3", Options{DryRun: true}, func() *fleet.Catalog {
+		return fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := EnsureManaged(context.Background(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != l.SetupWrapped {
+		t.Fatalf("built path = %q; launch path = %q", path, l.SetupWrapped)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The ACP launch keeps the pin too: it renders argv from acp_exec but must not
 // put the bare binary name back into argv[0].
 func TestResolveManagedToolKeepsPinOverACP(t *testing.T) {

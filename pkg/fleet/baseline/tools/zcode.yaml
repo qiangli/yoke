@@ -3,6 +3,24 @@ kind: cli
 display: Z.ai Code
 cli:
   binary: zcode
+  # The official v4.0.0 release contains desktop installers, not a CLI asset.
+  # Build the official Apache-2.0 CLI from this exact commit. The source archive
+  # was downloaded and hashed locally; binmgr verifies the whole archive before
+  # extracting it. The same source pin covers macOS and Linux native targets.
+  managed:
+    source: github-source
+    version: a4b4445141eb7d3b3e99eada9292775383bfc44e
+    license: Apache-2.0
+    license_url: https://github.com/zai-org/ZCode/blob/v4.0.0/LICENSE
+    assets:
+      darwin/arm64: &source
+        url: https://github.com/zai-org/ZCode/archive/{version}.tar.gz
+        sha256: 8182ac32cfcb42c046648d20d6dd5ef04d9fef4f9deed5329390aa10581c0629
+        tree: true
+        entrypoint: ZCode-{version}/scripts/download-glm.sh
+      darwin/amd64: *source
+      linux/arm64: *source
+      linux/amd64: *source
   launch:
     exec: zcode --mode yolo -p {prompt}
     # Interactive TUI (zcode --help / CLI reference): no argument opens the
@@ -21,7 +39,7 @@ cli:
     setup: |
       mkdir -p {state_dir}
       printf '{"providers":[{"id":"bashy","name":"bashy","apiType":"openai-chat-completions","baseUrl":"%s","access":{"type":"api-key","apiKey":"%s"},"personalModelIds":["%s"]}]}\n' {base_url} "$ZCODE_API_KEY" {model} > {state_dir}/provider_config.json
-    notes: Official Z.ai CLI; source-built installation is intentionally a follow-up.
+    notes: Official Z.ai CLI, source built from the pinned upstream commit with provisioned Node.js and pnpm.
     watchdog:
       max_runtime: 45m
       mem_limit: 12g

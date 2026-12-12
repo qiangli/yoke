@@ -4,10 +4,15 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/qiangli/yoke/external/node"
 	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // resolveManaged points a managed tool's launch at its pinned cache path.
@@ -37,6 +42,9 @@ func resolveManaged(l *Launch, tool fleet.Tool) error {
 			tool.Name, bt.Version, err, fleet.ToolBinaryOverrideEnv(tool.Name))
 	}
 	l.Tool = path
+	if tool.Name == "zcode" {
+		l.Tool = zcodeBuildPath(path)
+	}
 	l.ManagedTool = &bt
 	l.Env = append([]string(nil), tool.CLI.Managed.Env...)
 	return nil
@@ -57,12 +65,72 @@ func EnsureManaged(ctx context.Context, l Launch) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	path, err := binmgr.Ensure(ctx, *l.ManagedTool)
+	var path string
+	var err error
+	if l.ToolName == "zcode" {
+		path, err = ensureZcodeSource(ctx, *l.ManagedTool)
+	} else {
+		path, err = binmgr.Ensure(ctx, *l.ManagedTool)
+	}
 	if err != nil {
 		return "", fmt.Errorf("agent launch: tool %q managed install %s: %w (no PATH fallback; set %s to launch another binary explicitly)",
 			l.ToolName, l.ManagedTool.Version, err, fleet.ToolBinaryOverrideEnv(l.ToolName))
 	}
 	return path, nil
+}
+
+const zcodeNodeVersion = "24.14.0" // upstream mise.toml at the pinned source commit
+
+var zcodeBuildMu sync.Mutex
+
+func zcodeBuildPath(sourceEntry string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(sourceEntry))), "zcode")
+}
+
+// ensureZcodeSource uses binmgr for the verified source tree and bashy's Node
+// provisioner for the build runtime. The published release has no CLI asset.
+func ensureZcodeSource(ctx context.Context, pin binmgr.Tool) (string, error) {
+	entry, err := binmgr.Ensure(ctx, pin)
+	if err != nil {
+		return "", err
+	}
+	dest := zcodeBuildPath(entry)
+	zcodeBuildMu.Lock()
+	defer zcodeBuildMu.Unlock()
+	if fi, err := os.Stat(dest); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+		return dest, nil
+	}
+	root := filepath.Dir(filepath.Dir(entry))
+	nodeBin, binDir, err := node.Ensure(ctx, zcodeNodeVersion)
+	if err != nil {
+		return "", fmt.Errorf("provision Node.js %s: %w", zcodeNodeVersion, err)
+	}
+	corepack := filepath.Join(binDir, "corepack")
+	for _, args := range [][]string{{"pnpm", "install", "--frozen-lockfile"}, {"pnpm", "--filter", "@zcode/cli...", "build"}} {
+		cmd := exec.CommandContext(ctx, corepack, args...)
+		cmd.Dir = root
+		cmd.Env = append(secrets.ScrubAgentEnv(os.Environ()), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "COREPACK_ENABLE_PROJECT_SPEC=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("zcode source build (%s): %w: %s", strings.Join(args, " "), err, out)
+		}
+	}
+	js := filepath.Join(root, "apps", "zcode-cli", "packages", "cli", "dist", "zcode.cjs")
+	if _, err := os.Stat(js); err != nil {
+		return "", fmt.Errorf("zcode build did not produce %s: %w", js, err)
+	}
+	// Pin the runtime too: the wrapper invokes the provisioned Node path, not
+	// whichever node happens to be on PATH when a later worker launches.
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	content := "#!/bin/sh\nexec " + quote(nodeBin) + " " + quote(js) + " \"$@\"\n"
+	tmp := dest + ".partial"
+	if err := os.WriteFile(tmp, []byte(content), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return dest, nil
 }
 
 // ApplyLaunchEnv sets the launch's registry-declared KEY=VALUE pairs on a

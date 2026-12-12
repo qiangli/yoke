@@ -263,6 +263,7 @@ func TestBaselineManagedRecipesArePins(t *testing.T) {
 		"muse":     "",
 		"agy":      "AGY_CLI_DISABLE_AUTO_UPDATE=1",
 		"kimi":     "KIMI_CODE_NO_AUTO_UPDATE=1",
+		"zcode":    "", // source build has no self-updater
 	}
 	seen := map[string]bool{}
 	for _, tl := range tools {
@@ -275,6 +276,9 @@ func TestBaselineManagedRecipesArePins(t *testing.T) {
 			t.Errorf("%s: %v", tl.Name, err)
 		}
 		for _, p := range platforms {
+			if tl.Name == "zcode" && p == "windows/amd64" {
+				continue // source build currently supports macOS and Linux
+			}
 			if _, ok := m.Assets[p]; !ok {
 				t.Errorf("%s: no asset for %s", tl.Name, p)
 			}
