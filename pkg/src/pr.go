@@ -63,6 +63,7 @@ type PR struct {
 	Reviewer         string        `json:"reviewer,omitempty"`
 	ReviewVerdict    string        `json:"review_verdict,omitempty"`
 	ReviewEvidence   string        `json:"review_evidence,omitempty"`
+	BaseSHA          string        `json:"base_sha,omitempty"`
 	Base             string        `json:"base"`
 	Head             string        `json:"head"`
 	HeadSHA          string        `json:"head_sha"`
@@ -385,7 +386,11 @@ func MergePR(home, id string) (PR, error) {
 	if err := requireClean(dir); err != nil {
 		return PR{}, err
 	}
-	files, err := prDiffFiles(dir, pr)
+	baseSHA, err := mergeBase(dir, localBranch, pr.HeadSHA)
+	if err != nil {
+		return PR{}, err
+	}
+	files, err := changedFiles(dir, baseSHA, pr.HeadSHA)
 	if err != nil {
 		return PR{}, err
 	}
@@ -401,11 +406,7 @@ func MergePR(home, id string) (PR, error) {
 		if pr.ReviewVerdict != "pass" || pr.Reviewer == "" || pr.AuthorVendor == "" || vendor(pr.Reviewer) == pr.AuthorVendor {
 			missing = append(missing, "different-vendor pass review")
 		}
-		baseSHA, e := mergeBase(dir, localBranch, pr.HeadSHA)
-		if e != nil {
-			return PR{}, e
-		}
-		if e = requireEvidence(home, dir, pr, baseSHA); e != nil {
+		if e := requireEvidence(home, dir, pr, baseSHA); e != nil {
 			missing = append(missing, "sealed verify: "+e.Error())
 		}
 		if len(missing) > 0 {
@@ -430,10 +431,6 @@ func MergePR(home, id string) (PR, error) {
 		return PR{}, err
 	}
 	if !waived && len(core) == 0 {
-		baseSHA, err := mergeBase(dir, localBranch, pr.HeadSHA)
-		if err != nil {
-			return PR{}, fmt.Errorf("src: PR %s head %s: %w", id, shortSHA(pr.HeadSHA), err)
-		}
 		if err := requireEvidence(home, dir, pr, baseSHA); err != nil {
 			return PR{}, err
 		}
@@ -469,6 +466,7 @@ func MergePR(home, id string) (PR, error) {
 		restore()
 		return PR{}, err
 	}
+	pr.BaseSHA = baseSHA
 	pr.State = PRStateMerged
 	pr.MergedSHA = mergedSHA
 	pr.MergedAt = time.Now().UTC().Format(time.RFC3339)

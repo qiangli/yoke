@@ -72,8 +72,8 @@ func PromotionTier(home, repo, tier string) (string, error) {
 	if err := promotionAppName(repo); err != nil {
 		return "", err
 	}
-	if tier != "org" && tier != "upstream" {
-		return "", fmt.Errorf("src: unknown tier %q", tier)
+	if tier != "org" && tier != "upstream" && tier != "fork" {
+		return "", fmt.Errorf("src: unknown tier %q (choose org, upstream or fork)", tier)
 	}
 	if tier == "upstream" {
 		u, err := PromotionUpstream(home, repo)
@@ -113,8 +113,8 @@ func SetPromotionTier(home, repo, tier, origin string) error {
 	if err := promotionAppName(repo); err != nil {
 		return err
 	}
-	if tier != "org" && tier != "upstream" {
-		return fmt.Errorf("src: unknown tier %q", tier)
+	if tier != "org" && tier != "upstream" && tier != "fork" {
+		return fmt.Errorf("src: unknown tier %q (choose org, upstream or fork)", tier)
 	}
 	origin = strings.TrimSpace(origin)
 	if origin == "" {
@@ -224,20 +224,27 @@ func originFor(home, repo string) (string, error) {
 }
 func newUpstreamCmd() *cobra.Command {
 	c := &cobra.Command{Use: "upstream", Short: "Configure this installation's source upstream"}
-	c.AddCommand(&cobra.Command{Use: "set <repo> <url-or-path>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, a []string) error {
-		if err := SetUpstream("", a[0], a[1]); err != nil {
+	tier := "upstream"
+	set := &cobra.Command{Use: "set <repo> <url-or-path>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, a []string) error {
+		if err := SetTier("", a[0], tier, a[1]); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "upstream %s: %s\n", a[0], a[1])
+		fmt.Fprintf(cmd.OutOrStdout(), "%s %s: %s\n", tier, a[0], a[1])
 		return nil
-	}})
-	c.AddCommand(&cobra.Command{Use: "show [repo]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, a []string) error {
+	}}
+	set.Flags().StringVar(&tier, "tier", "upstream", "destination tier: org, upstream or fork")
+	c.AddCommand(set)
+	showTier := ""
+	show := &cobra.Command{Use: "show [repo]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, a []string) error {
 		names := AllowedRepos()
 		if len(a) > 0 {
 			names = []string{a[0]}
 		}
 		for _, n := range names {
 			u, err := ConfiguredUpstream("", n)
+			if showTier != "" {
+				u, err = ConfiguredTier("", n, showTier)
+			}
 			if err != nil {
 				return err
 			}
@@ -247,6 +254,8 @@ func newUpstreamCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", n, u)
 		}
 		return nil
-	}})
+	}}
+	show.Flags().StringVar(&showTier, "tier", "", "show a destination tier: org, upstream or fork")
+	c.AddCommand(show)
 	return c
 }

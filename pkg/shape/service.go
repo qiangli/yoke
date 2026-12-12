@@ -62,6 +62,8 @@ type App struct {
 	Seed            func() error
 }
 type Options struct {
+	forkAPI          string
+	forkGenerate     func(context.Context, string) error
 	Home, WorkRoot   string
 	Client           string                              // calling client of a gateway call; stamped on every decision line this service writes
 	ProfileDoor      func() (ProfileDoor, string, error) // defaults to the active owner pairing

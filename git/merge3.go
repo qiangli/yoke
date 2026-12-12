@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -419,6 +420,17 @@ func rangesOverlap(a, b hunk) bool {
 	default:
 		return a.baseStart < b.baseEnd && b.baseStart < a.baseEnd
 	}
+}
+
+// MergeFileContents replays a reviewed text change onto a diverged file.
+func MergeFileContents(base, current, proposed []byte) ([]byte, bool) {
+	if bytes.Equal(current, proposed) || bytes.Equal(base, proposed) {
+		return current, true
+	}
+	if bytes.IndexByte(base, 0) >= 0 || bytes.IndexByte(current, 0) >= 0 || bytes.IndexByte(proposed, 0) >= 0 {
+		return nil, false
+	}
+	return diff3Merge(base, current, proposed)
 }
 
 // diff3Merge performs a line-level 3-way merge of base/ours/theirs.

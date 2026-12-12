@@ -23,7 +23,7 @@ func ExportPatch(home, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	base, err := mergeBase(dir, localBranch, pr.HeadSHA)
+	base, err := patchBase(dir, pr)
 	if err != nil {
 		return "", fmt.Errorf("src: PR %s head %s: %w", id, shortSHA(pr.HeadSHA), err)
 	}
@@ -38,6 +38,22 @@ func ExportPatch(home, id string) (string, error) {
 		return "", fmt.Errorf("src: PR %s has no differences to export", id)
 	}
 	return text, nil
+}
+
+// patchBase returns the base used when the PR was merged. Older merge
+// commits retain the prior local tip as their first parent. Older
+// fast-forwards did not record that tip and cannot be safely reconstructed.
+func patchBase(dir string, pr PR) (string, error) {
+	if pr.BaseSHA != "" {
+		return pr.BaseSHA, nil
+	}
+	if pr.State == PRStateMerged {
+		if pr.MergedSHA != pr.HeadSHA && pr.MergedSHA != "" {
+			return mergeBase(dir, pr.MergedSHA+"^1", pr.HeadSHA)
+		}
+		return "", fmt.Errorf("merged PR %s predates recorded patch bases; open and merge a new local PR with the change", pr.ID)
+	}
+	return mergeBase(dir, localBranch, pr.HeadSHA)
 }
 
 // sanitizePatchName derives a branch-safe stem from a patch file name.

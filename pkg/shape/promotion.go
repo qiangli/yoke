@@ -38,6 +38,7 @@ type OutgoingChange struct {
 }
 
 type PushResult struct {
+	Scrub      string `json:"scrub,omitempty"`
 	Branch     string `json:"branch"`
 	CompareURL string `json:"compare_url,omitempty"`
 	PR         string `json:"pr,omitempty"`
@@ -58,7 +59,19 @@ type PullResult struct {
 	Tag  string `json:"tag,omitempty"`
 }
 
+func promotionToken() string {
+	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if token := strings.TrimSpace(os.Getenv(key)); token != "" {
+			return token
+		}
+	}
+	return ""
+}
+
 func promotionAuth(ctx context.Context, raw string) (transport.AuthMethod, error) {
+	if strings.HasPrefix(raw, "git@") {
+		return nil, nil
+	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, err
@@ -67,10 +80,7 @@ func promotionAuth(ctx context.Context, raw string) (transport.AuthMethod, error
 		password, _ := u.User.Password()
 		return &http.BasicAuth{Username: u.User.Username(), Password: password}, nil
 	}
-	if token := os.Getenv("GH_TOKEN"); token != "" {
-		return &http.BasicAuth{Username: "x-access-token", Password: token}, nil
-	}
-	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+	if token := promotionToken(); token != "" {
 		return &http.BasicAuth{Username: "x-access-token", Password: token}, nil
 	}
 	git := "git"
@@ -220,6 +230,9 @@ func validPromotionRef(ref plumbing.ReferenceName) bool {
 }
 
 func (s Service) incomingRemote(ctx context.Context, tier string) (*gogit.Repository, *gogit.Remote, []*plumbing.Reference, plumbing.Hash, error) {
+	if tier == forkTier {
+		return nil, nil, nil, plumbing.ZeroHash, errors.New("shape: fork is a push destination; choose org or upstream for incoming changes")
+	}
 	home, err := s.home()
 	if err != nil {
 		return nil, nil, nil, plumbing.ZeroHash, err
@@ -482,6 +495,9 @@ func pruneIncoming(root, current string) {
 }
 
 func (s Service) Outgoing(ctx context.Context, tier string) ([]OutgoingChange, error) {
+	if tier == forkTier {
+		return s.outgoingFork()
+	}
 	if s.isBashy() {
 		return nil, ErrBashyActivation
 	}
@@ -570,6 +586,9 @@ func ghArgs(v Submission, repo string) (string, []string) {
 	return title, []string{"pr", "create", "--repo", repo, "--head", v.Branch, "--title", title, "--body", body}
 }
 func (s Service) Push(ctx context.Context, tier, id string, createPR bool) (PushResult, error) {
+	if tier == forkTier {
+		return s.pushFork(ctx, id)
+	}
 	if s.isBashy() {
 		return PushResult{}, ErrBashyActivation
 	}
