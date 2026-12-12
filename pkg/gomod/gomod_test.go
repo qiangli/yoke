@@ -490,6 +490,7 @@ func TestRunDriftExitCodes(t *testing.T) {
 
 func TestSyncPreservesVersionedGenieReplace(t *testing.T) {
 	t.Setenv("GOWORK", "")
+	fakeDirty(t, nil) // the fixture dirs are not git repositories
 	root := t.TempDir()
 	const genie = "github.com/qiangli/ycode/examples/genie"
 	const oldPin = "v0.0.0-20261207233007-5edbed83f6bd"
