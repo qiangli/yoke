@@ -2,7 +2,7 @@
 
 **Certification status:** coreutils/Bashy conformance results do not certify
 Yoke or its agentic commands. [S561 evidence](https://github.com/qiangli/bashy/blob/main/docs/s561/a4-licensed-results.md) records engineering
-closure with 67 residual non-passes; [S571](https://github.com/dhnt/umbrella/blob/main/docs/plan-s571-posix-certification-readiness.md) owns their resolution
+closure with 67 residual non-passes; [S571](https://github.com/dhnt/bashy/blob/main/docs/plan-s571-posix-certification-readiness.md) owns their resolution
 and submission readiness. No official POSIX certification is claimed.
 
 Yoke is bashy's **agentic userland** and the **software shaping engine**.
