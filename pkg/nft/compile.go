@@ -39,11 +39,12 @@ type selector struct {
 }
 
 type compiler struct {
-	fam  Family
-	t    []token
-	pos  int
-	r    *RuleSpec
-	sets SetLookup
+	fam     Family
+	nfproto Family // established network protocol (ip or ip6); empty in inet until guarded
+	t       []token
+	pos     int
+	r       *RuleSpec
+	sets    SetLookup
 }
 
 // CompileRuleText compiles rule text (everything after the chain name).
@@ -57,7 +58,11 @@ func CompileRuleText(fam Family, table, chain, text string, sets SetLookup) (*Ru
 
 // CompileRule compiles the text of one rule (everything after the chain name).
 func CompileRule(fam Family, table, chain string, toks []token, sets SetLookup) (*RuleSpec, error) {
-	c := &compiler{fam: fam, t: toks, r: &RuleSpec{Family: fam, Table: table, Chain: chain}, sets: sets}
+	var nfproto Family
+	if fam == FamilyIP || fam == FamilyIP6 {
+		nfproto = fam
+	}
+	c := &compiler{fam: fam, nfproto: nfproto, t: toks, r: &RuleSpec{Family: fam, Table: table, Chain: chain}, sets: sets}
 	for !c.eof() {
 		if err := c.statement(); err != nil {
 			return nil, err
@@ -182,16 +187,27 @@ func (c *compiler) selector() (*selector, error) {
 		if fam != c.fam && c.fam != FamilyInet {
 			return nil, fmt.Errorf("%s %s is not valid in a %s table", t.val, field.val, c.fam)
 		}
+		if c.nfproto != "" && c.nfproto != fam {
+			return nil, fmt.Errorf("conflicting protocols specified: %s vs. %s", c.nfproto, fam)
+		}
 		c.pos += 2
 		off, n, dt := uint32(12), uint32(4), dataTypes["ipv4_addr"]
+		proto := nfprotoNumbers["ipv4"]
 		if fam == FamilyIP6 {
 			off, n, dt = 8, 16, dataTypes["ipv6_addr"]
+			proto = nfprotoNumbers["ipv6"]
 		}
 		if field.val == "daddr" {
 			off += n
 		}
+		needProto := c.nfproto == ""
+		c.nfproto = fam
 		return &selector{name: t.val + " " + field.val, typ: dt, load: func(r uint32) []Expr {
-			return []Expr{Payload{Base: BaseNetwork, Offset: off, Len: n, DReg: r}}
+			var ex []Expr
+			if needProto {
+				ex = append(ex, Meta{Key: "nfproto", DReg: r}, Cmp{Op: "eq", Reg: r, Data: []byte{proto}})
+			}
+			return append(ex, Payload{Base: BaseNetwork, Offset: off, Len: n, DReg: r})
 		}}, nil
 	case t.is("th"), t.is("tcp"), t.is("udp"), t.is("sctp"):
 		field := c.at(1)
@@ -220,6 +236,8 @@ func (c *compiler) selector() (*selector, error) {
 		}
 		var dt DataType
 		switch key {
+		case "nfproto":
+			dt = DataType{"nf_proto", 1}
 		case "l4proto":
 			dt = dataTypes["inet_proto"]
 		case "mark":
@@ -464,6 +482,21 @@ func (c *compiler) compareLiteral(single *selector, val string, neg bool) error 
 	b, plen, err := encodeValue(single.typ, val)
 	if err != nil {
 		return err
+	}
+	if !neg && c.fam == FamilyInet && single.name == "meta nfproto" && len(b) == 1 {
+		var fam Family
+		switch b[0] {
+		case nfprotoNumbers["ipv4"]:
+			fam = FamilyIP
+		case nfprotoNumbers["ipv6"]:
+			fam = FamilyIP6
+		}
+		if fam != "" {
+			if c.nfproto != "" && c.nfproto != fam {
+				return fmt.Errorf("conflicting protocols specified: %s vs. %s", c.nfproto, fam)
+			}
+			c.nfproto = fam
+		}
 	}
 	if plen >= 0 {
 		if plen == 0 {

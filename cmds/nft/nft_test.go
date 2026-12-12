@@ -62,7 +62,10 @@ func TestNetavarkEmptyJSONBatch(t *testing.T) {
 }
 
 func TestCapturedNetavarkJSONTransactions(t *testing.T) {
-	fake(t)
+	b := nft.NewMemBackend()
+	old := newBackend
+	newBackend = func() (nft.Backend, error) { return b, nil }
+	t.Cleanup(func() { newBackend = old })
 	for _, name := range []string{"netavark-bridge.json", "netavark-portmap.json"} {
 		input, err := os.ReadFile(filepath.Join("testdata", name))
 		if err != nil {
@@ -77,6 +80,38 @@ func TestCapturedNetavarkJSONTransactions(t *testing.T) {
 		!strings.Contains(out, `"name":"nv_2f259bab_10_88_0_0_nm16_dnat"`) ||
 		!strings.Contains(out, `"masquerade":null`) || !strings.Contains(out, `"dnat":{`) {
 		t.Fatalf("captured netavark ruleset: %d %s %s", code, out, errb)
+	}
+	// Every rule in the inet netavark table that loads an IPv4 network-header
+	// field must carry the implicit `meta nfproto ipv4` guard before it so
+	// IPv6 packets cannot match IPv4 offsets.
+	st, err := b.GetTable(nft.FamilyInet, "netavark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipRules := 0
+	for _, r := range st.Rules {
+		hasNetPayload, guarded := false, false
+		for i, e := range r.Exprs {
+			if p, ok := e.(nft.Payload); ok && p.Base == nft.BaseNetwork {
+				hasNetPayload = true
+				if !guarded {
+					t.Fatalf("chain %s rule %d has network payload without prior meta nfproto guard: %#v", r.Chain, r.Handle, r.Exprs)
+				}
+			}
+			if m, ok := e.(nft.Meta); ok && m.Key == "nfproto" && !m.Set && i+1 < len(r.Exprs) {
+				if c, ok := r.Exprs[i+1].(nft.Cmp); ok && c.Op == "eq" && c.Reg == m.DReg && bytes.Equal(c.Data, []byte{2}) {
+					guarded = true
+				}
+			}
+		}
+		if hasNetPayload {
+			ipRules++
+		} else if guarded {
+			t.Fatalf("chain %s rule %d emitted spurious meta nfproto without network payload: %#v", r.Chain, r.Handle, r.Exprs)
+		}
+	}
+	if ipRules != 8 {
+		t.Fatalf("guarded inet IPv4 payload rules = %d, want 8", ipRules)
 	}
 }
 

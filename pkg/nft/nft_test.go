@@ -305,7 +305,9 @@ func TestCompileShapes(t *testing.T) {
 	vm := &SetSpec{Name: "service-ips", Keys: []DataType{ipt, dataTypes["inet_proto"], dataTypes["inet_service"]}, Data: []DataType{dataTypes["verdict"]}}
 	vm6 := &SetSpec{Name: "service-ips", Keys: []DataType{dataTypes["ipv6_addr"], dataTypes["inet_proto"], dataTypes["inet_service"]}, Data: []DataType{dataTypes["verdict"]}}
 	aff := &SetSpec{Name: "aff", Keys: []DataType{ipt}, Dynamic: true, HasTimeout: true}
+	hairpin := &SetSpec{Name: "hairpin", Keys: []DataType{ipt, ipt}}
 	zero4 := make([]byte, 4)
+	zero16 := make([]byte, 16)
 
 	cases := []struct {
 		fam  Family
@@ -365,11 +367,51 @@ func TestCompileShapes(t *testing.T) {
 			Meta{Key: "l4proto", DReg: 1}, Cmp{"eq", 1, []byte{6}}, Payload{BaseTransport, 2, 2, 1}, Cmp{"eq", 1, []byte{0, 80}},
 			Counter{}, VerdictExpr{Verdict{Kind: "accept"}},
 		}},
+		// In inet tables, ip/ip6 payload loads require an implicit meta nfproto guard.
+		{FamilyInet, "ip saddr 10.88.0.0/16 accept", nil, []Expr{
+			Meta{Key: "nfproto", DReg: 1}, Cmp{"eq", 1, []byte{2}},
+			Payload{BaseNetwork, 12, 4, 1}, Bitwise{1, 1, 4, []byte{255, 255, 0, 0}, zero4}, Cmp{"eq", 1, []byte{10, 88, 0, 0}},
+			VerdictExpr{Verdict{Kind: "accept"}},
+		}},
+		{FamilyInet, "ip6 daddr fd00::/64 drop", nil, []Expr{
+			Meta{Key: "nfproto", DReg: 1}, Cmp{"eq", 1, []byte{10}},
+			Payload{BaseNetwork, 24, 16, 1}, Bitwise{1, 1, 16, prefixMask(16, 64), zero16}, Cmp{"eq", 1, []byte{0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+			VerdictExpr{Verdict{Kind: "drop"}},
+		}},
+		{FamilyInet, "ip saddr 10.88.0.0/16 ip daddr != 224.0.0.0/4 masquerade", nil, []Expr{
+			Meta{Key: "nfproto", DReg: 1}, Cmp{"eq", 1, []byte{2}},
+			Payload{BaseNetwork, 12, 4, 1}, Bitwise{1, 1, 4, []byte{255, 255, 0, 0}, zero4}, Cmp{"eq", 1, []byte{10, 88, 0, 0}},
+			Payload{BaseNetwork, 16, 4, 1}, Bitwise{1, 1, 4, []byte{0xf0, 0, 0, 0}, zero4}, Cmp{"neq", 1, []byte{224, 0, 0, 0}},
+			Masq{},
+		}},
+		{FamilyInet, "ip saddr . ip daddr @hairpin accept", map[string]*SetSpec{"hairpin": hairpin}, []Expr{
+			Meta{Key: "nfproto", DReg: 1}, Cmp{"eq", 1, []byte{2}},
+			Payload{BaseNetwork, 12, 4, 1}, Payload{BaseNetwork, 16, 4, 9},
+			Lookup{SReg: 1, Set: "hairpin"}, VerdictExpr{Verdict{Kind: "accept"}},
+		}},
+		{FamilyInet, "meta nfproto ipv4 ip saddr 10.88.0.1 accept", nil, []Expr{
+			Meta{Key: "nfproto", DReg: 1}, Cmp{"eq", 1, []byte{2}},
+			Payload{BaseNetwork, 12, 4, 1}, Cmp{"eq", 1, []byte{10, 88, 0, 1}},
+			VerdictExpr{Verdict{Kind: "accept"}},
+		}},
 	}
 	for _, tc := range cases {
 		r := compile(t, tc.fam, tc.rule, tc.sets)
 		if !reflect.DeepEqual(r.Exprs, tc.want) {
-			t.Errorf("%q:\n got %#v\nwant %#v", tc.rule, r.Exprs, tc.want)
+			t.Errorf("%s %q:\n got %#v\nwant %#v", tc.fam, tc.rule, r.Exprs, tc.want)
+		}
+	}
+	for _, conflict := range []string{
+		"ip saddr 10.88.0.1 ip6 daddr fd00::1 drop",
+		"ip6 saddr fd00::1 ip daddr 10.88.0.1 drop",
+		"meta nfproto ipv6 ip saddr 10.88.0.1 drop",
+	} {
+		toks, err := lex(conflict)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := CompileRule(FamilyInet, "t", "c", toks, nil); err == nil {
+			t.Errorf("inet %q: expected conflicting protocol error", conflict)
 		}
 	}
 }

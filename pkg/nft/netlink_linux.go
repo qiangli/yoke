@@ -615,11 +615,15 @@ func nlExpr(e Expr, anon []*nftables.Set) (expr.Any, error) {
 		}
 		return &expr.Payload{DestRegister: x.DReg, Base: base, Offset: x.Offset, Len: x.Len}, nil
 	case Meta:
-		keys := map[string]expr.MetaKey{"l4proto": expr.MetaKeyL4PROTO, "mark": expr.MetaKeyMARK, "iifname": expr.MetaKeyIIFNAME, "oifname": expr.MetaKeyOIFNAME}
-		if x.Set {
-			return &expr.Meta{Key: keys[x.Key], SourceRegister: true, Register: x.SReg}, nil
+		keys := map[string]expr.MetaKey{"nfproto": expr.MetaKeyNFPROTO, "l4proto": expr.MetaKeyL4PROTO, "mark": expr.MetaKeyMARK, "iifname": expr.MetaKeyIIFNAME, "oifname": expr.MetaKeyOIFNAME}
+		k, ok := keys[x.Key]
+		if !ok {
+			return nil, fmt.Errorf("internal: unhandled meta key %q", x.Key)
 		}
-		return &expr.Meta{Key: keys[x.Key], Register: x.DReg}, nil
+		if x.Set {
+			return &expr.Meta{Key: k, SourceRegister: true, Register: x.SReg}, nil
+		}
+		return &expr.Meta{Key: k, Register: x.DReg}, nil
 	case Ct:
 		key := expr.CtKeySTATE
 		if x.Key == "status" {

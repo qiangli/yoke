@@ -131,7 +131,7 @@ type (
 	}
 	// Meta loads (or, with Set, stores from SReg) a meta key.
 	Meta struct {
-		Key  string // l4proto, mark, iifname, oifname
+		Key  string // nfproto, l4proto, mark, iifname, oifname
 		DReg uint32
 		Set  bool
 		SReg uint32

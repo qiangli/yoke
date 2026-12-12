@@ -15,6 +15,10 @@ var protoNumbers = map[string]byte{
 
 var protoNames = map[byte]string{1: "icmp", 2: "igmp", 6: "tcp", 17: "udp", 58: "ipv6-icmp", 132: "sctp", 136: "udplite"}
 
+var nfprotoNumbers = map[string]byte{"ipv4": 2, "ipv6": 10}
+
+var nfprotoNames = map[byte]string{2: "ipv4", 10: "ipv6"}
+
 // encodeValue encodes one literal of datatype dt. A prefix ("10.0.0.0/8")
 // is returned as the network address plus its length in bits; plen is -1
 // for a non-prefix value.
@@ -47,6 +51,15 @@ func encodeValue(dt DataType, s string) (b []byte, plen int, err error) {
 			return nil, 0, fmt.Errorf("bad %s %q", dt.Name, s)
 		}
 		return a.AsSlice(), plen, nil
+	case "nf_proto":
+		if n, ok := nfprotoNumbers[s]; ok {
+			return []byte{n}, -1, nil
+		}
+		n, perr := strconv.ParseUint(s, 0, 8)
+		if perr != nil {
+			return nil, 0, fmt.Errorf("bad nfproto %q", s)
+		}
+		return []byte{byte(n)}, -1, nil
 	case "inet_proto":
 		if n, ok := protoNumbers[s]; ok {
 			return []byte{n}, -1, nil
@@ -85,6 +98,13 @@ func decodeValue(dt DataType, b []byte) any {
 	case "ipv4_addr", "ipv6_addr":
 		if a, ok := netip.AddrFromSlice(b); ok {
 			return a.String()
+		}
+	case "nf_proto":
+		if len(b) >= 1 {
+			if n, ok := nfprotoNames[b[0]]; ok {
+				return n
+			}
+			return int(b[0])
 		}
 	case "inet_proto":
 		if len(b) >= 1 {
