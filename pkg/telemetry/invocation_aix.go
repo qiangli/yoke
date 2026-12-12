@@ -5,7 +5,9 @@ package telemetry
 import "context"
 
 func StartInvocation(context.Context, string, string) func(int) { return func(int) {} }
-func BeginInvocation(ctx context.Context, command, verb string) (context.Context, func(int)) { return ctx, func(int) {} }
+func BeginInvocation(ctx context.Context, command, verb string) (context.Context, func(int)) {
+	return ctx, func(int) {}
+}
 
 func EstimateFor(command, verb, stage, door string) (DurationEstimate, bool, error) {
 	rows, err := ReadHistory()
