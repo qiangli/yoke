@@ -190,6 +190,11 @@ func (r *RegenerationRecipe) Validate() error {
 }
 
 // ModelProfileSpec declares a pinned local inference or embedding profile.
+// The digest fields pin the exact manifest, config, layer, and CAS pack the
+// bootstrap closure captured for the model; empty means the profile names the
+// model without pinning it (legacy profiles). A pinned model must carry all
+// four fields, and seal/status verification requires the store to hold the
+// pinned pack — sealed resolution never falls back to a registry pull.
 type ModelProfileSpec struct {
 	Name             string   `json:"name"`
 	Role             string   `json:"role"` // "coding", "general", "embedding"
@@ -199,6 +204,52 @@ type ModelProfileSpec struct {
 	RequiredEvals    []string `json:"required_evals,omitempty"`
 	Required         bool     `json:"required"`
 	ReplicaGuarantee bool     `json:"replica_guarantee,omitempty"`
+	ManifestDigest   string   `json:"manifest_digest,omitempty"` // sha256 of the Ollama disk manifest bytes
+	ConfigDigest     string   `json:"config_digest,omitempty"`   // sha256 of the manifest config blob
+	LayerDigests     []string `json:"layer_digests,omitempty"`   // sha256 of each manifest layer blob, in order
+	PackDigest       string   `json:"pack_digest,omitempty"`     // sha256 of the OllamaPackV1 CAS record
+}
+
+// Pinned reports whether the spec pins manifest, config, layer, and pack digests.
+func (m ModelProfileSpec) Pinned() bool {
+	if m.ManifestDigest == "" && m.ConfigDigest == "" && m.PackDigest == "" && len(m.LayerDigests) == 0 {
+		return false
+	}
+	if !ValidDigest(m.ManifestDigest) || !ValidDigest(m.ConfigDigest) || !ValidDigest(m.PackDigest) || len(m.LayerDigests) == 0 {
+		return false
+	}
+	for _, d := range m.LayerDigests {
+		if !ValidDigest(d) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidatePin enforces all-or-nothing digest pinning: either every digest
+// field is set and valid, or none is.
+func (m ModelProfileSpec) ValidatePin() error {
+	if m.ManifestDigest == "" && m.ConfigDigest == "" && m.PackDigest == "" && len(m.LayerDigests) == 0 {
+		return nil
+	}
+	if !ValidDigest(m.ManifestDigest) {
+		return fmt.Errorf("artifact: model %q pin requires a valid manifest_digest, got %q", m.Name, m.ManifestDigest)
+	}
+	if !ValidDigest(m.ConfigDigest) {
+		return fmt.Errorf("artifact: model %q pin requires a valid config_digest, got %q", m.Name, m.ConfigDigest)
+	}
+	if !ValidDigest(m.PackDigest) {
+		return fmt.Errorf("artifact: model %q pin requires a valid pack_digest, got %q", m.Name, m.PackDigest)
+	}
+	if len(m.LayerDigests) == 0 {
+		return fmt.Errorf("artifact: model %q pin requires at least one layer_digest", m.Name)
+	}
+	for i, d := range m.LayerDigests {
+		if !ValidDigest(d) {
+			return fmt.Errorf("artifact: model %q pin layer_digest[%d] is invalid: %q", m.Name, i, d)
+		}
+	}
+	return nil
 }
 
 // CapacityPolicy configures disk reserves required before sealing or admitting growth.
@@ -424,6 +475,9 @@ func (p ProfileV1) Validate() error {
 	for _, m := range p.Models {
 		if strings.TrimSpace(m.Name) == "" || m.ContextLength <= 0 || m.MaxConcurrency < 1 || m.MaxLoadedModels < 1 {
 			return fmt.Errorf("artifact: invalid model profile %q", m.Name)
+		}
+		if err := m.ValidatePin(); err != nil {
+			return err
 		}
 		if m.Required && (m.Role == "coding" || m.Role == "general") {
 			hasCoding = true

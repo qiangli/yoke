@@ -456,11 +456,16 @@ func enumerateProfileSkeletonMissing(profile ProfileV1) []MissingArtifact {
 	}
 	for _, m := range profile.Models {
 		if m.Required {
+			reason := fmt.Sprintf("required %s model %q not bootstrapped; run %s to preload it", m.Role, m.Name, ModelPreloadHint(m.Name))
+			if m.Pinned() {
+				reason = fmt.Sprintf("required %s model %q pinned at pack %s not bootstrapped; run %s to preload it", m.Role, m.Name, m.PackDigest, ModelPreloadHint(m.Name))
+			}
 			missing = append(missing, MissingArtifact{
 				Kind:    "ollama-model",
 				Name:    m.Name,
 				Version: m.Role,
-				Reason:  fmt.Sprintf("required %s model %q not bootstrapped", m.Role, m.Name),
+				Digest:  m.PackDigest,
+				Reason:  reason,
 			})
 		}
 	}
@@ -723,7 +728,24 @@ func inspectClosureInternal(ctx context.Context, opts InspectStatusOptions, pref
 					Kind:    "ollama-model",
 					Name:    m.Name,
 					Version: m.Role,
-					Reason:  fmt.Sprintf("required %s model %q missing from manifest", m.Role, m.Name),
+					Digest:  m.PackDigest,
+					Reason:  fmt.Sprintf("required %s model %q missing from manifest; run %s to preload it", m.Role, m.Name, ModelPreloadHint(m.Name)),
+				})
+			} else if m.Pinned() && matchedRoot.Digest != m.PackDigest {
+				missing = append(missing, MissingArtifact{
+					Kind:    "ollama-model",
+					Name:    m.Name,
+					Version: m.Role,
+					Digest:  m.PackDigest,
+					Reason:  fmt.Sprintf("required %s model %q pinned at pack %s but manifest holds %s; run %s to re-pin it", m.Role, m.Name, m.PackDigest, matchedRoot.Digest, ModelPreloadHint(m.Name)),
+				})
+			} else if pinErr := VerifyPinnedModelPresent(ctx, backend, m); pinErr != nil {
+				missing = append(missing, MissingArtifact{
+					Kind:    "ollama-model",
+					Name:    m.Name,
+					Version: m.Role,
+					Digest:  m.PackDigest,
+					Reason:  pinErr.Error(),
 				})
 			} else if evalReason := checkRequiredModelEval(ctx, backend, m, matchedRoot.Digest); evalReason != "" {
 				missing = append(missing, MissingArtifact{

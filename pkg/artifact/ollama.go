@@ -1028,6 +1028,183 @@ func RestoreAllPinnedModels(ctx context.Context, backend Backend, modelsDir stri
 	return restored, nil
 }
 
+// ModelPreloadCommand is the operator command that preloads profile models
+// into the artifact store (the bootstrap closure). Sealed model resolution
+// names it whenever a model is absent from the store, because no registry
+// pull is possible while sealed.
+const ModelPreloadCommand = "bashy self bootstrap"
+
+// ModelPreloadHint renders the operator command that preloads model into the
+// artifact store, for use in sealed-mode failure messages.
+func ModelPreloadHint(model string) string {
+	return "bashy self bootstrap (preloads model " + strings.TrimSpace(model) + " into the artifact store)"
+}
+
+// loadPackDigest fetches and decodes the OllamaPackV1 at digest.
+func loadPackDigest(ctx context.Context, backend Backend, packDigest string) (*OllamaPackV1, error) {
+	packBytes, err := backend.FetchVerified(ctx, packDigest)
+	if err != nil {
+		return nil, err
+	}
+	var pack OllamaPackV1
+	if err := json.Unmarshal(packBytes, &pack); err != nil {
+		return nil, fmt.Errorf("%w: decode ollama pack %s: %v", ErrCorruptPayload, packDigest, err)
+	}
+	if pack.SchemaVersion != OllamaPackSchemaV1 {
+		return nil, fmt.Errorf("artifact: unsupported ollama pack schema %q", pack.SchemaVersion)
+	}
+	return &pack, nil
+}
+
+// packPinLayers returns the layer digests of pack in manifest order.
+func packPinLayers(pack *OllamaPackV1) []string {
+	out := make([]string, 0, len(pack.Layers))
+	for _, l := range pack.Layers {
+		out = append(out, l.Digest)
+	}
+	return out
+}
+
+// pinFromPack fills the digest pin fields of spec from a captured pack and
+// verifies the pack is the model the profile names.
+func pinFromPack(spec ModelProfileSpec, packDigest string, pack *OllamaPackV1) (ModelProfileSpec, error) {
+	ref, err := ParseOllamaModelRef(spec.Name)
+	if err != nil {
+		return spec, err
+	}
+	if pack.Model != ref.Canonical() {
+		return spec, fmt.Errorf("%w: pack for profile model %q is %q", ErrCorruptPayload, ref.Canonical(), pack.Model)
+	}
+	if pack.ManifestDigest == "" || !ValidDigest(pack.ManifestDigest) || !ValidDigest(pack.Config.Digest) || len(pack.Layers) == 0 {
+		return spec, fmt.Errorf("%w: pack for profile model %q lacks manifest/config/layer digests", ErrCorruptPayload, ref.Canonical())
+	}
+	spec.ManifestDigest = pack.ManifestDigest
+	spec.ConfigDigest = pack.Config.Digest
+	spec.LayerDigests = packPinLayers(pack)
+	spec.PackDigest = packDigest
+	return spec, nil
+}
+
+// CaptureProfileModels captures every model named by profile from the managed
+// Ollama models directory into the artifact store and pins each spec by
+// manifest, config, layer, and pack digest. It is the model half of the
+// bootstrap closure: the returned profile is what `bashy self bootstrap`
+// persists as profile.json, so a profile only ever names models the store
+// actually holds. A model absent or corrupt on disk fails closed with the
+// preload command instead of naming a registry pull.
+func CaptureProfileModels(ctx context.Context, backend Backend, modelsDir string, profile ProfileV1, runnerMeta map[string]*OllamaRunnerMetadataV1) (ProfileV1, []RootDescriptor, error) {
+	if err := ctx.Err(); err != nil {
+		return profile, nil, err
+	}
+	if backend == nil {
+		return profile, nil, errors.New("artifact: nil backend for CaptureProfileModels")
+	}
+	if strings.TrimSpace(modelsDir) == "" {
+		return profile, nil, errors.New("artifact: empty ollama models directory")
+	}
+	pinned := profile
+	pinned.Models = slices.Clone(profile.Models)
+	roots := make([]RootDescriptor, 0, len(pinned.Models))
+	for i, m := range pinned.Models {
+		var rm *OllamaRunnerMetadataV1
+		if runnerMeta != nil {
+			if v, ok := runnerMeta[m.Name]; ok {
+				rm = v
+			}
+		}
+		root, err := CaptureOllamaModel(ctx, backend, modelsDir, m.Name, rm)
+		if err != nil {
+			return profile, nil, fmt.Errorf("artifact: capture profile model %q for bootstrap: %w (run %s to preload it)", m.Name, err, ModelPreloadHint(m.Name))
+		}
+		pack, err := loadPackDigest(ctx, backend, root.Digest)
+		if err != nil {
+			return profile, nil, fmt.Errorf("artifact: read captured pack for profile model %q: %w", m.Name, err)
+		}
+		spec, err := pinFromPack(m, root.Digest, pack)
+		if err != nil {
+			return profile, nil, err
+		}
+		pinned.Models[i] = spec
+		roots = append(roots, root)
+	}
+	if err := pinned.Validate(); err != nil {
+		return profile, nil, err
+	}
+	return pinned, roots, nil
+}
+
+// ResolveSealedModel restores one profile model from the artifact store into
+// modelsDir (managed Ollama model paths) without any registry access. For a
+// pinned model the store must hold the pinned pack digest, and the pack's
+// manifest/config/layer digests must match the pin. A model that is not in
+// the store fails closed with ErrSealedNetworkDenied naming the bootstrap
+// command that preloads it.
+func ResolveSealedModel(ctx context.Context, backend Backend, modelsDir string, profile ProfileV1, modelName string) (*OllamaPackV1, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if backend == nil {
+		return nil, errors.New("artifact: nil backend for ResolveSealedModel")
+	}
+	if strings.TrimSpace(modelsDir) == "" {
+		return nil, errors.New("artifact: empty ollama models directory")
+	}
+	ref, err := ParseOllamaModelRef(modelName)
+	if err != nil {
+		return nil, err
+	}
+	var spec *ModelProfileSpec
+	for i := range profile.Models {
+		mRef, mErr := ParseOllamaModelRef(profile.Models[i].Name)
+		if mErr == nil && mRef.Canonical() == ref.Canonical() {
+			spec = &profile.Models[i]
+			break
+		}
+	}
+	if spec == nil {
+		return nil, fmt.Errorf("%w: model %s is not named by profile %s; run %s to preload it", ErrSealedNetworkDenied, ref.Canonical(), profile.Name, ModelPreloadHint(modelName))
+	}
+	if spec.Pinned() {
+		pack, err := loadPackDigest(ctx, backend, spec.PackDigest)
+		if err != nil {
+			return nil, fmt.Errorf("%w: pinned model %s (pack %s) not in artifact store: %w; run %s to preload it", ErrSealedNetworkDenied, ref.Canonical(), spec.PackDigest, err, ModelPreloadHint(modelName))
+		}
+		if pack.Model != ref.Canonical() || pack.ManifestDigest != spec.ManifestDigest || pack.Config.Digest != spec.ConfigDigest || !slices.Equal(packPinLayers(pack), spec.LayerDigests) {
+			return nil, fmt.Errorf("%w: stored pack for pinned model %s does not match the profile pin", ErrCorruptPayload, ref.Canonical())
+		}
+		return restorePackFromDigest(ctx, backend, modelsDir, spec.PackDigest)
+	}
+	pack, err := RestoreOllamaModel(ctx, backend, modelsDir, modelName)
+	if err != nil {
+		return nil, fmt.Errorf("%w: model %s not in artifact store: %w; run %s to preload it", ErrSealedNetworkDenied, ref.Canonical(), err, ModelPreloadHint(modelName))
+	}
+	return pack, nil
+}
+
+// VerifyPinnedModelPresent reports whether the store holds the pack pinned by
+// spec, with manifest/config/layer digests matching the pin. It is the
+// seal/status check for pinned models: an unpinned spec is trivially
+// satisfied (legacy profiles), a pinned spec must be present and exact.
+func VerifyPinnedModelPresent(ctx context.Context, backend Backend, spec ModelProfileSpec) error {
+	if backend == nil {
+		return errors.New("artifact: nil backend for VerifyPinnedModelPresent")
+	}
+	if err := spec.ValidatePin(); err != nil {
+		return err
+	}
+	if !spec.Pinned() {
+		return nil
+	}
+	pack, err := loadPackDigest(ctx, backend, spec.PackDigest)
+	if err != nil {
+		return fmt.Errorf("%w: pinned model %q pack %s not in artifact store: %w; run %s to preload it", ErrSealedNetworkDenied, spec.Name, spec.PackDigest, err, ModelPreloadHint(spec.Name))
+	}
+	if pack.Model == "" || pack.ManifestDigest != spec.ManifestDigest || pack.Config.Digest != spec.ConfigDigest || !slices.Equal(packPinLayers(pack), spec.LayerDigests) {
+		return fmt.Errorf("%w: stored pack for pinned model %q does not match the profile pin", ErrCorruptPayload, spec.Name)
+	}
+	return nil
+}
+
 // HardwareInfo summarizes host memory, optional accelerator VRAM, and free disk bytes.
 type HardwareInfo struct {
 	TotalMemoryBytes     uint64 `json:"total_memory_bytes"`

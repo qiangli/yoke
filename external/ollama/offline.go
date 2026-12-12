@@ -89,7 +89,7 @@ func pullModelSealed(ctx context.Context, root, modelsDir, model string) error {
 
 	if _, err := artifact.RestoreOllamaModel(ctx, backend, modelsDir, model); err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
-			return fmt.Errorf("ollama pull %s: model not pinned in local artifact store: %w", model, artifact.ErrSealedNetworkDenied)
+			return fmt.Errorf("ollama pull %s: model not pinned in local artifact store; run %s to preload it: %w", model, artifact.ModelPreloadHint(model), artifact.ErrSealedNetworkDenied)
 		}
 		return err
 	}
