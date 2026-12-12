@@ -17,6 +17,7 @@ type ListArgs struct {
 	Table  string
 	Name   string // chain / set / map name
 	Terse  bool   // omit set elements
+	Handle bool   // show handles; JSON output carries them regardless (nft -a)
 }
 
 type obj = map[string]any

@@ -7,7 +7,7 @@
 //	nft [--check] COMMAND...              (same language, as operands)
 //	nft --json [--terse] list table|chain|set|map|counters ...
 //
-// Anything outside that subset (other statements, text listings, handles,
+// Anything outside that subset (other statements, text listings,
 // insert/replace/destroy) fails loudly. Errors keep nft's stderr shape —
 // "Error: Could not process rule: No such file or directory" — because
 // knftables classifies not-found / already-exists by those phrases.
@@ -31,9 +31,9 @@ var cmd = &tool.Tool{
 	Name:     "nft",
 	Synopsis: "Apply and list nftables rules (knftables and netavark subsets; pure Go, netlink).",
 	Usage: "nft [-c] -f FILE|-\n   or: nft [-c] COMMAND...\n" +
-		"   or: nft -j [-t] list table [FAMILY] TABLE\n" +
-		"   or: nft -j list chain|set|map [FAMILY] TABLE NAME\n" +
-		"   or: nft -j list counters table [FAMILY] TABLE\n   or: nft -v",
+		"   or: nft -j [-t] [-a] list table [FAMILY] TABLE\n" +
+		"   or: nft -j [-a] list chain|set|map [FAMILY] TABLE NAME\n" +
+		"   or: nft -j [-a] list counters table [FAMILY] TABLE\n   or: nft -v",
 }
 
 func init() { cmd.Run = run }
@@ -72,6 +72,7 @@ func run(rc *tool.RunContext, args []string) int {
 	file := fs.StringP("file", "f", "", "read commands from FILE (- for standard input)")
 	jsonOut := fs.BoolP("json", "j", false, "format list output as JSON")
 	terse := fs.BoolP("terse", "t", false, "omit set elements when listing")
+	handle := fs.BoolP("handle", "a", false, "show object handles in list output")
 	operands, code := flagwish.ParseUpstreamRequireOrder(rc, cmd, fs, args)
 	if code >= 0 {
 		return code
@@ -120,7 +121,7 @@ func run(rc *tool.RunContext, args []string) int {
 		if !*jsonOut {
 			return flagwish.NotSupported(rc, cmd, "text list output (use --json)")
 		}
-		return list(rc, operands[1:], *terse)
+		return list(rc, operands[1:], *terse, *handle)
 	}
 	return apply(rc, strings.Join(operands, " ")+"\n", *check)
 }
@@ -140,11 +141,11 @@ func apply(rc *tool.RunContext, script string, check bool) int {
 
 // list parses "table [FAM] T", "chain|set|map [FAM] T NAME" and
 // "counters table [FAM] T"; the family defaults to ip, as in nft.
-func list(rc *tool.RunContext, ops []string, terse bool) int {
+func list(rc *tool.RunContext, ops []string, terse bool, handle bool) int {
 	if len(ops) == 0 {
 		return tool.UsageError(rc, cmd, "list: missing object")
 	}
-	a := nft.ListArgs{What: ops[0], Terse: terse, Family: nft.FamilyIP}
+	a := nft.ListArgs{What: ops[0], Terse: terse, Handle: handle, Family: nft.FamilyIP}
 	rest := ops[1:]
 	if a.What == "counters" {
 		if len(rest) == 0 || rest[0] != "table" {
