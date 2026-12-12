@@ -127,26 +127,56 @@ func SetPromotionTier(home, repo, tier, origin string) error {
 		}
 		origin = p
 	}
+	return writeTiers(home, repo, map[string]string{tier: origin})
+}
+
+// tiersOf decodes one upstreams.json record: the legacy bare string (the
+// upstream alone) or the keyed form.
+func tiersOf(raw json.RawMessage) (map[string]string, error) {
+	tiers := map[string]string{}
+	if len(raw) == 0 {
+		return tiers, nil
+	}
+	if raw[0] == '"' {
+		var u string
+		if err := json.Unmarshal(raw, &u); err != nil {
+			return nil, err
+		}
+		tiers["upstream"] = u
+		return tiers, nil
+	}
+	if err := json.Unmarshal(raw, &tiers); err != nil {
+		return nil, err
+	}
+	return tiers, nil
+}
+
+// writeTiers merges set into repo's upstreams.json record and replaces the
+// file atomically. An empty value deletes its key; a record left empty is
+// removed. A record holding the upstream alone keeps the legacy bare-string
+// form.
+func writeTiers(home, repo string, set map[string]string) error {
 	m, err := configuredUpstreams(home)
 	if err != nil {
 		return err
 	}
-	tiers := map[string]string{}
-	var originLegacy string
-	if len(m[repo]) > 0 {
-		if m[repo][0] == '"' {
-			if err = json.Unmarshal(m[repo], &originLegacy); err != nil {
-				return err
-			}
-			tiers["upstream"] = originLegacy
-		} else if err = json.Unmarshal(m[repo], &tiers); err != nil {
-			return err
+	tiers, err := tiersOf(m[repo])
+	if err != nil {
+		return err
+	}
+	for k, v := range set {
+		if v == "" {
+			delete(tiers, k)
+		} else {
+			tiers[k] = v
 		}
 	}
-	tiers[tier] = origin
-	if len(tiers) == 1 && tiers["org"] == "" {
+	switch {
+	case len(tiers) == 0:
+		delete(m, repo)
+	case len(tiers) == 1 && tiers["upstream"] != "":
 		m[repo], err = json.Marshal(tiers["upstream"])
-	} else {
+	default:
 		m[repo], err = json.Marshal(tiers)
 	}
 	if err != nil {
@@ -174,6 +204,12 @@ func promotionAppName(app string) error {
 }
 
 func originFor(home, repo string) (string, error) {
+	// A user-declared private repo (fetch --from) has exactly one origin:
+	// the upstream recorded with the declaration. It has no seed and no
+	// canonical remote, and it never widens the OSS allowlist.
+	if up, private, err := declaredRecord(home, repo); err == nil && private && up != "" {
+		return up, nil
+	}
 	u, err := ConfiguredUpstream(home, repo)
 	if err != nil {
 		return "", err

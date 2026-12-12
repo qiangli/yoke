@@ -10,6 +10,8 @@
 //
 //	src show <cmd>   — repo, Go package path, class, release commit.
 //	src fetch [repo] — pin $BASHY_HOME/src/<repo> at the release commit.
+//	src fetch NAME --from URL|CHECKOUT — bring in the user's own repository as
+//	                   a private real clone (declare.go).
 //	src check        — flag working-tree edits under core/protected paths.
 //	src branch       — topic branches off the host's own local branch.
 //	src status       — branch pins plus pristine|modified|modified-protected.

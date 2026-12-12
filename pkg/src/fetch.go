@@ -36,8 +36,14 @@ func Fetch(home, repo string) (string, error) {
 	if home == "" {
 		home = Home()
 	}
+	if msg, declared, err := fetchDeclared(home, repo); declared {
+		return msg, err
+	}
 	origin, err := originFor(home, repo)
 	if err != nil {
+		if _, oss := allowedRepos[repo]; !oss {
+			return "", fmt.Errorf("%w. Fix: to bring in a repository of your own, declare it with `bashy src fetch %s --from <url-or-checkout>`", err, repo)
+		}
 		return "", err
 	}
 	commit := ReleaseCommit()

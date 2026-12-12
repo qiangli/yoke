@@ -19,6 +19,8 @@ func newSrcCmd() *cobra.Command {
 
   src show <cmd>   print repo, Go package path, class, and release commit
   src fetch [repo] pin $BASHY_HOME/src/<repo> at the release commit (default yoke)
+  src fetch NAME --from URL|CHECKOUT [--upstream URL]
+                   bring in a repository of your own as a private real clone
   src check        flag working-tree edits under core or protected paths
   src branch <repo> <name>
                    create a topic branch off local (seeded from pristine)
@@ -123,16 +125,43 @@ func newShowCmd() *cobra.Command {
 }
 
 func newFetchCmd() *cobra.Command {
-	return &cobra.Command{
+	var from, upstream string
+	c := &cobra.Command{
 		Use:   "fetch [repo]",
-		Short: "Fetch an OSS repo at the running binary's release commit",
-		Args:  cobra.MaximumNArgs(1),
+		Short: "Fetch an OSS repo at the release commit, or bring in a repo of your own with --from",
+		Long: `fetch pins an OSS sibling at the running binary's release commit:
+
+  src fetch [repo]                 one of the OSS siblings (default yoke)
+
+With --from it brings a repository of your own into $BASHY_HOME/src/NAME as
+a real clone that bashy owns, recorded as private:
+
+  src fetch NAME --from URL        clone the remote with your own git credentials
+  src fetch NAME --from CHECKOUT   seed the clone from a local checkout (no
+                                   network); the upstream is that checkout's
+                                   own remote, or --upstream URL
+
+The clone carries the branches pristine (the upstream default-branch tip)
+and local, and one remote named upstream. The seed checkout is only read.
+Move pristine later with: src upgrade NAME <commit>`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repo := "yoke"
 			if len(args) == 1 {
 				repo = args[0]
 			}
-			msg, err := Fetch("", repo)
+			var msg string
+			var err error
+			switch {
+			case from != "" && len(args) == 0:
+				err = fmt.Errorf("src: fetch --from needs the name the tree gets under $BASHY_HOME/src. Fix: bashy src fetch NAME --from %s", from)
+			case from != "":
+				msg, err = FetchFrom("", repo, from, upstream)
+			case upstream != "":
+				err = fmt.Errorf("src: --upstream only applies with --from. Fix: bashy src fetch %s --from <url-or-checkout> --upstream %s", repo, upstream)
+			default:
+				msg, err = Fetch("", repo)
+			}
 			if err != nil {
 				return err
 			}
@@ -140,6 +169,9 @@ func newFetchCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().StringVar(&from, "from", "", "URL or local checkout of your own repository to bring in as NAME (recorded as private)")
+	c.Flags().StringVar(&upstream, "upstream", "", "with --from CHECKOUT: the real remote URL, when it is not the checkout's own upstream")
+	return c
 }
 
 func newCheckCmd() *cobra.Command {
