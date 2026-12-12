@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/storer"
@@ -87,8 +88,8 @@ func gitdirFile(fs billy.Filesystem, path string) (string, bool) {
 	return dir, true
 }
 
-// localTransport wraps the in-process server to fix one negotiation
-// gap: go-git's server errors with "object not found" when the client
+// localTransport normalizes detached HEAD advertisements and wraps the
+// in-process server's negotiation: it errors with "object not found" when the client
 // advertises a "have" the server doesn't know (a local-only commit —
 // e.g. fetching into a repo that is ahead of or diverged from the
 // remote). Real git servers ignore unknown haves; do the same by
@@ -117,6 +118,27 @@ func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth tran
 type havesFilterSession struct {
 	transport.UploadPackSession
 	storer storer.Storer
+}
+
+func (s *havesFilterSession) AdvertisedReferences() (*packp.AdvRefs, error) {
+	return s.AdvertisedReferencesContext(context.Background())
+}
+
+func (s *havesFilterSession) AdvertisedReferencesContext(ctx context.Context) (*packp.AdvRefs, error) {
+	refs, err := s.UploadPackSession.AdvertisedReferencesContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The in-process server includes a detached HEAD in References as a
+	// hash, as well as in Head. AllReferences interprets Head as a request
+	// to guess a branch: it finds the HEAD hash itself and creates the
+	// cycle HEAD -> HEAD. Keep the explicit hash reference and suppress
+	// that inference. Symbolic HEADs are absent from References and retain
+	// their normal symref advertisement. No source refs are changed.
+	if _, detached := refs.References[plumbing.HEAD.String()]; detached {
+		refs.Head = nil
+	}
+	return refs, nil
 }
 
 func (s *havesFilterSession) UploadPack(ctx context.Context, req *packp.UploadPackRequest) (*packp.UploadPackResponse, error) {
