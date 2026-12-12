@@ -43,6 +43,7 @@ var execHandlers = map[string]execFunc{
 	"config":       nativeConfig,
 	"grep":         nativeGrep,
 	"ls-files":     nativeLsFiles,
+	"submodule":    nativeSubmodule,
 	"blame":        nativeBlame,
 	"for-each-ref": nativeForEachRef,
 	"remote":       nativeRemote,

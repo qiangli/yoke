@@ -233,3 +233,25 @@ func TestFetchUserAgentAndSign(t *testing.T) {
 		t.Fatalf("missing key: exit %d %q", code, errOut)
 	}
 }
+
+// -o FILE is a download: the bytes on disk are the body, exactly (curl -o).
+// A trailing newline used to be added, so a binary's checksum never matched.
+func TestFetchOutputFileIsByteExact(t *testing.T) {
+	payload := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0x00, 'x'} // no trailing newline
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(payload)
+	}))
+	t.Cleanup(s.Close)
+	file := filepath.Join(t.TempDir(), "blob.bin")
+	if _, errOut, code := runFetch(t, "", "-f", "-o", file, s.URL); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("file = %q, want the body byte-exact %q", got, payload)
+	}
+}

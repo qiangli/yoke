@@ -384,6 +384,21 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 				}, nil
 			}
 			hash = head.Hash()
+		} else if rev, p, ok := SplitRevPath(refName); ok {
+			// REV:PATH names the object at PATH in REV (a submodule's pinned
+			// commit, a blob, a tree). go-git's ResolveRevision ignores the
+			// path and would answer for REV itself: never guess.
+			rp, rerr := ResolveRevPath(repo, rev, p)
+			if errors.Is(rerr, ErrRevPathForm) {
+				return nil, ErrUnsupported
+			}
+			if rerr != nil {
+				return &ExecResult{
+					Stderr:   fmt.Sprintf("fatal: %v\n", rerr),
+					ExitCode: 128,
+				}, nil
+			}
+			hash = rp.Hash
 		} else {
 			h, rerr := repo.ResolveRevision(plumbing.Revision(refName))
 			if rerr != nil {

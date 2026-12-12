@@ -207,7 +207,10 @@ func run(rc *tool.RunContext, args []string) int {
 		sb.WriteByte('\n')
 	}
 	sb.WriteString(body)
-	if !strings.HasSuffix(body, "\n") {
+	// -o FILE gets the body byte-exact, like curl -o: a download is not
+	// text, and an added newline breaks its checksum. Only terminal output
+	// is newline-terminated for readability.
+	if *output == "" && !strings.HasSuffix(body, "\n") {
 		sb.WriteByte('\n')
 	}
 	if werr := writeOut(rc, *output, sb.String()); werr != nil {
