@@ -98,6 +98,52 @@ func nlElements(els []Element) []nftables.SetElement {
 	return out
 }
 
+// ListTables enumerates the ip/ip6/inet tables for `list ruleset`.
+// Other families are outside this backend's subset and are skipped.
+func (b *netlinkBackend) ListTables() ([]TableRef, error) {
+	ts, err := b.conn.ListTables()
+	if err != nil {
+		return nil, err
+	}
+	rev := map[nftables.TableFamily]Family{}
+	for f, nf := range nlFamilies {
+		rev[nf] = f
+	}
+	var out []TableRef
+	for _, t := range ts {
+		fam, ok := rev[t.Family]
+		if !ok {
+			continue
+		}
+		out = append(out, TableRef{Family: fam, Name: t.Name})
+	}
+	// Deterministic order: family (ip, ip6, inet), then name.
+	rank := func(f Family) int {
+		switch f {
+		case FamilyIP:
+			return 0
+		case FamilyIP6:
+			return 1
+		default:
+			return 2
+		}
+	}
+	// insertion sort (tables are few)
+	for i := 1; i < len(out); i++ {
+		for j := i; j > 0; j-- {
+			a, c := out[j-1], out[j]
+			less := rank(a.Family) < rank(c.Family) ||
+				(rank(a.Family) == rank(c.Family) && (a.Name < c.Name ||
+					(a.Name == c.Name && a.Family < c.Family)))
+			if less {
+				break
+			}
+			out[j-1], out[j] = out[j], out[j-1]
+		}
+	}
+	return out, nil
+}
+
 func (b *netlinkBackend) GetTable(fam Family, name string) (*TableState, error) {
 	t, err := b.conn.ListTableOfFamily(name, nlFamilies[fam])
 	if err != nil {

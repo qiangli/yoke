@@ -10,9 +10,9 @@ import (
 // Version is what `nft --version` reports. knftables requires >= v1.0.1.
 const Version = "1.1.1"
 
-// ListArgs selects what `nft --json list …` prints.
+// ListArgs selects what `nft list …` prints, in text or JSON.
 type ListArgs struct {
-	What   string // table, chain, set, map, counters
+	What   string // table, chain, set, map, counters, ruleset
 	Family Family
 	Table  string
 	Name   string // chain / set / map name
@@ -49,6 +49,38 @@ func ListJSON(b Backend, a ListArgs) ([]byte, error) {
 		}
 		for _, c := range cs {
 			out = append(out, obj{"counter": counterObj(c)})
+		}
+		return marshalList(out)
+	case "ruleset":
+		refs, err := b.ListTables()
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range refs {
+			if a.Family != "" && r.Family != a.Family {
+				continue
+			}
+			st, err := b.GetTable(r.Family, r.Name)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, obj{"table": tableObj(st)})
+			for _, c := range st.Chains {
+				out = append(out, obj{"chain": chainObj(c)})
+			}
+			for i := range st.Sets {
+				o, err := setObj(b, &st.Sets[i], !a.Terse)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, o)
+			}
+			for _, c := range st.Counters {
+				out = append(out, obj{"counter": counterObj(c)})
+			}
+			for _, r := range st.Rules {
+				out = append(out, obj{"rule": ruleObj(r)})
+			}
 		}
 		return marshalList(out)
 	}

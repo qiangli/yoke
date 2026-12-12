@@ -303,11 +303,8 @@ func TestListWithObjectHandles(t *testing.T) {
 func TestUnsupportedFailsLoudly(t *testing.T) {
 	fake(t)
 	for _, args := range [][]string{
-		{"list", "ruleset"},             // text listing
-		{"-j", "list", "ruleset"},       // outside the subset
-		{"--handle", "list", "ruleset"}, // text listing stays unsupported
-		{"-f", "-", "extra"},            // stray operand
-		{},                              // no command
+		{"-f", "-", "extra"}, // stray operand
+		{},                   // no command
 	} {
 		if _, errb, code := runNft(t, "", args...); code == 0 || errb == "" {
 			t.Errorf("%q: want failure with a diagnostic, got %d", args, code)
@@ -315,6 +312,39 @@ func TestUnsupportedFailsLoudly(t *testing.T) {
 	}
 	if _, errb, code := runNft(t, "add rule ip t c log\n", "-f", "-"); code != 1 || !strings.HasPrefix(errb, "Error: ") {
 		t.Errorf("unsupported statement: %d %q", code, errb)
+	}
+}
+
+// The default text form of `list` (what agents read first) renders
+// table/chain/ruleset in nft(8)'s documented shape, with `-a` adding the
+// "# handle N" markers. See TestListTextMatchesNftDocs for the exact
+// block; this checks the CLI plumbing for the documented invocations.
+func TestListTextCommand(t *testing.T) {
+	fake(t)
+	tx := "add table ip t\nadd chain ip t c { type filter hook input priority 0 ; }\nadd rule ip t c accept\n"
+	if _, errb, code := runNft(t, tx, "-f", "-"); code != 0 {
+		t.Fatalf("setup: %d %s", code, errb)
+	}
+	for _, args := range [][]string{
+		{"list", "ruleset"},
+		{"list", "table", "ip", "t"},
+		{"list", "chain", "ip", "t", "c"},
+	} {
+		out, errb, code := runNft(t, "", args...)
+		if code != 0 || !strings.Contains(out, "table ip t {") || !strings.Contains(out, "chain c {") ||
+			!strings.Contains(out, "type filter hook input priority filter; policy accept;") ||
+			!strings.Contains(out, "accept") {
+			t.Errorf("%q: %d %s %s", args, code, out, errb)
+		}
+	}
+	out, errb, code := runNft(t, "", "-a", "list", "table", "ip", "t")
+	if code != 0 || !strings.Contains(out, "{ # handle 1") || !strings.Contains(out, "accept # handle 3") {
+		t.Errorf("-a: %d %s %s", code, out, errb)
+	}
+	// JSON listings still work, including ruleset.
+	out, errb, code = runNft(t, "", "-j", "list", "ruleset")
+	if code != 0 || !strings.Contains(out, `"name":"t"`) {
+		t.Errorf("-j ruleset: %d %s %s", code, out, errb)
 	}
 }
 

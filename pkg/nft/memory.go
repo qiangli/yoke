@@ -89,6 +89,35 @@ func getTable(ts map[tableKey]*memTable, fam Family, name string) (*memTable, er
 	return t, nil
 }
 
+// ListTables enumerates tables ordered by family (ip, ip6, inet), then name.
+func (m *MemBackend) ListTables() ([]TableRef, error) {
+	var out []TableRef
+	for k := range m.tables {
+		out = append(out, TableRef{Family: k.fam, Name: k.name})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if fi, fj := familyRank(out[i].Family), familyRank(out[j].Family); fi != fj {
+			return fi < fj
+		}
+		if out[i].Family != out[j].Family {
+			return out[i].Family < out[j].Family
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func familyRank(f Family) int {
+	switch f {
+	case FamilyIP:
+		return 0
+	case FamilyIP6:
+		return 1
+	default:
+		return 2
+	}
+}
+
 func (m *MemBackend) GetTable(fam Family, name string) (*TableState, error) {
 	t, err := getTable(m.tables, fam, name)
 	if err != nil {

@@ -5,10 +5,10 @@
 //	nft [--check] -f FILE|-               (one atomic transaction)
 //	nft -j -f FILE|-                      (netavark JSON transaction)
 //	nft [--check] COMMAND...              (same language, as operands)
-//	nft --json [--terse] list table|chain|set|map|counters ...
+//	nft [--json] [-t] [-a] list ruleset|table|chain|set|map|counters ...
 //
-// Anything outside that subset (other statements, text listings,
-// insert/replace/destroy) fails loudly. Errors keep nft's stderr shape —
+// Anything outside that subset (other statements, insert/replace/destroy)
+// fails loudly. Errors keep nft's stderr shape —
 // "Error: Could not process rule: No such file or directory" — because
 // knftables classifies not-found / already-exists by those phrases.
 // Linux only: nftables is a Linux kernel facility.
@@ -31,9 +31,10 @@ var cmd = &tool.Tool{
 	Name:     "nft",
 	Synopsis: "Apply and list nftables rules (knftables and netavark subsets; pure Go, netlink).",
 	Usage: "nft [-c] -f FILE|-\n   or: nft [-c] COMMAND...\n" +
-		"   or: nft -j [-t] [-a] list table [FAMILY] TABLE\n" +
-		"   or: nft -j [-a] list chain|set|map [FAMILY] TABLE NAME\n" +
-		"   or: nft -j [-a] list counters table [FAMILY] TABLE\n   or: nft -v",
+		"   or: nft [-j] [-t] [-a] list ruleset [FAMILY]\n" +
+		"   or: nft [-j] [-t] [-a] list table [FAMILY] TABLE\n" +
+		"   or: nft [-j] [-a] list chain|set|map [FAMILY] TABLE NAME\n" +
+		"   or: nft [-j] [-a] list counters table [FAMILY] TABLE\n   or: nft -v",
 }
 
 func init() { cmd.Run = run }
@@ -118,10 +119,7 @@ func run(rc *tool.RunContext, args []string) int {
 		if *check {
 			return flagwish.NotSupported(rc, cmd, "--check with list")
 		}
-		if !*jsonOut {
-			return flagwish.NotSupported(rc, cmd, "text list output (use --json)")
-		}
-		return list(rc, operands[1:], *terse, *handle)
+		return list(rc, operands[1:], *terse, *handle, *jsonOut)
 	}
 	return apply(rc, strings.Join(operands, " ")+"\n", *check)
 }
@@ -139,15 +137,38 @@ func apply(rc *tool.RunContext, script string, check bool) int {
 	return 0
 }
 
-// list parses "table [FAM] T", "chain|set|map [FAM] T NAME" and
-// "counters table [FAM] T"; the family defaults to ip, as in nft.
-func list(rc *tool.RunContext, ops []string, terse bool, handle bool) int {
+// list parses "ruleset [FAM]", "table [FAM] T", "chain|set|map [FAM] T NAME"
+// and "counters table [FAM] T"; the family defaults to ip, as in nft
+// (ruleset lists every family when no family is given).
+func list(rc *tool.RunContext, ops []string, terse bool, handle bool, jsonOut bool) int {
 	if len(ops) == 0 {
 		return tool.UsageError(rc, cmd, "list: missing object")
 	}
-	a := nft.ListArgs{What: ops[0], Terse: terse, Handle: handle, Family: nft.FamilyIP}
+	what := ops[0]
+	switch what {
+	case "table", "chain", "set", "map", "counters", "ruleset":
+	default:
+		return flagwish.NotSupported(rc, cmd, "list "+what)
+	}
+	a := nft.ListArgs{What: what, Terse: terse, Handle: handle}
 	rest := ops[1:]
-	if a.What == "counters" {
+	if what == "ruleset" {
+		if len(rest) > 1 {
+			return tool.UsageError(rc, cmd, "list ruleset: wrong number of operands")
+		}
+		if len(rest) == 1 {
+			switch nft.Family(rest[0]) {
+			case nft.FamilyIP, nft.FamilyIP6, nft.FamilyInet:
+				a.Family = nft.Family(rest[0])
+			default:
+				return tool.UsageError(rc, cmd, "list ruleset: wrong number of operands")
+			}
+		}
+		b, berr := newBackend()
+		return listOut(rc, b, berr, a, jsonOut)
+	}
+	a.Family = nft.FamilyIP
+	if what == "counters" {
 		if len(rest) == 0 || rest[0] != "table" {
 			return flagwish.NotSupported(rc, cmd, "list counters without 'table'")
 		}
@@ -161,28 +182,36 @@ func list(rc *tool.RunContext, ops []string, terse bool, handle bool) int {
 		}
 	}
 	want := 1
-	switch a.What {
+	switch what {
 	case "table", "counters":
 	case "chain", "set", "map":
 		want = 2
-	default:
-		return flagwish.NotSupported(rc, cmd, "list "+a.What)
 	}
 	if len(rest) != want {
-		return tool.UsageError(rc, cmd, "list %s: wrong number of operands", a.What)
+		return tool.UsageError(rc, cmd, "list %s: wrong number of operands", what)
 	}
 	a.Table = rest[0]
 	if want == 2 {
 		a.Name = rest[1]
 	}
-	b, err := newBackend()
-	if err != nil {
-		fmt.Fprintf(rc.Err, "Error: %v\n", err)
+	b, berr := newBackend()
+	return listOut(rc, b, berr, a, jsonOut)
+}
+
+func listOut(rc *tool.RunContext, b nft.Backend, be error, a nft.ListArgs, jsonOut bool) int {
+	if be != nil {
+		fmt.Fprintf(rc.Err, "Error: %v\n", be)
 		return 1
 	}
-	out, err := nft.ListJSON(b, a)
-	if err != nil {
-		fmt.Fprintln(rc.Err, nft.ErrorText(err))
+	var out []byte
+	var lerr error
+	if jsonOut {
+		out, lerr = nft.ListJSON(b, a)
+	} else {
+		out, lerr = nft.ListText(b, a)
+	}
+	if lerr != nil {
+		fmt.Fprintln(rc.Err, nft.ErrorText(lerr))
 		return 1
 	}
 	_, _ = rc.Out.Write(out)

@@ -273,6 +273,12 @@ type CounterSpec struct {
 	Handle  uint64
 }
 
+// TableRef identifies one table for `list ruleset`.
+type TableRef struct {
+	Family Family
+	Name   string
+}
+
 // TableState is what the backend reports for `list table`.
 type TableState struct {
 	Family   Family

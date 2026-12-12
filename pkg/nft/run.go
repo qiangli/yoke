@@ -11,6 +11,9 @@ import (
 // state only. Not-found / already-exists conditions are reported as errors
 // wrapping syscall.ENOENT / syscall.EEXIST, as the kernel does.
 type Backend interface {
+	// ListTables enumerates all tables (family + name) for `list ruleset`,
+	// in a deterministic order.
+	ListTables() ([]TableRef, error)
 	GetTable(fam Family, name string) (*TableState, error)
 	GetSet(fam Family, table, name string) (*SetSpec, error)
 	GetElements(s *SetSpec) ([]Element, error)
