@@ -108,31 +108,29 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	i := 0
 	for i < len(args) {
 		a := args[i]
-		if a == "-c" {
-			if i+1 >= len(args) {
-				return &ExecResult{Stderr: "error: -c requires a string of the form 'name=value'\n", ExitCode: 128}, nil
+		if a == "-c" || strings.HasPrefix(a, "-c") && len(a) > 2 {
+			parameter := strings.TrimPrefix(a, "-c")
+			if a == "-c" {
+				if i+1 >= len(args) {
+					return &ExecResult{Stderr: "error: -c requires a string of the form 'name=value'\n", ExitCode: 129}, nil
+				}
+				i++
+				parameter = args[i]
 			}
-			eq := strings.IndexByte(args[i+1], '=')
-			if eq < 0 {
-				return &ExecResult{Stderr: "error: -c requires a string of the form 'name=value'\n", ExitCode: 128}, nil
-			}
-			if overrides == nil {
-				overrides = make(map[string]string)
-			}
-			overrides[args[i+1][:eq]] = args[i+1][eq+1:]
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(a, "-c") && len(a) > 2 {
-			rest := a[2:]
-			eq := strings.IndexByte(rest, '=')
-			if eq < 0 {
-				return &ExecResult{Stderr: "error: -c requires a string of the form 'name=value'\n", ExitCode: 128}, nil
+			key, value, _ := strings.Cut(parameter, "=")
+			key, err := canonicalConfigKey(key)
+			if err != nil {
+				return &ExecResult{Stderr: "error: " + err.Error() + "\n", ExitCode: 128}, nil
 			}
 			if overrides == nil {
 				overrides = make(map[string]string)
 			}
-			overrides[rest[:eq]] = rest[eq+1:]
+			// A valueless key is an implicit boolean true in Git, but its
+			// raw value (as read by config --get) is the empty string.
+			// Split only the first '=' and let the last occurrence win.
+			// log.showSignature needs no action: native log never verifies
+			// signatures, including when this override is false.
+			overrides[key] = value
 			i++
 			continue
 		}

@@ -24,10 +24,10 @@ func WithConfigOverrides(ctx context.Context, overrides map[string]string) conte
 	existing := ConfigOverridesFromContext(ctx)
 	merged := make(map[string]string, len(existing)+len(overrides))
 	for k, v := range existing {
-		merged[k] = v
+		merged[normalizeConfigKey(k)] = v
 	}
 	for k, v := range overrides {
-		merged[k] = v
+		merged[normalizeConfigKey(k)] = v
 	}
 	return context.WithValue(ctx, configOverridesKey{}, merged)
 }
@@ -47,11 +47,40 @@ func ConfigOverridesFromContext(ctx context.Context) map[string]string {
 // then repo-local, then global.
 func ConfigGetWithContext(ctx context.Context, repoPath, key string) (value string, found bool, err error) {
 	if overrides := ConfigOverridesFromContext(ctx); overrides != nil {
-		if v, ok := overrides[key]; ok {
+		if v, ok := overrides[normalizeConfigKey(key)]; ok {
 			return v, true, nil
 		}
 	}
 	return ConfigGet(repoPath, key)
+}
+
+// normalizeConfigKey folds section and variable names, preserving the
+// case-sensitive subsection (git-config(1), CONFIGURATION FILE).
+func normalizeConfigKey(key string) string {
+	first, last := strings.IndexByte(key, '.'), strings.LastIndexByte(key, '.')
+	if first < 0 {
+		return strings.ToLower(key)
+	}
+	return strings.ToLower(key[:first]) + key[first:last+1] + strings.ToLower(key[last+1:])
+}
+
+func canonicalConfigKey(key string) (string, error) {
+	section, _, name, err := splitConfigKey(key)
+	if err != nil {
+		return "", err
+	}
+	for partIndex, part := range []string{section, name} {
+		for i, c := range part {
+			alpha := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+			if !alpha && !(c >= '0' && c <= '9' && (partIndex == 0 || i > 0)) && c != '-' {
+				return "", fmt.Errorf("invalid key: %s", key)
+			}
+		}
+	}
+	if name[0] == '-' || strings.ContainsAny(key, "\x00\n") {
+		return "", fmt.Errorf("invalid key: %s", key)
+	}
+	return normalizeConfigKey(key), nil
 }
 
 // splitConfigKey parses "section.name" or "section.subsection.name"
