@@ -2537,6 +2537,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 
 	fetchAll := false
 	noTags := false
+	appendHead := false
 	var positionals []string
 
 	for _, arg := range args {
@@ -2545,7 +2546,9 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 			fetchAll = true
 		case "--no-tags":
 			noTags = true
-		case "--tags", "--prune":
+		case "-a", "--append":
+			appendHead = true
+		case "-q", "--quiet", "--tags", "--prune":
 			// Accept common flags
 		default:
 			if strings.HasPrefix(arg, "-") {
@@ -2556,15 +2559,19 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 	}
 
 	if fetchAll {
-		// Fetch all remotes
+		if len(positionals) > 0 {
+			return nil, ErrUnsupported
+		}
+		// Fetch every remote; FETCH_HEAD accumulates across them, as
+		// git's --all runs each remote with --append after truncating.
 		remotes, err := repo.Remotes()
 		if err != nil {
 			return nil, ErrUnsupported
 		}
-		for _, remote := range remotes {
-			err := remote.Fetch(&gogit.FetchOptions{})
-			if err != nil && err != gogit.NoErrAlreadyUpToDate {
-				// Ignore auth errors etc — fall through
+		for i, remote := range remotes {
+			_, err := Fetch(FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
+			if err != nil {
+				// Auth errors etc — fall through
 				return nil, ErrUnsupported
 			}
 		}
@@ -2583,7 +2590,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 		refSpecs = positionals[1:]
 	}
 
-	res, err := Fetch(FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags})
+	res, err := Fetch(FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
 	if err != nil {
 		// Auth errors, network issues, bad remote — fall through to host git.
 		return nil, ErrUnsupported

@@ -860,11 +860,18 @@ type FetchOptions struct {
 	Remote   string
 	RefSpecs []string // e.g. "branch:branch"; bare branch names are expanded to refs/heads/
 	NoTags   bool
-	Auth     AuthConfig
+	// Append adds to .git/FETCH_HEAD instead of overwriting it
+	// (git fetch --append; --all appends each remote after the first).
+	Append bool
+	Auth   AuthConfig
 }
 
 // Fetch fetches refs from opts.Remote without updating the working
-// tree. When opts.Remote is not a configured remote it is treated as a
+// tree, and records every fetched ref in .git/FETCH_HEAD exactly as
+// git-fetch(1) does — also when nothing new arrived. A refspec with no
+// destination ("git fetch origin main") updates only FETCH_HEAD and the
+// remote-tracking ref the remote's configured refspec maps it to; it
+// never writes a local branch. When opts.Remote is not a configured remote it is treated as a
 // URL/path and fetched through an anonymous remote, so a local workspace
 // clone can be fetched by path with an explicit refspec.
 func Fetch(opts FetchOptions) (*Result, error) {
@@ -874,7 +881,7 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	if opts.Remote == "" {
 		opts.Remote = "origin"
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, true)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -883,31 +890,77 @@ func Fetch(opts FetchOptions) (*Result, error) {
 		return nil, fmt.Errorf("build auth: %w", err)
 	}
 
-	fo := &gogit.FetchOptions{Auth: auth}
-	if opts.NoTags {
-		fo.Tags = gogit.NoTags
-	}
-	for _, rs := range opts.RefSpecs {
-		fo.RefSpecs = append(fo.RefSpecs, config.RefSpec(normalizeFetchRefSpec(rs)))
-	}
-
 	// A configured remote name fetches through it; anything else is
 	// fetched anonymously by URL/path.
-	if _, rerr := r.Remote(opts.Remote); rerr == nil {
-		fo.RemoteName = opts.Remote
-		err = r.Fetch(fo)
+	var rem *gogit.Remote
+	var cfgRemote *config.RemoteConfig
+	remoteURL := opts.Remote
+	if named, rerr := r.Remote(opts.Remote); rerr == nil {
+		rem, cfgRemote = named, named.Config()
+		if len(cfgRemote.URLs) > 0 {
+			remoteURL = cfgRemote.URLs[0]
+		}
 	} else {
-		rem := gogit.NewRemote(r.Storer, &config.RemoteConfig{
+		// A relative local path is relative to the repository, as it is
+		// to git running there — not to this process's cwd.
+		target := opts.Remote
+		if isRelativeLocalPath(target) {
+			if abs, aerr := filepath.Abs(filepath.Join(opts.RepoPath, target)); aerr == nil {
+				target = abs
+			}
+		}
+		rem = gogit.NewRemote(r.Storer, &config.RemoteConfig{
 			Name: "anonymous",
-			URLs: []string{opts.Remote},
+			URLs: []string{target},
 		})
-		err = rem.Fetch(fo)
 	}
-	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
-		return &Result{Success: true, Message: "Already up to date."}, nil
-	}
+
+	// The advertisement is the ref map's source of truth: go-git's Fetch
+	// reports nothing about what it matched (and nothing at all when the
+	// fetch is a no-op), yet FETCH_HEAD must list every fetched ref.
+	adv, err := rem.List(&gogit.ListOptions{Auth: auth, PeelingOption: gogit.AppendPeeled})
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	plan, err := planFetch(r, opts.Remote, cfgRemote, adv, opts.RefSpecs)
+	if err != nil {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+
+	fo := &gogit.FetchOptions{Auth: auth, RefSpecs: plan.specs}
+	if cfgRemote != nil {
+		fo.RemoteName = opts.Remote
+	}
+	// Tags are followed here, not by go-git, which follows them only
+	// for glob refspecs.
+	fo.Tags = gogit.NoTags
+	err = rem.Fetch(fo)
+	for _, tmp := range plan.temps {
+		_ = r.Storer.RemoveReference(tmp)
+	}
+	upToDate := errors.Is(err, gogit.NoErrAlreadyUpToDate)
+	if err != nil && !upToDate {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+
+	// Auto-followed tags are listed not-for-merge, after the ref map.
+	refs := plan.refs
+	if plan.autoTags && !opts.NoTags {
+		followed, err := followTags(r, rem, fo, adv)
+		if err != nil {
+			return nil, fmt.Errorf("fetch: %w", err)
+		}
+		if len(followed) > 0 {
+			upToDate = false
+		}
+		refs = append(refs, followed...)
+	}
+
+	if err := writeFetchHead(r, formatFetchHead(refs, remoteURL), opts.Append); err != nil {
+		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	if upToDate {
+		return &Result{Success: true, Message: "Already up to date."}, nil
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Fetched from %s", opts.Remote)}, nil
 }
