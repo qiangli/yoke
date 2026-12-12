@@ -8,72 +8,51 @@ import (
 )
 
 // Post-merge safety for PRs merged with no human in the loop (the safety net
-// that replaces a person). This file is the seam the PR merge step calls:
+// that replaces a person). The PR lane (github_pr.go) calls it through its
+// AfterPRMerge step after every merge it performs:
 //
 //	PostMergeCheck(ctx, cfg, pr, mergeCommit, gateClass, opts)
 //
-// It is deliberately a separate file from the PR intake/merge lane so the two
-// changes merge trivially: the merge step only needs this signature, the PR
-// value below, and cfg.Gates / cfg.Merge from the repo sdlc config.
+// Flow: run the class's gates from pull_requests: (the same gate set, the
+// same sandbox and the same SDLC_PR_* values as pre-merge) on a checkout of
+// the merge commit. A red that the pre-merge run on the same gate did not
+// show is attributed to the merge; an attributed regression is auto-reverted
+// with a revert commit on main (GitHub Git Data API, ref updated without
+// force — never a force-push, never a history rewrite), the PR is reopened
+// (or a follow-up issue referencing it is opened) with the failing evidence,
+// and the author's agent is notified.
 //
-// Flow: run the gate set for the PR's risk class on merged main (gate
-// commands are data from .bashy/sdlc.yaml, run in the merged checkout with
-// the same runner the pre-merge guard uses). A red that the pre-merge run on
-// the same gate did not show is attributed to the merge; an attributed
-// regression is auto-reverted with a revert commit on main (GitHub Git Data
-// API, ref updated without force — never a force-push, never a history
-// rewrite), the PR is reopened (or a follow-up issue referencing it is
-// opened) with the failing evidence, and the author's agent is notified.
+// The kill switch (merge.pause_auto_merge) is not here: it holds the merge
+// at the PR lane's one merge decision point, applyPRDecision.
 
-// PullRequest is the PR value the merge step hands to PostMergeCheck.
+// PullRequest is the merged PR PostMergeCheck takes. It carries no PR text
+// (title, body): only numbers, names and paths.
 type PullRequest struct {
-	Repo        string `json:"repo"` // owner/name
-	Number      int    `json:"number"`
-	Title       string `json:"title,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Author      string `json:"author,omitempty"`       // GitHub login of the author
-	AuthorAgent string `json:"author_agent,omitempty"` // fleet agent name for the author, when known
-	BaseBranch  string `json:"base_branch,omitempty"`  // default branch the PR merged into (default "main")
-	RiskClass   string `json:"risk_class,omitempty"`   // key into cfg.Gates; empty means "default"
+	Repo        string   `json:"repo"` // owner/name
+	Number      int      `json:"number"`
+	URL         string   `json:"url,omitempty"`
+	Author      string   `json:"author,omitempty"`       // GitHub login of the author
+	AuthorAgent string   `json:"author_agent,omitempty"` // fleet agent name for the author, when known
+	BaseBranch  string   `json:"base_branch,omitempty"`  // default branch the PR merged into (default "main")
+	RiskClass   string   `json:"risk_class,omitempty"`   // a pull_requests.classes name; empty means default_class
+	CloneURL    string   `json:"clone_url,omitempty"`    // default https://github.com/<repo>.git
+	Files       []string `json:"files,omitempty"`        // SDLC_PR_FILES for the gates
+	Apps        []string `json:"apps,omitempty"`         // SDLC_PR_APPS for the gates
 }
 
-// GateResult is one gate command's outcome. Status is "ok" or "failed".
-type GateResult struct {
-	Command string `json:"command"`
-	Status  string `json:"status"`
-	Output  string `json:"output,omitempty"`
-}
-
-// Failed reports whether the gate result is a red.
-func (g GateResult) Failed() bool { return g.Status == "failed" }
-
-// MergeDecision is the recorded pre-merge decision for one PR. Action is
-// "merge" (green, lane open), "held" (green but the kill switch is set —
-// evaluated, recorded, not merged), or "blocked" (a gate is red).
-type MergeDecision struct {
-	Action    string       `json:"action"`
-	Reason    string       `json:"reason,omitempty"`
-	PR        PullRequest  `json:"pr"`
-	GateClass string       `json:"gate_class,omitempty"`
-	Gates     []GateResult `json:"gates,omitempty"`
-}
-
-// PostMergeOptions carries the injectable seams for PostMergeCheck. Nil
+// PostMergeOptions carries the injectable seams for PostMergeCheck. Zero
 // fields get the production defaults, so the merge step can pass a zero
 // value; tests pass fakes.
 type PostMergeOptions struct {
-	// Dir is the merged-main checkout the post-merge gates run in. The gate
-	// host runs this checkout inside its sandbox (the same containment the
-	// pre-merge gates use); empty means the current directory.
+	// Dir is a checkout of the merge commit; empty clones one (mergeCheckout).
+	// Either way the gates run only inside the sandbox, as pre-merge.
 	Dir string
 	// Token is the GitHub token; empty resolves via GitHubToken().
 	Token string
 	// PreMerge holds the pre-merge gate results for the same gate set, used
 	// for attribution. Nil means no pre-merge record: every post-merge red
 	// is then attributed to the merge (fail closed).
-	PreMerge []GateResult
-	// RunGate runs one gate command in Dir; nil uses runGateCommand.
-	RunGate func(dir, command string) GateResult
+	PreMerge []PRGateResult
 	// Notify delivers the author-agent notification; nil posts it as a PR
 	// comment (the default, always available with just a token).
 	Notify func(ctx context.Context, pr PullRequest, evidence string) error
@@ -83,18 +62,18 @@ type PostMergeOptions struct {
 // (gates green, or every red already showed pre-merge), "reverted" (an
 // attributed regression was reverted and the PR reopened), or "error".
 type PostMergeResult struct {
-	SchemaVersion string       `json:"schema_version"`
-	Status        string       `json:"status"`
-	PR            PullRequest  `json:"pr"`
-	MergeCommit   string       `json:"merge_commit"`
-	GateClass     string       `json:"gate_class"`
-	Gates         []GateResult `json:"gates,omitempty"`
-	Regressions   []GateResult `json:"regressions,omitempty"`
-	RevertCommit  string       `json:"revert_commit,omitempty"`
-	Reopened      bool         `json:"reopened,omitempty"`
-	FollowUpURL   string       `json:"follow_up_url,omitempty"`
-	Notified      string       `json:"notified,omitempty"`
-	Evidence      string       `json:"evidence,omitempty"`
+	SchemaVersion string         `json:"schema_version"`
+	Status        string         `json:"status"`
+	PR            PullRequest    `json:"pr"`
+	MergeCommit   string         `json:"merge_commit"`
+	GateClass     string         `json:"gate_class"`
+	Gates         []PRGateResult `json:"gates,omitempty"`
+	Regressions   []PRGateResult `json:"regressions,omitempty"`
+	RevertCommit  string         `json:"revert_commit,omitempty"`
+	Reopened      bool           `json:"reopened,omitempty"`
+	FollowUpURL   string         `json:"follow_up_url,omitempty"`
+	Notified      string         `json:"notified,omitempty"`
+	Evidence      string         `json:"evidence,omitempty"`
 }
 
 // PauseAutoMergeSetting is the one documented kill-switch setting.
@@ -115,105 +94,29 @@ func KillSwitchNote(cfg Config) string {
 	return "auto-merge is PAUSED by " + PauseAutoMergeSetting + "=true in .bashy/sdlc.yaml; PRs are evaluated and recorded but not merged; clear it by setting " + PauseAutoMergeSetting + ": false in .bashy/sdlc.yaml, then run: bashy sdlc doctor"
 }
 
-// GatesFor returns the gate commands configured for a risk class ("default"
-// when class is empty). Gate commands are data from the repo sdlc config.
-func (cfg Config) GatesFor(class string) ([]string, error) {
-	class = strings.TrimSpace(class)
-	if class == "" {
-		class = "default"
-	}
-	cmds := cfg.Gates[class]
-	if len(cmds) == 0 && class != "default" {
-		cmds = cfg.Gates["default"]
-	}
-	if len(cmds) == 0 {
-		return nil, fmt.Errorf("sdlc: no gates configured for risk class %q in .bashy/sdlc.yaml; fix: add the class under gates: in .bashy/sdlc.yaml (e.g. gates: {%s: [\"go vet ./...\"]}), then run: bashy sdlc doctor", class, class)
-	}
-	out := make([]string, 0, len(cmds))
-	for _, c := range cmds {
-		if c = strings.TrimSpace(c); c != "" {
-			out = append(out, c)
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("sdlc: gates.%s in .bashy/sdlc.yaml has no commands; fix: add at least one gate command under gates.%s in .bashy/sdlc.yaml, then run: bashy sdlc doctor", class, class)
-	}
-	return out, nil
-}
-
-// EvaluateMerge records the merge decision for a PR from its pre-merge gate
-// results. With the kill switch set, a green PR is "held": evaluated and
-// recorded, but nothing is merged, and the reason names the switch and how
-// to clear it. The merge step must not merge unless Action is "merge".
-func EvaluateMerge(cfg Config, pr PullRequest, pre []GateResult) MergeDecision {
-	class := strings.TrimSpace(pr.RiskClass)
-	if class == "" {
-		class = "default"
-	}
-	dec := MergeDecision{Action: "merge", PR: pr, GateClass: class, Gates: pre}
-	for _, g := range pre {
-		if g.Failed() {
-			dec.Action = "blocked"
-			dec.Reason = fmt.Sprintf("gate %q failed pre-merge; fix the failure and re-run the gates, e.g.: %s", g.Command, g.Command)
-			return dec
-		}
-	}
-	if cfg.AutoMergePaused() {
-		dec.Action = "held"
-		dec.Reason = KillSwitchNote(cfg)
-	}
-	return dec
-}
-
-// runGateCommand is the default gate runner: the same contained exec the
-// pre-merge guard uses (runGuardCommand), in the given checkout. The gate
-// host points Dir at its sandboxed merged-main checkout.
-var runGateCommand = func(dir, command string) GateResult {
-	status, out := runGuardCommand(dir, command)
-	return GateResult{Command: command, Status: status, Output: strings.TrimSpace(out)}
-}
-
-// RunGates runs the gate set for a risk class in dir and returns every
-// result. It is how both the pre-merge lane and PostMergeCheck run gates,
-// so a gate means the same thing on both sides of the merge.
-func RunGates(cfg Config, class, dir string, run func(dir, command string) GateResult) ([]GateResult, error) {
-	cmds, err := cfg.GatesFor(class)
-	if err != nil {
-		return nil, err
-	}
-	if run == nil {
-		run = runGateCommand
-	}
-	results := make([]GateResult, 0, len(cmds))
-	for _, c := range cmds {
-		results = append(results, run(dir, c))
-	}
-	return results, nil
-}
-
 // regressionsOf returns the post-merge reds the pre-merge run on the same
 // gate (matched by command) did not show. Those are attributed to the merge.
-func regressionsOf(pre, post []GateResult) []GateResult {
-	preFailed := map[string]bool{}
+func regressionsOf(pre, post []PRGateResult) []PRGateResult {
+	preRed := map[string]bool{}
 	for _, g := range pre {
-		if g.Failed() {
-			preFailed[g.Command] = true
+		if g.Status == gateFail || g.Status == gateError {
+			preRed[g.Run] = true
 		}
 	}
-	var out []GateResult
+	var out []PRGateResult
 	for _, g := range post {
-		if g.Failed() && !preFailed[g.Command] {
+		if g.Status == gateFail && !preRed[g.Run] {
 			out = append(out, g)
 		}
 	}
 	return out
 }
 
-func gateEvidence(pr PullRequest, mergeCommit string, regressions []GateResult) string {
+func gateEvidence(pr PullRequest, mergeCommit string, regressions []PRGateResult) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Post-merge safety: PR #%d (%s) merge commit %s broke %d gate(s) that were green pre-merge. The merge has been auto-reverted on main.\n", pr.Number, pr.Title, mergeCommit, len(regressions))
+	fmt.Fprintf(&b, "Post-merge safety: PR #%d merge commit %s broke %d gate(s) that were green pre-merge. The merge has been auto-reverted on main.\n", pr.Number, mergeCommit, len(regressions))
 	for _, g := range regressions {
-		fmt.Fprintf(&b, "\n- gate `%s` failed post-merge:\n\n```\n%s\n```\n", g.Command, truncateOutput(g.Output, 2000))
+		fmt.Fprintf(&b, "\n- gate `%s` (`%s`) failed post-merge (exit %d, %s):\n\n```text\n%s\n```\n", g.Name, g.Run, g.ExitCode, g.Sandbox, strings.ReplaceAll(truncateOutput(g.Output, 2000), "```", "'''"))
 	}
 	fmt.Fprintf(&b, "\nFix: address the failing gate(s) above on a new branch and open a fresh PR; do not re-merge #%d as-is.\n", pr.Number)
 	return b.String()
@@ -226,8 +129,9 @@ func truncateOutput(s string, n int) string {
 	return s[:n] + "\n... (truncated)"
 }
 
-// PostMergeCheck is the seam the merge step calls after a merge, with the
-// PR, the merge commit and the gate (risk) class. On an attributed
+// PostMergeCheck is the seam the PR lane calls after a merge, with the PR,
+// the merge commit and the gate (risk) class. It runs the class's gates from
+// pull_requests: in the sandbox on the merge commit. On an attributed
 // regression it reverts the merge on main, reopens the PR (or opens a
 // follow-up referencing it) with the failing evidence, and notifies the
 // author's agent. A token is required for the revert/reopen writes; gates
@@ -250,13 +154,33 @@ func PostMergeCheck(ctx context.Context, cfg Config, pr PullRequest, mergeCommit
 	}
 	res := PostMergeResult{SchemaVersion: schemaVersion, Status: "ok", PR: pr, MergeCommit: mergeCommit, GateClass: gateClass}
 
-	post, err := RunGates(cfg, gateClass, opts.Dir, opts.RunGate)
+	pc := cfg.PullRequests
+	gates, err := pc.GatesFor(gateClass)
 	if err != nil {
 		res.Status = "error"
 		return res, err
 	}
-	res.Gates = post
-	res.Regressions = regressionsOf(opts.PreMerge, post)
+	dir := opts.Dir
+	if dir == "" {
+		d, cleanup, err := mergeCheckout(ctx, pr, mergeCommit)
+		if err != nil {
+			res.Status = "error"
+			return res, fmt.Errorf("sdlc: check out merge commit %s of PR #%d for the post-merge gates: %w; fix: check the gate host's git and network, then re-run the gates on %s", shortSHA(mergeCommit), pr.Number, err, mergeCommit)
+		}
+		if cleanup != nil {
+			defer cleanup()
+		}
+		dir = d
+	}
+	env := prGateEnv(pr.Number, pr.BaseBranch, mergeCommit, gateClass, pr.Files, pr.Apps)
+	res.Gates = runPRGates(ctx, pc, dir, env, gates, true)
+	for _, g := range res.Gates {
+		if g.Status == gateError {
+			res.Status = "error"
+			return res, fmt.Errorf("sdlc: post-merge gate %s on PR #%d could not run: %s; fix: make `bashy oci run` work on the gate host (`bashy oci info`), then re-run the gates on %s", g.Name, pr.Number, g.Error, mergeCommit)
+		}
+	}
+	res.Regressions = regressionsOf(opts.PreMerge, res.Gates)
 	if len(res.Regressions) == 0 {
 		return res, nil
 	}
@@ -291,8 +215,6 @@ func PostMergeCheck(ctx context.Context, cfg Config, pr PullRequest, mergeCommit
 			return res, fmt.Errorf("sdlc: reverted PR #%d (%s) but could not reopen it or open a follow-up: %v; fix: comment the evidence on PR #%d manually, then re-run: bashy sdlc doctor", pr.Number, revertSHA, cerr, pr.Number)
 		}
 		res.FollowUpURL = followURL
-	} else {
-		res.FollowUpURL = ""
 	}
 	_ = applyGitHubLabels(ctx, pr.Repo, pr.Number, []string{LabelReverted}, token)
 
@@ -362,7 +284,7 @@ func revertMergeCommit(ctx context.Context, repo, base, mergeCommit string, pr P
 		SHA string `json:"sha"`
 	}
 	body := map[string]any{
-		"message": fmt.Sprintf("Revert merge of PR #%d (%s)\n\nAuto-reverted by post-merge safety: a gate that was green pre-merge failed on merged %s.", pr.Number, pr.Title, base),
+		"message": fmt.Sprintf("Revert merge of PR #%d\n\nAuto-reverted by post-merge safety: a gate that was green pre-merge failed on merged %s.", pr.Number, base),
 		"tree":    parent.Tree.SHA,
 		"parents": []string{ref.Object.SHA},
 	}

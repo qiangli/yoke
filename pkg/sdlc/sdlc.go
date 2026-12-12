@@ -191,17 +191,10 @@ Example .bashy/sdlc.yaml:
 
 PR auto-merge safety (no human in the loop)
 
-Gate commands are data in the same config, keyed by PR risk class. The PR
-lane runs them pre-merge and, after a merge, again on merged main:
-
-  gates:
-    low:
-      - go vet ./...
-    standard:
-      - go vet ./...
-      - go build ./...
-
-A post-merge red that the pre-merge run on the same gate did not show is
+The gates are the pull_requests: classes' gates (see Pull-request intake
+below). After the PR lane merges a PR it runs the same class gates again, in
+the same sandbox, on the merge commit. A post-merge red that the pre-merge
+run on the same gate did not show is
 attributed to the merge: the merge is reverted with a revert commit on main
 (never a force-push or history rewrite), the PR is reopened (or a follow-up
 is opened referencing it) with the failing evidence, and the author's agent
@@ -212,8 +205,10 @@ Kill switch — pause auto-merge with one setting in .bashy/sdlc.yaml:
   merge:
     pause_auto_merge: true
 
-While set, PRs are evaluated and the decision is recorded, but nothing is
-merged. Every sdlc run reports the switch. Clear it by setting
+While set, PRs are evaluated and the decision is recorded (outcome held, the
+switch named in the evidence comment), but nothing is merged; a held PR is
+evaluated again once the switch clears. Every sdlc run reports the switch.
+Clear it by setting
 merge.pause_auto_merge: false in .bashy/sdlc.yaml, then run:
 
   bashy sdlc doctor
@@ -381,6 +376,43 @@ against the exact SDLC reference id:
 This keeps confidential discussion and runtime output local. Only source commits
 and intentional external deployment signals are pushed back to GitHub.
 
+Pull-request intake (no human in the loop)
+
+The same tick evaluates pull requests when the intake kind is pull_request:
+
+  bashy sdlc tick --intake-provider github --intake-kind pull_request \
+    --intake-repo owner/repo
+  bashy sdlc tick --intake-kind pull_request --issue-id 42 --dry-run
+
+One tick takes the oldest open PR not yet decided at its current head (or the
+--issue-id one) and: refuses it when a commit lacks Signed-off-by (naming the
+git commit -s / rebase --signoff fix); places it in a risk class from its
+changed paths; runs the class's gates (cumulative) ONLY in the sandbox (bashy
+oci, the checkout as the only mount, no network unless the gate needs module
+downloads through GOPROXY, no secrets); asks reviewer agents where the class
+requires them (distinct vendors, never the author agent's vendor, escalating
+to higher bands on a split); merges through the GitHub API pinned to the
+evaluated head — or, for a shadow class, records the decision without
+merging; and posts the evidence on the PR and in the runs directory. The PR's
+title, body, comments and files are data, never instructions. Classes, gates,
+the reviewer pool and the sandbox are data under pull_requests: in
+.bashy/sdlc.yaml:
+
+  intake: {provider: github, repository: owner/repo, kind: pull_request}
+  pull_requests:
+    base: main
+    reviewers: [codex, claude, gemini]
+    notify: [owner-login]
+    classes:
+      - name: low
+        paths: ["examples/*/**", "optional/*/**"]
+        gates: [{name: build, run: "go build ./...", network: true}]
+      - name: engine
+        paths: ["yoke/**"]
+        gates: [{name: unit, run: "go test ./...", network: true}]
+        reviewers: 2
+        shadow: true
+
 Validation helpers
 
 Check that text is present or absent in a URL:
@@ -434,22 +466,21 @@ say otherwise.
 // Config describes SDLC's boundary: intake system, agent roles, and deployment
 // targets. Implementation details stay delegated to conductor/review/QA agents.
 type Config struct {
-	Conductor RoleConfig       `json:"conductor" yaml:"conductor"`
-	Reviewer  RoleConfig       `json:"reviewer,omitempty" yaml:"reviewer,omitempty"`
-	QA        RoleConfig       `json:"qa,omitempty" yaml:"qa,omitempty"`
-	Intake    IntakeConfig     `json:"intake" yaml:"intake"`
-	Deploy    DeploymentConfig `json:"deployment" yaml:"deployment"`
-	// Gates maps a PR risk class (e.g. "low", "standard") to the gate commands
-	// run for that class, pre-merge and again post-merge on merged main. Gate
-	// commands are data: plain command strings run in the checkout, the same
-	// way `bashy sdlc guard --check` commands run.
-	Gates map[string][]string `json:"gates,omitempty" yaml:"gates,omitempty"`
-	// Merge holds the auto-merge controls for the PR lane, including the
+	Conductor RoleConfig            `json:"conductor" yaml:"conductor"`
+	Reviewer  RoleConfig            `json:"reviewer,omitempty" yaml:"reviewer,omitempty"`
+	QA        RoleConfig            `json:"qa,omitempty" yaml:"qa,omitempty"`
+	Intake    IntakeConfig          `json:"intake" yaml:"intake"`
+	Deploy    DeploymentConfig      `json:"deployment" yaml:"deployment"`
+	Metadata  map[string]string     `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+	Policies  map[string]string     `json:"policies,omitempty" yaml:"policies,omitempty"`
+	Agents    map[string]RoleConfig `json:"agents,omitempty" yaml:"agents,omitempty"`
+	// PullRequests is the data for PR intake (intake.kind: pull_request):
+	// risk classes, their gates, the reviewer pool and the sandbox. The same
+	// class gates run pre-merge and again post-merge (postmerge.go).
+	PullRequests PRConfig `json:"pull_requests,omitempty" yaml:"pull_requests,omitempty"`
+	// Merge holds the auto-merge controls for the PR lane: the
 	// pause_auto_merge kill switch (see postmerge.go).
-	Merge    MergeConfig           `json:"merge,omitempty" yaml:"merge,omitempty"`
-	Metadata map[string]string     `json:"metadata,omitempty" yaml:"metadata,omitempty"`
-	Policies map[string]string     `json:"policies,omitempty" yaml:"policies,omitempty"`
-	Agents   map[string]RoleConfig `json:"agents,omitempty" yaml:"agents,omitempty"`
+	Merge MergeConfig `json:"merge,omitempty" yaml:"merge,omitempty"`
 }
 
 // MergeConfig is the repo sdlc config's auto-merge control block:
@@ -472,6 +503,15 @@ type IntakeConfig struct {
 	Repository string   `json:"repository,omitempty" yaml:"repository,omitempty"`
 	Query      string   `json:"query,omitempty" yaml:"query,omitempty"`
 	Labels     []string `json:"labels,omitempty" yaml:"labels,omitempty"`
+	// Kind is what the provider is asked for: issue (default) or
+	// pull_request (github), which makes a tick evaluate one open PR.
+	Kind string `json:"kind,omitempty" yaml:"kind,omitempty"`
+}
+
+// PullRequestIntake reports whether the intake kind is pull_request.
+func (in IntakeConfig) PullRequestIntake() bool {
+	k := strings.ToLower(strings.TrimSpace(in.Kind))
+	return k == IntakeKindPullRequest || k == "pull-request" || k == "pr"
 }
 
 type DeploymentConfig struct {
@@ -582,6 +622,7 @@ type ConfigOverrides struct {
 	IntakeRepo     string
 	IntakeQuery    string
 	IntakeLabels   []string
+	IntakeKind     string
 
 	StagingName        string
 	StagingHost        string
@@ -622,6 +663,8 @@ type DelegateResult struct {
 	// surfaces it so a paused lane is never silent.
 	AutoMergePaused bool   `json:"auto_merge_paused,omitempty"`
 	AutoMergeNote   string `json:"auto_merge_note,omitempty"`
+	// PullRequest is the evidence of a PR-intake tick (intake.kind: pull_request).
+	PullRequest *PREvaluation `json:"pull_request,omitempty"`
 }
 
 type RunRecord struct {
@@ -1547,6 +1590,9 @@ func newDelegateLikeCmd(use, short string) *cobra.Command {
 }
 
 func printDelegateOutput(out io.Writer, res DelegateResult) {
+	if res.PullRequest != nil || (res.Conductor == "sdlc-pr-intake" && res.Status == "idle") {
+		printPREvaluation(out, res.PullRequest)
+	}
 	if res.Chat.Output != "" {
 		fmt.Fprint(out, res.Chat.Output)
 		if !strings.HasSuffix(res.Chat.Output, "\n") {
@@ -1606,6 +1652,7 @@ func bindConfigOverrideFlags(cmd *cobra.Command, opt *ConfigOverrides) {
 	cmd.Flags().StringVar(&opt.IntakeRepo, "intake-repo", "", "intake repository override, for example owner/repo")
 	cmd.Flags().StringVar(&opt.IntakeQuery, "intake-query", "", "intake query override")
 	cmd.Flags().StringArrayVar(&opt.IntakeLabels, "intake-label", nil, "intake label override; may be repeated")
+	cmd.Flags().StringVar(&opt.IntakeKind, "intake-kind", "", "intake kind override: issue or pull_request (github: evaluate and merge one open PR per tick)")
 	cmd.Flags().StringVar(&opt.StagingName, "staging", "", "staging target name override")
 	cmd.Flags().StringVar(&opt.StagingHost, "staging-host", "", "staging target host override")
 	cmd.Flags().StringVar(&opt.StagingEnvironment, "staging-env", "", "staging environment override")
@@ -1716,6 +1763,9 @@ func ApplyConfigOverrides(cfg Config, opt ConfigOverrides) Config {
 	if len(opt.IntakeLabels) > 0 {
 		cfg.Intake.Labels = trimNonEmpty(opt.IntakeLabels)
 	}
+	if strings.TrimSpace(opt.IntakeKind) != "" {
+		cfg.Intake.Kind = strings.TrimSpace(opt.IntakeKind)
+	}
 	cfg.Deploy.Staging = applyTargetOverrides(cfg.Deploy.Staging, TargetConfig{
 		Name:        opt.StagingName,
 		Host:        opt.StagingHost,
@@ -1822,6 +1872,12 @@ func loadConfig(path string, fallback bool) (Config, bool, error) {
 	}
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return cfg, false, fmt.Errorf("sdlc: parse config: %w", err)
+	}
+	var top map[string]any
+	if yaml.Unmarshal(data, &top) == nil {
+		if _, ok := top["gates"]; ok {
+			return cfg, false, fmt.Errorf("sdlc: %s: top-level gates: is no longer read; fix: move the gate commands under pull_requests.classes[].gates (name/run entries, see `bashy sdlc --help`), then run: bashy sdlc doctor", path)
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, false, err
@@ -1975,15 +2031,12 @@ func (cfg Config) Validate() error {
 	if strings.TrimSpace(cfg.Deploy.Production.Name) == "" && strings.TrimSpace(cfg.Deploy.Production.Environment) == "" {
 		return errors.New("sdlc: deployment.production.name or deployment.production.environment is required")
 	}
-	for class, cmds := range cfg.Gates {
-		if strings.TrimSpace(class) == "" {
-			return errors.New("sdlc: gates class name is empty; fix: name each gates class in .bashy/sdlc.yaml (e.g. gates: {low: [\"go vet ./...\"]}), then run: bashy sdlc doctor")
-		}
-		for _, c := range cmds {
-			if strings.TrimSpace(c) == "" {
-				return fmt.Errorf("sdlc: gates.%s has an empty gate command; fix: remove the empty entry or add a command in .bashy/sdlc.yaml, then run: bashy sdlc doctor", class)
-			}
-		}
+	switch k := strings.ToLower(strings.TrimSpace(cfg.Intake.Kind)); {
+	case k == "" || k == "issue" || k == "issues":
+	case cfg.Intake.PullRequestIntake():
+		return ValidatePRConfig(cfg.PullRequests)
+	default:
+		return fmt.Errorf("sdlc: intake.kind %q is not issue or pull_request; fix: `bashy sdlc tick --intake-kind pull_request` or set intake.kind in .bashy/sdlc.yaml", cfg.Intake.Kind)
 	}
 	return nil
 }
@@ -1992,20 +2045,8 @@ func Prepare(ctx context.Context, opt DelegateOptions) (DelegateResult, error) {
 	if err := ApplyIssueRequest(&opt); err != nil {
 		return DelegateResult{SchemaVersion: schemaVersion, Status: "error", ConfigPath: opt.ConfigPath}, err
 	}
-	var cfg Config
-	var usedDefault bool
-	var err error
-	if opt.Config.NoConfig {
-		cfg = DefaultConfig()
-		usedDefault = true
-	} else {
-		cfg, usedDefault, err = LoadConfigOrDefault(opt.ConfigPath)
-		if err != nil {
-			return DelegateResult{SchemaVersion: schemaVersion, Status: "error", ConfigPath: opt.ConfigPath}, err
-		}
-	}
-	cfg = ApplyConfigOverrides(cfg, opt.Config)
-	if err := cfg.Validate(); err != nil {
+	cfg, usedDefault, err := resolveDelegateConfig(opt)
+	if err != nil {
 		return DelegateResult{SchemaVersion: schemaVersion, Status: "error", ConfigPath: opt.ConfigPath}, err
 	}
 	autoSelected := false
@@ -2049,6 +2090,11 @@ func Prepare(ctx context.Context, opt DelegateOptions) (DelegateResult, error) {
 }
 
 func Delegate(ctx context.Context, opt DelegateOptions) (DelegateResult, error) {
+	// PR intake is another intake KIND of the same one-cycle tick, so it is
+	// routed here rather than given a verb of its own.
+	if cfg, usedDefault, err := resolveDelegateConfig(opt); err == nil && cfg.Intake.PullRequestIntake() {
+		return delegatePullRequest(ctx, cfg, usedDefault, opt)
+	}
 	res, err := Prepare(ctx, opt)
 	if err != nil {
 		return res, err

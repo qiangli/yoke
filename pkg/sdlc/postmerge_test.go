@@ -75,30 +75,39 @@ func pmFind(reqs []pmReq, method, path string) *pmReq {
 	return nil
 }
 
+// postMergeTestConfig has one class whose gates are check-a and check-b:
+// the same pull_requests: schema the PR lane reads pre-merge.
 func postMergeTestConfig() Config {
 	cfg := DefaultConfig()
-	cfg.Gates = map[string][]string{"low": {"check-a", "check-b"}}
+	cfg.PullRequests = PRConfig{
+		Sandbox: PRSandbox{Image: "example.invalid/sandbox:test"},
+		Classes: []PRClass{{Name: "low", Paths: []string{"examples/*/**"}, Gates: []PRGate{
+			{Name: "check-a", Run: "check-a"},
+			{Name: "check-b", Run: "check-b"},
+		}}},
+	}
 	return cfg
 }
 
 func postMergeTestPR() PullRequest {
-	return PullRequest{Repo: "acme/app", Number: 7, Title: "add widget", Author: "octo", AuthorAgent: "muse-wonder", BaseBranch: "main", RiskClass: "low"}
+	return PullRequest{Repo: "acme/app", Number: 7, Author: "octo", AuthorAgent: "muse-wonder", BaseBranch: "main", RiskClass: "low",
+		Files: []string{"examples/widget/main.go"}, Apps: []string{"examples/widget"}}
+}
+
+func pmGate(run, status string) PRGateResult {
+	return PRGateResult{Name: run, Run: run, Status: status}
 }
 
 // Acceptance: a merged PR that breaks a gate is reverted with a revert
-// commit and reopened with evidence.
+// commit and reopened with evidence. The gates are the class's gates, run in
+// the sandbox on the merge commit.
 func TestPostMergeCheck_RevertsAndReopensWithEvidence(t *testing.T) {
 	reqs := fakeMergeGitHub(t, false)
+	calls := fakeGates(t, map[string]int{"check-b": 1})
 	var notified string
 	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{
 		Token:    "tok",
-		PreMerge: []GateResult{{Command: "check-a", Status: "ok"}, {Command: "check-b", Status: "ok"}},
-		RunGate: func(dir, command string) GateResult {
-			if command == "check-b" {
-				return GateResult{Command: command, Status: "failed", Output: "boom: widget broken"}
-			}
-			return GateResult{Command: command, Status: "ok"}
-		},
+		PreMerge: []PRGateResult{pmGate("check-a", gatePass), pmGate("check-b", gatePass)},
 		Notify: func(ctx context.Context, pr PullRequest, evidence string) error {
 			notified = pr.AuthorAgent
 			return nil
@@ -112,6 +121,14 @@ func TestPostMergeCheck_RevertsAndReopensWithEvidence(t *testing.T) {
 	}
 	if notified != "muse-wonder" {
 		t.Fatalf("author agent notified = %q, want muse-wonder", notified)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("want both class gates run post-merge, got %d", len(*calls))
+	}
+	for _, c := range *calls {
+		if c.spec.EnvSet["SDLC_PR_HEAD"] != "mergesha" || c.spec.EnvSet["SDLC_PR_APPS"] != "examples/widget" || !strings.Contains(strings.Join(c.argv, " "), "--network=none") {
+			t.Fatalf("post-merge gate must run sandboxed on the merge commit: env=%v argv=%v", c.spec.EnvSet, c.argv)
+		}
 	}
 	create := pmFind(*reqs, http.MethodPost, "/repos/acme/app/git/commits")
 	if create == nil || create.body["tree"] != "tree-parent" {
@@ -129,19 +146,15 @@ func TestPostMergeCheck_RevertsAndReopensWithEvidence(t *testing.T) {
 		t.Fatal("expected PR reopen PATCH")
 	}
 	comment := pmFind(*reqs, http.MethodPost, "/repos/acme/app/issues/7/comments")
-	if comment == nil || !strings.Contains(comment.body["body"].(string), "check-b") || !strings.Contains(comment.body["body"].(string), "boom: widget broken") {
+	if comment == nil || !strings.Contains(comment.body["body"].(string), "check-b") || !strings.Contains(comment.body["body"].(string), "check-b failed") {
 		t.Fatalf("evidence comment = %+v, want failing gate + output", comment)
 	}
 }
 
 func TestPostMergeCheck_ReopenFallbackOpensFollowUp(t *testing.T) {
 	reqs := fakeMergeGitHub(t, true)
-	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{
-		Token: "tok",
-		RunGate: func(dir, command string) GateResult {
-			return GateResult{Command: command, Status: "failed", Output: "boom"}
-		},
-	})
+	fakeGates(t, map[string]int{"check-a": 1, "check-b": 1})
+	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{Token: "tok"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,12 +168,8 @@ func TestPostMergeCheck_ReopenFallbackOpensFollowUp(t *testing.T) {
 
 func TestPostMergeCheck_GreenStaysMerged(t *testing.T) {
 	reqs := fakeMergeGitHub(t, false)
-	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{
-		Token: "tok",
-		RunGate: func(dir, command string) GateResult {
-			return GateResult{Command: command, Status: "ok"}
-		},
-	})
+	fakeGates(t, nil)
+	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{Token: "tok"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,31 +183,27 @@ func TestPostMergeCheck_GreenStaysMerged(t *testing.T) {
 
 func TestPostMergeCheck_PreExistingRedNotAttributed(t *testing.T) {
 	fakeMergeGitHub(t, false)
+	fakeGates(t, map[string]int{"check-a": 1, "check-b": 1})
 	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{
 		Token:    "tok",
-		PreMerge: []GateResult{{Command: "check-a", Status: "failed"}, {Command: "check-b", Status: "ok"}},
-		RunGate: func(dir, command string) GateResult {
-			return GateResult{Command: command, Status: "failed", Output: "same failure as pre-merge"}
-		},
+		PreMerge: []PRGateResult{pmGate("check-a", gateFail), pmGate("check-b", gatePass)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// check-a was already red pre-merge (not attributed); check-b is new.
-	if res.Status != "reverted" || len(res.Regressions) != 1 || res.Regressions[0].Command != "check-b" {
+	// Post-merge runs every gate, so the red check-a does not hide check-b.
+	if res.Status != "reverted" || len(res.Regressions) != 1 || res.Regressions[0].Run != "check-b" {
 		t.Fatalf("result = %+v, want only check-b attributed", res)
 	}
 }
 
 func TestPostMergeCheck_AllRedsPreExistingStaysMerged(t *testing.T) {
 	reqs := fakeMergeGitHub(t, false)
-	pre := []GateResult{{Command: "check-a", Status: "failed"}, {Command: "check-b", Status: "failed"}}
+	fakeGates(t, map[string]int{"check-a": 1, "check-b": 1})
 	res, err := PostMergeCheck(context.Background(), postMergeTestConfig(), postMergeTestPR(), "mergesha", "low", PostMergeOptions{
 		Token:    "tok",
-		PreMerge: pre,
-		RunGate: func(dir, command string) GateResult {
-			return GateResult{Command: command, Status: "failed", Output: "known"}
-		},
+		PreMerge: []PRGateResult{pmGate("check-a", gateFail), pmGate("check-b", gateFail)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,54 +214,34 @@ func TestPostMergeCheck_AllRedsPreExistingStaysMerged(t *testing.T) {
 }
 
 func TestPostMergeCheck_MissingGatesErrorNamesFix(t *testing.T) {
-	cfg := DefaultConfig() // no gates configured
+	fakeGates(t, nil)
+	cfg := DefaultConfig()
+	cfg.PullRequests.Classes = []PRClass{{Name: "low"}} // a class with no gates
 	_, err := PostMergeCheck(context.Background(), cfg, postMergeTestPR(), "mergesha", "low", PostMergeOptions{Token: "tok"})
 	if err == nil || !strings.Contains(err.Error(), "gates") || !strings.Contains(err.Error(), "bashy sdlc doctor") {
 		t.Fatalf("err = %v, want missing-gates error naming the fix command", err)
 	}
 }
 
-// Acceptance: with the kill switch set, a green PR is evaluated but not
-// merged and the report says why.
-func TestEvaluateMerge_KillSwitchHoldsGreenPR(t *testing.T) {
-	cfg := postMergeTestConfig()
-	cfg.Merge.PauseAutoMerge = true
-	green := []GateResult{{Command: "check-a", Status: "ok"}, {Command: "check-b", Status: "ok"}}
-	dec := EvaluateMerge(cfg, postMergeTestPR(), green)
-	if dec.Action != "held" {
-		t.Fatalf("decision = %+v, want held under kill switch", dec)
-	}
-	if !strings.Contains(dec.Reason, PauseAutoMergeSetting) || !strings.Contains(dec.Reason, "bashy sdlc doctor") {
-		t.Fatalf("held reason = %q, want switch name + how to clear it", dec.Reason)
-	}
-	if len(dec.Gates) != 2 {
-		t.Fatalf("decision must record the evaluated gates, got %+v", dec)
-	}
-
-	cfg.Merge.PauseAutoMerge = false
-	if dec := EvaluateMerge(cfg, postMergeTestPR(), green); dec.Action != "merge" {
-		t.Fatalf("decision = %+v, want merge when switch is clear and gates green", dec)
-	}
-	red := []GateResult{{Command: "check-a", Status: "failed", Output: "boom"}}
-	if dec := EvaluateMerge(cfg, postMergeTestPR(), red); dec.Action != "blocked" {
-		t.Fatalf("decision = %+v, want blocked on red gate", dec)
-	}
-}
-
 func TestKillSwitchDefaultsOffAndConfigParses(t *testing.T) {
-	cfg, err := LoadConfig(writeTempConfig(t, "conductor:\n  agent: codex\nintake:\n  provider: local\ndeployment:\n  staging: {name: staging}\n  production: {name: production}\nmerge:\n  pause_auto_merge: true\ngates:\n  low: [\"go vet ./...\"]\n"))
+	cfg, err := LoadConfig(writeTempConfig(t, "conductor:\n  agent: codex\nintake:\n  provider: local\ndeployment:\n  staging: {name: staging}\n  production: {name: production}\nmerge:\n  pause_auto_merge: true\npull_requests:\n  classes:\n    - name: low\n      gates: [{name: vet, run: \"go vet ./...\"}]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.AutoMergePaused() {
-		t.Fatal("merge.pause_auto_merge: true must pause auto-merge")
+	if !cfg.AutoMergePaused() || !strings.Contains(KillSwitchNote(cfg), PauseAutoMergeSetting) {
+		t.Fatal("merge.pause_auto_merge: true must pause auto-merge and name the switch")
 	}
-	cmds, err := cfg.GatesFor("low")
-	if err != nil || len(cmds) != 1 || cmds[0] != "go vet ./..." {
-		t.Fatalf("GatesFor(low) = %v, %v", cmds, err)
+	gates, err := cfg.PullRequests.GatesFor("low")
+	if err != nil || len(gates) != 1 || gates[0].Run != "go vet ./..." {
+		t.Fatalf("GatesFor(low) = %v, %v", gates, err)
 	}
-	if DefaultConfig().AutoMergePaused() {
+	if DefaultConfig().AutoMergePaused() || KillSwitchNote(DefaultConfig()) != "" {
 		t.Fatal("kill switch must default off")
+	}
+	// The retired top-level gates: map fails loudly instead of being ignored.
+	_, err = LoadConfig(writeTempConfig(t, "conductor:\n  agent: codex\nintake:\n  provider: local\ndeployment:\n  staging: {name: staging}\n  production: {name: production}\ngates:\n  low: [\"go vet ./...\"]\n"))
+	if err == nil || !strings.Contains(err.Error(), "pull_requests.classes") || !strings.Contains(err.Error(), "bashy sdlc doctor") {
+		t.Fatalf("top-level gates: must be rejected with the fix, got %v", err)
 	}
 }
 
