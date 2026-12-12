@@ -7,7 +7,7 @@ module github.com/qiangli/yoke/pkg/core
 // core or invalidates its build and test cache.
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/qiangli/bash v0.0.0-20261210225215-4c21dd2585a0
