@@ -238,10 +238,21 @@ func (s store) attachedWait(ctx context.Context, r Request) (Grant, *lockfile.Lo
 		if err := ctx.Err(); err != nil {
 			return Grant{}, nil, err
 		}
+		lapsed := func(err error) bool {
+			return id != "" && errors.Is(err, ErrQueueCanceled) && !time.Now().Before(deadline)
+		}
 		if err := withDirLock(s.dir, func() error { return s.checkTicket(id) }); err != nil {
+			if lapsed(err) {
+				// Our own ticket lapsed at the deadline: the wait ran out.
+				// Answer as a non-waiting attempt would (see acquireWait).
+				return s.acquireAttachedTicket(r, "")
+			}
 			return Grant{}, nil, err
 		}
 		g, l, err := s.acquireAttachedTicket(r, id)
+		if lapsed(err) {
+			g, l, err = s.acquireAttachedTicket(r, "")
+		}
 		var conflict *Conflict
 		var queued *QueueBlocked
 		if err == nil || wait <= 0 || (!errors.As(err, &conflict) && !errors.As(err, &queued)) || !time.Now().Before(deadline) {

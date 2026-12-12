@@ -133,6 +133,15 @@ func (s store) acquireWait(ctx context.Context, sp acquireSpec, wait time.Durati
 			return Grant{}, err
 		}
 		g, err := s.acquire(sp)
+		if sp.ticket != "" && errors.Is(err, ErrQueueCanceled) && !time.Now().Before(deadline) {
+			// Our own ticket lapsed at the deadline between the loop's check
+			// and the locked turn: the wait ran out. Answer as a non-waiting
+			// acquire would, so the caller sees the holder (a Conflict), not a
+			// canceled ticket that it reports as a storage error.
+			final := sp
+			final.ticket = ""
+			g, err = s.acquire(final)
+		}
 		var conflict *Conflict
 		var queued *QueueBlocked
 		if err == nil || wait <= 0 || (!errors.As(err, &conflict) && !errors.As(err, &queued)) || !time.Now().Before(deadline) {

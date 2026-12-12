@@ -283,3 +283,40 @@ func TestQueueRefusalIsGuardConflict(t *testing.T) {
 		t.Fatalf("misleading refusal: %s %v", b, err)
 	}
 }
+
+// A waiter whose own ticket lapses at its deadline before its locked turn
+// (a short --wait under load) has simply run out of time: it must get the
+// holder's Conflict, as a non-waiting acquire would, not ErrQueueCanceled
+// (which callers report as a storage error). Sprint 847: yoke
+// TestIndependentDocClientsBothModes saw `backend_error: claim: wait ticket
+// canceled or expired` from a `--wait 100ms` probe queued beside a hold.
+func TestWaitThatLapsesReportsTheHolder(t *testing.T) {
+	ledger(t)
+	ctx := context.Background()
+	ref := ParseRef("lapse-host")
+	holder, late := queueOwner("holder"), queueOwner("late")
+	g, err := AcquireRef(ctx, Request{Ref: ref, Holder: holder})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ReleaseRef(ctx, ref, holder, g.Epoch) }()
+	_, err = AcquireRef(ctx, Request{Ref: ref, Holder: late, Wait: time.Nanosecond})
+	var conflict *Conflict
+	if !errors.As(err, &conflict) || errors.Is(err, ErrQueueCanceled) {
+		t.Fatalf("lapsed wait = %v; want the holder's Conflict", err)
+	}
+}
+
+// The attached path has the same lapse: a waiter whose ticket ran out before
+// its turn takes a free resource rather than failing with a canceled ticket
+// (TestAttachedClaimDiesWithParentAndDoesNotLeakFD under full-suite load).
+func TestAttachedWaitThatLapsesStillTakesAFreeResource(t *testing.T) {
+	dir := ledger(t)
+	c, l, err := AcquireAttached(dir, "lapse-free", queueOwner("late"), "lapsed wait", time.Nanosecond)
+	if err != nil {
+		t.Fatalf("free resource with a lapsed wait = %v; want a grant", err)
+	}
+	if err := ReleaseAttached(dir, c, l); err != nil {
+		t.Fatal(err)
+	}
+}
