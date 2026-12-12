@@ -34,10 +34,10 @@ import (
 // DefaultVersion is used when no version is requested. Keep in step with the
 // Bash# Go coordinate: fenced ~~~go islands and --source=go refuse a toolchain
 // below 1.27, so the toolchain bashy provisions for itself must satisfy them.
-// Keep in step with the product go.mod toolchain (go1.27.4): the official
+// Keep in step with the product go.mod toolchain (go1.27.5): the official
 // build image pre-seeds exactly this version in its binmgr cache, and asking
 // for any other version misses that cache (story 389edc3a9dc8).
-const DefaultVersion = "1.27.4"
+const DefaultVersion = "1.27.5"
 
 // ProxyURLEnv passes an already-started loopback CAS Go module proxy URL to
 // nested child `bashy go` invocations (such as productgo) so they reuse the

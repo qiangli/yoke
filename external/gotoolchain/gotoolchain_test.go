@@ -53,8 +53,8 @@ func TestPinGOROOTReplacesForeignGOROOT(t *testing.T) {
 // story 389edc3a9dc8: the provisioned default must be the version the
 // official build image pre-seeds, not an older patch.
 func TestDefaultVersionMatchesProductToolchain(t *testing.T) {
-	if DefaultVersion != "1.27.4" {
-		t.Fatalf("DefaultVersion = %q, want 1.27.4 (the product go.mod toolchain / pre-seeded image version)", DefaultVersion)
+	if DefaultVersion != "1.27.5" {
+		t.Fatalf("DefaultVersion = %q, want 1.27.5 (the product go.mod toolchain / pre-seeded image version)", DefaultVersion)
 	}
 }
 
