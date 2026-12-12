@@ -346,7 +346,7 @@ replace github.com/odvcencio/gotreesitter => github.com/qiangli/gotreesitter v0.
 // required side effect that a non-"in" reference creates an absent array
 // element. Keeping the narrow fork here makes the conformance fixes build from
 // this repository rather than an unpublished dependency commit.
-replace github.com/benhoyt/goawk => github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261212041739-f4fb238def5b
+replace github.com/benhoyt/goawk => github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261212070601-82cebc5bab0d
 
 replace github.com/ollama/ollama => ./external/ollama/src
 
@@ -441,9 +441,9 @@ require (
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/pkg/sftp v1.13.13
-	github.com/qiangli/bash v0.0.0-20261210225215-4c21dd2585a0
+	github.com/qiangli/bash v0.0.0-20261212070055-2c5cfdd56ce2
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27
-	github.com/qiangli/coreutils v0.0.0-20261212041739-f4fb238def5b
+	github.com/qiangli/coreutils v0.0.0-20261212070601-82cebc5bab0d
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be
 	github.com/qiangli/yoke/pkg/core v0.0.0-00010101000000-000000000000
 	github.com/qiangli/yoke/pkg/llmgw v0.0.0-00010101000000-000000000000
