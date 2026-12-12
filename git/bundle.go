@@ -286,15 +286,9 @@ func bundleURLFromDir(dir, source string) string {
 	if filepath.IsAbs(source) || strings.Contains(source, ":") {
 		return source
 	}
-	path := filepath.Join(dir, source)
-	b, err := openBundle(path)
-	if err != nil || b != nil {
-		if b != nil {
-			b.Close()
-		}
-		return path
-	}
-	return source
+	// A relative local source (a bundle file or a repository directory) is
+	// relative to the repository the command runs in, as it is for git.
+	return filepath.Join(dir, source)
 }
 
 func cloneDefaultPath(source string) string {
