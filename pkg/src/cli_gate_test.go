@@ -62,6 +62,11 @@ func TestS525A10ProductionGateCLI(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
+	// The CLI's restore gate runs the required checks with the default
+	// runner, which a test binary resolves to `bashy` on PATH. Pin it to the
+	// /bin/sh runner the seals above use, so the test does not depend on an
+	// installed bashy (it failed on hosts without one: todo f0d6e1fd).
+	t.Setenv("BASHY_SHAPE_RUNNER", "/bin/sh")
 	dest, v1, v2, v3, _, narrow, _, broken := s525a10Fixture(t, home)
 	const principal = s525a10Alice
 	const app = s525a10App
