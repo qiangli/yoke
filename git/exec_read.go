@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -657,25 +658,58 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	return &ExecResult{Stdout: b.String()}, nil
 }
 
-// formatCommit handles basic --format placeholders.
-func formatCommit(format string, c *object.Commit) string {
+// formatCommit expands one --format placeholder the way host git renders it
+// (git-log(1) PRETTY FORMATS). ok is false for a placeholder it does not
+// render exactly: the relative/human dates (%ar %cr %ah %ch) depend on the
+// wall clock and git's own rounding rules, so they stay with host git.
+func formatCommit(placeholder string, c *object.Commit) (string, bool) {
 	subject, body := commitSubjectBody(c.Message)
-	r := strings.NewReplacer(
-		"%H", c.Hash.String(),
-		"%h", c.Hash.String()[:7],
-		"%s", subject,
-		"%b", body,
-		"%B", c.Message,
-		"%ci", c.Committer.When.Format("2006-01-02 15:04:05 -0700"),
-		"%cI", c.Committer.When.Format(time.RFC3339),
-		"%an", c.Author.Name,
-		"%ae", c.Author.Email,
-		"%cn", c.Committer.Name,
-		"%ce", c.Committer.Email,
-		"%ad", c.Author.When.Format(gitDefaultDate),
-		"%cd", c.Committer.When.Format(gitDefaultDate),
-	)
-	return r.Replace(format)
+	switch placeholder {
+	case "%H":
+		return c.Hash.String(), true
+	case "%s":
+		return subject, true
+	case "%b":
+		return body, true
+	case "%B":
+		return c.Message, true
+	case "%an":
+		return c.Author.Name, true
+	case "%ae":
+		return c.Author.Email, true
+	case "%cn":
+		return c.Committer.Name, true
+	case "%ce":
+		return c.Committer.Email, true
+	}
+	if len(placeholder) == 3 && (placeholder[1] == 'a' || placeholder[1] == 'c') {
+		when := c.Author.When
+		if placeholder[1] == 'c' {
+			when = c.Committer.When
+		}
+		return formatGitDate(placeholder[2], when)
+	}
+	return "", false
+}
+
+// formatGitDate renders the date of the %a?/%c? placeholder families, in the
+// commit's own recorded offset as git does.
+func formatGitDate(kind byte, when time.Time) (string, bool) {
+	switch kind {
+	case 'd': // --date=default
+		return when.Format(gitDefaultDate), true
+	case 'D': // RFC 2822
+		return when.Format("Mon, 2 Jan 2006 15:04:05 -0700"), true
+	case 'i': // ISO 8601-like
+		return when.Format("2006-01-02 15:04:05 -0700"), true
+	case 'I': // strict ISO 8601; current git writes a zero offset as "Z"
+		return when.Format(time.RFC3339), true
+	case 's': // short YYYY-MM-DD
+		return when.Format("2006-01-02"), true
+	case 't': // UNIX timestamp
+		return strconv.FormatInt(when.Unix(), 10), true
+	}
+	return "", false
 }
 
 // commitSubjectBody splits the first nonblank paragraph from the message body.
@@ -2872,11 +2906,12 @@ func mediumHeader(c *object.Commit) string {
 const gitDefaultDate = "Mon Jan 2 15:04:05 2006 -0700"
 
 // formatPlaceholder matches one --format placeholder.
-var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|ad|cd|ci|cI|[HhsbBn%]|.)`)
+var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|[ac][dDiIstrh]|[HhsbBn%]|.)`)
 
 // formatCommitExact expands a --format string only when every placeholder
-// is one formatCommit renders exactly as host git does (%H %h %s %an %ae
-// %cn %ce %ad %cd %n %%); ok is false otherwise and the caller declines.
+// is one formatCommit renders exactly as host git does (%H %h %s %b %B %an
+// %ae %cn %ce, the %a?/%c? dates d D i I s t, %n %%); ok is false otherwise
+// and the caller declines.
 func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
 	ok := true
 	out := formatPlaceholder.ReplaceAllStringFunc(format, func(m string) string {
@@ -2885,18 +2920,19 @@ func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (stri
 			return "\n"
 		case "%%":
 			return "%"
-		case "%H", "%h", "%s", "%b", "%B", "%an", "%ae", "%cn", "%ce", "%ad", "%cd", "%ci", "%cI":
-			if m == "%h" {
-				if abbr == nil {
-					ok = false
-					return m
-				}
-				return abbr.abbrev(c.Hash, 0)
+		case "%h":
+			if abbr == nil {
+				ok = false
+				return m
 			}
-			return formatCommit(m, c)
+			return abbr.abbrev(c.Hash, 0)
 		}
-		ok = false
-		return m
+		v, known := formatCommit(m, c)
+		if !known {
+			ok = false
+			return m
+		}
+		return v
 	})
 	return out, ok
 }

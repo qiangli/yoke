@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"testing"
@@ -17,7 +18,8 @@ func TestLogCustomFormatParity(t *testing.T) {
 	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "first")
 	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "multi-line\nsubject", "-m", "body\nsecond line")
 	hostGit(t, dir, "tag", "release")
-	for _, placeholder := range []string{"%H", "%h", "%s", "%b", "%B", "%B----", "%an", "%ae", "%ad", "%ar", "%ci", "%cI", "%d", "%n", "%%", ""} {
+	for _, placeholder := range []string{"%H", "%h", "%s", "%b", "%B", "%B----", "%an", "%ae", "%ad", "%ar", "%ci", "%cI", "%d",
+		"%ct", "%at", "%cs", "%as", "%aD", "%cD", "%ai", "%aI", "%cd", "%cn", "%ce", "%ct:%at:%H", "%n", "%%", ""} {
 		for _, option := range []string{"--format=", "--pretty=format:", "--pretty=tformat:", "--format=format:"} {
 			t.Run(option+placeholder, func(t *testing.T) {
 				args := []string{"log", "-3", option + placeholder}
@@ -33,6 +35,47 @@ func TestLogCustomFormatParity(t *testing.T) {
 					t.Fatalf("git %v = %+v, %v, want stdout %q", args, got, err, want)
 				}
 			})
+		}
+	}
+}
+
+// TestLogDatePlaceholdersParity pins the date placeholders against host git
+// (git-log(1) PRETTY FORMATS) at the offsets where a naive formatter
+// diverges: +0000 (strict ISO prints "Z"), a
+// negative half-hour offset, and a +14:00 offset.
+func TestLogDatePlaceholdersParity(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, date := range []string{"2024-06-07T08:09:10+00:00", "2019-11-30T23:59:59-09:30", "2038-01-19T03:14:08+14:00"} {
+		dir := t.TempDir()
+		t.Setenv("GIT_AUTHOR_DATE", date)
+		t.Setenv("GIT_COMMITTER_DATE", date)
+		hostGit(t, dir, "init", "-q", "-b", "main")
+		hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "dated")
+		for _, placeholder := range []string{"%ct", "%at", "%cs", "%as", "%cI", "%aI", "%ci", "%ai", "%cD", "%aD", "%cd", "%ad"} {
+			t.Run(date+placeholder, func(t *testing.T) {
+				args := []string{"log", "--format=" + placeholder}
+				want := hostGit(t, dir, args...)
+				got, err := Exec(context.Background(), dir, args)
+				if err != nil || got.ExitCode != 0 || got.Stdout != want || got.Stderr != "" {
+					t.Fatalf("git %v = %+v, %v, want stdout %q", args, got, err, want)
+				}
+			})
+		}
+	}
+}
+
+// TestLogWallClockDatesDecline: %ar %cr %ah %ch depend on the current time
+// and git's rounding, so the native engine declines them rather than guess.
+func TestLogWallClockDatesDecline(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	hostGit(t, dir, "init", "-q", "-b", "main")
+	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
+	for _, placeholder := range []string{"%ar", "%cr", "%ah", "%ch"} {
+		if _, err := Exec(context.Background(), dir, []string{"log", "--format=" + placeholder}); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("log --format=%s: err = %v, want ErrUnsupported", placeholder, err)
 		}
 	}
 }
