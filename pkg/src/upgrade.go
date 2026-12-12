@@ -295,7 +295,17 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 		}
 		lineage.Path = adopt
 	} else if lineage.Commit == "" && !oss {
-		return nil, fmt.Errorf("src: %s has no lineage; adopt it with `%s` (use the original starter path and release commit)", repo, adoptStarterCommand(repo))
+		r, err := gogit.PlainOpen(dir)
+		if err != nil {
+			return nil, fmt.Errorf("src: open %s: %w; inspect the checkout with `bashy src status %s`", repo, err, quoteStarterArg(repo))
+		}
+		// Git clones already have release history. Directory imports need
+		// an explicit starter path and release before they can be upgraded.
+		if _, err := r.Remote("origin"); err == gogit.ErrRemoteNotFound {
+			return nil, fmt.Errorf("src: %s has no lineage; adopt it with `%s` (use the original starter path and release commit)", repo, adoptStarterCommand(repo))
+		} else if err != nil {
+			return nil, fmt.Errorf("src: read %s origin: %w; check the checkout's Git configuration", repo, err)
+		}
 	}
 	if err := requireClean(dir); err != nil {
 		return nil, err
@@ -332,7 +342,13 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 			shortSHA(newSHA), shortSHA(oldPristine), quoteStarterArg(repo))
 	}
 
-	local, hasLocal, err := hostBranch(dir, repo)
+	local := localBranch
+	var hasLocal bool
+	if lineage.Path != "" {
+		local, hasLocal, err = hostBranch(dir, repo)
+	} else {
+		hasLocal, err = branchExists(dir, local)
+	}
 	if err != nil {
 		return nil, err
 	}
