@@ -404,6 +404,12 @@ func (c *Catalog) Agent(name string) (Agent, bool) {
 	if len(exact) > 0 {
 		return unique(exact)
 	}
+	// GLM is Z.ai's CLI lane. Keep an explicitly named opencode agent or
+	// opencode:model binding available, but route the generic GLM spelling
+	// through zcode before the normal tool:model lookup.
+	if tool, model, ok := strings.Cut(name, ":"); ok && strings.EqualFold(tool, "glm") && model != "" {
+		name = "zcode:" + model
+	}
 	if tool, model, ok := strings.Cut(name, ":"); ok {
 		// The model half is resolved through the catalog, not string-matched,
 		// so `claude:opus` finds the agent bound to the newest Opus the same way the

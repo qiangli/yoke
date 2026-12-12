@@ -1,6 +1,6 @@
 name: opencode
 kind: cli
-display: OpenCode
+display: OpenCode (general and local models)
 cli:
   binary: opencode
   # MANAGED INSTALL (operator decision D12, 2026-10-09): the vendor's own

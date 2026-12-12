@@ -104,6 +104,22 @@ func TestAgentResolvesByBinding(t *testing.T) {
 	}
 }
 
+func TestGenericGLMUsesZCode(t *testing.T) {
+	c := New(WithRoot(t.TempDir()), WithoutCloudOverlay())
+	for query, want := range map[string]string{
+		"glm":               "zcode-glm-5.3",
+		"glm:glm-5.3":       "zcode-glm-5.3",
+		"glm:glm-5.3-flash": "zcode-glm-5.3-flash",
+		"opencode-glm-5.3":  "opencode-glm-5.3",
+		"opencode:glm-5.3":  "opencode-glm-5.3",
+	} {
+		a, ok := c.Agent(query)
+		if !ok || a.Name != want {
+			t.Errorf("Agent(%q) = %+v, %v; want %s", query, a, ok, want)
+		}
+	}
+}
+
 // --- the argv contract -------------------------------------------------
 
 // With no model bound, {model} and its orphaned flag vanish, so a template

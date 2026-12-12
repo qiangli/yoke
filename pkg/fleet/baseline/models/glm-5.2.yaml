@@ -111,4 +111,5 @@ context_length: 1000000
 quality: 0.84
 cost_micro: 900
 ids:
+  zcode: glm-5.2
   ycode: glm-5.2

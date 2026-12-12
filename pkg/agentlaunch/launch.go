@@ -350,6 +350,9 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 		lnch.Effort = a.Effort
 		namedAgent = true
 	} else if t, m, ok := strings.Cut(name, ":"); ok && t != "" && m != "" {
+		if strings.EqualFold(t, "glm") {
+			t = "zcode"
+		}
 		toolName, modelName = t, m
 	} else {
 		toolName = name
