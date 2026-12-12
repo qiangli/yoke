@@ -1744,114 +1744,11 @@ flags:
 		return nil, ErrUnsupported
 	}
 
-	// Handle -b (create and checkout)
-	if args[0] == "-b" {
-		if len(args) < 2 || len(args) > 3 {
-			return nil, checkoutUnsupported("-b accepts a branch and optional start point")
-		}
-		branchName := args[1]
-		startPoint := "HEAD"
-		if len(args) == 3 {
-			startPoint = args[2]
-		}
-		commit, err := resolveCommit(repo, startPoint)
-		if err != nil {
-			return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", startPoint), ExitCode: 128}, nil
-		}
-
-		// A clone made with --no-checkout has an index for HEAD but no
-		// working-tree files. go-git regards those files as local deletions
-		// and rejects its normal merge reset only after creating the branch.
-		// It is safe to populate exactly this state with a hard reset; any
-		// other dirty state remains unsupported before we mutate refs.
-		populate, err := checkoutNeedsPopulate(wt)
-		if err != nil {
-			return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
-		}
-		if !force && !populate {
-			status, err := worktreeStatus(wt)
-			if err != nil {
-				return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
-			}
-			if !status.IsClean() {
-				return nil, checkoutUnsupported("dirty worktree is not safe for a branch-creating checkout")
-			}
-		}
-
-		branchRef := plumbing.NewBranchReferenceName(branchName)
-		oldHead, err := repo.Storer.Reference(plumbing.HEAD)
-		if err != nil {
-			return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
-		}
-		err = wt.Checkout(&gogit.CheckoutOptions{
-			Branch: branchRef,
-			Hash:   commit.Hash,
-			Create: true,
-			Force:  force || populate,
-		})
-		if err != nil {
-			// Checkout creates the branch before changing HEAD/index. Do not
-			// leave a partial native attempt for RunExternal to trip over.
-			_ = repo.Storer.RemoveReference(branchRef)
-			_ = repo.Storer.SetReference(oldHead)
-			restoreIndex()
-			return nil, checkoutUnsupported("worktree checkout failed: %v", err)
-		}
-		return &ExecResult{
-			Stdout: fmt.Sprintf("Switched to a new branch '%s'\n", branchName),
-		}, nil
-	}
-
-	// Handle -B (create the branch, or reset it to HEAD if it exists,
-	// then switch to it). This is what loom's reference-clone setup uses.
-	if args[0] == "-B" {
-		if len(args) != 2 {
-			return nil, checkoutUnsupported("-B accepts exactly one branch name")
-		}
-		branchName := args[1]
-		head, err := repo.Head()
-		if err != nil {
-			return nil, checkoutUnsupported("cannot resolve HEAD: %v", err)
-		}
-		populate, err := checkoutNeedsPopulate(wt)
-		if err != nil {
-			return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
-		}
-		if !force && !populate {
-			status, err := worktreeStatus(wt)
-			if err != nil {
-				return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
-			}
-			if !status.IsClean() {
-				return nil, checkoutUnsupported("dirty worktree is not safe for a branch-resetting checkout")
-			}
-		}
-		branchRef := plumbing.NewBranchReferenceName(branchName)
-		oldBranch, branchErr := repo.Storer.Reference(branchRef)
-		if branchErr != nil && !errors.Is(branchErr, plumbing.ErrReferenceNotFound) {
-			return nil, checkoutUnsupported("cannot read branch %q: %v", branchName, branchErr)
-		}
-		oldHead, err := repo.Storer.Reference(plumbing.HEAD)
-		if err != nil {
-			return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
-		}
-		ref := plumbing.NewHashReference(branchRef, head.Hash())
-		if err := repo.Storer.SetReference(ref); err != nil {
-			return nil, checkoutUnsupported("cannot reset branch %q: %v", branchName, err)
-		}
-		if err := wt.Checkout(&gogit.CheckoutOptions{Branch: branchRef, Force: force || populate}); err != nil {
-			if oldBranch == nil {
-				_ = repo.Storer.RemoveReference(branchRef)
-			} else {
-				_ = repo.Storer.SetReference(oldBranch)
-			}
-			_ = repo.Storer.SetReference(oldHead)
-			restoreIndex()
-			return nil, checkoutUnsupported("worktree checkout failed: %v", err)
-		}
-		return &ExecResult{
-			Stdout: fmt.Sprintf("Reset branch '%s'\n", branchName),
-		}, nil
+	// git checkout -b|-B <new-branch> [<start-point>]: create the branch at
+	// <start-point> (default HEAD) and switch to it. -B resets the branch
+	// to <start-point> when it already exists instead of failing.
+	if args[0] == "-b" || args[0] == "-B" {
+		return checkoutNewBranch(repo, wt, args, force, restoreIndex)
 	}
 
 	// Prefer an existing branch; other revisions detach HEAD at a commit.
@@ -1951,6 +1848,142 @@ func repoIndexPath(repo *gogit.Repository, wt *gogit.Worktree) string {
 
 func checkoutUnsupported(format string, args ...any) error {
 	return fmt.Errorf("%w: checkout: %s", ErrUnsupported, fmt.Sprintf(format, args...))
+}
+
+// checkoutNewBranch implements the documented branch-creating forms of
+// git-checkout(1):
+//
+//	git checkout -b <new-branch> [<start-point>]
+//	git checkout -B <new-branch> [<start-point>]
+//
+// <start-point> defaults to HEAD. -b refuses an existing branch; -B
+// creates it or, if it exists, resets it to <start-point> ("transactional
+// equivalent of git branch -f <branch> [<start-point>]; git checkout
+// <branch>"). args[0] is the -b/-B switch itself. Messages and exit codes
+// follow host git; forms not modelled here (--track, --orphan, pathspecs
+// after --, a dirty worktree) return ErrUnsupported before any write.
+func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force bool, restoreIndex func()) (*ExecResult, error) {
+	reset := args[0] == "-B"
+	if len(args) < 2 {
+		return &ExecResult{Stderr: fmt.Sprintf("error: switch `%s' requires a value\n", strings.TrimPrefix(args[0], "-")), ExitCode: 129}, nil
+	}
+	for _, a := range args[1:] {
+		if strings.HasPrefix(a, "-") {
+			return nil, checkoutUnsupported("%s with %q is not implemented natively", args[0], a)
+		}
+	}
+	branchName := args[1]
+	if len(args) > 3 {
+		// Operands after <start-point> are pathspecs, which git rejects
+		// in combination with a branch switch.
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: Cannot update paths and switch to branch '%s' at the same time.\n", branchName), ExitCode: 128}, nil
+	}
+	startPoint := "HEAD"
+	if len(args) == 3 {
+		startPoint = args[2]
+	}
+	commit, err := resolveCommit(repo, startPoint)
+	if err != nil {
+		if len(args) == 2 {
+			// Implicit HEAD that does not resolve: an unborn branch.
+			return nil, checkoutUnsupported("cannot resolve HEAD: %v", err)
+		}
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a commit and a branch '%s' cannot be created from it\n", startPoint, branchName), ExitCode: 128}, nil
+	}
+
+	branchRef := plumbing.NewBranchReferenceName(branchName)
+	if err := branchRef.Validate(); err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a valid branch name\n", branchName), ExitCode: 128}, nil
+	}
+	oldBranch, err := repo.Storer.Reference(branchRef)
+	switch {
+	case err == nil:
+		if !reset {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: a branch named '%s' already exists\n", branchName), ExitCode: 128}, nil
+		}
+	case errors.Is(err, plumbing.ErrReferenceNotFound):
+		oldBranch = nil
+	default:
+		return nil, checkoutUnsupported("cannot read branch %q: %v", branchName, err)
+	}
+	oldHead, err := repo.Storer.Reference(plumbing.HEAD)
+	if err != nil {
+		return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
+	}
+	current := oldHead.Type() == plumbing.SymbolicReference && oldHead.Target() == branchRef
+	if oldBranch != nil && !current {
+		// -B must not move a branch out from under another worktree.
+		if where, used := branchUsedByOtherWorktree(wt, branchRef); used {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is already used by worktree at '%s'\n", branchName, where), ExitCode: 128}, nil
+		}
+	}
+
+	// A clone made with --no-checkout has an index for HEAD but no
+	// working-tree files; populating exactly that state with a hard reset
+	// is safe. Any other dirty state stays unsupported before refs move.
+	populate, err := checkoutNeedsPopulate(wt)
+	if err != nil {
+		return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
+	}
+	if !force && !populate {
+		status, err := worktreeStatus(wt)
+		if err != nil {
+			return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
+		}
+		if !status.IsClean() {
+			return nil, checkoutUnsupported("dirty worktree is not safe for a branch-creating checkout")
+		}
+	}
+
+	if err := repo.Storer.SetReference(plumbing.NewHashReference(branchRef, commit.Hash)); err != nil {
+		return nil, checkoutUnsupported("cannot set branch %q: %v", branchName, err)
+	}
+	if err := wt.Checkout(&gogit.CheckoutOptions{Branch: branchRef, Force: force || populate}); err != nil {
+		// Do not leave a partial native attempt for RunExternal to trip
+		// over: restore the branch (or drop the new one), HEAD and index.
+		if oldBranch == nil {
+			_ = repo.Storer.RemoveReference(branchRef)
+		} else {
+			_ = repo.Storer.SetReference(oldBranch)
+		}
+		_ = repo.Storer.SetReference(oldHead)
+		restoreIndex()
+		return nil, checkoutUnsupported("worktree checkout failed: %v", err)
+	}
+
+	msg := fmt.Sprintf("Switched to a new branch '%s'\n", branchName)
+	switch {
+	case oldBranch != nil && current:
+		msg = fmt.Sprintf("Reset branch '%s'\n", branchName)
+	case oldBranch != nil:
+		msg = fmt.Sprintf("Switched to and reset branch '%s'\n", branchName)
+	}
+	return &ExecResult{Stderr: msg}, nil
+}
+
+// branchUsedByOtherWorktree reports whether branchRef is checked out by
+// the main worktree or a linked worktree of the repository holding wt,
+// returning that worktree's path. The caller has already established the
+// branch is not checked out in wt itself.
+func branchUsedByOtherWorktree(wt *gogit.Worktree, branchRef plumbing.ReferenceName) (string, bool) {
+	if wt == nil || wt.Filesystem == nil {
+		return "", false
+	}
+	_, mainGit, err := mainGitDir(wt.Filesystem.Root())
+	if err != nil {
+		return "", false
+	}
+	want := branchRef.String()
+	if ref, _, err := mainHEAD(mainGit); err == nil && ref == want {
+		return filepath.Dir(mainGit), true
+	}
+	admins, _ := worktreeAdmins(mainGit)
+	for _, name := range admins {
+		if ref, _, wp, err := worktreeAdminHEAD(mainGit, name); err == nil && ref == want {
+			return wp, true
+		}
+	}
+	return "", false
 }
 
 // checkoutNeedsPopulate reports the one dirty state produced by `git clone

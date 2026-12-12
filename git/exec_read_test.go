@@ -527,8 +527,9 @@ func TestNativeCheckout_CreateBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout -b: %v", err)
 	}
-	if !strings.Contains(result.Stdout, "new-branch") {
-		t.Errorf("expected 'new-branch' in output, got %q", result.Stdout)
+	// Host git reports the switch on stderr.
+	if !strings.Contains(result.Stderr, "new-branch") {
+		t.Errorf("expected 'new-branch' in stderr, got %q", result.Stderr)
 	}
 }
 
