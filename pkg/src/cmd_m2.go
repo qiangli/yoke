@@ -7,8 +7,11 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-git/go-git/v5/plumbing"
 	ygit "github.com/qiangli/yoke/git"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
+	"github.com/qiangli/yoke/pkg/src/starter"
 	"github.com/spf13/cobra"
 )
 
@@ -134,6 +137,18 @@ func newStatusCmd() *cobra.Command {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "repo: %s\nbranch: %s\npristine: %s\nlocal: %s\nstate: %s\n",
 					r, branch, st.Base, st.Local, st.State)
+				base, err := readPristine(dir)
+				if err != nil {
+					return err
+				}
+				if lineage := starter.ReadLineage(base); lineage.Commit != "" {
+					fmt.Fprintf(cmd.OutOrStdout(), "upstream: %s/%s at %s\n", starter.Repo, lineage.Path, lineage.Commit)
+				} else if revision := fleet.SnapshotRevision(base); plumbing.IsHash(revision) {
+					fmt.Fprintf(cmd.OutOrStdout(), "upstream: owner snapshot at %s\n", revision)
+				} else if _, oss := allowedRepos[r]; !oss {
+					fmt.Fprintf(cmd.OutOrStdout(), "no lineage; adopt with `%s` (use the original starter path and release commit)\n", adoptStarterCommand(r))
+				}
+
 			}
 			return nil
 		},
@@ -473,12 +488,16 @@ func newPatchApplyCmd() *cobra.Command {
 }
 
 func newUpgradeCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "upgrade <repo> <commit>",
+	var adopt string
+	c := &cobra.Command{
+		Use:   "upgrade <repo> <commit> [--adopt <starter-path>]",
 		Short: "Move pristine to the release commit and rebase local onto it",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			conflicts, err := Upgrade("", args[0], args[1])
+			if cmd.Flags().Changed("adopt") && !starter.ValidPath(adopt) {
+				return fmt.Errorf("src: invalid starter path %q; use `%s` with the original starter path and release commit", adopt, adoptStarterCommand(args[0]))
+			}
+			conflicts, err := upgrade("", args[0], args[1], adopt)
 			if err != nil {
 				if len(conflicts) > 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(), "conflicts: %s\n", strings.Join(conflicts, ", "))
@@ -490,6 +509,8 @@ func newUpgradeCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().StringVar(&adopt, "adopt", "", "record lineage for an existing example whose pristine tree matches the original release")
+	return c
 }
 
 func newRevertCmd() *cobra.Command {

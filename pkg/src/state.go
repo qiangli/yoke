@@ -45,10 +45,10 @@ func State(home, repo string) (RepoState, error) {
 		return RepoState{}, err
 	}
 	local := base
-	if ok, err := branchExists(dir, localBranch); err != nil {
+	if branch, ok, err := hostBranch(dir, repo); err != nil {
 		return RepoState{}, err
 	} else if ok {
-		if local, err = ygit.ResolveCommit(dir, localBranch); err != nil {
+		if local, err = ygit.ResolveCommit(dir, branch); err != nil {
 			return RepoState{}, err
 		}
 	}
@@ -71,4 +71,15 @@ func State(home, repo string) (RepoState, error) {
 		}
 	}
 	return st, nil
+}
+
+// hostBranch recognizes master in shaped imports created before src managed
+// their upgrades. Once local exists it is the canonical host branch.
+func hostBranch(dir, repo string) (string, bool, error) {
+	ok, err := branchExists(dir, localBranch)
+	if _, oss := allowedRepos[repo]; oss || ok || err != nil {
+		return localBranch, ok, err
+	}
+	ok, err = branchExists(dir, "master")
+	return "master", ok, err
 }

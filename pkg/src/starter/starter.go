@@ -1,0 +1,181 @@
+package starter
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	ygit "github.com/qiangli/yoke/git"
+)
+
+const Repo = "qiangli/bashy"
+
+type Lineage struct {
+	Path   string
+	Commit string
+}
+
+func ValidPath(path string) bool {
+	dir, name, ok := strings.Cut(path, "/")
+	return ok && (dir == "examples" || dir == "optional") &&
+		name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\r\n\x00")
+}
+
+func ReadLineage(base *object.Commit) Lineage {
+	var lineage Lineage
+	var repo string
+	// The snapshot writer puts the lineage in the final paragraph.
+	message := strings.TrimSpace(base.Message)
+	paragraph := message
+	if split := strings.LastIndex(message, "\n\n"); split >= 0 {
+		paragraph = message[split+2:]
+	}
+	for _, line := range strings.Split(paragraph, "\n") {
+		key, value, _ := strings.Cut(line, ": ")
+		switch key {
+		case "Upstream-Repo":
+			repo = value
+		case "Upstream-Path":
+			lineage.Path = value
+		case "Upstream-Commit":
+			lineage.Commit = value
+		}
+	}
+	if repo == Repo && ValidPath(lineage.Path) && plumbing.IsHash(lineage.Commit) {
+		return lineage
+	}
+	return Lineage{}
+}
+
+// Source identifies a shipped example in an installed checkout, seed,
+// a checkout of the canonical bashy repository, or a checkout with the
+// running release object.
+func Source(home, source string) (root, path string) {
+	if resolved, err := filepath.EvalSymlinks(source); err == nil {
+		source = resolved
+	}
+	parent := filepath.Dir(source)
+	path = filepath.Base(parent) + "/" + filepath.Base(source)
+	if !ValidPath(path) {
+		return "", ""
+	}
+	root = filepath.Dir(parent)
+	for _, candidate := range []string{filepath.Join(home, "src", "bashy"), filepath.Join(home, "seed", "bashy")} {
+		if resolved, err := filepath.EvalSymlinks(candidate); err == nil && resolved == root {
+			return root, path
+		}
+	}
+	if r, err := gogit.PlainOpen(root); err == nil {
+		if release := ReleaseCommit(); plumbing.IsHash(release) {
+			if _, err := r.CommitObject(plumbing.NewHash(release)); err == nil {
+				return root, path
+			}
+		}
+		if remote, err := r.Remote("origin"); err == nil {
+			for _, url := range remote.Config().URLs {
+				switch strings.TrimSuffix(url, ".git") {
+				case "https://github.com/qiangli/bashy", "git@github.com:qiangli/bashy", "ssh://git@github.com/qiangli/bashy":
+					return root, path
+				}
+			}
+		}
+	}
+	return "", ""
+}
+
+func FetchRelease(dir, origin string) error {
+	_, err := ygit.Fetch(ygit.FetchOptions{RepoPath: dir, Remote: origin, RefSpecs: []string{"+refs/heads/*:refs/remotes/installation/*"}})
+	return err
+}
+
+func ResolveRelease(dir, origin, revision string) (string, error) {
+	if !plumbing.IsHash(revision) {
+		return "", errors.New("a full bashy release SHA is required")
+	}
+	if sha, err := ygit.ResolveCommit(dir, revision); err == nil {
+		return sha, nil
+	}
+	if strings.TrimSpace(os.Getenv("BASHY_OFFLINE")) == "1" && !filepath.IsAbs(origin) {
+		return "", errors.New("offline mode requires a local bashy seed")
+	}
+	if err := FetchRelease(dir, origin); err != nil {
+		return "", err
+	}
+	return ygit.ResolveCommit(dir, revision)
+}
+
+func storeSnapshot(r *gogit.Repository, commit object.Commit) (plumbing.Hash, error) {
+	encoded := r.Storer.NewEncodedObject()
+	if err := commit.Encode(encoded); err != nil {
+		return plumbing.ZeroHash, err
+	}
+	return r.Storer.SetEncodedObject(encoded)
+}
+
+func Snapshot(r *gogit.Repository, lineage Lineage, parent *object.Commit) (*object.Commit, error) {
+	release, err := r.CommitObject(plumbing.NewHash(lineage.Commit))
+	if err != nil {
+		return nil, err
+	}
+	tree, err := release.Tree()
+	if err != nil {
+		return nil, err
+	}
+	subtree, err := tree.Tree(lineage.Path)
+	if err != nil {
+		return nil, fmt.Errorf("%s is missing at %s: %w", lineage.Path, lineage.Commit, err)
+	}
+	snapshot := &object.Commit{
+		TreeHash: subtree.Hash, Author: release.Author, Committer: release.Committer,
+		Message: fmt.Sprintf("Import shipped example\n\nUpstream-Repo: %s\nUpstream-Path: %s\nUpstream-Commit: %s\n",
+			Repo, lineage.Path, lineage.Commit),
+	}
+	if parent != nil {
+		snapshot.ParentHashes = []plumbing.Hash{parent.Hash}
+	}
+	snapshot.Hash, err = storeSnapshot(r, *snapshot)
+	return snapshot, err
+}
+
+// RecordImport pins pristine to the shipped tree in a fresh import.
+// Differences in the supplied directory are retained as a local commit.
+func RecordImport(dir, origin, path string) error {
+	sha, err := ResolveRelease(dir, origin, ReleaseCommit())
+	if err != nil {
+		return err
+	}
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return err
+	}
+	head, err := r.Head()
+	if err != nil {
+		return err
+	}
+	imported, err := r.CommitObject(head.Hash())
+	if err != nil {
+		return err
+	}
+	base, err := Snapshot(r, Lineage{Path: path, Commit: sha}, nil)
+	if err != nil {
+		return err
+	}
+	local := base.Hash
+	if imported.TreeHash != base.TreeHash {
+		imported.ParentHashes = []plumbing.Hash{base.Hash}
+		imported.Message = "Import local changes to shipped example\n"
+		local, err = storeSnapshot(r, *imported)
+		if err != nil {
+			return err
+		}
+	}
+	if err := r.Storer.SetReference(plumbing.NewHashReference(head.Name(), local)); err != nil {
+		return err
+	}
+	return r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("pristine"), base.Hash))
+}

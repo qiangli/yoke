@@ -52,7 +52,7 @@ func newSrcCmd() *cobra.Command {
   src patch export <id>              print the PR's patch to stdout
   src patch apply <repo> <file> [--title T]
                    apply a patch file on a fresh branch and open a PR
-  src upgrade <repo> <commit>
+  src upgrade <repo> <commit> [--adopt <starter-path>]
 				   move pristine to the release commit and rebase local onto it
   src activate <app> <rev> [--principal P]
 				   gate, record, and switch P's active revision to <rev>

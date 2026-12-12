@@ -9,6 +9,8 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	ygit "github.com/qiangli/yoke/git"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/src/starter"
 )
 
 // replayPrincipalLines replays every per-principal version line onto newSHA,
@@ -270,29 +272,51 @@ func overlap(dir, base, upstream string, patchFiles []string) []string {
 // per-principal state records (active revision, last-known-good) are never
 // rewritten by an upgrade.
 func Upgrade(home, repo, newCommit string) ([]string, error) {
+	return upgrade(home, repo, newCommit, "")
+}
+
+func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 	dir, err := repoDir(home, repo)
 	if err != nil {
 		return nil, err
 	}
+	base, err := readPristine(dir)
+	if err != nil {
+		return nil, err
+	}
+	lineage := starter.ReadLineage(base)
+	_, oss := allowedRepos[repo]
+	if lineage.Commit == "" && plumbing.IsHash(fleet.SnapshotRevision(base)) {
+		return nil, fmt.Errorf("src: %s tracks an owner snapshot; open its upstream controls from `bashy app show %s`", repo, quoteStarterArg(repo))
+	}
+	if adopt != "" {
+		if oss || lineage.Commit != "" || !starter.ValidPath(adopt) {
+			return nil, fmt.Errorf("src: adoption requires a checkout with no lineage and an examples/<name> or optional/<name> path; inspect it with `bashy src status %s`", quoteStarterArg(repo))
+		}
+		lineage.Path = adopt
+	} else if lineage.Commit == "" && !oss {
+		return nil, fmt.Errorf("src: %s has no lineage; adopt it with `%s` (use the original starter path and release commit)", repo, adoptStarterCommand(repo))
+	}
 	if err := requireClean(dir); err != nil {
 		return nil, err
 	}
-	fetchErr := func() error {
-		origin, err := originFor(home, repo)
+	oldPristine := base.Hash.String()
+	var newSHA string
+	if lineage.Path != "" {
+		newSHA, err = prepareStarterUpgrade(home, dir, repo, newCommit, lineage, base)
+	} else {
+		origin, fetchErr := originFor(home, repo)
+		if fetchErr == nil {
+			fetchErr = starter.FetchRelease(dir, origin)
+		}
+		newSHA, err = ygit.ResolveCommit(dir, newCommit)
+		if err != nil && fetchErr != nil {
+			return nil, fmt.Errorf("src: upgrade %s: fetch: %v; unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, fetchErr, shortSHA(newCommit), quoteStarterArg(repo))
+		}
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("src: upgrade %s: unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, shortSHA(newCommit), quoteStarterArg(repo))
 		}
-		_, err = ygit.Fetch(ygit.FetchOptions{RepoPath: dir, Remote: origin, RefSpecs: []string{"+refs/heads/*:refs/remotes/installation/*"}})
-		return err
-	}()
-	newSHA, err := ygit.ResolveCommit(dir, newCommit)
-	if err != nil {
-		if fetchErr != nil {
-			return nil, fmt.Errorf("src: upgrade %s: fetch: %v; unknown commit %s", repo, fetchErr, shortSHA(newCommit))
-		}
-		return nil, fmt.Errorf("src: upgrade %s: unknown commit %s", repo, shortSHA(newCommit))
 	}
-	oldPristine, err := ygit.ResolveCommit(dir, pristineBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -304,17 +328,17 @@ func Upgrade(home, repo, newCommit string) ([]string, error) {
 		return nil, err
 	}
 	if !anc {
-		return nil, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s (would clobber history)",
-			shortSHA(newSHA), shortSHA(oldPristine))
+		return nil, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s (would clobber history); inspect the release pin with `bashy src status %s`",
+			shortSHA(newSHA), shortSHA(oldPristine), quoteStarterArg(repo))
 	}
 
-	hasLocal, err := branchExists(dir, localBranch)
+	local, hasLocal, err := hostBranch(dir, repo)
 	if err != nil {
 		return nil, err
 	}
 	localTip := oldPristine
 	if hasLocal {
-		if localTip, err = ygit.ResolveCommit(dir, localBranch); err != nil {
+		if localTip, err = ygit.ResolveCommit(dir, local); err != nil {
 			return nil, err
 		}
 	}
@@ -322,10 +346,15 @@ func Upgrade(home, repo, newCommit string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	restoreBranch := func() {
-		if cur != "" {
-			_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: cur})
+	restore := cur
+	if restore == "" {
+		restore, err = ygit.ResolveCommit(dir, "HEAD")
+		if err != nil {
+			return nil, err
 		}
+	}
+	restoreBranch := func() {
+		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: restore})
 		_ = relockRepo(dir, repo)
 	}
 
@@ -339,7 +368,7 @@ func Upgrade(home, repo, newCommit string) ([]string, error) {
 			return nil, err
 		}
 		if hasLocal {
-			if err := moveBranchTo(home, dir, repo, localBranch, newSHA); err != nil {
+			if err := moveBranchTo(home, dir, repo, local, newSHA); err != nil {
 				restoreBranch()
 				return nil, err
 			}
@@ -360,13 +389,13 @@ func Upgrade(home, repo, newCommit string) ([]string, error) {
 		return nil, err
 	}
 	abort := func(conflicts []string, format string, args ...any) ([]string, error) {
-		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: localBranch})
+		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: local})
 		_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: localTip})
 		restoreBranch()
-		return conflicts, fmt.Errorf("src: upgrade aborted: "+format, args...)
+		return conflicts, fmt.Errorf("src: upgrade aborted: %s; inspect the edits with `bashy src diff %s --base pristine` and reconcile them before retrying", fmt.Sprintf(format, args...), quoteStarterArg(repo))
 	}
 	// Stage local at the new release, then replay.
-	if err := checkoutUnlocked(home, dir, repo, localBranch); err != nil {
+	if err := checkoutUnlocked(home, dir, repo, local); err != nil {
 		restoreBranch()
 		return nil, err
 	}

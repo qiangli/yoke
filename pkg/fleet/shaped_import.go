@@ -17,6 +17,8 @@ import (
 
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
+	"github.com/qiangli/yoke/pkg/src/home"
+	"github.com/qiangli/yoke/pkg/src/starter"
 )
 
 const (
@@ -83,6 +85,7 @@ func importShapedApp(a *App) (err error) {
 	}
 	defer os.RemoveAll(tmp)
 
+	var starterRoot, starterPath string
 	if ownerErr == nil {
 		if a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
 			return fmt.Errorf("fleet: owner snapshots require a web app without a profile-page binding")
@@ -106,10 +109,15 @@ func importShapedApp(a *App) (err error) {
 			a.Source = dest
 			return nil
 		}
+		starterRoot, starterPath = starter.Source(home.Home(), absSource)
 		if err := copyShapedTree(absSource, tmp); err != nil {
 			return fmt.Errorf("fleet: app %q: import %s: %w", a.Name, source, err)
 		}
-		if _, err := ygit.Init(ygit.InitOptions{Path: tmp}); err != nil {
+		init := ygit.InitOptions{Path: tmp}
+		if starterPath != "" {
+			init.InitialBranch = "local"
+		}
+		if _, err := ygit.Init(init); err != nil {
 			return fmt.Errorf("fleet: app %q: initialize managed checkout: %w", a.Name, err)
 		}
 	} else if !os.IsNotExist(statErr) {
@@ -130,6 +138,12 @@ func importShapedApp(a *App) (err error) {
 	}
 	if err := ensureShapedBase(tmp); err != nil {
 		return fmt.Errorf("fleet: app %q: prepare managed checkout: %w", a.Name, err)
+	}
+	if starterPath != "" {
+		if err := starter.RecordImport(tmp, starterRoot, starterPath); err != nil {
+			return fmt.Errorf("fleet: app %q: record starter lineage: %w. Fix: use the release checkout and retry with `BASHY_SRC_COMMIT=<release-sha> bashy app add %s --type shaped --source %s`",
+				a.Name, err, shellArg(a.Name), shellArg(source))
+		}
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		return fmt.Errorf("fleet: app %q: install managed checkout: %w", a.Name, err)
