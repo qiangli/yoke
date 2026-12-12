@@ -223,14 +223,56 @@ add element ip kube-proxy service-ips { 10.43.0.10 . udp . 53 : goto services }
 	}
 }
 
+// nft(8) -a/--handle: "Show object handles in output." In JSON output
+// (libnftables-json(5)) every table, chain and rule carries "handle":
+// NUMBER — the same values text mode prints as "# handle N". The
+// in-memory backend assigns handles in creation order, so the expected
+// handles below are built by hand from that documented format.
+func TestListWithObjectHandles(t *testing.T) {
+	fake(t)
+	tx := "add table ip t\nadd chain ip t c\nadd rule ip t c accept\n"
+	if _, errb, code := runNft(t, tx, "-f", "-"); code != 0 {
+		t.Fatalf("setup: %d %s", code, errb)
+	}
+	for _, flag := range []string{"-a", "--handle"} {
+		t.Run(flag, func(t *testing.T) {
+			out, errb, code := runNft(t, "", "-j", flag, "list", "table", "ip", "t")
+			if code != 0 {
+				t.Fatalf("list %s: %d %s", flag, code, errb)
+			}
+			var doc struct {
+				Nftables []map[string]json.RawMessage `json:"nftables"`
+			}
+			if err := json.Unmarshal([]byte(out), &doc); err != nil {
+				t.Fatalf("%s: bad JSON: %v", flag, err)
+			}
+			handles := map[string]uint64{}
+			for _, item := range doc.Nftables {
+				for _, kind := range []string{"table", "chain", "rule"} {
+					if raw, ok := item[kind]; ok {
+						var o struct{ Handle uint64 }
+						if err := json.Unmarshal(raw, &o); err != nil {
+							t.Fatal(err)
+						}
+						handles[kind] = o.Handle
+					}
+				}
+			}
+			if handles["table"] != 1 || handles["chain"] != 2 || handles["rule"] != 3 {
+				t.Fatalf("%s: handles = %v, want table 1 chain 2 rule 3: %s", flag, handles, out)
+			}
+		})
+	}
+}
+
 func TestUnsupportedFailsLoudly(t *testing.T) {
 	fake(t)
 	for _, args := range [][]string{
-		{"list", "ruleset"},       // text listing
-		{"-j", "list", "ruleset"}, // outside the subset
-		{"--handle", "-f", "-"},   // unknown flag
-		{"-f", "-", "extra"},      // stray operand
-		{},                        // no command
+		{"list", "ruleset"},             // text listing
+		{"-j", "list", "ruleset"},       // outside the subset
+		{"--handle", "list", "ruleset"}, // text listing stays unsupported
+		{"-f", "-", "extra"},            // stray operand
+		{},                              // no command
 	} {
 		if _, errb, code := runNft(t, "", args...); code == 0 || errb == "" {
 			t.Errorf("%q: want failure with a diagnostic, got %d", args, code)

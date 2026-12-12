@@ -3,6 +3,7 @@
 package nftcmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -49,6 +50,35 @@ func TestNetavarkJSONNetlink(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `"masquerade":null`) || !strings.Contains(string(out), `"chain":"POSTROUTING"`) {
 		t.Fatalf("netlink ruleset missing netavark rule: %s", out)
+	}
+	// The kernel chain carries a handle; the list output must print it,
+	// not "handle":0 (libnftables-json(5) "handle": NUMBER).
+	var doc struct {
+		Nftables []map[string]json.RawMessage `json:"nftables"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, item := range doc.Nftables {
+		if raw := item["chain"]; len(raw) > 0 {
+			var c struct {
+				Name   string
+				Handle uint64
+			}
+			if err := json.Unmarshal(raw, &c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Name == "POSTROUTING" {
+				seen = true
+				if c.Handle == 0 {
+					t.Fatalf("chain handle is 0: %s", out)
+				}
+			}
+		}
+	}
+	if !seen {
+		t.Fatalf("POSTROUTING chain missing: %s", out)
 	}
 }
 
