@@ -189,6 +189,35 @@ Example .bashy/sdlc.yaml:
       name: pages-production
       healthcheck: https://example.com
 
+PR auto-merge safety (no human in the loop)
+
+Gate commands are data in the same config, keyed by PR risk class. The PR
+lane runs them pre-merge and, after a merge, again on merged main:
+
+  gates:
+    low:
+      - go vet ./...
+    standard:
+      - go vet ./...
+      - go build ./...
+
+A post-merge red that the pre-merge run on the same gate did not show is
+attributed to the merge: the merge is reverted with a revert commit on main
+(never a force-push or history rewrite), the PR is reopened (or a follow-up
+is opened referencing it) with the failing evidence, and the author's agent
+is notified on the PR.
+
+Kill switch — pause auto-merge with one setting in .bashy/sdlc.yaml:
+
+  merge:
+    pause_auto_merge: true
+
+While set, PRs are evaluated and the decision is recorded, but nothing is
+merged. Every sdlc run reports the switch. Clear it by setting
+merge.pause_auto_merge: false in .bashy/sdlc.yaml, then run:
+
+  bashy sdlc doctor
+
 Conductor selection
 
 The conductor defaults to the active agent when bashy can detect one. Explicit
@@ -405,14 +434,33 @@ say otherwise.
 // Config describes SDLC's boundary: intake system, agent roles, and deployment
 // targets. Implementation details stay delegated to conductor/review/QA agents.
 type Config struct {
-	Conductor RoleConfig            `json:"conductor" yaml:"conductor"`
-	Reviewer  RoleConfig            `json:"reviewer,omitempty" yaml:"reviewer,omitempty"`
-	QA        RoleConfig            `json:"qa,omitempty" yaml:"qa,omitempty"`
-	Intake    IntakeConfig          `json:"intake" yaml:"intake"`
-	Deploy    DeploymentConfig      `json:"deployment" yaml:"deployment"`
-	Metadata  map[string]string     `json:"metadata,omitempty" yaml:"metadata,omitempty"`
-	Policies  map[string]string     `json:"policies,omitempty" yaml:"policies,omitempty"`
-	Agents    map[string]RoleConfig `json:"agents,omitempty" yaml:"agents,omitempty"`
+	Conductor RoleConfig       `json:"conductor" yaml:"conductor"`
+	Reviewer  RoleConfig       `json:"reviewer,omitempty" yaml:"reviewer,omitempty"`
+	QA        RoleConfig       `json:"qa,omitempty" yaml:"qa,omitempty"`
+	Intake    IntakeConfig     `json:"intake" yaml:"intake"`
+	Deploy    DeploymentConfig `json:"deployment" yaml:"deployment"`
+	// Gates maps a PR risk class (e.g. "low", "standard") to the gate commands
+	// run for that class, pre-merge and again post-merge on merged main. Gate
+	// commands are data: plain command strings run in the checkout, the same
+	// way `bashy sdlc guard --check` commands run.
+	Gates map[string][]string `json:"gates,omitempty" yaml:"gates,omitempty"`
+	// Merge holds the auto-merge controls for the PR lane, including the
+	// pause_auto_merge kill switch (see postmerge.go).
+	Merge    MergeConfig           `json:"merge,omitempty" yaml:"merge,omitempty"`
+	Metadata map[string]string     `json:"metadata,omitempty" yaml:"metadata,omitempty"`
+	Policies map[string]string     `json:"policies,omitempty" yaml:"policies,omitempty"`
+	Agents   map[string]RoleConfig `json:"agents,omitempty" yaml:"agents,omitempty"`
+}
+
+// MergeConfig is the repo sdlc config's auto-merge control block:
+//
+//	merge:
+//	  pause_auto_merge: true
+type MergeConfig struct {
+	// PauseAutoMerge is the kill switch: while true, PRs are evaluated and
+	// the decision is recorded, but nothing is merged. Clear it by setting
+	// merge.pause_auto_merge: false in .bashy/sdlc.yaml.
+	PauseAutoMerge bool `json:"pause_auto_merge,omitempty" yaml:"pause_auto_merge,omitempty"`
 }
 
 type RoleConfig struct {
@@ -569,6 +617,11 @@ type DelegateResult struct {
 	// AutoSelected is true when Issue was picked from the intake provider (github)
 	// rather than passed on the CLI — the signal Delegate uses to claim it.
 	AutoSelected bool `json:"auto_selected,omitempty"`
+	// AutoMergePaused reports the merge.pause_auto_merge kill switch. When
+	// true, AutoMergeNote names the setting and how to clear it; every run
+	// surfaces it so a paused lane is never silent.
+	AutoMergePaused bool   `json:"auto_merge_paused,omitempty"`
+	AutoMergeNote   string `json:"auto_merge_note,omitempty"`
 }
 
 type RunRecord struct {
@@ -876,6 +929,8 @@ func newDoctorCmd() *cobra.Command {
 				out["intake"] = cfg.Intake.Provider
 				out["staging"] = cfg.Deploy.Staging.Name
 				out["production"] = cfg.Deploy.Production.Name
+				out["auto_merge_paused"] = cfg.AutoMergePaused()
+				out["auto_merge_note"] = KillSwitchNote(cfg)
 			}
 			if asJSON || os.Getenv("BASHY_AGENTIC") != "" {
 				b, _ := json.Marshal(out)
@@ -883,6 +938,9 @@ func newDoctorCmd() *cobra.Command {
 			} else if err == nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "ok: conductor=%s intake=%s staging=%s production=%s\n",
 					cfg.Conductor.Agent, cfg.Intake.Provider, displayTarget(cfg.Deploy.Staging), displayTarget(cfg.Deploy.Production))
+				if cfg.AutoMergePaused() {
+					fmt.Fprintf(cmd.OutOrStdout(), "auto-merge: %s\n", KillSwitchNote(cfg))
+				}
 			}
 			return err
 		},
@@ -1501,6 +1559,9 @@ func printDelegateOutput(out io.Writer, res DelegateResult) {
 	if res.LogPath != "" {
 		fmt.Fprintf(out, "sdlc log: %s\n", res.LogPath)
 	}
+	if res.AutoMergePaused {
+		fmt.Fprintf(out, "auto-merge: %s\n", res.AutoMergeNote)
+	}
 }
 
 func bindDelegateFlags(cmd *cobra.Command, opt *DelegateOptions) {
@@ -1914,6 +1975,16 @@ func (cfg Config) Validate() error {
 	if strings.TrimSpace(cfg.Deploy.Production.Name) == "" && strings.TrimSpace(cfg.Deploy.Production.Environment) == "" {
 		return errors.New("sdlc: deployment.production.name or deployment.production.environment is required")
 	}
+	for class, cmds := range cfg.Gates {
+		if strings.TrimSpace(class) == "" {
+			return errors.New("sdlc: gates class name is empty; fix: name each gates class in .bashy/sdlc.yaml (e.g. gates: {low: [\"go vet ./...\"]}), then run: bashy sdlc doctor")
+		}
+		for _, c := range cmds {
+			if strings.TrimSpace(c) == "" {
+				return fmt.Errorf("sdlc: gates.%s has an empty gate command; fix: remove the empty entry or add a command in .bashy/sdlc.yaml, then run: bashy sdlc doctor", class)
+			}
+		}
+	}
 	return nil
 }
 
@@ -1950,11 +2021,13 @@ func Prepare(ctx context.Context, opt DelegateOptions) (DelegateResult, error) {
 			if strings.EqualFold(strings.TrimSpace(cfg.Intake.Provider), "github") {
 				// Empty queue is a clean no-op for a scheduler, not an error.
 				return DelegateResult{
-					SchemaVersion: schemaVersion,
-					Status:        "idle",
-					ConfigPath:    opt.ConfigPath,
-					DefaultConfig: usedDefault,
-					Conductor:     cfg.Conductor.Agent,
+					SchemaVersion:   schemaVersion,
+					Status:          "idle",
+					ConfigPath:      opt.ConfigPath,
+					DefaultConfig:   usedDefault,
+					Conductor:       cfg.Conductor.Agent,
+					AutoMergePaused: cfg.AutoMergePaused(),
+					AutoMergeNote:   KillSwitchNote(cfg),
 				}, nil
 			}
 			return DelegateResult{SchemaVersion: schemaVersion, Status: "error", ConfigPath: opt.ConfigPath}, errors.New("sdlc: --issue-title is required")
@@ -1962,14 +2035,16 @@ func Prepare(ctx context.Context, opt DelegateOptions) (DelegateResult, error) {
 	}
 	brief := BuildConductorBrief(cfg, opt.Issue)
 	return DelegateResult{
-		SchemaVersion: schemaVersion,
-		Status:        "ready",
-		ConfigPath:    opt.ConfigPath,
-		DefaultConfig: usedDefault,
-		Conductor:     cfg.Conductor.Agent,
-		Issue:         opt.Issue,
-		Brief:         brief,
-		AutoSelected:  autoSelected,
+		SchemaVersion:   schemaVersion,
+		Status:          "ready",
+		ConfigPath:      opt.ConfigPath,
+		DefaultConfig:   usedDefault,
+		Conductor:       cfg.Conductor.Agent,
+		Issue:           opt.Issue,
+		Brief:           brief,
+		AutoSelected:    autoSelected,
+		AutoMergePaused: cfg.AutoMergePaused(),
+		AutoMergeNote:   KillSwitchNote(cfg),
 	}, nil
 }
 
