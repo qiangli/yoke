@@ -10,7 +10,7 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/qiangli/bash v0.0.0-20261212070055-2c5cfdd56ce2
+	github.com/qiangli/bash v0.0.0-20261212090226-c5a33980dc88
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	gopkg.in/yaml.v3 v3.0.1
