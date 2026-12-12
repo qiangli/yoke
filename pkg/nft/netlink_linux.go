@@ -104,6 +104,15 @@ func (b *netlinkBackend) GetTable(fam Family, name string) (*TableState, error) 
 		return nil, err
 	}
 	st := &TableState{Family: fam, Name: t.Name}
+	if h, err := dumpTableHandle(fam, name); err != nil {
+		return nil, err
+	} else {
+		st.Handle = h
+	}
+	chainHandles, err := dumpChainHandles(fam, name)
+	if err != nil {
+		return nil, err
+	}
 	chains, err := b.conn.ListChainsOfTableFamily(nlFamilies[fam])
 	if err != nil {
 		return nil, err
@@ -113,7 +122,7 @@ func (b *netlinkBackend) GetTable(fam Family, name string) (*TableState, error) 
 		if c.Table == nil || c.Table.Name != name {
 			continue
 		}
-		cs := ChainSpec{Family: fam, Table: name, Name: c.Name, Type: string(c.Type)}
+		cs := ChainSpec{Family: fam, Table: name, Name: c.Name, Handle: chainHandles[c.Name], Type: string(c.Type)}
 		if c.Hooknum != nil {
 			cs.Hook = hooks[*c.Hooknum]
 		}
@@ -208,14 +217,18 @@ func (b *netlinkBackend) GetCounters(fam Family, table string) ([]CounterSpec, e
 	if err != nil {
 		return nil, err
 	}
+	handles, err := dumpObjHandles(fam, table)
+	if err != nil {
+		return nil, err
+	}
 	var out []CounterSpec
 	for _, o := range objs {
 		switch c := o.(type) {
 		case *nftables.CounterObj:
-			out = append(out, CounterSpec{Family: fam, Table: table, Name: c.Name, Packets: c.Packets, Bytes: c.Bytes})
+			out = append(out, CounterSpec{Family: fam, Table: table, Name: c.Name, Handle: handles[c.Name], Packets: c.Packets, Bytes: c.Bytes})
 		case *nftables.NamedObj:
 			if ce, ok := c.Obj.(*expr.Counter); ok {
-				out = append(out, CounterSpec{Family: fam, Table: table, Name: c.Name, Packets: ce.Packets, Bytes: ce.Bytes})
+				out = append(out, CounterSpec{Family: fam, Table: table, Name: c.Name, Handle: handles[c.Name], Packets: ce.Packets, Bytes: ce.Bytes})
 			}
 		}
 	}
@@ -292,7 +305,7 @@ func decodeSet(fam Family, table string, b []byte) (*SetSpec, error) {
 			s.Timeout = time.Duration(ad.Uint64()) * time.Millisecond
 		case unix.NFTA_SET_USERDATA:
 			s.Comment, _ = userdata.GetString(ad.Bytes(), userdata.NFTNL_UDATA_SET_COMMENT)
-		case 16: // NFTA_SET_HANDLE
+		case nftaSetHandle:
 			s.Handle = ad.Uint64()
 		}
 	}
@@ -311,6 +324,103 @@ func decodeSet(fam Family, table string, b []byte) (*SetSpec, error) {
 		}
 	}
 	return s, nil
+}
+
+// dumpTableHandle reads NFTA_TABLE_HANDLE for the one named table:
+// google/nftables' Table has no handle field, so `nft -j list` printed 0.
+func dumpTableHandle(fam Family, table string) (uint64, error) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer c.Close()
+	attrs := []netlink.Attribute{{Type: unix.NFTA_TABLE_NAME, Data: []byte(table + "\x00")}}
+	data, err := netlink.MarshalAttributes(attrs)
+	if err != nil {
+		return 0, err
+	}
+	hdr := []byte{byte(nlFamilies[fam]), unix.NFNETLINK_V0, 0, 0}
+	msgs, err := c.Execute(netlink.Message{
+		Header: netlink.Header{Type: netlink.HeaderType(unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETTABLE), Flags: netlink.Request},
+		Data:   append(hdr, data...),
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(msgs) != 1 || len(msgs[0].Data) < 4 {
+		return 0, notFound("table %s", table)
+	}
+	_, h, err := decodeTableInfo(msgs[0].Data[4:])
+	return h, err
+}
+
+// dumpChainHandles reads NFTA_CHAIN_HANDLE for every chain of the family
+// in the named table, keyed by chain name.
+func dumpChainHandles(fam Family, table string) (map[string]uint64, error) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	hdr := []byte{byte(nlFamilies[fam]), unix.NFNETLINK_V0, 0, 0}
+	msgs, err := c.Execute(netlink.Message{
+		Header: netlink.Header{Type: netlink.HeaderType(unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETCHAIN), Flags: netlink.Request | netlink.Dump},
+		Data:   hdr,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]uint64{}
+	for _, m := range msgs {
+		if len(m.Data) < 4 {
+			continue
+		}
+		t, name, h, err := decodeChainInfo(m.Data[4:])
+		if err != nil {
+			return nil, err
+		}
+		if t == table {
+			out[name] = h
+		}
+	}
+	return out, nil
+}
+
+// dumpObjHandles reads NFTA_OBJ_HANDLE for every object in the named
+// table, keyed by object name (counters included).
+func dumpObjHandles(fam Family, table string) (map[string]uint64, error) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	attrs := []netlink.Attribute{{Type: unix.NFTA_OBJ_TABLE, Data: []byte(table + "\x00")}}
+	data, err := netlink.MarshalAttributes(attrs)
+	if err != nil {
+		return nil, err
+	}
+	hdr := []byte{byte(nlFamilies[fam]), unix.NFNETLINK_V0, 0, 0}
+	msgs, err := c.Execute(netlink.Message{
+		Header: netlink.Header{Type: netlink.HeaderType(unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETOBJ), Flags: netlink.Request | netlink.Dump},
+		Data:   append(hdr, data...),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]uint64{}
+	for _, m := range msgs {
+		if len(m.Data) < 4 {
+			continue
+		}
+		t, name, h, err := decodeObjInfo(m.Data[4:])
+		if err != nil {
+			return nil, err
+		}
+		if t == table {
+			out[name] = h
+		}
+	}
+	return out, nil
 }
 
 func typesFromMagic(m uint32) ([]DataType, error) {
