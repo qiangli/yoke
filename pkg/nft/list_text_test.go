@@ -7,7 +7,8 @@ import (
 
 // Text-mode `list` output follows nft(8)'s documented format (see
 // Output_text_modifiers in the nftables docs): "table FAM NAME {",
-// 4-space indents, "type filter hook input priority filter; policy accept;",
+// one TAB per indent level and a blank line between consecutive objects
+// inside a table, "type filter hook input priority filter; policy accept;",
 // "type inet_service" / "elements = { ... }", and "-a" adding " # handle N".
 func TestListTextMatchesNftDocs(t *testing.T) {
 	b := NewMemBackend()
@@ -24,23 +25,25 @@ add element inet mytable services { tcp . 22 : jump regular }
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `table inet mytable {
-    set servers {
-        type ipv4_addr
-        elements = { 192.0.2.10 }
-    }
-    map services {
-        type inet_proto . inet_service : verdict
-        elements = { tcp . 22 : jump regular }
-    }
-    chain mychain {
-        type filter hook input priority filter; policy accept;
-        tcp dport 22 accept comment "ssh"
-    }
-    chain regular {
-    }
-}
-`
+	want := "table inet mytable {\n" +
+		"\tset servers {\n" +
+		"\t\ttype ipv4_addr\n" +
+		"\t\telements = { 192.0.2.10 }\n" +
+		"\t}\n" +
+		"\n" +
+		"\tmap services {\n" +
+		"\t\ttype inet_proto . inet_service : verdict\n" +
+		"\t\telements = { tcp . 22 : jump regular }\n" +
+		"\t}\n" +
+		"\n" +
+		"\tchain mychain {\n" +
+		"\t\ttype filter hook input priority filter; policy accept;\n" +
+		"\t\ttcp dport 22 accept comment \"ssh\"\n" +
+		"\t}\n" +
+		"\n" +
+		"\tchain regular {\n" +
+		"\t}\n" +
+		"}\n"
 	if string(out) != want {
 		t.Errorf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -51,10 +54,10 @@ add element inet mytable services { tcp . 22 : jump regular }
 	}
 	for _, s := range []string{
 		"table inet mytable { # handle 1\n",
-		"    set servers { # handle 5\n",
-		"    map services { # handle 6\n",
-		"    chain mychain { # handle 2\n",
-		"        tcp dport 22 accept comment \"ssh\" # handle 4\n",
+		"\tset servers { # handle 5\n",
+		"\tmap services { # handle 6\n",
+		"\tchain mychain { # handle 2\n",
+		"\t\ttcp dport 22 accept comment \"ssh\" # handle 4\n",
 	} {
 		if !strings.Contains(string(withHandles), s) {
 			t.Errorf("missing %q in:\n%s", s, withHandles)
@@ -75,14 +78,14 @@ add map inet mytable services { type inet_proto . inet_service : verdict ; }
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "table inet mytable {\n    chain mychain {\n        type filter hook input priority filter; policy accept;\n        tcp dport 22 accept\n    }\n}\n" {
+	if string(got) != "table inet mytable {\n\tchain mychain {\n\t\ttype filter hook input priority filter; policy accept;\n\t\ttcp dport 22 accept\n\t}\n}\n" {
 		t.Errorf("chain:\n%s", got)
 	}
 	got, err = ListText(b, ListArgs{What: "set", Family: FamilyInet, Table: "mytable", Name: "servers"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != "table inet mytable {\n    set servers {\n        type ipv4_addr\n        elements = { 192.0.2.10 }\n    }\n}\n" {
+	if string(got) != "table inet mytable {\n\tset servers {\n\t\ttype ipv4_addr\n\t\telements = { 192.0.2.10 }\n\t}\n}\n" {
 		t.Errorf("set:\n%s", got)
 	}
 	terse, err := ListText(b, ListArgs{What: "set", Family: FamilyInet, Table: "mytable", Name: "servers", Terse: true})
@@ -155,5 +158,34 @@ func TestListTextRuleShapes(t *testing.T) {
 		if !strings.Contains(text(), s) {
 			t.Errorf("missing %q in:\n%s", s, text())
 		}
+	}
+}
+
+// The byte-exact output of nftables v1.0.9 `nft list table inet
+// qa_probe` (verified with `cat -A`): one TAB per indent level, one
+// blank line between consecutive objects inside the table.
+func TestListTextQaProbeByteExact(t *testing.T) {
+	b := NewMemBackend()
+	mustRun(t, b, `add table inet qa_probe
+add set inet qa_probe s { type ipv4_addr ; }
+add element inet qa_probe s { 192.0.2.10 }
+add chain inet qa_probe c { type filter hook input priority 0 ; }
+`)
+	out, err := ListText(b, ListArgs{What: "table", Family: FamilyInet, Table: "qa_probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "table inet qa_probe {\n" +
+		"\tset s {\n" +
+		"\t\ttype ipv4_addr\n" +
+		"\t\telements = { 192.0.2.10 }\n" +
+		"\t}\n" +
+		"\n" +
+		"\tchain c {\n" +
+		"\t\ttype filter hook input priority filter; policy accept;\n" +
+		"\t}\n" +
+		"}\n"
+	if string(out) != want {
+		t.Errorf("got:\n%q\nwant:\n%q", out, want)
 	}
 }

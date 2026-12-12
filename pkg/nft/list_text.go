@@ -101,7 +101,16 @@ func renderTableText(b Backend, st *TableState, a ListArgs, chainFilter, setFilt
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("table %s %s {%s\n", st.Family, st.Name, handleSuffix(st.Handle, a.Handle)))
 	if st.Comment != "" && chainFilter == nil && setFilter == nil && !countersOnly {
-		sb.WriteString(fmt.Sprintf("    comment %s\n", strconv.Quote(st.Comment)))
+		sb.WriteString(fmt.Sprintf("\tcomment %s\n", strconv.Quote(st.Comment)))
+	}
+	// Real nft indents one TAB per level and separates consecutive
+	// objects inside a table with one blank line.
+	wroteObject := false
+	sep := func() {
+		if wroteObject {
+			sb.WriteString("\n")
+		}
+		wroteObject = true
 	}
 	// Sets/maps first, then counters, then chains (nft's text order).
 	if !countersOnly && chainFilter == nil {
@@ -109,12 +118,14 @@ func renderTableText(b Backend, st *TableState, a ListArgs, chainFilter, setFilt
 			if setFilter != nil && st.Sets[i].Name != *setFilter {
 				continue
 			}
+			sep()
 			s := st.Sets[i]
 			writeSetBlock(&sb, b, &s, a)
 		}
 	}
 	if chainFilter == nil && setFilter == nil {
 		for _, c := range st.Counters {
+			sep()
 			writeCounterBlock(&sb, c, a)
 		}
 	}
@@ -127,6 +138,7 @@ func renderTableText(b Backend, st *TableState, a ListArgs, chainFilter, setFilt
 			if chainFilter != nil && ch.Name != *chainFilter {
 				continue
 			}
+			sep()
 			writeChainBlock(&sb, ch, byChain[ch.Name], a)
 		}
 	}
@@ -199,32 +211,32 @@ func writeSetBlock(sb *strings.Builder, b Backend, s *SetSpec, a ListArgs) {
 	if s.IsMap() {
 		kind = "map"
 	}
-	sb.WriteString(fmt.Sprintf("    %s %s {%s\n", kind, s.Name, handleSuffix(s.Handle, a.Handle)))
-	sb.WriteString(fmt.Sprintf("        type %s\n", typeText(s.Keys, s.Data)))
+	sb.WriteString(fmt.Sprintf("\t%s %s {%s\n", kind, s.Name, handleSuffix(s.Handle, a.Handle)))
+	sb.WriteString(fmt.Sprintf("\t\ttype %s\n", typeText(s.Keys, s.Data)))
 	if f := flagsText(s); f != "" {
-		sb.WriteString(fmt.Sprintf("        flags %s\n", f))
+		sb.WriteString(fmt.Sprintf("\t\tflags %s\n", f))
 	}
 	if s.Timeout > 0 {
-		sb.WriteString(fmt.Sprintf("        timeout %s\n", durationText(s.Timeout)))
+		sb.WriteString(fmt.Sprintf("\t\ttimeout %s\n", durationText(s.Timeout)))
 	}
 	if s.Comment != "" {
-		sb.WriteString(fmt.Sprintf("        comment %s\n", strconv.Quote(s.Comment)))
+		sb.WriteString(fmt.Sprintf("\t\tcomment %s\n", strconv.Quote(s.Comment)))
 	}
 	if !a.Terse {
 		if els, err := b.GetElements(s); err == nil && len(els) > 0 {
-			sb.WriteString(fmt.Sprintf("        elements = { %s }\n", elementsText(s, els)))
+			sb.WriteString(fmt.Sprintf("\t\telements = { %s }\n", elementsText(s, els)))
 		}
 	}
-	sb.WriteString("    }\n")
+	sb.WriteString("\t}\n")
 }
 
 func writeCounterBlock(sb *strings.Builder, c CounterSpec, a ListArgs) {
-	sb.WriteString(fmt.Sprintf("    counter name %s {%s\n", c.Name, handleSuffix(c.Handle, a.Handle)))
-	sb.WriteString(fmt.Sprintf("        packets %d bytes %d\n", c.Packets, c.Bytes))
+	sb.WriteString(fmt.Sprintf("\tcounter name %s {%s\n", c.Name, handleSuffix(c.Handle, a.Handle)))
+	sb.WriteString(fmt.Sprintf("\t\tpackets %d bytes %d\n", c.Packets, c.Bytes))
 	if c.Comment != "" {
-		sb.WriteString(fmt.Sprintf("        comment %s\n", strconv.Quote(c.Comment)))
+		sb.WriteString(fmt.Sprintf("\t\tcomment %s\n", strconv.Quote(c.Comment)))
 	}
-	sb.WriteString("    }\n")
+	sb.WriteString("\t}\n")
 }
 
 // priorityText renders chain priorities the way nft does by default:
@@ -248,13 +260,13 @@ func priorityText(p int32) string {
 }
 
 func writeChainBlock(sb *strings.Builder, ch ChainSpec, rules []RuleSpec, a ListArgs) {
-	sb.WriteString(fmt.Sprintf("    chain %s {%s\n", ch.Name, handleSuffix(ch.Handle, a.Handle)))
+	sb.WriteString(fmt.Sprintf("\tchain %s {%s\n", ch.Name, handleSuffix(ch.Handle, a.Handle)))
 	if ch.Type != "" {
 		policy := ch.Policy
 		if policy == "" {
 			policy = "accept"
 		}
-		line := fmt.Sprintf("        type %s hook %s", ch.Type, ch.Hook)
+		line := fmt.Sprintf("\t\ttype %s hook %s", ch.Type, ch.Hook)
 		if ch.Device != "" {
 			line += fmt.Sprintf(" device %s", strconv.Quote(ch.Device))
 		}
@@ -262,18 +274,18 @@ func writeChainBlock(sb *strings.Builder, ch ChainSpec, rules []RuleSpec, a List
 		sb.WriteString(line + "\n")
 	}
 	if ch.Comment != "" {
-		sb.WriteString(fmt.Sprintf("        comment %s\n", strconv.Quote(ch.Comment)))
+		sb.WriteString(fmt.Sprintf("\t\tcomment %s\n", strconv.Quote(ch.Comment)))
 	}
 	for _, r := range rules {
 		txt := ruleText(r) // never empty; see ruleText
-		line := "        " + txt
+		line := "\t\t" + txt
 		if r.Comment != "" {
 			line += " comment " + strconv.Quote(r.Comment)
 		}
 		line += handleSuffix(r.Handle, a.Handle)
 		sb.WriteString(line + "\n")
 	}
-	sb.WriteString("    }\n")
+	sb.WriteString("\t}\n")
 }
 
 // textVal is a register value while rendering a rule: its left-hand text
