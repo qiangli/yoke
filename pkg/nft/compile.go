@@ -38,6 +38,10 @@ type selector struct {
 	values  map[string]uint32
 }
 
+var ctStates = map[string]uint32{"invalid": 1, "established": 2, "related": 4, "new": 8, "untracked": 64}
+var ctStatuses = map[string]uint32{"expected": 1, "seen-reply": 2, "assured": 4, "confirmed": 8, "snat": 16, "dnat": 32, "dying": 512}
+var fibTypes = map[string]uint32{"unspec": 0, "unicast": 1, "local": 2, "broadcast": 3, "anycast": 4, "multicast": 5, "blackhole": 6, "unreachable": 7, "prohibit": 8}
+
 type compiler struct {
 	fam     Family
 	nfproto Family // established network protocol (ip or ip6); empty in inet until guarded
@@ -256,9 +260,9 @@ func (c *compiler) selector() (*selector, error) {
 		var vals map[string]uint32
 		switch key {
 		case "state":
-			vals = map[string]uint32{"invalid": 1, "established": 2, "related": 4, "new": 8, "untracked": 64}
+			vals = ctStates
 		case "status":
-			vals = map[string]uint32{"expected": 1, "seen-reply": 2, "assured": 4, "confirmed": 8, "snat": 16, "dnat": 32, "dying": 512}
+			vals = ctStatuses
 		case "mark":
 			c.pos += 2
 			return &selector{name: "ct mark", typ: dataTypes["mark"], load: func(r uint32) []Expr { return []Expr{Ct{Key: "mark", DReg: r}} }}, nil
@@ -275,8 +279,7 @@ func (c *compiler) selector() (*selector, error) {
 			return nil, fmt.Errorf("unsupported: fib %s %s", addr, c.at(2))
 		}
 		c.pos += 3
-		vals := map[string]uint32{"unspec": 0, "unicast": 1, "local": 2, "broadcast": 3, "anycast": 4, "multicast": 5, "blackhole": 6, "unreachable": 7, "prohibit": 8}
-		return &selector{name: "fib " + addr.val + " type", typ: DataType{"fib_addrtype", 4}, values: vals, load: func(r uint32) []Expr {
+		return &selector{name: "fib " + addr.val + " type", typ: DataType{"fib_addrtype", 4}, values: fibTypes, load: func(r uint32) []Expr {
 			return []Expr{Fib{SAddr: addr.val == "saddr", DAddr: addr.val == "daddr", DReg: r}}
 		}}, nil
 	case t.is("numgen"):

@@ -199,7 +199,7 @@ func TestNetavarkJSONBridgeSourceShapes(t *testing.T) {
 		t.Fatalf("bridge shapes: %d %s", code, errb)
 	}
 	out, errb, code := runNft(t, "", "-j", "list", "table", "inet", "netavark")
-	if code != 0 || !strings.Contains(out, `"fib":{"result":"type"`) || !strings.Contains(out, `"snat":{"addr":"192.0.2.10"`) {
+	if code != 0 || !strings.Contains(out, `"fib":{"flags":["daddr"],"result":"type"}`) || !strings.Contains(out, `"snat":{"addr":"192.0.2.10"`) {
 		t.Fatalf("ruleset: %d %s %s", code, out, errb)
 	}
 }
@@ -315,5 +315,178 @@ func TestUnsupportedFailsLoudly(t *testing.T) {
 	}
 	if _, errb, code := runNft(t, "add rule ip t c log\n", "-f", "-"); code != 1 || !strings.HasPrefix(errb, "Error: ") {
 		t.Errorf("unsupported statement: %d %q", code, errb)
+	}
+}
+
+// The kernel can contain rules created by nft or by an older helper. Discard
+// the input JSON so the replay has to find rules from their compiled statements.
+type backendWithoutRuleJSON struct{ nft.Backend }
+
+func (b backendWithoutRuleJSON) AddRule(r *nft.RuleSpec) {
+	rule := *r
+	rule.JSONExpr = nil
+	b.Backend.AddRule(&rule)
+}
+
+func (b backendWithoutRuleJSON) InsertRule(r *nft.RuleSpec) {
+	rule := *r
+	rule.JSONExpr = nil
+	b.Backend.InsertRule(&rule)
+}
+
+func TestNetavarkFindsExistingBaseRules(t *testing.T) {
+	fake(t)
+	memory := newBackend
+	newBackend = func() (nft.Backend, error) {
+		b, err := memory()
+		return backendWithoutRuleJSON{b}, err
+	}
+	// Model the driver predicates for the base rules in the bridge capture.
+	// They inspect listed statements in the selected chain, checking a
+	// statement kind, jump target, or match RHS rather than comparing rules.
+	type baseRule struct {
+		chain, statement string
+		field            string
+		value            any
+	}
+	base := []baseRule{
+		{"POSTROUTING", "match", "right", float64(8192)},
+		{"NETAVARK-HOSTPORT-SETMARK", "mangle", "", nil},
+		{"PREROUTING", "jump", "target", "NETAVARK-HOSTPORT-DNAT"},
+		{"OUTPUT", "jump", "target", "NETAVARK-HOSTPORT-DNAT"},
+		{"FORWARD", "drop", "", nil},
+		{"FORWARD", "match", "right", float64(4096)},
+		{"FORWARD", "jump", "target", "NETAVARK-ISOLATION-1"},
+		{"NETAVARK-ISOLATION-1", "match", "right", "podman0"},
+		{"NETAVARK-ISOLATION-2", "match", "right", "podman0"},
+		{"NETAVARK-ISOLATION-3", "jump", "target", "NETAVARK-ISOLATION-2"},
+	}
+	type rule struct {
+		Chain string
+		Expr  []map[string]any
+	}
+	type object struct {
+		Rule  *rule
+		Chain *struct{ Name string }
+	}
+	matches := func(r *rule, spec baseRule) bool {
+		if r == nil || r.Chain != spec.chain {
+			return false
+		}
+		for _, stmt := range r.Expr {
+			body, ok := stmt[spec.statement]
+			if ok && spec.field == "" {
+				return true
+			}
+			if fields, ok := body.(map[string]any); ok && fields[spec.field] == spec.value {
+				return true
+			}
+		}
+		return false
+	}
+	read := func() []object {
+		t.Helper()
+		out, stderr, code := runNft(t, "", "-j", "list", "table", "inet", "netavark")
+		if code != 0 {
+			t.Fatalf("list: %d %s", code, stderr)
+		}
+		var doc struct{ Nftables []object }
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Nftables
+	}
+	count := func(objects []object, spec baseRule) int {
+		n := 0
+		for _, o := range objects {
+			if matches(o.Rule, spec) {
+				n++
+			}
+		}
+		return n
+	}
+
+	var bridgeRuleCount int
+	for pass := 1; pass <= 2; pass++ {
+		for _, name := range []string{"netavark-bridge.json", "netavark-portmap.json"} {
+			input, err := os.ReadFile(filepath.Join("testdata", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pass == 2 {
+				existing := read()
+				chains := map[string]bool{}
+				for _, o := range existing {
+					if o.Chain != nil {
+						chains[o.Chain.Name] = true
+					}
+				}
+				var batch struct {
+					Nftables []json.RawMessage `json:"nftables"`
+				}
+				if err := json.Unmarshal(input, &batch); err != nil {
+					t.Fatal(err)
+				}
+				pending := batch.Nftables[:0]
+				for _, raw := range batch.Nftables {
+					var cmd struct{ Add, Insert object }
+					if err := json.Unmarshal(raw, &cmd); err != nil {
+						t.Fatal(err)
+					}
+					o := cmd.Add
+					if cmd.Insert.Rule != nil {
+						o = cmd.Insert
+					}
+					if o.Chain != nil && chains[o.Chain.Name] {
+						continue
+					}
+					if o.Rule != nil && name == "netavark-bridge.json" {
+						keep := !chains["nv_2f259bab_10_88_0_0_nm16"]
+						for _, spec := range base {
+							if matches(o.Rule, spec) {
+								keep = count(existing, spec) == 0
+								break
+							}
+						}
+						// The remaining bridge rules are installed only when
+						// the driver creates the subnet chain.
+						if !keep {
+							continue
+						}
+					}
+					// The port driver emits per-port rules for each publication.
+					pending = append(pending, raw)
+				}
+				batch.Nftables = pending
+				input, err = json.Marshal(batch)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, stderr, code := runNft(t, string(input), "-j", "-f", "-"); code != 0 {
+				t.Fatalf("pass %d %s: %d %s", pass, name, code, stderr)
+			}
+			if name == "netavark-bridge.json" {
+				b, err := memory()
+				if err != nil {
+					t.Fatal(err)
+				}
+				state, err := b.GetTable(nft.FamilyInet, "netavark")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pass == 1 {
+					bridgeRuleCount = len(state.Rules)
+				} else if got, want := len(state.Rules), bridgeRuleCount+4; got != want {
+					t.Errorf("bridge replay changed the rule count: got %d, want %d including first port publication", got, want)
+				}
+			}
+		}
+	}
+	listed := read()
+	for _, spec := range base {
+		if n := count(listed, spec); n != 1 {
+			t.Errorf("%+v: got %d matching rules after two passes, want 1", spec, n)
+		}
 	}
 }

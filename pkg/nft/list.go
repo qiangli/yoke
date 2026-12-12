@@ -24,7 +24,6 @@ type obj = map[string]any
 
 // ListJSON renders the selected objects in nft's JSON schema v1:
 // {"nftables":[{"metainfo":{…}}, {"table":{…}}, {"chain":{…}}, …]}.
-// Rules carry family/table/chain/handle/comment but no "expr" decompilation.
 func ListJSON(b Backend, a ListArgs) ([]byte, error) {
 	out := []obj{{"metainfo": obj{"version": Version, "release_name": "bashy", "json_schema_version": 1}}}
 	switch a.What {
@@ -143,7 +142,9 @@ func counterObj(c CounterSpec) obj {
 
 func ruleObj(r RuleSpec) obj {
 	o := obj{"family": string(r.Family), "table": r.Table, "chain": r.Chain, "handle": r.Handle}
-	if len(r.JSONExpr) > 0 {
+	if statements := ruleStatements(r); len(statements) > 0 {
+		o["expr"] = statements
+	} else if len(r.JSONExpr) > 0 {
 		o["expr"] = json.RawMessage(r.JSONExpr)
 	} else {
 		o["expr"] = []any{}
@@ -206,7 +207,7 @@ func setObj(b Backend, s *SetSpec, withElems bool) (obj, error) {
 	return obj{kind: o}, nil
 }
 
-func verdictJSON(v *Verdict) any {
+func verdictJSON(v *Verdict) obj {
 	if v.Chain != "" {
 		return obj{v.Kind: obj{"target": v.Chain}}
 	}
@@ -254,7 +255,7 @@ func rangeJSON(t DataType, raw []byte, lo, hi *big.Int) any {
 		return enc(lo)
 	}
 	size := new(big.Int).Add(new(big.Int).Sub(hi, lo), big.NewInt(1))
-	if size.BitLen() > 0 && new(big.Int).And(size, new(big.Int).Sub(size, big.NewInt(1))).Sign() == 0 {
+	if (t.Name == "ipv4_addr" || t.Name == "ipv6_addr") && size.Sign() > 0 && new(big.Int).And(size, new(big.Int).Sub(size, big.NewInt(1))).Sign() == 0 {
 		host := size.BitLen() - 1
 		if new(big.Int).Rsh(lo, uint(host)).Lsh(new(big.Int).Rsh(lo, uint(host)), uint(host)).Cmp(lo) == 0 {
 			return obj{"prefix": obj{"addr": enc(lo), "len": n*8 - host}}

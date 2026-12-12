@@ -476,3 +476,54 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestListJSONSchema(t *testing.T) {
+	b := NewMemBackend()
+	// Adapt the tcp dport example from libnftables-json(5) to list
+	// output, and include the manual's base chain, set and map forms.
+	mustRun(t, b, `add table inet mytable
+add chain inet mytable mychain { type filter hook input priority 0 ; }
+add chain inet mytable regular
+add rule inet mytable mychain tcp dport 22 accept comment "ssh"
+add set inet mytable servers { type ipv4_addr ; }
+add element inet mytable servers { 192.0.2.10 }
+add map inet mytable services { type inet_proto . inet_service : verdict ; }
+add element inet mytable services { tcp . 22 : jump regular }
+`)
+	got := listJSON(t, b, ListArgs{What: "table", Family: FamilyInet, Table: "mytable"})
+	// Object order within a table is independent of the wrapper and fields
+	// in the schema. Check the complete shape of each object.
+	want := map[string]string{
+		"metainfo": `{"version":"` + Version + `","release_name":"bashy","json_schema_version":1}`,
+		"table":    `{"family":"inet","name":"mytable","handle":1}`,
+		"mychain":  `{"family":"inet","table":"mytable","name":"mychain","handle":2,"type":"filter","hook":"input","prio":0,"policy":"accept"}`,
+		"regular":  `{"family":"inet","table":"mytable","name":"regular","handle":3}`,
+		"rule":     `{"family":"inet","table":"mytable","chain":"mychain","handle":4,"comment":"ssh","expr":[{"match":{"op":"==","left":{"payload":{"protocol":"tcp","field":"dport"}},"right":22}},{"accept":null}]}`,
+		"set":      `{"family":"inet","table":"mytable","name":"servers","handle":5,"type":"ipv4_addr","elem":["192.0.2.10"]}`,
+		"map":      `{"family":"inet","table":"mytable","name":"services","handle":6,"type":["inet_proto","inet_service"],"map":"verdict","elem":[[{"concat":["tcp",22]},{"jump":{"target":"regular"}}]]}`,
+	}
+	items := got["nftables"].([]any)
+	if len(items) != len(want) || items[0].(map[string]any)["metainfo"] == nil {
+		t.Fatalf("unexpected listing: %v", got)
+	}
+	for _, item := range items {
+		entry := item.(map[string]any)
+		if len(entry) != 1 {
+			t.Fatalf("invalid list object: %v", entry)
+		}
+		for kind, body := range entry {
+			key := kind
+			if kind == "chain" {
+				key = body.(map[string]any)["name"].(string)
+			}
+			var expected any
+			if err := json.Unmarshal([]byte(want[key]), &expected); err != nil {
+				t.Fatalf("unexpected or duplicate %s object: %v", kind, body)
+			}
+			if !reflect.DeepEqual(body, expected) {
+				t.Errorf("%s = %v, want %v", key, body, expected)
+			}
+			delete(want, key)
+		}
+	}
+}

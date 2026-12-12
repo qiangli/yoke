@@ -117,6 +117,18 @@ func (b *netlinkBackend) GetTable(fam Family, name string) (*TableState, error) 
 	if err != nil {
 		return nil, err
 	}
+	sets, err := dumpSets(fam, name, "")
+	if err != nil {
+		return nil, err
+	}
+	setsByName := make(map[string]*SetSpec, len(sets))
+	for _, s := range sets {
+		setsByName[s.Name] = s
+		if !s.Anonymous {
+			st.Sets = append(st.Sets, *s)
+		}
+	}
+	anonymous := make(map[string][]Element)
 	hooks := map[nftables.ChainHook]string{0: "prerouting", 1: "input", 2: "forward", 3: "output", 4: "postrouting"}
 	for _, c := range chains {
 		if c.Table == nil || c.Table.Name != name {
@@ -139,16 +151,9 @@ func (b *netlinkBackend) GetTable(fam Family, name string) (*TableState, error) 
 		}
 		for _, r := range rules {
 			comment, _ := userdata.GetString(r.UserData, userdata.TypeComment)
-			st.Rules = append(st.Rules, RuleSpec{Family: fam, Table: name, Chain: c.Name, Handle: r.Handle, Comment: comment, JSONExpr: readRuleJSON(r.UserData)})
-		}
-	}
-	sets, err := dumpSets(fam, name, "")
-	if err != nil {
-		return nil, err
-	}
-	for _, s := range sets {
-		if !s.Anonymous {
-			st.Sets = append(st.Sets, *s)
+			rule := RuleSpec{Family: fam, Table: name, Chain: c.Name, Handle: r.Handle, Comment: comment, JSONExpr: readRuleJSON(r.UserData)}
+			b.readNetlinkRule(r, &rule, setsByName, anonymous)
+			st.Rules = append(st.Rules, rule)
 		}
 	}
 	if st.Counters, err = b.GetCounters(fam, name); err != nil {
@@ -615,8 +620,7 @@ func nlExpr(e Expr, anon []*nftables.Set) (expr.Any, error) {
 		}
 		return &expr.Payload{DestRegister: x.DReg, Base: base, Offset: x.Offset, Len: x.Len}, nil
 	case Meta:
-		keys := map[string]expr.MetaKey{"nfproto": expr.MetaKeyNFPROTO, "l4proto": expr.MetaKeyL4PROTO, "mark": expr.MetaKeyMARK, "iifname": expr.MetaKeyIIFNAME, "oifname": expr.MetaKeyOIFNAME}
-		k, ok := keys[x.Key]
+		k, ok := nlMetaKeys[x.Key]
 		if !ok {
 			return nil, fmt.Errorf("internal: unhandled meta key %q", x.Key)
 		}
@@ -625,12 +629,7 @@ func nlExpr(e Expr, anon []*nftables.Set) (expr.Any, error) {
 		}
 		return &expr.Meta{Key: k, Register: x.DReg}, nil
 	case Ct:
-		key := expr.CtKeySTATE
-		if x.Key == "status" {
-			key = expr.CtKeySTATUS
-		} else if x.Key == "mark" {
-			key = expr.CtKeyMARK
-		}
+		key := nlCtKeys[x.Key]
 		if x.Set {
 			return &expr.Ct{Register: x.SReg, SourceRegister: true, Key: key}, nil
 		}
@@ -677,7 +676,7 @@ func nlExpr(e Expr, anon []*nftables.Set) (expr.Any, error) {
 	case Reject:
 		return &expr.Reject{Type: x.Type, Code: x.Code}, nil
 	case Counter:
-		return &expr.Counter{}, nil
+		return &expr.Counter{Packets: x.Packets, Bytes: x.Bytes}, nil
 	case ObjRef:
 		return &expr.Objref{Type: 1, Name: x.Name}, nil // NFT_OBJECT_COUNTER
 	}

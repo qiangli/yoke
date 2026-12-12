@@ -208,7 +208,7 @@ type (
 		Code uint8
 	}
 	// Counter is an anonymous counter.
-	Counter struct{}
+	Counter struct{ Packets, Bytes uint64 }
 	// ObjRef references a named counter.
 	ObjRef struct{ Name string }
 )
@@ -282,5 +282,5 @@ type TableState struct {
 	Chains   []ChainSpec
 	Sets     []SetSpec
 	Counters []CounterSpec
-	Rules    []RuleSpec // Chain, Handle and Comment are populated
+	Rules    []RuleSpec
 }
