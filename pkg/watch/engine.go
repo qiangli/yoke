@@ -11,6 +11,7 @@ import (
 const (
 	ExitOK            = 0
 	ExitTimeout       = 1
+	ExitFailure       = 1
 	ExitUsage         = 2
 	ExitCommandFailed = 8 // classic GNU watch -e
 	ExitInterrupted   = 130
@@ -44,10 +45,12 @@ type Config struct {
 // and not in the rules so that every rule, including one an embedder adds,
 // behaves the same way without implementing anything.
 type Engine struct {
-	cfg    Config
-	fired  map[string]time.Time
-	firing map[string]bool
-	count  int
+	cfg          Config
+	fired        map[string]time.Time
+	firing       map[string]bool
+	count        int
+	intakes      []*intakeSink
+	intakeFailed bool
 }
 
 // New builds an engine.
@@ -61,7 +64,16 @@ func New(cfg Config) *Engine {
 	if cfg.Interval <= 0 {
 		cfg.Interval = DefaultInterval
 	}
-	return &Engine{cfg: cfg, fired: map[string]time.Time{}, firing: map[string]bool{}}
+	e := &Engine{cfg: cfg, fired: map[string]time.Time{}, firing: map[string]bool{}}
+	e.cfg.Sinks = nil
+	for _, s := range cfg.Sinks {
+		if intake, ok := s.(*intakeSink); ok {
+			e.intakes = append(e.intakes, intake)
+		} else {
+			e.cfg.Sinks = append(e.cfg.Sinks, s)
+		}
+	}
+	return e
 }
 
 // alertID is the identity a transition is measured against. The LEVEL is part
@@ -106,6 +118,19 @@ func (e *Engine) Tick(now time.Time) []Alert {
 	return e.deliver(raised)
 }
 
+// Record intake has its own durable identity. Several records may raise the
+// same condition at one locator, even within a single poll.
+func (e *Engine) fileRecord(a Alert) {
+	for _, s := range e.intakes {
+		if err := s.Deliver(a); err != nil {
+			e.intakeFailed = true
+			if e.cfg.OnError != nil {
+				e.cfg.OnError("intake", err)
+			}
+		}
+	}
+}
+
 func (e *Engine) deliver(alerts []Alert) []Alert {
 	var out []Alert
 	for _, a := range alerts {
@@ -132,12 +157,16 @@ func (e *Engine) deliver(alerts []Alert) []Alert {
 		} else {
 			if last, seen := e.fired[id]; seen {
 				if e.cfg.Renotify <= 0 || a.At.Sub(last) < e.cfg.Renotify {
+					if a.Event != nil {
+						e.fileRecord(a)
+					}
 					continue
 				}
 			}
 			e.firing[id] = true
 			e.fired[id] = a.At
 		}
+		e.fileRecord(a)
 		for _, s := range e.cfg.Sinks {
 			if err := s.Deliver(a); err != nil && e.cfg.OnError != nil {
 				e.cfg.OnError("sink", err)
@@ -188,6 +217,8 @@ func (e *Engine) Run(ctx context.Context) int {
 		}
 		now := e.cfg.Now()
 		for _, src := range e.cfg.Sources {
+			poll, isPoll := src.(*PollSource)
+			initialIntake := len(e.intakes) > 0 && isPoll && !poll.started
 			evs, err := src.Poll(ctx, now)
 			if err != nil {
 				// A source that cannot read its store is a fact to report, not a
@@ -198,6 +229,17 @@ func (e *Engine) Run(ctx context.Context) int {
 				}
 				continue
 			}
+			// The first structured snapshot is inventory for intake only. Only
+			// stateless record rules see it; other sinks retain a silent baseline.
+			if initialIntake {
+				e.intakeBaseline(poll, now)
+				if e.intakeFailed {
+					return ExitFailure
+				}
+				if e.done() {
+					return ExitOK
+				}
+			}
 			for _, ev := range evs {
 				if ev.Source == "" {
 					ev.Source = src.Name()
@@ -206,12 +248,18 @@ func (e *Engine) Run(ctx context.Context) int {
 					ev.At = now
 				}
 				e.Observe(ev)
+				if e.intakeFailed {
+					return ExitFailure
+				}
 				if e.done() {
 					return ExitOK
 				}
 			}
 		}
 		e.Tick(e.cfg.Now())
+		if e.intakeFailed {
+			return ExitFailure
+		}
 		if e.done() {
 			return ExitOK
 		}

@@ -268,7 +268,9 @@ type Issue struct {
 	Text      string `yaml:"-" json:"-"`
 	Tier      string `yaml:"-" json:"-"`
 	Signature string `yaml:"-" json:"-"`
-	Ref       string `yaml:"-" json:"-"`
+	// Snapshot is the last observed record digest for snapshot-based intake.
+	Snapshot string `yaml:"intake_snapshot,omitempty" json:"-"`
+	Ref      string `yaml:"-" json:"-"`
 	// Count, when above 1, is how many reports an aggregate source has seen;
 	// the filed item's count is raised to at least this (Sprint 812 D3).
 	Count int `yaml:"-" json:"-"`

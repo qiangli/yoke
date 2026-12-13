@@ -90,10 +90,10 @@ const hookExt = ".bsh"
 //go:embed hooks/*.bsh
 var hookFS embed.FS
 
-// HookSpec declares a hook — in a rule file, or built from flags.
-type HookSpec struct {
+// SinkSpec describes a hook or an issue intake destination.
+type SinkSpec struct {
 	Name string `json:"name,omitempty"`
-	// Type is the sink/source discriminator in a rule file ("hook").
+	// Type is the sink/source discriminator in a rule file ("hook" or "intake").
 	Type string `json:"type,omitempty"`
 	// Script is the asset name in the hook ring, or a path to a .bsh file.
 	Script string `json:"script"`
@@ -113,7 +113,18 @@ type HookSpec struct {
 	Locator string   `json:"locator,omitempty"`
 	Class   string   `json:"class,omitempty"`
 	Quiet   Duration `json:"quiet_window,omitempty"`
+
+	// Intake templates render once against the matched JSON record.
+	Kind      string `json:"kind,omitempty"`
+	Source    string `json:"source,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Text      string `json:"text,omitempty"`
+	App       string `json:"app,omitempty"`
+	Untrusted bool   `json:"untrusted,omitempty"` // external text is always fenced
 }
+
+// HookSpec declares a hook — in a rule file, or built from flags.
+type HookSpec = SinkSpec
 
 // Hook is a resolved hook: the script, the ring it won from, and its policy.
 type Hook struct {

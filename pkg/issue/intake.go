@@ -24,7 +24,8 @@ type Filed struct {
 	Count   int
 	// Reopened is true when the report recurred on a todo closed as done:
 	// the fix did not hold, so the todo is open again and routed as news.
-	Reopened bool
+	Reopened  bool
+	Unchanged bool // the same source snapshot was already filed
 }
 
 // Route is an optional callback installed by triage at startup. It runs after
@@ -35,7 +36,7 @@ var Route func(ctx context.Context, f Filed, is Issue) error
 // returns the saved result along with the routing error.
 func File(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	f, err := file(ctx, store, is)
-	if err == nil && Route != nil {
+	if err == nil && !f.Unchanged && Route != nil {
 		err = Route(ctx, f, is)
 	}
 	return f, err
@@ -58,8 +59,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if signature == "" {
 		signature = strings.ToLower(normalized)
 	}
-	sum := sha256.Sum256([]byte(signature))
-	id := "fb-" + hex.EncodeToString(sum[:6])
+	id := feedbackID(signature)
 
 	if err := ctx.Err(); err != nil {
 		return Filed{}, err
@@ -90,26 +90,21 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if err := ctx.Err(); err != nil {
 		return Filed{}, err
 	}
-	path, err := store.find(id)
+	item, err := readFiled(store, id)
 	if err != nil {
 		return Filed{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return Filed{}, err
-		}
-		item, err := Parse(data)
-		if err != nil {
-			return Filed{}, err
-		}
+	if item != nil {
 		line, rest, _ := strings.Cut(item.Body, "\n")
 		counter, hasPrefix := strings.CutPrefix(line, "seen ")
 		number, _, hasTimestamp := strings.Cut(counter, " times, last at ")
 		count, err := strconv.Atoi(number)
 		if !hasPrefix || !hasTimestamp || err != nil || count < 1 {
 			count, rest = 1, item.Body
+		}
+		if is.Snapshot != "" && is.Snapshot == item.Snapshot {
+			return Filed{ID: id, Unchanged: true, Count: count}, nil
 		}
 		count++
 		if is.Count > count {
@@ -127,6 +122,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 			rest = fmt.Sprintf("recurred after fix at %s\n%s", now, rest)
 		}
 		item.Body = fmt.Sprintf("seen %d times, last at %s\n%s", count, now, rest)
+		item.Snapshot = is.Snapshot
 		if _, err := store.Save(item); err != nil {
 			return Filed{}, err
 		}
@@ -146,13 +142,43 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	body := fmt.Sprintf("seen %d times, last at %s\n\nTier: %q\nRef: %q\n\n%s",
 		seen, now, is.Tier, is.Ref, textfence.FenceUntrusted("REQUEST", is.Text))
 	_, err = AddTodo(store, &Issue{Title: title, Body: body, Priority: priority, Status: "todo"}, func(it *Issue) {
-		it.ID, it.Kind = id, kind
+		it.ID, it.Kind, it.Snapshot = id, kind, is.Snapshot
 		it.Origin, it.Reporter = feedbackOrigin+is.Source, is.Reporter
 	})
 	if err != nil {
 		return Filed{}, err
 	}
 	return Filed{ID: id, Created: true, Count: seen}, nil
+}
+
+func feedbackID(signature string) string {
+	sum := sha256.Sum256([]byte(signature))
+	return "fb-" + hex.EncodeToString(sum[:6])
+}
+
+// SnapshotCurrent checks a proposed snapshot without creating a store or taking
+// a write lock. File repeats the check under its lock when applying it.
+func SnapshotCurrent(store *Store, is Issue) (bool, error) {
+	if is.Snapshot == "" {
+		return false, nil
+	}
+	item, err := readFiled(store, feedbackID(is.Signature))
+	return item != nil && item.Snapshot == is.Snapshot, err
+}
+
+func readFiled(store *Store, id string) (*Issue, error) {
+	path, err := store.find(id)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil || path == "" {
+		return nil, err
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(b)
 }
 
 // raisePriority moves a priority one step up (p3 -> p2 -> p1 -> p0); an

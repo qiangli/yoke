@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -27,6 +28,9 @@ import (
 
 	"github.com/qiangli/coreutils/tool"
 
+	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/scope"
+	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/watch"
 	// hostsrc registers the mb and sprint-thread sources and the mb-reply join.
 	"github.com/qiangli/yoke/pkg/watch/hostsrc"
@@ -40,10 +44,11 @@ var agenticFlags = []string{
 	"reply-within", "source", "backfill", "rules", "preset", "list-presets",
 	"inbox", "from", "until", "timeout", "renotify", "allow-empty",
 	"task", "quiet-window",
-	"probe", "hook", "list-hooks", "hook-source",
+	"apply", "probe", "hook", "list-hooks", "hook-source",
 }
 
 type agenticOptions struct {
+	apply       bool
 	jsonOut     bool
 	keys        []string
 	locator     string
@@ -73,6 +78,7 @@ type agenticOptions struct {
 }
 
 func registerAgenticFlags(fs *pflag.FlagSet, o *agenticOptions) {
+	fs.BoolVar(&o.apply, "apply", false, "file items from intake sinks (default: preview)")
 	fs.BoolVar(&o.jsonOut, "json", false, "emit one "+watch.SchemaVersion+" alert per line on stdout (NDJSON)")
 	fs.StringSliceVar(&o.keys, "key", nil, "record identity for the structured diff (default id/name/key/seq/path)")
 	fs.StringVar(&o.locator, "locator", "", "name the watched resource (sprint:480, run:repo-7, @host, a path)")
@@ -210,6 +216,9 @@ func runAgentic(rc *tool.RunContext, opts watchOptions, o *agenticOptions) int {
 			// Report it, never swallow it: a source that cannot read its store
 			// is exactly the condition a watcher must not hide, and it is also
 			// not a reason to stop watching everything else.
+			if source == "intake" {
+				err = intakeFix(o, err)
+			}
 			fmt.Fprintf(rc.Err, "watch: %s: %v\n", source, err)
 		},
 	})
@@ -268,8 +277,14 @@ func buildPlan(rc *tool.RunContext, opts watchOptions, o *agenticOptions) (watch
 		selections = append(selections, sel)
 	}
 	if haveFile {
-		built, err := file.NarrowSources(selections).Build(buildOptions(rc, opts))
+		built, err := file.NarrowSources(selections).Build(buildOptions(rc, opts, o.apply))
 		if err != nil {
+			for _, s := range file.Sinks {
+				if s.Type == "intake" {
+					err = intakeFix(o, err)
+					break
+				}
+			}
 			fmt.Fprintf(rc.Err, "watch: %s: %v\n", label, err)
 			return plan, 1
 		}
@@ -480,10 +495,35 @@ func parseCriteria(spec string) (watch.Criteria, error) {
 // counted per sink.
 var hookRunner = sync.OnceValue(watch.NewHooks)
 
-// buildOptions is what a rule file is allowed to reach: the host's command
-// runner and the host's hook runner, and nothing else.
-func buildOptions(rc *tool.RunContext, opts watchOptions) watch.BuildOptions {
-	return watch.BuildOptions{Command: commandRunner(rc, opts), Hooks: hookRunner()}
+func intakeFix(o *agenticOptions, err error) error {
+	flag, name := "--rules", o.rules
+	if o.preset != "" {
+		flag, name = "--preset", o.preset
+	}
+	quoted := "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
+	return fmt.Errorf("%w; correct the rule or store error and preview with bashy watch %s %s", err, flag, quoted)
+}
+
+func buildOptions(rc *tool.RunContext, opts watchOptions, apply bool) watch.BuildOptions {
+	return watch.BuildOptions{Command: commandRunner(rc, opts), Hooks: hookRunner(),
+		Context: rc.Ctx, Apply: apply, Preview: rc.Err,
+		IntakeStore: func(app string) (*issue.Store, error) {
+			home := rc.Getenv("BASHY_HOME")
+			if home == "" && rc.Getenv("HOME") != "" {
+				home = filepath.Join(rc.Getenv("HOME"), ".bashy")
+			}
+			if app != "" {
+				return todo.AppStore(home, app), nil
+			}
+			if root, ok := scope.FindGitRootAt(rc.Dir); ok {
+				return todo.RepoStore(root), nil
+			}
+			if dir := rc.Getenv("BASHY_TODO_DIR"); dir != "" {
+				return &issue.Store{Root: dir, Sub: todo.OwnerSubdir(todo.DefaultOwner)}, nil
+			}
+			return todo.UserStoreAt(home, todo.DefaultOwner)
+		},
+	}
 }
 
 func listHooks(rc *tool.RunContext) int {

@@ -1,12 +1,16 @@
 package watch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/issue"
 )
 
 // Duration is a time.Duration spelled the way a human writes one ("14m").
@@ -102,10 +106,7 @@ type RuleFile struct {
 	Timeout       Duration     `json:"timeout,omitempty"`
 	Sources       []SourceSpec `json:"sources,omitempty"`
 	Rules         []RuleSpec   `json:"rules,omitempty"`
-	// Sinks are the rule file's ACTION hooks: user code run on a transition.
-	// There is no other sink type here — console, NDJSON and inbox are the
-	// invocation's business, not a rule file's.
-	Sinks []HookSpec `json:"sinks,omitempty"`
+	Sinks         []SinkSpec   `json:"sinks,omitempty"`
 }
 
 // ParseRuleFile decodes a rule file. An unknown schema version is an error:
@@ -143,7 +144,11 @@ type BuildOptions struct {
 	// Hooks runs the Bash# hook scripts a rule file names. nil means this host
 	// does not run user hooks, and a rule file that names one is refused
 	// loudly rather than watched with the hook quietly missing.
-	Hooks HookRunner
+	Hooks       HookRunner
+	Apply       bool
+	Preview     io.Writer
+	Context     context.Context
+	IntakeStore func(app string) (*issue.Store, error)
 }
 
 // SourceFactory builds a source from its spec.
@@ -223,10 +228,16 @@ func (f RuleFile) Build(opts BuildOptions) (Plan, error) {
 		plan.Rules = append(plan.Rules, rule)
 	}
 	for _, spec := range f.Sinks {
-		if spec.Type != "" && spec.Type != "hook" {
-			return Plan{}, fmt.Errorf("watch: unknown sink type %q (have: hook)", spec.Type)
+		var sink Sink
+		var err error
+		switch spec.Type {
+		case "", "hook":
+			sink, err = NewHookSink(opts.Hooks, spec)
+		case "intake":
+			sink, err = newIntakeSink(opts, spec)
+		default:
+			return Plan{}, fmt.Errorf("watch: unknown sink type %q (have: hook, intake)", spec.Type)
 		}
-		sink, err := NewHookSink(opts.Hooks, spec)
 		if err != nil {
 			return Plan{}, err
 		}

@@ -123,7 +123,12 @@ func Resolve(o Options) (*Scope, error) {
 // directory, or a file for worktrees/submodules). Returns the repo root and
 // true, or "" and false when the cwd is not inside a git repo.
 func FindGitRoot() (string, bool) {
-	dir, err := os.Getwd()
+	return FindGitRootAt(".")
+}
+
+// FindGitRootAt walks from the invocation's working directory.
+func FindGitRootAt(dir string) (string, bool) {
+	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return "", false
 	}
