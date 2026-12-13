@@ -57,7 +57,11 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 		return "", fmt.Errorf("src: no release commit known (development build without VCS stamp; set $%s to fetch)", commitOverrideEnv)
 	}
 	dest, alias, err := resolveCheckoutWithNotices(home, repo, true, notices)
+	stack := repo == dhntBashyCheckout
 	if err == nil {
+		if stack {
+			return fetchExistingStack(dest, commit)
+		}
 		return fetchExisting(dest, alias, commit)
 	}
 	if !errors.Is(err, errCheckoutMissing) {
@@ -66,7 +70,9 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 	if err := requireVacant(dest); err != nil {
 		return "", err
 	}
-	repo = alias
+	if !stack {
+		repo = alias
+	}
 	if Offline() && (strings.HasPrefix(origin, "http://") || strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "git@")) {
 		return "", fmt.Errorf("src: %s is not cached and BASHY_OFFLINE=1 forbids downloading it (install the Sprint 386 seed at %s)",
 			repo, filepath.Join(SeedDir(home), repo))
@@ -82,6 +88,13 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 	defer os.RemoveAll(dest)
 	if _, err := ygit.Clone(ygit.CloneOptions{URL: origin, Path: dest}); err != nil {
 		return "", fmt.Errorf("src: clone %s: %w", repo, err)
+	}
+	if stack {
+		// The release commit belongs to the bashy submodule; the stack is
+		// pinned at the commit that carries it.
+		if commit, err = stackPin(dest, commit); err != nil {
+			return "", err
+		}
 	}
 	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dest, Branch: commit}); err != nil {
 		return "", fmt.Errorf("src: refusing %s: commit %s not found in %s (%v)", repo, shortSHA(commit), origin, err)
@@ -101,9 +114,19 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 	}
 	if err := os.Rename(dest, target); err != nil {
 		if present, _ := checkoutExists(target); present {
+			if stack {
+				return fetchExistingStack(target, commit)
+			}
 			return fetchExisting(target, repo, commit)
 		}
 		return "", fmt.Errorf("src: install checkout at %s: %w", target, err)
+	}
+	if stack {
+		// Hydrate in place: submodule checkouts record where they live, and
+		// a failure here is finished by fetching again.
+		if err := hydrateStack(target, false); err != nil {
+			return "", err
+		}
 	}
 	return fmt.Sprintf("fetched %s at %s from %s", repo, shortSHA(commit), origin), nil
 }

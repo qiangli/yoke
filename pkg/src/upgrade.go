@@ -276,16 +276,34 @@ func Upgrade(home, repo, newCommit string) ([]string, error) {
 }
 
 func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
-	dir, err := repoDir(home, repo)
+	if repo != dhntBashyCheckout {
+		dir, err := repoDir(home, repo)
+		if err != nil {
+			return nil, err
+		}
+		return upgradeCheckout(home, dir, repo, newCommit, adopt)
+	}
+	// The stack is addressed by its checkout path and moves its submodules
+	// with it.
+	dir, err := ResolveCheckout(home, repo)
 	if err != nil {
 		return nil, err
 	}
+	conflicts, err := upgradeCheckout(home, dir, repo, newCommit, adopt)
+	if err != nil {
+		return conflicts, err
+	}
+	return nil, hydrateStack(dir, false)
+}
+
+func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error) {
 	base, err := readPristine(dir)
 	if err != nil {
 		return nil, err
 	}
 	lineage := starter.ReadLineage(base)
 	_, oss := allowedRepos[repo]
+	oss = oss || repo == dhntBashyCheckout
 	// A user-declared repo (src fetch NAME --from) has its own upstream
 	// history, like an OSS sibling: it needs no starter lineage.
 	if !oss {
@@ -327,6 +345,12 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 			fetchErr = starter.FetchRelease(dir, origin)
 		}
 		newSHA, err = ygit.ResolveCommit(dir, newCommit)
+		if err != nil && repo == dhntBashyCheckout {
+			// A bashy release commit names the stack commit that pins it.
+			if newSHA, err = stackPin(dir, newCommit); err != nil && fetchErr == nil {
+				return nil, err
+			}
+		}
 		if err != nil && fetchErr != nil {
 			return nil, fmt.Errorf("src: upgrade %s: fetch: %v; unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, fetchErr, shortSHA(newCommit), quoteStarterArg(repo))
 		}
