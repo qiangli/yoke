@@ -1868,9 +1868,10 @@ func newListCmd() *cobra.Command {
 	return cmd
 }
 
-// meetLiveMembers reads the host room's live members; a var so tests can
+// meetLiveMembers reads the host room's live members without pruning or creating
+// anything (a read must not change the room); a var so tests can
 // substitute a fixed live set without a real host room.
-var meetLiveMembers = room.Members
+var meetLiveMembers = room.PeekMembers
 
 // presentInRoom returns the roster names (State.attendees, the room card's
 // roster) that are live in the host room right now, in roster order. A live
