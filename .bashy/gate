@@ -1,0 +1,5 @@
+# The per-change gate for yoke: fast, and runnable in an isolated PR clone,
+# which does not hydrate the ollama and podman submodules (so no ./...).
+# The full suite (dag test) runs on the gate host when a milestone lands.
+# One command per line; stops at the first failure.
+GOWORK=off go vet ./pkg/src/... ./pkg/shape/... ./pkg/agentlaunch/... ./pkg/sdlc/... ./pkg/gate/... && echo "gate: vet passed for pkg/src pkg/shape pkg/agentlaunch pkg/sdlc pkg/gate"

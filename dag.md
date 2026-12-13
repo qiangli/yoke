@@ -71,7 +71,7 @@ go build -trimpath -o bin/yoke ./cmd/yoke
 ### test
 Test coreutils' own packages — the cross-platform CI scope (excludes the
 vendored external/ forks).
-Effects: exec,net,write
+Effects: exec,net,read,write
 
 ```bash
 set -e
