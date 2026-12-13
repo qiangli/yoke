@@ -25,12 +25,13 @@ import (
 var directStates sync.Map // map[weak.Pointer[mcpsdk.Server]]*directState
 
 type directState struct {
-	mu       sync.Mutex
-	policy   *Policy
-	names    []string
-	static   map[string]bool
-	views    map[string]string // resource URI to HTML
-	reserved map[string]bool
+	mu        sync.Mutex
+	policy    *Policy
+	names     []string
+	static    map[string]bool
+	views     map[string]string // resource URI to HTML
+	reserved  map[string]bool
+	defaultUI *CommandUI
 }
 
 func directStateFor(srv *mcpsdk.Server, policy *Policy) *directState {
@@ -73,6 +74,50 @@ type CommandUI struct {
 }
 
 const commandUIMIME = "text/html;profile=mcp-app"
+
+var commandHooks struct {
+	sync.RWMutex
+	view *CommandUI
+	meta func(string, []string, string) map[string]any
+}
+
+// SetDefaultCommandUI sets the shared view for registered commands without a UI.
+// The value is copied and its URI is always ui://bashy/view. Changes, including
+// nil to remove the resource, take effect at registration or NotifyToolsChanged.
+func SetDefaultCommandUI(view *CommandUI) {
+	if view != nil {
+		copy := *view
+		copy.URI = "ui://bashy/view"
+		view = &copy
+	}
+	commandHooks.Lock()
+	commandHooks.view = view
+	commandHooks.Unlock()
+}
+
+// SetCommandResultMeta sets an optional metadata hook for successful calls to
+// commands carrying the default view. It may run concurrently; nil disables it.
+// Panics are ignored, and text and structured output are never changed.
+func SetCommandResultMeta(hook func(name string, argv []string, stdout string) map[string]any) {
+	commandHooks.Lock()
+	commandHooks.meta = hook
+	commandHooks.Unlock()
+}
+
+func commandResultMeta(name string, argv []string, stdout string) (meta map[string]any) {
+	defer func() {
+		if recover() != nil {
+			meta = nil
+		}
+	}()
+	commandHooks.RLock()
+	hook := commandHooks.meta
+	commandHooks.RUnlock()
+	if hook != nil {
+		return hook(name, slices.Clone(argv), stdout)
+	}
+	return nil
+}
 
 var directToolName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
@@ -191,6 +236,9 @@ func NotifyToolsChanged(srv *mcpsdk.Server, opts Options) error {
 }
 
 func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) error {
+	commandHooks.RLock()
+	defaultUI := commandHooks.view
+	commandHooks.RUnlock()
 	var commands []RegisteredCommand
 	if opts.Registered != nil {
 		commands = append(commands, opts.Registered()...)
@@ -204,6 +252,7 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 	var retained []string
 	seen := map[string]bool{}
 	views := map[string]string{}
+	usesDefault := false
 	for _, command := range commands {
 		if !directToolName.MatchString(command.Name) {
 			continue
@@ -225,9 +274,11 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 			view.URI = uri
 			command.UI = &view
 			views[uri] = view.HTML
+		} else if defaultUI != nil {
+			usesDefault = true
 		}
 		if command.Static && state.static[command.Name] && hadUI == (command.UI != nil) &&
-			(!hadUI || oldHTML == command.UI.HTML) {
+			(!hadUI || oldHTML == command.UI.HTML) && (command.UI != nil || state.defaultUI == defaultUI) {
 			retained = append(retained, command.Name)
 			continue
 		}
@@ -251,12 +302,16 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 		if err != nil {
 			return err
 		}
-		if command.UI != nil {
+		view := command.UI
+		if view == nil {
+			view = defaultUI
+		}
+		if view != nil {
 			if description.Meta == nil {
 				description.Meta = mcpsdk.Meta{}
 			}
 			description.Meta["ui"] = map[string]any{
-				"resourceUri": command.UI.URI,
+				"resourceUri": view.URI,
 				"visibility":  []string{"model", "app"},
 			}
 		}
@@ -274,6 +329,12 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 			return fmt.Errorf("schema %s: %w", command.Name, err)
 		}
 		ready = append(ready, prepared{command, description})
+	}
+	if usesDefault {
+		if _, exists := views[defaultUI.URI]; exists {
+			return fmt.Errorf("default command UI conflicts with command view; rename that command or call SetDefaultCommandUI(nil) and refresh the tools")
+		}
+		views[defaultUI.URI] = defaultUI.HTML
 	}
 	// Validate the full snapshot before removing any previously registered tools.
 	var removed []string
@@ -295,6 +356,18 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 	}
 	for _, item := range ready {
 		command := item.command
+		result := func(argv []string, stdout string, exit int) *mcpsdk.CallToolResult {
+			res := &mcpsdk.CallToolResult{IsError: exit != 0}
+			if exit == 0 && command.UI == nil && defaultUI != nil {
+				for key, value := range commandResultMeta(command.Name, argv, stdout) {
+					if res.Meta == nil {
+						res.Meta = mcpsdk.Meta{}
+					}
+					res.Meta[key] = value
+				}
+			}
+			return res
+		}
 		state.policy.synthetic.Store(command.Name, command.Effects)
 		run := func(ctx context.Context, req *mcpsdk.CallToolRequest, _ map[string]any) (*mcpsdk.CallToolResult, RunToolOutput, error) {
 			// Recheck the captured effects: a refresh can replace the lookup while
@@ -371,7 +444,7 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 			defer cancel()
 			if timeout <= 0 {
 				stdout, stderr, exit := command.Run(ctx, argv, stdin, dir)
-				return &mcpsdk.CallToolResult{IsError: exit != 0}, RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
+				return result(argv, stdout, exit), RunToolOutput{Stdout: stdout, Stderr: stderr, ExitCode: exit}, nil
 			}
 			type runResult struct {
 				stdout, stderr string
@@ -387,7 +460,7 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 				if timedOut(runCtx) {
 					return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr + timeoutNote(command.Name, timeout), ExitCode: TimeoutExitCode}, nil
 				}
-				return &mcpsdk.CallToolResult{IsError: r.exit != 0}, RunToolOutput{Stdout: r.stdout, Stderr: r.stderr, ExitCode: r.exit}, nil
+				return result(argv, r.stdout, r.exit), RunToolOutput{Stdout: r.stdout, Stderr: r.stderr, ExitCode: r.exit}, nil
 			case <-runCtx.Done():
 				if !timedOut(runCtx) {
 					return &mcpsdk.CallToolResult{IsError: true}, RunToolOutput{ExitCode: 1}, nil
@@ -426,12 +499,18 @@ func refreshRegistered(srv *mcpsdk.Server, state *directState, opts Options) err
 		state.names = append(state.names, command.Name)
 		state.static[command.Name] = command.Static
 	}
+	if usesDefault {
+		if oldHTML, exists := state.views[defaultUI.URI]; !exists || oldHTML != defaultUI.HTML {
+			registerCommandUI(srv, "view", *defaultUI)
+		}
+	}
 	for uri := range state.views {
 		if _, exists := views[uri]; !exists {
 			srv.RemoveResources(uri)
 		}
 	}
 	state.views = views
+	state.defaultUI = defaultUI
 	return nil
 }
 
