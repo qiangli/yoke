@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
@@ -297,6 +298,7 @@ func weaveStoryConductorName(s *weaveStory, asFlag string) string {
 func newWeaveBoardCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var epic string
+	var all bool
 	cmd := &cobra.Command{
 		Use:   "board",
 		Short: "Show the sprint kanban (the conductor's epic/sprint board)",
@@ -306,15 +308,16 @@ is the ephemeral tasks). Each sprint shows its column, conductor lease
 holder (and whether the lease is STALE — the previous conductor died
 without handing off), and a one-line continuity pointer.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runWeaveBoard(cmd, epic, &flags)
+			return runWeaveBoard(cmd, epic, &flags, all)
 		},
 	}
 	cmd.Flags().StringVar(&epic, "epic", "", "filter to one epic")
+	cmd.Flags().BoolVar(&all, "all", false, "in --json, also list the stories of done sprints")
 	flags.attach(cmd)
 	return cmd
 }
 
-func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags) error {
+func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all bool) error {
 	mode := flags.mode()
 	dir, err := weaveStoryDir(cmd, mode, "sprint board")
 	if err != nil {
@@ -336,7 +339,15 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags) err
 	// one creates its card.
 	fromRepo := repoSprintsNotOnBoard(q)
 	if mode == weavecli.OutputJSON {
-		payload := map[string]any{"stories": stories}
+		todos, terr := loadBoardTodos(stories, all)
+		if terr != nil {
+			return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint board", weavecli.ExitGenericFail, terr))
+		}
+		rows := make([]boardStoryJSON, 0, len(stories))
+		for i, s := range stories {
+			rows = append(rows, boardStoryJSON{weaveStory: s, Todos: todos[i]})
+		}
+		payload := map[string]any{"stories": rows}
 		if len(fromRepo) > 0 {
 			rows := make([]map[string]any, 0, len(fromRepo))
 			for _, c := range fromRepo {
@@ -428,6 +439,117 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags) err
 	return nil
 }
 
+// boardStoryJSON is one sprint on `sprint board --json`: the card as stored,
+// plus its stories. It is a read projection only and is never saved back to
+// the board store. pkg/board's dashboard carries the same stories as a flat
+// todo list with per-sprint counts, but not this per-sprint join with a body
+// brief, so the join is built here from the todo store directly.
+type boardStoryJSON struct {
+	*weaveStory
+	Todos []boardTodoJSON `json:"todos"`
+}
+
+// boardTodoJSON is one sprint story (a todo) as the board view needs it.
+type boardTodoJSON struct {
+	ID       string `json:"id"`
+	Seq      int    `json:"seq"`
+	Title    string `json:"title"`
+	State    string `json:"state"`
+	Priority string `json:"priority,omitempty"`
+	Brief    string `json:"brief,omitempty"`
+}
+
+// todoBrief is the first sentence of a todo body, or its first 160
+// characters, flattened to one line.
+func todoBrief(body string) string {
+	flat := strings.Join(strings.Fields(body), " ")
+	if flat == "" {
+		return ""
+	}
+	if i := strings.IndexAny(flat, ".!?"); i >= 0 && i+1 <= 160 {
+		return flat[:i+1]
+	}
+	r := []rune(flat)
+	if len(r) > 160 {
+		return strings.TrimSpace(string(r[:160]))
+	}
+	return flat
+}
+
+// loadBoardTodos joins every sprint's stories in one pass: each distinct
+// story root's todo store is read once, however many sprints track it.
+// Done sprints omit their list unless all is set. The result is parallel
+// to sprints; a nil entry means the list was omitted.
+func loadBoardTodos(sprints []*weaveStory, all bool) ([][]boardTodoJSON, error) {
+	out := make([][]boardTodoJSON, len(sprints))
+	rootsOf := make([][]string, len(sprints))
+	seenRoots := map[string]bool{}
+	var roots []string
+	for i, s := range sprints {
+		if s.Column == "done" && !all {
+			continue
+		}
+		out[i] = []boardTodoJSON{}
+		rootsOf[i] = sprintStoryRoots(s)
+		for _, r := range rootsOf[i] {
+			if !seenRoots[r] {
+				seenRoots[r] = true
+				roots = append(roots, r)
+			}
+		}
+	}
+	itemsByRoot := map[string][]*issue.Issue{}
+	for _, root := range roots {
+		items, err := todopkg.List(todopkg.RepoStore(root), "")
+		if err != nil {
+			return nil, fmt.Errorf("sprint board: reading stories in %s: %w; inspect the store with `bashy todo list --base-dir %s`", root, err, root)
+		}
+		itemsByRoot[root] = items
+	}
+	for i, s := range sprints {
+		if out[i] == nil {
+			continue
+		}
+		seen := map[string]bool{}
+		type row struct {
+			todo boardTodoJSON
+			rank int
+			seq  int
+			id   string
+		}
+		var rows []row
+		for _, root := range rootsOf[i] {
+			for _, it := range itemsByRoot[root] {
+				if it == nil || !storyBelongsToSprint(it, s) {
+					continue
+				}
+				key := root + "\x00" + it.ID
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				rows = append(rows, row{
+					todo: boardTodoJSON{ID: it.ID, Seq: it.Seq, Title: it.Title, State: it.Status, Priority: it.Priority, Brief: todoBrief(it.Body)},
+					rank: todopkg.PriorityRank(it.Priority), seq: it.Seq, id: it.ID,
+				})
+			}
+		}
+		sort.SliceStable(rows, func(a, b int) bool {
+			if rows[a].rank != rows[b].rank {
+				return rows[a].rank < rows[b].rank
+			}
+			if rows[a].seq != rows[b].seq {
+				return rows[a].seq < rows[b].seq
+			}
+			return rows[a].id < rows[b].id
+		})
+		for _, r := range rows {
+			out[i] = append(out[i], r.todo)
+		}
+	}
+	return out, nil
+}
+
 // NewSprintCmd is the PLAN/HANDOFF surface — peer to `bashy weave`. A
 // SPRINT is one initiative that spans multiple repos; its board is
 // USER-GLOBAL. `bashy weave` is the per-repo EXECUTION engine for the
@@ -435,6 +557,7 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags) err
 func NewSprintCmd(options ...SprintOption) *cobra.Command {
 	var flags weaveOutputFlags
 	var epic string
+	var sprintRootAll bool
 	// ONE switch for the whole tree rather than a flag per stage verb: the
 	// thing being turned off is a property of the seat, not of a command.
 	announce := true
@@ -599,13 +722,14 @@ meet coordination. To use another name, update sprint ownership first.
 Proactively review and merge delegated changes, then clean up only the
 branches, worktrees, and weave workspaces owned by this sprint.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runWeaveBoard(cmd, epic, &flags) // default = board
+			return runWeaveBoard(cmd, epic, &flags, sprintRootAll) // default = board
 		},
 	}
 	// Drop cobra's auto `completion` subcommand — sprint is an agentic
 	// surface, not an interactive human shell (mirrors NewWeaveCmd).
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	cmd.Flags().StringVar(&epic, "epic", "", "filter to one epic")
+	cmd.Flags().BoolVar(&sprintRootAll, "all", false, "in --json, also list the stories of done sprints")
 	cmd.PersistentFlags().BoolVar(&announce, "announce", true,
 		"post this sprint's stage changes to the message board (also $BASHY_SPRINT_ANNOUNCE=0)")
 	cobra.OnInitialize(func() { announceEnabled = announce })
