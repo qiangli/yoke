@@ -1106,7 +1106,6 @@ func TestNativeDiff_NameOnlyFilter(t *testing.T) {
 	_ = res
 
 	for _, argv := range [][]string{
-		{"diff", "--stat"},
 		{"diff", "--name-only", "HEAD"},
 		{"diff", "--cached", "--word-diff"},
 	} {

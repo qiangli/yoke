@@ -858,10 +858,13 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		}
 	}
 
-	if rev != "" && (quiet || nameOnly || stat) {
+	if rev != "" && (quiet || nameOnly) {
 		return nil, ErrUnsupported
 	}
-	if stat {
+	if stat && rev != "" && !cached {
+		return nil, ErrUnsupported
+	}
+	if stat && (quiet || nameOnly) {
 		return nil, ErrUnsupported
 	}
 
@@ -912,6 +915,21 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			b.WriteString(quotePath(p, false) + "\n")
 		}
 		return &ExecResult{Stdout: b.String()}, nil
+	}
+
+	if stat {
+		if cached {
+			out, err := diffStatCached(repo, rev, paths, noRenames, diffFilter)
+			if err != nil {
+				return nil, err
+			}
+			return &ExecResult{Stdout: out}, nil
+		}
+		out, err := diffStatWorktree(repo, wt, ps, paths, diffFilter, noRenames)
+		if err != nil {
+			return nil, err
+		}
+		return &ExecResult{Stdout: out}, nil
 	}
 
 	// Patches: gitlink hunks ("Subproject commit …") are host-git only.
@@ -1378,6 +1396,29 @@ func nativeBranch(_ context.Context, dir string, args []string) (*ExecResult, er
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
+	}
+
+	// `git branch --show-current` prints the current branch name, or
+	// nothing in detached HEAD state (documented behavior).
+	if len(args) == 1 && args[0] == "--show-current" {
+		if head, herr := repo.Head(); herr == nil {
+			if head.Name().IsBranch() {
+				return &ExecResult{Stdout: head.Name().Short() + "\n"}, nil
+			}
+			return &ExecResult{Stdout: ""}, nil
+		}
+		if ref, rerr := repo.Reference(plumbing.HEAD, false); rerr == nil && ref.Type() == plumbing.SymbolicReference {
+			target := ref.Target()
+			if target.IsBranch() {
+				return &ExecResult{Stdout: target.Short() + "\n"}, nil
+			}
+		}
+		return &ExecResult{Stdout: ""}, nil
+	}
+	for _, a := range args {
+		if a == "--show-current" {
+			return nil, ErrUnsupported
+		}
 	}
 
 	// Parse list flags. Unknown flags fail here, structurally — never
