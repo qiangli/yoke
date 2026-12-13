@@ -1,0 +1,13 @@
+# Required check for each candidate (vet builds the packages). Full test suites run at the merge gate.
+set -eu
+# Go ignores a go.mod at TMPDIR, which the verifier sets to the clone root.
+# Move HOME and TMPDIR into a dot directory and reuse the trusted interpreter.
+scratch="$(mktemp -d "$PWD/.check.XXXXXX")"
+trap 'chmod -R u+w "$scratch" 2>/dev/null; rm -rf "$scratch"' EXIT  # module cache files are read-only
+mkdir "$scratch/bin"
+ln -s "$BASH" "$scratch/bin/bashy"
+export HOME="$scratch" TMPDIR="$scratch" PATH="$scratch/bin:$PATH" GOWORK=off
+export BASHY_ADAPTER_INPROC=1
+# The ollama and podman sources are submodules a candidate clone does not
+# hydrate; check the packages that build without them.
+bashy go vet ./pkg/src/... ./pkg/shape/... ./pkg/agentlaunch/... ./pkg/sdlc/...
