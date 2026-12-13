@@ -111,3 +111,108 @@ func TestLoadBoardTodosOmitsDoneUnlessAll(t *testing.T) {
 		t.Fatalf("done sprint todos with all = %+v", got[0])
 	}
 }
+
+func TestSprintBoardBrief(t *testing.T) {
+	board, root := defaultFixture(t)
+	sprint := &weaveStory{
+		ID: 1, Title: "current work", Epic: "release", Column: "review", Owner: "conductor",
+		PrimaryGoal: "ship", StoryRoots: []string{root}, SpecRef: "spec", Acceptance: "tests pass",
+		Continuity: "resume", Thread: []weaveComment{{Body: strings.Repeat("history ", 1<<17)}},
+	}
+	done := &weaveStory{ID: 2, Title: "past work", Column: "done", StoryRoots: []string{root}}
+	backlog := &weaveStory{ID: 3, Title: "future work", Column: "backlog"}
+	if err := saveWeaveQueue(board, &weaveQueue{Stories: []*weaveStory{sprint, done, backlog}}); err != nil {
+		t.Fatal(err)
+	}
+	store := todopkg.RepoStore(root)
+	story, err := todopkg.Add(store, "in flight", "First sentence. More detail.", "p1", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	story.Sprint = sprint.ID
+	story.Status = todopkg.StatusDoing
+	if _, err := store.Save(story); err != nil {
+		t.Fatal(err)
+	}
+	sprintTestStory(t, root, done.ID, "finished", "p1", todopkg.StatusDone)
+
+	rows := func(args ...string) []map[string]json.RawMessage {
+		t.Helper()
+		out, err := runBoardCommand(args...)
+		if err != nil {
+			t.Fatalf("board: %v\n%s", err, out)
+		}
+		if len(out) > 4096 {
+			t.Fatalf("brief output = %d bytes, want at most 4 KiB", len(out))
+		}
+		var env struct {
+			Result map[string]json.RawMessage `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatal(err)
+		}
+		var stories []map[string]json.RawMessage
+		if err := json.Unmarshal(env.Result["stories"], &stories); err != nil || len(env.Result) != 1 {
+			t.Fatalf("unexpected result: %s (%v)", out, err)
+		}
+		return stories
+	}
+	got := rows("--json", "--brief", "--column", "doing, done")
+	if len(got) != 2 || string(got[0]["column"]) != `"doing"` || string(got[1]["column"]) != `"done"` {
+		t.Fatalf("unexpected columns: %v", got)
+	}
+	for _, row := range got {
+		keys := []string{"id", "uuid", "title", "epic", "column", "owner", "primary_goal", "todos"}
+		if len(row) != len(keys) {
+			t.Fatalf("unexpected brief keys: %v", row)
+		}
+		for _, key := range keys {
+			if row[key] == nil {
+				t.Errorf("missing brief key %q", key)
+			}
+		}
+	}
+	full, err := loadWeaveQueue(board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got[0]["uuid"]) != `"`+full.Stories[0].UUID+`"` || !bytes.Contains(got[0]["todos"], []byte(`"in flight"`)) || string(got[1]["todos"]) != "null" {
+		t.Fatalf("unexpected UUID or todos: %v", got)
+	}
+	var todos []map[string]json.RawMessage
+	if err := json.Unmarshal(got[0]["todos"], &todos); err != nil || len(todos) != 1 || len(todos[0]) != 6 {
+		t.Fatalf("unexpected todo fields: %s (%v)", got[0]["todos"], err)
+	}
+	for _, key := range []string{"id", "seq", "title", "state", "priority", "brief"} {
+		if todos[0][key] == nil {
+			t.Errorf("missing todo key %q", key)
+		}
+	}
+	got = rows("--json", "--brief", "--column", "done", "--all")
+	if len(got) != 1 || !bytes.Contains(got[0]["todos"], []byte(`"finished"`)) {
+		t.Fatalf("--all did not include the done sprint's story: %v", got)
+	}
+}
+
+func TestSprintBoardColumn(t *testing.T) {
+	board, _ := defaultFixture(t)
+	seedSprints(t, board)
+	got, err := runBoardCommand("--column", "backlog")
+	if err != nil || !strings.Contains(got, "newest low") || strings.Contains(got, "doing:") || strings.Contains(got, "done:") {
+		t.Fatalf("filtered text = %q, err = %v", got, err)
+	}
+	got, err = runBoardCommand("--json", "--column", "backlog,unknown")
+	if err == nil || !strings.Contains(got, "unknown column") || !strings.Contains(got, "backlog,doing,done") {
+		t.Fatalf("invalid column output = %q, err = %v", got, err)
+	}
+}
+
+func runBoardCommand(args ...string) (string, error) {
+	cmd := newWeaveBoardCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -1817,7 +1818,7 @@ func newContributionsCmd() *cobra.Command {
 }
 
 func newListCmd() *cobra.Command {
-	var as string
+	var as, statusList string
 	var jsonOut bool
 	cmd := &cobra.Command{
 		Use:   "list",
@@ -1829,9 +1830,22 @@ func newListCmd() *cobra.Command {
 			"once a meeting closes, exactly like a shell's job numbers.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			statuses := map[string]bool{}
+			for _, status := range strings.Split(statusList, ",") {
+				status = strings.TrimSpace(status)
+				switch status {
+				case "open", "closed", "abandoned", "all":
+					statuses[status] = true
+				default:
+					return fmt.Errorf("meet list: unknown status %q (valid: open, closed, abandoned, all); run `bashy meet list --status all` to see every room", status)
+				}
+			}
 			sessions, err := openRooms()
 			if err != nil {
 				return err
+			}
+			if !statuses["all"] {
+				sessions = slices.DeleteFunc(sessions, func(s *State) bool { return !statuses[s.Status] })
 			}
 			reader := canonAgent(strings.TrimSpace(strings.TrimPrefix(as, "@")))
 			if jsonOut {
@@ -1864,6 +1878,7 @@ func newListCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&as, "as", "", "show grouped rooms and unread counts for NAME (does not mark messages read)")
+	cmd.Flags().StringVar(&statusList, "status", "all", "filter to a comma-separated list of statuses (open, closed, abandoned, all)")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit a bashy-graph-v1 stream of saved meetings")
 	return cmd
 }

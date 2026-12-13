@@ -20,8 +20,9 @@ type CandidateSummary struct {
 // AppStatus is one app's active shaping in the across-apps view.
 type AppStatus struct {
 	App        string             `json:"app"`
-	Active     string             `json:"active"`
+	Active     string             `json:"active,omitempty"`
 	Candidates []CandidateSummary `json:"candidates"`
+	Error      string             `json:"error,omitempty"`
 }
 
 // AllStatus is the across-apps view: every app with shaping in flight.
@@ -43,24 +44,27 @@ func IsFinalState(state string) bool {
 // for each app that has a candidate not in a final state (approved,
 // rejected, failed), its active revision and its non-final candidates
 // (requested, running, ready, verified, and any other open state).
-// Candidates are read from the candidate store once per app; the active
-// revision is best-effort, because an app whose source is unavailable
-// still has shaping in flight worth showing.
+// An app that cannot be read is listed with its error. Source checkouts
+// are consulted only for apps with non-final candidates.
 func StatusAll(ctx context.Context, caller Caller, services []Service) (AllStatus, error) {
 	out := AllStatus{Apps: []AppStatus{}}
 	for _, svc := range services {
-		if err := svc.validate(caller); err != nil {
-			return AllStatus{}, fmt.Errorf("shape: status across apps, app %q: %w; run `bashy shape status %s` to inspect that app", svc.App.Name, err, svc.App.Name)
-		}
 		cands, err := statusAllCandidates(ctx, svc, caller)
-		if err != nil {
-			return AllStatus{}, err
-		}
-		if len(cands) == 0 {
+		if err == nil && len(cands) == 0 {
 			continue
 		}
-		active, _ := svc.active(svc.QueuePrincipal(caller.Principal))
-		out.Apps = append(out.Apps, AppStatus{App: svc.App.Name, Active: active, Candidates: cands})
+		app := AppStatus{App: svc.App.Name, Candidates: cands}
+		if err == nil {
+			app.Active, err = svc.active(svc.QueuePrincipal(caller.Principal))
+			if err != nil {
+				err = fmt.Errorf("reading active revision: %w", err)
+			}
+		}
+		if err != nil {
+			app.Candidates = []CandidateSummary{}
+			app.Error = fmt.Sprintf("%v; run bashy shape status %s to inspect", err, svc.App.Name)
+		}
+		out.Apps = append(out.Apps, app)
 	}
 	sort.Slice(out.Apps, func(i, j int) bool { return out.Apps[i].App < out.Apps[j].App })
 	return out, nil
@@ -77,9 +81,12 @@ func StatusAllApps(ctx context.Context, opts Options, caller Caller, apps []App)
 }
 
 func statusAllCandidates(ctx context.Context, svc Service, caller Caller) ([]CandidateSummary, error) {
+	if err := svc.validate(caller); err != nil {
+		return nil, err
+	}
 	root, err := svc.root()
 	if err != nil {
-		return nil, fmt.Errorf("shape: status across apps, app %q: %w; run `bashy shape status %s` to inspect that app", svc.App.Name, err, svc.App.Name)
+		return nil, fmt.Errorf("resolving candidate root: %w", err)
 	}
 	principal := caller.Principal
 	if !svc.isBashy() {
@@ -90,12 +97,15 @@ func statusAllCandidates(ctx context.Context, svc Service, caller Caller) ([]Can
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("shape: status across apps, app %q: reading candidate store: %w; run `bashy shape status %s` to inspect that app", svc.App.Name, err, svc.App.Name)
+		return nil, fmt.Errorf("reading candidate store: %w", err)
 	}
 	var out []CandidateSummary
 	for _, entry := range entries {
 		c, err := svc.Show(ctx, caller, entry.Name())
-		if err != nil || IsFinalState(c.Status) {
+		if err != nil {
+			return nil, fmt.Errorf("reading candidate %q: %w", entry.Name(), err)
+		}
+		if IsFinalState(c.Status) {
 			continue
 		}
 		updated := c.Created

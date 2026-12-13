@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
@@ -297,8 +298,8 @@ func weaveStoryConductorName(s *weaveStory, asFlag string) string {
 
 func newWeaveBoardCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var epic string
-	var all bool
+	var epic, columnList string
+	var all, brief bool
 	cmd := &cobra.Command{
 		Use:   "board",
 		Short: "Show the sprint kanban (the conductor's epic/sprint board)",
@@ -308,28 +309,46 @@ is the ephemeral tasks). Each sprint shows its column, conductor lease
 holder (and whether the lease is STALE — the previous conductor died
 without handing off), and a one-line continuity pointer.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runWeaveBoard(cmd, epic, &flags, all)
+			columns := map[string]bool{}
+			if cmd.Flags().Changed("column") {
+				for _, column := range strings.Split(columnList, ",") {
+					column = strings.TrimSpace(column)
+					if !isValidColumn(column) {
+						err := fmt.Errorf("unknown column %q; run `bashy sprint board --column %s` with any of these columns", column, strings.Join(weaveStoryColumns, ","))
+						return ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), "sprint board", weavecli.ExitGenericFail, err))
+					}
+					columns[column] = true
+				}
+			}
+			return runWeaveBoard(cmd, epic, &flags, all, brief, columns)
 		},
 	}
 	cmd.Flags().StringVar(&epic, "epic", "", "filter to one epic")
 	cmd.Flags().BoolVar(&all, "all", false, "in --json, also list the stories of done sprints")
+	cmd.Flags().BoolVar(&brief, "brief", false, "in --json, emit only sprint summaries and their stories")
+	cmd.Flags().StringVar(&columnList, "column", "", "filter to a comma-separated list of columns (backlog, doing, done); default all")
 	flags.attach(cmd)
 	return cmd
 }
 
-func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all bool) error {
+func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all, brief bool, columns map[string]bool) error {
 	mode := flags.mode()
+	brief = brief && mode == weavecli.OutputJSON
 	dir, err := weaveStoryDir(cmd, mode, "sprint board")
 	if err != nil {
 		return err
 	}
-	q, lerr := loadWeaveQueue(dir)
+	load := loadWeaveQueue
+	if brief {
+		load = loadBriefBoard
+	}
+	q, lerr := load(dir)
 	if lerr != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint board", weavecli.ExitGenericFail, lerr))
 	}
 	stories := make([]*weaveStory, 0, len(q.Stories))
 	for _, s := range q.Stories {
-		if epic == "" || s.Epic == epic {
+		if (epic == "" || s.Epic == epic) && (len(columns) == 0 || columns[s.Column]) {
 			stories = append(stories, s)
 		}
 	}
@@ -337,11 +356,24 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 	// Sprints the checkout's stories name that this host has no card for: a
 	// fresh clone sees the team's sprints here, and the first verb that names
 	// one creates its card.
-	fromRepo := repoSprintsNotOnBoard(q)
+	var fromRepo []repoSprint
+	if !brief {
+		fromRepo = repoSprintsNotOnBoard(q)
+	}
 	if mode == weavecli.OutputJSON {
 		todos, terr := loadBoardTodos(stories, all)
 		if terr != nil {
 			return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint board", weavecli.ExitGenericFail, terr))
+		}
+		if brief {
+			rows := make([]briefBoardStoryJSON, 0, len(stories))
+			for i, s := range stories {
+				rows = append(rows, briefBoardStoryJSON{
+					ID: s.ID, UUID: s.UUID, Title: s.Title, Epic: s.Epic, Column: s.Column,
+					Owner: s.Owner, PrimaryGoal: s.PrimaryGoal, Todos: todos[i],
+				})
+			}
+			return ec(emitOK(cmd.OutOrStdout(), mode, "sprint board", map[string]any{"stories": rows}))
 		}
 		rows := make([]boardStoryJSON, 0, len(stories))
 		for i, s := range stories {
@@ -374,6 +406,9 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 		}
 	}
 	for _, col := range weaveStoryColumns {
+		if len(columns) != 0 && !columns[col] {
+			continue
+		}
 		fmt.Fprintf(out, "%s:\n", col)
 		any := false
 		for _, s := range stories {
@@ -447,6 +482,52 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 type boardStoryJSON struct {
 	*weaveStory
 	Todos []boardTodoJSON `json:"todos"`
+}
+
+type briefBoardStoryJSON struct {
+	ID          int64           `json:"id"`
+	UUID        string          `json:"uuid"`
+	Title       string          `json:"title"`
+	Epic        string          `json:"epic"`
+	Column      string          `json:"column"`
+	Owner       string          `json:"owner"`
+	PrimaryGoal string          `json:"primary_goal"`
+	Todos       []boardTodoJSON `json:"todos"`
+}
+
+// The queue stores history inline. Decode just the summary, todo roots, and
+// legacy handle metadata so large threads are never materialized.
+func loadBriefBoard(dir string) (*weaveQueue, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "queue.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return &weaveQueue{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading sprint board: %w; run `bashy sprint board` to inspect", err)
+	}
+	var stored struct {
+		Stories []struct {
+			briefBoardStoryJSON
+			Slug       string    `json:"slug"`
+			Created    time.Time `json:"created"`
+			StoryRoots []string  `json:"story_roots"`
+		} `json:"stories"`
+	}
+	if err := json.Unmarshal(b, &stored); err != nil {
+		return nil, fmt.Errorf("parsing sprint board: %w; run `bashy sprint board` to inspect", err)
+	}
+	q := &weaveQueue{Stories: make([]*weaveStory, 0, len(stored.Stories))}
+	for _, s := range stored.Stories {
+		if s.Column == "review" {
+			s.Column = "doing"
+		}
+		q.Stories = append(q.Stories, &weaveStory{
+			ID: s.ID, UUID: s.UUID, Title: s.Title, Epic: s.Epic, Column: s.Column,
+			Owner: s.Owner, PrimaryGoal: s.PrimaryGoal, Slug: s.Slug, Created: s.Created, StoryRoots: s.StoryRoots,
+		})
+	}
+	mintSprintHandles(q)
+	return q, nil
 }
 
 // boardTodoJSON is one sprint story (a todo) as the board view needs it.
@@ -722,7 +803,7 @@ meet coordination. To use another name, update sprint ownership first.
 Proactively review and merge delegated changes, then clean up only the
 branches, worktrees, and weave workspaces owned by this sprint.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runWeaveBoard(cmd, epic, &flags, sprintRootAll) // default = board
+			return runWeaveBoard(cmd, epic, &flags, sprintRootAll, false, nil) // default = board
 		},
 	}
 	// Drop cobra's auto `completion` subcommand — sprint is an agentic
