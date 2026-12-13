@@ -8,10 +8,12 @@ package src_test
 // State values.
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -697,4 +699,51 @@ func TestUpgradeAcrossANonDescendantRelease(t *testing.T) {
 			t.Errorf("refused upgrade moved local: %s, want %s", got, localBefore)
 		}
 	})
+}
+
+// Windows refuses to rewrite a file another process holds open (outpost's
+// supervisord runs scripts from the legacy checkout). The upgrade keeps the
+// checkout working at its commit, records the pending move and succeeds;
+// src fetch then accepts it with a notice instead of refusing, and the next
+// upgrade, with the files free, moves it to the release.
+func TestUpgradeKeepsAnInUseCheckoutAndMovesItLater(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_AGENT", "test-agent")
+	oldSHA, _ := seedFixture(t, home)
+	fetchAt(t, home, oldSHA)
+	dir := destOf(home)
+	upstreamSHA := pushSeedCommit(t, home, map[string]string{"UPSTREAM.md": "# upstream\n"}, "upstream release")
+
+	restore := src.FailMoveOnce(fmt.Errorf("checkout pristine: remove optional/otel/otel.bsh: %w", syscall.EBUSY))
+	defer restore()
+	if conflicts, err := src.Upgrade(home, "yoke", upstreamSHA); err != nil || len(conflicts) != 0 {
+		t.Fatalf("Upgrade of an in-use checkout = %v, %v; want it kept without failing", conflicts, err)
+	}
+	if sha := resolve(t, dir, "HEAD"); sha != oldSHA {
+		t.Fatalf("HEAD = %s, want the checkout kept at %s", sha, oldSHA)
+	}
+	if sha := resolve(t, dir, "pristine"); sha != oldSHA {
+		t.Fatalf("pristine = %s, want %s", sha, oldSHA)
+	}
+	if got := src.PendingRelease(dir); got != upstreamSHA {
+		t.Fatalf("PendingRelease = %q, want %s", got, upstreamSHA)
+	}
+	t.Setenv("BASHY_SRC_COMMIT", upstreamSHA)
+	msg, err := src.Fetch(home, "yoke")
+	if err != nil || !strings.Contains(msg, "in use") || !strings.Contains(msg, "bashy src fetch") {
+		t.Fatalf("Fetch of the kept checkout = %q, %v; want a notice naming the fix", msg, err)
+	}
+
+	if conflicts, err := src.Upgrade(home, "yoke", upstreamSHA); err != nil || len(conflicts) != 0 {
+		t.Fatalf("Upgrade once free = %v, %v", conflicts, err)
+	}
+	if sha := resolve(t, dir, "HEAD"); sha != upstreamSHA {
+		t.Fatalf("HEAD = %s after the later upgrade, want %s", sha, upstreamSHA)
+	}
+	if got := src.PendingRelease(dir); got != "" {
+		t.Fatalf("PendingRelease = %q after the move, want none", got)
+	}
+	if _, err := src.Fetch(home, "yoke"); err != nil {
+		t.Fatalf("Fetch after the move: %v", err)
+	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -224,6 +226,43 @@ func localCommitsSince(dir, base, tip string) ([]replayCommit, error) {
 
 // moveBranchTo points branch at sha with a hard reset of its checkout.
 // The tree must be clean; nothing is lost.
+// moveBranch moves a branch to a release commit; tests replace it to
+// inject an in-use failure.
+var moveBranch = moveBranchTo
+
+// upgradeInUse reports a move that failed because the checkout's files are
+// held open. go-git may flatten the errno into text, so Windows' sharing
+// violation is also matched by its message.
+func upgradeInUse(err error) bool {
+	if checkoutInUse(err, runtime.GOOS) {
+		return true
+	}
+	return runtime.GOOS == "windows" && strings.Contains(err.Error(), "being used by another process") ||
+		runtime.GOOS == "windows" && strings.Contains(err.Error(), "cannot access the file")
+}
+
+// pendingReleaseFile records a release commit a checkout could not move to
+// because it was in use.
+func pendingReleaseFile(dir string) string {
+	return filepath.Join(dir, ".git", "bashy-pending-release")
+}
+
+func writePendingRelease(dir, sha string) error {
+	return os.WriteFile(pendingReleaseFile(dir), []byte(sha+"\n"), 0o644)
+}
+
+func clearPendingRelease(dir string) { _ = os.Remove(pendingReleaseFile(dir)) }
+
+// PendingRelease returns the release commit a checkout was kept from because
+// it was in use, or "".
+func PendingRelease(dir string) string {
+	b, err := os.ReadFile(pendingReleaseFile(dir))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func moveBranchTo(home, dir, repo, branch, sha string) error {
 	if err := checkoutUnlocked(home, dir, repo, branch); err != nil {
 		return err
@@ -423,10 +462,25 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		if err := unlockRepo(dir, repo); err != nil {
 			return nil, err
 		}
-		if err := moveBranchTo(home, dir, repo, pristineBranch, newSHA); err != nil {
+		if err := moveBranch(home, dir, repo, pristineBranch, newSHA); err != nil {
+			if !upgradeInUse(err) {
+				restoreBranch()
+				return nil, err
+			}
+			// Files in the checkout are held open (Windows: outpost's
+			// supervisord runs scripts from it). Keep it working at its
+			// commit for this run and finish the move on a later run.
+			_ = checkoutUnlocked(home, dir, repo, pristineBranch)
+			_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: oldPristine})
 			restoreBranch()
-			return nil, err
+			if werr := writePendingRelease(dir, newSHA); werr != nil {
+				return nil, fmt.Errorf("%w; record the pending move: %v", err, werr)
+			}
+			fmt.Fprintf(os.Stderr, "src: keeping %s at %s because it is in use (%v). Stop anything running from it (for the outpost service: bashy outpost stop), then run bashy src fetch %s, or let the next run move it to %s.\n",
+				dir, shortSHA(oldPristine), err, quoteStarterArg(repo), shortSHA(newSHA))
+			return nil, nil
 		}
+		clearPendingRelease(dir)
 		if hasLocal {
 			if err := moveBranchTo(home, dir, repo, local, newSHA); err != nil {
 				restoreBranch()

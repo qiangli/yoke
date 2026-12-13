@@ -139,6 +139,12 @@ func fetchExisting(dest, repo, commit string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("src: refusing %s: %v", dest, err)
 	}
+	if rev.Hash != commit && PendingRelease(dest) == commit {
+		// An upgrade found the checkout in use and kept it working; it
+		// moves on a later run.
+		return fmt.Sprintf("%s kept at %s while it is in use; it moves to %s once nothing runs from it (stop it, then run bashy src fetch %s)",
+			dest, shortSHA(rev.Hash), shortSHA(commit), quoteStarterArg(repo)), nil
+	}
 	if rev.Hash != commit {
 		return "", fmt.Errorf("src: refusing %s: checkout at %s, want release commit %s. Fix: move it to this release, keeping local commits, with `bashy src upgrade %s %s`",
 			dest, shortSHA(rev.Hash), shortSHA(commit), quoteStarterArg(repo), commit)
