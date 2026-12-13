@@ -659,3 +659,42 @@ func TestUpgradeDropsChangeAlreadyUpstream(t *testing.T) {
 		t.Fatalf("State = %+v, %v; want pristine at %s", st, err, release)
 	}
 }
+
+// A release cut off the main line (rc.54 was rc.52 plus a hotfix) is not an
+// ancestor of the next release. A pristine checkout has nothing to lose and
+// moves; one carrying local commits is refused rather than replayed across
+// the history jump. (The fixture's older release stands in for the release
+// off the main line: newSHA does not descend to it.)
+func TestUpgradeAcrossANonDescendantRelease(t *testing.T) {
+	t.Setenv("BASHY_AGENT", "test-agent")
+	t.Run("pristine moves", func(t *testing.T) {
+		home := t.TempDir()
+		oldSHA, newSHA := seedFixture(t, home)
+		fetchAt(t, home, newSHA)
+		if conflicts, err := src.Upgrade(home, "yoke", oldSHA); err != nil || len(conflicts) != 0 {
+			t.Fatalf("Upgrade of a pristine checkout = %v, %v; want it to move", conflicts, err)
+		}
+		if sha := resolve(t, destOf(home), "pristine"); sha != oldSHA {
+			t.Fatalf("pristine = %s, want %s", sha, oldSHA)
+		}
+	})
+	t.Run("local commits refused", func(t *testing.T) {
+		home := t.TempDir()
+		oldSHA, newSHA := seedFixture(t, home)
+		fetchAt(t, home, newSHA)
+		dir := destOf(home)
+		reviewWaiver(t, home)
+		pr := openSkillPR(t, home, "local-work", "Local work", "")
+		if _, err := src.MergePR(home, pr.ID); err != nil {
+			t.Fatal(err)
+		}
+		localBefore := resolve(t, dir, "local")
+		_, err := src.Upgrade(home, "yoke", oldSHA)
+		if err == nil || !strings.Contains(err.Error(), "carries local commits") || !strings.Contains(err.Error(), "bashy src diff") {
+			t.Fatalf("Upgrade with local commits = %v, want a refusal naming the fix", err)
+		}
+		if got := resolve(t, dir, "local"); got != localBefore {
+			t.Errorf("refused upgrade moved local: %s, want %s", got, localBefore)
+		}
+	})
+}

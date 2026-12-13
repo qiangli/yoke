@@ -369,10 +369,6 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	if !anc {
-		return nil, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s (would clobber history); inspect the release pin with `bashy src status %s`",
-			shortSHA(newSHA), shortSHA(oldPristine), quoteStarterArg(repo))
-	}
 
 	local := localBranch
 	var hasLocal bool
@@ -389,6 +385,15 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		if localTip, err = ygit.ResolveCommit(dir, local); err != nil {
 			return nil, err
 		}
+	}
+	// A release may be cut off the main line (a hotfix release), so the next
+	// release need not descend from it. A checkout with no local commits has
+	// nothing to lose: it moves to the new release. Local commits on a
+	// release the new one does not descend from are refused, never replayed
+	// across a history jump.
+	if !anc && localTip != oldPristine {
+		return nil, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s and %s carries local commits (would clobber history); inspect them with `bashy src diff %s --base pristine`",
+			shortSHA(newSHA), shortSHA(oldPristine), quoteStarterArg(repo), quoteStarterArg(repo))
 	}
 	cur, err := currentBranch(dir)
 	if err != nil {
