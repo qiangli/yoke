@@ -5,11 +5,202 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
+
+func TestRegisteredDefaultCommandUI(t *testing.T) {
+	t.Cleanup(func() {
+		SetDefaultCommandUI(nil)
+		SetCommandResultMeta(nil)
+	})
+	const stdout = " { \"count\": 42 }\n"
+	commands := []RegisteredCommand{
+		{Name: "plain", Static: true, Effects: []string{"pure"}},
+		{Name: "other", Effects: []string{"pure"}},
+		{Name: "own", Static: true, Effects: []string{"pure"}, UI: &CommandUI{HTML: "<main>Own</main>"}},
+	}
+	for i := range commands {
+		commands[i].Run = func(_ context.Context, argv []string, _, _ string) (string, string, int) {
+			if len(argv) > 0 && argv[0] == "fail" {
+				return stdout, "failed\n", 1
+			}
+			return stdout, "", 0
+		}
+	}
+	opts := Options{Policy: &Policy{Audit: func(Record) {}}, Registered: func() []RegisteredCommand { return commands }}
+	srv := NewServerWithOptions("test", "test", opts)
+	cs, ctx := policyClient(t, srv)
+	call := func(name string, args ...string) *mcpsdk.CallToolResult {
+		t.Helper()
+		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: name, Arguments: map[string]any{"args": args}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	wire := func(value any) string {
+		t.Helper()
+		b, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	refresh := func() {
+		t.Helper()
+		if err := NotifyToolsChanged(srv, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() map[string]*mcpsdk.Tool {
+		t.Helper()
+		res, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := map[string]*mcpsdk.Tool{}
+		for _, tool := range res.Tools {
+			result[tool.Name] = tool
+		}
+		return result
+	}
+	resources := func(want int, html string) {
+		t.Helper()
+		res, err := cs.ListResources(ctx, nil)
+		if err != nil || len(res.Resources) != want {
+			t.Fatalf("resources = %+v, %v; want %d", res, err, want)
+		}
+		if html != "" {
+			res, err := cs.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "ui://bashy/view"})
+			if err != nil || len(res.Contents) != 1 || res.Contents[0].Text != html || res.Contents[0].MIMEType != commandUIMIME {
+				t.Fatalf("default resource = %+v, %v", res, err)
+			}
+		}
+	}
+	baseline := call("plain", "--json")
+	failed := call("plain", "fail")
+	own := wire(call("own", "--json"))
+	before := list()
+	view := CommandUI{HTML: "<main>Default</main>"}
+	SetDefaultCommandUI(&view)
+	view.HTML = "changed by caller"
+	refresh()
+	after := list()
+	if len(after) != len(before) || wire(after["own"]) != wire(before["own"]) {
+		t.Fatal("default view changed tool count or own-UI descriptor")
+	}
+	for _, name := range []string{"plain", "other"} {
+		if got := wire(after[name].Meta["ui"]); got != `{"resourceUri":"ui://bashy/view","visibility":["model","app"]}` {
+			t.Fatalf("%s UI = %s", name, got)
+		}
+	}
+	resources(2, "<main>Default</main>")
+	refresh() // Static commands and a second refresh still share one resource.
+	resources(2, "<main>Default</main>")
+	if got := wire(call("plain", "--json")); got != wire(baseline) {
+		t.Fatalf("default view changed output: %s", got)
+	}
+	calls := 0
+	SetCommandResultMeta(func(name string, argv []string, output string) map[string]any {
+		calls++
+		if name != "plain" || !reflect.DeepEqual(argv, []string{"--json"}) || output != stdout {
+			t.Errorf("hook input = %s, %v, %q", name, argv, output)
+		}
+		return map[string]any{"dhnt.view/v1": map[string]any{"title": "Count"}, "extra": true}
+	})
+	res := call("plain", "--json")
+	if wire(res.Meta["dhnt.view/v1"]) != `{"title":"Count"}` || res.Meta["extra"] != true {
+		t.Fatalf("result metadata = %s", wire(res.Meta))
+	}
+	delete(res.Meta, "dhnt.view/v1")
+	delete(res.Meta, "extra")
+	if wire(res) != wire(baseline) {
+		t.Fatalf("hook changed content: %s, want %s", wire(res), wire(baseline))
+	}
+	if got := wire(call("plain", "fail")); got != wire(failed) {
+		t.Fatalf("failure changed: %s", got)
+	}
+	if got := wire(call("own", "--json")); got != own || calls != 1 {
+		t.Fatalf("own UI changed or hook called on failure/own UI: %s, calls=%d", got, calls)
+	}
+	for _, hook := range []func(string, []string, string) map[string]any{
+		nil,
+		func(string, []string, string) map[string]any { return nil },
+		func(string, []string, string) map[string]any { return map[string]any{} },
+		func(string, []string, string) map[string]any { panic("view failed") },
+	} {
+		SetCommandResultMeta(hook)
+		if got := wire(call("plain", "--json")); got != wire(baseline) {
+			t.Fatalf("empty or panicking hook changed result: %s", got)
+		}
+	}
+	SetDefaultCommandUI(&CommandUI{HTML: "<main>Updated</main>"})
+	refresh()
+	resources(2, "<main>Updated</main>")
+	SetCommandResultMeta(func(string, []string, string) map[string]any {
+		t.Error("hook called without default view")
+		return nil
+	})
+	SetDefaultCommandUI(nil)
+	refresh()
+	resources(1, "")
+	if _, err := cs.ReadResource(ctx, &mcpsdk.ReadResourceParams{URI: "ui://bashy/view"}); err == nil {
+		t.Fatal("unset default resource still readable")
+	}
+	if wire(list()) != wire(before) || wire(call("plain", "--json")) != wire(baseline) {
+		t.Fatal("unsetting default did not restore descriptors and output")
+	}
+	commands[2].Name = "view"
+	SetDefaultCommandUI(&CommandUI{HTML: "<main>Default</main>"})
+	if err := NotifyToolsChanged(srv, opts); err == nil {
+		t.Fatal("conflicting own view and default resource accepted")
+	}
+	if wire(list()) != wire(before) {
+		t.Fatal("invalid refresh changed tools")
+	}
+	resources(1, "")
+}
+
+func TestRegisteredDefaultCommandUITimeout(t *testing.T) {
+	t.Cleanup(func() {
+		SetDefaultCommandUI(nil)
+		SetCommandResultMeta(nil)
+	})
+	SetDefaultCommandUI(&CommandUI{HTML: "<main>Default</main>"})
+	SetCommandResultMeta(func(string, []string, string) map[string]any {
+		return map[string]any{"view": true}
+	})
+	opts := Options{Policy: &Policy{Audit: func(Record) {}, DefaultTimeout: time.Second}, Registered: func() []RegisteredCommand {
+		return []RegisteredCommand{{Name: "timed", Effects: []string{"pure"},
+			Run: func(ctx context.Context, argv []string, _, _ string) (string, string, int) {
+				if len(argv) > 0 {
+					<-ctx.Done()
+				}
+				return "{}", "", 0
+			}}}
+	}}
+	cs, ctx := policyClient(t, NewServerWithOptions("test", "test", opts))
+	for _, wait := range []bool{false, true} {
+		args := []string{}
+		timeoutMs := 1000
+		if wait {
+			args = append(args, "wait")
+			timeoutMs = 10
+		}
+		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "timed", Arguments: map[string]any{"args": args, "timeout_ms": timeoutMs}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.IsError != wait || (res.Meta["view"] == true) == wait {
+			t.Fatalf("wait=%v result=%+v", wait, res)
+		}
+	}
+}
 
 func TestRegisteredCommandUI(t *testing.T) {
 	const html = "<main>View</main>"
