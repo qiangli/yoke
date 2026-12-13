@@ -171,7 +171,7 @@ Move pristine later with: src upgrade NAME <commit>`,
 			case upstream != "":
 				err = fmt.Errorf("src: --upstream only applies with --from. Fix: bashy src fetch %s --from <url-or-checkout> --upstream %s", repo, upstream)
 			default:
-				msg, err = Fetch("", repo)
+				msg, err = fetch("", repo, cmd.ErrOrStderr())
 			}
 			if err != nil {
 				return err

@@ -3,10 +3,14 @@ package src
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
@@ -106,9 +110,12 @@ func checkoutExists(dir string) (bool, error) {
 }
 
 var errCheckoutMissing = errors.New("checkout is not fetched")
+var renameCheckout = os.Rename
+var plainCheckoutArg = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 
 // ResolveCheckout returns the installed checkout and migrates a clean flat
-// checkout on first use. A dirty legacy checkout returns a move command.
+// checkout on first use. If the checkout is in use, it stays at its old path
+// and a notice goes to stderr. A dirty legacy checkout returns a move command.
 func ResolveCheckout(home, repo string) (string, error) {
 	dir, _, err := resolveCheckout(home, repo, true)
 	return dir, err
@@ -181,6 +188,10 @@ func repoDir(home, repo string) (string, error) {
 // resolveCheckout returns the proposed destination even when it is missing.
 // alias identifies the installation record used for the resolved checkout.
 func resolveCheckout(home, repo string, migrate bool) (string, string, error) {
+	return resolveCheckoutWithNotices(home, repo, migrate, os.Stderr)
+}
+
+func resolveCheckoutWithNotices(home, repo string, migrate bool, notices io.Writer) (string, string, error) {
 	if !validCheckoutPath(repo) {
 		return "", "", fmt.Errorf("src: invalid repo name %q", repo)
 	}
@@ -263,10 +274,18 @@ func resolveCheckout(home, repo string, migrate bool) (string, string, error) {
 			return "", "", err
 		}
 		dest = filepath.Join(root, filepath.FromSlash(target))
-		if err := relocateCheckout(root, name, legacy, dest); err != nil {
+		dir, err := relocateCheckout(root, name, legacy, dest)
+		if err != nil {
 			return "", "", err
 		}
-		return dest, alias, nil
+		if dir == legacy {
+			arg := repo
+			if !plainCheckoutArg.MatchString(arg) {
+				arg = quoteStarterArg(arg)
+			}
+			fmt.Fprintf(notices, "src: keeping the checkout at %s because it is in use. Stop anything running from that path, then run bashy src fetch %s again before starting it back up. If the outpost service is using the checkout, run the command while the service is stopped during a restart.\n", legacy, arg)
+		}
+		return dir, alias, nil
 	}
 	if !explicit {
 		old := filepath.Join(root, repo)
@@ -288,40 +307,57 @@ func resolveCheckout(home, repo string, migrate bool) (string, string, error) {
 	return dest, alias, fmt.Errorf("src: repo %q is not fetched (no checkout at %s): %w", repo, dest, errCheckoutMissing)
 }
 
-func relocateCheckout(root, name, old, dest string) error {
+func relocateCheckout(root, name, old, dest string) (string, error) {
 	if _, err := os.Lstat(dest); err == nil {
 		if checkoutMoved(old, dest) {
-			return nil
+			return dest, nil
 		}
-		return fmt.Errorf("src: cannot move %s to %s: destination already exists", old, dest)
+		return "", fmt.Errorf("src: cannot move %s to %s: destination already exists", old, dest)
 	} else if !os.IsNotExist(err) {
-		return err
+		return "", err
 	}
 	if err := requireClean(old); err != nil {
 		if checkoutMoved(old, dest) {
-			return nil
+			return dest, nil
 		}
-		return fmt.Errorf("src: checkout stays at %s: %w; to move it after resolving the problem, run mkdir -p %s && mv %s %s",
+		return "", fmt.Errorf("src: checkout stays at %s: %w; to move it after resolving the problem, run mkdir -p %s && mv %s %s",
 			old, err, quoteStarterArg(filepath.Dir(dest)), quoteStarterArg(old), quoteStarterArg(dest))
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
-		return err
+		return "", err
 	}
 	rel, err := filepath.Rel(root, dest)
 	if err != nil {
-		return err
+		return "", err
 	}
+	// Write ahead so persisted paths survive the move even if the process
+	// stops immediately after renaming. Readers follow the record only once
+	// the old path is gone and a checkout exists at the recorded destination.
 	record := srchome.RelocationRecord(old)
 	if err := writeAtomic(record, []byte(filepath.ToSlash(rel)+"\n"), 0600); err != nil {
-		return fmt.Errorf("src: record the checkout move for %s: %w", name, err)
+		return "", fmt.Errorf("src: record the checkout move for %s: %w", name, err)
 	}
-	if err := os.Rename(old, dest); err != nil {
+	if err := renameCheckout(old, dest); err != nil {
 		if checkoutMoved(old, dest) {
-			return nil
+			return dest, nil
 		}
-		return fmt.Errorf("src: move %s to %s: %w", old, dest, err)
+		if checkoutInUse(err, runtime.GOOS) {
+			if present, _ := checkoutExists(old); present {
+				return old, nil
+			}
+		}
+		return "", fmt.Errorf("src: move %s to %s: %w", old, dest, err)
 	}
-	return nil
+	return dest, nil
+}
+
+func checkoutInUse(err error, goos string) bool {
+	const (
+		windowsAccessDenied     = syscall.Errno(5)
+		windowsSharingViolation = syscall.Errno(32)
+	)
+	return errors.Is(err, syscall.EBUSY) || goos == "windows" &&
+		(errors.Is(err, windowsAccessDenied) || errors.Is(err, windowsSharingViolation))
 }
 
 func checkoutMoved(old, dest string) bool {

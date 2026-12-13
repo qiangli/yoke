@@ -3,6 +3,7 @@ package src
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -34,10 +35,14 @@ const pristineBranch = "pristine"
 // Protected-manifest files land read-only. All git work goes through yoke's
 // pure-Go git client: no shell-outs.
 func Fetch(home, repo string) (string, error) {
+	return fetch(home, repo, os.Stderr)
+}
+
+func fetch(home, repo string, notices io.Writer) (string, error) {
 	if home == "" {
 		home = Home()
 	}
-	if msg, declared, err := fetchDeclared(home, repo); declared {
+	if msg, declared, err := fetchDeclared(home, repo, notices); declared {
 		return msg, err
 	}
 	origin, err := originFor(home, repo)
@@ -51,7 +56,7 @@ func Fetch(home, repo string) (string, error) {
 	if commit == "" {
 		return "", fmt.Errorf("src: no release commit known (development build without VCS stamp; set $%s to fetch)", commitOverrideEnv)
 	}
-	dest, alias, err := resolveCheckout(home, repo, true)
+	dest, alias, err := resolveCheckoutWithNotices(home, repo, true, notices)
 	if err == nil {
 		return fetchExisting(dest, alias, commit)
 	}

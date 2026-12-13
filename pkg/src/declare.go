@@ -3,6 +3,7 @@ package src
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -86,7 +87,7 @@ func IsPrivate(home, name string) bool {
 // fetchDeclared answers a bare `src fetch NAME` for a declared repo. Such a
 // tree is not pinned to a bashy release commit, so there is nothing to fetch:
 // it is a no-op when the tree is present and a refusal when it is not.
-func fetchDeclared(home, name string) (msg string, declared bool, err error) {
+func fetchDeclared(home, name string, notices io.Writer) (msg string, declared bool, err error) {
 	if _, err := remoteFor(name); err == nil {
 		return "", false, nil
 	}
@@ -105,7 +106,7 @@ func fetchDeclared(home, name string) (msg string, declared bool, err error) {
 	if rerr != nil || !private {
 		return "", false, nil
 	}
-	dest, err := ResolveCheckout(home, selector)
+	dest, _, err := resolveCheckoutWithNotices(home, selector, true, notices)
 	if err != nil {
 		if errors.Is(err, errCheckoutMissing) {
 			err = fmt.Errorf("%w. Fix: bashy src fetch %s --from <url-or-checkout>", err, name)
