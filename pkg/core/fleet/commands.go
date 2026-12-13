@@ -425,7 +425,7 @@ func (c Command) Argv(self, bin string, args []string) []string {
 				spliced = true
 				continue
 			}
-			out = append(out, a)
+			out = append(out, followRelocated(a))
 		}
 		if !spliced {
 			out = append(out, args...)
