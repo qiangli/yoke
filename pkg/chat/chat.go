@@ -108,6 +108,7 @@ type Options struct {
 	// so it outranks containment, the environment and a tool's own default
 	// (agentlaunch.Options.DenyUnsafe).
 	DenyUnsafe bool
+	shaping    bool
 	// AllowPremium is the explicit human override for urgent work that may cross
 	// LLM budget or subscription exhaustion bounds.
 	AllowPremium bool
@@ -308,6 +309,7 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 		Workspace:     workspace,
 		WritableRoots: append([]string(nil), opt.WritableRoots...),
 		ReadOnly:      opt.ReadOnly,
+		Shaping:       opt.shaping,
 		Attended:      opt.Attended,
 		AllowUnsafe:   opt.AllowUnsafe,
 		DenyUnsafe:    opt.DenyUnsafe,
@@ -1494,6 +1496,9 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	}
 	defaultWorkdir(name, &opt)
 	ropt := opt
+	if g := delegation(ctx); g != nil {
+		ropt.shaping = g.genie
+	}
 	if opt.ExecArgv != nil {
 		// The resolved argv is discarded for the exec override, which the
 		// caller finalized and guarded itself. Gating the tool's default

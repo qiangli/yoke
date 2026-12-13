@@ -25,6 +25,8 @@ type Options struct {
 	AllowRetired bool
 	Sandbox      string
 	ReadOnly     bool
+	// Shaping selects Claude's edit approval mode for a candidate checkout.
+	Shaping bool
 	// WritableRoots adds explicitly granted paths only to workspace-write Codex launches.
 	WritableRoots []string
 	// Workspace is the orchestrator-allocated project directory. Tools opt in to
@@ -539,6 +541,9 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 			for i := range args {
 				args[i] = strings.ReplaceAll(args[i], fleet.StateDirToken, vars.StateDir)
 			}
+			if tool.Name == "claude" && opt.Shaping && !opt.ReadOnly && !opt.Steer && !opt.Fork {
+				args = claudeShapingArgs(args)
+			}
 			out, err := FinalizeArgs(tool.Name, args, opt)
 			if err != nil {
 				return lnch, err
@@ -617,6 +622,18 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 	lnch.Args = out
 	lnch.TakesPrompt = true // a headless one-shot always takes its prompt on the command line
 	return lnch, nil
+}
+
+func claudeShapingArgs(args []string) []string {
+	for _, arg := range args {
+		if arg == "--permission-mode" || strings.HasPrefix(arg, "--permission-mode=") {
+			return args
+		}
+	}
+	args = slices.DeleteFunc(args, func(arg string) bool {
+		return arg == "--dangerously-skip-permissions"
+	})
+	return append([]string{"--permission-mode", "acceptEdits"}, args...)
 }
 
 const UnsafeLaunchEnv = "BASHY_ALLOW_UNSAFE_AGENT_LAUNCH"

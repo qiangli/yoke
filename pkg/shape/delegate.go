@@ -9,13 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/qiangli/yoke/pkg/shape/selfbin"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/shape/selfbin"
 )
 
 // BashyDelegate is the production shaping agent: headless `bashy delegate`
@@ -105,6 +106,9 @@ func (d BashyDelegate) Delegate(ctx context.Context, req DelegateRequest) (Deleg
 		Receipt       string `json:"receipt"`
 		ExitCode      int    `json:"exit_code"`
 		Output        string `json:"output"`
+		Error         struct {
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &env); err != nil {
 		if runErr != nil {
@@ -117,6 +121,9 @@ func (d BashyDelegate) Delegate(ctx context.Context, req DelegateRequest) (Deleg
 	// console and written into commit trailers that can be pushed, so record
 	// the configured tool:model instead.
 	res := DelegateResult{Agent: d.Agent, Identity: env.Identity, Receipt: env.Receipt, Output: env.Output}
+	if env.Error.Message != "" {
+		return res, errors.New(env.Error.Message)
+	}
 	if runErr != nil || env.ExitCode != 0 {
 		return res, fmt.Errorf("delegate: agent %s exited %d", res.Agent, env.ExitCode)
 	}
