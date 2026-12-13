@@ -245,3 +245,17 @@ func TestForkRejectsPersonalDataAndUnmappedPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestForkAPIBaseFromEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "")
+	if api, custom := forkAPIBase(""); api != "https://api.github.com" || custom {
+		t.Fatalf("default = %q, %v", api, custom)
+	}
+	t.Setenv("GITHUB_API_URL", "https://ghe.example.invalid/api/v3/")
+	if api, custom := forkAPIBase(""); api != "https://ghe.example.invalid/api/v3" || !custom {
+		t.Fatalf("environment = %q, %v", api, custom)
+	}
+	if api, custom := forkAPIBase("http://127.0.0.1:1"); api != "http://127.0.0.1:1" || !custom {
+		t.Fatalf("option = %q, %v", api, custom)
+	}
+}

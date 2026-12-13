@@ -196,10 +196,7 @@ func (s Service) pushFork(ctx context.Context, id string) (PushResult, error) {
 		return PushResult{}, fmt.Errorf("shape: cannot read the fork tier: %w; check the src upstream configuration and run %s", err, setFork)
 	}
 	targetName := repositoryName(source.TargetURL)
-	api := s.Options.forkAPI
-	if api == "" {
-		api = "https://api.github.com"
-	}
+	api, customAPI := forkAPIBase(s.Options.forkAPI)
 	token := promotionToken()
 	gh := forkGitHub{base: api, token: token}
 	if forkURL == "" {
@@ -212,7 +209,7 @@ func (s Service) pushFork(ctx context.Context, id string) (PushResult, error) {
 		return PushResult{}, fmt.Errorf("shape: fork tier for %s is not configured; run %s (with your approval, bashy gh repo fork %s can create the fork)", targetName, setFork, targetName)
 	}
 	forkName := forkSlug(forkURL)
-	if forkName == "" || (s.Options.forkAPI == "" && !githubForkURL(forkURL)) {
+	if forkName == "" || (!customAPI && !githubForkURL(forkURL)) {
 		return PushResult{}, fmt.Errorf("shape: cannot identify the configured GitHub fork; run %s with its GitHub URL", setFork)
 	}
 	if strings.EqualFold(githubOwner(forkName), githubOwner(targetName)) {
@@ -244,7 +241,21 @@ func (s Service) pushFork(ctx context.Context, id string) (PushResult, error) {
 	if when, err := time.Parse(time.RFC3339, pr.MergedAt); err == nil {
 		sig.When = when
 	}
-	return s.buildForkPR(ctx, home, source, local, changes, sig, gh, target, targetName, forkName, forkURL, pr)
+	return s.buildForkPR(ctx, home, source, local, changes, sig, gh, target, targetName, forkName, forkURL, pr, customAPI)
+}
+
+// forkAPIBase is the GitHub API root of a fork promotion. A test or a GitHub
+// Enterprise Server names its own ($GITHUB_API_URL, as in GitHub Actions); a
+// custom API also supplies the fork and clone URLs.
+func forkAPIBase(option string) (string, bool) {
+	api := option
+	if api == "" {
+		api = strings.TrimRight(strings.TrimSpace(os.Getenv("GITHUB_API_URL")), "/")
+	}
+	if api == "" {
+		return "https://api.github.com", false
+	}
+	return api, true
 }
 
 func reviewedForkChanges(repo *gogit.Repository, base, head string) (object.Changes, error) {
@@ -277,7 +288,7 @@ func forkIdentity(ctx context.Context, dir string) (*object.Signature, error) {
 }
 
 func (s Service) buildForkPR(ctx context.Context, home string, source src.ForkSource, local *gogit.Repository,
-	changes object.Changes, sig *object.Signature, gh forkGitHub, target forkRepository, targetName, forkName, forkURL string, pr src.PR,
+	changes object.Changes, sig *object.Signature, gh forkGitHub, target forkRepository, targetName, forkName, forkURL string, pr src.PR, customAPI bool,
 ) (result PushResult, err error) {
 	branch := "shape-fork/" + pr.HeadSHA
 	if url, err := gh.findPR(ctx, targetName, forkName, branch); err != nil {
@@ -300,7 +311,7 @@ func (s Service) buildForkPR(ctx context.Context, home string, source src.ForkSo
 	}()
 	dir := filepath.Join(temp, "checkout")
 	cloneURL := source.TargetURL
-	if s.Options.forkAPI != "" && target.Clone != "" {
+	if customAPI && target.Clone != "" {
 		cloneURL = target.Clone
 	}
 	base := plumbing.NewBranchReferenceName(target.Base)

@@ -18,8 +18,20 @@ import (
 // labels.go, so GitHub and loom select issues the same way. HTTP pattern mirrors
 // GitHubDeployStatus (the already-shipped read path).
 
-// githubAPIBase is the API root; overridable in tests.
-var githubAPIBase = "https://api.github.com"
+// githubAPIBase is the API root; overridable in tests. $GITHUB_API_URL (the
+// name GitHub Actions and GitHub Enterprise Server use) replaces the default.
+var githubAPIBase = defaultGitHubAPI
+
+const defaultGitHubAPI = "https://api.github.com"
+
+func githubAPIRoot() string {
+	if githubAPIBase == defaultGitHubAPI {
+		if v := strings.TrimSpace(os.Getenv("GITHUB_API_URL")); v != "" {
+			return v
+		}
+	}
+	return githubAPIBase
+}
 
 // GitHubLabel / GitHubIssue mirror the subset of the GitHub issues API we use.
 type GitHubLabel struct {
@@ -107,7 +119,7 @@ func githubJSON(ctx context.Context, method, path, token string, body, out any) 
 		}
 		r = strings.NewReader(string(b))
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(githubAPIBase, "/")+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(githubAPIRoot(), "/")+path, r)
 	if err != nil {
 		return err
 	}

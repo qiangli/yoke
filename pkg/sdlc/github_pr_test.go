@@ -698,3 +698,17 @@ func TestVendorFromName(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubAPIRootFromEnvironment(t *testing.T) {
+	var hit string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = r.URL.Path
+		_, _ = w.Write([]byte(`{"number": 7}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GITHUB_API_URL", srv.URL+"/")
+	var pr githubPR
+	if err := githubJSON(context.Background(), http.MethodGet, "/repos/o/r/pulls/7", "t", nil, &pr); err != nil || pr.Number != 7 || hit != "/repos/o/r/pulls/7" {
+		t.Fatalf("GITHUB_API_URL request = %+v, %v, path %q", pr, err, hit)
+	}
+}
