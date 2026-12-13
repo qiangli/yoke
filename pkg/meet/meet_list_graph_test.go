@@ -42,3 +42,46 @@ func TestMeetListGraphStream(t *testing.T) {
 		t.Fatalf("cursor is not bound to this snapshot: %+v", g.Cursor)
 	}
 }
+
+func TestMeetListStatus(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	statuses := []string{"open", "closed", "abandoned"}
+	for i, status := range statuses {
+		saveMeeting(t, status+"-room", i+1, status)
+	}
+	run := func(args ...string) (string, error) {
+		cmd := newListCmd()
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	out, err := run("--status", "open")
+	if err != nil || !strings.Contains(out, "open-room") || strings.Contains(out, "closed-room") || strings.Contains(out, "abandoned-room") {
+		t.Fatalf("filtered text = %q, err = %v", out, err)
+	}
+	out, err = run("--json", "--status", "closed, abandoned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := stream.Decode(strings.NewReader(out), stream.DecodeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Nodes) != 3 || g.Nodes[1].Ref != "meet:abandoned-room" || g.Nodes[2].Ref != "meet:closed-room" {
+		t.Fatalf("filtered graph nodes = %+v", g.Nodes)
+	}
+	defaultOut, err := run("--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all, err := run("--json", "--status", "all"); err != nil || all != defaultOut {
+		t.Fatalf("--status all differs from the default: %v", err)
+	}
+	if _, err := run("--status", "open,unknown"); err == nil || !strings.Contains(err.Error(), "unknown status") || !strings.Contains(err.Error(), "open, closed, abandoned, all") {
+		t.Fatalf("unknown status error = %v", err)
+	}
+}

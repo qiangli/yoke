@@ -3,7 +3,10 @@ package shape
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,10 +27,14 @@ func saveTestCandidate(t *testing.T, svc Service, caller Caller, id, wish, statu
 }
 
 func TestStatusAllListsOnlyAppsWithNonFinalCandidates(t *testing.T) {
-	home := t.TempDir()
-	caller := Caller{Principal: "alice", Actor: "tester", RepresentedUser: "alice"}
-	mk := func(name string) Service { return Service{App: App{Name: name}, Options: Options{Home: home}} }
-	busy, quiet, doneApp := mk("busy"), mk("quiet"), mk("doneapp")
+	busy, caller, _, _, _ := testServiceNamed(t, "busy")
+	mk := func(name string) Service {
+		return Service{App: App{Name: name, Seed: func() error {
+			t.Errorf("StatusAll tried to seed %s without open candidates", name)
+			return errors.New("source unavailable")
+		}}, Options: busy.Options}
+	}
+	quiet, doneApp := mk("quiet"), mk("doneapp")
 	saveTestCandidate(t, busy, caller, "aaaaaaaaaaaaaaaa", "make it blue", Requested)
 	saveTestCandidate(t, busy, caller, "bbbbbbbbbbbbbbbb", "make it fast", Ready)
 	saveTestCandidate(t, busy, caller, "cccccccccccccccc", "old and approved", Approved)
@@ -80,7 +87,40 @@ func TestStatusAllListsOnlyAppsWithNonFinalCandidates(t *testing.T) {
 	if empty.Apps == nil || len(empty.Apps) != 0 {
 		t.Fatalf("empty apps = %+v, want empty non-nil list", empty.Apps)
 	}
-	if _, err := StatusAll(context.Background(), Caller{}, []Service{busy}); err == nil {
-		t.Fatal("missing principal must error")
+	invalid, err := StatusAll(context.Background(), Caller{}, []Service{busy})
+	if err != nil || len(invalid.Apps) != 1 || !strings.Contains(invalid.Apps[0].Error, "principal is required; run bashy shape status busy to inspect") {
+		t.Fatalf("missing principal: apps = %+v, err = %v", invalid.Apps, err)
+	}
+}
+
+func TestStatusAllListsBrokenAndHealthyApps(t *testing.T) {
+	healthy, caller, _, _, _ := testServiceNamed(t, "healthy")
+	broken := Service{App: App{Name: "broken", Seed: func() error {
+		return errors.New("source checkout unavailable")
+	}}, Options: healthy.Options}
+	corrupt := Service{App: App{Name: "corrupt"}, Options: healthy.Options}
+	const id = "aaaaaaaaaaaaaaaa"
+	for _, svc := range []Service{healthy, broken, corrupt} {
+		saveTestCandidate(t, svc, caller, id, "make it blue", Requested)
+	}
+	dir, err := corrupt.CandidateDir(caller.Principal, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "candidate.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := StatusAll(context.Background(), caller, []Service{healthy, corrupt, broken})
+	if err != nil || len(got.Apps) != 3 {
+		t.Fatalf("apps = %+v, err = %v", got.Apps, err)
+	}
+	if app := got.Apps[0]; app.App != "broken" || len(app.Candidates) != 0 || !strings.Contains(app.Error, "source checkout unavailable; run bashy shape status broken to inspect") {
+		t.Errorf("broken app = %+v", app)
+	}
+	if app := got.Apps[1]; app.App != "corrupt" || len(app.Candidates) != 0 || !strings.Contains(app.Error, "unexpected end of JSON input; run bashy shape status corrupt to inspect") {
+		t.Errorf("corrupt app = %+v", app)
+	}
+	if app := got.Apps[2]; app.App != "healthy" || app.Active == "" || len(app.Candidates) != 1 || app.Error != "" {
+		t.Errorf("healthy app = %+v", app)
 	}
 }
