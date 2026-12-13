@@ -620,3 +620,42 @@ func TestPRTestRunsGoGate(t *testing.T) {
 		t.Fatalf("TestResult = %q, output:\n%s", pr.TestResult, pr.TestOutput)
 	}
 }
+
+// A local change that came back in the release as a different commit (the
+// upstream merged it from a fork, rebuilt and signed off) is dropped by the
+// upgrade instead of conflicting with itself: the local diff disappears.
+func TestUpgradeDropsChangeAlreadyUpstream(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_AGENT", "test-agent")
+	oldSHA, _ := seedFixture(t, home)
+	fetchAt(t, home, oldSHA)
+	dir := destOf(home)
+
+	reviewWaiver(t, home)
+	if err := src.CreateBranch(home, "yoke", "greeting"); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "public/index.html", "Hello, Shaping!\n")
+	writeWork(t, dir, "pkg/weave/engine.go", "package weave\n// greeting\n")
+	commitWork(t, dir, "local greeting")
+	pr, err := src.OpenPR(home, "yoke", "greeting", "Greeting", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MergePR(home, pr.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	release := pushSeedCommit(t, home, map[string]string{
+		"public/index.html":   "Hello, Shaping!\n",
+		"pkg/weave/engine.go": "package weave\n// greeting\n",
+		"UPSTREAM.md":         "# upstream\n",
+	}, "Update yoke\n\nSigned-off-by: Fixture <fixture@example.invalid>")
+	if conflicts, err := src.Upgrade(home, "yoke", release); err != nil || len(conflicts) != 0 {
+		t.Fatalf("Upgrade = %v, %v; want the replay dropped", conflicts, err)
+	}
+	st, err := src.State(home, "yoke")
+	if err != nil || st.State != "pristine" || st.Base != release || st.Local != release {
+		t.Fatalf("State = %+v, %v; want pristine at %s", st, err, release)
+	}
+}

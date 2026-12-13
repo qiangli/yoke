@@ -8,6 +8,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/src/starter"
@@ -113,8 +114,8 @@ func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristin
 			return stuck("diff %s: %v", shortSHA(c.hash), err)
 		}
 		files := parseDiffFiles(text)
-		if len(files) == 0 {
-			continue
+		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) {
+			continue // nothing to replay, or the release already carries it
 		}
 		patch, err := os.CreateTemp("", "src-upgrade-line-*.patch")
 		if err != nil {
@@ -462,8 +463,8 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 			return abort(nil, "diff %s: %v", shortSHA(c.hash), err)
 		}
 		files := parseDiffFiles(text)
-		if len(files) == 0 {
-			continue
+		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) {
+			continue // nothing to replay, or the release already carries it
 		}
 		tmp, err := os.CreateTemp("", "src-upgrade-*.patch")
 		if err != nil {
@@ -516,4 +517,45 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		return lineConflicts, lineErr
 	}
 	return nil, nil
+}
+
+// patchUpstream reports whether the release already carries a local commit's
+// change: every path the commit touches is, at newSHA, exactly what the
+// commit made it (same blob and mode, or absent where the commit deleted it).
+// A change proposed upstream comes back as a different commit (rebuilt on
+// the upstream's head, signed off), so ancestry cannot see it, and replaying
+// it with git apply fails because its edits are already there.
+func patchUpstream(dir, commit, newSHA string, files []string) bool {
+	repo, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return false
+	}
+	tree := func(rev string) *object.Tree {
+		c, err := repo.CommitObject(plumbing.NewHash(rev))
+		if err != nil {
+			return nil
+		}
+		t, err := c.Tree()
+		if err != nil {
+			return nil
+		}
+		return t
+	}
+	mine, release := tree(commit), tree(newSHA)
+	if mine == nil || release == nil {
+		return false
+	}
+	for _, name := range files {
+		a, errA := mine.FindEntry(name)
+		b, errB := release.FindEntry(name)
+		switch {
+		case errA != nil && errB != nil:
+			continue // deleted by the commit and absent from the release
+		case errA != nil || errB != nil:
+			return false
+		case a.Hash != b.Hash || a.Mode != b.Mode:
+			return false
+		}
+	}
+	return true
 }
