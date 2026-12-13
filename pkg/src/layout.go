@@ -14,6 +14,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/transport"
+	ygit "github.com/qiangli/yoke/git"
 	srchome "github.com/qiangli/yoke/pkg/src/home"
 )
 
@@ -312,7 +313,7 @@ func relocateCheckout(root, name, old, dest string) (string, error) {
 		if checkoutMoved(old, dest) {
 			return dest, nil
 		}
-		return "", fmt.Errorf("src: cannot move %s to %s: destination already exists", old, dest)
+		return retireDuplicateCheckout(root, name, old, dest)
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}
@@ -466,4 +467,38 @@ func checkLayoutParents(root, rel string) error {
 		}
 	}
 	return nil
+}
+
+// retireDuplicateCheckout settles a legacy flat checkout whose new-layout
+// destination already exists (an older release fetched both). When both are
+// clean at the same commit they are the same checkout: the legacy one is
+// renamed aside and the relocation record points its persisted paths (for
+// example registered commands) at the destination. Otherwise both are kept
+// and the error names how to resolve it.
+func retireDuplicateCheckout(root, name, old, dest string) (string, error) {
+	oldHead, oldErr := ygit.ResolveCommit(old, "HEAD")
+	destHead, destErr := ygit.ResolveCommit(dest, "HEAD")
+	same := oldErr == nil && destErr == nil && oldHead == destHead &&
+		requireClean(old) == nil && requireClean(dest) == nil
+	if !same {
+		return "", fmt.Errorf("src: cannot move %s to %s: destination already exists and differs (local changes or another commit); "+
+			"inspect them with `bashy git -C %s status` and `bashy git -C %s log -1`, then set the one you do not use aside, "+
+			"e.g. mv %s %s",
+			old, dest, quoteStarterArg(old), quoteStarterArg(old),
+			quoteStarterArg(old), quoteStarterArg(old+".legacy"))
+	}
+	rel, err := filepath.Rel(root, dest)
+	if err != nil {
+		return "", err
+	}
+	aside := old + ".legacy-" + shortSHA(oldHead)
+	if err := os.Rename(old, aside); err != nil {
+		return "", fmt.Errorf("src: set the duplicate checkout %s aside: %w; run mv %s %s",
+			old, err, quoteStarterArg(old), quoteStarterArg(aside))
+	}
+	if err := writeAtomic(srchome.RelocationRecord(old), []byte(filepath.ToSlash(rel)+"\n"), 0600); err != nil {
+		return "", fmt.Errorf("src: record the checkout move for %s: %w", name, err)
+	}
+	fmt.Fprintf(os.Stderr, "bashy: src: %s duplicated %s at the same commit; set it aside as %s\n", old, dest, aside)
+	return dest, nil
 }

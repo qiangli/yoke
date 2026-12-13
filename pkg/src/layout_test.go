@@ -11,6 +11,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 
 	ygit "github.com/qiangli/yoke/git"
+	"github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/src"
 )
 
@@ -247,5 +248,64 @@ func TestSrcFetchExplicitBashyOwnersFromSeeds(t *testing.T) {
 		if got := resolve(t, dest, "HEAD"); got != sha {
 			t.Fatalf("%s HEAD = %s, want %s", owner, got, sha)
 		}
+	}
+}
+
+// An older release fetched both the flat checkout and the new-layout one at
+// the same commit: the flat one is set aside, and a command registered
+// against it keeps running from the new location (Sprint 849, rc.51 -> rc.56
+// upgrade of the dev box).
+func TestSrcLayoutRetiresDuplicateLegacyCheckout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	legacy := filepath.Join(home, "src", "scratch")
+	if _, err := ygit.Init(ygit.InitOptions{Path: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, legacy, "tool.bsh", "echo hi\n")
+	head := commitWork(t, legacy, "legacy")
+	dest := filepath.Join(home, "src", "local", "scratch")
+	if _, err := gogit.PlainClone(dest, false, &gogit.CloneOptions{URL: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	registered := fleet.Command{Name: "tool", Exec: []string{"bashy", "--bashsharp", filepath.Join(legacy, "tool.bsh")}}
+
+	runSrc(t, "log", "scratch")
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("legacy checkout still at %s: %v", legacy, err)
+	}
+	if _, err := os.Stat(legacy + ".legacy-" + head[:12]); err != nil {
+		t.Fatalf("legacy checkout not set aside: %v", err)
+	}
+	argv := registered.Argv("/bin/bashy", "", nil)
+	if want := filepath.Join(dest, "tool.bsh"); argv[2] != want {
+		t.Fatalf("registered argv = %q, want it to follow the move to %s", argv, want)
+	}
+	if got := resolve(t, dest, "HEAD"); got != head {
+		t.Fatalf("destination HEAD = %s, want %s", got, head)
+	}
+}
+
+func TestSrcLayoutKeepsDifferingDuplicateAndNamesTheFix(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	legacy := filepath.Join(home, "src", "scratch")
+	if _, err := ygit.Init(ygit.InitOptions{Path: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, legacy, "README.md", "legacy\n")
+	commitWork(t, legacy, "legacy")
+	dest := filepath.Join(home, "src", "local", "scratch")
+	if _, err := gogit.PlainClone(dest, false, &gogit.CloneOptions{URL: legacy}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, legacy, "README.md", "local edit\n")
+
+	_, err := layoutCommand("log", "scratch")
+	if err == nil || !strings.Contains(err.Error(), "differs") || !strings.Contains(err.Error(), "mv ") {
+		t.Fatalf("log = %v, want a refusal naming the fix", err)
+	}
+	if got := readWork(t, legacy, "README.md"); got != "local edit\n" {
+		t.Fatalf("legacy work changed: %q", got)
 	}
 }
