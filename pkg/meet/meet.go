@@ -1695,10 +1695,14 @@ func newShowCmd() *cobra.Command {
 			w := cmd.OutOrStdout()
 			linkRefs := meetingLinks(events)
 			if jsonOut {
+				members, merr := meetLiveMembers()
+				if merr != nil {
+					return fmt.Errorf("meet show: reading live room members: %w; run `bashy chat sessions` to inspect the host room", merr)
+				}
 				enc := json.NewEncoder(w)
 				enc.SetIndent("", "  ")
 				return enc.Encode(map[string]any{
-					"state": st, "coverage": coverage(st, events), "synthesis": loadSynthesis(st.ID), "links": linkRefs,
+					"state": st, "present": presentInRoom(st, members), "coverage": coverage(st, events), "synthesis": loadSynthesis(st.ID), "links": linkRefs,
 				})
 			}
 			writeShow(w, st, events, loadSynthesis(st.ID))
@@ -1831,7 +1835,11 @@ func newListCmd() *cobra.Command {
 			}
 			reader := canonAgent(strings.TrimSpace(strings.TrimPrefix(as, "@")))
 			if jsonOut {
-				return writeMeetListGraph(cmd.OutOrStdout(), sessions, reader)
+				members, merr := meetLiveMembers()
+				if merr != nil {
+					return fmt.Errorf("meet list: reading live room members: %w; run `bashy chat sessions` to inspect the host room", merr)
+				}
+				return writeMeetListGraphPresent(cmd.OutOrStdout(), sessions, reader, members)
 			}
 			if reader != "" {
 				return writeGroupedRoomList(cmd, sessions, reader)
@@ -1860,7 +1868,47 @@ func newListCmd() *cobra.Command {
 	return cmd
 }
 
+// meetLiveMembers reads the host room's live members; a var so tests can
+// substitute a fixed live set without a real host room.
+var meetLiveMembers = room.Members
+
+// presentInRoom returns the roster names (State.attendees, the room card's
+// roster) that are live in the host room right now, in roster order. A live
+// member matches by card id, nick, or the claim id of the canonical name —
+// the same identity spellings liveSeat accepts. The result is never nil.
+func presentInRoom(st *State, members []room.Card) []string {
+	present := []string{}
+	if st == nil {
+		return present
+	}
+	live := map[string]bool{}
+	for _, c := range members {
+		if c.ID != "" {
+			live[strings.ToLower(c.ID)] = true
+		}
+		if c.Nick != "" {
+			live[strings.ToLower(c.Nick)] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, name := range st.attendees() {
+		key := strings.ToLower(strings.TrimSpace(name))
+		if name == "" || seen[key] {
+			continue
+		}
+		if live[key] || live[strings.ToLower(room.AgentClaimID(canonAgent(name)))] {
+			seen[key] = true
+			present = append(present, name)
+		}
+	}
+	return present
+}
+
 func writeMeetListGraph(w io.Writer, sessions []*State, reader string) error {
+	return writeMeetListGraphPresent(w, sessions, reader, nil)
+}
+
+func writeMeetListGraphPresent(w io.Writer, sessions []*State, reader string, members []room.Card) error {
 	const source = "meet:*"
 	b := stream.NewBuilder(source)
 	b.Node(provider.Node{Ref: source, Name: "meetings", Kind: "roster", Type: "meet/list"})
@@ -1872,6 +1920,7 @@ func writeMeetListGraph(w io.Writer, sessions []*State, reader string) error {
 		attrs := map[string]any{
 			"id": s.ID, "room": s.Room, "name": s.Name, "status": s.Status,
 			"topic": s.Topic, "participants": s.Participants,
+			"present":   presentInRoom(s, members),
 			"permanent": s.Permanent, "shared": s.Shared,
 		}
 		b.Node(provider.Node{Ref: r, Name: s.Topic, Kind: "meeting", Type: "meet/room", Attrs: attrs})
