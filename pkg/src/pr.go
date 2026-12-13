@@ -254,7 +254,7 @@ func runPRTest(dir, headSHA, cmd string) (string, bool) {
 		return "src: could not isolate the candidate for testing: " + err.Error(), false
 	}
 	defer os.RemoveAll(clone)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), prTestTimeout)
 	defer cancel()
 	var c *exec.Cmd
 	if runtime.GOOS == "windows" {
@@ -267,7 +267,12 @@ func runPRTest(dir, headSHA, cmd string) (string, bool) {
 		// The scrub builds a POSIX PATH/HOME/TMPDIR. Imposing that on
 		// cmd.exe would break the shell rather than contain it, so on
 		// Windows the command keeps the parent environment for now.
-		c.Env = contain.Scrub(clone, nil, nil)
+		set, cleanup, err := prTestEnv()
+		if err != nil {
+			return "src: could not prepare the test environment: " + err.Error(), false
+		}
+		defer cleanup()
+		c.Env = contain.Scrub(clone, nil, set)
 	}
 	var buf bytes.Buffer
 	c.Stdout = &buf
@@ -279,6 +284,31 @@ func runPRTest(dir, headSHA, cmd string) (string, bool) {
 		out = out[:maxOutput] + "\n…(truncated)"
 	}
 	return out, err == nil
+}
+
+// prTestTimeout bounds one PR test. A Go repository's gate is a build at
+// least; two minutes did not cover one even with warm caches.
+const prTestTimeout = 20 * time.Minute
+
+// prTestEnv is what the PR test sees beyond the scrubbed floor. TMPDIR lives
+// outside the clone: Go ignores a go.mod in the system temp root ("ignoring
+// go.mod in system temp root"), so a clone that is its own TMPDIR fails
+// every Go gate with "go.mod file not found". The Go build and module caches
+// are the operator's: both are content-addressed, and an empty cache in the
+// clone turns every gate into a full download and rebuild.
+func prTestEnv() (map[string]string, func(), error) {
+	tmp, err := os.MkdirTemp("", "src-pr-tmp-")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	set := map[string]string{"TMPDIR": tmp}
+	if out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output(); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) == 2 && filepath.IsAbs(lines[0]) && filepath.IsAbs(lines[1]) {
+			set["GOCACHE"], set["GOMODCACHE"] = lines[0], lines[1]
+		}
+	}
+	return set, func() { os.RemoveAll(tmp) }, nil
 }
 
 // GetPR reads one PR record by id.

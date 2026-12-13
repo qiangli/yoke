@@ -9,6 +9,7 @@ package src_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -588,5 +589,34 @@ func TestM2UpgradeMovesACheckoutDetachedAtPristine(t *testing.T) {
 	}
 	if _, err := src.Fetch(home, "yoke"); err != nil {
 		t.Errorf("Fetch after the upgrade: %v", err)
+	}
+}
+
+// A Go repository's gate runs in the PR test: the clone is not its own
+// TMPDIR (Go ignores a go.mod in the system temp root), so `go list -m`
+// finds the module.
+func TestPRTestRunsGoGate(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go not on PATH")
+	}
+	home := t.TempDir()
+	t.Setenv("BASHY_AGENT", "test-agent")
+	_, newSHA := seedFixture(t, home)
+	fetchAt(t, home, newSHA)
+	if err := src.CreateBranch(home, "yoke", "go-gate"); err != nil {
+		t.Fatalf("CreateBranch: %v", err)
+	}
+	dir := destOf(home)
+	writeWork(t, dir, "go.mod", "module example.com/gogate\n\ngo 1.21\n")
+	commitWork(t, dir, "go module")
+	test := "export PATH=" + filepath.Dir(goBin) + ":$PATH\n" +
+		`[ "$TMPDIR" != "$PWD" ] && go list -m`
+	pr, err := src.OpenPR(home, "yoke", "go-gate", "Go gate", test)
+	if err != nil {
+		t.Fatalf("OpenPR: %v", err)
+	}
+	if pr.TestResult != "pass" || !strings.Contains(pr.TestOutput, "example.com/gogate") {
+		t.Fatalf("TestResult = %q, output:\n%s", pr.TestResult, pr.TestOutput)
 	}
 }
