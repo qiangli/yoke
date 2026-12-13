@@ -176,7 +176,7 @@ func openPRUnlocked(home, repo, branch, title, testCmd string, shape *ShapePR) (
 	if strings.TrimSpace(title) == "" {
 		return PR{}, fmt.Errorf("src: pr open needs --title")
 	}
-	dir, err := repoDir(home, repo)
+	dir, err := ResolveCheckout(home, repo)
 	if err != nil {
 		return PR{}, err
 	}
@@ -379,7 +379,7 @@ func MergePR(home, id string) (PR, error) {
 	if pr.TestResult == "fail" {
 		return PR{}, fmt.Errorf("src: refusing PR %s: recorded test failed (%s)", id, pr.TestCmd)
 	}
-	dir, err := repoDir(home, pr.Repo)
+	dir, policyRepo, err := resolveCheckout(home, pr.Repo, true)
 	if err != nil {
 		return PR{}, err
 	}
@@ -394,7 +394,7 @@ func MergePR(home, id string) (PR, error) {
 	if err != nil {
 		return PR{}, err
 	}
-	covered, core, err := approvalsCoverProtected(home, pr.Repo, files)
+	covered, core, err := approvalsCoverProtected(home, pr.Repo, policyRepo, files)
 	if err != nil {
 		return PR{}, err
 	}
@@ -415,7 +415,7 @@ func MergePR(home, id string) (PR, error) {
 	}
 	var prot []string
 	for _, f := range files {
-		if PathClass(pr.Repo, f) == ClassProtected {
+		if PathClass(policyRepo, f) == ClassProtected {
 			prot = append(prot, f)
 		}
 	}
@@ -447,7 +447,7 @@ func MergePR(home, id string) (PR, error) {
 		if cur != "" {
 			_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: cur})
 		}
-		_ = relockRepo(dir, pr.Repo)
+		_ = relockRepo(dir, policyRepo)
 	}
 	if err := checkoutUnlocked(home, dir, pr.Repo, localBranch); err != nil {
 		restore()

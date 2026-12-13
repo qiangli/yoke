@@ -19,7 +19,7 @@ func ExportPatch(home, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := repoDir(home, pr.Repo)
+	dir, err := ResolveCheckout(home, pr.Repo)
 	if err != nil {
 		return "", err
 	}
@@ -155,11 +155,11 @@ func ApplyPatch(home, repo, patchFile, title string) (PR, error) {
 	if title == "" {
 		title = "Apply " + filepath.Base(patchFile)
 	}
-	dir, err := repoDir(home, repo)
+	dir, policyRepo, err := resolveCheckout(home, repo, true)
 	if err != nil {
 		return PR{}, err
 	}
-	if err := EnsureLocal(home, repo); err != nil {
+	if err := ensureLocal(home, dir, policyRepo); err != nil {
 		return PR{}, err
 	}
 	if err := requireClean(dir); err != nil {
@@ -185,7 +185,7 @@ func ApplyPatch(home, repo, patchFile, title string) (PR, error) {
 	if err != nil {
 		return PR{}, err
 	}
-	if err := unlockRepo(dir, repo); err != nil {
+	if err := unlockRepo(dir, policyRepo); err != nil {
 		return PR{}, err
 	}
 	abort := func() {
@@ -194,9 +194,9 @@ func ApplyPatch(home, repo, patchFile, title string) (PR, error) {
 		if cur != "" && cur != localBranch {
 			_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: cur})
 		}
-		_ = relockRepo(dir, repo)
+		_ = relockRepo(dir, policyRepo)
 	}
-	if err := checkoutUnlocked(home, dir, repo, localBranch); err != nil {
+	if err := checkoutUnlocked(home, dir, policyRepo, localBranch); err != nil {
 		abort()
 		return PR{}, err
 	}
@@ -223,7 +223,7 @@ func ApplyPatch(home, repo, patchFile, title string) (PR, error) {
 		abort()
 		return PR{}, err
 	}
-	if err := relockRepo(dir, repo); err != nil {
+	if err := relockRepo(dir, policyRepo); err != nil {
 		return PR{}, err
 	}
 	return OpenPR(home, repo, name, title, "")

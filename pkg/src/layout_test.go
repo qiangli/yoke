@@ -81,12 +81,46 @@ func TestSrcLayoutMigratesByRemoteAndKeepsSameNamesSeparate(t *testing.T) {
 	}
 	runSrc(t, "branch", "github.com/dhnt/bashy", "topic")
 	writeWork(t, fork, "README.md", "fork change\n")
+	writeWork(t, fork, "internal/agentos/confirm.go", "package agentos\n")
 	commitWork(t, fork, "fork topic commit")
 	if out := runSrc(t, "diff", "github.com/dhnt/bashy"); !strings.Contains(out, "+fork change") {
 		t.Fatalf("diff = %s", out)
 	}
 	if out := runSrc(t, "log", "github.com/dhnt/bashy"); !strings.Contains(out, "fork topic commit") {
 		t.Fatalf("log = %s", out)
+	}
+	const selector = "github.com/dhnt/bashy"
+	if _, err := src.RequireManagedCheckout(home, selector, fork); err != nil {
+		t.Fatalf("RequireManagedCheckout(%s): %v", selector, err)
+	}
+	pr, err := src.OpenPR(home, selector, "topic", "Fork change", "echo src-gate-ran")
+	if err != nil || pr.Repo != selector || pr.TestResult != "pass" || !strings.Contains(pr.TestOutput, "src-gate-ran") {
+		t.Fatalf("OpenPR(%s) = %+v, %v", selector, pr, err)
+	}
+	patch, err := src.ExportPatch(home, pr.ID)
+	if err != nil || !strings.Contains(patch, "+fork change") {
+		t.Fatalf("ExportPatch(%s) = %q, %v", pr.ID, patch, err)
+	}
+	patchFile := filepath.Join(t.TempDir(), "fork.patch")
+	if err := os.WriteFile(patchFile, []byte(patch), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if imported, err := src.ApplyPatch(home, selector, patchFile, "Import fork change"); err != nil || imported.Repo != selector {
+		t.Fatalf("ApplyPatch(%s) = %+v, %v", selector, imported, err)
+	}
+	approval := src.ApprovalRecord{Repo: "github.com/qiangli/bashy", Paths: []string{""}, Reason: "reviewed"}
+	if _, err := src.WriteApproval(home, approval); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MergePR(home, pr.ID); err == nil || !strings.Contains(err.Error(), "protected path(s)") {
+		t.Fatalf("MergePR with canonical approval = %v, want a protected path refusal", err)
+	}
+	approval.Repo = selector
+	if _, err := src.WriteApproval(home, approval); err != nil {
+		t.Fatal(err)
+	}
+	if merged, err := src.MergePR(home, pr.ID); err != nil || !merged.TouchedProtected {
+		t.Fatalf("MergePR with fork approval = %+v, %v", merged, err)
 	}
 	if got := resolve(t, canonical, "HEAD"); got != sha {
 		t.Fatalf("canonical checkout changed to %s", got)

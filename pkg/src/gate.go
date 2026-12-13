@@ -178,7 +178,7 @@ func VerifyPR(ctx context.Context, home, id string, runner verify.Runner) (evide
 		return evidence.Record{}, fmt.Errorf("src: refusing to verify PR %s: no principal is resolved "+
 			"(a verdict is always for someone)", id)
 	}
-	dir, err := repoDir(home, pr.Repo)
+	dir, err := ResolveCheckout(home, pr.Repo)
 	if err != nil {
 		return evidence.Record{}, err
 	}

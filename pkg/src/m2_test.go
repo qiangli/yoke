@@ -330,6 +330,21 @@ func TestM2CoreAlwaysRefused(t *testing.T) {
 	if _, err := src.MergePR(home, pr.ID); err == nil {
 		t.Fatal("MergePR with blanket approval succeeded on a core path, want refusal")
 	}
+
+	const selector = "github.com/qiangli/yoke"
+	pr, err = src.OpenPR(home, selector, "core-edit", "Core edit by checkout path", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.WriteApproval(home, src.ApprovalRecord{
+		Repo: selector, Paths: []string{""},
+		Approver: "test-approver", Reason: "blanket",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.MergePR(home, pr.ID); err == nil || !strings.Contains(err.Error(), "refusing core PR") {
+		t.Fatalf("MergePR for explicit Yoke path = %v, want a core refusal", err)
+	}
 }
 
 func TestM2PatchRoundTripAcrossHomes(t *testing.T) {

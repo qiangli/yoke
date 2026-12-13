@@ -134,7 +134,7 @@ func CheckoutDestination(home, repo string) (string, error) {
 // RequireManagedCheckout verifies that source names the installed checkout.
 // A source registered before a layout migration may still name the old path.
 func RequireManagedCheckout(home, repo, source string) (string, error) {
-	want, err := repoDir(home, repo)
+	want, err := ResolveCheckout(home, repo)
 	if err != nil {
 		return "", err
 	}

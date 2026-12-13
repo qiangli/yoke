@@ -16,7 +16,7 @@ func TestShapeAuthManifestDenial(t *testing.T) {
 		if got := PathClass("yoke", p); got != ClassProtected {
 			t.Errorf("PathClass(%s) = %s, want protected", p, got)
 		}
-		covered, _, err := approvalsCoverProtected(t.TempDir(), "yoke", []string{p})
+		covered, _, err := approvalsCoverProtected(t.TempDir(), "yoke", "yoke", []string{p})
 		if err != nil || covered {
 			t.Errorf("edit of %s not refused (covered=%v err=%v)", p, covered, err)
 		}

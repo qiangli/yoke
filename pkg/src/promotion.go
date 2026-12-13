@@ -42,7 +42,7 @@ func ReviewedPatch(home string, pr PR) (string, error) {
 	if pr.State != PRStateMerged {
 		return "", fmt.Errorf("src: PR %s has not been merged locally; %s", pr.ID, fix)
 	}
-	dir, err := repoDir(home, pr.Repo)
+	dir, err := ResolveCheckout(home, pr.Repo)
 	if err != nil {
 		return "", err
 	}

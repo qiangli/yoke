@@ -88,7 +88,7 @@ func RunPRSuite(home, id, path string) (PR, error) {
 		if len(prof.Commands) == 0 {
 			return pr, fmt.Errorf("src: suite profile has no commands")
 		}
-		dir, err := repoDir(home, pr.Repo)
+		dir, err := ResolveCheckout(home, pr.Repo)
 		if err != nil {
 			return pr, err
 		}
@@ -202,7 +202,7 @@ func ReviewPR(home, id, reviewer string) (PR, error) {
 	if reviewer == "" || pr.AuthorVendor == "" || vendor(reviewer) == "" || vendor(reviewer) == pr.AuthorVendor {
 		return pr, fmt.Errorf("src: reviewer must be a different-vendor agent from author %q", pr.Author)
 	}
-	dir, err := repoDir(home, pr.Repo)
+	dir, err := ResolveCheckout(home, pr.Repo)
 	if err != nil {
 		return pr, err
 	}

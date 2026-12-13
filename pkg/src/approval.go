@@ -1,6 +1,7 @@
 package src
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -59,7 +60,15 @@ func WriteApproval(home string, rec ApprovalRecord) (string, error) {
 	if rec.Time == "" {
 		rec.Time = time.Now().UTC().Format(time.RFC3339)
 	}
-	rec.ID = fmt.Sprintf("%s-%d", rec.Repo, time.Now().UTC().UnixNano())
+	idPrefix := rec.Repo
+	if strings.ContainsAny(rec.Repo, "/\\") {
+		if !validCheckoutPath(rec.Repo) {
+			return "", fmt.Errorf("src: invalid repo name %q", rec.Repo)
+		}
+		// Preserve the selector in the record while keeping the file in .approvals.
+		idPrefix = fmt.Sprintf("checkout-%x", sha256.Sum256([]byte(rec.Repo)))
+	}
+	rec.ID = fmt.Sprintf("%s-%d", idPrefix, time.Now().UTC().UnixNano())
 	rec.Paths = append([]string(nil), rec.Paths...)
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
@@ -120,10 +129,12 @@ func p2slash(p string) string { return filepath.ToSlash(p) }
 // approvalsCoverProtected reports whether the stored approvals for repo
 // authorize every protected (non-core) path in paths. Core paths are never
 // covered: they return the offending paths so the caller can refuse.
-func approvalsCoverProtected(home, repo string, paths []string) (covered bool, core []string, err error) {
+// Use the manifest identity for classification and the PR's selector for
+// approvals, since different checkouts may share a manifest identity.
+func approvalsCoverProtected(home, repo, policyRepo string, paths []string) (covered bool, core []string, err error) {
 	var prot []string
 	for _, p := range paths {
-		switch PathClass(repo, p) {
+		switch PathClass(policyRepo, p) {
 		case ClassCore:
 			core = append(core, p)
 		case ClassProtected:
