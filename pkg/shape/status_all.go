@@ -55,10 +55,9 @@ func StatusAll(ctx context.Context, caller Caller, services []Service) (AllStatu
 		}
 		app := AppStatus{App: svc.App.Name, Candidates: cands}
 		if err == nil {
-			app.Active, err = svc.active(svc.QueuePrincipal(caller.Principal))
-			if err != nil {
-				err = fmt.Errorf("reading active revision: %w", err)
-			}
+			// Best-effort: an app whose source is unavailable still has
+			// shaping in flight worth showing, with its candidates.
+			app.Active, _ = svc.active(svc.QueuePrincipal(caller.Principal))
 		}
 		if err != nil {
 			app.Candidates = []CandidateSummary{}

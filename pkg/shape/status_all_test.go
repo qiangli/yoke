@@ -114,7 +114,9 @@ func TestStatusAllListsBrokenAndHealthyApps(t *testing.T) {
 	if err != nil || len(got.Apps) != 3 {
 		t.Fatalf("apps = %+v, err = %v", got.Apps, err)
 	}
-	if app := got.Apps[0]; app.App != "broken" || len(app.Candidates) != 0 || !strings.Contains(app.Error, "source checkout unavailable; run bashy shape status broken to inspect") {
+	// An app whose source is unavailable still lists its shaping in flight:
+	// the active revision is best-effort and its failure is not an error.
+	if app := got.Apps[0]; app.App != "broken" || app.Active != "" || len(app.Candidates) != 1 || app.Error != "" {
 		t.Errorf("broken app = %+v", app)
 	}
 	if app := got.Apps[1]; app.App != "corrupt" || len(app.Candidates) != 0 || !strings.Contains(app.Error, "unexpected end of JSON input; run bashy shape status corrupt to inspect") {
