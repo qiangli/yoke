@@ -12,6 +12,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -690,5 +691,93 @@ func TestParseBuildImageLockAndCheckSandboxPackAllowed(t *testing.T) {
 	verified, missing, err := artifact.VerifyLanguagePacks(ctx, store, profWithPy, "gen-1")
 	if err != nil || len(missing) != 0 || len(verified) != 3 {
 		t.Fatalf("VerifyLanguagePacks = (%v, %v, %v), want 3 verified and 0 missing", verified, missing, err)
+	}
+}
+
+// The bashy-based build image (bashy 79649476) has no package manager, so
+// tools/bashy-build/image.lock on bashy main pins go and zig and carries no
+// apt_snapshot. ParseBuildImageLock must accept that lock shape.
+func TestParseBuildImageLockWithoutAptSnapshot(t *testing.T) {
+	// tools/bashy-build/image.lock as of bashy main (v1.0.0-rc.52): go and
+	// zig pins, no apt_snapshot.
+	lockContent := strings.Join([]string{
+		"# The official build image's identity. Every build and test runs in this",
+		"# image (tools/bashy-build/run.sh). Change it only with tools/bashy-build/",
+		"# build.sh, committing the values it prints.",
+		"bashy_version=v1.0.0-rc.52",
+		"bashy_sha256=8f8977d47e0a1d0b04db7b427caa11c115f9a5a933cf7e5eacbec43dace1c781",
+		"previous_version=v1.0.0-rc.52",
+		"built_with_digest=localhost/bashy-build:v1.0.0-rc.52-go1.27.5-ab4a3041bdc9@sha256:ab4a3041bdc96a2d9d9ffe177daa356c9a1e6f41390117530bb09a06ed0247ae",
+		"go_version=1.27.5",
+		"go_sha256_amd64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+		"go_sha256_arm64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+		"zig_version=0.16.0",
+		"zig_sha256_amd64=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+		"base_image=localhost/bashy-base:v1.0.0-rc.52",
+		"base_digest=sha256:8f6b5156de370f2ecc00469a02a9da2a8be1064d520f5df4aa0dae2e3b81c1a8",
+		"image=localhost/bashy-build:v1.0.0-rc.52-go1.27.5-b7f5f35ed26f",
+		"image_digest=sha256:b7f5f35ed26f90c22a4048eb8f75858f8b2a80c1ef7c91c87020b8d4668b5efe",
+		"source_bashy_commit=ddb63f8aa3dab3be5a6d00c73a2bdcf93ef19347",
+		"source_coreutils_commit=53adb2592544c1aaa3a6ab71483a518dbb3259ae",
+		"source_sh_commit=7a7a1b0f39fcaad15b80e33346ccd859cbc6535f",
+		"source_readline_commit=6ed12265d8ddfe34264b9426c2ea9584bd52642b",
+		"source_bash_commit=c5a33980dc887b84522565521d888491da13707b",
+	}, "\n") + "\n"
+
+	lockPath := filepath.Join(t.TempDir(), "image.lock")
+	if err := os.WriteFile(lockPath, []byte(lockContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := artifact.ParseBuildImageLock(lockPath)
+	if err != nil {
+		t.Fatalf("ParseBuildImageLock: %v", err)
+	}
+	if lock.AptSnapshot != "" {
+		t.Fatalf("AptSnapshot = %q, want empty", lock.AptSnapshot)
+	}
+	if lock.BashyVersion != "v1.0.0-rc.52" || lock.GoVersion != "1.27.5" {
+		t.Fatalf("unexpected parsed lock fields: %+v", lock)
+	}
+	if err := lock.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	// Residual pins unknown to the struct are preserved, not rejected.
+	if lock.Extra["zig_version"] != "0.16.0" || lock.Extra["zig_sha256_amd64"] != "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00" {
+		t.Fatalf("unexpected zig pins in Extra: %+v", lock.Extra)
+	}
+}
+
+// A present-but-malformed apt_snapshot is still refused, whether the value
+// is empty, not a snapshot stamp, or not a real calendar instant.
+func TestParseBuildImageLockMalformedAptSnapshot(t *testing.T) {
+	base := []string{
+		"bashy_version=v1.0.0-rc.52",
+		"go_version=1.27.5",
+		"go_sha256_amd64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+		"go_sha256_arm64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+		"base_image=localhost/bashy-base:v1.0.0-rc.52",
+		"base_digest=sha256:8f6b5156de370f2ecc00469a02a9da2a8be1064d520f5df4aa0dae2e3b81c1a8",
+		"image=localhost/bashy-build:v1.0.0-rc.52-go1.27.5-b7f5f35ed26f",
+		"image_digest=sha256:b7f5f35ed26f90c22a4048eb8f75858f8b2a80c1ef7c91c87020b8d4668b5efe",
+	}
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"empty", ""},
+		{"not-a-stamp", "not-a-snapshot"},
+		{"not-a-real-instant", "20261399T999999Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lockContent := strings.Join(append(slices.Clone(base), "apt_snapshot="+tc.value), "\n") + "\n"
+			lockPath := filepath.Join(t.TempDir(), "image.lock")
+			if err := os.WriteFile(lockPath, []byte(lockContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := artifact.ParseBuildImageLock(lockPath); err == nil {
+				t.Fatalf("ParseBuildImageLock with apt_snapshot=%q succeeded, want error", tc.value)
+			}
+		})
 	}
 }

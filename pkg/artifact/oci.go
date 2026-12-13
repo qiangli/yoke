@@ -57,6 +57,10 @@ var (
 
 	hex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+	// aptSnapshotRE matches the apt snapshot stamp pinned in image.lock,
+	// e.g. 20260821T190000Z (basic ISO 8601 UTC instant).
+	aptSnapshotRE = regexp.MustCompile(`^\d{8}T\d{6}Z$`)
+
 	// MandatoryLanguagePacks are always required in every offline profile.
 	MandatoryLanguagePacks = []string{"go", "bashsharp"}
 
@@ -1243,8 +1247,16 @@ func (l *BuildImageLock) Validate() error {
 	if !hex64RE.MatchString(l.GoSHA256ARM64) {
 		return fmt.Errorf("artifact: image.lock invalid go_sha256_arm64 %q", l.GoSHA256ARM64)
 	}
-	if strings.TrimSpace(l.AptSnapshot) == "" {
-		return errors.New("artifact: image.lock missing apt_snapshot")
+	// apt_snapshot is optional: the bashy-based build image (bashy 79649476)
+	// has no package manager, so image.lock pins none. When present it must
+	// be a well-formed snapshot stamp.
+	if l.AptSnapshot != "" {
+		if !aptSnapshotRE.MatchString(l.AptSnapshot) {
+			return fmt.Errorf("artifact: image.lock invalid apt_snapshot %q", l.AptSnapshot)
+		}
+		if _, err := time.Parse("20060102T150405Z", l.AptSnapshot); err != nil {
+			return fmt.Errorf("artifact: image.lock invalid apt_snapshot %q", l.AptSnapshot)
+		}
 	}
 	if strings.TrimSpace(l.BaseImage) == "" || !ValidDigest(l.BaseDigest) {
 		return fmt.Errorf("artifact: image.lock invalid base_image/base_digest (%q / %q)", l.BaseImage, l.BaseDigest)
@@ -1269,6 +1281,7 @@ func ParseBuildImageLock(lockPath string) (*BuildImageLock, error) {
 	}
 	sc := bufio.NewScanner(f)
 	lineNo := 0
+	aptSeen := false
 	for sc.Scan() {
 		lineNo++
 		line := strings.TrimSpace(sc.Text())
@@ -1291,6 +1304,7 @@ func ParseBuildImageLock(lockPath string) (*BuildImageLock, error) {
 		case "built_with_digest":
 			lock.BuiltWithDigest = v
 		case "apt_snapshot":
+			aptSeen = true
 			lock.AptSnapshot = v
 		case "go_version":
 			lock.GoVersion = v
@@ -1323,6 +1337,11 @@ func ParseBuildImageLock(lockPath string) (*BuildImageLock, error) {
 	if len(lock.Extra) == 0 {
 		lock.Extra = nil
 	}
+	// A present but empty apt_snapshot is malformed, not absent: the key
+	// was pinned and must carry a snapshot stamp.
+	if aptSeen && strings.TrimSpace(lock.AptSnapshot) == "" {
+		return nil, fmt.Errorf("artifact: image.lock invalid apt_snapshot %q", lock.AptSnapshot)
+	}
 	if err := lock.Validate(); err != nil {
 		return nil, err
 	}
@@ -1341,7 +1360,8 @@ type BuildImageLockStatus struct {
 }
 
 // InspectBuildImageLockStatus checks backend (if non-nil) for the pinned base image,
-// build image, Go toolchain seed, and apt snapshot archive declared in lock.
+// build image, Go toolchain seed, and apt snapshot archive (only when the
+// lock pins an apt_snapshot) declared in lock.
 func InspectBuildImageLockStatus(ctx context.Context, backend Backend, lock *BuildImageLock) (*BuildImageLockStatus, error) {
 	if err := lock.Validate(); err != nil {
 		return nil, err
@@ -1359,10 +1379,14 @@ func InspectBuildImageLockStatus(ctx context.Context, backend Backend, lock *Bui
 	if st, err := backend.LookupLogical(ctx, "gotoolchain/go", lock.GoVersion); err == nil && st.PayloadPresent {
 		out.GoToolchainPresent = true
 	}
-	if st, err := backend.LookupLogical(ctx, "apt-archive/"+lock.AptSnapshot, lock.AptSnapshot); err == nil && st.PayloadPresent {
-		out.AptArchivePresent = true
+	if strings.TrimSpace(lock.AptSnapshot) != "" {
+		if st, err := backend.LookupLogical(ctx, "apt-archive/"+lock.AptSnapshot, lock.AptSnapshot); err == nil && st.PayloadPresent {
+			out.AptArchivePresent = true
+		}
 	}
-	out.Ready = out.BaseImagePresent && out.BuildImagePresent && out.GoToolchainPresent && out.AptArchivePresent
+	// A lock that pins no apt_snapshot has no apt archive to require.
+	out.Ready = out.BaseImagePresent && out.BuildImagePresent && out.GoToolchainPresent &&
+		(strings.TrimSpace(lock.AptSnapshot) == "" || out.AptArchivePresent)
 	return out, nil
 }
 
