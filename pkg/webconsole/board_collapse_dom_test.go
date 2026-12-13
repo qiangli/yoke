@@ -8,7 +8,9 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/chromedp/chromedp/kb"
 	"github.com/qiangli/yoke/pkg/board"
 	"github.com/qiangli/yoke/pkg/capability"
+	"github.com/qiangli/yoke/pkg/resources"
 )
 
 // The Runs and Leaderboard sections on /sprint/ collapse with the SAME idiom the
@@ -104,6 +107,76 @@ var collapseCases = []collapseCase{
 	{"bd-sec-leaderboard", "bd-leaderboard", "Leaderboard"},
 }
 
+// A later shaping can reveal the retained sections. Refresh their data through
+// the existing renderers, which skip their requests while bd-more is hidden.
+func showBoardMore() chromedp.Action {
+	return chromedp.Evaluate(`(async () => {
+	  document.getElementById('bd-more').hidden = false;
+	  await Promise.all([renderDutyLeaderboard(), renderLeaderboard()]);
+	})()`, nil, awaitPromise)
+}
+
+func TestSprintMoreHiddenByDefault(t *testing.T) {
+	stubBoardWithLanes(t)
+	baseBoard := collectBoardFn
+	stubBoardWith(t, func() *board.Board {
+		b, _ := baseBoard(context.Background())
+		b.Resources = &resources.System{
+			CPU:   resources.CPU{UsagePercent: 37},
+			Disks: []resources.Disk{{UsedPercent: 64}},
+		}
+		b.Panels = []board.PanelView{{ID: "workspaces", Title: "Workspaces",
+			Columns: []string{"WORKSPACE"}, Rows: [][]string{{"retained workspace"}}}}
+		return b
+	})
+	seedLeaderboard(t, leaderboardRecords(), leaderboardMatrix())
+	seedLadderEvents(t, nil, nil)
+	var requests atomic.Int32
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/sprint/leaderboard") || strings.HasPrefix(r.URL.Path, "/api/sprint/panel/") {
+				requests.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	var hidden, order bool
+	var stats string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.WaitVisible(`#bd-lanes .cards`, chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+		  const more = document.getElementById('bd-more');
+		  return more.hidden && ['h2', '#bd-leaderboard-duty', '#bd-sec-leaderboard', '#bd-panels'].every(sel => {
+		    const node = more.querySelector(sel);
+		    return node && node.getClientRects().length === 0;
+		  });
+		})()`, &hidden),
+		chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('#bd-needs, #bd-summary, #bd-controls, #bd-sprints, #bd-runbooks, #bd-sec-runs')).filter(n => !n.closest('#bd-more')).map(n => n.id)) === JSON.stringify(['bd-needs', 'bd-summary', 'bd-controls', 'bd-sprints', 'bd-runbooks', 'bd-sec-runs'])`, &order),
+		chromedp.Text(`#bd-summary`, &stats, chromedp.ByQuery),
+		chromedp.Evaluate(`Promise.all([renderDutyLeaderboard(), renderLeaderboard()])`, nil, awaitPromise),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !hidden || !order || !has(stats, "37%") || !has(stats, "64%") {
+		t.Fatalf("default layout: hidden=%v order=%v stats=%q", hidden, order, stats)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("hidden sections made %d data requests", n)
+	}
+	if err := chromedp.Run(ctx, showBoardMore(),
+		chromedp.WaitVisible(`#bd-leaderboard table`, chromedp.ByQuery),
+		chromedp.Click(`#bd-panels .bd-panel-head`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-panels td`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if requests.Load() < 2 {
+		t.Error("revealed sections did not resume their data requests")
+	}
+	assertNoJSErrors(t, "hidden sprint sections", errs())
+}
+
 func testSectionCollapses(t *testing.T, c collapseCase, marker string) {
 	stubBoardWithLanes(t)
 	seedLeaderboard(t, leaderboardRecords(), leaderboardMatrix())
@@ -112,7 +185,15 @@ func testSectionCollapses(t *testing.T, c collapseCase, marker string) {
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/sprint/"), chromedp.Sleep(2*time.Second)); err != nil {
 		t.Fatalf("chromedp: %v", err)
 	}
-	// Default OPEN: an upgrade must not silently empty anyone's board.
+	// Runs stays visible; Leaderboard is retained inside the hidden wrapper.
+	if c.sec == "bd-sec-leaderboard" {
+		if v := probeSection(t, ctx, c.sec, c.content); v.Shown {
+			t.Fatalf("Leaderboard must default hidden: %+v", v)
+		}
+		if err := chromedp.Run(ctx, showBoardMore()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	v := probeSection(t, ctx, c.sec, c.content)
 	if !v.Button {
 		t.Fatalf("%s has no toggle button", c.name)
@@ -137,6 +218,11 @@ func testSectionCollapses(t *testing.T, c collapseCase, marker string) {
 	v = probeSection(t, ctx, c.sec, c.content)
 	if v.Shown || v.Expanded != "false" {
 		t.Errorf("%s: collapse did not survive a reload: %+v", c.name, v)
+	}
+	if c.sec == "bd-sec-leaderboard" {
+		if err := chromedp.Run(ctx, showBoardMore()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	clickToggle(t, ctx, c.sec)
@@ -163,7 +249,7 @@ func TestCollapsedSectionStillUpdatesOnRefresh(t *testing.T) {
 	seedLeaderboard(t, leaderboardRecords(), leaderboardMatrix())
 	base, ctx, errs := domEnv(t, Options{})
 
-	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/sprint/"), chromedp.Sleep(2*time.Second)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/sprint/"), chromedp.Sleep(2*time.Second), showBoardMore()); err != nil {
 		t.Fatalf("chromedp: %v", err)
 	}
 	for _, c := range collapseCases {
@@ -231,7 +317,7 @@ func TestCollapsedSectionStillUpdatesOnRefresh(t *testing.T) {
 
 // The toggles are real buttons: keyboard reachable, named, and announcing
 // their state. Also: the page must render with browser storage that throws (a
-// private window), and the Duty Ladder section beside them must be untouched.
+// private window), with the retained sections revealed by a shaping.
 func TestCollapseTogglesAreButtonsWithAriaExpanded(t *testing.T) {
 	stubBoardWithLanes(t)
 	seedLeaderboard(t, leaderboardRecords(), leaderboardMatrix())
@@ -244,7 +330,7 @@ func TestCollapseTogglesAreButtonsWithAriaExpanded(t *testing.T) {
 			  Storage.prototype.setItem = () => { throw new Error('storage denied'); };`).Do(ctx)
 			return err
 		}),
-		chromedp.Navigate(base+"/sprint/"), chromedp.Sleep(2*time.Second)); err != nil {
+		chromedp.Navigate(base+"/sprint/"), chromedp.Sleep(2*time.Second), showBoardMore()); err != nil {
 		t.Fatalf("chromedp: %v", err)
 	}
 

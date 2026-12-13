@@ -1421,9 +1421,12 @@ func TestDOMSprintShowsDiskAndWorkspaceUsage(t *testing.T) {
 	base, ctx, errs := domEnv(t, Options{})
 
 	var summary, panels string
+	var panelsHidden bool
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.Sleep(2*time.Second),
+		chromedp.Evaluate(`document.getElementById('bd-more').hidden && document.getElementById('bd-panels').getClientRects().length === 0`, &panelsHidden),
+		showBoardMore(),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll("#bd-summary .bd-stat"))
 			.map(n => n.querySelector(".k").textContent + "=" + n.querySelector(".v").textContent).join(",")`, &summary),
 		chromedp.Evaluate(`Array.from(document.querySelectorAll(".bd-panel-head"))
@@ -1432,6 +1435,9 @@ func TestDOMSprintShowsDiskAndWorkspaceUsage(t *testing.T) {
 		t.Fatalf("chromedp: %v", err)
 	}
 	assertNoJSErrors(t, "sprint disk and workspaces", errs())
+	if !panelsHidden {
+		t.Error("workspace and claims panels must default hidden")
+	}
 	if !strings.Contains(summary, "cpu=31%") || !strings.Contains(summary, "memory=42%") || !strings.Contains(summary, "disk=73%") {
 		t.Errorf("resource summary = %q", summary)
 	}

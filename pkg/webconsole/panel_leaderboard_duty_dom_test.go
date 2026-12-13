@@ -35,6 +35,7 @@ func TestDutyLeaderboardSectionRendersRowsAndApproxMarker(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.Sleep(2*time.Second),
+		showBoardMore(),
 		chromedp.Evaluate(`String(document.querySelector('#bd-leaderboard-duty table')?.querySelectorAll('tbody tr').length || 0)`, &rowCount),
 		chromedp.Evaluate(`document.querySelector('#bd-leaderboard-duty table')?.textContent || ''`, &tableContent),
 		chromedp.Evaluate(`String(document.querySelector('#bd-leaderboard table')?.querySelectorAll('tbody tr').length || 0)`, &classicRowCount),
@@ -68,6 +69,7 @@ func TestDutyLeaderboardEmptyStoreShowsNoteAndClassicLeaderboard(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.Sleep(2*time.Second),
+		showBoardMore(),
 		chromedp.Evaluate(`document.querySelector('#bd-leaderboard-duty p.empty')?.textContent || ''`, &dutyEmptyNote),
 		chromedp.Evaluate(`String(document.querySelector('#bd-leaderboard table')?.querySelectorAll('tbody tr').length || 0)`, &classicRowCount),
 	); err != nil {
