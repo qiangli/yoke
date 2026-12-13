@@ -805,6 +805,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	quiet := false
 	nameOnly := false
 	diffFilter := ""
+	ignoreSubmodules := false
 	rev := ""
 	var paths []string
 	dashDash := false
@@ -817,6 +818,13 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			cached = true
 		case arg == "--no-renames":
 			noRenames = true
+		case arg == "--ignore-submodules":
+			ignoreSubmodules = true
+		case strings.HasPrefix(arg, "--ignore-submodules="):
+			val := strings.TrimPrefix(arg, "--ignore-submodules=")
+			if !strings.EqualFold(val, "none") {
+				ignoreSubmodules = true
+			}
 		case arg == "--binary" || arg == "-p" || arg == "--patch" || arg == "--no-color" || arg == "--no-ext-diff":
 			// --binary only matters for binary files, which stagedPatch
 			// refuses (ErrUnsupported) rather than emitting a stub.
@@ -872,14 +880,35 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	if err != nil || (ps.unsupported != "" && !(noRenames && ps.unsupported == unsupportedRenames)) {
 		return nil, ErrUnsupported
 	}
+	// When --ignore-submodules is given, gitlink paths are excluded from
+	// the diff entirely (both the index pin and the worktree dirt).
+	var submoduleSet map[string]bool
+	if ignoreSubmodules {
+		submoduleSet = map[string]bool{}
+		for _, e := range ps.idx.Entries {
+			if e.Mode == filemode.Submodule {
+				submoduleSet[e.Name] = true
+			}
+		}
+		if headMap, err := headEntries(repo); err == nil {
+			for p, e := range headMap {
+				if e.Mode == filemode.Submodule {
+					submoduleSet[p] = true
+				}
+			}
+		}
+	}
 	// changed lists the paths this diff covers, with their letter in the
 	// compared column: X (index vs HEAD) for --cached, Y (worktree vs
 	// index) otherwise. A submodule with dirty content counts as a
-	// worktree change, as in host git.
+	// worktree change, as in host git; --ignore-submodules drops those.
 	changed := func() []string {
 		var out []string
 		for _, path := range ps.sortedTracked() {
 			if len(paths) > 0 && !slices.Contains(paths, path) {
+				continue
+			}
+			if ignoreSubmodules && submoduleSet[path] {
 				continue
 			}
 			c := ps.tracked[path][1]

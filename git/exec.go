@@ -48,6 +48,7 @@ var execHandlers = map[string]execFunc{
 	"for-each-ref": nativeForEachRef,
 	"remote":       nativeRemote,
 	"show":         nativeShow,
+	"describe":     nativeDescribe,
 	// local writes
 	"init":     nativeInit,
 	"add":      nativeAdd,
