@@ -61,7 +61,7 @@ import (
 // part of the build id, so every record minted by an older engine goes
 // stale rather than being honoured by a verifier that would now judge
 // differently.
-const engineVersion = "shape-verify/3"
+const engineVersion = "shape-verify/4"
 
 // StagedChecks is the verifier-owned directory, inside the clone, that the
 // frozen check bodies are written to. It is not a candidate path: whatever
@@ -91,6 +91,9 @@ type Options struct {
 	Principal string
 	// Reader reads a contract from a tree; UnitReader{} by default.
 	Reader ContractReader
+	// SourceCheckout limits required calls to the root contract and the
+	// units changed by this candidate, outside independently contracted apps.
+	SourceCheckout bool
 	// Runner executes one frozen check; TrustedRunner{} by default.
 	Runner Runner
 	// Timeout caps one check; 2 minutes by default.
@@ -249,6 +252,15 @@ func Run(ctx context.Context, o Options) (Report, error) {
 	}
 	changed := SpecChange(base, candidate)
 	graded, capFrom, specFrom, refusal := gradingSpec(base, candidate, o.Spec, changed)
+	// Account for inherited contracted functions and newly contracted code.
+	// The check set can exercise the latter through added checks.
+	wantCalls := union(graded.FunctionNames(), candidate.FunctionNames())
+	if o.SourceCheckout {
+		wantCalls, err = sourceCalls(ctx, clone, o.BaseSHA, o.CandidateSHA, specFrom == SpecFromCandidate, graded, candidate)
+		if err != nil {
+			return Report{}, err
+		}
+	}
 	review := ""
 	if specFrom == SpecFromCandidate && o.Spec != VersionSpec {
 		review = o.Spec
@@ -367,12 +379,7 @@ func Run(ctx context.Context, o Options) (Report, error) {
 		seen = append(seen, c)
 	}
 	sort.Strings(seen)
-	// The accounting set is base AND candidate contracted functions. Base,
-	// because a candidate that stops exercising the contract it inherited
-	// has not been verified against it. Candidate, because contracted code
-	// a candidate ADDS without a check that reaches it is unverified code —
-	// and candidate checks do run, so adding one is always available.
-	uncalled := missingCalls(union(graded.FunctionNames(), candidate.FunctionNames()), seen)
+	uncalled := missingCalls(wantCalls, seen)
 
 	reason := ""
 	if !allPass {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -539,6 +540,72 @@ func TestVerifyPRProducesTheRecordTheGateReads(t *testing.T) {
 	}
 	if _, err := src.MergePR(home, badPR.ID); err == nil {
 		t.Fatal("a recorded failure let the merge through")
+	}
+}
+
+func TestVerifyPRScopesSourceContractToChangedUnits(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in interpreter is a POSIX shell")
+	}
+	home := t.TempDir()
+	_, newSHA := seedFixture(t, home)
+	fetchAt(t, home, newSHA)
+	if err := src.EnsureLocal(home, "yoke"); err != nil {
+		t.Fatal(err)
+	}
+	dir := destOf(home)
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	const task = "@ensure('true')\nextra() { true; }\n"
+	const exampleTask = "@ensure('true')\nexample_task() { true; }\n"
+	for path, body := range map[string]string{
+		"contract.bsh":              baseApp,
+		"checks/build.bsh":          baseCheck,
+		"docs/guide.md":             "```bsh\n@ensure('true')\ndemo() { true; }\n```\n",
+		"examples/app/contract.bsh": "@ensure('true')\nexample() { true; }\n",
+		"examples/app/lib/task.bsh": exampleTask,
+		"scripts/task.bsh":          task,
+		"main.go":                   "package main\nfunc main() {}\n",
+	} {
+		writeWork(t, dir, path, body)
+	}
+	commitWork(t, dir, "source contract")
+
+	for _, tc := range []struct {
+		name, path, body, uncalled string
+	}{
+		{"go-only", "main.go", "package main\nfunc main() { println(\"hello\") }\n", ""},
+		{"nested-app", "examples/app/lib/task.bsh", exampleTask + "# Changed example\n", ""},
+		{"contracted-unit", "scripts/task.bsh", task + "# Changed task\n", "extra"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := candidatePR(t, home, tc.name, map[string]string{tc.path: tc.body})
+			rec, err := src.VerifyPRForPrincipal(t.Context(), home, pr.ID, testPrincipal, interpreter{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(rec.Checks, func(check evidence.CheckResult) bool {
+				return check.Name == "checks/build.bsh" && check.Status == evidence.StatusPass
+			}) {
+				t.Fatalf("root check did not pass: %+v", rec.Checks)
+			}
+			if got := strings.Join(rec.Uncalled, ","); got != tc.uncalled {
+				t.Fatalf("uncalled = %q, want %q (verdict %s)", got, tc.uncalled, rec.Verdict)
+			}
+			if tc.uncalled != "" {
+				if rec.Verdict != evidence.VerdictFail {
+					t.Fatalf("verdict = %s, want fail", rec.Verdict)
+				}
+				return
+			}
+			if rec.Verdict != evidence.VerdictPass {
+				t.Fatalf("verdict = %s, want pass: %s", rec.Verdict, rec.Reason)
+			}
+			if _, err := src.MergePRForPrincipal(home, pr.ID, testPrincipal); err != nil {
+				t.Fatalf("merge after verify: %v", err)
+			}
+		})
 	}
 }
 
