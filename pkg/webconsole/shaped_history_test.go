@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,7 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/websession"
 )
 
-// historyFixture builds a managed src checkout at home/src/notes from the
+// historyFixture builds a managed src checkout at home/src/local/notes from the
 // notes app: a base release under refs/heads/pristine, then one commit per
 // version. Each version appends its own marker comment to public/index.html
 // (the frozen smoke check still passes) and declares a data-schema range,
@@ -106,7 +107,7 @@ func historyFixture(t *testing.T, home string) (source string, v1, v2, v3, v4, n
 	vbroken = commit("notes: vbroken")
 	vb = version("vb", "app-bob\n", 1, 5)
 
-	source = filepath.Join(home, "src", "notes")
+	source = filepath.Join(home, "src", "local", "notes")
 	if _, err := gogit.PlainClone(source, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +145,49 @@ type historyTestView struct {
 		Name     string `json:"name"`
 		Revision string `json:"revision"`
 	} `json:"named"`
+}
+
+func TestShapedHistoryMigratesRegisteredCheckout(t *testing.T) {
+	home := t.TempDir()
+	source, _, _, _, _, _, _, _ := historyFixture(t, home)
+	legacy := filepath.Join(home, "src", "notes")
+	if err := os.Rename(source, legacy); err != nil {
+		t.Fatal(err)
+	}
+	edit := filepath.Join(legacy, "unsaved.txt")
+	if err := os.WriteFile(edit, []byte("unsaved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	panel := Panel{Name: "notes", Path: "/notes/", ShapedSource: legacy, Auth: AuthSystem, Available: true}
+	pairPath := filepath.Join(home, "pairing.json")
+	h := newTestHandler(t, Options{
+		RequireLogin: true, Sessions: websession.NewStore(time.Hour, []byte("test-key-test-key-test-key-32byt")),
+		Pairing: true, PairStorePath: pairPath, Panels: []Panel{panel}, Shape: ShapeOptions{Home: home},
+	})
+	alice := pairedPrincipal(t, h, newPairStore(pairPath), "alice")
+	get := func() *httptest.ResponseRecorder {
+		return do(h, http.MethodGet, "/api/shape/notes/history", "192.0.2.20:5555", alice)
+	}
+	if w := get(); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "uncommitted changes: unsaved.txt") {
+		t.Fatalf("dirty checkout: history = %d, %s", w.Code, w.Body)
+	}
+	if data, err := os.ReadFile(edit); err != nil || string(data) != "unsaved" {
+		t.Fatalf("dirty checkout edit = %q, %v", data, err)
+	}
+	if err := os.Remove(edit); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if w := get(); w.Code != http.StatusOK {
+			t.Fatalf("clean checkout: history = %d, %s", w.Code, w.Body)
+		}
+	}
+	if _, err := gogit.PlainOpen(source); err != nil {
+		t.Fatalf("open relocated checkout: %v", err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatalf("old checkout still at %s: %v", legacy, err)
+	}
 }
 
 // TestShapedHistoryView is the S525.A10w proof over the real handlers with

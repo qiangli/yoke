@@ -79,7 +79,7 @@ func TestForkPromotionReviewedStarter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	localDir := filepath.Join(src.SrcDir(home), "club")
+	localDir := filepath.Join(src.SrcDir(home), "local", "club")
 	local := forkFixtureRepo(t, localDir, false)
 	base := commitForkFixture(t, local, fmt.Sprintf("Import club\n\nUpstream-Repo: qiangli/bashy\nUpstream-Path: examples/club\nUpstream-Commit: %s\n", origin),
 		map[string]string{"club.bsh": original})

@@ -62,7 +62,7 @@ func TestShapedAppServerManifest(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "shaped.json") {
 			t.Errorf("%s manifest: err = %v, want a shaped.json refusal", name, err)
 		}
-		if _, statErr := os.Stat(filepath.Join(home, "src", name)); !os.IsNotExist(statErr) {
+		if _, statErr := os.Stat(filepath.Join(home, "src", "local", name)); !os.IsNotExist(statErr) {
 			t.Errorf("%s: refused import left a managed checkout behind", name)
 		}
 	}
@@ -102,7 +102,7 @@ func TestShapedAppRefusesOutOfTreeReplace(t *testing.T) {
 			t.Errorf("refusal %q lacks %q", err, want)
 		}
 	}
-	if _, statErr := os.Stat(filepath.Join(home, "src", "tool")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(home, "src", "local", "tool")); !os.IsNotExist(statErr) {
 		t.Error("refused import left a managed checkout behind")
 	}
 	if _, statErr := os.Stat(filepath.Join(root, "tool", "vendor")); !os.IsNotExist(statErr) {

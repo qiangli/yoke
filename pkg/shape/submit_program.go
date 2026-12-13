@@ -26,17 +26,24 @@ func programSubmissionContext(home, dir string, pr src.PR, base string) (Service
 	if err != nil {
 		return Service{}, Submission{}, err
 	}
-	if v.App != pr.Repo || v.ProposalRevision != pr.HeadSHA || v.BaseRevision != base || v.PR != pr.ID || filepath.Clean(v.SourceDir) != filepath.Clean(dir) {
+	if v.App != pr.Repo || v.ProposalRevision != pr.HeadSHA || v.BaseRevision != base || v.PR != pr.ID {
 		return Service{}, Submission{}, errors.New("shape: proposal binding changed")
+	}
+	if _, err = src.RequireManagedCheckout(home, v.App, dir); err != nil {
+		return Service{}, Submission{}, err
 	}
 	if _, err = submittedItem(home, v); err != nil {
 		return Service{}, Submission{}, err
 	}
 	registered, ok := fleet.New().App(v.App)
-	if !ok || registered.Shaping == nil || registered.Shaping.Kind != pr.Shape.Kind || filepath.Clean(registered.Source) != filepath.Clean(dir) {
+	if !ok || registered.Shaping == nil || registered.Shaping.Kind != pr.Shape.Kind {
 		return Service{}, Submission{}, errors.New("shape: trusted native app registration changed or unavailable")
 	}
-	s := programSubmissionService(App{Name: registered.Name, SourceDir: registered.Source, Shaping: registered.Shaping}, home)
+	source, err := src.RequireManagedCheckout(home, v.App, registered.Source)
+	if err != nil {
+		return Service{}, Submission{}, err
+	}
+	s := programSubmissionService(App{Name: registered.Name, SourceDir: source, Shaping: registered.Shaping}, home)
 	return s, v, nil
 }
 

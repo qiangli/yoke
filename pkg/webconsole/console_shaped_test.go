@@ -99,7 +99,7 @@ func TestConsoleShapedPresentation(t *testing.T) {
 
 	// (a) No revision anywhere: embedded bytes, and the checkout is not
 	// created just to serve them.
-	sourceDir := filepath.Join(home, "src", consoleApp)
+	sourceDir := filepath.Join(home, "src", "local", consoleApp)
 	w := get(bob, "/desktop/"+consoleTestPeer+"/", http.StatusOK)
 	if !strings.Contains(w.Body.String(), desktopMarker) {
 		t.Fatalf("bob's desktop page is not the embedded page:\n%s", w.Body.String())

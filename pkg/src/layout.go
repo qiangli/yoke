@@ -114,6 +114,63 @@ func ResolveCheckout(home, repo string) (string, error) {
 	return dir, err
 }
 
+// CheckoutDestination also returns a path for a checkout that has not been
+// created yet. Existing checkouts follow the same migration as ResolveCheckout.
+func CheckoutDestination(home, repo string) (string, error) {
+	dir, err := ResolveCheckout(home, repo)
+	if errors.Is(err, errCheckoutMissing) {
+		return dir, nil
+	}
+	return dir, err
+}
+
+// RequireManagedCheckout verifies that source names the installed checkout.
+// A source registered before a layout migration may still name the old path.
+func RequireManagedCheckout(home, repo, source string) (string, error) {
+	want, err := repoDir(home, repo)
+	if err != nil {
+		return "", err
+	}
+	got, err := filepath.Abs(source)
+	if err != nil {
+		return "", err
+	}
+	got = srchome.RelocatedCheckout(got)
+	want, err = filepath.Abs(want)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(got); err == nil {
+		got = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(want); err == nil {
+		want = resolved
+	}
+	if got != want {
+		return "", fmt.Errorf("shaped app %s source is %s, want the managed src checkout %s", repo, got, want)
+	}
+	return want, nil
+}
+
+// ResolveLegacySource migrates a configured source when it names an old
+// managed checkout. Sources registered outside the managed layout are kept.
+func ResolveLegacySource(home, repo, source string) (string, error) {
+	if source != "" && validCheckoutPart(repo) {
+		flat, err := filepath.Abs(filepath.Join(SrcDir(home), repo))
+		if err != nil {
+			return "", err
+		}
+		got, err := filepath.Abs(source)
+		if err != nil {
+			return "", err
+		}
+		if got == flat {
+			return ResolveCheckout(home, repo)
+		}
+	}
+	return source, nil
+}
+
 func repoDir(home, repo string) (string, error) {
 	if !validCheckoutPart(repo) {
 		return "", fmt.Errorf("src: invalid repo name %q", repo)

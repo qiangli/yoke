@@ -173,6 +173,14 @@ type shapedApp struct {
 
 func (s *server) shapedApp(p Panel) *shapedApp {
 	a := &shapedApp{releaseRevision: p.ReleaseRevision, name: p.Name, repo: p.ShapedSource, upstream: p.ShapedUpstream, shaping: p.Shaping, scopes: s.opts.Shape.Scopes, owner: s.opts.Shape.Owner, opts: s.opts.Shape, calls: &s.calls, servers: &s.servers, mount: panelMount(p.Path), label: p.Label}
+	if home, err := a.srcHome(); err == nil {
+		dir, err := src.ResolveLegacySource(home, a.name, a.repo)
+		if err != nil {
+			a.seed = func() error { return err }
+		} else {
+			a.repo = dir
+		}
+	}
 	if p.Name == "bashy" && p.Shaping != nil && p.Shaping.Kind == "cli" {
 		a.releasePath = selfbin.Resolve("")
 		a.releaseRevision = src.ReleaseCommit()

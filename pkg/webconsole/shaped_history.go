@@ -7,11 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -128,19 +126,8 @@ func (a *shapedApp) srcRepo() (home string, err error) {
 	if err != nil {
 		return "", err
 	}
-	want := filepath.Join(src.SrcDir(home), a.name)
-	got := a.repo
-	if resolved, rerr := filepath.EvalSymlinks(want); rerr == nil {
-		want = resolved
-	}
-	if abs, aerr := filepath.Abs(got); aerr == nil {
-		got = abs
-	}
-	if resolved, rerr := filepath.EvalSymlinks(got); rerr == nil {
-		got = resolved
-	}
-	if got != want {
-		return "", fmt.Errorf("shaped app %s source is %s, want the managed src checkout %s", a.name, got, want)
+	if _, err := src.RequireManagedCheckout(home, a.name, a.repo); err != nil {
+		return "", err
 	}
 	return home, nil
 }

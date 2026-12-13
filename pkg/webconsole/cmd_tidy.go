@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/src"
@@ -75,7 +74,11 @@ func newTidyCmd() *cobra.Command {
 // runTidyUnit uses exactly the shaped app's api unit path, including its
 // per-principal boundary, effects, and private data directory.
 func runTidyUnit(ctx context.Context, home string, p src.TidyPlan, opts ShapeOptions) error {
-	a := &shapedApp{name: p.App, repo: filepath.Join(src.SrcDir(home), p.App), opts: opts}
+	dir, err := src.ResolveCheckout(home, p.App)
+	if err != nil {
+		return err
+	}
+	a := &shapedApp{name: p.App, repo: dir, opts: opts}
 	r, err := a.open()
 	if err != nil {
 		return err

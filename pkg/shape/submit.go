@@ -259,13 +259,17 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 	if loadErr != nil && !os.IsNotExist(loadErr) {
 		return Submission{}, loadErr
 	}
+	sourceDir, err := src.RequireManagedCheckout(home, c.App, s.App.SourceDir)
+	if err != nil {
+		return v, err
+	}
 	if os.IsNotExist(loadErr) {
-		v = Submission{ID: id, App: c.App, Principal: c.Principal, Candidate: c.ID, SourceRevision: c.Rev, Actor: c.Actor, RepresentedUser: c.RepresentedUser, SubmittedBy: caller.Actor, Item: itemRef, TrackingRoot: trackRoot, SourceDir: s.App.SourceDir, Branch: "shape-submit/" + id}
+		v = Submission{ID: id, App: c.App, Principal: c.Principal, Candidate: c.ID, SourceRevision: c.Rev, Actor: c.Actor, RepresentedUser: c.RepresentedUser, SubmittedBy: caller.Actor, Item: itemRef, TrackingRoot: trackRoot, SourceDir: sourceDir, Branch: "shape-submit/" + id}
 		if err = saveSubmission(home, v); err != nil {
 			return v, err
 		}
 	}
-	repo, err := gogit.PlainOpen(s.App.SourceDir)
+	repo, err := gogit.PlainOpen(sourceDir)
 	if err != nil {
 		return v, err
 	}
@@ -309,10 +313,10 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 	}
 	defer os.RemoveAll(temp)
 	work := filepath.Join(temp, "work")
-	if _, err = CloneAt(ctx, s.App.SourceDir, work, v.ProposalRevision); err != nil {
+	if _, err = CloneAt(ctx, sourceDir, work, v.ProposalRevision); err != nil {
 		return v, err
 	}
-	verdict, err := s.Verifier().Verify(ctx, VerifyRequest{App: c.App, Principal: s.ActivationPrincipal(c.Principal), SourceDir: s.App.SourceDir, CandidateDir: work, BaseRev: v.BaseRevision, CandidateRev: v.ProposalRevision, Agent: c.Agent})
+	verdict, err := s.Verifier().Verify(ctx, VerifyRequest{App: c.App, Principal: s.ActivationPrincipal(c.Principal), SourceDir: sourceDir, CandidateDir: work, BaseRev: v.BaseRevision, CandidateRev: v.ProposalRevision, Agent: c.Agent})
 	if err != nil {
 		return v, err
 	}
@@ -325,7 +329,7 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 	}
 	runRepo := gitAncestor(trackRoot)
 	if runRepo == "" {
-		runRepo = s.App.SourceDir
+		runRepo = sourceDir
 	}
 	brief := fmt.Sprintf("Review approved shape %s@%s. Proposal branch: %s; proposal revision: %s. Use bashy src pr list --repo %s and existing review/merge gates. No automatic merge is authorized.", c.App, c.Rev, v.Branch, v.ProposalRevision, c.App)
 	v.Run, err = weave.LinkShapeSubmission(runRepo, store, item.ID, id, brief)
@@ -395,7 +399,11 @@ func submittedItem(home string, v Submission) (*issue.Issue, error) {
 	if pr.Shape == nil || pr.Repo != v.App || pr.Shape.Submission != v.ID || pr.HeadSHA != v.ProposalRevision || pr.Shape.SourceRevision != v.SourceRevision || pr.Shape.Item != v.Item || pr.Shape.Actor != v.Actor || pr.Shape.RepresentedUser != v.RepresentedUser {
 		return nil, errors.New("proposal identity does not match submission")
 	}
-	repo, err := gogit.PlainOpen(v.SourceDir)
+	sourceDir, err := src.RequireManagedCheckout(home, v.App, v.SourceDir)
+	if err != nil {
+		return nil, err
+	}
+	repo, err := gogit.PlainOpen(sourceDir)
 	if err != nil {
 		return nil, err
 	}

@@ -48,7 +48,7 @@ func (f *fixedWebShaper) Delegate(_ context.Context, req DelegateRequest) (Deleg
 
 func newManagedScopedApp(t *testing.T, home, name, manifest string) (string, string) {
 	t.Helper()
-	dir := filepath.Join(home, "src", name)
+	dir := filepath.Join(home, "src", "local", name)
 	if err := os.MkdirAll(filepath.Join(dir, "public"), 0o700); err != nil {
 		t.Fatal(err)
 	}

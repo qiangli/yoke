@@ -48,7 +48,7 @@ import (
 
 const (
 	// consoleApp is the shaped app name of the launcher's presentation: the
-	// src checkout is <home>/src/console, state is <home>/shape/console/.
+	// src checkout is <home>/src/local/console, state is <home>/shape/console/.
 	consoleApp = "console"
 	// consoleBaseMount serves the embedded assets regardless of principal,
 	// for the protected pages. Reserved against registered apps.
@@ -97,7 +97,7 @@ func (s *server) consoleSourceDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(src.SrcDir(home), consoleApp), nil
+	return src.CheckoutDestination(home, consoleApp)
 }
 
 // consoleShaped is the launcher's presentation as a shapedApp. It is not a

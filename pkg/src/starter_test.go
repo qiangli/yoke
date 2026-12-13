@@ -89,14 +89,13 @@ func TestStarterLegacyRequiresExplicitAdoption(t *testing.T) {
 	if err := catalog.SaveApp(fleet.App{Name: "club", Type: fleet.AppTypeShaped, Source: legacy}); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(src.SrcDir(home), "club")
+	dir := filepath.Join(src.SrcDir(home), "local", "club")
 	base := resolve(t, dir, "pristine")
 	writeWork(t, dir, "local.txt", "legacy local change\n")
 	head := commitWork(t, dir, "legacy local change")
 	if got := runSrc(t, "status", "club"); !strings.Contains(got, "no lineage") || !strings.Contains(got, "--adopt") {
 		t.Fatalf("status = %s", got)
 	}
-	dir = filepath.Join(src.SrcDir(home), "local", "club")
 	if _, err := src.Upgrade(home, "club", first); err == nil || !strings.Contains(err.Error(), "no lineage") {
 		t.Fatalf("upgrade error = %v", err)
 	}

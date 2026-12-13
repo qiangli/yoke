@@ -186,23 +186,9 @@ func (a *ProductionActivator) Activate(ctx context.Context, req ActivateRequest)
 	if home == "" {
 		home = src.Home()
 	}
-	wantSource := filepath.Join(src.SrcDir(home), req.App)
-	wantSource, err := filepath.Abs(wantSource)
+	wantSource, err := src.RequireManagedCheckout(home, req.App, req.SourceDir)
 	if err != nil {
 		return err
-	}
-	gotSource, err := filepath.Abs(req.SourceDir)
-	if err != nil {
-		return err
-	}
-	if resolved, rerr := filepath.EvalSymlinks(wantSource); rerr == nil {
-		wantSource = resolved
-	}
-	if resolved, rerr := filepath.EvalSymlinks(gotSource); rerr == nil {
-		gotSource = resolved
-	}
-	if gotSource != wantSource {
-		return fmt.Errorf("shaped app %s source is %s, want the managed src checkout %s", req.App, gotSource, wantSource)
 	}
 
 	// Every production path (candidate, draft or repair) shares imports into
@@ -231,7 +217,7 @@ func (a *ProductionActivator) Activate(ctx context.Context, req ActivateRequest)
 	}
 	defer candidateRepo.Storer.RemoveReference(from)
 
-	sourceRepo, err := gogit.PlainOpen(gotSource)
+	sourceRepo, err := gogit.PlainOpen(wantSource)
 	if err != nil {
 		return fmt.Errorf("open shaped source: %w", err)
 	}

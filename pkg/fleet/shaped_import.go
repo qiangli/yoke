@@ -51,6 +51,14 @@ func importShapedApp(a *App) (err error) {
 		}()
 	}
 	dest := shapedManagedDir(a.Name)
+	sourceInfo, sourceErr := os.Stat(source)
+	if ownerErr != nil && os.IsNotExist(sourceErr) && a.Name != "local" {
+		if _, err := os.Lstat(dest); os.IsNotExist(err) {
+			// Leave the clone under its app name until src can read its Git
+			// remote, relocate it and record the app's checkout alias.
+			dest = filepath.Join(home.Home(), "src", a.Name)
+		}
+	}
 	absDest, err := filepath.Abs(dest)
 	if err != nil {
 		return fmt.Errorf("fleet: app %q: managed source: %w", a.Name, err)
@@ -94,8 +102,8 @@ func importShapedApp(a *App) (err error) {
 			return fmt.Errorf("fleet: import owner snapshot: %w", err)
 		}
 		a.Upstream = owner.URL
-	} else if st, statErr := os.Stat(source); statErr == nil {
-		if !st.IsDir() {
+	} else if sourceErr == nil {
+		if !sourceInfo.IsDir() {
 			return fmt.Errorf("fleet: app %q: source %s is not a directory", a.Name, source)
 		}
 		absSource, absErr := filepath.Abs(source)
@@ -120,8 +128,8 @@ func importShapedApp(a *App) (err error) {
 		if _, err := ygit.Init(init); err != nil {
 			return fmt.Errorf("fleet: app %q: initialize managed checkout: %w", a.Name, err)
 		}
-	} else if !os.IsNotExist(statErr) {
-		return fmt.Errorf("fleet: app %q: source %s: %w", a.Name, source, statErr)
+	} else if !os.IsNotExist(sourceErr) {
+		return fmt.Errorf("fleet: app %q: source %s: %w", a.Name, source, sourceErr)
 	} else {
 		// A non-filesystem source is a git URL. Clone through go-git; there is
 		// deliberately no host-git fallback in this path.
@@ -216,7 +224,15 @@ func checkOutOfTreeReplaces(dir string) error {
 }
 
 func shapedManagedDir(name string) string {
-	return home.RelocatedCheckout(filepath.Join(home.Home(), "src", name))
+	root := home.Home()
+	flat := filepath.Join(root, "src", name)
+	if moved := home.RelocatedCheckout(flat); moved != flat {
+		return moved
+	}
+	if _, err := os.Lstat(filepath.Join(flat, ".git")); !os.IsNotExist(err) {
+		return flat
+	}
+	return home.LocalCheckout(root, name)
 }
 
 func ensureShapedBase(dir string) error {

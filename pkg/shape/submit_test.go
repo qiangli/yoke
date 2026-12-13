@@ -3,7 +3,6 @@ package shape
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,18 +34,7 @@ func submitFixtureActor(t *testing.T, actor string) (Service, Caller, Candidate,
 }
 func submitFixtureNamed(t *testing.T, actor, name string) (Service, Caller, Candidate, *submitVerifier) {
 	t.Helper()
-	s, caller, from, _, _ := testService(t)
-	s.App.Name = name
-	// testService seeds src/hello. Renaming its app must preserve the source
-	// lookup used by OpenShapePR for every fixture name, not only OSS repos.
-	if name != "hello" {
-		if err := os.MkdirAll(src.SrcDir(s.Options.Home), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(s.App.SourceDir, filepath.Join(src.SrcDir(s.Options.Home), name)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	s, caller, from, _, _ := testServiceNamed(t, name)
 	caller.Actor = actor
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BASHY_HOME", s.Options.Home)

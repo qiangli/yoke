@@ -42,7 +42,7 @@ func (d *gatedProfileDoor) PublishVariant(ctx context.Context, t social.VariantT
 func profilePageFixture(t *testing.T, home, circle string, door *gatedProfileDoor) Service {
 	t.Helper()
 	app := "profile-" + circle
-	dir := filepath.Join(home, "src", app)
+	dir := filepath.Join(home, "src", "local", app)
 	r, err := gogit.PlainInitWithOptions(dir, &gogit.PlainInitOptions{InitOptions: gogit.InitOptions{
 		DefaultBranch: plumbing.NewBranchReferenceName("pristine"),
 	}})

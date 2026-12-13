@@ -16,3 +16,8 @@ func Home() string {
 	}
 	return filepath.Join(home, ".bashy")
 }
+
+// LocalCheckout is the managed destination for a repository without a remote.
+func LocalCheckout(root, name string) string {
+	return filepath.Join(root, "src", "local", name)
+}

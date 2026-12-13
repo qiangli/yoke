@@ -28,7 +28,7 @@ import (
 // narrow-schema restore is schema-incompatible.
 func cliRestoreSource(t *testing.T, home string) string {
 	t.Helper()
-	dir := filepath.Join(home, "src", "notes")
+	dir := filepath.Join(home, "src", "local", "notes")
 	if err := copyTree(filepath.Join(notesFixture, "app"), dir); err != nil {
 		t.Fatal(err)
 	}

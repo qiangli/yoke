@@ -52,7 +52,7 @@ func specRunner(t *testing.T) shapeverify.Runner {
 func newSpecChangeFixture(t *testing.T) (Service, string, string) {
 	t.Helper()
 	home := t.TempDir()
-	dir := filepath.Join(home, "src", "summary")
+	dir := filepath.Join(home, "src", "local", "summary")
 	for _, d := range []string{"public", "checks"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)

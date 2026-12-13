@@ -30,7 +30,7 @@ func TestNewBlankShapedApp(t *testing.T) {
 	if !a.IsShaped() || a.Port != 0 {
 		t.Fatalf("app = %+v; want a shaped app with no port", a)
 	}
-	want := filepath.Join(home, "src", "signup")
+	want := filepath.Join(home, "src", "local", "signup")
 	if a.Source != want {
 		t.Fatalf("source = %q, want the managed checkout %q", a.Source, want)
 	}
@@ -79,7 +79,7 @@ func TestNewBlankShapedApp(t *testing.T) {
 	if _, err := NewBlankShapedApp(strict, App{Name: "taken"}); err == nil {
 		t.Fatal("validation refusal ignored")
 	}
-	if _, statErr := os.Stat(filepath.Join(home, "src", "taken")); !os.IsNotExist(statErr) {
+	if _, statErr := os.Stat(filepath.Join(home, "src", "local", "taken")); !os.IsNotExist(statErr) {
 		t.Fatal("a refused app new left a managed checkout behind")
 	}
 	if _, err := NewBlankShapedApp(cat, App{Name: "../escape"}); err == nil {

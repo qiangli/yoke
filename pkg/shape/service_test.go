@@ -41,8 +41,13 @@ func (a *testActivator) Activate(_ context.Context, req ActivateRequest) error {
 }
 func testService(t *testing.T) (Service, Caller, string, *testVerifier, *testActivator) {
 	t.Helper()
+	return testServiceNamed(t, "hello")
+}
+
+func testServiceNamed(t *testing.T, name string) (Service, Caller, string, *testVerifier, *testActivator) {
+	t.Helper()
 	home := t.TempDir()
-	dir := filepath.Join(home, "src", "hello")
+	dir := filepath.Join(home, "src", "local", name)
 	r, e := gogit.PlainInit(dir, false)
 	if e != nil {
 		t.Fatal(e)
@@ -57,7 +62,7 @@ func testService(t *testing.T) (Service, Caller, string, *testVerifier, *testAct
 	}
 	v := &testVerifier{pass: true}
 	a := &testActivator{}
-	s := Service{App: App{Name: "hello", SourceDir: dir}, Options: Options{Home: home, Verifier: v, Activator: a}}
+	s := Service{App: App{Name: name, SourceDir: dir}, Options: Options{Home: home, Verifier: v, Activator: a}}
 	input := t.TempDir()
 	os.WriteFile(filepath.Join(input, "index.html"), []byte("Hello, Shaping!"), 0600)
 	return s, Caller{Principal: "alice", Actor: "tester", RepresentedUser: "alice"}, input, v, a

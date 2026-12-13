@@ -44,7 +44,7 @@ func (d *fakeMemberDelegate) Delegate(_ context.Context, req DelegateRequest) (D
 func newScopedOwnerFixture(t *testing.T, manifest string) (Service, string, string, *fakeMemberDelegate) {
 	t.Helper()
 	home := t.TempDir()
-	dir := filepath.Join(home, "src", "site")
+	dir := filepath.Join(home, "src", "local", "site")
 	if err := os.MkdirAll(filepath.Join(dir, "public"), 0o700); err != nil {
 		t.Fatal(err)
 	}

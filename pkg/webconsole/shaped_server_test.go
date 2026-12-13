@@ -27,7 +27,7 @@ import (
 
 const serverAppFixture = "testdata/shaped/serverapp/app"
 
-// serverAppSource builds a managed src checkout at home/src/serverapp from
+// serverAppSource builds a managed src checkout at home/src/local/serverapp from
 // the server fixture: the base release (version v0, under pristine), then
 // v1 and v2 (each only changing the version constant) and vbroken, whose Go
 // does not compile.
@@ -70,7 +70,7 @@ func serverAppSource(t *testing.T, home string) (source, base, v1, v2, vbroken s
 	v1 = commit("serverapp: v1", ver("v1"))
 	v2 = commit("serverapp: v2", ver("v2"))
 	vbroken = commit("serverapp: vbroken", map[string]string{"version.go": "package main\n\nconst version = \n"})
-	source = filepath.Join(home, "src", "serverapp")
+	source = filepath.Join(home, "src", "local", "serverapp")
 	if _, err := gogit.PlainClone(source, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatal(err)
 	}

@@ -92,7 +92,7 @@ func TestShapedAppAddZeroSetup(t *testing.T) {
 	if !ok {
 		t.Fatal("registered app is missing")
 	}
-	wantSource := filepath.Join(home, "src", "notes")
+	wantSource := filepath.Join(home, "src", "local", "notes")
 	if app.Source != wantSource {
 		t.Fatalf("registered source = %q, want managed checkout %q", app.Source, wantSource)
 	}
