@@ -328,3 +328,49 @@ func TestNativeLog_EmptyRepo(t *testing.T) {
 		t.Errorf("expected stderr to mention 'does not have any commits yet', got %q", res.Stderr)
 	}
 }
+
+// git log --first-parent follows only the first parent of each commit
+// (git-log(1), History Simplification): the side branch of a merge is left out.
+func TestNativeLog_FirstParent(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		res, err := Exec(ctx, dir, append([]string{"-c", "user.name=Tester", "-c", "user.email=t@e.com"}, args...))
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("git %v: %v %+v", args, err, res)
+		}
+		return res.Stdout
+	}
+	commit := func(file, msg string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(msg+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run("add", ".")
+		run("commit", "-qm", msg)
+	}
+	run("init", "-q", ".")
+	commit("f1.txt", "initial")
+	trunk := strings.TrimSpace(run("rev-parse", "--abbrev-ref", "HEAD"))
+	run("checkout", "-b", "feature")
+	commit("f2.txt", "feature commit")
+	run("checkout", trunk)
+	commit("f3.txt", "trunk commit")
+	run("merge", "--no-ff", "feature")
+	merge := strings.TrimSpace(run("rev-parse", "HEAD"))
+
+	subjects := strings.Split(strings.TrimSpace(run("log", "--first-parent", "--format=%s")), "\n")
+	if len(subjects) != 3 || subjects[1] != "trunk commit" || subjects[2] != "initial" {
+		t.Errorf("log --first-parent --format=%%s = %q, want the merge, then trunk commit, initial", subjects)
+	}
+	if got := strings.TrimSpace(run("log", "--first-parent", "--format=%H", "-n", "1", "refs/heads/"+trunk)); got != merge {
+		t.Errorf("log --first-parent --format=%%H -n 1 refs/heads/%s = %q, want %s", trunk, got, merge)
+	}
+	if got := strings.Count(run("log", "--first-parent", "--oneline", "-2"), "\n"); got != 2 {
+		t.Errorf("log --first-parent --oneline -2 printed %d lines, want 2", got)
+	}
+	if got := strings.TrimSpace(run("log", "--first-parent", "--format=%s", "feature")); got != "feature commit\ninitial" {
+		t.Errorf("log --first-parent --format=%%s feature = %q", got)
+	}
+}

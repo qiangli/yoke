@@ -492,6 +492,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	// Parse flags
 	limit := 0
 	oneline := false
+	firstParent := false
 	formatStr := ""
 	customFormat, terminator, dateOverride := false, true, false
 	var sinceTime, untilTime *time.Time
@@ -503,6 +504,8 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 		switch {
 		case args[i] == "--oneline":
 			oneline = true
+		case args[i] == "--first-parent":
+			firstParent = true
 		case strings.HasPrefix(args[i], "-") && len(args[i]) > 1 && args[i][1] >= '0' && args[i][1] <= '9':
 			fmt.Sscanf(args[i], "-%d", &limit)
 		case strings.HasPrefix(args[i], "-n"):
@@ -578,17 +581,42 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	if untilTime != nil {
 		logOpts.Until = untilTime
 	}
-	iter, err := repo.Log(logOpts)
-	if err != nil {
-		if errors.Is(err, plumbing.ErrReferenceNotFound) {
-			branch := "main"
-			if ref, rerr := repo.Reference(plumbing.HEAD, false); rerr == nil && ref.Target().IsBranch() {
-				branch = ref.Target().Short()
+	unborn := func() (*ExecResult, error) {
+		branch := "main"
+		if ref, rerr := repo.Reference(plumbing.HEAD, false); rerr == nil && ref.Target().IsBranch() {
+			branch = ref.Target().Short()
+		}
+		return &ExecResult{
+			Stderr:   fmt.Sprintf("fatal: your current branch '%s' does not have any commits yet\n", branch),
+			ExitCode: 128,
+		}, nil
+	}
+	// --first-parent follows only the first parent of each commit, so the
+	// walk is one unambiguous line even through merges. The date limits stop
+	// that walk by host git's own rules and stay with host git.
+	var tip *object.Commit
+	var iter object.CommitIter
+	if firstParent {
+		if sinceTime != nil || untilTime != nil {
+			return nil, ErrUnsupported
+		}
+		from := logOpts.From
+		if from.IsZero() {
+			head, herr := repo.Head()
+			if errors.Is(herr, plumbing.ErrReferenceNotFound) {
+				return unborn()
 			}
-			return &ExecResult{
-				Stderr:   fmt.Sprintf("fatal: your current branch '%s' does not have any commits yet\n", branch),
-				ExitCode: 128,
-			}, nil
+			if herr != nil {
+				return nil, ErrUnsupported
+			}
+			from = head.Hash()
+		}
+		if tip, err = repo.CommitObject(from); err != nil {
+			return nil, ErrUnsupported
+		}
+	} else if iter, err = repo.Log(logOpts); err != nil {
+		if errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return unborn()
 		}
 		return nil, ErrUnsupported
 	}
@@ -597,12 +625,12 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	count := 0
 	var abbr *abbreviator
 	var abbrErr error
-	err = iter.ForEach(func(c *object.Commit) error {
+	emit := func(c *object.Commit) error {
 		if limit > 0 && count >= limit {
 			return fmt.Errorf("stop")
 		}
 		count++
-		if c.NumParents() > 1 && !oneline {
+		if c.NumParents() > 1 && !oneline && !(firstParent && customFormat) {
 			// Past a merge host git orders by commit date with its own
 			// tie rules (and the default format adds a "Merge:" line);
 			// go-git walks depth-first. Decline rather than reorder.
@@ -649,7 +677,19 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			b.WriteString(mediumHeader(c))
 		}
 		return nil
-	})
+	}
+	if firstParent {
+		for c := tip; ; {
+			if err = emit(c); err != nil || c.NumParents() == 0 {
+				break
+			}
+			if c, err = c.Parent(0); err != nil {
+				break
+			}
+		}
+	} else {
+		err = iter.ForEach(emit)
+	}
 	// "stop" error is our sentinel, not a real error.
 	if err != nil && err.Error() != "stop" {
 		return nil, ErrUnsupported
