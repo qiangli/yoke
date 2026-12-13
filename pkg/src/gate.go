@@ -18,6 +18,13 @@ import (
 // fails closed: a verdict earned for someone else authorizes nobody.
 var Principal = func() string { return strings.TrimSpace(os.Getenv("BASHY_PRINCIPAL")) }
 
+func gatePrincipal(principal string) string {
+	if p := strings.TrimSpace(principal); p != "" {
+		return p
+	}
+	return Principal()
+}
+
 // Gate reports whether candidate may be activated for principal against
 // base: it requires a sealed, passing evidence record bound to exactly
 // this candidate, this base, this principal and the running verifier
@@ -71,7 +78,7 @@ var ShapeProgramEvidence func(context.Context, string, string, PR, string) (evid
 // ShapeProgramVerify reruns the native kind verifier for the recorded proposal.
 var ShapeProgramVerify func(context.Context, string, string, PR, string) (evidence.Record, error)
 
-func requireEvidence(home, dir string, pr PR, baseSHA string) error {
+func requireEvidence(home, dir string, pr PR, baseSHA, principal string) error {
 	if home == "" {
 		home = Home()
 	}
@@ -82,10 +89,10 @@ func requireEvidence(home, dir string, pr PR, baseSHA string) error {
 		_, err := ShapeProgramEvidence(context.Background(), home, dir, pr, baseSHA)
 		return err
 	}
-	principal := Principal()
+	principal = gatePrincipal(principal)
 	if principal == "" {
 		return fmt.Errorf("src: refusing PR %s: no principal is resolved, so no verification evidence applies "+
-			"(set the principal, or record an approval covering the whole change)", pr.ID)
+			"(run BASHY_PRINCIPAL=NAME bashy src pr merge %s)", pr.ID, pr.ID)
 	}
 	want, delta, err := verify.BindingSpec(dir, pr.HeadSHA, baseSHA, principal, nil)
 	if err != nil {
@@ -160,6 +167,12 @@ func EvidenceStale(err error) bool {
 // each frozen check to the installed trusted interpreter inside the
 // isolated clone.
 func VerifyPR(ctx context.Context, home, id string, runner verify.Runner) (evidence.Record, error) {
+	return VerifyPRForPrincipal(ctx, home, id, "", runner)
+}
+
+// VerifyPRForPrincipal seals the verdict for the caller's resolved principal.
+// An empty principal uses the configured Principal fallback.
+func VerifyPRForPrincipal(ctx context.Context, home, id, principal string, runner verify.Runner) (evidence.Record, error) {
 	if home == "" {
 		home = Home()
 	}
@@ -170,13 +183,14 @@ func VerifyPR(ctx context.Context, home, id string, runner verify.Runner) (evide
 	if pr.State != PRStateOpen {
 		return evidence.Record{}, fmt.Errorf("src: PR %s is %s, not open", id, pr.State)
 	}
-	principal := Principal()
 	if pr.Shape != nil && (pr.Shape.Kind == "cli" || pr.Shape.Kind == "service") {
 		principal = "host"
+	} else {
+		principal = gatePrincipal(principal)
 	}
 	if principal == "" {
 		return evidence.Record{}, fmt.Errorf("src: refusing to verify PR %s: no principal is resolved "+
-			"(a verdict is always for someone)", id)
+			"(run BASHY_PRINCIPAL=NAME bashy src pr verify %s)", id, id)
 	}
 	dir, err := ResolveCheckout(home, pr.Repo)
 	if err != nil {

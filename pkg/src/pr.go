@@ -399,6 +399,12 @@ func ClosePR(home, id string) (PR, error) {
 // a complete passing suite, independent different-vendor review, and sealed
 // verification. Other paths retain the established protected-path policy.
 func MergePR(home, id string) (PR, error) {
+	return MergePRForPrincipal(home, id, "")
+}
+
+// MergePRForPrincipal checks the verification evidence for the caller's resolved
+// principal. An empty principal uses the configured Principal fallback.
+func MergePRForPrincipal(home, id, principal string) (PR, error) {
 	pr, err := GetPR(home, id)
 	if err != nil {
 		return PR{}, err
@@ -436,7 +442,7 @@ func MergePR(home, id string) (PR, error) {
 		if pr.ReviewVerdict != "pass" || pr.Reviewer == "" || pr.AuthorVendor == "" || vendor(pr.Reviewer) == pr.AuthorVendor {
 			missing = append(missing, "different-vendor pass review")
 		}
-		if e := requireEvidence(home, dir, pr, baseSHA); e != nil {
+		if e := requireEvidence(home, dir, pr, baseSHA, principal); e != nil {
 			missing = append(missing, "sealed verify: "+e.Error())
 		}
 		if len(missing) > 0 {
@@ -461,7 +467,7 @@ func MergePR(home, id string) (PR, error) {
 		return PR{}, err
 	}
 	if !waived && len(core) == 0 {
-		if err := requireEvidence(home, dir, pr, baseSHA); err != nil {
+		if err := requireEvidence(home, dir, pr, baseSHA, principal); err != nil {
 			return PR{}, err
 		}
 	}

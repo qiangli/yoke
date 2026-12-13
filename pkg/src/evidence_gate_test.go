@@ -10,6 +10,7 @@ package src_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -459,6 +460,39 @@ func forgeRecord(t *testing.T, home string, rec evidence.Record) {
 	}
 	if err := os.WriteFile(evidence.Path(home, rec.Binding.Candidate), raw, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSourcePRWithResolvedPrincipalInAgentSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in interpreter is a POSIX shell")
+	}
+	home := t.TempDir()
+	// Simulate the environment after the CLI has adopted an agent instance.
+	t.Setenv("BASHY_ADHOC_IDENTITY", "on")
+	t.Setenv("BASHY_INSTANCE", "9137de22-50b9-427e-b69a-7ebccbb3692c")
+	t.Setenv("BASHY_AGENT", "test-agent")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	_, newSHA := seedFixture(t, home)
+	fetchAt(t, home, newSHA)
+	shapeBase(t, home)
+	files := baseFiles()
+	files["app.bsh"] = tweakedApp
+	pr := candidatePR(t, home, "shape/verified", files)
+
+	rec, err := src.VerifyPRForPrincipal(t.Context(), home, pr.ID, testPrincipal, interpreter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Verdict != evidence.VerdictPass || rec.Binding.Principal != testPrincipal {
+		t.Fatalf("record = %+v, want a pass for %s", rec, testPrincipal)
+	}
+	if _, err := src.MergePRForPrincipal(home, pr.ID, "another-user"); !errors.Is(err, evidence.ErrStale) {
+		t.Fatalf("merge for another user = %v, want stale evidence", err)
+	}
+	merged, err := src.MergePRForPrincipal(home, pr.ID, testPrincipal)
+	if err != nil || merged.State != src.PRStateMerged {
+		t.Fatalf("merge state = %q, err = %v", merged.State, err)
 	}
 }
 
