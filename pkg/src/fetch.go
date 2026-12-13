@@ -117,8 +117,8 @@ func fetchExisting(dest, repo, commit string) (string, error) {
 		return "", fmt.Errorf("src: refusing %s: %v", dest, err)
 	}
 	if rev.Hash != commit {
-		return "", fmt.Errorf("src: refusing %s: checkout at %s, want release commit %s (remove it to re-fetch)",
-			dest, shortSHA(rev.Hash), shortSHA(commit))
+		return "", fmt.Errorf("src: refusing %s: checkout at %s, want release commit %s. Fix: move it to this release, keeping local commits, with `bashy src upgrade %s %s`",
+			dest, shortSHA(rev.Hash), shortSHA(commit), quoteStarterArg(repo), commit)
 	}
 	if err := ensurePristine(dest, repo); err != nil {
 		return "", err

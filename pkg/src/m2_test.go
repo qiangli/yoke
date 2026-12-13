@@ -543,3 +543,35 @@ func TestM2SrcRodCoversM2(t *testing.T) {
 		t.Errorf("revert apply = %q, %v", out, err)
 	}
 }
+
+// A checkout fetched by an older release sits detached at the release commit.
+// Upgrade moves it to the new release, so the next fetch accepts it.
+func TestM2UpgradeMovesACheckoutDetachedAtPristine(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_AGENT", "test-agent")
+	oldSHA, _ := seedFixture(t, home)
+	fetchAt(t, home, oldSHA)
+	dir := destOf(home)
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: oldSHA}); err != nil {
+		t.Fatal(err)
+	}
+
+	upstreamSHA := pushSeedCommit(t, home, map[string]string{"UPSTREAM.md": "# upstream\n"}, "upstream release")
+	t.Setenv("BASHY_SRC_COMMIT", upstreamSHA)
+	_, err := src.Fetch(home, "yoke")
+	if err == nil || !strings.Contains(err.Error(), "bashy src upgrade 'yoke' "+upstreamSHA) {
+		t.Fatalf("Fetch before the upgrade = %v, want a refusal naming the upgrade command", err)
+	}
+	if conflicts, err := src.Upgrade(home, "yoke", upstreamSHA); err != nil || len(conflicts) != 0 {
+		t.Fatalf("Upgrade = %v, %v; want clean", conflicts, err)
+	}
+	if sha := resolve(t, dir, "HEAD"); sha != upstreamSHA {
+		t.Errorf("HEAD = %s after the upgrade, want the new release %s", sha, upstreamSHA)
+	}
+	if body := readWork(t, dir, "UPSTREAM.md"); !strings.Contains(body, "upstream") {
+		t.Errorf("the tree is still the old release: UPSTREAM.md = %q", body)
+	}
+	if _, err := src.Fetch(home, "yoke"); err != nil {
+		t.Errorf("Fetch after the upgrade: %v", err)
+	}
+}

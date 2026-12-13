@@ -375,6 +375,13 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Older releases left a fetched checkout detached at the release
+		// commit. That checkout is on the release, not on a commit someone
+		// chose: it follows pristine, or the tree stays at the old release
+		// and src fetch keeps refusing it.
+		if restore == oldPristine {
+			restore = pristineBranch
+		}
 	}
 	restoreBranch := func() {
 		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: restore})
