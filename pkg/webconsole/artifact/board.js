@@ -1665,7 +1665,7 @@ async function streamLoop() {
 // Clicking an agent row expands its rated events from /api/sprint/leaderboard/duty/agent.
 async function renderDutyLeaderboard() {
   const host = $("bd-leaderboard-duty");
-  if (!host) return;
+  if (!host || $("bd-more").hidden) return;
 
   let dutyQuery = "api/sprint/leaderboard/duty";
   if (state.dutyCost) dutyQuery += "?cost=1";
@@ -1901,6 +1901,7 @@ async function renderDutyLeaderboard() {
 // of the page.
 async function renderLeaderboard() {
   const host = $("bd-leaderboard");
+  if (!host || $("bd-more").hidden) return;
   let d;
   try {
     const r = await fetch(url("api/sprint/leaderboard"));

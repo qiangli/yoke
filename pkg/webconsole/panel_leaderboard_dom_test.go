@@ -26,6 +26,7 @@ func TestLeaderboardSectionRendersRankedRows(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.Sleep(2*time.Second),
+		showBoardMore(),
 		chromedp.Evaluate(`document.querySelector('#bd-leaderboard .meta')?.textContent || ''`, &summary),
 		chromedp.Evaluate(`String(document.querySelector('#bd-leaderboard table')?.querySelectorAll('tbody tr').length)`, &rowCount),
 		chromedp.Evaluate(`document.querySelector('#bd-leaderboard table tbody tr td')?.textContent || ''`, &firstAgent),

@@ -229,6 +229,9 @@ func TestBoardPageAndTile(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "board.js") {
 		t.Fatalf("board page = %d, want 200 serving board.js", w.Code)
 	}
+	if !strings.Contains(w.Body.String(), `<div id="bd-more" hidden>`) {
+		t.Fatal("board must hide the extra sections before JavaScript loads")
+	}
 
 	var found bool
 	for _, p := range Discover() {
