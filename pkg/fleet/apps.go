@@ -12,6 +12,7 @@ import (
 
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/assetring"
+	"github.com/qiangli/yoke/pkg/src/home"
 )
 
 // A registered app is the web-surface counterpart of a registered command
@@ -156,6 +157,9 @@ func ParseApp(name string, body []byte, src assetring.Source) (App, error) {
 	}
 	if src != nil {
 		a.Ring = src.Ring()
+	}
+	if a.IsShaped() && samePath(a.Source, filepath.Join(home.Home(), "src", a.Name)) {
+		a.Source = home.RelocatedCheckout(a.Source)
 	}
 	return a, nil
 }

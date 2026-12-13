@@ -1,6 +1,7 @@
 package src
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,7 +15,7 @@ import (
 // known-good point later fetches and audits compare against.
 const pristineBranch = "pristine"
 
-// Fetch pins the OSS repo at $BASHY_HOME/src/<repo> on the running binary's
+// Fetch pins the OSS repo at $BASHY_HOME/src/<host>/<owner>/<repo> on the running binary's
 // release commit, creating a local `pristine` branch there. It is
 // fail-closed throughout:
 //
@@ -50,38 +51,54 @@ func Fetch(home, repo string) (string, error) {
 	if commit == "" {
 		return "", fmt.Errorf("src: no release commit known (development build without VCS stamp; set $%s to fetch)", commitOverrideEnv)
 	}
-	dest := filepath.Join(SrcDir(home), repo)
-	if st, err := os.Stat(dest); err == nil && st.IsDir() {
-		return fetchExisting(dest, repo, commit)
+	dest, alias, err := resolveCheckout(home, repo, true)
+	if err == nil {
+		return fetchExisting(dest, alias, commit)
 	}
+	if !errors.Is(err, errCheckoutMissing) {
+		return "", err
+	}
+	if err := requireVacant(dest); err != nil {
+		return "", err
+	}
+	repo = alias
 	if Offline() && (strings.HasPrefix(origin, "http://") || strings.HasPrefix(origin, "https://") || strings.HasPrefix(origin, "git@")) {
 		return "", fmt.Errorf("src: %s is not cached and BASHY_OFFLINE=1 forbids downloading it (install the Sprint 386 seed at %s)",
 			repo, filepath.Join(SeedDir(home), repo))
 	}
+	target := dest
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return "", err
+	}
+	dest, err = os.MkdirTemp(filepath.Dir(target), ".fetch-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dest)
 	if _, err := ygit.Clone(ygit.CloneOptions{URL: origin, Path: dest}); err != nil {
-		_ = os.RemoveAll(dest)
 		return "", fmt.Errorf("src: clone %s: %w", repo, err)
 	}
 	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dest, Branch: commit}); err != nil {
-		_ = os.RemoveAll(dest)
 		return "", fmt.Errorf("src: refusing %s: commit %s not found in %s (%v)", repo, shortSHA(commit), origin, err)
 	}
 	rev, err := ygit.RevParse(ygit.RevParseOptions{RepoPath: dest})
 	if err != nil {
-		_ = os.RemoveAll(dest)
 		return "", fmt.Errorf("src: verify %s: %w", repo, err)
 	}
 	if rev.Hash != commit {
-		_ = os.RemoveAll(dest)
 		return "", fmt.Errorf("src: refusing %s: checkout at %s, want release commit %s", repo, shortSHA(rev.Hash), shortSHA(commit))
 	}
 	if err := ensurePristine(dest, repo); err != nil {
-		_ = os.RemoveAll(dest)
 		return "", err
 	}
 	if err := protectFiles(dest, repo); err != nil {
-		_ = os.RemoveAll(dest)
 		return "", err
+	}
+	if err := os.Rename(dest, target); err != nil {
+		if present, _ := checkoutExists(target); present {
+			return fetchExisting(target, repo, commit)
+		}
+		return "", fmt.Errorf("src: install checkout at %s: %w", target, err)
 	}
 	return fmt.Sprintf("fetched %s at %s from %s", repo, shortSHA(commit), origin), nil
 }

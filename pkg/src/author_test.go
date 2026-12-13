@@ -15,7 +15,7 @@ import (
 
 func TestActivateRecordsMemberAuthorOnOwnerLine(t *testing.T) {
 	home := t.TempDir()
-	dir := filepath.Join(home, "src", "site")
+	dir := filepath.Join(home, "src", "local", "site")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

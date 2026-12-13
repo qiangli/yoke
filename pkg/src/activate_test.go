@@ -101,7 +101,7 @@ func s525a7Fixture(t *testing.T, home string) (dest, p1, p2, a, b, p3 string) {
 	s525a7Write(t, work, "alice.txt", "alice3-release\n")
 	p3 = s525a7Commit(t, work, "p3 release")
 
-	dest = filepath.Join(home, "src", s525a7App)
+	dest = filepath.Join(home, "src", "local", s525a7App)
 	if _, err := gogit.PlainClone(dest, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatalf("clone: %v", err)
 	}

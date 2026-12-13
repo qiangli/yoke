@@ -13,6 +13,8 @@ import (
 // allowedRepos is the fetch allowlist: OSS sibling repos by short name to
 // their canonical remote. Anything else is refused — proprietary or unknown
 // origins never land under $BASHY_HOME/src.
+const dhntBashyCheckout = "github.com/dhnt/bashy"
+
 var allowedRepos = map[string]string{
 	"yoke":        "https://github.com/qiangli/yoke",
 	"bashy":       "https://github.com/qiangli/bashy",
@@ -37,6 +39,14 @@ func AllowedRepos() []string {
 func remoteFor(repo string) (string, error) {
 	if u, ok := allowedRepos[repo]; ok {
 		return u, nil
+	}
+	if strings.Count(repo, "/") == 2 {
+		if repo == dhntBashyCheckout {
+			return "https://" + repo, nil
+		}
+		if alias, ok := aliasForPath(repo); ok {
+			return allowedRepos[alias], nil
+		}
 	}
 	return "", fmt.Errorf("src: refusing proprietary or unknown repo %q (fetchable OSS siblings: %s)",
 		repo, strings.Join(AllowedRepos(), ", "))

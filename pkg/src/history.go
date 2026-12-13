@@ -91,6 +91,14 @@ type VersionHistory struct {
 // plus the named labels and review versions. A principal with no versions
 // yet reports an empty line, never an error.
 func History(home, app, principal string) (VersionHistory, error) {
+	dir, err := repoDir(home, app)
+	if err != nil {
+		return VersionHistory{}, err
+	}
+	return historyAt(home, app, dir, principal)
+}
+
+func historyAt(home, app, dir, principal string) (VersionHistory, error) {
 	var out VersionHistory
 	principal = strings.TrimSpace(principal)
 	if principal == "" {
@@ -101,10 +109,6 @@ func History(home, app, principal string) (VersionHistory, error) {
 	}
 	if home == "" {
 		home = Home()
-	}
-	dir, err := repoDir(home, app)
-	if err != nil {
-		return out, err
 	}
 	out = VersionHistory{App: app, Principal: principal, Line: VersionLineRef(principal)}
 	r, err := gogit.PlainOpen(dir)
@@ -296,14 +300,14 @@ func Name(home, app, principal, rev, label string) (string, error) {
 // resolveVersion resolves anything a principal can mean by a version: a
 // commit SHA, a branch, a tag, "base" (the release line), or one of their
 // own named or review labels.
-func resolveVersion(dir, principal, rev string) (string, error) {
+func resolveVersion(home, app, dir, principal, rev string) (string, error) {
 	rev = strings.TrimSpace(rev)
 	if rev == "" {
 		return "", fmt.Errorf("src: empty version")
 	}
 	if rev == "base" || rev == pristineBranch {
 		if principal != "" {
-			h, err := History(filepath.Dir(filepath.Dir(dir)), filepath.Base(dir), principal)
+			h, err := historyAt(home, app, dir, principal)
 			if err != nil {
 				return "", err
 			}
@@ -336,15 +340,15 @@ func Diff(home, app, principal, a, b string) (string, error) {
 	if home == "" {
 		home = Home()
 	}
-	dir, err := repoDir(home, app)
+	dir, alias, err := resolveCheckout(home, app, true)
 	if err != nil {
 		return "", err
 	}
-	aSHA, err := resolveVersion(dir, principal, a)
+	aSHA, err := resolveVersion(home, alias, dir, principal, a)
 	if err != nil {
 		return "", err
 	}
-	bSHA, err := resolveVersion(dir, principal, b)
+	bSHA, err := resolveVersion(home, alias, dir, principal, b)
 	if err != nil {
 		return "", err
 	}
@@ -364,7 +368,7 @@ func Preview(home, app, principal, rev string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sha, err := resolveVersion(dir, principal, rev)
+	sha, err := resolveVersion(home, app, dir, principal, rev)
 	if err != nil {
 		return "", err
 	}
@@ -592,7 +596,7 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	if err != nil {
 		return out, err
 	}
-	targetSHA, err := resolveVersion(dir, principal, rev)
+	targetSHA, err := resolveVersion(home, app, dir, principal, rev)
 	if err != nil {
 		return out, err
 	}

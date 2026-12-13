@@ -1,0 +1,376 @@
+package src
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	srchome "github.com/qiangli/yoke/pkg/src/home"
+)
+
+func validCheckoutPart(part string) bool {
+	return part != "" && !strings.HasPrefix(part, ".") &&
+		!strings.HasSuffix(part, ".") && !strings.ContainsAny(part, "/\\:<>|\"?* \t\r\n\x00") &&
+		filepath.IsLocal(part)
+}
+
+func validCheckoutPath(repo string) bool {
+	parts := strings.Split(repo, "/")
+	switch len(parts) {
+	case 1, 3:
+	case 2:
+		if parts[0] != "local" {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, part := range parts {
+		if !validCheckoutPart(part) {
+			return false
+		}
+	}
+	return len(parts) != 3 || parts[0] != "local"
+}
+
+// remoteCheckoutPath uses Git's URL and SSH parsing. Local transport paths
+// name a seed on this host and have no host/owner identity.
+func remoteCheckoutPath(remote string) string {
+	endpoint, err := transport.NewEndpoint(remote)
+	if err != nil || endpoint.Protocol == "file" || endpoint.Host == "" {
+		return ""
+	}
+	name := strings.ToLower(endpoint.Host) + "/" +
+		strings.TrimSuffix(strings.Trim(endpoint.Path, "/"), ".git")
+	if strings.Count(name, "/") == 2 && validCheckoutPath(name) {
+		return name
+	}
+	return ""
+}
+
+func checkoutPath(name, remote string) string {
+	if module := remoteCheckoutPath(remote); module != "" {
+		return module
+	}
+	return "local/" + name
+}
+
+func checkoutRemote(dir string) (string, error) {
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return "", err
+	}
+	cfg, err := r.Config()
+	if err != nil {
+		return "", err
+	}
+	remoteNames := []string{upstreamRemote, "origin"}
+	if head, err := r.Head(); err == nil && head.Name().IsBranch() {
+		if branch := cfg.Branches[head.Name().Short()]; branch != nil {
+			remoteNames = append([]string{branch.Remote}, remoteNames...)
+		}
+	}
+	if len(cfg.Remotes) == 1 {
+		for name := range cfg.Remotes {
+			remoteNames = append(remoteNames, name)
+		}
+	}
+	for _, name := range remoteNames {
+		if remote := cfg.Remotes[name]; remote != nil && len(remote.URLs) > 0 {
+			return remote.URLs[0], nil
+		}
+	}
+	return "", nil
+}
+
+// checkoutExists checks only real checkout directories. A linked worktree
+// or symlink cannot be relocated by renaming a self-contained checkout.
+func checkoutExists(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) || err == nil && !info.IsDir() {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	info, err = os.Lstat(filepath.Join(dir, ".git"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil && info.IsDir(), err
+}
+
+var errCheckoutMissing = errors.New("checkout is not fetched")
+
+// ResolveCheckout returns the installed checkout and migrates a clean flat
+// checkout on first use. A dirty legacy checkout returns a move command.
+func ResolveCheckout(home, repo string) (string, error) {
+	dir, _, err := resolveCheckout(home, repo, true)
+	return dir, err
+}
+
+func repoDir(home, repo string) (string, error) {
+	if !validCheckoutPart(repo) {
+		return "", fmt.Errorf("src: invalid repo name %q", repo)
+	}
+	return ResolveCheckout(home, repo)
+}
+
+// resolveCheckout returns the proposed destination even when it is missing.
+// alias identifies the installation record used for the resolved checkout.
+func resolveCheckout(home, repo string, migrate bool) (string, string, error) {
+	if !validCheckoutPath(repo) {
+		return "", "", fmt.Errorf("src: invalid repo name %q", repo)
+	}
+	root := SrcDir(home)
+	alias := repo
+	rel := repo
+	explicit := strings.Contains(repo, "/")
+	if !explicit {
+		upstream, private, err := declaredRecord(home, repo)
+		if err != nil {
+			return "", "", err
+		}
+		if !private && allowedRepos[repo] != "" {
+			if remoteCheckoutPath(upstream) == "" {
+				upstream = allowedRepos[repo]
+			}
+		} else if !private {
+			upstream = ""
+		}
+		rel = checkoutPath(repo, upstream)
+	}
+	if err := checkLayoutParents(root, rel); err != nil {
+		return "", "", err
+	}
+	dest := filepath.Join(root, filepath.FromSlash(rel))
+	exists, err := checkoutExists(dest)
+	if err != nil {
+		return "", "", err
+	}
+	legacyNames := []string{repo}
+	if explicit {
+		legacyNames = []string{filepath.Base(dest)}
+		if canonical, ok := aliasForPath(rel); ok {
+			alias = canonical
+			if canonical != legacyNames[0] {
+				legacyNames = append(legacyNames, canonical)
+			}
+		}
+		// A declaration can use a different name than its remote.
+		name, err := declaredAlias(home, rel)
+		if err != nil {
+			return "", "", err
+		}
+		if name != "" {
+			alias = name
+			legacyNames = []string{name}
+		}
+	}
+	for _, name := range legacyNames {
+		legacy := filepath.Join(root, name)
+		present, err := checkoutExists(legacy)
+		if err != nil {
+			return "", "", err
+		}
+		if !present {
+			continue
+		}
+		remote, err := checkoutRemote(legacy)
+		if err != nil {
+			// A concurrent resolver may already have installed it.
+			if moved := srchome.RelocatedCheckout(legacy); moved != legacy && (!explicit || moved == dest) {
+				return moved, alias, nil
+			}
+			return "", "", err
+		}
+		target := checkoutPath(name, remote)
+		// A local clone of the installation seed has the identity of the
+		// pinned repository. Independently initialized trees have none.
+		if canonical := allowedRepos[name]; canonical != "" && filepath.Dir(remote) == SeedDir(home) &&
+			(filepath.Base(remote) == name || filepath.Base(remote) == name+".git") {
+			target = checkoutPath(name, canonical)
+		}
+		if explicit && target != rel {
+			continue
+		}
+		if !migrate {
+			return legacy, alias, nil
+		}
+		if err := checkLayoutParents(root, target); err != nil {
+			return "", "", err
+		}
+		dest = filepath.Join(root, filepath.FromSlash(target))
+		if err := relocateCheckout(root, name, legacy, dest); err != nil {
+			return "", "", err
+		}
+		return dest, alias, nil
+	}
+	if !explicit {
+		old := filepath.Join(root, repo)
+		if moved := srchome.RelocatedCheckout(old); moved != old {
+			return moved, alias, nil
+		}
+	}
+	if exists {
+		return dest, alias, nil
+	}
+	if !explicit {
+		local := filepath.Join(root, "local", repo)
+		if present, err := checkoutExists(local); err != nil {
+			return "", "", err
+		} else if present {
+			return local, alias, nil
+		}
+	}
+	return dest, alias, fmt.Errorf("src: repo %q is not fetched (no checkout at %s): %w", repo, dest, errCheckoutMissing)
+}
+
+func relocateCheckout(root, name, old, dest string) error {
+	if _, err := os.Lstat(dest); err == nil {
+		if checkoutMoved(old, dest) {
+			return nil
+		}
+		return fmt.Errorf("src: cannot move %s to %s: destination already exists", old, dest)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := requireClean(old); err != nil {
+		if checkoutMoved(old, dest) {
+			return nil
+		}
+		return fmt.Errorf("src: checkout stays at %s: %w; to move it after resolving the problem, run mkdir -p %s && mv %s %s",
+			old, err, quoteStarterArg(filepath.Dir(dest)), quoteStarterArg(old), quoteStarterArg(dest))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(root, dest)
+	if err != nil {
+		return err
+	}
+	record := srchome.RelocationRecord(old)
+	if err := writeAtomic(record, []byte(filepath.ToSlash(rel)+"\n"), 0600); err != nil {
+		return fmt.Errorf("src: record the checkout move for %s: %w", name, err)
+	}
+	if err := os.Rename(old, dest); err != nil {
+		if checkoutMoved(old, dest) {
+			return nil
+		}
+		return fmt.Errorf("src: move %s to %s: %w", old, dest, err)
+	}
+	return nil
+}
+
+func checkoutMoved(old, dest string) bool {
+	present, err := checkoutExists(old)
+	if err != nil || present {
+		return false
+	}
+	installed, err := checkoutExists(dest)
+	return err == nil && installed
+}
+
+// installedPaths visits the layout directories and stops at checkout roots.
+func installedPaths(root string) ([]string, error) {
+	var paths []string
+	err := filepath.WalkDir(root, func(dir string, entry fs.DirEntry, err error) error {
+		if dir == root && os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || dir == root || !entry.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, dir)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		depth := strings.Count(rel, "/")
+		if !validCheckoutPart(entry.Name()) || depth > 2 {
+			return filepath.SkipDir
+		}
+		if validCheckoutPath(rel) {
+			present, err := checkoutExists(dir)
+			if err != nil {
+				return err
+			}
+			if present {
+				paths = append(paths, rel)
+				return filepath.SkipDir
+			}
+		}
+		if depth == 2 || depth == 1 && strings.HasPrefix(rel, "local/") {
+			return filepath.SkipDir
+		}
+		return nil
+	})
+	return paths, err
+}
+
+func aliasForPath(rel string) (string, bool) {
+	for _, name := range AllowedRepos() {
+		if remoteCheckoutPath(allowedRepos[name]) == rel {
+			return name, true
+		}
+	}
+	if rel == dhntBashyCheckout {
+		return "bashy", true
+	}
+	if name, ok := strings.CutPrefix(rel, "local/"); ok {
+		return name, true
+	}
+	return rel, false
+}
+
+// requireVacant refuses a destination that git could otherwise reuse or replace.
+func requireVacant(dest string) error {
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("src: checkout destination %s already exists", dest)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+func declaredAlias(home, rel string) (string, error) {
+	records, err := configuredUpstreams(home)
+	if err != nil {
+		return "", err
+	}
+	for name, raw := range records {
+		tiers, err := tiersOf(raw)
+		if err != nil {
+			return "", err
+		}
+		if validCheckoutPart(name) && tiers[privateKey] == "true" && checkoutPath(name, tiers["upstream"]) == rel {
+			return name, nil
+		}
+	}
+	return "", nil
+}
+
+// checkLayoutParents allows the configured src root to live on a different
+// volume but refuses redirects inside it before reading or moving a checkout.
+func checkLayoutParents(root, rel string) error {
+	parts := strings.Split(rel, "/")
+	for _, part := range parts[:len(parts)-1] {
+		root = filepath.Join(root, part)
+		info, err := os.Lstat(root)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("src: checkout parent %s is not a directory", root)
+		}
+	}
+	return nil
+}

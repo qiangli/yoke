@@ -15,29 +15,6 @@ import (
 // committed to, or pushed from by this package.
 const localBranch = "local"
 
-// repoDir resolves $BASHY_HOME/src/<repo> and refuses names that could
-// escape it. Local operations need no allowlist — acquisition does — but a
-// repo that was never fetched is an error, never an implicit creation.
-func repoDir(home, repo string) (string, error) {
-	if home == "" {
-		home = Home()
-	}
-	if repo == "" || repo == "." || repo == ".." ||
-		strings.Contains(repo, "/") || strings.Contains(repo, "\\") ||
-		strings.ContainsAny(repo, " \t\n\r\x00") {
-		return "", fmt.Errorf("src: invalid repo name %q", repo)
-	}
-	dir := filepath.Join(SrcDir(home), repo)
-	st, err := os.Stat(filepath.Join(dir, ".git"))
-	if err != nil {
-		return "", fmt.Errorf("src: repo %q is not fetched (no checkout at %s)", repo, dir)
-	}
-	if !st.IsDir() {
-		return "", fmt.Errorf("src: repo %q is not fetched (no checkout at %s)", repo, dir)
-	}
-	return dir, nil
-}
-
 // validBranchName rejects names git would misparse or that could escape the
 // refs namespace.
 func validBranchName(name string) error {
@@ -130,7 +107,7 @@ func requireClean(dir string) error {
 		for _, e := range entries {
 			names = append(names, e.File)
 		}
-		return fmt.Errorf("src: working tree is not clean (%s) — commit or discard local changes first",
+		return fmt.Errorf("src: working tree is not clean (uncommitted changes: %s) — commit or discard local changes first",
 			strings.Join(names, ", "))
 	}
 	return nil
@@ -170,10 +147,14 @@ func relockRepo(dir, repo string) error { return protectFiles(dir, repo) }
 // EnsureLocal creates the host's `local` branch from `pristine` when it is
 // missing and otherwise leaves it alone. It never moves an existing local.
 func EnsureLocal(home, repo string) error {
-	dir, err := repoDir(home, repo)
+	dir, alias, err := resolveCheckout(home, repo, true)
 	if err != nil {
 		return err
 	}
+	return ensureLocal(home, dir, alias)
+}
+
+func ensureLocal(home, dir, repo string) error {
 	ok, err := branchExists(dir, localBranch)
 	if err != nil {
 		return err
@@ -226,11 +207,11 @@ func CreateBranch(home, repo, name string) error {
 	if err := validBranchName(name); err != nil {
 		return err
 	}
-	dir, err := repoDir(home, repo)
+	dir, alias, err := resolveCheckout(home, repo, true)
 	if err != nil {
 		return err
 	}
-	if err := EnsureLocal(home, repo); err != nil {
+	if err := ensureLocal(home, dir, alias); err != nil {
 		return err
 	}
 	if ok, err := branchExists(dir, name); err != nil {
@@ -241,12 +222,12 @@ func CreateBranch(home, repo, name string) error {
 	if err := requireClean(dir); err != nil {
 		return err
 	}
-	if err := checkoutUnlocked(home, dir, repo, localBranch); err != nil {
+	if err := checkoutUnlocked(home, dir, alias, localBranch); err != nil {
 		return err
 	}
 	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: name, Create: true}); err != nil {
-		_ = relockRepo(dir, repo)
+		_ = relockRepo(dir, alias)
 		return fmt.Errorf("src: branch %s: %w", name, err)
 	}
-	return relockRepo(dir, repo)
+	return relockRepo(dir, alias)
 }

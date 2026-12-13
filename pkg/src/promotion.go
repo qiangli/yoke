@@ -2,7 +2,6 @@ package src
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/src/starter"
@@ -43,7 +42,11 @@ func ReviewedPatch(home string, pr PR) (string, error) {
 	if pr.State != PRStateMerged {
 		return "", fmt.Errorf("src: PR %s has not been merged locally; %s", pr.ID, fix)
 	}
-	base, err := patchBase(filepath.Join(SrcDir(home), pr.Repo), pr)
+	dir, err := repoDir(home, pr.Repo)
+	if err != nil {
+		return "", err
+	}
+	base, err := patchBase(dir, pr)
 	if err != nil || base == pr.HeadSHA || strings.TrimSpace(base) == "" {
 		return "", fmt.Errorf("src: PR %s has no recoverable reviewed patch base; %s in a new local PR", pr.ID, fix)
 	}

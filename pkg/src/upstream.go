@@ -204,10 +204,30 @@ func promotionAppName(app string) error {
 }
 
 func originFor(home, repo string) (string, error) {
+	if strings.Contains(repo, "/") {
+		origin, err := remoteFor(repo)
+		if err != nil {
+			return "", err
+		}
+		if seed := seedOrigin(home, repo); seed != "" {
+			return seed, nil
+		}
+		if alias, ok := aliasForPath(repo); ok && allowedRepos[alias] == origin {
+			if seed := seedOrigin(home, alias); seed != "" {
+				return seed, nil
+			}
+		}
+		return origin, nil
+	}
 	// A user-declared private repo (fetch --from) has exactly one origin:
 	// the upstream recorded with the declaration. It has no seed and no
 	// canonical remote, and it never widens the OSS allowlist.
-	if up, private, err := declaredRecord(home, repo); err == nil && private && up != "" {
+	if up, private, err := declaredRecord(home, repo); err != nil {
+		return "", err
+	} else if private {
+		if up == "" {
+			return "", fmt.Errorf("src: %q has no upstream remote", repo)
+		}
 		return up, nil
 	}
 	u, err := ConfiguredUpstream(home, repo)

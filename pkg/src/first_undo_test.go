@@ -80,6 +80,10 @@ func TestFirstActivationSealedUndoRetainsReleasePerPrincipal(t *testing.T) {
 		return st
 	}
 	for _, principal := range []string{"alice", "bob"} {
+		app, ok := cat.App(app.Name)
+		if !ok {
+			t.Fatal("registered app is missing")
+		}
 		proof, e := verify.Run(context.Background(), verify.Options{Home: home, RepoDir: app.Source, BaseSHA: base, CandidateSHA: sha.String(), Principal: principal, Runner: runner})
 		if e != nil || !proof.Passed() {
 			t.Fatalf("%s first wish proof: %v %+v", principal, e, proof.Record)

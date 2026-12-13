@@ -289,7 +289,7 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 	// A user-declared repo (src fetch NAME --from) has its own upstream
 	// history, like an OSS sibling: it needs no starter lineage.
 	if !oss {
-		if up, _, derr := declaredRecord(home, repo); derr == nil && up != "" {
+		if up, private, derr := declaredRecord(home, repo); derr == nil && (up != "" || private) {
 			oss = true
 		}
 	}

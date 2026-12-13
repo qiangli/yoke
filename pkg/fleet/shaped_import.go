@@ -216,15 +216,7 @@ func checkOutOfTreeReplaces(dir string) error {
 }
 
 func shapedManagedDir(name string) string {
-	home := strings.TrimSpace(os.Getenv("BASHY_HOME"))
-	if home == "" {
-		if userHome, err := os.UserHomeDir(); err == nil && userHome != "" {
-			home = filepath.Join(userHome, ".bashy")
-		} else {
-			home = ".bashy"
-		}
-	}
-	return filepath.Join(home, "src", name)
+	return home.RelocatedCheckout(filepath.Join(home.Home(), "src", name))
 }
 
 func ensureShapedBase(dir string) error {

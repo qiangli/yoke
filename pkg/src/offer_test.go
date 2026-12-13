@@ -82,7 +82,7 @@ func setupOfferingFixture(t *testing.T, home string) (appDir, baseRev string) {
 	s525a8WriteFile(t, work, "shared.txt", "shared-base\n")
 	baseRev = s525a8Commit(t, work, "p0 base release")
 
-	appDir = filepath.Join(home, "src", s525a8App)
+	appDir = filepath.Join(home, "src", "local", s525a8App)
 	if _, err := gogit.PlainClone(appDir, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatalf("clone: %v", err)
 	}

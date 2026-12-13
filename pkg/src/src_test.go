@@ -64,7 +64,7 @@ func seedFixture(t *testing.T, home string) (oldSHA, newSHA string) {
 	return oldSHA, newSHA
 }
 
-func destOf(home string) string { return filepath.Join(home, "src", "yoke") }
+func destOf(home string) string { return filepath.Join(home, "src", "github.com", "qiangli", "yoke") }
 
 func TestShowCoreSkillExternal(t *testing.T) {
 	t.Setenv("BASHY_SRC_COMMIT", "abc123def456")

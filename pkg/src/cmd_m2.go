@@ -3,8 +3,6 @@ package src
 import (
 	"fmt"
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
@@ -73,34 +71,6 @@ func newBranchCmd() *cobra.Command {
 	}
 }
 
-// statusRepos resolves the status targets: one repo or every checkout.
-func statusRepos(home, repo string) ([]string, error) {
-	if repo != "" {
-		if _, err := repoDir(home, repo); err != nil {
-			return nil, err
-		}
-		return []string{repo}, nil
-	}
-	entries, err := os.ReadDir(SrcDir(home))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var out []string
-	for _, e := range entries {
-		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(SrcDir(home), e.Name(), ".git")); err == nil && st.IsDir() {
-			out = append(out, e.Name())
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
 func newStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [repo]",
@@ -111,20 +81,29 @@ func newStatusCmd() *cobra.Command {
 			if len(args) == 1 {
 				repo = args[0]
 			}
-			repos, err := statusRepos("", repo)
-			if err != nil {
-				return err
+			repos := []string{repo}
+			if repo == "" {
+				var err error
+				repos, err = installedPaths(SrcDir(""))
+				if err != nil {
+					return err
+				}
 			}
 			if len(repos) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "no fetched repos")
 				return nil
 			}
+			shown := make(map[string]bool, len(repos))
 			for _, r := range repos {
-				dir, err := repoDir("", r)
+				dir, alias, err := resolveCheckout("", r, true)
 				if err != nil {
 					return err
 				}
-				st, err := State("", r)
+				if shown[dir] {
+					continue
+				}
+				shown[dir] = true
+				st, err := stateAt(dir, alias)
 				if err != nil {
 					return err
 				}
@@ -135,8 +114,8 @@ func newStatusCmd() *cobra.Command {
 				if branch == "" {
 					branch = "(detached)"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "repo: %s\nbranch: %s\npristine: %s\nlocal: %s\nstate: %s\n",
-					r, branch, st.Base, st.Local, st.State)
+				fmt.Fprintf(cmd.OutOrStdout(), "repo: %s\ncheckout: %s\nbranch: %s\npristine: %s\nlocal: %s\nstate: %s\n",
+					r, dir, branch, st.Base, st.Local, st.State)
 				base, err := readPristine(dir)
 				if err != nil {
 					return err
@@ -145,7 +124,7 @@ func newStatusCmd() *cobra.Command {
 					fmt.Fprintf(cmd.OutOrStdout(), "upstream: %s/%s at %s\n", starter.Repo, lineage.Path, lineage.Commit)
 				} else if revision := fleet.SnapshotRevision(base); plumbing.IsHash(revision) {
 					fmt.Fprintf(cmd.OutOrStdout(), "upstream: owner snapshot at %s\n", revision)
-				} else if _, oss := allowedRepos[r]; !oss {
+				} else if _, oss := allowedRepos[alias]; !oss {
 					fmt.Fprintf(cmd.OutOrStdout(), "no lineage; adopt with `%s` (use the original starter path and release commit)\n", adoptStarterCommand(r))
 				}
 
@@ -194,7 +173,7 @@ only needed to resolve that principal's labels).`,
 			if base != pristineBranch && base != localBranch {
 				return fmt.Errorf("src: --base must be pristine or local, got %q", base)
 			}
-			dir, err := repoDir("", args[0])
+			dir, err := ResolveCheckout("", args[0])
 			if err != nil {
 				return err
 			}
@@ -237,7 +216,7 @@ func newLogCmd() *cobra.Command {
 			if len(args) == 1 {
 				repo = args[0]
 			}
-			dir, err := repoDir("", repo)
+			dir, err := ResolveCheckout("", repo)
 			if err != nil {
 				return err
 			}

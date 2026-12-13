@@ -11,6 +11,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	ygit "github.com/qiangli/yoke/git"
+	srchome "github.com/qiangli/yoke/pkg/src/home"
 )
 
 const Repo = "qiangli/bashy"
@@ -65,7 +66,13 @@ func Source(home, source string) (root, path string) {
 		return "", ""
 	}
 	root = filepath.Dir(parent)
-	for _, candidate := range []string{filepath.Join(home, "src", "bashy"), filepath.Join(home, "seed", "bashy")} {
+	flat := filepath.Join(home, "src", "bashy")
+	for _, candidate := range []string{
+		srchome.RelocatedCheckout(flat),
+		filepath.Join(home, "src", "github.com", "qiangli", "bashy"),
+		filepath.Join(home, "src", "github.com", "dhnt", "bashy"),
+		filepath.Join(home, "seed", "bashy"),
+	} {
 		if resolved, err := filepath.EvalSymlinks(candidate); err == nil && resolved == root {
 			return root, path
 		}

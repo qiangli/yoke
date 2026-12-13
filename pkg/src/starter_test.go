@@ -49,7 +49,7 @@ func TestStarterImportAndUpgrade(t *testing.T) {
 	if err := catalog.SaveApp(fleet.App{Name: "my-club", Type: fleet.AppTypeShaped, Source: filepath.Join(seed, "examples", "club")}); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(src.SrcDir(home), "my-club")
+	dir := filepath.Join(src.SrcDir(home), "local", "my-club")
 	if got := runSrc(t, "status", "my-club"); !strings.Contains(got, "examples/club at "+first) || !strings.Contains(got, "state: modified") {
 		t.Fatalf("status = %s", got)
 	}
@@ -96,6 +96,7 @@ func TestStarterLegacyRequiresExplicitAdoption(t *testing.T) {
 	if got := runSrc(t, "status", "club"); !strings.Contains(got, "no lineage") || !strings.Contains(got, "--adopt") {
 		t.Fatalf("status = %s", got)
 	}
+	dir = filepath.Join(src.SrcDir(home), "local", "club")
 	if _, err := src.Upgrade(home, "club", first); err == nil || !strings.Contains(err.Error(), "no lineage") {
 		t.Fatalf("upgrade error = %v", err)
 	}

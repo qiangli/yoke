@@ -1,6 +1,7 @@
 package src
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/qiangli/yoke/pkg/prune"
@@ -18,7 +19,7 @@ func newSrcCmd() *cobra.Command {
 		Long: `src maps every command to its source and guards the trees it fetches.
 
   src show <cmd>   print repo, Go package path, class, and release commit
-  src fetch [repo] pin $BASHY_HOME/src/<repo> at the release commit (default yoke)
+  src fetch [repo] pin $BASHY_HOME/src/<host>/<owner>/<repo> at the release commit (default yoke)
   src fetch NAME --from URL|CHECKOUT [--upstream URL]
                    bring in a repository of your own as a private real clone
   src check        flag working-tree edits under core or protected paths
@@ -106,12 +107,22 @@ func newShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var dir string
+			if _, ok := allowedRepos[info.Repo]; ok {
+				dir, err = ResolveCheckout("", info.Repo)
+				if err != nil && !errors.Is(err, errCheckoutMissing) {
+					return err
+				}
+			}
 			pkg := info.Package
 			if pkg == "" {
 				pkg = "(mounted by the embedding shell)"
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "command: %s\nrepo: %s\npackage: %s\nclass: %s\ncommit: %s\n",
 				info.Command, info.Repo, pkg, info.Class, info.Commit)
+			if dir != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "checkout: %s\n", dir)
+			}
 			if len(info.ProtectedParts) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "protected_parts: (none)")
 			} else {
@@ -133,7 +144,7 @@ func newFetchCmd() *cobra.Command {
 
   src fetch [repo]                 one of the OSS siblings (default yoke)
 
-With --from it brings a repository of your own into $BASHY_HOME/src/NAME as
+With --from it brings a repository of your own into the managed src layout as
 a real clone that bashy owns, recorded as private:
 
   src fetch NAME --from URL        clone the remote with your own git credentials
@@ -142,7 +153,7 @@ a real clone that bashy owns, recorded as private:
                                    own remote, or --upstream URL
 
 The clone carries the branches pristine (the upstream default-branch tip)
-and local, and one remote named upstream. The seed checkout is only read.
+and local. Its remote is named upstream when available. The seed checkout is only read.
 Move pristine later with: src upgrade NAME <commit>`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

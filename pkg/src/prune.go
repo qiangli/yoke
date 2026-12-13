@@ -51,8 +51,8 @@ func (p Pruner) DryRun(ctx context.Context, opts prune.Options) ([]prune.Item, e
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		check := filepath.Join(srcDir, repo)
-		if st, err := os.Lstat(check); err != nil || !st.IsDir() {
+		check, _, err := resolveCheckout(p.home(), repo, false)
+		if err != nil {
 			continue
 		}
 		tip, err := ygit.ResolveCommit(check, localBranch)

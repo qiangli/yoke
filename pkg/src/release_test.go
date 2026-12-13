@@ -76,7 +76,7 @@ func s526b8Fixture(t *testing.T, home string) (dest, base string) {
 	}
 	s526b8Write(t, work, s526b8Tree(s526b8Notes, s526b8Shaped))
 	base = s526b8Commit(t, work, "p0 base release")
-	dest = filepath.Join(home, "src", s526b8App)
+	dest = filepath.Join(home, "src", "local", s526b8App)
 	if _, err := gogit.PlainClone(dest, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatalf("clone: %v", err)
 	}

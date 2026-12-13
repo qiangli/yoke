@@ -130,7 +130,7 @@ func s525a10Fixture(t *testing.T, home string) (dest, v1, v2, v3, v4, narrow, vb
 	}
 	v1, v2, v3, v4, narrow, vb, broken = out[0], out[1], out[2], out[3], out[4], out[5], out[6]
 
-	dest = filepath.Join(home, "src", s525a10App)
+	dest = filepath.Join(home, "src", "local", s525a10App)
 	if _, err := gogit.PlainClone(dest, false, &gogit.CloneOptions{URL: work}); err != nil {
 		t.Fatalf("clone: %v", err)
 	}

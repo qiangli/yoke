@@ -1,8 +1,7 @@
 package src
 
 import (
-	"os"
-	"path/filepath"
+	"errors"
 	"sort"
 
 	ygit "github.com/qiangli/yoke/git"
@@ -10,7 +9,7 @@ import (
 
 // Violation is one working-tree edit under a core or protected path.
 type Violation struct {
-	// Repo is the source repo (the $BASHY_HOME/src/<repo> directory name).
+	// Repo is the source repo (the short repository name).
 	Repo string
 	// Path is the repo-relative file path.
 	Path string
@@ -26,13 +25,14 @@ func Check(home string) ([]Violation, error) {
 	if home == "" {
 		home = Home()
 	}
-	root := SrcDir(home)
 	var out []Violation
 	for _, repo := range manifestRepos() {
-		dir := filepath.Join(root, repo)
-		st, err := os.Stat(dir)
-		if err != nil || !st.IsDir() {
+		dir, _, err := resolveCheckout(home, repo, false)
+		if errors.Is(err, errCheckoutMissing) {
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		_, entries, err := ygit.Status(dir)
 		if err != nil {

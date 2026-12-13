@@ -36,10 +36,14 @@ type RepoState struct {
 // otherwise. A core path in the diff also reports modified — core edits
 // can never land through a merge, so State only observes them.
 func State(home, repo string) (RepoState, error) {
-	dir, err := repoDir(home, repo)
+	dir, alias, err := resolveCheckout(home, repo, true)
 	if err != nil {
 		return RepoState{}, err
 	}
+	return stateAt(dir, alias)
+}
+
+func stateAt(dir, repo string) (RepoState, error) {
 	base, err := ygit.ResolveCommit(dir, pristineBranch)
 	if err != nil {
 		return RepoState{}, err

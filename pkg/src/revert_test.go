@@ -133,7 +133,7 @@ func TestRevert_NeverTouchesOtherRepos(t *testing.T) {
 	fetchAt(t, home, newSHA)
 
 	// Create a second repo in home/src/otherrepo with its own branches and PRs
-	dirB := filepath.Join(home, "src", "otherrepo")
+	dirB := filepath.Join(home, "src", "local", "otherrepo")
 	if _, err := ygit.Clone(ygit.CloneOptions{URL: filepath.Join(home, "seed", "yoke.git"), Path: dirB}); err != nil {
 		t.Fatal(err)
 	}

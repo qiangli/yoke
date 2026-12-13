@@ -110,7 +110,7 @@ func TestFetchFromSeedBranchPRUpgrade(t *testing.T) {
 
 	// A real clone bashy owns: a directory with its own .git directory, the
 	// branch pristine at the remote tip, and the one remote upstream.
-	dir := filepath.Join(home, "src", "myapp")
+	dir := filepath.Join(home, "src", "local", "myapp")
 	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		t.Fatalf("tree %s: %v, %v; want a real directory", dir, st, err)
 	}
@@ -232,7 +232,7 @@ func TestFetchFromSeedAheadAndDirty(t *testing.T) {
 	if !strings.Contains(msg, "uncommitted") {
 		t.Errorf("msg = %q, want a note about the seed's uncommitted changes", msg)
 	}
-	dir := filepath.Join(home, "src", "mine")
+	dir := filepath.Join(home, "src", "local", "mine")
 	// pristine is the upstream tip the seed last saw; the unpushed commit
 	// rides on local.
 	if sha := resolve(t, dir, "pristine"); sha != tip {
@@ -258,7 +258,7 @@ func TestFetchFromSeedAheadAndDirty(t *testing.T) {
 	}
 }
 
-func TestFetchFromSeedWithoutRemoteNeedsUpstream(t *testing.T) {
+func TestFetchFromSeedWithoutRemote(t *testing.T) {
 	home := t.TempDir()
 	remote, _ := privateRemote(t)
 	seed := filepath.Join(t.TempDir(), "loose")
@@ -268,28 +268,26 @@ func TestFetchFromSeedWithoutRemoteNeedsUpstream(t *testing.T) {
 	}
 	head := commitWork(t, seed, "first")
 
-	_, err := src.FetchFrom(home, "loose", seed, "")
-	if err == nil || !strings.Contains(err.Error(), "no upstream remote") || !strings.Contains(err.Error(), "--upstream") {
-		t.Fatalf("FetchFrom without an upstream = %v, want a refusal naming --upstream", err)
+	if _, err := src.FetchFrom(home, "loose", seed, ""); err != nil {
+		t.Fatalf("FetchFrom without a remote: %v", err)
 	}
-	if _, serr := os.Lstat(filepath.Join(home, "src", "loose")); serr == nil {
-		t.Error("a refused fetch left a tree behind")
+	dir := filepath.Join(home, "src", "local", "loose")
+	if _, remotes, err := ygit.Remotes(dir); err != nil || len(remotes) != 0 {
+		t.Fatalf("remotes = %v, %v; want none", remotes, err)
 	}
-	if src.IsPrivate(home, "loose") {
-		t.Error("a refused fetch left a declaration behind")
-	}
-
-	if _, err := src.FetchFrom(home, "loose", seed, remote); err != nil {
-		t.Fatalf("FetchFrom --upstream: %v", err)
-	}
-	dir := filepath.Join(home, "src", "loose")
-	onlyUpstream(t, dir, remote)
 	if sha := resolve(t, dir, "pristine"); sha != head {
 		t.Errorf("pristine = %s, want the seed's HEAD %s", sha, head)
 	}
 	if !src.IsPrivate(home, "loose") {
-		t.Error("IsPrivate(loose) = false, want true")
+		t.Error("a repo with no upstream was not recorded as private")
 	}
+	if _, err := src.Fetch(home, "loose"); err != nil {
+		t.Fatalf("second fetch: %v", err)
+	}
+	if _, err := src.FetchFrom(home, "linked", seed, remote); err != nil {
+		t.Fatalf("FetchFrom --upstream: %v", err)
+	}
+	onlyUpstream(t, filepath.Join(home, "src", "local", "linked"), remote)
 }
 
 func TestFetchFromRefusals(t *testing.T) {
