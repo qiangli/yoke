@@ -1,0 +1,63 @@
+package weave
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/spf13/cobra"
+)
+
+func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string) error {
+	body := fmt.Sprintf("sprint #%d handoff: %s", id, brief)
+	var status string
+	if c, ok, err := room.Find(to); err != nil {
+		return err
+	} else if ok && (c.ID == to || c.Nick == to) && chat.SteerableCard(c) {
+		rec, err := chat.Steer(c.ID, from, body)
+		if err != nil {
+			return fmt.Errorf("handoff recorded but steer failed: %w", err)
+		}
+		status = rec.TurnStatus()
+	} else {
+		if _, err := bus.Send(bus.SendRequest{From: from, To: to, Topic: sprintTopic(id), Body: body}); err != nil {
+			return fmt.Errorf("handoff recorded but delivery failed: %w", err)
+		}
+		status = "sent by mb; turn unconfirmed. Check bashy chat sessions and, if the line is waiting, run bashy chat steer ID --enter"
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "handoff to %s: %s\n", to, status)
+	return nil
+}
+
+func sprintReviewerHolder(seat string) string {
+	if holder, ok := bus.RoleHolderFor(seat); ok {
+		return holder
+	}
+	return seat
+}
+
+func requireSprintReviewer(s *weaveStory, worker string) error {
+	if s.Reviewer == "" {
+		return nil
+	}
+	reviewer := sprintReviewerHolder(s.Reviewer)
+	if strings.EqualFold(worker, reviewer) {
+		return fmt.Errorf("reviewer %s cannot accept their own story; reassign the work to a distinct worker before review", reviewer)
+	}
+	actor, known := weaveConductorIdentity("")
+	if !known || !strings.EqualFold(actor, reviewer) || s.Lease == nil || !strings.EqualFold(s.Lease.Holder, actor) {
+		return fmt.Errorf("independent review required by %s; handoff with bashy sprint handoff %d --to %s -m 'review delivery', then the reviewer must run bashy sprint take %d --owner %s before accepting or ending", s.Reviewer, s.ID, s.Reviewer, s.ID, reviewer)
+	}
+	return nil
+}
+
+func wakeSprintReviewer(cmd *cobra.Command, id int64, from, to, body string) {
+	if to == "" {
+		return
+	}
+	if err := bus.SendReview(from, to, sprintTopic(id), body); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "sprint #%d: reviewer %s NOT notified (%v); retry with bashy mb send %s\n", id, to, err, to)
+	}
+}

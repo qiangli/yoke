@@ -60,3 +60,20 @@ func TestMBSendSprintSeat(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewWakeDoesNotFollowRetiredConductor(t *testing.T) {
+	boardInTempHome(t)
+	old, names := role.SprintSeats, FleetNames
+	t.Cleanup(func() { role.SprintSeats, FleetNames = old, names })
+	FleetNames = func() []string { return []string{"planner", "successor"} }
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 1, Owner: "planner", Ended: true, Successor: "successor"}}, nil
+	}
+	if err := SendReview("worker", "planner", "sprint.1", "ended"); err != nil {
+		t.Fatal(err)
+	}
+	posts, err := Posts()
+	if err != nil || len(posts) != 1 || posts[0].To != "planner" {
+		t.Fatalf("review delivery: %+v, %v", posts, err)
+	}
+}

@@ -276,7 +276,7 @@ func newChatSteerCmd() *cobra.Command {
 			case strings.TrimSpace(text) == "":
 				return fmt.Errorf("chat: steer needs text, or --enter to press Enter")
 			default:
-				rec, err := steerCard(c, "", text)
+				rec, err := steerWithReceipt(c, "", text)
 				if err != nil {
 					return err
 				}
@@ -284,9 +284,9 @@ func newChatSteerCmd() *cobra.Command {
 				case rec.Headless:
 					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steering queued for %s (headless worker, retained for resume)\n", c.ID)
 				case rec.Queued:
-					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steering queued for %s\n", c.ID)
+					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steering queued for %s; %s\n", c.ID, rec.TurnStatus())
 				default:
-					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steered %s\n", c.ID)
+					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steered %s; %s\n", c.ID, rec.TurnStatus())
 				}
 				return nil
 			}
@@ -332,7 +332,49 @@ type SteerReceipt struct {
 	Queued bool
 	// Headless: queued for a weave worker with no control socket, retained
 	// for its resume.
-	Headless bool
+	Headless    bool
+	TurnStarted bool
+}
+
+func (r SteerReceipt) TurnStatus() string {
+	if r.TurnStarted {
+		return "turn started"
+	}
+	if r.Headless {
+		return "turn unconfirmed; retained for resume"
+	}
+	return fmt.Sprintf("turn unconfirmed; if the line is waiting in the input box, run bashy chat steer %s --enter", r.ID)
+}
+
+// Only a new start event counts. A queued line, a redraw or the end of
+// the preceding turn cannot confirm that a new turn began.
+func steerWithReceipt(c room.Card, from, text string) (SteerReceipt, error) {
+	tail := eventTail{path: c.EventsPath}
+	if c.EventsPath != "" {
+		if info, err := os.Stat(c.EventsPath); err == nil {
+			tail.offset = info.Size()
+		} else if !os.IsNotExist(err) {
+			tail.path = ""
+		}
+	}
+	rec, err := steerCard(c, from, text)
+	if err != nil || tail.path == "" || rec.Headless {
+		return rec, err
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		events, _ := tail.drain()
+		for _, ev := range events {
+			if ev.Type == EventTurnStart {
+				rec.TurnStarted = true
+				return rec, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return rec, nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // Steer injects one line into the live session id names — the same path as
@@ -345,7 +387,7 @@ func Steer(id, from, text string) (SteerReceipt, error) {
 	if err != nil {
 		return SteerReceipt{}, err
 	}
-	return steerCard(c, from, text)
+	return steerWithReceipt(c, from, text)
 }
 
 // SteerableCard reports whether Steer can reach a live session: it has a

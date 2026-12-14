@@ -360,7 +360,8 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 	if who == "" {
 		who = weaveConductorName("")
 	}
-	return runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
+	var reviewer, reviewNote string
+	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
 		_, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
@@ -424,13 +425,22 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		if err := notifySprintOwner(s, who, note+" (sprint #"+strconv.FormatInt(id, 10)+")"); err != nil {
 			delivery += fmt.Sprintf("; manager NOT notified (%v) — tell %s yourself", err, s.Owner)
 		}
+		reviewer = s.Reviewer
+		reviewNote = fmt.Sprintf("sprint #%d: %s submitted %s. Review the evidence and run bashy sprint accept %d %s", id, who, it.ID, id, it.ID)
 		owner := s.Owner
+		if reviewer != "" {
+			owner = reviewer
+		}
 		if owner == "" {
 			owner = "the manager"
 		}
 		return fmt.Sprintf("sprint #%d: %s submitted %s — %s can merge or close it%s",
 			id, who, shortSprintStoryID(it.ID), owner, delivery), nil
 	})
+	if err == nil {
+		wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
+	}
+	return err
 }
 
 func newSprintAcceptCmd() *cobra.Command {
@@ -521,6 +531,9 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 			return "", err
 		}
 		held := strings.TrimSpace(it.Assignee)
+		if err := requireSprintReviewer(s, held); err != nil {
+			return "", err
+		}
 		if held == "" {
 			return "", fmt.Errorf("story %s was never claimed", it.ID)
 		}

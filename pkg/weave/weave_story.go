@@ -44,15 +44,16 @@ type weaveStory struct {
 	Column      string           `json:"column"`                 // backlog|doing|done
 	Continuity  string           `json:"continuity,omitempty"`   // the resume brief
 	Owner       string           `json:"owner,omitempty"`        // durable coordination identity across pauses
-	Successor   string           `json:"successor,omitempty"`    // retired seat mail and follow-ups
-	Goal        []sprintGoalItem `json:"goal,omitempty"`         // durable outcomes; completion is derived
-	StoryRoots  []string         `json:"story_roots,omitempty"`  // repo todo stores contributing stories
-	Execution   sprintExecution  `json:"execution,omitempty"`    // policy + current focus, never a copied order
-	Lease       *weaveStoryLease `json:"lease,omitempty"`        // current conductor + heartbeat
-	LeaseEpoch  uint64           `json:"lease_epoch,omitempty"`  // fencing token: bumped each time the seat changes hands
-	LeaseRev    uint64           `json:"lease_rev,omitempty"`    // coord CAS token: bumped on every committed lease write, kept across release
-	Thread      []weaveComment   `json:"thread,omitempty"`       // sprint-level history
-	Runs        []sprintRun      `json:"runs,omitempty"`         // linked weave runs, CROSS-REPO
+	Reviewer    string           `json:"reviewer,omitempty"`
+	Successor   string           `json:"successor,omitempty"`   // retired seat mail and follow-ups
+	Goal        []sprintGoalItem `json:"goal,omitempty"`        // durable outcomes; completion is derived
+	StoryRoots  []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
+	Execution   sprintExecution  `json:"execution,omitempty"`   // policy + current focus, never a copied order
+	Lease       *weaveStoryLease `json:"lease,omitempty"`       // current conductor + heartbeat
+	LeaseEpoch  uint64           `json:"lease_epoch,omitempty"` // fencing token: bumped each time the seat changes hands
+	LeaseRev    uint64           `json:"lease_rev,omitempty"`   // coord CAS token: bumped on every committed lease write, kept across release
+	Thread      []weaveComment   `json:"thread,omitempty"`      // sprint-level history
+	Runs        []sprintRun      `json:"runs,omitempty"`        // linked weave runs, CROSS-REPO
 	Arena       *sprintArena     `json:"arena,omitempty"`
 	// Boxes are the sprint's TIME CYCLES, oldest first — orthogonal to Column
 	// (position) and Lease (conductor liveness). A sprint is stopped and
@@ -1103,6 +1104,9 @@ func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, li
 	fmt.Fprintf(out, "  ref:        %s · %s · %s\n", r.Ref, r.UUID, r.Slug)
 	fmt.Fprintf(out, "  path:       %s\n", r.Path)
 	renderSprintResources(out, sprintResources(cmd, id))
+	if s.Reviewer != "" {
+		fmt.Fprintf(out, "  reviewer:   %s\n", s.Reviewer)
+	}
 	if s.Epic != "" {
 		fmt.Fprintf(out, "  epic:       %s\n", s.Epic)
 	}
@@ -1477,7 +1481,7 @@ func sprintTakeOwner(cmd *cobra.Command, flags *weaveOutputFlags, as string) (st
 
 func newWeaveStoryHandoffCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var message string
+	var message, to, reviewer, from, story string
 	cmd := &cobra.Command{
 		Use:     "handoff <sprint>",
 		Aliases: []string{"pause"},
@@ -1497,7 +1501,12 @@ conducts must not stop the work. And the room stays open while the card is
 open, so the interval with no conductor is still reachable.
 
 This releases the SEAT, not the CLOCK: the time box keeps running. Use stop to
-close the cadence, end when the sprint is finished.`,
+close the cadence, end when the sprint is finished.
+
+Use --to SEAT with --reviewer SEAT to send the brief and reserve acceptance
+and end for the reviewer. The worker hands the lease back after submission.
+Use distinct seats even when one tool runs both. For example:
+  bashy sprint handoff 3 --to builder --reviewer planner --todo STORY -m "Run the agreed checks"`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := strconv.ParseInt(args[0], 10, 64)
@@ -1509,7 +1518,11 @@ close the cadence, end when the sprint is finished.`,
 				return fmt.Errorf("-m <continuity brief> required: whoever comes next starts from it, " +
 					"and whether that is you or a stranger is not knowable here")
 			}
-			return runWeaveStoryMutate(cmd, id, "sprint handoff", &flags, func(s *weaveStory) (string, error) {
+			to, reviewer = strings.TrimSpace(to), strings.TrimSpace(reviewer)
+			if (reviewer != "" || story != "") && to == "" {
+				return fmt.Errorf("--reviewer and --todo require --to")
+			}
+			err = runWeaveStoryMutate(cmd, id, "sprint handoff", &flags, func(s *weaveStory) (string, error) {
 				// A handoff releases the ROLE; it does not end the SPRINT.
 				// "The successor opens their own" was true only once the
 				// successor arrived — and the interval before that is the whole
@@ -1519,6 +1532,27 @@ close the cadence, end when the sprint is finished.`,
 				who := weaveStoryConductorName(s, "")
 				if err := sprintUnansweredGate(s, "hand off"); err != nil {
 					return "", err
+				}
+				from = who
+				if reviewer != "" {
+					if s.Reviewer != "" && !strings.EqualFold(s.Reviewer, reviewer) {
+						return "", fmt.Errorf("reviewer already set to %s", s.Reviewer)
+					}
+					holder := sprintReviewerHolder(reviewer)
+					if strings.EqualFold(holder, sprintReviewerHolder(to)) && s.Reviewer == "" {
+						return "", fmt.Errorf("choose distinct worker and reviewer seats")
+					}
+					if err := validateSprintOwner(holder); err != nil {
+						return "", fmt.Errorf("reviewer: %w", err)
+					}
+					s.Reviewer = reviewer
+				}
+				if story != "" {
+					_, it, err := resolveSprintStoryFor(s, "", story)
+					if err != nil {
+						return "", err
+					}
+					message = "todo " + it.ID + ": " + message
 				}
 				roomNote := "; room stays open for the successor"
 				if !sprintRoomRetained(s) {
@@ -1533,14 +1567,25 @@ close the cadence, end when the sprint is finished.`,
 				// stranger's cold start with no brief. That is why the lease is
 				// a heartbeat; the brief follows the same reasoning.
 				s.Continuity = message + sprintStateAddendum(s)
+				if to != "" {
+					s.Continuity = "to " + to + ": " + s.Continuity
+					weaveStoryAppend(s, who, kindStage, "handoff to "+to+": "+message)
+				}
 				weaveStoryAppend(s, who, kindStage, "handed off — released conductor lease"+roomNote)
 				if err := sprintLeaseRelease(s); err != nil {
 					return "", err
 				}
 				return fmt.Sprintf("sprint #%d: lease released; continuity recorded for the next conductor", id), nil
 			})
+			if err != nil || to == "" {
+				return err
+			}
+			return deliverSprintHandoff(cmd, id, from, to, message)
 		},
 	}
+	cmd.Flags().StringVar(&to, "to", "", "send the recorded brief to this seat or live session")
+	cmd.Flags().StringVar(&reviewer, "reviewer", "", "seat responsible for acceptance and sprint end")
+	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "continuity brief for whoever comes next (required)")
 	flags.attach(cmd)
 	return cmd

@@ -288,3 +288,14 @@ func deliverDirect(rec Recipient, seq int64, notice string) Delivery {
 	}
 	return d
 }
+
+// SendReview delivers to the explicit reviewer even when that agent also
+// owned the just-retired sprint. Successor forwarding concerns conductor
+// mail, not the independent review assignment.
+func SendReview(from, reviewer, topic, body string) error {
+	if strings.TrimSpace(reviewer) == "" {
+		return fmt.Errorf("reviewer required")
+	}
+	_, err := sendResolved(SendRequest{From: from, To: reviewer, Topic: topic, Body: body})
+	return err
+}

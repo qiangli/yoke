@@ -534,7 +534,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					return fmt.Errorf("gate timeout must be positive")
 				}
 				var rep drainReport
-				var closedOwner string
+				var closedOwner, reviewer string
 				cwd, _ := os.Getwd()
 				var reclaimed, scorecard string
 				if ending {
@@ -545,6 +545,9 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					var refusal error
 					var reclaimFailures []string
 					if err := weaveStoryRead(cmd, &flags, op, id, func(s *weaveStory) {
+						if refusal = requireSprintReviewer(s, ""); refusal != nil {
+							return
+						}
 						successor, refusal = sprintEndSuccessor(s, successor, cmd.Flags().Changed("successor"))
 						if refusal != nil {
 							return
@@ -584,6 +587,12 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					}
 				}
 				err = runWeaveStoryMutate(cmd, id, op, &flags, func(s *weaveStory) (string, error) {
+					if ending {
+						if err := requireSprintReviewer(s, ""); err != nil {
+							return "", err
+						}
+						reviewer = s.Reviewer
+					}
 					b := s.currentBox()
 					unboxedEnd := ending && b == nil
 					if b == nil && !unboxedEnd {
@@ -758,6 +767,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				wakeSprintReviewer(cmd, id, closedOwner, reviewer, fmt.Sprintf("sprint #%d ended; review the result and file follow-up todos", id))
 				if scorecard != "" {
 					out := cmd.OutOrStdout()
 					if flags.mode() == weavecli.OutputJSON {
