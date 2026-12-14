@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/spf13/cobra"
 )
 
@@ -67,7 +68,26 @@ Status reads the inventory without launching or probing agents.`}
 	}}
 	reconcile.Flags().BoolVar(&watch, "watch", false, "repeat while the dispatcher is running")
 	reconcile.Flags().DurationVar(&interval, "interval", time.Minute, "delay between dispatcher passes")
-	pool.AddCommand(status, reconcile)
+	bind := &cobra.Command{Use: "bind AGENT", Short: "Enable an existing agent binding in the local pool", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		p, err := open(cmd.Context())
+		if err != nil {
+			return err
+		}
+		name := args[0]
+		if !slices.ContainsFunc(p.Agents, func(a dispatch.Agent) bool { return a.Name == name }) {
+			return fmt.Errorf("no active steerable binding %q; choose one with bashy agent list", name)
+		}
+		_, err = p.update(cmd.Context(), func(s *Status) error {
+			cfg := s.settings
+			if slices.Contains(cfg.Bindings, name) {
+				return nil
+			}
+			cfg.Bindings = append(cfg.Bindings, name)
+			return p.writeJSON("settings.json", cfg)
+		})
+		return err
+	}}
+	pool.AddCommand(bind, status, reconcile)
 	return pool
 }
 

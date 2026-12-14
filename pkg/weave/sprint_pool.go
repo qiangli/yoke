@@ -2,11 +2,16 @@ package weave
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/spf13/cobra"
 )
 
@@ -48,7 +53,25 @@ func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool
 	if err != nil {
 		return agentpool.Session{}, err
 	}
-	return p.Lease(cmd.Context(), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band})
+	seat, err := p.Lease(cmd.Context(), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band})
+	if !errors.Is(err, agentpool.ErrNoBindings) {
+		return seat, err
+	}
+	// The pool is opt-in. Ask once across retries without enabling anything.
+	name := "AGENT"
+	if picks := dispatch.Match(time.Now(), []dispatch.Item{{Band: band, Repo: repo}}, p.Agents, p.Limits); len(picks) > 0 {
+		name = picks[0].Agent.Name
+	}
+	r, raiseErr := ask.RaiseNeed(ask.NeedSpec{
+		Kind: ask.NeedDecision, At: "owner", Key: "fleet-pool-bind", Sprint: strconv.FormatInt(id, 10),
+		Title:     "The manager pool is idle. Enable a binding with bashy fleet pool bind " + name + "?",
+		Options:   []ask.ApprovalOption{{ID: "bind", Name: "Enable binding"}, {ID: "wait", Name: "Keep idle"}},
+		Recommend: "bind", Default: "wait", Risk: []string{"money"},
+	})
+	if raiseErr != nil {
+		return seat, errors.Join(err, raiseErr)
+	}
+	return seat, fmt.Errorf("%w; see bashy approve show %s", err, r.ID)
 }
 func releaseSprintSeat(cmd *cobra.Command, lease string) error {
 	if strings.HasPrefix(lease, "circle:") {

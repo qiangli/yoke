@@ -83,6 +83,7 @@ type Status struct {
 	Venue    map[string]string `json:"venue,omitempty"`
 	Pressure string            `json:"pressure,omitempty"`
 	enabled  []dispatch.Agent
+	settings Settings
 }
 
 // The inventory is private to one outpost. Only bindings the owner names in
@@ -122,6 +123,7 @@ func (p *Pool) load() (Status, error) {
 			return s, fmt.Errorf("pool settings for %s require 0 <= min <= max", vendor)
 		}
 	}
+	s.settings = cfg
 	s.Total = cfg.Total
 	s.Pressure = p.Limits.HostBlocked
 	h := p.Host
@@ -203,7 +205,11 @@ func sameBinding(a, b dispatch.Agent) bool {
 }
 
 func (p *Pool) save(s *Status) error {
-	data, err := json.Marshal(s)
+	return p.writeJSON("state.json", s)
+}
+
+func (p *Pool) writeJSON(name string, value any) error {
+	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -216,7 +222,7 @@ func (p *Pool) save(s *Status) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(p.Dir, "state.json"))
+	return os.Rename(f.Name(), filepath.Join(p.Dir, name))
 }
 
 // Serialize read/modify/write across processes. Keep completed lifecycle changes

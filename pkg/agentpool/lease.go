@@ -11,6 +11,7 @@ import (
 )
 
 var ErrSupervised = errors.New("item already has a supervisor")
+var ErrNoBindings = errors.New("pool has no bindings; choose an agent with bashy agent list and run bashy fleet pool bind AGENT")
 
 // Sessions reads the inventory without warming any agents.
 func (p *Pool) Sessions() ([]Session, error) {
@@ -91,6 +92,9 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 			}
 		}
 		if len(picks) == 0 {
+			if len(s.settings.Bindings) == 0 {
+				return ErrNoBindings
+			}
 			cause := "no enabled binding meets the band or quota floor"
 			retry := "after a qualifying binding is enabled or quota resets"
 			switch {
@@ -101,7 +105,11 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 				cause = "repository at run cap"
 				retry = "when a run finishes"
 			case len(s.Sessions) >= s.Total || len(warm) < len(s.Sessions):
-				cause = "pool at capacity or qualified instances leased"
+				var holders []string
+				for _, x := range s.Sessions {
+					holders = append(holders, x.ID)
+				}
+				cause = fmt.Sprintf("pool cap %d or qualified instances leased, holders: %s", s.Total, strings.Join(holders, ", "))
 				retry = "on handback or sprint end"
 			}
 			for _, a := range p.Agents {

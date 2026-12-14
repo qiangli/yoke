@@ -1,6 +1,7 @@
 package agentpool
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -43,5 +44,28 @@ func TestPoolExclusiveLease(t *testing.T) {
 	again, err := p.Lease(ctx, req)
 	if err != nil || again.ID == s.ID {
 		t.Fatal(again, err)
+	}
+}
+
+func TestPoolBind(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"],"total":1,"vendors":{"alpha":{"min":0}}}`)
+	bind := func(name string) error {
+		cmd := NewCommand(func(context.Context) (*Pool, error) { return p, nil })
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		cmd.SetArgs([]string{"bind", name})
+		return cmd.Execute()
+	}
+	if bind("absent") == nil {
+		t.Fatal("bound unknown agent")
+	}
+	for range 2 {
+		if err := bind("not-enabled"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := p.load()
+	if err != nil || len(s.settings.Bindings) != 2 || len(s.enabled) != 2 || s.Total != 1 || s.Vendors["alpha"].Min != 0 || b.started != 0 {
+		t.Fatal(s, err, b.started)
 	}
 }
