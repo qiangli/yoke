@@ -24,6 +24,7 @@ type Options struct {
 }
 
 type Board struct {
+	dashboard     dashboardInputs
 	SchemaVersion string      `json:"schema_version"`
 	Role          string      `json:"role"`
 	Scope         string      `json:"scope"`
@@ -219,7 +220,10 @@ type Sprint struct {
 	// Manager is the durable project-manager identity. Conductor is the live
 	// lease holder; during a pause the manager remains the right 1:1 chat even
 	// though no process currently holds the lease.
-	Manager string `json:"manager,omitempty"`
+	Manager       string `json:"manager,omitempty"`
+	Reviewer      string `json:"reviewer,omitempty"`
+	thread        []weave.SprintThreadEntry
+	leaseInstance string
 	// SpecRef is the sprint's plan: the spec/handoff document `sprint add
 	// --spec` recorded and `sprint show` prints as its "spec:" line. It is a
 	// REPO-RELATIVE path, and a sprint spans repos — see StoryRoots — so it is

@@ -338,6 +338,7 @@ func TestTodoStoresNeverAskForAnOwnerFlag(t *testing.T) {
 }
 
 func TestTodoSourceUsesRegisteredSprintStoresInsteadOfCheckoutSnapshots(t *testing.T) {
+	t.Setenv("BASHY_TODO_DIR", t.TempDir())
 	for _, unreadable := range []bool{false, true} {
 		t.Run(fmt.Sprintf("registered-store-unreadable=%t", unreadable), func(t *testing.T) {
 			orig := todoExec

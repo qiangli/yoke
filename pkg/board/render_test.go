@@ -36,9 +36,9 @@ func TestTerminalAndJSONGoldens(t *testing.T) {
 	if !strings.Contains(string(text), "age 5h0m0s") || !strings.Contains(string(text), "STALE") {
 		t.Fatalf("terminal did not render unattended age and flag:\n%s", text)
 	}
-	// Golden rebased 2026-09-22 for the read-only Claims panel. Claims remain a
-	// panel projection, not Rows, so the work lanes and summary are unchanged.
-	if got, want := fmt.Sprintf("%x", sha256.Sum256(text)), "b31bb27445252c32d0f1b60deabff6a286f4dd0f312ab58ff2fa9fc63aea6580"; got != want {
+	// Dashboard panels use only fixture inputs. The blocked todo stays in the
+	// steward lane and does not count toward the two dispatchable items.
+	if got, want := fmt.Sprintf("%x", sha256.Sum256(text)), "be2a9a72956c88a4aaecf8e8999b1c01770e5b70717bfb557895e627d86cdabd"; got != want {
 		t.Errorf("terminal golden changed: got %s\n%s", got, text)
 	}
 	if !strings.Contains(string(text), "Dag runs") {
@@ -55,8 +55,8 @@ func TestTerminalAndJSONGoldens(t *testing.T) {
 	if got.SchemaVersion != SchemaVersion || got.Summary.NeedsSteward != 4 || got.Summary.Unattended != 1 {
 		t.Fatalf("bad JSON envelope: %+v", got.Summary)
 	}
-	// Rebased 2026-09-22 for the read-only Claims panel.
-	if sum, want := fmt.Sprintf("%x", sha256.Sum256(raw)), "f02444951ce5647707c2747aefa0b96d6b988c52ad02085f426c5ab465ba5ee8"; sum != want {
+
+	if sum, want := fmt.Sprintf("%x", sha256.Sum256(raw)), "82fd936646b264f2f5d5d6008c908094831689fe4cf8009b342a583637db51c8"; sum != want {
 		t.Errorf("JSON golden changed: got %s\n%s", sum, raw)
 	}
 	if strings.Contains(string(raw), "dag_runs") {

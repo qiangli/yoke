@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/role"
@@ -2125,6 +2126,7 @@ func runWeaveStoryMutate(cmd *cobra.Command, id int64, op string, flags *weaveOu
 	}
 	var line string
 	var activeDirectives []SprintDirective
+	var reviewer, blockedBy, blocker string
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		s := findWeaveStory(q, id)
 		if s == nil {
@@ -2136,11 +2138,21 @@ func runWeaveStoryMutate(cmd *cobra.Command, id int64, op string, flags *weaveOu
 		prevBoard := currentBoard
 		currentBoard = q.Stories
 		defer func() { currentBoard = prevBoard }()
+		before := len(s.Thread)
 		msg, merr := mut(s)
 		if merr != nil {
 			return merr
 		}
 		line = msg
+		// Notify after the queue commits, for both explicit blockers and
+		// reasoned yields. Never wake a reviewer for an older entry.
+		if s.Reviewer != "" && len(s.Thread) > before {
+			for _, c := range s.Thread[before:] {
+				if sprintWaitEvent(c) == "blocked" {
+					reviewer, blockedBy, blocker = s.Reviewer, c.Author, c.Body
+				}
+			}
+		}
 		if len(s.Directives) > 0 && (op == "sprint take" || op == "sprint start") {
 			activeDirectives = activeSprintDirectives(s)
 		}
@@ -2153,6 +2165,13 @@ func runWeaveStoryMutate(cmd *cobra.Command, id int64, op string, flags *weaveOu
 			code = weavecli.ExitInvalidArg
 		}
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, code, lockErr))
+	}
+	if reviewer != "" {
+		notice := fmt.Sprintf("sprint #%d blocked: %s", id, blocker)
+		if len(notice) > bus.MaxCoordinationBodyBytes {
+			notice = fmt.Sprintf("sprint #%d blocked. Read the blocker with bashy sprint show %d", id, id)
+		}
+		wakeSprintReviewer(cmd, id, blockedBy, reviewer, notice)
 	}
 	if mode == weavecli.OutputJSON {
 		res := map[string]any{"sprint": id, "ok": true}

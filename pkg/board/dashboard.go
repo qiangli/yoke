@@ -1,0 +1,110 @@
+package board
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/qiangli/yoke/pkg/llmbudget"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/steward"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type dashboardInputs struct {
+	seat    []string
+	summary string
+	quota   []llmbudget.QuotaRow
+	cards   []room.Card
+}
+
+type dashboardSource struct{}
+
+func (dashboardSource) Name() string { return "dashboard" }
+func (dashboardSource) Load(ctx context.Context, b *Board, _ Options) error {
+	var err error
+	b.dashboard.cards, err = room.PeekMembers()
+	if err != nil {
+		b.Warnings = append(b.Warnings, "sessions: "+err.Error())
+	}
+	b.dashboard.quota, err = llmbudget.Quota(ctx, llmbudget.QuotaOptions{Now: b.GeneratedAt})
+	if err != nil {
+		b.Warnings = append(b.Warnings, "quota: "+err.Error())
+	}
+	dir, err := steward.DefaultDir()
+	if err != nil {
+		return err
+	}
+	auth, err := steward.PeekAuthority(dir)
+	if err != nil {
+		b.Warnings = append(b.Warnings, err.Error())
+	}
+	kept := steward.SeatKept(dir, steward.View{Authority: auth})
+	var s struct {
+		Agent, Tool, Model string
+		Band               int
+		PID                int `json:"supervisor_pid"`
+	}
+	session, err := os.ReadFile(filepath.Join(dir, "session.json"))
+	if err != nil || json.Unmarshal(session, &s) != nil {
+		if !os.IsNotExist(err) {
+			b.Warnings = append(b.Warnings, "cannot read steward session, check bashy steward status")
+		}
+		session = []byte("null")
+	}
+	running := s.PID > 0 && room.PidAlive(s.PID)
+	duties, err := steward.LastDuties(dir)
+	if err != nil {
+		b.Warnings = append(b.Warnings, err.Error())
+	}
+	runs, _ := json.Marshal(duties)
+	home, _ := state.Home()
+	b.dashboard.seat = []string{auth.Holder.Name, strconv.FormatUint(auth.Epoch, 10), strconv.FormatBool(kept), strconv.FormatBool(running), s.Agent, s.Tool, s.Model, strconv.Itoa(s.Band), strconv.FormatBool(state.AutoEnabled(home)), string(session), string(runs)}
+	b.dashboard.summary = fmt.Sprintf("epoch %d, running %t, %d duties", auth.Epoch, running, len(duties))
+	return nil
+}
+
+func stewardPanel() Panel {
+	return panel{id: "steward", build: func(b *Board) PanelView {
+		v := PanelView{ID: "steward", Title: "Steward", Columns: []string{"holder", "epoch", "kept", "running", "agent", "tool", "model", "band", "shape_auto", "session", "duties"}}
+		v.Collapsed = b.dashboard.summary
+		if b.dashboard.seat != nil {
+			v.Rows = [][]string{b.dashboard.seat}
+		}
+		return v
+	}}
+}
+
+func quotaPanel() Panel {
+	return panel{id: "quota", build: func(b *Board) PanelView {
+		v := PanelView{ID: "quota", Title: "Model quota", Columns: strings.Fields("account label limit configured provider plan lane window used_percent reset_at tokens balance balance_unit source observed_at stale limitations status classification headroom suggested_workers predict exhausts_at confidence immune")}
+		rows := b.dashboard.quota
+		for _, q := range rows {
+			// Keep the CLI's timestamp, numeric and missing-value conventions in the table.
+			data, err := json.Marshal(q)
+			if err != nil {
+				b.Warnings = append(b.Warnings, err.Error())
+				continue
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(data, &fields); err != nil {
+				continue
+			}
+			cells := make([]string, len(v.Columns))
+			for i, k := range v.Columns {
+				raw := fields[k]
+				if len(raw) > 0 && raw[0] == '"' {
+					_ = json.Unmarshal(raw, &cells[i])
+				} else {
+					cells[i] = string(raw)
+				}
+			}
+			v.Rows = append(v.Rows, cells)
+		}
+		v.Collapsed = fmt.Sprintf("%d quota windows", len(v.Rows))
+		return v
+	}}
+}

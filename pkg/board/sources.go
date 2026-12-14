@@ -33,7 +33,7 @@ func DefaultSources() []Source {
 	// weave has none. Its stories were then found only if the reader happened to
 	// be standing in the right repo. Measured: the same sprint reported 23
 	// stories from one directory and 0 from another.
-	return []Source{weaveSource{}, sprintSource{}, todoSource{}, fleetSource{}, claimSource{}, resourceSource{}, dagSource{}}
+	return []Source{weaveSource{}, sprintSource{}, todoSource{}, fleetSource{}, claimSource{}, resourceSource{}, dagSource{}, dashboardSource{}}
 }
 
 // NewDagSource exposes the dag run-journal source for callers assembling a
@@ -249,23 +249,26 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	}
 	var result struct {
 		Stories []struct {
-			UUID       string    `json:"uuid"`
-			ID         int64     `json:"id"`
-			Title      string    `json:"title"`
-			Epic       string    `json:"epic"`
-			Column     string    `json:"column"`
-			Continuity string    `json:"continuity"`
-			Acceptance string    `json:"acceptance"`
-			SpecRef    string    `json:"spec_ref"`
-			Owner      string    `json:"owner"`
-			Runs       []RunRef  `json:"runs"`
-			UpdatedAt  time.Time `json:"updated_at"`
-			StoryRoots []string  `json:"story_roots"`
+			UUID       string                    `json:"uuid"`
+			ID         int64                     `json:"id"`
+			Title      string                    `json:"title"`
+			Epic       string                    `json:"epic"`
+			Column     string                    `json:"column"`
+			Continuity string                    `json:"continuity"`
+			Acceptance string                    `json:"acceptance"`
+			SpecRef    string                    `json:"spec_ref"`
+			Owner      string                    `json:"owner"`
+			Reviewer   string                    `json:"reviewer"`
+			Thread     []weave.SprintThreadEntry `json:"thread"`
+			Runs       []RunRef                  `json:"runs"`
+			UpdatedAt  time.Time                 `json:"updated_at"`
+			StoryRoots []string                  `json:"story_roots"`
 			Contact    *struct {
 				Ref string `json:"ref"`
 			} `json:"contact"`
 			Lease *struct {
 				Holder      string
+				Instance    string
 				At          time.Time
 				AttachedPID int `json:"attached_pid"`
 			} `json:"lease"`
@@ -278,7 +281,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 		if !o.All && x.Column == "done" {
 			continue
 		}
-		s := Sprint{UUID: x.UUID, ID: x.ID, Title: x.Title, Epic: x.Epic, Column: x.Column, Continuity: x.Continuity, ContinuityRef: x.Continuity, Manager: x.Owner, SpecRef: x.SpecRef, RunRefs: x.Runs, UpdatedAt: x.UpdatedAt, StoryRoots: x.StoryRoots}
+		s := Sprint{UUID: x.UUID, ID: x.ID, Title: x.Title, Epic: x.Epic, Column: x.Column, Continuity: x.Continuity, ContinuityRef: x.Continuity, Manager: x.Owner, Reviewer: x.Reviewer, thread: x.Thread, SpecRef: x.SpecRef, RunRefs: x.Runs, UpdatedAt: x.UpdatedAt, StoryRoots: x.StoryRoots}
 		if x.Contact != nil {
 			s.MeetRoomRef = x.Contact.Ref
 		}
@@ -291,6 +294,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 			s.GateState = "complete"
 		}
 		if x.Lease != nil {
+			s.leaseInstance = x.Lease.Instance
 			s.Conductor, s.LeaseHolder = x.Lease.Holder, x.Lease.Holder
 			// weave.SprintLeaseTTL, not a hand-copied literal: the sprint verbs,
 			// `bashy agent` and this board all grade the SAME lease, and a board

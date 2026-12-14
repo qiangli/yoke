@@ -620,3 +620,15 @@ func jsonUnmarshalStrict(b []byte, v any) error {
 	}
 	return nil
 }
+
+// PeekAuthority reads the journal without creating a store or registering a seat.
+func PeekAuthority(dir string) (Authority, error) {
+	rep, err := (&Store{dir: dir}).Replay()
+	if err != nil {
+		return Authority{}, err
+	}
+	if rep.Corrupt {
+		return Authority{}, fmt.Errorf("steward journal damaged at line %d, inspect with bashy steward verify", rep.CorruptLine)
+	}
+	return deriveAuthority(rep), nil
+}

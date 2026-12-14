@@ -15,6 +15,15 @@ import (
 
 // Match the lifecycle writers, never a quoted message or a free-form brief.
 func sprintWaitEvent(c weaveComment) string {
+	if c.Kind == "blocker" {
+		return "blocked"
+	}
+	if c.Kind == "decision" {
+		story, reason, ok := strings.Cut(c.Body, " back to the queue: ")
+		if ok && strings.HasPrefix(story, c.Author+" yielded story ") && strings.TrimSpace(reason) != "" {
+			return "blocked"
+		}
+	}
 	if c.Kind == kindSubmit {
 		return "submitted"
 	}
@@ -35,16 +44,21 @@ func sprintWaitEvent(c weaveComment) string {
 func newSprintWaitCmd() *cobra.Command {
 	var opt boardwait.Options
 	var from, to string
-	const events = "taken|handback|submitted|done"
+	const events = "taken|handback|submitted|blocked|done"
 	cmd := &cobra.Command{Use: "wait N --for " + events, Short: "Wait for a new sprint thread event", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil || id <= 0 {
 			return fmt.Errorf("sprint wait needs a positive sprint number")
 		}
-		switch opt.Event {
-		case "taken", "handback", "submitted", "done":
-		default:
-			return fmt.Errorf("sprint wait requires --for %s", events)
+		wanted := make(map[string]bool)
+		for part := range strings.SplitSeq(opt.Event, ",") {
+			event := strings.TrimSpace(part)
+			switch event {
+			case "taken", "handback", "submitted", "blocked", "done":
+				wanted[event] = true
+			default:
+				return fmt.Errorf("unknown sprint event %q. Use bashy sprint wait %d --for handback,submitted,blocked or choose from %s", event, id, events)
+			}
 		}
 		dir, err := sprintStoreDir()
 		if err != nil {
@@ -80,7 +94,7 @@ func newSprintWaitCmd() *cobra.Command {
 				if from != "" && c.Author != from || to != "" && (event != "handback" || !strings.HasPrefix(c.Body, "handoff to "+to+": ")) {
 					continue
 				}
-				if event == opt.Event && c.At.After(since) {
+				if wanted[event] && c.At.After(since) {
 					return c, fmt.Sprintf("%s %s %s: %s", c.At.Format(time.RFC3339), c.Author, c.Kind, c.Body), "", nil
 				}
 			}
@@ -91,8 +105,32 @@ func newSprintWaitCmd() *cobra.Command {
 		}
 		return err
 	}}
-	opt.Flags(cmd, events)
+	opt.Flags(cmd, events+", comma-separated for any of several")
 	cmd.Flags().StringVar(&from, "from", "", "require this event author")
 	cmd.Flags().StringVar(&to, "to", "", "require handback addressed to this seat")
 	return cmd
+}
+
+// SprintThreadEntry is the read-only thread shape in sprint board --json.
+type SprintThreadEntry = weaveComment
+
+// WorkEvent exposes the same transitions as sprint wait and the story
+// delivery gates. A note quoting a command never changes the dashboard.
+func (c weaveComment) WorkEvent(story string) string {
+	if story == "" {
+		if c.Kind == "progress" || (c.Kind == kindSystem && (strings.HasPrefix(c.Body, c.Author+" claimed story ") || strings.HasPrefix(c.Body, c.Author+" TOOK story "))) {
+			return "working"
+		}
+		return sprintWaitEvent(c)
+	}
+	short := shortSprintStoryID(story)
+	switch {
+	case c.submitsStory(story):
+		return "submitted"
+	case c.storyDeliveryBoundary(short):
+		return "working"
+	case c.Kind == "decision" && strings.HasPrefix(c.Body, c.Author+" accepted story "+short):
+		return "accepted"
+	}
+	return ""
 }

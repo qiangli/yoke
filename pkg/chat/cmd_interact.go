@@ -68,7 +68,9 @@ type SessionSummary struct {
 	Commands []string `json:"commands"`
 }
 
-func summarizeSessions(cat *fleet.Catalog, members []room.Card) SessionsEnvelope {
+// SummarizeSessions projects a room snapshot in input order for chat and the board.
+func SummarizeSessions(members []room.Card) SessionsEnvelope {
+	cat := newCatalog()
 	rows := make([]SessionSummary, 0, len(members))
 	for _, c := range members {
 		tool, ok := resolveCardTool(cat, c)
@@ -119,7 +121,7 @@ func newChatSessionsCmd() *cobra.Command {
 			if asJSON {
 				enc := json.NewEncoder(w)
 				enc.SetIndent("", "  ")
-				return enc.Encode(summarizeSessions(newCatalog(), members))
+				return enc.Encode(SummarizeSessions(members))
 			}
 			if len(members) == 0 {
 				fmt.Fprintln(w, "nothing live — start an agent with `bashy chat --agent NICK` or `--band N`")
@@ -240,7 +242,7 @@ the raw append-only record; for messages addressed to you, read 'bashy inbox'.`,
 
 // newChatSteerCmd injects a line into a live session mid-turn.
 func newChatSteerCmd() *cobra.Command {
-	var enter, force bool
+	var enter, force, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "steer <id> <text> | steer <id> --enter [--force]",
 		Short: "inject a line into a live session (the one control surface: mid-turn steering)",
@@ -281,6 +283,9 @@ func newChatSteerCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if asJSON {
+					return json.NewEncoder(cmd.OutOrStdout()).Encode(rec)
+				}
 				switch {
 				case rec.Headless:
 					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steering queued for %s (headless worker, retained for resume)\n", c.ID)
@@ -292,11 +297,15 @@ func newChatSteerCmd() *cobra.Command {
 				return nil
 			}
 			_ = room.Emit(room.Event{Type: room.EventSteer, Actor: principalName(), Target: c.ID, Body: text})
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(SteerReceipt{ID: c.ID})
+			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "chat: steered %s\n", c.ID)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&enter, "enter", false, "press Enter in the session instead of sending a line")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the steering receipt as JSON")
 	cmd.Flags().BoolVar(&force, "force", false, "with --enter: send Enter even when a recognized trust/auth/approval gate is visible")
 	return cmd
 }
@@ -327,15 +336,15 @@ func visibleCardGate(c room.Card) agentpty.GateVerdict {
 
 // SteerReceipt says where a steer went.
 type SteerReceipt struct {
-	ID string // the session steered
+	ID string `json:"id"` // the session steered
 	// Queued: the line waits on the session's steer inbox and is typed when
 	// the session is ready, rather than having been typed now.
-	Queued bool
+	Queued bool `json:"queued"`
 	// Headless: queued for a weave worker with no control socket, retained
 	// for its resume.
-	Headless    bool
-	TurnStarted bool
-	LineWaiting bool
+	Headless    bool `json:"headless"`
+	TurnStarted bool `json:"turn_started"`
+	LineWaiting bool `json:"line_waiting"`
 }
 
 func (r SteerReceipt) TurnStatus() string {
@@ -589,6 +598,7 @@ func newChatGrantCmd() *cobra.Command {
 
 // newChatInterruptCmd sends ESC — the only thing that breaks a tool loop mid-turn.
 func newChatInterruptCmd() *cobra.Command {
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "interrupt <id>",
 		Short: "send ESC to a live session — breaks a tool loop a queued line cannot reach",
@@ -602,14 +612,18 @@ func newChatInterruptCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := agentpty.SendFrame(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
+			if err := steerSend(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
 				return fmt.Errorf("chat: could not interrupt %s: %w", c.ID, err)
 			}
 			_ = room.Emit(room.Event{Type: room.EventInterrupt, Actor: principalName(), Target: c.ID})
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"id": c.ID, "sent": "ESC"})
+			}
 			fmt.Fprintf(cmd.ErrOrStderr(), "chat: sent ESC to %s\n", c.ID)
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the interrupt receipt as JSON")
 	return cmd
 }
 

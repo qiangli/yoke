@@ -20,7 +20,7 @@ func (p panel) ID() string               { return p.id }
 func (p panel) Build(b *Board) PanelView { return p.build(b) }
 
 func DefaultPanels() *Registry {
-	return NewRegistry(agentPanel(), todoPanel(), sprintPanel(), claimsPanel(), runPanel(), workspacePanel(), salvagePanel(), dagPanel(), fleetPanel(), resourcePanel(), utilizationPanel())
+	return NewRegistry(agentPanel(), todoPanel(), sprintPanel(), claimsPanel(), runPanel(), workspacePanel(), salvagePanel(), dagPanel(), fleetPanel(), resourcePanel(), utilizationPanel(), stewardPanel(), quotaPanel(), sessionsPanel(), workPanel())
 }
 
 // claimsPanel exposes current named holds to human readers of the existing

@@ -21,12 +21,15 @@ func NewCommand(sources []Source) *cobra.Command {
 			return fmt.Errorf("--json and --html are mutually exclusive")
 		}
 		expand := map[string]bool{}
-		valid := map[string]bool{"agents": true, "todo": true, "sprints": true, "runs": true, "workspaces": true, "salvage": true, "dag": true, "fleet": true, "resources": true, "utilization": true, "all": true}
+		valid := map[string]bool{"all": true}
+		for _, p := range DefaultPanels().panels {
+			valid[p.ID()] = true
+		}
 		for _, part := range expands {
 			for _, id := range strings.Split(part, ",") {
 				if id = strings.TrimSpace(id); id != "" {
 					if !valid[id] {
-						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, or all)", id)
+						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, claims, steward, quota, sessions, work, or all)", id)
 					}
 					expand[id] = true
 				}
@@ -61,7 +64,7 @@ func NewCommand(sources []Source) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-board-v1 JSON envelope")
 	cmd.Flags().BoolVar(&htmlOut, "html", false, "emit a self-contained responsive HTML dashboard")
 	cmd.Flags().StringVar(&outPath, "out", "", "write rendered output to a file")
-	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,all")
+	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,claims,steward,quota,sessions,work,all")
 	return cmd
 }
 
