@@ -2,12 +2,15 @@ package weave
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/ask"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"github.com/spf13/cobra"
 )
@@ -29,7 +32,8 @@ func supervisorDispatch(s *weaveStory, actor string) (string, time.Time) {
 
 func newSprintSuperviseCmd() *cobra.Command {
 	var trims, estimate, brief, band, cleanup, follow string
-	var resume bool
+	var question, recommend string
+	var resume, history bool
 	var timeout time.Duration
 	cmd := &cobra.Command{Use: "supervise N", Short: "Record the reviewed plan, lease a manager and wait for its return", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		n := args[0]
@@ -71,6 +75,10 @@ func newSprintSuperviseCmd() *cobra.Command {
 		if !bound {
 			return fmt.Errorf("no supervisor lease for %s on sprint %d", actor, id)
 		}
+		if history {
+			fmt.Fprintln(cmd.OutOrStdout(), supervisionHistory(q, s))
+			return nil
+		}
 		run := func(argv ...string) error {
 			sub := NewSprintCmd(WithSprintPool(func(context.Context) (*agentpool.Pool, error) { return p, nil }))
 			sub.SetArgs(argv)
@@ -78,6 +86,34 @@ func newSprintSuperviseCmd() *cobra.Command {
 			sub.SetErr(cmd.ErrOrStderr())
 			sub.SilenceUsage = true
 			return sub.ExecuteContext(cmd.Context())
+		}
+		if question != "" {
+			if s.Column == "done" || (recommend != "yes" && recommend != "no") {
+				return fmt.Errorf("ask before closure and supply --recommend yes or no")
+			}
+			key := fmt.Sprintf("supervisor-question:%s:%x", s.UUID, sha256.Sum256([]byte(question)))
+			r, err := ask.Find("key:" + key)
+			if err != nil {
+				r, err = ask.RaiseNeed(ask.NeedSpec{Kind: ask.NeedApproval, Title: question, At: "owner", Key: key, Sprint: n, Options: []ask.ApprovalOption{{ID: "yes"}, {ID: "no"}}, Recommend: recommend, Default: "no", CheckQuestion: true})
+				if err != nil {
+					return err
+				}
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "Needs-you %s\n", r.ID)
+			ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+			defer cancel()
+			d, err := ask.WaitDecision(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			if !r.IsNeed() || r.Approval.Need.Title != question || d.By != r.Approval.Need.Human || d.OnBehalfOf != "" {
+				return fmt.Errorf("owner answer required")
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), d.Verdict)
+			if !d.Allowed() {
+				return fmt.Errorf("owner declined; keep the affected work out of scope")
+			}
+			return nil
 		}
 		if cleanup != "" || follow != "" || s.Column == "done" {
 			if s.Column != "done" || s.Reviewer != actor || strings.TrimSpace(cleanup) == "" || strings.TrimSpace(follow) == "" {
@@ -161,13 +197,95 @@ func newSprintSuperviseCmd() *cobra.Command {
 		return nil
 	}}
 	f := cmd.Flags()
+	f.StringVar(&question, "question", "", "ask an owner-only yes/no question through Needs-you")
+	f.StringVar(&recommend, "recommend", "", "recommended owner answer (yes or no)")
 	f.StringVar(&cleanup, "cleanup", "", "after end, record verified cleanup, delivery, gaps and pending decisions")
 	f.StringVar(&follow, "follow-up", "", "grouped nonblocking findings for one follow-up todo")
 	f.StringVar(&trims, "trims", "", "changes made at source")
 	f.StringVar(&estimate, "estimate", "", "duration, measured basis and assumptions")
 	f.StringVar(&brief, "brief", "", "reviewed manager brief")
 	f.StringVar(&band, "band", "L4", "manager band")
+	f.BoolVar(&history, "history", false, "show measured delivery time for reviewed sprints sharing a repository")
 	f.BoolVar(&resume, "resume", false, "resume waiting without dispatching again")
 	f.DurationVar(&timeout, "timeout", 45*time.Minute, "maximum wait per invocation")
 	return cmd
+}
+
+// SupervisorReport reads only closed cards and the leased reviewer's own
+// completion note. Measure delivery at handback, excluding review time.
+func SupervisorReport(item, actor string) (string, error) {
+	dir, err := sprintStoreDir()
+	if err != nil {
+		return "", err
+	}
+	q, err := loadWeaveQueue(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, s := range q.Stories {
+		if s.Column != "done" || s.Reviewer != actor || ("sprint:"+s.UUID != item && !(strings.HasPrefix(item, "todo:") && s.SpecRef == item)) {
+			continue
+		}
+		elapsed := supervisorDelivery(s)
+		var estimate, summary string
+		for _, c := range s.Thread {
+			if c.Author == actor {
+				if _, basis, ok := strings.Cut(c.Body, "\nEstimate: "); ok && strings.HasPrefix(c.Body, "Plan trims: ") {
+					estimate = basis
+				}
+				if text, ok := strings.CutPrefix(c.Body, "Supervisor cleanup: "); ok && c.Kind == "review" {
+					summary = text
+				}
+			}
+		}
+		if summary != "" && estimate != "" && elapsed > 0 {
+			return fmt.Sprintf("Sprint #%d · %s\nDelivery took %s. Estimate: %s\n%s", s.ID, s.Title, elapsed.Round(time.Second), estimate, summary), nil
+		}
+	}
+	return "", nil
+}
+
+// Count every completed delivery round, excluding the review intervals.
+func supervisorDelivery(s *weaveStory) time.Duration {
+	var elapsed time.Duration
+	var manager string
+	var start time.Time
+	for _, c := range s.Thread {
+		if c.Kind != kindStage || c.At.IsZero() || !strings.HasPrefix(c.Body, "handoff to ") {
+			continue
+		}
+		to, _, ok := strings.Cut(strings.TrimPrefix(c.Body, "handoff to "), ": ")
+		if !ok {
+			continue
+		}
+		if c.Author == s.Reviewer && s.Reviewer != "" {
+			manager, start = to, c.At
+		} else if manager != "" && c.Author == manager && to == s.Reviewer && c.At.After(start) {
+			elapsed += c.At.Sub(start)
+			manager = ""
+		}
+	}
+	return elapsed
+}
+
+func supervisionHistory(q *weaveQueue, target *weaveStory) string {
+	var samples []time.Duration
+	for _, s := range q.Stories {
+		if s == nil || s.ID == target.ID || s.Column != "done" || !slices.ContainsFunc(s.StoryRoots, func(root string) bool { return root != "" && slices.Contains(target.StoryRoots, root) }) {
+			continue
+		}
+		if d := supervisorDelivery(s); d > 0 {
+			samples = append(samples, d)
+		}
+	}
+	n := len(samples)
+	if n == 0 {
+		return "no measured handbacks in these repositories"
+	}
+	slices.Sort(samples)
+	median := samples[n/2]
+	if n%2 == 0 {
+		median = samples[n/2-1] + (median-samples[n/2-1])/2
+	}
+	return fmt.Sprintf("Median handoff to handback %s across %d completed sprints sharing a repository", median.Round(time.Second), n)
 }

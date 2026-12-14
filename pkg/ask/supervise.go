@@ -23,6 +23,9 @@ func SupervisionPolicy() (func(item string) (bool, error), error) {
 			latest[n.Key] = r
 		}
 	}
+	// Rule matching depends only on the fixed kind and labels. Evaluate once
+	// for each kind, even on a board containing thousands of open todos.
+	grants := map[string]bool{}
 	return func(item string) (bool, error) {
 		if owner == "" || owner == "unknown" {
 			return false, nil
@@ -33,7 +36,16 @@ func SupervisionPolicy() (func(item string) (bool, error), error) {
 			return ok && r.Approval.Need.Title == "Supervise "+item+"?" && d.Allowed() && d.By == owner && d.OnBehalfOf == "" && (d.Via == ViaHuman || d.Via == ViaBoard || d.Via == ViaRemote || d.Via == ViaChat), nil
 		}
 		kind, _, _ := strings.Cut(item, ":")
+		if kind != "todo" && kind != "sprint" {
+			return false, nil
+		}
+		if granted, ok := grants[kind]; ok {
+			return granted, nil
+		}
 		v, err := policyVerdict(Request{Kind: KindApproval, Approval: &Approval{Source: SourceNeeds, Need: &Need{Human: owner, Kind: NeedApproval, Key: key, Labels: []string{"supervise", kind}}}})
+		if err == nil {
+			grants[kind] = v.allowed
+		}
 		return v.allowed, err
 	}, nil
 }

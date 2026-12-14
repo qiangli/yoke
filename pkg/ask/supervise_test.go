@@ -39,5 +39,14 @@ func TestSupervisionPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("todo:test", true)
+	pending, err := RaiseNeed(NeedSpec{Kind: NeedApproval, Key: "supervise:todo:test", Title: "Supervise todo:test?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("todo:test", false)
+	if _, err = Decide(pending.ID, Decision{Verdict: VerdictDeny}, DecideOpts{Caller: Caller{Human: "owner"}}); err != nil {
+		t.Fatal(err)
+	}
+	check("todo:test", false)
 	check("sprint:other", false)
 }
