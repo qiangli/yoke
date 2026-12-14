@@ -68,7 +68,7 @@ func TestSweepTelemetryFilesFailuresAndAnomaliesOncePerHour(t *testing.T) {
 	t.Setenv("BASHY_FEEDBACK", "")
 	spool := writeSpool(t, []map[string]any{
 		span("apps", "list", 1, false), span("apps", "list", 1, false), span("apps", "list", 1, false),
-		span("apps", "show", 0, true),
+		span("apps", "show", 0, true), span("apps", "show", 0, true), span("apps", "show", 0, true),
 		span("apps", "status", 0, false),
 	})
 	t.Setenv("BASHY_OTEL_SPOOL", spool)
@@ -159,5 +159,29 @@ func TestSweepTelemetryCountsOnlySpansSinceLastSweep(t *testing.T) {
 	}
 	if records := outboxRecords(t, home); len(records) != 0 {
 		t.Fatalf("records = %+v, want none for spans older than the last sweep", records)
+	}
+}
+
+// todo e33fb643: a caller-cancelled read (SIGPIPE, 141) is not a failure, and
+// a lone p90 outlier among healthy runs is not a defect; neither is filed.
+func TestSweepTelemetryIgnoresSigpipeAndLoneOutliers(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	lines := []map[string]any{
+		span("todo", "list", 141, false), span("todo", "list", 141, false), span("todo", "list", 141, false),
+		span("sprint", "status", 141, true), span("sprint", "status", 141, true), span("sprint", "status", 141, true),
+	}
+	for i := 0; i < 9; i++ {
+		lines = append(lines, span("skills", "", 0, false))
+	}
+	lines = append(lines, span("skills", "", 0, true))
+	t.Setenv("BASHY_OTEL_SPOOL", writeSpool(t, lines))
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatalf("sweep: %v (%s)", err, stderr.String())
+	}
+	if records := outboxRecords(t, home); len(records) != 0 {
+		t.Fatalf("records = %+v, want none", records)
 	}
 }

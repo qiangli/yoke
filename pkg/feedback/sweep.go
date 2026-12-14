@@ -57,13 +57,17 @@ func SweepTelemetry(stderr io.Writer) error {
 	// happened (and reopen a todo closed by a fix that already landed).
 	rows := all[:0:0]
 	for _, r := range all {
-		if r.At.After(since) {
+		// 141 is SIGPIPE: the caller stopped reading (Today cancels slow
+		// reads at its deadline). The run says nothing about the command, so
+		// it is neither a failure nor a duration sample (todo e33fb643).
+		if r.At.After(since) && r.ExitStatus != sigpipeExit {
 			rows = append(rows, r)
 		}
 	}
 	summaries := telemetry.SummarizeHistory(rows)
 
 	type agg struct {
+		runs       int
 		failures   int
 		anomalies  int
 		exitCounts map[int]int
@@ -76,6 +80,7 @@ func SweepTelemetry(stderr io.Writer) error {
 			a = &agg{exitCounts: map[int]int{}}
 			aggs[k] = a
 		}
+		a.runs += s.Runs
 		a.failures += s.Failures
 		a.anomalies += s.Anomalies
 	}
@@ -103,7 +108,7 @@ func SweepTelemetry(stderr io.Writer) error {
 			verbField := captureVerb(command, verb, "exit-"+strconv.Itoa(code))
 			sig := captureSig(command, verb, "exit-"+strconv.Itoa(code))
 			feedbackCapture(stderr, verbField, nil, code, "otel", sig)
-		case a.anomalies > 0:
+		case anomalyBurst(a.anomalies, a.runs):
 			verbField := captureVerb(command, verb, "anomaly")
 			sig := captureSig(command, verb, "anomaly")
 			feedbackCapture(stderr, verbField, nil, 0, "otel", sig)
@@ -118,6 +123,18 @@ func SweepTelemetry(stderr io.Writer) error {
 		return err
 	}
 	return nil
+}
+
+// sigpipeExit is the shell status of a process ended by SIGPIPE (128+13).
+const sigpipeExit = 141
+
+// anomalyBurst reports whether a window's anomalies are a defect signal.
+// An anomaly is a run slower than the p90 of the runs before it, so about one
+// healthy run in ten is one by construction; filing on any single anomaly
+// filed a bug for nearly every command (todo e33fb643). A burst is at least
+// three anomalous runs making up at least a quarter of the window.
+func anomalyBurst(anomalies, runs int) bool {
+	return anomalies >= 3 && anomalies*4 >= runs
 }
 
 func dominantExit(counts map[int]int) int {
