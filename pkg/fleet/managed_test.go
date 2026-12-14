@@ -99,6 +99,8 @@ func TestManagedValidateRefusesIncompletePins(t *testing.T) {
 		{"no version", func(m *ToolManaged) { m.Version = "" }, "version is required"},
 		{"latest is not a pin", func(m *ToolManaged) { m.Version = "latest" }, "not a pin"},
 		{"no license", func(m *ToolManaged) { m.License = "" }, "license is required"},
+		{"http checksums", func(m *ToolManaged) { m.Checksums = "http://example.test/v{version}/SHA256SUMS" }, "checksums URL must be https"},
+		{"checksums without version", func(m *ToolManaged) { m.Checksums = "https://example.test/SHA256SUMS" }, "checksums URL must contain {version}"},
 		{"bad env", func(m *ToolManaged) { m.Env = []string{"NOEQUALS"} }, "not KEY=VALUE"},
 		{"no assets", func(m *ToolManaged) { m.Assets = nil }, "no assets"},
 		{"bad platform key", func(m *ToolManaged) { m.Assets["macos/arm64"] = m.Assets["darwin/arm64"] }, "not goos/goarch"},

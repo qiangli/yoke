@@ -19,6 +19,7 @@ cli:
     version: 0.177.4
     license: Apache-2.0
     license_url: https://github.com/openai/codex/blob/main/LICENSE
+    checksums: https://github.com/openai/codex/releases/download/rust-v{version}/codex-package_SHA256SUMS
     # NO THIRD-PARTY TRACKING (Sprint #434 rule 2, docs/bashy-supply-chain-audit.md):
     # codex has NO env switch to put here. It was audited against the pinned
     # 0.162.0 binary and reads no DO_NOT_TRACK and no CODEX_*TELEMETRY /

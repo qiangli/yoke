@@ -1548,6 +1548,9 @@ type ToolManaged struct {
 	License string `yaml:"license" json:"license" doc:"vendor licence of the downloaded artifact (SPDX id or terms); download+exec only"`
 	// LicenseURL points at the licence text or terms.
 	LicenseURL string `yaml:"license_url,omitempty" json:"license_url,omitempty" doc:"where the licence or terms are published"`
+	// Checksums is the vendor's published SHA-256 list URL template. A managed
+	// upgrade refuses recipes without it; {version} expands to the candidate.
+	Checksums string `yaml:"checksums,omitempty" json:"checksums,omitempty" doc:"vendor SHA-256 list URL template used for managed upgrades; {version} expands to the candidate"`
 	// Env is KEY=VALUE pairs every launch of the managed binary sets — the
 	// tool's own self-update switch, so the pin stays the pin.
 	Env []string `yaml:"env,omitempty" json:"env,omitempty" doc:"KEY=VALUE set on every launch (the vendor's self-update switch)"`

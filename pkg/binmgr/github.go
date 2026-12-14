@@ -33,6 +33,18 @@ type GitHubSpec struct {
 	Repo string
 	// Version is a release tag (e.g. "v1.26.1"); "" or "latest" = latest release.
 	Version string
+	// VersionPrefix is removed from a release tag before the version is returned
+	// and added to an explicit Version for the GitHub tag lookup. Codex, for
+	// example, publishes rust-v0.177.4 while its managed version is 0.177.4.
+	VersionPrefix string
+	// AssetName selects one exact release asset after {version} expansion. It is
+	// used by managed-tool recipes, whose current platform URL already names the
+	// vendor artifact and must not drift to a similarly named sibling.
+	AssetName string
+	// ChecksumsURL is the vendor checksum-list template. When set, ResolveGitHub
+	// accepts no digest from a sidecar or GitHub metadata; the named list must
+	// contain the selected asset. {version} expands to the normalized version.
+	ChecksumsURL string
 	// Member is the executable's path within a .tar.gz/.zip asset; "" means the
 	// matched asset is the raw binary (Gitea, Zot).
 	Member string
@@ -75,7 +87,11 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 	if Offline() {
 		return Tool{}, offlineMissing(spec.Name, spec.Version)
 	}
-	rel, err := fetchRelease(ctx, spec.Repo, spec.Version)
+	lookupVersion := spec.Version
+	if lookupVersion != "" && lookupVersion != "latest" && spec.VersionPrefix != "" && !strings.HasPrefix(lookupVersion, spec.VersionPrefix) {
+		lookupVersion = spec.VersionPrefix + lookupVersion
+	}
+	rel, err := fetchRelease(ctx, spec.Repo, lookupVersion)
 	if err != nil {
 		return Tool{}, err
 	}
@@ -87,12 +103,14 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 	if spec.Tree && spec.Entrypoint == "" {
 		return Tool{}, fmt.Errorf("binmgr: %s: Tree spec needs an Entrypoint", spec.Repo)
 	}
+	version := strings.TrimPrefix(rel.TagName, spec.VersionPrefix)
+	exactAsset := strings.ReplaceAll(spec.AssetName, "{version}", version)
 	var asset ghAsset
 	for _, a := range rel.Assets {
 		if !assetUsable(a.Name, spec.Member, spec.Tree) {
 			continue
 		}
-		if match(a.Name, goos, goarch) {
+		if (exactAsset != "" && a.Name == exactAsset) || (exactAsset == "" && match(a.Name, goos, goarch)) {
 			asset = a
 			break
 		}
@@ -100,7 +118,20 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 	if asset.URL == "" {
 		return Tool{}, fmt.Errorf("binmgr: %s %s has no asset for %s", spec.Repo, rel.TagName, Platform())
 	}
-	sha, md5sum := githubAssetSHA256(asset.Digest), ""
+	sha, md5sum := "", ""
+	if spec.ChecksumsURL != "" {
+		checksumURL := strings.ReplaceAll(spec.ChecksumsURL, "{version}", version)
+		body, fetchErr := httpGetBody(ctx, checksumURL, "")
+		if fetchErr != nil {
+			return Tool{}, fmt.Errorf("binmgr: fetch checksums %s: %w", checksumURL, fetchErr)
+		}
+		sha = digestForFile(string(body), asset.Name, hex64)
+		if sha == "" {
+			return Tool{}, fmt.Errorf("binmgr: checksum list %s has no sha256 for %s", checksumURL, asset.Name)
+		}
+	} else {
+		sha = githubAssetSHA256(asset.Digest)
+	}
 	if sha == "" {
 		sha, md5sum, err = resolveChecksum(ctx, rel, asset)
 		if err != nil {
@@ -109,7 +140,7 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 	}
 	tool := Tool{
 		Name:    spec.Name,
-		Version: rel.TagName,
+		Version: version,
 		Assets: map[string]Asset{
 			Platform(): {URL: asset.URL, SHA256: sha, MD5: md5sum, Binary: spec.Member, Tree: spec.Tree, Entrypoint: spec.Entrypoint},
 		},

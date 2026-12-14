@@ -36,6 +36,7 @@ func NewToolsCmd(opts ...Option) *cobra.Command {
 		newAdd(KindTool, opts),
 		newSet(KindTool, opts),
 		newToolInstall(opts),
+		newToolUpgrade(opts),
 		newMigrateOverride(dirTools, opts),
 		newRm(KindTool, opts, (*Catalog).RemoveTool),
 		newEdit(KindTool, opts, (*Catalog).MaterializeTool),

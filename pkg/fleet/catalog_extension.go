@@ -119,11 +119,15 @@ type Config struct {
 	noLocal bool
 	noCloud bool
 
-	liveProbe     LiveProbe
-	contextCloner ContextCloner
-	reservedName  ReservedName
-	commandProbe  CommandProbe
-	appValidate   AppValidator
+	liveProbe       LiveProbe
+	contextCloner   ContextCloner
+	reservedName    ReservedName
+	commandProbe    CommandProbe
+	appValidate     AppValidator
+	upgradeResolve  upgradeResolver
+	upgradeEnsure   upgradeEnsurer
+	upgradeApproval upgradeApprover
+	upgradeFeedback upgradeFeedback
 }
 
 // Option configures a Catalog.

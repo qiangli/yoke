@@ -130,6 +130,14 @@ func ValidateManaged(m *ToolManaged, tool string) error {
 	if strings.TrimSpace(m.License) == "" {
 		bad("license is required (the vendor's licence or terms for the downloaded artifact)")
 	}
+	if sums := strings.TrimSpace(m.Checksums); sums != "" {
+		if !strings.HasPrefix(strings.ToLower(sums), "https://") {
+			bad("checksums URL must be https (%s)", sums)
+		}
+		if !strings.Contains(sums, "{version}") {
+			bad("checksums URL must contain {version}")
+		}
+	}
 	for _, kv := range m.Env {
 		if !corefleet.IsEnvAssignment(kv) {
 			bad("env entry %q is not KEY=VALUE", kv)

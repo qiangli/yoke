@@ -580,6 +580,11 @@
     "description": "download URL; {version} expands to the pinned version"
   },
   {
+    "path": "cli.managed.checksums",
+    "type": "string",
+    "description": "vendor SHA-256 list URL template used for managed upgrades; {version} expands to the candidate"
+  },
+  {
     "path": "cli.managed.env",
     "type": "[]string",
     "description": "KEY=VALUE set on every launch (the vendor's self-update switch)"
