@@ -48,6 +48,35 @@ type boardCache struct {
 	at         time.Time
 	board      *board.Board
 	refreshing bool
+	// warm is open while the start-up collection runs; nil otherwise.
+	warm chan struct{}
+}
+
+// Warm starts one collection in the background if nothing is cached yet, so
+// the first visitor after a start does not wait for it on their request (it
+// took about six seconds on a host with 830 sprints). A request that arrives
+// while it runs waits for this collection instead of starting a second one.
+func (c *boardCache) Warm(serverCtx context.Context) {
+	c.mu.Lock()
+	if c.board != nil || c.warm != nil {
+		c.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	c.warm = done
+	c.mu.Unlock()
+	go func() {
+		fresh, err := collectBoardFn(serverCtx)
+		c.mu.Lock()
+		if err == nil {
+			c.board, c.at = fresh, time.Now()
+		}
+		// On failure nothing is cached: the next request collects and
+		// reports the error itself.
+		c.warm = nil
+		c.mu.Unlock()
+		close(done)
+	}()
 }
 
 // collectBoardFn is the collector, as a var so a test can substitute one that
@@ -77,6 +106,21 @@ func (c *boardCache) Get(ctx, serverCtx context.Context) (*board.Board, time.Dur
 		return b, time.Since(at), nil
 	}
 	if b == nil {
+		if warm := c.warm; warm != nil {
+			// The start-up collection is running: share it.
+			c.mu.Unlock()
+			select {
+			case <-warm:
+			case <-ctx.Done():
+				return nil, 0, ctx.Err()
+			}
+			c.mu.Lock()
+			if c.board != nil {
+				b, at := c.board, c.at
+				c.mu.Unlock()
+				return b, time.Since(at), nil
+			}
+		}
 		// Nothing to serve stale. Collect on this request — once.
 		c.mu.Unlock()
 		fresh, err := collectBoardFn(ctx)

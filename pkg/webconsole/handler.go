@@ -51,6 +51,11 @@ type Options struct {
 	// a panel outlives the request that asked for it.
 	Ctx context.Context
 
+	// WarmBoard collects the sprint board once at start, so the first visitor
+	// gets a ready board. The serve command sets it; tests leave it off so no
+	// real collection runs.
+	WarmBoard bool
+
 	// Scope is the filesystem root the Files panel is confined to. Empty means
 	// the working directory.
 	Scope string
@@ -252,6 +257,9 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		go func() { <-opts.Ctx.Done(); s.pages.Close() }()
 	}
 	s.calls.s = s
+	if opts.WarmBoard {
+		s.boards.Warm(opts.Ctx)
+	}
 	if s.port == 0 {
 		s.port = DefaultPort
 	}

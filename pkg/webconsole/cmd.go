@@ -272,6 +272,8 @@ func runServe(ctx context.Context, out io.Writer, opts Options, bind string, por
 	// console actually bound, so an explicit --port override is honoured rather
 	// than a stale default baked into the link.
 	opts.Port = port
+	// Collect the sprint board now, not on the first visitor's request.
+	opts.WarmBoard = true
 
 	h, closer, err := Handler(opts)
 	if err != nil {
