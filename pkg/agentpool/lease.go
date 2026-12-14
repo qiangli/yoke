@@ -127,6 +127,18 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 			index = len(s.Sessions) - 1
 		}
 		x := &s.Sessions[index]
+		// Do not fill the last manager slot with another supervisor.
+		if r.Role == "supervisor" {
+			available := p.candidates(s)
+			for i, other := range s.Sessions {
+				if i != index && other.Lease == "" {
+					available = append(available, other.Agent)
+				}
+			}
+			if len(dispatch.Match(now, []dispatch.Item{item}, available, p.Limits)) == 0 {
+				return errors.New("supervisor needs capacity for an independent manager; retry after handback")
+			}
+		}
 		x.Lease = rand.Text()
 		x.State = "leased"
 		x.Request = &r

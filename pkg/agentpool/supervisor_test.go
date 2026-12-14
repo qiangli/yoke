@@ -12,6 +12,10 @@ func TestSupervisorPerItem(t *testing.T) {
 		t.Fatal("duplicate supervisor")
 	}
 	r.Item += "a"
+	if _, err := p.Lease(t.Context(), r); err == nil {
+		t.Fatal("starved manager")
+	}
+	r.Role = "manager"
 	if _, err := p.Lease(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}

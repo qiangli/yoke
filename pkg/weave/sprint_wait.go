@@ -34,6 +34,7 @@ func sprintWaitEvent(c weaveComment) string {
 
 func newSprintWaitCmd() *cobra.Command {
 	var opt boardwait.Options
+	var from, to string
 	const events = "taken|handback|submitted|done"
 	cmd := &cobra.Command{Use: "wait N --for " + events, Short: "Wait for a new sprint thread event", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := strconv.ParseInt(args[0], 10, 64)
@@ -76,6 +77,9 @@ func newSprintWaitCmd() *cobra.Command {
 					continue
 				}
 				state = fmt.Sprintf("sprint #%d %s, last %s by %s at %s", id, s.Column, event, c.Author, c.At.Format(time.RFC3339))
+				if from != "" && c.Author != from || to != "" && (event != "handback" || !strings.HasPrefix(c.Body, "handoff to "+to+": ")) {
+					continue
+				}
 				if event == opt.Event && c.At.After(since) {
 					return c, fmt.Sprintf("%s %s %s: %s", c.At.Format(time.RFC3339), c.Author, c.Kind, c.Body), "", nil
 				}
@@ -88,5 +92,7 @@ func newSprintWaitCmd() *cobra.Command {
 		return err
 	}}
 	opt.Flags(cmd, events)
+	cmd.Flags().StringVar(&from, "from", "", "require this event author")
+	cmd.Flags().StringVar(&to, "to", "", "require handback addressed to this seat")
 	return cmd
 }
