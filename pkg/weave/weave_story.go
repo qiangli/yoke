@@ -870,6 +870,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newSprintExtendCmd(),
 		newWeaveStoryTakeCmd(),
 		newWeaveStoryHandoffCmd(),
+		newCircleServeCmd(),
 		newSprintAbortCmd(),
 		newWeaveStoryCommentCmd(),
 		newWeaveStoryLinkCmd(),
@@ -1483,7 +1484,7 @@ func sprintTakeOwner(cmd *cobra.Command, flags *weaveOutputFlags, as string) (st
 
 func newWeaveStoryHandoffCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var message, to, reviewer, from, story, vendor string
+	var message, to, reviewer, from, story, vendor, circle string
 	cmd := &cobra.Command{
 		Use:     "handoff <sprint>",
 		Aliases: []string{"pause"},
@@ -1532,11 +1533,20 @@ Use distinct seats even when one tool runs both. For example:
 				if err := validateSprintOwner(sprintReviewerHolder(reviewer)); err != nil {
 					return fmt.Errorf("reviewer: %w", err)
 				}
-				seat, err := leaseSprintSeat(cmd, id, to, vendor)
-				if err != nil {
-					return err
+				if circle != "" {
+					to, acquired, story, err = requestCircle(cmd, id, circle, to, vendor, story, message, reviewer)
+					if err != nil {
+						return err
+					}
+				} else {
+					seat, err := leaseSprintSeat(cmd, id, to, vendor)
+					if err != nil {
+						return err
+					}
+					to, acquired = seat.ID, seat.Lease
 				}
-				to, acquired = seat.ID, seat.Lease
+			} else if circle != "" {
+				return fmt.Errorf("--circle requires --to band:L4")
 			} else if vendor != "" {
 				return fmt.Errorf("--vendor requires --to band:L4")
 			}
@@ -1553,8 +1563,14 @@ Use distinct seats even when one tool runs both. For example:
 				}
 				from = who
 				if to != "" {
-					previous = s.PoolLease
-					s.PoolLease = acquired
+					if strings.HasPrefix(s.PoolLease, "circle:") {
+						if acquired != "" {
+							return "", fmt.Errorf("remote worker retained through sprint end")
+						}
+					} else {
+						previous = s.PoolLease
+						s.PoolLease = acquired
+					}
 				}
 				if reviewer != "" {
 					if s.Reviewer != "" && !strings.EqualFold(s.Reviewer, reviewer) {
@@ -1570,9 +1586,18 @@ Use distinct seats even when one tool runs both. For example:
 					s.Reviewer = reviewer
 				}
 				if story != "" {
-					_, it, err := resolveSprintStoryFor(s, "", story)
+					root, it, err := resolveSprintStoryFor(s, "", story)
 					if err != nil {
 						return "", err
+					}
+					if circle != "" {
+						actor, known := weaveConductorIdentity("")
+						if !known || s.Lease == nil || s.Lease.Holder != actor || !sprintColumnOpen(s.Column) {
+							return "", fmt.Errorf("conductor changed during remote approval")
+						}
+						if _, err := claimSprintStory(s, id, root, it, to, false); err != nil {
+							return "", err
+						}
 					}
 					message = "todo " + it.ID + ": " + message
 				}
@@ -1606,10 +1631,14 @@ Use distinct seats even when one tool runs both. For example:
 				return nil
 			}
 			releaseSprintRepo(cmd)
+			if circle != "" {
+				return releaseSprintSeat(cmd, previous)
+			}
 			delivery := deliverSprintHandoff(cmd, id, from, to, message)
 			return errors.Join(delivery, releaseSprintSeat(cmd, previous))
 		},
 	}
+	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")
 	cmd.Flags().StringVar(&vendor, "vendor", "", "preferred tool or provider for a band lease")
 	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "seat responsible for acceptance and sprint end")

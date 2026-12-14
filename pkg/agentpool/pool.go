@@ -288,10 +288,26 @@ func (p *Pool) candidates(s *Status) []dispatch.Agent {
 }
 
 func (p *Pool) start(ctx context.Context, s *Status, a dispatch.Agent) error {
+	return p.startIn(ctx, s, a, "")
+}
+
+type WorkspaceBackend interface {
+	StartIn(context.Context, dispatch.Agent, string) (Session, error)
+}
+
+func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, dir string) error {
 	if !slices.ContainsFunc(p.candidates(s), func(b dispatch.Agent) bool { return sameBinding(a, b) }) {
 		return fmt.Errorf("pool capacity unavailable for %s", a.Name)
 	}
-	x, err := p.Backend.Start(ctx, a)
+	var x Session
+	var err error
+	if dir == "" {
+		x, err = p.Backend.Start(ctx, a)
+	} else if b, ok := p.Backend.(WorkspaceBackend); ok {
+		x, err = b.StartIn(ctx, a, dir)
+	} else {
+		return errors.New("pool backend cannot isolate workspaces")
+	}
 	if err != nil {
 		s.Venue[a.Name] = err.Error()
 		return err

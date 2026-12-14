@@ -56,6 +56,31 @@ func GatewayRoomAdmitted(ctx context.Context, member string) bool {
 
 // GatewayAppAdmission checks the paired grant sources and identifies the owner.
 func GatewayAppAdmission(ctx context.Context, app, member string) (admitted, owner bool) {
+	return gatewayGrant(ctx, app, member, "")
+}
+
+// GatewayCircleAdmitted requires both grants from the same current issuer.
+func GatewayCircleAdmitted(ctx context.Context, member, circle string) bool {
+	if circle == "" || circle == "public" || circle == "owner" {
+		return false
+	}
+	ok, _ := gatewayGrant(ctx, "bashy-mcp", member, circle)
+	return ok
+}
+
+func (g gatewayRoomGrants) includes(member, circle string) bool {
+	for _, m := range g.Members {
+		if strings.EqualFold(m.Email, member) {
+			if group, ok := strings.CutPrefix(circle, "group:"); ok {
+				return slices.ContainsFunc(g.Groups[group], func(email string) bool { return strings.EqualFold(email, member) })
+			}
+			return m.Circle == circle
+		}
+	}
+	return false
+}
+
+func gatewayGrant(ctx context.Context, app, member, circle string) (bool, bool) {
 	member = strings.TrimSpace(member)
 	if member == "" {
 		return false, false
@@ -81,7 +106,7 @@ func GatewayAppAdmission(ctx context.Context, app, member string) (admitted, own
 		var grants gatewayRoomGrants
 		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&grants)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && err == nil && grants.admits(app, member) {
+		if resp.StatusCode == http.StatusOK && err == nil && grants.admits(app, member) && (circle == "" || grants.includes(member, circle)) {
 			return true, strings.EqualFold(grants.Owner, member)
 		}
 	}

@@ -11,11 +11,13 @@ import (
 )
 
 type Request struct {
-	Band   int    `json:"band"`
-	Vendor string `json:"vendor,omitempty"`
-	Repo   string `json:"repo"`
-	Role   string `json:"role"`
-	Sprint int64  `json:"sprint,omitempty"`
+	Binding   string `json:"binding,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Band      int    `json:"band"`
+	Vendor    string `json:"vendor,omitempty"`
+	Repo      string `json:"repo"`
+	Role      string `json:"role"`
+	Sprint    int64  `json:"sprint,omitempty"`
 }
 
 // Lease serializes the decision and reservation with every other dispatcher
@@ -26,12 +28,24 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 	}
 	var result Session
 	_, err := p.update(ctx, func(s *Status) error {
-		if err := p.reconcile(ctx, s); err != nil {
+		if r.Workspace != "" {
+			// Never steer a reused context into another owner's work. Only the
+			// selected binding may start, in the new private checkout.
+			for i, x := range s.Sessions {
+				if x.Agent.Name == r.Binding && x.Lease == "" {
+					if err := p.Backend.Stop(ctx, x); err != nil {
+						return err
+					}
+					s.Sessions = append(s.Sessions[:i], s.Sessions[i+1:]...)
+					break
+				}
+			}
+		} else if err := p.reconcile(ctx, s); err != nil {
 			return fmt.Errorf("pool health: %w; check bashy fleet pool status", err)
 		}
 		var warm []dispatch.Agent
 		for _, x := range s.Sessions {
-			if x.Lease == "" {
+			if x.Lease == "" && r.Workspace == "" {
 				warm = append(warm, x.Agent)
 			}
 		}
@@ -42,6 +56,9 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
+					if r.Binding != "" && a.Name != r.Binding {
+						continue
+					}
 					if vendor == "" || strings.EqualFold(vendor, a.Tool) || strings.EqualFold(vendor, a.Provider) {
 						candidates = append(candidates, a)
 					}
@@ -80,13 +97,13 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		a := picks[0].Agent
 		index := -1
 		for i, x := range s.Sessions {
-			if x.Lease == "" && sameBinding(x.Agent, a) {
+			if r.Workspace == "" && x.Lease == "" && sameBinding(x.Agent, a) {
 				index = i
 				break
 			}
 		}
 		if index < 0 {
-			if err := p.start(ctx, s, a); err != nil {
+			if err := p.startIn(ctx, s, a, r.Workspace); err != nil {
 				return fmt.Errorf("start %s: %w; check bashy fleet pool status", a.Name, err)
 			}
 			index = len(s.Sessions) - 1

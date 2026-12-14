@@ -60,11 +60,11 @@ func TestReviewedStoryStanding(t *testing.T) {
 	if err := json.Unmarshal(run(t.TempDir(), "verify", "--owner", "maker", "--seat", "agent:desk", path), &result); err != nil || len(result.Records) != 1 || result.Records[0].Work != r.Work {
 		t.Fatalf("reader: %+v %v", result, err)
 	}
-	if _, err := reviewedWork([]ladder.Event{event, {Kind: ladder.EventKindCorrection, Supersedes: event.ID}}, 42, "story"); err == nil {
+	if _, err := ReviewedWork([]ladder.Event{event, {Kind: ladder.EventKindCorrection, Supersedes: event.ID}}, 42, "story"); err == nil {
 		t.Fatal("superseded review counted")
 	}
 	event.Outcome = 0
-	if _, err := reviewedWork([]ladder.Event{event}, 42, "story"); err == nil {
+	if _, err := ReviewedWork([]ladder.Event{event}, 42, "story"); err == nil {
 		t.Fatal("failed work counted")
 	}
 }

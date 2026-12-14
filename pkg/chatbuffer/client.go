@@ -19,6 +19,9 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
+// PoolRoom carries sealed directives consumed only by the pool dispatcher.
+const PoolRoom = "fleet-lease-v1"
+
 // MaxRequestBytes is the wire contract's whole-request size limit.
 const MaxRequestBytes = 8 * 1024
 

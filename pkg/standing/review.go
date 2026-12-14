@@ -13,7 +13,7 @@ import (
 
 // The reviewer selects a completed story, never an arbitrary rating. The
 // ledger records the worker binding at delivery, even if the seat changed.
-func reviewedWork(events []ladder.Event, sprint int, story string) (Work, error) {
+func ReviewedWork(events []ladder.Event, sprint int, story string) (Work, error) {
 	removed := map[string]bool{}
 	for _, e := range events {
 		if e.Kind == ladder.EventKindCorrection && e.Supersedes != "" {
@@ -53,7 +53,7 @@ func ReviewCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("standing: read the reviewer's delivery ledger: %w", err)
 			}
-			w, err := reviewedWork(events, sprint, args[0])
+			w, err := ReviewedWork(events, sprint, args[0])
 			if err != nil {
 				return err
 			}

@@ -765,6 +765,12 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 						scorecard = sprintScorecardAtEnd(s, noScorecard, passed, total, now)
 						from := s.Column
 						who := weaveStoryConductorName(s, "")
+						if strings.HasPrefix(s.PoolLease, "circle:") {
+							if err := finishCircle(cmd, s.PoolLease, true); err != nil {
+								return "", err
+							}
+							s.PoolLease = ""
+						}
 						poolLease, s.PoolLease = s.PoolLease, ""
 						s.Column = "done"
 						_ = closeSprintRoom(s, who)

@@ -29,3 +29,13 @@ func TestCircleSpare(t *testing.T) {
 		t.Fatal("full pool advertised")
 	}
 }
+
+func TestCircleQuotaFloor(t *testing.T) {
+	p, _ := fixture(t)
+	low := 0.0
+	p.Agents[0].Quota.Headroom = &low
+	c := card.Card{Agents: []card.AgentEntry{{Name: "agent:ada", Skills: []card.Skill{{Sentence: "bashy sprint show"}}, Terms: &card.Terms{Autonomous: "read", Approval: "writes", Response: "branch"}}}}
+	if got, err := p.Offers(true, true, c); err != nil || len(got) > 0 {
+		t.Fatal(got, err)
+	}
+}

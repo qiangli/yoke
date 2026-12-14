@@ -326,6 +326,9 @@ func deliverFromBuffer(ctx context.Context, circle, seat string, wait bool, memb
 	host := storageHost()
 	delivered := 0
 	for _, p := range res.Posts {
+		if p.Room == chatbuffer.PoolRoom {
+			continue
+		}
 		var ev SharedEvent
 		if len(p.Envelope) > 0 {
 			if err := json.Unmarshal(p.Envelope, &ev); err != nil {

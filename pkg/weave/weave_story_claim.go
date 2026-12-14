@@ -213,40 +213,46 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 		if err != nil {
 			return "", err
 		}
-		if todopkg.IsClosed(it.Status) {
-			return "", fmt.Errorf("story %s is already closed", it.ID)
-		}
-		if held := strings.TrimSpace(it.Assignee); held != "" && !strings.EqualFold(held, who) && !storyHolderCloneOf(held, who) && !force {
-			return "", fmt.Errorf("story %s is held by %s — coordinate with them (`bashy mb send %s ...`), or --force to take it",
-				it.ID, held, held)
-		}
-		if err := preflightStoryClaimLedger(); err != nil {
-			return "", err
-		}
-		prev := strings.TrimSpace(it.Assignee)
-		it.Assignee = who
-		it.Status = todopkg.StatusAssigned
-		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
-			return "", fmt.Errorf("record the claim: %w", err)
-		}
-		note := fmt.Sprintf("%s claimed story %s — %s", who, shortSprintStoryID(it.ID), it.Title)
-		if prev != "" && !strings.EqualFold(prev, who) {
-			note = fmt.Sprintf("%s TOOK story %s from %s — %s", who, shortSprintStoryID(it.ID), prev, it.Title)
-		}
-		weaveStoryAppend(s, who, "system", note)
-		delivery := ""
-		if err := recordStoryClaim(id, it.ID, who, it.Title); err != nil {
-			delivery = fmt.Sprintf("; claim ledger NOT updated (%v)", err)
-		}
-		if err := notifySprintOwner(s, who, note+" (sprint #"+strconv.FormatInt(id, 10)+")"); err != nil {
-			// Reported, never swallowed: a manager that was not told is a
-			// manager that will be surprised, and silence here reads exactly
-			// like a delivered message.
-			delivery += fmt.Sprintf("; manager NOT notified (%v) — tell %s yourself", err, s.Owner)
-		}
-		return fmt.Sprintf("sprint #%d: %s claimed %s — submit when ready, yield to hand it back%s",
-			id, who, shortSprintStoryID(it.ID), delivery), nil
+		return claimSprintStory(s, id, root, it, who, force)
 	})
+}
+
+// A remote worker has an authenticated lease receipt instead of a local
+// catalog entry. Both paths use the same assignment and claim ledger.
+func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who string, force bool) (string, error) {
+	if todopkg.IsClosed(it.Status) {
+		return "", fmt.Errorf("story %s is already closed", it.ID)
+	}
+	if held := strings.TrimSpace(it.Assignee); held != "" && !strings.EqualFold(held, who) && !storyHolderCloneOf(held, who) && !force {
+		return "", fmt.Errorf("story %s is held by %s — coordinate with them (`bashy mb send %s ...`), or --force to take it",
+			it.ID, held, held)
+	}
+	if err := preflightStoryClaimLedger(); err != nil {
+		return "", err
+	}
+	prev := strings.TrimSpace(it.Assignee)
+	it.Assignee = who
+	it.Status = todopkg.StatusAssigned
+	if _, err := todopkg.RepoStore(root).Save(it); err != nil {
+		return "", fmt.Errorf("record the claim: %w", err)
+	}
+	note := fmt.Sprintf("%s claimed story %s — %s", who, shortSprintStoryID(it.ID), it.Title)
+	if prev != "" && !strings.EqualFold(prev, who) {
+		note = fmt.Sprintf("%s TOOK story %s from %s — %s", who, shortSprintStoryID(it.ID), prev, it.Title)
+	}
+	weaveStoryAppend(s, who, "system", note)
+	delivery := ""
+	if err := recordStoryClaim(id, it.ID, who, it.Title); err != nil {
+		delivery = fmt.Sprintf("; claim ledger NOT updated (%v)", err)
+	}
+	if err := notifySprintOwner(s, who, note+" (sprint #"+strconv.FormatInt(id, 10)+")"); err != nil {
+		// Reported, never swallowed: a manager that was not told is a
+		// manager that will be surprised, and silence here reads exactly
+		// like a delivered message.
+		delivery += fmt.Sprintf("; manager NOT notified (%v) — tell %s yourself", err, s.Owner)
+	}
+	return fmt.Sprintf("sprint #%d: %s claimed %s — submit when ready, yield to hand it back%s",
+		id, who, shortSprintStoryID(it.ID), delivery), nil
 }
 
 func newSprintYieldCmd() *cobra.Command {
@@ -564,6 +570,9 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 			return "", err
 		}
 		acceptedMaxEpochs = snapshotMatchingClaimEpochs(s, id, it.ID, false)
+		if err := circleAcceptance(cmd, s.PoolLease, it.ID, held, evidence, skip); err != nil {
+			return "", err
+		}
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
 		it.Closed = &now

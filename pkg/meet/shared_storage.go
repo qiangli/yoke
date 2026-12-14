@@ -409,6 +409,9 @@ func DeliverSharedStorage(ctx context.Context) (SharedStorageIntake, error) {
 					}
 					minimalEnvelope = true
 				}
+				if ev.RoomID == chatbuffer.PoolRoom {
+					return nil
+				}
 				if isMinimalStoreEnvelope(data) {
 					minimalEnvelope = true
 				}
