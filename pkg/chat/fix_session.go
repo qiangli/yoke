@@ -16,14 +16,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/qiangli/coreutils/cmds/tty"
-	coretool "github.com/qiangli/coreutils/tool"
 	"github.com/qiangli/yoke/pkg/execlog"
 	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/audit"
 	"github.com/qiangli/yoke/pkg/redact"
 	"github.com/qiangli/yoke/pkg/secrets"
+	"golang.org/x/term"
+	"runtime"
 )
 
 // fixSession belongs to the interactive CLI. Programmatic Interact callers
@@ -47,9 +47,33 @@ func fixTerminal() string {
 			return v
 		}
 	}
-	var out bytes.Buffer
-	if coretool.Lookup("tty").Run(&coretool.RunContext{In: os.Stdin, Out: &out, Err: io.Discard}, nil) == 0 {
-		return strings.TrimSpace(out.String())
+	// The chat library also runs in standalone adapters, where command
+	// packages (including tty) cannot be linked for registration.
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return ""
+	}
+	if runtime.GOOS == "windows" {
+		return "CON"
+	}
+	info, err := os.Stdin.Stat()
+	if err != nil {
+		return ""
+	}
+	if path, err := os.Readlink("/proc/self/fd/0"); err == nil {
+		if dev, err := os.Stat(path); err == nil && os.SameFile(info, dev) {
+			return path
+		}
+	}
+	for _, dir := range []string{"/dev/pts", "/dev"} {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if dev, err := entry.Info(); err == nil && os.SameFile(info, dev) {
+				return filepath.Join(dir, entry.Name())
+			}
+		}
 	}
 	return ""
 }
