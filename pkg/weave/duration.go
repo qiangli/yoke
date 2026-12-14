@@ -81,7 +81,8 @@ func durationStoryKey(s *weaveStory, root string, it *issue.Issue) map[string]st
 
 // A takeover changes attribution, not the start of the work. Measure
 // through the first submission, excluding time spent waiting for review.
-func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
+func storyDurations(s *weaveStory, before time.Time) (map[string]DurationSample, int) {
+	dropped := 0
 	type claim struct {
 		start time.Time
 		agent string
@@ -115,7 +116,13 @@ func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
 			if e.Kind != kindSubmit && e.Kind != "decision" {
 				continue
 			}
-			if c.start.IsZero() || e.At.Sub(c.start).Milliseconds() <= 0 {
+			if c.start.IsZero() || e.At.Before(c.start) {
+				continue
+			}
+			delete(claims, id)
+			// Near-instant submissions often record work already done elsewhere.
+			if e.At.Sub(c.start) < time.Minute {
+				dropped++
 				continue
 			}
 			out[id] = DurationSample{
@@ -126,23 +133,23 @@ func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
 				},
 				MS: e.At.Sub(c.start).Milliseconds(),
 			}
-			delete(claims, id)
 		}
 	}
-	return out
+	return out, dropped
 }
 
 // ReadDurations reads completed story history from the latest 128 board
 // cards with observations. A nonzero ID excludes the target sprint and any
 // results which weren't known when its first time-box opened.
-func ReadDurations(excludeSprint int64) ([]DurationSample, error) {
+func ReadDurations(excludeSprint int64) ([]DurationSample, int, error) {
+	dropped := 0
 	dir, err := sprintStoreDir()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	board, err := loadWeaveQueue(dir)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var before time.Time
 	if target := findWeaveStory(board, excludeSprint); target != nil && len(target.Boxes) > 0 {
@@ -157,7 +164,8 @@ func ReadDurations(excludeSprint int64) ([]DurationSample, error) {
 		if s.ID == excludeSprint {
 			continue
 		}
-		samples := storyDurations(s, before)
+		samples, n := storyDurations(s, before)
+		dropped += n
 		if len(samples) == 0 {
 			continue
 		}
@@ -167,7 +175,7 @@ func ReadDurations(excludeSprint int64) ([]DurationSample, error) {
 			if stores[id] == nil {
 				items, err := todopkg.List(todopkg.RepoStore(root), "")
 				if err != nil {
-					return nil, err
+					return nil, 0, err
 				}
 				stores[id] = index{}
 				for _, it := range items {
@@ -190,5 +198,5 @@ func ReadDurations(excludeSprint int64) ([]DurationSample, error) {
 			out = append(out, sample)
 		}
 	}
-	return out, nil
+	return out, dropped, nil
 }

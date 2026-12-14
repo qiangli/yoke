@@ -24,6 +24,7 @@ func TestInteractiveFixHandoff(t *testing.T) {
 		{"vendor-status", "Worked for 2m 18s", 37, false, false, true, true},
 		{"structured-turn", `{"type":"turn.completed"}`, 19, false, false, true, true},
 		{"launch-failed", "", 127, true, false, true, true},
+		{"hangup", "welcome", 129, false, false, false, true},
 		{"interrupt", "welcome", 130, false, false, false, true},
 		{"terminate", "welcome", 143, false, false, false, true},
 		{"normal", "Worked for 2m 18s", 0, false, false, false, false},

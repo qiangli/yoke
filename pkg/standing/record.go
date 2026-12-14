@@ -149,6 +149,24 @@ type Verified struct {
 // nothing. Identical copies from both owners count once. Conflicting versions
 // of a completed work ID cannot silently supersede one another.
 func Select(records []Record, owner, seat string, known map[string]string) ([]Verified, error) {
+	return new(selection).selectRecords(records, owner, seat, known)
+}
+
+type selection struct {
+	Records []Verified     `json:"records"`
+	Skipped int            `json:"skipped,omitempty"`
+	Causes  map[string]int `json:"causes,omitempty"`
+}
+
+func (s *selection) skip(cause string) {
+	if s.Causes == nil {
+		s.Causes = map[string]int{}
+	}
+	s.Skipped++
+	s.Causes[cause]++
+}
+
+func (s *selection) selectRecords(records []Record, owner, seat string, known map[string]string) ([]Verified, error) {
 	if !validField(owner) || !validField(seat) {
 		return nil, errors.New("standing: specify --owner and --seat")
 	}
@@ -157,11 +175,14 @@ func Select(records []Record, owner, seat string, known map[string]string) ([]Ve
 			return nil, errors.New("standing: invalid --known entry; supply an owner to feed public key JSON map")
 		}
 	}
-	seen := make(map[[2]string]Verified)
+	seen := make(map[[2]string]int)
+	copies := make(map[[2]string]int)
 	out := []Verified{}
+recordsLoop:
 	for _, r := range records {
 		if err := r.check(); err != nil {
-			return nil, err
+			s.skip(err.Error())
+			continue
 		}
 		w := r.Work
 		if w.Owner != owner || w.Seat != seat || len(r.Signatures) != 2 {
@@ -171,19 +192,37 @@ func Select(records []Record, owner, seat string, known map[string]string) ([]Ve
 		for _, sig := range r.Signatures {
 			pub, ok := known[sig.Owner]
 			if ok && pub != sig.Pubkey {
-				return nil, fmt.Errorf("standing: signing key mismatch for %q; confirm the active feed key independently", sig.Owner)
+				s.skip("signing key mismatch")
+				continue recordsLoop
 			}
 			v.Signers = append(v.Signers, Signer{sig.Owner, sig.Pubkey, ok})
 		}
 		key := [2]string{w.Source, w.ID}
-		if prev, ok := seen[key]; ok {
+		copies[key]++
+		if i, ok := seen[key]; ok {
+			if i < 0 {
+				continue
+			}
+			prev := out[i]
 			if prev.Work != w || prev.Signers[0] != v.Signers[0] || prev.Signers[1] != v.Signers[1] {
-				return nil, fmt.Errorf("standing: conflicting work %q; obtain the original from both owners", w.ID)
+				// Neither signed version can be preferred, regardless of input order.
+				seen[key] = -1
 			}
 			continue
 		}
-		seen[key] = v
+		seen[key] = len(out)
 		out = append(out, v)
 	}
-	return out, nil
+	valid := out[:0]
+	for _, v := range out {
+		key := [2]string{v.Work.Source, v.Work.ID}
+		if seen[key] < 0 {
+			for range copies[key] {
+				s.skip("conflicting work")
+			}
+		} else {
+			valid = append(valid, v)
+		}
+	}
+	return valid, nil
 }

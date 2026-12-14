@@ -18,7 +18,7 @@ import (
 
 // BoardDurations is installed by weave, which owns the board format and
 // already depends on otelquery via the fleet and resource readers.
-var BoardDurations func(excludeSprint int64) ([]DurationSample, error)
+var BoardDurations func(excludeSprint int64) ([]DurationSample, int, error)
 
 type DurationSample struct {
 	Key map[string]string
@@ -170,7 +170,7 @@ func durationsCmd(opts *Options) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "durations",
 		Short: "Measure story claim through submission and local weave runs",
-		Long:  "Measure elapsed time from initial claim to submission, attributed to the last claimant. Includes up to 128 recent sprint cards with completed stories and the newest 64 MiB of local weave.run spans. Use --by source to separate these populations. Missing dimensions are unknown.",
+		Long:  "Measure elapsed time from initial claim to submission, attributed to the last claimant. Excludes story intervals under 60 seconds. Includes up to 128 recent sprint cards with completed stories and the newest 64 MiB of local weave.run spans. Use --by source to separate these populations. Missing dimensions are unknown.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if limit < 1 || limit > 1000 {
@@ -193,8 +193,10 @@ func durationsCmd(opts *Options) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			dropped := 0
 			if BoardDurations != nil {
-				board, err := BoardDurations(0)
+				var board []DurationSample
+				board, dropped, err = BoardDurations(0)
 				if err != nil {
 					return err
 				}
@@ -214,7 +216,10 @@ func durationsCmd(opts *Options) *cobra.Command {
 				status = "no history"
 			}
 			if opts.JSON {
-				return json.NewEncoder(w).Encode(map[string]any{"schema_version": "bashy-durations-v1", "status": status, "rows": rows, "total_keys": total})
+				return json.NewEncoder(w).Encode(map[string]any{"schema_version": "bashy-durations-v1", "status": status, "rows": rows, "total_keys": total, "dropped_short_stories": dropped})
+			}
+			if dropped > 0 {
+				fmt.Fprintf(w, "Dropped %d story intervals under 60s\n", dropped)
 			}
 			if len(rows) == 0 {
 				fmt.Fprintln(w, status)

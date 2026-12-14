@@ -73,19 +73,26 @@ func NewCmd() *cobra.Command {
 					return errors.New("standing: expected an owner to feed public key JSON map for --known")
 				}
 			}
-			records := make([]Record, len(args))
-			for i, path := range args {
-				if err := readJSON(path, &records[i]); err != nil {
-					return err
+			var result selection
+			records := make([]Record, 0, len(args))
+			for _, path := range args {
+				var r Record
+				if err := readJSON(path, &r); err != nil {
+					var fileErr *os.PathError
+					if errors.As(err, &fileErr) {
+						return err
+					}
+					result.skip("invalid record JSON")
+					continue
 				}
+				records = append(records, r)
 			}
-			out, err := Select(records, owner, seat, known)
+			out, err := result.selectRecords(records, owner, seat, known)
 			if err != nil {
 				return err
 			}
-			return json.NewEncoder(c.OutOrStdout()).Encode(struct {
-				Records []Verified `json:"records"`
-			}{out})
+			result.Records = out
+			return json.NewEncoder(c.OutOrStdout()).Encode(result)
 		},
 	}
 	verify.Flags().StringVar(&owner, "owner", "", "owner of the seat")

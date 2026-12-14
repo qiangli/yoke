@@ -361,7 +361,7 @@ func steerWithReceipt(c room.Card, from, text string) (SteerReceipt, error) {
 	if err != nil || tail.path == "" || rec.Headless {
 		return rec, err
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		events, _ := tail.drain()
 		for _, ev := range events {

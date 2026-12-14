@@ -71,7 +71,7 @@ func newSprintPlanCmd() *cobra.Command {
 			if replay {
 				cutoff = 0
 			}
-			samples, err := ReadDurations(cutoff)
+			samples, dropped, err := ReadDurations(cutoff)
 			if err != nil {
 				return err
 			}
@@ -82,6 +82,9 @@ func newSprintPlanCmd() *cobra.Command {
 			report.History = "claim to submission before sprint start"
 			if replay {
 				report.History = "replay using all available claim-to-submit history (includes target sprint)"
+			}
+			if dropped > 0 {
+				report.History += fmt.Sprintf(" (dropped %d story intervals under 60s)", dropped)
 			}
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(report)

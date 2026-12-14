@@ -214,7 +214,7 @@ func (s *fixSession) finish(ctx context.Context, exit int, cause error, status i
 	}
 	// The PTY reports signals as 128 + signal. Leave interrupted sessions
 	// available for manual repair without starting another agent.
-	automatic := exit != 0 && exit != 130 && exit != 143 && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
+	automatic := exit != 0 && exit != 129 && exit != 130 && exit != 143 && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
 	args := []string{"fix", "--session", s.id}
 	var stdin io.Reader
 	if err != nil {

@@ -92,5 +92,13 @@ func TestSprintReviewLoop(t *testing.T) {
 	gitRun(t, root, "add", "docs/todo")
 	gitRun(t, root, "commit", "-qm", "record review")
 	run("end", "1", "--no-scorecard")
-	check("planner", "sprint #1 ended")
+	posts, err := bus.Posts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range posts {
+		if p.To == "planner" && strings.Contains(p.Body, "sprint #1 ended") {
+			t.Fatal("redundant reviewer wake", p)
+		}
+	}
 }

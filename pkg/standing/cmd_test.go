@@ -65,7 +65,9 @@ func TestStandingCLICountersignAndVerify(t *testing.T) {
 		t.Fatalf("verify: %s, %v", out, err)
 	}
 	full.Work.Score = 0.5
-	if _, err := run("verify", "--owner", r.Work.Owner, "--seat", r.Work.Seat, write(full)); err == nil || !strings.Contains(err.Error(), "invalid signature") {
-		t.Fatalf("tamper: %v", err)
+	out, err = run("verify", "--owner", r.Work.Owner, "--seat", r.Work.Seat, write(full), path)
+	var result selection
+	if err != nil || json.Unmarshal([]byte(out), &result) != nil || len(result.Records) != 1 || result.Skipped != 1 || !strings.Contains(out, "invalid signature") {
+		t.Fatalf("tamper: %s %v", out, err)
 	}
 }

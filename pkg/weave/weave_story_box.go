@@ -534,7 +534,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					return fmt.Errorf("gate timeout must be positive")
 				}
 				var rep drainReport
-				var closedOwner, reviewer string
+				var closedOwner string
 				cwd, _ := os.Getwd()
 				var reclaimed, scorecard string
 				if ending {
@@ -591,7 +591,6 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 						if err := requireSprintReviewer(s, ""); err != nil {
 							return "", err
 						}
-						reviewer = s.Reviewer
 					}
 					b := s.currentBox()
 					unboxedEnd := ending && b == nil
@@ -767,7 +766,6 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				wakeSprintReviewer(cmd, id, closedOwner, reviewer, fmt.Sprintf("sprint #%d ended; review the result and file follow-up todos", id))
 				if scorecard != "" {
 					out := cmd.OutOrStdout()
 					if flags.mode() == weavecli.OutputJSON {

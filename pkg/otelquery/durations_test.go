@@ -10,6 +10,9 @@ import (
 )
 
 func TestDurationQueryFixture(t *testing.T) {
+	old := BoardDurations
+	defer func() { BoardDurations = old }()
+	BoardDurations = func(int64) ([]DurationSample, int, error) { return nil, 2, nil }
 	path := filepath.Join(t.TempDir(), "fixture")
 	t.Setenv("BASHY_OTEL_SPOOL", path)
 	var data strings.Builder
@@ -37,6 +40,9 @@ func TestDurationQueryFixture(t *testing.T) {
 		}
 	}
 	raw := run()
+	if !strings.Contains(raw, `"dropped_short_stories":2`) || !strings.Contains(run("--json=false"), "Dropped 2 story intervals under 60s") {
+		t.Fatal(raw)
+	}
 	if json.Unmarshal([]byte(raw), &result) != nil || len(result.Rows) != 1 || result.Rows[0].Runs != 10 || result.Rows[0].P50 != 408335 || result.Rows[0].P90 != 735003 {
 		t.Fatal(raw)
 	}

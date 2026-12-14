@@ -15,11 +15,11 @@ func TestStoryDurationThread(t *testing.T) {
 		{Kind: "decision", At: start.Add(3 * time.Minute), Body: "reviewer accepted story abcd1234: evidence"},
 		{Kind: "decision", At: start.Add(4 * time.Minute), Body: "reviewer accepted story deadbeef"},
 	}}
-	got := storyDurations(s, time.Time{})
+	got, _ := storyDurations(s, time.Time{})
 	if len(got) != 1 || got["abcd1234"].MS != 120000 || got["abcd1234"].Key["outcome"] != "submitted" || got["abcd1234"].Key["agent"] != "two" {
 		t.Fatal(got)
 	}
-	if len(storyDurations(s, start.Add(2*time.Minute))) != 0 {
+	if future, _ := storyDurations(s, start.Add(2*time.Minute)); len(future) != 0 {
 		t.Fatal("future history")
 	}
 	key := durationStoryKey(s, "/local/demo", &issue.Issue{Kind: "feature", Points: 3})
@@ -34,6 +34,20 @@ func TestWeaveDurationAttributes(t *testing.T) {
 		got[string(kv.Key)] = kv.Value.Emit()
 	}
 	if got["repo"] != "demo" || got["size"] != "5" || got["kind"] != "test" || got["venue"] != "local" || got["agent"] != "unknown" {
+		t.Fatal(got)
+	}
+}
+
+func TestStoryDurationBookkeeping(t *testing.T) {
+	start := time.Unix(3000, 0)
+	s := &weaveStory{Thread: []weaveComment{
+		{Kind: "system", At: start, Body: "one claimed story fast"},
+		{Kind: "submit", At: start.Add(350 * time.Millisecond), Body: "one submitted story fast"},
+		{Kind: "system", At: start, Body: "one claimed story real"},
+		{Kind: "submit", At: start.Add(time.Minute), Body: "one submitted story real"},
+	}}
+	got, dropped := storyDurations(s, time.Time{})
+	if dropped != 1 || len(got) != 1 || got["real"].MS != 60000 {
 		t.Fatal(got)
 	}
 }

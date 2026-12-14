@@ -104,11 +104,18 @@ func TestStandingSeatHistoryAndReaderTrust(t *testing.T) {
 	if !got[0].Signers[0].Known || got[0].Signers[1].Known {
 		t.Fatal("trusted the wrong owner")
 	}
-	if _, err := Select([]Record{first, conflict}, w.Owner, w.Seat, known); err == nil {
+	bad := first
+	bad.Work.Model = "tampered"
+	got, err = Select([]Record{bad, second}, w.Owner, w.Seat, known)
+	if err != nil || len(got) != 1 || got[0].Work != second.Work {
+		t.Fatalf("lost valid work: %+v %v", got, err)
+	}
+	var result selection
+	if got, err := result.selectRecords([]Record{first, first, second, conflict, first}, w.Owner, w.Seat, known); err != nil || len(got) != 1 || got[0].Work != second.Work || result.Causes["conflicting work"] != 4 {
 		t.Fatal("conflicting copies counted")
 	}
 	known[w.Peer] = first.Signatures[1].Pubkey
-	if _, err := Select([]Record{first}, w.Owner, w.Seat, known); err == nil {
+	if got, err := Select([]Record{first}, w.Owner, w.Seat, known); err != nil || len(got) != 0 {
 		t.Fatal("trusted a known name under a different key")
 	}
 }
