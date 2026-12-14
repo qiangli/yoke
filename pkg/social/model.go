@@ -79,7 +79,19 @@ func RenderMarkdown(v View) string {
 				b.WriteString(" — sphere chat: open")
 			}
 			b.WriteString("\n")
+			for _, skill := range a.Skills {
+				fmt.Fprintf(&b, "  - Request: %s\n", skill.Sentence)
+			}
+			if terms := a.Terms; terms != nil {
+				fmt.Fprintf(&b, "  - Autonomous: %s\n  - Owner approval: %s\n  - Response: %s\n", terms.Autonomous, terms.Approval, terms.Response)
+			}
 		}
+	}
+	if v.Card.Bio != "" {
+		fmt.Fprintf(&b, "\n%s\n", v.Card.Bio)
+	}
+	if len(v.Card.Tags) > 0 {
+		fmt.Fprintf(&b, "\nTags: %s\n", strings.Join(v.Card.Tags, ", "))
 	}
 	return b.String()
 }

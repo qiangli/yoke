@@ -57,7 +57,7 @@ func splitList(v string) []string {
 }
 
 // ApplyFields applies FIELD=VALUE pairs to a card. Keys: display_name,
-// emails, phones, links, embed (comma lists for the plural keys).
+// emails, phones, links, bio, tags, embed (comma lists for the plural keys).
 func ApplyFields(c *Card, pairs []string) error {
 	for _, pair := range pairs {
 		k, v, ok := strings.Cut(pair, "=")
@@ -73,10 +73,14 @@ func ApplyFields(c *Card, pairs []string) error {
 			c.Phones = splitList(v)
 		case "links", "link":
 			c.Links = splitList(v)
+		case "bio":
+			c.Bio = v
+		case "tags":
+			c.Tags = splitList(v)
 		case "embed":
 			c.Embed = v
 		default:
-			return fmt.Errorf("profile: unknown field %q (display_name, emails, phones, links, embed)", k)
+			return fmt.Errorf("profile: unknown field %q; use data fields only (display_name, emails, phones, links, bio, tags, embed)", k)
 		}
 	}
 	return ValidateCard(*c)
@@ -355,7 +359,7 @@ func NewProfileCmd() *cobra.Command {
 	root.AddCommand(visibility, newProfileGrantCmd(&master, &asJSON, &dryRun))
 
 	cardCmd := &cobra.Command{Use: "card", Short: "cards for circles, groups and the public"}
-	cardSet := &cobra.Command{Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cardSet := &cobra.Command{Short: "Set name, emails, phones, links, bio, tags or embed (comma-separated lists)", Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		aud, err := audience(cmd)
 		if err != nil {
 			return err
@@ -378,11 +382,21 @@ func NewProfileCmd() *cobra.Command {
 	cardCmd.AddCommand(cardSet, cardRemove, cardShow)
 
 	agentCmd := &cobra.Command{Use: "agent", Short: "agent-reach entries on a card"}
-	var a2a, mcp string
+	var a2a, mcp, skills string
+	var terms profilecard.Terms
 	var sphereChat bool
-	agentAdd := &cobra.Command{Use: "add NAME", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	agentAdd := &cobra.Command{Use: "add NAME", Short: "Publish request sentences and terms for a role", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		aud, err := audience(cmd)
 		if err != nil {
+			return err
+		}
+		entry := AgentEntry{Name: args[0], A2ACardURL: a2a, MCPEndpoint: mcp, SphereChat: sphereChat, Terms: &terms}
+		if skills != "" {
+			if err := profilecard.DecodeSkills(skills, &entry.Skills); err != nil {
+				return err
+			}
+		}
+		if err := entry.ValidateOffer(); err != nil {
 			return err
 		}
 		return editCard(cmd, aud, func(card *Card) error {
@@ -391,13 +405,17 @@ func NewProfileCmd() *cobra.Command {
 					return fmt.Errorf("profile: agent %q already on card %q", args[0], aud)
 				}
 			}
-			card.Agents = append(card.Agents, AgentEntry{Name: args[0], A2ACardURL: a2a, MCPEndpoint: mcp, SphereChat: sphereChat})
+			card.Agents = append(card.Agents, entry)
 			sort.Slice(card.Agents, func(i, j int) bool { return card.Agents[i].Name < card.Agents[j].Name })
 			return ValidateCard(*card)
 		})
 	}}
 	audienceFlags(agentAdd, false)
 	addOwnerWriteFlag(agentAdd)
+	agentAdd.Flags().StringVar(&skills, "skills", "", `request sentences as JSON, e.g. [{"sentence":"bashy inbox","benchmark":"task-id"}] (benchmark optional)`)
+	agentAdd.Flags().StringVar(&terms.Autonomous, "autonomous", "", "work allowed without owner approval")
+	agentAdd.Flags().StringVar(&terms.Approval, "approval", "", "work requiring owner approval")
+	agentAdd.Flags().StringVar(&terms.Response, "response", "", "expected response time")
 	agentAdd.Flags().StringVar(&a2a, "a2a", "", "A2A card URL")
 	agentAdd.Flags().StringVar(&mcp, "mcp", "", "MCP endpoint")
 	agentAdd.Flags().BoolVar(&sphereChat, "sphere-chat", false, "sphere chat is open to this agent")

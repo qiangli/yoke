@@ -47,10 +47,12 @@ const (
 
 // AgentEntry is one agent-reach entry: a role address, never a vendor/binding.
 type AgentEntry struct {
-	Name        string `json:"name"`
-	A2ACardURL  string `json:"a2a_card_url,omitempty"`
-	MCPEndpoint string `json:"mcp_endpoint,omitempty"`
-	SphereChat  bool   `json:"sphere_chat"` // always sent: the hub card contract requires it on every agent entry
+	Name        string  `json:"name"`
+	Skills      []Skill `json:"skills,omitempty"`
+	Terms       *Terms  `json:"terms,omitempty"`
+	A2ACardURL  string  `json:"a2a_card_url,omitempty"`
+	MCPEndpoint string  `json:"mcp_endpoint,omitempty"`
+	SphereChat  bool    `json:"sphere_chat"` // always sent: the hub card contract requires it on every agent entry
 }
 
 // ValidAgentRole accepts the stable addresses published by contact hosts.
@@ -67,6 +69,8 @@ type Card struct {
 	Phones      []string     `json:"phones,omitempty"`
 	Links       []string     `json:"links,omitempty"`
 	Agents      []AgentEntry `json:"agents,omitempty"`
+	Bio         string       `json:"bio,omitempty"`
+	Tags        []string     `json:"tags,omitempty"`
 	Embed       string       `json:"embed,omitempty"`
 }
 
@@ -115,10 +119,16 @@ func ValidateProfile(p Profile) error {
 }
 
 func ValidateCard(c Card) error {
+	if err := c.validateData(); err != nil {
+		return err
+	}
+	if len(c.Bio) > MaxItemLen {
+		return fmt.Errorf("bio too long (max %d)", MaxItemLen)
+	}
 	if len(c.DisplayName) > MaxDisplayName {
 		return fmt.Errorf("display_name too long (max %d)", MaxDisplayName)
 	}
-	for name, items := range map[string][]string{"emails": c.Emails, "phones": c.Phones, "links": c.Links} {
+	for name, items := range map[string][]string{"emails": c.Emails, "phones": c.Phones, "links": c.Links, "tags": c.Tags} {
 		if len(items) > MaxListItems {
 			return fmt.Errorf("%s: too many items (max %d)", name, MaxListItems)
 		}

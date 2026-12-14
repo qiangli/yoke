@@ -69,7 +69,8 @@ func TestProfileVerbsPerCircleAnd404Parity(t *testing.T) {
 	mustProfile(t, f.URL(), alice, "card", "set", "--public", "display_name=Alice Public", "emails=alice@example.com")
 	mustProfile(t, f.URL(), alice, "card", "set", "--circle", "family", "display_name=Alice Family", "emails=family@example.com")
 	mustProfile(t, f.URL(), alice, "card", "set", "--circle", "team", "display_name=Alice Team")
-	mustProfile(t, f.URL(), alice, "card", "agent", "add", "--circle", "family", "@steward", "--sphere-chat")
+	mustProfile(t, f.URL(), alice, "card", "agent", "add", "--circle", "family", "@steward", "--sphere-chat",
+		"--skills", `[{"sentence":"bashy inbox"}]`, "--autonomous", "read", "--approval", "send", "--response", "one minute")
 	mustProfile(t, f.URL(), alice, "embed", "--circle", "family", "https://example.com/feed")
 	mustProfile(t, f.URL(), alice, "visibility", "members")
 

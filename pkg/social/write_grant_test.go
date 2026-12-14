@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -684,7 +685,11 @@ func TestOwnerAgentWritesWithNamedSecret(t *testing.T) {
 			hub.SeedProfile(email, social.Profile{Visibility: social.VisibilityMembers, Cards: cards})
 			fix := newGrantFixture(t, hub)
 			fix.storeOwner("profile-owner", owner)
-			out, _, err := fix.profile("card", "agent", verb, "--circle", "owner", "--owner-secret", "profile-owner", name, "--json")
+			args := []string{"card", "agent", verb, "--circle", "owner", "--owner-secret", "profile-owner", name, "--json"}
+			if verb == "add" {
+				args = append(args, "--skills", `[{"sentence":"bashy inbox"}]`, "--autonomous", "read", "--approval", "send", "--response", "one minute")
+			}
+			out, _, err := fix.profile(args...)
 			fix.assertNoLeak(t)
 			if err != nil {
 				t.Fatal(err)
@@ -694,14 +699,14 @@ func TestOwnerAgentWritesWithNamedSecret(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := result.Profile.Cards
-			if !slices.Equal(got[card.PublicAudience].Agents, entries) {
+			if !reflect.DeepEqual(got[card.PublicAudience].Agents, entries) {
 				t.Fatal("public entries changed")
 			}
-			want := entries
-			if verb == "rm" {
-				want = nil
+			var want []social.AgentEntry
+			if verb == "add" {
+				want = []social.AgentEntry{{Name: name, Skills: []card.Skill{{Sentence: "bashy inbox"}}, Terms: &card.Terms{Autonomous: "read", Approval: "send", Response: "one minute"}}}
 			}
-			if !slices.Equal(got[card.OwnerAudience].Agents, want) {
+			if !reflect.DeepEqual(got[card.OwnerAudience].Agents, want) {
 				t.Errorf("owner entries = %v, want %v", got[card.OwnerAudience].Agents, want)
 			}
 		})
