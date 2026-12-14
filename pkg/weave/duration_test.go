@@ -16,7 +16,7 @@ func TestStoryDurationThread(t *testing.T) {
 		{Kind: "decision", At: start.Add(4 * time.Minute), Body: "reviewer accepted story deadbeef"},
 	}}
 	got := storyDurations(s, time.Time{})
-	if len(got) != 1 || got["abcd1234"].MS != 180000 || got["abcd1234"].Key["agent"] != "two" {
+	if len(got) != 1 || got["abcd1234"].MS != 120000 || got["abcd1234"].Key["outcome"] != "submitted" || got["abcd1234"].Key["agent"] != "two" {
 		t.Fatal(got)
 	}
 	if len(storyDurations(s, start.Add(2*time.Minute))) != 0 {

@@ -76,11 +76,11 @@ func durationStoryKey(s *weaveStory, root string, it *issue.Issue) map[string]st
 	if points > 0 {
 		size = strconv.Itoa(points)
 	}
-	return map[string]string{"source": "story", "outcome": "accepted", "kind": telemetry.PlanningLabel(it.Kind), "repo": telemetry.PlanningLabel(filepath.Base(storyRootIdentity(root))), "size": size}
+	return map[string]string{"source": "story", "outcome": "submitted", "kind": telemetry.PlanningLabel(it.Kind), "repo": telemetry.PlanningLabel(filepath.Base(storyRootIdentity(root))), "size": size}
 }
 
-// A takeover changes attribution, not the start of the work. Submission
-// and review are part of elapsed story time. Unfinished claims don't count.
+// A takeover changes attribution, not the start of the work. Measure
+// through the first submission, excluding time spent waiting for review.
 func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
 	type claim struct {
 		start time.Time
@@ -110,13 +110,17 @@ func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
 			claims[id] = c
 		case "yielded":
 			delete(claims, id)
-		case "accepted":
-			if e.Kind != "decision" || c.start.IsZero() || e.At.Sub(c.start).Milliseconds() <= 0 {
+		case "submitted":
+			// Older boards recorded submissions as decisions.
+			if e.Kind != kindSubmit && e.Kind != "decision" {
+				continue
+			}
+			if c.start.IsZero() || e.At.Sub(c.start).Milliseconds() <= 0 {
 				continue
 			}
 			out[id] = DurationSample{
 				Key: map[string]string{
-					"source": "story", "outcome": "accepted", "agent": c.agent,
+					"source": "story", "outcome": "submitted", "agent": c.agent,
 					"kind": "unknown", "repo": "unknown", "size": "unknown",
 					"venue": "unknown", "band": "unknown",
 				},

@@ -24,6 +24,8 @@ func TestInteractiveFixHandoff(t *testing.T) {
 		{"vendor-status", "Worked for 2m 18s", 37, false, false, true, true},
 		{"structured-turn", `{"type":"turn.completed"}`, 19, false, false, true, true},
 		{"launch-failed", "", 127, true, false, true, true},
+		{"interrupt", "welcome", 130, false, false, false, true},
+		{"terminate", "welcome", 143, false, false, false, true},
 		{"normal", "Worked for 2m 18s", 0, false, false, false, false},
 		{"opened-and-closed", "welcome", 0, false, false, false, true},
 		{"no-turn", "welcome", 37, false, false, true, true},
@@ -78,6 +80,12 @@ func TestInteractiveFixHandoff(t *testing.T) {
 				t.Errorf("exit=%d err=%v calls=%q status=%s", ExitCode(err), err, data, &status)
 			}
 			binding, report, readErr := ReadFixSession("")
+			if !tc.hint {
+				if len(data) != 0 || readErr == nil {
+					t.Fatalf("completed session ran %q or saved evidence (read error %v)", data, readErr)
+				}
+				return
+			}
 			if readErr != nil || binding != "codex" {
 				t.Fatalf("read terminal session: %q, %v", binding, readErr)
 			}

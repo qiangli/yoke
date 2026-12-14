@@ -165,6 +165,9 @@ func fixObservation(ctx context.Context, self string, args ...string) string {
 }
 
 func (s *fixSession) finish(ctx context.Context, exit int, cause error, status io.Writer) {
+	if exit == 0 && s.completed {
+		return
+	}
 	end := time.Now()
 	l := s.launch
 	binding := l.Binding()
@@ -209,7 +212,9 @@ func (s *fixSession) finish(ctx context.Context, exit int, cause error, status i
 	if err == nil {
 		err = writeFixRecord(dir, fixRecordName(s.id), data)
 	}
-	automatic := exit != 0 && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
+	// The PTY reports signals as 128 + signal. Leave interrupted sessions
+	// available for manual repair without starting another agent.
+	automatic := exit != 0 && exit != 130 && exit != 143 && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
 	args := []string{"fix", "--session", s.id}
 	var stdin io.Reader
 	if err != nil {
@@ -228,9 +233,7 @@ func (s *fixSession) finish(ctx context.Context, exit int, cause error, status i
 		}
 	}
 	if !automatic {
-		if exit != 0 || !s.completed {
-			fmt.Fprintln(status, "Session evidence: bashy", strings.Join(args, " "))
-		}
+		fmt.Fprintln(status, "Session evidence: bashy", strings.Join(args, " "))
 		return
 	}
 	fmt.Fprintln(status, "Requesting a repair with bashy", strings.Join(args, " "))

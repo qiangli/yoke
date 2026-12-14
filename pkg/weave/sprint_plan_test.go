@@ -68,7 +68,7 @@ func TestSprintPlanMeasuredReplay(t *testing.T) {
 		start := time.Now().Add(-time.Hour)
 		for i, id := range ids {
 			s.Thread = append(s.Thread, weaveComment{Kind: "system", Author: "worker", At: start, Body: "worker claimed story " + id[:8] + " — fixture"},
-				weaveComment{Kind: "decision", Author: "reviewer", At: start.Add(time.Duration(i+1) * time.Minute), Body: "reviewer accepted story " + id[:8] + ": checked"})
+				weaveComment{Kind: "decision", Author: "worker", At: start.Add(time.Duration(i+1) * time.Minute), Body: "worker submitted story " + id[:8] + " for merge/closure"})
 		}
 		return nil
 	}); err != nil {

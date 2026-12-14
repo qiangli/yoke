@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/telemetry"
 	"github.com/spf13/cobra"
@@ -168,8 +169,8 @@ func durationsCmd(opts *Options) *cobra.Command {
 	var limit int
 	cmd := &cobra.Command{
 		Use:   "durations",
-		Short: "Measure story claim through acceptance and local weave runs (milliseconds)",
-		Long:  "Measure elapsed time from initial claim to acceptance, attributed to the last claimant. Includes up to 128 recent sprint cards with completed stories and the newest 64 MiB of local weave.run spans. Use --by source to separate these populations. Missing dimensions are unknown.",
+		Short: "Measure story claim through submission and local weave runs",
+		Long:  "Measure elapsed time from initial claim to submission, attributed to the last claimant. Includes up to 128 recent sprint cards with completed stories and the newest 64 MiB of local weave.run spans. Use --by source to separate these populations. Missing dimensions are unknown.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if limit < 1 || limit > 1000 {
@@ -227,7 +228,8 @@ func durationsCmd(opts *Options) *cobra.Command {
 					fmt.Fprintf(w, "%s: no history; closest: %s\n", durationKeyText(row.Key), closest)
 					continue
 				}
-				fmt.Fprintf(w, "%s  runs=%d p50=%dms p90=%dms\n", durationKeyText(row.Key), row.Runs, row.P50MS, row.P90MS)
+				fmt.Fprintf(w, "%s  runs=%d p50=%s p90=%s\n", durationKeyText(row.Key), row.Runs,
+					time.Duration(row.P50MS)*time.Millisecond, time.Duration(row.P90MS)*time.Millisecond)
 			}
 			if total > len(rows) {
 				fmt.Fprintf(w, "showing %d of %d keys\n", len(rows), total)

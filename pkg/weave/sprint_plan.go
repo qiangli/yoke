@@ -41,7 +41,7 @@ func newSprintPlanCmd() *cobra.Command {
 	var agents int
 	var pools map[string]int
 	cmd := &cobra.Command{
-		Use: "plan N --schedule", Short: "Schedule sprint stories using measured claim-to-accept times",
+		Use: "plan N --schedule", Short: "Schedule sprint stories using measured claim-to-submit times",
 		Long: "Plan all stories using matching kind, repo and story points. The default uses history before this sprint. Missing samples leave the schedule untimed. Set dependencies and exclusive resources with todo edit --depends and --resources. Use --capacity for multi-slot pools.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -79,9 +79,9 @@ func newSprintPlanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			report.History = "claim to acceptance before sprint start"
+			report.History = "claim to submission before sprint start"
 			if replay {
-				report.History = "replay using all available claim-to-accept history (includes target sprint)"
+				report.History = "replay using all available claim-to-submit history (includes target sprint)"
 			}
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(report)
