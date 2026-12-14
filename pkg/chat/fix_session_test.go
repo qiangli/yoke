@@ -26,7 +26,7 @@ func TestInteractiveFixHandoff(t *testing.T) {
 		{"launch-failed", "", 127, true, false, true, true},
 		{"normal", "Worked for 2m 18s", 0, false, false, false, false},
 		{"opened-and-closed", "welcome", 0, false, false, false, true},
-		{"no-turn", "welcome", 37, false, false, false, true},
+		{"no-turn", "welcome", 37, false, false, true, true},
 		{"disabled", "Worked for 2m 18s", 37, false, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

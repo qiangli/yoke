@@ -209,7 +209,7 @@ func (s *fixSession) finish(ctx context.Context, exit int, cause error, status i
 	if err == nil {
 		err = writeFixRecord(dir, fixRecordName(s.id), data)
 	}
-	automatic := exit != 0 && (!s.started || s.completed) && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
+	automatic := exit != 0 && !strings.EqualFold(os.Getenv("BASHY_FIX"), "off")
 	args := []string{"fix", "--session", s.id}
 	var stdin io.Reader
 	if err != nil {
