@@ -26,6 +26,7 @@ func (s *server) stewardHandler() http.Handler {
 	mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
 	mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
 	mux.HandleFunc("GET /api/steward/trip", s.handleDashboardTrip)
+	mux.HandleFunc("GET /api/inbox", s.handleInboxRoster)
 	s.dashboardControls(mux, nil)
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")

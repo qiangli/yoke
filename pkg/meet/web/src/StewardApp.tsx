@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 
 import { Composer } from "@/components/composer"
 import { MessageList } from "@/components/message-list"
@@ -19,9 +19,51 @@ import { useMeetRoom } from "@/hooks/use-meet-room"
  */
 export function StewardApp() {
   const meet = useMeetRoom()
+  const [session, setSession] = useState("")
+  const [seat, setSeat] = useState<Record<string, string>>()
+  const [unread, setUnread] = useState<number>()
+  const [steering, setSteering] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const answering = [seat?.holder, seat?.agent !== seat?.holder && seat?.agent, seat?.tool, seat?.model].filter(Boolean).join(" · ")
+
+  async function steer(text: string) {
+    const drawer = document.querySelector<HTMLElement & { steer(text: string): Promise<unknown>, selected?: { id: string } }>("bashy-agents")
+    if (!drawer || drawer.selected?.id !== session) {
+      setFailure("Session changed. Reopen the console before steering.")
+      return
+    }
+    setSteering(true)
+    setFailure(null)
+    try {
+      await drawer.steer(text)
+    } catch (err) {
+      setFailure(String(err))
+    } finally {
+      setSteering(false)
+    }
+  }
 
   useEffect(() => {
     document.title = "Steward"
+    const select = (event: Event) => {
+      setFailure(null)
+      setSession((event as CustomEvent<{id: string}>).detail.id)
+    }
+    const refresh = async () => {
+      try {
+        const res = await fetch("api/inbox?summary=1")
+        setUnread(res.ok ? (await res.json()).viewer_unread : undefined)
+      } catch {
+        setUnread(undefined)
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 15000)
+    window.addEventListener("bashy-session", select)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener("bashy-session", select)
+    }
   }, [])
 
   return (
@@ -42,10 +84,10 @@ export function StewardApp() {
 
         <div className="min-h-0 flex-[2] overflow-y-auto border-b border-border">
           <StewardPanel autoStart />
-          <StewardDashboard />
+          <StewardDashboard onSeat={setSeat} />
         </div>
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <main className="flex min-h-[min(320px,60dvh)] min-w-0 flex-1 flex-col overflow-y-auto">
           <MessageList
             debugRaw={false}
             events={meet.events}
@@ -53,15 +95,24 @@ export function StewardApp() {
             live={meet.live}
             state={meet.state}
           />
+          <div className="flex shrink-0 flex-wrap justify-between gap-x-3 border-t border-border bg-muted/30 px-4 py-1.5 text-xs" data-testid="chat-target">
+            <strong>{session ? "Steering " + session : "Steward · " + (answering || "Awaiting seat")}</strong>
+            <span>Inbox · {unread ?? "—"} unread</span>
+            <code>{session ? "bashy chat steer " + session : "bashy meet dm steward"}</code>
+            {!session && meet.error && <span>Start Meet with <code>bashy meet serve</code></span>}
+          </div>
           <Composer
-            error={meet.error}
-            initialDraft={meet.draft}
+            key={session || "steward"}
+            voice
+            steerTo={session}
+            error={session ? failure : meet.error}
+            initialDraft={session ? "" : meet.draft}
             onDismissQueued={meet.dismissQueued}
             onRecipientChange={meet.setRecipient}
-            onSend={meet.send}
-            queued={meet.queued}
+            onSend={session ? steer : meet.send}
+            queued={session ? null : meet.queued}
             recipient={meet.recipient}
-            sending={meet.sending}
+            sending={session ? steering : meet.sending}
             state={meet.state}
             kind="dm"
           />

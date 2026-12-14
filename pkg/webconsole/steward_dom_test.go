@@ -7,12 +7,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/board"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/fleet/fleettest"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 )
@@ -20,8 +25,8 @@ import (
 type runningSteward struct{ dashboardSteward }
 
 func (*runningSteward) Status(context.Context) (meet.StewardStatus, error) {
-	return meet.StewardStatus{Running: true, Seat: "live", Agent: "demo",
-		Agents: []meet.StewardAgentOption{{Name: "demo", Tool: "claude", Band: 3, Current: true}}}, nil
+	return meet.StewardStatus{Running: true, Seat: "live", Agent: "planner",
+		Agents: []meet.StewardAgentOption{{Name: "planner", Tool: "claude", Model: "opus5", Band: 3, Current: true}}}, nil
 }
 
 // Open the tray's actual Steward app. Capture and control files take the
@@ -102,7 +107,12 @@ func TestDOMStewardDashboard(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", step, err, text)
 		}
 	}
-	click := func(sel string) chromedp.Action { return chromedp.Click(sel, chromedp.ByQuery) }
+	click := func(sel string) chromedp.Action {
+		return chromedp.Tasks{
+			chromedp.Evaluate(`document.querySelector('`+sel+`').scrollIntoView({block:"center"})`, nil),
+			chromedp.Click(sel, chromedp.ByQuery),
+		}
+	}
 	run("Steward dashboard", chromedp.Navigate(base+"/?app=steward"),
 		chromedp.Poll(`document.querySelectorAll("bashy-stats svg[data-gauge]").length===5 &&
             document.querySelector("bashy-stats [data-gauge=fuel]").textContent==="40%" &&
@@ -123,9 +133,10 @@ func TestDOMStewardDashboard(t *testing.T) {
 			chromedp.Poll(`document.querySelector("bashy-agents").term?.buffer.active.getLine(0)?.translateToString(true)==="`+tool+` ready"`, nil))
 	}
 	attach("instance:demo", "claude")
-	run("steer", chromedp.SendKeys("bashy-agents .ba-steer input", "next", chromedp.ByQuery),
-		click("bashy-agents [data-action=steer]"),
-		chromedp.Poll(`document.querySelector("bashy-agents .ba-steer input").value === ""`, nil))
+	run("steer", chromedp.Poll(`document.querySelector('[data-testid=chat-target]').innerText.includes('bashy chat steer instance:demo')`, nil),
+		chromedp.SendKeys("main textarea", "next", chromedp.ByQuery),
+		click(`main button[aria-label="Send message"]`),
+		chromedp.Poll(`document.querySelector("bashy-agents [role=status]").innerText.includes('steer sent') || document.querySelector("bashy-agents [role=status]").innerText.includes('queued')`, nil))
 	if got, err := os.ReadFile(filepath.Join(home, "claude.ctl")); err != nil || string(got) != agentpty.TextFrame("next") {
 		t.Fatalf("steer frame %q, err %v", got, err)
 	}
@@ -136,5 +147,158 @@ func TestDOMStewardDashboard(t *testing.T) {
 		chromedp.Poll(`document.querySelector("bashy-agents .ba-drawer").hidden`, nil))
 	if transitions.Load() != 2 {
 		t.Fatal("missing pause/resume")
+	}
+}
+
+// The stand-in supervisor reacts only to a request received through the
+// private DM transport. The browser observes the actual board stream.
+func TestDOMStewardChatHandoff(t *testing.T) {
+	sandbox := newStewardSandbox(t)
+	t.Setenv("USER", "owner")
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	t.Setenv("BASHY_CAPABILITY_DIR", t.TempDir())
+	host, dashboard := meet.StewardHost, meet.StewardDashboard
+	roles, steer := bus.HostRoles, bus.SteerFrame
+	t.Cleanup(func() {
+		meet.StewardHost, meet.StewardDashboard = host, dashboard
+		bus.HostRoles, bus.SteerFrame = roles, steer
+	})
+	meet.StewardHost = &runningSteward{}
+	bus.HostRoles = func() []bus.HostRole {
+		return []bus.HostRole{{Label: "steward", Topic: "steward.host", Holder: "planner"}}
+	}
+	request := make(chan string, 1)
+	bus.SteerFrame = func(sock, text string) error {
+		if sock == filepath.Join(sandbox.home, "planner.sock") {
+			select {
+			case request <- text:
+			default:
+			}
+		}
+		return nil
+	}
+	s := stewardDashboardServer(t.Context())
+	refresh := func() {
+		work := sandbox.work(t)
+		seat := board.PanelView{ID: "steward", Columns: []string{"holder", "agent", "tool", "model"}, Rows: [][]string{{"planner", "planner", "claude", "opus5"}}}
+		s.boards.mu.Lock()
+		s.boards.board = &board.Board{GeneratedAt: time.Now(), Panels: []board.PanelView{seat, work}}
+		s.boards.at = time.Now()
+		s.boards.mu.Unlock()
+	}
+	refresh()
+	meet.StewardDashboard = func(context.Context) http.Handler { return s.stewardHandler() }
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler {
+		return meet.Handler(t.Context())
+	})
+	defer func() { assertNoJSErrors(t, "Steward chat", errs()) }()
+	fail := func(err error) {
+		t.Helper()
+		var body string
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.body.innerText.slice(-1800)`, &body))
+		t.Fatalf("chat: %v\n%s", err, body)
+	}
+	const prompt = "Run backlog sprint #1 and hand it to builder with yourself as reviewer."
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/?app=steward"),
+		chromedp.Poll(`document.querySelector('[data-testid=chat-target]')?.innerText.includes("planner · claude · opus5") &&
+			document.querySelector('main textarea:not(:disabled)') != null`, nil),
+		chromedp.SendKeys("main textarea", prompt, chromedp.ByQuery),
+		chromedp.Click(`main button[aria-label="Send message"]`, chromedp.ByQuery)); err != nil {
+		fail(err)
+	}
+	select {
+	case text := <-request:
+		if !strings.HasSuffix(text, prompt) {
+			t.Fatalf("unexpected supervisor request %q", text)
+		}
+		t.Log("private Steward request delivered to planner")
+	case <-time.After(8 * time.Second):
+		fail(context.DeadlineExceeded)
+	}
+	sandbox.handoff(t)
+	refresh()
+	if err := chromedp.Run(ctx, chromedp.Poll(`(() => {
+		const text = document.querySelector('bashy-sprint [data-sprint="1"] summary')?.innerText || "";
+		return ["handed off","manager builder","reviewer planner"].every(part => text.includes(part));
+	})()`, nil)); err != nil {
+		fail(err)
+	}
+	t.Log("live Steward route shows handed off, manager builder, reviewer planner")
+}
+
+// Keep serving the already-loaded shell while the Meet API is unavailable.
+func TestDOMStewardMeetDown(t *testing.T) {
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler {
+		h := meet.Handler(t.Context())
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/observe") {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Meet unavailable"})
+				return
+			}
+			h.ServeHTTP(w, r)
+		})
+	})
+	defer func() { assertNoJSErrors(t, "offline", errs()) }()
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/?app=steward"),
+		chromedp.Poll(`document.querySelector('main textarea') != null && document.querySelector('[data-testid=chat-target]')?.innerText.includes('bashy meet serve')`, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// No recording device or model required. The recorder produces a known clip
+// for a registered local command and the person never presses Send.
+func TestDOMStewardVoiceDraft(t *testing.T) {
+	fleettest.Ring(t)
+	t.Setenv("VOICE_TEST_PROVIDER", "1")
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.New().SaveCommand(fleet.Command{Name: "voice-oss", Provides: []string{"transcribe"}, Route: "oss", Effects: []string{"read", "write"}, Exec: []string{exe, "-test.run=^TestVoiceProviderHelper$"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := meet.StewardHost
+	meet.StewardHost = &runningSteward{}
+	t.Cleanup(func() { meet.StewardHost = old })
+	var sends atomic.Int32
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler {
+		h := meet.Handler(t.Context())
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/dms/steward/messages":
+				sends.Add(1)
+				http.Error(w, "unexpected send", 400)
+			case "/api/sprint/stream":
+				writeStreamSnapshot(w, map[string]any{})
+				<-r.Context().Done()
+			case "/api/steward/trip":
+				writeJSON(w, 200, map[string]any{})
+			default:
+				h.ServeHTTP(w, r)
+			}
+		})
+	})
+	defer func() { assertNoJSErrors(t, "speech draft", errs()) }()
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/?app=steward"),
+		chromedp.Evaluate(`(() => {
+			navigator.mediaDevices.getUserMedia = async () => ({getTracks:()=>[]});
+			window.MediaRecorder = class {
+				constructor(stream){this.stream=stream;this.mimeType="audio/webm"}
+				start(){this.state="recording"}
+				stop(){this.state="inactive";this.ondataavailable({data:new Blob(["clip"])});this.onstop()}
+			};
+		})()`, nil),
+		chromedp.Poll(`!!document.querySelector('[data-testid=voice-button]:enabled')`, nil),
+		chromedp.Click("[data-testid=voice-button]", chromedp.ByQuery),
+		chromedp.Click(`[aria-label="Stop recording"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector("main textarea").value==="review me"`, nil)); err != nil {
+		var body string
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.body.innerText.slice(-800)`, &body))
+		t.Fatalf("voice: %v %s", err, body)
+	}
+	if sends.Load() != 0 {
+		t.Fatal("dictation sent a message without review")
 	}
 }

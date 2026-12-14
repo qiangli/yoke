@@ -213,7 +213,7 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 				dashboard.ServeHTTP(w, r)
 			}
 		}
-		for _, pattern := range []string{"/api/sprint", "/api/sprint/", "/api/sessions/", "/api/shape/auto", "/api/steward/trip",
+		for _, pattern := range []string{"/api/sprint", "/api/sprint/", "/api/sessions/", "/api/shape/auto", "/api/steward/trip", "/api/inbox", "/api/voice/transcribe",
 			"/dashboard.js", "/agents.js", "/sprint.js", "/stats.js", "/trip.js", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js", "/vendor/xterm.css"} {
 			route(pattern, local)
 		}

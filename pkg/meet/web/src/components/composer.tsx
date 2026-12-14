@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react"
 
+import { Voice } from "@/components/voice"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -32,6 +33,8 @@ import { isGenericTitle, seatOf } from "@/lib/seats"
 import { cn } from "@/lib/utils"
 
 interface ComposerProps {
+  voice?: boolean
+  steerTo?: string
   initialDraft?: string
   state: State | null
   sending: boolean
@@ -46,6 +49,8 @@ interface ComposerProps {
 }
 
 export function Composer({
+  voice = false,
+  steerTo,
   initialDraft = "",
   state,
   sending,
@@ -69,7 +74,7 @@ export function Composer({
   const [suggestion, setSuggestion] = useState(initialDraft)
   // The ghost is showing only while there is nothing typed. Once the box has
   // content the suggestion is spent — the operator has answered it.
-  const ghost = !text && suggestion ? suggestion : ""
+  const ghost = !steerTo && !text && suggestion ? suggestion : ""
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // accept turns the ghost into ordinary editable text with the cursor at the
@@ -121,7 +126,7 @@ export function Composer({
     ? text.slice(1).split(/\s/, 1)[0].toLocaleLowerCase()
     : null
   const showMentions =
-    mentionQuery !== null && !text.slice(1).includes(" ") && agents.length > 0
+    !steerTo && mentionQuery !== null && !text.slice(1).includes(" ") && agents.length > 0
   const matchingAgents = agents.filter((agent) =>
     memberName(agent).toLocaleLowerCase().startsWith(mentionQuery ?? ""),
   )
@@ -147,6 +152,8 @@ export function Composer({
   // has one recipient and no way to change it, so this is a LABEL where a room
   // has a control — the recipient is stated rather than chosen.
   const dmAgent = state?.name || state?.owner || ""
+  const target = steerTo ? `session ${steerTo}` : dmAgent ? `@${dmAgent}` : ""
+  const disabled = !steerTo && (!state || state.status === "closed")
   // Two labels, deliberately. The BUTTON shows the name only — "codex-gpt5.6-sol
   // · project manager" is wider than the control and truncates to "codex-gpt5.6-
   // sol ·…", which spends the space on an ellipsis. The accessible name carries
@@ -243,9 +250,9 @@ export function Composer({
             </div>
           )}
           <Textarea
-            aria-label={kind === "dm" ? `Message ${dmAgent || "agent"}` : "Message the room"}
+            aria-label={steerTo ? `Steer ${target}` : kind === "dm" ? `Message ${dmAgent || "agent"}` : "Message the room"}
             className="max-h-40 min-h-[56px] resize-none border-0 bg-transparent px-4 pb-2 pt-3.5 text-[14px] leading-6 shadow-none focus-visible:ring-0"
-            disabled={!state || state.status === "closed"}
+            disabled={disabled}
             aria-describedby={ghost ? "composer-suggestion-hint" : undefined}
             onChange={(event) => {
               // TYPING OVERWRITES. The ghost is not a prefix and never merges
@@ -284,7 +291,7 @@ export function Composer({
               }
             }}
             placeholder={
-              state?.status === "closed"
+              steerTo ? `Steer ${target}…` : state?.status === "closed"
                 ? "This room is closed"
                 : ghost
                   ? ghost
@@ -303,6 +310,16 @@ export function Composer({
               Suggested — press Tab or Space to use it, or just start typing.
             </div>
           )}
+          {voice && (
+            <Voice
+              disabled={disabled || sending}
+              onDraft={(draft) => {
+                setSuggestion("")
+                setText(current => current && !/\s$/.test(current) ? current + " " + draft : current + draft)
+                requestAnimationFrame(() => textareaRef.current?.focus())
+              }}
+            />
+          )}
           <div className="flex items-center gap-1.5 px-2.5 pb-2.5">
             {/* WHO THIS GOES TO, in the slot a room keeps its recipient control
                 in — a 1:1 states it, a room chooses it. The name is spelled
@@ -312,12 +329,12 @@ export function Composer({
                 deliberately NOT a control: a direct message has exactly one
                 recipient, and offering a menu of one is offering a decision
                 that does not exist. */}
-            {kind === "dm" && dmAgent && (
+            {kind === "dm" && target && (
               <span
                 className="flex h-8 max-w-[13rem] items-center gap-1.5 rounded-lg border border-input bg-background px-2.5 text-[11px] font-medium text-foreground"
-                title={`This conversation goes to ${dmAgent}`}
+                title={`This conversation goes to ${target}`}
               >
-                <span className="truncate">@{dmAgent}</span>
+                <span className="truncate">{target}</span>
               </span>
             )}
             {/* WHO THIS GOES TO. The room's owner is preselected — in a
@@ -442,12 +459,12 @@ export function Composer({
         <div className="mt-1.5 flex items-center justify-between px-1">
           <span className="text-[9px] text-muted-foreground/65">
             {kind === "dm"
-              ? `Goes to ${dmAgent ? `@${dmAgent}` : "this agent"}. Enter to send.`
+              ? `Goes to ${target || "this agent"}. Enter to send.`
               : broadcast || !recipient
                 ? "Goes to everyone in the room. Start with @name to send one message elsewhere."
                 : `Goes to @${recipient}. Start with @name to send one message elsewhere.`}
           </span>
-          {state?.status === "open" && (
+          {!steerTo && state?.status === "open" && (
             <Badge
               className="h-4 border-0 bg-transparent px-1 text-[9px] font-normal text-emerald-700"
               variant="outline"

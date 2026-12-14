@@ -60,6 +60,8 @@ func (s *server) dashboardControls(mux *http.ServeMux, host http.Handler) {
 		})
 	}
 	mux.HandleFunc("POST /api/shape/auto", s.handleShapeAuto)
+	mux.HandleFunc("GET /api/voice/transcribe", s.handleVoiceTranscribe)
+	mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 }
 
 func (s *server) handleShapeAuto(w http.ResponseWriter, r *http.Request) {

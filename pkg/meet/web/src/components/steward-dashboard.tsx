@@ -27,7 +27,7 @@ async function widgets() {
   return window.bashyBoard
 }
 
-export function StewardDashboard() {
+export function StewardDashboard({ onSeat }: { onSeat: (seat?: Row) => void }) {
   const [gear, setGear] = useState<Row>()
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -42,7 +42,9 @@ export function StewardDashboard() {
       if (!active) return
       setReady(true)
       unsubscribe = feed.subscribe(board => {
-        setGear(feed.rows(board, "steward")[0])
+        const seat = feed.rows(board, "steward")[0]
+        setGear(seat)
+        onSeat(seat)
         setError("")
       })
     }).catch(unavailable)
@@ -51,7 +53,7 @@ export function StewardDashboard() {
       unsubscribe?.()
       document.removeEventListener("bashy-board-unavailable", unavailable)
     }
-  }, [])
+  }, [onSeat])
   const auto = gear?.shape_auto === "true"
   const change = async () => {
     setBusy(true)
@@ -85,7 +87,7 @@ export function StewardDashboard() {
         {createElement("bashy-trip")}
         {createElement("bashy-sprint")}
         <h2 className="font-semibold">Sessions</h2>
-        {createElement("bashy-agents")}
+        {createElement("bashy-agents", {dock: ""})}
       </> : !error && <p role="status">Reading the board…</p>}
       <code className="text-xs text-muted-foreground">bashy steward dashboard --json --expand work,sessions,quota</code>
     </section>
