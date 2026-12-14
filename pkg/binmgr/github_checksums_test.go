@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -21,7 +23,7 @@ func TestResolveGitHubUsesDeclaredChecksumTemplate(t *testing.T) {
 		case "/repos/vendor/fixture/releases/latest":
 			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "rust-v2.0.0", Assets: []ghAsset{{Name: assetName, URL: server.URL + "/asset"}}})
 		case "/rust-v2.0.0/SHA256SUMS":
-			_, _ = w.Write([]byte(digest + "  " + assetName + "\n"))
+			_, _ = w.Write([]byte(strings.Repeat("a", 64) + "  " + assetName + ".sig\n" + digest + "  " + assetName + "\n"))
 		case "/asset":
 			_, _ = w.Write([]byte("not the checksummed artifact"))
 		default:
@@ -43,7 +45,20 @@ func TestResolveGitHubUsesDeclaredChecksumTemplate(t *testing.T) {
 	if tool.Version != "2.0.0" || asset.SHA256 != digest || asset.URL != server.URL+"/asset" {
 		t.Fatalf("resolved = %+v", tool)
 	}
-	if _, err := Ensure(context.Background(), tool); err == nil || !strings.Contains(err.Error(), "sha256") {
+	dir, exe, err := installLayout(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(exe), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("older cache entry"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := markTreeComplete(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallUpgrade(context.Background(), tool); err == nil || !strings.Contains(err.Error(), "sha256") {
 		t.Fatalf("Ensure mismatch error = %v", err)
 	}
 }

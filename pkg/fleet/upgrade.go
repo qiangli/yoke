@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func upgradeDependencies(c *Catalog) (upgradeResolver, upgradeEnsurer, upgradeAp
 	}
 	ensure := c.cfg.upgradeEnsure
 	if ensure == nil {
-		ensure = binmgr.Ensure
+		ensure = binmgr.InstallUpgrade
 	}
 	approve := c.cfg.upgradeApproval
 	if approve == nil {
@@ -113,11 +114,11 @@ func overlayPath(c *Catalog, name string) (string, error) {
 	return entryPath(c.NounDir(dirTools), fileName)
 }
 
-func restoreOverlay(file string, old []byte, existed bool) {
+func restoreOverlay(file string, old []byte, existed bool) error {
 	if existed {
-		_ = os.WriteFile(file, old, 0o600)
+		return writeEntry(filepath.Dir(file), strings.TrimSuffix(filepath.Base(file), ".yaml"), old)
 	} else {
-		_ = os.Remove(file)
+		return os.Remove(file)
 	}
 }
 
@@ -166,6 +167,12 @@ func UpgradeManagedTool(ctx context.Context, name, requested string, check bool,
 	if check || result.CurrentVersion {
 		return result, nil
 	}
+	if _, override := ManagedOverride(t, os.Getenv); override {
+		return result, fmt.Errorf("fleet: remove the binary override for %s before upgrading the managed pin", t.Name)
+	}
+	if t.CLI.Managed.Sigstore != nil {
+		return result, fmt.Errorf("fleet: %s requires a signed release, cannot upgrade with checksums alone", t.Name)
+	}
 	undo := "bashy tool rm " + t.Name
 	if err := approve(ctx, t.Name, result.Current, result.Newest, result.Digest, undo); err != nil {
 		return result, err
@@ -191,12 +198,17 @@ func UpgradeManagedTool(ctx context.Context, name, requested string, check bool,
 	m.Assets[binmgr.Platform()] = platformAsset
 	after := t
 	after.CLI.Managed = &m
+	if _, err := ensure(ctx, candidate); err != nil {
+		return result, fmt.Errorf("fleet: tool %q release %s failed digest-verified fetch: %w", t.Name, candidate.Version, err)
+	}
 	if err := c.SaveChanged(dirTools, t.Name, t, after, nil); err != nil {
 		return result, err
 	}
-	rollback := func(cause error) (UpgradeResult, error) { restoreOverlay(file, old, existed); return result, cause }
-	if _, err := ensure(ctx, candidate); err != nil {
-		return rollback(fmt.Errorf("fleet: tool %q release %s failed digest-verified fetch: %w", t.Name, candidate.Version, err))
+	rollback := func(cause error) (UpgradeResult, error) {
+		if err := restoreOverlay(file, old, existed); err != nil {
+			return result, fmt.Errorf("%w; restoring %s failed: %v", cause, file, err)
+		}
+		return result, cause
 	}
 	verified := New(opts...)
 	if err := liveUpgradeBinding(ctx, verified, t.Name); err != nil {

@@ -283,7 +283,25 @@ func EnsureFor(ctx context.Context, t Tool, goos, goarch string) (string, error)
 }
 
 func ensure(ctx context.Context, t Tool) (string, error) {
-	if t.platform() == Platform() && !t.RequireCommittedPin && t.Sigstore == nil && t.SignedSums == nil && t.cachedName == t.Name && t.Name != "" && t.cachedPath != "" && isExecutable(t.cachedPath) {
+	return install(ctx, t, false)
+}
+
+// InstallUpgrade verifies fresh release bytes even when a previous attempt
+// left a complete cache entry at this version.
+func InstallUpgrade(ctx context.Context, t Tool) (string, error) {
+	t.targetPlatform = ""
+	a := t.Assets[Platform()]
+	if a.SHA256 == "" {
+		return "", fmt.Errorf("binmgr: upgrade requires sha256")
+	}
+	if pin, ok := pinnedSHA256(t.Name, t.Version, Platform()); ok && !strings.EqualFold(pin, a.SHA256) {
+		return "", fmt.Errorf("binmgr: vendor checksum conflicts with committed pin")
+	}
+	return install(ctx, t, true)
+}
+
+func install(ctx context.Context, t Tool, fresh bool) (string, error) {
+	if !fresh && t.platform() == Platform() && !t.RequireCommittedPin && t.Sigstore == nil && t.SignedSums == nil && t.cachedName == t.Name && t.Name != "" && t.cachedPath != "" && isExecutable(t.cachedPath) {
 		return t.cachedPath, nil
 	}
 	dir, dest, err := installLayout(t)
@@ -291,14 +309,14 @@ func ensure(ctx context.Context, t Tool) (string, error) {
 		return "", err
 	}
 	asset := t.Assets[t.platform()]
-	if asset.Tree && !(isExecutable(dest) && treeComplete(dir)) {
+	if asset.Tree && (fresh || !(isExecutable(dest) && treeComplete(dir))) {
 		lock, err := lockTree(ctx, dir)
 		if err != nil {
 			return "", err
 		}
 		defer lock.Release()
 	}
-	if isExecutable(dest) && (!asset.Tree || treeComplete(dir)) {
+	if !fresh && isExecutable(dest) && (!asset.Tree || treeComplete(dir)) {
 		if t.Sigstore != nil && !signedCacheValid(ctx, t, asset, dest) {
 			return "", fmt.Errorf("%w: %s %s has an unverified or stale cache entry", ErrSigstore, t.Name, t.Version)
 		}

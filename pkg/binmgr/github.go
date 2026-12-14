@@ -104,6 +104,9 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 		return Tool{}, fmt.Errorf("binmgr: %s: Tree spec needs an Entrypoint", spec.Repo)
 	}
 	version := strings.TrimPrefix(rel.TagName, spec.VersionPrefix)
+	if spec.ChecksumsURL != "" && (!strings.HasPrefix(rel.TagName, spec.VersionPrefix) || !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]*$`).MatchString(version) || (lookupVersion != "" && lookupVersion != "latest" && rel.TagName != lookupVersion)) {
+		return Tool{}, fmt.Errorf("binmgr: unexpected release tag %q for %s", rel.TagName, spec.Repo)
+	}
 	exactAsset := strings.ReplaceAll(spec.AssetName, "{version}", version)
 	var asset ghAsset
 	for _, a := range rel.Assets {
@@ -125,7 +128,17 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 		if fetchErr != nil {
 			return Tool{}, fmt.Errorf("binmgr: fetch checksums %s: %w", checksumURL, fetchErr)
 		}
-		sha = digestForFile(string(body), asset.Name, hex64)
+		// A similarly named sidecar or duplicate is not evidence for this asset.
+		for line := range strings.SplitSeq(string(body), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 2 || strings.TrimPrefix(strings.TrimPrefix(fields[1], "*"), "./") != asset.Name {
+				continue
+			}
+			if sha != "" || len(fields[0]) != 64 || !hex64.MatchString(fields[0]) {
+				return Tool{}, fmt.Errorf("binmgr: ambiguous or malformed checksum for %s", asset.Name)
+			}
+			sha = strings.ToLower(fields[0])
+		}
 		if sha == "" {
 			return Tool{}, fmt.Errorf("binmgr: checksum list %s has no sha256 for %s", checksumURL, asset.Name)
 		}
