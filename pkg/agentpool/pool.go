@@ -288,23 +288,23 @@ func (p *Pool) candidates(s *Status) []dispatch.Agent {
 }
 
 func (p *Pool) start(ctx context.Context, s *Status, a dispatch.Agent) error {
-	return p.startIn(ctx, s, a, "")
+	return p.startIn(ctx, s, a, Request{})
 }
 
 type WorkspaceBackend interface {
-	StartIn(context.Context, dispatch.Agent, string) (Session, error)
+	StartIn(context.Context, dispatch.Agent, Request) (Session, error)
 }
 
-func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, dir string) error {
+func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, r Request) error {
 	if !slices.ContainsFunc(p.candidates(s), func(b dispatch.Agent) bool { return sameBinding(a, b) }) {
 		return fmt.Errorf("pool capacity unavailable for %s", a.Name)
 	}
 	var x Session
 	var err error
-	if dir == "" {
+	if r.Workspace == "" {
 		x, err = p.Backend.Start(ctx, a)
 	} else if b, ok := p.Backend.(WorkspaceBackend); ok {
-		x, err = b.StartIn(ctx, a, dir)
+		x, err = b.StartIn(ctx, a, r)
 	} else {
 		return errors.New("pool backend cannot isolate workspaces")
 	}
@@ -406,6 +406,9 @@ func (p *Pool) Release(ctx context.Context, lease string) error {
 				return err
 			}
 			s.Sessions = slices.Delete(s.Sessions, i, i+1)
+			if x.Request != nil && x.Request.Workspace != "" {
+				return nil
+			}
 			return p.reconcile(ctx, s)
 		}
 		return nil

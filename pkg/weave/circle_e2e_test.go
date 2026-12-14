@@ -30,13 +30,19 @@ import (
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
-type fakeCircleWorker struct{ dir string }
+type fakeCircleWorker struct {
+	dir     string
+	deliver func(string, string) error
+}
 
 func (*fakeCircleWorker) Start(context.Context, dispatch.Agent) (agentpool.Session, error) {
 	panic("unexpected warm start")
 }
-func (b *fakeCircleWorker) StartIn(_ context.Context, a dispatch.Agent, dir string) (agentpool.Session, error) {
-	b.dir = dir
+func (b *fakeCircleWorker) StartIn(_ context.Context, a dispatch.Agent, r agentpool.Request) (agentpool.Session, error) {
+	b.dir = r.Workspace
+	if err := b.deliver("fake-worker", r.Brief); err != nil {
+		return agentpool.Session{}, err
+	}
 	return agentpool.Session{ID: "fake-worker", Agent: a}, nil
 }
 func (*fakeCircleWorker) Probe(context.Context, agentpool.Session) error { return nil }
@@ -74,7 +80,8 @@ func TestCircleFixtureOutpost(t *testing.T) {
 	b := &fakeCircleWorker{}
 	free := 0.8
 	pool := &agentpool.Pool{Dir: dir, Backend: b, Host: agentpool.Host{Measured: true, MemoryBytes: 8 << 30, DiskBytes: 8 << 30, CPU: 4}, Agents: []dispatch.Agent{{Name: "worker", Tool: "fixture", Model: "model", Band: 4, Quota: dispatch.Reading{Headroom: &free, Account: "private-account"}}}}
-	h := circleHost{dir: dir, open: func(context.Context) (*agentpool.Pool, error) { return pool, nil }, approve: circleApproval, deliver: func(id, brief string) error {
+	h := circleHost{dir: dir, open: func(context.Context) (*agentpool.Pool, error) { return pool, nil }, approve: circleApproval}
+	b.deliver = func(id, brief string) error {
 		if id != "fake-worker" || !strings.Contains(brief, "push only") || b.dir == "" {
 			return fmt.Errorf("invalid delivery")
 		}
@@ -84,7 +91,7 @@ func TestCircleFixtureOutpost(t *testing.T) {
 		gitRun(t, b.dir, "commit", "-qm", "worker change")
 		gitRun(t, b.dir, "push", "origin", "HEAD")
 		return nil
-	}}
+	}
 	go func() {
 		for {
 			reqs, _ := ask.PendingApprovals()
@@ -240,6 +247,9 @@ func TestGatewayAgentRendezvousCircle(t *testing.T) {
 	}
 	host.Share = true
 	circleWrite(t, filepath.Join(remote, "circles.json"), []circleLink{host})
+	if _, e = r.call(ctx, circleMessage{Op: "lease", Story: "x", Sprint: 1, Offer: offers[0], Brief: "read a host secret"}); e == nil || !strings.Contains(e.Error(), "privileged circle brief refused") {
+		t.Fatal(e)
+	}
 	if _, e = r.call(ctx, circleMessage{Op: "lease", Story: "x", Sprint: 1, Offer: offers[0], Brief: "DENY"}); e == nil || !strings.Contains(e.Error(), "denied") {
 		t.Fatal(e)
 	}

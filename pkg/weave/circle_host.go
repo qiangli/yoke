@@ -15,7 +15,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/ask"
-	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/social"
@@ -26,7 +25,6 @@ type circleHost struct {
 	dir     string
 	open    poolOpener
 	approve func(context.Context, circleLink, circleMessage) error
-	deliver func(string, string) error
 }
 
 func circleApproval(ctx context.Context, l circleLink, q circleMessage) error {
@@ -75,6 +73,20 @@ func (h circleHost) capacity(ctx context.Context, l circleLink) (*agentpool.Pool
 		return nil, nil, err
 	}
 	offers, err := pool.Offers(true, enabled, profile.Cards[l.Circle])
+	if policy, ok := pool.Backend.(interface{ CheckCircleBinding(tool, repo string) error }); ok && err == nil {
+		allowed := offers[:0]
+		for _, offer := range offers {
+			if e := policy.CheckCircleBinding(offer.Tool, l.Repo); e != nil {
+				err = e
+				continue
+			}
+			allowed = append(allowed, offer)
+		}
+		if len(allowed) > 0 {
+			err = nil
+		}
+		offers = allowed
+	}
 	return pool, offers, err
 }
 func (h circleHost) apply(ctx context.Context, l circleLink, q circleMessage) (circleMessage, error) {
@@ -118,6 +130,9 @@ func (h circleHost) apply(ctx context.Context, l circleLink, q circleMessage) (c
 	if q.Op != "lease" || q.Sprint <= 0 || q.Story == "" || q.Brief == "" || l.Repo == "" {
 		return out, errors.New("invalid lease request or missing host repository")
 	}
+	if err := checkCircleBrief(ctx, l, q); err != nil {
+		return out, err
+	}
 	if err := h.approve(ctx, l, q); err != nil {
 		return out, err
 	}
@@ -152,17 +167,15 @@ func (h circleHost) apply(ctx context.Context, l circleLink, q circleMessage) (c
 	if err != nil {
 		return out, err
 	}
-	s, err := pool.Lease(ctx, agentpool.Request{Band: q.Offer.Band, Binding: q.Offer.Binding, Workspace: dir, Repo: l.Repo, Role: "worker", Sprint: q.Sprint})
+	brief := fmt.Sprintf("Sprint %d story %s. Work in this clone. Push branch %s to origin for independent review. Owner terms %+v.\n%s", q.Sprint, q.Story, branch, q.Offer.Terms, q.Brief)
+	s, err := pool.Lease(ctx, agentpool.Request{Branch: branch, Brief: brief, Band: q.Offer.Band, Binding: q.Offer.Binding, Workspace: dir, Repo: l.Repo, Role: "worker", Sprint: q.Sprint})
 	if err != nil {
 		return out, err
 	}
 	started = true
 	out = circleMessage{Lease: s.Lease, Seat: s.ID, Branch: branch, Offer: q.Offer, Sprint: q.Sprint, Story: q.Story}
 	t := circleTicket{Host: l.Self, Member: l.Peer, Circle: l.Circle, Job: out}
-	if err = saveCircle(h.dir, "lease", s.Lease, t); err == nil {
-		err = h.deliver(s.ID, fmt.Sprintf("Sprint %d story %s. Work in this clone. Push branch %s to origin for independent review. Owner terms %+v.\n%s", q.Sprint, q.Story, branch, q.Offer.Terms, q.Brief))
-	}
-	if err != nil {
+	if err = saveCircle(h.dir, "lease", s.Lease, t); err != nil {
 		return circleMessage{}, errors.Join(err, pool.Release(context.WithoutCancel(ctx), s.Lease))
 	}
 	return out, nil
@@ -268,7 +281,7 @@ func newCircleServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			h := circleHost{dir: p.Dir, open: func(context.Context) (*agentpool.Pool, error) { return openSprintPool(cmd) }, approve: circleApproval, deliver: func(id, brief string) error { _, err := chat.Steer(id, "circle-worker", brief); return err }}
+			h := circleHost{dir: p.Dir, open: func(context.Context) (*agentpool.Pool, error) { return openSprintPool(cmd) }, approve: circleApproval}
 			return h.serve(cmd.Context(), r)
 		}
 		return errors.New("member has no local pool pairing")

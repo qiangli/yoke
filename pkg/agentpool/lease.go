@@ -11,6 +11,8 @@ import (
 )
 
 type Request struct {
+	Branch    string `json:"-"`
+	Brief     string `json:"-"` // one-shot input, never written to inventory
 	Binding   string `json:"binding,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	Band      int    `json:"band"`
@@ -103,7 +105,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 			}
 		}
 		if index < 0 {
-			if err := p.startIn(ctx, s, a, r.Workspace); err != nil {
+			if err := p.startIn(ctx, s, a, r); err != nil {
 				return fmt.Errorf("start %s: %w; check bashy fleet pool status", a.Name, err)
 			}
 			index = len(s.Sessions) - 1

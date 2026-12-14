@@ -85,9 +85,6 @@ type poolBackend struct {
 }
 
 func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Session, error) {
-	return b.StartIn(ctx, a, "")
-}
-func (b poolBackend) StartIn(ctx context.Context, a dispatch.Agent, dir string) (agentpool.Session, error) {
 	var s agentpool.Session
 	cat := fleet.New()
 	id := "pool-" + strings.ToLower(rand.Text()[:16])
@@ -115,7 +112,6 @@ func (b poolBackend) StartIn(ctx context.Context, a dispatch.Agent, dir string) 
 		cmd = exec.Command(exe, "chat", "-i", "--agent", id)
 	}
 	// Never pass the requesting manager's lease and instance to a new seat.
-	cmd.Dir = dir
 	env := cmd.Environ()
 	cmd.Env = []string{}
 	for _, kv := range env {
@@ -192,7 +188,12 @@ func (poolBackend) Stop(ctx context.Context, s agentpool.Session) error {
 				return err
 			}
 			defer proc.Release()
-			if err := proc.Signal(os.Interrupt); err != nil {
+			if strings.HasPrefix(s.ID, "pool-circle-") {
+				err = stopCircleGroup(s.PID)
+			} else {
+				err = proc.Signal(os.Interrupt)
+			}
+			if err != nil {
 				return err
 			}
 			deadline := time.Now().Add(8 * time.Second)
