@@ -92,3 +92,21 @@ func TestInstructedDelegationCappedNoRisk(t *testing.T) {
 		t.Fatalf("a no-TTL instructed delegation must still expire: %+v %v", none, err)
 	}
 }
+
+// A plain deny on instruction clears a risk-tagged need (it grants nothing);
+// denying with an option chosen still stays the person's.
+func TestInstructionDeniesRiskTaggedNeed(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "decision", "--title", "Publish to the store?", "--option", "go", "--option", "hold", "--risk", "access")
+	asAgent(t, "assistant-1")
+	if _, _, err := runApprove(t, "deny", id, "--option", "go", "--on-instruction", ownerWords); err == nil {
+		t.Fatal("a deny that picks an option on a risk-tagged need was accepted")
+	}
+	if _, _, err := runApprove(t, "deny", id, "--on-instruction", ownerWords, "--reason", "outdated"); err != nil {
+		t.Fatalf("plain deny on instruction: %v", err)
+	}
+	d, ok := LoadDecision(id)
+	if !ok || d.Allowed() || d.Instruction != ownerWords || d.By != "assistant-1" {
+		t.Fatalf("decision = %+v, %v; want an instructed deny by the assistant", d, ok)
+	}
+}

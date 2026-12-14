@@ -450,8 +450,11 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		return nil
 	}
 	if instr := strings.TrimSpace(opt.Instruction); instr != "" {
-		if risk := nonDelegableRisk(n.Risk); len(risk) > 0 {
-			return fmt.Errorf("%w (%s is not %s's delegate for this request; it carries risk %s, which only %s can answer, even on instruction)",
+		// A risk-tagged need stays the person's to ALLOW. A plain deny on their
+		// instruction grants nothing (no option, nothing goes ahead), so the
+		// assistant may record it: that is how a person clears a stale ask.
+		if risk := nonDelegableRisk(n.Risk); len(risk) > 0 && (d.Verdict != VerdictDeny || d.OptionID != "") {
+			return fmt.Errorf("%w (%s is not %s's delegate for this request; it carries risk %s, which only %s can allow, even on instruction; a plain deny on instruction is accepted: approve deny ID --on-instruction \"...\")",
 				ErrNotYours, agent, n.Human, strings.Join(risk, ","), n.Human)
 		}
 		d.By, d.OnBehalfOf, d.Via, d.Instruction = agent, n.Human, ViaInstruction, instr
