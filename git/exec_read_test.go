@@ -335,7 +335,7 @@ func TestNativeStatus_Clean(t *testing.T) {
 	}
 	// The long form (and -b, --ignored, pathspecs) is host git's to
 	// render; the native engine declines rather than approximate it.
-	for _, args := range [][]string{nil, {"-sb"}, {"--short", "--ignored"}, {"--short", "--", "."}} {
+	for _, args := range [][]string{nil, {"-b"}, {"--short", "--ignored"}, {"--short", "--", "."}} {
 		if _, err := nativeStatus(context.Background(), dir, args); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("status %v: want ErrUnsupported, got %v", args, err)
 		}

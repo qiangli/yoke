@@ -423,10 +423,14 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 // byte-identical to host git. The long form, --branch, --ignored,
 // pathspecs and any shape porcelainState cannot render exactly decline.
 func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	short, porcelain := false, false
+	short, porcelain, branch := false, false, false
 	untracked := "normal"
 	for _, a := range args {
 		switch a {
+		case "-sb", "-bs":
+			short, branch = true, true
+		case "-b", "--branch":
+			branch = true
 		case "--short", "-s":
 			short = true
 		case "--porcelain", "--porcelain=v1":
@@ -457,6 +461,39 @@ func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, er
 		return nil, ErrUnsupported
 	}
 	var b strings.Builder
+	if branch {
+		head, err := repo.Reference(plumbing.HEAD, false)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		label := "HEAD (no branch)"
+		if head.Type() == plumbing.SymbolicReference {
+			label = head.Target().Short()
+			tip, err := repo.Head()
+			switch {
+			case errors.Is(err, plumbing.ErrReferenceNotFound):
+				label = "No commits yet on " + label
+			case err != nil:
+				return nil, ErrUnsupported
+			default:
+				cfg, err := repo.Config()
+				if err != nil {
+					return nil, ErrUnsupported
+				}
+				if br := cfg.Branches[label]; br != nil && br.Merge != "" {
+					note, ok := trackingNote(repo, tip, br.Remote, br.Merge)
+					if !ok {
+						return nil, ErrUnsupported
+					}
+					label += "..." + br.Remote + "/" + br.Merge.Short()
+					if note != "" {
+						label += " " + note
+					}
+				}
+			}
+		}
+		fmt.Fprintf(&b, "## %s\n", label)
+	}
 	for _, p := range ps.sortedTracked() {
 		xy := ps.tracked[p]
 		if porcelain && (xy[1] == 'm' || xy[1] == '?') {
@@ -832,13 +869,6 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return nil, ErrUnsupported
 	}
 
-	wt, err := repo.Worktree()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Parse flags. Commit revisions are not supported (only worktree
-	// forms); exact on-disk paths after -- (or bare) filter the listing.
 	cached := false
 	noRenames := false
 	stat := false
@@ -846,12 +876,14 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	nameOnly := false
 	diffFilter := ""
 	ignoreSubmodules := false
-	rev := ""
-	var paths []string
+	var operands, paths []string
+	var revs []plumbing.Hash
 	dashDash := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case dashDash:
+			paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
 		case arg == "--":
 			dashDash = true
 		case arg == "--cached" || arg == "--staged":
@@ -881,41 +913,67 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			diffFilter += strings.TrimPrefix(arg, "--diff-filter=")
 		case strings.HasPrefix(arg, "-"):
 			return nil, ErrUnsupported
-		case dashDash:
-			paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
 		default:
-			// A bare positional is a pathspec only when it names a
-			// file on disk or in the status; otherwise it is a commit
-			// revision, which only the --cached form can diff.
-			if _, serr := os.Stat(filepath.Join(dir, filepath.FromSlash(arg))); serr != nil {
-				if cached && rev == "" {
-					if _, rerr := repo.ResolveRevision(plumbing.Revision(arg)); rerr == nil {
-						rev = arg
-						continue
-					}
-				}
-				st, serr := worktreeStatus(wt)
-				if serr != nil {
-					return nil, ErrUnsupported
-				}
-				if _, ok := st[filepath.ToSlash(filepath.Clean(arg))]; !ok {
-					return nil, ErrUnsupported
-				}
-			}
-			paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
+			operands = append(operands, arg)
 		}
 	}
 
-	if rev != "" && (quiet || nameOnly) {
+	// Interpret positionals after parsing flags so --stat may follow its revisions.
+	for _, arg := range operands {
+		_, pathErr := os.Stat(filepath.Join(dir, arg))
+		if pathErr != nil && (cached || stat) {
+			candidates := []string{arg}
+			if stat && !cached {
+				if a, b, ok := strings.Cut(arg, ".."); ok {
+					candidates = []string{a, b}
+				}
+			}
+			var resolved []plumbing.Hash
+			for _, r := range candidates {
+				if r == "" || strings.HasPrefix(r, ".") {
+					break
+				}
+				h, err := repo.ResolveRevision(plumbing.Revision(r))
+				if err != nil {
+					break
+				}
+				resolved = append(resolved, *h)
+			}
+			if len(resolved) == len(candidates) {
+				revs = append(revs, resolved...)
+				continue
+			}
+		}
+		if pathErr != nil {
+			wt, err := repo.Worktree()
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			st, err := worktreeStatus(wt)
+			if _, ok := st[filepath.ToSlash(filepath.Clean(arg))]; err != nil || !ok {
+				return nil, ErrUnsupported
+			}
+		}
+		paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
+	}
+	if len(revs) > 2 || (cached && len(revs) > 1) || ((stat || len(revs) > 0) && (quiet || nameOnly)) {
 		return nil, ErrUnsupported
 	}
-	if stat && rev != "" && !cached {
+	rev := ""
+	if len(revs) > 0 {
+		rev = revs[0].String()
+	}
+	if stat && !cached && len(revs) > 0 {
+		out, err := diffStatRevisions(repo, revs, paths, noRenames, diffFilter)
+		if err != nil {
+			return nil, err
+		}
+		return &ExecResult{Stdout: out}, nil
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
 		return nil, ErrUnsupported
 	}
-	if stat && (quiet || nameOnly) {
-		return nil, ErrUnsupported
-	}
-
 	ps, err := loadPorcelainState(repo, wt)
 	if err != nil || (ps.unsupported != "" && !(noRenames && ps.unsupported == unsupportedRenames)) {
 		return nil, ErrUnsupported
