@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // THE CONSOLE: a live agent's own terminal, mirrored read-only.
@@ -58,7 +59,17 @@ type consoleFrame struct {
 func handleConsoleDM(w http.ResponseWriter, r *http.Request) {
 	agent := canonAgent(r.PathValue("agent"))
 	card, ok := liveSeat(agent)
-	if !ok || card.LogPath == "" {
+	if !ok {
+		http.Error(w, errNotMirrorable.Error(), http.StatusNotFound)
+		return
+	}
+	StreamConsole(w, r, card)
+}
+
+// StreamConsole mirrors the capture of a room card. The caller authorizes
+// access before passing the card. Follow only this exact session id.
+func StreamConsole(w http.ResponseWriter, r *http.Request, card room.Card) {
+	if card.LogPath == "" {
 		http.Error(w, errNotMirrorable.Error(), http.StatusNotFound)
 		return
 	}
@@ -109,8 +120,8 @@ func handleConsoleDM(w http.ResponseWriter, r *http.Request) {
 		}
 		if time.Now().After(nextCheck) {
 			nextCheck = time.Now().Add(consoleSeatCheck)
-			now, ok := liveSeat(agent)
-			if !ok || now.LogPath != card.LogPath {
+			now, ok, err := room.Find(card.ID)
+			if err != nil || !ok || now.ID != card.ID || now.LogPath != card.LogPath {
 				_ = conn.WriteJSON(consoleFrame{Type: "end"})
 				return
 			}

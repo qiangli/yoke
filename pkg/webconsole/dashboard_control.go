@@ -1,0 +1,85 @@
+package webconsole
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/weave"
+)
+
+func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
+	owner, why := s.boardAnswerer(r)
+	if owner == "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": why})
+		return false
+	}
+	// WebSocket handshakes are GETs. Check their port as well, even on loopback.
+	origin := r.Header.Get("Origin")
+	if !isSameOrigin(r) || origin != "" && !strings.EqualFold(origin, coopauth.ExternalBase(r)) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cross-origin control refused. Open the Steward window on this host."})
+		return false
+	}
+	return true
+}
+
+func (s *server) dashboardControls(mux *http.ServeMux, host http.Handler) {
+	mux.HandleFunc("GET /api/sessions/{id}/console", s.handleSessionConsole)
+	mux.HandleFunc("POST /api/sessions/{id}/steer", s.handleSessionSteer)
+	mux.HandleFunc("POST /api/sessions/{id}/interrupt", s.handleSessionInterrupt)
+	for _, action := range []string{"pause", "resume", "kill"} {
+		mux.HandleFunc("POST /api/sessions/{id}/"+action, func(w http.ResponseWriter, r *http.Request) {
+			if !s.dashboardOwner(w, r) {
+				return
+			}
+			id := r.PathValue("id")
+			if err := weave.ControlSession(r.Context(), id, action, func(ctx context.Context, pid int) (string, error) {
+				p, err := resources.LookupProcessIdentity(ctx, pid)
+				return p.StartID, err
+			}); err != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"action": action, "id": id})
+		})
+	}
+	for _, action := range []string{"start", "stop"} {
+		mux.HandleFunc("POST /api/steward/"+action, func(w http.ResponseWriter, r *http.Request) {
+			if !s.dashboardOwner(w, r) {
+				return
+			}
+			if host == nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Meet unavailable. Start it with bashy meet serve."})
+				return
+			}
+			host.ServeHTTP(w, r)
+		})
+	}
+	mux.HandleFunc("POST /api/shape/auto", s.handleShapeAuto)
+}
+
+func (s *server) handleShapeAuto(w http.ResponseWriter, r *http.Request) {
+	if !s.dashboardOwner(w, r) {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in); err != nil || in.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Send enabled as true or false, or use bashy shape auto on or off."})
+		return
+	}
+	home, err := s.opts.Shape.home()
+	if err == nil {
+		err = state.SetAuto(home, *in.Enabled)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error() + ". Check bashy shape auto."})
+		return
+	}
+	writeJSON(w, http.StatusOK, in)
+}

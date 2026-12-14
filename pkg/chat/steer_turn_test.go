@@ -78,7 +78,7 @@ func TestCodexInteractiveReceipt(t *testing.T) {
 				})
 				return nil
 			}
-			r, err := steerWithReceipt(room.Card{ID: "seat", Tool: "codex", CtlSock: "fake", LogPath: p}, "", "work")
+			r, err := SteerSession(room.Card{ID: "seat", Tool: "codex", CtlSock: "fake", LogPath: p}, "", "work")
 			if err != nil || !strings.Contains(r.TurnStatus(), tc.want) || strings.HasPrefix(tc.want, "pending") && strings.Contains(r.TurnStatus(), "--enter") {
 				t.Errorf("%q: %s %v", tc.frame, r.TurnStatus(), err)
 			}

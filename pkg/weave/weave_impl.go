@@ -347,6 +347,7 @@ type weaveItem struct {
 	ToolLaunchRecorded       bool      `json:"tool_launch_recorded,omitempty"`
 	PauseRequestedBy         string    `json:"pause_requested_by,omitempty"`
 	PauseReason              string    `json:"pause_reason,omitempty"`
+	PausedSession            string    `json:"paused_session,omitempty"`
 	ResourceTerminated       bool      `json:"resource_terminated,omitempty"`
 	ResourceVerifiedAt       time.Time `json:"resource_verified_at,omitempty"`
 	ResourceReservationID    string    `json:"resource_reservation_id,omitempty"`
@@ -2993,7 +2994,7 @@ type weaveResumeResult struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) error {
+func runWeavePause(cmd *cobra.Command, issueID int64, reason string, flags *weaveOutputFlags) error {
 	mode := flags.mode()
 	cwd, _ := os.Getwd()
 	root, err := weaveRepoRoot(cwd)
@@ -3003,6 +3004,11 @@ func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) e
 	}
 	dir, _ := weaveQueueDir(root)
 
+	return weavePauseIn(cmd, dir, issueID, nil, reason, flags)
+}
+
+func weavePauseIn(cmd *cobra.Command, dir string, issueID int64, session *weaveItem, reason string, flags *weaveOutputFlags) error {
+	mode := flags.mode()
 	type target struct {
 		id      int64
 		pid     int
@@ -3012,7 +3018,7 @@ func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) e
 	targetIDs := map[int64]bool{}
 	if q, err := loadWeaveQueue(dir); err == nil {
 		for _, it := range q.Items {
-			if it.State == "working" && weaveControlOwned(dir, q, it) {
+			if (issueID == 0 || it.ID == issueID) && sameSession(session, it) && it.State == "working" && weaveControlOwned(dir, q, it) {
 				if err := weaveVerifiedWrapper(cmd.Context(), it); err != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "weave pause: run #%d skipped: %v\n", it.ID, err)
 					continue
@@ -3027,12 +3033,13 @@ func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) e
 	if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		for _, t := range targets {
 			it := findWeaveItem(q, t.id)
-			if it == nil || it.WrapperPid != t.pid || it.WrapperStartID != t.startID || !weaveControlOwned(dir, q, it) {
+			if it == nil || it.State != "working" || !sameSession(session, it) || it.WrapperPid != t.pid || it.WrapperStartID != t.startID || !weaveControlOwned(dir, q, it) {
 				delete(targetIDs, t.id)
 				continue
 			}
 			it.PauseRequestedBy, _ = weaveConductorIdentity("")
 			it.PauseReason = reason
+			it.PausedSession = fmt.Sprintf("weave-%d-%d", it.ID, t.pid)
 		}
 		return nil
 	}); err != nil {
@@ -3062,7 +3069,7 @@ func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) e
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		if l, ok, err := loadWeaveAutopilotLease(dir); err != nil {
 			return err
-		} else if actor, known := weaveConductorIdentity(""); ok && known && actor == l.Holder {
+		} else if actor, known := weaveConductorIdentity(""); issueID == 0 && ok && known && actor == l.Holder {
 			releasedLease = &l
 			q.PausedOrchestratorLease = &l
 			if err := os.Remove(weaveAutopilotLeasePath(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -3113,6 +3120,9 @@ func runWeavePause(cmd *cobra.Command, reason string, flags *weaveOutputFlags) e
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave pause",
 			weavecli.ExitGenericFail, lockErr))
 	}
+	if issueID > 0 && len(results) == 0 {
+		return fmt.Errorf("run #%d was not paused. Check ownership and state with bashy weave list", issueID)
+	}
 	if mode == weavecli.OutputJSON {
 		res := map[string]any{"paused": results}
 		if releasedLease != nil {
@@ -3143,13 +3153,18 @@ func runWeaveResume(cmd *cobra.Command, issueID int64, flags *weaveOutputFlags) 
 	}
 	dir, _ := weaveQueueDir(root)
 
+	return weaveResumeIn(cmd, root, dir, issueID, "", flags)
+}
+
+func weaveResumeIn(cmd *cobra.Command, root, dir string, issueID int64, session string, flags *weaveOutputFlags) error {
+	mode := flags.mode()
 	var paused []*weaveItem
 	var restoredLease *weaveOrchestratorLease
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		if issueID > 0 && findWeaveItem(q, issueID) == nil {
 			return fmt.Errorf("run #%d not found%s", issueID, weaveOtherActiveQueuesHintSuffix(dir))
 		}
-		if actor, known := weaveConductorIdentity(""); q.PausedOrchestratorLease != nil && known && actor == q.PausedOrchestratorLease.Holder {
+		if actor, known := weaveConductorIdentity(""); issueID == 0 && q.PausedOrchestratorLease != nil && known && actor == q.PausedOrchestratorLease.Holder {
 			l := *q.PausedOrchestratorLease
 			now := time.Now().UTC()
 			ttl := l.ExpiresAt.Sub(l.HeartbeatAt)
@@ -3169,7 +3184,7 @@ func runWeaveResume(cmd *cobra.Command, issueID int64, flags *weaveOutputFlags) 
 			if issueID > 0 && it.ID != issueID {
 				continue
 			}
-			if it.State == "paused" && weaveControlOwned(dir, q, it) && (it.ResourceReservationID == "" || it.ResourceTerminated) {
+			if (session == "" || it.PausedSession == session) && it.State == "paused" && weaveControlOwned(dir, q, it) && (it.ResourceReservationID == "" || it.ResourceTerminated) {
 				cp := *it
 				paused = append(paused, &cp)
 			}
@@ -3190,12 +3205,29 @@ func runWeaveResume(cmd *cobra.Command, issueID int64, flags *weaveOutputFlags) 
 			results = append(results, weaveResumeResult{Issue: it.ID, State: it.State, Detail: "missing launch_spec"})
 			continue
 		}
-		pid, err := weaveSpawnResumeWrapper(dir, it.ID, it.LaunchSpec)
+		pid, err := weaveSpawnResumeWrapper(root, dir, it.ID, it.LaunchSpec)
 		if err != nil {
 			results = append(results, weaveResumeResult{Issue: it.ID, Tool: it.Tool, State: it.State, Detail: err.Error()})
 			continue
 		}
 		results = append(results, weaveResumeResult{Issue: it.ID, Tool: it.LaunchSpec.Tool, WrapperPid: pid, State: "working"})
+	}
+	if session != "" {
+		if len(results) == 0 {
+			return fmt.Errorf("run #%d is not ready to resume. Check bashy weave list", issueID)
+		}
+		if results[0].Detail != "" {
+			return fmt.Errorf("cannot resume run #%d: %s. Check bashy weave list", issueID, results[0].Detail)
+		}
+		// The CLI also reports the spawned PID on a slow start. For the
+		// dashboard, confirm the wrapper actually registered on this run.
+		q, err := loadWeaveQueue(dir)
+		if err != nil {
+			return err
+		}
+		if it := findWeaveItem(q, issueID); it == nil || it.State != "working" || it.WrapperPid != results[0].WrapperPid {
+			return fmt.Errorf("resume not confirmed. Check bashy weave status %d", issueID)
+		}
 	}
 	if mode == weavecli.OutputJSON {
 		res := map[string]any{"resumed": results}
@@ -3221,12 +3253,14 @@ func runWeaveResume(cmd *cobra.Command, issueID int64, flags *weaveOutputFlags) 
 	return nil
 }
 
-func weaveSpawnResumeWrapper(dir string, issueID int64, spec *weaveLaunchSpec) (int, error) {
-	exe, err := os.Executable()
+func weaveSpawnResumeWrapper(root, dir string, issueID int64, spec *weaveLaunchSpec) (int, error) {
+	// In adapter hosts the executable is the adapter itself. Re-enter
+	// through the same Bashy binary that launched the host.
+	exe, err := agentlaunch.SetupShell()
 	if err != nil {
 		return 0, err
 	}
-	args := []string{"weave", "start", "--resume", "--issue", strconv.FormatInt(issueID, 10)}
+	args := []string{"weave", "start", "--resume", "--run", strconv.FormatInt(issueID, 10)}
 	if spec.IdleTimeout > 0 {
 		args = append(args, "--idle-timeout", spec.IdleTimeout.String())
 	}
@@ -3244,6 +3278,7 @@ func weaveSpawnResumeWrapper(dir string, issueID int64, spec *weaveLaunchSpec) (
 	args = append(args, spec.Argv...)
 
 	c := exec.Command(exe, args...)
+	c.Dir = root
 	c.Stdin = nil
 	var logFile *os.File
 	logsDir := filepath.Join(dir, "logs")
@@ -7721,6 +7756,11 @@ func runWeaveKill(cmd *cobra.Command, id int64, reason string, yes bool, flags *
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave kill",
 			weavecli.ExitGenericFail, err))
 	}
+	return weaveKillIn(cmd, root, dir, id, nil, reason, yes, flags)
+}
+
+func weaveKillIn(cmd *cobra.Command, root, dir string, id int64, session *weaveItem, reason string, yes bool, flags *weaveOutputFlags) error {
+	mode := flags.mode()
 	if err := weaveConfirmTargeted(cmd, mode,
 		fmt.Sprintf("weave kill: stops the running subagent for run #%d (workspace + branch preserved).", id), yes); err != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave kill",
@@ -7735,7 +7775,7 @@ func runWeaveKill(cmd *cobra.Command, id int64, reason string, yes bool, flags *
 	// from a real exit code — the most accurate outcome possible, no
 	// inference involved. Only a non-responding tool gets signals.
 	if q0, err := loadWeaveQueue(dir); err == nil {
-		if it0 := findWeaveItem(q0, id); it0 != nil && it0.State == "working" &&
+		if it0 := findWeaveItem(q0, id); sameSession(session, it0) && it0 != nil && it0.State == "working" &&
 			it0.CtlSock != "" && it0.WrapperPid > 0 && pidAlive(it0.WrapperPid) {
 			// The completion signal is the QUEUE STATE, not the pid:
 			// the wrapper's terminal write is the event we're waiting
@@ -7782,6 +7822,9 @@ func runWeaveKill(cmd *cobra.Command, id int64, reason string, yes bool, flags *
 	notFoundHint := weaveOtherActiveQueuesHintSuffix(dir)
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		it := findWeaveItem(q, id)
+		if !sameSession(session, it) {
+			return fmt.Errorf("wrapper changed. Refresh bashy chat sessions")
+		}
 		if it == nil {
 			return fmt.Errorf("run #%d not found%s", id, notFoundHint)
 		}
@@ -7853,6 +7896,13 @@ func runWeaveKill(cmd *cobra.Command, id int64, reason string, yes bool, flags *
 	if lockErr == nil {
 		lockErr = withWeaveQueueLock(dir, func(q *weaveQueue) error {
 			it := findWeaveItem(q, id)
+			if session != nil && it != nil && it.WrapperPid == 0 && it.WrapperStartID == session.WrapperStartID && it.Created.Equal(session.Created) && isTerminalState(it.State) {
+				finalState = it.State
+				return nil
+			}
+			if !sameSession(session, it) {
+				return fmt.Errorf("wrapper changed. Refresh bashy chat sessions")
+			}
 			if it == nil {
 				return fmt.Errorf("run #%d not found%s", id, notFoundHint)
 			}

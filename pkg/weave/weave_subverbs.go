@@ -325,14 +325,20 @@ func newWeaveListCmd() *cobra.Command {
 func newWeavePauseCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var reason string
+	var issue int64
 	cmd := &cobra.Command{
 		Use:   "pause",
-		Short: "Cleanly suspend every running weave worker",
+		Args:  cobra.NoArgs,
+		Short: "Suspend running weave workers, optionally just one run",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runWeavePause(cmd, reason, &flags)
+			if issue <= 0 && (cmd.Flags().Changed("run") || cmd.Flags().Changed("issue")) {
+				return fmt.Errorf("--run must be positive. Check bashy weave list")
+			}
+			return runWeavePause(cmd, issue, reason, &flags)
 		},
 	}
 	flags.attach(cmd)
+	runFlag(cmd, &issue, "Pause only one running worker")
 	cmd.Flags().StringVar(&reason, "reason", "", "Optional reason recorded in the pause manifest")
 	return cmd
 }
@@ -342,8 +348,12 @@ func newWeaveResumeCmd() *cobra.Command {
 	var issue int64
 	cmd := &cobra.Command{
 		Use:   "resume",
+		Args:  cobra.NoArgs,
 		Short: "Relaunch paused weave workers from their recorded launch specs",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if issue <= 0 && (cmd.Flags().Changed("run") || cmd.Flags().Changed("issue")) {
+				return fmt.Errorf("--run must be positive. Check bashy weave list")
+			}
 			return runWeaveResume(cmd, issue, &flags)
 		},
 	}

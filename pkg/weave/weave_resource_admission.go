@@ -220,6 +220,7 @@ func weaveRecordAdmission(it *weaveItem, a *weaveAdmission) {
 	it.ProvisionGroup, it.ToolLaunchRecorded = weaveOwnProvisionGroup(), false
 	it.PauseRequestedBy = ""
 	it.PauseReason = ""
+	it.PausedSession = ""
 	it.WrapperStartID = a.startID
 	it.ResourceReservationID = a.request.ID
 	it.ResourceReservationOwner = a.request.Owner

@@ -500,6 +500,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// requires exactly one principal.
 	s.shapedRoutes(mux)
 
+	var meetHost http.Handler
 	closers := []func() error{}
 	for _, p := range s.panels {
 		if !p.Available {
@@ -519,10 +520,16 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		if mount == "" {
 			continue
 		}
+		if p.Name == "meet" && mount == "/meet" {
+			meetHost = h
+		}
 		mux.Handle(mount+"/", coopauth.Mount(mount, h))
 		mux.Handle(mount, coopauth.Mount(mount, h))
 	}
 
+	if on["sprint"] {
+		s.dashboardControls(mux, meetHost)
+	}
 	// Everything else is the start page, including its client-side routes.
 	mux.HandleFunc("/", s.handleRoot)
 

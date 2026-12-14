@@ -279,7 +279,7 @@ func newChatSteerCmd() *cobra.Command {
 			case strings.TrimSpace(text) == "":
 				return fmt.Errorf("chat: steer needs text, or --enter to press Enter")
 			default:
-				rec, err := steerWithReceipt(c, "", text)
+				rec, err := SteerSession(c, "", text)
 				if err != nil {
 					return err
 				}
@@ -395,7 +395,18 @@ func codexTurn(log *os.File, offset, size int64, text string) (started, waiting 
 	return false, agentpty.ScreenText(line) == strings.Join(strings.Fields(text), " ") && agentpty.VisibleDialogGate(raw).Kind == agentpty.GateNone
 }
 
-func steerWithReceipt(c room.Card, from, text string) (SteerReceipt, error) {
+func checkSessionPrompt(c room.Card) error {
+	if v := visibleCardGate(c); v.Kind != agentpty.GateNone {
+		return fmt.Errorf("chat: %s prompt visible on %s — inspect with bashy chat attach %s and resolve it before sending input", v.Kind, c.ID, c.ID)
+	}
+	return nil
+}
+
+// SteerSession steers a resolved card without a second prefix or nickname lookup.
+func SteerSession(c room.Card, from, text string) (SteerReceipt, error) {
+	if err := checkSessionPrompt(c); err != nil {
+		return SteerReceipt{}, err
+	}
 	tail := eventTail{path: c.EventsPath}
 	if c.EventsPath != "" {
 		if info, err := os.Stat(c.EventsPath); err == nil {
@@ -456,7 +467,7 @@ func Steer(id, from, text string) (SteerReceipt, error) {
 	if err != nil {
 		return SteerReceipt{}, err
 	}
-	return steerWithReceipt(c, from, text)
+	return SteerSession(c, from, text)
 }
 
 // SteerableCard reports whether Steer can reach a live session: it has a
@@ -596,7 +607,18 @@ func newChatGrantCmd() *cobra.Command {
 	return cmd
 }
 
-// newChatInterruptCmd sends ESC — the only thing that breaks a tool loop mid-turn.
+// InterruptSession sends ESC through the same control channel as chat interrupt.
+func InterruptSession(c room.Card, from string) error {
+	if err := checkSessionPrompt(c); err != nil {
+		return err
+	}
+	if err := steerSend(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
+		return fmt.Errorf("chat: could not interrupt %s: %w", c.ID, err)
+	}
+	_ = room.Emit(room.Event{Type: room.EventInterrupt, Actor: from, Target: c.ID})
+	return nil
+}
+
 func newChatInterruptCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
@@ -612,10 +634,9 @@ func newChatInterruptCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := steerSend(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
-				return fmt.Errorf("chat: could not interrupt %s: %w", c.ID, err)
+			if err := InterruptSession(c, principalName()); err != nil {
+				return err
 			}
-			_ = room.Emit(room.Event{Type: room.EventInterrupt, Actor: principalName(), Target: c.ID})
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"id": c.ID, "sent": "ESC"})
 			}
