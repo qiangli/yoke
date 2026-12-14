@@ -99,3 +99,26 @@ func TestDifferentHarnessSessionIsStillRefused(t *testing.T) {
 		t.Fatal("a different live session was allowed to write a claimed project")
 	}
 }
+
+func TestCodexClaimReleasedByNextProcess(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASHY_COORD_DIR", dir)
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "thread-a")
+	t.Setenv("CODEX_SESSION_ID", "")
+	newProcess(t)
+	if _, err := Acquire(dir, []string{t.TempDir()}, Self(), "work", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, thread := range []string{"thread-b", "thread-a"} {
+		t.Setenv("CODEX_THREAD_ID", thread)
+		newProcess(t)
+		if err := Release(dir, Self()); err != nil {
+			t.Fatal(err)
+		}
+		claims, err := List(dir)
+		if err != nil || (len(claims) == 0) != (thread == "thread-a") {
+			t.Fatalf("release from %s left %d claims: %v", thread, len(claims), err)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 )
 
@@ -33,5 +34,25 @@ func TestTodoCloseRepoClaim(t *testing.T) {
 	}
 	if out, err = runTodo(t, "wait", it.ID, "--for", "done", "--timeout", "10ms"); err == nil || !strings.Contains(out+err.Error(), "done") {
 		t.Errorf("stale: %s %v", out, err)
+	}
+}
+
+func TestTodoWaitIncludesCloseDuringStoreSetup(t *testing.T) {
+	isolatedHome(t)
+	st, err := UserStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := Add(st, "close during setup", "", "p1", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := newWaitCmd(func() (*issue.Store, string, error) {
+		_, err := SetStatus(st, it.ID, StatusDone)
+		return st, "", err
+	})
+	cmd.SetArgs([]string{it.ID, "--for", "done", "--timeout", "30ms"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -113,6 +113,10 @@ func Self() principal.Ref {
 var harnessSessionEnv = []struct{ tool, env string }{
 	// Observed 2026-10-11, Claude Code 2.1.284: stable across every Bash call.
 	{"claude", "CLAUDE_CODE_SESSION_ID"},
+	// Codex launches each call in a fresh shell. Both IDs were stable
+	// across calls in one thread. Prefer the thread over a containing session.
+	{"codex", "CODEX_THREAD_ID"},
+	{"codex", "CODEX_SESSION_ID"},
 }
 
 // harnessEpisode derives a stable episode from the harness session id, or ""
