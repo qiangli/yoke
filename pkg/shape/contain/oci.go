@@ -109,8 +109,12 @@ func (b BashyOCI) Argv(dir string, argv, env []string, s Spec) ([]string, error)
 		}
 		out = append(out, "-e", k+"="+containerPath(containerPath(v, dir), s.Dir))
 	}
-	out = append(out, image)
-	return append(out, argv...), nil
+	if len(argv) > 0 {
+		// Run the requested executable independently of the image's entrypoint.
+		out = append(out, "--entrypoint", argv[0])
+		return append(append(out, image), argv[1:]...), nil
+	}
+	return append(out, image), nil
 }
 
 // sandboxCommitFromBuildInfo is the commit a binary was built from: the

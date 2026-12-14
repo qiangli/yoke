@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -282,8 +283,23 @@ func TestBashyOCIArgv(t *testing.T) {
 		want := []string{"bashy", "oci", "run", "--rm", "-i", "--network=none",
 			"-v", dir + ":/work", "-w", "/work", "--memory", "1048576", "--pids-limit", "8",
 			"-e", "HOME=/work", "-e", "BASHY_APP_DATA=/work/data", "-e", "X=1",
-			"example.invalid/bashy:test", "bashy", "-c", "true"}
+			"--entrypoint", "bashy", "example.invalid/bashy:test", "-c", "true"}
 		if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+			t.Fatalf("argv =\n%q\nwant\n%q", got, want)
+		}
+	})
+
+	t.Run("shell overrides the bashy image entrypoint", func(t *testing.T) {
+		// Bashy's scratch image declares ENTRYPOINT ["/bashy"].
+		image := DefaultSandboxImagePrefix + "deadbeef"
+		run := "printf '%s\\n' gate"
+		got, err := (BashyOCI{Image: image}).Argv(dir, []string{"sh", "-c", run}, nil, Spec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"bashy", "oci", "run", "--rm", "-i", "--network=none",
+			"-v", dir + ":/work", "-w", "/work", "--entrypoint", "sh", image, "-c", run}
+		if !slices.Equal(got, want) {
 			t.Fatalf("argv =\n%q\nwant\n%q", got, want)
 		}
 	})
