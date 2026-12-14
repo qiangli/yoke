@@ -17,7 +17,10 @@ func TestMBSendSprintSeat(t *testing.T) {
 		{"role", "conductor:851", "steward", "steward.test", "forwarded to steward: seat conductor:851 retired with sprint #851", false},
 		{"legacy", "old-s851", "", "", "bashy ask", false},
 		{"cycle", "old-s851", "second", "", "bashy ask", false},
-		{"shared", "shared-agent", "new-agent", "shared-agent", "", false},
+		{"shared", "shared-agent", "new-agent", "new-agent", "forwarded to new-agent", false},
+		{"shared missing", "shared-agent", "", "", "bashy mb send conductor:801", false},
+		{"shared conflict", "shared-agent", "second", "", "bashy mb send conductor:802", false},
+		{"shared live", "shared-agent", "second", "shared-agent", "", true},
 		{"live", "old-s851", "new-agent", "old-s851", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -28,9 +31,9 @@ func TestMBSendSprintSeat(t *testing.T) {
 			FleetNames = func() []string { return []string{"old-s851", "new-agent", "second", "shared-agent"} }
 			role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
 				seats := []role.SprintSeat{{Number: 851, Owner: "old-s851", Ended: true, Successor: tc.successor}, {Number: 852, Owner: "second", Ended: true, Successor: "old-s851"}}
-				seats = append(seats, role.SprintSeat{Number: 801, Owner: "shared-agent", Ended: true}, role.SprintSeat{Number: 802, Owner: "shared-agent", Ended: true})
+				seats = append(seats, role.SprintSeat{Number: 801, Owner: "shared-agent", Ended: true, Successor: "new-agent"}, role.SprintSeat{Number: 802, Owner: "shared-agent", Ended: true, Successor: tc.successor})
 				if tc.live {
-					seats = append(seats, role.SprintSeat{Number: 853, Holder: "old-s851"})
+					seats = append(seats, role.SprintSeat{Number: 853, Holder: "old-s851", Owner: "shared-agent"})
 				}
 				return seats, nil
 			}

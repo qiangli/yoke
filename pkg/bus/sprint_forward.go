@@ -28,13 +28,13 @@ func sprintForward(target string) (string, string, error) {
 		if name == "" || strings.EqualFold(name, "steward") {
 			return next, notice, nil
 		}
-		var retired role.SprintSeat
+		var matches []role.SprintSeat
 		roleID, _ := strconv.ParseInt(strings.TrimPrefix(strings.ToLower(name), "conductor:"), 10, 64)
 		byRole := strings.HasPrefix(strings.ToLower(name), "conductor:")
 		for _, s := range seats {
 			if byRole {
 				if s.Number == roleID && s.Ended {
-					retired = s
+					matches = append(matches, s)
 					break
 				}
 				continue
@@ -45,14 +45,12 @@ func sprintForward(target string) (string, string, error) {
 			if !strings.EqualFold(name, s.Owner) {
 				continue
 			}
-			// A shared manager name is not a particular retired seat.
-			// Only conductor:N can select one of several past sprints.
-			if !s.Ended || retired.Number != 0 {
+			if !s.Ended {
 				return next, notice, nil
 			}
-			retired = s
+			matches = append(matches, s)
 		}
-		if retired.Number == 0 {
+		if len(matches) == 0 {
 			return next, notice, nil
 		}
 		if !byRole {
@@ -64,6 +62,16 @@ func sprintForward(target string) (string, string, error) {
 				if i.Active() && (strings.EqualFold(name, i.Label) || strings.EqualFold(name, i.Handle)) {
 					return next, notice, nil
 				}
+			}
+		}
+		retired := matches[0]
+		for _, other := range matches[1:] {
+			if retired.Successor == "" || !strings.EqualFold(retired.Successor, other.Successor) {
+				options := make([]string, len(matches))
+				for i, seat := range matches {
+					options[i] = fmt.Sprintf("bashy mb send conductor:%d", seat.Number)
+				}
+				return "", "", fmt.Errorf("mb send: retired seats for %s have no common successor; use %s or bashy ask", name, strings.Join(options, ", "))
 			}
 		}
 		if retired.Successor == "" || seen[retired.Number] {
