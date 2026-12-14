@@ -180,11 +180,6 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 			return localErr
 		}
 		localErr = errors.Join(localErr, fileLocalRecords(ctx, dir, outbox, frozen))
-		if localErr != nil {
-			// A hub receipt removes the only queued copy of these reports.
-			// Keep the batch until failed local filing or routing can retry.
-			return localErr
-		}
 		if client.Token == "" {
 			client = resolve()
 			if client.Token == "" || client.BaseURL == "" {
@@ -216,6 +211,13 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 				return err
 			}
 			retry = retryState{}
+		}
+		if localErr != nil {
+			// Local filing or routing failed: report it after the hub has
+			// the batch, so a host whose router cannot run (for example no
+			// source checkout at auto level) still reaches the hub. A repeat
+			// of the same report routes again.
+			return localErr
 		}
 	}
 	return nil
