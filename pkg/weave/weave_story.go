@@ -1560,7 +1560,7 @@ Use distinct seats even when one tool runs both. For example:
 				// The room now belongs to the sprint and waits for them.
 				who := weaveStoryConductorName(s, "")
 				if err := sprintUnansweredGate(s, "hand off"); err != nil {
-					return "", err
+					return "", fmt.Errorf("%w\n  handoff refused. The lease was not released", err)
 				}
 				from = who
 				if to != "" {

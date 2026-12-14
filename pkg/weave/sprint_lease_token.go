@@ -129,7 +129,13 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	}
 	raw := os.Getenv(sprintLeaseTokenEnv)
 	if raw == "" {
-		actor, ok := weaveConductorIdentity("")
+		var actor string
+		var ok bool
+		if verb == "accept" || verb == "end" {
+			actor, ok = sprintReviewActor(s)
+		} else {
+			actor, ok = weaveConductorIdentity("")
+		}
 		if ok && actor == s.Lease.Holder {
 			raw = readSprintLeaseToken(s.ID, s.Lease.Holder)
 		}

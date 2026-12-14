@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/policy/coord"
@@ -11,12 +12,40 @@ import (
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
+func TestHandoffPendingMailKeepsLease(t *testing.T) {
+	scorecardEndFixture(t)
+	if err := bus.AppendPending("Ada", bus.Pending{Seq: 1, TS: time.Now().UTC().Format(time.RFC3339Nano), To: "conductor:1", Body: "open question"}); err != nil {
+		t.Fatal(err)
+	}
+	out, code := runSprint(t, "handoff", "1", "--to", "planner", "-m", "ready")
+	s, err := sprintOwnerSnapshot(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Lease == nil || s.Lease.Holder != "Ada" {
+		t.Fatal("refused handoff lost the lease")
+	}
+	if code == 0 || !strings.Contains(out, "bashy bus pending --as Ada") || !strings.Contains(out, "lease was not released") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
 func TestSprintReviewLoop(t *testing.T) {
+	sprintReviewLoop(t, false)
+}
+
+func TestReviewerTakesSeatFromInstance(t *testing.T) {
+	sprintReviewLoop(t, true)
+}
+
+func sprintReviewLoop(t *testing.T, instance bool) {
 	home := t.TempDir()
 	for _, key := range []string{"HOME", "USERPROFILE", "BASHY_HOME"} {
 		t.Setenv(key, home)
 	}
 	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_SPRINT_ENFORCE", "should")
+	t.Setenv(sprintLeaseTokenEnv, "")
 	t.Setenv("WEAVE_CONDUCTOR", "planner")
 	seedLiveAgent(t, "planner")
 	seedLiveAgent(t, "builder")
@@ -132,7 +161,22 @@ func TestSprintReviewLoop(t *testing.T) {
 	run("handoff", "1", "--to", "planner", "-m", "ready for review")
 	check("planner", "ready for review")
 	t.Setenv("WEAVE_CONDUCTOR", "planner")
+	if instance {
+		t.Setenv("WEAVE_CONDUCTOR", "")
+		t.Setenv("BASHY_AGENT_ID", "claude-11111111")
+		t.Setenv("BASHY_AGENT", "")
+		t.Setenv("BASHY_INSTANCE_UUID", "11111111-2222-5333-8444-555555555555")
+		t.Setenv("BASHY_SESSION_CLAIM", "sha256:planner-session")
+	}
 	run("take", "1", "--owner", "planner")
+	if instance {
+		t.Setenv("BASHY_SESSION_CLAIM", "sha256:competing-session")
+		if out, code := runSprint(t, "accept", "1", it.ID, "--no-rating"); code == 0 || !strings.Contains(out, "claude-11111111") || !strings.Contains(out, "bashy sprint take 1 --owner planner") {
+			t.Fatalf("competing session exit %d: %s", code, out)
+		}
+		t.Setenv("BASHY_SESSION_CLAIM", "sha256:planner-session")
+		t.Setenv("BASHY_SPRINT_ENFORCE", "must")
+	}
 	run("accept", "1", it.ID, "--no-rating")
 	run("accept", "1", other.ID, "--no-rating")
 	gitIdent(t, root)

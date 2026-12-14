@@ -38,8 +38,21 @@ func sprintReviewerHolder(seat string) string {
 	return seat
 }
 
+// The launcher can name the conversation instead of the seat it took.
+// Use the holder only for the same instance and owning session recorded by
+// take. An unrelated caller must never inherit the sprint owner's identity.
+func sprintReviewActor(s *weaveStory) (string, bool) {
+	if lease := s.Lease; s.Reviewer != "" && lease != nil && lease.Instance != "" {
+		instance, session := sprintLeaseIdentity()
+		if strings.EqualFold(instance, lease.Instance) && session == lease.Session {
+			return lease.Holder, true
+		}
+	}
+	return weaveConductorIdentity("")
+}
+
 func requireSprintReviewer(s *weaveStory, worker string) error {
-	actor, known := weaveConductorIdentity("")
+	actor, known := sprintReviewActor(s)
 	if s.Reviewer == "" {
 		// Check the supervising seat even after take made its holder the
 		// owner. Passing that name as the stalled owner would hide the seat.
@@ -56,7 +69,18 @@ func requireSprintReviewer(s *weaveStory, worker string) error {
 		return fmt.Errorf("reviewer %s cannot accept their own story; reassign the work to a distinct worker before review", reviewer)
 	}
 	if !known || !strings.EqualFold(actor, reviewer) || s.Lease == nil || !strings.EqualFold(s.Lease.Holder, actor) {
-		return fmt.Errorf("independent review required by %s; handoff with bashy sprint handoff %d --to %s -m 'review delivery', then the reviewer must run bashy sprint take %d --owner %s before accepting or ending", s.Reviewer, s.ID, s.Reviewer, s.ID, reviewer)
+		holder := "unclaimed"
+		if s.Lease != nil {
+			holder = s.Lease.Holder
+		}
+		if !known {
+			actor = "unknown"
+		}
+		fix := fmt.Sprintf("run bashy sprint take %d --owner %s in the reviewer's session", s.ID, reviewer)
+		if s.Lease != nil && !strings.EqualFold(holder, reviewer) {
+			fix = fmt.Sprintf("have %s run bashy sprint handoff %d --to %s -m 'review delivery', then %s", holder, s.ID, s.Reviewer, fix)
+		}
+		return fmt.Errorf("independent review required by %s. Found actor %s and lease holder %s. To review, %s", reviewer, actor, holder, fix)
 	}
 	return nil
 }
