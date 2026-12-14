@@ -21,14 +21,18 @@ import (
 
 // PendingItems projects the board's open work into the resources engine's
 // vocabulary. Band carries the run's band so matching stays band-appropriate;
-// todos have no band requirement (0 = any agent).
+// linked stories use sprint assign’s default L3 floor.
 func (b *Board) PendingItems() resources.PendingWork {
 	var work resources.PendingWork
 	for _, t := range b.Todos {
-		if t.Status == "done" {
+		if t.Assignee != "" || (t.Status != "" && t.Status != "todo") {
 			continue
 		}
 		work.Todo++
+		band := 0
+		if t.SprintID > 0 {
+			band = 3
+		}
 		repo := strings.TrimPrefix(t.Scope, "repo ")
 		for i, arg := range t.Store {
 			if arg == "--base-dir" && i+1 < len(t.Store) {
@@ -36,7 +40,7 @@ func (b *Board) PendingItems() resources.PendingWork {
 				break
 			}
 		}
-		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", ID: t.ID, Label: t.Title, Priority: t.Priority, Repo: repo, Sprint: t.SprintID})
+		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", Band: band, ID: t.ID, Label: t.Title, Priority: t.Priority, Repo: repo, Sprint: t.SprintID})
 	}
 	for _, r := range b.Runs {
 		switch {

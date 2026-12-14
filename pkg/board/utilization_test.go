@@ -91,3 +91,11 @@ func TestBoardPendingItemsCountsThreeBuckets(t *testing.T) {
 		t.Fatalf("pending = %+v, want 1 todo + 1 submitted + 1 salvageable", got)
 	}
 }
+
+func TestBoardDispatchOnlyUnclaimedWork(t *testing.T) {
+	b := Board{Todos: []Todo{{ID: "closed", Status: "wontfix"}, {ID: "active", Status: "assigned"}, {ID: "occupied", Status: "todo", Assignee: "worker"}, {ID: "ready", Status: "todo", SprintID: 7, Priority: "p1", Store: []string{"--base-dir", "/project"}}}}
+	p := b.PendingItems()
+	if p.Todo != 1 || p.Items[0].ID != "ready" || p.Items[0].Band != 3 || p.Items[0].Repo != "/project" || p.Items[0].Priority != "p1" {
+		t.Fatalf("%+v", p)
+	}
+}
