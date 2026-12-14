@@ -33,6 +33,7 @@ package weave
 import (
 	"fmt"
 	"io"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -58,8 +59,9 @@ func sprintStoryCovered(s *weaveStory, ref sprintStoryRef) bool {
 // while a story ref carries the full 12. Requiring equality would report every
 // correctly-linked story as uncovered.
 func sameSprintStoryRef(a, b sprintStoryRef) bool {
-	if strings.TrimSpace(a.Repo) != "" && strings.TrimSpace(b.Repo) != "" &&
-		strings.TrimSpace(a.Repo) != strings.TrimSpace(b.Repo) {
+	if ra, rb := strings.TrimSpace(a.Repo), strings.TrimSpace(b.Repo); ra != "" && rb != "" &&
+		ra != rb && storyRootIdentity(filepath.Clean(ra)) != storyRootIdentity(filepath.Clean(rb)) {
+		// Same store through a symlink and its real path is one repo (todo fccb97c7).
 		return false
 	}
 	x, y := strings.TrimSpace(a.ID), strings.TrimSpace(b.ID)

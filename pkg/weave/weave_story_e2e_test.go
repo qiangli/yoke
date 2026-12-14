@@ -677,6 +677,9 @@ func TestSprintStoryRootThroughSymlinkIsOneStore(t *testing.T) {
 	if !sameStoryRoot(link, root) || sameStoryRoot(t.TempDir(), root) {
 		t.Fatal("sameStoryRoot does not match by store identity")
 	}
+	if !sameSprintStoryRef(sprintStoryRef{Repo: link, ID: "abc123"}, sprintStoryRef{Repo: root, ID: "abc123"}) {
+		t.Fatal("a goal link recorded through the symlink does not cover the story at the real path")
+	}
 
 	if out, code := runSprint(t, "add", "symlinked store"); code != 0 {
 		t.Fatalf("add exit=%d: %s", code, out)
