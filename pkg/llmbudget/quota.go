@@ -505,3 +505,9 @@ func doorTokens(now time.Time) (int64, bool) {
 	}
 	return total, scanner.Err() == nil
 }
+
+// QuotaAccount returns the same account key used to build quota rows.
+func QuotaAccount(m fleet.Model) string { return quotaAccount(m) }
+
+// CachedForecast reads recorded cycles without ingesting usage or probing vendors.
+func CachedForecast(now time.Time) []AccountForecast { return forecastHistory(now) }

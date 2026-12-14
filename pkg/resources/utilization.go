@@ -2,6 +2,7 @@ package resources
 
 import (
 	"fmt"
+	"github.com/qiangli/yoke/pkg/dispatch"
 	"sort"
 	"strings"
 	"time"
@@ -54,11 +55,12 @@ func (p PendingWork) Total() int { return p.Todo + p.Salvageable + p.Submitted }
 // IdleAgent is one catalog agent counted Idle by the fleet collector — found,
 // available, not cooling, and not attributed to any live run.
 type IdleAgent struct {
-	Name     string `json:"name"`
-	Tool     string `json:"tool,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Band     int    `json:"band,omitempty"`
+	Quota    dispatch.Reading `json:"quota"`
+	Name     string           `json:"name"`
+	Tool     string           `json:"tool,omitempty"`
+	Model    string           `json:"model,omitempty"`
+	Provider string           `json:"provider,omitempty"`
+	Band     int              `json:"band,omitempty"`
 }
 
 // Assignment names one pending item and the idle agent that could take it.

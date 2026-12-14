@@ -12,7 +12,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/otelquery"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -414,6 +416,7 @@ func CollectFleetResourcesFromBoard(ctx context.Context, at time.Time, bAgents [
 	}
 	groupsMap := map[groupKey]*FleetGroup{}
 	var idleAgents []IdleAgent
+	accounts := dispatch.Snapshot(ctx, at)
 
 	for _, a := range records {
 		provName := CanonicalProvider(a.Model, a.Provider)
@@ -484,8 +487,10 @@ func CollectFleetResourcesFromBoard(ctx context.Context, at time.Time, bAgents [
 			grp.Unavailable++
 		default:
 			grp.Idle++
+			model, _ := cat.Model(a.Model)
 			idleAgents = append(idleAgents, IdleAgent{
-				Name: a.Name, Tool: a.Tool, Model: a.Model, Provider: provName, Band: bNum,
+				Quota: accounts.For(llmbudget.QuotaAccount(model)),
+				Name:  a.Name, Tool: a.Tool, Model: a.Model, Provider: provName, Band: bNum,
 			})
 		}
 
