@@ -129,3 +129,35 @@ func TestSweepTelemetryReadErrorFailsLoud(t *testing.T) {
 		t.Fatalf("sweep err = %v, stderr = %q, want loud failure", err, stderr.String())
 	}
 }
+
+func TestSweepTelemetryCountsOnlySpansSinceLastSweep(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	lastSweep := time.Now().Add(-2 * time.Hour).UTC()
+	old := func(cmd, verb string, exit int) map[string]any {
+		s := span(cmd, verb, exit, false)
+		s["_time"] = lastSweep.Add(-time.Hour).Format(time.RFC3339Nano)
+		return s
+	}
+	// Failures recorded before the previous sweep were already filed (or
+	// fixed since); a later sweep must not count them again.
+	spool := writeSpool(t, []map[string]any{
+		old("apps", "list", 1), old("apps", "list", 1), old("apps", "list", 1),
+	})
+	t.Setenv("BASHY_OTEL_SPOOL", spool)
+	stampDir := filepath.Join(home, "feedback")
+	if err := os.MkdirAll(stampDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stampDir, "telemetry-sweep"), []byte(lastSweep.Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatalf("sweep: %v (%s)", err, stderr.String())
+	}
+	if records := outboxRecords(t, home); len(records) != 0 {
+		t.Fatalf("records = %+v, want none for spans older than the last sweep", records)
+	}
+}

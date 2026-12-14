@@ -38,16 +38,28 @@ func SweepTelemetry(stderr io.Writer) error {
 		return nil
 	}
 	stampPath := filepath.Join(dir, "telemetry-sweep")
+	var since time.Time
 	if data, err := os.ReadFile(stampPath); err == nil {
-		if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data))); err == nil &&
-			time.Since(at) < telemetrySweepInterval {
-			return nil
+		if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data))); err == nil {
+			if time.Since(at) < telemetrySweepInterval {
+				return nil
+			}
+			since = at
 		}
 	}
-	rows, err := telemetry.ReadHistory()
+	all, err := telemetry.ReadHistory()
 	if err != nil {
 		fmt.Fprintf(stderr, "feedback: telemetry sweep: read history: %v\n", err)
 		return err
+	}
+	// Count only spans recorded since the previous sweep. The spool keeps
+	// older rows, and re-filing them would count a recurrence that never
+	// happened (and reopen a todo closed by a fix that already landed).
+	rows := all[:0:0]
+	for _, r := range all {
+		if r.At.After(since) {
+			rows = append(rows, r)
+		}
 	}
 	summaries := telemetry.SummarizeHistory(rows)
 
