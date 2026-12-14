@@ -395,7 +395,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		// matching evidence idempotent without a second outbox or lock order.
 		for i := len(s.Thread) - 1; i >= 0; i-- {
 			c := s.Thread[i]
-			if sprintStoryDeliveryBoundary(c.Body, shortSprintStoryID(it.ID)) {
+			if c.storyDeliveryBoundary(shortSprintStoryID(it.ID)) {
 				break
 			}
 			if c.Body == note && c.Author == who && c.submitsStory(it.ID) {
@@ -408,7 +408,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 			// starts a new lifecycle and permits a new delivery.
 			for i := len(s.Thread) - 1; i >= 0; i-- {
 				c := s.Thread[i]
-				if sprintStoryDeliveryBoundary(c.Body, shortSprintStoryID(it.ID)) {
+				if c.storyDeliveryBoundary(shortSprintStoryID(it.ID)) {
 					break
 				}
 				if c.Author == who && c.submitsStory(it.ID) {
@@ -477,14 +477,14 @@ func (c weaveComment) submitsStory(storyID string) bool {
 		return c.StoryID == storyID
 	}
 	// Older submissions only recorded the short story ID in the body.
-	return strings.Contains(c.Body, " submitted story "+shortSprintStoryID(storyID)+" for ")
+	return (c.Kind == "decision" || c.Kind == "") && strings.Contains(c.Body, " submitted story "+shortSprintStoryID(storyID)+" for ")
 }
 
 func sprintSubmissionEvidence(s *weaveStory, storyID string) bool {
 	short := shortSprintStoryID(storyID)
 	for i := len(s.Thread) - 1; i >= 0; i-- {
 		c := s.Thread[i]
-		if sprintStoryDeliveryBoundary(c.Body, short) {
+		if c.storyDeliveryBoundary(short) {
 			return false
 		}
 		if c.submitsStory(storyID) {
@@ -496,9 +496,14 @@ func sprintSubmissionEvidence(s *weaveStory, storyID string) bool {
 
 // A rejected delivery cannot satisfy a later accept or suppress a resubmit
 // with identical evidence. Claim, yield and reject start a new review round.
-func sprintStoryDeliveryBoundary(body, short string) bool {
+func (c weaveComment) storyDeliveryBoundary(short string) bool {
+	// Instructions can quote lifecycle messages. Only events from the
+	// claim, yield and rejection writers start a new delivery round.
+	if c.Kind != kindSystem && c.Kind != "decision" && c.Kind != "" {
+		return false
+	}
 	for _, marker := range []string{" claimed story ", " TOOK story ", " yielded story ", " rejected story "} {
-		if strings.Contains(body, marker+short) {
+		if strings.Contains(c.Body, marker+short) {
 			return true
 		}
 	}
@@ -508,7 +513,7 @@ func sprintStoryDeliveryBoundary(body, short string) bool {
 func sprintAcceptanceEvidence(s *weaveStory, storyID string) bool {
 	needle := " accepted story " + shortSprintStoryID(storyID)
 	for _, c := range s.Thread {
-		if strings.Contains(c.Body, needle) {
+		if (c.Kind == "decision" || c.Kind == "") && strings.Contains(c.Body, needle) {
 			return true
 		}
 	}

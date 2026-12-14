@@ -391,6 +391,7 @@ func newSprintStartCmd() *cobra.Command {
 func newSprintInstructCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var instruction string
+	var coordination bool
 	cmd := &cobra.Command{
 		Use:   "instruct <sprint>",
 		Short: "Deliver one instruction to an active sprint's managed sprint manager",
@@ -432,6 +433,22 @@ func newSprintInstructCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("sprint #%d instruction was not delivered: %w", id, err)
 				}
+				// Delivery runs outside the board lock. Append to the latest
+				// card only after acknowledgement, including successful recovery.
+				kind := sprintInstructKind
+				if coordination {
+					kind = "coordination"
+				}
+				if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+					current := findWeaveStory(q, id)
+					if current == nil {
+						return fmt.Errorf("sprint #%d disappeared", id)
+					}
+					weaveStoryAppend(current, weaveConductorName(""), kind, instruction)
+					return nil
+				}); err != nil {
+					return fmt.Errorf("instruction delivered to %s but recording failed: %w; check the thread before retrying", owner, err)
+				}
 				contact := "none"
 				if s.Contact != nil {
 					contact = s.Contact.String()
@@ -450,7 +467,8 @@ func newSprintInstructCmd() *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&instruction, "instruction", "", "exact request to deliver once to the current sprint manager")
+	cmd.Flags().StringVar(&instruction, "instruction", "", "exact request to deliver and record on the sprint thread")
+	cmd.Flags().BoolVar(&coordination, "coordination", false, "record logistics (claim release, unsent line, venue fix) without counting outside help")
 	flags.attach(cmd)
 	return cmd
 }

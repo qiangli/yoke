@@ -39,14 +39,22 @@ func sprintReviewerHolder(seat string) string {
 }
 
 func requireSprintReviewer(s *weaveStory, worker string) error {
+	actor, known := weaveConductorIdentity("")
 	if s.Reviewer == "" {
+		// Check the supervising seat even after take made its holder the
+		// owner. Passing that name as the stalled owner would hide the seat.
+		if known {
+			seat, held := sprintSupervisorAddress(s.ID, s.Epic, "")
+			if held && (strings.EqualFold(actor, seat) || strings.EqualFold(actor, sprintReviewerHolder(seat))) {
+				return fmt.Errorf("supervisor %s is not the reviewer for sprint #%d; designate the reviewer with sprint handoff --reviewer before acceptance or end", actor, s.ID)
+			}
+		}
 		return nil
 	}
 	reviewer := sprintReviewerHolder(s.Reviewer)
 	if strings.EqualFold(worker, reviewer) {
 		return fmt.Errorf("reviewer %s cannot accept their own story; reassign the work to a distinct worker before review", reviewer)
 	}
-	actor, known := weaveConductorIdentity("")
 	if !known || !strings.EqualFold(actor, reviewer) || s.Lease == nil || !strings.EqualFold(s.Lease.Holder, actor) {
 		return fmt.Errorf("independent review required by %s; handoff with bashy sprint handoff %d --to %s -m 'review delivery', then the reviewer must run bashy sprint take %d --owner %s before accepting or ending", s.Reviewer, s.ID, s.Reviewer, s.ID, reviewer)
 	}

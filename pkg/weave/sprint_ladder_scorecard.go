@@ -41,7 +41,7 @@ const (
 )
 
 // sprintManagerIdentity names the manager as its canonical tool:model rating
-// identity: the lease holder (the owner when no lease is held), resolved
+// identity, resolved
 // read-only through the fleet registry. A clone resolves to its parent's
 // binding, since a clone carries the parent's tool and model.
 func sprintManagerIdentity(s *weaveStory) (string, error) {
@@ -56,8 +56,9 @@ func sprintManagerIdentity(s *weaveStory) (string, error) {
 	return a.MatrixKey(), nil
 }
 
-// sprintManagerName is the manager's fleet name: the lease holder, else the
-// owner.
+// Taking the lease to review overwrites both Owner and Lease.Holder.
+// The author of the directed handback ran delivery. Ignore quoted briefs
+// and the initial handoff from the reviewer to the manager.
 func sprintManagerName(s *weaveStory) string {
 	name := ""
 	if s.Lease != nil {
@@ -66,14 +67,26 @@ func sprintManagerName(s *weaveStory) string {
 	if name == "" {
 		name = strings.TrimSpace(s.Owner)
 	}
+	if s.Reviewer != "" {
+		reviewer := sprintReviewerHolder(s.Reviewer)
+		if strings.EqualFold(name, reviewer) {
+			for i := len(s.Thread) - 1; i >= 0; i-- {
+				c := s.Thread[i]
+				if c.Kind != kindStage || c.Author == "" || strings.EqualFold(c.Author, reviewer) {
+					continue
+				}
+				if strings.HasPrefix(c.Body, "handoff to "+s.Reviewer+": ") || strings.HasPrefix(c.Body, "handoff to "+reviewer+": ") {
+					return c.Author
+				}
+			}
+		}
+	}
 	return name
 }
 
 // sprintScorecardAtEnd scores the ending sprint and records it. It runs inside
 // end's mutation, after every refusal has passed and before the lease is
-// released (the holder is the manager being scored). It appends the thread
-// event itself and returns the report for the caller to print once the
-// mutation has committed.
+// released. The caller prints the report after the mutation commits.
 func sprintScorecardAtEnd(s *weaveStory, skip bool, hygienePassed, hygieneTotal int, now time.Time) string {
 	author := weaveStoryConductorName(s, "")
 	if skip {
@@ -94,7 +107,8 @@ func sprintScorecardAtEnd(s *weaveStory, skip bool, hygienePassed, hygieneTotal 
 	}
 
 	season := ladder.SeasonOf(now)
-	in, notes := sprintScorecardEvidence(events, s, season, identity, sprintManagerName(s))
+	manager := sprintManagerName(s)
+	in, notes := sprintScorecardEvidence(events, s, season, identity, manager)
 	in.HygieneChecksPassed, in.HygieneChecksTotal = hygienePassed, hygieneTotal
 	for _, c := range s.Thread {
 		switch c.Kind {
@@ -111,7 +125,9 @@ func sprintScorecardAtEnd(s *weaveStory, skip bool, hygienePassed, hygieneTotal 
 	sprintScorecardApplyEvidence(&card, in, notes)
 	summary := sprintScorecardSummary(s.ID, identity, season, card)
 	holder := "legacy"
-	if s.Lease != nil {
+	if s.Lease != nil && manager != "" && !strings.EqualFold(manager, s.Lease.Holder) {
+		holder = manager
+	} else if s.Lease != nil {
 		holder = strings.TrimSpace(s.Lease.Instance)
 		if holder == "" {
 			holder = strings.TrimSpace(s.Lease.Holder)
@@ -403,6 +419,7 @@ func sprintScorecardEvidence(events []ladder.Event, s *weaveStory, season int, m
 	if in.WallPerPoint == 0 {
 		notes = append(notes, "rated delivery wall evidence absent or incomplete; wall neutral")
 	}
+	deliveryManager := sprintManagerName(s)
 	merged := map[string]bool{}
 	// Explicit story references can survive a pruned run queue.
 	for _, c := range s.Thread {
@@ -459,7 +476,7 @@ func sprintScorecardEvidence(events []ladder.Event, s *weaveStory, season int, m
 				if c.Kind != "fail" && c.Kind != "abandon" && c.Kind != "assign" && c.Kind != "relaunch" {
 					continue
 				}
-				if c.Author != sprintManagerName(s) || c.At.Before(progress) {
+				if c.Author != deliveryManager || c.At.Before(progress) {
 					continue
 				}
 				matches := false

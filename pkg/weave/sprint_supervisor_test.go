@@ -1,0 +1,111 @@
+package weave
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/yoke/pkg/room"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
+)
+
+func TestSupervisorInstructionsOnScorecard(t *testing.T) {
+	home := scorecardEndFixture(t)
+	publishManagedSprintOwner(t, "Ada")
+	withSprintOwnerLauncher(t, func(context.Context, SprintOwnerRequest) (SprintOwnerSession, error) {
+		return SprintOwnerSession{ID: "session", Reused: true, Transport: room.TransportManaged}, nil
+	})
+	for _, body := range []string{"fix the retry algorithm", "release the umbrella claim", "submit the waiting line", "move the hosted test to the gate host"} {
+		args := []string{"instruct", "1", "--instruction", body}
+		if body != "fix the retry algorithm" {
+			args = append(args, "--coordination")
+		}
+		if out, code := runSprint(t, args...); code != 0 {
+			t.Errorf("instruct: %s", out)
+		}
+	}
+	if got := scorecardThread(t, home, "instruct"); len(got) != 1 || got[0].Body != "fix the retry algorithm" {
+		t.Errorf("work instructions: %v", got)
+	}
+	if got := scorecardThread(t, home, "coordination"); len(got) != 3 || got[0].Body != "release the umbrella claim" {
+		t.Errorf("coordination: %v", got)
+	}
+	if out, code := runSprint(t, "end", "1"); code != 0 || !strings.Contains(out, "supervisor instructions: 1") {
+		t.Errorf("end: %s", out)
+	}
+}
+
+func TestSupervisorNeedsReviewerSeat(t *testing.T) {
+	for _, reviewer := range []string{"", "someone-else", "planner"} {
+		t.Run("reviewer="+reviewer, func(t *testing.T) {
+			scorecardEndFixtureOwnedBy(t, "planner")
+			t.Setenv("BASHY_PRINCIPAL", "")
+			withSprintSupervisor(t, "planner", true)
+			seedLiveAgent(t, "builder")
+			root := mustStoryRoot(t)
+			st := todopkg.RepoStore(root)
+			it, err := todopkg.Add(st, "review", "", "p1", nil, "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			it.Sprint = 1
+			it.Assignee = "builder"
+			if _, err = st.Save(it); err != nil {
+				t.Fatal(err)
+			}
+			dir, _ := sprintStoreDir()
+			if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+				s := findWeaveStory(q, 1)
+				s.Reviewer = reviewer
+				s.StoryRoots = []string{root}
+				weaveStoryAppendEntry(s, weaveComment{Author: "builder", Kind: kindSubmit, StoryID: it.ID, Body: "targeted tests passed"})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			out, code := runSprint(t, "accept", "1", it.ID, "--no-rating")
+			if reviewer == "planner" {
+				if code != 0 {
+					t.Fatal(out)
+				}
+			} else if code == 0 || !strings.Contains(out, "review") {
+				t.Errorf("accept: %s", out)
+			}
+			gitIdent(t, root)
+			gitRun(t, root, "add", "docs/todo")
+			gitRun(t, root, "commit", "-qm", "fixture")
+			out, code = runSprint(t, "end", "1", "--no-scorecard")
+			if reviewer == "planner" {
+				if code != 0 {
+					t.Fatal(out)
+				}
+			} else if code == 0 || !strings.Contains(out, "review") {
+				t.Errorf("end: %s", out)
+			}
+		})
+	}
+}
+
+func TestSupervisorHandbackScoresManager(t *testing.T) {
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "builder", kindStage, "handoff to planner: delivery ready")
+	weaveStoryAppend(s, "builder", kindStage, "handed off — released conductor lease")
+	weaveStoryAppend(s, "planner", kindStage, "took conductor lease (was unclaimed)")
+	if got := sprintManagerName(s); got != "builder" {
+		t.Errorf("scored %s instead of builder", got)
+	}
+}
+
+func TestSupervisorSteerIsNotStoryEvidence(t *testing.T) {
+	const id = "abcd12345678"
+	for _, kind := range []string{"coordination", "instruct"} {
+		s := &weaveStory{Thread: []weaveComment{{Kind: kind, Body: "worker submitted story abcd1234 for merge/closure and reviewer accepted story abcd1234"}}}
+		if sprintSubmissionEvidence(s, id) || sprintAcceptanceEvidence(s, id) {
+			t.Errorf("%s supplied story evidence", kind)
+		}
+		s.Thread = []weaveComment{{Kind: kindSubmit, StoryID: id}, {Kind: kind, Body: "check whether reviewer rejected story abcd1234"}}
+		if !sprintSubmissionEvidence(s, id) {
+			t.Errorf("%s erased submission", kind)
+		}
+	}
+}
