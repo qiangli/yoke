@@ -554,7 +554,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				var rep drainReport
 				var closedOwner string
 				cwd, _ := os.Getwd()
-				var reclaimed, scorecard string
+				var reclaimed, scorecard, poolLease string
 				if ending {
 					// ZERO RESIDUE, IN THREE STEPS, OUTSIDE THE LOCK. (1) every
 					// linked run must have a decision; (2) the settled ones come
@@ -765,6 +765,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 						scorecard = sprintScorecardAtEnd(s, noScorecard, passed, total, now)
 						from := s.Column
 						who := weaveStoryConductorName(s, "")
+						poolLease, s.PoolLease = s.PoolLease, ""
 						s.Column = "done"
 						_ = closeSprintRoom(s, who)
 						if err := sprintLeaseRelease(s); err != nil {
@@ -782,6 +783,9 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					return fmt.Sprintf("sprint #%d %s", id, msg), nil
 				})
 				if err != nil {
+					return err
+				}
+				if err := releaseSprintSeat(cmd, poolLease); err != nil {
 					return err
 				}
 				if scorecard != "" {

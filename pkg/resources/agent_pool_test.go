@@ -3,10 +3,15 @@
 package resources
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/weave"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,7 +31,7 @@ func TestPoolFakeChat(t *testing.T) {
 	}
 }
 
-func TestPoolBackgroundPTY(t *testing.T) {
+func fakePoolBackend(t *testing.T) poolBackend {
 	home, err := os.MkdirTemp("/tmp", "pool-")
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +45,7 @@ func TestPoolBackgroundPTY(t *testing.T) {
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_FLEET_DIR", filepath.Join(home, "fleet"))
 	t.Setenv("PATH", home+":/bin:/usr/bin")
-	if err := os.WriteFile(filepath.Join(home, "poolfake"), []byte("#!/bin/sh\nif [ $# -gt 1 ]; then echo PROBE_OK; exit; fi\necho ready\nwhile read line; do echo \"$line\"; done\n"), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "poolfake"), []byte("#!/bin/sh\nif [ $# -gt 1 ]; then echo PROBE_OK; exit; fi\necho '>'\nwhile read line; do echo \"$line\"; done\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	c := fleet.New()
@@ -60,6 +65,10 @@ func TestPoolBackgroundPTY(t *testing.T) {
 		cmd.Stdout = os.Stderr
 		return cmd
 	}}
+	return b
+}
+func TestPoolBackgroundPTY(t *testing.T) {
+	b := fakePoolBackend(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	s, err := b.Start(ctx, dispatch.Agent{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4})
@@ -77,5 +86,89 @@ func TestPoolBackgroundPTY(t *testing.T) {
 	}
 	if err := b.Probe(ctx, s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSprintBandHandoffPTY(t *testing.T) {
+	t.Run("end", func(t *testing.T) { exerciseBandHandoff(t, false) })
+	t.Run("handback", func(t *testing.T) { exerciseBandHandoff(t, true) })
+}
+func exerciseBandHandoff(t *testing.T, handback bool) {
+	b := fakePoolBackend(t)
+	home := os.Getenv("HOME")
+	t.Chdir(home)
+	t.Setenv("BASHY_SPRINT_DIR", filepath.Join(home, "sprint"))
+	t.Setenv("BASHY_COORD_DIR", filepath.Join(home, "coord"))
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_AGENTIC", "")
+	t.Setenv("WEAVE_CONDUCTOR", "fixture")
+	if err := room.Join(room.Card{ID: "fixture", Nick: "fixture", PID: os.Getpid(), Mode: "interactive", Caps: []string{"steer-inbox:review-inbox"}}); err != nil {
+		t.Fatal(err)
+	}
+	defer room.Leave("fixture")
+	p := &agentpool.Pool{Dir: home, Backend: b, Agents: []dispatch.Agent{{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4}}, Host: agentpool.Host{Measured: true, CPU: 4, MemoryBytes: 4 << 30, DiskBytes: 4 << 30}}
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"bindings":["fixture"]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := p.Reconcile(t.Context())
+	if err != nil || len(first.Sessions) != 1 {
+		t.Fatal(first, err)
+	}
+	defer func() {
+		cards, _ := room.Members()
+		for _, c := range cards {
+			if strings.HasPrefix(c.ID, "pool-") {
+				if ident, err := LookupProcessIdentity(context.Background(), c.PID); err == nil {
+					_ = b.Stop(context.Background(), agentpool.Session{PID: c.PID, StartID: ident.StartID, ID: c.ID, Agent: p.Agents[0]})
+				}
+			}
+		}
+	}()
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := weave.NewSprintCmd(weave.WithSprintPool(func(context.Context) (*agentpool.Pool, error) { return p, nil }))
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("%v: %v %s", args, err, out.String())
+		}
+		return out.String()
+	}
+	run("add", "sandbox", "--primary-goal", "exercise pool", "--spec", "fixture.md")
+	run("start", "1", "--owner", "fixture", "--for", "1h")
+	original := first.Sessions[0]
+	out := run("handoff", "1", "--to", "band:L4", "--reviewer", "fixture", "-m", "verify sandbox")
+	if !strings.Contains(out, original.ID) || strings.Contains(out, "sent by mb") {
+		t.Fatal(out)
+	}
+	card, _, _ := room.Find(original.ID)
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		data, _ := os.ReadFile(card.LogPath)
+		if bytes.Contains(data, []byte("verify sandbox")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("brief never reached fake PTY: %s", data)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if handback {
+		t.Setenv("WEAVE_CONDUCTOR", original.ID)
+		run("take", "1", "--owner", original.ID)
+		run("handoff", "1", "--to", "fixture", "-m", "ready for review")
+	} else {
+		run("take", "1", "--owner", "fixture")
+		run("end", "1", "--no-scorecard")
+	}
+	var state agentpool.Status
+	data, err := os.ReadFile(filepath.Join(home, "state.json"))
+	if err != nil || json.Unmarshal(data, &state) != nil || len(state.Sessions) != 1 || state.Sessions[0].ID == original.ID || state.Sessions[0].Lease != "" || room.PidAlive(original.PID) {
+		t.Fatalf("not recycled: %s %v", data, err)
+	}
+	if err := b.Stop(t.Context(), state.Sessions[0]); err != nil {
+		t.Error(err)
 	}
 }

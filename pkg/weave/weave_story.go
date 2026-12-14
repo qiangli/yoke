@@ -45,6 +45,7 @@ type weaveStory struct {
 	Continuity  string           `json:"continuity,omitempty"`   // the resume brief
 	Owner       string           `json:"owner,omitempty"`        // durable coordination identity across pauses
 	Reviewer    string           `json:"reviewer,omitempty"`
+	PoolLease   string           `json:"pool_lease,omitempty"`
 	Successor   string           `json:"successor,omitempty"`   // retired seat mail and follow-ups
 	Goal        []sprintGoalItem `json:"goal,omitempty"`        // durable outcomes; completion is derived
 	StoryRoots  []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
@@ -1482,7 +1483,7 @@ func sprintTakeOwner(cmd *cobra.Command, flags *weaveOutputFlags, as string) (st
 
 func newWeaveStoryHandoffCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var message, to, reviewer, from, story string
+	var message, to, reviewer, from, story, vendor string
 	cmd := &cobra.Command{
 		Use:     "handoff <sprint>",
 		Aliases: []string{"pause"},
@@ -1523,6 +1524,22 @@ Use distinct seats even when one tool runs both. For example:
 			if (reviewer != "" || story != "") && to == "" {
 				return fmt.Errorf("--reviewer and --todo require --to")
 			}
+			var previous, acquired string
+			if strings.HasPrefix(to, "band:") {
+				if reviewer == "" {
+					return fmt.Errorf("band handoff requires --reviewer SEAT")
+				}
+				if err := validateSprintOwner(sprintReviewerHolder(reviewer)); err != nil {
+					return fmt.Errorf("reviewer: %w", err)
+				}
+				seat, err := leaseSprintSeat(cmd, id, to, vendor)
+				if err != nil {
+					return err
+				}
+				to, acquired = seat.ID, seat.Lease
+			} else if vendor != "" {
+				return fmt.Errorf("--vendor requires --to band:L4")
+			}
 			err = runWeaveStoryMutate(cmd, id, "sprint handoff", &flags, func(s *weaveStory) (string, error) {
 				// A handoff releases the ROLE; it does not end the SPRINT.
 				// "The successor opens their own" was true only once the
@@ -1535,6 +1552,10 @@ Use distinct seats even when one tool runs both. For example:
 					return "", err
 				}
 				from = who
+				if to != "" {
+					previous = s.PoolLease
+					s.PoolLease = acquired
+				}
 				if reviewer != "" {
 					if s.Reviewer != "" && !strings.EqualFold(s.Reviewer, reviewer) {
 						return "", fmt.Errorf("reviewer already set to %s", s.Reviewer)
@@ -1578,14 +1599,19 @@ Use distinct seats even when one tool runs both. For example:
 				}
 				return fmt.Sprintf("sprint #%d: lease released; continuity recorded for the next conductor", id), nil
 			})
-			if err != nil || to == "" {
-				return err
+			if err != nil {
+				return errors.Join(err, releaseSprintSeat(cmd, acquired))
+			}
+			if to == "" {
+				return nil
 			}
 			releaseSprintRepo(cmd)
-			return deliverSprintHandoff(cmd, id, from, to, message)
+			delivery := deliverSprintHandoff(cmd, id, from, to, message)
+			return errors.Join(delivery, releaseSprintSeat(cmd, previous))
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "send the recorded brief to this seat or live session")
+	cmd.Flags().StringVar(&vendor, "vendor", "", "preferred tool or provider for a band lease")
+	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "seat responsible for acceptance and sprint end")
 	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "continuity brief for whoever comes next (required)")

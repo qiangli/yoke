@@ -1,0 +1,105 @@
+package agentpool
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"github.com/qiangli/yoke/pkg/dispatch"
+	"strings"
+	"time"
+)
+
+type Request struct {
+	Band   int    `json:"band"`
+	Vendor string `json:"vendor,omitempty"`
+	Repo   string `json:"repo"`
+	Role   string `json:"role"`
+	Sprint int64  `json:"sprint,omitempty"`
+}
+
+// Lease serializes the decision and reservation with every other dispatcher
+// operation. Prefer an already warm instance of the winning binding.
+func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
+	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker") {
+		return Session{}, errors.New("lease requires band L1-L5, repository and manager or worker role")
+	}
+	var result Session
+	_, err := p.update(ctx, func(s *Status) error {
+		if err := p.reconcile(ctx, s); err != nil {
+			return fmt.Errorf("pool health: %w; check bashy fleet pool status", err)
+		}
+		var warm []dispatch.Agent
+		for _, x := range s.Sessions {
+			if x.Lease == "" {
+				warm = append(warm, x.Agent)
+			}
+		}
+		item := dispatch.Item{Band: r.Band, Repo: r.Repo}
+		now := time.Now()
+		var picks []dispatch.Assignment
+		for _, vendor := range []string{r.Vendor, ""} {
+			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
+				var candidates []dispatch.Agent
+				for _, a := range options {
+					if vendor == "" || strings.EqualFold(vendor, a.Tool) || strings.EqualFold(vendor, a.Provider) {
+						candidates = append(candidates, a)
+					}
+				}
+				picks = dispatch.Match(now, []dispatch.Item{item}, candidates, p.Limits)
+				if len(picks) > 0 {
+					break
+				}
+			}
+			if len(picks) > 0 || vendor == "" {
+				break
+			}
+		}
+		if len(picks) == 0 {
+			cause := "no enabled binding meets the band or quota floor"
+			retry := "after a qualifying binding is enabled or quota resets"
+			switch {
+			case s.Pressure != "" && s.Total == 0:
+				cause = s.Pressure
+				retry = "when host pressure clears"
+			case p.Limits.RepoBusy[dispatch.RepoKey(r.Repo)] >= 3:
+				cause = "repository at run cap"
+				retry = "when a run finishes"
+			case len(s.Sessions) >= s.Total || len(warm) < len(s.Sessions):
+				cause = "pool at capacity or qualified instances leased"
+				retry = "on handback or sprint end"
+			}
+			for _, a := range p.Agents {
+				if a.Band >= r.Band && a.Quota.ResetAt != nil && a.Quota.Headroom != nil && *a.Quota.Headroom < dispatch.QuotaFloor() {
+					retry += "; quota reset " + a.Quota.ResetAt.Format(time.RFC3339)
+					break
+				}
+			}
+			return fmt.Errorf("no L%d capacity: %s; retry %s; check bashy fleet pool status", r.Band, cause, retry)
+		}
+		a := picks[0].Agent
+		index := -1
+		for i, x := range s.Sessions {
+			if x.Lease == "" && sameBinding(x.Agent, a) {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			if err := p.start(ctx, s, a); err != nil {
+				return fmt.Errorf("start %s: %w; check bashy fleet pool status", a.Name, err)
+			}
+			index = len(s.Sessions) - 1
+		}
+		x := &s.Sessions[index]
+		x.Lease = rand.Text()
+		x.State = "leased"
+		x.Request = &r
+		result = *x
+		return nil
+	})
+	if err != nil {
+		return Session{}, err
+	}
+	return result, nil
+}

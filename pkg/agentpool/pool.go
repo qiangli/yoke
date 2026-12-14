@@ -31,6 +31,7 @@ type Session struct {
 	Agent   dispatch.Agent `json:"agent"`
 	State   string         `json:"state"`
 	Lease   string         `json:"lease"`
+	Request *Request       `json:"request,omitempty"`
 }
 
 // Host describes free resources, with CPU measured in cores.
