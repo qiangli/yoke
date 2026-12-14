@@ -1376,7 +1376,9 @@ func NewChatCmd() *cobra.Command {
 					return fmt.Errorf("chat: an interactive session needs a controlling terminal; " +
 						"use -m/--instruction for a one-shot, or -i for a headless steerable session")
 				}
+				session := newFixSession(opt.Agent)
 				exit, err := Interact(cmd.Context(), opt.Agent, InteractOptions{
+					fix:          session,
 					Prompt:       opt.Instruction,
 					Cwd:          opt.Cwd,
 					Timeout:      opt.Timeout,
@@ -1388,11 +1390,16 @@ func NewChatCmd() *cobra.Command {
 					Status:       cmd.ErrOrStderr(),
 					Attach:       attachLive,
 				})
-				if err != nil {
-					return err
+				if !session.attached {
+					session.finish(cmd.Context(), exit, err, cmd.ErrOrStderr())
 				}
-				_ = exit // a human saw the tool exit; the launcher's own exit stays 0
-				return nil
+				if exit != 0 {
+					if err == nil {
+						err = fmt.Errorf("chat: %s exited with status %d", opt.Agent, exit)
+					}
+					return &exitCodeError{code: exit, err: err}
+				}
+				return err
 			}
 
 			plain, _ := cmd.Flags().GetBool("plain")

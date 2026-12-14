@@ -55,6 +55,7 @@ func osAccountName() string {
 
 // InteractOptions configures a foreground, human-driven session.
 type InteractOptions struct {
+	fix *fixSession
 	// Prompt optionally opens the conversation. A tool whose steerable launch
 	// takes a prompt on the command line gets it there; one that opens an empty
 	// session is left at its prompt for the human to type into.
@@ -152,6 +153,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		return 75, fmt.Errorf("chat: LLM budget blocked %s: %s", l.Binding(), d.Reason)
 	}
 	l = next
+	if opt.fix != nil {
+		opt.fix.launch = l
+	}
 
 	// ycode (and any first-party harness) applies its OWN governance, so bashy does
 	// not scrub its env or force a single key — that is the only difference (native
@@ -213,6 +217,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 			return 1, fmt.Errorf("chat: %d live %s sessions — attach one by id (`bashy chat sessions`)", n, id)
 		}
 		if n == 1 {
+			if opt.fix != nil {
+				opt.fix.attached = true
+			}
 			if err := AttachTo(ctx, os.Stdin, os.Stdout, status, prior); err != nil {
 				return 1, err
 			}
@@ -230,6 +237,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		if errors.As(err, &live) {
 			prior, _, _ := room.Find(live.ID)
 			if opt.Attach {
+				if opt.fix != nil {
+					opt.fix.attached = true
+				}
 				if err := AttachTo(ctx, os.Stdin, os.Stdout, status, prior); err != nil {
 					return 1, err
 				}
@@ -273,6 +283,19 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	if closeLog != nil {
 		defer closeLog()
 	}
+	if opt.fix != nil {
+		opt.fix.id = id
+		var events string
+		if path, err := sessionEventsPath(opt.fix.unique); err == nil {
+			if extra := agentlaunch.EventFileArgsWithCatalog(toAgentLaunch(l), path, newCatalog); len(extra) > 0 {
+				argv = append(argv, extra...)
+				card.EventsPath, events = path, path
+			}
+		}
+		// Read the capture while this launch still owns the room identity. A
+		// subsequent launch of a named agent truncates its predecessor's log.
+		defer opt.fix.capture(logPath, events)
+	}
 	usage := &usageCountingWriter{}
 	if logSink != nil {
 		logSink = io.MultiWriter(logSink, usage)
@@ -287,6 +310,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	tool, err := interactiveBinary(runCtx, l)
 	if err != nil {
 		return 1, err
+	}
+	if opt.fix != nil {
+		opt.fix.launch.Tool, opt.fix.launch.Args = tool, argv
 	}
 	cmd := exec.CommandContext(runCtx, tool, argv...)
 	cmd.Dir = cwd
@@ -404,6 +430,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		OnResize:   publishGeometry(card),
 		Dialogs:    dialogs,
 	})
+	if opt.fix != nil {
+		opt.fix.started = cmd.Process != nil
+	}
 	relay.Close()
 	if runDone != nil {
 		close(runDone)
