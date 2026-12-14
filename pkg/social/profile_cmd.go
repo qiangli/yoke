@@ -357,6 +357,7 @@ func NewProfileCmd() *cobra.Command {
 	}}
 	addOwnerWriteFlag(visibility)
 	root.AddCommand(visibility, newProfileGrantCmd(&master, &asJSON, &dryRun))
+	root.AddCommand(newProviderCmd(client, &asJSON, &dryRun))
 
 	cardCmd := &cobra.Command{Use: "card", Short: "cards for circles, groups and the public"}
 	cardSet := &cobra.Command{Short: "Set name, emails, phones, links, bio, tags or embed (comma-separated lists)", Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
