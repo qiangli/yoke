@@ -62,7 +62,7 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 		if stack {
 			return fetchExistingStack(dest, commit)
 		}
-		return fetchExisting(dest, alias, commit)
+		return fetchExisting(home, dest, alias, commit)
 	}
 	if !errors.Is(err, errCheckoutMissing) {
 		return "", err
@@ -117,7 +117,7 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 			if stack {
 				return fetchExistingStack(target, commit)
 			}
-			return fetchExisting(target, repo, commit)
+			return fetchExisting(home, target, repo, commit)
 		}
 		return "", fmt.Errorf("src: install checkout at %s: %w", target, err)
 	}
@@ -132,18 +132,30 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 }
 
 // fetchExisting handles a present checkout: exact-commit match is a no-op,
-// anything else is refused (a tampered or mismatched tree must never be
-// silently kept or clobbered).
-func fetchExisting(dest, repo, commit string) (string, error) {
+// a move an earlier upgrade left pending is finished, and anything else is
+// refused (a tampered or mismatched tree must never be silently kept or
+// clobbered).
+func fetchExisting(home, dest, repo, commit string) (string, error) {
 	rev, err := ygit.RevParse(ygit.RevParseOptions{RepoPath: dest})
 	if err != nil {
 		return "", fmt.Errorf("src: refusing %s: %v", dest, err)
 	}
 	if rev.Hash != commit && PendingRelease(dest) == commit {
-		// An upgrade found the checkout in use and kept it working; it
-		// moves on a later run.
-		return fmt.Sprintf("%s kept at %s while it is in use; it moves to %s once nothing runs from it (stop it, then run bashy src fetch %s)",
-			dest, shortSHA(rev.Hash), shortSHA(commit), quoteStarterArg(repo)), nil
+		// An upgrade found the checkout in use and kept it working. This
+		// run is the later one that moves it: retry, and keep it again
+		// only if its files are still held open.
+		conflicts, err := upgradeCheckout(home, dest, repo, commit, "")
+		if err != nil {
+			return "", err
+		}
+		if PendingRelease(dest) == commit {
+			return fmt.Sprintf("%s kept at %s while it is in use; it moves to %s once nothing runs from it (%s)",
+				dest, shortSHA(rev.Hash), shortSHA(commit), inUseFix(repo)), nil
+		}
+		if len(conflicts) > 0 {
+			return fmt.Sprintf("%s moved to %s; review versions wait for: %s", dest, shortSHA(commit), strings.Join(conflicts, ", ")), nil
+		}
+		return fmt.Sprintf("%s moved to %s (the move kept while it was in use is done)", dest, shortSHA(commit)), nil
 	}
 	if rev.Hash != commit {
 		return "", fmt.Errorf("src: refusing %s: checkout at %s, want release commit %s. Fix: move it to this release, keeping local commits, with `bashy src upgrade %s %s`",

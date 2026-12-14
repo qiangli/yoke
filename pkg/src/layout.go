@@ -280,11 +280,7 @@ func resolveCheckoutWithNotices(home, repo string, migrate bool, notices io.Writ
 			return "", "", err
 		}
 		if dir == legacy {
-			arg := repo
-			if !plainCheckoutArg.MatchString(arg) {
-				arg = quoteStarterArg(arg)
-			}
-			fmt.Fprintf(notices, "src: keeping the checkout at %s because it is in use. Stop anything running from that path, then run bashy src fetch %s again before starting it back up. If the outpost service is using the checkout, run the command while the service is stopped during a restart.\n", legacy, arg)
+			fmt.Fprintf(notices, "src: keeping the checkout at %s because it is in use; it moves to the new layout on a later run (%s).\n", legacy, inUseFix(repo))
 		}
 		return dir, alias, nil
 	}

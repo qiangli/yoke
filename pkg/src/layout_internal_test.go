@@ -163,7 +163,7 @@ func initLegacyBashy(t *testing.T) (home, legacy, dest string) {
 
 func checkRelocationNotice(t *testing.T, notice, legacy string) {
 	t.Helper()
-	for _, want := range []string{legacy, "in use", "Stop anything running from that path", "outpost service", "bashy src fetch bashy again"} {
+	for _, want := range []string{legacy, "in use", "bashy service status", "bashy service stop NAME", "bashy src fetch bashy", "bashy service start NAME"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("relocation notice = %q, want %q", notice, want)
 		}

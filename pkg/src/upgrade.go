@@ -241,6 +241,17 @@ func upgradeInUse(err error) bool {
 		runtime.GOOS == "windows" && strings.Contains(err.Error(), "cannot access the file")
 }
 
+// inUseFix names what frees a checkout and finishes the move. Service units
+// the bashy supervisord monitor keeps up run adapter scripts from the
+// checkout; stopping the outpost daemon leaves them running.
+func inUseFix(repo string) string {
+	arg := repo
+	if !plainCheckoutArg.MatchString(arg) {
+		arg = quoteStarterArg(arg)
+	}
+	return fmt.Sprintf("stop what runs from it: `bashy service status` lists the running units, `bashy service stop NAME` stops one; then run `bashy src fetch %s` and `bashy service start NAME`", arg)
+}
+
 // pendingReleaseFile records a release commit a checkout could not move to
 // because it was in use.
 func pendingReleaseFile(dir string) string {
@@ -476,8 +487,8 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 			if werr := writePendingRelease(dir, newSHA); werr != nil {
 				return nil, fmt.Errorf("%w; record the pending move: %v", err, werr)
 			}
-			fmt.Fprintf(os.Stderr, "src: keeping %s at %s because it is in use (%v). Stop anything running from it (for the outpost service: bashy outpost stop), then run bashy src fetch %s, or let the next run move it to %s.\n",
-				dir, shortSHA(oldPristine), err, quoteStarterArg(repo), shortSHA(newSHA))
+			fmt.Fprintf(os.Stderr, "src: keeping %s at %s because it is in use (%v); it moves to %s on a later run (%s).\n",
+				dir, shortSHA(oldPristine), err, shortSHA(newSHA), inUseFix(repo))
 			return nil, nil
 		}
 		clearPendingRelease(dir)
