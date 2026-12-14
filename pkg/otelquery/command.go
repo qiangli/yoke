@@ -34,6 +34,7 @@ func AddCommands(root *cobra.Command) {
 		Short: "Agent-facing OTEL query verbs",
 	}
 	root.AddCommand(query)
+	query.AddCommand(holdsCmd(&opts))
 	query.AddCommand(&cobra.Command{
 		Use:   "history",
 		Short: "Summarize local command and stage spans from the bounded spool",

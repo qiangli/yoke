@@ -128,9 +128,10 @@ type Claim struct {
 	// serves; closing that story or ending its sprint reclaims the hold.
 	Story string `json:"story,omitempty"`
 
-	AcquiredAt time.Time `json:"acquired_at"`
-	Heartbeat  time.Time `json:"heartbeat"`
-	PID        int       `json:"pid,omitempty"`
+	AcquiredAt time.Time     `json:"acquired_at"`
+	QueueWait  time.Duration `json:"queue_wait_ns,omitempty"`
+	Heartbeat  time.Time     `json:"heartbeat"`
+	PID        int           `json:"pid,omitempty"`
 }
 
 // Liveness reports the honest four-state verdict shared by seats and claims.

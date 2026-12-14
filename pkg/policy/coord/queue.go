@@ -241,7 +241,7 @@ func (s store) attachedWait(ctx context.Context, r Request) (Grant, *lockfile.Lo
 		lapsed := func(err error) bool {
 			return id != "" && errors.Is(err, ErrQueueCanceled) && !time.Now().Before(deadline)
 		}
-		if err := withDirLock(s.dir, func() error { return s.checkTicket(id) }); err != nil {
+		if err := withDirLock(s.dir, func() error { _, err := s.checkTicket(id); return err }); err != nil {
 			if lapsed(err) {
 				// Our own ticket lapsed at the deadline: the wait ran out.
 				// Answer as a non-waiting attempt would (see acquireWait).
@@ -267,18 +267,18 @@ func (s store) attachedWait(ctx context.Context, r Request) (Grant, *lockfile.Lo
 }
 
 // checkTicket is called under claims.lock, including the grant transaction.
-func (s store) checkTicket(id string) error {
+func (s store) checkTicket(id string) (time.Time, error) {
 	if id == "" {
-		return nil
+		return time.Time{}, nil
 	}
 	rows, err := readQueue(s.dir)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	for _, w := range rows {
 		if w.ID == id && time.Now().Before(w.ExpiresAt) {
-			return nil
+			return w.EnqueuedAt, nil
 		}
 	}
-	return ErrQueueCanceled
+	return time.Time{}, ErrQueueCanceled
 }

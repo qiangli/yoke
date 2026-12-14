@@ -283,8 +283,11 @@ func forceStep(stage string) {
 // published; then the displaced claims are removed. There is no rollback.
 func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key string, kind Kind, mode string, members []string) (Grant, error) {
 	r := sp.req
+	var queued time.Time
 	if locked {
-		if err := s.checkTicket(sp.ticket); err != nil {
+		var err error
+		queued, err = s.checkTicket(sp.ticket)
+		if err != nil {
 			return Grant{}, err
 		}
 	}
@@ -389,7 +392,11 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 			c.Via = ref.Kind
 		}
 	}
+	if !queued.IsZero() {
+		c.QueueWait = max(0, now.Sub(queued))
+	}
 	if reuse {
+		c.QueueWait = prev.QueueWait
 		// Preserve the original acquisition time across a refresh, so "since 3pm"
 		// means when the work started, not when the last command ran.
 		if !prev.AcquiredAt.IsZero() {
@@ -768,6 +775,7 @@ func (f fileBackend) commitLocked(key string, prevRev uint64, next *Claim) error
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		f.recordHold(cur, time.Now().UTC())
 		return nil
 	}
 	if cur == nil {
@@ -778,7 +786,15 @@ func (f fileBackend) commitLocked(key string, prevRev uint64, next *Claim) error
 	} else {
 		next.Rev = cur.Rev + 1
 	}
-	return writeClaim(path, next)
+	if err := writeClaim(path, next); err != nil {
+		return err
+	}
+	// A replacement ends a lease. If an attached process died without
+	// releasing, its end time is unknown and must not be invented.
+	if cur != nil && cur.Epoch != next.Epoch && cur.Mode != ModeAttached {
+		f.recordHold(cur, next.AcquiredAt)
+	}
+	return nil
 }
 
 // readHighWater reads the sidecar kept across deletion: "<epoch> <rev>". A
