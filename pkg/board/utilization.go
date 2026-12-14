@@ -29,7 +29,14 @@ func (b *Board) PendingItems() resources.PendingWork {
 			continue
 		}
 		work.Todo++
-		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", ID: t.ID, Label: t.Title, Priority: t.Priority, Repo: strings.TrimPrefix(t.Scope, "repo "), Sprint: t.SprintID})
+		repo := strings.TrimPrefix(t.Scope, "repo ")
+		for i, arg := range t.Store {
+			if arg == "--base-dir" && i+1 < len(t.Store) {
+				repo = t.Store[i+1]
+				break
+			}
+		}
+		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", ID: t.ID, Label: t.Title, Priority: t.Priority, Repo: repo, Sprint: t.SprintID})
 	}
 	for _, r := range b.Runs {
 		switch {
@@ -48,7 +55,7 @@ func (b *Board) PendingItems() resources.PendingWork {
 // `bashy resources utilization`. It collects a machine-global board and
 // reports its open work.
 func PendingWork(ctx context.Context) (resources.PendingWork, error) {
-	b, err := Collect(ctx, Options{All: true}, DefaultSources(), NewRegistry())
+	b, err := Collect(ctx, Options{All: true}, []Source{NewWeaveSource(), NewSprintSource(), NewTodoSource()}, NewRegistry())
 	if err != nil {
 		return resources.PendingWork{}, err
 	}

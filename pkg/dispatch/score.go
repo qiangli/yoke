@@ -181,7 +181,11 @@ func quote(s string) string {
 }
 func command(i Item, a Agent) string {
 	if i.Sprint > 0 && (i.Kind == "todo" || i.Kind == "") {
-		return fmt.Sprintf("bashy sprint assign %d %s --agent %s", i.Sprint, quote(i.ID), quote(a.Name))
+		repo := i.Repo
+		if repo == "" {
+			repo = "."
+		}
+		return fmt.Sprintf("bashy sprint assign %d %s --agent %s --repo %s", i.Sprint, quote(i.ID), quote(a.Name), quote(repo))
 	}
 	return "bashy delegate --agent " + quote(a.Name) + " " + quote("Handle "+i.Kind+" "+i.ID+" in "+i.Repo)
 }

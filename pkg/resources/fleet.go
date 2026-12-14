@@ -139,6 +139,23 @@ func CollectFleetResources(ctx context.Context) (*FleetResources, error) {
 	return CollectFleetResourcesFromBoard(ctx, time.Time{}, nil, nil)
 }
 
+type fleetAvailability struct {
+	Agent        string `json:"agent"`
+	Tool         string `json:"tool"`
+	Model        string `json:"model"`
+	Reason       string `json:"reason"`
+	CoolingUntil string `json:"cooling_until"`
+	Probed       bool   `json:"probed"`
+	Usable       bool   `json:"usable"`
+	Installed    bool   `json:"installed"`
+}
+
+// Match the board's interpretation of weave fleet --agents. Installation
+// is sufficient for an advisory pick unless a probe or cooldown rules it out.
+func (a fleetAvailability) available() bool {
+	return a.Installed && a.Reason == "" && a.CoolingUntil == "" && (!a.Probed || a.Usable)
+}
+
 type liveAvailInfo struct {
 	found        bool
 	available    bool
@@ -283,26 +300,17 @@ func CollectFleetResourcesFromBoard(ctx context.Context, at time.Time, bAgents [
 		}
 	} else {
 		// Live availability from `weave fleet --agents --json`
-		type availability struct {
-			Agent        string `json:"agent"`
-			Tool         string `json:"tool"`
-			Model        string `json:"model"`
-			Reason       string `json:"reason"`
-			CoolingUntil string `json:"cooling_until"`
-			Available    bool   `json:"available"`
-			Found        bool   `json:"found"`
-		}
 		rawAvail, err := runCobraJSON("fleet", "--agents", "--json")
 		if err == nil {
 			var env wireEnvelope
 			var res struct {
-				Tools []availability `json:"tools"`
+				Tools []fleetAvailability `json:"tools"`
 			}
 			if json.Unmarshal(rawAvail, &env) == nil && json.Unmarshal(env.Result, &res) == nil {
 				for _, row := range res.Tools {
 					availMap[row.Agent] = liveAvailInfo{
-						found:        row.Found,
-						available:    row.Available,
+						found:        row.Installed,
+						available:    row.available(),
 						reason:       row.Reason,
 						coolingUntil: row.CoolingUntil,
 					}
@@ -355,6 +363,9 @@ func CollectFleetResourcesFromBoard(ctx context.Context, at time.Time, bAgents [
 			return nil, errs[0]
 		}
 		for _, a := range agents {
+			if a.Ephemeral || a.ClonedFrom != "" {
+				continue
+			}
 			_, t, m, _ := cat.Binding(a.Name)
 			bNum := a.Band
 			if bNum <= 0 {

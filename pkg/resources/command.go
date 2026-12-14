@@ -12,7 +12,10 @@ import (
 // NewCommand builds the singular host-resource front door: live utilization
 // (system/usage/utilization) beside the fleet registry of claimable
 // resources (add/rm/list/show/set/kind) from registry.go.
-func NewCommand() *cobra.Command {
+func NewCommand() *cobra.Command { return NewCommandWithPending(nil) }
+
+// NewCommandWithPending supplies the host board without importing board here.
+func NewCommandWithPending(pending PendingProvider) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "resource",
 		Aliases:      []string{"resources"},
@@ -24,9 +27,7 @@ func NewCommand() *cobra.Command {
 		},
 	}
 	cmd.AddCommand(NewSystemCommand(), NewUsageCommand(), NewWatchCommand(), NewPressureCommand(), coord.NewQueueCommand())
-	// Hosts with a board reader should re-mount this with their provider:
-	//   cmd.AddCommand(resources.NewUtilizationCommand(board.PendingWork))
-	cmd.AddCommand(NewUtilizationCommand(nil))
+	cmd.AddCommand(NewUtilizationCommand(pending))
 	for _, sub := range newRegistryCmds() {
 		cmd.AddCommand(sub)
 	}

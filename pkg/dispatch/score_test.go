@@ -18,7 +18,7 @@ func TestDispatchScore(t *testing.T) {
 	items := []Item{{ID: "late", Priority: "p2", Repo: "app"}, {ID: "first", Priority: "p1", Repo: "app", Band: 4, Sprint: 9}, {ID: "high", Band: 5}}
 	rules := Limits{VendorMax: map[string]int{"one": 1}, RepoBusy: map[string]int{"app": 1}, AllowPremium: true}
 	picks := Match(now, items, []Agent{a, b, c}, rules)
-	if len(picks) != 2 || picks[0].Agent.Name != "expires" || picks[0].Item.ID != "first" || picks[1].Agent.Name != "meter" || picks[0].Command != "bashy sprint assign 9 first --agent expires" || picks[1].Score.Sources["surplus"] != "no history" {
+	if len(picks) != 2 || picks[0].Agent.Name != "expires" || picks[0].Item.ID != "first" || picks[1].Agent.Name != "meter" || picks[0].Command != "bashy sprint assign 9 first --agent expires --repo app" || picks[1].Score.Sources["surplus"] != "no history" {
 		t.Fatalf("%+v", picks)
 	}
 	rules.RepoBusy["app"] = 3

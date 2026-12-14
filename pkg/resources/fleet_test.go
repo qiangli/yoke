@@ -130,3 +130,20 @@ func TestUnknownToolRunIsVisibleAsUnattributed(t *testing.T) {
 		t.Fatalf("unattributed run is not visible in table:\n%s", table)
 	}
 }
+
+func TestDispatchAvailabilityWire(t *testing.T) {
+	for _, tc := range []struct {
+		row  string
+		want bool
+	}{
+		{`{"installed":true}`, true},
+		{`{"installed":true,"probed":true,"usable":false}`, false},
+		{`{"installed":true,"cooling_until":"later"}`, false},
+		{`{"installed":true,"reason":"retired"}`, false},
+	} {
+		var row fleetAvailability
+		if err := json.Unmarshal([]byte(tc.row), &row); err != nil || row.available() != tc.want {
+			t.Fatal(tc, err)
+		}
+	}
+}
