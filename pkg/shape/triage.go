@@ -73,9 +73,11 @@ func (s Service) routeSourceTodo(ctx context.Context, store *issue.Store, item *
 	if err != nil {
 		return "", err
 	}
-	// An unset level keeps the existing human approval requirement.
+	// An unset level observes: the decision is logged and no person is
+	// asked. Routine runtime reports must not become questions for people;
+	// the owner opts in once (approve or auto) with a go/no-go.
 	if level == "" {
-		level = LevelApprove
+		level = LevelObserve
 	}
 	d := shapestate.AutoDecision{Event: "source-triage", App: s.App.Name, Ref: ref, Result: level, Detail: item.Title}
 	switch level {

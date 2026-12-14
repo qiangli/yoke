@@ -59,7 +59,7 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 
 			wantLevel := tc.level
 			if tc.level == "" {
-				wantLevel = LevelApprove
+				wantLevel = LevelObserve
 			} else if err := shapestate.WriteAutonomy(bashyHome, shapestate.AutonomyLevel{App: BashyKind, Level: tc.level, By: "fake-owner"}); err != nil {
 				t.Fatal(err)
 			}
