@@ -17,6 +17,10 @@ import (
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
+// JustEnoughRule is the built-in standing rule emitted at the head of every
+// sprint directives block, even for sprints with no operator directives.
+const JustEnoughRule = "Just enough, no spree: make the smallest change that closes this item; put larger ideas in backlog todos, never in the change. Agents decide technical questions; people get plain-word go/no-go only. See bashy kb show working-rules-for-agents-who-decides-what."
+
 const sprintDirectivesBlockHeaderPrefix = "SPRINT STANDING DIRECTIVES ("
 
 var inlineSprintTrailerRe = regexp.MustCompile(`(?i)\bTrailers:[^\n]*\bSprint:\s*#?(\d+)\b`)
@@ -242,11 +246,10 @@ func formatSprintDirectiveBullet(d SprintDirective) string {
 }
 
 func formatSprintDirectivesSection(sprintID int64, directives []SprintDirective) string {
-	if len(directives) == 0 {
-		return ""
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%ssprint #%d — active operator rules):", sprintDirectivesBlockHeaderPrefix, sprintID)
+	b.WriteString("\n- [built-in] ")
+	b.WriteString(JustEnoughRule)
 	for _, d := range directives {
 		b.WriteString("\n- ")
 		b.WriteString(formatSprintDirectiveBullet(d))
@@ -287,17 +290,11 @@ func stripSprintDirectivesSection(s string) string {
 	return s[:start] + after
 }
 
-// applySprintDirectives idempotently replaces or appends the sprint's active
-// directives block on base. When directives is empty and base carries no prior
-// directives block, base is returned unchanged byte-for-byte.
+// applySprintDirectives idempotently replaces or appends the sprint's
+// standing-rules block on base. The block always leads with JustEnoughRule,
+// even when the sprint has no operator directives.
 func applySprintDirectives(base string, sprintID int64, directives []SprintDirective) string {
-	if len(directives) == 0 && !strings.Contains(base, sprintDirectivesBlockHeaderPrefix) {
-		return base
-	}
 	clean := stripSprintDirectivesSection(base)
-	if len(directives) == 0 {
-		return clean
-	}
 	block := formatSprintDirectivesSection(sprintID, directives)
 	if strings.TrimSpace(clean) == "" {
 		return block
