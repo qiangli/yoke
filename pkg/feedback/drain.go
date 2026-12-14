@@ -99,6 +99,9 @@ func DrainInBackground(ctx context.Context, resolve func() Client) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainTimeout)
 		defer cancel()
+		// SweepTelemetry logs read errors to stderr itself and is gated to
+		// at most once per hour; it is never on the command hot path.
+		_ = SweepTelemetry(os.Stderr)
 		if err := drain(ctx, dir, resolve); err != nil {
 			// Filesystem errors can include private paths.
 			var pathErr *os.PathError

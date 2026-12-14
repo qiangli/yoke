@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/feedback"
 )
 
 // THE REAPER — the pass that makes the lifecycle invariant true at RUNTIME.
@@ -315,6 +316,13 @@ func weaveReapSubmissions(q *weaveQueue, root, base string, now time.Time) []wea
 		if it.NeedsSteward && it.StewardReason == reason {
 			continue // already determinate — keep the pass idempotent
 		}
+		// File a deduplicated defect only when the flag is newly set or its
+		// reason class changes; a reason that only ages must not re-file.
+		reasonClass := weaveStewardReasonClass(it)
+		if !it.NeedsSteward || weaveStewardReasonClassFromText(it.StewardReason) != reasonClass {
+			weaveFeedbackCapture(os.Stderr, "weave needs-steward "+reasonClass, nil, 0, "self-heal",
+				"weave/needs-steward/"+reasonClass)
+		}
 		it.NeedsSteward = true
 		it.StewardReason = reason
 		weaveRaiseNeedsSteward(root, q.Root, it)
@@ -322,6 +330,37 @@ func weaveReapSubmissions(q *weaveQueue, root, base string, now time.Time) []wea
 			Flag: "needs-steward", Reason: reason})
 	}
 	return actions
+}
+
+// weaveFeedbackCapture is feedback.Capture, a seam so tests can observe filings.
+var weaveFeedbackCapture = feedback.Capture
+
+// weaveStewardReasonClass is the stable class of a needs-steward reason: no
+// run ids, paths, names or ages, so it can be a deduplication signature.
+func weaveStewardReasonClass(it *weaveItem) string {
+	switch {
+	case it.IsolationViolated:
+		return "isolation-violated"
+	case it.VerifyExit != nil && *it.VerifyExit != 0:
+		return "verify-failed"
+	case it.ReviewBlocking:
+		return "review-blocking"
+	default:
+		return "unmerged"
+	}
+}
+
+func weaveStewardReasonClassFromText(reason string) string {
+	switch {
+	case strings.Contains(reason, "isolation violated"):
+		return "isolation-violated"
+	case strings.Contains(reason, "verify failed"):
+		return "verify-failed"
+	case strings.Contains(reason, "review is blocking"):
+		return "review-blocking"
+	default:
+		return "unmerged"
+	}
 }
 
 // weaveRaiseNeed is ask.RaiseNeed, a seam so tests can observe raises.

@@ -1,0 +1,137 @@
+package feedback
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/telemetry"
+)
+
+const telemetrySweepInterval = time.Hour
+
+// feedbackCapture is Capture, a seam so tests can observe sweep filings.
+var feedbackCapture = Capture
+
+// SweepTelemetry files one Capture per command/verb whose local spool window
+// shows >=3 failures or any anomaly. It reads only the local spool via
+// telemetry.ReadHistory/SummarizeHistory; it never queries a collector.
+// At most one sweep runs per hour (timestamp file next to the outbox).
+func SweepTelemetry(stderr io.Writer) error {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if usingRealOutboxInTest() {
+		return nil
+	}
+	dir, err := directory()
+	if err != nil {
+		fmt.Fprintf(stderr, "feedback: telemetry sweep: %v\n", err)
+		return err
+	}
+	if !enabled(dir) {
+		return nil
+	}
+	stampPath := filepath.Join(dir, "telemetry-sweep")
+	if data, err := os.ReadFile(stampPath); err == nil {
+		if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data))); err == nil &&
+			time.Since(at) < telemetrySweepInterval {
+			return nil
+		}
+	}
+	rows, err := telemetry.ReadHistory()
+	if err != nil {
+		fmt.Fprintf(stderr, "feedback: telemetry sweep: read history: %v\n", err)
+		return err
+	}
+	summaries := telemetry.SummarizeHistory(rows)
+
+	type agg struct {
+		failures   int
+		anomalies  int
+		exitCounts map[int]int
+	}
+	aggs := map[string]*agg{}
+	for _, s := range summaries {
+		k := s.Command + "\x00" + s.Verb
+		a := aggs[k]
+		if a == nil {
+			a = &agg{exitCounts: map[int]int{}}
+			aggs[k] = a
+		}
+		a.failures += s.Failures
+		a.anomalies += s.Anomalies
+	}
+	// Summaries carry no exit codes, so derive the dominant failure code
+	// from the rows themselves.
+	for _, r := range rows {
+		if r.ExitStatus == 0 {
+			continue
+		}
+		if a := aggs[r.Command+"\x00"+r.Verb]; a != nil {
+			a.exitCounts[r.ExitStatus]++
+		}
+	}
+	keys := make([]string, 0, len(aggs))
+	for k := range aggs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		command, verb, _ := strings.Cut(k, "\x00")
+		a := aggs[k]
+		switch {
+		case a.failures >= 3:
+			code := dominantExit(a.exitCounts)
+			verbField := captureVerb(command, verb, "exit-"+strconv.Itoa(code))
+			sig := captureSig(command, verb, "exit-"+strconv.Itoa(code))
+			feedbackCapture(stderr, verbField, nil, code, "otel", sig)
+		case a.anomalies > 0:
+			verbField := captureVerb(command, verb, "anomaly")
+			sig := captureSig(command, verb, "anomaly")
+			feedbackCapture(stderr, verbField, nil, 0, "otel", sig)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fmt.Fprintf(stderr, "feedback: telemetry sweep: %v\n", err)
+		return err
+	}
+	if err := writeRecord(dir, stampPath, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		fmt.Fprintf(stderr, "feedback: telemetry sweep: %v\n", err)
+		return err
+	}
+	return nil
+}
+
+func dominantExit(counts map[int]int) int {
+	best, bestN := 0, -1
+	for code, n := range counts {
+		if n > bestN || (n == bestN && code < best) {
+			best, bestN = code, n
+		}
+	}
+	if bestN < 0 {
+		return 1
+	}
+	return best
+}
+
+func captureVerb(command, verb, suffix string) string {
+	parts := []string{command}
+	if verb != "" {
+		parts = append(parts, verb)
+	}
+	return strings.Join(append(parts, suffix), " ")
+}
+
+func captureSig(command, verb, suffix string) string {
+	if verb == "" {
+		return command + "/" + suffix
+	}
+	return command + "/" + verb + "/" + suffix
+}

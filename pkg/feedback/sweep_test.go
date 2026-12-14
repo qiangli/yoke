@@ -1,0 +1,131 @@
+package feedback_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/feedback"
+)
+
+func writeSpool(t *testing.T, lines []map[string]any) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "spans.jsonl")
+	var buf bytes.Buffer
+	for _, line := range lines {
+		b, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(append(b, '\n'))
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func span(cmd, verb string, exit int, anomaly bool) map[string]any {
+	return map[string]any{
+		"_time": time.Now().UTC().Format(time.RFC3339Nano), "cmd_name": cmd, "cmd_verb": verb,
+		"duration_ms": 10, "cmd_exit_code": exit, "run_anomaly": anomaly,
+	}
+}
+
+func outboxRecords(t *testing.T, home string) []feedback.Record {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(home, "feedback", "outbox"))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []feedback.Record
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) != ".json" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(home, "feedback", "outbox", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r feedback.Record
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestSweepTelemetryFilesFailuresAndAnomaliesOncePerHour(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	spool := writeSpool(t, []map[string]any{
+		span("apps", "list", 1, false), span("apps", "list", 1, false), span("apps", "list", 1, false),
+		span("apps", "show", 0, true),
+		span("apps", "status", 0, false),
+	})
+	t.Setenv("BASHY_OTEL_SPOOL", spool)
+
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatalf("sweep: %v (%s)", err, stderr.String())
+	}
+	records := outboxRecords(t, home)
+	if len(records) != 2 {
+		t.Fatalf("records = %+v, want exactly 2", records)
+	}
+	verbs := map[string]bool{}
+	for _, r := range records {
+		if r.Class != "otel" {
+			t.Fatalf("record class = %q, want otel: %+v", r.Class, r)
+		}
+		verbs[r.Verb] = true
+	}
+	if !verbs["apps list exit-1"] || !verbs["apps show anomaly"] {
+		t.Fatalf("record verbs = %v, want apps list exit-1 and apps show anomaly", verbs)
+	}
+	// A second sweep inside the hour does nothing.
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatal(err)
+	}
+	records = outboxRecords(t, home)
+	if len(records) != 2 {
+		t.Fatalf("records after second sweep = %+v, want 2", records)
+	}
+	for _, r := range records {
+		if r.Count != 1 {
+			t.Fatalf("record count = %d, want 1 (no re-file within hour): %+v", r.Count, r)
+		}
+	}
+}
+
+func TestSweepTelemetryCleanSpoolFilesNone(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	t.Setenv("BASHY_OTEL_SPOOL", writeSpool(t, []map[string]any{span("apps", "list", 0, false)}))
+	if err := feedback.SweepTelemetry(&bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if records := outboxRecords(t, home); len(records) != 0 {
+		t.Fatalf("records = %+v, want none for clean spool", records)
+	}
+}
+
+func TestSweepTelemetryReadErrorFailsLoud(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	t.Setenv("BASHY_OTEL_SPOOL", t.TempDir()) // a directory: read must fail
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err == nil || stderr.Len() == 0 {
+		t.Fatalf("sweep err = %v, stderr = %q, want loud failure", err, stderr.String())
+	}
+}
