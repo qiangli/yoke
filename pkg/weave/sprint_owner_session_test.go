@@ -71,7 +71,9 @@ func TestSprintStartInstructionRequiresExplicitOwnerAndDeliversOnce(t *testing.T
 	if code != 0 {
 		t.Fatalf("start exit=%d: %s", code, out)
 	}
-	if len(got) != 1 || got[0].Brief != exact || got[0].Owner != "manager" || got[0].Duration != time.Hour {
+	// The instruction arrives byte-exact, followed by the built-in
+	// standing-rules block (S851.0).
+	if len(got) != 1 || got[0].Brief != applySprintDirectives(exact, 1, nil) || got[0].Owner != "manager" || got[0].Duration != time.Hour {
 		t.Fatalf("launcher requests = %+v", got)
 	}
 	for _, want := range []string{"sprint #1", "manager", "managed", "sprint-1-manager", "meet"} {
@@ -382,7 +384,7 @@ func TestSprintInstructReusesCurrentOwnerWithoutChangingIt(t *testing.T) {
 	if out, code := runSprint(t, "instruct", "1", "--instruction", "follow up"); code != 0 || !strings.Contains(out, "reused manager session") {
 		t.Fatalf("instruct exit=%d: %s", code, out)
 	}
-	if len(briefs) != 2 || briefs[0] != "first" || briefs[1] != "follow up" {
+	if len(briefs) != 2 || briefs[0] != applySprintDirectives("first", 1, nil) || briefs[1] != applySprintDirectives("follow up", 1, nil) {
 		t.Fatalf("delivered briefs = %#v", briefs)
 	}
 	dir, _ := sprintStoreDir()

@@ -254,7 +254,7 @@ func TestSprintInstructStalledManagerIsReportedAndRecovered(t *testing.T) {
 	if h.stops != 1 || h.launches != 2 {
 		t.Fatalf("stops=%d launches=%d; want one lifecycle stop and one relaunch", h.stops, h.launches)
 	}
-	if got := h.briefs[len(h.briefs)-1]; got != "status?" {
+	if got := h.briefs[len(h.briefs)-1]; got != applySprintDirectives("status?", 1, nil) {
 		t.Fatalf("relaunched brief = %q", got)
 	}
 	reports := stallReports(t)
