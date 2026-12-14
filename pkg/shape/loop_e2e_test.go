@@ -128,14 +128,20 @@ func TestAutonomousLoopEndToEnd(t *testing.T) {
 		t.Fatalf("recurrence queued a second run: %+v", queue)
 	}
 
-	// 3. Learn: an OTel anomaly in the local span spool becomes its own
-	// routed item (the collector is not involved).
+	// 3. Learn: an OTel anomaly burst in the local span spool becomes its own
+	// routed item (the collector is not involved). A lone p90 outlier is not a
+	// defect signal (todo e33fb643): the sweep files only a burst of at least
+	// three anomalous runs making up a quarter of the window.
 	spool := filepath.Join(home, "spans.jsonl")
-	line, _ := json.Marshal(map[string]any{
-		"_time": time.Now().UTC().Format(time.RFC3339Nano), "cmd_name": "apps", "cmd_verb": "list",
-		"duration_ms": 90000, "cmd_exit_code": 0, "run_anomaly": true,
-	})
-	if err := os.WriteFile(spool, append(line, '\n'), 0o600); err != nil {
+	var spans []byte
+	for range 3 {
+		line, _ := json.Marshal(map[string]any{
+			"_time": time.Now().UTC().Format(time.RFC3339Nano), "cmd_name": "apps", "cmd_verb": "list",
+			"duration_ms": 90000, "cmd_exit_code": 0, "run_anomaly": true,
+		})
+		spans = append(append(spans, line...), '\n')
+	}
+	if err := os.WriteFile(spool, spans, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BASHY_OTEL_SPOOL", spool)
