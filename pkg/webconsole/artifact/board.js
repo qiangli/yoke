@@ -1435,6 +1435,7 @@ let streamAbort = null;
 let streamLive = false;
 
 function applyBoard(d) {
+  window.bashyBoard?.publish(d);
   $("bd-loading").hidden = true;
   $("bd-page").setAttribute("aria-busy", "false");
   renderWarnings(d);
@@ -1577,7 +1578,7 @@ function applyDiff(changes) {
   // Refresh the story index after mutations for any sprint patched above.
   if (needsDirty) renderNeeds(d); // reconciles per request; an in-use row survives
   if (lanesDirty) renderLanes(d);
-  if (panelsDirty) renderPanels(d);
+  if (panelsDirty) window.bashyBoard?.publish();
   if (sprintsDirty) renderSprints(d);
 }
 

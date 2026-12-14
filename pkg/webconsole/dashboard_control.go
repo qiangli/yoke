@@ -14,7 +14,7 @@ import (
 
 func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
 	owner, why := s.boardAnswerer(r)
-	if owner == "" {
+	if owner == "" && !(s.stewardWindow && coopauth.IsLoopbackAddr(r.RemoteAddr) && !coopauth.ArrivedViaCloud(r)) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": why})
 		return false
 	}

@@ -206,6 +206,18 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	route("GET /api/dms/{agent}/console", handleConsoleDM)
 	// The Steward window: host-owner-only status, start and stop. Switching
 	// stays the chat's `switch to AGENT` command (one path, one gate).
+	if opts.Gate == nil && StewardDashboard != nil {
+		dashboard := StewardDashboard(ctx)
+		local := func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := requireHostHuman(w, r); ok {
+				dashboard.ServeHTTP(w, r)
+			}
+		}
+		for _, pattern := range []string{"/api/sprint", "/api/sprint/", "/api/sessions/", "/api/shape/auto", "/api/steward/trip",
+			"/dashboard.js", "/agents.js", "/sprint.js", "/stats.js", "/trip.js", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js", "/vendor/xterm.css"} {
+			route(pattern, local)
+		}
+	}
 	route("GET /api/steward", handleStewardStatus)
 	route("POST /api/steward/start", handleStewardStart(ctx))
 	route("POST /api/steward/stop", handleStewardStop(ctx))

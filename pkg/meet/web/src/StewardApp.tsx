@@ -2,6 +2,7 @@ import { useEffect } from "react"
 
 import { Composer } from "@/components/composer"
 import { MessageList } from "@/components/message-list"
+import { StewardDashboard } from "@/components/steward-dashboard"
 import { StewardPanel } from "@/components/steward-panel"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useMeetRoom } from "@/hooks/use-meet-room"
@@ -9,7 +10,7 @@ import { useMeetRoom } from "@/hooks/use-meet-room"
 /**
  * The Steward app: the person's assistant on this machine.
  *
- * One conversation and nothing else: the private chat with @steward, with the
+ * Below the dashboard, the private chat with @steward, with the
  * controls that show who is behind it and let the person switch, start or
  * stop it. No room list, no other chats. It is the same meet server and the
  * same chat as the full Meet page (`?dm=steward`), so the history is one.
@@ -39,7 +40,10 @@ export function StewardApp() {
           </span>
         </header>
 
-        <StewardPanel autoStart />
+        <div className="min-h-0 flex-[2] overflow-y-auto border-b border-border">
+          <StewardPanel autoStart />
+          <StewardDashboard />
+        </div>
 
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           <MessageList

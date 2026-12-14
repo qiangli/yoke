@@ -6,6 +6,7 @@
 <base href="/">
 <title>Sprint — bashy</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="vendor/xterm.css">
 <style>
 /* Runs and Leaderboard collapse with the bottom panels' idiom (bd-panel-head
  * over bd-panel-body). This only keeps them looking like the section headings
@@ -56,6 +57,9 @@
 </header>
 
 <main id="bd-page" aria-busy="true">
+  <bashy-stats compact></bashy-stats>
+  <bashy-sprint></bashy-sprint>
+  <bashy-agents></bashy-agents>
   <section id="bd-loading" class="bd-loading" role="status" aria-live="polite">
     <span class="bd-loading-spinner" aria-hidden="true"></span>
     <span>Loading sprint content…</span>
@@ -95,6 +99,12 @@
   <footer id="bd-foot"></footer>
 </main>
 
+<script src="vendor/xterm.js"></script>
+<script src="vendor/xterm-addon-fit.js"></script>
+<script src="dashboard.js"></script>
+<script src="stats.js"></script>
+<script src="sprint.js"></script>
+<script src="agents.js"></script>
 <script src="board.js"></script>
 </body>
 </html>

@@ -170,6 +170,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
+	stewardWindow  bool // standalone Meet has already checked the local human
 	profileReads   profilepage.Reads
 	pageNamespaces pageNamespaces
 	pages          *pagecontrol.Hub

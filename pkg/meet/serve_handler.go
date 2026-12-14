@@ -40,3 +40,7 @@ func Handler(ctx context.Context) http.Handler {
 func HandlerWith(ctx context.Context, opts MountOptions) http.Handler {
 	return newServeHandler(ctx, opts)
 }
+
+// StewardDashboard lets the console supply its embedded board components to
+// the tray's standalone Meet listener without importing the console from Meet.
+var StewardDashboard func(context.Context) http.Handler

@@ -148,6 +148,7 @@ type Todo struct {
 	Due      *time.Time `json:"due,omitempty"`
 	Overdue  bool       `json:"overdue,omitempty"`
 	Created  time.Time  `json:"created,omitempty,omitzero"`
+	Closed   *time.Time `json:"closed,omitempty"`
 
 	// Assignee is who is working this story, empty when nobody is. It is the
 	// only signal on the OVERVIEW that separates an assigned story from an

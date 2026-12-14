@@ -1,0 +1,41 @@
+package webconsole
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/meet"
+)
+
+func init() {
+	meet.StewardDashboard = func(ctx context.Context) http.Handler {
+		return stewardDashboardServer(ctx).stewardHandler()
+	}
+}
+
+func stewardDashboardServer(ctx context.Context) *server {
+	return &server{opts: Options{Ctx: ctx}, stewardWindow: true}
+}
+
+// Only the standalone tray window uses this mux. The apps listener retains
+// its own sign-in requirement and the complete sprint board.
+func (s *server) stewardHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
+	mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
+	mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
+	mux.HandleFunc("GET /api/steward/trip", s.handleDashboardTrip)
+	s.dashboardControls(mux, nil)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if strings.HasPrefix(name, "api/") || !serveEmbeddedAsset(w, r, name) {
+			http.NotFound(w, r)
+		}
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.dashboardOwner(w, r) {
+			mux.ServeHTTP(w, r)
+		}
+	})
+}
