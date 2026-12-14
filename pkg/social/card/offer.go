@@ -38,6 +38,7 @@ func (c *Card) UnmarshalJSON(raw []byte) error {
 	if err := Card(w).validateData(); err != nil {
 		return err
 	}
+	w.LinkProofs = nil // Recompute locally. Wire claims never confer verification.
 	*c = Card(w)
 	return nil
 }

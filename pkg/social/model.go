@@ -59,8 +59,17 @@ func RenderMarkdown(v View) string {
 	for _, p := range v.Card.Phones {
 		fmt.Fprintf(&b, "- Phone: %s\n", p)
 	}
-	for _, l := range v.Card.Links {
-		fmt.Fprintf(&b, "- Link: %s\n", l)
+	for i, l := range v.Card.Links {
+		label := "self-claimed"
+		if i < len(v.Card.LinkProofs) && v.Card.LinkProofs[i].URL == l {
+			p := v.Card.LinkProofs[i]
+			if p.State == "verified" {
+				label = "verified by " + p.Method
+			} else if p.Unavailable {
+				label += " (check unavailable)"
+			}
+		}
+		fmt.Fprintf(&b, "- Link: %s (%s)\n", l, label)
 	}
 	if v.Card.Embed != "" {
 		fmt.Fprintf(&b, "\n%s\n", v.Card.Embed)

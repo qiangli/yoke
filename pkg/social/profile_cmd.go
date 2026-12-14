@@ -122,6 +122,11 @@ func NewProfileCmd() *cobra.Command {
 		return ownerProfileClient(cmd.Context(), master, name)
 	}
 	emitView := func(cmd *cobra.Command, v View) error {
+		if v.Card.LinkProofs == nil {
+			for _, link := range v.Card.Links {
+				v.Card.LinkProofs = append(v.Card.LinkProofs, profilecard.LinkProof{URL: link, State: "self-claimed"})
+			}
+		}
 		switch {
 		case asJSON:
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"profile": v})
@@ -223,7 +228,11 @@ func NewProfileCmd() *cobra.Command {
 		return PublicAudience, nil
 	}
 
+	var verifyLinks bool
 	runShow := func(cmd *cobra.Command, args []string) error {
+		if verifyLinks && (len(args) != 1 || format == "vcard") {
+			return fmt.Errorf("profile: link checks need a resolved card; use profile show ID --verify-links --json")
+		}
 		showURL, _ := cmd.Flags().GetBool("url")
 		groupSelected := cmd.Flags().Changed("group")
 		selected := cmd.Parent().Name() == "card" || groupSelected || cmd.Flags().Changed("circle") || cmd.Flags().Changed("public")
@@ -279,11 +288,17 @@ func NewProfileCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if verifyLinks {
+			if err := c.VerifyLinks(ctx, &v, nil); err != nil {
+				return err
+			}
+		}
 		return emitView(cmd, v)
 	}
 	show := &cobra.Command{Use: "show [EMAIL|ID] [--circle C|--public|--group NAME] [--url]", Args: cobra.MaximumNArgs(1), RunE: runShow}
 	audienceFlags(show, true)
 	show.Flags().Bool("url", false, "print the team address for --group")
+	show.Flags().BoolVar(&verifyLinks, "verify-links", false, "Recheck hub sign-ins and public GitHub profile README links to https://niwota.info/ID (one link per line)")
 	root.AddCommand(show)
 
 	setFields := func(cmd *cobra.Command, aud string, pairs []string) error {

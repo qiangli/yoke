@@ -62,8 +62,17 @@ func ValidAgentRole(address string) bool {
 		!strings.ContainsAny(name, ":\r\n\x00"))
 }
 
+// LinkProof is derived on the reading seat. The author cannot assert it.
+type LinkProof struct {
+	URL         string `json:"url"`
+	State       string `json:"state"`
+	Method      string `json:"method,omitempty"`
+	Unavailable bool   `json:"unavailable,omitempty"`
+}
+
 // Card is one complete audience card.
 type Card struct {
+	LinkProofs  []LinkProof  `json:"link_proofs,omitempty"`
 	DisplayName string       `json:"display_name,omitempty"`
 	Emails      []string     `json:"emails,omitempty"`
 	Phones      []string     `json:"phones,omitempty"`

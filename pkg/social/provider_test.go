@@ -51,6 +51,9 @@ func TestProfileFacebookSignIn(t *testing.T) {
 		q["verified"] = linked.Load() && q["owner"] == "sample" && q["provider"] == "facebook" && q["link"] == link
 		json.NewEncoder(w).Encode(q)
 	})
+	hub.HandleFunc("GET /api/v1/profiles/sample", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(social.View{ID: "sample", Card: social.Card{Links: []string{link}}})
+	})
 	server := httptest.NewServer(hub)
 	defer server.Close()
 	reader := &social.Client{BaseURL: server.URL, Token: "reader"}
@@ -98,6 +101,10 @@ func TestProfileFacebookSignIn(t *testing.T) {
 		t.Fatalf("receipt: %s", raw)
 	}
 	check("sample", link, true)
+	raw = mustProfile(t, server.URL, "reader", "show", "sample", "--verify-links", "--json")
+	if !strings.Contains(raw, `"state":"verified","method":"sign-in"`) {
+		t.Fatal(raw)
+	}
 	check("other", link, false)
 	check("sample", link+"-other", false)
 	linked.Store(false)
