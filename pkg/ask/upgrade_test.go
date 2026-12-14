@@ -215,7 +215,7 @@ func TestUpgradeNeedsVerifiedDigest(t *testing.T) {
 	isolateNeeds(t)
 	releaseSeatFixture(t)
 	for _, digest := range []string{"", "latest", "abc123"} {
-		err := RequestUpgrade(context.Background(), "codex", "0.171.0", "0.177.4", digest, upgradeUndo)
+		err := RequestUpgrade(shortCtx(t), "codex", "0.171.0", "0.177.4", digest, upgradeUndo)
 		if err == nil || !strings.Contains(err.Error(), "bashy tool upgrade codex --check") {
 			t.Fatalf("digest %q: %v", digest, err)
 		}

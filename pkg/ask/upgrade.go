@@ -90,7 +90,7 @@ func requestUpgrade(ctx context.Context, tool, from, to, digest, undo string, ri
 		Kind: NeedUpgrade, Title: title, Risk: risk,
 		Labels: []string{LabelChecksumVerified},
 		Refs:   []string{"undo: " + undo},
-		Key:    NeedUpgrade + "\x00" + tool + "\x00" + to + "\x00" + sum,
+		Key:    NeedUpgrade + "\x00" + tool + "\x00" + from + "\x00" + to + "\x00" + sum + "\x00" + strings.Join(normTags(risk), "\x00"),
 		At:     "steward",
 	}
 	if _, ok := team.RoleScope(ReleaseSeat); ok {
@@ -105,7 +105,7 @@ func requestUpgrade(ctx context.Context, tool, from, to, digest, undo string, ri
 	}
 	d, err := WaitDecision(ctx, r.ID)
 	if err != nil {
-		return fmt.Errorf("approve: upgrade of %s to %s is not approved yet: %w — see who holds it with bashy approve show %s, then rerun after it is allowed", tool, to, err, r.ID)
+		return fmt.Errorf("approve: upgrade of %s to %s is not approved yet: %w — see who holds it with bashy approve show %s, keep the command running while awaiting approval", tool, to, err, r.ID)
 	}
 	if !d.Allowed() {
 		return fmt.Errorf("approve: upgrade of %s to %s was denied by %s (%s) — %s stays at %s; see bashy approve show %s", tool, to, d.By, firstNonEmpty(d.Reason, "no reason given"), tool, firstNonEmpty(from, "its current version"), r.ID)
