@@ -187,3 +187,64 @@ func TestInvalidToolCommandIsRejectedAlone(t *testing.T) {
 		t.Fatalf("Select = %+v, %v", got, err)
 	}
 }
+
+func TestCommonWordsVendorFirst(t *testing.T) {
+	for _, key := range fleet.MarkerEnvs() {
+		t.Setenv(key, "")
+	}
+	t.Setenv("GROK_SESSION_ID", "session")
+	for _, role := range []string{"search", "plan", "review", "delegate"} {
+		opt := Options{Role: role}
+		choices := []Candidate{{Name: "local", Route: "oss"}, {Name: "copilot:" + role, Route: "vendor"}, {Name: "grok:" + role, Route: "vendor"}}
+		check := func(want string) {
+			t.Helper()
+			if got, err := Select(choices, opt); err != nil || got.Name != want {
+				t.Fatalf("%s: got %+v, %v; want %s", role, got, err, want)
+			}
+		}
+		check("grok:" + role)
+		opt.Provider = "local"
+		check("local")
+		opt.Provider = ""
+		choices[2].Rejected = "unavailable"
+		check("copilot:" + role)
+		choices[1].Rejected = "requires confirmation"
+		check("local")
+	}
+}
+
+func TestManagedCommonWordsRespectOverridesAndApproval(t *testing.T) {
+	for _, key := range fleet.MarkerEnvs() {
+		t.Setenv(key, "")
+	}
+	t.Setenv("COPILOT_CLI", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay())
+	var tools []fleet.Tool
+	for _, name := range []string{"copilot", "grok"} {
+		tool, ok := cat.Tool(name)
+		if !ok {
+			t.Fatal(name)
+		}
+		tools = append(tools, tool)
+		t.Setenv(fleet.ToolBinaryOverrideEnv(name), exe)
+	}
+	for _, role := range []string{"search", "plan", "review", "delegate"} {
+		opt := Options{Role: role, Yes: role == "delegate"}
+		if got, err := Select(Project(nil, tools, opt), opt); err != nil || got.Name != "copilot:"+role {
+			t.Errorf("%s = %+v, %v", role, got, err)
+		}
+	}
+	opt := Options{Role: "delegate"}
+	if got, err := Select(Project(nil, tools, opt), opt); err == nil {
+		t.Errorf("unguarded delegate %+v", got)
+	}
+	t.Setenv("BASHY_TOOL_BINARY_COPILOT", exe+".missing")
+	opt.Role = "search"
+	if got, err := Select(Project(nil, tools, opt), opt); err != nil || got.Name != "grok:search" {
+		t.Errorf("fallback = %+v, %v", got, err)
+	}
+}

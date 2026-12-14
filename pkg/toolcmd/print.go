@@ -362,7 +362,7 @@ func parseEvents(tool fleet.Tool, out string) eventSummary {
 			continue
 		}
 		s.parsed = true
-		for _, k := range []string{"session_id", "thread_id", "conversation_id"} {
+		for _, k := range []string{"session_id", "thread_id", "conversation_id", "sessionId"} {
 			if v, ok := obj[k].(string); ok && v != "" && s.session == "" {
 				s.session = v
 			}
@@ -404,6 +404,11 @@ func parseEvents(tool fleet.Tool, out string) eventSummary {
 // claude assistant message {message:{content:[{type:text,text}]}}, or an
 // agy step_update {step_update:{step_type:agent_response,text_delta:text}}.
 func eventText(obj map[string]any) string {
+	if obj["type"] == "assistant.message" {
+		data, _ := obj["data"].(map[string]any)
+		text, _ := data["content"].(string)
+		return text
+	}
 	if step, ok := obj["step_update"].(map[string]any); ok {
 		if typ, _ := step["step_type"].(string); typ == "agent_response" {
 			if d, ok := step["text_delta"].(string); ok {

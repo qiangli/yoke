@@ -19,6 +19,8 @@ var recognitionMarkers = []marker{
 	{"OPENCODE_CLIENT", "opencode"}, {"CLINE_ACTIVE", "cline"},
 	{"HERMES_AGENT", "hermes"}, {"KIMI_CODE", "kimi"},
 	{"OPENCLAW", "openclaw"},
+	{"COPILOT_CLI", "copilot"}, {"COPILOT_AGENT_SESSION_ID", "copilot"},
+	{"GROK_SESSION_ID", "grok"},
 }
 
 // markers returns a copy so callers cannot mutate the built-in recognition

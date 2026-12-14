@@ -160,6 +160,8 @@ func TestDangerousPermissionFlagsAreCanonicalAndSingular(t *testing.T) {
 		"claude":   "--dangerously-skip-permissions",
 		"agy":      "--dangerously-skip-permissions",
 		"opencode": "--auto",
+		"copilot":  "--allow-all",
+		"grok":     "--always-approve",
 	}
 	for toolName, wantFlag := range want {
 		for _, steer := range []bool{false, true} {
@@ -184,6 +186,9 @@ func TestDangerousPermissionFlagsAreCanonicalAndSingular(t *testing.T) {
 					if _, unsafe := UnsafeLaunchFlags[arg]; unsafe && arg != wantFlag {
 						t.Errorf("%s launch carries foreign dangerous flag %q: %q", toolName, arg, l.Args)
 					}
+				}
+				if slices.Contains(StripKillSwitches(toolName, l.Args), wantFlag) {
+					t.Errorf("attended launch retained %s", wantFlag)
 				}
 				if count != 1 {
 					t.Errorf("%s launch has %d copies of %q, want exactly one: %q", toolName, count, wantFlag, l.Args)

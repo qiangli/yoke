@@ -823,6 +823,11 @@ func selectedText(obj map[string]any, d fleet.ToolDecoder) string {
 		if !claudeTextDeltaJSON(obj) {
 			return ""
 		}
+	case "copilot-jsonl":
+		// Only complete assistant messages carry answer text. Deltas repeat it.
+		if stringValue(obj["type"]) != "assistant.message" {
+			return ""
+		}
 	case "codex-jsonl":
 		if stringValue(obj["type"]) != "item.completed" || stringValue(nested(obj, "item", "type")) != "agent_message" {
 			return ""

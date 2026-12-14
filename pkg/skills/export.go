@@ -88,7 +88,7 @@ func ExportTo(sk Skill, src Source, dstRoot string, force bool) (string, error) 
 // whose parent config dir is DETECTED on this host.
 func userExportRoots(home string) []string {
 	roots := []string{filepath.Join(home, ".agents", "skills")}
-	for _, vendor := range []string{".claude", ".copilot"} {
+	for _, vendor := range []string{".claude", ".copilot", ".grok"} {
 		if _, err := os.Stat(filepath.Join(home, vendor)); err == nil {
 			roots = append(roots, filepath.Join(home, vendor, "skills"))
 		}

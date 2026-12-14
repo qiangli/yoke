@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
@@ -85,6 +86,9 @@ func lookupPath(v any, parts []string) (string, bool) {
 	switch t := v.(type) {
 	case string:
 		return t, true
+	case float64:
+		// Copilot reports a numeric exitCode on the terminal result.
+		return strconv.FormatFloat(t, 'g', -1, 64), true
 	case bool:
 		if t {
 			return "true", true

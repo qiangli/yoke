@@ -297,10 +297,12 @@ func TestBaselineToolCommandsValidate(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"agy":    {"pdf/print", "plan/print", "video/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui"},
-		"claude": {"draw/print", "pdf/print", "plan/print", "email.read/print", "drive.read/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
-		"codex":  {"image/print", "review/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
-		"muse":   {"plan/print", "transcribe/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
+		"agy":     {"pdf/print", "plan/print", "video/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui"},
+		"claude":  {"draw/print", "pdf/print", "plan/print", "email.read/print", "drive.read/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
+		"codex":   {"image/print", "review/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
+		"copilot": {"plan/print", "search/print", "review/tui", "delegate/tui"},
+		"grok":    {"plan/print", "search/print", "review/tui", "delegate/print"},
+		"muse":    {"plan/print", "transcribe/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
 	}
 	if len(seeded) != len(want) {
 		t.Errorf("seeded commands %v, want exactly %v (seed only what is measured)", seeded, want)

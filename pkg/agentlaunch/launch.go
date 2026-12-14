@@ -667,9 +667,12 @@ func UnsafeLaunchAllowedFor(opt Options) (bool, string) {
 var UnsafeLaunchFlags = map[string]string{
 	"--dangerously-skip-permissions":             "disables the agent's approval gate",
 	"--dangerously-bypass-approvals-and-sandbox": "disables the agent's approval gate AND its sandbox",
-	"--yolo":       "disables the agent's approval gate",
-	"--yes-always": "auto-confirms every action, disabling the agent's approval gate",
-	"--auto":       "auto-approves the agent's permission requests",
+	"--yolo":            "disables the agent's approval gate",
+	"--yes-always":      "auto-confirms every action, disabling the agent's approval gate",
+	"--auto":            "auto-approves the agent's permission requests",
+	"--allow-all":       "disables Copilot tool, URL and path approval",
+	"--allow-all-tools": "auto-approves Copilot tools",
+	"--always-approve":  "auto-approves Grok tool executions",
 
 	// ycode's own. It belongs here for the same reason as everyone else's: the
 	// guard must REFUSE it on an uncontained host, and ReadOnly must STRIP it so a

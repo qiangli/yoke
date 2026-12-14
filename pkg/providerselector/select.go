@@ -72,7 +72,7 @@ func Project(records []fleet.Command, tools []fleet.Tool, opt Options) []Candida
 			c := Candidate{Name: tool.Name + ":" + command.Name, Role: opt.Role, Route: "vendor", Kind: "tool-command", Effects: command.Effects}
 			// An invalid record is rejected on its own; it never takes the
 			// other providers down with it.
-			if errs, _ := (fleet.Tool{Name: tool.Name, Commands: []fleet.ToolCommand{command}}).ValidateCommands(); len(errs) > 0 {
+			if errs, _ := (fleet.Tool{Name: tool.Name, CLI: tool.CLI, Commands: []fleet.ToolCommand{command}}).ValidateCommands(); len(errs) > 0 {
 				c.Rejected = "invalid command record: " + errs[0].Error()
 			}
 			// A command named for the bare service stands in for a mutating
@@ -121,6 +121,15 @@ func Select(candidates []Candidate, opt Options) (Candidate, error) {
 	if len(candidates) == 0 {
 		return Candidate{}, fmt.Errorf("no provider declares %q", opt.Role)
 	}
+	// Only these shared words prefer the current harness. Other services
+	// retain the OSS-first policy. Rejected providers never participate.
+	current := ""
+	vendorFirst := false
+	switch opt.Role {
+	case "plan", "search", "review", "delegate":
+		vendorFirst = true
+		current, _ = fleet.DetectTool()
+	}
 	rankNow := 99
 	var matches []Candidate
 	var rejected []string
@@ -130,6 +139,12 @@ func Select(candidates []Candidate, opt Options) (Candidate, error) {
 			continue
 		}
 		r := rank(c.Route)
+		if vendorFirst && c.Route == "vendor" {
+			r = -1
+			if current != "" && (strings.HasPrefix(c.Name, current+":") || c.Name == opt.Role+"-"+current) {
+				r = -2
+			}
+		}
 		if r < rankNow {
 			rankNow = r
 			matches = nil

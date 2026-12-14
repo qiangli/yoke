@@ -11,6 +11,7 @@ func clearMarkers(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX", "CODEX_THREAD_ID",
+		"COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "GROK_SESSION_ID",
 		"GEMINI_CLI", "CURSOR_AGENT", "CURSOR_TRACE_ID", "GOOSE_TERMINAL",
 		"OPENCODE_CLIENT", "CLINE_ACTIVE", "HERMES_AGENT", "KIMI_CODE", "OPENCLAW", "AGENT", "AI_AGENT",
 	} {
@@ -21,6 +22,7 @@ func clearMarkers(t *testing.T) {
 // Every marker the hardcoded table carried still identifies its harness.
 func TestDetectToolCoversTheLegacyMarkers(t *testing.T) {
 	legacy := map[string]string{
+		"COPILOT_CLI": "copilot", "COPILOT_AGENT_SESSION_ID": "copilot", "GROK_SESSION_ID": "grok",
 		"CLAUDECODE": "claude", "CLAUDE_CODE_ENTRYPOINT": "claude",
 		"CODEX_SANDBOX": "codex", "CODEX_THREAD_ID": "codex",
 		"GEMINI_CLI":      "gemini",

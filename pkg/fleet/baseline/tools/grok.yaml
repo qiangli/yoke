@@ -1,0 +1,94 @@
+name: grok
+kind: cli
+display: Grok Build
+cli:
+  binary: grok
+  # The stable unified installer publishes a .sha256 beside each raw binary.
+  managed:
+    source: vendor-url
+    version: 2.0.21
+    license: xAI terms of service
+    license_url: https://x.ai/legal/terms-of-service
+    env: [GROK_DISABLE_AUTOUPDATER=1, GROK_TELEMETRY_ENABLED=false, GROK_TELEMETRY_MIXPANEL_ENABLED=false]
+    assets:
+      darwin/arm64:
+        url: https://x.ai/cli/unified/agent-host-{version}-macos-aarch64
+        sha256: c4f9068969649f2b16253efd237348d93f34dd06d4f423422e756f149a8662e9
+      darwin/amd64:
+        url: https://x.ai/cli/unified/agent-host-{version}-macos-x86_64
+        sha256: e56c3b7a2b51d8fcbf85800d5a5d96d255718ff2eeabcbb58b482e643f62200a
+      linux/amd64:
+        url: https://x.ai/cli/unified/agent-host-{version}-linux-x86_64
+        sha256: c2e1e0e9b2fdc73e22ca750b739661e937f235ae5813dd2c4549c350f55bc08a
+      linux/arm64:
+        url: https://x.ai/cli/unified/agent-host-{version}-linux-aarch64
+        sha256: 8f2f086ffa707f7780f8633f0ef25257d963e41f353a768a0f079709180dc825
+      windows/amd64:
+        url: https://x.ai/cli/unified/agent-host-{version}-windows-x86_64.exe
+        sha256: b0af1411cfe55c6dd3883da299ceb407910fac175f9d49239a82b3f11c0ce2bf
+      windows/arm64:
+        url: https://x.ai/cli/unified/agent-host-{version}-windows-aarch64.exe
+        sha256: 65317714cae94883708c89637e7961ca0b32ed1656367db8a6fc0573d22116a7
+  launch:
+    exec: grok --always-approve --model {model} -p {prompt}
+    unsafe:
+      canonical: --always-approve
+      values: {--permission-mode: [bypassPermissions]}
+    steer_exec: grok --always-approve --model {model}
+    prompt_position: last
+    gateway_args:
+      - {action: before-prompt, args: ['{events}']}
+    # This format uses the Anthropic Messages wire protocol.
+    events_stdout: --output-format streaming-messages-json
+    decoder: {kind: claude-stream-json, text_path: event.delta.text, final_path: result}
+    events_done: {field: type, values: [result]}
+    events_outcome: {path: is_error, ok: ["false"]}
+    config_dir_env: GROK_HOME
+    auth_hint: Sign in with grok login.
+    auth:
+      # whoami exits zero even on signed-out sessions.
+      check_exec: whoami --format json
+      ok_match: ['"isAuthenticated":\s*true']
+    supports_say: true
+    watchdog: {max_runtime: 45m, mem_limit: 12g}
+commands:
+  - name: plan
+    slash: /plan {args}
+    mode: print
+    capability: planning
+    exec: grok --permission-mode plan --output-format streaming-messages-json --model {model} -p {prompt}
+  - name: search
+    slash: Use web search and return cited Markdown links for {args}
+    mode: print
+    capability: web-search
+    effects: [read, net]
+    exec: grok --tools web_search --output-format streaming-messages-json --model {model} -p {prompt}
+  - name: review
+    slash: /review {args}
+    mode: tui
+    capability: code-review
+  - name: delegate
+    slash: '{args}'
+    mode: print
+    capability: cloud-agent
+    effects: [send, write, spend]
+    exec: grok cloud send --model {model} --message {prompt}
+integration:
+  detect: ${GROK_HOME:-~/.grok}
+  skills:
+    user: ["${GROK_HOME:-~/.grok}/skills"]
+    project: [.grok/skills]
+  instructions:
+    - {file: AGENTS.md, scope: project}
+  mcp:
+    config: "${GROK_HOME:-~/.grok}/config.toml"
+    format: toml
+    key: mcp_servers
+    cli: [grok, mcp, add, bashy, bashy, --, mcp, serve]
+usage_signals:
+  - id: grok-rate
+    match: '\b(?:free_user|pro_user|generic)_rate_limit_exceeded\b'
+    kind: rate-limited
+  - id: grok-usage
+    match: '\b(?:free|pro)_user_usage_limit\b'
+    kind: exhausted

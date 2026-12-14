@@ -390,3 +390,22 @@ func TestPrintOffersToolKeepsJSONStdout(t *testing.T) {
 		t.Fatalf("agent tool text = %q, want the event-stream final, not raw stdout", res.Text)
 	}
 }
+
+func TestCopilotGrokPrintEvents(t *testing.T) {
+	c := fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutLocalStore())
+	for _, tc := range []struct{ name, events string }{
+		{"copilot", `{"type":"assistant.message","data":{"content":"hello"}}
+{"type":"session.usage_checkpoint","data":{}}
+{"type":"result","sessionId":"test","exitCode":0}`},
+		{"grok", `{"type":"result","session_id":"test","subtype":"success","is_error":false,"result":"hello"}`},
+	} {
+		tool, ok := c.Tool(tc.name)
+		if !ok {
+			t.Fatalf("missing tool %s", tc.name)
+		}
+		ev := parseEvents(tool, tc.events)
+		if ev.final != "hello" || ev.session != "test" || ev.verdict != fleet.VerdictSucceeded {
+			t.Fatalf("%s events: %+v", tc.name, ev)
+		}
+	}
+}

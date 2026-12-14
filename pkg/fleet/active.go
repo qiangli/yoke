@@ -10,6 +10,12 @@ import (
 // Active reports whether a tool is usable on this host now, with no network:
 // its binary resolves on PATH or its managed install sits in the local cache.
 func ToolActive(t Tool) bool {
+	if t.IsManaged() {
+		if path, override := t.ManagedOverride(os.Getenv); override {
+			_, err := exec.LookPath(path)
+			return err == nil
+		}
+	}
 	if _, ok := t.ManagedCached(); ok {
 		return true
 	}

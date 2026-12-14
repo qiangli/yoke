@@ -148,3 +148,20 @@ func TestExportToolWritesDeclaredRootsAndInstructions(t *testing.T) {
 		t.Fatalf("instruction file = %q, %v", md, err)
 	}
 }
+
+func TestCopilotGrokExport(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GROK_HOME", "")
+	t.Setenv("COPILOT_HOME", "")
+	cfg, _, _ := exportFixture(t)
+	cmd := &cobra.Command{}
+	for _, tool := range []string{"copilot", "grok"} {
+		if err := runExport(cmd, cfg, "guide", "", []string{tool}, false, false, false, false, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(home, "."+tool, "skills", "guide", "SKILL.md")); err != nil {
+			t.Error(err)
+		}
+	}
+}

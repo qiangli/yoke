@@ -25,7 +25,7 @@ import (
 // no `weave` roster (seeds off and nothing mounted). The default itself is
 // data: the seeded fleet.RosterWeave record, which an operator reshapes with a
 // same-named shared, org or local roster.
-var weaveDefaultFleet = []string{"genie", "claude", "codex", "opencode", "agy", "muse", "zcode"}
+var weaveDefaultFleet = []string{"genie", "claude", "codex", "opencode", "agy", "muse", "zcode", "copilot", "grok"}
 
 // weaveDefaultRoster resolves the default fleet from the catalog's `weave`
 // roster, read at use time (never while building the command tree).

@@ -37,6 +37,7 @@ var CanonicalToolCommands = []string{
 	"clear",
 	"compact",
 	"deep-research",
+	"delegate",
 	"draw",
 	"drive",
 	"email",

@@ -3,5 +3,5 @@ display: weave default fleet
 # Tools weave fleet / interview / heartbeat use when --fleet is not given.
 # Each tool runs its native default model and subscription; bind another
 # provider per agent. Reshape with a same-named shared, org or local record.
-members: [genie, claude, codex, opencode, agy, muse, zcode]
+members: [genie, claude, codex, opencode, agy, muse, zcode, copilot, grok]
 notes: ZCode is the GLM CLI; OpenCode serves general and local models. Unavailable members are reported and skipped.

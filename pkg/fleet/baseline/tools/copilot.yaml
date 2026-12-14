@@ -1,0 +1,91 @@
+name: copilot
+kind: cli
+display: GitHub Copilot CLI
+cli:
+  binary: copilot
+  # Published in github/copilot-cli/releases/download/v1.0.125/SHA256SUMS.txt.
+  managed:
+    source: github-release
+    version: 1.0.125
+    license: GitHub Copilot CLI license
+    license_url: https://github.com/github/copilot-cli/blob/v1.0.125/LICENSE.md
+    env: [COPILOT_AUTO_UPDATE=false, COPILOT_TELEMETRY_DISABLED=true]
+    assets:
+      darwin/arm64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-darwin-arm64.tar.gz
+        sha256: 9a516ad3f782ee68bc9e18d6b85e87ac4253c53cbf2e87154a9da750563b3c1b
+        member: copilot
+      darwin/amd64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-darwin-x64.tar.gz
+        sha256: 6680db6edddf0af302ba8358ff0cd810db1fae9e07c301ca889ebb2c7733343a
+        member: copilot
+      linux/arm64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-linux-arm64.tar.gz
+        sha256: 8d5dd92fcebe4c68a49683710bd212fc156a791efdf2087cb07c901bc2385781
+        member: copilot
+      linux/amd64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-linux-x64.tar.gz
+        sha256: 46e3bfbc9d783da4c7013a49cd99528a3f02aa5496ba4e7bfce6397d3f2740e5
+        member: copilot
+      windows/amd64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-win32-x64.zip
+        sha256: 9b1de9c353c084f037d2091d32dea5521f9e39330c3032b030fa373a81df6996
+        member: copilot.exe
+      windows/arm64:
+        url: https://github.com/github/copilot-cli/releases/download/v{version}/copilot-win32-arm64.zip
+        sha256: 198339dfda97375ba6a56174514776e0da8d7e78f944ee6a6c683afc6a43210b
+        member: copilot.exe
+  launch:
+    exec: copilot --allow-all --no-ask-user --model {model} -p {prompt}
+    unsafe: {canonical: --allow-all}
+    steer_exec: copilot --allow-all --model {model}
+    prompt_position: last
+    gateway_args:
+      - {action: before-prompt, args: ['{events}']}
+    events_stdout: --output-format json
+    decoder: {kind: copilot-jsonl, text_path: data.content}
+    events_done: {field: type, values: [result]}
+    events_outcome: {path: exitCode, ok: ["0"]}
+    config_dir_env: COPILOT_HOME
+    auth_hint: Sign in with copilot login or configure a local provider.
+    supports_say: true
+    watchdog: {max_runtime: 45m, mem_limit: 12g}
+commands:
+  - name: plan
+    slash: /plan {args}
+    mode: print
+    capability: planning
+    exec: copilot --plan --output-format json --model {model} -p {prompt}
+  # The slash command /search searches conversation history.
+  - name: search
+    slash: Use web search and return cited Markdown links for {args}
+    mode: print
+    capability: web-search
+    effects: [read, net]
+    exec: copilot --available-tools web_search --allow-tool web_search --output-format json --model {model} -p {prompt}
+  - name: review
+    slash: /review {args}
+    mode: tui
+    capability: code-review
+  - name: delegate
+    slash: /delegate {args}
+    mode: tui
+    capability: cloud-agent
+    effects: [send, write, spend]
+integration:
+  detect: ${COPILOT_HOME:-~/.copilot}
+  skills:
+    user: ["${COPILOT_HOME:-~/.copilot}/skills"]
+    project: [.github/skills]
+  instructions:
+    - {file: .github/copilot-instructions.md, scope: project}
+    - {file: AGENTS.md, scope: project}
+  mcp:
+    config: "${COPILOT_HOME:-~/.copilot}/mcp-config.json"
+    format: json
+    key: mcpServers
+    entry: {type: local, tools: ['*']}
+usage_signals:
+  - id: copilot-quota
+    match: '"code"\s*:\s*"quota_exceeded"'
+    kind: exhausted

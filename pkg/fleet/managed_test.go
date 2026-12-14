@@ -259,6 +259,8 @@ func TestBaselineManagedRecipesArePins(t *testing.T) {
 	want := map[string]string{ // tool -> self-update switch (empty = the vendor has none)
 		"opencode": "OPENCODE_DISABLE_AUTOUPDATE=1",
 		"codex":    "",
+		"copilot":  "COPILOT_AUTO_UPDATE=false",
+		"grok":     "GROK_DISABLE_AUTOUPDATER=1",
 		"claude":   "DISABLE_AUTOUPDATER=1",
 		"muse":     "",
 		"agy":      "AGY_CLI_DISABLE_AUTO_UPDATE=1",
@@ -308,5 +310,43 @@ func TestBaselineManagedRecipesArePins(t *testing.T) {
 	}
 	if _, ok := oc.FailedEvent([]byte(`{"type":"error","error":{"name":"UnknownError","data":{"message":"Unexpected server error. Check server logs for details."}}}`)); !ok {
 		t.Fatal("opencode events_fail does not match the measured failure line")
+	}
+}
+
+func TestCopilotGrokFleet(t *testing.T) {
+	c := New(WithRoot(t.TempDir()), WithoutCloudOverlay())
+	for _, tc := range []struct{ name, good, bad string }{
+		{"copilot", `{"type":"result","exitCode":0}`, `{"type":"result","exitCode":1}`},
+		{"grok", `{"type":"result","is_error":false}`, `{"type":"result","is_error":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool, ok := c.Tool(tc.name)
+			if !ok || !contains(c.RosterMembers(RosterWeave, nil), tc.name) {
+				t.Fatalf("worker loaded=%v, roster=%v", ok, c.RosterMembers(RosterWeave, nil))
+			}
+			if argv, ok := c.SmokeArgv(tc.name); !ok || argv[0] != tc.name || contains(argv, "--model") || !contains(argv, "-p") {
+				t.Fatalf("smoke argv = %q", argv)
+			}
+			if argv, ok := tool.SteerArgvPrefix("example"); !ok || !contains(argv, "example") || contains(argv, "-p") {
+				t.Fatalf("steer argv = %q", argv)
+			}
+			for _, word := range []string{"plan", "search", "review", "delegate"} {
+				cmd, ok := tool.Command(word)
+				if !ok {
+					t.Errorf("%s missing", word)
+					continue
+				}
+				if need, _ := cmd.NeedsConfirmation(); word == "delegate" && !need {
+					t.Error("unguarded cloud delegation")
+				}
+			}
+			if tc.name == "grok" && (CheckAuthOutput(tool, 0, `{"isAuthenticated":false,"message":"Not logged in"}`) || !CheckAuthOutput(tool, 0, `{"isAuthenticated":true}`)) {
+				t.Error("whoami exit code alone cannot verify a Grok login")
+			}
+			launch := tool.CLI.Launch
+			if !launch.EventsDone.Match([]byte(tc.good)) || launch.EventsOutcome.Read([]byte(tc.good)) != VerdictSucceeded || launch.EventsOutcome.Read([]byte(tc.bad)) == VerdictSucceeded {
+				t.Fatalf("incorrect terminal verdict for %s", tc.name)
+			}
+		})
 	}
 }

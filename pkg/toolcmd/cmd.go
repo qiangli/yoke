@@ -83,6 +83,10 @@ func commandRows(tools []fleet.Tool) []listRow {
 			if errs, _ := one.ValidateCommands(); len(errs) > 0 {
 				r.Invalid = errors.Join(errs...).Error()
 				r.Available, r.Why = false, "invalid declaration"
+			} else if t.IsManaged() {
+				if !t.Active() {
+					r.Available, r.Why = false, t.Binary()+" unavailable locally"
+				}
 			} else if _, err := lookPath(t.Binary()); err != nil {
 				r.Available, r.Why = false, t.Binary()+" not on PATH"
 			}
