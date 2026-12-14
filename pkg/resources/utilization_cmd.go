@@ -26,7 +26,7 @@ const DefaultWatchInterval = 30 * time.Second
 // reports zero pending work (and therefore OPTIMAL) — hosts are expected to
 // pass their board reader.
 func NewUtilizationCommand(pending PendingProvider) *cobra.Command {
-	var jsonOut, watch bool
+	var jsonOut, watch, history bool
 	var interval time.Duration
 	fleetOf := FleetProvider(CollectFleetResources)
 
@@ -43,6 +43,9 @@ func NewUtilizationCommand(pending PendingProvider) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if history {
+				return renderHistory(cmd.OutOrStdout(), jsonOut)
+			}
 			if interval <= 0 {
 				return fmt.Errorf("--interval must be positive")
 			}
@@ -60,10 +63,17 @@ func NewUtilizationCommand(pending PendingProvider) *cobra.Command {
 				return err
 			}
 
+			var previous *Utilization
 			once := func(w *UtilizationWatcher) error {
 				u, err := EvaluateOnce(cmd.Context(), pending, fleetOf)
 				if err != nil {
 					return err
+				}
+				if watch {
+					if err := recordWatchInterval(cmd.Context(), previous, u, interval); err != nil {
+						return err
+					}
+					previous = u
 				}
 				return emit(u, w.Observe(u))
 			}
@@ -87,8 +97,11 @@ func NewUtilizationCommand(pending PendingProvider) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-utilization-v1 JSON envelope")
+	cmd.Flags().BoolVar(&history, "history", false, "show completed quota cycles, sampled idle minutes and accepted stories per quota percent")
+
 	cmd.Flags().BoolVar(&watch, "watch", false, "re-evaluate on an interval, notifying on transition into UNDER-UTILIZED")
 	cmd.Flags().DurationVar(&interval, "interval", DefaultWatchInterval, "poll gap for --watch")
+	cmd.MarkFlagsMutuallyExclusive("history", "watch")
 	return cmd
 }
 
