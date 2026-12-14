@@ -253,3 +253,26 @@ func boolTo01(b bool) float64 {
 	}
 	return 0
 }
+
+// StillCritical reports whether the critical alarm ev still reads at or
+// beyond its threshold in sys. A metric sys cannot supply counts as still
+// alarming, so a blind sample never hides an alarm.
+func StillCritical(ev Event, sys *System) bool {
+	if ev.Level != LevelCritical {
+		return false
+	}
+	if sys == nil {
+		return true
+	}
+	cfg := DefaultWatchConfig()
+	for _, rd := range extractReadings(sys, func(string) WatchConfig { return cfg }) {
+		if rd.resource != ev.Resource || rd.metric != ev.Metric || !rd.hasValue {
+			continue
+		}
+		if rd.invert {
+			return rd.value <= ev.Threshold
+		}
+		return rd.value >= ev.Threshold
+	}
+	return true
+}
