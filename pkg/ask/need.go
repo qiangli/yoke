@@ -607,7 +607,7 @@ var ErrOverrideHumanOnly = errors.New("approve: only the human may override a de
 func SetDelegation(d Delegation) (Delegation, error) {
 	if agent := callerAgent(); agent != "" {
 		if strings.TrimSpace(d.Instruction) == "" {
-			return Delegation{}, fmt.Errorf("%w — if the person asked you to set it, rerun with --on-instruction \"<their words>\" (recorded with their words, at most %s, never widening a risk tag)", ErrHumanOnly, MaxInstructedDelegation)
+			return Delegation{}, fmt.Errorf("%w — if the person asked you to set it, rerun with --on-instruction \"<their words>\" (recorded with their words, for at most 24 hours, never widening a risk tag)", ErrHumanOnly)
 		}
 		if len(d.AllowRisk) > 0 {
 			return Delegation{}, fmt.Errorf("%w: --allow-risk widens a non-delegable risk tag, which only the person can do themselves", ErrHumanOnly)
