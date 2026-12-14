@@ -1114,6 +1114,7 @@ func init() {
 	// so chat is canonical again; invoke remains a compatibility spelling.
 	addVerb("chat", Entry{Stage: StageCode, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON, CapSpawnsProcesses}})
 	addVerb("invoke", Entry{Stage: StageCode, Group: GroupOrch, Tier: TierWorkplace, AliasOf: "chat", Caps: []string{CapJSON, CapSpawnsProcesses}})
+	addVerb("fix", Entry{Stage: StageCode, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapSpawnsProcesses}})
 	addVerb("delegate", Entry{Stage: StageCode, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON, CapSpawnsProcesses}})
 	// genie is the local-model SWE agent's front door: it runs the genie
 	// bundle's solve recipe, which starts its own model server, pulls the
@@ -1486,7 +1487,7 @@ func init() {
 	// mandatory, never fail-open. A command legitimately lists several atoms.
 
 	// gencat reads message sources and updates the compiled catalog.
-	eff(EffRead, "gencat", "providers")
+	eff(EffRead, "gencat", "providers", "fix")
 	eff(EffWrite, "gencat")
 
 	// pure — deterministic, touches nothing governed.
@@ -1620,7 +1621,7 @@ func init() {
 	// net — opens a network connection (the egress / exfiltration surface).
 	eff(EffNet,
 		"ntp", "sntp", "browser", "fetch", "search", "ping",
-		"delegate", "coach", "sdlc", "chat", "invoke", "meet", "pair", "judge", "tool", "model", "agent", "act", "sota",
+		"delegate", "fix", "coach", "sdlc", "chat", "invoke", "meet", "pair", "judge", "tool", "model", "agent", "act", "sota",
 		"herald", "genie", "ycode",
 		"act-runner", "mirror", "oci", "podman", "docker", "sandbox", "ollama", "dks", "peer", "git",
 		"git-scm", "gh", "loom", "web", "curl", "rclone", "zot", "seaweedfs",
@@ -1642,7 +1643,7 @@ func init() {
 		"newgrp", "ping",
 		"find", "awk", "xargs", "at", "batch", "nice", "nohup",
 		"stdbuf", "time", "timeout", "watch", "env",
-		"weave", "dag", "sdlc", "delegate", "coach", "chat", "invoke", "meet", "pair", "judge", "supervise", "schedule", "act", "sota", "genie", "ycode", "db",
+		"weave", "dag", "sdlc", "delegate", "fix", "coach", "chat", "invoke", "meet", "pair", "judge", "supervise", "schedule", "act", "sota", "genie", "ycode", "db",
 		"act-runner", "skill", "oci", "podman", "docker", "sandbox", "ollama", "dks", "peer",
 		"git-scm", "loom", "curl", "zot", "seaweedfs", "kopia", "kubectl",
 		"verify", "conform", "gate", "run", "tessaro", "login", "why",
@@ -1697,7 +1698,7 @@ func init() {
 	// costs three of them. An agent must be able to see that before it fans out.
 	// llm SPENDS on somebody's behalf: the caller is an arbitrary OpenAI
 	// client, and every request it serves burns a seat's quota window.
-	eff(EffSpend, "delegate", "coach", "chat", "invoke", "meet", "pair", "judge", "supervise", "sdlc", "weave", "peer", "ollama", "sota", "herald", "ycode", "llm")
+	eff(EffSpend, "delegate", "fix", "coach", "chat", "invoke", "meet", "pair", "judge", "supervise", "sdlc", "weave", "peer", "ollama", "sota", "herald", "ycode", "llm")
 
 	// The toolchain provisioners each download over the network and then run
 	// arbitrary code (a compiler / package manager / interpreter — npm and pip
@@ -1846,7 +1847,7 @@ func init() {
 		"make", "strip", "lp", "posix-providers",
 		// verbs: metered spend, ungoverned processes, remote control planes,
 		// durable message buses, history-rewriting forges, registry deletions
-		"weave", "agentic", "lens-script", "dag", "sdlc", "chat", "invoke", "delegate",
+		"weave", "agentic", "lens-script", "dag", "sdlc", "chat", "invoke", "delegate", "fix",
 		"genie", "ycode", "coach", "meet", "supervise", "mb", "messages", "src",
 		"ping", "inbox", "notify", "bus", "herald", "tool", "model", "agent",
 		"schedule", "act", "act-runner", "mirror", "mcp", "skill", "oci",
@@ -1910,7 +1911,7 @@ func init() {
 		"ping", "bus", "notify", "app", "share", "model", "tool", "chat", "invoke",
 		"llm", "kb", "graph", "craft", "ask", "oci", "sandbox", "loom", "ycode", "feed",
 		// orchestration / knowledge / fleet verbs outside the v1.0.0 table
-		"agentic", "capability", "claim", "coach", "define", "delegate", "director", "dks", "db",
+		"agentic", "capability", "claim", "coach", "define", "delegate", "fix", "director", "dks", "db",
 		"gate", "handoff", "leaderboard", "login", "mirror", "otel", "peer",
 		"person", "resume", "search", "providers", "secret", "src", "stats", "steward", "tessaro", "account",
 		// engines, forges and managed externals fronted by a verb

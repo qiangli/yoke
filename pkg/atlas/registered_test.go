@@ -96,3 +96,15 @@ func TestCommandsVerbDeclaresRingEffects(t *testing.T) {
 		t.Errorf("commands caps = %v", e.Caps)
 	}
 }
+
+func TestFixVerbDeclaresDelegationEffects(t *testing.T) {
+	e, ok := atlas.Lookup("fix")
+	if !ok || !slices.Contains(e.Caps, atlas.CapSpawnsProcesses) {
+		t.Fatal("fix must be discoverable as a process launcher")
+	}
+	for _, want := range []string{atlas.EffRead, atlas.EffNet, atlas.EffExec, atlas.EffSpend} {
+		if !slices.Contains(e.Effects, want) {
+			t.Errorf("fix effects = %v, missing %s", e.Effects, want)
+		}
+	}
+}
