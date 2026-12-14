@@ -66,11 +66,12 @@ type FleetTotals struct {
 
 // FleetResources represents the complete `bashy resources fleet` envelope.
 type FleetResources struct {
-	SchemaVersion string       `json:"schema_version"`
-	GeneratedAt   time.Time    `json:"generated_at"`
-	Groups        []FleetGroup `json:"groups"`
-	Totals        FleetTotals  `json:"totals"`
-	MeterPresent  bool         `json:"meter_present"`
+	Limits        dispatch.Limits `json:"-"`
+	SchemaVersion string          `json:"schema_version"`
+	GeneratedAt   time.Time       `json:"generated_at"`
+	Groups        []FleetGroup    `json:"groups"`
+	Totals        FleetTotals     `json:"totals"`
+	MeterPresent  bool            `json:"meter_present"`
 	// IdleAgents names the agents counted in Totals.Idle. The counts alone
 	// cannot answer "which agent could take this issue" — the utilization
 	// verdict needs the names, so the collector records them here.
@@ -582,7 +583,9 @@ func CollectFleetResourcesFromBoard(ctx context.Context, at time.Time, bAgents [
 		return idleAgents[i].Name < idleAgents[j].Name
 	})
 
+	weave.DispatchStandings(at, idleAgents)
 	return &FleetResources{
+		Limits:        weave.DispatchLimits(ctx),
 		SchemaVersion: SchemaVersion,
 		GeneratedAt:   at,
 		Groups:        resultGroups,

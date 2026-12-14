@@ -3,7 +3,7 @@ package resources
 import (
 	"fmt"
 	"github.com/qiangli/yoke/pkg/dispatch"
-	"sort"
+
 	"strings"
 	"time"
 )
@@ -34,12 +34,7 @@ const UtilizationSchemaVersion = "bashy-utilization-v1"
 
 // PendingItem is one unit of open work the fleet could be dispatched against.
 // Band is the minimum agent band the item needs; 0 means any band will do.
-type PendingItem struct {
-	Kind  string `json:"kind"` // todo | salvageable | submitted
-	ID    string `json:"id"`
-	Label string `json:"label,omitempty"`
-	Band  int    `json:"band,omitempty"`
-}
+type PendingItem = dispatch.Item
 
 // PendingWork is the board's open-work reading.
 type PendingWork struct {
@@ -54,22 +49,12 @@ func (p PendingWork) Total() int { return p.Todo + p.Salvageable + p.Submitted }
 
 // IdleAgent is one catalog agent counted Idle by the fleet collector — found,
 // available, not cooling, and not attributed to any live run.
-type IdleAgent struct {
-	Quota    dispatch.Reading `json:"quota"`
-	Name     string           `json:"name"`
-	Tool     string           `json:"tool,omitempty"`
-	Model    string           `json:"model,omitempty"`
-	Provider string           `json:"provider,omitempty"`
-	Band     int              `json:"band,omitempty"`
-}
+type IdleAgent = dispatch.Agent
 
 // Assignment names one pending item and the idle agent that could take it.
 // UNDER-UTILIZED is never reported without at least one of these: the verdict
 // must say WHICH work and WHICH agent, or it is not actionable.
-type Assignment struct {
-	Item  PendingItem `json:"item"`
-	Agent IdleAgent   `json:"agent"`
-}
+type Assignment = dispatch.Assignment
 
 // Utilization is the `bashy-utilization-v1` envelope.
 type Utilization struct {
@@ -130,7 +115,9 @@ func EvaluateUtilization(at time.Time, pending PendingWork, fr *FleetResources) 
 		return u
 	}
 
-	u.Assignments = matchAssignments(pending.Items, u.IdleAgents)
+	if fr != nil {
+		u.Assignments = dispatch.Match(at, pending.Items, u.IdleAgents, fr.Limits)
+	}
 
 	switch {
 	case len(u.Assignments) > 0:
@@ -147,43 +134,6 @@ func EvaluateUtilization(at time.Time, pending PendingWork, fr *FleetResources) 
 			pending.Total(), u.Capacity.Idle)
 	}
 	return u
-}
-
-// matchAssignments greedily pairs each pending item with the lowest idle agent
-// band that still satisfies it. Items are considered highest-band-first so a
-// scarce high band is not consumed by work that any agent could have taken.
-// An item with Band 0 (unknown requirement) matches any idle agent.
-func matchAssignments(items []PendingItem, idle []IdleAgent) []Assignment {
-	if len(items) == 0 || len(idle) == 0 {
-		return nil
-	}
-	sortedItems := append([]PendingItem(nil), items...)
-	sort.SliceStable(sortedItems, func(i, j int) bool {
-		if sortedItems[i].Band != sortedItems[j].Band {
-			return sortedItems[i].Band > sortedItems[j].Band
-		}
-		return sortedItems[i].ID < sortedItems[j].ID
-	})
-	pool := append([]IdleAgent(nil), idle...)
-	sort.SliceStable(pool, func(i, j int) bool {
-		if pool[i].Band != pool[j].Band {
-			return pool[i].Band < pool[j].Band
-		}
-		return pool[i].Name < pool[j].Name
-	})
-	used := make([]bool, len(pool))
-	var out []Assignment
-	for _, item := range sortedItems {
-		for i, agent := range pool {
-			if used[i] || agent.Band < item.Band {
-				continue
-			}
-			used[i] = true
-			out = append(out, Assignment{Item: item, Agent: agent})
-			break
-		}
-	}
-	return out
 }
 
 func describeAssignments(as []Assignment) string {

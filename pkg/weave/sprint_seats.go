@@ -4,13 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"sort"
-	"strconv"
+
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/capability"
+	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/qiangli/yoke/pkg/ladder/blame"
@@ -20,13 +20,7 @@ import (
 var seatMeasuredHeadroom = llmbudget.CachedMeasuredHeadroom
 var seatObservedExhaustion = llmbudget.CachedObservedExhaustion
 
-func seatQuotaFloor() float64 {
-	floor, err := strconv.ParseFloat(os.Getenv("BASHY_QUOTA_FLOOR"), 64)
-	if err == nil && floor >= 0 && floor <= 1 {
-		return floor
-	}
-	return 0.05
-}
+func seatQuotaFloor() float64 { return dispatch.QuotaFloor() }
 
 // SeatQuotaStatus reports whether recorded cooldowns or fresh measured quota
 // exclude a seat. Unknown quota and read errors fail open; no probes are run.

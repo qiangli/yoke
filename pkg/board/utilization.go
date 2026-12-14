@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"strings"
 
 	"github.com/qiangli/yoke/pkg/resources"
 )
@@ -28,16 +29,16 @@ func (b *Board) PendingItems() resources.PendingWork {
 			continue
 		}
 		work.Todo++
-		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", ID: t.ID, Label: t.Title})
+		work.Items = append(work.Items, resources.PendingItem{Kind: "todo", ID: t.ID, Label: t.Title, Priority: t.Priority, Repo: strings.TrimPrefix(t.Scope, "repo "), Sprint: t.SprintID})
 	}
 	for _, r := range b.Runs {
 		switch {
 		case r.Salvageable:
 			work.Salvageable++
-			work.Items = append(work.Items, resources.PendingItem{Kind: "salvageable", ID: itoa(r.ID), Label: r.Label, Band: r.Band})
+			work.Items = append(work.Items, resources.PendingItem{Kind: "salvageable", ID: itoa(r.ID), Label: r.Label, Band: r.Band, Repo: r.Repo, Sprint: r.SprintID})
 		case r.State == "submitted":
 			work.Submitted++
-			work.Items = append(work.Items, resources.PendingItem{Kind: "submitted", ID: itoa(r.ID), Label: r.Label, Band: r.Band})
+			work.Items = append(work.Items, resources.PendingItem{Kind: "submitted", ID: itoa(r.ID), Label: r.Label, Band: r.Band, Repo: r.Repo, Sprint: r.SprintID})
 		}
 	}
 	return work
