@@ -1922,6 +1922,12 @@ func init() {
 		"python", "pip", "uv", "mise", "cargo", "rustc", "rustup", "rust", "pwsh",
 	)
 
+	// Signing uses local feed keys. Only the reader's selected grader runs.
+	addVerb("standing", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace,
+		Caps: []string{CapJSON, CapSpawnsProcesses}, Effects: []string{EffRead, EffWrite, EffPriv, EffExec},
+		Reversibility: RevIrreversible})
+	stab(StabilityExperimental, "standing")
+
 	// Sprint 822 S5: bashy-owned verbs today's follow-ups need, so a vendor
 	// assistant reaches them through run_tool (an unknown name is refused).
 	addVerb("approve", Entry{Stage: StageCross, Group: GroupOrch, Tier: TierWorkplace, Caps: []string{CapJSON}})
