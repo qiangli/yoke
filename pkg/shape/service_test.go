@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/weave"
 	"io"
 	"os"
 	"path/filepath"
@@ -396,6 +397,16 @@ func TestServiceLegacyRecordKeepsAuthenticatedOwnerAttribution(t *testing.T) {
 				t.Fatal("unsafe record reached tracking")
 			}
 		})
+	}
+}
+
+func TestBriefContainsJustEnoughRule(t *testing.T) {
+	brief := BriefWithExtra("notes", Wish{Request: "add a footer"}, "")
+	if !strings.Contains(brief, "Make the smallest change that satisfies the request. "+weave.JustEnoughRule) {
+		t.Fatalf("shaping brief missing just-enough rule next to smallest-change line:\n%s", brief)
+	}
+	if strings.Count(brief, weave.JustEnoughRule) != 1 {
+		t.Fatalf("just-enough rule count = %d, want 1:\n%s", strings.Count(brief, weave.JustEnoughRule), brief)
 	}
 }
 

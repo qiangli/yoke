@@ -3623,7 +3623,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	if it.ScriptAssignment == nil && !opts.blind && !it.Blind {
 		if sp := sprintForWeaveRun(root, dir, it); sp != nil {
 			baseBody := it.Body
-			if strings.TrimSpace(baseBody) == "" && len(sp.Directives) > 0 {
+			if strings.TrimSpace(baseBody) == "" {
 				baseBody = it.Title
 			}
 			if updated := applySprintDirectives(baseBody, sp.ID, sp.Directives); updated != it.Body {

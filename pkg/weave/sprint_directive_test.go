@@ -548,6 +548,107 @@ func TestSprintDirectiveAppendedToEveryWeaveBriefForSprint(t *testing.T) {
 	}
 }
 
+func TestApplySprintDirectivesJustEnoughRuleWithoutDirectives(t *testing.T) {
+	once := applySprintDirectives("Do the work.", 7, nil)
+	for _, want := range []string{"SPRINT STANDING DIRECTIVES (sprint #7", JustEnoughRule} {
+		if !strings.Contains(once, want) {
+			t.Fatalf("no-directive block missing %q:\n%s", want, once)
+		}
+	}
+	// Built-in rule leads, ahead of any operator directive.
+	withOp := applySprintDirectives("Do the work.", 7, []SprintDirective{{ID: "1", By: "lead-op", Text: "Operator rule"}})
+	if strings.Index(withOp, JustEnoughRule) > strings.Index(withOp, "Operator rule") {
+		t.Fatalf("built-in rule is not first:\n%s", withOp)
+	}
+	twice := applySprintDirectives(once, 7, nil)
+	if twice != once {
+		t.Fatalf("re-applying changed the body:\nonce: %q\ntwice: %q", once, twice)
+	}
+	if n := strings.Count(twice, sprintDirectivesBlockHeaderPrefix); n != 1 {
+		t.Fatalf("block count = %d, want 1:\n%s", n, twice)
+	}
+	if n := strings.Count(twice, JustEnoughRule); n != 1 {
+		t.Fatalf("rule count = %d, want 1:\n%s", n, twice)
+	}
+	// The block must not carry story-trailer lines weave start parses.
+	for _, line := range strings.Split(twice, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "Sprint:") || strings.HasPrefix(trimmed, "Story:") || strings.HasPrefix(trimmed, "Story-ID:") {
+			t.Fatalf("directives block contains trailer line %q", line)
+		}
+	}
+}
+
+func TestSprintDirectiveBuiltInRuleInManagerAndWorkerBriefsWithoutDirectives(t *testing.T) {
+	isolateSprintDirectiveFixture(t)
+	repo := initCommittedGitRepo(t)
+	t.Chdir(repo)
+	seedLiveAgent(t, "mgr-one")
+
+	if out, code := runSprint(t, "add", "no directives sprint"); code != 0 {
+		t.Fatalf("sprint add exit=%d: %s", code, out)
+	}
+	if out, code := runSprint(t, "track", "1", "--repo", repo); code != 0 {
+		t.Fatalf("sprint track exit=%d: %s", code, out)
+	}
+
+	// Manager brief: sprint start with no directives still carries the rule once.
+	var requests []SprintOwnerRequest
+	withSprintOwnerLauncher(t, func(_ context.Context, req SprintOwnerRequest) (SprintOwnerSession, error) {
+		requests = append(requests, req)
+		publishManagedSprintOwner(t, req.Owner)
+		return SprintOwnerSession{ID: "sprint-1-manager", Transport: room.TransportManaged}, nil
+	})
+	withSprintOwnerStopper(t, func(context.Context, SprintOwnerRequest) error { return nil })
+	startOut, code := runSprint(t, "start", "1", "--owner", "mgr-one", "--for", "1h", "--instruction", "begin sprint execution")
+	if code != 0 {
+		t.Fatalf("start exit=%d: %s", code, startOut)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("manager requests = %d, want 1", len(requests))
+	}
+	if !strings.Contains(requests[0].Brief, JustEnoughRule) || strings.Count(requests[0].Brief, sprintDirectivesBlockHeaderPrefix) != 1 {
+		t.Fatalf("manager brief missing built-in rule or has duplicate block:\n%s", requests[0].Brief)
+	}
+
+	// Worker body: weave add --from-todo for a sprint story with no directives.
+	st := todopkg.RepoStore(repo)
+	story, err := todopkg.Add(st, "worker story", "Implement worker story.", "p1", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	story.Sprint = 1
+	if _, err := st.Save(story); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runWeave(t, "add", "--from-todo", story.ID, "--points", "2"); code != 0 {
+		t.Fatalf("weave add --from-todo exit=%d: %s", code, out)
+	}
+	updated, err := todopkg.ResolveRef(st, story.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qdir, err := weaveQueueDir(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := loadWeaveQueue(qdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := findWeaveItem(q, updated.Weave)
+	if it == nil {
+		t.Fatalf("worker run #%d not found", updated.Weave)
+	}
+	if !strings.Contains(it.Body, JustEnoughRule) || strings.Count(it.Body, sprintDirectivesBlockHeaderPrefix) != 1 {
+		t.Fatalf("worker body missing built-in rule or has duplicate block:\n%s", it.Body)
+	}
+	// Re-applying (as weave start sync does) must not duplicate the block.
+	if again := applySprintDirectives(it.Body, 1, nil); strings.Count(again, sprintDirectivesBlockHeaderPrefix) != 1 || strings.Count(again, JustEnoughRule) != 1 {
+		t.Fatalf("re-applied worker body duplicated the block:\n%s", again)
+	}
+}
+
 func jsonNumberString(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
