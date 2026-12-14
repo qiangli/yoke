@@ -249,6 +249,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	}
 	var result struct {
 		Stories []struct {
+			UUID       string    `json:"uuid"`
 			ID         int64     `json:"id"`
 			Title      string    `json:"title"`
 			Epic       string    `json:"epic"`
@@ -277,7 +278,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 		if !o.All && x.Column == "done" {
 			continue
 		}
-		s := Sprint{ID: x.ID, Title: x.Title, Epic: x.Epic, Column: x.Column, Continuity: x.Continuity, ContinuityRef: x.Continuity, Manager: x.Owner, SpecRef: x.SpecRef, RunRefs: x.Runs, UpdatedAt: x.UpdatedAt, StoryRoots: x.StoryRoots}
+		s := Sprint{UUID: x.UUID, ID: x.ID, Title: x.Title, Epic: x.Epic, Column: x.Column, Continuity: x.Continuity, ContinuityRef: x.Continuity, Manager: x.Owner, SpecRef: x.SpecRef, RunRefs: x.Runs, UpdatedAt: x.UpdatedAt, StoryRoots: x.StoryRoots}
 		if x.Contact != nil {
 			s.MeetRoomRef = x.Contact.Ref
 		}

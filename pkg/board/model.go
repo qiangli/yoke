@@ -209,6 +209,7 @@ type LinkRef struct {
 }
 
 type Sprint struct {
+	UUID       string `json:"uuid,omitempty"`
 	ID         int64  `json:"id"`
 	Title      string `json:"title"`
 	Epic       string `json:"epic,omitempty"`

@@ -34,10 +34,10 @@ func defaultRules() (*RulesFile, error) {
 	return ParseRules(defaultRulesYAML, "default-rules.yaml (shipped)")
 }
 
-// upgradeVerdict evaluates an upgrade need against the host rules file and,
+// policyVerdict evaluates a need against the host rules file and,
 // when no host rule matches it, the shipped defaults. A matching host rule
 // with allow: owner turns asking back on.
-func upgradeVerdict(req Request) (ruleVerdict, error) {
+func policyVerdict(req Request) (ruleVerdict, error) {
 	host, _, err := LoadRules("")
 	if err != nil {
 		return ruleVerdict{}, err
@@ -139,7 +139,7 @@ func decideUpgradeByRule(id, title, undo string) error {
 	if n.RequestRoute == nil || n.CurrentLink != ReleaseSeat || nonDelegable(n.Risk) {
 		return nil
 	}
-	verdict, err := upgradeVerdict(r)
+	verdict, err := policyVerdict(r)
 	if err != nil || !verdict.allowed {
 		if escErr := escalateToOwner(r); escErr != nil {
 			return escErr

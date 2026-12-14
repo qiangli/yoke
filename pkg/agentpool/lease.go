@@ -10,7 +10,16 @@ import (
 	"time"
 )
 
+var ErrSupervised = errors.New("item already has a supervisor")
+
+// Sessions reads the inventory without warming any agents.
+func (p *Pool) Sessions() ([]Session, error) {
+	s, err := p.load()
+	return s.Sessions, err
+}
+
 type Request struct {
+	Item      string `json:"item,omitempty"`
 	Branch    string `json:"-"`
 	Brief     string `json:"-"` // one-shot input, never written to inventory
 	Binding   string `json:"binding,omitempty"`
@@ -25,11 +34,18 @@ type Request struct {
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
-	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker") {
-		return Session{}, errors.New("lease requires band L1-L5, repository and manager or worker role")
+	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker" && !(r.Role == "supervisor" && r.Item != "")) {
+		return Session{}, errors.New("lease requires band L1-L5, repository and manager, worker or item-bound supervisor role")
 	}
 	var result Session
 	_, err := p.update(ctx, func(s *Status) error {
+		if r.Role == "supervisor" {
+			for _, x := range s.Sessions {
+				if x.Lease != "" && x.Request != nil && x.Request.Role == "supervisor" && x.Request.Item == r.Item {
+					return ErrSupervised
+				}
+			}
+		}
 		if r.Workspace != "" {
 			// Never steer a reused context into another owner's work. Only the
 			// selected binding may start, in the new private checkout.
