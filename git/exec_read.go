@@ -1371,6 +1371,8 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// Each -m/--message is its own paragraph, joined by a blank line, as git does.
 	var msgs []string
+	var messageFile string
+	fromFile := false
 	amend := false
 	quiet := false
 	all := false
@@ -1395,6 +1397,14 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			msgs = append(msgs, args[i])
 		case strings.HasPrefix(arg, "--message="):
 			msgs = append(msgs, strings.TrimPrefix(arg, "--message="))
+		case arg == "--file":
+			if i+1 >= len(args) {
+				return &ExecResult{Stderr: "error: option `file' requires a value\n", ExitCode: 129}, nil
+			}
+			i++
+			messageFile, fromFile = args[i], true
+		case strings.HasPrefix(arg, "--file="):
+			messageFile, fromFile = strings.TrimPrefix(arg, "--file="), true
 		case arg == "-q" || arg == "--quiet":
 			quiet = true
 		case arg == "-a" || arg == "--all":
@@ -1414,14 +1424,22 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 					quiet = true
 				case 'a':
 					all = true
-				case 'm':
-					if j+1 < len(arg) {
-						msgs = append(msgs, arg[j+1:])
-					} else if i+1 < len(args) {
+				case 'm', 'F':
+					option, value := arg[j], arg[j+1:]
+					if value == "" {
+						if i+1 >= len(args) {
+							if option == 'F' {
+								return &ExecResult{Stderr: "error: switch `F' requires a value\n", ExitCode: 129}, nil
+							}
+							return nil, ErrUnsupported
+						}
 						i++
-						msgs = append(msgs, args[i])
+						value = args[i]
+					}
+					if option == 'F' {
+						messageFile, fromFile = value, true
 					} else {
-						return nil, ErrUnsupported
+						msgs = append(msgs, value)
 					}
 					j = len(arg) // consumed remainder
 				default:
@@ -1438,6 +1456,9 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			return nil, ErrUnsupported
 		}
 	}
+	if fromFile && len(msgs) > 0 {
+		return &ExecResult{Stderr: "fatal: Option -m cannot be combined with -F\n", ExitCode: 128}, nil
+	}
 	msg := strings.Join(msgs, "\n\n")
 
 	repo, err := openRepo(dir)
@@ -1445,8 +1466,30 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 
-	// --amend without -m keeps the HEAD message (typed Commit parity).
-	if msg == "" {
+	if fromFile {
+		var data []byte
+		if messageFile == "-" {
+			data, err = io.ReadAll(os.Stdin)
+		} else {
+			path := messageFile
+			if path != "" && !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			data, err = os.ReadFile(path)
+		}
+		if err != nil {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: could not read commit message: %v\n", err), ExitCode: 128}, nil
+		}
+		msg = string(data)
+	}
+
+	if fromFile || len(msgs) > 0 {
+		msg = cleanCommitMessage(msg)
+		if msg == "" {
+			return &ExecResult{Stderr: "Aborting commit due to empty commit message.\n", ExitCode: 1}, nil
+		}
+	} else {
+		// --amend without a supplied message keeps the HEAD message.
 		if !amend {
 			return nil, ErrUnsupported
 		}
@@ -1517,6 +1560,26 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	firstLine := strings.SplitN(msg, "\n", 2)[0]
 	out := fmt.Sprintf("[%s %s] %s\n", branchName, hash.String()[:7], firstLine)
 	return &ExecResult{Stdout: out}, nil
+}
+
+// cleanCommitMessage applies git's default whitespace cleanup for an unedited message.
+func cleanCommitMessage(msg string) string {
+	var cleaned strings.Builder
+	blank := false
+	for line := range strings.SplitSeq(msg, "\n") {
+		line = strings.TrimRight(line, " \t\r\v\f")
+		if line == "" {
+			blank = cleaned.Len() > 0
+			continue
+		}
+		if blank {
+			cleaned.WriteByte('\n')
+			blank = false
+		}
+		cleaned.WriteString(line)
+		cleaned.WriteByte('\n')
+	}
+	return cleaned.String()
 }
 
 func nativeBranch(_ context.Context, dir string, args []string) (*ExecResult, error) {
