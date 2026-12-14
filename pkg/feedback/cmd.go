@@ -181,14 +181,21 @@ func newRequestCmd() *cobra.Command {
 				return err
 			}
 			var store *issue.Store
+			var labels []string
 			if app != "" {
 				store = todo.AppStore("", app)
-			} else if store, _, err = todo.ResolveStore(reporter, false, false, ""); err != nil {
+			} else if source == issue.BashySourceLabel {
+				labels = []string{issue.BashySourceLabel}
+				store, err = todo.UserStore("")
+			} else {
+				store, _, err = todo.ResolveStore(reporter, false, false, "")
+			}
+			if err != nil {
 				return err
 			}
 			filed, err := issue.File(cmd.Context(), store, issue.Issue{
 				Source: source, Kind: kind, Text: args[0], Reporter: reporter, Tier: tier,
-				Ref: ref, Signature: signature, Count: count, App: app,
+				Ref: ref, Signature: signature, Count: count, App: app, Labels: labels,
 			})
 			if filed.ID == "" {
 				return err

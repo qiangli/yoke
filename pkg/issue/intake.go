@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,12 +33,38 @@ type Filed struct {
 // the todo is saved and the store lock is released, including on repeats.
 var Route func(ctx context.Context, f Filed, is Issue) error
 
+// RouteBashyTriage is installed by the host autonomy router. A handled report
+// uses that router in place of an ordinary triage card.
+var RouteBashyTriage func(ctx context.Context, store *Store, todoID string) (id string, handled bool, err error)
+
+// BashySourceLabel identifies reports about the Bashy source itself.
+const BashySourceLabel = "bashy-source"
+
+// BashyRepairBranchPrefix identifies Bashy source repair PRs in the PR lane.
+const BashyRepairBranchPrefix = "bashy-repair/"
+
+type triageStoreKey struct{}
+
+// TriageStore returns the exact store used to file a report during routing.
+func TriageStore(ctx context.Context) *Store {
+	store, _ := ctx.Value(triageStoreKey{}).(*Store)
+	return store
+}
+
 // File records a report in the supplied todo store. If routing fails, File
 // returns the saved result along with the routing error.
 func File(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	f, err := file(ctx, store, is)
-	if err == nil && !f.Unchanged && Route != nil {
-		err = Route(ctx, f, is)
+	if err != nil {
+		return f, err
+	}
+	if !f.Unchanged && Route != nil {
+		err = Route(context.WithValue(ctx, triageStoreKey{}, store), f, is)
+	}
+	// The ordinary triage adapter only raises new or reopened reports.
+	// Give a previously saved source report another chance if routing failed.
+	if err == nil && !f.Created && !f.Reopened && is.App == "" && slices.Contains(is.Labels, BashySourceLabel) && RouteBashyTriage != nil {
+		_, _, err = RouteBashyTriage(ctx, store, f.ID)
 	}
 	return f, err
 }
@@ -144,6 +171,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	_, err = AddTodo(store, &Issue{Title: title, Body: body, Priority: priority, Status: "todo"}, func(it *Issue) {
 		it.ID, it.Kind, it.Snapshot = id, kind, is.Snapshot
 		it.Origin, it.Reporter = feedbackOrigin+is.Source, is.Reporter
+		it.Labels = is.Labels
 	})
 	if err != nil {
 		return Filed{}, err

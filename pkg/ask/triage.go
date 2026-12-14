@@ -3,7 +3,10 @@ package ask
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/issue"
 )
 
 // RaiseTriage raises the routing request for one filed todo (Sprint 812).
@@ -33,6 +36,18 @@ func RaiseTriageApp(ctx context.Context, app, todoID, title, tier, urgency strin
 	}
 	if !strings.HasPrefix(ref, "todo:") {
 		ref = "todo:" + ref
+	}
+	if app == "" {
+		store := issue.TriageStore(ctx)
+		explicit := slices.Contains(labels, issue.BashySourceLabel)
+		if issue.RouteBashyTriage != nil && (store != nil || explicit) {
+			if id, handled, err := issue.RouteBashyTriage(ctx, store, strings.TrimPrefix(ref, "todo:")); handled || err != nil {
+				return id, err
+			}
+		}
+		if explicit {
+			return "", fmt.Errorf("approve: Bashy source triage requires a labeled todo and the host router")
+		}
 	}
 	kind := NeedTriage
 	switch strings.ToLower(strings.TrimSpace(tier)) {

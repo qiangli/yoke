@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/issue"
 )
 
 // GitHub pull-request intake — `intake.kind: pull_request` next to issue
@@ -681,7 +682,7 @@ func TickPullRequests(ctx context.Context, cfg Config, opt PRTickOptions) (*PREv
 		}
 		found := false
 		for _, p := range open {
-			if p.Draft || state.decided(repo, p.Number, p.Head.SHA, cfg.AutoMergePaused()) {
+			if p.Draft || state.decided(repo, p, cfg.AutoMergePaused()) {
 				continue
 			}
 			pr, found = p, true
@@ -737,6 +738,10 @@ func decidePR(ctx context.Context, cfg Config, repo string, pr githubPR, token s
 	case pr.Base.Ref != "" && pr.Base.Ref != pc.base():
 		return finish("skip", PRSkipped, fmt.Sprintf("the PR targets %s, not %s", pr.Base.Ref, pc.base()),
 			fmt.Sprintf("retarget it: `gh pr edit %d --repo %s --base %s`", pr.Number, repo, pc.base()))
+	}
+
+	if requiresRootCause(repo, pr) && !hasRootCause(pr.Body) {
+		return finish("refuse", PRRefused, missingRootCause, "add a Markdown Root cause heading and explain what caused the problem in the PR description")
 	}
 
 	commits, err := githubPages[githubPRCommit](ctx, fmt.Sprintf("/repos/%s/pulls/%d/commits", repo, pr.Number), token)
@@ -809,6 +814,40 @@ func decidePR(ctx context.Context, cfg Config, repo string, pr githubPR, token s
 		}
 	}
 	return finish("merge", PRMerged, "", "")
+}
+
+const missingRootCause = "Bashy repair brief requires a Root cause section"
+
+func requiresRootCause(repo string, pr githubPR) bool {
+	return strings.EqualFold(repo, "dhnt/bashy") && strings.HasPrefix(pr.Head.Ref, issue.BashyRepairBranchPrefix)
+}
+
+var rootCauseHeading = regexp.MustCompile(`(?i)^ {0,3}#{1,6}[ 	]+Root cause([ 	]+#+)?[ 	]*$`)
+
+// hasRootCause recognizes an actual heading, outside fenced examples.
+func hasRootCause(body string) bool {
+	var fence byte
+	var fenceWidth int
+	for _, raw := range strings.Split(body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		trimmed := strings.TrimLeft(line, " ")
+		if len(line)-len(trimmed) <= 3 && len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			width := len(trimmed) - len(strings.TrimLeft(trimmed, string(trimmed[0])))
+			if width >= 3 {
+				switch {
+				case fence == 0:
+					fence, fenceWidth = trimmed[0], width
+				case fence == trimmed[0] && width >= fenceWidth && strings.TrimSpace(trimmed[width:]) == "":
+					fence = 0
+				}
+				continue
+			}
+		}
+		if fence == 0 && rootCauseHeading.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // applyPRDecision is the one merge decision point. It turns the decision into
@@ -978,28 +1017,32 @@ func containsString(ss []string, s string) bool {
 
 // --- sdlc state -------------------------------------------------------------------
 
-// prDecisions remembers the head SHA each PR was decided at, so a tick moves
-// on to the next PR and re-evaluates one only when its head changes. An
-// infrastructure error is not a decision: it is retried.
+// prDecisions remembers the head SHA each PR was decided at so a tick can
+// move to the next PR. Infrastructure errors and corrected briefs can retry
+// at the same head.
 type prDecisions struct {
 	SchemaVersion string                      `json:"schema_version"`
 	PRs           map[string]prDecisionRecord `json:"pull_requests"`
 }
 
 type prDecisionRecord struct {
-	HeadSHA string    `json:"head_sha"`
-	Status  string    `json:"status"`
-	RunID   string    `json:"run_id,omitempty"`
-	At      time.Time `json:"at"`
+	BriefRefused bool      `json:"brief_refused,omitempty"`
+	HeadSHA      string    `json:"head_sha"`
+	Status       string    `json:"status"`
+	RunID        string    `json:"run_id,omitempty"`
+	At           time.Time `json:"at"`
 }
 
 func prKey(repo string, n int) string { return repo + "#" + strconv.Itoa(n) }
 
 // decided reports whether the PR was decided at this head. A held PR stays
 // decided only while the kill switch is set, so clearing it re-evaluates.
-func (s prDecisions) decided(repo string, n int, head string, paused bool) bool {
-	r, ok := s.PRs[prKey(repo, n)]
-	if !ok || r.HeadSHA != head {
+func (s prDecisions) decided(repo string, pr githubPR, paused bool) bool {
+	r, ok := s.PRs[prKey(repo, pr.Number)]
+	if !ok || r.HeadSHA != pr.Head.SHA {
+		return false
+	}
+	if r.BriefRefused && hasRootCause(pr.Body) {
 		return false
 	}
 	if r.Status == PRHeld {
@@ -1012,7 +1055,10 @@ func (s *prDecisions) put(repo string, ev PREvaluation) {
 	if s.PRs == nil {
 		s.PRs = map[string]prDecisionRecord{}
 	}
-	s.PRs[prKey(repo, ev.Number)] = prDecisionRecord{HeadSHA: ev.HeadSHA, Status: ev.Status, RunID: ev.RunID, At: ev.EvaluatedAt}
+	s.PRs[prKey(repo, ev.Number)] = prDecisionRecord{
+		HeadSHA: ev.HeadSHA, Status: ev.Status, RunID: ev.RunID, At: ev.EvaluatedAt,
+		BriefRefused: ev.Cause == missingRootCause,
+	}
 }
 
 func loadPRDecisions(path string) (prDecisions, error) {

@@ -712,3 +712,27 @@ func TestGitHubAPIRootFromEnvironment(t *testing.T) {
 		t.Fatalf("GITHUB_API_URL request = %+v, %v, path %q", pr, err, hit)
 	}
 }
+
+func TestBashyTriagePRRefusesMissingRootCause(t *testing.T) {
+	const repo = "dhnt/bashy"
+	pr := githubPR{Number: 1, Body: "## Summary\nFix opening Bashy"}
+	pr.Head.Ref, pr.Head.SHA = "bashy-repair/fb-1", "head"
+	ev := decidePR(t.Context(), Config{}, repo, pr, "", false)
+	if ev.Status != PRRefused || ev.Decision != "refuse" || ev.Cause != missingRootCause {
+		t.Fatalf("missing root-cause verdict = %+v", ev)
+	}
+
+	var state prDecisions
+	state.put(repo, ev)
+	if !state.decided(repo, pr, false) {
+		t.Fatal("unchanged description should retain its refusal")
+	}
+	pr.Body += "\n\n```markdown\n## Root cause\nA race\n```"
+	if !state.decided(repo, pr, false) {
+		t.Fatal("a heading inside a code fence should not clear the refusal")
+	}
+	pr.Body += "\n\n## Root cause\nTwo processes updated the same file concurrently."
+	if state.decided(repo, pr, false) {
+		t.Fatal("a corrected description should re-enter the PR lane without a new commit")
+	}
+}

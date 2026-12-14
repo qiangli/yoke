@@ -180,6 +180,11 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 			return localErr
 		}
 		localErr = errors.Join(localErr, fileLocalRecords(ctx, dir, outbox, frozen))
+		if localErr != nil {
+			// A hub receipt removes the only queued copy of these reports.
+			// Keep the batch until failed local filing or routing can retry.
+			return localErr
+		}
 		if client.Token == "" {
 			client = resolve()
 			if client.Token == "" || client.BaseURL == "" {
@@ -211,9 +216,6 @@ func drain(ctx context.Context, dir string, resolve func() Client) error {
 				return err
 			}
 			retry = retryState{}
-		}
-		if localErr != nil {
-			return localErr
 		}
 	}
 	return nil
@@ -282,7 +284,22 @@ func fileLocal(ctx context.Context, record Record) error {
 	if err != nil {
 		return err
 	}
-	store, _, err := todo.ResolveStore(reporter, false, false, "")
+	var labels []string
+	kind := issue.KindBug
+	switch record.Class {
+	case "panic":
+		kind = "runtime"
+		fallthrough
+	case "self-heal", "otel":
+		labels = []string{issue.BashySourceLabel}
+	}
+	owner := reporter
+	var snapshot string
+	if len(labels) != 0 {
+		owner = todo.DefaultOwner
+		snapshot = record.LastSeen.UTC().Format(time.RFC3339Nano)
+	}
+	store, _, err := todo.ResolveStore(owner, false, len(labels) != 0, "")
 	if err != nil {
 		return err
 	}
@@ -291,8 +308,8 @@ func fileLocal(ctx context.Context, record Record) error {
 		text += ": " + record.Cause
 	}
 	_, err = issue.File(ctx, store, issue.Issue{
-		Source: "feedback", Kind: issue.KindBug, Text: text, Reporter: reporter,
-		Tier: "owner", Signature: record.Signature, Count: record.Count,
+		Source: "feedback", Kind: kind, Text: text, Reporter: reporter,
+		Tier: "owner", Signature: record.Signature, Count: record.Count, Labels: labels, Snapshot: snapshot,
 	})
 	return err
 }

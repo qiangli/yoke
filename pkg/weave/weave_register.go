@@ -91,17 +91,60 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOver
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitInvalidArg, err))
 	}
 	if todopkg.IsClosed(it.Status) {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitInvalidArg,
-			fmt.Errorf("todo %s is already done — `bashy todo status %s doing` to reopen it first", it.ID[:min(8, len(it.ID))], it.ID[:min(8, len(it.ID))])))
+		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitInvalidArg, closedTodoError(it)))
 	}
 	if it.Weave != 0 {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitPrecondFail,
 			fmt.Errorf("todo %s is already in flight as weave #%d (`weave status %d`)", it.ID[:min(8, len(it.ID))], it.Weave, it.Weave)))
 	}
-
-	dir, err := weaveQueueDir(root)
+	qi, err := addFromTodo(root, st, it, points, ov, false)
 	if err != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitGenericFail, err))
+	}
+
+	if mode == weavecli.OutputJSON {
+		return ec(emitOK(cmd.OutOrStdout(), mode, "weave add", map[string]any{
+			"issue":    qi.ID,
+			"todo":     it.ID,
+			"register": it.ID,
+			"title":    qi.Title,
+			"stage":    itemStage(qi),
+			"priority": qi.Priority,
+			"state":    qi.State,
+		}))
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "weave add: run #%d created from todo %s (%s/%s, todo) — %q\n",
+		qi.ID, it.ID[:min(8, len(it.ID))], qi.Priority, itemStage(qi), qi.Title)
+	return nil
+}
+
+// QueueFromTodo appends a brief and seeds the ordinary weave queue. A retry
+// reuses the queue entry if the process stopped before saving the todo link.
+func QueueFromTodo(root string, store *issue.Store, item *issue.Issue, brief string) (int64, error) {
+	if todopkg.IsClosed(item.Status) {
+		return 0, closedTodoError(item)
+	}
+	root, err := weaveRepoRoot(root)
+	if err != nil {
+		return 0, err
+	}
+	body := strings.TrimSpace(item.Body) + "\n\n" + brief
+	run, err := addFromTodo(root, store, item, 0, todoOverrides{Body: body, BodySet: true}, true)
+	if err != nil {
+		return 0, err
+	}
+	return run.ID, nil
+}
+
+func closedTodoError(it *issue.Issue) error {
+	id := it.ID[:min(8, len(it.ID))]
+	return fmt.Errorf("todo %s is already done — `bashy todo status %s doing` to reopen it first", id, id)
+}
+
+func addFromTodo(root string, st *issue.Store, it *issue.Issue, points int, ov todoOverrides, retry bool) (*weaveItem, error) {
+	dir, err := weaveQueueDir(root)
+	if err != nil {
+		return nil, err
 	}
 	prio := it.Priority
 	if prio == "" {
@@ -121,6 +164,17 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOver
 
 	var qi *weaveItem
 	lockErr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		if retry {
+			for _, queued := range q.Items {
+				if queued.Register == it.ID && (it.Weave == 0 || queued.ID == it.Weave) {
+					qi = queued
+					return nil
+				}
+			}
+			if it.Weave != 0 {
+				return fmt.Errorf("todo %s links to weave #%d, which is unavailable in %s", it.ID, it.Weave, root)
+			}
+		}
 		qi = &weaveItem{
 			ID:            q.NextID,
 			Title:         it.Title,
@@ -138,9 +192,12 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOver
 		return nil
 	})
 	if lockErr != nil {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitGenericFail, lockErr))
+		return nil, lockErr
 	}
 
+	if it.Weave == qi.ID {
+		return qi, nil
+	}
 	it.Weave = qi.ID
 	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
 		it.Status = todopkg.StatusAssigned
@@ -156,23 +213,9 @@ func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOver
 	it.Assignee = agent
 
 	if _, err := st.Save(it); err != nil {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave add", weavecli.ExitGenericFail, err))
+		return nil, err
 	}
-
-	if mode == weavecli.OutputJSON {
-		return ec(emitOK(cmd.OutOrStdout(), mode, "weave add", map[string]any{
-			"issue":    qi.ID,
-			"todo":     it.ID,
-			"register": it.ID,
-			"title":    qi.Title,
-			"stage":    itemStage(qi),
-			"priority": qi.Priority,
-			"state":    qi.State,
-		}))
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "weave add: run #%d created from todo %s (%s/%s, todo) — %q\n",
-		qi.ID, it.ID[:min(8, len(it.ID))], qi.Priority, itemStage(qi), qi.Title)
-	return nil
+	return qi, nil
 }
 
 func runWeaveAddFromIssue(cmd *cobra.Command, ref string, flags *weaveOutputFlags) error {
