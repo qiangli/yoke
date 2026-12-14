@@ -241,6 +241,7 @@ var packages = map[string]Package{
 	"sota":       cmdPkg("sota"),
 	"steward":    cmdPkg("steward"),
 	"ladder":     libPkg("sprint", "pure band-ladder rating, story and gate calculations behind sprint staffing; no independent command"),
+	"sprintplan": libPkg("sprint", "critical path, lower bound and parallel schedule behind sprint plan --schedule; no independent command"),
 	"toolcmd":    libPkg("tool", "vendor command runner mounted under tool cmd; tool owns its command tree"),
 	"localedef":  libPkg("localedef", "POSIX charmap and locale-source parser and compiler behind localedef; no separate verb"),
 	"supervise":  cmdPkg("supervise"),
