@@ -93,7 +93,7 @@ func TestLauncherScriptIsValidJavaScript(t *testing.T) {
 // consoleScripts is every script the console ships. Held in one place so the
 // syntax check and the validator check cannot cover different subsets — the
 // gap that lets an unparseable page slip through with a green suite.
-var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/board.js", "/inbox.js"}
+var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/board.js", "/inbox.js", "/stats.js", "/sprint.js", "/trip.js"}
 
 // Embedded assets must carry a validator.
 //
@@ -154,5 +154,22 @@ func TestLauncherListsAppsUnderRecent(t *testing.T) {
 			t.Errorf("renderHome appends %s before the section that should precede it; want Recent, Apps, Cloud, Neighborhood", m)
 		}
 		last = at
+	}
+}
+
+// Gauge thresholds and derivations belong to the evaluator, even for the
+// original five instruments. Account details still use the quota rows.
+func TestStatsRendersGaugeRecords(t *testing.T) {
+	h := newTestHandler(t, Options{})
+	js := do(h, "GET", "/stats.js", "127.0.0.1:5555", nil).Body.String()
+	for _, want := range []string{"board.gauges", "customElements.define('bashy-gauge'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("stats.js missing %q", want)
+		}
+	}
+	for _, derived := range []string{"gauge('", "freePercent", "const high =", "active/capacity", "diskPressure", "board.resources", "board.utilization", "let fuel"} {
+		if strings.Contains(js, derived) {
+			t.Errorf("stats.js still derives a gauge with %q", derived)
+		}
 	}
 }

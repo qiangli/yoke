@@ -632,3 +632,9 @@ func PeekAuthority(dir string) (Authority, error) {
 	}
 	return deriveAuthority(rep), nil
 }
+
+// WriteGaugeFile replaces the local dashboard snapshot with the same
+// durability and permissions as the other Steward state files.
+func WriteGaugeFile(dir string, snapshot any) error {
+	return writeJSONAtomic(filepath.Join(dir, "gauges.json"), snapshot)
+}

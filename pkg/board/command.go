@@ -21,7 +21,7 @@ func NewCommand(sources []Source) *cobra.Command {
 			return fmt.Errorf("--json and --html are mutually exclusive")
 		}
 		expand := map[string]bool{}
-		valid := map[string]bool{"all": true}
+		valid := map[string]bool{"all": true, "gauges": true}
 		for _, p := range DefaultPanels().panels {
 			valid[p.ID()] = true
 		}
@@ -29,7 +29,7 @@ func NewCommand(sources []Source) *cobra.Command {
 			for _, id := range strings.Split(part, ",") {
 				if id = strings.TrimSpace(id); id != "" {
 					if !valid[id] {
-						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, claims, steward, quota, sessions, work, or all)", id)
+						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, claims, steward, quota, sessions, work, gauges, or all)", id)
 					}
 					expand[id] = true
 				}
@@ -37,7 +37,7 @@ func NewCommand(sources []Source) *cobra.Command {
 		}
 		// Steward scope is always the machine-global union, including completed
 		// records. Panels never silently hide a subset of the underlying stores.
-		opts := Options{All: true, Expand: expand}
+		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"], Expand: expand}
 		if sources == nil {
 			sources = DefaultSources()
 		}
@@ -64,7 +64,7 @@ func NewCommand(sources []Source) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-board-v1 JSON envelope")
 	cmd.Flags().BoolVar(&htmlOut, "html", false, "emit a self-contained responsive HTML dashboard")
 	cmd.Flags().StringVar(&outPath, "out", "", "write rendered output to a file")
-	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,claims,steward,quota,sessions,work,all")
+	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,claims,steward,quota,sessions,work,gauges,all")
 	return cmd
 }
 
@@ -113,6 +113,7 @@ func newRoleCommand(role, short string, skill SkillRenderer, sources []Source) *
 // NewStewardCommand mounts the steward role: skill + machine-global dashboard.
 func NewStewardCommand(skill SkillRenderer, sources []Source) *cobra.Command {
 	cmd := newRoleCommand("steward", "The steward role: its operating skill, host resources, and machine-global dashboard", skill, sources)
+	cmd.AddCommand(gaugesCommand(sources))
 	cmd.Long = "The host-wide steward role: its operating skill and machine-global dashboard.\n\nResource health is a standing steward duty. Before fanout or large builds, and at long-run checkpoints, inspect disk, memory, CPU/load, utilization, and active containers with `bashy steward dashboard --expand resources,utilization` plus the host's native resource tools. Reclaim derived caches first; never prune shared container stores or stop live work blindly."
 	return cmd
 }

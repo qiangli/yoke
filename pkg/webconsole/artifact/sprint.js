@@ -58,9 +58,6 @@
           bashy-sprint .route-head strong { font-size:15px }
           bashy-sprint small, bashy-sprint .route-state span { display:block; color:var(--muted-foreground); font-size:12px }
           bashy-sprint code { color:var(--muted-foreground); font-size:11px; white-space:normal }
-          bashy-sprint [data-light] { font:inherit; cursor:pointer; border:1px solid currentColor; border-radius:8px; color:var(--warn,var(--primary)); background:transparent; padding:3px 8px }
-          bashy-sprint [data-light]::before { content:"● "; }
-          bashy-sprint [data-light] code { display:block }
           bashy-sprint details, bashy-sprint .route-commands { border-top:1px solid var(--border) }
           bashy-sprint summary, bashy-sprint [data-story] { display:grid; grid-template-columns:1fr auto; align-items:center; gap:4px 12px; padding:8px 0 8px 18px }
           bashy-sprint summary { position:relative; cursor:pointer; list-style:none }
@@ -80,8 +77,7 @@
         </style>
         <div class="route-head">
           <strong>Route</strong><code>bashy sprint board</code>
-          <button type="button" data-light="review" hidden></button>
-          <button type="button" data-light="blocked" hidden></button>
+          <span class="route-lights"></span>
         </div>
         <div class="route-list"></div>
         <div class="route-commands">
@@ -90,29 +86,25 @@
           <code>bashy sprint accept N STORY</code>
         </div>
         <small>Ask in chat to add or close a story.</small>`;
-      this.unsubscribe = window.bashyBoard.subscribe(board => this.render(window.bashyBoard.rows(board, "work")));
+      this.unsubscribe = window.bashyBoard.subscribe(board => this.render(board));
     }
 
     disconnectedCallback() {
       this.unsubscribe?.();
     }
 
-    light(key, title, rows, command) {
-      const button = this.querySelector('[data-light="' + key + '"]');
-      button.dataset.count = rows.length;
-      button.hidden = !rows.length;
-      if (!rows.length) return;
-      rows.sort(oldest);
-      button.replaceChildren(title + " · " + rows.length + " · oldest " + age(rows[0]), el("code", command));
-      button.onclick = () => {
-        const affected = new Set(rows.map(row => row.sprint));
-        const matches = [...this.querySelectorAll("details")].filter(d => affected.has(d.dataset.sprint));
-        for (const details of matches) details.open = true;
+    render(board) {
+      const rows = window.bashyBoard.rows(board, "work");
+      const Gauge = customElements.get("bashy-gauge");
+      const lights = (board.gauges || []).filter(r => Gauge.light(r) && r.detail === "work" && r.level !== "ok");
+      this.querySelector(".route-lights").replaceChildren(...lights.map(r => Gauge.create(r, () => {
+        // Route lights identify the stage or the role that owes the next action.
+        const affected = new Set(rows.filter(row => row.stage === r.id || row.waiting_on === r.id + "er")
+          .map(row => row.sprint));
+        const matches = [...this.querySelectorAll("details")].filter(item => affected.has(item.dataset.sprint));
+        for (const item of matches) item.open = true;
         matches[0]?.querySelector("summary").focus();
-      };
-    }
-
-    render(rows) {
+      })));
       const sprints = [], stories = new Map();
       for (const row of rows) {
         if (!row.sprint || row.sprint === "0") continue;
@@ -127,10 +119,8 @@
       const list = this.querySelector(".route-list");
       const expanded = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.sprint));
       const focused = list.contains(document.activeElement) && document.activeElement.closest("details");
-      const review = [];
       const items = sprints.map(row => {
         const children = stories.get(row.sprint) || [];
-        review.push(...children.filter(story => story.stage === "submitted" && story.waiting_on === "reviewer"));
         const item = sprintRow(row, children);
         item.open = expanded.has(row.sprint);
         return item;
@@ -138,8 +128,6 @@
       list.replaceChildren(...items);
       if (!items.length) list.append(el("p", "No sprints in flight"));
       if (focused) items.find(d => d.dataset.sprint === focused.dataset.sprint)?.querySelector("summary").focus({preventScroll:true});
-      this.light("review", "Waiting for review", review, "bashy sprint accept N STORY");
-      this.light("blocked", "Blocked", rows.filter(row => row.stage === "blocked"), "bashy sprint wait N --for blocked");
     }
   });
 })();

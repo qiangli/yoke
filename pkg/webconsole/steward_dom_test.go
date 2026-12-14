@@ -49,12 +49,26 @@ func TestDOMStewardDashboard(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Deliberately different from the quota rows. The readings must come from
+	// the file records, while the vendor table continues to show local data.
 	snapshot := map[string]any{
-		"resources": map[string]any{
-			"memory": map[string]int{"used_percent": 75, "available_bytes": 2 << 30},
-			"disks":  []map[string]int{{"used_percent": 50, "free_bytes": 8 << 30}},
+		"gauges": []map[string]any{
+			{"id": "utilization", "cue": "speed", "label": "Agents", "value": 70, "unit": "%", "detail": "utilization", "level": "ok"},
+			{"id": "cpu", "cue": "revs", "label": "CPU", "value": nil, "unit": "%", "detail": "resources", "level": "ok"},
+			{"id": "memory", "cue": "temperature", "label": "Memory free", "value": 25, "unit": "%", "text": "2 GiB free", "detail": "resources", "level": "warning"},
+			{"id": "disk", "cue": "disk", "label": "Disk free", "value": 50, "unit": "%", "text": "8 GiB free", "detail": "resources", "level": "ok"},
+			{"id": "fuel", "cue": "fuel", "label": "Quota left", "value": 37, "unit": "%", "detail": "quota", "level": "ok"},
+			{"id": "resources", "cue": "alarm", "label": "Pressure", "value": 1, "detail": "resources", "level": "warning"},
+			{"id": "throttled", "cue": "alarm", "label": "Throttled", "value": 1, "detail": "quota", "level": "warning"},
+			{"id": "review", "cue": "review", "label": "Waiting for review", "value": 1, "text": "oldest 2m", "detail": "work", "level": "notice"},
+			{"id": "blocked", "cue": "alarm", "label": "Blocked", "value": 1, "detail": "work", "level": "alert"},
+			{"id": "owner", "cue": "alarm", "label": "Waiting for you", "value": 1, "detail": "needs", "level": "alert"},
+			{"id": "failed", "cue": "alarm", "label": "Failed commands", "value": 1, "detail": "trip", "level": "warning"},
+			{"id": "duties", "cue": "alarm", "label": "Failed duties", "value": 1, "detail": "steward", "level": "warning"},
+			{"id": "runs", "cue": "alarm", "label": "Blocked or stale runs", "value": 1, "detail": "runs", "level": "alert"},
 		},
 		"panels": []board.PanelView{
+			{ID: "resources", Title: "Resources", Columns: []string{"subsystem", "pressure"}, Rows: [][]string{{"memory", "high"}}},
 			{ID: "work", Columns: []string{"id", "title", "manager", "reviewer", "stage", "age_seconds", "waiting_on", "sprint"}, Rows: [][]string{
 				{"#7", "Example", "demo", "peer", "handed off", "3600", "manager", "7"},
 				{"demo-story", "Check changes", "demo", "peer", "submitted", "120", "reviewer", "7"},
@@ -115,7 +129,10 @@ func TestDOMStewardDashboard(t *testing.T) {
 	}
 	run("Steward dashboard", chromedp.Navigate(base+"/?app=steward"),
 		chromedp.Poll(`document.querySelectorAll("bashy-stats svg[data-gauge]").length===5 &&
-            document.querySelector("bashy-stats [data-gauge=fuel]").textContent==="40%" &&
+            document.querySelector("bashy-stats [data-gauge=fuel]").textContent==="37%" &&
+            document.querySelector("bashy-stats [data-gauge=cpu]").textContent==="—" &&
+            document.querySelectorAll("bashy-gauge [data-light]").length===8 &&
+            document.querySelector("bashy-gauge[data-level=warning] [data-gauge=memory]") &&
             document.querySelector("bashy-stats").innerText.includes("2 GiB free") &&
             document.querySelector("bashy-stats").innerText.includes("8 GiB free") &&
             document.querySelectorAll("bashy-stats tr[data-account]").length===2 &&
@@ -123,6 +140,8 @@ func TestDOMStewardDashboard(t *testing.T) {
             document.querySelector("bashy-sprint details")?.dataset.sprint==="8" &&
             document.querySelector("bashy-sprint [data-light=review]:not([hidden])")?.innerText.includes("2m") &&
             document.querySelector("bashy-agents [data-session]")?.textContent.includes("manager")`, nil))
+	run("gauge opens detail", click("bashy-stats [data-gauge=memory]"),
+		chromedp.Poll(`document.querySelector('bashy-stats details[open] summary')?.innerText.includes("Resources")`, nil))
 	run("expand sprint", click(`bashy-sprint details[data-sprint="7"] summary`),
 		chromedp.Poll(`document.querySelector('bashy-sprint [data-sprint="7"] summary').innerText.includes("handed off") &&
             document.querySelector("bashy-sprint [data-story=demo-story]").getClientRects().length > 0 &&

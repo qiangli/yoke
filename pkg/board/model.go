@@ -19,12 +19,15 @@ const SchemaVersion = "bashy-board-v1"
 
 type Options struct {
 	All    bool
+	Gauges bool
 	Expand map[string]bool
 	Now    time.Time
 }
 
 type Board struct {
 	dashboard     dashboardInputs
+	Gauges        []Gauge     `json:"gauges,omitempty"`
+	Trip          Trip        `json:"-"`
 	SchemaVersion string      `json:"schema_version"`
 	Role          string      `json:"role"`
 	Scope         string      `json:"scope"`
@@ -387,6 +390,15 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 		panels = DefaultPanels()
 	}
 	b.Panels = panels.Build(b)
+	if !opts.Gauges {
+		return b, nil
+	}
+	var err error
+	b.Gauges, err = evaluateGauges(b, gaugeTable)
+	if err != nil {
+		return nil, err
+	}
+	b.Panels = append(b.Panels, gaugesPanel().Build(b))
 	return b, nil
 }
 

@@ -45,6 +45,7 @@
 
   class BashyAgents extends HTMLElement {
     connectedCallback() {
+      this.dataset.gaugeDetail = 'sessions';
       this.replaceChildren(template.content.cloneNode(true));
       this.list = this.querySelector('.ba-list');
       this.drawer = this.querySelector('.ba-drawer');

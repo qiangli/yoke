@@ -1,0 +1,14 @@
+# Only numeric readings and trusted labels leave the board. Detail rows stay local.
+- {id: utilization, cue: speed, label: Agents, panel: utilization, field: busy, form: ratio, detail: utilization, command: bashy steward dashboard --expand utilization}
+- {id: cpu, cue: revs, label: CPU, panel: resources, field: used, select: cpu, form: percent, warning: &high [high, warning, critical, elevated], detail: resources, command: &system bashy resources system --json}
+- {id: memory, cue: temperature, label: Memory free, panel: resources, field: used, select: memory, form: free, warning: *high, detail: resources, command: *system}
+- {id: disk, cue: disk, label: Disk free, panel: resources, field: used, select: disk, form: free, warning: *high, detail: resources, command: *system}
+- {id: fuel, cue: fuel, label: Quota left, panel: quota, field: headroom, form: fraction, warning: &limited [rate-limited, throttled, exhausted, cooldown, immune], detail: quota, command: bashy model quota --json}
+- {id: resources, cue: alarm, label: Resources, panel: resources, field: pressure, match: *high, form: count, above: 0, level: warning, detail: resources, command: *system}
+- {id: throttled, cue: alarm, label: Throttled accounts, panel: quota, field: status, match: [rate-limited, throttled, exhausted, cooldown], distinct: account, form: count, above: 0, level: warning, detail: quota, command: bashy model quota --refresh}
+- {id: review, cue: review, label: Waiting for review, panel: work, oldest: age_seconds, field: stage, match: [submitted], select: stories, form: count, above: 0, level: notice, detail: work, command: bashy sprint accept N STORY}
+- {id: blocked, cue: alarm, label: Blocked, panel: work, oldest: age_seconds, field: stage, match: [blocked], form: count, above: 0, level: alert, detail: work, command: bashy sprint wait N --for blocked}
+- {id: owner, cue: alarm, label: Waiting for you, panel: needs, field: age_seconds, form: count, above: 0, level: alert, detail: needs, command: bashy approve allow|deny ID}
+- {id: failed, cue: alarm, label: Failed commands · last hour, panel: trip, field: failures, form: number, above: 0, level: warning, detail: trip, command: bashy otel failed}
+- {id: duties, cue: alarm, label: Failed duties, panel: steward, field: failed, match: ['true'], form: count, above: 0, level: warning, detail: steward, command: bashy steward duties --json}
+- {id: runs, cue: alarm, label: Blocked or stale runs, panel: runs, field: attention, match: ['true'], form: count, above: 0, level: warning, detail: runs, command: bashy weave doctor}

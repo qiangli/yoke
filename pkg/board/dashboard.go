@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/shape/state"
@@ -15,6 +16,8 @@ import (
 )
 
 type dashboardInputs struct {
+	duties  []steward.DutyRun
+	ages    []int64
 	seat    []string
 	summary string
 	quota   []llmbudget.QuotaRow
@@ -24,7 +27,7 @@ type dashboardInputs struct {
 type dashboardSource struct{}
 
 func (dashboardSource) Name() string { return "dashboard" }
-func (dashboardSource) Load(ctx context.Context, b *Board, _ Options) error {
+func (dashboardSource) Load(ctx context.Context, b *Board, opts Options) error {
 	var err error
 	b.dashboard.cards, err = room.PeekMembers()
 	if err != nil {
@@ -59,6 +62,19 @@ func (dashboardSource) Load(ctx context.Context, b *Board, _ Options) error {
 	duties, err := steward.LastDuties(dir)
 	if err != nil {
 		b.Warnings = append(b.Warnings, err.Error())
+	}
+	b.dashboard.duties = duties
+	if opts.Gauges {
+		b.Trip = CollectTrip(ctx, b, b.GeneratedAt.Local())
+		pending, err := ask.PendingNeeds()
+		if err != nil {
+			b.Warnings = append(b.Warnings, err.Error())
+		}
+		for _, r := range pending {
+			if ask.NeedsHuman(r, b.GeneratedAt) {
+				b.dashboard.ages = append(b.dashboard.ages, int64(b.GeneratedAt.Sub(r.Created).Seconds()))
+			}
+		}
 	}
 	runs, _ := json.Marshal(duties)
 	home, _ := state.Home()

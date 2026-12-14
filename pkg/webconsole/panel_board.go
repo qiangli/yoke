@@ -93,7 +93,17 @@ func collectBoard(ctx context.Context) (*board.Board, error) {
 	// All:true matches the CLI exactly — "steward scope is always the
 	// machine-global union, including completed records". The panel filters for
 	// DISPLAY; it does not collect a different board than the role dashboards do.
-	return board.Collect(ctx, board.Options{All: true}, board.DefaultSources(), nil)
+	b, err := board.Collect(ctx, board.Options{All: true, Gauges: true}, board.DefaultSources(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err = b.WriteGauges(); err == nil {
+		b.Gauges, err = board.ReadGauges()
+	}
+	if err != nil {
+		b.Warnings = append(b.Warnings, "refresh gauges with bashy steward gauges: "+err.Error())
+	}
+	return b, nil
 }
 
 // Get returns the cached board and its age. The first call blocks; later ones
@@ -163,13 +173,14 @@ type boardPanelView struct {
 }
 
 type boardView struct {
-	SchemaVersion string    `json:"schema_version"`
-	Title         string    `json:"title"`
-	Role          string    `json:"role"`
-	Scope         string    `json:"scope"`
-	GeneratedAt   time.Time `json:"generated_at"`
-	AgeSeconds    int       `json:"age_seconds"`
-	TTLSeconds    int       `json:"ttl_seconds"`
+	Gauges        []board.Gauge `json:"gauges"`
+	SchemaVersion string        `json:"schema_version"`
+	Title         string        `json:"title"`
+	Role          string        `json:"role"`
+	Scope         string        `json:"scope"`
+	GeneratedAt   time.Time     `json:"generated_at"`
+	AgeSeconds    int           `json:"age_seconds"`
+	TTLSeconds    int           `json:"ttl_seconds"`
 
 	Summary board.Summary  `json:"summary"`
 	Rollup  board.Rollup   `json:"rollup"`
@@ -267,7 +278,7 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		GeneratedAt: b.GeneratedAt,
 		AgeSeconds:  int(age.Seconds()), TTLSeconds: int(boardTTL.Seconds()),
 		Summary: b.Summary, Rollup: b.Rollup, Agents: b.Agents,
-		Warnings: b.Warnings, Resources: b.Resources, Utilization: utilizationSummary(b.Utilization),
+		Gauges: b.Gauges, Warnings: b.Warnings, Resources: b.Resources, Utilization: utilizationSummary(b.Utilization),
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		NeedsYou: needsForBoard(time.Now()),
