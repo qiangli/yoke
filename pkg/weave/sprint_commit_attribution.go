@@ -74,6 +74,42 @@ func sprintCommitIdentityMatches(cat *fleet.Catalog, assignee, found string) boo
 	return ok && want == got
 }
 
+// A range scan can run after a worker has handed a story to the conductor.
+// Only system entries emitted by runSprintStoryClaim (also used by weave
+// start) count as claims. Notes and title text are not identity evidence.
+func sprintCommitHeldStory(cat *fleet.Catalog, sprint *weaveStory, stories []sprintStoryState, id, found string) bool {
+	if found == "" {
+		return false
+	}
+	conductor := sprint.Lease.Holder
+	if conductor == "" {
+		conductor = sprint.Owner
+	}
+	if conductor != "" && sprintCommitIdentityMatches(cat, conductor, found) {
+		return true
+	}
+	short := shortSprintStoryID(id)
+	// Legacy claim records carry only eight characters. Fail closed if
+	// another story on this sprint could have produced the same record.
+	for _, other := range stories {
+		if other.Ref.ID != id && shortSprintStoryID(other.Ref.ID) == short {
+			return false
+		}
+	}
+	for _, entry := range sprint.Thread {
+		if entry.Kind != kindSystem || entry.Author == "" {
+			continue
+		}
+		if strings.HasPrefix(entry.Body, entry.Author+" claimed story "+short+" — ") ||
+			strings.HasPrefix(entry.Body, entry.Author+" TOOK story "+short+" from ") {
+			if sprintCommitIdentityMatches(cat, entry.Author, found) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func sprintCommitAttribution(cmd *cobra.Command, dir string, sprint *weaveStory, trace commitTrace, stories []sprintStoryState, sha string) error {
 	if sprint == nil || sprint.Lease == nil || sprint.Lease.TokenHash == "" {
 		return nil
@@ -98,7 +134,8 @@ func sprintCommitAttribution(cmd *cobra.Command, dir string, sprint *weaveStory,
 			if err != nil {
 				return fmt.Errorf("commit attribution: read Story #%d: %w", ref.Number, err)
 			}
-			if item.Assignee == "" || sprintCommitIdentityMatches(cat, item.Assignee, found) {
+			if item.Assignee == "" || sprintCommitIdentityMatches(cat, item.Assignee, found) ||
+				sprintCommitHeldStory(cat, sprint, stories, ref.ID, found) {
 				continue
 			}
 			problems = append(problems, fmt.Sprintf("Story #%d assignee %q, found identity %q; use Agent: %s (or BASHY_AGENT for a pending commit)", ref.Number, item.Assignee, actor, item.Assignee))

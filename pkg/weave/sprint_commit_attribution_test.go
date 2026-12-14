@@ -213,3 +213,102 @@ func TestCommitAttributionRangeMustRecordsBypass(t *testing.T) {
 		t.Fatalf("events=%+v", events)
 	}
 }
+
+// Replay Sprint 863 with the fixture's local story IDs and identities. Each
+// scan sees the assignment at review time, after any intervening takeover.
+func TestSprintCommitAttributionHistory(t *testing.T) {
+	const worker, conductor = "agent-a", "agent-b"
+	for _, tc := range []struct {
+		name, agent, holder, takeover string
+		bypass, must                  bool
+	}{
+		{"a80b91ef missing trailer", "", conductor, "", true, false},
+		{"ac6a2b3e conductor fix", conductor, worker, "", false, false},
+		{"c213590b worker before takeover", worker, worker, conductor, false, false},
+		{"28a68b94 conductor pin", conductor, worker, "", false, false},
+		{"prior takeover holder", "reviewer", "reviewer", conductor, false, false},
+		{"stranger", "stranger", worker, "", true, false},
+		{"stranger must", "stranger", worker, "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, dir, message := commitAttributionFixture(t, tc.holder, true)
+			t.Setenv("BASHY_AGENT", conductor)
+			if tc.must {
+				t.Setenv("BASHY_SPRINT_ENFORCE", "must")
+			}
+			if tc.agent != "" {
+				message += "Agent: " + tc.agent + "\n"
+			}
+			weaveTestGit(t, repo, "commit", "--allow-empty", "-qm", message)
+			q, err := loadWeaveQueue(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := findWeaveStory(q, 87)
+			s.Owner, s.Lease.Holder = conductor, conductor
+			weaveStoryAppend(s, "stranger", "system", "stranger claimed story deadbeef — Other")
+			weaveStoryAppend(s, "stranger", "note", "stranger claimed story d1e86f29 — Delivery")
+			if tc.holder == "reviewer" {
+				weaveStoryAppend(s, tc.holder, "system", "reviewer TOOK story d1e86f29 from agent-a — Delivery")
+			} else {
+				weaveStoryAppend(s, tc.holder, "system", tc.holder+" claimed story d1e86f29 — Delivery")
+			}
+			if tc.takeover != "" {
+				path := filepath.Join(repo, "docs", "todo", "d1e86f29d7a7-delivery.md")
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, bytes.Replace(body, []byte("assignee: "+tc.holder), []byte("assignee: "+tc.takeover), 1), 0644); err != nil {
+					t.Fatal(err)
+				}
+				weaveStoryAppend(s, tc.takeover, "system", tc.takeover+" TOOK story d1e86f29 from "+tc.holder+" — Delivery")
+			}
+			if err := saveWeaveQueue(dir, q); err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, err := commitAttributionRun("--check-range", "HEAD~1..HEAD")
+			if (err != nil) != tc.must || (out != "") != tc.bypass {
+				t.Fatalf("err=%v out=%q stderr=%q", err, out, stderr)
+			}
+			after, err := loadWeaveQueue(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events := findWeaveStory(after, 87).Thread[len(s.Thread):]
+			if tc.bypass {
+				actor := tc.agent
+				if actor == "" {
+					actor = "unknown"
+				}
+				if len(events) != 1 || events[0].Kind != "bypass" || events[0].Author != actor {
+					t.Fatalf("events=%+v", events)
+				}
+			} else if len(events) != 0 {
+				t.Fatalf("unexpected events=%+v", events)
+			}
+		})
+	}
+}
+
+func TestSprintCommitAttributionAmbiguousClaim(t *testing.T) {
+	_, dir, _ := commitAttributionFixture(t, "agent-a", true)
+	q, err := loadWeaveQueue(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := findWeaveStory(q, 87)
+	s.Owner = "agent-b" // older managed cards may lack a named lease holder
+	weaveStoryAppend(s, "reviewer", kindSystem, "reviewer claimed story d1e86f29 — Delivery")
+	stories := []sprintStoryState{
+		{Ref: sprintStoryRef{ID: "d1e86f29d7a7"}},
+		{Ref: sprintStoryRef{ID: "d1e86f29ffff"}},
+	}
+	cat := fleet.New(fleet.WithoutCloudOverlay())
+	if sprintCommitHeldStory(cat, s, stories, stories[0].Ref.ID, "reviewer") {
+		t.Fatal("ambiguous claim granted attribution")
+	}
+	if !sprintCommitHeldStory(cat, s, stories, stories[0].Ref.ID, "agent-b") {
+		t.Fatal("conductor should not need claim evidence")
+	}
+}
