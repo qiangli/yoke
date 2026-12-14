@@ -33,6 +33,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/scope"
 	"github.com/qiangli/yoke/pkg/src/home"
 )
@@ -392,6 +393,11 @@ func SetStatusWith(st *issue.Store, ref, status string, prepare func(*issue.Issu
 	}
 	if _, err := st.Save(it); err != nil {
 		return nil, err
+	}
+	if closing && (it.Assignee == "" || strings.EqualFold(it.Assignee, coord.Self().Name)) {
+		if err := coord.Release(coord.DefaultDir(), coord.Self()); err != nil {
+			return it, fmt.Errorf("todo closed but repo claim remains: %w; run bashy claim release", err)
+		}
 	}
 	if closing && StoryClosed != nil {
 		if err := StoryClosed(st, it, verb); err != nil {

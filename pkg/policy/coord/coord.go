@@ -130,6 +130,7 @@ type Claim struct {
 
 	AcquiredAt time.Time     `json:"acquired_at"`
 	QueueWait  time.Duration `json:"queue_wait_ns,omitempty"`
+	Idle       string        `json:"idle,omitempty"` // populated only by claim list
 	Heartbeat  time.Time     `json:"heartbeat"`
 	PID        int           `json:"pid,omitempty"`
 }

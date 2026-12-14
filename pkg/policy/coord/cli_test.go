@@ -466,6 +466,7 @@ func TestClaimListKindEpochAndBackends(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []struct {
+		Idle     string
 		Kind     string
 		Epoch    uint64
 		Resource string
@@ -475,6 +476,9 @@ func TestClaimListKindEpochAndBackends(t *testing.T) {
 	}
 	got := map[string]uint64{}
 	for _, r := range rows {
+		if r.Idle == "" {
+			t.Errorf("missing idle duration: %s", r.Kind)
+		}
 		if r.Kind == "" {
 			t.Fatalf("row without kind: %s", out)
 		}
@@ -489,7 +493,7 @@ func TestClaimListKindEpochAndBackends(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 4 || strings.Fields(lines[0])[1] != "KIND" || !strings.Contains(lines[0], "EPOCH") {
+	if len(lines) != 4 || strings.Fields(lines[0])[1] != "KIND" || !strings.Contains(lines[0], "EPOCH") || !strings.Contains(lines[0], "IDLE") {
 		t.Fatalf("list = %q", out)
 	}
 	for _, want := range []string{"test-clilist:408", "sprint seat", "do1", "leaf replay"} {

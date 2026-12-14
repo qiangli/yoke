@@ -44,7 +44,7 @@ func TestSteerTurnReceipt(t *testing.T) {
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
 			}
-			want := "bashy chat steer seat --enter"
+			want := "pending: check with bashy chat sessions"
 			if started {
 				want = "turn started"
 				if time.Since(start) > delay+time.Second {
@@ -53,6 +53,34 @@ func TestSteerTurnReceipt(t *testing.T) {
 			}
 			if !strings.Contains(b.String(), want) {
 				t.Errorf("want %s, got %s", want, b.String())
+			}
+		})
+	}
+}
+
+func TestCodexInteractiveReceipt(t *testing.T) {
+	old := steerSend
+	defer func() { steerSend = old }()
+	const working = "\x1b[25;3HWorking\x1b[25;11H(0s • \x1b[1mesc\x1b[0m to interrupt)"
+	for _, tc := range []struct{ frame, want string }{
+		{working, "turn started"}, {"› Working (0s • esc to interrupt)", "pending: check with bashy chat sessions"}, {"› work", "bashy chat steer seat --enter"}, {"Working (43s • esc to interrupt)", "pending: check with bashy chat sessions"}, {"› work\x1b[2J› Ask Codex", "pending: check with bashy chat sessions"},
+	} {
+		p := t.TempDir() + "/log"
+		if err := os.WriteFile(p, []byte(working), 0600); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Test(t, func(t *testing.T) {
+			steerSend = func(string, string) error {
+				time.AfterFunc(48*time.Second, func() {
+					if err := os.WriteFile(p, []byte(working+tc.frame), 0600); err != nil {
+						t.Error(err)
+					}
+				})
+				return nil
+			}
+			r, err := steerWithReceipt(room.Card{ID: "seat", Tool: "codex", CtlSock: "fake", LogPath: p}, "", "work")
+			if err != nil || !strings.Contains(r.TurnStatus(), tc.want) || strings.HasPrefix(tc.want, "pending") && strings.Contains(r.TurnStatus(), "--enter") {
+				t.Errorf("%q: %s %v", tc.frame, r.TurnStatus(), err)
 			}
 		})
 	}

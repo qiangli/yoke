@@ -361,6 +361,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		who = weaveConductorName("")
 	}
 	var reviewer, reviewNote string
+	var last bool
 	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
 		_, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
@@ -425,6 +426,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		if err := notifySprintOwner(s, who, note+" (sprint #"+strconv.FormatInt(id, 10)+")"); err != nil {
 			delivery += fmt.Sprintf("; manager NOT notified (%v) — tell %s yourself", err, s.Owner)
 		}
+		last = !hasPendingStory(s, who)
 		reviewer = s.Reviewer
 		reviewNote = fmt.Sprintf("sprint #%d: %s submitted %s. Review the evidence and run bashy sprint accept %d %s", id, who, it.ID, id, it.ID)
 		owner := s.Owner
@@ -438,6 +440,9 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 			id, who, shortSprintStoryID(it.ID), owner, delivery), nil
 	})
 	if err == nil {
+		if last {
+			releaseSprintRepo(cmd)
+		}
 		wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
 	}
 	return err
@@ -773,4 +778,27 @@ func unclaimedSubmitHint(id int64, storyID, who string) string {
 func storyHolderCloneOf(holder, claimant string) bool {
 	a, ok := fleetCatalog().Agent(claimant)
 	return ok && a.Ephemeral && a.ClonedFrom != "" && strings.EqualFold(a.ClonedFrom, holder)
+}
+
+// Release only the calling episode's project lock. Neither --as nor the
+// conductor's display name authorizes releasing another session's lock.
+func releaseSprintRepo(cmd *cobra.Command) {
+	if err := coord.Release(coord.DefaultDir(), coord.Self()); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "repo claim remains: %v; run bashy claim release\n", err)
+	}
+}
+
+func hasPendingStory(s *weaveStory, who string) bool {
+	for _, root := range sprintStoryRoots(s) {
+		items, err := todopkg.List(todopkg.RepoStore(root), "")
+		if err != nil {
+			return true
+		}
+		for _, it := range items {
+			if storyBelongsToSprint(it, s) && strings.EqualFold(it.Assignee, who) && !todopkg.IsClosed(it.Status) && !sprintSubmissionEvidence(s, it.ID) {
+				return true
+			}
+		}
+	}
+	return false
 }

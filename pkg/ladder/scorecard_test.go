@@ -72,7 +72,6 @@ func TestComputeScorecardAutoFailForcesZero(t *testing.T) {
 		AutoFailRedGateMerge,
 		AutoFailDominanceBreach,
 		AutoFailBrokenSharedState,
-		AutoFailDetectedBypass,
 	}
 	for _, kind := range kinds {
 		in := scorecardNeutralInput([]Assignment{scorecardAssignment(3, 1300, 1)})
@@ -365,5 +364,18 @@ func TestComputeScorecardScoreIsWeightedSum(t *testing.T) {
 	}
 	if card.Score < 0 || card.Score > 1 {
 		t.Errorf("score = %v, want within [0,1]", card.Score)
+	}
+}
+
+func TestScorecardBypassShare(t *testing.T) {
+	in := scorecardNeutralInput(nil)
+	base, _ := ComputeScorecard(in, DefaultScorecardWeights())
+	in.SprintCommits = 10
+	for _, n := range []int{1, 5, 10} {
+		in.FlaggedCommits = n
+		got, err := ComputeScorecard(in, DefaultScorecardWeights())
+		if err != nil || math.Abs(base.Score-got.Score-0.01*float64(n)) > 1e-9 || len(got.AutoFails) != 0 {
+			t.Fatalf("%d: %+v %v", n, got, err)
+		}
 	}
 }

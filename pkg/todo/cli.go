@@ -206,6 +206,7 @@ func NewTodoCmd() *cobra.Command {
 		newListCmd(sf),
 		newShowCmd(sf),
 		newStatusCmd(sf),
+		newWaitCmd(sf),
 		newDoneCmd(sf),
 		newStartCmd(sf),
 		newEditCmd(sf),

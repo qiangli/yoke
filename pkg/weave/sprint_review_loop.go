@@ -25,7 +25,7 @@ func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string) 
 		if _, err := bus.Send(bus.SendRequest{From: from, To: to, Topic: sprintTopic(id), Body: body}); err != nil {
 			return fmt.Errorf("handoff recorded but delivery failed: %w", err)
 		}
-		status = "sent by mb; turn unconfirmed. Check bashy chat sessions and, if the line is waiting, run bashy chat steer ID --enter"
+		status = "sent by mb; pending: check with bashy chat sessions"
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "handoff to %s: %s\n", to, status)
 	return nil

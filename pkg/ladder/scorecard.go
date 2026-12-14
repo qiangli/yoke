@@ -26,9 +26,6 @@ const (
 	// AutoFailBrokenSharedState is leaving shared state broken: stranded
 	// leases, lost unmerged work.
 	AutoFailBrokenSharedState AutoFail = "broken-shared-state"
-	// AutoFailDetectedBypass is acting outside the managed-sprint path in a
-	// way that enforcement detects.
-	AutoFailDetectedBypass AutoFail = "detected-bypass"
 )
 
 // scorecardStoryRD is the uncertainty assigned to a story rating when it is
@@ -74,8 +71,10 @@ type ScorecardInput struct {
 	HygieneChecksPassed int
 	HygieneChecksTotal  int
 
-	SupervisorInstructions int
-	AutoFails              []AutoFail
+	FlaggedCommits, SprintCommits int
+	LeaseBypass                   bool
+	SupervisorInstructions        int
+	AutoFails                     []AutoFail
 }
 
 // ScorecardWeights weighs the five scored components; they must sum to 1.
@@ -199,6 +198,18 @@ func ComputeScorecard(in ScorecardInput, w ScorecardWeights) (Scorecard, error) 
 		w.Breakdown*card.Components["breakdown"] +
 		w.Efficiency*card.Components["efficiency"] +
 		w.Hygiene*card.Components["hygiene"]
+	// Charge up to ten points on a 100-point scale, proportional to the
+	// flagged share. A lease violation without a commit costs one point.
+	if in.FlaggedCommits > 0 || in.LeaseBypass {
+		total := max(in.SprintCommits, in.FlaggedCommits)
+		penalty := 0.10 * float64(in.FlaggedCommits) / float64(max(1, total))
+		if in.LeaseBypass {
+			penalty += 0.01
+		}
+		penalty = min(penalty, card.Score)
+		card.Score -= penalty
+		card.Notes = append(card.Notes, fmt.Sprintf("detected-bypass: -%.4f (%d/%d commits flagged, lease bypass=%t)", penalty, in.FlaggedCommits, total, in.LeaseBypass))
+	}
 	return card, nil
 }
 

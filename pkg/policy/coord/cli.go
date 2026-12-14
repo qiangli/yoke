@@ -258,7 +258,7 @@ a plain agent session a human launched in a terminal — which is precisely how 
 sessions became invisible to each other.
 
 Claims held in other backends (a sprint, a steward seat) are listed too. EPOCH is
-the claim's fencing token.`,
+the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			asJSON, _ := cmd.Flags().GetBool("json")
 			claims, err := List(DefaultDir())
@@ -268,6 +268,15 @@ the claim's fencing token.`,
 			now := time.Now()
 			for _, c := range claims {
 				c.normalize()
+				if c.Live(now) {
+					last := c.Heartbeat
+					if last.IsZero() {
+						last = c.AcquiredAt
+					}
+					if !last.IsZero() {
+						c.Idle = max(0, now.Sub(last)).Truncate(time.Second).String()
+					}
+				}
 			}
 			if asJSON {
 				if claims == nil {
@@ -282,7 +291,7 @@ the claim's fencing token.`,
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "HOLDER\tKIND\tNAME\tSTATE\tMODE\tEPOCH\tINTENT")
+			fmt.Fprintln(w, "HOLDER\tKIND\tNAME\tSTATE\tMODE\tEPOCH\tIDLE\tINTENT")
 			for _, c := range claims {
 				mode := c.Mode
 				if c.Resource == "" {
@@ -292,8 +301,8 @@ the claim's fencing token.`,
 				if c.Epoch > 0 {
 					epoch = strconv.FormatUint(c.Epoch, 10)
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					c.Holder.Name, c.Kind, shown(c), c.Liveness(now), mode, epoch, c.Intent)
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					c.Holder.Name, c.Kind, shown(c), c.Liveness(now), mode, epoch, c.Idle, c.Intent)
 			}
 			return w.Flush()
 		},

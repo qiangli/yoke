@@ -42,7 +42,7 @@ func scorecardEndFixtureOwnedBy(t *testing.T, owner string) (home string) {
 		t.Fatalf("start exit=%d: %s", code, out)
 	}
 	// The manager's own `end` carries its lease token; without it the
-	// should-phase records a bypass, which the scorecard must (and does) zero.
+	// should-phase records a bypass, which the scorecard must penalize.
 	raw := readSprintLeaseToken(1, owner)
 	if raw == "" {
 		t.Fatalf("start minted no lease token for %s", owner)
@@ -168,7 +168,7 @@ func TestSprintEndScorecardRecordsOneManageEvent(t *testing.T) {
 	}
 }
 
-func TestSprintEndScorecardBypassForcesZero(t *testing.T) {
+func TestSprintEndScorecardBypassDeduction(t *testing.T) {
 	home := scorecardEndFixture(t)
 	scorecardAppend(t, ladder.Event{ID: "d1", At: time.Now().UTC(), Season: 1, Kind: ladder.EventKindDelivery,
 		Agent: "agent-a", Story: "s1", Points: 3, Outcome: 1, Sprint: 1})
@@ -188,11 +188,11 @@ func TestSprintEndScorecardBypassForcesZero(t *testing.T) {
 		t.Fatalf("end exit=%d: %s", code, out)
 	}
 	got := scorecardManageEvents(t)
-	if len(got) != 1 || got[0].Score != 0 || !strings.Contains(got[0].Note, string(ladder.AutoFailDetectedBypass)) {
-		t.Fatalf("a detected bypass must record Score 0 with the auto-fail named: %+v", got)
+	if len(got) != 1 || got[0].Score <= 0 || !strings.Contains(got[0].Note, "detected-bypass") {
+		t.Fatalf("a detected bypass must deduct points and remain visible: %+v", got)
 	}
-	if !strings.Contains(out, "auto-fails: "+string(ladder.AutoFailDetectedBypass)) || !strings.Contains(out, "supervisor instructions: 1") {
-		t.Fatalf("output must report the auto-fail and the instruction count:\n%s", out)
+	if !strings.Contains(out, "auto-fails: none") || !strings.Contains(out, "supervisor instructions: 1") {
+		t.Fatalf("output must report no auto-fail and the instruction count:\n%s", out)
 	}
 }
 
@@ -368,7 +368,7 @@ func TestSprintScorecardEvidenceAndPenalty(t *testing.T) {
 	if !strings.Contains(strings.Join(card.Notes, ";"), "30.0") {
 		t.Fatal(card.Notes)
 	}
-	in.AutoFails = []ladder.AutoFail{ladder.AutoFailDetectedBypass}
+	in.AutoFails = []ladder.AutoFail{ladder.AutoFailFalseDone}
 	card, _ = ladder.ComputeScorecard(in, ladder.DefaultScorecardWeights())
 	sprintScorecardApplyEvidence(&card, in, notes)
 	if card.Score != 0 {
@@ -473,5 +473,26 @@ func TestSprintEndScorecardPersistsEvidenceNotes(t *testing.T) {
 	got := scorecardManageEvents(t)
 	if len(got) != 1 || !strings.Contains(got[0].Note, "efficiency=0.32") || !strings.Contains(got[0].Note, "review=0.00") || !strings.Contains(got[0].Note, "panels") || !strings.Contains(out, "prior sprint") {
 		t.Fatalf("persisted evidence: %+v\n%s", got, out)
+	}
+}
+
+func TestSprintScorecardCommitShare(t *testing.T) {
+	root := mustStoryRoot(t)
+	gitIdent(t, root)
+	for _, id := range []int{42, 42, 420} {
+		gitRun(t, root, "commit", "--allow-empty", "-qm", fmt.Sprintf("work\n\nSprint: #%d", id))
+	}
+	sha, err := gitOutput(root, "rev-parse", "HEAD~1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &weaveStory{ID: 42, StoryRoots: []string{root}}
+	for _, body := range []string{"commit: missing", "commit SHA: " + strings.TrimSpace(sha) + "\ncommit: missing", "commit SHA: " + strings.TrimSpace(sha) + "\ncommit: missing"} {
+		weaveStoryAppend(s, "worker", sprintBypassKind, body)
+	}
+	var in ladder.ScorecardInput
+	sprintBypassEvidence(s, &in)
+	if in.FlaggedCommits != 1 || in.SprintCommits != 2 {
+		t.Fatalf("flagged %d/%d", in.FlaggedCommits, in.SprintCommits)
 	}
 }

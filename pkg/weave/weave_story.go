@@ -847,6 +847,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newWeaveStoryShowCmd(),
 		newWeaveStoryMoveCmd(),
 		newWeaveStoryPruneCmd(),
+		newSprintWaitCmd(),
 		newSprintClaimCmd(),
 		newSprintYieldCmd(),
 		newSprintSubmitCmd(),
@@ -1580,6 +1581,7 @@ Use distinct seats even when one tool runs both. For example:
 			if err != nil || to == "" {
 				return err
 			}
+			releaseSprintRepo(cmd)
 			return deliverSprintHandoff(cmd, id, from, to, message)
 		},
 	}

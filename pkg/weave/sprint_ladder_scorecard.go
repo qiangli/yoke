@@ -100,12 +100,9 @@ func sprintScorecardAtEnd(s *weaveStory, skip bool, hygienePassed, hygieneTotal 
 		switch c.Kind {
 		case sprintInstructKind:
 			in.SupervisorInstructions++
-		case sprintBypassKind:
-			if len(in.AutoFails) == 0 {
-				in.AutoFails = append(in.AutoFails, ladder.AutoFailDetectedBypass)
-			}
 		}
 	}
+	sprintBypassEvidence(s, &in)
 	card, err := ladder.ComputeScorecard(in, ladder.DefaultScorecardWeights())
 	if err != nil {
 		return "scorecard not recorded: " + err.Error()
@@ -540,7 +537,69 @@ func sprintScorecardApplyEvidence(card *ladder.Scorecard, in ladder.ScorecardInp
 	before := card.Components["efficiency"]
 	card.Components["efficiency"] = math.Max(0, before-0.10)
 	if len(card.AutoFails) == 0 {
-		card.Score -= ladder.DefaultScorecardWeights().Efficiency * (before - card.Components["efficiency"])
+		card.Score = math.Max(0, card.Score-ladder.DefaultScorecardWeights().Efficiency*(before-card.Components["efficiency"]))
 	}
 	card.Notes = append(card.Notes, "median stall detection exceeds 15 minutes; efficiency penalty 0.10 (floored at 0)")
+}
+
+// A pending hook warning and the later range scan can describe the same
+// commit. Match by detail, then count each landed SHA once across checkouts.
+func sprintBypassEvidence(s *weaveStory, in *ladder.ScorecardInput) {
+	flagged := map[string]bool{}
+	pending := map[string]int{}
+	for _, c := range s.Thread {
+		if c.Kind != sprintBypassKind {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(c.Body, "commit SHA: "):
+			sha, detail, _ := strings.Cut(strings.TrimPrefix(c.Body, "commit SHA: "), "\n")
+			if !flagged[sha] {
+				flagged[sha] = true
+				pending[detail]--
+			}
+		case strings.HasPrefix(c.Body, "commit: "):
+			pending[c.Body]++
+		default:
+			in.LeaseBypass = true
+		}
+	}
+	in.FlaggedCommits = len(flagged)
+	for _, n := range pending {
+		in.FlaggedCommits += max(0, n)
+	}
+	if in.FlaggedCommits == 0 {
+		return
+	}
+
+	roots := map[string]bool{}
+	for _, root := range sprintStoryRoots(s) {
+		roots[root] = true
+		for _, sub := range submoduleStoryRoots(root) {
+			roots[sub] = true
+		}
+	}
+	for _, run := range s.Runs {
+		if root, ok := sprintRunRoot(run); ok {
+			roots[root] = true
+		}
+	}
+	// Count only exact Sprint trailers. A missing checkout cannot erase a
+	// flagged commit already attested on the thread.
+	commits := flagged
+	for root := range roots {
+		raw, err := gitOutput(root, "log", "--format=%H %(trailers:key=Sprint,valueonly=true,separator=;)", "--grep=^Sprint:", "-i")
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(raw, "\n") {
+			sha, trailer, _ := strings.Cut(line, " ")
+			for _, id := range sprintTrailerIDs(trailer) {
+				if id == s.ID {
+					commits[sha] = true
+				}
+			}
+		}
+	}
+	in.SprintCommits = max(len(commits), in.FlaggedCommits)
 }

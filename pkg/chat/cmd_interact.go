@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -334,6 +335,7 @@ type SteerReceipt struct {
 	// for its resume.
 	Headless    bool
 	TurnStarted bool
+	LineWaiting bool
 }
 
 func (r SteerReceipt) TurnStatus() string {
@@ -341,13 +343,49 @@ func (r SteerReceipt) TurnStatus() string {
 		return "turn started"
 	}
 	if r.Headless {
-		return "turn unconfirmed; retained for resume"
+		return "pending: check with bashy chat sessions; retained for resume"
 	}
-	return fmt.Sprintf("turn unconfirmed; if the line is waiting in the input box, run bashy chat steer %s --enter", r.ID)
+	status := "pending: check with bashy chat sessions"
+	if r.LineWaiting {
+		status += fmt.Sprintf("; line waiting in input box, run bashy chat steer %s --enter", r.ID)
+	}
+	return status
 }
 
-// Only a new start event counts. A queued line, a redraw or the end of
-// the preceding turn cannot confirm that a new turn began.
+var codexWorking = regexp.MustCompile(`(?m)(?:^|\x1b\[[0-9]+;[13]H)(?:\x1b\[[0-9;]*m|[ •])*Working(?:\x1b\[[0-9;]*[mH]| )*\(0s • (?:\x1b\[[0-9;]*m)*esc(?:\x1b\[[0-9;]*m)* to interrupt\)`)
+
+// Interactive Codex has no events file (its --json stream is exec-only).
+// Read only bytes appended after this steer. The timer must start at zero:
+// an old Working banner or a redraw of an ongoing turn is not a receipt.
+func codexTurn(log *os.File, offset, size int64, text string) (started, waiting bool) {
+	if size <= offset {
+		return false, false
+	}
+	start := max(offset, size-(32<<10))
+	b, err := io.ReadAll(io.NewSectionReader(log, start, size-start))
+	if err != nil {
+		return false, false
+	}
+	raw := string(b)
+	// The steered message itself can quote the status. Require a fresh
+	// status row, not prose or a line echoed at the composer prompt.
+	if codexWorking.MatchString(raw) {
+		return true, false
+	}
+	if i := strings.LastIndex(raw, "\x1b[2J"); i >= 0 {
+		raw = raw[i+4:]
+	}
+	i := strings.LastIndex(raw, "›")
+	if i < 0 {
+		return false, false
+	}
+	line := raw[i+len("›"):]
+	if strings.Contains(line, "\x1b[2K") {
+		return false, false
+	}
+	return false, agentpty.ScreenText(line) == strings.Join(strings.Fields(text), " ") && agentpty.VisibleDialogGate(raw).Kind == agentpty.GateNone
+}
+
 func steerWithReceipt(c room.Card, from, text string) (SteerReceipt, error) {
 	tail := eventTail{path: c.EventsPath}
 	if c.EventsPath != "" {
@@ -357,20 +395,42 @@ func steerWithReceipt(c room.Card, from, text string) (SteerReceipt, error) {
 			tail.path = ""
 		}
 	}
+	var log *os.File
+	var offset int64
+	if c.Tool == "codex" && c.LogPath != "" {
+		if f, err := os.Open(c.LogPath); err == nil {
+			defer f.Close()
+			if info, err := f.Stat(); err == nil {
+				log, offset = f, info.Size()
+			}
+		}
+	}
 	rec, err := steerCard(c, from, text)
-	if err != nil || tail.path == "" || rec.Headless {
+	if err != nil || (tail.path == "" && log == nil) || rec.Headless {
 		return rec, err
 	}
 	deadline := time.Now().Add(time.Minute)
+	lastSize := offset
 	for {
-		events, _ := tail.drain()
-		for _, ev := range events {
-			if ev.Type == EventTurnStart {
-				rec.TurnStarted = true
-				return rec, nil
+		if log != nil {
+			if st, err := log.Stat(); err == nil && st.Size() != lastSize {
+				lastSize = st.Size()
+				rec.TurnStarted, rec.LineWaiting = codexTurn(log, offset, lastSize, text)
+				if rec.TurnStarted {
+					return rec, nil
+				}
 			}
 		}
-		if time.Now().After(deadline) {
+		if tail.path != "" {
+			events, _ := tail.drain()
+			for _, ev := range events {
+				if ev.Type == EventTurnStart {
+					rec.TurnStarted = true
+					return rec, nil
+				}
+			}
+		}
+		if !time.Now().Before(deadline) {
 			return rec, nil
 		}
 		time.Sleep(50 * time.Millisecond)
