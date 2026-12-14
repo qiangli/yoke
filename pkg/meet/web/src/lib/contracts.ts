@@ -294,6 +294,12 @@ export const stewardStatusSchema = z.object({
   seat: z.string(),
   running: z.boolean(),
   stopped_by_user: z.boolean().optional(),
+  seat_kept: z.boolean().optional(),
+  start_outcome: z.object({
+    ok: z.boolean(),
+    detail: z.string().optional(),
+    fix: z.string().optional(),
+  }).optional(),
   agent: z.string().optional(),
   epoch: z.number().optional(),
   heartbeat: z.string().optional(),

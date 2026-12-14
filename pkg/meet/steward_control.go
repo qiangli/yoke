@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
@@ -22,6 +23,16 @@ type StewardAgentOption struct {
 	Current bool   `json:"current,omitempty"`
 }
 
+// StewardStartOutcome is the result of the host's last start attempt.
+type StewardStartOutcome struct {
+	SchemaVersion string    `json:"schema_version"`
+	Agent         string    `json:"agent"`
+	StartedAt     time.Time `json:"started_at"`
+	OK            bool      `json:"ok"`
+	Detail        string    `json:"detail,omitempty"`
+	Fix           string    `json:"fix,omitempty"`
+}
+
 // StewardStatus is the steward's state as the Steward window shows it.
 type StewardStatus struct {
 	// Seat is the seat's state: live, vacant, lapsed, or what the host reports.
@@ -33,7 +44,9 @@ type StewardStatus struct {
 	Heartbeat string `json:"heartbeat,omitempty"`
 	// StoppedByUser is true after the person stopped the steward on purpose.
 	// The app does not auto-start it then; only the person's Start does.
-	StoppedByUser bool `json:"stopped_by_user,omitempty"`
+	StoppedByUser bool                 `json:"stopped_by_user,omitempty"`
+	SeatKept      bool                 `json:"seat_kept"`
+	StartOutcome  *StewardStartOutcome `json:"start_outcome,omitempty"`
 	// Busy names an action still in progress (a stop waiting for the note).
 	Busy   string               `json:"busy,omitempty"`
 	Detail string               `json:"detail,omitempty"`

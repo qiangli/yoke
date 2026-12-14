@@ -126,3 +126,29 @@ func TestStewardSwitchRefusedForNonHostHumanInOwnDM(t *testing.T) {
 		t.Fatalf("member switched the host steward from their own chat: calls=%d reply=%q", hook.calls, reply.Text)
 	}
 }
+
+// The host can be a separate process. Check both JSON boundaries, from
+// window status to the meet server and back out to the owner.
+func TestStewardStatusKeptSeatAndStartOutcome(t *testing.T) {
+	dmEnv(t)
+	host := &fakeStewardHost{}
+	const status = `{"seat":"lapsed","seat_kept":true,"epoch":5,"start_outcome":{"ok":false,"detail":"launch failed","fix":"bashy steward start --agent demo"}}`
+	if err := json.Unmarshal([]byte(status), &host.status); err != nil {
+		t.Fatal(err)
+	}
+	installFakeStewardHost(t, host)
+	h := newServeHandler(context.Background(), MountOptions{})
+	w := meetAPIRequest(t, h, http.MethodGet, "/api/steward", "")
+	var st struct {
+		Kept    bool `json:"seat_kept"`
+		Outcome struct {
+			OK          *bool
+			Detail, Fix string
+		} `json:"start_outcome"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || w.Code != http.StatusOK ||
+		!st.Kept || st.Outcome.OK == nil || *st.Outcome.OK || st.Outcome.Detail != "launch failed" ||
+		st.Outcome.Fix != "bashy steward start --agent demo" {
+		t.Fatalf("status code=%d body=%s err=%v", w.Code, w.Body.String(), err)
+	}
+}

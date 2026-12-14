@@ -4,9 +4,12 @@
 package steward
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/principal"
@@ -72,4 +75,25 @@ func ResolveEpoch(flag uint64) (uint64, error) {
 		"believes it holds — pass --epoch, or export $%s (`steward claim` prints the line to eval). "+
 		"There is no 'whatever is current' shortcut: an agent that does not know its tenure ended is exactly the "+
 		"agent that would write over its successor", EpochEnv)
+}
+
+// SeatKept verifies a stopped supervisor's record against the current journal.
+func SeatKept(dir string, v View) bool {
+	if v.Authority.Vacant || v.Authority.Epoch == 0 {
+		return false
+	}
+	var k struct {
+		Epoch uint64 `json:"epoch"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "kept-seat.json"))
+	return err == nil && json.Unmarshal(data, &k) == nil && k.Epoch == v.Authority.Epoch
+}
+
+// SupervisorHolder lets a restarted supervisor maintain its original tenure.
+// The mutation still checks the supplied epoch under the journal lock.
+func (s *Store) SupervisorHolder(epoch uint64) principal.Ref {
+	if v, err := s.Status(time.Now()); err == nil && epoch == v.Authority.Epoch && SeatKept(s.Dir(), v) {
+		return v.Authority.Holder
+	}
+	return Self()
 }

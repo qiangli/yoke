@@ -903,3 +903,16 @@ func TestCLIWarnsAboutACorruptTail(t *testing.T) {
 		t.Fatal("the repair must leave a receipt in the journal")
 	}
 }
+
+func TestCLIReleaseKeptSeat(t *testing.T) {
+	dir := t.TempDir()
+	epoch := seedSeat(t, dir)
+	if err := os.WriteFile(filepath.Join(dir, "kept-seat.json"), []byte(`{"epoch":`+strconv.FormatUint(epoch, 10)+`}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EpochEnv, "")
+	mustCLI(t, dir, "release")
+	if !strings.Contains(mustCLI(t, dir, "status"), "VACANT") {
+		t.Fatal("release left the kept seat occupied")
+	}
+}

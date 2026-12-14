@@ -10,9 +10,8 @@ import type { StewardStatus } from "@/lib/contracts"
  *
  * It shows the seat and the agent behind @steward, and drives the steward:
  * Switch types the chat's own `switch to AGENT` command (one path, one owner
- * gate), Start takes the seat with the epoch the person types here and starts
- * it (no terminal: the person stays in the app), Stop asks for the handoff
- * note and stops it. Outcomes of the slow actions arrive as chat messages.
+ * gate). Stop asks for a handoff note and keeps the seat. Start only needs
+ * a typed epoch when the host cannot reuse that seat.
  * Closing this window changes nothing: the steward runs on its own.
  */
 export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
@@ -22,6 +21,7 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
   const [error, setError] = useState("")
+  const [actionError, setActionError] = useState("")
   const autoTried = useRef(false)
 
   const refresh = useCallback(async () => {
@@ -43,13 +43,14 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
 
   const act = async (label: string, fn: () => Promise<string>) => {
     setBusy(true)
+    setActionError("")
     setNote("")
     setError("")
     try {
       const message = await fn()
       setNote(message || `${label} requested`)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : String(err))
+      setActionError(err instanceof ApiError ? err.message : String(err))
     } finally {
       setBusy(false)
       void refresh()
@@ -71,6 +72,10 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
   const seat = status?.seat ?? "…"
   const current = status?.agent ?? ""
   const pending = status?.busy
+  const kept = status?.seat_kept
+  const outcome = status?.start_outcome
+  const failure = !running && outcome && !outcome.ok ? outcome : null
+  const warning = actionError || error || (failure && (failure.detail || "Steward start failed"))
 
   return (
     <section
@@ -103,7 +108,7 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
         disabled={busy || !status?.agents.length}
         id="steward-agent"
         onChange={(e) => setAgent(e.target.value)}
-        title="The agentic tool and model behind @steward"
+        title={running ? "bashy steward switch AGENT" : "bashy steward start --agent AGENT"}
         value={agent}
       >
         {status?.agents.map((a) => (
@@ -121,7 +126,7 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
             disabled={busy || !agent || agent === current || !!pending}
             onClick={() => act("switch", () => postDM("steward", `switch to ${agent}`).then(() => ""))}
             size="sm"
-            title="Hand over to the selected agent; the current one writes its handoff note first"
+            title={`bashy steward switch ${agent} · The current agent writes its handoff note first`}
             variant="secondary"
           >
             <Repeat className="size-3.5" />
@@ -131,7 +136,7 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
             disabled={busy || !!pending}
             onClick={() => act("stop", stopSteward)}
             size="sm"
-            title="Ask the steward for its handoff note, then stop it and release the seat"
+            title="bashy steward stop · Ask for a handoff note, then stop and keep the seat"
             variant="outline"
           >
             <Square className="size-3.5" />
@@ -140,29 +145,34 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
         </>
       ) : (
         <>
-          <label className="text-muted-foreground" htmlFor="steward-confirm">
-            Type {status?.epoch ?? "the epoch"} to take the seat
-          </label>
-          <input
-            autoComplete="off"
-            className="h-7 w-14 rounded-md border border-border bg-background px-2 text-[12px]"
-            disabled={busy}
-            id="steward-confirm"
-            inputMode="numeric"
-            onChange={(e) => setConfirm(e.target.value)}
-            value={confirm}
-          />
+          {status && !kept && (
+            <>
+              <label className="text-muted-foreground" htmlFor="steward-confirm">
+                Type {status.epoch ?? 0} to take the seat
+              </label>
+              <input
+                autoComplete="off"
+                className="h-7 w-14 rounded-md border border-border bg-background px-2 text-[12px]"
+                disabled={busy}
+                id="steward-confirm"
+                inputMode="numeric"
+                title="bashy steward window start --confirm EPOCH"
+                onChange={(e) => setConfirm(e.target.value)}
+                value={confirm}
+              />
+            </>
+          )}
           <Button
-            disabled={busy || confirm.trim() === ""}
+            disabled={busy || !status || !!pending || (!kept && confirm.trim() === "")}
             onClick={() =>
               act("start", async () => {
-                const message = await startSteward(agent, confirm)
+                const message = await startSteward(agent, kept ? "" : confirm)
                 setConfirm("")
                 return message
               })
             }
             size="sm"
-            title="Take the steward seat and start the steward on the selected agent"
+            title="bashy steward start · Start the steward on the selected agent"
           >
             <Play className="size-3.5" />
             Start
@@ -175,18 +185,19 @@ export function StewardPanel({ autoStart = false }: { autoStart?: boolean }) {
         disabled={busy}
         onClick={() => void refresh()}
         size="icon-sm"
-        title="Refresh"
+        title="bashy steward window status"
         variant="ghost"
       >
         <RefreshCw className="size-3.5" />
       </Button>
 
-      {(note || error || status?.detail) && (
+      {(warning || note || status?.detail) && (
         <p
-          className={`basis-full text-[11px] ${error ? "text-destructive" : "text-muted-foreground"}`}
-          role={error ? "alert" : "status"}
+          className={`basis-full text-[11px] ${warning ? "text-destructive" : "text-muted-foreground"}`}
+          role={warning ? "alert" : "status"}
         >
-          {error || note || status?.detail}
+          {warning || note || status?.detail}
+          {!actionError && !error && failure?.fix && <> <code>{failure.fix}</code></>}
         </p>
       )}
     </section>

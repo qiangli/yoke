@@ -779,9 +779,16 @@ because it is a different thing.`,
 			}
 			ep, err := ResolveEpoch(epoch)
 			if err != nil {
-				return err
+				v, statusErr := s.Status(time.Now())
+				if statusErr != nil {
+					return statusErr
+				}
+				if !SeatKept(s.Dir(), v) {
+					return err
+				}
+				ep = v.Authority.Epoch
 			}
-			if err := s.Release(Self(), ep, note, time.Now()); err != nil {
+			if err := s.Release(s.SupervisorHolder(ep), ep, note, time.Now()); err != nil {
 				return err
 			}
 			// The seat is vacated; close its room. A released seat whose room
