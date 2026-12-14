@@ -44,6 +44,7 @@ type weaveStory struct {
 	Column      string           `json:"column"`                 // backlog|doing|done
 	Continuity  string           `json:"continuity,omitempty"`   // the resume brief
 	Owner       string           `json:"owner,omitempty"`        // durable coordination identity across pauses
+	Successor   string           `json:"successor,omitempty"`    // retired seat mail and follow-ups
 	Goal        []sprintGoalItem `json:"goal,omitempty"`         // durable outcomes; completion is derived
 	StoryRoots  []string         `json:"story_roots,omitempty"`  // repo todo stores contributing stories
 	Execution   sprintExecution  `json:"execution,omitempty"`    // policy + current focus, never a copied order

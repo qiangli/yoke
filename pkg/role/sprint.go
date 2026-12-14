@@ -6,6 +6,9 @@ import "time"
 type SprintSeat struct {
 	Number         int64
 	Epic           string
+	Owner          string // durable manager name, retained after lease release
+	Ended          bool
+	Successor      string
 	Holder         string
 	HolderInstance string
 	Liveness       Liveness

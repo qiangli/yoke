@@ -89,6 +89,7 @@ type SendResult struct {
 	// somewhere unintended.
 	Label string `json:"label"`
 
+	Forwarding string     `json:"forwarding,omitempty"`
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 }
 
@@ -106,6 +107,22 @@ var SendOwnerRoom func(context.Context, string, RemoteRoute, string) (string, er
 // A body-admission refusal comes back as a *BodyError so each caller can prefix
 // it with its own verb; use verbError.
 func Send(req SendRequest) (SendResult, error) {
+	var notice string
+	if target := strings.TrimSpace(req.To); target != "" && (req.Audience == nil || req.Audience.Empty()) {
+		var err error
+		req.To, notice, err = sprintForward(target)
+		if err != nil {
+			return SendResult{}, err
+		}
+	}
+	res, err := sendResolved(req)
+	if err == nil {
+		res.Forwarding = notice
+	}
+	return res, err
+}
+
+func sendResolved(req SendRequest) (SendResult, error) {
 	body := req.Body
 
 	if req.Audience != nil && !req.Audience.Empty() {

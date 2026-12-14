@@ -211,3 +211,35 @@ func TestConductorRoles_CarryTheHolderInstance(t *testing.T) {
 		t.Fatalf("conductor role lost its holder identity: %+v", got)
 	}
 }
+
+func TestConductorRetiredSeatDelivery(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_MB_DIR", t.TempDir())
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("BASHY_SPRINT_DIR", dir)
+	if err := saveWeaveQueue(dir, &weaveQueue{Stories: []*weaveStory{
+		{ID: 851, Owner: "retired-s851", Column: "done", Successor: "next-agent"},
+		{ID: 852, Owner: "legacy-s852", Column: "done"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	names := bus.FleetNames
+	t.Cleanup(func() { bus.FleetNames = names })
+	bus.FleetNames = func() []string { return []string{"retired-s851", "next-agent", "legacy-s852"} }
+	for _, target := range []string{"retired-s851", "conductor:851", "legacy-s852"} {
+		res, err := bus.Send(bus.SendRequest{From: "reporter", To: target, Body: "follow-up"})
+		if target == "legacy-s852" {
+			if err == nil {
+				t.Fatal("queued mail to a retired seat without a successor")
+			}
+		} else if err != nil || res.Forwarding == "" {
+			t.Fatalf("target=%s result=%+v err=%v", target, res, err)
+		}
+	}
+	posts, err := bus.Posts()
+	if err != nil || len(posts) != 2 || len(bus.FilterPostsForReader(posts, "next-agent")) != 2 || len(bus.FilterPostsForReader(posts, "retired-s851")) != 0 {
+		t.Fatalf("posts=%+v err=%v", posts, err)
+	}
+}

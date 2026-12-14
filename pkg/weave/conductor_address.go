@@ -42,6 +42,7 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		}
 		seat := s.seatAt(now)
 		entry := role.SprintSeat{
+			Owner: s.Owner, Ended: s.Column == "done", Successor: s.Successor,
 			Number: s.ID, Epic: s.Epic, Holder: seat.Holder, Liveness: seat.Live(now),
 		}
 		if s.Lease != nil {

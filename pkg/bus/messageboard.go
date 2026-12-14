@@ -502,6 +502,9 @@ manually send numbered <=1024-byte parts using one token: '[ref:abc 1/3]',
 			if err != nil {
 				return verbError("mb send", err)
 			}
+			if res.Forwarding != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), res.Forwarding)
+			}
 			reportDelivery(cmd, res.Deliveries)
 			return nil
 		},

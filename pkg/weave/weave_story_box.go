@@ -471,7 +471,8 @@ func newSprintEndCmd() *cobra.Command {
 
 func newSprintCloseCmd(ending bool) *cobra.Command {
 	var flags weaveOutputFlags
-	var note, gateCmd, gateDir string
+	var note, gateCmd, gateDir, successor string
+	var followUps []string
 	var gateTimeout time.Duration
 	var force, noVerify, noScorecard bool
 	verb := "stop"
@@ -544,6 +545,10 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					var refusal error
 					var reclaimFailures []string
 					if err := weaveStoryRead(cmd, &flags, op, id, func(s *weaveStory) {
+						successor, refusal = sprintEndSuccessor(s, successor, cmd.Flags().Changed("successor"))
+						if refusal != nil {
+							return
+						}
 						if undisposed := sprintUndisposedRuns(s); len(undisposed) > 0 {
 							refusal = fmt.Errorf("sprint #%d cannot end — %d linked run(s) have no disposition:\n  %s",
 								id, len(undisposed), strings.Join(undisposed, "\n  "))
@@ -720,7 +725,15 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 								"sprint #%d cannot end — %d sprint-owned artifact(s) remain after cleanup:\n  %s",
 								id, len(residual), strings.Join(residual, "\n  "))
 						}
-						msg += "; " + reclaimed + "; residual: 0"
+						assigned, err := assignSprintFollowUps(s, successor, followUps)
+						if err != nil {
+							return "", err
+						}
+						s.Successor = successor
+						msg += "; " + reclaimed + "; residual: 0; successor: " + successor
+						if len(assigned) != 0 {
+							msg += "; follow-ups: " + strings.Join(assigned, ", ")
+						}
 						// Scored before the lease goes: its holder is the manager.
 						passed, total := sprintEndCleanupTally(hygiene, residual)
 						scorecard = sprintScorecardAtEnd(s, noScorecard, passed, total, now)
@@ -786,6 +799,8 @@ close the current cadence cycle.`
 		cmd.Flags().BoolVar(&force, "force", false, "close even over a red gate or an unparked worker — recorded as not clean")
 		cmd.Flags().BoolVar(&noVerify, "no-verify", false, "deprecated compatibility flag; omitting --gate already records an unverified close")
 	} else {
+		cmd.Flags().StringVar(&successor, "successor", "", "agent to receive mail for the retired seat and own listed follow-ups (default: steward)")
+		cmd.Flags().StringArrayVar(&followUps, "follow-up", nil, "open follow-up todo in the current repo to assign to the successor (repeatable)")
 		cmd.Flags().BoolVar(&noScorecard, "no-scorecard", false, "skip the manager scorecard and its ladder manage event (logged on the thread)")
 	}
 	flags.attach(cmd)
