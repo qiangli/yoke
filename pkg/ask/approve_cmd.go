@@ -316,7 +316,7 @@ func newApproveAllowCmd() *cobra.Command {
 	var always, override bool
 	var token, reason, option string
 	var asJSON bool
-	var hub, ownerSecret string
+	var hub, ownerSecret, instruction string
 	cmd := &cobra.Command{
 		Use:   "allow ID",
 		Short: "allow an approval; prints the resume flag (--confirm=TOKEN:yes); --option answers a needs request",
@@ -328,9 +328,10 @@ func newApproveAllowCmd() *cobra.Command {
 				}
 				return decideHubApproval(c, hub, ownerSecret, args[0], token, "approve", asJSON)
 			}
-			return decideCmd(c, args[0], Decision{Verdict: VerdictAllow, Always: always, Reason: reason, OptionID: option}, token, asJSON, override)
+			return decideCmd(c, args[0], Decision{Verdict: VerdictAllow, Always: always, Reason: reason, OptionID: option}, token, asJSON, override, instruction)
 		},
 	}
+	cmd.Flags().StringVar(&instruction, "on-instruction", "", onInstructionUsage)
 	cmd.Flags().StringVar(&option, "option", "", "the option chosen (needs requests)")
 	cmd.Flags().BoolVar(&override, "override", false, "replace the standing decision on a needs request (the human only)")
 	cmd.Flags().BoolVar(&always, "always", false, "standing allow for this token (allow-always on ACP and chat grant)")
@@ -345,7 +346,7 @@ func newApproveAllowCmd() *cobra.Command {
 func newApproveDenyCmd() *cobra.Command {
 	var token, reason string
 	var asJSON, override bool
-	var hub, ownerSecret string
+	var hub, ownerSecret, instruction string
 	cmd := &cobra.Command{
 		Use:   "deny ID",
 		Short: "deny an approval; prints the resume flag (--confirm=TOKEN:no)",
@@ -357,9 +358,10 @@ func newApproveDenyCmd() *cobra.Command {
 				}
 				return decideHubApproval(c, hub, ownerSecret, args[0], token, "deny", asJSON)
 			}
-			return decideCmd(c, args[0], Decision{Verdict: VerdictDeny, Reason: reason}, token, asJSON, override)
+			return decideCmd(c, args[0], Decision{Verdict: VerdictDeny, Reason: reason}, token, asJSON, override, instruction)
 		},
 	}
+	cmd.Flags().StringVar(&instruction, "on-instruction", "", onInstructionUsage)
 	cmd.Flags().BoolVar(&override, "override", false, "replace the standing decision on a needs request (the human only)")
 	cmd.Flags().StringVar(&token, "token", "", "require the approval's token to match")
 	cmd.Flags().StringVar(&reason, "reason", "", "why (recorded)")
@@ -369,13 +371,17 @@ func newApproveDenyCmd() *cobra.Command {
 	return cmd
 }
 
-func decideCmd(c *cobra.Command, id string, d Decision, token string, asJSON, override bool) error {
+// onInstructionUsage documents the flag an agent uses when the person asked
+// it, in their own words, to answer for them.
+const onInstructionUsage = "the person's own words asking you (their assistant) to decide this for them; recorded with the decision as made on their behalf (needs requests without a deploy/security/credentials/money/delete/access risk tag)"
+
+func decideCmd(c *cobra.Command, id string, d Decision, token string, asJSON, override bool, instruction string) error {
 	var r Request
 	var err error
 	if override {
 		r, err = Override(id, d, DecideOpts{Token: token})
 	} else {
-		r, err = Decide(id, d, DecideOpts{Token: token})
+		r, err = Decide(id, d, DecideOpts{Token: token, Instruction: instruction})
 	}
 	if err != nil {
 		return err
@@ -588,7 +594,11 @@ func needSuffix(d *Decision) string {
 		s += " option " + d.OptionID
 	}
 	if d.OnBehalfOf != "" {
-		s += " (by " + d.By + " on behalf of " + d.OnBehalfOf + ")"
+		s += " (by " + d.By + " on behalf of " + d.OnBehalfOf
+		if d.Instruction != "" {
+			s += ", on their instruction"
+		}
+		s += ")"
 	}
 	if d.Overrides != "" {
 		s += " (overrides " + d.Overrides + ")"
@@ -603,6 +613,7 @@ func newApproveDelegateCmd() *cobra.Command {
 	var kinds, sprints, allowRisk []string
 	var ttl time.Duration
 	var revoke, asJSON bool
+	var instruction string
 	cmd := &cobra.Command{
 		Use:   "delegate [--to NAME [--kind K]... [--sprint N]... [--allow-risk R]... [--ttl D]] | delegate --revoke",
 		Short: "show, set or revoke the agent that answers needs requests on your behalf",
@@ -612,7 +623,10 @@ means all). Requests tagged deploy, security, credentials, money, delete or
 access always come to you, unless you list the tag with --allow-risk. A
 delegate's answers are recorded as made on your behalf; list them with
 ` + "`approve list --all --on-behalf`" + `, override one with --override, and
-revoke the delegation at once with --revoke. Only a human can run this.`,
+revoke the delegation at once with --revoke. Only a human can run this,
+or the person's assistant with --on-instruction "<their words>": then the
+delegation lasts at most 24h, can never widen a risk tag, and records their
+words and the agent that set it.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			w := c.OutOrStdout()
@@ -622,7 +636,7 @@ revoke the delegation at once with --revoke. Only a human can run this.`,
 			case revoke:
 				d, err = RevokeDelegation()
 			case to != "":
-				spec := Delegation{To: to, Kinds: kinds, Sprints: sprints, AllowRisk: allowRisk}
+				spec := Delegation{To: to, Kinds: kinds, Sprints: sprints, AllowRisk: allowRisk, Instruction: instruction}
 				if ttl > 0 {
 					spec.Expires = time.Now().Add(ttl)
 				}
@@ -657,6 +671,7 @@ revoke the delegation at once with --revoke. Only a human can run this.`,
 	cmd.Flags().StringSliceVar(&allowRisk, "allow-risk", nil, "non-delegable risk tags you allow it to answer anyway")
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "end the delegation after this long (default: until revoked)")
 	cmd.Flags().BoolVar(&revoke, "revoke", false, "revoke the delegation now")
+	cmd.Flags().StringVar(&instruction, "on-instruction", "", "the person's own words asking you (their assistant) to set this delegation; capped at 24h, no --allow-risk")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	return cmd
 }

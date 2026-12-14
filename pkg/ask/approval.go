@@ -114,6 +114,10 @@ type Decision struct {
 	// RuleID is the owner rule that granted a delegated allow, or NoRule
 	// ("no rule") when none did — the owner's own decisions included.
 	RuleID string `json:"rule_id,omitempty"`
+	// Instruction is the person's own words an agent acted on when it
+	// answered on their behalf without a standing delegation
+	// (approve --on-instruction).
+	Instruction string `json:"instruction,omitempty"`
 }
 
 // Allowed reports a positive decision.
@@ -352,6 +356,11 @@ type DecideOpts struct {
 	// Caller names a human a front end authenticated (the board). Needs
 	// requests check it; other approvals ignore it.
 	Caller Caller
+	// Instruction is the person's words asking the calling agent to answer
+	// this needs request for them (approve --on-instruction). It lets the
+	// person's own assistant answer a request without delegable-risk limits
+	// being widened: a request with a non-delegable risk tag stays theirs.
+	Instruction string
 }
 
 // Decide settles an approval exactly once.
@@ -405,6 +414,9 @@ func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		// refused allow records nothing and escalates to the owner.
 		delegated := opt.Caller.Human == "" && callerAgent() != ""
 		switch {
+		case d.Instruction != "":
+			// The person's own words are the authority; no owner rule needed.
+			d.RuleID = RuleOwnerInstruction
 		case d.Verdict != VerdictAllow:
 			// Rules gate allows only; a delegate's deny stands as decided.
 		case delegated:

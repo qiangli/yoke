@@ -60,6 +60,9 @@ func approvalRecord(r Request, d Decision, opt DecideOpts, prior string) decisio
 	}
 	if d.OnBehalfOf != "" {
 		authority = "delegated by " + d.OnBehalfOf
+		if d.Instruction != "" {
+			authority = "on the instruction of " + d.OnBehalfOf + ": " + d.Instruction
+		}
 	}
 	return decision.Record{
 		ID:        d.RecordID,

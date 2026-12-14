@@ -1,0 +1,94 @@
+package ask
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const ownerWords = "clear up needs you; it is silly if I could not ask you to do it for me"
+
+// The person's own assistant answers a non-risk need on their instruction,
+// and the decision records who decided, for whom, and the person's words.
+func TestInstructedAgentAnswersTriageNeed(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "triage", "--title", "bashy git: unknown flag")
+	human := showNeed(t, id).Need.Human
+	asAgent(t, "assistant-1")
+	out, errOut, err := runApprove(t, "allow", id, "--on-instruction", ownerWords, "--reason", "filed p0")
+	if err != nil {
+		t.Fatalf("allow on instruction: %v (%s)", err, errOut)
+	}
+	if !strings.Contains(out, "on their instruction") {
+		t.Fatalf("output does not say it was on instruction: %q", out)
+	}
+	d, ok := LoadDecision(id)
+	if !ok || d.By != "assistant-1" || d.OnBehalfOf != human || d.Via != ViaInstruction ||
+		d.Instruction != ownerWords || d.RuleID != RuleOwnerInstruction || d.Verdict != VerdictAllow {
+		t.Fatalf("decision: %+v", d)
+	}
+	list, _, err := runApprove(t, "list", "--all", "--on-behalf")
+	if err != nil || !strings.Contains(list, shortID(id)) {
+		t.Fatalf("on-behalf list misses it: %v %q", err, list)
+	}
+	// The person still overrides the assistant's answer.
+	asHuman(t)
+	if _, errOut, err := runApprove(t, "deny", id, "--override", "--reason", "no"); err != nil {
+		t.Fatalf("human override: %v (%s)", err, errOut)
+	}
+	if d, _ := LoadDecision(id); d.Verdict != VerdictDeny || d.OnBehalfOf != "" {
+		t.Fatalf("override did not win: %+v", d)
+	}
+}
+
+// Without the person's words the refusal stands and names the fix.
+func TestAgentWithoutInstructionRefusedWithFix(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "triage", "--title", "bashy kb: unknown flag")
+	asAgent(t, "assistant-1")
+	_, _, err := runApprove(t, "allow", id)
+	if err == nil || !strings.Contains(err.Error(), "--on-instruction") {
+		t.Fatalf("want a refusal naming --on-instruction, got %v", err)
+	}
+	if _, ok := LoadDecision(id); ok {
+		t.Fatal("a refused answer recorded a decision")
+	}
+}
+
+// A request with a non-delegable risk tag stays the person's, instruction or not.
+func TestInstructionNeverAnswersRiskTaggedNeed(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "decision", "--title", "Publish to the store?", "--option", "go", "--option", "hold", "--risk", "deploy")
+	asAgent(t, "assistant-1")
+	_, _, err := runApprove(t, "allow", id, "--option", "go", "--on-instruction", ownerWords)
+	if err == nil || !strings.Contains(err.Error(), "deploy") {
+		t.Fatalf("want a refusal naming the risk tag, got %v", err)
+	}
+	if _, ok := LoadDecision(id); ok {
+		t.Fatal("risk-tagged need was decided by an agent")
+	}
+}
+
+// The assistant sets a delegation only on instruction, capped at 24h and
+// never widening a risk tag.
+func TestInstructedDelegationCappedNoRisk(t *testing.T) {
+	isolateNeeds(t)
+	asAgent(t, "assistant-1")
+	if _, err := SetDelegation(Delegation{To: "assistant-1", Kinds: []string{"triage"}}); err == nil || !strings.Contains(err.Error(), "--on-instruction") {
+		t.Fatalf("want refusal naming --on-instruction, got %v", err)
+	}
+	if _, err := SetDelegation(Delegation{To: "assistant-1", AllowRisk: []string{"deploy"}, Instruction: ownerWords}); err == nil {
+		t.Fatal("an instructed delegation widened a risk tag")
+	}
+	d, err := SetDelegation(Delegation{To: "assistant-1", Kinds: []string{"triage"}, Instruction: ownerWords, Expires: time.Now().Add(7 * 24 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Expires.After(time.Now().Add(MaxInstructedDelegation+time.Minute)) || d.GrantedBy != "assistant-1" || d.Instruction != ownerWords {
+		t.Fatalf("delegation not capped or not attributed: %+v", d)
+	}
+	none, err := SetDelegation(Delegation{To: "assistant-1", Kinds: []string{"triage"}, Instruction: ownerWords})
+	if err != nil || none.Expires.IsZero() {
+		t.Fatalf("a no-TTL instructed delegation must still expire: %+v %v", none, err)
+	}
+}

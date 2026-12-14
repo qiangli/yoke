@@ -27,6 +27,10 @@ const (
 // made while no rules file exists).
 const NoRule = "no rule"
 
+// RuleOwnerInstruction marks an agent's answer whose authority is the
+// person's own instruction rather than an owner rule.
+const RuleOwnerInstruction = "owner instruction"
+
 type RuleMatch struct {
 	Kind   string   `yaml:"kind" json:"kind,omitempty"`
 	Tier   string   `yaml:"tier" json:"tier,omitempty"`

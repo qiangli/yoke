@@ -83,8 +83,11 @@ const (
 // behalf. ViaBoard marks a decision made on the sprint board web UI.
 const (
 	ViaDelegate = "delegate"
-	ViaAgent    = "agent"
-	ViaBoard    = "board"
+	// ViaInstruction marks an agent's answer made on the person's explicit
+	// instruction (approve --on-instruction), without a standing delegation.
+	ViaInstruction = "instruction"
+	ViaAgent       = "agent"
+	ViaBoard       = "board"
 )
 
 // NeedTTL is how long a needs request waits. It is a question put to a person,
@@ -446,6 +449,14 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		d.By = needHuman()
 		return nil
 	}
+	if instr := strings.TrimSpace(opt.Instruction); instr != "" {
+		if risk := nonDelegableRisk(n.Risk); len(risk) > 0 {
+			return fmt.Errorf("%w (%s is not %s's delegate for this request; it carries risk %s, which only %s can answer, even on instruction)",
+				ErrNotYours, agent, n.Human, strings.Join(risk, ","), n.Human)
+		}
+		d.By, d.OnBehalfOf, d.Via, d.Instruction = agent, n.Human, ViaInstruction, instr
+		return nil
+	}
 	if n.RequestRoute != nil {
 		now := time.Now()
 		scope := n.requestScope(r.Approval.Sprint, now)
@@ -475,7 +486,19 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 // byte for byte (Sprint 791 kept it; `bashy approve show` names who holds the
 // request).
 func needDeciderRefusal(agent, human string) error {
-	return fmt.Errorf("%w (%s is not %s's delegate for this request)", ErrNotYours, agent, human)
+	return fmt.Errorf("%w (%s is not %s's delegate for this request) — if %s asked you to answer it, rerun with --on-instruction \"<their words>\" (recorded as your decision on their behalf, with their words)",
+		ErrNotYours, agent, human, human)
+}
+
+// nonDelegableRisk lists a request's risk tags that no agent answers.
+func nonDelegableRisk(tags []string) []string {
+	var out []string
+	for _, t := range normTags(tags) {
+		if slices.Contains(NonDelegable, t) {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func (n *Need) requestHolder(sprint string, now time.Time) (string, string) {
@@ -517,7 +540,16 @@ type Delegation struct {
 	Created       time.Time `json:"created"`
 	Expires       time.Time `json:"expires,omitzero"`
 	Revoked       time.Time `json:"revoked,omitzero"`
+	// Instruction is the person's words when their assistant set this
+	// delegation for them (approve delegate --on-instruction); GrantedBy
+	// names that agent.
+	Instruction string `json:"instruction,omitempty"`
+	GrantedBy   string `json:"granted_by,omitempty"`
 }
+
+// MaxInstructedDelegation caps a delegation an agent sets on the person's
+// instruction; the person sets a longer one themselves.
+const MaxInstructedDelegation = 24 * time.Hour
 
 const delegationFile = "delegation.json"
 
@@ -573,8 +605,19 @@ var ErrOverrideHumanOnly = errors.New("approve: only the human may override a de
 
 // SetDelegation designates d.To as the caller's delegate, replacing any other.
 func SetDelegation(d Delegation) (Delegation, error) {
-	if callerAgent() != "" {
-		return Delegation{}, ErrHumanOnly
+	if agent := callerAgent(); agent != "" {
+		if strings.TrimSpace(d.Instruction) == "" {
+			return Delegation{}, fmt.Errorf("%w — if the person asked you to set it, rerun with --on-instruction \"<their words>\" (recorded with their words, at most %s, never widening a risk tag)", ErrHumanOnly, MaxInstructedDelegation)
+		}
+		if len(d.AllowRisk) > 0 {
+			return Delegation{}, fmt.Errorf("%w: --allow-risk widens a non-delegable risk tag, which only the person can do themselves", ErrHumanOnly)
+		}
+		if limit := time.Now().Add(MaxInstructedDelegation); d.Expires.IsZero() || d.Expires.After(limit) {
+			d.Expires = limit
+		}
+		d.Instruction, d.GrantedBy = strings.TrimSpace(d.Instruction), agent
+	} else {
+		d.Instruction, d.GrantedBy = "", ""
 	}
 	if strings.TrimSpace(d.To) == "" {
 		return Delegation{}, errors.New("approve: delegate needs --to NAME")
@@ -618,7 +661,14 @@ func (d Delegation) scopeLine() string {
 		return name + "=" + strings.Join(v, ",")
 	}
 	return strings.Join([]string{"to=" + d.To, part("kinds", d.Kinds, "all"),
-		part("sprints", d.Sprints, "all"), part("allow-risk", d.AllowRisk, "none")}, " ")
+		part("sprints", d.Sprints, "all"), part("allow-risk", d.AllowRisk, "none")}, " ") + d.instructedSuffix()
+}
+
+func (d Delegation) instructedSuffix() string {
+	if d.GrantedBy == "" {
+		return ""
+	}
+	return " set-by=" + d.GrantedBy + " on-instruction until=" + d.Expires.Format(time.RFC3339)
 }
 
 func writeDelegation(d Delegation) error {
