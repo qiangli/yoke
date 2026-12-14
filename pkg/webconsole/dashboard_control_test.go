@@ -2,12 +2,17 @@ package webconsole
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/websession"
@@ -76,5 +81,38 @@ func TestDashboardControlsOwner(t *testing.T) {
 	post(currentOSUser(), "steward/stop", "{}", 202)
 	if host.starts != 1 || host.stops != 1 {
 		t.Fatal("did not reuse meet host")
+	}
+}
+
+// A signed owner relationship suffices for board approvals. It must not
+// grant console access or control of local processes through the relay.
+func TestDashboardRefusesRelayOwner(t *testing.T) {
+	secret := []byte("test-only-relationship-key")
+	s := &server{guard: &coopauth.Guard{Secret: secret}}
+	mux := http.NewServeMux()
+	s.dashboardControls(mux, nil)
+	for _, path := range []string{"sessions/x/console", "sessions/x/steer", "sessions/x/interrupt", "sessions/x/pause", "sessions/x/resume", "sessions/x/kill", "steward/start", "steward/stop", "shape/auto", "voice/transcribe"} {
+		method := http.MethodPost
+		if strings.HasSuffix(path, "/console") {
+			method = http.MethodGet
+		}
+		r := httptest.NewRequest(method, "/api/"+path, strings.NewReader("{}"))
+		r.RemoteAddr = "127.0.0.1:4321"
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		r.Header.Set(coopauth.HdrForwardedPrefix, "/cloud/apps")
+		r.Header.Set(coopauth.HdrRelationship, coopauth.RelOwner)
+		r.Header.Set(coopauth.HdrIdentityTs, ts)
+		r.Header.Set(coopauth.HdrRemoteUser, "owner")
+		mac := hmac.New(sha256.New, secret)
+		mac.Write([]byte("v2\nowner\n\n\n\nowner\n/cloud/apps\n" + ts))
+		r.Header.Set(coopauth.HdrRelationshipSig, hex.EncodeToString(mac.Sum(nil)))
+		if name, why := s.boardAnswerer(r); name == "" {
+			t.Fatalf("fixture is not a board owner: %s", why)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: got %d, want 403", path, w.Code)
+		}
 	}
 }
