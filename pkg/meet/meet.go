@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -1897,6 +1898,10 @@ func presentInRoom(st *State, members []room.Card) []string {
 	if st == nil {
 		return present
 	}
+	// Nobody is live, or the room is over: nobody is present.
+	if len(members) == 0 || st.Status == "closed" || st.Status == "abandoned" {
+		return present
+	}
 	live := map[string]bool{}
 	for _, c := range members {
 		if c.ID != "" {
@@ -1912,12 +1917,28 @@ func presentInRoom(st *State, members []room.Card) []string {
 		if name == "" || seen[key] {
 			continue
 		}
-		if live[key] || live[strings.ToLower(room.AgentClaimID(canonAgent(name)))] {
+		if live[key] || live[presentClaimID(name)] {
 			seen[key] = true
 			present = append(present, name)
 		}
 	}
 	return present
+}
+
+// presentClaims remembers each roster name's claim id for the life of the
+// process: a listing asks for the same few names once per room.
+var presentClaims sync.Map
+
+func presentClaimID(name string) string {
+	if v, ok := presentClaims.Load(name); ok {
+		return v.(string)
+	}
+	// The claim id of the name as written. Canonicalizing it first (canonAgent)
+	// lists the whole instance store per name, which took minutes on a host
+	// with hundreds of rooms; a live card already carries its id and nick.
+	id := strings.ToLower(room.AgentClaimID(name))
+	presentClaims.Store(name, id)
+	return id
 }
 
 func writeMeetListGraph(w io.Writer, sessions []*State, reader string) error {

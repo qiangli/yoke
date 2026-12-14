@@ -77,3 +77,31 @@ func TestMeetShowJSONCarriesPresent(t *testing.T) {
 		t.Fatalf("present missing or null in show json:\n%s", out.String())
 	}
 }
+
+// A listing must stay cheap on a host with hundreds of saved rooms: a room
+// that is over has nobody present, whoever is live on the host, and no name
+// is resolved for it (resolving once listed the whole instance store per
+// roster name and made `meet list --json` run for minutes).
+func TestPresentInRoomSkipsRoomsThatAreOver(t *testing.T) {
+	members := []room.Card{{ID: room.AgentClaimID("alice"), Nick: "alice"}}
+	for _, status := range []string{"closed", "abandoned"} {
+		st := &State{ID: "r", Topic: "t", Status: status, Participants: []string{"alice"}}
+		if got := presentInRoom(st, members); got == nil || len(got) != 0 {
+			t.Fatalf("present in a %s room = %v, want empty non-nil list", status, got)
+		}
+	}
+}
+
+func TestPresentInRoomScalesWithManyRooms(t *testing.T) {
+	members := []room.Card{{ID: room.AgentClaimID("alice"), Nick: "alice"}}
+	start := time.Now()
+	for i := 0; i < 2000; i++ {
+		st := &State{ID: "r", Topic: "t", Status: "open", Participants: []string{"alice", "bob", "carol", "dave"}}
+		if got := presentInRoom(st, members); len(got) != 1 {
+			t.Fatalf("present = %v, want [alice]", got)
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("2000 rooms took %s; presence must not load a catalog per name", d)
+	}
+}
