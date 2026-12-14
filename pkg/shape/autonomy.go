@@ -281,6 +281,9 @@ func (s Service) AutoDecide(ctx context.Context, c Candidate) (AutoOutcome, erro
 }
 
 func (s Service) autoDecide(ctx context.Context, c Candidate, justVerified bool) (AutoOutcome, error) {
+	if c.Source.Kind == "genie" {
+		return s.decideGenie(ctx, c)
+	}
 	if s.ProfilePage() != nil || c.Source.Kind == "redo" {
 		return AutoOutcome{Action: "none", Candidate: c}, nil
 	}

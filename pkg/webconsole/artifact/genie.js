@@ -2119,7 +2119,49 @@
     window.addEventListener("pageshow", event => { if (event.persisted) window.BashyPage.connect(connection); });
   }
 
+  async function announceChange() {
+    const endpoint = abs(base + "api/shape/" + encodeURIComponent(app) + "/genie");
+    async function send(action, revision) {
+      const response = await fetch(endpoint, {method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({action, revision})});
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
+    }
+    const {notice, revision} = await send("open");
+    if (revision && app === "today") {
+      const used = (event) => {
+        if (!event.isTrusted || !event.target.closest("#sections li")) return;
+        document.removeEventListener("click", used);
+        send("reached", revision).then(() => document.getElementById("genie-change")?.remove()).catch(() => {});
+      };
+      document.addEventListener("click", used);
+    }
+    if (!notice) return;
+    const banner = document.createElement("aside");
+    banner.id = "genie-change";
+    banner.className = "bgn";
+    banner.setAttribute("role", "status");
+    banner.style.cssText = "position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483646;display:flex;align-items:center;gap:10px;padding:12px 16px;border:1px solid var(--g-border);border-radius:12px;background:var(--g-bg);color:var(--g-fg);box-shadow:0 3px 16px #0002;width:max-content;max-width:95vw;flex-wrap:wrap";
+    banner.textContent = notice.message;
+    for (const [action, label] of [["keep","Keep"],["undo","Put it back"]]) {
+      const button = document.createElement("button");
+      button.id = "genie-" + action;
+      button.className = action === "keep" ? "bgn-b bgn-p" : "bgn-b";
+      button.textContent = label;
+      button.onclick = async () => {
+        try {
+          const result = await send(action, notice.revision);
+          banner.remove();
+          if (action === "undo") location.assign(result.removed ? base : location.href);
+        } catch (err) { banner.textContent = err.message; }
+      };
+      banner.append(button);
+    }
+    document.body.prepend(banner);
+  }
+
   function start() {
+    if (mode === "live" && app && mount) announceChange().catch(() => {});
     if (mode === "draft") draftBar();
     else if (candidate) reviewBar();
     else {

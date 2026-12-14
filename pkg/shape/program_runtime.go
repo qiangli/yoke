@@ -694,6 +694,16 @@ func (s Service) restoreTarget(ctx context.Context, ref string) (string, string,
 	if e != nil {
 		return "", "", e
 	}
+	h, e := src.History(home, s.App.Name, HostPrincipal)
+	if e != nil {
+		return "", "", e
+	}
+	for _, tag := range h.Checkpoints {
+		if ref == tag.Version || ref == strings.TrimPrefix(tag.Version, "v") {
+			ref = tag.Revision
+			break
+		}
+	}
 	if s.Kind() == "cli" {
 		st, e := s.slotStore().Status()
 		if e != nil {
@@ -722,21 +732,14 @@ func (s Service) restoreTarget(ctx context.Context, ref string) (string, string,
 			return s.retainedServiceArtifact()
 		}
 	}
-	h, e := src.History(home, s.App.Name, HostPrincipal)
-	if e != nil {
-		return "", "", e
-	}
-	for _, v := range h.Entries {
-		if v.Revision == ref {
-			return ref, "", nil
-		}
-	}
 	for _, v := range h.Named {
 		if v.Name == ref || v.Revision == ref {
 			return v.Revision, "", nil
 		}
 	}
-	return "", "", errors.New("shape: restore target is not in this host's verified history")
+	// The caller checks this revision against the checkpoint list and last
+	// known good before handing it to the build or the verifier.
+	return ref, "", nil
 }
 
 // HostUndo and HostRestore re-run the trusted frozen gate before switching both
@@ -808,6 +811,13 @@ func (s Service) restoreHost(ctx context.Context, caller Caller, ref, event, rea
 	if e != nil {
 		return HostStatus{}, e
 	}
+	home, e := s.home()
+	if e != nil {
+		return HostStatus{}, e
+	}
+	if e = src.CheckProgramRestore(home, s.App.Name, HostPrincipal, target); e != nil {
+		return HostStatus{}, e
+	}
 	c, e := s.begin(ctx, caller, Wish{Request: "Restore host app to " + ref}, true, "")
 	if e != nil {
 		return HostStatus{}, e
@@ -851,6 +861,9 @@ func (s Service) restoreHost(ctx context.Context, caller Caller, ref, event, rea
 		return HostStatus{}, e
 	}
 	defer l.Release()
+	if e = src.CheckProgramRestore(home, s.App.Name, HostPrincipal, target); e != nil {
+		return HostStatus{}, e
+	}
 	c.Status = "activating"
 	if e = SaveCandidate(dir, c); e != nil {
 		return HostStatus{}, e

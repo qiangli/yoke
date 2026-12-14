@@ -260,6 +260,8 @@ func recordReviewVersion(dir, slug, tipSHA, targetSHA string) (string, error) {
 // callers. When overrides the activation time; zero means the server clock
 // now (UTC).
 type ActivateOptions struct {
+	// GenieIdea binds a dormant notice to the same atomic active-state switch.
+	GenieIdea *string
 	// ExpectedBase, when set, is checked under the shared activation lock before the gate.
 	ExpectedBase  string
 	Gate          state.ActivationGate
@@ -278,6 +280,8 @@ func oneLineRequest(s string) string { return strings.Join(strings.Fields(s), " 
 // commit recorded on the principal's version line, and the previously
 // active revision.
 type ActivateResult struct {
+	Removed    bool  `json:"removed,omitempty"`
+	RevertNS   int64 `json:"revert_ns,omitempty"`
 	App        string
 	Principal  string
 	Author     string
@@ -428,6 +432,11 @@ func activateUnlocked(home, app, rev, principal string, opts ActivateOptions) (A
 		st.LastKnownGood = previous
 	}
 	st.ActiveRevision = revSHA
+	if opts.GenieIdea != nil {
+		if err := st.StartGenie(revSHA, *opts.GenieIdea, opts.Request, false); err != nil {
+			return out, err
+		}
+	}
 	// A version that declares what it can read leaves the data schema it
 	// stores behind, so a later restore can refuse a target that cannot
 	// read the current data. Versions without metadata leave the recorded

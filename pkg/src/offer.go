@@ -602,6 +602,10 @@ func Decline(home, app, offerTarget, principal string) error {
 
 	var remaining []state.Notice
 	for _, n := range st.Notices {
+		if n.ID == "genie" {
+			remaining = append(remaining, n)
+			continue
+		}
 		if n.ID == offerTarget || n.Revision == offerTarget || shortSHA(n.Revision) == offerTarget {
 			continue
 		}
@@ -628,10 +632,14 @@ func Notices(home, app, principal string) ([]state.Notice, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st.Notices == nil {
-		return []state.Notice{}, nil
+	// A dormant change is private to first access, never an offer.
+	offers := make([]state.Notice, 0, len(st.Notices))
+	for _, n := range st.Notices {
+		if n.ID != "genie" {
+			offers = append(offers, n)
+		}
 	}
-	return st.Notices, nil
+	return offers, nil
 }
 
 // Withdraw marks an offering as withdrawn. It does not touch adopters.

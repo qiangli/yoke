@@ -1211,6 +1211,7 @@ func copyTree(src, dst string) error {
 func (s *server) shapedRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /shape/{app}/{$}", s.handleShapePage)
 	mux.HandleFunc("/shape/{app}/preview/{id}/", s.handleShapePreview)
+	mux.HandleFunc("POST /api/shape/{app}/genie", s.handleGenieAccess)
 	mux.HandleFunc("GET /api/shape/{app}", s.handleShapeState)
 	mux.HandleFunc("POST /api/shape/{app}/candidates", s.handleShapeCreate)
 	mux.HandleFunc("GET /api/shape/{app}/candidates/{id}", s.handleShapeCandidate)

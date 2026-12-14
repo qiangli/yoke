@@ -62,6 +62,7 @@ type App struct {
 	Seed            func() error
 }
 type Options struct {
+	GenieTemplates   fs.FS // host-shipped starter sources, never from a candidate
 	forkAPI          string
 	forkGenerate     func(context.Context, string) error
 	Home, WorkRoot   string
@@ -103,7 +104,7 @@ type Source struct {
 
 func (s Source) Validate() error {
 	switch s.Kind {
-	case "", "human", "incident", "feed", "schedule", "suggestion", "redo":
+	case "", "human", "incident", "feed", "schedule", "genie", "suggestion", "redo":
 		return nil
 	default:
 		return fmt.Errorf("shape: unknown source kind %q", s.Kind)
@@ -562,6 +563,12 @@ func (s Service) Begin(ctx context.Context, caller Caller, w Wish) (Candidate, e
 	return s.begin(ctx, caller, w, false, "")
 }
 func (s Service) begin(ctx context.Context, caller Caller, w Wish, recovery bool, expectedBase string) (Candidate, error) {
+	if w.Source.Kind == "genie" {
+		s.Options.Track = nil
+		if s.isBashy() || s.ProfilePage() != nil || s.Owner() != "" && !s.isOwner(caller) {
+			return Candidate{}, ErrUnauthorized
+		}
+	}
 	if s.isBashy() {
 		return s.bashyRecord(ctx, caller, w)
 	}
@@ -603,6 +610,11 @@ func (s Service) begin(ctx context.Context, caller Caller, w Wish, recovery bool
 		return Candidate{}, err
 	}
 	actPrincipal := s.ActivationPrincipalFor(caller)
+	if w.Source.Kind == "genie" {
+		if e = s.genieReady(actPrincipal); e != nil {
+			return Candidate{}, e
+		}
+	}
 	if expectedBase != "" && actPrincipal != s.Owner() && s.App.Upstream == "" {
 		return Candidate{}, ErrUnauthorized
 	}
@@ -658,6 +670,9 @@ func (s Service) begin(ctx context.Context, caller Caller, w Wish, recovery bool
 // owner's queue (or the caller's own queue when the app has no separate owner).
 // No workspace is created and no shaping agent runs.
 func (s Service) FileRequest(ctx context.Context, caller Caller, w Wish) (Candidate, error) {
+	if w.Source.Kind == "genie" {
+		return Candidate{}, ErrUnauthorized
+	}
 	if s.isBashy() {
 		return s.bashyRecord(ctx, caller, w)
 	}
@@ -766,6 +781,16 @@ func (s Service) complete(ctx context.Context, caller Caller, c Candidate, runEr
 	return c, runErr
 }
 func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, error) {
+	if w.Source.Kind == "genie" {
+		switch strings.ToLower(strings.TrimSpace(w.Request)) {
+		case "show summaries", "hide summaries":
+			return s.Genie(ctx, caller, w, func(dir string) error {
+				return GenieSummaries(dir, strings.EqualFold(strings.TrimSpace(w.Request), "show summaries"))
+			})
+		default:
+			return Candidate{}, fmt.Errorf("shape: no local transformation for this wish; use bashy shape wish %s --source genie --from DIR", s.App.Name)
+		}
+	}
 	if s.isBashy() {
 		return s.bashyRecord(ctx, caller, w)
 	}
@@ -819,6 +844,9 @@ func (s Service) Wish(ctx context.Context, caller Caller, w Wish) (Candidate, er
 	return s.Complete(ctx, caller, c, e)
 }
 func (s Service) Import(ctx context.Context, caller Caller, w Wish, workspace string) (Candidate, error) {
+	if w.Source.Kind == "genie" {
+		return s.Genie(ctx, caller, w, func(dest string) error { return CopyWorkspace(workspace, dest) })
+	}
 	c, err := s.importChanges(ctx, caller, w, "", func(dest string) error { return CopyWorkspace(workspace, dest) })
 	if err != nil {
 		return c, err
@@ -951,7 +979,7 @@ func (s Service) Approve(ctx context.Context, caller Caller, id string) (Candida
 	c, e := s.approve(ctx, caller, id)
 	// Generation must run after approve releases both activation locks.
 	var stale *staleApproval
-	if errors.As(e, &stale) {
+	if c.Source.Kind != "genie" && errors.As(e, &stale) {
 		c, e = s.redoStale(ctx, c, stale.active)
 	}
 	// Log only decisions that name a candidate.
@@ -1027,11 +1055,25 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 	if active != c.BaseRev {
 		return c, &staleApproval{active: active, err: staleCandidateError(c, active)}
 	}
+	if c.Source.Kind == "genie" {
+		s.Options.Track = nil
+		if e = s.genieChecks(ctx, c, d); e != nil {
+			return c, e
+		}
+	}
 	if e = s.verify(ctx, &c, d, s.logAutoVerdict); e != nil {
 		return c, e
 	}
 	if c.Verdict == nil || !c.Verdict.Pass {
 		return c, ErrVerification
+	}
+	if c.Source.Kind == "genie" {
+		if c.Verdict.SpecFrom != "" || c.Verdict.SpecChange != "" {
+			return c, errors.New("genie cannot change checks; use bashy shape wish")
+		}
+		if e = s.genieReady(actPrincipal); e != nil {
+			return c, e
+		}
 	}
 	activator := s.Options.Activator
 	if s.ProfilePage() != nil {
@@ -1061,7 +1103,11 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		if author == "" {
 			author = c.Principal
 		}
-		e = activator.Activate(ctx, ActivateRequest{App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence})
+		var idea *string
+		if c.Source.Kind == "genie" {
+			idea = &c.Source.Ref
+		}
+		e = activator.Activate(ctx, ActivateRequest{GenieIdea: idea, App: c.App, Principal: actPrincipal, Author: author, SourceDir: s.App.SourceDir, CandidateDir: filepath.Join(d, "work"), BaseRev: c.BaseRev, CandidateRev: c.Rev, Request: message, Agent: c.Agent, Evidence: c.Verdict.Evidence})
 	} else {
 		e = s.activateProgram(ctx, c)
 	}
@@ -1092,6 +1138,12 @@ func (s Service) approve(ctx context.Context, caller Caller, id string) (Candida
 		return c, fmt.Errorf("shape: activation outcome unresolved; inspect status and retry approval: %w", e)
 	}
 	c.Status = Approved
+	if _, atomic := activator.(*ProductionActivator); c.Source.Kind == "genie" && !atomic {
+		home, _ := s.home()
+		if e = state.StartGenie(home, s.App.Name, actPrincipal, c.Rev, c.Source.Ref, c.Request, false); e != nil {
+			return c, e
+		}
+	}
 	return s.finishApproval(ctx, c, d)
 }
 func (s Service) finishApproval(ctx context.Context, c Candidate, d string) (Candidate, error) {

@@ -154,8 +154,8 @@ func TestShapedRestoreOldestRevertsToBase(t *testing.T) {
 	}
 
 	// An unknown version is a visible refusal, never a silent 2xx.
-	if body := postJSON(alice, "/api/shape/notes/history/restore", `{"rev":"no-such-version"}`, http.StatusNotFound); strings.TrimSpace(body) == "" {
-		t.Fatal("unknown-version restore names no reason")
+	if body := postJSON(alice, "/api/shape/notes/history/restore", `{"rev":"no-such-version"}`, http.StatusNotFound); !strings.Contains(body, "bashy shape undo notes") {
+		t.Fatalf("unknown-version restore omitted the recovery command: %s", body)
 	}
 
 	// The "base" label restores the same release as its SHA.

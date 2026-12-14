@@ -16,7 +16,9 @@ var ErrAutoOff = errors.New("shape: unattended shaping is off on this host (bash
 
 // Unattended reports whether the wish came from a source that shapes with
 // no person asking. Incident repair keeps its own guard in the console.
-func (s Source) Unattended() bool { return s.Kind == "feed" || s.Kind == "schedule" }
+func (s Source) Unattended() bool {
+	return s.Kind == "feed" || s.Kind == "schedule" || s.Kind == "genie"
+}
 
 // logAuto appends one line to the host's decision log for an unattended
 // source; human and empty sources log nothing. The log is a record, not a

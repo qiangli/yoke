@@ -270,6 +270,12 @@ func (s *shapedServers) build(ctx context.Context, a *shapedApp, c *object.Commi
 		case <-b.done:
 			if b.err != nil && time.Since(b.at) > serverBuildRetry {
 				ok = false
+			} else if b.err == nil {
+				// A release can evict an old tree while the console is running.
+				// A later preview of that tree must not use a stale path.
+				if _, err := os.Stat(b.bin); os.IsNotExist(err) {
+					ok = false
+				}
 			}
 		default:
 		}

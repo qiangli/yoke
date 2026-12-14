@@ -19,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/qiangli/yoke/pkg/social/profilepage"
+	"github.com/qiangli/yoke/pkg/src"
 )
 
 type profileDelegate func(context.Context, DelegateRequest) (DelegateResult, error)
@@ -155,6 +156,13 @@ func TestProfilePageWishApproveUndo(t *testing.T) {
 			undo, err := s.UndoProfilePage(ctx, caller)
 			if err != nil || undo.Reference == nil || *undo.Reference != ref {
 				t.Fatalf("undo predecessor: %+v %v", undo, err)
+			}
+			// After the first undo the template is no longer last known good.
+			if _, err := s.UndoProfilePage(ctx, caller); err == nil || !strings.Contains(err.Error(), "checkpoint") {
+				t.Fatalf("undo to unreleased template: %v", err)
+			}
+			if _, err := src.Release(home, s.App.Name, "pristine", s.Owner(), src.ReleaseOptions{}); err != nil {
+				t.Fatal(err)
 			}
 			undo, err = s.UndoProfilePage(ctx, caller)
 			if err != nil || undo.Status != "published" || undo.Reference != nil {

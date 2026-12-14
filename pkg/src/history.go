@@ -73,17 +73,18 @@ type ReviewVersion struct {
 // revision was released, else a Go-style pseudo-version. Releases lists
 // shared releases plus this principal's private releases, newest first.
 type VersionHistory struct {
-	App       string          `json:"app"`
-	Principal string          `json:"principal"`
-	Line      string          `json:"line"`
-	Tip       string          `json:"tip,omitempty"`
-	Active    string          `json:"active,omitempty"`
-	Base      string          `json:"base,omitempty"`
-	Entries   []VersionEntry  `json:"entries,omitempty"`
-	Versions  []VersionEntry  `json:"versions,omitempty"`
-	Named     []NamedVersion  `json:"named,omitempty"`
-	Reviews   []ReviewVersion `json:"reviews,omitempty"`
-	Releases  []ReleaseTag    `json:"releases,omitempty"`
+	App         string          `json:"app"`
+	Principal   string          `json:"principal"`
+	Line        string          `json:"line"`
+	Tip         string          `json:"tip,omitempty"`
+	Active      string          `json:"active,omitempty"`
+	Base        string          `json:"base,omitempty"`
+	Entries     []VersionEntry  `json:"entries,omitempty"`
+	Versions    []VersionEntry  `json:"versions,omitempty"`
+	Named       []NamedVersion  `json:"named,omitempty"`
+	Reviews     []ReviewVersion `json:"reviews,omitempty"`
+	Releases    []ReleaseTag    `json:"releases,omitempty"`
+	Checkpoints []ReleaseTag    `json:"checkpoints,omitempty"`
 }
 
 // History reads one principal's version line: who recorded each version,
@@ -122,6 +123,7 @@ func historyAt(home, app, dir, principal string) (VersionHistory, error) {
 	if err != nil {
 		return out, err
 	}
+	out.Checkpoints = checkpoints(out.Releases)
 	tip, ok, err := refTarget(dir, out.Line)
 	if err != nil {
 		return out, err
@@ -524,6 +526,8 @@ func itoaSmall(n int) string {
 // the rev argument. The undo verbs pass "undo". When overrides the commit
 // time; zero means the server clock now (UTC).
 type RestoreOptions struct {
+	retire   bool
+	started  time.Time
 	Actor    string // Caller who made the decision.
 	Undo     bool
 	System   bool
@@ -622,6 +626,9 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	if err := checkReadable(dir, targetSHA, st.DataSchema); err != nil {
 		return out, err
 	}
+	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
+		return out, err
+	}
 	verdict, err := opts.Gate.Check(targetSHA, base, principal)
 	if err != nil {
 		return out, fmt.Errorf("src: restore refused: %w", err)
@@ -658,6 +665,14 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 	if st.ActiveRevision != "" && st.ActiveRevision != targetSHA {
 		st.LastKnownGood = st.ActiveRevision
 	}
+	lesson := ""
+	if g := st.Genie; g != nil && st.ActiveRevision == g.Revision && targetSHA != g.Revision {
+		lesson = "reverted"
+		if opts.retire {
+			lesson = "retired"
+		}
+		st.FinishGenie(lesson)
+	}
 	st.ActiveRevision = targetSHA
 	if err := store.Write(st); err != nil {
 		return out, err
@@ -672,10 +687,17 @@ func restoreUnlocked(home, app, rev, principal string, opts RestoreOptions) (Act
 		by, source = "system", "incident"
 		problem = "incident:" + opts.Incident
 	}
-	decision := state.AutoDecision{
+	if !opts.started.IsZero() {
+		out.RevertNS = time.Since(opts.started).Nanoseconds()
+	}
+	decision := state.AutoDecision{RevertNS: out.RevertNS,
 		App: app, Source: source, Event: event, Result: "activated",
 		Principal: principal, Actor: opts.Actor, Line: principal, By: by, Rev: revision, Base: out.Previous,
 		Ref: opts.Incident, Problem: problem, Detail: opts.Reason, Spec: verdict.Spec,
+	}
+	if lesson != "" {
+		decision.Source = "genie"
+		decision.Result = lesson
 	}
 	if err := state.LogAuto(home, decision); err != nil {
 		slog.Warn("src: decision log write failed", "app", app, "err", err)

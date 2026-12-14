@@ -47,10 +47,11 @@ const FirstRelease = "v1.0.0"
 // ReleaseTag is one published release: its semver tag, the commit it
 // names, the kind it was released as, and when.
 type ReleaseTag struct {
-	Version  string    `json:"version"`
-	Revision string    `json:"revision"`
-	Kind     string    `json:"kind,omitempty"`
-	When     time.Time `json:"when,omitempty"`
+	checkpoint bool      // annotated by shape release, unlike an arbitrary Git tag
+	Version    string    `json:"version"`
+	Revision   string    `json:"revision"`
+	Kind       string    `json:"kind,omitempty"`
+	When       time.Time `json:"when,omitempty"`
 }
 
 // ReleaseOptions tunes Release. Repair declares the candidate a repair:
@@ -142,6 +143,10 @@ func visibleRelease(name, principal string) bool {
 // first. Annotated tags are peeled to the commit they name; a tag that
 // does not name a commit is not a release.
 func releaseTags(r *gogit.Repository, principal string) ([]ReleaseTag, error) {
+	return collectReleases(r, func(name string) bool { return visibleRelease(name, principal) })
+}
+
+func collectReleases(r *gogit.Repository, visible func(string) bool) ([]ReleaseTag, error) {
 	iter, err := r.Tags()
 	if err != nil {
 		return nil, fmt.Errorf("src: list tags: %w", err)
@@ -150,7 +155,7 @@ func releaseTags(r *gogit.Repository, principal string) ([]ReleaseTag, error) {
 	var out []ReleaseTag
 	err = iter.ForEach(func(ref *plumbing.Reference) error {
 		name := ref.Name().Short()
-		if !isReleaseTag(name) || !visibleRelease(name, principal) {
+		if !isReleaseTag(name) || !visible(name) {
 			return nil
 		}
 		rt := ReleaseTag{Version: name}
@@ -160,7 +165,11 @@ func releaseTags(r *gogit.Repository, principal string) ([]ReleaseTag, error) {
 				return nil
 			}
 			rt.Revision = c.Hash.String()
-			rt.Kind = commitTrailer(tag.Message, "Kind")
+			msg := strings.TrimSpace(tag.Message)
+			rt.Kind = commitTrailer(msg, "Kind")
+			rt.checkpoint = strings.HasPrefix(msg, "Release ") &&
+				commitTrailer(msg, "Revision") == rt.Revision &&
+				commitTrailer(msg, "Principal") != "" && rt.Kind != ""
 			rt.When = tag.Tagger.When.UTC()
 		} else {
 			c, cerr := r.CommitObject(ref.Hash())
@@ -480,6 +489,9 @@ func Release(home, app, rev, principal string, opts ReleaseOptions) (ReleaseResu
 	})
 	if err != nil {
 		return out, fmt.Errorf("src: release %s %s: %w", app, out.Version, err)
+	}
+	if err := pruneCheckpointBuilds(home, app, r); err != nil {
+		return out, fmt.Errorf("src: released %s but could not prune builds: %w", out.Version, err)
 	}
 	return out, nil
 }

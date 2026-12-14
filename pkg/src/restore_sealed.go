@@ -12,6 +12,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/qiangli/yoke/pkg/shape/evidence"
 	shapegate "github.com/qiangli/yoke/pkg/shape/gate"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/shape/verify"
@@ -29,14 +30,17 @@ var ErrUnknownVersion = errors.New("unknown version: restore a version from your
 // empty derives "restore to <name or short sha>" from the rev argument.
 // When overrides the commit time; zero means the server clock now (UTC).
 type RestoreSealedOptions struct {
-	Actor    string // Caller who made the decision.
-	System   bool   // An automatic repair rollback.
-	Reason   string
-	Incident string
-	Runner   verify.Runner
-	Request  string
-	Undo     bool
-	When     time.Time
+	GenieRevision string
+	Retire        bool
+	started       time.Time
+	Actor         string // Caller who made the decision.
+	System        bool   // An automatic repair rollback.
+	Reason        string
+	Incident      string
+	Runner        verify.Runner
+	Request       string
+	Undo          bool
+	When          time.Time
 }
 
 // resolveHistoryTarget maps anything the principal may name — a version-line
@@ -47,6 +51,11 @@ func resolveHistoryTarget(h VersionHistory, dir, rev string) (string, error) {
 	rev = strings.TrimSpace(rev)
 	if rev == "" {
 		return "", ErrUnknownVersion
+	}
+	for _, tag := range h.Checkpoints {
+		if rev == tag.Version || rev == strings.TrimPrefix(tag.Version, "v") || rev == tag.Revision {
+			return tag.Revision, nil
+		}
 	}
 	for _, e := range h.Entries {
 		if rev == e.Activation || rev == e.Revision {
@@ -166,13 +175,6 @@ func restoreSealedUnlocked(ctx context.Context, home, app, rev, principal string
 	if err != nil {
 		return out, err
 	}
-	targetSHA, err := resolveHistoryTarget(h, dir, rev)
-	if err != nil {
-		return out, err
-	}
-	if h.Tip == "" {
-		return out, errors.New("src: restore refused: no versions are recorded on your line yet")
-	}
 	store, err := state.OpenAt(home, app, principal)
 	if err != nil {
 		return out, err
@@ -181,8 +183,29 @@ func restoreSealedUnlocked(ctx context.Context, home, app, rev, principal string
 	if err != nil {
 		return out, err
 	}
+	targetSHA, err := resolveHistoryTarget(h, dir, rev)
+	if err != nil {
+		if rev == st.LastKnownGood && rev != "" {
+			targetSHA = rev
+		} else {
+			return out, fmt.Errorf("%w: %w", err, checkpointError(app, h.Checkpoints, st.LastKnownGood))
+		}
+	}
+	if h.Tip == "" {
+		return out, errors.New("src: restore refused: no versions are recorded on your line yet")
+	}
 	if err := checkReadable(dir, targetSHA, st.DataSchema); err != nil {
 		return out, err
+	}
+	if err := requireCheckpoint(home, app, principal, targetSHA, st.LastKnownGood); err != nil {
+		return out, err
+	}
+	// Reuse the original signed verdict only for the previous active tree.
+	// A changed schema, stale verifier or missing seal takes the full path.
+	if opts.Undo && targetSHA == st.LastKnownGood {
+		if g := retainedGate(home, dir, targetSHA, h.Tip, principal, st.DataSchema); g != nil {
+			return restoreUnlocked(home, app, targetSHA, principal, opts.restoreOptions("undo", g))
+		}
 	}
 	work, err := prepareRestoreWorkspace(ctx, dir, targetSHA, h.Tip)
 	if err != nil {
@@ -214,14 +237,37 @@ func restoreSealedUnlocked(ctx context.Context, home, app, rev, principal string
 	if request == "" {
 		request = "restore to " + restoreDisplay(rev, targetSHA)
 	}
-	return restoreUnlocked(home, app, targetSHA, principal, RestoreOptions{
-		Undo: opts.Undo, Actor: opts.Actor, System: opts.System, Reason: opts.Reason, Incident: opts.Incident, Gate: shapegate.New(home, report.Path), Request: request, When: opts.When,
+	return restoreUnlocked(home, app, targetSHA, principal, opts.restoreOptions(request, shapegate.New(home, report.Path)))
+}
+
+func (o RestoreSealedOptions) restoreOptions(request string, g state.ActivationGate) RestoreOptions {
+	return RestoreOptions{retire: o.Retire, started: o.started, Undo: o.Undo, Actor: o.Actor,
+		System: o.System, Reason: o.Reason, Incident: o.Incident, Gate: g, Request: request, When: o.When}
+}
+
+func retainedGate(home, dir, target, tip, principal string, current int) state.ActivationGate {
+	schema, err := dataSchemaOf(dir, target)
+	if err != nil || schema != current {
+		return nil
+	}
+	rec, err := evidence.Read(home, target)
+	if err != nil {
+		return nil
+	}
+	ref, err := shapegate.New(home, "").Check(target, rec.Binding.Base, principal)
+	if err != nil {
+		return nil
+	}
+	return state.GateFunc(func(candidate, base, user string) (state.EvidenceRef, error) {
+		if candidate != target || base != tip || user != principal {
+			return state.EvidenceRef{}, ErrUnknownVersion
+		}
+		return ref, nil
 	})
 }
 
 // UndoSealed returns the principal to the previous active revision through
-// RestoreSealed: the undo of a restore is a restore, verified, sealed and
-// gated like one. With nothing to undo it refuses and the active revision
+// RestoreSealed: the undo of a restore is a restore, reusing sealed evidence when the schema is unchanged. With nothing to undo it refuses and the active revision
 // stays where it is.
 func UndoSealed(ctx context.Context, home, app, principal string, opts RestoreSealedOptions) (ActivateResult, error) {
 	lock, err := lockActivation(home, app, principal)
@@ -249,9 +295,16 @@ func undoSealedUnlocked(ctx context.Context, home, app, principal string, opts R
 	if err != nil {
 		return out, err
 	}
+	if opts.GenieRevision != "" && (st.ActiveRevision != opts.GenieRevision || st.Genie == nil || st.Genie.Revision != opts.GenieRevision || opts.Retire && (!state.AutoEnabled(home) || !st.Genie.Due(time.Now()))) {
+		return out, ErrStaleBase
+	}
+	if st.Genie != nil && st.Genie.NewApp && st.Genie.Revision == st.ActiveRevision && st.LastKnownGood == "" {
+		return undoGenieApp(home, app, principal, store, st, opts.Retire)
+	}
 	if strings.TrimSpace(st.LastKnownGood) == "" {
 		return out, fmt.Errorf("src: nothing to undo: no previous version is recorded")
 	}
+	opts.started = time.Now()
 	opts.Undo = true
 	return restoreSealedUnlocked(ctx, home, app, st.LastKnownGood, principal, opts)
 }

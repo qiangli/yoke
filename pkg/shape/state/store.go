@@ -38,11 +38,13 @@ type Notice struct {
 
 // State is the atomic activation record for one (app, principal) pair.
 type State struct {
-	Schema         string    `json:"schema"`
-	ActiveRevision string    `json:"active_revision,omitempty"`
-	LastKnownGood  string    `json:"last_known_good,omitempty"`
-	Adopted        []Adopted `json:"adopted,omitempty"`
-	Notices        []Notice  `json:"notices,omitempty"`
+	Genie          *GenieChange   `json:"genie,omitempty"`
+	Lessons        map[string]int `json:"genie_lessons,omitempty"`
+	Schema         string         `json:"schema"`
+	ActiveRevision string         `json:"active_revision,omitempty"`
+	LastKnownGood  string         `json:"last_known_good,omitempty"`
+	Adopted        []Adopted      `json:"adopted,omitempty"`
+	Notices        []Notice       `json:"notices,omitempty"`
 	// DataSchema is the version of the app-data format the principal's
 	// private data directory is currently stored in. Zero means unknown
 	// (recorded before any version declared a schema range); no guard

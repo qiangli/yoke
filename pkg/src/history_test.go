@@ -400,6 +400,9 @@ func TestS525A10VersionHistory(t *testing.T) {
 	}
 
 	// A gate refusal also refuses restore and leaves everything unchanged.
+	if _, err := src.Release(home, s525a10App, v1, s525a10Alice, src.ReleaseOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	refuse := state.GateFunc(func(candidate, base, principal string) (state.EvidenceRef, error) {
 		return state.EvidenceRef{}, errS525a10NoEvidence
 	})

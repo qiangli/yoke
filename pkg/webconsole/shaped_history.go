@@ -67,6 +67,7 @@ type historyView struct {
 	Named       []src.NamedVersion  `json:"named,omitempty"`
 	Reviews     []src.ReviewVersion `json:"reviews,omitempty"`
 	Releases    []src.ReleaseTag    `json:"releases,omitempty"`
+	Checkpoints []src.ReleaseTag    `json:"checkpoints,omitempty"`
 }
 
 func toHistoryView(h src.VersionHistory) historyView {
@@ -83,7 +84,7 @@ func toHistoryView(h src.VersionHistory) historyView {
 	v := historyView{
 		App: h.App, Principal: h.Principal, Line: h.Line,
 		Tip: h.Tip, Active: h.Active, Base: h.Base, Named: h.Named, Reviews: h.Reviews,
-		Releases: h.Releases,
+		Releases: h.Releases, Checkpoints: h.Checkpoints,
 	}
 	for _, e := range h.Entries {
 		message := e.Request
@@ -308,14 +309,7 @@ func (s *server) restoreVersion(ctx context.Context, a *shapedApp, principal, ho
 	if err != nil {
 		return src.ActivateResult{}, err
 	}
-	res, err := src.RestoreSealed(ctx, home, a.name, rev, principal, src.RestoreSealedOptions{Runner: runner, Reason: reason})
-	if err != nil {
-		if errors.Is(err, src.ErrUnknownVersion) {
-			return src.ActivateResult{}, errUnknownHistoryVersion
-		}
-		return src.ActivateResult{}, err
-	}
-	return res, nil
+	return src.RestoreSealed(ctx, home, a.name, rev, principal, src.RestoreSealedOptions{Runner: runner, Reason: reason})
 }
 
 // undoVersion returns to the previous active revision through the same
@@ -327,17 +321,8 @@ func (s *server) undoVersion(ctx context.Context, a *shapedApp, caller shapecore
 	}
 	svc := a.candidateService()
 	svc.Options.Home = home
-	res, err := svc.WebUndo(ctx, caller, runner, reason)
-	if err != nil {
-		if errors.Is(err, src.ErrUnknownVersion) {
-			return src.ActivateResult{}, errUnknownHistoryVersion
-		}
-		return src.ActivateResult{}, err
-	}
-	return res, nil
+	return svc.WebUndo(ctx, caller, runner, reason)
 }
-
-var errUnknownHistoryVersion = errors.New("unknown version: restore a version from your own history")
 
 func writeRestore(w http.ResponseWriter, h src.VersionHistory, res src.ActivateResult) {
 	active := res.Revision
@@ -347,7 +332,7 @@ func writeRestore(w http.ResponseWriter, h src.VersionHistory, res src.ActivateR
 	writeJSON(w, http.StatusOK, map[string]any{
 		"app": h.App, "principal": res.Principal,
 		"revision": res.Revision, "activation": res.Activation,
-		"previous": res.Previous, "active": active,
+		"previous": res.Previous, "active": active, "revert_ns": res.RevertNS,
 	})
 }
 
@@ -383,7 +368,7 @@ func (s *server) handleShapeHistoryRestore(w http.ResponseWriter, r *http.Reques
 	res, err := s.restoreVersion(r.Context(), a, h.Principal, home, in.Rev, in.Reason)
 	if err != nil {
 		slog.Warn("shape history restore refused", "app", a.name, "principal", principal, "rev", in.Rev, "err", err)
-		if errors.Is(err, errUnknownHistoryVersion) {
+		if errors.Is(err, src.ErrUnknownVersion) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
@@ -428,7 +413,7 @@ func (s *server) handleShapeHistoryUndo(w http.ResponseWriter, r *http.Request) 
 	res, err := s.undoVersion(r.Context(), a, s.requestShapeCaller(a, r, principal), home, in.Reason)
 	if err != nil {
 		slog.Warn("shape history undo refused", "app", a.name, "principal", principal, "err", err)
-		if errors.Is(err, errUnknownHistoryVersion) {
+		if errors.Is(err, src.ErrUnknownVersion) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}

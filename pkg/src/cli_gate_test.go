@@ -133,6 +133,9 @@ func TestS525A10ProductionGateCLI(t *testing.T) {
 	}
 
 	// Restore succeeds through the CLI gate and moves the active revision.
+	if _, err := src.Release(home, app, v1, principal, src.ReleaseOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	tipBefore := tipOf()
 	if out, err := runCLI("restore", app, activationOfV1, "--user", principal); err != nil ||
 		!strings.Contains(out, "restored") {

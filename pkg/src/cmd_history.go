@@ -101,6 +101,9 @@ $BASHY_PRINCIPAL.`,
 					fmt.Fprintf(out, "  %s -> %s\n", rt.Version, shortSHA(rt.Revision))
 				}
 			}
+			for _, cp := range h.Checkpoints {
+				fmt.Fprintf(out, "checkpoint %s -> %s\n", cp.Version, shortSHA(cp.Revision))
+			}
 			return nil
 		},
 	}
@@ -173,8 +176,9 @@ func newRestoreCmd() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "restore <app> <rev>",
 		Short: "Return to a version through a new forward commit, gated and activated",
-		Long: `restore returns to a version (a version-line activation
-commit, a revision, a named label, or base) by verifying it against the
+		Long: `restore returns to a kept release checkpoint or the last known
+good version. Set BASHY_SHAPE_CHECKPOINTS to keep one to three checkpoints
+(default three). Restore verifies the selected revision against the
 current line tip through the trusted verifier, sealing fresh evidence,
 and recording a NEW forward commit on the principal's version line whose
 tree equals that version's, passing it through the activation gate, and

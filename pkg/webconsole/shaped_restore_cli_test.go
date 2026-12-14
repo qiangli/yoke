@@ -215,6 +215,9 @@ func TestS525A10CLIProductionRestore(t *testing.T) {
 	}
 
 	// The installed CLI restores by activation id and moves active.
+	if _, err := src.Release(home, "notes", oldest.Revision, principal, src.ReleaseOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := runCLI("restore", "notes", oldest.Activation, "--user", principal); err != nil ||
 		!strings.Contains(out, "restored") {
 		t.Fatalf("restore CLI = %q, %v", out, err)
