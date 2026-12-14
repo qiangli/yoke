@@ -149,3 +149,32 @@ func TestToolUpgradeDutySkipsCurrentAndRespectsDeniedNeed(t *testing.T) {
 		t.Fatalf("current duty errors = %v, approvals = %d", errs, approvals)
 	}
 }
+
+func TestToolUpgradeProtectsExistingOverlay(t *testing.T) {
+	approvals := 0
+	opts, root := upgradeFixture(t, true,
+		func(context.Context, binmgr.Tool) (string, error) { return "/managed/fixture", nil },
+		func(context.Context, string, time.Duration) (string, string, bool) { return "broken", "", false },
+		func(context.Context, string, string, string, string, string) error { approvals++; return nil })
+	old := "overlay: true\nname: fixture\ncli:\n  managed:\n    version: 1.1.0\n"
+	dir := filepath.Join(root, "tools")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "fixture.yaml")
+	if err := os.WriteFile(file, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, override := range []string{"/override/fixture", ""} {
+		t.Setenv("BASHY_TOOL_BINARY_FIXTURE", override)
+		if _, err := UpgradeManagedTool(t.Context(), "fixture", "", false, opts...); err == nil {
+			t.Fatal("unexpected upgrade")
+		}
+		if body, err := os.ReadFile(file); err != nil || string(body) != old {
+			t.Fatal("lost existing overlay", err, string(body))
+		}
+	}
+	if approvals != 1 {
+		t.Fatalf("expected only managed binary to reach approval, got %d", approvals)
+	}
+}
