@@ -122,7 +122,8 @@ issue specified with --issue), allocates a workspace, and launches the
 named agent or tool inside it with WEAVE_* env vars set.
 
 The trailing '-- <agent>' form is the human-natural shape; --tool is
-the programmatic alternative.
+the programmatic alternative. For a queued Bashy source repair, omit the
+agent to select a worker from current quota, band and host readings.
 
 Naming an AGENT is the way to select a model. A single token that names
 an agent (a nickname, an alias, or a bare tool:model) expands from the

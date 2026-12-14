@@ -600,6 +600,9 @@ func buildWeaveAutopilotPrompt(repoRoot, queueDir, brief string, reviewAgents ..
 	b.WriteString("Current queue:\n")
 	for _, it := range q.Items {
 		fmt.Fprintf(&b, "- #%d [%s/%s] %s", it.ID, it.Priority, it.State, it.Title)
+		if it.SourceRepair && it.State == "todo" {
+			fmt.Fprintf(&b, " (use bashy weave start --run %d for scored repair assignment)", it.ID)
+		}
 		if it.Tool != "" {
 			fmt.Fprintf(&b, " tool=%s", it.Tool)
 		}

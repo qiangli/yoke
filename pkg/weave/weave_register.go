@@ -6,6 +6,7 @@ package weave
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -73,9 +74,10 @@ func findRegisterItem(root, ref string) (*issue.Store, *issue.Issue, error) {
 // (replace the todo note with nothing) from an absent flag (keep the note);
 // Verify is simply the run's verify command (the todo carries none).
 type todoOverrides struct {
-	Body    string
-	BodySet bool
-	Verify  string
+	SourceRepair bool
+	Body         string
+	BodySet      bool
+	Verify       string
 }
 
 func runWeaveAddFromTodo(cmd *cobra.Command, ref string, points int, ov todoOverrides, flags *weaveOutputFlags) error {
@@ -129,7 +131,7 @@ func QueueFromTodo(root string, store *issue.Store, item *issue.Issue, brief str
 		return 0, err
 	}
 	body := strings.TrimSpace(item.Body) + "\n\n" + brief
-	run, err := addFromTodo(root, store, item, 0, todoOverrides{Body: body, BodySet: true}, true)
+	run, err := addFromTodo(root, store, item, 0, todoOverrides{Body: body, BodySet: true, SourceRepair: slices.Contains(item.Labels, issue.BashySourceLabel)}, true)
 	if err != nil {
 		return 0, err
 	}
@@ -183,6 +185,7 @@ func addFromTodo(root string, st *issue.Store, it *issue.Issue, points int, ov t
 			Points:        points,
 			Stage:         it.Stage,
 			VerifyCommand: ov.Verify,
+			SourceRepair:  ov.SourceRepair,
 			Register:      it.ID,
 			State:         "todo",
 			Created:       timeNowUTC(),

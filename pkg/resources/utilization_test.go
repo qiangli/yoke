@@ -145,3 +145,10 @@ func TestUtilizationCommandPrintsVerdictAndNotifiesOnce(t *testing.T) {
 	}
 	t.Logf("live command output: %s", strings.TrimSpace(out.String()))
 }
+
+func TestUtilizationAssignNotice(t *testing.T) {
+	u := EvaluateUtilization(time.Now(), PendingWork{Todo: 1, Items: []PendingItem{{Kind: "todo", ID: "task", Sprint: 12, Repo: "repo"}}}, fleetWith(1, 0, 1, IdleAgent{Name: "worker", Band: 3}))
+	if !strings.Contains(u.Reason, "bashy sprint assign 12 task") || !strings.Contains(u.Banner(), "--agent worker") {
+		t.Fatalf("notice lacks command: %s", u.Banner())
+	}
+}

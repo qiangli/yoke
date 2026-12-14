@@ -49,7 +49,7 @@ type sprintAssignDeps struct {
 }
 
 func sprintAssignDispatch(cmd *cobra.Command, task ladder.StoryTask, pool []ladder.Entrant, lines ladder.Lines, manual string, dry bool, repo string, deps sprintAssignDeps, idleTimeout ...time.Duration) error {
-	pick := ladder.ScheduleStory(task, pool, lines)
+	var pick, runner ladder.Pick
 	if manual != "" {
 		found := false
 		for _, e := range pool {
@@ -69,19 +69,26 @@ func sprintAssignDispatch(cmd *cobra.Command, task ladder.StoryTask, pool []ladd
 		if !found {
 			return fmt.Errorf("agent %q is not an eligible fleet binding", manual)
 		}
-	}
-	remaining := make([]ladder.Entrant, 0, len(pool))
-	for _, e := range pool {
-		if e.Agent != pick.Agent {
-			remaining = append(remaining, e)
+		remaining := make([]ladder.Entrant, 0, len(pool))
+		for _, e := range pool {
+			if e.Agent != pick.Agent {
+				remaining = append(remaining, e)
+			}
+		}
+		runner = ladder.ScheduleStory(task, remaining, lines)
+	} else {
+		premium, _ := cmd.Flags().GetBool("allow-premium")
+		var err error
+		pick, runner, err = scoredWorkers(cmd.Context(), task, repo, pool, premium)
+		if err != nil {
+			if dry {
+				fmt.Fprintln(cmd.OutOrStdout(), err)
+				return nil
+			}
+			return err
 		}
 	}
-	runner := ladder.ScheduleStory(task, remaining, lines)
 	fmt.Fprintf(cmd.OutOrStdout(), "pick=%s expected=%.3f reason=%s runner-up=%s (%.3f, %s)\n", pick.Agent, pick.Expected, pick.Reason, runner.Agent, runner.Expected, runner.Reason)
-	if pick.Reason == "wait" {
-		fmt.Fprintln(cmd.OutOrStdout(), "capacity wait: no agent available")
-		return nil
-	}
 	if dry {
 		return nil
 	}
@@ -383,6 +390,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		cmd.Flags().StringVar(&scriptRunner, "script-runner", "", "absolute trusted Yoke binary for --script-task")
 		cmd.Flags().IntVar(&points, "points", 3, "story points (1, 2, 3, 5 or 8; defaults to 3)")
 		cmd.Flags().IntVar(&band, "band", 3, "owning band (3, 4 or 5)")
+		cmd.Flags().Bool("allow-premium", false, "allow metered accounts for unnamed assignment")
 		cmd.Flags().StringVar(&manual, "agent", "", "manual assignment override, recorded in the thread")
 		cmd.Flags().DurationVar(&idleTimeout, "idle-timeout", 0, "output-idle watchdog threshold; 0 keeps default (10m)")
 		cmd.Flags().StringVar(&verify, "verify", "", "verify command the run records at terminal time (`bash -c` in the workspace); without one the worker cannot submit its own story")
@@ -428,7 +436,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			effIdleTimeout = idleTimeout
 		}
 		if scriptFile != "" || scriptRunner != "" {
-			if manual != "" || len(excludeTools) > 0 || len(excludeAgents) > 0 || len(requiredCaps) > 0 {
+			if premium, _ := cmd.Flags().GetBool("allow-premium"); premium || manual != "" || len(excludeTools) > 0 || len(excludeAgents) > 0 || len(requiredCaps) > 0 {
 				return fmt.Errorf("script assignment cannot combine fleet selection flags")
 			}
 			return sprintAssignScript(cmd, id, root, story, points, band, scriptFile, scriptRunner, dry, effIdleTimeout)

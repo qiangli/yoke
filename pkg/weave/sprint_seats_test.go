@@ -218,8 +218,8 @@ func TestSeatPanelShrinksToOdd(t *testing.T) {
 	}
 }
 
-func TestSeatAssignL5FallsBackToL1(t *testing.T) {
-	pool := []ladder.Entrant{{Agent: "agent-a", Band: 1, Free: true}, {Agent: "agent-b", Band: 1, Free: false}}
+func TestSeatManualAssignL5FallsBackToL1(t *testing.T) {
+	pool := []ladder.Entrant{{Agent: "agent-a", Band: 1, Free: true, Standings: map[ladder.Duty]ladder.DutyStanding{ladder.DutyCode: {R: 1500}}}, {Agent: "agent-b", Band: 1, Free: false}}
 	cmd := &cobra.Command{}
 	var out bytes.Buffer
 	cmd.SetOut(&out)
@@ -235,7 +235,7 @@ func TestSeatAssignL5FallsBackToL1(t *testing.T) {
 			return nil
 		},
 	}
-	if err := sprintAssignDispatch(cmd, ladder.StoryTask{ID: "story-a", Duty: ladder.DutyCode, Band: 5}, pool, ladder.Lines{}, "", false, "repo", deps); err != nil {
+	if err := sprintAssignDispatch(cmd, ladder.StoryTask{ID: "story-a", Duty: ladder.DutyCode, Band: 5}, pool, ladder.Lines{}, "agent-a", false, "repo", deps); err != nil {
 		t.Fatal(err)
 	}
 	if launches != 1 || fallback.Seat != "worker" || fallback.WantedBand != 5 || fallback.Band != 1 || fallback.ChosenAgent != "agent-a" {

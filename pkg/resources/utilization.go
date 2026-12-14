@@ -139,7 +139,7 @@ func EvaluateUtilization(at time.Time, pending PendingWork, fr *FleetResources) 
 func describeAssignments(as []Assignment) string {
 	parts := make([]string, 0, len(as))
 	for _, a := range as {
-		parts = append(parts, fmt.Sprintf("%s %s -> %s (L%d)", a.Item.Kind, a.Item.ID, a.Agent.Name, a.Agent.Band))
+		parts = append(parts, fmt.Sprintf("%s %s -> %s (L%d) [%s]", a.Item.Kind, a.Item.ID, a.Agent.Name, a.Agent.Band, a.Command))
 	}
 	return strings.Join(parts, ", ")
 }

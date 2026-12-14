@@ -126,6 +126,7 @@ func weaveOtherActiveQueuesHintSuffix(currentDir string) string {
 }
 
 type weaveItem struct {
+	SourceRepair  bool   `json:"source_repair,omitempty"`
 	NeedsTakeover bool   `json:"needs_takeover,omitempty"`
 	ID            int64  `json:"id"`
 	Title         string `json:"title"`
@@ -3566,10 +3567,6 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	if len(toolArgs) == 0 && toolFlag != "" {
 		toolArgs = []string{toolFlag}
 	}
-	if !opts.noSpawn && len(toolArgs) == 0 {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start",
-			weavecli.ExitInvalidArg, fmt.Errorf("provide trailing '-- <tool> [args...]' or --tool <name> (or pass --no-spawn to allocate only)")))
-	}
 	cwd, _ := os.Getwd()
 	root, err := weaveRepoRoot(cwd)
 	if err != nil {
@@ -3606,6 +3603,21 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	}
 	if it.ResourceReservationID != "" && !it.ResourceTerminated {
 		return fmt.Errorf("run #%d prior child termination is unverified; run `bashy weave kill --issue %d` (stops the verified owned group) or `bashy weave reconcile %d` to settle its retained reservation before restart", it.ID, it.ID, it.ID)
+	}
+	if !opts.noSpawn && len(toolArgs) == 0 && it.SourceRepair && it.State == "todo" && !opts.resume {
+		pick, err := repairPick(cmd.Context(), root, it)
+		if err != nil {
+			return err
+		}
+		if err := cachedBindingReady(dir, pick.Agent, time.Now()); err != nil {
+			return fmt.Errorf("repair assignment refused before launch: %w", err)
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "repair pick=%s reason=%s\n", pick.Agent, pick.Reason)
+		toolArgs = []string{pick.Agent}
+	}
+	if !opts.noSpawn && len(toolArgs) == 0 {
+		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start",
+			weavecli.ExitInvalidArg, fmt.Errorf("provide trailing '-- <tool> [args...]' or --tool <name> (or pass --no-spawn to allocate only)")))
 	}
 	boundedRuntime, budgetErr := weaveBoundRuntime(it.Points, opts.maxRuntime)
 	if budgetErr != nil {

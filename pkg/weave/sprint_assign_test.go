@@ -44,9 +44,9 @@ func TestAssignDispatch(t *testing.T) {
 		launches          int
 	}{
 		{name: "fit", band: 3, want: "match", launches: 1},
-		{name: "busy", busy: true, band: 3, want: "wait"},
-		{name: "cascade", band: 4, want: "cascade:L3", launches: 1},
-		{name: "L5 cascade", band: 5, want: "cascade:L3", launches: 1},
+		{name: "busy", busy: true, dry: true, band: 3, want: "wait"},
+		{name: "cascade", manual: true, band: 4, want: "manual override", launches: 1},
+		{name: "L5 cascade", manual: true, band: 5, want: "manual override", launches: 1},
 		{name: "dry-run", dry: true, band: 3, want: "match"},
 		{name: "manual", manual: true, band: 3, want: "manual override", launches: 1},
 	} {
