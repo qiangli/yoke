@@ -17,6 +17,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
+	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/qiangli/yoke/pkg/role"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
@@ -67,6 +69,9 @@ type listItem struct {
 	Priority   string     `json:"priority,omitempty"`
 	Kind       string     `json:"kind,omitempty"`
 	Labels     []string   `json:"labels,omitempty"`
+	Depends    []string   `json:"depends,omitempty"`
+	Resources  []string   `json:"resources,omitempty"`
+	Points     int        `json:"points,omitempty"`
 	Scope      string     `json:"scope"`
 	Created    time.Time  `json:"created"`
 	Age        string     `json:"age"`
@@ -114,6 +119,9 @@ func toListItems(items []*issue.Issue, scope string) []listItem {
 			Priority:   it.Priority,
 			Kind:       it.Kind,
 			Labels:     it.Labels,
+			Depends:    it.Depends,
+			Resources:  it.Resources,
+			Points:     it.Points,
 			Scope:      scope,
 			Created:    it.Created,
 			Age:        age(it.Created),
@@ -718,6 +726,15 @@ func newShowCmd(sf storeFunc) *cobra.Command {
 				}
 				fmt.Fprintf(w, "  expires   %s\n", expLine)
 			}
+			if len(it.Depends) > 0 {
+				fmt.Fprintf(w, "  depends   %s\n", strings.Join(it.Depends, ", "))
+			}
+			if len(it.Resources) > 0 {
+				fmt.Fprintf(w, "  resources %s\n", strings.Join(it.Resources, ", "))
+			}
+			if it.Points != 0 {
+				fmt.Fprintf(w, "  points    %d\n", it.Points)
+			}
 			if it.Recurring != "" {
 				fmt.Fprintf(w, "  recurring %s\n", it.Recurring)
 			}
@@ -890,7 +907,50 @@ func newStartCmd(sf storeFunc) *cobra.Command {
 	}
 }
 
+// Resolve dependencies to stable IDs. Only a path back to this item can
+// introduce a cycle, so unrelated stories never block an edit.
+func storyDependencies(st *issue.Store, id string, refs []string) ([]string, error) {
+	var deps []string
+	var pending []string
+	for _, ref := range refs {
+		dep, err := ResolveRef(st, strings.TrimPrefix(strings.TrimSpace(ref), "todo:"))
+		if err != nil {
+			return nil, fmt.Errorf("--depends: %w", err)
+		}
+		if !slices.Contains(deps, dep.ID) {
+			deps = append(deps, dep.ID)
+			pending = append(pending, dep.Depends...)
+		}
+	}
+	cycle := fmt.Errorf("dependency cycle at %s: remove the circular reference from --depends", id)
+	if slices.Contains(deps, id) {
+		return nil, cycle
+	}
+	if len(pending) == 0 {
+		return deps, nil
+	}
+	items, err := st.List()
+	if err != nil {
+		return nil, err
+	}
+	edges := map[string][]string{}
+	for _, it := range items {
+		edges[it.ID] = it.Depends
+	}
+	for len(pending) > 0 {
+		next := pending[0]
+		if next == id {
+			return nil, cycle
+		}
+		pending = append(pending[1:], edges[next]...)
+		delete(edges, next)
+	}
+	return deps, nil
+}
+
 func newEditCmd(sf storeFunc) *cobra.Command {
+	var depends, resources []string
+	var points int
 	var title, priority, note, kind string
 	var workaround, expiresStr string
 	var labels, unlabels []string
@@ -898,7 +958,7 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 	var sprintSelector string
 	cmd := &cobra.Command{
 		Use:   "edit <id|prefix>",
-		Short: "modify a task's title/priority/kind/labels/note/workaround/expires",
+		Short: "modify a task or its scheduling constraints",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, _, err := sf()
@@ -910,6 +970,32 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 				return err
 			}
 			previous := *it
+			if cmd.Flags().Changed("depends") {
+				if it.Depends, err = storyDependencies(st, it.ID, depends); err != nil {
+					return err
+				}
+			}
+			if cmd.Flags().Changed("resources") {
+				it.Resources = nil
+				for _, raw := range resources {
+					name := strings.TrimSpace(raw)
+					if corefleet.ValidName(name) != nil || strings.ContainsAny(name, " \t\r\n") {
+						return fmt.Errorf("--resources: invalid resource name %q", name)
+					}
+					if !slices.Contains(it.Resources, name) {
+						it.Resources = append(it.Resources, name)
+					}
+				}
+			}
+			if cmd.Flags().Changed("points") {
+				if IsClosed(it.Status) || it.Closed != nil {
+					return fmt.Errorf("--points: cannot resize a closed story")
+				}
+				if points != 0 && !ladder.ValidPoints(ladder.Points(points)) {
+					return fmt.Errorf("--points: want 1,2,3,5,8 or 0 to clear")
+				}
+				it.Points = points
+			}
 			if title != "" {
 				it.Title = title
 			}
@@ -1041,6 +1127,9 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "new title")
+	cmd.Flags().StringSliceVar(&depends, "depends", nil, "replace prerequisite stories (comma-separated IDs in this store, empty clears)")
+	cmd.Flags().StringSliceVar(&resources, "resources", nil, "replace resources held for the whole story (comma-separated names, one unit each, empty clears)")
+	cmd.Flags().IntVar(&points, "points", 0, "story size for planning (1,2,3,5,8 or 0 to clear)")
 	cmd.Flags().StringVar(&priority, "priority", "", "new priority (p0|p1|p2|p3)")
 	cmd.Flags().StringVar(&kind, "kind", "", issue.KindHelp)
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "add a label: "+issue.LabelHelp)

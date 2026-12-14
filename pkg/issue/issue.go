@@ -341,6 +341,12 @@ type Issue struct {
 	SprintID    string `yaml:"sprint_id,omitempty" json:"sprint_id,omitempty"`
 	SprintTitle string `yaml:"sprint_title,omitempty" json:"sprint_title,omitempty"`
 
+	// Optional inputs for sprint planning. Each story needs one unit of
+	// each named resource for its duration. Depends holds full story IDs.
+	Depends   []string `yaml:"depends,omitempty" json:"depends,omitempty"`
+	Resources []string `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Points    int      `yaml:"points,omitempty" json:"points,omitempty"`
+
 	Closed     *time.Time `yaml:"closed,omitempty" json:"closed,omitempty"`
 	Resolution string     `yaml:"resolution,omitempty" json:"resolution,omitempty"` // fixed | declined | duplicate | obsolete
 	ClosedBy   string     `yaml:"closed_by,omitempty" json:"closed_by,omitempty"`
