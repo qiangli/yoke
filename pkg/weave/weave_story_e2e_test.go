@@ -653,3 +653,44 @@ func TestSprintTrackRefusesAMissingRootAndUntrackRemovesOne(t *testing.T) {
 		t.Fatalf("untrack removed the same root twice: %s", out)
 	}
 }
+
+// todo fccb97c7: a checkout reached through a symlink and by its real path is
+// one store. Track through either spelling records it once, a card that
+// recorded both (before roots were resolved) resolves to one store, and
+// untrack through either spelling removes it.
+func TestSprintStoryRootThroughSymlinkIsOneStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("WEAVE_CONDUCTOR", "boss")
+	seedLiveAgent(t, "boss")
+
+	root := mustStoryRoot(t)
+	link := filepath.Join(t.TempDir(), "checkout-link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("symlinks unavailable here: %v", err)
+	}
+	legacy := &weaveStory{StoryRoots: []string{link, root}}
+	if got := sprintDeclaredStoryRoots(legacy); len(got) != 1 {
+		t.Fatalf("declared roots = %v; want one store", got)
+	}
+	if !sameStoryRoot(link, root) || sameStoryRoot(t.TempDir(), root) {
+		t.Fatal("sameStoryRoot does not match by store identity")
+	}
+
+	if out, code := runSprint(t, "add", "symlinked store"); code != 0 {
+		t.Fatalf("add exit=%d: %s", code, out)
+	}
+	if out, code := runSprint(t, "track", "1", "--repo", root); code != 0 {
+		t.Fatalf("track exit=%d: %s", code, out)
+	}
+	if out, code := runSprint(t, "track", "1", "--repo", link); code != 0 || !strings.Contains(out, "already tracks") {
+		t.Fatalf("track through the symlink added a second store: exit=%d: %s", code, out)
+	}
+	if out, code := runSprint(t, "untrack", "1", "--repo", link); code != 0 {
+		t.Fatalf("untrack through the symlink exit=%d: %s", code, out)
+	}
+	if out, code := runSprint(t, "untrack", "1", "--repo", root); code == 0 {
+		t.Fatalf("the store was still tracked after untrack through the symlink: %s", out)
+	}
+}

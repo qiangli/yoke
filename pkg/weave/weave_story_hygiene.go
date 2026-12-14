@@ -453,8 +453,8 @@ func sprintDeclaredStoryRoots(s *weaveStory) []string {
 	seen := map[string]bool{}
 	var roots []string
 	for _, root := range s.StoryRoots {
-		if r, err := normalizeStoryRoot(root); err == nil && !seen[r] {
-			seen[r] = true
+		if r, err := normalizeStoryRoot(root); err == nil && !seen[storyRootIdentity(r)] {
+			seen[storyRootIdentity(r)] = true
 			roots = append(roots, r)
 		}
 	}

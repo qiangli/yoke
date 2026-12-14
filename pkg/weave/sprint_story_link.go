@@ -177,7 +177,7 @@ func prepareTodoSprint(st *issue.Store, seq int64) error {
 		return nil
 	}
 	for _, have := range s.StoryRoots {
-		if have == root {
+		if sameStoryRoot(have, root) {
 			return nil
 		}
 	}
@@ -187,7 +187,7 @@ func prepareTodoSprint(st *issue.Store, seq int64) error {
 			return fmt.Errorf("selected sprint #%d no longer exists; story left unchanged", seq)
 		}
 		for _, have := range s.StoryRoots {
-			if have == root {
+			if sameStoryRoot(have, root) {
 				return nil
 			}
 		}

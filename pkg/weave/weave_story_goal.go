@@ -197,18 +197,37 @@ func normalizeStoryRoot(root string) (string, error) {
 	return abs, nil
 }
 
+// storyRootIdentity is a normalized root with symlinks resolved: a checkout
+// reached through a symlink and by its real path is one store (todo
+// fccb97c7). Roots keep their recorded spelling; only comparisons use this.
+func storyRootIdentity(root string) string {
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		return real
+	}
+	return root
+}
+
+// sameStoryRoot reports whether a recorded root names the same store as root.
+func sameStoryRoot(recorded, root string) bool {
+	if recorded == root {
+		return true
+	}
+	r, err := normalizeStoryRoot(recorded)
+	return err == nil && storyRootIdentity(r) == storyRootIdentity(root)
+}
+
 func sprintStoryRoots(s *weaveStory) []string {
 	seen := map[string]bool{}
 	var roots []string
 	for _, root := range s.StoryRoots {
-		if r, err := normalizeStoryRoot(root); err == nil && !seen[r] {
-			seen[r] = true
+		if r, err := normalizeStoryRoot(root); err == nil && !seen[storyRootIdentity(r)] {
+			seen[storyRootIdentity(r)] = true
 			roots = append(roots, r)
 		}
 	}
 	// The current checkout is a useful zero-configuration source, but is never
 	// persisted by a read. `sprint track` makes it durable for later handoffs.
-	if r, err := normalizeStoryRoot(""); err == nil && !seen[r] {
+	if r, err := normalizeStoryRoot(""); err == nil && !seen[storyRootIdentity(r)] {
 		roots = append(roots, r)
 	}
 	return roots
@@ -443,7 +462,7 @@ func newSprintTrackCmd() *cobra.Command {
 		}
 		return runWeaveStoryMutate(cmd, id, "sprint track", &flags, func(s *weaveStory) (string, error) {
 			for _, old := range s.StoryRoots {
-				if old == root {
+				if sameStoryRoot(old, root) {
 					return fmt.Sprintf("sprint #%d already tracks %s", id, root), nil
 				}
 			}
@@ -477,11 +496,17 @@ func newSprintUntrackCmd() *cobra.Command {
 		} else if abs, err := filepath.Abs(root); err == nil {
 			root = filepath.Clean(abs)
 		}
+		// Match by store identity too, so either spelling (symlink or real path)
+		// removes every entry for that store; a vanished root still matches as recorded.
+		canonical := root
+		if r, err := normalizeStoryRoot(root); err == nil {
+			canonical = r
+		}
 		return runWeaveStoryMutate(cmd, id, "sprint untrack", &flags, func(s *weaveStory) (string, error) {
 			kept := s.StoryRoots[:0]
 			removed := false
 			for _, old := range s.StoryRoots {
-				if old == root {
+				if old == root || sameStoryRoot(old, canonical) {
 					removed = true
 					continue
 				}
@@ -877,7 +902,7 @@ func linkSprintGoalStory(s *weaveStory, goalID, root string, it *issue.Issue) (s
 
 func trackGoalStoryRoot(s *weaveStory, root string) {
 	for _, old := range s.StoryRoots {
-		if old == root {
+		if sameStoryRoot(old, root) {
 			return
 		}
 	}
