@@ -4981,7 +4981,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	span.SetAttributes(
 		attribute.String("nick", telemetry.PlanningLabel(nick)),
 		attribute.Int("band", band),
-		attribute.String("tool:model", it.Tool+":"+canonicalModel),
+		attribute.String("tool:model", telemetry.PlanningLabel(it.Tool)+":"+telemetry.PlanningLabel(canonicalModel)),
 		attribute.Int64("issue", it.ID),
 		attribute.String("outcome", it.State),
 		attribute.Bool("converged", it.State == "submitted" || it.State == "verified" || it.State == "done" || it.State == "merged"),

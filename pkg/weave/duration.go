@@ -39,7 +39,7 @@ func weaveDurationAttributes(root string, it *weaveItem) []attribute.KeyValue {
 	return []attribute.KeyValue{
 		attribute.String("agent", telemetry.PlanningLabel(it.Owner)),
 		attribute.String("kind", telemetry.PlanningLabel(kind)),
-		attribute.String("repo", telemetry.PlanningLabel(filepath.Base(root))),
+		attribute.String("repo", telemetry.PlanningLabel(filepath.Base(storyRootIdentity(root)))),
 		attribute.Int("size", it.Points),
 		attribute.String("venue", venue),
 	}
@@ -76,7 +76,7 @@ func durationStoryKey(s *weaveStory, root string, it *issue.Issue) map[string]st
 	if points > 0 {
 		size = strconv.Itoa(points)
 	}
-	return map[string]string{"source": "story", "outcome": "accepted", "kind": telemetry.PlanningLabel(it.Kind), "repo": telemetry.PlanningLabel(filepath.Base(root)), "size": size}
+	return map[string]string{"source": "story", "outcome": "accepted", "kind": telemetry.PlanningLabel(it.Kind), "repo": telemetry.PlanningLabel(filepath.Base(storyRootIdentity(root))), "size": size}
 }
 
 // A takeover changes attribution, not the start of the work. Submission
@@ -129,7 +129,7 @@ func storyDurations(s *weaveStory, before time.Time) map[string]DurationSample {
 }
 
 // ReadDurations reads completed story history from the latest 128 board
-// cards with observations. A replay excludes the target sprint and any
+// cards with observations. A nonzero ID excludes the target sprint and any
 // results which weren't known when its first time-box opened.
 func ReadDurations(excludeSprint int64) ([]DurationSample, error) {
 	dir, err := sprintStoreDir()
