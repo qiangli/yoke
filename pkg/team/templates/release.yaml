@@ -1,0 +1,7 @@
+# The release seat: one seat in the chain of command for build, release and
+# install decisions. Apply it at host scope so it reports to the steward:
+#   bashy team apply release --scope host
+name: release
+roles:
+  - name: release
+    decides: [upgrade, install, build]

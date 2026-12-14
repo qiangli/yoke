@@ -60,7 +60,7 @@ const (
 )
 
 // NeedKinds is the closed set of kinds.
-var NeedKinds = []string{NeedDecision, NeedApproval, NeedAction, NeedInfo, NeedTriage}
+var NeedKinds = []string{NeedDecision, NeedApproval, NeedAction, NeedInfo, NeedTriage, NeedUpgrade, NeedInstall, NeedBuild}
 
 // Urgency levels.
 var NeedUrgencies = []string{"low", "normal", "urgent"}

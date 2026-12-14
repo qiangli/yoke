@@ -26,6 +26,8 @@ type Template struct {
 type TemplateRole struct {
 	Name   string `yaml:"name" json:"name"`
 	Budget *int32 `yaml:"budget,omitempty" json:"budget,omitempty"`
+	// Decides lists the need kinds the seat answers; empty means info and decision.
+	Decides []string `yaml:"decides,omitempty" json:"decides,omitempty"`
 }
 
 // TemplateInfo lists a template and where it came from.
@@ -226,7 +228,11 @@ func ApplyTemplate(actor caller, tmpl Template, scope string) ([]Role, error) {
 		if _, exists := g[label]; exists {
 			return nil, refuse("bashy team show --scope "+scope, "role %q already exists", label)
 		}
-		role := Role{Label: label, ReportsTo: parent, Scope: scope, Decides: &Decisions{Kinds: []string{"info", "decision"}}}
+		kinds := []string{"info", "decision"}
+		if len(tr.Decides) > 0 {
+			kinds = parseList(strings.Join(tr.Decides, ","))
+		}
+		role := Role{Label: label, ReportsTo: parent, Scope: scope, Decides: &Decisions{Kinds: kinds}}
 		if tr.Budget != nil {
 			b := *tr.Budget
 			role.Budget = &b
@@ -273,6 +279,9 @@ func SaveTemplate(name, scope string) (Template, error) {
 		if entry.Budget != nil {
 			b := *entry.Budget
 			tr.Budget = &b
+		}
+		if entry.Decides != nil && !slices.Equal(entry.Decides.Kinds, []string{"info", "decision"}) {
+			tr.Decides = entry.Decides.Kinds
 		}
 		roles = append(roles, tr)
 	}

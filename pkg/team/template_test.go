@@ -94,3 +94,39 @@ func TestCallerChainInfoAndBlockingLine(t *testing.T) {
 		t.Fatalf("team chain missing blocking line: %s", out)
 	}
 }
+
+// The shipped release template is one host-scope seat that reports to the
+// steward and decides upgrade, install and build (Sprint 865).
+func TestApplyReleaseTemplateAtHostScope(t *testing.T) {
+	fixture(t)
+	out := run(t, "templates")
+	if !strings.Contains(out, "release (shipped)") {
+		t.Fatalf("templates list: %s", out)
+	}
+	run(t, "apply", "release", "--scope", "host")
+	show := run(t, "show", "--scope", "host", "--json")
+	var parsed struct{ Roles []Link }
+	if err := json.Unmarshal([]byte(show), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	var seat *Link
+	for i := range parsed.Roles {
+		if parsed.Roles[i].Label == "release:host" {
+			seat = &parsed.Roles[i]
+		}
+	}
+	if seat == nil {
+		t.Fatalf("no release:host seat: %s", show)
+	}
+	if seat.ReportsTo != "steward" || seat.Scope != "host" || seat.Decides == nil ||
+		strings.Join(seat.Decides.Kinds, ",") != "upgrade,install,build" {
+		t.Fatalf("release seat = %+v decides %+v", seat.Role, seat.Decides)
+	}
+	// The decides kinds survive save and apply.
+	run(t, "save", "myrelease", "--scope", "host")
+	run(t, "rm", "release:host")
+	run(t, "apply", "myrelease", "--scope", "host")
+	if show := run(t, "show", "--scope", "host", "--json"); !strings.Contains(show, `"upgrade"`) {
+		t.Fatalf("round-trip lost the decides kinds: %s", show)
+	}
+}

@@ -1,0 +1,13 @@
+# Owner rules shipped with bashy. They apply only when the host rules file
+# (approve-rules.yaml in the bashy home) has no rule that matches the request.
+# To be asked about every upgrade, add this to the host file:
+#   rules:
+#     - id: ask-me-about-upgrades
+#       match: {kind: upgrade}
+#       allow: owner
+rules:
+  # A checksum read from the vendor's own release proves the download is
+  # intact, not who made it. That is the accepted policy for upgrades.
+  - id: default-upgrade-verified-checksum
+    match: {kind: upgrade, labels: [checksum-verified]}
+    allow: approve
