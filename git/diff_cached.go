@@ -12,6 +12,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/storage/memory"
@@ -28,6 +29,10 @@ func indexTree(repo *gogit.Repository) (*object.Tree, error) {
 	if err != nil {
 		return nil, err
 	}
+	return entriesTree(ov, idx.Entries)
+}
+
+func entriesTree(ov *overlayStorer, entries []*index.Entry) (*object.Tree, error) {
 	type node struct {
 		files map[string]object.TreeEntry
 		dirs  map[string]*node
@@ -36,7 +41,7 @@ func indexTree(repo *gogit.Repository) (*object.Tree, error) {
 		return &node{files: map[string]object.TreeEntry{}, dirs: map[string]*node{}}
 	}
 	root := newNode()
-	for _, e := range idx.Entries {
+	for _, e := range entries {
 		if e.Stage != 0 {
 			return nil, fmt.Errorf("unmerged index entry %s", e.Name)
 		}

@@ -146,3 +146,67 @@ func TestNativeDiffStat(t *testing.T) {
 		}
 	})
 }
+
+// The fixture's worktree, index and two commits all have different contents.
+func TestNativeDiffStatRevisions(t *testing.T) {
+	const between = " a.txt | 1 +\n 1 file changed, 1 insertion(+)\n"
+	const worktree = " a.txt  | 2 +-\n staged | 2 ++\n 2 files changed, 3 insertions(+), 1 deletion(-)\n"
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"flag before revisions", []string{"--stat", "HEAD^", "HEAD"}, between},
+		{"flag after revisions", []string{"HEAD^", "HEAD", "--stat"}, between},
+		{"one revision versus worktree", []string{"HEAD^", "--stat"}, worktree},
+		{"two dot range", []string{"--stat", "HEAD^..HEAD"}, between},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := makeTwoCommitRepo(t)
+			write(t, dir, "staged", "first\n")
+			if _, err := Add(AddOptions{RepoPath: dir, All: true}); err != nil {
+				t.Fatal(err)
+			}
+			write(t, dir, "staged", "first\nsecond\n")
+			write(t, dir, "a.txt", "replacement\n")
+			write(t, dir, "untracked", "omit\n")
+			res, err := ExecOrExternal(context.Background(), dir, append([]string{"diff"}, tc.args...), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.ExitCode != 0 || res.Stderr != "" || res.Stdout != tc.want {
+				t.Fatalf("diff %v = %+v, want stdout %q", tc.args, res, tc.want)
+			}
+		})
+	}
+}
+
+func TestNativeStatusShortBranch(t *testing.T) {
+	dir := makeTwoCommitRepo(t)
+	write(t, dir, "a.txt", "dirty\n")
+	want := "## " + currentBranch(t, dir) + "\n M a.txt\n"
+	res, err := ExecOrExternal(context.Background(), dir, []string{"status", "-sb"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != 0 || res.Stderr != "" || res.Stdout != want {
+		t.Fatalf("status -sb = %+v, want stdout %q", res, want)
+	}
+}
+
+func TestNativeDiffStatScaledGraph(t *testing.T) {
+	dir := makeTwoCommitRepo(t)
+	commitFiles(t, dir, map[string]string{
+		"a.txt": "line1\nreplaced\n",
+		"b.txt": strings.Repeat("new\n", 200),
+	}, "long graph")
+	want := " a.txt |   2 +-\n b.txt | 200 " + strings.Repeat("+", 66) +
+		"\n 2 files changed, 201 insertions(+), 1 deletion(-)\n"
+	res, err := Exec(context.Background(), dir, []string{"diff", "HEAD^..HEAD", "--stat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Stdout != want {
+		t.Fatalf("scaled stat = %q, want %q", res.Stdout, want)
+	}
+}

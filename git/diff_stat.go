@@ -12,6 +12,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/memory"
 )
 
 // diffStatEntry is one rendered `diff --stat` row.
@@ -25,11 +26,7 @@ type diffStatEntry struct {
 	del      int
 }
 
-// renderStat renders entries the way host git does when output is not
-// a terminal (default width 80, no scaling or truncation). It declines
-// (ErrUnsupported) anything that would need scaling or truncation to
-// match, and mixed binary+text output whose count column width git
-// derives in ways this model does not reproduce.
+// renderStat uses Git's default non-terminal width of 80 columns.
 func renderStat(entries []diffStatEntry) (string, error) {
 	if len(entries) == 0 {
 		return "", nil
@@ -70,41 +67,55 @@ func renderStat(entries []diffStatEntry) (string, error) {
 			maxTotal = e.total
 		}
 	}
-	// Width check: any line longer than the default width 80 needs
-	// scaling (graph) or truncation (name) — decline.
-	for _, e := range entries {
-		if e.isBinary {
-			suffix := fmt.Sprintf(" Bin %d -> %d bytes", e.oldSize, e.newSize)
-			if 1+nameWidth+3+len(suffix) > 80 {
-				return "", ErrUnsupported
-			}
-			continue
-		}
-		var lineLen int
-		if e.total == 0 {
-			lineLen = 1 + nameWidth + 3 + countWidth
-		} else {
-			lineLen = 1 + nameWidth + 3 + countWidth + 1 + e.total
-		}
-		if lineLen > 80 {
-			return "", ErrUnsupported
-		}
+	// Leave room for the separators, count and graph. When both name
+	// and graph are long, the name may use five eighths of the width.
+	const width = 80
+	available := width - countWidth - 6
+	if !hasBinary && nameWidth+maxTotal > available {
+		nameWidth = min(nameWidth, max(width*5/8, available-maxTotal))
 	}
-
+	graphWidth := available - nameWidth
+	scale := func(n int) int {
+		if n == 0 || maxTotal <= graphWidth {
+			return n
+		}
+		return 1 + n*(graphWidth-1)/maxTotal
+	}
 	var b strings.Builder
 	totalIns, totalDel := 0, 0
 	for i, e := range entries {
 		display := displays[i]
 		if e.isBinary {
+			if nameWidth+len(fmt.Sprintf(" Bin %d -> %d bytes", e.oldSize, e.newSize))+4 > width {
+				return "", ErrUnsupported
+			}
 			fmt.Fprintf(&b, " %-*s | Bin %d -> %d bytes\n", nameWidth, display, e.oldSize, e.newSize)
 			continue
+		}
+		if len(display) > nameWidth {
+			suffix := display[len(display)-nameWidth+3:]
+			if slash := strings.IndexByte(suffix, '/'); slash >= 0 {
+				suffix = suffix[slash:]
+			}
+			display = "..." + suffix
 		}
 		totalIns += e.ins
 		totalDel += e.del
 		if e.total == 0 {
 			fmt.Fprintf(&b, " %-*s | %*d\n", nameWidth, display, countWidth, e.total)
 		} else {
-			graph := strings.Repeat("+", e.ins) + strings.Repeat("-", e.del)
+			// Round the smaller side first and give the rest of the bar to the larger side.
+			total := scale(e.total)
+			if e.ins > 0 && e.del > 0 {
+				total = max(2, total)
+			}
+			plus, minus := scale(e.ins), scale(e.del)
+			if e.ins < e.del {
+				minus = total - plus
+			} else {
+				plus = total - minus
+			}
+			graph := strings.Repeat("+", plus) + strings.Repeat("-", minus)
 			fmt.Fprintf(&b, " %-*s | %*d %s\n", nameWidth, display, countWidth, e.total, graph)
 		}
 	}
@@ -173,12 +184,108 @@ func diffStatCached(repo *gogit.Repository, rev string, paths []string, noRename
 	if err != nil {
 		return "", ErrUnsupported
 	}
-	changes, err := object.DiffTree(base, idxTree)
+	return diffStatTrees(repo, base, idxTree, paths, noRenames, diffFilter)
+}
+
+func diffStatRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []string, noRenames bool, diffFilter string) (string, error) {
+	trees := make([]*object.Tree, 0, 2)
+	for _, rev := range revs {
+		tree, err := resolveTree(repo, rev)
+		if err != nil {
+			return "", ErrUnsupported
+		}
+		trees = append(trees, tree)
+	}
+	if len(trees) == 1 {
+		tree, err := trackedWorktreeTree(repo)
+		if err != nil {
+			return "", err
+		}
+		trees = append(trees, tree)
+	}
+	return diffStatTrees(repo, trees[0], trees[1], paths, noRenames, diffFilter)
+}
+
+// Start with the index and overlay only tracked worktree changes in memory.
+// Untracked files (including a recreated staged deletion) stay out of the diff.
+func trackedWorktreeTree(repo *gogit.Repository) (*object.Tree, error) {
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	ps, err := loadPorcelainState(repo, wt)
+	if err != nil || (ps.unsupported != "" && ps.unsupported != unsupportedRenames) {
+		return nil, ErrUnsupported
+	}
+	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
+	entries := make([]*index.Entry, 0, len(ps.idx.Entries))
+	autocrlf := coreAutoCRLF(repo)
+	fileMode := coreFileMode(repo)
+	for _, e := range ps.idx.Entries {
+		switch ps.tracked[e.Name][1] {
+		case 'D':
+			continue
+		case 0, ' ':
+			entries = append(entries, e)
+			continue
+		}
+		if e.Mode == filemode.Submodule {
+			return nil, ErrUnsupported
+		}
+		path := filepath.Join(wt.Filesystem.Root(), filepath.FromSlash(e.Name))
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		mode, err := filemode.NewFromOSFileMode(info.Mode())
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		var data []byte
+		switch mode {
+		case filemode.Symlink:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			data = []byte(target)
+		case filemode.Regular, filemode.Executable:
+			data, err = os.ReadFile(path)
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			if autocrlf == "true" || autocrlf == "input" {
+				if clean, ok := toGit(data, blobHasCR(repo, e.Hash)); ok {
+					data = clean
+				}
+			}
+			if !fileMode && entryTypeClass(e.Mode) == 1 {
+				mode = e.Mode
+			}
+		default:
+			return nil, ErrUnsupported
+		}
+		blob := &plumbing.MemoryObject{}
+		blob.SetType(plumbing.BlobObject)
+		if _, err := blob.Write(data); err != nil {
+			return nil, err
+		}
+		hash, err := ov.SetEncodedObject(blob)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, &index.Entry{Name: e.Name, Mode: mode, Hash: hash})
+	}
+	return entriesTree(ov, entries)
+}
+
+func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool, diffFilter string) (string, error) {
+	changes, err := object.DiffTree(base, target)
 	if err != nil {
 		return "", ErrUnsupported
 	}
 	if !noRenames {
-		if renamed, err := treeRenames(base, idxTree); err != nil || renamed {
+		if renamed, err := treeRenames(base, target); err != nil || renamed {
 			return "", ErrUnsupported
 		}
 	}
