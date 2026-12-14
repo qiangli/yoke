@@ -29,9 +29,17 @@ func (s *drainFetchStub) fetch(_ context.Context, _ int) ([]outpostGatewayReques
 	return b, nil
 }
 
+// drainReq is a queued request as the hub's fetch returns it: the original
+// directive event for this host, authored by the owner.
 func drainReq(task, key string, argv ...string) outpostGatewayRequest {
-	args, _ := json.Marshal(map[string]any{"argv": argv})
-	return outpostGatewayRequest{TaskID: task, Verb: "run", Args: args, IdempotencyKey: key, Created: "2026-01-01T00:00:00Z"}
+	return drainReqFor(sessionHostName(), task, key, argv...)
+}
+
+func drainReqFor(host, task, key string, argv ...string) outpostGatewayRequest {
+	d := gatewayDirective{Verb: "run", TaskID: task, IdempotencyKey: key, Host: host}
+	d.Args.Argv = argv
+	b, _ := json.Marshal(d)
+	return outpostGatewayRequest{TaskID: task, Event: Event{ID: "ev-" + key, Kind: "directive", Author: "owner@example.test", Detail: b}}
 }
 
 func newDrainTestConductor(c *gatewayTestClient, dir string) (*gatewayConductor, *int, *sync.Mutex) {
@@ -233,6 +241,43 @@ func TestDrainGatewayRequestsCtxCancelLeavesOutboxConsistent(t *testing.T) {
 	r, err = readGatewayRecord(gatewayRecordPath(g.dir, "key-1"))
 	if err != nil || !r.ResultSent || !r.TerminalStateSent {
 		t.Fatalf("record=%+v err=%v", r, err)
+	}
+}
+
+// The hub is an untrusted relay: a fetched request goes through the same
+// admission check as weave conduct, so a caller without bashy-mcp access is
+// refused and nothing runs.
+func TestDrainGatewayRequestsRefusesWithoutAdmission(t *testing.T) {
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g, count, _ := newDrainTestConductor(c, t.TempDir())
+	g.admission = func(context.Context, string, string) (bool, bool) { return false, false }
+	stub := &drainFetchStub{batches: [][]outpostGatewayRequest{{drainReq("task-1", "key-1", "ls")}}}
+	if _, err := drainGatewayRequests(context.Background(), DrainOptions{}, g, stub.fetch); err != nil {
+		t.Fatal(err)
+	}
+	if *count != 0 {
+		t.Fatalf("refused request ran %d time(s)", *count)
+	}
+	r, err := readGatewayRecord(gatewayRecordPath(g.dir, "key-1"))
+	if err != nil || r.State != "failed" || r.Reason != "access-denied" {
+		t.Fatalf("record=%+v err=%v; want failed access-denied", r, err)
+	}
+}
+
+// A directive addressed to another host is ignored, as in weave conduct.
+func TestDrainGatewayRequestsIgnoresOtherHost(t *testing.T) {
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g, count, _ := newDrainTestConductor(c, t.TempDir())
+	stub := &drainFetchStub{batches: [][]outpostGatewayRequest{{drainReqFor("some-other-host", "task-1", "key-1", "ls")}}}
+	rep, err := drainGatewayRequests(context.Background(), DrainOptions{}, g, stub.fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *count != 0 || rep.Started != 0 {
+		t.Fatalf("other host's request ran: report=%+v count=%d", rep, *count)
+	}
+	if _, err := readGatewayRecord(gatewayRecordPath(g.dir, "key-1")); err == nil {
+		t.Fatal("a record was created for another host's request")
 	}
 }
 

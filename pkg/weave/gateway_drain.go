@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangli/yoke/pkg/atlas"
 )
 
 // ErrHubLacksRequestWait reports that the hub does not implement the
@@ -39,37 +38,14 @@ type DrainReport struct {
 	Skipped       int `json:"skipped"`
 }
 
+// outpostGatewayRequest is one queued request as the hub's host-scoped fetch
+// returns it: the original directive task event, unchanged. The drain hands
+// that event to the same apply path weave conduct uses, so host, authenticity,
+// admission (owner vs member) and approval checks all still run here; the hub
+// is an untrusted relay for anything that executes on this machine.
 type outpostGatewayRequest struct {
-	TaskID         string          `json:"task_id"`
-	Verb           string          `json:"verb"`
-	Args           json.RawMessage `json:"args"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	Created        string          `json:"created"`
-	Caller         string          `json:"caller,omitempty"`
-	Host           string          `json:"host,omitempty"`
-}
-
-func (r outpostGatewayRequest) directive() (gatewayDirective, error) {
-	d := gatewayDirective{Verb: r.Verb, TaskID: r.TaskID, IdempotencyKey: r.IdempotencyKey, Caller: r.Caller, Host: r.Host}
-	if d.Host == "" {
-		d.Host = sessionHostName()
-	}
-	if len(r.Args) > 0 && string(r.Args) != "null" {
-		if err := json.Unmarshal(r.Args, &d.Args); err != nil {
-			// Tolerate args that carry the full directive argument object
-			// under an extra layer by trying the directive itself.
-			var alt gatewayDirective
-			if err2 := json.Unmarshal(r.Args, &alt); err2 != nil {
-				return d, err
-			}
-			d.Args = alt.Args
-			if d.Caller == "" {
-				d.Caller = alt.Caller
-			}
-		}
-	}
-	d.member = d.Caller
-	return d, nil
+	TaskID string `json:"task_id"`
+	Event  Event  `json:"event"`
 }
 
 type gatewayRequestFetcher func(context.Context, int) ([]outpostGatewayRequest, error)
@@ -188,31 +164,35 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 			if ctx.Err() != nil {
 				return report, ctx.Err()
 			}
-			key := req.IdempotencyKey
-			if key != "" && seen[key] {
+			var d gatewayDirective
+			if err := json.Unmarshal(req.Event.Detail, &d); err != nil || d.IdempotencyKey == "" || req.TaskID == "" {
 				report.Skipped++
 				continue
 			}
-			if key != "" {
-				seen[key] = true
-			}
-			d, err := req.directive()
-			if err != nil {
-				return report, err
-			}
-			if d.TaskID == "" || d.IdempotencyKey == "" {
+			key := d.IdempotencyKey
+			if seen[key] {
 				report.Skipped++
 				continue
 			}
-			started, err := g.applyOutpost(ctx, d)
-			if err != nil {
+			seen[key] = true
+			path := gatewayRecordPath(g.dir, key)
+			_, statErr := os.Stat(path)
+			existed := statErr == nil
+			if err := g.apply(ctx, req.TaskID, req.Event); err != nil {
 				if ctx.Err() != nil {
 					return report, ctx.Err()
 				}
 				return report, err
 			}
-			batchKeys = append(batchKeys, d.IdempotencyKey)
-			if started {
+			r, rerr := readGatewayRecord(path)
+			if rerr != nil {
+				// apply ignored it: another host, or a directive that fails
+				// the authenticity checks. Nothing runs.
+				report.Skipped++
+				continue
+			}
+			batchKeys = append(batchKeys, key)
+			if !existed && r.Result == nil {
 				startedThisBatch++
 				report.Started++
 				report.Ran++
@@ -292,63 +272,4 @@ func waitGatewayBatch(ctx context.Context, g *gatewayConductor, keys []string, r
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
-}
-
-// applyOutpost runs one hub-fetched request through the conductor path. The
-// hub pairing token already scopes the queue to this host, so admission and
-// event-authenticity checks from the task feed do not apply; approval gating,
-// atlas effects, outbox records and result events are the conductor's own.
-func (g *gatewayConductor) applyOutpost(ctx context.Context, d gatewayDirective) (bool, error) {
-	// Silence unused-import risk if atlas vocabulary changes.
-	_ = atlas.EffWrite
-	if d.Verb == "cancel" {
-		return false, g.cancel(ctx, d)
-	}
-	if d.Verb == "say" {
-		return false, g.emit(ctx, d.TaskID, "ack", map[string]any{"task_id": d.TaskID})
-	}
-	record := gatewayTaskRecord{TaskID: d.TaskID, State: "queued"}
-	var unsupported string
-	switch {
-	case gatewayRoomVerb(d.Verb):
-	case d.Verb == "run":
-		if _, ok := atlas.LookupTypedTool(d.Args.Tool); d.Args.Tool != "" && !ok {
-			unsupported = d.Args.Tool
-		}
-	case d.Verb == "delegate":
-	default:
-		if d.Verb == "" {
-			return false, errors.New("verb is required")
-		}
-		unsupported = d.Verb
-	}
-	if unsupported != "" {
-		record.State = "failed"
-		record.Reason = "unsupported-tool"
-		record.Result = &gatewayResult{Text: gatewayToolUpgrade(unsupported), Exit: 126, Verified: true}
-	}
-	r, fresh, err := claimGatewayTaskRoute(g.dir, d.IdempotencyKey, d.TaskID, record)
-	if err != nil {
-		return false, err
-	}
-	_ = r
-	if !fresh {
-		if r.Route == "sync" {
-			return false, g.adoptSync(ctx, d.IdempotencyKey)
-		}
-		// Idempotent repeat: publish any still-pending outcome, never re-run.
-		_ = g.flushRecord(ctx, d.IdempotencyKey)
-		return false, nil
-	}
-	if record.Result != nil {
-		return false, g.flushRecord(ctx, d.IdempotencyKey)
-	}
-	_ = g.emit(ctx, d.TaskID, "state", map[string]any{"state": "queued", "reason": ""})
-	runCtx, cancel := context.WithCancel(ctx)
-	g.mu.Lock()
-	g.active[d.IdempotencyKey] = gatewayRun{cancel: cancel}
-	g.wg.Add(1)
-	g.mu.Unlock()
-	go g.run(runCtx, d)
-	return true, nil
 }
