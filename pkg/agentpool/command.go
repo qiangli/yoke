@@ -1,0 +1,90 @@
+package agentpool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// NewCommand opens a fresh host and quota snapshot on each dispatcher tick.
+func NewCommand(open func(context.Context) (*Pool, error)) *cobra.Command {
+	pool := &cobra.Command{Use: "pool", Short: "Inspect and maintain the local outpost's warm agent sessions", Long: `Configure $BASHY_HOME/fleet/pool/settings.json. Only named bindings
+are enabled. Vendors are keyed by tool. CPU is measured in free cores.
+
+Example settings with default limits
+{"bindings":["worker"],"vendors":{"tool":{"min":1,"max":2}},"total":8,
+ "memory_bytes":536870912,"disk_bytes":268435456,"cpu":0.25}
+
+Use reconcile --watch for periodic idle probes and replenishment.
+Status reads the inventory without launching or probing agents.`}
+	var asJSON, watch bool
+	var interval time.Duration
+	pool.PersistentFlags().BoolVar(&asJSON, "json", false, "emit the inventory as JSON")
+	status := &cobra.Command{Use: "status", Short: "Read the last inventory and current caps", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		p, err := open(cmd.Context())
+		if err != nil {
+			return err
+		}
+		s, err := p.load()
+		if err != nil {
+			return err
+		}
+		return render(cmd.OutOrStdout(), s, asJSON)
+	}}
+	reconcile := &cobra.Command{Use: "reconcile", Short: "Run the dispatcher to probe, resize and replenish the pool", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if interval <= 0 {
+			return errors.New("pool interval must be positive")
+		}
+		ctx := cmd.Context()
+		for {
+			p, err := open(ctx)
+			if err != nil {
+				return err
+			}
+			s, err := p.Reconcile(ctx)
+			if printErr := render(cmd.OutOrStdout(), s, asJSON); printErr != nil {
+				return printErr
+			}
+			if !watch {
+				return err
+			}
+			if err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), err)
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(interval):
+			}
+		}
+	}}
+	reconcile.Flags().BoolVar(&watch, "watch", false, "repeat while the dispatcher is running")
+	reconcile.Flags().DurationVar(&interval, "interval", time.Minute, "delay between dispatcher passes")
+	pool.AddCommand(status, reconcile)
+	return pool
+}
+
+func render(out io.Writer, s Status, asJSON bool) error {
+	if asJSON {
+		return json.NewEncoder(out).Encode(s)
+	}
+	fmt.Fprintf(out, "pool %d/%d %s\n", len(s.Sessions), s.Total, s.Pressure)
+	for _, v := range slices.Sorted(maps.Keys(s.Vendors)) {
+		b := s.Vendors[v]
+		fmt.Fprintf(out, "%s %d instances min=%d max=%d\n", v, s.count(v), b.Min, b.Max)
+	}
+	for _, x := range s.Sessions {
+		fmt.Fprintf(out, "%s %s %s:%s L%d %s lease=%s\n", x.ID, x.Agent.Name, x.Agent.Tool, x.Agent.Model, x.Agent.Band, x.State, x.Lease)
+	}
+	for _, id := range slices.Sorted(maps.Keys(s.Venue)) {
+		fmt.Fprintf(out, "%s venue %s\n", id, s.Venue[id])
+	}
+	return nil
+}

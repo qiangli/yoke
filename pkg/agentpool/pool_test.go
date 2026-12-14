@@ -1,0 +1,191 @@
+package agentpool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/dispatch"
+)
+
+// An isolated test process is the only executable the fixture can start.
+func TestFakePoolAgent(t *testing.T) {
+	if os.Getenv("S870_FAKE_AGENT") != "yes" {
+		return
+	}
+	time.Sleep(time.Minute)
+}
+
+type fakeBackend struct {
+	procs     map[string]*exec.Cmd
+	unhealthy string
+	started   int
+}
+
+func (b *fakeBackend) Start(_ context.Context, a dispatch.Agent) (Session, error) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFakePoolAgent$")
+	cmd.Env = append(os.Environ(), "S870_FAKE_AGENT=yes")
+	if err := cmd.Start(); err != nil {
+		return Session{}, err
+	}
+	b.started++
+	id := fmt.Sprintf("fake-%d", b.started)
+	b.procs[id] = cmd
+	return Session{ID: id, PID: cmd.Process.Pid, Agent: a}, nil
+}
+func (b *fakeBackend) Stop(_ context.Context, x Session) error {
+	c := b.procs[x.ID]
+	if c == nil {
+		return errors.New("unexpected stop")
+	}
+	delete(b.procs, x.ID)
+	_ = c.Process.Kill()
+	_ = c.Wait()
+	return nil
+}
+func (b *fakeBackend) Probe(_ context.Context, x Session) error {
+	if x.ID == b.unhealthy {
+		return errors.New("signed out")
+	}
+	return nil
+}
+func fixture(t *testing.T) (*Pool, *fakeBackend) {
+	t.Helper()
+	b := &fakeBackend{procs: map[string]*exec.Cmd{}}
+	t.Cleanup(func() {
+		for id := range b.procs {
+			_ = b.Stop(context.Background(), Session{ID: id})
+		}
+	})
+	zero := 0.
+	p := &Pool{Dir: t.TempDir(), Backend: b, Host: Host{MemoryBytes: 8 << 30, DiskBytes: 8 << 30, CPU: 4, Measured: true}, Agents: []dispatch.Agent{
+		{Name: "ada", Tool: "alpha", Band: 4}, {Name: "bob", Tool: "beta", Band: 3, Quota: dispatch.Reading{Headroom: &zero}}, {Name: "not-enabled", Tool: "gamma", Band: 5},
+	}}
+	settings(t, p, `{"bindings":["ada","bob"]}`)
+	return p, b
+}
+func settings(t *testing.T, p *Pool, config string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestPoolLifecycle(t *testing.T) {
+	p, b := fixture(t)
+	ctx := t.Context()
+	s, err := p.Reconcile(ctx)
+	if err != nil || len(s.Sessions) != 1 || s.Sessions[0].Agent.Name != "ada" || s.Vendors["alpha"] != (Bounds{Min: 1, Max: 2}) {
+		t.Fatalf("defaults and quota %+v %v", s, err)
+	}
+	first := s.Sessions[0].ID
+	b.unhealthy = first
+	s, err = p.Reconcile(ctx)
+	if err != nil || len(s.Sessions) != 1 || s.Sessions[0].ID == first || b.procs[first] != nil || !strings.Contains(fmt.Sprint(s.Venue), "signed out") {
+		t.Fatalf("replace unhealthy %+v %v", s, err)
+	}
+	second := s.Sessions[0].ID
+	_, err = p.update(ctx, func(s *Status) error { s.Sessions[0].Lease = "run"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Release(ctx, "run"); err != nil {
+		t.Fatal(err)
+	}
+	if b.procs[second] != nil || len(b.procs) != 1 || b.started != 3 {
+		t.Fatalf("recycled %+v", b)
+	}
+}
+func TestPoolCaps(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"],"vendors":{"alpha":{"min":2,"max":2}}}`)
+	ctx := t.Context()
+	s, err := p.Reconcile(ctx)
+	if err != nil || len(b.procs) != 2 || len(p.candidates(&s)) != 0 {
+		t.Fatalf("vendor cap %+v %v", s, err)
+	}
+	settings(t, p, `{"bindings":["ada"],"total":1,"vendors":{"alpha":{"min":2,"max":2}}}`)
+	s, err = p.Reconcile(ctx)
+	if err != nil || len(s.Sessions) != 1 {
+		t.Fatalf("total cap %+v %v", s, err)
+	}
+	for _, host := range []Host{{Measured: true, CPU: 4, DiskBytes: 8 << 30}, {Measured: true, CPU: 4, MemoryBytes: 8 << 30}, {Measured: true, MemoryBytes: 8 << 30, DiskBytes: 8 << 30}} {
+		p.Host = host
+		s, err = p.Reconcile(ctx)
+		if err != nil || len(s.Sessions) != 0 || len(b.procs) != 0 || s.Total != 0 {
+			t.Fatalf("pressure %+v %v", s, err)
+		}
+	}
+}
+func TestPoolStatusReadOnly(t *testing.T) {
+	p, b := fixture(t)
+	run := func(argv ...string) Status {
+		cmd := NewCommand(func(context.Context) (*Pool, error) { return p, nil })
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(argv)
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var s Status
+		if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := run("status", "--json"); len(s.Sessions) != 0 || b.started != 0 {
+		t.Fatal(s)
+	}
+	run("reconcile", "--json")
+	if s := run("status", "--json"); len(s.Sessions) != 1 || s.Sessions[0].State != "idle" || s.Sessions[0].Agent.Band != 4 || b.started != 1 {
+		t.Fatal(s)
+	}
+}
+
+// A shared account's worker allowance cannot be spent once per tool.
+func TestPoolSharedQuotaAndPartialOverrides(t *testing.T) {
+	p, b := fixture(t)
+	workers := 1
+	for i := range p.Agents {
+		p.Agents[i].Quota = dispatch.Reading{Account: "shared", SuggestedWorkers: &workers}
+	}
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"min":2},"beta":{"max":3}}}`)
+	s, err := p.Reconcile(t.Context())
+	if err != nil || len(b.procs) != 1 || s.Vendors["alpha"].Max != 1 || s.Vendors["beta"].Min != 1 {
+		t.Fatalf("shared quota %+v %v", s, err)
+	}
+	workers = 0
+	s, err = p.Reconcile(t.Context())
+	if err != nil || len(b.procs) != 0 || s.Vendors["alpha"].Min != 0 || s.Vendors["beta"].Max != 0 {
+		t.Fatalf("depleted %+v %v", s, err)
+	}
+}
+
+func TestPoolLeaseSurvivesPressure(t *testing.T) {
+	p, b := fixture(t)
+	ctx := t.Context()
+	s, err := p.Reconcile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s.Sessions[0].ID
+	if _, err = p.update(ctx, func(s *Status) error { s.Sessions[0].Lease = "active"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	p.Limits.HostBlocked = "pressure"
+	b.unhealthy = id
+	s, err = p.Reconcile(ctx)
+	if err != nil || s.Total != 0 || len(b.procs) != 1 || s.Sessions[0].State != "leased" || s.Sessions[0].ID != id {
+		t.Fatalf("must not evict leased session %+v %v", s, err)
+	}
+	if err = p.Release(ctx, "active"); err != nil || len(b.procs) != 0 {
+		t.Fatalf("pressure release %+v %v", b, err)
+	}
+}
