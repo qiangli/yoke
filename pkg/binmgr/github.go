@@ -81,8 +81,11 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 	if spec.Name == "" || spec.Repo == "" {
 		return Tool{}, fmt.Errorf("binmgr: github spec needs name and repo")
 	}
-	if cached, ok := cachedGitHubTool(spec); ok {
-		return cached, nil
+	// A local executable cannot establish the newest release or its vendor digest.
+	if spec.ChecksumsURL == "" {
+		if cached, ok := cachedGitHubTool(spec); ok {
+			return cached, nil
+		}
 	}
 	if Offline() {
 		return Tool{}, offlineMissing(spec.Name, spec.Version)
@@ -158,7 +161,9 @@ func ResolveGitHub(ctx context.Context, spec GitHubSpec) (Tool, error) {
 			Platform(): {URL: asset.URL, SHA256: sha, MD5: md5sum, Binary: spec.Member, Tree: spec.Tree, Entrypoint: spec.Entrypoint},
 		},
 	}
-	rememberGitHubTool(spec, tool)
+	if spec.ChecksumsURL == "" {
+		rememberGitHubTool(spec, tool)
+	}
 	return tool, nil
 }
 
