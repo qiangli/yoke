@@ -68,3 +68,12 @@ func looksLikeSecretValue(s string) bool {
 	}
 	return false
 }
+
+// PlanningLabel accepts only bounded identifiers. Unlike safeCommand it
+// rejects an entire path, even if the final component looks harmless.
+func PlanningLabel(value string) string {
+	if value == "" || value != safeCommand(value) {
+		return "unknown"
+	}
+	return value
+}

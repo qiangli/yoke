@@ -1,0 +1,46 @@
+package otelquery
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDurationQueryFixture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixture")
+	t.Setenv("BASHY_OTEL_SPOOL", path)
+	var data strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&data, "{\"_msg\":\"weave.run\",\"kind\":\"feature\",\"agent\":\"worker\",\"duration_ms\":%d,\"repo\":\"/path/private\",\"outcome\":\"done\"}\n", i)
+	}
+	if err := os.WriteFile(path, []byte(data.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		cmd := NewCommand()
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"query", "durations", "--by", "kind,agent", "--json"}, args...))
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	var result struct {
+		Rows []struct {
+			Runs int
+			P50  int `json:"p50_ms"`
+			P90  int `json:"p90_ms"`
+		}
+	}
+	raw := run()
+	if json.Unmarshal([]byte(raw), &result) != nil || len(result.Rows) != 1 || result.Rows[0].Runs != 10 || result.Rows[0].P50 != 5 || result.Rows[0].P90 != 9 {
+		t.Fatal(raw)
+	}
+	if raw := run("--key", "kind=bug,agent=worker"); !strings.Contains(raw, "no history") || !strings.Contains(raw, "closest") || !strings.Contains(raw, "feature") || strings.Contains(raw, "private") {
+		t.Fatal(raw)
+	}
+}

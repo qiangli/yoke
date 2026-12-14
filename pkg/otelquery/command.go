@@ -33,6 +33,7 @@ func AddCommands(root *cobra.Command) {
 		Use:   "query",
 		Short: "Agent-facing OTEL query verbs",
 	}
+	query.AddCommand(durationsCmd(&opts))
 	root.AddCommand(query)
 	query.AddCommand(holdsCmd(&opts))
 	query.AddCommand(&cobra.Command{

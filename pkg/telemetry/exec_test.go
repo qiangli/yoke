@@ -100,6 +100,9 @@ func TestArgvIsRedactedBeforeItLeavesTheProcess(t *testing.T) {
 	argv := a["cmd.argv"]
 
 	for _, leaked := range []string{"sk-live-abcdefghijklmnop", "sk-secret-value-abcdefgh", "ghp_reallylongtokenvalue123"} {
+		if PlanningLabel(leaked) != "unknown" {
+			t.Error("credential accepted as planning dimension")
+		}
 		if strings.Contains(argv, leaked) {
 			t.Errorf("a credential reached the span: %q\nargv: %s", leaked, argv)
 		}

@@ -4977,9 +4977,9 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		gateRes = *it.VerifyExit
 	}
 
+	span.SetAttributes(weaveDurationAttributes(root, it)...)
 	span.SetAttributes(
-		attribute.String("agent", it.Owner),
-		attribute.String("nick", nick),
+		attribute.String("nick", telemetry.PlanningLabel(nick)),
 		attribute.Int("band", band),
 		attribute.String("tool:model", it.Tool+":"+canonicalModel),
 		attribute.Int64("issue", it.ID),
