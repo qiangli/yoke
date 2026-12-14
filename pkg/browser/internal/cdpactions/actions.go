@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/browser/guard"
 	"github.com/qiangli/yoke/pkg/browser/live/extension"
+	"github.com/qiangli/yoke/pkg/browser/visits"
 	"github.com/qiangli/yoke/pkg/browser/wire"
 )
 
@@ -170,6 +172,9 @@ func Navigate(ctx context.Context, url string) (*wire.Result, error) {
 	)
 	if err != nil {
 		return &wire.Result{Error: err.Error()}, nil
+	}
+	if visits.Record("", currentURL, title) != nil {
+		slog.Warn("browser: cannot save a visit; check write access to the private shape directory")
 	}
 	return &wire.Result{Success: true, Title: title, URL: currentURL, Content: Truncate(body, 16000)}, nil
 }

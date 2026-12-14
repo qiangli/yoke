@@ -163,6 +163,23 @@ function loadBackground(opts = {}) {
 const TAB = { id: 4711, url: "https://example.com/orders?id=7", title: "Orders | Example" };
 const answer = (ws, params) => ws.onmessage({ data: JSON.stringify({ id: 0, method: "_shape_result", params }) });
 
+test("a completed visit is local only and never becomes a Shape message", async () => {
+  const bg = loadBackground();
+  const ws = await bg.connect();
+  const visit = (tab) => bg.tabListeners.updated.forEach(fn => fn(tab.id, { status: "complete" }, tab));
+  visit({ ...TAB, incognito: true });
+  visit({ ...TAB, url: "chrome://settings" });
+  visit(TAB);
+  assert.deepEqual(ws.sent, [{
+    id: 0, method: "_visit", result: { address: "https://example.com/orders", title: TAB.title }
+  }]);
+  ws.sent.length = 0;
+  ws.url = "ws://127.0.0.1.example.invalid/mux";
+  visit(TAB);
+  assert.deepEqual(ws.sent, []);
+  assert.equal(bg.sockets.length, 1);
+});
+
 test("a press is one shape frame, and the hub's answer settles it", async () => {
   const bg = loadBackground();
   const ws = await bg.connect();

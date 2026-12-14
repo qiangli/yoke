@@ -1,6 +1,6 @@
 # bashy live — browser extension privacy policy
 
-Effective 2026-11-20. Applies to the **bashy live** extension for Chrome
+Effective 2026-12-14. Applies to the **bashy live** extension for Chrome
 and other Chromium browsers (source: `pkg/browser/live/extension/` in this
 repository, Apache-2.0).
 
@@ -10,14 +10,21 @@ bashy live is bashy's companion for web pages: it lets the bashy program
 on **your own computer** work on pages in the browser you install it in.
 Mostly that means filling in forms; it can also open pages, read a page's
 text, click, take screenshots and read cookies for a site. It connects to
-bashy when you install it and acts only while bashy is running and only on
-what bashy is asked to do. Press **Disconnect** in its popup to stop it; it
+bashy when you install it. Press **Disconnect** in its popup to stop it. It
 stays off until you press **Connect** again.
+
+While connected, the extension sends the address and title of completed
+web page loads to bashy on your computer. It skips private windows and
+omits login information, query strings and fragments from addresses.
+By default, bashy keeps the address, title and time locally so Genie can
+recognize repeated visits and shape your apps. The visit history stays on
+this machine. Run `bashy shape auto off` to stop saving visits and automatic
+shaping. This leaves existing records in your local shaping directory.
 
 The popup also has a **Shape** button. When you press it, the extension
 sends bashy the tab you are looking at (its address, its title and its tab
 number) and the note you typed, so that bashy can pass them to the agent
-you named. It sends this only when you press the button.
+you named. Only pressing the button sends a Shape request.
 
 ## Where data goes
 
@@ -54,8 +61,8 @@ the clipboard are logged by length only, never by content.
 ## Permissions
 
 Each permission serves the single purpose above: `tabs`, `activeTab`,
-`scripting` and host access to read and act on the pages you ask bashy to
-drive; `debugger` for trusted keystrokes, screenshots of a background tab,
+`scripting` and host access to record local visits and to read and act on
+the pages you ask bashy to drive; `debugger` for trusted keystrokes, screenshots of a background tab,
 and reading a page's network, console and performance data when you ask
 bashy to debug it; `cookies` to read a site's cookies when you ask (for example, after a
 login); `clipboardRead`/`clipboardWrite` for copy and paste actions you

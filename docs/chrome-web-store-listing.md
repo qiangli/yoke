@@ -43,8 +43,13 @@ out.
 > It can also read a page's text, click, scroll, take screenshots and,
 > when you ask, read a site's cookies after you sign in.
 >
-> How it works: install it and it connects to bashy on your computer;
-> press Disconnect in the popup to turn it off. Every browser profile
+> While connected, bashy records the address, title and time of web
+> page visits on this computer by default. Genie uses repeated visits
+> to shape your apps. The history stays on your machine. Run
+> `bashy shape auto off` to stop recording.
+>
+> Install it and it connects to bashy on your computer.
+> Press Disconnect in the popup to turn it off. Every browser profile
 > with the extension stays connected at once. The extension
 > talks only to bashy on your machine (127.0.0.1). It contacts no other
 > server, has no analytics and runs no remote code. Typed and clipboard
@@ -72,16 +77,16 @@ defect (todo filed alongside).
 > A companion for bashy: lets the bashy program on the user's own
 > computer work on web pages in the user's browser (fill in forms, read
 > page content, click, take screenshots) over a local 127.0.0.1
-> connection, at the user's request.
+> connection. It also records web visits locally for app shaping.
 
 **Permission justifications:**
 
 | Permission | Justification |
 |---|---|
-| `tabs` | List, open, switch and address the tabs bashy is asked to drive. |
+| `tabs` | Observe completed web page loads for local visit history. List, open, switch and address the tabs bashy is asked to drive. |
 | `activeTab` | Act on the tab the user picks in the popup. |
 | `scripting` | Inject the extension's own bundled page script to read text and fill, click or scroll elements. |
-| host access `<all_urls>` | bashy live lets the bashy program on the user's own computer complete multi-step tasks on websites the user chooses at run time, such as filling a form across several pages. activeTab is insufficient: its grant ends when the tab navigates, and every task navigates (form steps, sign-in redirects, confirmation pages), so access would be lost after the first step. A fixed site list is not possible: the user decides which sites bashy works on, and those are unknown when the extension is published. The extension acts only while bashy runs on the user's own computer, only on the tabs bashy is asked to drive, and the user turns it off with Disconnect in its popup; it talks only to bashy on 127.0.0.1. It sends nothing to any server and runs no remote code. *(submitted 2026-11-16 with "acts only after the user presses Connect"; reworded for 0.15.1, which connects on install)* |
+| host access `<all_urls>` | bashy live lets the bashy program on the user's own computer complete multi-step tasks on websites the user chooses at run time, such as filling a form across several pages. activeTab is insufficient: its grant ends when the tab navigates, and every task navigates (form steps, sign-in redirects, confirmation pages), so access would be lost after the first step. A fixed site list is not possible: the user decides which sites bashy works on, and those are unknown when the extension is published. The extension acts only while bashy runs on the user's own computer, and the user turns it off with Disconnect in its popup. While connected it reports completed web page loads locally, and drives tabs only on request. It talks only to bashy on 127.0.0.1. It sends nothing to any server and runs no remote code. *(submitted 2026-11-16 with "acts only after the user presses Connect"; reworded for 0.15.1, which connects on install)* |
 | `debugger` | Send trusted keystrokes and text input that sites accept only from a real user; capture screenshots of a background tab and full-page screenshots without stealing focus; read the driven tab's network requests, console messages and performance trace when the user asks bashy to debug that page. Attached only to tabs bashy is driving, only while the user has connected the extension. |
 | `cookies` | Read a site's cookies, including HttpOnly ones, when the user asks bashy to complete a login and capture its session. |
 | `clipboardRead`, `clipboardWrite` | Copy and paste actions the user requests through bashy. |
@@ -91,7 +96,7 @@ defect (todo filed alongside).
 **Remote code:** No. All JavaScript ships in the package.
 
 **Data usage** (operator to confirm before submitting): the extension
-handles *website content*, *web history* (the URLs of driven tabs) and
+handles *website content*, *web history* (page addresses and titles) and
 *authentication information* (cookies, when asked), and transmits them
 only to bashy on the same computer. Certify that data is not sold, not
 used for unrelated purposes and not used for credit decisions.

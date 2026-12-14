@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/qiangli/yoke/pkg/browser/visits"
 )
 
 // hub owns the websocket connection to the (one) currently-connected
@@ -352,8 +353,17 @@ func (h *hub) readLoop(conn *websocket.Conn, origin string) {
 			logWarn("live: bad response from extension", "raw", string(raw), "error", err)
 			continue
 		}
-		// Unsolicited frames (id == 0) carry a `method` field: `_hello` for
-		// the version handshake, and `shape` for the popup's Shape button.
+		// Visits terminate here. Never reply, deliver to Shape or include
+		// the address or title in a hub diagnostic or connected status.
+		if resp.ID == 0 && resp.Method == "_visit" {
+			var v struct{ Address, Title string }
+			if extensionOrigin(origin) && json.Unmarshal(resp.Result, &v) == nil {
+				if visits.Record("", v.Address, v.Title) != nil {
+					logWarn("live: cannot save a visit; check write access to the private shape directory")
+				}
+			}
+			continue
+		}
 		if resp.ID == 0 && resp.Method == shapeMethod {
 			go h.handleShape(conn, origin, resp.Result)
 			continue

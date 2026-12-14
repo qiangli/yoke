@@ -6,6 +6,17 @@ logged-in profile — through a local WebSocket to `bashy browser hub`.
 extension loaded from it keeps working; the manifest name is `bashy live`
 since 0.11.0.)
 
+## Local visit history
+
+By default, bashy records the address, title and time of web pages you
+open while the extension is connected or navigate to with bashy's browser
+tools. This history stays on this machine. Genie uses repeated visits to
+shape your apps. Run `bashy shape auto off` to stop recording and automatic
+shaping. Existing history remains on your computer.
+
+The extension skips private windows. Bashy omits login information,
+query strings and fragments from web addresses.
+
 ## License
 
 Apache-2.0. The bytes here are embedded in the bashy binary
@@ -75,7 +86,10 @@ in the Go tree), and accepts the press only from an extension origin.
 Plain JSON over WebSocket; not MCP. See `protocol.go` in the parent Go
 package. The extension talks only to `ws://127.0.0.1:<port>/ws`.
 
-Shape is the one frame the extension originates rather than answers:
+Completed page loads send a local `_visit` frame with the address and
+title. The hub timestamps it locally and sends no reply.
+
+The Shape button sends
 `{"id":0,"method":"shape","result":{nonce,tab_id,url,title,note,to,browser}}`,
 answered by `{"id":0,"method":"_shape_result","params":{nonce,ok,status,error,…}}`
 (`shape.go`). A hub older than 0.12.0 ignores it and the popup reports

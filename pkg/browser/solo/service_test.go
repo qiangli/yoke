@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/browser/visits"
 	"github.com/qiangli/yoke/pkg/browser/wire"
 )
 
@@ -143,6 +144,8 @@ func TestLiveSoloSkippedWhenNoChrome(t *testing.T) {
 // CSS rule `body{...}`; that text node has no box model, so the
 // visibility wait never finished and every real page timed out.
 func TestLiveSoloNavigateBodyTextInCSS(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
 	if os.Getenv("BASHY_BROWSER_LIVE") == "" {
 		t.Skip("live Chrome test disabled; set BASHY_BROWSER_LIVE=1 to run (launches a real Chrome)")
 	}
@@ -165,5 +168,8 @@ func TestLiveSoloNavigateBodyTextInCSS(t *testing.T) {
 	}
 	if !res.Success || !strings.Contains(res.Content, "hello body") {
 		t.Fatalf("navigate result after %s: %#v", time.Since(start), res)
+	}
+	if urls, err := visits.URLs(home); err != nil || !slices.Equal(urls, []string{res.URL}) {
+		t.Fatalf("navigation visits = %v, %v", urls, err)
 	}
 }

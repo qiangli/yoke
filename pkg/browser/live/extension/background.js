@@ -30,7 +30,7 @@ let userPort = 0; // a port the user typed; 0: MAIN_PORT, then DEFAULT_PORT
 // WORKER_VERSION is this file's own version, equal to the manifest's. Chrome
 // can keep running an older cached worker beside newer files; the popup
 // compares the two and reloads the extension when they differ.
-const WORKER_VERSION = "0.15.1";
+const WORKER_VERSION = "0.16.0";
 let tryLegacy = false; // the next dial is /ws: the hub last dialed has no /mux
 let hubProfile = 0; // this profile's number at the hub (bashy browser --profile N)
 let activeTabId = null;
@@ -182,9 +182,23 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (bannerTabs.delete(tabId)) persistBanners();
 });
 // A navigation replaces the document, and the banner with it.
-chrome.tabs.onUpdated.addListener((tabId, info) => {
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   const r = routes.get(tabId);
   if (r && info && info.status === "complete") paintTab(tabId, routeLabel(r), r.color);
+  // One completed navigation, never tab title updates or private windows.
+  // Visits have no remote fallback, offline buffer or Shape recipient.
+  if (!tab || tab.incognito || info?.status !== "complete" ||
+      !wantConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const hub = new URL(ws.url);
+    if (hub.protocol !== "ws:" || hub.hostname !== "127.0.0.1") return;
+    const page = new URL(tab.url);
+    if (!["https:", "http:"].includes(page.protocol)) return;
+    const address = page.origin + page.pathname;
+    if (address.length > 4096) return;
+    const title = (tab.title || "").slice(0, 1024);
+    ws.send(JSON.stringify({ id: 0, method: "_visit", result: { address, title } }));
+  } catch { /* no page or local socket */ }
 });
 
 // --- entry: open/close commands from popup ---
