@@ -332,6 +332,10 @@ func importOwnerSnapshot(ctx context.Context, dir, route string) error {
 	if err != nil {
 		return err
 	}
+	return checkoutSnapshot(dir, snapshot)
+}
+
+func checkoutSnapshot(dir string, snapshot ShapedSnapshot) error {
 	repo, err := gogit.PlainInit(dir, false)
 	if err != nil {
 		return err

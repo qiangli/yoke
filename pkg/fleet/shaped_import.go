@@ -31,7 +31,7 @@ const (
 // managed checkout every shaping path consumes. The registry never points at
 // the supplied path: moving or deleting it after registration cannot strand
 // the app.
-func importShapedApp(a *App) (err error) {
+func importShapedApp(a *App, lookup directoryKeyLookup) (err error) {
 	if !a.IsShaped() {
 		return nil
 	}
@@ -42,6 +42,7 @@ func importShapedApp(a *App) (err error) {
 	if source == "" {
 		return fmt.Errorf("fleet: app %q: a %s app needs --source", a.Name, AppTypeShaped)
 	}
+	_, directory := directoryRoute(source)
 	owner, ownerErr := ParseOwnerAppBase(source)
 	if ownerErr == nil {
 		defer func() {
@@ -52,7 +53,7 @@ func importShapedApp(a *App) (err error) {
 	}
 	dest := shapedManagedDir(a.Name)
 	sourceInfo, sourceErr := os.Stat(source)
-	if ownerErr != nil && os.IsNotExist(sourceErr) && a.Name != "local" {
+	if !directory && ownerErr != nil && os.IsNotExist(sourceErr) && a.Name != "local" {
 		if _, err := os.Lstat(dest); os.IsNotExist(err) {
 			// Leave the clone under its app name until src can read its Git
 			// remote, relocate it and record the app's checkout alias.
@@ -68,6 +69,9 @@ func importShapedApp(a *App) (err error) {
 	// A previous successful import is already the authority. Re-registering is
 	// a no-op apart from revalidating the base/pristine invariants.
 	if st, statErr := os.Stat(dest); statErr == nil && st.IsDir() {
+		if directory {
+			return fmt.Errorf("fleet: %q already has a checkout; use a new name for a signed install", a.Name)
+		}
 		if err := ensureShapedBase(dest); err != nil {
 			return fmt.Errorf("fleet: app %q: managed checkout: %w", a.Name, err)
 		}
@@ -94,7 +98,23 @@ func importShapedApp(a *App) (err error) {
 	defer os.RemoveAll(tmp)
 
 	var starterRoot, starterPath string
-	if ownerErr == nil {
+	if directory {
+		if a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
+			return errors.New("signed releases require a shaped web app without a profile-page binding")
+		}
+		base, _, paired := ResolveSocialAccount("", "")
+		if !paired {
+			return errors.New("pair with the publishing directory before installing")
+		}
+		snapshot, err := fetchDirectorySnapshot(context.Background(), source, base, lookup)
+		if err != nil {
+			return fmt.Errorf("fleet: verify signed app: %w", err)
+		}
+		if err := checkoutSnapshot(tmp, snapshot); err != nil {
+			return err
+		}
+		a.Upstream, a.SignatureVerified, a.VerifiedRevision = source, true, snapshot.Revision
+	} else if ownerErr == nil {
 		if a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
 			return fmt.Errorf("fleet: owner snapshots require a web app without a profile-page binding")
 		}

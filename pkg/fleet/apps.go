@@ -41,7 +41,9 @@ type App struct {
 	Source          string   `yaml:"source,omitempty" json:"source,omitempty" doc:"shaped/site only: absolute source path; a site stays linked to its live directory"`
 	Upstream        string   `yaml:"upstream,omitempty" json:"upstream,omitempty" doc:"owner app route for a shaped copy"`
 
-	ReleaseRevision string `yaml:"release_revision,omitempty" json:"release_revision,omitempty" doc:"installed CLI build source revision, recorded at source registration"`
+	SignatureVerified bool   `yaml:"signature_verified,omitempty" json:"signature_verified,omitempty" doc:"directory release verified at install"`
+	VerifiedRevision  string `yaml:"verified_revision,omitempty" json:"verified_revision,omitempty" doc:"signed source revision at install"`
+	ReleaseRevision   string `yaml:"release_revision,omitempty" json:"release_revision,omitempty" doc:"installed CLI build source revision, recorded at source registration"`
 
 	Shaping *AppShaping `yaml:"shaping,omitempty" json:"shaping,omitempty" doc:"trusted shaping kind, build/test argv and service unit"`
 
@@ -188,7 +190,8 @@ func (a App) Validate() error {
 		if !a.IsShaped() || a.ShapingKind() != "web" || (a.Shaping != nil && a.Shaping.ProfilePage != nil) {
 			return fmt.Errorf("fleet: upstream requires a shaped web copy without a profile-page binding. Fix: %s", fix)
 		}
-		if _, err := ParseOwnerAppBase(a.Upstream); err != nil {
+		_, directory := directoryRoute(a.Upstream)
+		if _, err := ParseOwnerAppBase(a.Upstream); err != nil && !(directory && a.SignatureVerified && a.VerifiedRevision != "") {
 			return fmt.Errorf("fleet: invalid upstream route: %w. Fix: %s", err, fix)
 		}
 	}
@@ -315,10 +318,18 @@ func appSourcePath(goos, source string) string {
 
 // SaveApp validates and writes an app into the local store.
 func (c *Catalog) SaveApp(a App) error {
+	return c.saveApp(a, trustedDirectoryKey)
+}
+
+func (c *Catalog) saveApp(a App, lookup directoryKeyLookup) error {
 	a.Kind = KindApp
 	a.Source = appSourcePath(runtime.GOOS, a.Source)
 	if a.IsShaped() {
 		previous, registered := c.App(a.Name)
+		a.SignatureVerified, a.VerifiedRevision = false, ""
+		if registered && previous.Source == a.Source && previous.SignatureVerified {
+			a.SignatureVerified, a.VerifiedRevision = true, previous.VerifiedRevision
+		}
 		if registered && previous.Upstream != "" {
 			a.Upstream = previous.Upstream
 		}
@@ -332,7 +343,7 @@ func (c *Catalog) SaveApp(a App) error {
 		if err := c.checkApp(prospective); err != nil {
 			return err
 		}
-		if err := importShapedApp(&a); err != nil {
+		if err := importShapedApp(&a, lookup); err != nil {
 			return err
 		}
 		if a.ShapingKind() == "cli" && a.ReleaseRevision == "" {

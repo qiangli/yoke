@@ -266,6 +266,7 @@ type Fake struct {
 	suiteShares      map[string]*SuiteShare
 	groups           map[string]*Group
 	directory        map[string]card.SignedListing
+	appReleases      map[string]json.RawMessage
 	profiles         map[string]*socialProfile
 	profileApps      map[string]profileApp
 	profileHosts     map[string]profileHostState
@@ -705,6 +706,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.searchDirectory(w, r)
 	case p == card.DirectoryPath && m == http.MethodPut:
 		e = f.publishListing(w, r)
+	case strings.HasPrefix(p, card.DirectoryPath+"/") && strings.HasSuffix(p, "/release") && strings.Count(strings.TrimPrefix(p, card.DirectoryPath+"/"), "/") == 3:
+		e = f.directoryRelease(w, r)
 	case strings.HasPrefix(p, card.DirectoryPath+"/") && m == http.MethodGet:
 		if entry, ok := f.directory[f.URL()+p]; ok {
 			writeJSON(w, 200, entry)
