@@ -107,7 +107,7 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 	}
 	defer room.Leave("fixture")
 	p := &agentpool.Pool{Dir: home, Backend: b, Agents: []dispatch.Agent{{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4}}, Host: agentpool.Host{Measured: true, CPU: 4, MemoryBytes: 4 << 30, DiskBytes: 4 << 30}}
-	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"bindings":["fixture"]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"bindings":["fixture"],"vendors":{"poolfake":{"min":1,"max":2}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	first, err := p.Reconcile(t.Context())

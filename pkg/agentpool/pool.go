@@ -54,10 +54,15 @@ type Bounds struct {
 	Max int `json:"max"`
 }
 
+// DefaultBounds keeps no warm instance: used as a command, the pool starts one
+// on demand for a lease and stops it on release. An outpost that runs the pool
+// as a service sets its own bounds per bound vendor, such as min 1 and max 3.
+var DefaultBounds = Bounds{Min: 0, Max: 1}
+
 func (b *Bounds) UnmarshalJSON(data []byte) error {
 	// An owner can override either bound independently.
 	type limits Bounds
-	v := limits{Min: 1, Max: 2}
+	v := limits(DefaultBounds)
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&v); err != nil {
@@ -149,7 +154,7 @@ func (p *Pool) load() (Status, error) {
 		}
 		b, ok := cfg.Vendors[a.Tool]
 		if !ok {
-			b = Bounds{Min: 1, Max: 2}
+			b = DefaultBounds
 		}
 		if cap, ok := p.Limits.VendorMax[a.Tool]; ok {
 			b.Max = min(b.Max, max(0, cap-p.Limits.VendorBusy[a.Tool]))

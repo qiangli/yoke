@@ -69,7 +69,8 @@ func fixture(t *testing.T) (*Pool, *fakeBackend) {
 	p := &Pool{Dir: t.TempDir(), Backend: b, Host: Host{MemoryBytes: 8 << 30, DiskBytes: 8 << 30, CPU: 4, Measured: true}, Agents: []dispatch.Agent{
 		{Name: "ada", Tool: "alpha", Band: 4}, {Name: "bob", Tool: "beta", Band: 3, Quota: dispatch.Reading{Headroom: &zero}}, {Name: "not-enabled", Tool: "gamma", Band: 5},
 	}}
-	settings(t, p, `{"bindings":["ada","bob"]}`)
+	// Service settings: the built-in default keeps no warm instance.
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"min":1,"max":2},"beta":{"min":1,"max":2}}}`)
 	return p, b
 }
 func settings(t *testing.T, p *Pool, config string) {
@@ -83,7 +84,7 @@ func TestPoolLifecycle(t *testing.T) {
 	ctx := t.Context()
 	s, err := p.Reconcile(ctx)
 	if err != nil || len(s.Sessions) != 1 || s.Sessions[0].Agent.Name != "ada" || s.Vendors["alpha"] != (Bounds{Min: 1, Max: 2}) {
-		t.Fatalf("defaults and quota %+v %v", s, err)
+		t.Fatalf("service bounds and quota %+v %v", s, err)
 	}
 	first := s.Sessions[0].ID
 	b.unhealthy = first
@@ -101,6 +102,28 @@ func TestPoolLifecycle(t *testing.T) {
 	}
 	if b.procs[second] != nil || len(b.procs) != 1 || b.started != 3 {
 		t.Fatalf("recycled %+v", b)
+	}
+}
+
+// With no bounds configured nothing is kept warm: a lease starts one instance
+// on demand and release leaves none behind.
+func TestPoolDefaultOnDemand(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"]}`)
+	ctx := t.Context()
+	s, err := p.Reconcile(ctx)
+	if err != nil || len(s.Sessions) != 0 || b.started != 0 || s.Vendors["alpha"] != (Bounds{Min: 0, Max: 1}) {
+		t.Fatalf("default must not prewarm %+v %v", s, err)
+	}
+	x, err := p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "worker"})
+	if err != nil || x.Agent.Name != "ada" || b.started != 1 || len(b.procs) != 1 {
+		t.Fatalf("lease on demand %+v %v", x, err)
+	}
+	if _, err = p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "worker"}); err == nil {
+		t.Fatal("default max of one allowed a second instance")
+	}
+	if err = p.Release(ctx, x.Lease); err != nil || len(b.procs) != 0 || b.started != 1 {
+		t.Fatalf("release must leave no warm instance %+v %v", b, err)
 	}
 }
 func TestPoolCaps(t *testing.T) {
@@ -156,9 +179,9 @@ func TestPoolSharedQuotaAndPartialOverrides(t *testing.T) {
 	for i := range p.Agents {
 		p.Agents[i].Quota = dispatch.Reading{Account: "shared", SuggestedWorkers: &workers}
 	}
-	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"min":2},"beta":{"max":3}}}`)
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"min":1},"beta":{"max":3}}}`)
 	s, err := p.Reconcile(t.Context())
-	if err != nil || len(b.procs) != 1 || s.Vendors["alpha"].Max != 1 || s.Vendors["beta"].Min != 1 {
+	if err != nil || len(b.procs) != 1 || s.Vendors["alpha"].Max != 1 || s.Vendors["beta"].Min != 0 {
 		t.Fatalf("shared quota %+v %v", s, err)
 	}
 	workers = 0

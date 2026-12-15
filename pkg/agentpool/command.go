@@ -19,8 +19,12 @@ func NewCommand(open func(context.Context) (*Pool, error)) *cobra.Command {
 	pool := &cobra.Command{Use: "pool", Short: "Inspect and maintain the local outpost's warm agent sessions", Long: `Configure $BASHY_HOME/fleet/pool/settings.json. Only named bindings
 are enabled. Vendors are keyed by tool. CPU is measured in free cores.
 
-Example settings with default limits
-{"bindings":["worker"],"vendors":{"tool":{"min":1,"max":2}},"total":8,
+By default no instance is kept warm (min 0, max 1 per vendor): a lease
+starts one on demand and release stops it. An outpost that runs the pool
+as a service sets min and max per vendor to keep instances warm.
+
+Example service settings; total and the sizes below are the defaults
+{"bindings":["worker"],"vendors":{"tool":{"min":1,"max":3}},"total":8,
  "memory_bytes":536870912,"disk_bytes":268435456,"cpu":0.25}
 
 Use reconcile --watch for periodic idle probes and replenishment.
