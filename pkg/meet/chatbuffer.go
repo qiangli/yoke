@@ -119,8 +119,21 @@ func bufferReadRecently(base string) bool {
 	return err == nil && time.Since(fi.ModTime()) < bufferReadTTL
 }
 
+// bufferReadRefresh is how old the stamp must be before a read rewrites it.
+// The stamp lives under the meet store, which inbox pollers watch for change:
+// rewriting it on every read woke the next full inbox read, so an idle
+// steward re-read its inbox back to back (S885.1).
+const bufferReadRefresh = bufferReadTTL / 4
+
 func markBufferRead(base string) {
-	if path := bufferReadFile(base); path != "" && os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
+	path := bufferReadFile(base)
+	if path == "" {
+		return
+	}
+	if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) < bufferReadRefresh {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o700) == nil && os.WriteFile(path, nil, 0o600) == nil {
 		now := time.Now()
 		_ = os.Chtimes(path, now, now)
 	}

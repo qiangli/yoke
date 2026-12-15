@@ -647,6 +647,7 @@ func TestDirectorUnconfiguredPassRefusesBeforeSideEffects(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+	directorTestSeat(t, "other-holder", steward.LivenessLive)
 	old := directorRunHarness
 	t.Cleanup(func() { directorRunHarness = old })
 	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
@@ -676,5 +677,34 @@ func TestDirectorUnconfiguredPassRefusesBeforeSideEffects(t *testing.T) {
 	dir, _ := directorDir()
 	if _, err := os.Stat(filepath.Join(dir, "record.jsonl")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unconfigured pass recorded: %v", err)
+	}
+}
+
+// S885.1 (1): with no director configured, the live steward's scheduled pass
+// is a no-op, not a [not-steward] failure on every loop.
+func TestDirectorUnconfiguredPassIsNoOpForLiveHolder(t *testing.T) {
+	st := directorTestRoom(t, "peer-profile@contact", "work")
+	path, _ := directorConfigPath()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	old := directorRunHarness
+	t.Cleanup(func() { directorRunHarness = old })
+	directorRunHarness = func(context.Context, string, string) (directorHarnessTurn, error) {
+		t.Fatal("unconfigured pass started")
+		return directorHarnessTurn{}, nil
+	}
+	cmd := newDirectorPassCmd()
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"--reader", "genie"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("verb: %v", err)
+	}
+	if results, err := DirectorInboxPass(t.Context(), "genie"); err != nil || len(results) != 0 {
+		t.Fatalf("inbox: %v %v", results, err)
+	}
+	if SeenSeq(st.ID, "genie") != 0 {
+		t.Fatal("unconfigured pass moved cursor")
 	}
 }

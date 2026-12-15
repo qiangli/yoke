@@ -575,6 +575,13 @@ func requireDirectorSteward(cfg DirectorConfig) error {
 	return nil
 }
 
+// An unconfigured director has nothing to dispatch, so the live steward's
+// scheduled pass is a no-op. Any other caller is still refused, as before.
+func requireUnconfiguredDirectorSteward() error {
+	caller, _ := principal.NewResolver(fleet.New(), principal.Env{}).Self()
+	return requireDirectorSteward(DirectorConfig{Identity: caller.Name})
+}
+
 func answerDirectorRequests(ctx context.Context, cfg DirectorConfig, turn directorHarnessTurn, before map[string]ask.Request, room, from string) (DirectorConfig, error) {
 	if err := requireDirectorSteward(cfg); err != nil {
 		return cfg, err
@@ -757,7 +764,7 @@ func directorRoomStarts(records []directorRecord, cfg DirectorConfig, room strin
 func DirectorInboxPass(ctx context.Context, reader string) ([]DirectorDispatch, error) {
 	cfg, err := loadDirectorConfig()
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, requireDirectorSteward(DirectorConfig{})
+		return nil, requireUnconfiguredDirectorSteward()
 	}
 	if err != nil {
 		return nil, err
@@ -789,7 +796,7 @@ func DirectorInboxPass(ctx context.Context, reader string) ([]DirectorDispatch, 
 func dispatchContactDirector(ctx context.Context, st *State, reader string) ([]DirectorDispatch, error) {
 	cfg, err := loadDirectorConfig()
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, requireDirectorSteward(DirectorConfig{})
+		return nil, requireUnconfiguredDirectorSteward()
 	}
 	if err != nil {
 		return nil, err

@@ -75,9 +75,19 @@ func renderSeatInbox(w io.Writer, o *opts, peek, all bool) error {
 	if err != nil {
 		return err
 	}
+	// Resolve the host roles once: each resolution reloads the sprint queue,
+	// and doing it per post never finished on a board of thousands (S885.1).
+	roleTopics := map[string]bool{}
+	if bus.HostRoles != nil {
+		for _, r := range bus.HostRoles() {
+			if t := strings.ToLower(strings.TrimSpace(r.Topic)); t != "" {
+				roleTopics[t] = true
+			}
+		}
+	}
 	var items []bus.Pending
 	for _, p := range posts {
-		if !bus.AddressedToRole(p.To) {
+		if !roleTopics[strings.ToLower(strings.TrimSpace(p.To))] {
 			continue
 		}
 		items = append(items, bus.Pending{

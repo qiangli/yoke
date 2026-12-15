@@ -179,6 +179,32 @@ func TestStoreFetchWindowNeedsARecentBufferRead(t *testing.T) {
 	}
 }
 
+// S885.1 (3): the stamp lives under the watched meet store. Rewriting it on
+// every read woke the inbox relay's next full read, so an idle steward read
+// its inbox back to back. A fresh stamp is left alone; a stale one is renewed.
+func TestMarkBufferReadLeavesAFreshStampAlone(t *testing.T) {
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	const hub = "http://hub.invalid"
+	markBufferRead(hub)
+	path := bufferReadFile(hub)
+	fresh := time.Now().Add(-time.Second).Truncate(time.Second)
+	if err := os.Chtimes(path, fresh, fresh); err != nil {
+		t.Fatal(err)
+	}
+	markBufferRead(hub)
+	if fi, err := os.Stat(path); err != nil || !fi.ModTime().Equal(fresh) {
+		t.Fatalf("fresh stamp rewritten: %v %v", fi.ModTime(), err)
+	}
+	stale := time.Now().Add(-bufferReadRefresh - time.Second)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	markBufferRead(hub)
+	if fi, err := os.Stat(path); err != nil || !fi.ModTime().After(stale) || !bufferReadRecently(hub) {
+		t.Fatalf("stale stamp not renewed: %v %v", fi.ModTime(), err)
+	}
+}
+
 // The intake pass is one-shot: it reads each local seat without asking the
 // hub to hold the request. A long poll per seat held an idle pass for up to
 // 25 s per seat, past inbox's 20 s limit.

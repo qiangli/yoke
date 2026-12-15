@@ -18,6 +18,9 @@ type DutyRun struct {
 	Effects    []string  `json:"effects"`
 	ExitStatus int       `json:"exit_status"`
 	TimedOut   bool      `json:"timed_out"`
+	// Error is the tail of a failed run's diagnostics, so `steward duties`
+	// shows why it failed without reading session.log.
+	Error string `json:"error,omitempty"`
 }
 
 // LastDuties retains one record per duty even for long-running hosts.
