@@ -61,7 +61,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 	_, err := p.update(ctx, func(s *Status) error {
 		if !s.settings.Yolo && unattendedCaller() {
 			settingsPath := filepath.Join(p.Dir, "settings.json")
-			return fmt.Errorf(`unattended caller cannot answer approval prompts: rerun with --yolo, or omit the flag and set "yolo": true with vi '%s'`, strings.ReplaceAll(settingsPath, "'", "'\\''"))
+			return fmt.Errorf(`agent pool: refused to start a seat that would wait at an approval prompt: this caller is unattended and approvals are off; rerun the same command with --yolo (for example bashy sprint handoff N --to band:L4 --yolo), or set "yolo": true in %s`, settingsPath)
 		}
 		if r.Role == "supervisor" {
 			for _, x := range s.Sessions {
