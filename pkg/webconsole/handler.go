@@ -170,7 +170,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
-	stewardWindow  bool // standalone Meet has already checked the local human
+	stewardWindow  bool // standalone Meet mux, where loopback alone never authorizes answers
 	profileReads   profilepage.Reads
 	pageNamespaces pageNamespaces
 	pages          *pagecontrol.Hub
@@ -265,14 +265,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		s.port = DefaultPort
 	}
 	if s.requireLogin {
-		if s.sessions == nil {
-			// Ephemeral key: sessions do not survive a restart, which is the
-			// right default for a process started by hand. runServe persists one.
-			s.sessions = websession.NewStore(12*time.Hour, nil)
-		}
-		// Burst 5, then one attempt per 12s. PAM/dscl is already slow on the
-		// success path; this bounds a LAN brute-forcer on the failure path.
-		s.limiter = websession.NewLimiter(5, 12*time.Second)
+		s.initLoginSessions()
 	}
 	if opts.Pairing {
 		path := opts.PairStorePath
@@ -683,4 +676,15 @@ func forwardedHostProto(r *http.Request) (host, proto string) {
 		return "", ""
 	}
 	return u.Host, u.Scheme
+}
+
+func (s *server) initLoginSessions() {
+	if s.sessions == nil {
+		// Ephemeral key: sessions do not survive a restart, which is the
+		// right default for a process started by hand. runServe persists one.
+		s.sessions = websession.NewStore(12*time.Hour, nil)
+	}
+	// Burst 5, then one attempt per 12s. PAM/dscl is already slow on the
+	// success path; this bounds a LAN brute-forcer on the failure path.
+	s.limiter = websession.NewLimiter(5, 12*time.Second)
 }

@@ -15,12 +15,12 @@ import (
 func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
 	// Board approvals also accept a signed relay owner. Machine controls
 	// require the local owner, even when a relay connects over loopback.
-	if coopauth.ArrivedViaCloud(r) {
+	if coopauth.ArrivedViaCloud(r) || (s.stewardWindow && !coopauth.IsLoopbackAddr(r.RemoteAddr)) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Open the Steward window on this host or sign in locally as the host owner."})
 		return false
 	}
 	owner, why := s.boardAnswerer(r)
-	if owner == "" && !(s.stewardWindow && coopauth.IsLoopbackAddr(r.RemoteAddr)) {
+	if owner == "" && !s.stewardWindow {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": why})
 		return false
 	}

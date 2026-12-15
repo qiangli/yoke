@@ -88,12 +88,6 @@ func answerOptionHint(rec string) string {
 func (s *server) boardAnswerer(r *http.Request) (string, string) {
 	user, via := s.userOf(r)
 	switch via {
-	case "loopback":
-		// Only the tray mux sits behind both Meet's host-human check and
-		// dashboardOwner. The ordinary board still requires sign-in.
-		if s.stewardWindow && coopauth.IsLoopbackAddr(r.RemoteAddr) {
-			return currentOSUser(), ""
-		}
 	case "session":
 		// A paired device holds a session too (user#dev:ID), and its scope
 		// may include the board; it reads the alert but never answers as

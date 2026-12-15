@@ -15,13 +15,17 @@ func init() {
 }
 
 func stewardDashboardServer(ctx context.Context) *server {
-	return &server{opts: Options{Ctx: ctx}, stewardWindow: true}
+	s := &server{opts: Options{Ctx: ctx}, stewardWindow: true}
+	s.initLoginSessions()
+	return s
 }
 
 // Only the standalone tray window uses this mux. The apps listener retains
 // its own sign-in requirement and the complete sprint board.
 func (s *server) stewardHandler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /login", s.handleLoginPage)
+	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
 	mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
 	mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)

@@ -153,7 +153,7 @@
     let ref = head;
     for (const n of ns) {
       let row = existing.find((r) => r.parentNode === host && matches(r, n));
-      const inUse = !!row && needRowInUse(row);
+      const inUse = d.can_answer && !!row && needRowInUse(row);
       if (!inUse) {
         const fresh = needEl(n, d.can_answer, onAnswered);
         if (row) row.replaceWith(fresh);
@@ -194,6 +194,8 @@
     box.append(meta);
     if (n.refs && n.refs.length) box.append(el("div", "meta", "refs: " + n.refs.join(", ")));
     const acts = el("div", "acts");
+    const opts = n.options || [];
+    const optionLabel = o => (o.name || o.id) + (o.id === n.recommend ? " (recommended)" : "");
     if (canAnswer) {
       const reason = el("input");
       reason.type = "text";
@@ -215,10 +217,8 @@
         }
         onAnswered?.(); // live feeds already deliver the change as a diff
       };
-      const opts = n.options || [];
       for (const o of opts) {
-        const label = (o.name || o.id) + (o.id === n.recommend ? " (recommended)" : "");
-        const b = el("button", "btn" + (o.id === n.recommend ? " rec" : ""), label);
+        const b = el("button", "btn" + (o.id === n.recommend ? " rec" : ""), optionLabel(o));
         b.type = "button";
         b.addEventListener("click", () => send("allow", o.id, b));
         acts.append(b);
@@ -234,7 +234,10 @@
       no.addEventListener("click", () => send("deny", "", no));
       acts.append(no, reason);
     } else {
-      acts.append(el("span", "meta", "Answer at a shell (or sign in here): "), el("code", null, n.answer));
+      if (opts.length) acts.append(el("span", "meta", opts.map(optionLabel).join(" · ")));
+      const login = el("a", null, "Sign in as the host owner");
+      login.href = new URL("login", base);
+      acts.append(login, document.createTextNode(" or run "), el("code", null, n.answer));
     }
     box.append(acts);
     return box;

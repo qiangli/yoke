@@ -203,7 +203,11 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Secure:   r.Header.Get(coopauth.HdrForwardedProto) == "https" || r.TLS != nil,
 		MaxAge:   sessionTTLSeconds,
 	})
-	http.Redirect(w, r, coopauth.PrefixPath(r, "/"), http.StatusSeeOther)
+	dest := "/"
+	if s.stewardWindow {
+		dest = "/?app=steward"
+	}
+	http.Redirect(w, r, coopauth.PrefixPath(r, dest), http.StatusSeeOther)
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {

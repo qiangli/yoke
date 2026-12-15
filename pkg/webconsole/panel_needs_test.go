@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/websession"
 )
 
@@ -189,10 +191,42 @@ func TestStewardAnswersOnlyLocally(t *testing.T) {
 	s.boards.board, s.boards.at = fakeBoard(t), time.Now()
 	h := s.stewardHandler()
 	const body = `{"verdict":"allow","option":"go"}`
+	if w := postAnswer(h, r.ID, body, nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "sign in") || !strings.Contains(w.Body.String(), "bashy approve") {
+		t.Errorf("unsigned answer %d: %s", w.Code, w.Body.String())
+	}
+	if _, ok := ask.LoadDecision(r.ID); ok {
+		t.Fatal("unsigned loopback decided the request")
+	}
+	if s.sessions == nil {
+		t.Fatal("Steward has no console sessions")
+	}
+	for _, user := range []string{deviceSubject(currentOSUser(), "phone"), "someone-else"} {
+		val, err := s.sessions.Mint(user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := postAnswer(h, r.ID, body, &http.Cookie{Name: sessionCookie, Value: val}); w.Code != http.StatusForbidden {
+			t.Fatalf("non-owner answer %d", w.Code)
+		}
+		if _, ok := ask.LoadDecision(r.ID); ok {
+			t.Fatal("non-owner decided the request")
+		}
+	}
+	s.auth = hostauth.StubAuth{Want: map[string]string{currentOSUser(): "test-password"}}
+	login := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader("user="+url.QueryEscape(currentOSUser())+"&password=test-password"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	login.RemoteAddr = "127.0.0.1:5555"
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, login)
+	if resp.Code != http.StatusSeeOther || len(resp.Result().Cookies()) != 1 {
+		t.Fatalf("console sign-in %d", resp.Code)
+	}
+	owner := resp.Result().Cookies()[0]
 	for name, hdr := range map[string]string{"X-Forwarded-Prefix": "/relay", "Origin": "https://other.invalid"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/sprint/needs/"+r.ID, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:5555"
 		req.Header.Set(name, hdr)
+		req.AddCookie(owner)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
@@ -202,7 +236,7 @@ func TestStewardAnswersOnlyLocally(t *testing.T) {
 			t.Fatal("forbidden answer recorded")
 		}
 	}
-	if w := postAnswer(h, r.ID, body, nil); w.Code != http.StatusOK {
+	if w := postAnswer(h, r.ID, body, owner); w.Code != http.StatusOK {
 		t.Fatalf("local answer %d: %s", w.Code, w.Body.String())
 	}
 	if d, ok := ask.LoadDecision(r.ID); !ok || d.Via != ask.ViaBoard || d.OptionID != "go" {

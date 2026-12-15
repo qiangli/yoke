@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/fleettest"
+	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 )
@@ -345,11 +346,27 @@ func TestDOMStewardDecisions(t *testing.T) {
 		}
 		return nil, fmt.Errorf("missing dashboard source")
 	}
+	dashboard := meet.StewardDashboard
+	t.Cleanup(func() { meet.StewardDashboard = dashboard })
+	meet.StewardDashboard = func(ctx context.Context) http.Handler {
+		s := stewardDashboardServer(ctx)
+		s.auth = hostauth.StubAuth{Want: map[string]string{currentOSUser(): "test-password"}}
+		return s.stewardHandler()
+	}
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler { return meet.Handler(t.Context()) })
 	defer func() { assertNoJSErrors(t, "Steward decisions", errs()) }()
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/?app=steward"),
 		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
+		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector(".bd-need button") &&
+			document.querySelector(".bd-need")?.textContent.includes("Second (recommended)") &&
+			document.querySelector(".bd-need code")?.textContent.includes("bashy approve allow") &&
+			document.querySelector(".bd-need a[href$='/login']") != null`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
+		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
+		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		chromedp.Poll(`[...document.querySelectorAll(".bd-need button")].map(b=>b.textContent).join("|")==="First|Second (recommended)|Third|Decline all"`, nil),
 		chromedp.Click(".bd-need button.rec", chromedp.ByQuery),
