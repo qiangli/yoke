@@ -701,6 +701,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.listMembers(w, r)
 	case p == "/api/v1/members" && m == http.MethodPost:
 		e = f.addMember(w, r)
+	case p == card.DirectoryPath && m == http.MethodGet:
+		e = f.searchDirectory(w, r)
 	case p == card.DirectoryPath && m == http.MethodPut:
 		e = f.publishListing(w, r)
 	case strings.HasPrefix(p, card.DirectoryPath+"/") && m == http.MethodGet:

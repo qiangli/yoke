@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/qiangli/yoke/pkg/social/card"
 )
@@ -34,5 +37,43 @@ func (f *Fake) publishListing(w http.ResponseWriter, r *http.Request) *apiError 
 	}
 	f.directory[s.Source] = s
 	writeJSON(w, 200, s)
+	return nil
+}
+
+func directoryWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+// Match the whole need across public fields, with no ranking or browse mode.
+func (f *Fake) searchDirectory(w http.ResponseWriter, r *http.Request) *apiError {
+	words := directoryWords(r.URL.Query().Get("need"))
+	if len(words) == 0 {
+		return errf(400, "missing_need", "describe what you need")
+	}
+	matches := []card.SignedListing{}
+	for _, s := range f.directory {
+		fields := append([]string{s.Name, s.Bio, s.App, s.Label}, s.Tags...)
+		for _, offer := range s.Offers {
+			for _, skill := range offer.Skills {
+				fields = append(fields, skill.Sentence)
+			}
+		}
+		index := map[string]bool{}
+		for _, word := range directoryWords(strings.Join(fields, " ")) {
+			index[word] = true
+		}
+		match := true
+		for _, word := range words {
+			if !index[word] {
+				match = false
+				break
+			}
+		}
+		if match {
+			matches = append(matches, s)
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool { return matches[i].Source < matches[j].Source })
+	writeJSON(w, 200, matches)
 	return nil
 }
