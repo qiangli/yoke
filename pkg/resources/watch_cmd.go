@@ -246,3 +246,25 @@ func RunWatch(ctx context.Context, opts WatchOptions, errW, outW io.Writer) erro
 		}
 	}
 }
+
+// CheckCapacity checks the same limits as watch without advancing its alarm
+// history or consuming transitions. Include the previous network counters.
+func CheckCapacity(ctx context.Context) error {
+	sys, err := WatchSampler(ctx)
+	if err != nil {
+		return err
+	}
+	base, overrides := ResolveWatchConfigs(fleet.New(), sys.Host)
+	w := NewWatcherWithConfigs(base, overrides)
+	var state WatchStateFile
+	if err := readObservationJSON(watchStatePath("", sys.Host), maxWatchStateBytes, &state); err == nil {
+		w.ImportState(state)
+	}
+	w.Observe(time.Now(), sys)
+	for key, m := range w.states {
+		if m.Level == LevelCritical || m.Pending == LevelCritical && m.PendingN > 0 {
+			return fmt.Errorf("resource limit reached for %q; inspect with bashy resource watch --once", key)
+		}
+	}
+	return nil
+}

@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -605,4 +606,19 @@ func summarize(evs []Event) string {
 		b.WriteString(" ")
 	}
 	return b.String()
+}
+
+func TestCheckCapacity(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	old := WatchSampler
+	t.Cleanup(func() { WatchSampler = old })
+	sys := fakeSystem()
+	WatchSampler = func(context.Context) (*System, error) { return sys, nil }
+	if err := CheckCapacity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	sys.Memory.UsedPercent = 99
+	if err := CheckCapacity(t.Context()); err == nil {
+		t.Fatal("allowed critical memory")
+	}
 }
