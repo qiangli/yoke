@@ -13,8 +13,11 @@
         <strong>Trip</strong>
         <span><strong class="trip-count">—</strong> closed today<code>bashy todo list --all</code></span>
         <span>Model cost <strong class="trip-cost">—</strong><code>bashy otel cost</code></span>
-        <code class="trip-missing"></code>`;
-      for (const panel of ['steward','needs','runs','trip']) {
+        <code class="trip-missing"></code>
+        <div data-gauge-detail="needs" hidden>
+          <section class="bd-needs" aria-label="Needs you"></section>
+        </div>`;
+      for (const panel of ['steward','runs','trip']) {
         const list = document.createElement('ul');
         list.dataset.gaugeDetail = panel;
         list.hidden = true;
@@ -26,8 +29,7 @@
         try { duties = JSON.parse(row?.duties || '[]') || []; } catch {}
         this.updateDetail('steward', duties.filter(d => d.exit_status || d.timed_out)
           .map(d => d.name+' · '+(d.timed_out ? 'timed out' : 'exit '+d.exit_status)));
-        this.updateDetail('needs', (board.needs_you || []).map(n =>
-          n.title+' · '+n.answer+' · bashy approve deny '+(n.short || n.id)));
+        window.bashyBoard.renderNeeds(board, this.querySelector('.bd-needs'));
         this.updateDetail('runs', (board.runs || []).filter(run => run.stale || run.blocked || run.state === 'blocked')
           .map(run => '#'+run.id+' '+run.label+' · '+(run.stale ? 'stale' : 'blocked')));
       });

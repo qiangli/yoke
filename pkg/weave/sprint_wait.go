@@ -15,6 +15,9 @@ import (
 
 // Match the lifecycle writers, never a quoted message or a free-form brief.
 func sprintWaitEvent(c weaveComment) string {
+	if c.Kind == "stalled" {
+		return "stalled"
+	}
 	if c.Kind == "blocker" {
 		return "blocked"
 	}
@@ -44,7 +47,7 @@ func sprintWaitEvent(c weaveComment) string {
 func newSprintWaitCmd() *cobra.Command {
 	var opt boardwait.Options
 	var from, to string
-	const events = "taken|handback|submitted|blocked|done"
+	const events = "taken|handback|submitted|blocked|stalled|done"
 	cmd := &cobra.Command{Use: "wait N --for " + events, Short: "Wait for a new sprint thread event", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := strconv.ParseInt(args[0], 10, 64)
 		if err != nil || id <= 0 {
@@ -54,7 +57,7 @@ func newSprintWaitCmd() *cobra.Command {
 		for part := range strings.SplitSeq(opt.Event, ",") {
 			event := strings.TrimSpace(part)
 			switch event {
-			case "taken", "handback", "submitted", "blocked", "done":
+			case "taken", "handback", "submitted", "blocked", "stalled", "done":
 				wanted[event] = true
 			default:
 				return fmt.Errorf("unknown sprint event %q. Use bashy sprint wait %d --for handback,submitted,blocked or choose from %s", event, id, events)

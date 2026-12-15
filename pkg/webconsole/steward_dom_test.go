@@ -4,6 +4,7 @@ package webconsole
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/board"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -319,5 +321,45 @@ func TestDOMStewardVoiceDraft(t *testing.T) {
 	}
 	if sends.Load() != 0 {
 		t.Fatal("dictation sent a message without review")
+	}
+}
+
+// The dashboard source and the POST both use the isolated approval store.
+// Keep the SSE feed, evaluator and decision handler in the loop.
+func TestDOMStewardDecisions(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_STEWARD_DIR", t.TempDir())
+	t.Setenv("BASHY_OTEL_QUERY_URL", "http://127.0.0.1:1")
+	isolateNeedsStore(t)
+	req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Which track?",
+		Options: []ask.ApprovalOption{{ID: "first", Name: "First"}, {ID: "second", Name: "Second"}, {ID: "third", Name: "Third"}}, Recommend: "second"})
+	previous, host := collectBoardFn, meet.StewardHost
+	t.Cleanup(func() { collectBoardFn, meet.StewardHost = previous, host })
+	meet.StewardHost = &runningSteward{}
+	collectBoardFn = func(ctx context.Context) (*board.Board, error) {
+		for _, source := range board.DefaultSources() {
+			if source.Name() == "dashboard" {
+				return collectBoardFrom(ctx, []board.Source{source})
+			}
+		}
+		return nil, fmt.Errorf("missing dashboard source")
+	}
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler { return meet.Handler(t.Context()) })
+	defer func() { assertNoJSErrors(t, "Steward decisions", errs()) }()
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/?app=steward"),
+		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
+		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
+		chromedp.Poll(`[...document.querySelectorAll(".bd-need button")].map(b=>b.textContent).join("|")==="First|Second (recommended)|Third|Decline all"`, nil),
+		chromedp.Click(".bd-need button.rec", chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector(".bd-need") && document.querySelector('[data-gauge="decisions"]')?.textContent==="0"`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+	); err != nil {
+		var text string
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector("bashy-stats")?.innerText || ""`, &text))
+		t.Fatalf("decisions: %v, instruments %q", err, text)
+	}
+	if d, ok := ask.LoadDecision(req.ID); !ok || d.Verdict != ask.VerdictAllow || d.OptionID != "second" || d.Via != ask.ViaBoard {
+		t.Fatalf("saved decision = %+v, found %v", d, ok)
 	}
 }

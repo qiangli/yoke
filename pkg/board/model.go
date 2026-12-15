@@ -26,6 +26,7 @@ type Options struct {
 
 type Board struct {
 	dashboard     dashboardInputs
+	ready         []weave.ReadySprint
 	Gauges        []Gauge     `json:"gauges,omitempty"`
 	Trip          Trip        `json:"-"`
 	SchemaVersion string      `json:"schema_version"`
@@ -394,6 +395,7 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 		return b, nil
 	}
 	var err error
+	b.Panels = append(b.Panels, readyPanel().Build(b))
 	b.Gauges, err = evaluateGauges(b, gaugeTable)
 	if err != nil {
 		return nil, err

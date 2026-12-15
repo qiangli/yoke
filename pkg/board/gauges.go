@@ -38,9 +38,12 @@ type GaugeFile struct {
 	Gauges        []Gauge   `json:"gauges"`
 }
 type gaugeSpec struct {
-	ID, Cue, Label, Panel, Field, Form, Select, Oldest, Distinct, Detail, Command, Level string
-	Match, Warning                                                                       []string
-	Above                                                                                float64
+	ID, Cue, Label, Detail, Command string
+	Panel, Field, Form              string
+	Select, Oldest, Cost, Distinct  string
+	Match, Warning                  []string
+	Level                           string
+	Above                           float64
 }
 
 type reading map[string]string
@@ -77,6 +80,13 @@ func gaugeInputs(b *Board, specs []gaugeSpec) map[string][]reading {
 		inputs["needs"] = append(inputs["needs"], reading{"age_seconds": itoa(age)})
 	}
 	trip := reading{}
+	if b.Trip.ClosedToday != nil {
+		trip["closed_today"] = strconv.Itoa(*b.Trip.ClosedToday)
+	}
+	if b.Trip.CostUSD != nil {
+		trip["cost_usd"] = strconv.FormatFloat(*b.Trip.CostUSD, 'f', 2, 64)
+		trip["estimated"] = strconv.FormatBool(b.Trip.Estimated)
+	}
 	if b.Trip.Failed != nil {
 		trip["failures"] = strconv.Itoa(len(b.Trip.Failed))
 	}
@@ -121,6 +131,9 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 				continue
 			}
 			raw := r[s.Field]
+			if s.Form == "count" && slices.Contains(s.Warning, raw) {
+				g.Level = "warning"
+			}
 			if len(s.Match) > 0 && !slices.Contains(s.Match, raw) {
 				continue
 			}
@@ -147,6 +160,15 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 			note := ""
 			switch s.Form {
 			case "number":
+				if s.Cost != "" {
+					note = "Model cost unavailable"
+					if dollars, err := strconv.ParseFloat(r[s.Cost], 64); err == nil {
+						note = fmt.Sprintf("Model cost $%.2f", dollars)
+						if r["estimated"] == "true" {
+							note += " (estimated)"
+						}
+					}
+				}
 			case "percent":
 				if b.Resources != nil {
 					if loads := b.Resources.CPU.LoadAverage; len(loads) > 0 {
@@ -196,7 +218,7 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 		}
 		if g.Value == nil {
 			g.Text = "Unavailable"
-		} else if s.Level != "" && *g.Value > s.Above {
+		} else if g.Level == "ok" && s.Level != "" && *g.Value > s.Above {
 			g.Level = s.Level
 		}
 		out = append(out, g)
@@ -256,6 +278,9 @@ func gaugesCommand(sources []Source) *cobra.Command {
 			return err
 		}
 		if err = b.WriteGauges(); err != nil {
+			return err
+		}
+		if err = NotifyStalls(b); err != nil {
 			return err
 		}
 		if asJSON {

@@ -47,3 +47,19 @@ func TestSprintWaitBlocked(t *testing.T) {
 	}
 	t.Error("reserved reviewer was not notified of the blocker")
 }
+
+func TestSprintWaitStalled(t *testing.T) {
+	scorecardEndFixture(t)
+	dir, _ := sprintStoreDir()
+	if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		s := findWeaveStory(q, 1)
+		weaveStoryAppend(s, "worker", "note", "stalled")
+		weaveStoryAppend(s, "steward", "stalled", "session-a")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runSprint(t, "wait", "1", "--for", "handback,stalled", "--since", "1h", "--timeout", "100ms"); code != 0 || !strings.Contains(out, "session-a") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+}

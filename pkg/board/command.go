@@ -21,7 +21,7 @@ func NewCommand(sources []Source) *cobra.Command {
 			return fmt.Errorf("--json and --html are mutually exclusive")
 		}
 		expand := map[string]bool{}
-		valid := map[string]bool{"all": true, "gauges": true}
+		valid := map[string]bool{"all": true, "gauges": true, "ready": true}
 		for _, p := range DefaultPanels().panels {
 			valid[p.ID()] = true
 		}
@@ -29,7 +29,7 @@ func NewCommand(sources []Source) *cobra.Command {
 			for _, id := range strings.Split(part, ",") {
 				if id = strings.TrimSpace(id); id != "" {
 					if !valid[id] {
-						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, claims, steward, quota, sessions, work, gauges, or all)", id)
+						return fmt.Errorf("unknown panel %q (want agents, todo, sprints, runs, workspaces, salvage, dag, fleet, resources, utilization, claims, steward, quota, sessions, work, ready, gauges, or all)", id)
 					}
 					expand[id] = true
 				}
@@ -37,7 +37,7 @@ func NewCommand(sources []Source) *cobra.Command {
 		}
 		// Steward scope is always the machine-global union, including completed
 		// records. Panels never silently hide a subset of the underlying stores.
-		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"], Expand: expand}
+		opts := Options{All: true, Gauges: cmd.Name() == "dashboard" || expand["gauges"] || expand["ready"], Expand: expand}
 		if sources == nil {
 			sources = DefaultSources()
 		}
@@ -64,7 +64,7 @@ func NewCommand(sources []Source) *cobra.Command {
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the bashy-board-v1 JSON envelope")
 	cmd.Flags().BoolVar(&htmlOut, "html", false, "emit a self-contained responsive HTML dashboard")
 	cmd.Flags().StringVar(&outPath, "out", "", "write rendered output to a file")
-	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,claims,steward,quota,sessions,work,gauges,all")
+	cmd.Flags().StringSliceVar(&expands, "expand", nil, "expand panel(s): agents,todo,sprints,runs,workspaces,salvage,resources,utilization,claims,steward,quota,sessions,work,ready,gauges,all")
 	return cmd
 }
 

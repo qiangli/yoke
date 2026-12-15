@@ -249,20 +249,15 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	}
 	var result struct {
 		Stories []struct {
-			UUID       string                    `json:"uuid"`
-			ID         int64                     `json:"id"`
-			Title      string                    `json:"title"`
-			Epic       string                    `json:"epic"`
-			Column     string                    `json:"column"`
-			Continuity string                    `json:"continuity"`
-			Acceptance string                    `json:"acceptance"`
-			SpecRef    string                    `json:"spec_ref"`
-			Owner      string                    `json:"owner"`
-			Reviewer   string                    `json:"reviewer"`
-			Thread     []weave.SprintThreadEntry `json:"thread"`
-			Runs       []RunRef                  `json:"runs"`
-			UpdatedAt  time.Time                 `json:"updated_at"`
-			StoryRoots []string                  `json:"story_roots"`
+			weave.ReadyCard
+			UUID       string    `json:"uuid"`
+			Epic       string    `json:"epic"`
+			Continuity string    `json:"continuity"`
+			SpecRef    string    `json:"spec_ref"`
+			Owner      string    `json:"owner"`
+			Reviewer   string    `json:"reviewer"`
+			Runs       []RunRef  `json:"runs"`
+			UpdatedAt  time.Time `json:"updated_at"`
 			Contact    *struct {
 				Ref string `json:"ref"`
 			} `json:"contact"`
@@ -277,7 +272,11 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	if err = json.Unmarshal(env.Result, &result); err != nil {
 		return err
 	}
+	var cards []weave.ReadyCard
 	for _, x := range result.Stories {
+		if o.Gauges && x.Column == "done" {
+			cards = append(cards, x.ReadyCard)
+		}
 		if !o.All && x.Column == "done" {
 			continue
 		}
@@ -305,6 +304,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 		}
 		b.Sprints = append(b.Sprints, s)
 	}
+	b.ready = weave.ReadySprints(cards)
 	return nil
 }
 

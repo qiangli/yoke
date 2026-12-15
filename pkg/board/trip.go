@@ -20,8 +20,8 @@ type Trip struct {
 
 func CollectTrip(ctx context.Context, b *Board, now time.Time) Trip {
 	var trip Trip
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	if b != nil {
-		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		count := 0
 		for _, t := range b.Todos {
 			if todo.IsClosed(t.Status) && t.Closed != nil && !t.Closed.Before(start) && !t.Closed.After(now) {
@@ -33,10 +33,11 @@ func CollectTrip(ctx context.Context, b *Board, now time.Time) Trip {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	client := otelquery.NewClient("")
-	if costs, err := client.Cost(ctx, otelquery.Options{}); err == nil && len(costs.Metrics) > 0 {
-		// Items is the top ten. Metrics retains all model series.
+	// The instrument is a cumulative counter. Restrict the increase to this local day.
+	query := fmt.Sprintf("sum(increase(ycode.llm.cost.dollars[%ds])) by (pricing_known)", max(1, int(now.Sub(start).Seconds())))
+	if costs, _, err := client.Metrics(ctx, query); err == nil && len(costs) > 0 {
 		var total float64
-		for _, m := range costs.Metrics {
+		for _, m := range costs {
 			total += m.Value
 			trip.Estimated = trip.Estimated || m.Labels["pricing_known"] != "true"
 		}

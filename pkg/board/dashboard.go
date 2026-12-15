@@ -16,6 +16,7 @@ import (
 )
 
 type dashboardInputs struct {
+	stalls  []sessionStall
 	duties  []steward.DutyRun
 	ages    []int64
 	seat    []string

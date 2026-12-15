@@ -90,10 +90,14 @@ var collectBoardFn = collectBoard
 var storyDetailFn = board.StoryDetail
 
 func collectBoard(ctx context.Context) (*board.Board, error) {
+	return collectBoardFrom(ctx, board.DefaultSources())
+}
+
+func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board, error) {
 	// All:true matches the CLI exactly — "steward scope is always the
 	// machine-global union, including completed records". The panel filters for
 	// DISPLAY; it does not collect a different board than the role dashboards do.
-	b, err := board.Collect(ctx, board.Options{All: true, Gauges: true}, board.DefaultSources(), nil)
+	b, err := board.Collect(ctx, board.Options{All: true, Gauges: true}, sources, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +153,12 @@ func (c *boardCache) Get(ctx, serverCtx context.Context) (*board.Board, time.Dur
 		go func() {
 			fresh, err := collectBoardFn(serverCtx)
 			c.mu.Lock()
+			if c.board != b {
+				// A decision invalidated the snapshot during this collection.
+				c.refreshing = false
+				c.mu.Unlock()
+				return
+			}
 			if err == nil {
 				c.board, c.at = fresh, time.Now()
 			} else {

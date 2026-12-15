@@ -88,6 +88,12 @@ func answerOptionHint(rec string) string {
 func (s *server) boardAnswerer(r *http.Request) (string, string) {
 	user, via := s.userOf(r)
 	switch via {
+	case "loopback":
+		// Only the tray mux sits behind both Meet's host-human check and
+		// dashboardOwner. The ordinary board still requires sign-in.
+		if s.stewardWindow && coopauth.IsLoopbackAddr(r.RemoteAddr) {
+			return currentOSUser(), ""
+		}
 	case "session":
 		// A paired device holds a session too (user#dev:ID), and its scope
 		// may include the board; it reads the alert but never answers as
@@ -160,6 +166,13 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
 		return
+	}
+	// The live needs list has already changed. Refresh its gauge on the
+	// next read too, without waiting for the normal board TTL.
+	if s.stewardWindow {
+		s.boards.mu.Lock()
+		s.boards.board = nil
+		s.boards.mu.Unlock()
 	}
 	dec, _ := ask.LoadDecision(req.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "decision": dec})

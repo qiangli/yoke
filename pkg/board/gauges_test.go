@@ -14,7 +14,7 @@ import (
 
 func TestGaugeReadings(t *testing.T) {
 	h, stale := .4, .1
-	b := &Board{GeneratedAt: time.Now(), Resources: &resources.System{Host: "private-host", CPU: resources.CPU{UsagePercent: 75}, Memory: resources.Memory{UsedPercent: 90, Pressure: "high"}, Disks: []resources.Disk{{UsedPercent: 12}, {Mount: "/home/private", UsedPercent: 96}}}, Utilization: &resources.Utilization{Capacity: resources.Capacity{Busy: 1, Idle: 3}}, Runs: []Run{{Blocked: true, Label: "terminal text"}}}
+	b := &Board{GeneratedAt: time.Now(), Resources: &resources.System{Host: "private-host", CPU: resources.CPU{UsagePercent: 75}, Memory: resources.Memory{UsedPercent: 90, Pressure: "high"}, Disks: []resources.Disk{{UsedPercent: 12}, {Mount: filepath.Join(t.TempDir(), "private"), UsedPercent: 96}}}, Utilization: &resources.Utilization{Capacity: resources.Capacity{Busy: 1, Idle: 3}}, Runs: []Run{{Blocked: true, Label: "terminal text"}}}
 	b.dashboard.quota = []llmbudget.QuotaRow{{Configured: true, Account: "private-host", Headroom: &h, Status: "throttled"}, {Configured: true, Stale: true, Headroom: &stale}}
 	b.dashboard.duties = []steward.DutyRun{{ExitStatus: 1}}
 	b.dashboard.ages = []int64{30}
@@ -24,7 +24,7 @@ func TestGaugeReadings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string]float64{"utilization": 25, "cpu": 75, "memory": 10, "disk": 4, "fuel": 40, "resources": 2, "throttled": 1, "review": 1, "blocked": 1, "owner": 1, "failed": 1, "duties": 1, "runs": 1} {
+	for id, want := range map[string]float64{"utilization": 25, "cpu": 75, "memory": 10, "disk": 4, "fuel": 40, "resources": 2, "throttled": 1, "review": 1, "blocked": 1, "decisions": 1, "failed": 1, "duties": 1, "runs": 1} {
 		t.Run(id, func(t *testing.T) {
 			for _, g := range got {
 				if g.ID == id {
@@ -81,7 +81,7 @@ func TestGaugeCommandAndDashboard(t *testing.T) {
 		t.Fatal(err, out.String())
 	}
 	out.Reset()
-	cmd.SetArgs([]string{"dashboard", "--expand", "gauges", "--json"})
+	cmd.SetArgs([]string{"dashboard", "--expand", "gauges,ready", "--json"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,4 +95,39 @@ func TestGaugeCommandAndDashboard(t *testing.T) {
 		}
 	}
 	t.Fatal("missing panel")
+}
+
+func TestPanelGaugeEntries(t *testing.T) {
+	closed, cost := 7, 1.25
+	b := &Board{Trip: Trip{ClosedToday: &closed, CostUSD: &cost}, Panels: []PanelView{
+		{ID: "sessions", Columns: []string{"state", "age_seconds"}, Rows: [][]string{{"stalled", "660"}, {"working", "9"}}},
+		{ID: "ready", Columns: []string{"contained"}, Rows: [][]string{{"true"}, {"false"}}},
+	}}
+	b.dashboard.ages = []int64{90, 240}
+	check := func(id string, value float64, level, text string) {
+		t.Helper()
+		gs, err := evaluateGauges(b, gaugeTable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range gs {
+			if g.ID == id {
+				if g.Value == nil || *g.Value != value || g.Level != level || g.Text != text {
+					t.Errorf("%s: %+v", id, g)
+				}
+				return
+			}
+		}
+		t.Errorf("missing %s", id)
+	}
+	check("decisions", 2, "alert", "oldest 4m")
+	check("ready", 1, "warning", "")
+	check("flat-tire", 1, "alert", "oldest 11m")
+	check("odometer", 7, "ok", "Model cost $1.25")
+	b.dashboard.ages = nil
+	b.Panels[0].Rows = nil
+	b.Panels[1].Rows = b.Panels[1].Rows[:1]
+	check("ready", 1, "notice", "")
+	check("decisions", 0, "ok", "")
+	check("flat-tire", 0, "ok", "")
 }

@@ -181,3 +181,34 @@ func TestBoardAnswerRefusesPairedDevice(t *testing.T) {
 		t.Fatal("device answer decided the request")
 	}
 }
+
+func TestStewardAnswersOnlyLocally(t *testing.T) {
+	isolateNeedsStore(t)
+	r := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Choose", Options: []ask.ApprovalOption{{ID: "go"}, {ID: "hold"}}})
+	s := stewardDashboardServer(t.Context())
+	s.boards.board, s.boards.at = fakeBoard(t), time.Now()
+	h := s.stewardHandler()
+	const body = `{"verdict":"allow","option":"go"}`
+	for name, hdr := range map[string]string{"X-Forwarded-Prefix": "/relay", "Origin": "https://other.invalid"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/sprint/needs/"+r.ID, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:5555"
+		req.Header.Set(name, hdr)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s returned %d", name, w.Code)
+		}
+		if _, ok := ask.LoadDecision(r.ID); ok {
+			t.Fatal("forbidden answer recorded")
+		}
+	}
+	if w := postAnswer(h, r.ID, body, nil); w.Code != http.StatusOK {
+		t.Fatalf("local answer %d: %s", w.Code, w.Body.String())
+	}
+	if d, ok := ask.LoadDecision(r.ID); !ok || d.Via != ask.ViaBoard || d.OptionID != "go" {
+		t.Fatalf("decision = %+v, found %v", d, ok)
+	}
+	if s.boards.board != nil {
+		t.Fatal("stale gauge snapshot still cached after answering")
+	}
+}

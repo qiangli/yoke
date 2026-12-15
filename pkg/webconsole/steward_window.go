@@ -23,6 +23,7 @@ func stewardDashboardServer(ctx context.Context) *server {
 func (s *server) stewardHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
+	mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
 	mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
 	mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
 	mux.HandleFunc("GET /api/steward/trip", s.handleDashboardTrip)
