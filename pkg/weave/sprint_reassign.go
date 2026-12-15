@@ -42,10 +42,11 @@ type sprintReassignEvent struct {
 }
 
 type sprintReassignDeps struct {
-	kill   func() error
-	seed   func() (int64, error)
-	launch func(string, int64, time.Duration) error
-	record func(sprintReassignEvent) error
+	stalled bool
+	kill    func() error
+	seed    func() (int64, error)
+	launch  func(string, int64, time.Duration) error
+	record  func(sprintReassignEvent) error
 }
 
 var sprintReassignLaunchRun = sprintReassignLaunch
@@ -57,7 +58,7 @@ func sprintReassignDispatch(cmd *cobra.Command, run *weaveItem, from string, att
 	if !ok {
 		return fmt.Errorf("run #%d has invalid points %d", run.ID, run.Points)
 	}
-	if !sprintReassignTimedOut(run, cap.Wall, now) {
+	if !deps.stalled && !sprintReassignTimedOut(run, cap.Wall, now) {
 		return fmt.Errorf("run #%d has not reached its runtime cap", run.ID)
 	}
 	band := run.Band
@@ -224,178 +225,204 @@ func newSprintReassignCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		if class != "" && class != "environment" {
-			return fmt.Errorf("--blame must be environment")
+		return sprintReassign(cmd, id, runRef, class, dry, nil)
+	}
+	return cmd
+}
+
+// A monitor can supply a specific stalled generation before its runtime cap.
+// Seat selection, attempt accounting and the split limit are shared with the CLI.
+func sprintReassign(cmd *cobra.Command, id int64, runRef, class string, dry bool, stalled *sprintRun) error {
+	if class != "" && class != "environment" {
+		return fmt.Errorf("--blame must be environment")
+	}
+	board, err := sprintStoreDir()
+	if err != nil {
+		return err
+	}
+	q, err := loadWeaveQueue(board)
+	if err != nil {
+		return err
+	}
+	s := findWeaveStory(q, id)
+	if s == nil {
+		return fmt.Errorf("sprint #%d not found", id)
+	}
+	if !dry {
+		if err := authorizeSprintLeaseToken(cmd, s, "reassign"); err != nil {
+			return err
 		}
-		board, err := sprintStoreDir()
+	}
+	selected := 0
+	for _, link := range s.Runs {
+		if stalled != nil && (link.Queue != stalled.Queue || link.ID != stalled.ID || link.Repo != stalled.Repo) {
+			continue
+		}
+		if runRef != "" && runRef != fmt.Sprintf("%s#%d", link.Repo, link.ID) {
+			continue
+		}
+		queueDir, err := weaveQueueDirForSprintRun(link)
 		if err != nil {
 			return err
 		}
-		q, err := loadWeaveQueue(board)
+		runs, err := loadWeaveQueue(queueDir)
 		if err != nil {
 			return err
 		}
-		s := findWeaveStory(q, id)
-		if s == nil {
-			return fmt.Errorf("sprint #%d not found", id)
+		run := findWeaveItem(runs, link.ID)
+		if run == nil || (!link.Born.IsZero() && !link.Born.Equal(run.Created)) {
+			return fmt.Errorf("linked run %s#%d changed generation", link.Repo, link.ID)
 		}
-		if !dry {
-			if err := authorizeSprintLeaseToken(cmd, s, "reassign"); err != nil {
-				return err
-			}
+		cap, ok := ladder.CapFor(ladder.Points(run.Points))
+		if stalled != nil && (run.State != "working" || !run.Created.Equal(stalled.Born) || !run.StartedAt.Equal(stalled.Progress.Started)) {
+			continue
 		}
-		selected := 0
-		for _, link := range s.Runs {
-			if runRef != "" && runRef != fmt.Sprintf("%s#%d", link.Repo, link.ID) {
+		if !ok || (stalled == nil && !sprintReassignTimedOut(run, cap.Wall, time.Now())) {
+			continue
+		}
+		if stalled != nil && link.Story != "" {
+			if run.Register != "" && run.Register != link.Story {
+				return fmt.Errorf("story link conflicts with registered story")
+			}
+			run.Register = link.Story
+		}
+		chain := sprintReassignChain(s, run.Register)
+		if len(chain) > 0 && chain[len(chain)-1].ToRun != run.ID {
+			continue
+		}
+		root := runs.Root
+		storyRoot := root
+		story, err := todopkg.RepoStore(root).Resolve(run.Register)
+		if stalled != nil && err != nil {
+			storyRoot, story, err = resolveSprintStoryFor(s, "", run.Register)
+		}
+		if stalled != nil && err == nil && (!storyBelongsToSprint(story, s) || todopkg.IsClosed(story.Status)) {
+			return fmt.Errorf("story %s is no longer open in sprint %d", run.Register, id)
+		}
+		if err != nil {
+			return err
+		}
+		if sprintReassignStorySplit(s, story) {
+			continue
+		}
+		if len(chain) >= 1 {
+			if dry {
+				fmt.Fprintf(cmd.OutOrStdout(), "split-needed story=%s after two timed-out attempts\n", run.Register)
+				selected++
 				continue
 			}
-			queueDir, err := weaveQueueDirForSprintRun(link)
-			if err != nil {
+			if run.State == "working" {
+				if err := sprintReassignKillRun(cmd, root, run.ID); err != nil {
+					return err
+				}
+			}
+			if err := sprintReassignSplit(cmd, id, storyRoot, story); err != nil {
 				return err
 			}
-			runs, err := loadWeaveQueue(queueDir)
-			if err != nil {
-				return err
+			lastBlame := sprintReassignTimeoutBlame(run.ID, weaveConductorName(""), time.Now())
+			if env, marker := sprintReassignEnvironment(run); env || class == "environment" {
+				if class == "environment" {
+					marker = "manager override"
+				}
+				lastBlame = blame.Attribution{Class: blame.ClassEnvironment, By: weaveConductorName(""), At: time.Now(), Evidence: []blame.Evidence{{Kind: blame.EvidenceHost, Ref: fmt.Sprintf("timeout:%d", run.ID), Note: marker}}}
 			}
-			run := findWeaveItem(runs, link.ID)
-			if run == nil || (!link.Born.IsZero() && !link.Born.Equal(run.Created)) {
-				return fmt.Errorf("linked run %s#%d changed generation", link.Repo, link.ID)
-			}
-			cap, ok := ladder.CapFor(ladder.Points(run.Points))
-			if !ok || !sprintReassignTimedOut(run, cap.Wall, time.Now()) {
-				continue
-			}
-			chain := sprintReassignChain(s, run.Register)
-			if len(chain) > 0 && chain[len(chain)-1].ToRun != run.ID {
-				continue
-			}
-			root := runs.Root
-			story, err := todopkg.RepoStore(root).Resolve(run.Register)
-			if err != nil {
-				return err
-			}
-			if sprintReassignStorySplit(s, story) {
-				continue
-			}
-			if len(chain) >= 1 {
-				if dry {
-					fmt.Fprintf(cmd.OutOrStdout(), "split-needed story=%s after two timed-out attempts\n", run.Register)
-					selected++
+			for _, ev := range sprintReassignOutcomes(chain, false, lastBlame, time.Now()) {
+				if ev.Blame.Class == blame.ClassEnvironment && ev.Agent != chain[len(chain)-1].ToAgent {
 					continue
 				}
-				if run.State == "working" {
-					if err := sprintReassignKillRun(cmd, root, run.ID); err != nil {
+				ev.Sprint = int(id)
+				ev.Reviewer = weaveConductorName("")
+				sprintLadderAppend(cmd, &ev)
+			}
+			selected++
+			continue
+		}
+		from, ok := weaveCapabilityAgent(run)
+		if !ok {
+			if binding, _, _, err := fleetCatalog().Binding(run.Owner); err == nil {
+				from = binding.MatrixKey()
+			}
+		}
+		if strings.TrimSpace(from) == "" {
+			return fmt.Errorf("run %s#%d has no agent identity", link.Repo, run.ID)
+		}
+		attempted, err := sprintReassignAttempted(s, link.Repo, run.Register)
+		if err != nil {
+			return err
+		}
+		attempted[run.Owner], attempted[from] = true, true
+		events, err := sprintAssignReadEvents()
+		if err != nil {
+			return err
+		}
+		pool, _, err := sprintReassignSeatPool(root, events, time.Now())
+		if err != nil {
+			return err
+		}
+		environment, marker := sprintReassignEnvironment(run)
+		if class == "environment" {
+			environment, marker = true, "manager override"
+		}
+		err = sprintReassignDispatch(cmd, run, from, attempted, pool, dry, environment, time.Now(), sprintReassignDeps{
+			stalled: stalled != nil,
+			kill:    func() error { return sprintReassignKillRun(cmd, root, run.ID) },
+			seed: func() (int64, error) {
+				story.Weave = 0
+				newID, err := sprintAssignSeedIn(cmd, id, root, storyRoot, story, run.Points, run.Band)
+				if err != nil {
+					return 0, err
+				}
+				if err := withWeaveQueueLock(queueDir, func(q *weaveQueue) error {
+					fresh := findWeaveItem(q, newID)
+					if fresh == nil {
+						return fmt.Errorf("seeded run #%d not found", newID)
+					}
+					fresh.Body = run.Body
+					return nil
+				}); err != nil {
+					return newID, err
+				}
+				return newID, nil
+			},
+			record: func(e sprintReassignEvent) error {
+				e.Repo = link.Repo
+				if binding, _, _, err := fleetCatalog().Binding(e.ToAgent); err == nil {
+					e.ToAgent = binding.MatrixKey()
+				}
+				e.Evidence = marker
+				if err := sprintReassignRecord(cmd, id, e); err != nil {
+					return err
+				}
+				if e.Band < e.WantedBand {
+					if err := sprintAssignRecord(cmd, id, "fallback", sprintAssignEvent{Story: e.Story, Agent: e.ToAgent, ChosenAgent: e.ToAgent, Seat: "worker", WantedBand: e.WantedBand, Band: e.Band}); err != nil {
 						return err
 					}
 				}
-				if err := sprintReassignSplit(cmd, id, root, story); err != nil {
-					return err
-				}
-				lastBlame := sprintReassignTimeoutBlame(run.ID, weaveConductorName(""), time.Now())
-				if env, marker := sprintReassignEnvironment(run); env || class == "environment" {
-					if class == "environment" {
-						marker = "manager override"
-					}
-					lastBlame = blame.Attribution{Class: blame.ClassEnvironment, By: weaveConductorName(""), At: time.Now(), Evidence: []blame.Evidence{{Kind: blame.EvidenceHost, Ref: fmt.Sprintf("timeout:%d", run.ID), Note: marker}}}
-				}
-				for _, ev := range sprintReassignOutcomes(chain, false, lastBlame, time.Now()) {
-					if ev.Blame.Class == blame.ClassEnvironment && ev.Agent != chain[len(chain)-1].ToAgent {
-						continue
-					}
+				if environment {
+					ev := sprintReassignOutcomes([]sprintReassignEvent{e}, false, blame.Attribution{}, time.Now())[0]
 					ev.Sprint = int(id)
 					ev.Reviewer = weaveConductorName("")
 					sprintLadderAppend(cmd, &ev)
 				}
-				selected++
-				continue
-			}
-			from, ok := weaveCapabilityAgent(run)
-			if !ok {
-				if binding, _, _, err := fleetCatalog().Binding(run.Owner); err == nil {
-					from = binding.MatrixKey()
+				return nil
+			},
+			launch: func(agent string, runID int64, wall time.Duration) error {
+				story.Assignee = agent
+				if _, err := todopkg.RepoStore(storyRoot).Save(story); err != nil {
+					return err
 				}
-			}
-			if strings.TrimSpace(from) == "" {
-				return fmt.Errorf("run %s#%d has no agent identity", link.Repo, run.ID)
-			}
-			attempted, err := sprintReassignAttempted(s, link.Repo, run.Register)
-			if err != nil {
-				return err
-			}
-			attempted[run.Owner], attempted[from] = true, true
-			events, err := sprintAssignReadEvents()
-			if err != nil {
-				return err
-			}
-			pool, _, err := sprintReassignSeatPool(root, events, time.Now())
-			if err != nil {
-				return err
-			}
-			environment, marker := sprintReassignEnvironment(run)
-			if class == "environment" {
-				environment, marker = true, "manager override"
-			}
-			err = sprintReassignDispatch(cmd, run, from, attempted, pool, dry, environment, time.Now(), sprintReassignDeps{
-				kill: func() error { return sprintReassignKillRun(cmd, root, run.ID) },
-				seed: func() (int64, error) {
-					story.Weave = 0
-					newID, err := sprintAssignSeed(cmd, id, root, story, run.Points, run.Band)
-					if err != nil {
-						return 0, err
-					}
-					if err := withWeaveQueueLock(queueDir, func(q *weaveQueue) error {
-						fresh := findWeaveItem(q, newID)
-						if fresh == nil {
-							return fmt.Errorf("seeded run #%d not found", newID)
-						}
-						fresh.Body = run.Body
-						return nil
-					}); err != nil {
-						return newID, err
-					}
-					return newID, nil
-				},
-				record: func(e sprintReassignEvent) error {
-					e.Repo = link.Repo
-					if binding, _, _, err := fleetCatalog().Binding(e.ToAgent); err == nil {
-						e.ToAgent = binding.MatrixKey()
-					}
-					e.Evidence = marker
-					if err := sprintReassignRecord(cmd, id, e); err != nil {
-						return err
-					}
-					if e.Band < e.WantedBand {
-						if err := sprintAssignRecord(cmd, id, "fallback", sprintAssignEvent{Story: e.Story, Agent: e.ToAgent, ChosenAgent: e.ToAgent, Seat: "worker", WantedBand: e.WantedBand, Band: e.Band}); err != nil {
-							return err
-						}
-					}
-					if environment {
-						ev := sprintReassignOutcomes([]sprintReassignEvent{e}, false, blame.Attribution{}, time.Now())[0]
-						ev.Sprint = int(id)
-						ev.Reviewer = weaveConductorName("")
-						sprintLadderAppend(cmd, &ev)
-					}
-					return nil
-				},
-				launch: func(agent string, runID int64, wall time.Duration) error {
-					story.Assignee = agent
-					if _, err := todopkg.RepoStore(root).Save(story); err != nil {
-						return err
-					}
-					return sprintReassignLaunchRun(cmd, root, agent, runID, wall)
-				},
-			})
-			if err != nil {
-				return err
-			}
-			selected++
+				return sprintReassignLaunchRun(cmd, root, agent, runID, wall)
+			},
+		})
+		if err != nil {
+			return err
 		}
-		if runRef != "" && selected == 0 {
-			return fmt.Errorf("run %s is not a linked run at its cap", runRef)
-		}
-		return nil
+		selected++
 	}
-	return cmd
+	if runRef != "" && selected == 0 {
+		return fmt.Errorf("run %s is not a linked run at its cap", runRef)
+	}
+	return nil
 }
 
 func sprintReassignRecord(cmd *cobra.Command, sprint int64, e sprintReassignEvent) error {

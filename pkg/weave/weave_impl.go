@@ -4577,7 +4577,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	}
 	ptyMode := opts.ptyMode()
 	parentStdinTTY := weaveStdinIsTTY()
-	useLogFile := ptyMode != "never" && !parentStdinTTY
+	useLogFile := ptyMode != "never" && !parentStdinTTY || it.Register != "" || len(handoffWorkerStories) > 0
 	var logFile *os.File
 	var logPath string
 	if useLogFile {
@@ -4606,7 +4606,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	if useLogFile || ptyMode == "never" {
 		captureRedaction = newWeaveCaptureRedaction(launcherEnv, cmd.ErrOrStderr())
 	}
-	if mode != weavecli.OutputJSON && useLogFile {
+	if mode != weavecli.OutputJSON && useLogFile && ptyMode != "never" {
 		fmt.Fprintf(cmd.OutOrStdout(), "weave start: PTY → %s\n", logPath)
 	}
 
@@ -4673,8 +4673,14 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		var outputMu sync.Mutex
 		stdout := weaveSynchronizedWriter{mu: &outputMu, dst: cmd.OutOrStdout()}
 		stderr := weaveSynchronizedWriter{mu: &outputMu, dst: cmd.ErrOrStderr()}
-		stdoutCapture := captureRedaction.Writer(io.MultiWriter(stdout, &toolStdout))
-		stderrCapture := captureRedaction.Writer(io.MultiWriter(stderr, toolStderrTail))
+		var outSink, errSink io.Writer = stdout, stderr
+		if logFile != nil {
+			defer logFile.Close()
+			outSink = io.MultiWriter(stdout, logFile)
+			errSink = io.MultiWriter(stderr, logFile)
+		}
+		stdoutCapture := captureRedaction.Writer(io.MultiWriter(outSink, &toolStdout))
+		stderrCapture := captureRedaction.Writer(io.MultiWriter(errSink, toolStderrTail))
 		tool.Stdin = os.Stdin
 		tool.Stdout = stdoutCapture
 		tool.Stderr = stderrCapture
@@ -5194,18 +5200,10 @@ func runWeaveSay(cmd *cobra.Command, id int64, text string, tab, enter bool, raw
 		if it.State == "done" || it.State == "abandoned" {
 			return fmt.Errorf("run #%d is %s and cannot resume", id, it.State)
 		}
-		if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
-			fresh := findWeaveItem(q, id)
-			if fresh == nil {
-				return fmt.Errorf("run #%d not found", id)
-			}
-			weaveAppendComment(fresh, os.Getenv("WEAVE_AGENT"), "steering", text)
-			it = fresh
-			return nil
-		}); err != nil {
+		delivered, err := weaveSteerRun(dir, it, os.Getenv("WEAVE_AGENT"), text)
+		if err != nil {
 			return err
 		}
-		delivered := weavePushComment(it, text)
 		if mode == weavecli.OutputJSON {
 			return ec(emitOK(cmd.OutOrStdout(), mode, "weave say", map[string]any{"issue": id, "queued": true, "delivered": delivered, "sent": text}))
 		}

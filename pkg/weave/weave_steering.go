@@ -127,3 +127,21 @@ func weavePushComment(it *weaveItem, body string) bool {
 	}
 	return weaveWriteControlFrame(it.CtlSock, agentpty.TextFrame(body)) == nil
 }
+
+// weaveSteerRun saves prose for resume before attempting live delivery.
+// Refuse a recycled slot or a different launch observed since the read.
+func weaveSteerRun(dir string, it *weaveItem, author, text string) (bool, error) {
+	err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		fresh := findWeaveItem(q, it.ID)
+		if fresh == nil || !fresh.Created.Equal(it.Created) || !fresh.StartedAt.Equal(it.StartedAt) || fresh.State != it.State {
+			return fmt.Errorf("run #%d changed before steering", it.ID)
+		}
+		weaveAppendComment(fresh, author, "steering", text)
+		it = fresh
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return weavePushComment(it, text), nil
+}

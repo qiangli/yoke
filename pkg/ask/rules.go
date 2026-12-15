@@ -156,6 +156,9 @@ func ParseRules(b []byte, path string) (*RulesFile, error) {
 		return nil, fmt.Errorf("approve rules: %s: %v — remove the offending key or fix its value; the schema is rules: [{id, match: {kind, tier, source, labels}, limit: {field, max, unit}, allow: approve|owner}] and triage: {runtime, bug, feature, park: [{tier, kind}]} (see pkg/ask/testdata/rules.example.yaml)", path, err)
 	}
 	l := rf.Supervise
+	if l.StallFresh <= 0 || l.StallClaimed <= 0 {
+		return nil, fmt.Errorf("approve rules: %s: stall_fresh and stall_claimed must be positive durations", path)
+	}
 	if (l.Priority != "p0" && l.Priority != "p1" && l.Priority != "p2" && l.Priority != "p3") || l.MaxDepth < 0 || l.RootSprints < 0 || l.Failures < 1 {
 		return nil, fmt.Errorf("approve rules: %s: invalid supervise limits — use priority p0-p3, nonnegative max_depth and root_sprints, and positive failures", path)
 	}

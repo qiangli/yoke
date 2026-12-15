@@ -82,9 +82,10 @@ type weaveStory struct {
 // queue, so a durable link is (opaque queue tag, id). Repo remains the human
 // label; Queue prevents an old same-named checkout from changing its meaning.
 type sprintRun struct {
-	Repo  string `json:"repo"`
-	ID    int64  `json:"id"`
-	Queue string `json:"queue,omitempty"` // stable opaque <repo>-<path-hash> queue identity
+	Progress *sprintWorkerProgress `json:"progress,omitempty"`
+	Repo     string                `json:"repo"`
+	ID       int64                 `json:"id"`
+	Queue    string                `json:"queue,omitempty"` // stable opaque <repo>-<path-hash> queue identity
 	// Born is the linked run's creation time — the GENERATION discriminator.
 	//
 	// Queue identity names a CHECKOUT, not a run. Issue ids are queue-local

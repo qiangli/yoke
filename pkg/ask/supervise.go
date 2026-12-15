@@ -1,17 +1,41 @@
 package ask
 
-import "strings"
+import (
+	"os"
+	"strings"
+	"time"
+)
 
 // SupervisionLimits bound unattended fixes under one root request.
 type SupervisionLimits struct {
-	Priority    string `yaml:"priority" json:"priority"`
-	MaxDepth    int    `yaml:"max_depth" json:"max_depth"`
-	RootSprints int    `yaml:"root_sprints" json:"root_sprints"`
-	Failures    int    `yaml:"failures" json:"failures"`
+	StallFresh   time.Duration `yaml:"stall_fresh" json:"stall_fresh"`
+	StallClaimed time.Duration `yaml:"stall_claimed" json:"stall_claimed"`
+	Priority     string        `yaml:"priority" json:"priority"`
+	MaxDepth     int           `yaml:"max_depth" json:"max_depth"`
+	RootSprints  int           `yaml:"root_sprints" json:"root_sprints"`
+	Failures     int           `yaml:"failures" json:"failures"`
 }
 
 func DefaultSupervisionLimits() SupervisionLimits {
-	return SupervisionLimits{Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3}
+	return SupervisionLimits{Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute}
+}
+
+// StallThresholds resolves worker, manager and steward inactivity windows.
+func StallThresholds(flagFresh, flagClaimed time.Duration) (fresh, claimed time.Duration) {
+	limits := DefaultSupervisionLimits()
+	if rf, _, err := LoadRules(""); err == nil && rf != nil {
+		limits = rf.Supervise
+	}
+	resolve := func(flag time.Duration, env string, setting time.Duration) time.Duration {
+		if flag > 0 {
+			return flag
+		}
+		if d, err := time.ParseDuration(os.Getenv(env)); err == nil && d > 0 {
+			return d
+		}
+		return setting
+	}
+	return resolve(flagFresh, "BASHY_STALL_FRESH", limits.StallFresh), resolve(flagClaimed, "BASHY_STALL_CLAIMED", limits.StallClaimed)
 }
 
 // SupervisionPolicy snapshots the latest owner request for each item once

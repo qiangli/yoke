@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestSupervisionPolicy(t *testing.T) {
@@ -75,7 +76,7 @@ func TestSupervisionFixPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules, _, err := LoadRules("")
-	if err != nil || rules.Supervise != (SupervisionLimits{"p2", 0, 5, 2}) {
+	if err != nil || rules.Supervise != (SupervisionLimits{Priority: "p2", MaxDepth: 0, RootSprints: 5, Failures: 2, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute}) {
 		t.Fatal(rules, err)
 	}
 	check(false)
@@ -86,4 +87,31 @@ func TestSupervisionFixPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+}
+
+func TestStallThresholdsPrecedence(t *testing.T) {
+	isolateApprovals(t)
+	t.Setenv("BASHY_STALL_FRESH", "")
+	t.Setenv("BASHY_STALL_CLAIMED", "")
+	check := func(f, c, wf, wc time.Duration) {
+		t.Helper()
+		a, b := StallThresholds(f, c)
+		if a != wf || b != wc {
+			t.Fatalf("got %v/%v, want %v/%v", a, b, wf, wc)
+		}
+	}
+	check(0, 0, 10*time.Minute, 30*time.Minute)
+	path := rulesCandidates("")[0]
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("supervise: {stall_fresh: 1m, stall_claimed: 2m}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 0, time.Minute, 2*time.Minute)
+	t.Setenv("BASHY_STALL_FRESH", "3s")
+	check(0, 0, 3*time.Second, 2*time.Minute)
+	t.Setenv("BASHY_STALL_CLAIMED", "4s")
+	check(0, 0, 3*time.Second, 4*time.Second)
+	check(time.Second, time.Hour, time.Second, time.Hour)
 }

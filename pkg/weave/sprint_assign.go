@@ -260,6 +260,10 @@ Collaboration (other agents share this host; ` + "`bashy skill show collaborate`
 `
 
 func sprintAssignSeed(cmd *cobra.Command, sprint int64, root string, story *issue.Issue, points, band int, scriptBody ...*weaveScriptAssignment) (int64, error) {
+	return sprintAssignSeedIn(cmd, sprint, root, root, story, points, band, scriptBody...)
+}
+
+func sprintAssignSeedIn(cmd *cobra.Command, sprint int64, root, storyRoot string, story *issue.Issue, points, band int, scriptBody ...*weaveScriptAssignment) (int64, error) {
 	if todopkg.IsClosed(story.Status) || story.Weave != 0 {
 		return 0, fmt.Errorf("story %s is closed or already linked to run #%d", story.ID, story.Weave)
 	}
@@ -298,7 +302,7 @@ func sprintAssignSeed(cmd *cobra.Command, sprint int64, root string, story *issu
 	}
 	story.Weave = run.ID
 	story.Status = todopkg.StatusAssigned
-	if _, err = todopkg.RepoStore(root).Save(story); err != nil {
+	if _, err = todopkg.RepoStore(storyRoot).Save(story); err != nil {
 		return 0, err
 	}
 	board, err := sprintStoreDir()
