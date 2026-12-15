@@ -84,6 +84,23 @@ func RequestUpgrade(ctx context.Context, tool, from, to, digest, undo string) er
 }
 
 func requestUpgrade(ctx context.Context, tool, from, to, digest, undo string, risk []string) error {
+	return handleUpgrade(ctx, tool, from, to, digest, undo, risk, nil)
+}
+
+// PollUpgrade lets scheduled work leave a question with the release seat
+// and consume its answer on a later tick. Persist id with the run, never
+// share it across upgrades.
+func PollUpgrade(ctx context.Context, tool, from, to, digest, undo string, id *string) error {
+	if id == nil {
+		return fmt.Errorf("approve: supply an upgrade request id destination")
+	}
+	return handleUpgrade(ctx, tool, from, to, digest, undo, nil, id)
+}
+
+func handleUpgrade(ctx context.Context, tool, from, to, digest, undo string, risk []string, id *string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tool, to, undo = strings.TrimSpace(tool), strings.TrimSpace(to), strings.TrimSpace(undo)
 	if tool == "" || to == "" || undo == "" {
 		return fmt.Errorf("approve: an upgrade request needs the tool, the new version and the undo command — pass all three to ask.RequestUpgrade")
@@ -103,16 +120,41 @@ func requestUpgrade(ctx context.Context, tool, from, to, digest, undo string, ri
 	if _, ok := team.RoleScope(ReleaseSeat); ok {
 		spec.At = ReleaseSeat
 	}
-	r, err := RaiseNeed(spec)
-	if err != nil {
-		return err
+	var r Request
+	var err error
+	if id != nil && *id != "" {
+		r, err = Load(*id)
+		if err != nil {
+			return err
+		}
+		if !r.IsNeed() || r.Approval.Need.Key != spec.Key {
+			return fmt.Errorf("approve: release changed; inspect bashy approve show %s", *id)
+		}
+	} else {
+		r, err = RaiseNeed(spec)
+		if err != nil {
+			return err
+		}
+		if id != nil {
+			*id = r.ID
+		}
 	}
-	if err := decideUpgradeByRule(r.ID, title, undo); err != nil {
-		return err
-	}
-	d, err := WaitDecision(ctx, r.ID)
-	if err != nil {
-		return fmt.Errorf("approve: upgrade of %s to %s is not approved yet: %w — see who holds it with bashy approve show %s, keep the command running while awaiting approval", tool, to, err, r.ID)
+	d, ok := LoadDecision(r.ID)
+	if !ok {
+		if err := decideUpgradeByRule(r.ID, title, undo); err != nil {
+			return err
+		}
+		if id != nil {
+			d, ok = LoadDecision(r.ID)
+			if !ok {
+				return fmt.Errorf("approve: upgrade pending; inspect bashy approve show %s", r.ID)
+			}
+		} else {
+			d, err = WaitDecision(ctx, r.ID)
+			if err != nil {
+				return fmt.Errorf("approve: upgrade of %s to %s is not approved yet: %w — see who holds it with bashy approve show %s, keep the command running while awaiting approval", tool, to, err, r.ID)
+			}
+		}
 	}
 	if !d.Allowed() {
 		return fmt.Errorf("approve: upgrade of %s to %s was denied by %s (%s) — %s stays at %s; see bashy approve show %s", tool, to, d.By, firstNonEmpty(d.Reason, "no reason given"), tool, firstNonEmpty(from, "its current version"), r.ID)

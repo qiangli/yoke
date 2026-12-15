@@ -235,3 +235,30 @@ func TestShippedDefaultRulesParse(t *testing.T) {
 		t.Fatalf("shipped rules = %+v", rf.Rules)
 	}
 }
+
+func TestUpgradePollResumesExactDecision(t *testing.T) {
+	isolateNeeds(t)
+	releaseSeatFixture(t)
+	writeRules(t, "", "rules:\n  - id: ask-me\n    match: {kind: upgrade}\n    allow: owner\n")
+	asAgent(t, "fixer-agent")
+	var id string
+	poll := func(tag string) error {
+		return PollUpgrade(t.Context(), "bashy", "v1", tag, upgradeDigest, upgradeUndo, &id)
+	}
+	r := assertWaitsOnOwner(t, poll("v2"))
+	if id != r.ID || poll("v2") == nil {
+		t.Fatal(id)
+	}
+	asHuman(t)
+	if _, err := Decide(id, Decision{Verdict: VerdictAllow}, DecideOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	asAgent(t, "fixer-agent")
+	if err := poll("v2"); err != nil {
+		t.Fatal(err)
+	}
+	if poll("v3") == nil {
+		t.Fatal("reused approval across releases")
+	}
+	onlyUpgradeNeed(t)
+}
