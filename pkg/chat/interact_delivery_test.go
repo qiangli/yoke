@@ -89,6 +89,45 @@ func TestInteractivePromptDeliversAfterReadyTimeout(t *testing.T) {
 	}
 }
 
+// TestInteractivePromptHeldUntilFirstDraw pins the S878.2 rework root cause: a
+// TUI slower to draw than readyTimeout got its instruction typed blind, and the
+// trust dialog it drew next swallowed it (TestInteractiveTrustLayers flaked).
+func TestInteractivePromptHeldUntilFirstDraw(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "ctl")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	timing := testDeliveryTiming()
+	timing.readyTimeout = 20 * time.Millisecond
+	ready := &interactiveReady{}
+	var calls atomic.Int32
+	var status bytes.Buffer
+	result := make(chan error, 1)
+	go func() {
+		result <- deliverInteractivePromptWithTiming(context.Background(), "slow", sock, "hello", ready,
+			make(chan struct{}), &status, func(string) error { calls.Add(1); return nil }, timing)
+	}()
+	time.Sleep(10 * timing.readyTimeout)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("instruction sent to a TUI that has drawn nothing: %d calls", got)
+	}
+	_, _ = ready.Write([]byte("> "))
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("instruction not delivered after the TUI drew")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("send calls = %d, want exactly 1", got)
+	}
+	if !strings.Contains(status.String(), "has drawn nothing") {
+		t.Fatalf("missing hold warning in %q", status.String())
+	}
+}
+
 func TestInteractivePromptCancellationBeforeReadiness(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "ctl")
 	if err := os.WriteFile(sock, nil, 0o600); err != nil {

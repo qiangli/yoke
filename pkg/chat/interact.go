@@ -556,6 +556,14 @@ func (r *interactiveReady) settled(forDuration time.Duration) bool {
 	return r.clear()
 }
 
+// hasDrawn reports whether the TUI has written anything yet. Until it has, no
+// screen exists to judge, so a dialog it is about to draw cannot be seen.
+func (r *interactiveReady) hasDrawn() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.drawn
+}
+
 func (r *interactiveReady) clear() bool {
 	if r.dialogs != nil {
 		return r.dialogs.Clear()
@@ -624,6 +632,10 @@ func deliverInteractivePromptWithTiming(ctx context.Context, nick, sock, prompt 
 		return err
 	}
 	timedOut := err == readyTimeout
+	// The timeout lets a TUI that draws but never goes quiet receive its
+	// instruction. It never covers a TUI that has drawn nothing: typed then, the
+	// instruction lands in whatever it draws first (a trust dialog quits on it).
+	waitedForDraw := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -632,7 +644,12 @@ func deliverInteractivePromptWithTiming(ctx context.Context, nick, sock, prompt 
 			return fmt.Errorf("chat: %s exited before its instruction was delivered", nick)
 		default:
 		}
-		if !ready.dialogActive() {
+		if !ready.hasDrawn() {
+			if !waitedForDraw {
+				fmt.Fprintf(status, "chat: warning: %s has drawn nothing after %s; holding the instruction until its screen appears\n", nick, timing.readyTimeout)
+				waitedForDraw = true
+			}
+		} else if !ready.dialogActive() {
 			if timedOut {
 				fmt.Fprintf(status, "chat: warning: %s TUI did not settle within %s; delivering the instruction anyway\n", nick, timing.readyTimeout)
 				timedOut = false
