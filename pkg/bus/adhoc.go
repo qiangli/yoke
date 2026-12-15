@@ -226,14 +226,20 @@ func StampAdHocIdentity() (inst fleet.Instance, stamped bool, err error) {
 // synthetic reports a key made from the harness process rather than from the
 // vendor's session id.
 func adHocSessionKey(tool string) (key string, synthetic, ok bool) {
+	return sessionKeyForHarness(tool, 0)
+}
+
+func sessionKeyForHarness(tool string, pid int) (key string, synthetic, ok bool) {
 	if CurrentSessionClaim != nil {
 		if raw := strings.TrimSpace(CurrentSessionClaim(tool)); raw != "" {
 			return "session:" + raw, false, true
 		}
 	}
-	pid, found := harnessAncestor(adHocHarnessNames(tool)...)
-	if !found {
-		return "", false, false
+	if pid == 0 {
+		pid, ok = HarnessProcess(tool)
+		if !ok {
+			return "", false, false
+		}
 	}
 	start, ok := room.PIDStart(pid)
 	if !ok {
@@ -341,4 +347,45 @@ func retireIdleAdHoc(store *fleet.InstanceStore, live []fleet.Instance) bool {
 	sort.SliceStable(idle, func(a, b int) bool { return idle[a].Created < idle[b].Created })
 	_, err := store.Retire(idle[0].UUID, InstanceMail)
 	return err == nil
+}
+
+// HarnessProcess finds the harness process above this command for tool. A seam
+// so a test can name a process it controls.
+var HarnessProcess = func(tool string) (int, bool) {
+	return harnessAncestor(adHocHarnessNames(tool)...)
+}
+
+// ClaimAdHocSession registers an attended vendor session for team take.
+// The caller checks attendance first. Keep the identity local to the caller
+// so no other verb in this process inherits it.
+func ClaimAdHocSession() (fleet.Instance, error) {
+	if DetectHarness == nil || strings.EqualFold(strings.TrimSpace(os.Getenv(AdHocIdentityEnv)), "off") {
+		return fleet.Instance{}, errors.New("ad hoc session identity unavailable")
+	}
+	tool, detected := DetectHarness()
+	tool = strings.ToLower(strings.TrimSpace(tool))
+	if !detected || tool == "" {
+		return fleet.Instance{}, errors.New("no agent harness detected")
+	}
+	pid, ok := HarnessProcess(tool)
+	if !ok || pid <= 1 {
+		return fleet.Instance{}, fmt.Errorf("no %s harness process above this command", tool)
+	}
+	key, _, ok := sessionKeyForHarness(tool, pid)
+	if !ok {
+		return fleet.Instance{}, ErrAgentIDRequired
+	}
+	store := InstanceStoreFn()
+	if store == nil {
+		return fleet.Instance{}, errors.New("no instance store")
+	}
+	inst, _, err := adHocInstance(store, tool, key)
+	if err != nil {
+		return fleet.Instance{}, err
+	}
+	cwd, _ := os.Getwd()
+	return principal.ClaimInstanceIn(store, inst, principal.InstanceClaim{
+		Session:  HashSessionClaim(strings.TrimPrefix(key, "session:")),
+		OwnerPID: pid, Cwd: cwd, Mode: "interactive", Task: "assistant seat",
+	}, true)
 }

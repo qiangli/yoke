@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,8 +21,8 @@ import (
 	"github.com/qiangli/yoke/pkg/team"
 )
 
-func TestAssistantTakeover(t *testing.T) {
-	const steward, stored = "fake-steward", "stored-assistant"
+func takeoverSandbox(t *testing.T, steward string) (string, *fleet.InstanceStore) {
+	t.Helper()
 	path := team.SandboxSteward(t, steward)
 	for _, key := range []string{"BASHY_ASK_DIR", "BASHY_STEWARD_DIR", "BASHY_SPRINT_DIR"} {
 		t.Setenv(key, t.TempDir())
@@ -33,6 +34,12 @@ func TestAssistantTakeover(t *testing.T) {
 	old := bus.InstanceStoreFn
 	bus.InstanceStoreFn = func() *fleet.InstanceStore { return store }
 	t.Cleanup(func() { bus.InstanceStoreFn = old })
+	return path, store
+}
+
+func TestAssistantTakeover(t *testing.T) {
+	const steward, stored = "fake-steward", "stored-assistant"
+	path, store := takeoverSandbox(t, steward)
 	master, tty, err := pty.Open()
 	if err != nil {
 		t.Fatal(err)
@@ -186,7 +193,124 @@ func TestAssistantTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &record); err != nil || len(record.History) != 8 {
+	if err := json.Unmarshal(data, &record); err != nil || len(record.History) != 8 || !strings.Contains(record.History[0], "typed terminal confirmation, audit grade") {
 		t.Fatalf("take/return history: %v %v", record, err)
+	}
+}
+
+// A person's own vendor session (Sprint 884): bashy did not launch it, so it
+// has no instance, and its commands have no terminal. It takes the seat on the
+// person's recorded words and holds it while its harness process lives.
+func TestAssistantTakeoverFromOwnVendorSession(t *testing.T) {
+	const steward, stored, words = "fake-steward", "stored-assistant", "take the assistant seat for me"
+	path, store := takeoverSandbox(t, steward)
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		cmd := team.NewTeamCmd()
+		var out bytes.Buffer
+		cmd.SetIn(strings.NewReader(""))
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return out.String(), err
+	}
+	if _, err := run("assign", "assistant", "--to", stored); err != nil {
+		t.Fatal(err)
+	}
+	harness := exec.Command("sleep", "300")
+	if err := harness.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = harness.Process.Kill(); _ = harness.Wait() })
+	detect, claim, process := bus.DetectHarness, bus.CurrentSessionClaim, bus.HarnessProcess
+	t.Cleanup(func() { bus.DetectHarness, bus.CurrentSessionClaim, bus.HarnessProcess = detect, claim, process })
+	bus.DetectHarness = func() (string, bool) { return "fixture-tool", true }
+	bus.CurrentSessionClaim = func(name string) string {
+		if name == "fixture-tool" {
+			return "vendor-session-1"
+		}
+		return ""
+	}
+	bus.HarnessProcess = func(string) (int, bool) { return harness.Process.Pid, true }
+	oldDetect := principal.DetectAgentTool
+	principal.DetectAgentTool = bus.DetectHarness
+	t.Cleanup(func() { principal.DetectAgentTool = oldDetect })
+	for _, key := range []string{"BASHY_PRINCIPAL", "BASHY_INSTANCE_UUID", bus.AdHocIdentityEnv} {
+		t.Setenv(key, "")
+	}
+	if _, err := run("take", "assistant"); err == nil || !strings.Contains(err.Error(), "--on-instruction") {
+		t.Fatalf("no terminal and no words: %v", err)
+	}
+	if instances, err := store.List(); err != nil || len(instances) != 0 {
+		t.Fatalf("unconfirmed attempt registered an instance: %v %v", instances, err)
+	}
+	if out, err := run("take", "assistant", "--on-instruction", words); err != nil {
+		t.Fatalf("take on instruction: %v\n%s", err, out)
+	}
+	instances, err := store.List()
+	if err != nil || len(instances) != 1 {
+		t.Fatalf("vendor instance: %v %v", instances, err)
+	}
+	card, ok := principal.InstanceOwner(instances[0])
+	if !ok || card.OwnerPID != harness.Process.Pid || card.SessionClaim != bus.HashSessionClaim("vendor-session-1") {
+		t.Fatalf("vendor session owner: %+v", card)
+	}
+	holder := instances[0].MailAddress()
+	if out, err := run("chain", "--from", "steward"); err != nil || !strings.Contains(out, holder) || !strings.Contains(out, "interactive session") {
+		t.Fatalf("chain does not name the session: %v %s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		History []string `json:"assistant_history"`
+	}
+	if err := json.Unmarshal(data, &record); err != nil || len(record.History) != 1 || !strings.Contains(record.History[0], `on instruction "`+words+`", audit grade`) {
+		t.Fatalf("words not recorded: %v %v", err, record)
+	}
+	if _, ok := principal.SelfInstanceUUID(); ok {
+		t.Fatal("take leaked its identity to the next command")
+	}
+	// A named launcher principal can also arrive without an instance.
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/worker")
+	if _, err := run("take", "assistant", "--on-instruction", words); err == nil || !strings.Contains(err.Error(), "bashy team chain") {
+		t.Fatalf("named worker on instruction: %v", err)
+	}
+	worker, err := store.Open(fleet.Family{Name: "worker", Display: "worker", Policy: fleet.PolicySingle, Bindings: []string{"claude:opus5.5"}}, fleet.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := bus.HashSessionClaim(worker.UUID)
+	if _, err := principal.ClaimInstanceIn(store, worker, principal.InstanceClaim{Session: session, OwnerPID: os.Getpid(), Mode: "headless"}, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_SESSION_CLAIM", session)
+	t.Setenv("BASHY_PRINCIPAL", principal.InstanceURN(worker.UUID))
+	t.Setenv("BASHY_INSTANCE", worker.UUID)
+	t.Setenv("BASHY_AGENT", "")
+	if _, err := run("take", "assistant", "--on-instruction", words); err == nil || !strings.Contains(err.Error(), "bashy team chain") {
+		t.Fatalf("launched worker on instruction: %v", err)
+	}
+	if got, _ := bus.RoleHolderFor("assistant"); got != holder {
+		t.Fatalf("refused worker moved the seat to %q", got)
+	}
+	t.Setenv("BASHY_INSTANCE", "")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_AGENT", "owner-session")
+	t.Setenv("BASHY_SESSION_CLAIM", "")
+	if _, err := run("take", "assistant", "--on-instruction", words); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := bus.RoleHolderFor("assistant"); got != holder {
+		t.Fatalf("named session changed identity to %q", got)
+	}
+	if err := harness.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = harness.Wait()
+	if out, _ := run("chain", "--from", "steward"); !strings.Contains(out, "assistant: "+stored+" (") || strings.Contains(out, "interactive session") {
+		t.Fatalf("seat not returned after the harness ended: %s", out)
 	}
 }

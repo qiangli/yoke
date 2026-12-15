@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
@@ -159,9 +160,15 @@ func takeSettings(cmd *cobra.Command, path string) (time.Duration, error) {
 func newTakeCmd(jsonOut *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "take assistant", Short: "Take the assistant seat for this attended session", Args: argsExactly(1),
-		Long: `bashy team take assistant requires a typed terminal confirmation and a session instance.
+		Long: `bashy team take assistant gives the seat to this attended agent session.
+Type "assistant" at the terminal prompt or, in your own vendor session, pass
+--on-instruction "<your words>". The takeover history records the proof as
+audit grade and includes the words you supply.
+A vendor session uses its vendor session ID or the harness PID and start time.
+The seat returns when the harness exits or the idle limit expires.
+Bashy-launched workers must ask through their chain (bashy team chain).
 The latest attended session receives reports and requests within existing assistant rights.
-Use bashy team vacate assistant to return the seat. Session end or idle expiry also returns it.
+Use bashy team vacate assistant to return the seat early.
 Unattended callers use bashy team assign assistant --to NAME through their chain.
 
 Precedence (highest first) is flag, environment, $BASHY_HOME/team/settings.json, default.
@@ -179,18 +186,47 @@ Precedence (highest first) is flag, environment, $BASHY_HOME/team/settings.json,
 			if err != nil {
 				return err
 			}
+			instruction, _ := cmd.Flags().GetString("on-instruction")
+			instruction = strings.TrimSpace(instruction)
 			actor, _ := currentCaller(false)
-			if actor.person || actor.instance == "" {
-				return refuse(assignFix, "takeover requires an attended agent session with an instance")
+			if actor.person {
+				return refuse(assignFix, "takeover requires an attended agent session")
+			}
+			// agentlaunch can stamp a named agent principal without an instance.
+			kind, _, _, _ := principal.ParseURN(strings.TrimSpace(os.Getenv("BASHY_PRINCIPAL")))
+			launched := actor.instance != "" || kind == principal.KindAgent ||
+				os.Getenv("BASHY_INSTANCE_UUID") != "" || os.Getenv("BASHY_SESSION_CLAIM") != ""
+			if launched && (instruction != "" || actor.instance == "") {
+				return refuse("bashy team chain", "bashy-launched workers must ask through their chain")
+			}
+			proof := "typed terminal confirmation, audit grade"
+			if instruction != "" {
+				proof = "on instruction " + strconv.Quote(instruction) + ", audit grade"
+			} else {
+				action := "Take the assistant seat for this session?"
+				if actor.instance != "" {
+					action = "Take the assistant seat as instance/" + actor.instance + "?"
+				}
+				if err := steward.ConfirmAttended(cmd.InOrStdin(), cmd.ErrOrStderr(), action, "assistant"); err != nil {
+					if !launched {
+						return refuse(`bashy team take assistant --on-instruction "<the person's words>"`, "%v", err)
+					}
+					return refuse(assignFix, "%v", err)
+				}
+			}
+			if actor.instance == "" {
+				inst, err := bus.ClaimAdHocSession()
+				if err != nil {
+					return refuse(assignFix, "takeover requires an attended agent session: %v", err)
+				}
+				actor = caller{name: inst.Label, instance: inst.UUID}
+			} else {
+				actor, err = currentCaller(true)
+				if err != nil {
+					return refuse(assignFix, "%v", err)
+				}
 			}
 			holder := "instance/" + actor.instance
-			if err := steward.ConfirmAttended(cmd.InOrStdin(), cmd.ErrOrStderr(), "Take the assistant seat as "+holder+"?", "assistant"); err != nil {
-				return refuse(assignFix, "%v", err)
-			}
-			actor, err = currentCaller(true)
-			if err != nil {
-				return refuse(assignFix, "%v", err)
-			}
 			var result Link
 			var previous, supervisor string
 			_, err = update(path, func(r *roster, g graph) (mutation, error) {
@@ -204,7 +240,7 @@ Precedence (highest first) is flag, environment, $BASHY_HOME/team/settings.json,
 				r.Holds = slices.DeleteFunc(r.Holds, func(h assistantHold) bool { return h.Holder == holder })
 				r.Holds = append(r.Holds, assistantHold{holder, digest, idle, now.Add(idle)})
 				result = r.assistantLink(now)
-				r.History = append(r.History, fmt.Sprintf("%s take %s -> %s until %s", now.Format(time.RFC3339Nano), holderName(previous), holder, result.Expires.Format(time.RFC3339Nano)))
+				r.History = append(r.History, fmt.Sprintf("%s take %s -> %s until %s (%s)", now.Format(time.RFC3339Nano), holderName(previous), holder, result.Expires.Format(time.RFC3339Nano), proof))
 				return mutation{verb: "take", actor: actor, role: result.Role}, nil
 			})
 			if err != nil {
@@ -231,5 +267,6 @@ Precedence (highest first) is flag, environment, $BASHY_HOME/team/settings.json,
 	}
 	cmd.Flags().Bool("enabled", true, "allow attended takeover")
 	cmd.Flags().String("idle", "30m", "idle expiry duration")
+	cmd.Flags().String("on-instruction", "", "record the person's words requesting takeover in their own vendor session")
 	return cmd
 }
