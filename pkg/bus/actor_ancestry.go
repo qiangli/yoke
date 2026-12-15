@@ -64,6 +64,11 @@ func ancestorNamed(names ...string) (int, bool) {
 		if name, ok := processName(parent); ok && want[processBaseName(name)] {
 			return parent, true
 		}
+		// A tool installed as versions/<number> runs under that file name;
+		// the name it was started as is the one a caller knows.
+		if name, ok := processInvokedName(parent); ok && want[processBaseName(name)] {
+			return parent, true
+		}
 		pid = parent
 	}
 	return 0, false
@@ -80,3 +85,6 @@ func processBaseName(name string) string {
 	name = strings.ToLower(filepath.Base(name))
 	return strings.TrimSuffix(name, ".exe")
 }
+
+// processInvokedName returns argv[0] of pid where the platform exposes it.
+var processInvokedName = func(int) (string, bool) { return "", false }

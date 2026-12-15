@@ -27,3 +27,24 @@ func processName(pid int) (string, bool) {
 	}
 	return string(comm), len(comm) > 0
 }
+
+func init() { processInvokedName = darwinInvokedName }
+
+// darwinInvokedName reads argv[0] from kern.procargs2: an int32 argument
+// count, the executable path, NUL padding, then the arguments.
+func darwinInvokedName(pid int) (string, bool) {
+	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(raw) < 5 {
+		return "", false
+	}
+	rest := raw[4:]
+	end := bytes.IndexByte(rest, 0)
+	if end < 0 {
+		return "", false
+	}
+	rest = bytes.TrimLeft(rest[end:], "\x00")
+	if end = bytes.IndexByte(rest, 0); end >= 0 {
+		rest = rest[:end]
+	}
+	return string(rest), len(rest) > 0
+}
