@@ -69,3 +69,23 @@ func TestPoolBind(t *testing.T) {
 		t.Fatal(s, err, b.started)
 	}
 }
+
+func TestTriageLease(t *testing.T) {
+	p, _ := fixture(t)
+	p.Agents[0].Band = 2
+	p.Agents[1].Quota.Headroom = nil
+	settings(t, p, `{"bindings":["ada","bob"],"vendors":{"alpha":{"min":1}}}`)
+	r := Request{Role: "triage", Band: 1, Repo: "queue", AvoidTools: []string{"alpha"}}
+	s, err := p.Lease(t.Context(), r)
+	if err != nil || s.Agent.Name != "bob" {
+		t.Fatal(s, err)
+	}
+	if err := p.Release(t.Context(), s.Lease); err != nil {
+		t.Fatal(err)
+	}
+	p.Agents[1].Band = 4
+	s, err = p.Lease(t.Context(), r)
+	if err != nil || s.Agent.Name != "ada" {
+		t.Fatal(s, err)
+	}
+}

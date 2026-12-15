@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/qiangli/yoke/pkg/dispatch"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/dispatch"
 )
 
 var ErrSupervised = errors.New("item already has a supervisor")
@@ -30,13 +32,16 @@ type Request struct {
 	Repo      string `json:"repo"`
 	Role      string `json:"role"`
 	Sprint    int64  `json:"sprint,omitempty"`
+
+	// Triage prefers a tool outside the reporting set, subject to capacity.
+	AvoidTools []string `json:"-"`
 }
 
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
-	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker" && !(r.Role == "supervisor" && r.Item != "")) {
-		return Session{}, errors.New("lease requires band L1-L5, repository and manager, worker or item-bound supervisor role")
+	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker" && r.Role != "triage" && !(r.Role == "supervisor" && r.Item != "")) {
+		return Session{}, errors.New("lease requires band L1-L5, repository and manager, worker, triage or item-bound supervisor role")
 	}
 	var result Session
 	_, err := p.update(ctx, func(s *Status) error {
@@ -71,10 +76,14 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		item := dispatch.Item{Band: r.Band, Repo: r.Repo}
 		now := time.Now()
 		var picks []dispatch.Assignment
-		for _, vendor := range []string{r.Vendor, ""} {
+		// Try independent bindings (warm and cold) before permitting a reporter's tool.
+		for pass, vendor := range []string{r.Vendor, ""} {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
+					if r.Role == "triage" && (a.Band >= 4 || pass == 0 && slices.Contains(r.AvoidTools, a.Tool)) {
+						continue
+					}
 					if r.Binding != "" && a.Name != r.Binding {
 						continue
 					}
@@ -87,7 +96,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 					break
 				}
 			}
-			if len(picks) > 0 || vendor == "" {
+			if len(picks) > 0 || vendor == "" && len(r.AvoidTools) == 0 {
 				break
 			}
 		}

@@ -3,6 +3,7 @@ package ask
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -62,9 +63,21 @@ func RaiseTriageApp(ctx context.Context, app, todoID, title, tier, urgency strin
 			urgency = "low"
 		}
 	}
+	// An ID alone cannot distinguish identical reports in different lists.
+	key := kind + "\x00" + ref + "\x00" + strings.TrimSpace(title)
+	var dir string
+	if st := issue.TriageStore(ctx); st != nil && kind == NeedTriage {
+		var err error
+		dir, err = filepath.Abs(st.Dir())
+		if err != nil {
+			return "", err
+		}
+		key += "\x00" + dir
+	}
 	r, err := RaiseNeed(NeedSpec{
-		Kind: kind, Title: title, Refs: []string{ref}, Urgency: urgency, App: app, Labels: labels, Tier: tier,
-		Key: kind + "\x00" + ref + "\x00" + strings.TrimSpace(title),
+		todoDir: dir,
+		Kind:    kind, Title: title, Refs: []string{ref}, Urgency: urgency, App: app, Labels: labels, Tier: tier,
+		Key: key,
 	})
 	if err != nil {
 		return "", err

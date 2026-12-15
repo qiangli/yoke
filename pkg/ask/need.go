@@ -100,6 +100,7 @@ const (
 
 // Need is the typed body of a needs request.
 type Need struct {
+	TodoDir string `json:"todo_dir,omitempty"` // local list selected at intake
 	// CheckQuestion applies the structured question check at owner handoff.
 	CheckQuestion bool `json:"check_question,omitempty"`
 	// Default is the offered option proposed if the person gives no preference.
@@ -134,6 +135,7 @@ type Need struct {
 
 // NeedSpec is what a caller supplies to raise a needs request.
 type NeedSpec struct {
+	todoDir string
 	// CheckQuestion opts into requiring options, recommendation and default at owner handoff.
 	CheckQuestion bool
 	// Default names an offered option, without changing timeout behavior.
@@ -252,7 +254,8 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 	}
 	sprint := team.RequestSprint(spec.Sprint)
 	need := &Need{
-		Kind: spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
+		TodoDir: spec.todoDir,
+		Kind:    spec.Kind, Title: sanitizePrompt(spec.Title), Recommend: spec.Recommend,
 		CheckQuestion: spec.CheckQuestion || spec.Default != "", Default: spec.Default,
 		Refs: append([]string(nil), spec.Refs...), Deadline: spec.Deadline,
 		Urgency: spec.Urgency, Risk: spec.Risk,

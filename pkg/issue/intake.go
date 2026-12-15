@@ -26,6 +26,7 @@ type Filed struct {
 	// Reopened is true when the report recurred on a todo closed as done:
 	// the fix did not hold, so the todo is open again and routed as news.
 	Reopened  bool
+	Promoted  bool // second sighting of a parked item
 	Unchanged bool // the same source snapshot was already filed
 }
 
@@ -94,22 +95,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if err := os.MkdirAll(store.Dir(), 0o755); err != nil {
 		return Filed{}, err
 	}
-	dir, err := filepath.Abs(store.Dir())
-	if err != nil {
-		return Filed{}, err
-	}
-	dir, err = filepath.EvalSymlinks(dir)
-	if err != nil {
-		return Filed{}, err
-	}
-	// Keep the lock outside the store, which can be a tracked repo directory.
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return Filed{}, err
-	}
-	storeKey := sha256.Sum256([]byte(dir))
-	lockPath := filepath.Join(cache, "bashy", "feedback-locks", hex.EncodeToString(storeKey[:])+".lock")
-	lock, err := lockfile.AcquireWithin(lockPath, 3*time.Second, lockfile.Holder{Intent: "file feedback todo"})
+	lock, err := store.feedbackLock()
 	if err != nil {
 		return Filed{}, err
 	}
@@ -117,7 +103,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	if err := ctx.Err(); err != nil {
 		return Filed{}, err
 	}
-	item, err := readFiled(store, id)
+	item, err := store.Finding(id)
 	if err != nil {
 		return Filed{}, err
 	}
@@ -133,6 +119,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		if is.Snapshot != "" && is.Snapshot == item.Snapshot {
 			return Filed{ID: id, Unchanged: true, Count: count}, nil
 		}
+		promoted := item.Triage == "park" && item.Status == "blocked" && count == 1
 		count++
 		if is.Count > count {
 			count = is.Count // an aggregate source reports how many it has seen
@@ -142,6 +129,12 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		// and raise its priority one step. A wontfix stays closed: that was a
 		// decision, and the count still records the recurrence.
 		reopened := item.Status == "done"
+		if promoted {
+			item.Status = "todo"
+		}
+		if reopened || promoted {
+			item.Triage = ""
+		}
 		if reopened {
 			item.Status = "todo"
 			item.Priority = raisePriority(item.Priority)
@@ -153,7 +146,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		if _, err := store.Save(item); err != nil {
 			return Filed{}, err
 		}
-		return Filed{ID: id, Count: count, Reopened: reopened}, nil
+		return Filed{ID: id, Count: count, Reopened: reopened, Promoted: promoted}, nil
 	}
 
 	title, _, _ := strings.Cut(strings.TrimSpace(is.Text), "\n")
@@ -198,11 +191,13 @@ func SnapshotCurrent(store *Store, is Issue) (bool, error) {
 	if is.Snapshot == "" {
 		return false, nil
 	}
-	item, err := readFiled(store, feedbackID(is.Signature))
+	item, err := store.Finding(feedbackID(is.Signature))
 	return item != nil && item.Snapshot == is.Snapshot, err
 }
 
-func readFiled(store *Store, id string) (*Issue, error) {
+// Finding reads a full intake ID without scanning and parsing the entire list.
+// A missing item returns nil, nil.
+func (store *Store) Finding(id string) (*Issue, error) {
 	path, err := store.find(id)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -235,7 +230,7 @@ func raisePriority(p string) string {
 // NeedsTriage filters the triage queue against the current todo, including
 // stories linked or assigned after filing.
 func (it *Issue) NeedsTriage() bool {
-	return it.Status == "todo" && it.Sprint == 0 && it.SprintID == "" && it.Assignee == "" &&
+	return it.Triage == "" && it.Status == "todo" && it.Sprint == 0 && it.SprintID == "" && it.Assignee == "" &&
 		(strings.HasPrefix(it.Origin, feedbackOrigin) || (it.Parent != "" && it.Depth > 0))
 }
 
@@ -246,4 +241,45 @@ func RouteFinding(ctx context.Context, st *Store, it *Issue, app string) error {
 	}
 	return Route(context.WithValue(ctx, triageStoreKey{}, st), Filed{ID: it.ID, Created: true, Count: 1},
 		Issue{App: app, Kind: it.Kind, Text: it.Title, Reporter: it.Reporter, Source: "todo"})
+}
+
+func (store *Store) feedbackLock() (*lockfile.Lock, error) {
+	dir, err := filepath.Abs(store.Dir())
+	if err != nil {
+		return nil, err
+	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the lock outside the store, which can be a tracked repo directory.
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	storeKey := sha256.Sum256([]byte(dir))
+	lockPath := filepath.Join(cache, "bashy", "feedback-locks", hex.EncodeToString(storeKey[:])+".lock")
+	return lockfile.AcquireWithin(lockPath, 3*time.Second, lockfile.Holder{Intent: "file feedback todo"})
+}
+
+// UpdateFinding rechecks the stored finding under the intake lock so a
+// concurrent sighting cannot be overwritten by a seat's earlier snapshot.
+func (store *Store) UpdateFinding(id string, apply func(*Issue) error) error {
+	lock, err := store.feedbackLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+	it, err := store.Finding(id)
+	if err != nil {
+		return err
+	}
+	if it == nil || it.ID != id || !it.NeedsTriage() {
+		return fmt.Errorf("finding changed during triage; inspect bashy todo show %s", id)
+	}
+	if err := apply(it); err != nil {
+		return err
+	}
+	_, err = store.Save(it)
+	return err
 }

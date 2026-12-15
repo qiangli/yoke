@@ -134,3 +134,33 @@ func TestRaisePriority(t *testing.T) {
 		}
 	}
 }
+
+func TestParkPromotedOnce(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	report := Issue{Kind: KindBug, Text: "broken", Source: "cli"}
+	f, err := File(t.Context(), st, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := st.Resolve(f.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i <= 3; i++ {
+		it.Triage, it.Status = "park", "blocked"
+		if _, err := st.Save(it); err != nil {
+			t.Fatal(err)
+		}
+		got, err := File(t.Context(), st, report)
+		if err != nil || got.Count != i {
+			t.Fatal(got, err)
+		}
+		it, err = st.Resolve(f.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (it.Triage == "park") != (i == 3) || got.Promoted != (i == 2) {
+			t.Fatal(it.Triage, got)
+		}
+	}
+}
