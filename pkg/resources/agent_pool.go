@@ -176,6 +176,16 @@ func poolReady(s agentpool.Session) bool {
 	fi, err := os.Stat(c.CtlSock)
 	return err == nil && fi.Mode()&os.ModeSocket != 0
 }
+
+// Gone reports that the session's holder has exited, or that its PID now
+// belongs to another process.
+func (poolBackend) Gone(s agentpool.Session) bool {
+	if !room.PidAlive(s.PID) {
+		return true
+	}
+	ident, err := LookupProcessIdentity(context.Background(), s.PID)
+	return err == nil && s.StartID != "" && ident.StartID != s.StartID
+}
 func (poolBackend) Probe(ctx context.Context, s agentpool.Session) error {
 	if !poolReady(s) {
 		return fmt.Errorf("session unavailable")
@@ -211,7 +221,8 @@ func (poolBackend) Stop(ctx context.Context, s agentpool.Session) error {
 			if err != nil {
 				return err
 			}
-			deadline := time.Now().Add(8 * time.Second)
+			// A first exit in a new home can wait on a cold adapter build.
+			deadline := time.Now().Add(30 * time.Second)
 			for room.PidAlive(s.PID) {
 				if time.Now().After(deadline) {
 					return fmt.Errorf("waiting for %s to exit", s.ID)

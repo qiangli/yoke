@@ -24,6 +24,12 @@ type Backend interface {
 	Stop(context.Context, Session) error
 }
 
+// GoneBackend is implemented by a backend that can tell when a session's
+// holder process no longer exists.
+type GoneBackend interface {
+	Gone(Session) bool
+}
+
 type Session struct {
 	ID      string         `json:"id"`
 	PID     int            `json:"pid"`
@@ -343,12 +349,24 @@ func (p *Pool) reconcile(ctx context.Context, s *Status) error {
 	s.Venue = map[string]string{}
 	old := s.Sessions
 	s.Sessions = make([]Session, 0, len(old))
-	for _, x := range old {
-		if x.Lease != "" {
-			s.Sessions = append(s.Sessions, x)
-		}
-	}
 	var failures []error
+	gone, _ := p.Backend.(GoneBackend)
+	for _, x := range old {
+		if x.Lease == "" {
+			continue
+		}
+		// A lease whose holder process no longer exists can never be handed
+		// back; left in place it holds the vendor at its max for good.
+		if gone != nil && gone.Gone(x) {
+			if err := p.Backend.Stop(ctx, x); err == nil {
+				s.Venue[x.ID] = "leased session exited; lease " + x.Lease + " dropped"
+				continue
+			} else {
+				failures = append(failures, err)
+			}
+		}
+		s.Sessions = append(s.Sessions, x)
+	}
 	for _, x := range old {
 		if x.Lease != "" {
 			continue

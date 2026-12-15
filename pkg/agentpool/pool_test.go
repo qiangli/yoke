@@ -191,6 +191,38 @@ func TestPoolSharedQuotaAndPartialOverrides(t *testing.T) {
 	}
 }
 
+type goneBackend struct {
+	*fakeBackend
+	gone string
+}
+
+func (b goneBackend) Gone(x Session) bool { return x.ID == b.gone }
+
+// A leased session whose holder exited is dropped, so the vendor is not held
+// at its max by a lease nobody can hand back.
+func TestPoolDropsDeadLease(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"]}`)
+	g := &goneBackend{fakeBackend: b}
+	p.Backend = g
+	ctx := t.Context()
+	x, err := p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "worker"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := p.Reconcile(ctx); err != nil || len(s.Sessions) != 1 || s.Sessions[0].State != "leased" {
+		t.Fatalf("live lease must stay %+v %v", s, err)
+	}
+	g.gone = x.ID
+	s, err := p.Reconcile(ctx)
+	if err != nil || len(s.Sessions) != 0 || len(b.procs) != 0 || !strings.Contains(s.Venue[x.ID], "dropped") {
+		t.Fatalf("dead lease must be dropped %+v %v", s, err)
+	}
+	if _, err = p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "worker"}); err != nil {
+		t.Fatalf("capacity not returned: %v", err)
+	}
+}
+
 func TestPoolLeaseSurvivesPressure(t *testing.T) {
 	p, b := fixture(t)
 	ctx := t.Context()
