@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -613,11 +614,32 @@ func (p *ptyVerifier) VerifyCapability(_ context.Context, c Capability) (Attesta
 	}
 	fmt.Fprintf(p.out, "\nType the epoch to confirm (%d): ", c.FromEpoch)
 
-	line, err := bufio.NewReader(p.in).ReadString('\n')
+	return confirmTyped(p.in, "epoch", fmt.Sprint(c.FromEpoch))
+}
+
+// ConfirmAttended uses the steward verifier's audit-grade terminal and typed
+// confirmation for a transition outside the steward registry.
+func ConfirmAttended(in io.Reader, out io.Writer, action, expected string) error {
+	if !interactive(in) {
+		return fmt.Errorf("an attended terminal is required")
+	}
+	fmt.Fprintf(out, "%s\nType %s to confirm: ", action, expected)
+	att, err := confirmTyped(in, "confirmation", expected)
+	if err != nil {
+		return err
+	}
+	if !att.Approved {
+		return errors.New(att.Why)
+	}
+	return nil
+}
+
+func confirmTyped(in io.Reader, field, expected string) (Attestation, error) {
+	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil {
 		return Attestation{}, fmt.Errorf("the confirmation could not be read: %w", err)
 	}
-	if strings.TrimSpace(line) != fmt.Sprint(c.FromEpoch) {
+	if strings.TrimSpace(line) != expected {
 		// SAY WHAT ARRIVED. "did not match" alone left an operator who typed the
 		// right number with nothing to go on (sprint 776 real-agent test).
 		got := strings.TrimRight(line, "\r\n")
@@ -625,7 +647,7 @@ func (p *ptyVerifier) VerifyCapability(_ context.Context, c Capability) (Attesta
 			got = got[:40] + "…"
 		}
 		return Attestation{Approved: false, Grade: GradeAudit, Channel: "pty",
-			Why: fmt.Sprintf("the typed confirmation did not match the epoch: expected %d, received %q", c.FromEpoch, got)}, nil
+			Why: fmt.Sprintf("the typed confirmation did not match the %s: expected %s, received %q", field, expected, got)}, nil
 	}
 	return Attestation{
 		Channel:  "pty",

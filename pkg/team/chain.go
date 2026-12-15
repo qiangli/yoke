@@ -65,6 +65,8 @@ func CallerChainInfo(from string) ChainInfo {
 
 // Link is a role projected with its current seat liveness.
 type Link struct {
+	Interactive bool   `json:"interactive,omitempty"`
+	Previous    string `json:"previous,omitempty"`
 	Role
 	Liveness role.Liveness `json:"liveness"`
 	instance string
@@ -115,7 +117,7 @@ func spine(now time.Time, r roster) (graph, error) {
 			Role:     Role{Label: "steward", ReportsTo: "assistant", Scope: "host", Holder: seat.Holder},
 			Liveness: role.Liveness(live), instance: seat.HolderInstance,
 		},
-		"assistant": storedLink(Role{Label: "assistant", ReportsTo: "owner", Scope: "host", Holder: r.Assistant}, now),
+		"assistant": r.assistantLink(now),
 		"owner":     storedLink(Role{Label: "owner", Scope: "host", Holder: r.Owner}, now),
 	}
 	if StewardDecisions != nil {

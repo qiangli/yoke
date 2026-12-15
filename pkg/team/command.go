@@ -92,7 +92,7 @@ func NewTeamCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return refuse(commandHelp(cmd), "%v", err)
 	})
-	cmd.AddCommand(newChainCmd(&jsonOut), newShowCmd(&jsonOut), newApplyCmd(&jsonOut), newSaveCmd(&jsonOut), newTemplatesCmd(&jsonOut))
+	cmd.AddCommand(newTakeCmd(&jsonOut), newChainCmd(&jsonOut), newShowCmd(&jsonOut), newApplyCmd(&jsonOut), newSaveCmd(&jsonOut), newTemplatesCmd(&jsonOut))
 	for _, verb := range []string{"add", "set", "rm", "assign", "vacate"} {
 		cmd.AddCommand(newWriteCmd(verb, &jsonOut))
 	}
@@ -120,7 +120,7 @@ func loadGraph(now time.Time) (graph, error) {
 	if err != nil {
 		return nil, refuse("bashy inspect", "locate the Bashy home: %v", err)
 	}
-	r, err := load(path)
+	r, err := currentRoster(path, now)
 	if err != nil {
 		return nil, refuse("bashy ls -l "+quote(path), "read the team store: %v", err)
 	}
@@ -304,6 +304,9 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 }
 
 func seatLine(entry Link) string {
+	if entry.Interactive {
+		return fmt.Sprintf("assistant: %s (interactive session, previous %s, expires %s)", entry.Holder, holderName(entry.Previous), entry.Expires.Format(time.RFC3339Nano))
+	}
 	if entry.Holder == "" {
 		return fmt.Sprintf("%s (%s)", entry.Label, entry.Liveness)
 	}

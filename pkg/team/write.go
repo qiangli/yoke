@@ -85,6 +85,11 @@ func (m mutation) apply(r *roster, g graph) (mutation, error) {
 		if !found {
 			return m, refuse("bashy team show", "role %q does not exist", label)
 		}
+		if label == "assistant" && m.verb == "vacate" && existing.Interactive && existing.heldBy(actor) {
+			r.pop(time.Now(), "release")
+			m.role = r.assistantLink(time.Now()).Role
+			return m, nil
+		}
 		if err := m.authorizeHolderChange(g, actor); err != nil {
 			return m, err
 		}
@@ -100,6 +105,10 @@ func (m mutation) apply(r *roster, g graph) (mutation, error) {
 		}
 		switch label {
 		case "assistant":
+			for len(r.Holds) > 0 {
+				r.pop(time.Now(), m.verb)
+			}
+			m.role.Expires = time.Time{}
 			r.Assistant = m.role.Holder
 		case "owner":
 			r.Owner = m.role.Holder

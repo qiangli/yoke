@@ -41,6 +41,8 @@ type Decisions struct {
 var StewardDecisions func(time.Time) *Decisions
 
 type roster struct {
+	Holds     []assistantHold `json:"assistant_holds,omitempty"`
+	History   []string        `json:"assistant_history,omitempty"`
 	Roles     map[string]Role `json:"roles"`
 	Assistant string          `json:"assistant,omitempty"`
 	Owner     string          `json:"owner,omitempty"`
@@ -115,6 +117,7 @@ func update(path string, mutate func(*roster, graph) (mutation, error)) (Role, e
 		return Role{}, err
 	}
 	now := time.Now()
+	r.refresh(now)
 	fixed, err := spine(now, r)
 	if err != nil {
 		return Role{}, err
@@ -147,12 +150,13 @@ func hostRoles() []bus.HostRole {
 	if err != nil {
 		return nil
 	}
-	r, err := load(path)
+	now := time.Now()
+	r, err := currentRoster(path, now)
 	if err != nil {
 		return nil
 	}
-	now := time.Now()
-	out := make([]bus.HostRole, 0, len(r.Roles))
+	out := make([]bus.HostRole, 0, len(r.Roles)+1)
+	r.Roles["assistant"] = r.assistantLink(now).Role
 	for _, entry := range r.Roles {
 		holder := entry.Holder
 		if !entry.Expires.IsZero() && !entry.Expires.After(now) {
