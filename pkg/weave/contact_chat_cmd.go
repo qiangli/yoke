@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/spf13/cobra"
 )
@@ -23,6 +24,14 @@ func NewOutpostChatCmd() *cobra.Command {
 		}
 		localSend := sub.RunE
 		sub.RunE = func(cmd *cobra.Command, args []string) error {
+			// A directory mention is @profile.seat. Check the sender before
+			// resolving the profile, consulting contacts or trying a relay.
+			// Local chat and seat@outpost addresses keep their own routing.
+			if memberMention(args[0]) {
+				if _, token, _ := fleet.ResolveSocialAccount("", ""); token == "" {
+					return errors.New("chat: contacting a member requires an account. Sign up at https://ai.dhnt.io/ then run bashy login to pair this device")
+				}
+			}
 			rec, account, err := chatRecipient(cmd.Context(), args[0])
 			var refusal *bus.RecipientError
 			if errors.As(err, &refusal) && refusal.Reason == bus.ReasonNamelessContact {
@@ -152,6 +161,15 @@ func NewOutpostChatCmd() *cobra.Command {
 		},
 	)
 	return cmd
+}
+
+func memberMention(target string) bool {
+	address, ok := strings.CutPrefix(strings.TrimSpace(target), "@")
+	if !ok || strings.ContainsAny(address, "@/ \t\n\r") {
+		return false
+	}
+	dot := strings.LastIndexByte(address, '.')
+	return dot > 0 && dot < len(address)-1
 }
 
 func chatRecipient(ctx context.Context, target string) (bus.Recipient, bus.RemoteRoute, error) {
