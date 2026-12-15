@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -73,10 +75,76 @@ func readDirectoryJSON(ctx context.Context, route string, dest any, limit int64)
 
 type directoryKeyLookup func(base, person string) (ed25519.PublicKey, error)
 
-// Sprint 886 supplies the independent contact card or signed index.
-// Never use a key obtained from the listing relay as a trust anchor.
+// A trusted contact card is provisioned only with the reader's consent.
+// The reader's agent obtains the publisher's directory signing public key
+// directly over an independently authenticated channel, confirms the exact
+// directory and profile with the publisher, then stores the approved tuple
+// in the reader's private config. Never import search results or the hub's
+// contact cache here. Key changes require a new independent confirmation.
+type directoryContact struct {
+	Directory string            `json:"directory"`
+	Person    string            `json:"person"`
+	Key       ed25519.PublicKey `json:"directory_key"` // base64 Ed25519 public key
+}
+
 func trustedDirectoryKey(base, person string) (ed25519.PublicKey, error) {
-	return nil, fmt.Errorf("missing trusted card key for %q; obtain the publisher's contact card independently before installing", person)
+	root := configHome()
+	if !filepath.IsAbs(root) {
+		return nil, errors.New("cannot locate trusted cards: set XDG_CONFIG_HOME to an absolute private config directory")
+	}
+	path := filepath.Join(root, "bashy", "trusted-directory-contacts.json")
+	refuse := func(reason string) (ed25519.PublicKey, error) {
+		return nil, fmt.Errorf("%s for %q at %q; independently confirm the publisher's contact card and provision one approved entry in %s (JSON array of directory, person and base64 directory_key)", reason, person, base, path)
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return refuse("missing trusted card key")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("restore read access to trusted contact cards: %w", err)
+	}
+	var contacts []directoryContact
+	if json.Unmarshal(raw, &contacts) != nil {
+		return refuse("invalid trusted contact file")
+	}
+	var key ed25519.PublicKey
+	for _, c := range contacts {
+		if c.Directory != base || c.Person != person {
+			continue
+		}
+		if key != nil || len(c.Key) != ed25519.PublicKeySize {
+			return refuse("duplicate or invalid trusted card key")
+		}
+		key = c.Key
+	}
+	if key == nil {
+		return refuse("missing trusted card key")
+	}
+	return key, nil
+}
+
+// VerifyDirectoryContact gates contact from a listing. The caller supplies
+// the intended directory and recipient and must stop on any error.
+func VerifyDirectoryContact(base, person string, listing card.SignedListing) error {
+	if listing.Person != person {
+		return errors.New("directory recipient differs from listing; select the intended member's listing")
+	}
+	_, err := verifyDirectoryListing(base, listing, trustedDirectoryKey)
+	return err
+}
+
+func verifyDirectoryListing(base string, listing card.SignedListing, lookup directoryKeyLookup) (ed25519.PublicKey, error) {
+	if err := listing.Verify(base); err != nil {
+		return nil, fmt.Errorf("%w; obtain a valid signed listing from the publisher", err)
+	}
+	key, err := lookup(base, listing.Person)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != ed25519.PublicKeySize || !bytes.Equal(key, listing.PublicKey) {
+		return nil, fmt.Errorf("directory signing key does not match trusted card for %q at %q; independently verify the publisher's current card before retrying", listing.Person, base)
+	}
+	return key, nil
 }
 
 func fetchDirectorySnapshot(ctx context.Context, source, base string, lookup directoryKeyLookup) (ShapedSnapshot, error) {
@@ -90,15 +158,12 @@ func fetchDirectorySnapshot(ctx context.Context, source, base string, lookup dir
 	if err := readDirectoryJSON(ctx, source, &listing, 1<<20); err != nil {
 		return empty, err
 	}
-	if listing.Source != source || listing.Verify(base) != nil {
-		return empty, errors.New("invalid signed directory listing")
+	if listing.Source != source {
+		return empty, errors.New("directory listing source differs from request; confirm the exact app link with the publisher")
 	}
-	key, err := lookup(base, listing.Person)
+	key, err := verifyDirectoryListing(base, listing, lookup)
 	if err != nil {
 		return empty, err
-	}
-	if len(key) != ed25519.PublicKeySize || !bytes.Equal(key, listing.PublicKey) {
-		return empty, errors.New("directory signing key does not match; verify the publisher's contact card independently before installing")
 	}
 	var release DirectoryRelease
 	if err := readDirectoryJSON(ctx, source+"/release", &release, maxSnapshotResponse); err != nil {

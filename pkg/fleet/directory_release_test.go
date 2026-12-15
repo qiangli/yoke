@@ -91,6 +91,58 @@ func TestDirectoryReleaseInstall(t *testing.T) {
 		}
 	}
 	refuse(catalog.SaveApp(app), "trusted card key")
+	checkContact := func(s card.SignedListing, want string) {
+		t.Helper()
+		err := VerifyDirectoryContact(box.URL(), profile.ID, s)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("contact: want %q, got %v", want, err)
+		}
+	}
+	checkContact(listing, "missing trusted card key")
+	config := filepath.Join(buyer, "bashy")
+	if err := os.MkdirAll(config, 0700); err != nil {
+		t.Fatal(err)
+	}
+	provision := func(cards ...directoryContact) {
+		t.Helper()
+		raw, err := json.Marshal(cards)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(config, "trusted-directory-contacts.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, otherPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := directoryContact{box.URL(), profile.ID, pub}
+	substitute := directoryContact{box.URL(), profile.ID, other}
+	for _, tc := range []struct {
+		cards []directoryContact
+		want  string
+	}{
+		{[]directoryContact{{"https://other.invalid", profile.ID, pub}}, "missing trusted card key"},
+		{[]directoryContact{{box.URL(), "other", pub}}, "missing trusted card key"},
+		{[]directoryContact{{box.URL(), profile.ID, pub[:31]}}, "invalid trusted card key"},
+		{[]directoryContact{trusted, substitute}, "duplicate"},
+		{[]directoryContact{substitute}, "does not match"},
+	} {
+		provision(tc.cards...)
+		refuse(catalog.SaveApp(app), tc.want)
+		checkContact(listing, tc.want)
+	}
+	provision(trusted)
+	checkContact(listing.Listing.Sign(otherPriv), "does not match")
+	changed := listing
+	changed.Name = "Changed"
+	checkContact(changed, "invalid directory signature")
+	changed.Person = "other"
+	checkContact(changed, "recipient differs")
+	if err := VerifyDirectoryContact(box.URL(), profile.ID, listing); err != nil {
+		t.Fatal(err)
+	}
 	refuse(catalog.saveApp(app, func(string, string) (ed25519.PublicKey, error) {
 		return make(ed25519.PublicKey, ed25519.PublicKeySize), nil
 	}), "does not match")
@@ -117,7 +169,7 @@ func TestDirectoryReleaseInstall(t *testing.T) {
 	upload(bad)
 	refuse(catalog.saveApp(app, lookup), "invalid directory release signature")
 	upload(release)
-	if err := catalog.saveApp(app, lookup); err != nil {
+	if err := catalog.SaveApp(app); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := catalog.App(app.Name)
