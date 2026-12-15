@@ -48,7 +48,8 @@ Example service settings; total and the sizes below are the defaults
 Folder trust and unattended approvals are off by default. Set "yolo": true
 in settings.json or use bashy fleet pool reconcile --yolo or bashy sprint
 handoff --to band:L4 --yolo. Each tool uses its own catalog flags and trust
-settings. Use --yolo=false to override the setting for this call.
+settings. Unattended callers are refused a lease without --yolo unless the
+pool setting enables it. An explicit --yolo=false overrides the setting.
 
 Use reconcile --watch for periodic idle probes and replenishment.
 Status reads the inventory without launching or probing agents.`}

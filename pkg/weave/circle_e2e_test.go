@@ -209,7 +209,7 @@ func TestGatewayAgentRendezvousCircle(t *testing.T) {
 	remote := t.TempDir()
 	host := circleLink{Host: "fixture-bravo", PeerHost: "fixture-alpha", Self: "bravo", Peer: "alpha", Circle: "team", Secret: l.Secret, Email: alpha, Repo: root, Share: true}
 	circleWrite(t, filepath.Join(remote, "circles.json"), []circleLink{host})
-	circleWrite(t, filepath.Join(remote, "settings.json"), agentpool.Settings{Bindings: []string{"worker"}, Vendors: map[string]agentpool.Bounds{"fixture": {Max: 1}}, Total: 1, CPU: 1, MemoryBytes: 1 << 20, DiskBytes: 1 << 20})
+	circleWrite(t, filepath.Join(remote, "settings.json"), agentpool.Settings{Yolo: true, Bindings: []string{"worker"}, Vendors: map[string]agentpool.Bounds{"fixture": {Max: 1}}, Total: 1, CPU: 1, MemoryBytes: 1 << 20, DiskBytes: 1 << 20})
 	proc := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCircleFixtureOutpost$")
 	proc.Env = append(os.Environ(), "BASHY_HOME="+hostHome, "XDG_CONFIG_HOME="+hostHome, "BASHY_FLEET_TOKEN="+b, "BASHY_ASK_DIR="+t.TempDir(), "S872_FIXTURE_DIR="+remote)
 	proc.Stdout = os.Stderr

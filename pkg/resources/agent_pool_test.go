@@ -294,7 +294,9 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 	}
 	defer room.Leave("fixture")
 	p := fixturePool(b)
-	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"bindings":["fixture"],"vendors":{"poolfake":{"min":1,"max":2}}}`), 0600); err != nil {
+	// Handback exercises replacing an attended warm seat via --yolo.
+	cfg := `{"bindings":["fixture"],"yolo":` + strconv.FormatBool(!handback) + `,"vendors":{"poolfake":{"min":1,"max":2}}}`
+	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	first, err := p.Reconcile(t.Context())

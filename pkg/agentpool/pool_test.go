@@ -25,19 +25,21 @@ func TestFakePoolAgent(t *testing.T) {
 }
 
 type fakeBackend struct {
-	procs     map[string]*exec.Cmd
-	unhealthy string
-	started   int
-	onStop    func(Session) error
+	procs      map[string]*exec.Cmd
+	unhealthy  string
+	started    int
+	launchYolo bool
+	onStop     func(Session) error
 }
 
-func (b *fakeBackend) Start(_ context.Context, a dispatch.Agent) (Session, error) {
+func (b *fakeBackend) Start(ctx context.Context, a dispatch.Agent) (Session, error) {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFakePoolAgent$")
 	cmd.Env = append(os.Environ(), "S870_FAKE_AGENT=yes")
 	if err := cmd.Start(); err != nil {
 		return Session{}, err
 	}
 	b.started++
+	b.launchYolo = Yolo(ctx)
 	id := fmt.Sprintf("fake-%d", b.started)
 	b.procs[id] = cmd
 	return Session{ID: id, PID: cmd.Process.Pid, Agent: a}, nil
@@ -65,6 +67,12 @@ func (b *fakeBackend) Probe(_ context.Context, x Session) error {
 }
 func fixture(t *testing.T) (*Pool, *fakeBackend) {
 	t.Helper()
+	for _, key := range []string{"BASHY_UNATTENDED_AGENT", "WEAVE_ISSUE", "WEAVE_AGENT"} {
+		t.Setenv(key, "")
+	}
+	original := stdinIsTerminal
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = original })
 	b := &fakeBackend{procs: map[string]*exec.Cmd{}}
 	t.Cleanup(func() {
 		for id := range b.procs {
@@ -132,6 +140,7 @@ func TestPoolDefaultOnDemand(t *testing.T) {
 		t.Fatalf("release must leave no warm instance %+v %v", b, err)
 	}
 }
+
 // S878.1: a handback runs inside the leased session, so Stop ends the caller.
 // The release must already be on disk when Stop runs, and a failed Stop must
 // leave the lease recorded.

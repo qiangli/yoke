@@ -47,7 +47,7 @@ func TestSprintPoolHandoff(t *testing.T) {
 				cmd.SetErr(&buf)
 				args := []string{"handoff", "1", "--to", to, "-m", "fixture"}
 				if to == "band:L4" {
-					args = append(args, "--reviewer", "Ada", "--vendor", "fixture")
+					args = append(args, "--yolo", "--reviewer", "Ada", "--vendor", "fixture")
 				}
 				cmd.SetArgs(args)
 				if err := cmd.ExecuteContext(t.Context()); err != nil {
@@ -75,7 +75,7 @@ func TestSprintPoolHandoff(t *testing.T) {
 			if mode == "warm" {
 				minWarm = 1
 			}
-			cfg := fmt.Sprintf(`{"bindings":["builder"],"total":1,"vendors":{"fixture":{"min":%d,"max":1}}}`, minWarm)
+			cfg := fmt.Sprintf(`{"yolo":true,"bindings":["builder"],"total":1,"vendors":{"fixture":{"min":%d,"max":1}}}`, minWarm)
 			if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(cfg), 0600); err != nil {
 				t.Fatal(err)
 			}

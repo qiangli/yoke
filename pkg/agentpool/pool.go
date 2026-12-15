@@ -31,14 +31,15 @@ type GoneBackend interface {
 }
 
 type Session struct {
-	Yolo    bool           `json:"yolo,omitempty"`
-	ID      string         `json:"id"`
-	PID     int            `json:"pid"`
-	StartID string         `json:"start_id,omitempty"`
-	Agent   dispatch.Agent `json:"agent"`
-	State   string         `json:"state"`
-	Lease   string         `json:"lease"`
-	Request *Request       `json:"request,omitempty"`
+	Yolo     bool           `json:"yolo,omitempty"`
+	ID       string         `json:"id"`
+	PID      int            `json:"pid"`
+	StartID  string         `json:"start_id,omitempty"`
+	Agent    dispatch.Agent `json:"agent"`
+	State    string         `json:"state"`
+	LeasedAt time.Time      `json:"leased_at,omitempty"`
+	Lease    string         `json:"lease"`
+	Request  *Request       `json:"request,omitempty"`
 }
 
 // Host describes free resources, with CPU measured in cores.
@@ -323,9 +324,9 @@ func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, r Reque
 	}
 	var x Session
 	var err error
+	ctx = context.WithValue(ctx, yoloKey{}, s.settings.Yolo)
 	if r.Workspace == "" {
-		x, err = p.Backend.Start(context.WithValue(ctx, yoloKey{}, s.settings.Yolo), a)
-		x.Yolo = s.settings.Yolo
+		x, err = p.Backend.Start(ctx, a)
 	} else if b, ok := p.Backend.(WorkspaceBackend); ok {
 		x, err = b.StartIn(ctx, a, r)
 	} else {
@@ -335,6 +336,7 @@ func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, r Reque
 		s.Venue[a.Name] = err.Error()
 		return err
 	}
+	x.Yolo = s.settings.Yolo
 	x.Agent = a
 	x.State = "idle"
 	s.Sessions = append(s.Sessions, x)

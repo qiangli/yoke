@@ -2,9 +2,13 @@ package agentpool
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestPoolExclusiveLease(t *testing.T) {
@@ -87,5 +91,51 @@ func TestTriageLease(t *testing.T) {
 	s, err = p.Lease(t.Context(), r)
 	if err != nil || s.Agent.Name != "ada" {
 		t.Fatal(s, err)
+	}
+}
+
+func TestPoolLeaseApprovalPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, issue, agent, flag    string
+		terminal, setting, refuse, wantYolo bool
+	}{
+		{name: "agent marker", marker: "yes", terminal: true, refuse: true},
+		{name: "weave worker", issue: "7", agent: "worker", terminal: true, refuse: true},
+		{name: "piped stdin", refuse: true},
+		{name: "explicit false overrides settings", setting: true, flag: "false", refuse: true},
+		{name: "unattended flag", flag: "true", wantYolo: true},
+		{name: "unattended settings", setting: true, wantYolo: true},
+		{name: "interactive", terminal: true, marker: " Off ", issue: "7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, b := fixture(t)
+			settings(t, p, fmt.Sprintf(`{"bindings":["ada"],"yolo":%t,"vendors":{"alpha":{"min":1}}}`, tc.setting))
+			t.Setenv("BASHY_UNATTENDED_AGENT", tc.marker)
+			t.Setenv("WEAVE_ISSUE", tc.issue)
+			t.Setenv("WEAVE_AGENT", tc.agent)
+			stdinIsTerminal = func() bool { return tc.terminal }
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.Flags().Bool("yolo", false, "")
+			if tc.flag != "" {
+				if err := cmd.Flags().Set("yolo", tc.flag); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x, err := p.Lease(WithYoloFlag(cmd), Request{Band: 4, Repo: "repo", Role: "manager"})
+			seats, readErr := p.Sessions()
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.refuse {
+				if err == nil || !strings.Contains(err.Error(), "unattended") || !strings.Contains(err.Error(), "--yolo") || !strings.Contains(err.Error(), filepath.Join(p.Dir, "settings.json")) || b.started != 0 || len(seats) != 0 {
+					t.Fatalf("expected refusal before launch, got %v, starts %d, seats %+v", err, b.started, seats)
+				}
+				return
+			}
+			if err != nil || b.started != 1 || b.launchYolo != tc.wantYolo || x.Yolo != tc.wantYolo || x.Lease == "" || x.LeasedAt.IsZero() || len(seats) != 1 || !seats[0].LeasedAt.Equal(x.LeasedAt) {
+				t.Fatalf("lease %+v, error %v, launch yolo %t, seats %+v", x, err, b.launchYolo, seats)
+			}
+		})
 	}
 }

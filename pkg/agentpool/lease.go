@@ -5,11 +5,14 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"golang.org/x/term"
 )
 
 var ErrSupervised = errors.New("item already has a supervisor")
@@ -37,6 +40,17 @@ type Request struct {
 	AvoidTools []string `json:"-"`
 }
 
+var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
+
+func unattendedCaller() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("BASHY_UNATTENDED_AGENT"))) {
+	case "", "0", "false", "off", "no":
+	default:
+		return true
+	}
+	return (strings.TrimSpace(os.Getenv("WEAVE_ISSUE")) != "" && strings.TrimSpace(os.Getenv("WEAVE_AGENT")) != "") || !stdinIsTerminal()
+}
+
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
@@ -45,6 +59,10 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 	}
 	var result Session
 	_, err := p.update(ctx, func(s *Status) error {
+		if !s.settings.Yolo && unattendedCaller() {
+			settingsPath := filepath.Join(p.Dir, "settings.json")
+			return fmt.Errorf(`unattended caller cannot answer approval prompts: rerun with --yolo, or omit the flag and set "yolo": true with vi '%s'`, strings.ReplaceAll(settingsPath, "'", "'\\''"))
+		}
 		if r.Role == "supervisor" {
 			for _, x := range s.Sessions {
 				if x.Lease != "" && x.Request != nil && x.Request.Role == "supervisor" && x.Request.Item == r.Item {
@@ -157,6 +175,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 			}
 		}
 		x.Lease = rand.Text()
+		x.LeasedAt = time.Now().UTC()
 		x.State = "leased"
 		x.Request = &r
 		result = *x
