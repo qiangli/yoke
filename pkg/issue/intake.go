@@ -75,6 +75,11 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	switch kind {
 	case "runtime":
 		kind, priority = KindBug, "p0"
+	case KindUpgrade:
+		if is.Signature == "" || !slices.Contains([]string{"p0", "p1", "p2", "p3"}, is.Priority) {
+			return Filed{}, fmt.Errorf("issue: supply an upgrade signature and priority p0 to p3")
+		}
+		priority = is.Priority
 	case KindBug, KindFeature:
 	default:
 		return Filed{}, fmt.Errorf("issue: invalid kind %q", kind)

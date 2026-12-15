@@ -71,6 +71,7 @@ const Dir = ".bashy/issues"
 // shows the words in use with counts, so a writer sees the spelling already
 // taken before inventing one), not enforcement.
 const (
+	KindUpgrade     = "upgrade"
 	KindBug         = "bug"         // it is broken
 	KindFeature     = "feature"     // it would be good to have
 	KindEnhancement = "enhancement" // it exists and should be better
@@ -88,7 +89,7 @@ const (
 // familiar words, not a whitelist: any other word of the same shape is
 // accepted as written.
 var SuggestedKinds = []string{
-	KindBug, KindFeature, KindEnhancement, KindDoc, KindTask, KindChore,
+	KindBug, KindFeature, KindUpgrade, KindEnhancement, KindDoc, KindTask, KindChore,
 	KindSpike, KindTest, KindRefactor, KindRequirement, KindQuestion,
 }
 

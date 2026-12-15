@@ -164,3 +164,28 @@ func TestParkPromotedOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeIntake(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	r := Issue{Source: "upkeep", Kind: KindUpgrade, Text: "upgrade shell"}
+	for _, p := range []string{"p0", "p4"} {
+		r.Priority = p
+		if _, err := File(t.Context(), st, r); err == nil {
+			t.Fatal("accepted missing key or bad priority")
+		}
+		r.Signature = "shell:v2"
+	}
+	r.Priority = "p1"
+	a, err := File(t.Context(), st, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := File(t.Context(), st, r)
+	if err != nil || b.ID != a.ID || b.Count != 2 {
+		t.Fatal(b, err)
+	}
+	it, err := st.Finding(a.ID)
+	if err != nil || it.Kind != KindUpgrade || it.Priority != "p1" || it.Origin != "feedback:upkeep" {
+		t.Fatal(it, err)
+	}
+}
