@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
+	"github.com/qiangli/yoke/pkg/social/card"
 	"github.com/qiangli/yoke/pkg/social/profilepage"
 	"github.com/qiangli/yoke/pkg/usageledger"
 )
@@ -264,6 +265,7 @@ type Fake struct {
 	suites           map[string]*Suite
 	suiteShares      map[string]*SuiteShare
 	groups           map[string]*Group
+	directory        map[string]card.SignedListing
 	profiles         map[string]*socialProfile
 	profileApps      map[string]profileApp
 	profileHosts     map[string]profileHostState
@@ -699,6 +701,14 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.listMembers(w, r)
 	case p == "/api/v1/members" && m == http.MethodPost:
 		e = f.addMember(w, r)
+	case p == card.DirectoryPath && m == http.MethodPut:
+		e = f.publishListing(w, r)
+	case strings.HasPrefix(p, card.DirectoryPath+"/") && m == http.MethodGet:
+		if entry, ok := f.directory[f.URL()+p]; ok {
+			writeJSON(w, 200, entry)
+		} else {
+			e = notFound()
+		}
 	case p == "/api/v1/profile" && m == http.MethodGet:
 		e = f.getSelfProfile(w, r)
 	case p == "/api/v1/profile" && m == http.MethodPut:
