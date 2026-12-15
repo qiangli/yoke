@@ -136,6 +136,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 			item.Triage = ""
 		}
 		if reopened {
+			item.FixFailures++
 			item.Status = "todo"
 			item.Priority = raisePriority(item.Priority)
 			item.Closed, item.Resolution, item.ClosedBy = nil, "", ""

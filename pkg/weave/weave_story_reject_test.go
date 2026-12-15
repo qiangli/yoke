@@ -11,6 +11,10 @@ import (
 
 func TestSprintRejectRecordsDecisionAndAllowsResubmit(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false, sprintLinkStoryRun(7, time.Now().UTC().Add(-time.Hour)))
+	f.story.Triage = "fix"
+	if _, err := todopkg.RepoStore(f.storyRoot).Save(f.story); err != nil {
+		t.Fatal(err)
+	}
 	if _, stderr, err := f.link(t, 7, "--story", f.story.ID); err != nil {
 		t.Fatalf("link: %v %s", err, stderr)
 	}
@@ -23,7 +27,7 @@ func TestSprintRejectRecordsDecisionAndAllowsResubmit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.Status != todopkg.StatusDoing || it.Assignee != "worker" || !strings.Contains(it.Body, reason) {
+	if it.FixFailures != 1 || it.Status != todopkg.StatusDoing || it.Assignee != "worker" || !strings.Contains(it.Body, reason) {
 		t.Fatalf("story after reject: status=%q assignee=%q body=%q", it.Status, it.Assignee, it.Body)
 	}
 	if thread := f.sprint(t).Thread; !strings.Contains(thread[len(thread)-1].Body, reason) {

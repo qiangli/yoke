@@ -679,6 +679,9 @@ func runSprintStoryReject(cmd *cobra.Command, id int64, ref, repo, reason string
 		short := shortSprintStoryID(it.ID)
 		note := fmt.Sprintf("%s rejected story %s: %s", actor, short, reason)
 		// Store the same decision in the portable story and the host board.
+		if it.Triage == "fix" {
+			it.FixFailures++
+		}
 		it.Body = strings.TrimRight(it.Body, "\n") + "\n\n" + note + "\n"
 		it.Status = todopkg.StatusDoing
 		it.Closed, it.ClosedBy = nil, ""

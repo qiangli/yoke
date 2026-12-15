@@ -38,6 +38,10 @@ func defaultRules() (*RulesFile, error) {
 // when no host rule matches it, the shipped defaults. A matching host rule
 // with allow: owner turns asking back on.
 func policyVerdict(req Request) (ruleVerdict, error) {
+	return policyWithFallback(req, false)
+}
+
+func policyWithFallback(req Request, eligibleFix bool) (ruleVerdict, error) {
 	host, _, err := LoadRules("")
 	if err != nil {
 		return ruleVerdict{}, err
@@ -56,6 +60,9 @@ func policyVerdict(req Request) (ruleVerdict, error) {
 		if matched {
 			return host.evaluate(req), nil
 		}
+	}
+	if eligibleFix {
+		return ruleVerdict{allowed: true}, nil
 	}
 	shipped, err := defaultRules()
 	if err != nil {

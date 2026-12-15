@@ -312,6 +312,9 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 // generations. `state` is the current field name; `status` was the pre-loom-v2
 // spelling and is kept as a fallback so a downgrade does not blank the column.
 type todoItem struct {
+	todo.FindingInfo
+	SprintUUID string `json:"sprint_id"`
+
 	ID       string     `json:"id"`
 	Title    string     `json:"title"`
 	State    string     `json:"state"`
@@ -562,7 +565,7 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 			if roots := storyStores[x.Sprint]; len(roots) > 0 && !roots[sc.root] {
 				continue
 			}
-			b.Todos = append(b.Todos, Todo{ID: x.ID, Number: x.Seq, Title: x.Title, Status: x.status(), Priority: x.Priority, Scope: sc.scope, Due: x.Due, Overdue: x.Overdue, Created: x.Created, Closed: x.Closed, SprintID: x.Sprint, Assignee: x.assignee(), Store: sc.args})
+			b.Todos = append(b.Todos, Todo{FindingInfo: x.FindingInfo, SprintUUID: x.SprintUUID, ID: x.ID, Number: x.Seq, Title: x.Title, Status: x.status(), Priority: x.Priority, Scope: sc.scope, Due: x.Due, Overdue: x.Overdue, Created: x.Created, Closed: x.Closed, SprintID: x.Sprint, Assignee: x.assignee(), Store: sc.args})
 		}
 	}
 	sort.SliceStable(b.Todos, func(i, j int) bool {

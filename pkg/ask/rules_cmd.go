@@ -54,6 +54,10 @@ func newApproveRulesCmd() *cobra.Command {
 		Short: "inspect and check the owner rules in force for an app",
 		Long: `rules exposes the owner rules a delegated allow is checked against.
 
+The steward reads supervise in $BASHY_HOME/approve-rules.yaml (default ~/.bashy/approve-rules.yaml).
+  supervise: {priority: p1, max_depth: 2, root_sprints: 3, failures: 3}
+A matching owner rule or pending owner decision keeps a fix parked.
+
   bashy approve rules path APP
   bashy approve rules show APP [--json]
   bashy approve rules check APP --kind K [--tier T] [--source S] [--label L]... [--field f=v:u]... [--json]

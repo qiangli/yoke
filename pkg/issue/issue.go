@@ -355,6 +355,8 @@ type Issue struct {
 	Parent string `yaml:"parent,omitempty" json:"parent,omitempty"`
 	Depth  int    `yaml:"depth,omitempty" json:"depth,omitempty"`
 
+	// FixFailures counts rejected fixes and recurrences after completion.
+	FixFailures int `yaml:"fix_failures,omitempty" json:"fix_failures,omitempty"`
 	// Triage is the latest finding decision (fix, park, known or reject).
 	Triage string `yaml:"triage,omitempty" json:"triage,omitempty"`
 

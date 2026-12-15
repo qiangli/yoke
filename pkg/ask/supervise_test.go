@@ -50,3 +50,40 @@ func TestSupervisionPolicy(t *testing.T) {
 	check("todo:test", false)
 	check("sprint:other", false)
 }
+
+func TestSupervisionFixPolicy(t *testing.T) {
+	isolateApprovals(t)
+	t.Setenv("USER", "owner")
+	check := func(want bool) {
+		t.Helper()
+		gate, err := SupervisionGate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fix := range []bool{false, true, false} {
+			if got, err := gate("todo:test", fix); err != nil || got != (fix && want) {
+				t.Fatalf("fix=%v allowed=%v err=%v", fix, got, err)
+			}
+		}
+	}
+	check(true)
+	path := rulesCandidates("")[0]
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("supervise: {priority: p2, max_depth: 0, root_sprints: 5, failures: 2}\nrules:\n  - id: hold\n    match: {kind: approval, labels: [supervise, todo]}\n    allow: owner\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rules, _, err := LoadRules("")
+	if err != nil || rules.Supervise != (SupervisionLimits{"p2", 0, 5, 2}) {
+		t.Fatal(rules, err)
+	}
+	check(false)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RaiseNeed(NeedSpec{Kind: NeedApproval, Key: "supervise:todo:test", Title: "Supervise todo:test?"}); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

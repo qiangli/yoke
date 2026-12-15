@@ -66,8 +66,9 @@ type TriageSection struct {
 }
 
 type RulesFile struct {
-	Rules  []Rule        `yaml:"rules" json:"rules,omitempty"`
-	Triage TriageSection `yaml:"triage" json:"triage,omitempty"`
+	Supervise SupervisionLimits `yaml:"supervise" json:"supervise"`
+	Rules     []Rule            `yaml:"rules" json:"rules,omitempty"`
+	Triage    TriageSection     `yaml:"triage" json:"triage,omitempty"`
 }
 
 // FieldValue is one numeric field a request declares, as field=value:unit.
@@ -150,9 +151,13 @@ func LoadRules(app string) (*RulesFile, string, error) {
 func ParseRules(b []byte, path string) (*RulesFile, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	var rf RulesFile
+	rf := RulesFile{Supervise: DefaultSupervisionLimits()}
 	if err := dec.Decode(&rf); err != nil {
 		return nil, fmt.Errorf("approve rules: %s: %v — remove the offending key or fix its value; the schema is rules: [{id, match: {kind, tier, source, labels}, limit: {field, max, unit}, allow: approve|owner}] and triage: {runtime, bug, feature, park: [{tier, kind}]} (see pkg/ask/testdata/rules.example.yaml)", path, err)
+	}
+	l := rf.Supervise
+	if (l.Priority != "p0" && l.Priority != "p1" && l.Priority != "p2" && l.Priority != "p3") || l.MaxDepth < 0 || l.RootSprints < 0 || l.Failures < 1 {
+		return nil, fmt.Errorf("approve rules: %s: invalid supervise limits — use priority p0-p3, nonnegative max_depth and root_sprints, and positive failures", path)
 	}
 	seen := map[string]bool{}
 	for i := range rf.Rules {

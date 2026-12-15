@@ -143,6 +143,9 @@ type Agent struct {
 }
 
 type Todo struct {
+	todopkg.FindingInfo
+	SprintUUID string `json:"sprint_uuid,omitempty"`
+
 	ID       string     `json:"id"`
 	Number   int        `json:"number,omitempty"`
 	Title    string     `json:"title"`

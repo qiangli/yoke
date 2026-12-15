@@ -111,7 +111,7 @@ func TestFileReopensARecurrenceAfterFix(t *testing.T) {
 		t.Fatalf("recurrence = %+v, %v; want reopened at count 2", again, err)
 	}
 	item, _ = store.Resolve(first.ID)
-	if item.Status != "todo" || item.Priority != "p2" || item.Resolution != "" ||
+	if item.FixFailures != 1 || item.Status != "todo" || item.Priority != "p2" || item.Resolution != "" ||
 		!strings.Contains(item.Body, "recurred after fix at ") {
 		t.Fatalf("reopened todo = %+v", item)
 	}

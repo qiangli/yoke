@@ -63,6 +63,7 @@ func shortRef(id string) string {
 //	age      — the human-readable duration the text view shows (3d, 5h, 12m);
 //	created  — the machine timestamp behind it.
 type listItem struct {
+	FindingInfo
 	ID         string     `json:"id"`
 	Seq        int        `json:"seq,omitempty"`
 	Title      string     `json:"title"`
@@ -95,6 +96,15 @@ type listItem struct {
 	SprintID string `json:"sprint_id,omitempty"`
 }
 
+// FindingInfo carries the stop-rule inputs through todo list to the steward.
+type FindingInfo struct {
+	Feedback    bool   `json:"feedback,omitempty"`
+	Parent      string `json:"parent,omitempty"`
+	Depth       int    `json:"depth,omitempty"`
+	Triage      string `json:"triage,omitempty"`
+	FixFailures int    `json:"fix_failures,omitempty"`
+}
+
 // listResult is the result object of the `todo list --json` envelope: the
 // resolved scope/folder (which list this is — the same context the text header
 // prints) and the projected rows. Wrapping items under result keeps the shape
@@ -113,6 +123,8 @@ func toListItems(items []*issue.Issue, scope string) []listItem {
 	out := make([]listItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, listItem{
+			FindingInfo: FindingInfo{Feedback: strings.HasPrefix(it.Origin, "feedback:"), Parent: it.Parent, Depth: it.Depth, Triage: it.Triage, FixFailures: it.FixFailures},
+
 			ID:         it.ID,
 			Seq:        it.Seq,
 			Title:      it.Title,
