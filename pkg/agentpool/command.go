@@ -14,6 +14,24 @@ import (
 	"github.com/spf13/cobra"
 )
 
+type yoloKey struct{}
+
+// WithYoloFlag preserves the distinction between an omitted flag and --yolo=false.
+func WithYoloFlag(cmd *cobra.Command) context.Context {
+	ctx := cmd.Context()
+	if cmd.Flags().Changed("yolo") {
+		enabled, _ := cmd.Flags().GetBool("yolo")
+		return context.WithValue(ctx, yoloKey{}, enabled)
+	}
+	return ctx
+}
+
+// Yolo reports the launch policy for this dispatcher pass.
+func Yolo(ctx context.Context) bool {
+	enabled, _ := ctx.Value(yoloKey{}).(bool)
+	return enabled
+}
+
 // NewCommand opens a fresh host and quota snapshot on each dispatcher tick.
 func NewCommand(open func(context.Context) (*Pool, error)) *cobra.Command {
 	pool := &cobra.Command{Use: "pool", Short: "Inspect and maintain the local outpost's warm agent sessions", Long: `Configure $BASHY_HOME/fleet/pool/settings.json. Only named bindings
@@ -26,6 +44,11 @@ as a service sets min and max per vendor to keep instances warm.
 Example service settings; total and the sizes below are the defaults
 {"bindings":["worker"],"vendors":{"tool":{"min":1,"max":3}},"total":8,
  "memory_bytes":536870912,"disk_bytes":268435456,"cpu":0.25}
+
+Folder trust and unattended approvals are off by default. Set "yolo": true
+in settings.json or use bashy fleet pool reconcile --yolo or bashy sprint
+handoff --to band:L4 --yolo. Each tool uses its own catalog flags and trust
+settings. Use --yolo=false to override the setting for this call.
 
 Use reconcile --watch for periodic idle probes and replenishment.
 Status reads the inventory without launching or probing agents.`}
@@ -47,7 +70,7 @@ Status reads the inventory without launching or probing agents.`}
 		if interval <= 0 {
 			return errors.New("pool interval must be positive")
 		}
-		ctx := cmd.Context()
+		ctx := WithYoloFlag(cmd)
 		for {
 			p, err := open(ctx)
 			if err != nil {
@@ -70,6 +93,7 @@ Status reads the inventory without launching or probing agents.`}
 			}
 		}
 	}}
+	reconcile.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for this call")
 	reconcile.Flags().BoolVar(&watch, "watch", false, "repeat while the dispatcher is running")
 	reconcile.Flags().DurationVar(&interval, "interval", time.Minute, "delay between dispatcher passes")
 	bind := &cobra.Command{Use: "bind AGENT", Short: "Enable an existing agent binding in the local pool", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {

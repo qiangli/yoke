@@ -147,6 +147,21 @@ func TestPoolCaps(t *testing.T) {
 		}
 	}
 }
+func TestPoolYoloHelp(t *testing.T) {
+	cmd := NewCommand(nil)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"--help"})
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--yolo", `"yolo": true`, "fleet/pool/settings.json"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in help: %s", want, out.String())
+		}
+	}
+}
+
 func TestPoolStatusReadOnly(t *testing.T) {
 	p, b := fixture(t)
 	run := func(argv ...string) Status {

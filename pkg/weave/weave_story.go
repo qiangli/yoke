@@ -1528,6 +1528,9 @@ Use distinct seats even when one tool runs both. For example:
 			if (reviewer != "" || story != "") && to == "" {
 				return fmt.Errorf("--reviewer and --todo require --to")
 			}
+			if cmd.Flags().Changed("yolo") && (!strings.HasPrefix(to, "band:") || circle != "") {
+				return fmt.Errorf("--yolo requires a pool band lease (--to band:L4 without --circle)")
+			}
 			var previous, acquired string
 			if strings.HasPrefix(to, "band:") {
 				if reviewer == "" {
@@ -1642,6 +1645,7 @@ Use distinct seats even when one tool runs both. For example:
 		},
 	}
 	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")
+	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for a band lease")
 	cmd.Flags().StringVar(&vendor, "vendor", "", "preferred tool or provider for a band lease")
 	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "seat responsible for acceptance and sprint end")

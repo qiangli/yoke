@@ -6,19 +6,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/qiangli/yoke/pkg/agentpool"
-	"github.com/qiangli/yoke/pkg/weave"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/weave"
 )
 
 func TestPoolFakeChat(t *testing.T) {
@@ -26,7 +29,9 @@ func TestPoolFakeChat(t *testing.T) {
 	if id == "" {
 		return
 	}
-	if _, err := chat.Interact(context.Background(), id, chat.InteractOptions{}); err != nil {
+	cmd := chat.NewChatCmd()
+	cmd.SetArgs(append([]string{"-i", "--agent", id}, flag.Args()...))
+	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -59,7 +64,7 @@ func fakePoolBackend(t *testing.T) poolBackend {
 		t.Fatal(err)
 	}
 	b := poolBackend{command: func(id string) *exec.Cmd {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestPoolFakeChat$")
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPoolFakeChat$", "--")
 		cmd.Env = append(os.Environ(), "POOL_TEST_CLONE="+id)
 		cmd.Stderr = os.Stderr
 		cmd.Stdout = os.Stderr
@@ -67,6 +72,157 @@ func fakePoolBackend(t *testing.T) poolBackend {
 	}}
 	return b
 }
+
+func fixturePool(b poolBackend) *agentpool.Pool {
+	return &agentpool.Pool{
+		Dir: os.Getenv("HOME"), Backend: b,
+		Agents: []dispatch.Agent{{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4}},
+		Host:   agentpool.Host{Measured: true, CPU: 4, MemoryBytes: 4 << 30, DiskBytes: 4 << 30},
+	}
+}
+
+func installPoolGate(t *testing.T) {
+	t.Helper()
+	const script = `#!/bin/sh
+if [ "$#" -gt 1 ]; then echo PROBE_OK; exit; fi
+[ "$#" = 1 ] && [ "$1" = fakemodel ] || exit 3
+echo $$ > tool.pid
+if [ ! -f accepted ]; then
+ echo Starting
+ sleep 0.3
+ echo "Trust this folder?"
+ echo "❯ 1. Yes, I trust this folder"
+ echo "  2. No, exit"
+ read -r answer || exit 1
+ [ -z "$answer" ] || exit 2
+ touch accepted
+ [ ! -f line_mode ] && printf '\033[2J'
+fi
+echo '>'
+while read -r line; do echo "$line" >> received; done
+`
+	if err := os.WriteFile("poolfake", []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPoolTrustReconcile(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting, flag string
+		allow               bool
+	}{
+		{"default", "", "", false},
+		{"override", `"yolo":true,`, "--yolo=false", false},
+		{"flag", `"yolo":false,`, "--yolo", true},
+		{"setting", `"yolo":true,`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fakePoolBackend(t)
+			home := os.Getenv("HOME")
+			t.Chdir(home)
+			installPoolGate(t)
+			if tc.name == "setting" {
+				if err := os.WriteFile("line_mode", nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg := "{" + tc.setting + `"bindings":["fixture"],"vendors":{"poolfake":{"min":1}}}`
+			if err := os.WriteFile("settings.json", []byte(cfg), 0600); err != nil {
+				t.Fatal(err)
+			}
+			p := fixturePool(b)
+			cmd := agentpool.NewCommand(func(context.Context) (*agentpool.Pool, error) { return p, nil })
+			args := []string{"reconcile"}
+			if tc.flag != "" {
+				args = append(args, tc.flag)
+			}
+			cmd.SetArgs(args)
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			err := cmd.ExecuteContext(ctx)
+			seats, loadErr := p.Sessions()
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			for _, s := range seats {
+				defer b.Stop(context.Background(), s)
+			}
+			if !tc.allow {
+				if err == nil || !strings.Contains(err.Error(), "bashy fleet pool reconcile --yolo") || len(seats) != 0 {
+					t.Fatalf("seats=%v err=%v", seats, err)
+				}
+				data, _ := os.ReadFile("tool.pid")
+				pid, e := strconv.Atoi(strings.TrimSpace(string(data)))
+				if e != nil {
+					t.Fatal(e)
+				}
+				for deadline := time.Now().Add(2 * time.Second); room.PidAlive(pid); time.Sleep(20 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("tool survived failed start")
+					}
+				}
+				return
+			}
+			if err != nil || len(seats) != 1 || !seats[0].Yolo {
+				t.Fatalf("seats=%v err=%v", seats, err)
+			}
+			card, ok, err := room.Find(seats[0].ID)
+			if !ok || err != nil {
+				t.Fatalf("session missing: %v", err)
+			}
+			if err := agentpty.BrokerSay(card.CtlSock, "brief after trust"); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				data, _ := os.ReadFile("received")
+				if strings.Contains(string(data), "brief after trust") {
+					break
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("brief missing: %q", data)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if data, _ := os.ReadFile("settings.json"); string(data) != cfg {
+				t.Fatal("override changed settings")
+			}
+		})
+	}
+}
+
+func TestPoolCatalogYolo(t *testing.T) {
+	b := fakePoolBackend(t)
+	t.Chdir(os.Getenv("HOME"))
+	t.Setenv("CLAUDE_CONFIG_DIR", os.Getenv("HOME"))
+	cat := fleet.New()
+	tool, _ := cat.Tool("poolfake")
+	tool.CLI.Launch.Unsafe.Canonical = "--fixture-approve"
+	tool.CLI.Launch.SteerExec = "poolfake {model} --fixture-approve"
+	tool.CLI.Launch.TrustPreseed = ".claude.json"
+	if err := cat.SaveTool(tool); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("poolfake", []byte(`#!/bin/sh
+[ "$#" = 2 ] && [ "$2" = --fixture-approve ] || exit 3
+grep -q hasTrustDialogAccepted .claude.json || exit 4
+echo '>'
+while read -r line; do echo "$line"; done
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("settings.json", []byte(`{"bindings":["fixture"],"yolo":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := fixturePool(b)
+	s, err := p.Lease(t.Context(), agentpool.Request{Role: "manager", Band: 4, Repo: p.Dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPoolBackgroundPTY(t *testing.T) {
 	b := fakePoolBackend(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -137,7 +293,7 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 		t.Fatal(err)
 	}
 	defer room.Leave("fixture")
-	p := &agentpool.Pool{Dir: home, Backend: b, Agents: []dispatch.Agent{{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4}}, Host: agentpool.Host{Measured: true, CPU: 4, MemoryBytes: 4 << 30, DiskBytes: 4 << 30}}
+	p := fixturePool(b)
 	if err := os.WriteFile(filepath.Join(home, "settings.json"), []byte(`{"bindings":["fixture"],"vendors":{"poolfake":{"min":1,"max":2}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -170,14 +326,30 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 	run("add", "sandbox", "--primary-goal", "exercise pool", "--spec", "fixture.md")
 	run("start", "1", "--owner", "fixture", "--for", "1h")
 	original := first.Sessions[0]
-	out := run("handoff", "1", "--to", "band:L4", "--reviewer", "fixture", "-m", "verify sandbox")
+	args := []string{"handoff", "1", "--to", "band:L4", "--reviewer", "fixture", "-m", "verify sandbox"}
+	if handback {
+		installPoolGate(t)
+		args = append(args, "--yolo")
+	}
+	out := run(args...)
+	if handback {
+		seats, err := p.Sessions()
+		if err != nil || len(seats) != 1 || seats[0].ID == original.ID || !seats[0].Yolo {
+			t.Fatalf("wrong launch policy: %v %v", seats, err)
+		}
+		original = seats[0]
+	}
 	if !strings.Contains(out, original.ID) || strings.Contains(out, "sent by mb") {
 		t.Fatal(out)
 	}
 	card, _, _ := room.Find(original.ID)
-	deadline := time.Now().Add(12 * time.Second)
+	// The steer relay can retain the trust text until its 25s readiness timeout.
+	deadline := time.Now().Add(40 * time.Second)
 	for {
 		data, _ := os.ReadFile(card.LogPath)
+		if handback {
+			data, _ = os.ReadFile("received")
+		}
 		if bytes.Contains(data, []byte("verify sandbox")) {
 			break
 		}

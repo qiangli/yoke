@@ -53,7 +53,7 @@ func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool
 	if err != nil {
 		return agentpool.Session{}, err
 	}
-	seat, err := p.Lease(cmd.Context(), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band})
+	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band})
 	if !errors.Is(err, agentpool.ErrNoBindings) {
 		return seat, err
 	}

@@ -31,6 +31,7 @@ type GoneBackend interface {
 }
 
 type Session struct {
+	Yolo    bool           `json:"yolo,omitempty"`
 	ID      string         `json:"id"`
 	PID     int            `json:"pid"`
 	StartID string         `json:"start_id,omitempty"`
@@ -79,6 +80,7 @@ func (b *Bounds) UnmarshalJSON(data []byte) error {
 }
 
 type Settings struct {
+	Yolo        bool              `json:"yolo,omitempty"`
 	Bindings    []string          `json:"bindings"`
 	Vendors     map[string]Bounds `json:"vendors"`
 	Total       int               `json:"total"`
@@ -257,6 +259,9 @@ func (p *Pool) update(ctx context.Context, fn func(*Status) error) (Status, erro
 	if err != nil {
 		return s, err
 	}
+	if override, ok := ctx.Value(yoloKey{}).(bool); ok {
+		s.settings.Yolo = override
+	}
 	err = fn(&s)
 	for i := range s.Sessions {
 		if s.Sessions[i].Lease != "" {
@@ -319,7 +324,8 @@ func (p *Pool) startIn(ctx context.Context, s *Status, a dispatch.Agent, r Reque
 	var x Session
 	var err error
 	if r.Workspace == "" {
-		x, err = p.Backend.Start(ctx, a)
+		x, err = p.Backend.Start(context.WithValue(ctx, yoloKey{}, s.settings.Yolo), a)
+		x.Yolo = s.settings.Yolo
 	} else if b, ok := p.Backend.(WorkspaceBackend); ok {
 		x, err = b.StartIn(ctx, a, r)
 	} else {
@@ -371,7 +377,8 @@ func (p *Pool) reconcile(ctx context.Context, s *Status) error {
 		if x.Lease != "" {
 			continue
 		}
-		if s.room(x.Agent) && slices.ContainsFunc(s.enabled, func(a dispatch.Agent) bool { return sameBinding(a, x.Agent) }) {
+		// A warm process retains the approval policy it launched with.
+		if x.Yolo == s.settings.Yolo && s.room(x.Agent) && slices.ContainsFunc(s.enabled, func(a dispatch.Agent) bool { return sameBinding(a, x.Agent) }) {
 			if err := p.Backend.Probe(ctx, x); err == nil || ctx.Err() != nil {
 				s.Sessions = append(s.Sessions, x)
 				continue

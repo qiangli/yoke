@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -111,6 +112,15 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 		}
 		cmd = exec.Command(exe, "chat", "-i", "--agent", id)
 	}
+	// Only bashy chat sees these flags. Its interactive launch translates
+	// the catalog kill-switch, runs ApplyLaunchTrustPreseed in the vendor
+	// environment and lets DialogGuard confirm a visible trust choice.
+	yolo := agentpool.Yolo(ctx)
+	if yolo {
+		cmd.Args = append(cmd.Args, "--yolo")
+	} else {
+		cmd.Args = append(cmd.Args, "--no-yolo")
+	}
 	// Never pass the requesting manager's lease and instance to a new seat.
 	env := cmd.Environ()
 	cmd.Env = []string{}
@@ -125,7 +135,10 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 		return s, err
 	}
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		defer close(done)
+		done <- cmd.Wait()
+	}()
 	s = agentpool.Session{ID: id, PID: cmd.Process.Pid, Agent: a}
 	defer func() {
 		if !ready {
@@ -139,6 +152,7 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 			}
 			_ = stopCircleGroup(cmd.Process.Pid)
 			_ = cmd.Process.Kill()
+			<-done
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -153,10 +167,19 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 			// bashy runs chat as a separate adapter process under the
 			// launcher, so the session's holder is the PID on the card minted
 			// for this id, not always the PID started here.
-			if c, ok, _ := room.Find(id); ok && c.ID == id && c.PID > 1 && room.PidAlive(c.PID) {
-				s.PID = c.PID
+			c, ok, _ := room.Find(id)
+			if !ok || c.ID != id || c.PID <= 1 || !room.PidAlive(c.PID) || !poolConnected(c) {
+				continue
 			}
-			if poolReady(s) {
+			s.PID = c.PID
+			settled, gate, err := poolStartup(c.LogPath, yolo)
+			if err != nil {
+				return s, err
+			}
+			if gate == agentpty.GateTrust && !yolo {
+				return s, fmt.Errorf("%s requires folder trust; retry bashy sprint handoff with --yolo or run bashy fleet pool reconcile --yolo (or set yolo to true in fleet/pool/settings.json)", a.Tool)
+			}
+			if settled && gate == agentpty.GateNone {
 				ident, err := LookupProcessIdentity(ctx, s.PID)
 				if err != nil {
 					return s, err
@@ -168,9 +191,44 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 		}
 	}
 }
-func poolReady(s agentpool.Session) bool {
-	c, ok, _ := room.Find(s.ID)
-	if !ok || c.ID != s.ID || c.PID != s.PID || !chat.SteerableCard(c) {
+
+// The control socket exists before the first screen. Wait for a draw and
+// the same quiet interval as interactive chat. A dialog can stay quiet forever.
+func poolStartup(path string, yolo bool) (bool, agentpty.GateKind, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return false, "", err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false, "", err
+	}
+	size := st.Size()
+	buf := make([]byte, min(size, 8<<10))
+	if _, err := f.ReadAt(buf, size-int64(len(buf))); err != nil {
+		return false, "", err
+	}
+	screen := string(buf)
+	if i := strings.LastIndex(screen, "\x1b[2J"); i >= 0 {
+		screen = screen[i+4:]
+	}
+	settled := time.Since(st.ModTime()) >= 1200*time.Millisecond && agentpty.ScreenText(screen) != ""
+	gate := agentpty.VisibleDialogGate(screen).Kind
+	// Line-oriented tools can draw a fresh prompt below the answered
+	// dialog without clearing the terminal scrollback.
+	if yolo && gate == agentpty.GateTrust {
+		rows := strings.TrimRight(screen, "\r\n")
+		switch agentpty.ScreenText(rows[strings.LastIndexByte(rows, '\n')+1:]) {
+		case ">", "›", "❯":
+			gate = agentpty.GateNone
+		}
+	}
+	return settled, gate, nil
+}
+
+func poolConnected(c room.Card) bool {
+	if !chat.SteerableCard(c) {
 		return false
 	}
 	fi, err := os.Stat(c.CtlSock)
@@ -187,7 +245,8 @@ func (poolBackend) Gone(s agentpool.Session) bool {
 	return err == nil && s.StartID != "" && ident.StartID != s.StartID
 }
 func (poolBackend) Probe(ctx context.Context, s agentpool.Session) error {
-	if !poolReady(s) {
+	c, ok, _ := room.Find(s.ID)
+	if !ok || c.ID != s.ID || c.PID != s.PID || !poolConnected(c) {
 		return fmt.Errorf("session unavailable")
 	}
 	status, _ := chat.ProbeAgent(ctx, s.Agent.Name, 30*time.Second)
