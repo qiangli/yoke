@@ -3,6 +3,7 @@ package chat
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -12,7 +13,23 @@ import (
 
 func isolateHome(t *testing.T) {
 	t.Helper()
-	setTestHome(t, t.TempDir())
+	setTestHome(t, shortTempDir(t))
+}
+
+// shortTempDir is a temp dir short enough to hold a control socket: on macOS
+// t.TempDir() alone can push the socket path past the unix address limit.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	root := "/tmp"
+	if runtime.GOOS == "windows" {
+		root = ""
+	}
+	dir, err := os.MkdirTemp(root, "yc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 // setTestHome points os.UserHomeDir at home on every platform: POSIX reads

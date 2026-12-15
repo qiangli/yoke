@@ -12,6 +12,7 @@ import (
 	whodb "github.com/qiangli/coreutils/pkg/who"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/src/home"
 )
 
 // The live-instance registry moved to pkg/room — it is the host room's membership,
@@ -63,15 +64,18 @@ func shortHash(s string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// bashyPath returns ~/.bashy/<parts...> WITHOUT creating it; bashyDir is the
-// creating form. Split so a read-only reader (the resource map) can name the
-// location without a side effect.
+// bashyPath returns <bashy home>/<parts...> WITHOUT creating it; bashyDir is
+// the creating form. Split so a read-only reader (the resource map) can name the
+// location without a side effect. The home is $BASHY_HOME when set, else
+// ~/.bashy, so an isolated run keeps its sessions, logs and sockets to itself.
 func bashyPath(parts ...string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	root := home.Home()
+	if strings.TrimSpace(os.Getenv("BASHY_HOME")) == "" {
+		if _, err := os.UserHomeDir(); err != nil {
+			return "", err
+		}
 	}
-	return filepath.Join(append([]string{home, ".bashy"}, parts...)...), nil
+	return filepath.Join(append([]string{root}, parts...)...), nil
 }
 
 // SessionsRoot is where chat sessions and their capture logs live
@@ -100,8 +104,16 @@ func sessionSock(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, shortHash(id)+".sock"), nil
+	sock := filepath.Join(dir, shortHash(id)+".sock")
+	if len(sock) >= maxSockPath {
+		return "", fmt.Errorf("control socket path %s is %d bytes, over the %d-byte unix socket limit; set BASHY_HOME to a shorter directory (for example BASHY_HOME=/tmp/bh)", sock, len(sock), maxSockPath-1)
+	}
+	return sock, nil
 }
+
+// maxSockPath is the smallest sun_path size among the supported platforms
+// (104 on macOS and the BSDs, NUL included).
+const maxSockPath = 104
 
 // sessionEventsPath is where a tool streams its structured events. It is
 // ADVERTISED on the member's card as EventsPath, so no reader has to recompute

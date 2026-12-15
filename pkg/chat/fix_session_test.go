@@ -36,7 +36,7 @@ func TestInteractiveFixHandoff(t *testing.T) {
 			pinCatalog(t)
 			isolateRoom(t)
 			setTestHome(t, t.TempDir())
-			t.Setenv("BASHY_HOME", t.TempDir())
+			t.Setenv("BASHY_HOME", shortTempDir(t))
 			t.Setenv("BASHY_FEEDBACK", "on")
 			t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
 			t.Setenv("BASHY_CHAT_INBOX", "off")

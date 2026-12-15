@@ -22,7 +22,7 @@ func TestInteractiveTrustLayers(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			pinCatalog(t)
 			isolateRoom(t)
-			setTestHome(t, t.TempDir())
+			setTestHome(t, shortTempDir(t))
 			t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
 			t.Setenv("BASHY_CHAT_INBOX", "off")
 			if mode == "queued" {

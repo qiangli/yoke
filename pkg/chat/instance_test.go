@@ -12,7 +12,7 @@ import (
 // name+3, each with its own room key and control socket.
 func TestJoinNextInstanceTakesFirstFreePlusSuffix(t *testing.T) {
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
-	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", shortTempDir(t))
 	other := exec.Command("sleep", "30")
 	if err := other.Start(); err != nil {
 		t.Skip("no sleep binary:", err)
@@ -40,7 +40,7 @@ func TestJoinNextInstanceTakesFirstFreePlusSuffix(t *testing.T) {
 // first group of the UUID its instance opens with, and its nick stays the name.
 func TestJoinAdHocDerivesTheIDFromTheInstanceUUID(t *testing.T) {
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
-	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", shortTempDir(t))
 	draws := []string{"7f3a9c1e-0000-4000-8000-000000000001"}
 	stubInstanceUUIDs(t, draws)
 
@@ -67,7 +67,7 @@ func TestJoinAdHocDerivesTheIDFromTheInstanceUUID(t *testing.T) {
 // launch mints again.
 func TestJoinAdHocMintsAgainWhenTheIDIsLive(t *testing.T) {
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
-	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", shortTempDir(t))
 	other := exec.Command("sleep", "30")
 	if err := other.Start(); err != nil {
 		t.Skip("no sleep binary:", err)
@@ -96,7 +96,7 @@ func TestJoinAdHocMintsAgainWhenTheIDIsLive(t *testing.T) {
 // and binding, an id this package minted.
 func TestLiveAdHocSessionsMatchesOnlyMintedIDs(t *testing.T) {
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
-	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", shortTempDir(t))
 	l := Launch{Nick: "claude", Tool: "claude", ToolName: "claude"}
 	seed := func(c room.Card) {
 		t.Helper()

@@ -404,10 +404,9 @@ func cardEventsFile(card room.Card) string {
 	if p := strings.TrimSpace(card.EventsPath); p != "" {
 		return p
 	}
-	home, err := os.UserHomeDir()
+	dir, err := bashyPath("events")
 	if err != nil {
 		return ""
 	}
-	dir := filepath.Join(home, ".bashy", "events")
 	return filepath.Join(dir, shortHash(card.Binding+"\x00"+strconv.Itoa(card.PID))+".ndjson")
 }
