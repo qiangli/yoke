@@ -126,12 +126,21 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	s = agentpool.Session{ID: id, PID: cmd.Process.Pid, Agent: a}
 	defer func() {
 		if !ready {
+			// The launcher may run chat as a child process; stop that holder
+			// too, or the session outlives the failed start untracked.
+			if c, ok, _ := room.Find(id); ok && c.PID > 1 && c.PID != cmd.Process.Pid {
+				if proc, err := os.FindProcess(c.PID); err == nil {
+					_ = proc.Kill()
+					_ = proc.Release()
+				}
+			}
+			_ = stopCircleGroup(cmd.Process.Pid)
 			_ = cmd.Process.Kill()
 		}
 	}()
-	s = agentpool.Session{ID: id, PID: cmd.Process.Pid, Agent: a}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for {
@@ -141,6 +150,12 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 		case err := <-done:
 			return s, fmt.Errorf("chat %s exited before readiness (%v)", id, err)
 		case <-time.After(100 * time.Millisecond):
+			// bashy runs chat as a separate adapter process under the
+			// launcher, so the session's holder is the PID on the card minted
+			// for this id, not always the PID started here.
+			if c, ok, _ := room.Find(id); ok && c.ID == id && c.PID > 1 && room.PidAlive(c.PID) {
+				s.PID = c.PID
+			}
 			if poolReady(s) {
 				ident, err := LookupProcessIdentity(ctx, s.PID)
 				if err != nil {

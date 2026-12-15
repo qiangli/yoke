@@ -89,6 +89,37 @@ func TestPoolBackgroundPTY(t *testing.T) {
 	}
 }
 
+// The installed bashy runs chat as a child of the process the pool launches.
+// The session is then held by the child: Start must adopt it, and Stop must
+// end it.
+func TestPoolBackgroundLauncherChild(t *testing.T) {
+	b := fakePoolBackend(t)
+	inner := b.command
+	b.command = func(id string) *exec.Cmd {
+		c := inner(id)
+		cmd := exec.Command("/bin/sh", "-c", `"$@"; exit $?`, "sh")
+		cmd.Args = append(cmd.Args, c.Args...)
+		cmd.Env, cmd.Stderr, cmd.Stdout = c.Env, c.Stderr, c.Stdout
+		return cmd
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s, err := b.Start(ctx, dispatch.Agent{Name: "fixture", Tool: "poolfake", Model: "fakemodel", Band: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, ok, err := room.Find(s.ID)
+	if !ok || err != nil || card.PID != s.PID {
+		t.Fatalf("session does not name its holder: %+v %+v %v", s, card, err)
+	}
+	if err := b.Probe(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Stop(context.Background(), s); err != nil || room.PidAlive(s.PID) {
+		t.Fatalf("holder survived stop: %v", err)
+	}
+}
+
 func TestSprintBandHandoffPTY(t *testing.T) {
 	t.Run("end", func(t *testing.T) { exerciseBandHandoff(t, false) })
 	t.Run("handback", func(t *testing.T) { exerciseBandHandoff(t, true) })
