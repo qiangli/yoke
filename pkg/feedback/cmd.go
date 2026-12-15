@@ -207,7 +207,7 @@ func newRequestCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&kind, "kind", issue.KindFeature, "report kind: bug, feature or runtime (runtime files p0)")
-	cmd.Flags().StringVar(&ref, "ref", "", "source reference")
+	cmd.Flags().StringVar(&ref, "ref", "", "source reference (todo:ID names the parent in this list and records its depth plus one)")
 	cmd.Flags().StringVar(&source, "source", "cli", "what filed it, for the item's origin (feedback:SOURCE)")
 	cmd.Flags().StringVar(&tier, "tier", "owner", "reporter tier: visitor, member or owner")
 	cmd.Flags().StringVar(&signature, "signature", "", "deduplication key (default: the normalized text)")

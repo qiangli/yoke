@@ -168,7 +168,15 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 	}
 	body := fmt.Sprintf("seen %d times, last at %s\n\nTier: %q\nRef: %q\n\n%s",
 		seen, now, is.Tier, is.Ref, textfence.FenceUntrusted("REQUEST", is.Text))
-	_, err = AddTodo(store, &Issue{Title: title, Body: body, Priority: priority, Status: "todo"}, func(it *Issue) {
+	finding := &Issue{Title: title, Body: body, Priority: priority, Status: "todo"}
+	if parent, ok := strings.CutPrefix(is.Ref, "todo:"); ok {
+		p, err := store.Resolve(parent)
+		if err != nil {
+			return Filed{}, fmt.Errorf("feedback parent: %w; choose a parent from bashy todo list", err)
+		}
+		finding.Parent, finding.Depth = p.ID, p.Depth+1
+	}
+	_, err = AddTodo(store, finding, func(it *Issue) {
 		it.ID, it.Kind, it.Snapshot = id, kind, is.Snapshot
 		it.Origin, it.Reporter = feedbackOrigin+is.Source, is.Reporter
 		it.Labels = is.Labels
@@ -222,4 +230,20 @@ func raisePriority(p string) string {
 	default:
 		return "p2"
 	}
+}
+
+// NeedsTriage filters the triage queue against the current todo, including
+// stories linked or assigned after filing.
+func (it *Issue) NeedsTriage() bool {
+	return it.Status == "todo" && it.Sprint == 0 && it.SprintID == "" && it.Assignee == "" &&
+		(strings.HasPrefix(it.Origin, feedbackOrigin) || (it.Parent != "" && it.Depth > 0))
+}
+
+// RouteFinding puts a standalone agent finding on the same queue as feedback.
+func RouteFinding(ctx context.Context, st *Store, it *Issue, app string) error {
+	if Route == nil || it.Depth == 0 || !it.NeedsTriage() {
+		return nil
+	}
+	return Route(context.WithValue(ctx, triageStoreKey{}, st), Filed{ID: it.ID, Created: true, Count: 1},
+		Issue{App: app, Kind: it.Kind, Text: it.Title, Reporter: it.Reporter, Source: "todo"})
 }

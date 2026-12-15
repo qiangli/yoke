@@ -5,6 +5,7 @@ package todo
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/issue"
 )
@@ -426,5 +428,65 @@ func TestAppStoreAndAppFlag(t *testing.T) {
 	cmd.SetArgs([]string{"--app", "../x", "list"})
 	if err := cmd.Execute(); err == nil {
 		t.Fatal("an app name with a path separator was accepted")
+	}
+}
+
+func TestParentedFinding(t *testing.T) {
+	base := t.TempDir()
+	st := RepoStore(base)
+	root, err := Add(st, "root", "", "", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/fake-worker")
+	t.Setenv("BASHY_AGENT", "fake-worker")
+	t.Setenv("BASHY_INSTANCE", "")
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	old := bus.FleetNames
+	bus.FleetNames = func() []string { return []string{"fake-worker"} }
+	t.Cleanup(func() { bus.FleetNames = old })
+	var routed []string
+	oldRoute := issue.Route
+	t.Cleanup(func() { issue.Route = oldRoute })
+	issue.Route = func(ctx context.Context, f issue.Filed, is issue.Issue) error {
+		if issue.TriageStore(ctx).Dir() != st.Dir() || !f.Created || is.Text != "finding" {
+			t.Fatal(f, is)
+		}
+		routed = append(routed, f.ID)
+		return nil
+	}
+	for _, flag := range []string{"--no-sprint", "--sprint=879"} {
+		cmd := NewTodoCmd()
+		cmd.SetArgs([]string{"--base-dir", base, "add", "finding", flag, "--parent", root.ID})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := st.List()
+	if err != nil || len(items) != 3 {
+		t.Fatalf("%v %v", items, err)
+	}
+	for _, it := range items {
+		if it.ID == root.ID {
+			continue
+		}
+		if it.Parent != root.ID || it.Depth != 1 || it.Reporter != "fake-worker" || it.NeedsTriage() != (it.Sprint == 0) {
+			t.Fatalf("%+v", it)
+		}
+	}
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_AGENT", "")
+	t.Setenv("USER", "planner")
+	cmd := NewTodoCmd()
+	cmd.SetArgs([]string{"--base-dir", base, "add", "idea", "--no-sprint", "--parent", root.ID, "--id", "planner-idea"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	idea, err := st.Resolve("planner-idea")
+	if err != nil || idea.NeedsTriage() {
+		t.Fatalf("planner: %+v %v", idea, err)
+	}
+	if len(routed) != 1 {
+		t.Fatalf("routed %v", routed)
 	}
 }

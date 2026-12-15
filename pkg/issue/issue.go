@@ -351,6 +351,10 @@ type Issue struct {
 	Resolution string     `yaml:"resolution,omitempty" json:"resolution,omitempty"` // fixed | declined | duplicate | obsolete
 	ClosedBy   string     `yaml:"closed_by,omitempty" json:"closed_by,omitempty"`
 
+	// Parent is the full ID of the item that surfaced a finding in this store.
+	Parent string `yaml:"parent,omitempty" json:"parent,omitempty"`
+	Depth  int    `yaml:"depth,omitempty" json:"depth,omitempty"`
+
 	// Origin identifies how ordinary work entered the tracker.
 	Origin string        `yaml:"origin,omitempty" json:"origin,omitempty"`
 	Shape  []ShapeChange `yaml:"shape,omitempty" json:"shape,omitempty"`

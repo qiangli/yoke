@@ -22,6 +22,7 @@ import (
 	"github.com/qiangli/yoke/pkg/role"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/kb"
 	"github.com/qiangli/yoke/pkg/ref"
@@ -352,7 +353,7 @@ func parseSprintSelector(selector string, allowUnlink bool) (int64, error) {
 }
 
 func newAddCmd(sf storeFunc) *cobra.Command {
-	var priority, note, kind, status, reporter, origin, customID string
+	var priority, note, kind, status, reporter, origin, customID, parent string
 	var workaround, expiresStr string
 	var labels []string
 	var dueStr, recurring, assignee string
@@ -448,6 +449,22 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 					return err
 				}
 			}
+			depth := 0
+			if parent != "" {
+				p, err := ResolveRef(st, strings.TrimPrefix(parent, "todo:"))
+				if err != nil {
+					return fmt.Errorf("parent: %w; choose a parent from bashy todo list", err)
+				}
+				parent = p.ID
+				reporter, err = bus.ResolveAuthoredActor(reporter)
+				if err != nil {
+					return err
+				}
+				// A person may link a backlog item too. Only an agent's finding enters triage.
+				if _, kind, _ := bus.ResolveSendTarget(reporter); kind == bus.TargetAgent || kind == bus.TargetInstance {
+					depth = p.Depth + 1
+				}
+			}
 			it, err := addPrepared(st, strings.Join(args, " "), note, priority, due, recurring, assignee, func(it *issue.Issue) {
 				if customID != "" {
 					it.ID = customID
@@ -466,11 +483,18 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 				it.Expires = expires
 				it.Kind = kind
 				it.Labels = labels
+				it.Parent, it.Depth = parent, depth
 				it.Reporter = reporter
 				it.Origin = origin
 			})
 			if err != nil {
 				return err
+			}
+			if parent != "" {
+				app, _ := cmd.Flags().GetString("app")
+				if err := issue.RouteFinding(cmd.Context(), st, it, app); err != nil {
+					return fmt.Errorf("saved todo %s but triage failed: %w; inspect bashy todo show %s", it.ID, err, it.ID)
+				}
 			}
 			var notice AssignmentNotice
 			if it.Assignee != "" {
@@ -518,6 +542,7 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 	cmd.Flags().StringVar(&expiresStr, "expires", "", "expiry for a known issue (YYYY-MM-DD, RFC3339, or +Nd/+Nh)")
 	cmd.Flags().StringVar(&kind, "kind", issue.KindTask, issue.KindHelp)
 	cmd.Flags().StringArrayVar(&labels, "label", nil, issue.LabelHelp)
+	cmd.Flags().StringVar(&parent, "parent", "", "parent todo ID in this list (agent findings use --no-sprint for triage)")
 	cmd.Flags().StringVar(&reporter, "reporter", "", "who filed the item")
 	cmd.Flags().StringVar(&origin, "origin", "", "`word` — how the item entered the tracker (e.g. feed)")
 	cmd.Flags().StringVar(&customID, "id", "", "optional stable item id (default: random 12-hex id)")
@@ -741,6 +766,9 @@ func newShowCmd(sf storeFunc) *cobra.Command {
 			}
 			if it.Assignee != "" {
 				fmt.Fprintf(w, "  assignee  %s\n", it.Assignee)
+			}
+			if it.Parent != "" {
+				fmt.Fprintf(w, "  parent    todo:%s (depth %d)\n", it.Parent, it.Depth)
 			}
 			if it.Reporter != "" {
 				fmt.Fprintf(w, "  reporter  %s\n", it.Reporter)

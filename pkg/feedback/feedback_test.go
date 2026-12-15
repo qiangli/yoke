@@ -125,3 +125,31 @@ func TestRequestFilesTodoAndPrintsID(t *testing.T) {
 		t.Fatalf("unexpected todo: %+v", item)
 	}
 }
+
+func TestRequestParent(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BASHY_TODO_DIR", t.TempDir())
+	t.Setenv("USER", "fake-worker")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_INSTANCE", "")
+	root := strings.TrimSpace(command(t, "request", "root"))
+	child := strings.TrimSpace(command(t, "request", "child", "--ref", "todo:"+root))
+	grand := strings.TrimSpace(command(t, "request", "grandchild", "--ref", "todo:"+child))
+	command(t, "request", "child", "--ref", "todo:"+grand)
+	st, err := todo.UserStore("fake-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for depth, id := range []string{root, child, grand} {
+		it, err := st.Resolve(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it.Depth != depth || it.Parent != []string{"", root, child}[depth] || !it.NeedsTriage() {
+			t.Fatalf("depth %d: %+v", depth, it)
+		}
+		if depth == 1 && !strings.HasPrefix(it.Body, "seen 2 times") {
+			t.Fatal(it.Body)
+		}
+	}
+}
