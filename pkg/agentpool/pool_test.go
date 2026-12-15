@@ -28,6 +28,7 @@ type fakeBackend struct {
 	procs     map[string]*exec.Cmd
 	unhealthy string
 	started   int
+	onStop    func(Session) error
 }
 
 func (b *fakeBackend) Start(_ context.Context, a dispatch.Agent) (Session, error) {
@@ -42,6 +43,11 @@ func (b *fakeBackend) Start(_ context.Context, a dispatch.Agent) (Session, error
 	return Session{ID: id, PID: cmd.Process.Pid, Agent: a}, nil
 }
 func (b *fakeBackend) Stop(_ context.Context, x Session) error {
+	if b.onStop != nil {
+		if err := b.onStop(x); err != nil {
+			return err
+		}
+	}
 	c := b.procs[x.ID]
 	if c == nil {
 		return errors.New("unexpected stop")
@@ -124,6 +130,41 @@ func TestPoolDefaultOnDemand(t *testing.T) {
 	}
 	if err = p.Release(ctx, x.Lease); err != nil || len(b.procs) != 0 || b.started != 1 {
 		t.Fatalf("release must leave no warm instance %+v %v", b, err)
+	}
+}
+// S878.1: a handback runs inside the leased session, so Stop ends the caller.
+// The release must already be on disk when Stop runs, and a failed Stop must
+// leave the lease recorded.
+func TestPoolReleasePersistsBeforeStop(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"]}`)
+	ctx := t.Context()
+	x, err := p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "manager"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.onStop = func(Session) error { return errors.New("stop refused") }
+	if err = p.Release(ctx, x.Lease); err == nil {
+		t.Fatal("failed stop reported success")
+	}
+	if s, _ := p.load(); len(s.Sessions) != 1 || s.Sessions[0].Lease != x.Lease {
+		t.Fatalf("failed stop must keep the lease %+v", s.Sessions)
+	}
+	var onDisk []Session
+	b.onStop = func(Session) error {
+		s, err := p.load()
+		onDisk = s.Sessions
+		return err
+	}
+	if err = p.Release(ctx, x.Lease); err != nil {
+		t.Fatal(err)
+	}
+	if onDisk == nil || len(onDisk) != 0 {
+		t.Fatalf("lease still recorded when Stop ran: %+v", onDisk)
+	}
+	b.onStop = nil
+	if _, err = p.Lease(ctx, Request{Band: 4, Repo: "repo", Role: "manager"}); err != nil {
+		t.Fatalf("next lease at max 1: %v", err)
 	}
 }
 func TestPoolCaps(t *testing.T) {

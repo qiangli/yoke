@@ -438,10 +438,17 @@ func (p *Pool) Release(ctx context.Context, lease string) error {
 			if x.Lease != lease {
 				continue
 			}
-			if err := p.Backend.Stop(ctx, x); err != nil {
+			// A handback runs inside the leased session, and stopping it ends
+			// the caller. Persist the release first; restore it if Stop fails.
+			s.Sessions = slices.Delete(s.Sessions, i, i+1)
+			if err := p.save(s); err != nil {
+				s.Sessions = slices.Insert(s.Sessions, i, x)
 				return err
 			}
-			s.Sessions = slices.Delete(s.Sessions, i, i+1)
+			if err := p.Backend.Stop(ctx, x); err != nil {
+				s.Sessions = slices.Insert(s.Sessions, i, x)
+				return err
+			}
 			if x.Request != nil && x.Request.Workspace != "" {
 				return nil
 			}
