@@ -96,6 +96,13 @@ type Summary struct {
 	InFlight         int         `json:"in_flight"`
 	ETAMedianSeconds int64       `json:"eta_median_seconds,omitempty"`
 	AgentLoadByBand  map[int]int `json:"agent_load_by_band"`
+	// Story lifecycle counts (Sprint 908): prepared stories not yet started,
+	// stories handed in and waiting on review, and how long the oldest of
+	// those has waited.
+	StoryTodo              int   `json:"story_todo"`
+	StoryReady             int   `json:"story_ready"`
+	StorySubmitted         int   `json:"story_submitted"`
+	OldestSubmittedSeconds int64 `json:"oldest_submitted_seconds,omitempty"`
 }
 
 type Lane struct {
@@ -156,6 +163,8 @@ type Todo struct {
 	Overdue  bool       `json:"overdue,omitempty"`
 	Created  time.Time  `json:"created,omitempty,omitzero"`
 	Closed   *time.Time `json:"closed,omitempty"`
+	// Submitted is when the story was handed in; set while it waits on review.
+	Submitted *time.Time `json:"submitted,omitempty"`
 
 	// Assignee is who is working this story, empty when nobody is. It is the
 	// only signal on the OVERVIEW that separates an assigned story from an
@@ -264,6 +273,9 @@ type Sprint struct {
 	StoryTotal  int `json:"story_total"`
 	StoryOpen   int `json:"story_open"`
 	StoryClosed int `json:"story_closed"`
+	// StoryReady and StorySubmitted split the open count by lifecycle state.
+	StoryReady     int `json:"story_ready"`
+	StorySubmitted int `json:"story_submitted"`
 }
 
 type RunRef struct {
@@ -409,10 +421,32 @@ func Collect(ctx context.Context, opts Options, sources []Source, panels *Regist
 
 func (b *Board) finalize(now time.Time) {
 	storyCounts := make(map[int64][2]int)
+	stateCounts := make(map[int64][2]int)
 	for _, t := range b.Todos {
+		switch t.Status {
+		case todopkg.StatusTodo:
+			b.Summary.StoryTodo++
+		case todopkg.StatusReady:
+			b.Summary.StoryReady++
+		case todopkg.StatusSubmitted:
+			b.Summary.StorySubmitted++
+			if t.Submitted != nil {
+				if age := int64(now.Sub(*t.Submitted).Seconds()); age > b.Summary.OldestSubmittedSeconds {
+					b.Summary.OldestSubmittedSeconds = age
+				}
+			}
+		}
 		if t.SprintID == 0 {
 			continue
 		}
+		states := stateCounts[t.SprintID]
+		switch t.Status {
+		case todopkg.StatusReady:
+			states[0]++
+		case todopkg.StatusSubmitted:
+			states[1]++
+		}
+		stateCounts[t.SprintID] = states
 		counts := storyCounts[t.SprintID]
 		// Open work excludes both closed statuses (done/wontfix) and tracked
 		// known issues, via the shared todo.IsOpen predicate.
@@ -428,6 +462,8 @@ func (b *Board) finalize(now time.Time) {
 		b.Sprints[i].StoryOpen = counts[0]
 		b.Sprints[i].StoryClosed = counts[1]
 		b.Sprints[i].StoryTotal = counts[0] + counts[1]
+		b.Sprints[i].StoryReady = stateCounts[b.Sprints[i].ID][0]
+		b.Sprints[i].StorySubmitted = stateCounts[b.Sprints[i].ID][1]
 	}
 
 	var links []weave.SprintRunLink

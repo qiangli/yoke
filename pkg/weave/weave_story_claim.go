@@ -159,7 +159,7 @@ func resolveSprintStoryFor(s *weaveStory, repo, ref string) (string, *issue.Issu
 
 func newSprintClaimCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var owner, repo string
+	var owner, repo, unprepared string
 	var force bool
 	cmd := &cobra.Command{
 		Use:     "claim <sprint> <story>",
@@ -184,9 +184,10 @@ Finish with submit (ready for review) or yield (handing it back unfinished).`,
 			if err != nil {
 				return err
 			}
-			return runSprintStoryClaim(cmd, id, args[1], owner, repo, force, &flags)
+			return runSprintStoryClaim(cmd, id, args[1], owner, repo, force, &flags, unprepared)
 		},
 	}
+	attachUnpreparedOverride(cmd, &unprepared)
 	role.AttachOwner(cmd.Flags(), &owner, role.Assignee,
 		"agent claiming the story (default $WEAVE_AGENT/$WEAVE_CONDUCTOR)")
 	cmd.Flags().StringVar(&owner, "as", "", "alias for --owner")
@@ -196,7 +197,8 @@ Finish with submit (ready for review) or yield (handing it back unfinished).`,
 	return cmd
 }
 
-func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, force bool, flags *weaveOutputFlags) error {
+func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, force bool, flags *weaveOutputFlags, unprepared ...string) error {
+	override := strings.Join(unprepared, " ")
 	who := strings.TrimSpace(as)
 	if who == "" {
 		who = weaveConductorName("")
@@ -212,6 +214,12 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
+		}
+		if err := sprintStoryReadyError("sprint claim", root, it, override); err != nil {
+			return "", err
+		}
+		if todopkg.Unprepared(it) {
+			recordUnpreparedOverride(s, who, "sprint claim", "story "+shortSprintStoryID(it.ID), override)
 		}
 		return claimSprintStory(s, id, root, it, who, force)
 	})
@@ -369,7 +377,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 	var reviewer, reviewNote string
 	var last bool
 	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
-		_, it, err := resolveSprintStoryFor(s, repo, ref)
+		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
 		}
@@ -420,6 +428,15 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 				if c.Author == who && c.submitsStory(it.ID) {
 					return "worker already submitted this claim", nil
 				}
+			}
+		}
+		// The story itself says it waits on the manager (Sprint 908), so the
+		// board reads it from state instead of event lines.
+		if !todopkg.IsClosed(it.Status) {
+			now := time.Now().UTC()
+			it.Status, it.SubmittedBy, it.Submitted = todopkg.StatusSubmitted, who, &now
+			if _, err := todopkg.RepoStore(root).Save(it); err != nil {
+				return "", fmt.Errorf("record the submission on story %s: %w", shortSprintStoryID(it.ID), err)
 			}
 		}
 		weaveStoryAppendEntry(s, weaveComment{

@@ -373,7 +373,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 	var points, band, authorBand int
 	var dry bool
 	var idleTimeout, maxRuntime time.Duration
-	var verify string
+	var verify, unprepared string
 	name := "assign"
 	short := "Schedule a fleet worker through the band ladder"
 	if review {
@@ -396,6 +396,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		cmd.Flags().IntVar(&band, "band", 3, "owning band (3, 4 or 5)")
 		cmd.Flags().Bool("allow-premium", false, "allow metered accounts for unnamed assignment")
 		cmd.Flags().StringVar(&manual, "agent", "", "manual assignment override, recorded in the thread")
+		attachUnpreparedOverride(cmd, &unprepared)
 		cmd.Flags().DurationVar(&idleTimeout, "idle-timeout", 0, "output-idle watchdog threshold; 0 keeps default (10m)")
 		cmd.Flags().StringVar(&verify, "verify", "", "verify command the run records at terminal time (`bash -c` in the workspace); without one the worker cannot submit its own story")
 		cmd.Flags().DurationVar(&maxRuntime, "max-runtime", 0, "run wall-time cap; 0 keeps the points-derived default")
@@ -434,6 +435,16 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		root, story, err := resolveSprintStoryFor(s, repo, args[1])
 		if err != nil {
 			return err
+		}
+		if !review {
+			if err := sprintStoryReadyError("sprint assign", root, story, unprepared); err != nil {
+				return err
+			}
+			if !dry && todopkg.Unprepared(story) {
+				if err := recordUnpreparedOverrideOn(id, weaveConductorName(""), "sprint assign", "story "+shortSprintStoryID(story.ID), unprepared); err != nil {
+					return err
+				}
+			}
 		}
 		effIdleTimeout := sprintAssignDefaultIdleTimeout
 		if idleTimeout > 0 {

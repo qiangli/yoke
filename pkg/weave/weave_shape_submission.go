@@ -83,7 +83,7 @@ func LinkShapeSubmission(root string, store *issue.Store, itemID, key, brief str
 		return ShapeRun{}, err
 	}
 	item.Weave = run.ID
-	if item.Status == todopkg.StatusTodo || item.Status == todopkg.StatusBlocked || item.Status == issue.StatusOpen {
+	if item.Status == todopkg.StatusTodo || item.Status == todopkg.StatusReady || item.Status == todopkg.StatusBlocked || item.Status == issue.StatusOpen {
 		item.Status = todopkg.StatusAssigned
 	}
 	if _, err = store.Save(item); err != nil {

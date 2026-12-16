@@ -176,7 +176,7 @@ func roundDur(d time.Duration) string {
 func newSprintStartCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var forDur time.Duration
-	var as, instruction string
+	var as, instruction, unprepared string
 	cmd := &cobra.Command{
 		Use:   "start <sprint>",
 		Short: "Open a sprint's time-box: start the clock and set a cutoff",
@@ -225,6 +225,9 @@ func newSprintStartCmd() *cobra.Command {
 					return err
 				}
 				if err := sprintOrientationError(before); err != nil {
+					return err
+				}
+				if err := sprintUnpreparedError("sprint start", before, unprepared); err != nil {
 					return err
 				}
 				if before.currentBox().Running() {
@@ -348,6 +351,7 @@ func newSprintStartCmd() *cobra.Command {
 					}
 					weaveStoryAppend(s, who, kindStage,
 						fmt.Sprintf("started a %s box%s, cutoff %s", roundDur(forDur), moved, now.Add(forDur).Format(time.RFC3339)))
+					recordUnpreparedOverride(s, who, "sprint start", "conductor "+who, unprepared)
 					// The same advisory `take` gives. `start` is the more common
 					// entry point — it is how a sprint BEGINS — and it was the one
 					// that said nothing, so an agent seated by it had to already
@@ -369,6 +373,7 @@ func newSprintStartCmd() *cobra.Command {
 	cmd.Flags().Bool("override", false, "override manager eligibility (requires --reason)")
 	cmd.Flags().String("reason", "", "reason for manager eligibility override")
 	cmd.Flags().DurationVar(&forDur, "for", DefaultSprintBox, "how long this sprint gets")
+	attachUnpreparedOverride(cmd, &unprepared)
 	// ONE FLAG, DOMAIN TITLES. --owner is the single spelling across meet,
 	// sprint and todo; here it is called the PROJECT MANAGER, because that is
 	// what a sprint's owner is. --as remains reserved for acting identity on

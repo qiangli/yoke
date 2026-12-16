@@ -56,7 +56,7 @@ func shortRef(id string) string {
 // issue into the fields a list consumer needs, rather than the full issue
 // record (which drags in register-only fields like kind/stage/refs/weave).
 //
-//	state    — the lifecycle vocabulary (todo|assigned|doing|blocked|known|done|wontfix);
+//	state    — the lifecycle vocabulary (todo|ready|assigned|doing|submitted|blocked|known|done|wontfix);
 //	           this is the issue's Status under the name a list consumer reads.
 //	scope    — the resolved scope label, repeated per row so an item stays
 //	           self-describing once rows from several lists are merged.
@@ -85,6 +85,12 @@ type listItem struct {
 	Expires    string     `json:"expires,omitempty"`
 	Expired    bool       `json:"expired,omitempty"`
 	Closed     *time.Time `json:"closed,omitempty"`
+	// The two Sprint 908 records: who prepared the story (ready) and who
+	// handed it in for review (submitted), with when.
+	PreparedBy  string     `json:"prepared_by,omitempty"`
+	Prepared    *time.Time `json:"prepared,omitempty"`
+	SubmittedBy string     `json:"submitted_by,omitempty"`
+	Submitted   *time.Time `json:"submitted,omitempty"`
 
 	// Sprint is the sprint card this item is a story of, or 0 when it is a
 	// free-standing item. Emitted so a reader (the steward board, the web
@@ -125,29 +131,33 @@ func toListItems(items []*issue.Issue, scope string) []listItem {
 		out = append(out, listItem{
 			FindingInfo: FindingInfo{Feedback: strings.HasPrefix(it.Origin, "feedback:"), Parent: it.Parent, Depth: it.Depth, Triage: it.Triage, FixFailures: it.FixFailures},
 
-			ID:         it.ID,
-			Seq:        it.Seq,
-			Title:      it.Title,
-			State:      it.Status,
-			Priority:   it.Priority,
-			Kind:       it.Kind,
-			Labels:     it.Labels,
-			Depends:    it.Depends,
-			Resources:  it.Resources,
-			Points:     it.Points,
-			Scope:      scope,
-			Created:    it.Created,
-			Age:        age(it.Created),
-			Due:        it.Due,
-			Overdue:    IsOverdue(it),
-			Recurring:  it.Recurring,
-			Assignee:   it.Assignee,
-			Workaround: it.Workaround,
-			Expires:    it.Expires,
-			Expired:    IsExpired(it),
-			Closed:     it.Closed,
-			Sprint:     it.Sprint,
-			SprintID:   it.SprintID,
+			ID:          it.ID,
+			Seq:         it.Seq,
+			Title:       it.Title,
+			State:       it.Status,
+			Priority:    it.Priority,
+			Kind:        it.Kind,
+			Labels:      it.Labels,
+			Depends:     it.Depends,
+			Resources:   it.Resources,
+			Points:      it.Points,
+			Scope:       scope,
+			Created:     it.Created,
+			Age:         age(it.Created),
+			PreparedBy:  it.PreparedBy,
+			Prepared:    it.Prepared,
+			SubmittedBy: it.SubmittedBy,
+			Submitted:   it.Submitted,
+			Due:         it.Due,
+			Overdue:     IsOverdue(it),
+			Recurring:   it.Recurring,
+			Assignee:    it.Assignee,
+			Workaround:  it.Workaround,
+			Expires:     it.Expires,
+			Expired:     IsExpired(it),
+			Closed:      it.Closed,
+			Sprint:      it.Sprint,
+			SprintID:    it.SprintID,
 		})
 	}
 	return out
@@ -222,6 +232,7 @@ func NewTodoCmd() *cobra.Command {
 		newWaitCmd(sf),
 		newDoneCmd(sf),
 		newStartCmd(sf),
+		newPrepareCmd(sf),
 		newEditCmd(sf),
 		newRmCmd(sf),
 		newWordsCmd(sf, "kinds", "the kind words in use, most used first — read this before inventing a new one", issue.KindsInUse),
@@ -395,6 +406,9 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 			if status != "" {
 				if !ValidStatus(status) {
 					return fmt.Errorf("unknown status %q (want one of: %s)", status, strings.Join(statuses, ", "))
+				}
+				if status == StatusReady || status == StatusSubmitted {
+					return fmt.Errorf("a new story starts as todo; %s has its own verb — file it, then `bashy todo prepare <id>` (ready) or `bashy sprint submit <sprint> <id> -m \"<evidence>\"` (submitted)", status)
 				}
 				if status == StatusAssigned && strings.TrimSpace(assignee) == "" {
 					return fmt.Errorf("todo: assigned status requires an owner (assignee) — pass --owner NAME from `bashy agent list`")
@@ -740,6 +754,16 @@ func newShowCmd(sf storeFunc) *cobra.Command {
 			w := cmd.OutOrStdout()
 			fmt.Fprintf(w, "#%d  %s  %s\n\n", it.Seq, refOf(it), it.Title)
 			fmt.Fprintf(w, "  status    %s\n", it.Status)
+			if it.Prepared != nil {
+				stale := ""
+				if ReadyStale(it) {
+					stale = " — text changed since; needs another look"
+				}
+				fmt.Fprintf(w, "  prepared  %s by %s%s\n", it.Prepared.Format(time.RFC3339), it.PreparedBy, stale)
+			}
+			if it.Submitted != nil {
+				fmt.Fprintf(w, "  submitted %s by %s\n", it.Submitted.Format(time.RFC3339), it.SubmittedBy)
+			}
 			if it.Priority != "" {
 				fmt.Fprintf(w, "  priority  %s\n", it.Priority)
 			}
@@ -871,6 +895,7 @@ func newStatusCmd(sf storeFunc) *cobra.Command {
 	var workaround, expiresStr string
 	cmd := &cobra.Command{
 		Use:   "status <id|prefix> <todo|assigned|doing|blocked|known|done|wontfix>",
+		Long:  "update a task's status. ready is set by `todo prepare` and submitted by `sprint submit`, each with its record.",
 		Short: "update a task's status",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1138,6 +1163,7 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 					return err
 				}
 			}
+			unready := unreadyOnEdit(it)
 			if _, err := st.Save(it); err != nil {
 				return err
 			}
@@ -1161,6 +1187,9 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 				recordStatusEvent(it)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "edited %s — %s\n", it.ID[:8], it.Title)
+			if unready != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), unready)
+			}
 			if reassigned {
 				printAssignmentNotice(cmd, notifyAssignee("todo", it))
 			}

@@ -42,16 +42,18 @@ import (
 // delegates "in progress"/"done" to weave so there is one source of truth), a
 // steward/human todo OWNS its own execution, so doing/done are first-class here.
 const (
-	StatusTodo     = "todo"     // not started
-	StatusAssigned = "assigned" // delegated to an agent — in that agent's hands (auto-set)
-	StatusDoing    = "doing"    // in progress by ME (the steward/human works it directly)
-	StatusBlocked  = "blocked"  // waiting on something else
-	StatusKnown    = "known"    // known issue, worked around, tracked until it expires
-	StatusDone     = "done"     // completed
-	StatusWontfix  = "wontfix"  // closed by decision, nothing delivered
+	StatusTodo      = "todo"      // not started
+	StatusReady     = "ready"     // prepared: reviewed against what exists, triaged, sized, briefed; not started
+	StatusAssigned  = "assigned"  // delegated to an agent — in that agent's hands (auto-set)
+	StatusDoing     = "doing"     // in progress by ME (the steward/human works it directly)
+	StatusSubmitted = "submitted" // the worker handed it in; waiting on the manager to accept or reject
+	StatusBlocked   = "blocked"   // waiting on something else
+	StatusKnown     = "known"     // known issue, worked around, tracked until it expires
+	StatusDone      = "done"      // completed
+	StatusWontfix   = "wontfix"   // closed by decision, nothing delivered
 )
 
-var statuses = []string{StatusTodo, StatusAssigned, StatusDoing, StatusBlocked, StatusKnown, StatusDone, StatusWontfix}
+var statuses = []string{StatusTodo, StatusReady, StatusAssigned, StatusDoing, StatusSubmitted, StatusBlocked, StatusKnown, StatusDone, StatusWontfix}
 
 // IsClosed reports whether a status ends an item's life: done (delivered),
 // wontfix (closed by decision, nothing delivered) or the issue register's
@@ -334,6 +336,14 @@ func SetStatus(st *issue.Store, ref, status string) (*issue.Issue, error) {
 func SetStatusWith(st *issue.Store, ref, status string, prepare func(*issue.Issue)) (*issue.Issue, error) {
 	if !ValidStatus(status) {
 		return nil, fmt.Errorf("unknown status %q (want one of: %s)", status, strings.Join(statuses, ", "))
+	}
+	// Each of the two Sprint 908 states has exactly one writer, so its
+	// record (who, when, digest) can never be skipped.
+	switch status {
+	case StatusReady:
+		return nil, fmt.Errorf("status ready is set only by preparing the story, which records who, when and a digest of its text — run `bashy todo prepare %s`", ref)
+	case StatusSubmitted:
+		return nil, fmt.Errorf("status submitted is set only by handing in evidence — run `bashy sprint submit <sprint> %s -m \"<evidence>\"`", ref)
 	}
 	it, err := ResolveRef(st, ref)
 	if err != nil {
