@@ -36,6 +36,7 @@ func AddCommands(root *cobra.Command) {
 	query.AddCommand(durationsCmd(&opts))
 	root.AddCommand(query)
 	query.AddCommand(holdsCmd(&opts))
+	query.AddCommand(marksCmd(&opts))
 	query.AddCommand(&cobra.Command{
 		Use:   "history",
 		Short: "Summarize local command and stage spans from the bounded spool",
