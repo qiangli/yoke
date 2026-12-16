@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,10 @@ func supersedeRig(t *testing.T, caller string, sprints ...*weaveStory) (dir, rep
 	t.Setenv("BASHY_PRINCIPAL", "")
 	t.Setenv("WEAVE_CONDUCTOR", caller)
 	t.Chdir(repo)
+	// A story is superseded inside its repository, as it is in use.
+	if out, err := exec.Command(gitBin(), "-C", repo, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
 	prev := supersedeSteward
 	supersedeSteward = func() string { return "host-steward" }
 	t.Cleanup(func() { supersedeSteward = prev })

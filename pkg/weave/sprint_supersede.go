@@ -2,6 +2,7 @@ package weave
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -195,6 +196,7 @@ func supersedeSprint(id int64, by, trigger, open, reason, who string, now time.T
 		}
 		moved = append(moved, shortSprintStoryID(it.ID))
 	}
+	sort.Strings(moved)
 	// 6. Recorded both ways; the old sprint ends as superseded.
 	err = withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		o, n := findWeaveStory(q, id), findWeaveStory(q, newID)
