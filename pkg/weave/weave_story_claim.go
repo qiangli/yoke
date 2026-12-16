@@ -440,7 +440,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 			if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 				return "", fmt.Errorf("record the submission on story %s: %w", shortSprintStoryID(it.ID), err)
 			}
-			rollback = storyRollback{root: root, before: &before}
+			rollback = storyRollback{root: root, before: &before, wrote: *it}
 		}
 		weaveStoryAppendEntry(s, weaveComment{
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
@@ -602,7 +602,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 			return "", err
 		}
-		rollback = storyRollback{root: root, before: &before}
+		rollback = storyRollback{root: root, before: &before, wrote: *it}
 		acceptedRoot = root
 		acceptedStoryID = it.ID
 		acceptedSprintUUID = s.UUID
@@ -845,19 +845,43 @@ func hasPendingStory(s *weaveStory, who string) bool {
 
 // storyRollback restores a story saved inside a card mutation when the card
 // itself did not commit, so the story never claims a state (done, submitted)
-// the card has no record of.
+// the card has no record of. It restores only while the story on disk is
+// still exactly what this command wrote; a story someone changed in between
+// is left alone and the error says so.
 type storyRollback struct {
 	root   string
 	before *issue.Issue
+	wrote  issue.Issue
 }
 
 func (r storyRollback) undo(err error) error {
 	if err == nil || r.before == nil {
 		return err
 	}
-	if _, rerr := todopkg.RepoStore(r.root).Save(r.before); rerr != nil {
-		return fmt.Errorf("%w; the story was saved but the card was not, and restoring story %s to %s failed too: %v — check it with `bashy todo --base-dir %s show %s`",
-			err, shortSprintStoryID(r.before.ID), r.before.Status, rerr, r.root, shortSprintStoryID(r.before.ID))
+	short := shortSprintStoryID(r.before.ID)
+	check := fmt.Sprintf("`bashy todo --base-dir %s show %s`", r.root, short)
+	st := todopkg.RepoStore(r.root)
+	cur, rerr := todopkg.ResolveRef(st, r.before.ID)
+	if rerr != nil {
+		return fmt.Errorf("%w; the story was saved but the card was not, and story %s could not be read back to restore it: %v — check it with %s", err, short, rerr, check)
+	}
+	if !sameStoryWrite(cur, &r.wrote) {
+		return fmt.Errorf("%w; the story was saved but the card was not, and story %s changed since (now %s), so it was NOT restored to %s — check it with %s", err, short, cur.Status, r.before.Status, check)
+	}
+	if _, rerr := st.Save(r.before); rerr != nil {
+		return fmt.Errorf("%w; the story was saved but the card was not, and restoring story %s to %s failed too: %v — check it with %s", err, short, r.before.Status, rerr, check)
 	}
 	return err
+}
+
+// sameStoryWrite reports whether the stored story is still the one a
+// command wrote: same status, holder, text and lifecycle stamps.
+func sameStoryWrite(cur, wrote *issue.Issue) bool {
+	sameTime := func(a, b *time.Time) bool {
+		return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
+	}
+	return cur.Status == wrote.Status && cur.Assignee == wrote.Assignee &&
+		todopkg.StoryDigest(cur) == todopkg.StoryDigest(wrote) &&
+		sameTime(cur.Closed, wrote.Closed) && cur.ClosedBy == wrote.ClosedBy &&
+		sameTime(cur.Submitted, wrote.Submitted) && cur.SubmittedBy == wrote.SubmittedBy
 }

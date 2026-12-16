@@ -256,8 +256,25 @@ func TestStoryRollbackRestoresWhenCardFails(t *testing.T) {
 	if _, err := st.Save(it); err != nil {
 		t.Fatal(err)
 	}
+	wrote := it // the in-memory record, as accept and submit keep it
 	cardErr := errors.New("card write failed")
-	if err := (storyRollback{root: f.storyRoot, before: &before}).undo(cardErr); !errors.Is(err, cardErr) {
+	// Someone else changed the story in between: it is left alone.
+	concurrent := *wrote
+	concurrent.Body = "edited by another agent"
+	if _, err := st.Save(&concurrent); err != nil {
+		t.Fatal(err)
+	}
+	if err := (storyRollback{root: f.storyRoot, before: &before, wrote: *wrote}).undo(cardErr); !errors.Is(err, cardErr) || !strings.Contains(err.Error(), "NOT restored") {
+		t.Fatalf("undo over a concurrent edit: %v", err)
+	}
+	if got := storyNow(t, f, f.story.ID); got.Body != "edited by another agent" || got.Status != todopkg.StatusDone {
+		t.Fatalf("concurrent edit clobbered: %q %q", got.Status, got.Body)
+	}
+	// Nothing changed in between: the prior record is restored.
+	if _, err := st.Save(wrote); err != nil {
+		t.Fatal(err)
+	}
+	if err := (storyRollback{root: f.storyRoot, before: &before, wrote: *wrote}).undo(cardErr); !errors.Is(err, cardErr) {
 		t.Fatalf("undo must return the card error, got %v", err)
 	}
 	if got := storyNow(t, f, f.story.ID); got.Status != before.Status || got.Closed != nil || got.ClosedBy != "" {
