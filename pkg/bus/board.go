@@ -148,7 +148,7 @@ func (p Post) directed(reader string, audiences audienceSnapshot) bool {
 	if audiences.addressedToRole(to) {
 		return audiences.roleReaderAllowed(to, reader)
 	}
-	if strings.EqualFold(to, strings.TrimSpace(reader)) {
+	if fleet.SameMember(to, strings.TrimSpace(reader)) {
 		return true
 	}
 	if toID, ok := fleet.ParseInstanceAddress(to); ok {
@@ -245,7 +245,7 @@ func (p Post) forReader(reader string, audiences audienceSnapshot) bool {
 		return false
 	}
 	if p.Mode == ModeAny {
-		if h := ClaimHolder(p.Seq); h != "" && !strings.EqualFold(h, reader) {
+		if h := ClaimHolder(p.Seq); h != "" && !ClaimMatchesReader(h, reader) {
 			return false
 		}
 	}
@@ -852,7 +852,7 @@ func mergeBySeq(a, b []Post) []Post {
 }
 
 func seenPath(reader string) string {
-	name := safeName.ReplaceAllString(strings.TrimSpace(reader), "_")
+	name := safeName.ReplaceAllString(fleet.MemberKey(strings.TrimSpace(reader)), "_")
 	name = strings.TrimLeft(name, ".")
 	if name == "" {
 		name = "anonymous"
@@ -1233,6 +1233,7 @@ func claimPath(seq int64) string {
 // per-reader — so it is worth being explicit that the race is handled by the
 // create, not by a lock we would have to get right.
 func ClaimPost(seq int64, reader string) (holder string, granted bool) {
+	reader = fleet.MemberKey(reader)
 	p := claimPath(seq)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", false

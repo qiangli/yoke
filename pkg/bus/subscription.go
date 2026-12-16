@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -232,7 +233,7 @@ func ConcernDeclarers(topic string) []string {
 // --- storage --------------------------------------------------------------
 
 func subsPath(subscriber string) (string, error) {
-	name := safeName.ReplaceAllString(subscriber, "_")
+	name := safeName.ReplaceAllString(fleet.MemberKey(subscriber), "_")
 	name = strings.TrimLeft(name, ".")
 	if name == "" {
 		name = "anonymous"

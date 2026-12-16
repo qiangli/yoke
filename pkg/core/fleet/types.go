@@ -1222,6 +1222,8 @@ const (
 
 // Agent is a tool bound to a model, under a nickname.
 type Agent struct {
+	ID              string   `yaml:"id,omitempty" json:"id,omitempty" doc:"stable member id"`
+	Previous        []string `yaml:"previous_names,omitempty" json:"previous_names,omitempty" schema:"-"`
 	RecordLifecycle `yaml:",inline" schema:"-"`
 	Name            string   `yaml:"name" json:"name" doc:"canonical agent name"` // the primary nickname
 	Aliases         []string `yaml:"aliases,omitempty" json:"aliases,omitempty" doc:"alternate accepted names"`
@@ -1377,6 +1379,8 @@ func (m Model) Names() []string {
 // same set of names without knowing which were declared and which derived.
 func (a Agent) Names() []string {
 	extra := append([]string{}, a.Aliases...)
+	extra = append(extra, a.ID)
+	extra = append(extra, a.Previous...)
 	if n := a.NickName(); n != "" {
 		extra = append(extra, n)
 	}
@@ -2100,6 +2104,9 @@ func ParseAgentFile(name string, body []byte, src assetring.Source) (AgentFile, 
 	for i := range f.Agents {
 		if f.Agents[i].Name == "" {
 			f.Agents[i].Name = name
+		}
+		if f.Agents[i].ID == "" {
+			f.Agents[i].ID = f.Agents[i].Name
 		}
 		// Permission was added after agents had already been persisted. Missing
 		// is therefore the historical, permissive behaviour rather than a new

@@ -1,4 +1,5 @@
 {
+  "id": "gt-agent",
   "name": "gt-agent",
   "description": "golden fixture agent",
   "nick": "Goldie",

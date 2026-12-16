@@ -707,6 +707,15 @@ func (f *pathFlags) bind(c *cobra.Command) {
 }
 
 func (c *Catalog) applyPathFlags(cmd *cobra.Command, noun string, record any, flags pathFlags) error {
+	if _, agent := record.(*Agent); agent {
+		for _, field := range append(append([]string{}, flags.set...), flags.unset...) {
+			key, _, _ := strings.Cut(field, "=")
+			switch strings.Split(key, ".")[0] {
+			case "id", "previous_names", "name":
+				return fmt.Errorf("fleet: member id and name history are fixed; use agent rename MEMBER NEW-NAME")
+			}
+		}
+	}
 	if err := EditPaths(noun, record, flags.set, flags.unset); err != nil {
 		return c.reportPathError(cmd, noun, err)
 	}

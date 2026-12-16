@@ -660,7 +660,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 func resolveParticipantSeat(st *State, name string) (string, bool) {
 	trimmed := canonAgent(strings.TrimSpace(strings.TrimPrefix(name, "@")))
 	for _, p := range st.Participants {
-		if strings.EqualFold(p, trimmed) {
+		if fleet.SameMember(p, trimmed) {
 			return p, true
 		}
 	}

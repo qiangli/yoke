@@ -58,7 +58,7 @@ func ClaimMatchesReader(holder, reader string) bool {
 	if h == "" || r == "" {
 		return false
 	}
-	if strings.EqualFold(h, r) {
+	if fleet.SameMember(h, r) {
 		return true
 	}
 	if hid, hok := ExplicitInstanceID(h); hok {

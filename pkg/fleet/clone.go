@@ -57,6 +57,8 @@ func (c *Catalog) CloneAgent(parentName, newName string, ephemeral bool, task st
 
 	clone := parent
 	clone.Name = newName
+	clone.ID = newName
+	clone.Previous = nil
 	clone.Aliases = nil
 	clone.Nick = "" // redrawn from the catalog, so a clone is never the parent's twin
 	clone.AutoNick = ""

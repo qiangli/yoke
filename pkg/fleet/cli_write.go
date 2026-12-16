@@ -198,9 +198,15 @@ func newEdit(noun string, opts []Option, materialize func(*Catalog, string) (str
 				fmt.Fprintln(cmd.OutOrStdout(), path)
 				return fmt.Errorf("fleet: neither $VISUAL nor $EDITOR is set; the %s is at the path above", noun)
 			}
-			ed := exec.Command(editor, path)
-			ed.Stdin, ed.Stdout, ed.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
-			return ed.Run()
+			edit := func(path string) error {
+				ed := exec.Command(editor, path)
+				ed.Stdin, ed.Stdout, ed.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
+				return ed.Run()
+			}
+			if noun == KindAgent {
+				return editMemberFile(path, edit)
+			}
+			return edit(path)
 		},
 	}
 }

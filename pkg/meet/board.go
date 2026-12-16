@@ -15,6 +15,7 @@ import (
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 // DefaultRoomLimit follows the public board's default so agents learn one
@@ -130,7 +131,7 @@ func addressedEvent(e Event) bool {
 
 func authoredBy(e Event, reader string) bool {
 	reader = strings.TrimSpace(strings.TrimPrefix(reader, "@"))
-	return reader != "" && strings.EqualFold(strings.TrimSpace(e.Speaker), reader)
+	return reader != "" && fleet.SameMember(strings.TrimSpace(e.Speaker), reader)
 }
 
 func directedEvent(e Event, reader string) bool {
@@ -149,7 +150,7 @@ func directedEvent(e Event, reader string) bool {
 		if isAllSeats(to) {
 			return true
 		}
-		if strings.EqualFold(to, reader) {
+		if fleet.SameMember(to, reader) {
 			return true
 		}
 		// A seat address is resolved HERE, at read time, and never at write time.

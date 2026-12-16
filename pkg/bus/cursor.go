@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -45,7 +46,7 @@ func resolveSubscriber(as string) string {
 var safeName = regexp.MustCompile(`[^A-Za-z0-9_.-]`)
 
 func cursorPath(subscriber string) (string, error) {
-	name := safeName.ReplaceAllString(subscriber, "_")
+	name := safeName.ReplaceAllString(fleet.MemberKey(subscriber), "_")
 	name = strings.TrimLeft(name, ".") // no leading dots, so never "." or ".."
 	if name == "" {
 		name = "anonymous"

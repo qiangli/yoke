@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -53,7 +54,7 @@ type Pending struct {
 func (p Pending) Unread() bool { return strings.TrimSpace(p.ReadAt) == "" }
 
 func pendingPath(subscriber string) (string, error) {
-	name := safeName.ReplaceAllString(subscriber, "_")
+	name := safeName.ReplaceAllString(fleet.MemberKey(subscriber), "_")
 	name = strings.TrimLeft(name, ".")
 	if name == "" {
 		name = "anonymous"

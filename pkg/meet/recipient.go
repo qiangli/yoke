@@ -107,7 +107,7 @@ func matchingRoomSeats(st *State, name string) []string {
 			}
 			continue
 		}
-		if strings.EqualFold(name, seat) || strings.EqualFold(canonical, seat) || nicknames[strings.ToLower(seat)] {
+		if strings.EqualFold(name, seat) || fleet.SameMember(canonical, seat) || nicknames[strings.ToLower(seat)] {
 			matches = append(matches, seat)
 		}
 	}

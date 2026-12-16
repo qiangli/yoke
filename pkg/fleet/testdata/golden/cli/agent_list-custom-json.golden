@@ -4,6 +4,7 @@
   "view": "custom",
   "items": [
     {
+      "id": "gt-agent",
       "name": "gt-agent",
       "nick": "Goldie",
       "band": 3,

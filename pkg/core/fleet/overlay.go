@@ -131,7 +131,7 @@ func MergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 			found := false
 			for i, current := range bs {
 				b, ok := current.(YamlMap)
-				if ok && b["name"] == name {
+				if ok && (b["name"] == name || p["id"] != nil && b["name"] == p["id"]) {
 					bs[i] = mergeMap(b, p)
 					found = true
 					break
@@ -254,6 +254,13 @@ func (c *Catalog) SaveChanged(noun, name string, before, after any, paths []stri
 			return fmt.Errorf("fleet: band %d is out of range (1-%d, or 0 for unpegged)", v.Band, MaxBand)
 		}
 	case Agent:
+		old, ok := before.(Agent)
+		if !ok || old.ID != v.ID {
+			return fmt.Errorf("fleet: member id is fixed")
+		}
+		if v.ID != "" {
+			name = v.ID
+		}
 		if err := ValidEffort(v.Effort); err != nil {
 			return err
 		}
@@ -310,12 +317,15 @@ func (c *Catalog) SaveChanged(noun, name string, before, after any, paths []stri
 		for _, p := range paths {
 			setOverlayPath(patch, newAgent, p)
 		}
-		patch["name"] = name
+		patch["name"] = after.(AgentFile).Agents[0].Name
+		if patch["name"] != name {
+			patch["id"] = name
+		}
 		if agents, ok := existing["agents"].([]any); ok {
 			found := false
 			for i, item := range agents {
 				m, ok := item.(YamlMap)
-				if ok && m["name"] == name {
+				if ok && (m["name"] == name || m["id"] == name) {
 					agents[i] = mergeMap(m, patch)
 					found = true
 					break

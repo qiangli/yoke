@@ -160,6 +160,11 @@
     "description": "list element"
   },
   {
+    "path": "id",
+    "type": "string",
+    "description": "stable member id"
+  },
+  {
     "path": "instruction",
     "type": "object",
     "description": "standing instruction"

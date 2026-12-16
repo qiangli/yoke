@@ -75,6 +75,7 @@ func NewAgentsCmd(opts ...Option) *cobra.Command {
 		NewRetireCmd(KindAgent, opts...), NewUnretireCmd(KindAgent, opts...),
 		newAdd(KindAgent, opts),
 		newAgentsClone(opts),
+		newAgentRename(opts),
 		newSet(KindAgent, opts),
 		newMigrateOverride(dirAgents, opts),
 		newRm(KindAgent, opts, (*Catalog).RemoveAgent),
@@ -394,6 +395,7 @@ func newModelsList(opts []Option) *cobra.Command {
 
 type agentRow struct {
 	RecordLifecycle
+	ID         string `json:"id"`
 	Name       string `json:"name"`
 	Nick       string `json:"nick,omitempty"`
 	Band       int    `json:"band,omitempty"`
@@ -516,7 +518,7 @@ func newAgentsList(opts []Option) *cobra.Command {
 					continue
 				}
 				r := agentRow{
-					RecordLifecycle: a.RecordLifecycle, Name: a.Name, Nick: a.NickName(), Tool: a.Tool, Model: a.Model,
+					RecordLifecycle: a.RecordLifecycle, ID: a.ID, Name: a.Name, Nick: a.NickName(), Tool: a.Tool, Model: a.Model,
 					Binding: a.MatrixKey(), Aliases: a.Aliases, Resolves: true,
 					Ring: a.Ring.String(),
 				}

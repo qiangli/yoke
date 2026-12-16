@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/fleet"
 )
 
 // safeSeenName is copied from pkg/bus. Reader names come from flags,
@@ -18,7 +20,7 @@ func seenPath(id, reader string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := safeSeenName.ReplaceAllString(strings.TrimSpace(reader), "_")
+	name := safeSeenName.ReplaceAllString(fleet.MemberKey(strings.TrimSpace(reader)), "_")
 	name = strings.TrimLeft(name, ".")
 	if name == "" {
 		name = "anonymous"

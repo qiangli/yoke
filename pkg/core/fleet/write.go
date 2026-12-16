@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,8 +69,8 @@ func (c *Catalog) MaterializeAgent(name string) (string, error) {
 			return "", err
 		}
 	}
-	fileName := a.Name
-	if lowerFile, _, ok := c.LowerEntry(dirAgents, a.Name); ok {
+	fileName := a.ID
+	if lowerFile, _, ok := c.LowerEntry(dirAgents, a.ID); ok {
 		fileName = lowerFile
 	}
 	return EntryPath(c.NounDir(dirAgents), fileName)
@@ -150,6 +151,18 @@ func (c *Catalog) SaveModel(m Model) error {
 // SaveAgent writes a sparse overlay when a lower agent exists, else a full
 // agent file envelope.
 func (c *Catalog) SaveAgent(a Agent) error {
+	if current, ok := c.Agent(a.Name); ok && (current.Name == a.Name || current.ID == a.Name || slices.Contains(current.Previous, a.Name)) {
+		if current.Name != a.Name || a.ID != "" && current.ID != a.ID || !slices.Equal(current.Previous, a.Previous) {
+			return fmt.Errorf("fleet: member id and name history are fixed; use agent rename %s NEW-NAME", current.Name)
+		}
+		a.ID = current.ID
+	} else if a.ID != "" && a.ID != a.Name || len(a.Previous) > 0 {
+		return fmt.Errorf("fleet: cannot assign another member's id or name history")
+	}
+	return c.saveAgent(a)
+}
+
+func (c *Catalog) saveAgent(a Agent) error {
 	if err := ValidName(a.Name); err != nil {
 		return err
 	}
@@ -179,14 +192,20 @@ func (c *Catalog) SaveAgent(a Agent) error {
 	if t, ok := c.Tool(a.Tool); ok {
 		a.Tool = t.Name
 	}
-	if body, ok := c.lowerBody(dirAgents, a.Name); ok {
-		file, err := ParseAgentFile(a.Name, body, nil)
+	if a.ID == "" {
+		a.ID = a.Name
+	}
+	if err := ValidName(a.ID); err != nil {
+		return err
+	}
+	if body, ok := c.lowerBody(dirAgents, a.ID); ok {
+		file, err := ParseAgentFile(a.ID, body, nil)
 		if err != nil {
 			return err
 		}
 		for _, base := range file.Agents {
-			if base.Name == a.Name {
-				return c.SaveChanged(dirAgents, a.Name, base, a, nil)
+			if base.ID == a.ID {
+				return c.SaveChanged(dirAgents, a.ID, base, a, nil)
 			}
 		}
 		return fmt.Errorf("fleet: lower agent file %q has no matching identity", a.Name)
@@ -195,7 +214,7 @@ func (c *Catalog) SaveAgent(a Agent) error {
 	if err != nil {
 		return err
 	}
-	return WriteEntry(c.NounDir(dirAgents), a.Name, data)
+	return WriteEntry(c.NounDir(dirAgents), a.ID, data)
 }
 
 // RemoveTool deletes a tool from the local store.
@@ -210,6 +229,9 @@ func (c *Catalog) RemoveModel(name string) error {
 
 // RemoveAgent deletes an agent from the local store.
 func (c *Catalog) RemoveAgent(name string) error {
+	if a, ok := c.Agent(name); ok && a.Name == name {
+		name = a.ID
+	}
 	if fileName, _, ok := c.LowerEntry(dirAgents, name); ok {
 		path, err := EntryPath(c.NounDir(dirAgents), fileName)
 		if err != nil {
@@ -238,7 +260,7 @@ func (c *Catalog) RemoveAgent(name string) error {
 		}
 		for i, item := range items {
 			m, ok := item.(YamlMap)
-			if ok && m["name"] == name {
+			if ok && (m["name"] == name || m["id"] == name) {
 				items = append(items[:i], items[i+1:]...)
 				if len(items) == 0 {
 					return os.Remove(path)
