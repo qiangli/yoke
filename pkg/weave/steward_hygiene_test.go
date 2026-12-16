@@ -42,7 +42,7 @@ func balanced(time.Time, time.Time) (otelquery.Marks, error) {
 
 func TestStewardClosesFinishedSprint(t *testing.T) {
 	dir, repo := hygieneBoard(t,
-		&weaveStory{ID: 5, Title: "finished, no manager", Column: "doing"},
+		&weaveStory{ID: 5, Title: "finished, no manager", Column: "doing", PrimaryGoal: "ship it", SpecRef: "docs/spec.md"},
 		&weaveStory{ID: 6, Title: "finished, managed", Column: "doing", Lease: &weaveStoryLease{Holder: "mgr", At: time.Now()}},
 		&weaveStory{ID: 8, Title: "still open", Column: "doing"},
 	)
