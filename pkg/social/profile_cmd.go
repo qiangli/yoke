@@ -65,7 +65,7 @@ func ApplyFields(c *Card, pairs []string) error {
 			return fmt.Errorf("profile: expected FIELD=VALUE, got %q", pair)
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "display_name", "name":
+		case "display_name", "name", "nick", "nickname":
 			c.DisplayName = v
 		case "emails", "email":
 			c.Emails = splitList(v)
@@ -302,6 +302,16 @@ func NewProfileCmd() *cobra.Command {
 	root.AddCommand(show)
 
 	setFields := func(cmd *cobra.Command, aud string, pairs []string) error {
+		for _, pair := range pairs {
+			k, _, _ := strings.Cut(pair, "=")
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "email", "emails":
+				if cmd.Parent().Name() == "card" && strings.EqualFold(strings.TrimSpace(k), "emails") {
+					continue
+				}
+				return errors.New("profile: email identifies your signed-in account and cannot be edited here")
+			}
+		}
 		// An explicit clear is invalid regardless of the currently saved name.
 		for _, pair := range slices.Backward(pairs) {
 			k, v, ok := strings.Cut(pair, "=")
@@ -375,7 +385,7 @@ func NewProfileCmd() *cobra.Command {
 	root.AddCommand(newProviderCmd(client, &asJSON, &dryRun))
 
 	cardCmd := &cobra.Command{Use: "card", Short: "cards for circles, groups and the public"}
-	cardSet := &cobra.Command{Short: "Set name, emails, phones, links, bio, tags or embed (comma-separated lists)", Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cardSet := &cobra.Command{Short: "Set name, nickname, contact emails, phones, links, bio, tags or embed (comma-separated lists)", Use: "set [--circle C|--public|--group NAME] FIELD=VALUE...", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		aud, err := audience(cmd)
 		if err != nil {
 			return err

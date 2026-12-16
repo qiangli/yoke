@@ -3,6 +3,7 @@ package principal
 import (
 	"os"
 	"strings"
+	"sync/atomic"
 
 	"github.com/qiangli/yoke/pkg/fleet"
 )
@@ -27,6 +28,18 @@ func (c CallerIdentity) IsAgent() bool { return c.Agent != "" || c.Instance != "
 // DetectAgentTool reports a detected agent harness; a var for tests.
 var DetectAgentTool = fleet.DetectTool
 
+// RecordHarness prevents a launched member or an attended assistant
+// from becoming a person for approvals by dropping its environment.
+var recordedHarness atomic.Pointer[string]
+
+func RecordHarness(name string) {
+	if name == "" {
+		recordedHarness.Store(nil)
+		return
+	}
+	recordedHarness.Store(&name)
+}
+
 // ResolveCaller resolves the current process's identity with one precedence:
 // any agent signal makes the caller an agent — the instance (an agent URN
 // naming a UUID, else BASHY_INSTANCE), and the name from the first of
@@ -38,6 +51,9 @@ func ResolveCaller() CallerIdentity { return ResolveCallerWith(DetectAgentTool) 
 // ResolveCallerWith is ResolveCaller with the harness detector supplied
 // (callers that already own a detector seam pass it, so tests stub one thing).
 func ResolveCallerWith(detect func() (string, bool)) CallerIdentity {
+	if name := recordedHarness.Load(); name != nil {
+		return CallerIdentity{Agent: *name}
+	}
 	var c CallerIdentity
 	c.Instance, _ = SelfInstanceUUID()
 	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT"} {

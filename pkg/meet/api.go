@@ -509,6 +509,10 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		}
 	}
 	who := strings.TrimSpace(author)
+	channel := ""
+	if speaker, ok := bus.CurrentSpeaker(); ok && client == nil && speaker.Name == who && st.humanAttendee(who) {
+		channel = speaker.Channel
+	}
 	if st.board() {
 		if err := bus.ValidateCoordinationBody(text); err != nil {
 			return Event{}, fmt.Errorf("meet tell: %w", err)
@@ -577,7 +581,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 		ev := Event{
 			Round: st.Round, Speaker: who, Role: string(RoleParticipant),
 			Kind: "message", To: target, Text: sanitizeTurn(text), TS: nowFn(),
-			ToParty: toParty, Warning: warning, OAuthClient: client,
+			ToParty: toParty, Warning: warning, OAuthClient: client, Channel: channel,
 		}
 		if client == nil {
 			ev.FromParty = bus.SenderParty(rawActor)
@@ -649,7 +653,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 	ev := Event{
 		Round: st.Round, Speaker: who, Role: role,
 		Kind: kind, To: target, Text: text, TS: nowFn(),
-		ToParty: toParty, Warning: warning, OAuthClient: client,
+		ToParty: toParty, Warning: warning, OAuthClient: client, Channel: channel,
 	}
 	if client == nil {
 		ev.FromParty = bus.SenderParty(who)

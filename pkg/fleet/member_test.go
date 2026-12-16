@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -96,5 +97,23 @@ func TestMemberRenameBareFilename(t *testing.T) {
 	}
 	if a, ok := New(opts...).Agent("last"); !ok || a.ID != "first" {
 		t.Fatal(a)
+	}
+}
+func TestMemberRoster(t *testing.T) {
+	opts := []Option{WithRoot(t.TempDir()), WithoutCloudOverlay()}
+	c := New(opts...)
+	for _, nick := range []string{"Bob", "Alice"} {
+		if err := c.SaveAgent(Agent{Name: "member-" + nick, Nick: nick, Tool: "codex", Model: "one", Role: &AgentRole{Scope: "reviewer"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := runCmd(t, NewAgentsCmd(opts...), "roster")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Alice", "Bob"} {
+		if !strings.Contains(out, name+" · reviewer · Codex") {
+			t.Fatal(out)
+		}
 	}
 }

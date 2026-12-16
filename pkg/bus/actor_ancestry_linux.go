@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 func parentProcessID(pid int) (int, bool) {
@@ -35,4 +36,20 @@ func processName(pid int) (string, bool) {
 	}
 	name := strings.TrimSpace(string(b))
 	return name, name != ""
+}
+
+// Test the harness's controlling terminal, not the possibly piped command.
+func harnessAttended(pid int) bool {
+	path := fmt.Sprintf("/proc/%d", pid)
+	var stat syscall.Stat_t
+	if syscall.Stat(path, &stat) != nil || int(stat.Uid) != os.Getuid() {
+		return false
+	}
+	data, err := os.ReadFile(path + "/stat")
+	end := strings.LastIndexByte(string(data), ')')
+	if err != nil || end < 0 {
+		return false
+	}
+	fields := strings.Fields(string(data[end+1:]))
+	return len(fields) > 5 && fields[4] != "0" && fields[2] == fields[5]
 }

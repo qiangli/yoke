@@ -7,17 +7,20 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
-func pairAccountSeat(t *testing.T) {
+func pairAccountSeat(t *testing.T) *atomic.Value {
+	var display atomic.Value
+	display.Store("Room Owner")
 	t.Helper()
 	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/profile" {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprint(w, `{"id":"p-owner","cards":{"public":{"display_name":"Room Owner"}}}`)
+		fmt.Fprintf(w, `{"id":"p-owner","cards":{"public":{"display_name":%q}}}`, display.Load())
 	}))
 	t.Cleanup(hub.Close)
 	config := t.TempDir()
@@ -29,6 +32,7 @@ func pairAccountSeat(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(fmt.Sprintf(`{"cloudbox":{"host":"primary","portal_url":%q,"token":"fixture"}}`, hub.URL)), 0600); err != nil {
 		t.Fatal(err)
 	}
+	return &display
 }
 
 func TestAccountSeatOwnerAdmission(t *testing.T) {
@@ -67,5 +71,22 @@ func TestGatewayVerifiedAccountSeat(t *testing.T) {
 	raw, err := GatewayRoom(member, "writer", "fixture", "room_read", st.ID, "", 0, "writer@p-owner")
 	if err != nil || strings.Contains(string(raw), "p-owner") || !strings.Contains(string(raw), "Room Owner") {
 		t.Fatalf("read = %s, %v", raw, err)
+	}
+}
+
+func TestRoomViewUsesThePairedPublicName(t *testing.T) {
+	st := newRoom(t)
+	display := pairAccountSeat(t)
+	view := viewOf(st).(roomView)
+	if view.HumanDisplay != "Room Owner" || view.HumanProfile != "p-owner" || view.Human != st.Human {
+		t.Fatalf("unexpected owner view %+v", view)
+	}
+	display.Store("Renamed")
+	if next := viewOf(st).(roomView); next.HumanProfile != view.HumanProfile || next.HumanDisplay != "Renamed" {
+		t.Fatal("identity or name did not follow profile edit")
+	}
+	st.Human = "different-organizer"
+	if view := viewOf(st).(roomView); view.HumanProfile != "" || view.HumanDisplay == "Room Owner" {
+		t.Fatal("a different organizer inherited the paired profile")
 	}
 }

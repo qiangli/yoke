@@ -474,6 +474,12 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 			MaxRuntime:       opt.Timeout,
 			KillOnParentExit: opt.KillOnParentExit,
 			OnStart: func(realTTY string) error {
+				if !opt.Attended && cmd.Process != nil {
+					if err := card.RecordDispatch(cmd.Process.Pid, l.Nick); err != nil {
+						reportStarted(err)
+						return err
+					}
+				}
 				line, link, err := publishSessionTTY(id, realTTY)
 				if err != nil {
 					reportStarted(err)

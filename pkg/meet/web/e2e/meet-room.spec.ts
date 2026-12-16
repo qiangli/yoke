@@ -683,7 +683,7 @@ test("a room message names both its sender and its addressee", async ({ page }) 
     .locator("article", { hasText: question })
     .filter({ hasNotText: "ECHO[" });
   await expect(asked).toBeVisible({ timeout: 60_000 });
-  await expect(asked.locator("[data-message-header]")).toContainText(`@${primaryAgent}`);
+  await expect(asked.locator("[data-message-header]")).toContainText(/[^·]+ · member · echoback/);
 
   // The reply is from the agent, and it is addressed to nobody: a turn is
   // shared room history, which is what stops a reply from waking anything.
@@ -692,7 +692,7 @@ test("a room message names both its sender and its addressee", async ({ page }) 
     .filter({ hasText: "ECHO[" });
   await expect(reply).toBeVisible({ timeout: 60_000 });
   const replyHeader = reply.locator("[data-message-header]");
-  await expect(replyHeader).toContainText(`@${primaryAgent}`);
+  await expect(replyHeader).toContainText(/[^·]+ · member · echoback/);
   await expect(replyHeader).toContainText("the room");
 });
 
@@ -1035,6 +1035,7 @@ test("board history shows participant messages and the person's channels", async
   writeFileSync(statePath, JSON.stringify({ ...state, board: true, chair: "", human: "e2e-human", initiator: "e2e-human" }));
   const messages = [
     { speaker: primaryAgent, text: "Stored board reply" },
+    { speaker: "e2e-human", channel: "Terminal", text: "Third question" },
     { speaker: "writer@opaque-profile", text: "First question", oauth_client: { name: "Duet", id: "one" } },
     { speaker: "editor@opaque-profile", text: "Second question", oauth_client: { name: "Notes", id: "two" } },
   ];
@@ -1047,8 +1048,10 @@ test("board history shows participant messages and the person's channels", async
   await page.getByRole("button", { name: new RegExp(topic) }).click();
   await expect(page.getByText("Stored board reply", { exact: true })).toBeVisible();
   const roster = page.locator("[data-room-participants]:visible");
-  for (const label of ["e2e-human", "e2e-human (via Duet)", "e2e-human (via Notes)", primaryAgent]) {
+  await expect(roster.locator("[data-room-person]")).toHaveCount(1);
+  for (const label of ["e2e-human", "(via Duet)", "(via Notes)", "(via Terminal)"]) {
     await expect(roster.getByText(label, { exact: true })).toBeVisible();
   }
+  await expect(roster).toContainText(/[^·]+ · member · echoback/);
   await expect(page.getByText(/opaque-profile/)).toHaveCount(0);
 });

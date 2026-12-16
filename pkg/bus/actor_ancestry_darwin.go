@@ -48,3 +48,8 @@ func darwinInvokedName(pid int) (string, bool) {
 	}
 	return string(rest), len(rest) > 0
 }
+
+func harnessAttended(pid int) bool {
+	p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && p != nil && int(p.Eproc.Ucred.Uid) == unix.Getuid() && p.Eproc.Tdev != -1 && p.Eproc.Tpgid > 0 && p.Eproc.Tpgid == p.Eproc.Pgid
+}

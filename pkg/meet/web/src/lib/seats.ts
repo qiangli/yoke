@@ -157,17 +157,31 @@ export function addresseeOf(event: MeetEvent, state: State | null): Seat {
       label: to,
     }
   }
-  return seatOf(to, state)
+  return namedSeat(to, state)
+}
+
+export function humanSpeaker(event: MeetEvent, state: State | null) {
+  if (!event.oauth_client && !eq(event.speaker, state?.human)) return null
+  const owner = state?.human_display || state?.human || "Organizer"
+  const profile = event.speaker.split("@").at(-1)
+  const matches = eq(event.speaker, state?.human) || eq(profile, state?.human_profile)
+  const other = !matches && (event.role === "human" || !!state?.human_profile)
+  return {
+    key: other ? profile || event.speaker : "owner",
+    name: other ? (event.role === "human" && !event.speaker.includes("@") ? event.speaker : "Guest") : owner,
+    channel: event.oauth_client ? event.oauth_client.name.trim() || "assistant" : event.channel || "",
+  }
+}
+
+function namedSeat(name: string, state: State | null, role?: string): Seat {
+  const seat = seatOf(name, state, role)
+  const label = state?.member_labels?.[seat.name]
+  return label ? { ...seat, handle: label } : seat
 }
 
 export function speakerOf(event: MeetEvent, state: State | null): Seat {
-  const seat = seatOf(event.speaker, state, event.role)
-  if (!event.oauth_client && !eq(event.speaker, state?.human)) return seat
-  const person = event.role === "human" && !eq(event.speaker, state?.human)
-    ? event.speaker
-    : state?.human_display || state?.human || "Organizer"
-  const name = event.oauth_client
-    ? `${person} (via ${event.oauth_client.name.trim() || "assistant"})`
-    : person
+  const person = humanSpeaker(event, state)
+  if (!person) return namedSeat(event.speaker, state, event.role)
+  const name = person.channel ? `${person.name} (via ${person.channel})` : person.name
   return { name, handle: name, kind: "human", title: "" }
 }

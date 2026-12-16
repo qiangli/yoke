@@ -43,6 +43,9 @@ func HashSessionClaim(raw string) string {
 // reads), this path treats a launcher-stamped agent principal as authoritative
 // and requires an unattributed external harness to prove its live session claim.
 func ResolveAuthoredActor(explicit string) (string, error) {
+	if speaker, ok := CurrentSpeaker(); ok {
+		return speaker.author(strings.TrimSpace(explicit))
+	}
 	requested := strings.TrimSpace(explicit)
 	adoptAdHocIdentity(requested)
 	stamp := strings.TrimSpace(os.Getenv("BASHY_PRINCIPAL"))

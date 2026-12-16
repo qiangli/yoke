@@ -42,19 +42,22 @@ import (
 // everything live on the host. Keeping their ID SHAPES apart is what makes Join
 // able to enforce the singleton without also refusing legitimate parallel tasks.
 type Card struct {
-	ID        string   `json:"id"`
-	Principal string   `json:"principal,omitempty"` // who launched it
-	Tool      string   `json:"tool"`
-	Model     string   `json:"model,omitempty"`
-	Binding   string   `json:"binding"` // tool:model
-	Nick      string   `json:"nick,omitempty"`
-	Band      int      `json:"band,omitempty"`
-	Mode      string   `json:"mode,omitempty"` // interactive | weave | foreman | meet | oneshot
-	Role      string   `json:"role,omitempty"` // role alias a launch was routed under (conductor, reviewer, …), when given
-	Task      string   `json:"task,omitempty"` // what it is working on, if known
-	Caps      []string `json:"caps,omitempty"`
-	CtlSock   string   `json:"ctl_sock,omitempty"` // same-host reach
-	LogPath   string   `json:"log_path,omitempty"`
+	Member       string   `json:"member,omitempty"`
+	HarnessPID   int      `json:"harness_pid,omitempty"`
+	HarnessStart string   `json:"harness_start,omitempty"`
+	ID           string   `json:"id"`
+	Principal    string   `json:"principal,omitempty"` // who launched it
+	Tool         string   `json:"tool"`
+	Model        string   `json:"model,omitempty"`
+	Binding      string   `json:"binding"` // tool:model
+	Nick         string   `json:"nick,omitempty"`
+	Band         int      `json:"band,omitempty"`
+	Mode         string   `json:"mode,omitempty"` // interactive | weave | foreman | meet | oneshot
+	Role         string   `json:"role,omitempty"` // role alias a launch was routed under (conductor, reviewer, …), when given
+	Task         string   `json:"task,omitempty"` // what it is working on, if known
+	Caps         []string `json:"caps,omitempty"`
+	CtlSock      string   `json:"ctl_sock,omitempty"` // same-host reach
+	LogPath      string   `json:"log_path,omitempty"`
 	// Cols/Rows are the geometry of the PTY whose raw bytes LogPath captures, so
 	// a mirror can replay them at the size they were drawn for.
 	Cols int `json:"cols,omitempty"`

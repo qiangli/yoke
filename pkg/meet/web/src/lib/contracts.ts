@@ -67,6 +67,7 @@ export const eventSchema = z
     speaker: z.string().default("System"),
     role: z.string().default("system"),
     kind: eventKindSchema,
+    channel: z.string().optional(),
     oauth_client: z.object({ name: z.string() }).optional(),
     // Who the message is FOR. Marshalled omitempty, and an absent key is a real
     // state rather than a missing field: it means shared room history, which is
@@ -146,7 +147,9 @@ export const stateSchema = z
     secretary_band: z.number().optional(),
     chair: z.string().default(""),
     human: z.string().default(""),
+    human_profile: z.string().optional(),
     human_display: z.string().optional(),
+    member_labels: z.record(z.string(), z.string()).optional(),
     status: z.string().default("open"),
     cwd: z.string().default(""),
     out: z.string().default(""),

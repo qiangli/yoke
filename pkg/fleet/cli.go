@@ -69,7 +69,7 @@ func NewModelsCmd(opts ...Option) *cobra.Command {
 // NewAgentsCmd builds the `agent` verb tree (`agents` is its hidden plural alias).
 func NewAgentsCmd(opts ...Option) *cobra.Command {
 	return newRoot("agent", "Named tool:model bindings — the enlistable unit",
-		newAgentsList(opts),
+		newAgentsList(opts), newMemberRoster(opts),
 		newShow(KindAgent, opts),
 		newSchema(KindAgent),
 		NewRetireCmd(KindAgent, opts...), NewUnretireCmd(KindAgent, opts...),

@@ -1,4 +1,4 @@
-import { speakerOf } from "@/lib/seats"
+import { humanSpeaker } from "@/lib/seats"
 import { useState } from "react"
 import { ActionReview } from "./action-review"
 
@@ -62,6 +62,16 @@ export function RoomDetails({
 }: RoomDetailsProps) {
   const [invitee, setInvitee] = useState("")
   const [closeOpen, setCloseOpen] = useState(false)
+
+  const people = new Map<string, { name: string, channels: Set<string> }>()
+  if (state?.human) people.set("owner", { name: state.human_display || state.human, channels: new Set() })
+  for (const event of events) {
+    const person = humanSpeaker(event, state)
+    if (!person?.channel) continue
+    const row = people.get(person.key) || { name: person.name, channels: new Set<string>() }
+    row.channels.add(person.channel)
+    people.set(person.key, row)
+  }
 
   return (
     <aside
@@ -157,10 +167,14 @@ export function RoomDetails({
 
           <div className="mb-3 space-y-1" data-room-participants>
             <h3 className="text-xs font-semibold">Participants</h3>
-            {Array.from(new Set([
-              state?.human_display || state?.human,
-              ...events.filter((e) => e.oauth_client).map((e) => speakerOf(e, state).name),
-            ])).map((name) => name && <div key={name} className="px-2.5 py-1.5 text-xs">{name}</div>)}
+            {Array.from(people, ([key, person]) => (
+              <div key={key} data-room-person className="px-2.5 py-1.5 text-xs">
+                <span>{person.name}</span>
+                {Array.from(person.channels, (channel) => (
+                  <span className="ml-1 text-muted-foreground" key={channel}>(via {channel})</span>
+                ))}
+              </div>
+            ))}
             {state?.participants.map((member) => {
               const name = memberName(member)
               return (
@@ -169,7 +183,7 @@ export function RoomDetails({
                   key={name}
                 >
                   <span className="min-w-0 flex-1 truncate text-[11px]">
-                    {name}
+                    {state?.member_labels?.[name] || name}
                     {memberRole(member) && (
                       <span className="ml-1 text-muted-foreground">
                         · {memberRole(member)}

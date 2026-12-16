@@ -1020,6 +1020,9 @@ func ChatIdentity() (string, error) {
 }
 
 func boardIdentity(as string, guidance func() string) (string, error) {
+	if speaker, ok := CurrentSpeaker(); ok {
+		return speaker.author(strings.TrimSpace(as))
+	}
 	// A native agent session with no identity of its own is given its ad hoc
 	// instance first, so the checks below find it stamped like any other.
 	adoptAdHocIdentity(as)

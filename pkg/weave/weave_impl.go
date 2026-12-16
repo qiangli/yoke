@@ -4677,6 +4677,12 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave start",
 			weavecli.ExitGenericFail, err))
 	}
+	recordStarted := func() error {
+		if err := weaveRecordOwnedChild(cmd.Context(), dir, it.ID, tool, admission); err != nil {
+			return err
+		}
+		return weaveCard.RecordDispatch(tool.Process.Pid, ownerBase)
+	}
 	if ptyMode == "never" {
 		var outputMu sync.Mutex
 		stdout := weaveSynchronizedWriter{mu: &outputMu, dst: cmd.OutOrStdout()}
@@ -4695,7 +4701,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		childLaunched = true
 		runErr = tool.Start()
 		if runErr == nil {
-			if err := weaveRecordOwnedChild(cmd.Context(), dir, it.ID, tool, admission); err != nil {
+			if err := recordStarted(); err != nil {
 				weaveAbortOwnedChild(tool)
 				runErr = errors.Join(err, tool.Wait())
 			} else {
@@ -4726,7 +4732,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			// (no user input source); stdout/stderr go to the PTY
 			// master which we copy to logFile.
 			logCapture := captureRedaction.Writer(logFile)
-			guards.onStart = func() error { return weaveRecordOwnedChild(cmd.Context(), dir, it.ID, tool, admission) }
+			guards.onStart = recordStarted
 			childLaunched = true
 			exitCode, killReason, coachRep, coachMode, runErr = runWeaveToolPTY(tool, logCapture, guards)
 			if err := logCapture.Close(); runErr == nil && err != nil {
@@ -4737,7 +4743,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			}
 		} else {
 			// Interactive TTY pass-through.
-			guards.onStart = func() error { return weaveRecordOwnedChild(cmd.Context(), dir, it.ID, tool, admission) }
+			guards.onStart = recordStarted
 			childLaunched = true
 			exitCode, killReason, coachRep, coachMode, runErr = runWeaveToolPTY(tool, nil, guards)
 		}

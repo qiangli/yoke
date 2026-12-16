@@ -1002,6 +1002,13 @@ func newTellCmd() *cobra.Command {
 			if err := bus.ValidateCoordinationBody(text); err != nil {
 				return fmt.Errorf("meet tell: %w", err)
 			}
+			if _, ok := bus.CurrentSpeaker(); ok {
+				var err error
+				as, err = bus.ResolveAuthoredActor(as)
+				if err != nil {
+					return err
+				}
+			}
 			ev, err := PostAs(args[0], as, to, text)
 			if err != nil {
 				if strings.Contains(err.Error(), "failed:") {

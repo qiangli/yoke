@@ -503,7 +503,17 @@ func agenticMode() bool {
 	return false
 }
 
-func (r execRunner) runPTY(cmd *exec.Cmd, agent string) (string, int, error) {
+type dispatchCardKey struct{}
+
+func recordDispatch(ctx context.Context, cmd *exec.Cmd) error {
+	card, ok := ctx.Value(dispatchCardKey{}).(room.Card)
+	if !ok || cmd.Process == nil {
+		return nil
+	}
+	return card.RecordDispatch(cmd.Process.Pid, card.Nick)
+}
+
+func (r execRunner) runPTY(ctx context.Context, cmd *exec.Cmd, agent string) (string, int, error) {
 	var buf bytes.Buffer
 	sink := io.Writer(&buf)
 	// Reflex coach (P2a): a pty invoke/delegate HAS a control socket, so this is
@@ -515,6 +525,7 @@ func (r execRunner) runPTY(cmd *exec.Cmd, agent string) (string, int, error) {
 		sink = io.MultiWriter(sink, coach)
 	}
 	exit, killReason, err := agentpty.Run(cmd, sink, agentpty.Options{
+		OnStart:          func(string) error { return recordDispatch(ctx, cmd) },
 		CtlSock:          r.ctlSock,
 		KillOnParentExit: r.killOnParentExit,
 		// Always capture. The caller records this turn; the human, if there is
@@ -606,7 +617,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		if p, ok := agentctl.ProfileFor(profile); ok && p.Preseed != "" {
 			_ = agentctl.ApplyTrustPreseed(cmd.Dir, p.Preseed)
 		}
-		return judgeToolFailure(launch, hasLaunch)(r.runPTY(cmd, profile))
+		return judgeToolFailure(launch, hasLaunch)(r.runPTY(ctx, cmd, profile))
 	}
 
 	// Own process group, so cancelling this turn can reach the agent's CHILDREN.
@@ -671,6 +682,14 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	}
 	if startErr != nil {
 		return "", 127, startErr
+	}
+	if err := recordDispatch(ctx, cmd); err != nil {
+		_ = killProcessTree(cmd)
+		_ = cmd.Wait()
+		if parentGuard != nil {
+			parentGuard.Disarm()
+		}
+		return "", 127, err
 	}
 	started := time.Now()
 	err := waitForProcessTree(ctx, cmd, func() error { return killProcessTree(cmd) })
@@ -1715,6 +1734,9 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	callCtx, endObservation := startGenAIObservation(ctx, lnch)
 	proof := &budgetProcessProof{}
 	callCtx = context.WithValue(callCtx, budgetProcessKey{}, proof)
+	if !opt.Attended {
+		callCtx = context.WithValue(callCtx, dispatchCardKey{}, taskCard)
+	}
 	out, code, err := runner.Run(withLaunch(callCtx, lnch), lnch.Tool, args, cwd)
 	endGenAIObservation(endObservation, lnch, prompt, out, "", err)
 	var finishErr error

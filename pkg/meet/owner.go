@@ -4,11 +4,14 @@
 package meet
 
 import (
+	"context"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/social"
 )
 
 // roomView is the room state AS A READER SEES IT — the stored State plus the
@@ -23,7 +26,9 @@ import (
 // browser say who is accountable right now.
 type roomView struct {
 	*State
-	HumanDisplay string `json:"human_display,omitempty"`
+	MemberLabels map[string]string `json:"member_labels,omitempty"`
+	HumanProfile string            `json:"human_profile,omitempty"`
+	HumanDisplay string            `json:"human_display,omitempty"`
 	// Owner is the seat accountable for this room, resolved to a name.
 	Owner string `json:"owner,omitempty"`
 	// OwnerTitle is what that owner is CALLED here: "project manager" in a
@@ -39,11 +44,39 @@ func viewOf(st *State) any {
 		return nil
 	}
 	owner, title := ownerOf(st)
-	var display string
-	if person, ok := fleet.New().Person(st.Human); ok {
-		display = person.Display
+	view := roomView{State: st, Owner: owner, OwnerTitle: title}
+	cat := fleet.New()
+	view.MemberLabels = map[string]string{}
+	for _, name := range append(append([]string{}, st.Participants...), st.Chair, st.Secretary, owner) {
+		if name == "" {
+			continue
+		}
+		if a, ok := cat.Agent(name); ok {
+			label := fleet.DisplayMember(cat, name, "")
+			for _, alias := range append([]string{name, a.Name, a.ID}, a.Previous...) {
+				view.MemberLabels[alias] = label
+			}
+		} else if label := fleet.DisplayMember(cat, name, ""); label != name {
+			view.MemberLabels[name] = label
+		}
 	}
-	return roomView{State: st, HumanDisplay: display, Owner: owner, OwnerTitle: title}
+	person, ok := cat.Person(st.Human)
+	if ok {
+		view.HumanDisplay = person.Display
+	}
+	// Resolve only the paired owner's public label, never a different
+	// organizer's. A disconnected profile must not block room replay.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	profile, err := bus.PairedSeatProfile(ctx)
+	if err == nil && profile.ID != "" && (st.Human == humanName() || st.Human == profile.ID ||
+		(profile.Email != "" && (strings.EqualFold(st.Human, profile.Email) || ok && strings.EqualFold(person.Email, profile.Email)))) {
+		view.HumanProfile = profile.ID
+		if name := strings.TrimSpace(profile.Cards[social.PublicAudience].DisplayName); name != "" {
+			view.HumanDisplay = name
+		}
+	}
+	return view
 }
 
 // ownerOf answers "who is accountable for this room, and what are they called".

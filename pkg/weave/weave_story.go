@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/fleet"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"os"
 	"path/filepath"
@@ -1113,8 +1114,9 @@ func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, li
 	fmt.Fprintf(out, "  ref:        %s · %s · %s\n", r.Ref, r.UUID, r.Slug)
 	fmt.Fprintf(out, "  path:       %s\n", r.Path)
 	renderSprintResources(out, sprintResources(cmd, id))
+	members := fleet.New()
 	if s.Reviewer != "" {
-		fmt.Fprintf(out, "  reviewer:   %s\n", s.Reviewer)
+		fmt.Fprintf(out, "  reviewer:   %s\n", fleet.DisplayMember(members, s.Reviewer, "reviewer"))
 	}
 	if s.Epic != "" {
 		fmt.Fprintf(out, "  epic:       %s\n", s.Epic)
@@ -1141,7 +1143,7 @@ func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, li
 		renderSprintLinks(out, resolveSprintLinks(s))
 	}
 	if h, stale, free := weaveStoryLeaseState(s); !free {
-		fmt.Fprintf(out, "  conductor:  %s (%s)\n", h, weaveStoryLeaseStatus(s, stale, time.Now()))
+		fmt.Fprintf(out, "  conductor:  %s (%s)\n", fleet.DisplayMember(members, h, "conductor"), weaveStoryLeaseStatus(s, stale, time.Now()))
 	} else if s.Owner != "" {
 		// NAME THE LAST HOLDER, DO NOT INVITE ITS REUSE.
 		//
@@ -1156,7 +1158,7 @@ func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, li
 		// not. So the hint names its own identity as the thing to pass.
 		fmt.Fprintf(out, "  conductor:  %s (LAST holder; lease free — take it with "+
 			"`sprint start %d --owner <your own name>`; reuse the name above only if you ARE it)\n",
-			s.Owner, s.ID)
+			fleet.DisplayMember(members, s.Owner, "conductor"), s.ID)
 	} else {
 		fmt.Fprintf(out, "  conductor:  (unclaimed — `sprint take %d`)\n", s.ID)
 	}

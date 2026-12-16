@@ -281,7 +281,7 @@ func TestCardSetRequiresResultingName(t *testing.T) {
 				methods string
 			}{
 				{[]string{"name=First", "display_name=  "}, ""},
-				{[]string{"email=contact@example.invalid"}, "GET"},
+				{[]string{"phone=123"}, "GET"},
 			} {
 				err := set(tc.fields...)
 				if err == nil || !strings.Contains(err.Error(), "card has no name") || !strings.Contains(err.Error(), fix) || strings.Join(calls, " ") != tc.methods {
@@ -294,5 +294,16 @@ func TestCardSetRequiresResultingName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProfileAccountEmailIsFixed(t *testing.T) {
+	_, err := runProfile(t, "", "", "set", "email=another@example.invalid")
+	if err == nil || !strings.Contains(err.Error(), "signed-in account") {
+		t.Fatal(err)
+	}
+	var c social.Card
+	if err := social.ApplyFields(&c, []string{"nick=Lin", "bio=old", "bio="}); err != nil || c.DisplayName != "Lin" || c.Bio != "" {
+		t.Fatal(c, err)
 	}
 }

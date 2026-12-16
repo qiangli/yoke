@@ -1092,7 +1092,7 @@ func newSprintStatusCmd() *cobra.Command {
 					if r.Stale {
 						mark = "STALE"
 					}
-					lease = fmt.Sprintf("  [%s %s]", r.Holder, mark)
+					lease = fmt.Sprintf("  [%s %s]", fleet.DisplayMember(cat, r.Holder, "conductor"), mark)
 					if withAgents {
 						lease += r.Agent.label()
 					}
