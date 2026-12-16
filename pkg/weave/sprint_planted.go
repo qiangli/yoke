@@ -481,7 +481,7 @@ func newSprintReviewResultCmd() *cobra.Command {
 				result = "failure"
 			}
 			emitSprintEvent(cmd.Context(), n, storyID, sprintActionReviewVerdict,
-				sprintSeats{conductor: s.Owner, reviewer: actor}, result)
+				sprintEventSeats{conductor: s.Owner, reviewer: actor}, result)
 			target := storyID
 			if run != "" {
 				target = run

@@ -250,7 +250,7 @@ func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who
 	}
 	weaveStoryAppend(s, who, "system", note)
 	emitSprintEvent(context.Background(), id, it.ID, sprintActionClaim,
-		sprintSeats{conductor: s.Owner, worker: who}, "")
+		sprintEventSeats{conductor: s.Owner, worker: who}, "")
 	delivery := ""
 	if err := recordStoryClaim(id, it.ID, who, it.Title); err != nil {
 		delivery = fmt.Sprintf("; claim ledger NOT updated (%v)", err)
@@ -446,7 +446,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
 		})
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionSubmit,
-			sprintSeats{conductor: s.Owner, worker: who, reviewer: s.Reviewer}, "")
+			sprintEventSeats{conductor: s.Owner, worker: who, reviewer: s.Reviewer}, "")
 		delivery := ""
 		if err := releaseStoryClaim(id, it.ID, who); err != nil {
 			delivery = fmt.Sprintf("; claim ledger NOT released (%v)", err)
@@ -617,7 +617,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		}
 		weaveStoryAppend(s, actor, "decision", note)
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionAccept,
-			sprintSeats{conductor: actor, worker: held, reviewer: s.Reviewer}, "success")
+			sprintEventSeats{conductor: actor, worker: held, reviewer: s.Reviewer}, "success")
 		if !skip {
 			event, ratingErr = sprintLadderDelivery(cmd, s, it, actor, root, now)
 		}

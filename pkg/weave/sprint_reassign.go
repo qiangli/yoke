@@ -447,9 +447,9 @@ func sprintReassignRecord(cmd *cobra.Command, sprint int64, e sprintReassignEven
 		// monitor-supplied stalled generation): the flag and the act are
 		// recorded together, in order, where the board line is written.
 		emitSprintEvent(cmd.Context(), sprint, e.Story, sprintActionStallFlagged,
-			sprintSeats{conductor: s.Owner, worker: e.FromAgent}, "")
+			sprintEventSeats{conductor: s.Owner, worker: e.FromAgent}, "")
 		emitSprintEvent(cmd.Context(), sprint, e.Story, sprintActionStallActedOn,
-			sprintSeats{conductor: s.Owner, worker: e.ToAgent}, "")
+			sprintEventSeats{conductor: s.Owner, worker: e.ToAgent}, "")
 		return nil
 	})
 }

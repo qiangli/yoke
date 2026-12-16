@@ -806,7 +806,7 @@ func newSprintGradeCommands() []*cobra.Command {
 						story = link.Story
 					}
 					emitSprintEvent(cmd.Context(), id, story, sprintActionMerge,
-						sprintSeats{conductor: s.Owner, worker: ev.Agent, reviewer: ev.Reviewer}, "success")
+						sprintEventSeats{conductor: s.Owner, worker: ev.Agent, reviewer: ev.Reviewer}, "success")
 				}
 				if reviewFallback != nil {
 					reviewFallback.Story = reviewStory

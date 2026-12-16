@@ -1456,7 +1456,7 @@ you still gate, converge and report.`,
 					}
 					recordUnpreparedOverride(s, who, "sprint take", "conductor "+who, unprepared)
 					emitSprintEvent(cmd.Context(), id, "", sprintActionLeaseTaken,
-						sprintSeats{conductor: who}, "")
+						sprintEventSeats{conductor: who}, "")
 					return fmt.Sprintf("sprint #%d: %s is now conductor — use this exact name for mb/Meet/chat/ping; %s\n%s\ncontinuity: %s", id, who, sprintReadyLine(id, who), sprintOrientationLine(s), brief), nil
 				})
 				if err == nil && minted {
@@ -1653,7 +1653,7 @@ Use distinct seats even when one tool runs both. For example:
 				}
 				weaveStoryAppend(s, who, kindStage, "handed off — released conductor lease"+roomNote)
 				emitSprintEvent(cmd.Context(), id, "", sprintActionLeaseRelease,
-					sprintSeats{conductor: who}, "")
+					sprintEventSeats{conductor: who}, "")
 				if err := sprintLeaseRelease(s); err != nil {
 					return "", err
 				}
@@ -1781,7 +1781,7 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 				weaveStoryAppend(s, who, kind, body)
 				if action := sprintCommentAction(s, kind, who); action != "" {
 					emitSprintEvent(cmd.Context(), id, "", action,
-						sprintSeats{conductor: who}, "")
+						sprintEventSeats{conductor: who}, "")
 				}
 				return fmt.Sprintf("sprint #%d +comment", id), nil
 			})

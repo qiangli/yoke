@@ -790,7 +790,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 						msg += fmt.Sprintf("; lifecycle ended (%s → done), conductor lease released", from)
 						weaveStoryAppend(s, who, kindStage, msg)
 						emitSprintEvent(cmd.Context(), id, "", sprintActionEnd,
-							sprintSeats{conductor: who}, "")
+							sprintEventSeats{conductor: who}, "")
 						// Ending is irreversible and closes the card, so if the
 						// seat could not be woken by mail the reader should be
 						// told here too — see sprintSeatDeliveryAdvisory.

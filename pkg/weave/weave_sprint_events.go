@@ -69,10 +69,10 @@ const (
 	sprintActionLeaseRelease  = "lease-released"
 )
 
-// sprintSeats carries the tool and model in each seat, resolved from agent
-// names at emission. Empty names stay empty: an unattended seat is a fact,
-// not a lookup failure.
-type sprintSeats struct {
+// sprintEventSeats carries the tool and model in each seat, resolved from
+// agent names at emission. Empty names stay empty: an unattended seat is a
+// fact, not a lookup failure.
+type sprintEventSeats struct {
 	conductor, worker, reviewer string
 }
 
@@ -129,10 +129,10 @@ func emitSprintAssignEvent(ctx context.Context, s *weaveStory, kind string, even
 	switch {
 	case kind == "assign" || kind == "assign-script" || (kind == "fallback" && event.Seat != "review"):
 		emitSprintEvent(ctx, s.ID, event.Story, sprintActionDispatch,
-			sprintSeats{conductor: s.Owner, worker: agent}, "")
+			sprintEventSeats{conductor: s.Owner, worker: agent}, "")
 	case kind == "review-assign" || (kind == "fallback" && event.Seat == "review"):
 		emitSprintEvent(ctx, s.ID, event.Story, sprintActionReviewStart,
-			sprintSeats{conductor: s.Owner, reviewer: agent}, "")
+			sprintEventSeats{conductor: s.Owner, reviewer: agent}, "")
 	}
 }
 
@@ -157,7 +157,7 @@ func sprintCommentAction(s *weaveStory, kind, author string) string {
 // It is called where the verb writes its board line, exactly once per state
 // change, and it never fails the verb: telemetry is optional, and a lost
 // event must not block the sprint.
-func emitSprintEvent(ctx context.Context, sprintID int64, storyID, action string, seats sprintSeats, result string) {
+func emitSprintEvent(ctx context.Context, sprintID int64, storyID, action string, seats sprintEventSeats, result string) {
 	attrs := []attribute.KeyValue{
 		attribute.String("cicd.pipeline.name", sprintPipelineName),
 		attribute.String("cicd.pipeline.run.id", fmt.Sprintf("%d", sprintID)),
