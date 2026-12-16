@@ -31,7 +31,8 @@ func newStallRig(t *testing.T, s *weaveStory) *stallRig {
 	if err := saveWeaveQueue(dir, &weaveQueue{Stories: []*weaveStory{s}}); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	// Thread entries are stamped with the real clock; passes run at offsets from it.
+	now := time.Now().UTC()
 	return &stallRig{t: t, dir: dir, now: now, mgr: StallSeat{Agent: "mgr", Producing: true, LastOutput: now.Add(-time.Minute)}}
 }
 
@@ -155,7 +156,7 @@ func TestStewardWaitsForCriticalSection(t *testing.T) {
 func TestStewardHonorsSprintExtension(t *testing.T) {
 	t.Run("extended box left alone", func(t *testing.T) {
 		s := doingSprint()
-		s.Boxes = []weaveStoryBox{{StartedAt: time.Now().Add(-5 * time.Hour), Cutoff: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}}
+		s.Boxes = []weaveStoryBox{{StartedAt: time.Now().Add(-5 * time.Hour), Cutoff: time.Now().Add(-2 * time.Hour)}}
 		s.Thread = []weaveComment{{Kind: "system", Author: "mgr", Body: "extended by 30m (original estimate 2h stands)"}}
 		g := newStallRig(t, s)
 		r := g.pass(g.now)
@@ -166,7 +167,7 @@ func TestStewardHonorsSprintExtension(t *testing.T) {
 	})
 	t.Run("expired unextended box: nudge then reap", func(t *testing.T) {
 		s := doingSprint()
-		s.Boxes = []weaveStoryBox{{StartedAt: time.Now().Add(-5 * time.Hour), Cutoff: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}}
+		s.Boxes = []weaveStoryBox{{StartedAt: time.Now().Add(-5 * time.Hour), Cutoff: time.Now().Add(-2 * time.Hour)}}
 		g := newStallRig(t, s)
 		g.pass(g.now)
 		if n := g.entries(stallNudge); len(n) != 1 || !strings.Contains(n[0].Body, "past its box") {
