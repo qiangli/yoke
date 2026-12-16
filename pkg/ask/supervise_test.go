@@ -76,7 +76,7 @@ func TestSupervisionFixPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules, _, err := LoadRules("")
-	if err != nil || rules.Supervise != (SupervisionLimits{Priority: "p2", MaxDepth: 0, RootSprints: 5, Failures: 2, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute}) {
+	if err != nil || rules.Supervise != (SupervisionLimits{Priority: "p2", MaxDepth: 0, RootSprints: 5, Failures: 2, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute, WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}) {
 		t.Fatal(rules, err)
 	}
 	check(false)

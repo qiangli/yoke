@@ -61,6 +61,13 @@ func ReadMarks(window string, now time.Time) (Marks, error) {
 	if err != nil {
 		return Marks{}, err
 	}
+	m, err := ReadMarksFor(d, now)
+	m.Window = window
+	return m, err
+}
+
+// ReadMarksFor reads the marks over a window given as a duration.
+func ReadMarksFor(d time.Duration, now time.Time) (Marks, error) {
 	if BoardMarks == nil {
 		return Marks{}, fmt.Errorf("marks: no board reader is linked in this binary; run it as bashy otel query marks")
 	}
@@ -68,7 +75,7 @@ func ReadMarks(window string, now time.Time) (Marks, error) {
 	if err != nil {
 		return Marks{}, err
 	}
-	m.Schema, m.Window, m.WindowMS, m.From, m.To = MarksSchema, window, d.Milliseconds(), now.Add(-d), now
+	m.Schema, m.Window, m.WindowMS, m.From, m.To = MarksSchema, d.String(), d.Milliseconds(), now.Add(-d), now
 	m.ClosedPerDay = float64(m.Closed) / d.Hours() * 24
 	return m, nil
 }

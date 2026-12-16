@@ -14,10 +14,32 @@ type SupervisionLimits struct {
 	MaxDepth     int           `yaml:"max_depth" json:"max_depth"`
 	RootSprints  int           `yaml:"root_sprints" json:"root_sprints"`
 	Failures     int           `yaml:"failures" json:"failures"`
+	// WaterMarkDays sizes the water mark: open stories in sprints above this
+	// many days of closed-per-day hold new starts (S914 W3).
+	WaterMarkDays float64 `yaml:"water_mark_days,omitempty" json:"water_mark_days,omitempty"`
+	// MarksWindow is the window the mark and the growth trigger are read over.
+	MarksWindow time.Duration `yaml:"marks_window,omitempty" json:"marks_window,omitempty"`
 }
 
 func DefaultSupervisionLimits() SupervisionLimits {
-	return SupervisionLimits{Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute}
+	return SupervisionLimits{Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute,
+		WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}
+}
+
+// WaterMarkSettings resolves the water mark and its window; a rules file
+// that predates them keeps the shipped defaults.
+func WaterMarkSettings() (days float64, window time.Duration) {
+	def := DefaultSupervisionLimits()
+	days, window = def.WaterMarkDays, def.MarksWindow
+	if rf, _, err := LoadRules(""); err == nil && rf != nil {
+		if rf.Supervise.WaterMarkDays > 0 {
+			days = rf.Supervise.WaterMarkDays
+		}
+		if rf.Supervise.MarksWindow > 0 {
+			window = rf.Supervise.MarksWindow
+		}
+	}
+	return days, window
 }
 
 // StallThresholds resolves worker, manager and steward inactivity windows.
