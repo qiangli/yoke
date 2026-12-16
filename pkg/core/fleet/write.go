@@ -151,6 +151,19 @@ func (c *Catalog) SaveModel(m Model) error {
 // SaveAgent writes a sparse overlay when a lower agent exists, else a full
 // agent file envelope.
 func (c *Catalog) SaveAgent(a Agent) error {
+	// Alias lookup can be ambiguous. Never interpret that as permission
+	// to overwrite a historical mailbox or its record on disk.
+	rows, _ := c.AgentEntries()
+	for _, other := range rows {
+		if other.Name == a.Name && (a.ID == "" || a.ID == other.ID) {
+			continue
+		}
+		for _, reserved := range append([]string{other.ID, other.Name}, other.Previous...) {
+			if strings.EqualFold(a.Name, reserved) {
+				return fmt.Errorf("fleet: name %q is reserved by %q", a.Name, other.Name)
+			}
+		}
+	}
 	if current, ok := c.Agent(a.Name); ok && (current.Name == a.Name || current.ID == a.Name || slices.Contains(current.Previous, a.Name)) {
 		if current.Name != a.Name || a.ID != "" && current.ID != a.ID || !slices.Equal(current.Previous, a.Previous) {
 			return fmt.Errorf("fleet: member id and name history are fixed; use agent rename %s NEW-NAME", current.Name)

@@ -64,3 +64,27 @@ func TestMemberEditorKeepsIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberRenamedInLowerRing(t *testing.T) {
+	opts := []Option{WithRoot(t.TempDir()), WithoutCloudOverlay(), WithBaselineFS(fstest.MapFS{"baseline/agents/shared.yaml": &fstest.MapFile{Data: []byte("agents:\n- id: first\n  name: middle\n  tool: codex\n  model: small\n- name: sibling\n  tool: codex\n  model: small\n")}})}
+	for _, next := range []string{"last", "first", "last"} {
+		c := New(opts...)
+		if err := c.RenameAgent(t.Context(), "first", next); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"first", "middle", "last"} {
+			a, ok := New(opts...).Agent(name)
+			if !ok || a.ID != "first" || a.Name != next {
+				t.Fatalf("lost %q after rename to %q: %+v", name, next, a)
+			}
+		}
+		if a, ok := New(opts...).Agent("sibling"); !ok || a.ID != "sibling" {
+			t.Fatal("overwrote sibling")
+		}
+	}
+	for _, name := range []string{"middle", "FIRST"} {
+		if err := New(opts...).SaveAgent(Agent{Name: name, Tool: "codex", Model: "small"}); err == nil {
+			t.Fatal("reused historical address", name)
+		}
+	}
+}

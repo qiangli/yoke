@@ -131,7 +131,17 @@ func MergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 			found := false
 			for i, current := range bs {
 				b, ok := current.(YamlMap)
-				if ok && (b["name"] == name || p["id"] != nil && b["name"] == p["id"]) {
+				if !ok {
+					continue
+				}
+				// A lower ring may already have renamed this member. Only
+				// fall back to the name for records predating stable ids.
+				baseID, _ := b["id"].(string)
+				if baseID == "" {
+					baseID, _ = b["name"].(string)
+				}
+				patchID, _ := p["id"].(string)
+				if patchID != "" && patchID == baseID || patchID == "" && (name == baseID || b["name"] == name) {
 					bs[i] = mergeMap(b, p)
 					found = true
 					break
@@ -227,7 +237,7 @@ func (c *Catalog) LowerEntry(noun, name string) (string, []byte, bool) {
 					continue
 				}
 				for _, a := range parsed.Agents {
-					if a.Name == name {
+					if a.ID == name || a.Name == name {
 						return file, b, true
 					}
 				}
@@ -318,7 +328,7 @@ func (c *Catalog) SaveChanged(noun, name string, before, after any, paths []stri
 			setOverlayPath(patch, newAgent, p)
 		}
 		patch["name"] = after.(AgentFile).Agents[0].Name
-		if patch["name"] != name {
+		if patch["name"] != name || oldAgent["name"] != name {
 			patch["id"] = name
 		}
 		if agents, ok := existing["agents"].([]any); ok {
