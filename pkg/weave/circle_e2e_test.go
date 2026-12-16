@@ -299,6 +299,7 @@ func TestGatewayAgentRendezvousCircle(t *testing.T) {
 	}
 	run("take", "1", "--owner", "planner")
 	run("submit", "1", it.ID, "--as", "fake-worker@bravo", "-m", "pushed "+branch)
+	joinReviewSession(t, "planner")
 	run("review-result", "1", "--story", it.ID, "--verdict", "approve")
 	run("accept", "1", it.ID, "--points", "2", "-m", "reviewed "+branch)
 	gitRun(t, root, "add", "docs/todo")

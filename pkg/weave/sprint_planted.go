@@ -429,10 +429,6 @@ func newSprintReviewResultCmd() *cobra.Command {
 			if (story == "") == (run == "") || (story != "" && (overturned || len(defects) != 0)) || (verdict != "approve" && verdict != "request-changes") {
 				return fmt.Errorf("use bashy sprint review-result %d --story ID or --run REPO#ID with --verdict approve or --verdict request-changes", n)
 			}
-			actor, vendor, err := verifiedSprintReviewer(reviewer)
-			if err != nil {
-				return err
-			}
 			ref := story
 			if run != "" {
 				// Retain the manager checks on the private scoring path.
@@ -448,16 +444,20 @@ func newSprintReviewResultCmd() *cobra.Command {
 					return fmt.Errorf("run not uniquely linked; inspect bashy sprint show %d", n)
 				}
 			}
-			var storyID string
+			var storyID, worker string
 			if ref != "" {
 				_, it, err := resolveSprintStoryFor(s, "", ref)
 				if err != nil {
 					return err
 				}
-				if strings.EqualFold(it.Assignee, actor) {
-					return fmt.Errorf("the author cannot review their own story; request independent review with bashy sprint review %d %s --author TOOL:MODEL --author-band BAND --exclude-tool %s", n, it.ID, vendor)
-				}
-				storyID = it.ID
+				storyID, worker = it.ID, it.Assignee
+			}
+			actor, vendor, err := verifiedSprintReviewer(s, storyID, worker, reviewer)
+			if err != nil {
+				return err
+			}
+			if strings.EqualFold(worker, actor) {
+				return fmt.Errorf("the author cannot review their own story; request independent review with %s", sprintReviewCommand(n, storyID, worker))
 			}
 			if run != "" {
 				if err := sprintPlantedReview(n, run, actor, verdict, defects, overturned); err != nil {

@@ -16,23 +16,29 @@ func processHasAncestor(anchor int) bool {
 	if anchor <= 0 {
 		return false
 	}
+	return NearestAncestor(func(pid int) bool { return pid == anchor }) != 0
+}
+
+// NearestAncestor finds the first matching process, starting with this one.
+// A nested worker must not inherit the identity of an outer chat.
+func NearestAncestor(matches func(int) bool) int {
 	pid := os.Getpid()
 	seen := make(map[int]bool)
 	for depth := 0; pid > 0 && depth < 128; depth++ {
-		if pid == anchor {
-			return true
+		if matches(pid) {
+			return pid
 		}
 		if seen[pid] {
-			return false
+			return 0
 		}
 		seen[pid] = true
 		parent, ok := parentProcessID(pid)
 		if !ok || parent == pid {
-			return false
+			return 0
 		}
 		pid = parent
 	}
-	return false
+	return 0
 }
 
 // ancestorNamed returns the nearest ancestor of this process whose executable

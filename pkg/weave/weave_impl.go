@@ -428,13 +428,14 @@ type weaveItem struct {
 // weaveComment is one entry in an issue or sprint history thread. For a
 // sprint submission, Author is the submitter and StoryID is the full story ID.
 type weaveComment struct {
-	At          time.Time            `json:"at"`
-	Author      string               `json:"author,omitempty"`
-	Kind        string               `json:"kind,omitempty"`
-	Body        string               `json:"body"`
-	StoryID     string               `json:"story_id,omitempty"`
-	EvidenceRef string               `json:"evidence_ref,omitempty"`
-	Review      *sprintReviewVerdict `json:"review,omitempty"`
+	At          time.Time               `json:"at"`
+	Author      string                  `json:"author,omitempty"`
+	Kind        string                  `json:"kind,omitempty"`
+	Body        string                  `json:"body"`
+	StoryID     string                  `json:"story_id,omitempty"`
+	EvidenceRef string                  `json:"evidence_ref,omitempty"`
+	ReviewRun   *sprintReviewAssignment `json:"review_run,omitempty"`
+	Review      *sprintReviewVerdict    `json:"review,omitempty"`
 }
 
 type weaveLaunchSpec struct {
@@ -3439,6 +3440,7 @@ func truncate(s string, n int) string {
 // when launched without -p) never exit on their own and need a
 // heuristic kill on idle.
 type weaveStartOptions struct {
+	beforeLaunch func(*weaveItem) error
 	noSpawn      bool
 	resume       bool
 	handoffTo    string
@@ -4651,6 +4653,11 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	}
 	_ = room.Join(weaveCard)
 	defer room.Leave(weaveCard.ID)
+	if opts.beforeLaunch != nil {
+		if err := opts.beforeLaunch(it); err != nil {
+			return err
+		}
+	}
 
 	var (
 		exitCode   int

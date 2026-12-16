@@ -6,6 +6,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
 )
@@ -70,27 +71,88 @@ type sprintReviewVerdict struct {
 	Run     string `json:"run,omitempty"`
 }
 
-func verifiedSprintReviewer(requested string) (string, string, error) {
-	name, _ := weaveConductorIdentity("")
-	cat := fleetCatalog()
-	a, tool, _, err := cat.Binding(name)
-	if err != nil || tool.Name == "" {
-		return "", "", fmt.Errorf("review requires a registered agent session; check bashy agent whoami")
+type sprintReviewAssignment struct {
+	Agent    string `json:"agent"`
+	Instance string `json:"instance"`
+	Run      int64  `json:"run"`
+}
+
+// Use the nearest live chat or weave wrapper. Neither a watcher claiming
+// a name nor a session digest supplied by the caller proves ancestry.
+func sprintReviewSeat(s *weaveStory, story string) (string, string) {
+	cards, err := room.PeekMembers()
+	if err != nil {
+		return "", ""
 	}
-	if requested != "" && !strings.EqualFold(requested, a.Name) {
-		return "", "", fmt.Errorf("cannot record a verdict for %s as %s; run bashy sprint review-result from the reviewer's session", requested, a.Name)
-	}
-	card, ok := bus.VerifiedAgentSession(a.Name)
-	if !ok {
-		return "", "", fmt.Errorf("no verified live session for %s; run bashy inbox --as %s --watch in the reviewer's session", a.Name, a.Name)
-	}
-	if card.Tool != "" {
-		bound, found := cat.Tool(card.Tool)
-		if !found || bound.Name != tool.Name {
-			return "", "", fmt.Errorf("reviewer session binding mismatch; inspect bashy agent show %s", a.Name)
+	seats := make(map[int][]room.Card)
+	for _, c := range cards {
+		if (c.Mode == "interactive" && room.HasCapability(c, room.CapInboxDelivery) && c.ID == room.AgentClaimID(c.Nick) && c.Nick != "") ||
+			(c.Mode == "weave" && (strings.HasPrefix(c.ID, "weave-") || strings.HasPrefix(c.ID, "instance:"))) {
+			seats[c.PID] = append(seats[c.PID], c)
 		}
 	}
+	pid := bus.NearestAncestor(func(pid int) bool { return len(seats[pid]) > 0 })
+	if pid == 0 {
+		return "", ""
+	}
+	for _, c := range seats[pid] {
+		if c.Mode == "weave" {
+			return sprintAssignedReviewer(s, story, pid)
+		}
+	}
+	if len(seats[pid]) == 1 {
+		seat := seats[pid][0]
+		return seat.Nick, seat.Tool
+	}
+	return "", ""
+}
+
+func sprintAssignedReviewer(s *weaveStory, story string, pid int) (string, string) {
+	uuid, ok := principal.SelfInstanceUUID()
+	if !ok || story == "" {
+		return "", ""
+	}
+	for i := len(s.Thread) - 1; i >= 0; i-- {
+		c := s.Thread[i]
+		if c.submitsStory(story) || c.storyDeliveryBoundary(shortSprintStoryID(story)) {
+			break
+		}
+		r := c.ReviewRun
+		if r == nil || c.StoryID != story {
+			continue
+		}
+		if r.Instance != uuid {
+			break
+		}
+		instance, live := room.SessionOwner("instance:" + uuid)
+		wrapper, active := room.SessionOwner(fmt.Sprintf("weave-%d-%d", r.Run, pid))
+		if live && active && wrapper.Mode == "weave" && wrapper.PID == pid && instance.Mode == "weave" && instance.PID == pid {
+			return r.Agent, instance.Tool
+		}
+		break
+	}
+	return "", ""
+}
+
+func verifiedSprintReviewer(s *weaveStory, story, worker, requested string) (string, string, error) {
+	name, seatTool := sprintReviewSeat(s, story)
+	cat := fleetCatalog()
+	a, tool, _, err := cat.Binding(name)
+	bound, found := cat.Tool(seatTool)
+	if name == "" || err != nil || !found || bound.Name != tool.Name {
+		return "", "", fmt.Errorf("no verified live session for this review; request one with %s", sprintReviewCommand(s.ID, story, worker))
+	}
+	if requested != "" && !strings.EqualFold(requested, a.Name) {
+		return "", "", fmt.Errorf("cannot record a verdict for %s as %s; request review with %s", requested, a.Name, sprintReviewCommand(s.ID, story, worker))
+	}
 	return a.Name, tool.Name, nil
+}
+
+func sprintReviewCommand(id int64, story, worker string) string {
+	if a, tool, model, err := fleetCatalog().Binding(worker); err == nil {
+		return fmt.Sprintf("bashy sprint review %d %s --author %s --author-band %d --exclude-tool %s", id, story, a.MatrixKey(), min(5, max(3, model.Band)), tool.Name)
+	}
+	return fmt.Sprintf("bashy sprint review %d %s --author TOOL:MODEL --author-band BAND --exclude-tool TOOL", id, story)
 }
 
 // A verdict belongs only to the delivery preceding it in the locked thread.

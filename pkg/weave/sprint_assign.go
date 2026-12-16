@@ -20,6 +20,7 @@ import (
 const sprintAssignDefaultIdleTimeout = 10 * time.Minute
 
 type sprintAssignEvent struct {
+	Instance    string  `json:"instance,omitempty"`
 	Story       string  `json:"story"`
 	Agent       string  `json:"agent"`
 	Seat        string  `json:"seat,omitempty"`
@@ -33,13 +34,14 @@ type sprintAssignEvent struct {
 }
 
 type sprintAssignLaunch struct {
-	Repo, Agent string
-	Run         int64
-	Env         map[string]string
-	Argv        []string
-	PTY         string
-	MaxRuntime  time.Duration
-	IdleTimeout time.Duration
+	beforeLaunch func(*weaveItem) error
+	Repo, Agent  string
+	Run          int64
+	Env          map[string]string
+	Argv         []string
+	PTY          string
+	MaxRuntime   time.Duration
+	IdleTimeout  time.Duration
 }
 type sprintAssignDeps struct {
 	seed      func() (int64, error)
@@ -239,7 +241,12 @@ func sprintAssignRecord(cmd *cobra.Command, id int64, kind string, event sprintA
 		if err != nil {
 			return err
 		}
-		weaveStoryAppend(s, weaveConductorName(""), kind, string(b))
+		entry := weaveComment{Author: weaveConductorName(""), Kind: kind, Body: string(b)}
+		if kind == "review-assign" {
+			entry.StoryID = event.Story
+			entry.ReviewRun = &sprintReviewAssignment{Agent: event.Agent, Instance: event.Instance, Run: event.Run}
+		}
+		weaveStoryAppendEntry(s, entry)
 		return nil
 	})
 }
@@ -359,7 +366,7 @@ var sprintAssignLaunchWorker = func(cmd *cobra.Command, r sprintAssignLaunch) er
 	if idle <= 0 {
 		idle = sprintAssignDefaultIdleTimeout
 	}
-	return runWeaveStart(cmd, r.Run, "", argv, weaveStartOptions{pty: pty, maxRuntime: r.MaxRuntime, idleTimeout: idle}, &weaveOutputFlags{})
+	return runWeaveStart(cmd, r.Run, "", argv, weaveStartOptions{beforeLaunch: r.beforeLaunch, pty: pty, maxRuntime: r.MaxRuntime, idleTimeout: idle}, &weaveOutputFlags{})
 }
 
 func newSprintAssignCmd() *cobra.Command { return sprintAssignCommand(false) }
@@ -482,7 +489,12 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			}
 			pool = eligible
 		}
-		record := func(kind string, e sprintAssignEvent) error { return sprintAssignRecord(cmd, id, kind, e) }
+		record := func(kind string, e sprintAssignEvent) error {
+			if kind == "review-assign" {
+				return launchSprintReview(cmd, id, root, e)
+			}
+			return sprintAssignRecord(cmd, id, kind, e)
+		}
 		if !dry {
 			if err = withWeaveQueueLock(dir, func(q *weaveQueue) error {
 				current := findWeaveStory(q, id)
@@ -742,5 +754,33 @@ func sprintAssignSetVerify(root string, run int64, verify string) error {
 			}
 		}
 		return fmt.Errorf("run #%d not found", run)
+	})
+}
+
+// Reviews run separately from delivery. They never register as the story's
+// worker, and only the launcher can associate a fresh instance with the pick.
+func launchSprintReview(cmd *cobra.Command, id int64, root string, event sprintAssignEvent) error {
+	dir, err := weaveQueueDir(root)
+	if err != nil {
+		return err
+	}
+	if err = withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		event.Run = q.NextID
+		q.NextID++
+		q.Root = root
+		body := fmt.Sprintf("Independently review the latest submission for story %[1]s in bashy sprint show %[2]d. Report findings on the sprint. Run bashy sprint review-result %[2]d --story %[1]s --verdict approve or use --verdict request-changes. Do not edit the delivery.", event.Story, id)
+		q.Items = append(q.Items, &weaveItem{ID: event.Run, Title: "Review story " + event.Story, Body: body, State: "todo", Created: time.Now().UTC(), Judge: weaveJudgeNone})
+		return nil
+	}); err != nil {
+		return err
+	}
+	return sprintAssignLaunchWorker(cmd, sprintAssignLaunch{Repo: root, Agent: event.Agent, Run: event.Run,
+		beforeLaunch: func(it *weaveItem) error {
+			if it.ID != event.Run || it.Instance == "" || it.LaunchSpec == nil || it.LaunchSpec.Agent != event.Agent {
+				return fmt.Errorf("cannot verify review launch for %s", event.Agent)
+			}
+			event.Instance = it.Instance
+			return sprintAssignRecord(cmd, id, "review-assign", event)
+		},
 	})
 }
