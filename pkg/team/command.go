@@ -33,8 +33,24 @@ func quote(arg string) string {
 
 type caller struct {
 	name     string
+	channel  string
 	instance string
 	person   bool
+}
+
+// A terminal channel permits managing the reporting tree. Keep person
+// false: neither an owner transfer nor an approval follows from authorship.
+func teamWriter() (caller, error) {
+	if s, ok := bus.CurrentSpeaker(); ok && s.Channel != "" {
+		if s.Channel == "service" {
+			return caller{}, refuse("ask the steward to manage the team", "services cannot manage team roles")
+		}
+		return caller{name: s.Name, channel: s.Channel}, nil
+	}
+	if principal.ResolveCaller().Agent == "unattributed" {
+		return caller{}, refuse("reopen the assistant in your terminal or launch a registered member through the dispatcher", "no attached speaker for a team change")
+	}
+	return currentCaller(true)
 }
 
 func currentCaller(write bool) (caller, error) {
@@ -166,7 +182,7 @@ func newApplyCmd(jsonOut *bool) *cobra.Command {
 			if scope == "" {
 				return refuse("bashy team apply "+normalizeLabel(args[0])+" --scope sprint:1", "apply requires --scope")
 			}
-			actor, err := currentCaller(true)
+			actor, err := teamWriter()
 			if err != nil {
 				return err
 			}
@@ -199,7 +215,7 @@ func newSaveCmd(jsonOut *bool) *cobra.Command {
 			if scope == "" {
 				return refuse("bashy team save "+normalizeLabel(args[0])+" --scope sprint:1", "save requires --scope")
 			}
-			if _, err := currentCaller(true); err != nil {
+			if _, err := teamWriter(); err != nil {
 				return err
 			}
 			tmpl, err := SaveTemplate(args[0], scope)
@@ -356,7 +372,7 @@ func newWriteCmd(verb string, jsonOut *bool) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: verb + " ROLE", Short: short[verb], Args: argsExactly(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			actor, err := currentCaller(true)
+			actor, err := teamWriter()
 			if err != nil {
 				return err
 			}

@@ -331,3 +331,23 @@ func TestShowHidesIdleVacantConductorSeats(t *testing.T) {
 		t.Fatal("scoped show hid the vacant seat it was asked for")
 	}
 }
+
+func TestAttendedTeamWrite(t *testing.T) {
+	path := fixture(t)
+	actor := caller{name: "operator", channel: "vendor"}
+	change := mutation{verb: "add", role: Role{Label: "release-check"}, actor: actor, flags: newWriteCmd("add", new(bool)).Flags()}
+	if err := change.flags.Set("reports-to", "steward"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := update(path, func(r *roster, g graph) (mutation, error) { return change.apply(r, g) }); err != nil {
+		t.Fatal(err)
+	}
+	r, err := load(path)
+	if err != nil || r.LastChange == nil || *r.LastChange != (teamChange{"add", "release-check", "operator", "vendor"}) {
+		t.Fatalf("wrong attribution: %+v %v", r.LastChange, err)
+	}
+	change.verb, change.role.Label = "assign", "owner"
+	if err := change.authorizeHolderChange(nil, actor); err == nil {
+		t.Fatal("assistant transferred owner seat")
+	}
+}

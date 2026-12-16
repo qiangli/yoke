@@ -40,12 +40,20 @@ type Decisions struct {
 // person's standing delegation.
 var StewardDecisions func(time.Time) *Decisions
 
+type teamChange struct {
+	Verb    string `json:"verb"`
+	Role    string `json:"role"`
+	Author  string `json:"author"`
+	Channel string `json:"channel,omitempty"`
+}
+
 type roster struct {
-	Holds     []assistantHold `json:"assistant_holds,omitempty"`
-	History   []string        `json:"assistant_history,omitempty"`
-	Roles     map[string]Role `json:"roles"`
-	Assistant string          `json:"assistant,omitempty"`
-	Owner     string          `json:"owner,omitempty"`
+	LastChange *teamChange     `json:"last_change,omitempty"`
+	Holds      []assistantHold `json:"assistant_holds,omitempty"`
+	History    []string        `json:"assistant_history,omitempty"`
+	Roles      map[string]Role `json:"roles"`
+	Assistant  string          `json:"assistant,omitempty"`
+	Owner      string          `json:"owner,omitempty"`
 }
 
 func storePath() (string, error) {
@@ -128,6 +136,9 @@ func update(path string, mutate func(*roster, graph) (mutation, error)) (Role, e
 	}
 	if err := fixed.withCustom(r, now).validate(r, change); err != nil {
 		return Role{}, err
+	}
+	if change.actor.name != "" {
+		r.LastChange = &teamChange{Verb: change.verb, Role: change.role.Label, Author: change.actor.name, Channel: change.actor.channel}
 	}
 	if err := save(path, r); err != nil {
 		return Role{}, err

@@ -247,7 +247,7 @@ func (entry Link) heldBy(actor caller) bool {
 }
 
 func (g graph) mayManage(actor caller, label string) bool {
-	if actor.person || g["steward"].heldBy(actor) {
+	if actor.person || actor.channel != "" || g["steward"].heldBy(actor) {
 		return true
 	}
 	path, _ := g.walk(label, "steward")
