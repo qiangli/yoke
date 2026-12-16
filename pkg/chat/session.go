@@ -116,6 +116,9 @@ func (s *Session) Card() string {
 
 // SessionOptions configures a live agent session.
 type SessionOptions struct {
+	// RoomID scopes a conversational process and socket to one meeting.
+	// The room supplies its own transcript. Private mail stays in the inbox.
+	RoomID  string
 	Catalog *fleet.Catalog
 	// Prompt opens the conversation. A tool whose steerable launch takes a prompt
 	// on the command line (agy -i) gets it there; one that opens an empty session
@@ -279,7 +282,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 	// change how the tool starts. Those sessions get their mail on the first
 	// Say instead, which already prepends.
 	var preparedInbox bus.PreparedPreamble
-	if strings.TrimSpace(opt.Prompt) != "" {
+	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)
 		if err := preparedInbox.Err(); err != nil {
 			return nil, fmt.Errorf("chat: prepare opening inbox: %w", err)
@@ -297,6 +300,7 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		return nil, fmt.Errorf("chat: LLM budget blocked %s: %s", l.Binding(), d.Reason)
 	}
 	l = next
+	l.roomSession = opt.RoomID
 
 	argv := append([]string{}, l.Args...)
 
@@ -402,6 +406,9 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		Caps:      []string{room.CapInboxDelivery, newSteerInboxCap()},
 		Joined:    time.Now().UTC().Format(time.RFC3339),
 	}
+	if opt.RoomID != "" {
+		card.Caps = nil
+	}
 	if tail != nil {
 		card.EventsPath = tail.path
 	}
@@ -418,7 +425,10 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		}
 		return nil, err
 	}
-	releaseInbox, err := bus.BindInstance(name, card.ID)
+	releaseInbox := func() error { return nil }
+	if opt.RoomID == "" {
+		releaseInbox, err = bus.BindInstance(name, card.ID)
+	}
 	if err != nil {
 		cancel()
 		room.Leave(card.ID)
@@ -465,10 +475,16 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 				_ = os.Remove(ptyLink)
 			}
 		}()
-		relay := StartSteerRelay(card, 0, openingDelivered.Load)
-		defer relay.Close()
-		exit, killed, err := agentpty.Run(cmd, io.MultiWriter(sink, relay), agentpty.Options{
-			OnGateRouted:     relay.GateAnswered,
+		var output io.Writer = sink
+		var onGate func(agentpty.GateVerdict, string)
+		if opt.RoomID == "" {
+			relay := StartSteerRelay(card, 0, openingDelivered.Load)
+			defer relay.Close()
+			output = io.MultiWriter(sink, relay)
+			onGate = relay.GateAnswered
+		}
+		exit, killed, err := agentpty.Run(cmd, output, agentpty.Options{
+			OnGateRouted:     onGate,
 			CtlSock:          sock,
 			Capture:          true, // the caller records this; the human watches via observe
 			MaxRuntime:       opt.Timeout,
@@ -536,7 +552,9 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 		return s, fmt.Errorf("chat: opening prompt was delivered but its inbox acknowledgement failed: %w", err)
 	}
 	openingDelivered.Store(true)
-	s.startInboxRelay(ctx)
+	if opt.RoomID == "" {
+		s.startInboxRelay(ctx)
+	}
 	return s, nil
 }
 
@@ -693,9 +711,13 @@ func (s *Session) Say(text string) error {
 	// Before the budget gate, deliberately: the notification text is really sent,
 	// so it is really billed. Metering the caller's message alone would understate
 	// the turn.
-	preparedInbox := bus.PreparePrepend(s.CtlSock, text)
-	if s.CtlSock == "" && s.inboxAgent != "" {
-		preparedInbox = bus.PrepareForAgent(s.inboxAgent, text)
+	preparedInbox := bus.NewPreparedPreamble(text, nil)
+	if s.launch.roomSession == "" {
+		if s.CtlSock == "" && s.inboxAgent != "" {
+			preparedInbox = bus.PrepareForAgent(s.inboxAgent, text)
+		} else {
+			preparedInbox = bus.PreparePrepend(s.CtlSock, text)
+		}
 	}
 	if err := preparedInbox.Err(); err != nil {
 		return fmt.Errorf("chat: prepare turn inbox: %w", err)

@@ -23,7 +23,7 @@ import { cn } from "@/lib/utils"
 
 interface MessageListProps {
   events: MeetEvent[]
-  live: LiveEvent | null
+  live: LiveEvent[]
   /** The room, so a message can say who its speaker and addressee ARE here —
    * not merely that both are "participants". */
   state: State | null
@@ -84,7 +84,7 @@ export function MessageList({
   const endRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" })
-  }, [events.length, live?.text])
+  }, [events.length, live])
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 sm:px-8">
@@ -131,7 +131,7 @@ export function MessageList({
               />
             ),
           )}
-          {live && <LiveMessage live={live} state={state} />}
+          {live.map((line) => <LiveMessage key={JSON.stringify([line.round, line.speaker])} live={line} state={state} />)}
         </div>
         <div ref={endRef} />
       </div>
@@ -328,6 +328,7 @@ function LiveMessage({
   state: State | null
 }) {
   const seat = seatOf(live.speaker, state, live.role)
+  const label = state?.member_labels?.[seat.name]
   const boundedProgress = live.status === "working"
   return (
     <article className="flex gap-3 rounded-xl bg-teal-50/45 px-2 py-4 sm:gap-4 sm:px-3">
@@ -338,7 +339,7 @@ function LiveMessage({
       </Avatar>
       <div className="min-w-0 flex-1">
         <div className="mb-1 flex items-center gap-2">
-          <SeatName seat={seat} />
+          <SeatName seat={label ? { ...seat, handle: label } : seat} />
           <Badge
             className="h-[18px] animate-pulse rounded-full border-teal-200 bg-teal-50 px-1.5 text-[9px] uppercase tracking-wide text-teal-700"
             variant="outline"

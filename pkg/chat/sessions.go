@@ -56,6 +56,9 @@ func agentID(l Launch) string {
 	if label == "" {
 		label = l.Binding()
 	}
+	if l.roomSession != "" {
+		return "meet-" + shortHash(l.roomSession+"\x00"+label)
+	}
 	return room.AgentClaimID(label)
 }
 

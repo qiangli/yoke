@@ -789,6 +789,7 @@ func answerAddress(ctx context.Context, st *State, target, text string, runner f
 		}
 		return note, nil
 	}
+	ctx = context.WithValue(ctx, roomQuestion{}, true)
 	ev, err := runTurn(ctx, st, target, text, runner())
 	if err != nil {
 		// The question stays UNREAD deliberately: the agent never answered it, so

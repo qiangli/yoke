@@ -83,6 +83,7 @@ export function useMeetRoom() {
   const [detail, setDetail] = useState<RoomDetail | null>(null)
   const [state, setState] = useState<State | null>(null)
   const [events, setEvents] = useState<MeetEvent[]>([])
+  const [speakers, setSpeakers] = useState<LiveEvent[]>([])
   const [live, setLive] = useState<LiveEvent | null>(null)
   const [connection, setConnection] =
     useState<ConnectionStatus>("connecting")
@@ -153,6 +154,7 @@ export function useMeetRoom() {
     if (!selectedRef) return
     let active = true
     setEvents([])
+    setSpeakers([])
     setLive(null)
     setError(null)
     if (selectedKind === "dm") {
@@ -215,24 +217,25 @@ export function useMeetRoom() {
         if (!active) return
         if (frame.kind === "info") setState(frame.data)
         if (frame.kind === "event") {
+          const event = frame.data
+          if (event.kind === "turn") {
+            setSpeakers((current) => current.filter((line) =>
+              line.speaker !== event.speaker || line.round !== (event.round ?? 0)))
+          }
           setEvents((current) => addUnique(current, frame.data))
         }
         if (frame.kind === "live") {
-          if (frame.data.kind === "spoke") {
-            setLive(null)
-          } else if (frame.data.kind === "speaking") {
-            setLive(frame.data)
-          } else {
-            setLive((current) => ({
-              ...frame.data,
-              text:
-                current?.speaker === frame.data.speaker &&
-                current.round === frame.data.round &&
-                current.text
-                  ? `${current.text}\n${frame.data.text}`
-                  : frame.data.text,
-            }))
-          }
+          const next = frame.data
+          setSpeakers((current) => {
+            const index = current.findIndex((line) => line.speaker === next.speaker && line.round === next.round)
+            if (next.kind === "spoke") return current.filter((_, i) => i !== index)
+            if (index < 0) return [...current, next]
+            const previous = current[index]
+            // The second speaking frame advertises a socket and can arrive
+            // after the first text. It must not erase the partial answer.
+            const text = [previous.text, next.text].filter(Boolean).join("\n")
+            return current.map((line, i) => i === index ? { ...next, text } : line)
+          })
         }
       },
       setConnection,
@@ -432,7 +435,7 @@ export function useMeetRoom() {
     detail,
     state,
     events,
-    live,
+    live: selectedKind === "dm" ? (live ? [live] : []) : speakers,
     connection,
     queued,
     dismissQueued: () => setQueued(null),

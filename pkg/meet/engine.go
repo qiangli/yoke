@@ -193,7 +193,7 @@ func invokeAgent(ctx context.Context, st *State, name, role, instruction, questi
 	// A STEERABLE meeting holds each speaker open instead, so `meet say` reaches a
 	// running agent rather than a socket its one-shot never listened on. Same
 	// classification below either way — a turn is a turn, however it was produced.
-	if st.Steerable && runner == nil {
+	if (st.Steerable || ctx.Value(roomQuestion{}) == true) && runner == nil {
 		if ok, _ := chat.CanSteer(name); ok {
 			return sessionTurn(ctx, st, name, role, instruction, question, budget, start, persist)
 		}

@@ -38,7 +38,7 @@ func liveSeat(agent string) (room.Card, bool) {
 		return room.Card{}, false
 	}
 	card, ok, err := room.Find(room.AgentClaimID(name))
-	if err != nil || !ok {
+	if err != nil || !ok || card.Mode == "meet-room" {
 		return room.Card{}, false
 	}
 	// Find falls back to prefix and nick matches; a seat is only THIS identity.

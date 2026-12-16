@@ -607,6 +607,7 @@ func kickFrom(st *State, actor, agent string) error {
 		st.Participants = prev
 		return err
 	}
+	dropWarm(st.ID, fleet.MemberKey(found))
 	_, err := record(st, "kick", actorLabel(st, actor), "", fmt.Sprintf("removed %s", seatLabel(found)))
 	return err
 }

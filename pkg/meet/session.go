@@ -858,7 +858,13 @@ func (s *State) save() error {
 	if err != nil {
 		return err
 	}
-	return atomicWrite(filepath.Join(dir, "state.json"), b)
+	if err := atomicWrite(filepath.Join(dir, "state.json"), b); err != nil {
+		return err
+	}
+	if s.Status == "closed" {
+		dropWarm(s.ID, "")
+	}
+	return nil
 }
 
 func loadState(id string) (*State, error) {

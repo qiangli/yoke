@@ -68,6 +68,16 @@ func sessionTurn(ctx context.Context, st *State, name, role, instruction, questi
 	// `speaking` without a `spoke`. Once-only, so the explicit closes below win.
 	defer live.close(statusError)
 
+	if ctx.Value(roomQuestion{}) == true {
+		answer, err := warmTurn(ctx, st, name, prompt, live, budget)
+		exit := 0
+		if err != nil {
+			exit = 2
+		}
+		ev := classifyTurn(st, name, question, answer, exit, err, time.Since(start), budget)
+		live.close(persistThenStatus(ev, persist))
+		return ev, err
+	}
 	steerReadOnly, steerAllowUnsafe := turnAuthority()
 	sess, err := chat.Start(ctx, name, chat.SessionOptions{
 		Prompt:  prompt,

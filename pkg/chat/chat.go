@@ -331,12 +331,13 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 // are what attribution records: a binding written with a binary path would not
 // match the capability matrix, whose rows are keyed by tool:model.
 type Launch struct {
-	Nick      string   // canonical agent nickname, or the bare name the caller typed
-	Tool      string   // the executable to run
-	ToolName  string   // the tool's registry name
-	Model     string   // provider-side model id ("" when none was selected)
-	ModelName string   // the model's registry alias
-	Args      []string // argv after the binary, prompt NOT included
+	roomSession string   // isolate room turns from the member’s private conversation
+	Nick        string   // canonical agent nickname, or the bare name the caller typed
+	Tool        string   // the executable to run
+	ToolName    string   // the tool's registry name
+	Model       string   // provider-side model id ("" when none was selected)
+	ModelName   string   // the model's registry alias
+	Args        []string // argv after the binary, prompt NOT included
 	// PreserveEnv carries environment-variable names only. The runner copies
 	// matching entries from its own environment after scrubbing.
 	PreserveEnv []string

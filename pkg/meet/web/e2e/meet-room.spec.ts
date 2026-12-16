@@ -688,7 +688,7 @@ test("a room message names both its sender and its addressee", async ({ page }) 
   // The reply is from the agent, and it is addressed to nobody: a turn is
   // shared room history, which is what stops a reply from waking anything.
   const reply = page
-    .locator("article", { hasText: question })
+    .locator("article:has([data-message-header])", { hasText: question })
     .filter({ hasText: "ECHO[" });
   await expect(reply).toBeVisible({ timeout: 60_000 });
   const replyHeader = reply.locator("[data-message-header]");
@@ -711,7 +711,7 @@ test("a message badge names the speaker's seat, not the generic role", async ({ 
   await page.getByRole("button", { name: "Send message" }).click();
 
   const reply = page
-    .locator("article", { hasText: question })
+    .locator("article:has([data-message-header])", { hasText: question })
     .filter({ hasText: "ECHO[" });
   await expect(reply).toBeVisible({ timeout: 60_000 });
   // Scoped to the attribution line: the agent's own answer quotes the word
@@ -1054,4 +1054,28 @@ test("board history shows participant messages and the person's channels", async
   }
   await expect(roster).toContainText(/[^·]+ · member · echoback/);
   await expect(page.getByText(/opaque-profile/)).toHaveCount(0);
+});
+
+test("parallel live replies keep independent text until each member finishes", async ({ page }) => {
+  const topic = unique("Parallel replies");
+  const { id } = await createRoom(topic, [primaryAgent, invitedAgent]);
+  const observing = page.waitForEvent("websocket", (socket) => socket.url().includes(id));
+  await page.goto(`${baseURL}/?room=${encodeURIComponent(id)}`);
+  await observing;
+  await expect(page.locator("main header").getByText(topic, { exact: true })).toBeVisible();
+  const emit = (speaker: string, kind: string, text = "") =>
+    appendFileSync(path.join(meetDir, id, "live.jsonl"),
+      JSON.stringify({ speaker, kind, text, round: 1, ts: new Date().toISOString() }) + "\n");
+  emit(primaryAgent, "line", "First partial reply");
+  emit(invitedAgent, "line", "Second partial reply");
+  emit(primaryAgent, "speaking");
+  const first = page.getByText("First partial reply", { exact: true });
+  const second = page.getByText("Second partial reply", { exact: true });
+  await expect(first).toBeVisible();
+  await expect(second).toBeVisible();
+  emit(primaryAgent, "spoke");
+  await expect(first).toHaveCount(0);
+  await expect(second).toBeVisible();
+  emit(invitedAgent, "spoke");
+  await expect(second).toHaveCount(0);
 });

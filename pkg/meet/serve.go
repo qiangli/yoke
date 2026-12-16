@@ -153,6 +153,9 @@ func runMeetServe(ctx context.Context, out io.Writer, surface, bind string, port
 // context from here: a request context is cancelled the moment the 202 is
 // written, which would kill the very work the 202 promised.
 func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
+	if ctx != nil {
+		context.AfterFunc(ctx, func() { dropWarm("", "") })
+	}
 	mux := http.NewServeMux()
 	guard := serveGuard()
 

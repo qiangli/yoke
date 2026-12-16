@@ -145,7 +145,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		}
 	}
 	var preparedInbox bus.PreparedPreamble
-	if strings.TrimSpace(opt.Prompt) != "" {
+	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
 		preparedInbox = bus.PrepareForAgent(name, opt.Prompt)
 		if err := preparedInbox.Err(); err != nil {
 			return nil, true, fmt.Errorf("chat: prepare opening inbox: %w", err)
@@ -166,6 +166,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		return nil, true, fmt.Errorf("chat: LLM budget blocked %s: %s", l.Binding(), d.Reason)
 	}
 	l = next
+	l.roomSession = opt.RoomID
 
 	cwd := opt.Cwd
 	if cwd == "" {
@@ -246,6 +247,9 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		Events:    true, // it reports its own turn boundaries — the best kind
 		Caps:      []string{room.CapInboxDelivery},
 	}
+	if opt.RoomID != "" {
+		card.Caps = nil
+	}
 	_ = room.Join(card)
 	s.acpCard = card.ID
 
@@ -284,7 +288,9 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		s.closeACP()
 		return s, true, fmt.Errorf("chat: opening ACP prompt was delivered but its inbox acknowledgement failed: %w", err)
 	}
-	s.startInboxRelay(ctx)
+	if opt.RoomID == "" {
+		s.startInboxRelay(ctx)
+	}
 	return s, true, nil
 }
 
