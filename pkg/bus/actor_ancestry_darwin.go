@@ -4,6 +4,7 @@ package bus
 
 import (
 	"bytes"
+	"encoding/binary"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,25 +29,31 @@ func processName(pid int) (string, bool) {
 	return string(comm), len(comm) > 0
 }
 
-func init() { processInvokedName = darwinInvokedName }
+func init() { processInvokedName = darwinInvokedName; processCommand = darwinCommand }
 
 // darwinInvokedName reads argv[0] from kern.procargs2: an int32 argument
 // count, the executable path, NUL padding, then the arguments.
 func darwinInvokedName(pid int) (string, bool) {
+	_, args := darwinCommand(pid)
+	if len(args) == 0 {
+		return "", false
+	}
+	return args[0], args[0] != ""
+}
+
+// kern.procargs2 includes the environment after argc arguments. Never
+// interpret those bytes as command arguments.
+func darwinCommand(pid int) (string, []string) {
 	raw, err := unix.SysctlRaw("kern.procargs2", pid)
 	if err != nil || len(raw) < 5 {
-		return "", false
+		return "", nil
 	}
-	rest := raw[4:]
-	end := bytes.IndexByte(rest, 0)
-	if end < 0 {
-		return "", false
+	count := int(binary.NativeEndian.Uint32(raw[:4]))
+	path, rest, ok := bytes.Cut(raw[4:], []byte{0})
+	if !ok {
+		return "", nil
 	}
-	rest = bytes.TrimLeft(rest[end:], "\x00")
-	if end = bytes.IndexByte(rest, 0); end >= 0 {
-		rest = rest[:end]
-	}
-	return string(rest), len(rest) > 0
+	return string(path), commandPrefix(bytes.TrimLeft(rest, "\x00"), count)
 }
 
 func harnessAttended(pid int) bool {

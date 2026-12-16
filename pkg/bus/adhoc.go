@@ -158,7 +158,7 @@ var ErrAgentIDRequired = fmt.Errorf("%w: an agent id is required", ErrUnattribut
 // AgentIDGuidance is how such a session names itself. One place, so every
 // refusal says the same thing.
 func AgentIDGuidance() string {
-	return "Reopen the assistant in your terminal or launch a registered member through the dispatcher. Environment variables cannot establish a speaker."
+	return "Reopen the assistant in your terminal or launch a registered member through the dispatcher. For an outpost service, use bashy service restart NAME under bashy supervisord. Environment variables cannot establish a speaker."
 }
 
 // StampAdHocIdentity keeps the host entry point. Authorship comes from a

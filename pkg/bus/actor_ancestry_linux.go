@@ -53,3 +53,27 @@ func harnessAttended(pid int) bool {
 	fields := strings.Fields(string(data[end+1:]))
 	return len(fields) > 5 && fields[4] != "0" && fields[2] == fields[5]
 }
+
+func init() {
+	processCommand = linuxCommand
+	processInvokedName = func(pid int) (string, bool) {
+		_, args := linuxCommand(pid)
+		if len(args) == 0 {
+			return "", false
+		}
+		return args[0], args[0] != ""
+	}
+}
+
+func linuxCommand(pid int) (string, []string) {
+	dir := fmt.Sprintf("/proc/%d/", pid)
+	exe, _ := os.Readlink(dir + "exe")
+	f, err := os.Open(dir + "cmdline")
+	if err != nil {
+		return exe, nil
+	}
+	defer f.Close()
+	var data [4096]byte
+	n, _ := f.Read(data[:])
+	return strings.TrimSuffix(exe, " (deleted)"), commandPrefix(data[:n], 3)
+}
