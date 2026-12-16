@@ -11,9 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/ask"
@@ -398,6 +400,37 @@ func (g *gatewayConductor) emit(ctx context.Context, id, kind string, payload an
 	}
 	_, err = g.client.AppendEvent(ctx, id, AppendEventReq{Kind: kind, Summary: kind, Detail: b})
 	return err
+}
+
+func gatewayResultText(text string) string {
+	const hint = "\nOutput trimmed. Narrow the command (sprint board --column doing --brief or sprint status) or open the tool's pushed view."
+	limit, err := strconv.Atoi(os.Getenv("BASHY_GATEWAY_RESULT_BYTES"))
+	if err != nil || limit < len(hint) {
+		limit = 60000
+	}
+	if len(text) <= limit {
+		return text
+	}
+	end := limit - len(hint)
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end] + hint
+}
+
+// Trim only the wire copy. A failed post leaves the outbox record pending.
+func (g *gatewayConductor) postResult(ctx context.Context, id string, result gatewayResult) error {
+	result.Text = gatewayResultText(result.Text)
+	err := g.emit(ctx, id, "result", result)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "weave conduct: posting result for %q failed: %v\n", id, err)
+	}
+	return err
+}
+
+func (g *gatewayConductor) approvalError(ctx context.Context, id, message string) error {
+	_ = g.postResult(ctx, id, gatewayResult{Text: message, Exit: 1, Verified: true})
+	return ctx.Err()
 }
 
 func gatewayDirectiveSeq(ev Event) any {
@@ -868,13 +901,13 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 	// reaches this method directly: the digest binds the owning host, and a
 	// foreign decision must fail closed.
 	if d.Host != sessionHostName() {
-		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": "approval is not for this host", "exit": 1, "verified": true})
+		return g.approvalError(ctx, d.TaskID, "approval is not for this host")
 	}
 	admitted, hostOwner := g.admission(ctx, "bashy-mcp", ev.Author)
 	if !admitted {
 		msg := "gateway approval refused; check the outpost connection and ask the owner to grant bashy-mcp access"
 		fmt.Fprintf(os.Stderr, "weave conduct: would refuse approval for %q: %s\n", ev.Author, msg)
-		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": msg, "exit": 1, "verified": true})
+		return g.approvalError(ctx, d.TaskID, msg)
 	}
 	// Trust only the server-stamped author, never the opaque caller in detail.
 	tasks, err := g.client.ListTasks(ctx)
@@ -889,7 +922,7 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 		}
 	}
 	if owner == "" || ev.Author == "" || (!hostOwner && ev.Author != owner && !allowedRemoteAuthor(ev.Author, owner)) {
-		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": "approval author is not allowed", "exit": 1, "verified": true})
+		return g.approvalError(ctx, d.TaskID, "approval author is not allowed")
 	}
 	verdict := ask.VerdictDeny
 	if d.Args.Decision == "approve" {
@@ -907,7 +940,7 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 		At: time.Now().UTC().Format(time.RFC3339Nano),
 	}, ask.RemotePolicy{GatewayOwner: hostOwner, GatewayTask: d.TaskID, Approvers: []string{by}})
 	if err != nil {
-		return g.emit(ctx, d.TaskID, "result", map[string]any{"text": err.Error(), "exit": 1, "verified": true})
+		return g.approvalError(ctx, d.TaskID, err.Error())
 	}
 	return nil
 }
@@ -1090,8 +1123,8 @@ func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) err
 		return err
 	}
 	if r.Result != nil && !r.ResultSent {
-		if err := g.emit(ctx, r.TaskID, "result", r.Result); err != nil {
-			return err
+		if err := g.postResult(ctx, r.TaskID, *r.Result); err != nil {
+			return ctx.Err()
 		}
 		r.ResultSent = true
 		if err := writeGatewayRecord(path, r); err != nil {

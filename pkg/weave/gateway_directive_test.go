@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/ask"
@@ -25,6 +26,7 @@ type gatewayTestClient struct {
 	mu         sync.Mutex
 	events     []AppendEventReq
 	failResult bool
+	failTask   string
 	tasks      []TaskSummary
 }
 
@@ -76,9 +78,9 @@ func isolateGateway(t *testing.T) {
 	t.Cleanup(func() { gatewayApprovalWait = oldWait })
 }
 
-func (c *gatewayTestClient) AppendEvent(_ context.Context, _ string, req AppendEventReq) (Event, error) {
+func (c *gatewayTestClient) AppendEvent(_ context.Context, id string, req AppendEventReq) (Event, error) {
 	c.mu.Lock()
-	if req.Kind == "result" && c.failResult {
+	if req.Kind == "result" && (c.failResult || (id != "" && id == c.failTask)) {
 		c.mu.Unlock()
 		return Event{}, errors.New("temporary write failure")
 	}
@@ -801,5 +803,64 @@ func TestGatewayPlainRunGoesThroughGate(t *testing.T) {
 	d.Args.Tool = "shape_show"
 	if gatewayPlainRun(d) {
 		t.Fatal("a typed tool run keeps its own gate")
+	}
+}
+
+func TestGatewayResultPostContinues(t *testing.T) {
+	for _, mode := range []string{"poll", "drain"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Setenv("BASHY_GATEWAY_RESULT_BYTES", "256")
+			ctx := context.Background()
+			next := drainReq("next", "second", "ls")
+			c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{eventsByCursor: map[string]EventsResponse{"": {Events: []Event{next.Event}}}}, tasks: []TaskSummary{{ID: "next"}}, failTask: "stuck"}
+			g := newOwnerGatewayTestConductor(c, t.TempDir())
+			g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
+				return strings.Repeat("界", 300), 0, true
+			}
+			if err := g.apply(ctx, "stuck", drainReq("stuck", "first", "ls").Event); err != nil {
+				t.Fatal(err)
+			}
+			g.wg.Wait()
+			if mode == "poll" {
+				if err := g.poll(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stub := &drainFetchStub{batches: [][]outpostGatewayRequest{{next}}}
+				if _, err := drainGatewayRequests(ctx, DrainOptions{}, g, stub.fetch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.wg.Wait()
+			r, err := readGatewayRecord(gatewayRecordPath(g.dir, "first"))
+			if err != nil || r.ResultSent || r.Result == nil {
+				t.Fatalf("pending result: %+v %v", r, err)
+			}
+			for _, ev := range c.snapshot() {
+				if ev.Kind != "result" {
+					continue
+				}
+				var result gatewayResult
+				if err := json.Unmarshal(ev.Detail, &result); err != nil {
+					t.Fatal(err)
+				}
+				if len(result.Text) > 256 || !strings.HasPrefix(result.Text, "界") || strings.ContainsRune(result.Text, utf8.RuneError) || !strings.Contains(result.Text, "\nOutput trimmed.") || !strings.Contains(result.Text, "--column doing --brief") {
+					t.Fatalf("result %q", result.Text)
+				}
+				return
+			}
+			t.Fatal("next result missing")
+		})
+	}
+}
+
+func TestGatewayResultDefaultLimit(t *testing.T) {
+	t.Setenv("BASHY_GATEWAY_RESULT_BYTES", "")
+	exact := strings.Repeat("a", 60000)
+	if gatewayResultText(exact) != exact {
+		t.Fatal("changed exact fit")
+	}
+	if got := gatewayResultText(exact + "a"); len(got) != 60000 || !strings.HasSuffix(got, "pushed view.") {
+		t.Fatalf("trimmed length %d", len(got))
 	}
 }
