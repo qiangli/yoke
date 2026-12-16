@@ -120,22 +120,98 @@ func TestFailedGroupsIdenticalFailures(t *testing.T) {
 	}
 }
 
-func TestCostSuspectQuery(t *testing.T) {
-	var queries []string
+func TestCostSumsTokenUseFromSpans(t *testing.T) {
+	var gotPath, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queries = append(queries, r.URL.Query().Get("query"))
-		w.Write([]byte(`{"status":"success","data":{"result":[{"metric":{"__name__":"ycode.llm.cost.dollars","model":"unknown","pricing_known":"false"},"value":[1,"0.42"]}]}}`))
+		gotPath = r.URL.Path
+		gotQuery = r.URL.Query().Get("query")
+		w.Header().Set("Content-Type", "application/json")
+		// REAL VictoriaTraces schema: usage attributes buried under span_attr:,
+		// service under resource_attr:. Two cligw call spans for one model and
+		// one turn span with no usage, which must not count.
+		w.Write([]byte(`[
+{"trace_id":"t1","span_id":"s1","name":"cligw gpt-test","resource_attr:service.name":"bashy","span_attr:gen_ai.request.model":"gpt-test","span_attr:gen_ai.usage.input_tokens":"100","span_attr:gen_ai.usage.output_tokens":"50","span_attr:bashy.gen_ai.cost.usd":"0.01","span_attr:bashy.gen_ai.pricing_known":"true"},
+{"trace_id":"t1","span_id":"s2","name":"gen_ai.turn","resource_attr:service.name":"bashy"},
+{"trace_id":"t2","span_id":"s3","name":"chat gpt-test","resource_attr:service.name":"bashy","span_attr:gen_ai.response.model":"gpt-test","span_attr:gen_ai.usage.input_tokens":"200","span_attr:gen_ai.usage.output_tokens":"100","span_attr:bashy.gen_ai.cost.usd":"0.03","span_attr:bashy.gen_ai.pricing_known":"true"},
+{"trace_id":"t3","span_id":"s4","name":"cligw other-model","resource_attr:service.name":"bashy","span_attr:gen_ai.request.model":"other-model","span_attr:gen_ai.usage.input_tokens":"10","span_attr:gen_ai.usage.output_tokens":"5","span_attr:bashy.gen_ai.pricing_known":"false"}
+]`))
+	}))
+	defer srv.Close()
+	env, err := NewClient(srv.URL).Cost(t.Context(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/traces/select/logsql/query" {
+		t.Fatalf("path = %q, want the trace store, not metrics", gotPath)
+	}
+	if !strings.Contains(gotQuery, "cligw") || !strings.Contains(gotQuery, "chat") {
+		t.Fatalf("query = %q, want a span-name selector covering call spans", gotQuery)
+	}
+	if env.TotalMatches != 4 {
+		t.Fatalf("TotalMatches = %d, want 4 (raw row count)", env.TotalMatches)
+	}
+	if len(env.Items) != 2 {
+		t.Fatalf("items = %d, want 2 (one per model)", len(env.Items))
+	}
+	// gpt-test: (100+50)+(200+100) tokens, 0.01+0.03 cost, 2 runs.
+	if env.Items[0].Model != "gpt-test" || env.Items[0].Tokens != 450 {
+		t.Fatalf("first item = %+v, want gpt-test with 450 tokens", env.Items[0])
+	}
+	if env.Items[0].CostUSD != 0.04 || env.Items[0].Count != 2 {
+		t.Fatalf("gpt-test cost/count = %v/%d, want 0.04/2", env.Items[0].CostUSD, env.Items[0].Count)
+	}
+}
+
+func TestCostSuspectQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`[
+{"trace_id":"t1","span_id":"s1","name":"cligw gpt-test","span_attr:gen_ai.request.model":"gpt-test","span_attr:gen_ai.usage.input_tokens":"100","span_attr:gen_ai.usage.output_tokens":"50","span_attr:bashy.gen_ai.cost.usd":"0.01","span_attr:bashy.gen_ai.pricing_known":"true"},
+{"trace_id":"t3","span_id":"s4","name":"cligw other-model","span_attr:gen_ai.request.model":"other-model","span_attr:gen_ai.usage.input_tokens":"10","span_attr:gen_ai.usage.output_tokens":"5","span_attr:bashy.gen_ai.pricing_known":"false"}
+]`))
 	}))
 	defer srv.Close()
 	env, err := NewClient(srv.URL).Cost(t.Context(), Options{Suspect: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(queries[0], `pricing_known="false"`) {
-		t.Fatalf("query = %q", queries[0])
+	if len(env.Items) != 1 || env.Items[0].Model != "other-model" {
+		t.Fatalf("suspect items = %+v, want only pricing-unknown other-model", env.Items)
 	}
-	if env.Items[0].CostUSD != 0.42 {
-		t.Fatalf("cost = %+v", env.Items[0])
+	if env.Items[0].Tokens != 15 {
+		t.Fatalf("suspect tokens = %v, want 15", env.Items[0].Tokens)
+	}
+}
+
+func TestTraceStore502NamesStoreCauseAndFix(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	_, err := NewClient(srv.URL).Failed(t.Context(), Options{})
+	if err == nil {
+		t.Fatal("want an error, got nil")
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		"the OTel trace store",
+		"backend process is down",
+		"bashy otel serve",
+		"bashy otel query bounds",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q misses %q", msg, want)
+		}
+	}
+}
+
+func TestTracesReachableFalseWhenTraceBackendDown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	if NewClient(srv.URL).TracesReachable(t.Context()) {
+		t.Fatal("TracesReachable = true against a 502 backend")
 	}
 }
 

@@ -32,6 +32,18 @@ func (c *Client) Reachable(ctx context.Context) bool {
 	return err == nil
 }
 
+// TracesReachable reports whether the OTel trace store specifically is up
+// and answering. Reachable probes only the metrics backend, so a stack with
+// a down trace backend still looks healthy through it — which is exactly the
+// failure this package must not repeat: trace verbs must check the backend
+// they actually read, or say which store they could not reach.
+func (c *Client) TracesReachable(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _, err := c.logRows(ctx, backendTraces, "*", 0, 1)
+	return err == nil
+}
+
 // Logs runs a LogsQL query against VictoriaLogs and returns the raw rows.
 func (c *Client) Logs(ctx context.Context, query string, since time.Duration, limit int) ([]map[string]any, string, error) {
 	return c.logRows(ctx, backendLogs, query, since, limit)

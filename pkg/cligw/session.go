@@ -297,14 +297,21 @@ func (s *StickySession) Turn(ctx context.Context, input CompletionPrompt, onEven
 		return result, s.runError(waitErr, scanErr)
 	}
 	s.turns++
+	// Record token use even on failure, like the one-shot worker: the model
+	// call happened and its cost is real.
 	if failed := waitErr != nil || scanErr != nil || explicitFailure; failed {
 		result.Outcome = OutcomeError
-		return result, s.runError(waitErr, scanErr)
+		err := s.runError(waitErr, scanErr)
+		observeGenAIUsage(ctx, s.tool.Name, s.launch.Model, result.Usage, err)
+		return result, err
 	}
 	if s.tool.CLI.Launch.EventsOutcome.Declared() && terminalVerdict != fleet.VerdictSucceeded {
 		result.Outcome = OutcomeError
-		return result, s.runError(nil, nil)
+		err := s.runError(nil, nil)
+		observeGenAIUsage(ctx, s.tool.Name, s.launch.Model, result.Usage, err)
+		return result, err
 	}
+	observeGenAIUsage(ctx, s.tool.Name, s.launch.Model, result.Usage, nil)
 	return result, nil
 }
 

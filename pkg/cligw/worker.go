@@ -385,10 +385,15 @@ func (w *Worker) DoCompletion(ctx context.Context, input CompletionPrompt, onEve
 	if w.tool.CLI.Launch.EventsOutcome.Declared() && terminalVerdict != fleet.VerdictSucceeded {
 		failed = true
 	}
+	// Record token use even on failure: the model call happened and its
+	// cost is real. runErr carries the failure onto the span.
 	if failed {
 		result.Outcome = OutcomeError
-		return result, w.runError(waitErr, scanErr)
+		err := w.runError(waitErr, scanErr)
+		observeGenAIUsage(ctx, w.tool.Name, w.launch.Model, result.Usage, err)
+		return result, err
 	}
+	observeGenAIUsage(ctx, w.tool.Name, w.launch.Model, result.Usage, nil)
 	return result, nil
 }
 

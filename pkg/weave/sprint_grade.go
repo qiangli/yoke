@@ -800,6 +800,14 @@ func newSprintGradeCommands() []*cobra.Command {
 					return e
 				}
 				weaveStoryAppend(s, weaveConductorName(""), verb, string(b))
+				if verb == "merge" {
+					story := reviewStory
+					if story == "" {
+						story = link.Story
+					}
+					emitSprintEvent(cmd.Context(), id, story, sprintActionMerge,
+						sprintSeats{conductor: s.Owner, worker: ev.Agent, reviewer: ev.Reviewer}, "success")
+				}
 				if reviewFallback != nil {
 					reviewFallback.Story = reviewStory
 					seatRecordFallback(s, *reviewFallback)

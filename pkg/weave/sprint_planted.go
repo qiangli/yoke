@@ -474,6 +474,14 @@ func newSprintReviewResultCmd() *cobra.Command {
 				entry.Review = &sprintReviewVerdict{Vendor: vendor, Verdict: verdict, Run: run}
 			}
 			weaveStoryAppendEntry(s, entry)
+			result := ""
+			if verdict == "approve" {
+				result = "success"
+			} else if verdict == "request-changes" {
+				result = "failure"
+			}
+			emitSprintEvent(cmd.Context(), n, storyID, sprintActionReviewVerdict,
+				sprintSeats{conductor: s.Owner, reviewer: actor}, result)
 			target := storyID
 			if run != "" {
 				target = run

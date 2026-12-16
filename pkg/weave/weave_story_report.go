@@ -2,6 +2,7 @@ package weave
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	issuepkg "github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/otelquery"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -88,6 +90,17 @@ func sprintOutcomeCost(s *weaveStory, now time.Time) sprintOutcomeCostReport {
 		b := closedAt(checkpoints[len(checkpoints)-1])
 		r.Stagnant = a == b && b == len(itemsClosed)
 	}
+	// The tokens line is filled from the OTel trace store first: usage spans
+	// carry gen_ai.usage.* attributes per agent run, and the store sums them
+	// over the sprint's time window. The run-log scrape below stays only as
+	// the fallback when the store is unreachable or holds nothing yet.
+	if in, out, ok := sprintStoreTokens(s); ok {
+		r.TokensAvailable = true
+		r.InputTokens = in
+		r.OutputTokens = out
+	} else {
+		r.TokensAvailable = false
+	}
 	for _, run := range s.Runs {
 		dir, err := weaveQueueDirForSprintRun(run)
 		if err != nil {
@@ -102,7 +115,7 @@ func sprintOutcomeCost(s *weaveStory, now time.Time) sprintOutcomeCostReport {
 				continue
 			}
 			in, out, cached, ok := sprintLogTokens(it.LogPath)
-			if ok {
+			if ok && !r.TokensAvailable {
 				r.TokensAvailable = true
 				r.InputTokens += in
 				r.OutputTokens += out
@@ -117,6 +130,79 @@ func sprintOutcomeCost(s *weaveStory, now time.Time) sprintOutcomeCostReport {
 		}
 	}
 	return r
+}
+
+// sprintStoreTokens sums token use from the OTel trace store over the
+// sprint's time window. It reports ok only when the store answered AND held
+// usage spans: an unreachable store and an empty window both fall back to
+// the run-log scrape, and neither may masquerade as "zero tokens".
+func sprintStoreTokens(s *weaveStory) (input, output int64, ok bool) {
+	var since time.Time
+	var until time.Time
+	for _, b := range s.Boxes {
+		if b == nil || b.StartedAt.IsZero() {
+			continue
+		}
+		if since.IsZero() || b.StartedAt.Before(since) {
+			since = b.StartedAt
+		}
+		end := time.Now().UTC()
+		if b.StoppedAt != nil {
+			end = *b.StoppedAt
+		}
+		if end.After(until) {
+			until = end
+		}
+	}
+	if since.IsZero() {
+		return 0, 0, false
+	}
+	window := until.Sub(since)
+	if window <= 0 {
+		return 0, 0, false
+	}
+	c := otelquery.NewClient("")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, _, err := c.Spans(ctx, `name:chat* OR name:cligw* OR name:gen_ai.turn`, window, 5000)
+	if err != nil {
+		return 0, 0, false
+	}
+	var in, out int64
+	found := false
+	for _, r := range rows {
+		i, o := sprintUsageRow(r)
+		if i == 0 && o == 0 {
+			continue
+		}
+		found = true
+		in += i
+		out += o
+	}
+	if !found {
+		return 0, 0, false
+	}
+	return in, out, true
+}
+
+func sprintUsageRow(r map[string]any) (int64, int64) {
+	num := func(v any) int64 {
+		switch x := v.(type) {
+		case float64:
+			return int64(x)
+		case string:
+			n, _ := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+			return n
+		}
+		return 0
+	}
+	get := func(k string) any {
+		if v := r[k]; v != nil {
+			return v
+		}
+		return r["span_attr:"+k]
+	}
+	return num(get("gen_ai.usage.input_tokens")), num(get("gen_ai.usage.output_tokens"))
 }
 
 var sprintTokenField = regexp.MustCompile(`"(input_tokens|output_tokens|cached_input_tokens|cache_read_tokens)"\s*:\s*([0-9]+)`)

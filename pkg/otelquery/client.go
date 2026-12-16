@@ -49,10 +49,58 @@ func (c *Client) logRows(ctx context.Context, backendPath, query string, since t
 	u.RawQuery = q.Encode()
 	body, err := c.get(ctx, u.String())
 	if err != nil {
-		return nil, u.String(), err
+		return nil, u.String(), backendErr(backendPath, err)
 	}
 	rows, err := decodeLogRows(body)
 	return rows, u.String(), err
+}
+
+// storeName names the OTel store behind a proxy path for error messages.
+// It names the store's role, never the embedded engine: the engine is an
+// implementation detail the operator cannot act on.
+func storeName(backendPath string) string {
+	switch {
+	case strings.HasPrefix(backendPath, "/traces"):
+		return "the OTel trace store"
+	case strings.HasPrefix(backendPath, "/logs"):
+		return "the OTel log store"
+	case strings.HasPrefix(backendPath, "/metrics"):
+		return "the OTel metrics store"
+	default:
+		return "the OTel store"
+	}
+}
+
+// backendDown reports whether err looks like a dead backend rather than a
+// bad query: a 502/503/504 from the proxy, or the connection failing outright.
+func backendDown(msg string) bool {
+	for _, s := range []string{
+		"502", "503", "504",
+		"Bad Gateway", "Service Unavailable", "Gateway Timeout",
+		"backend unreachable", "connection refused", "connection reset",
+		"no such host",
+	} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// backendErr translates a query failure into an error that names the store,
+// the likely cause, and the command that fixes it. A bare status ("502 Bad
+// Gateway") sends the operator to guess which of three stores is down.
+func backendErr(backendPath string, err error) error {
+	if err == nil {
+		return nil
+	}
+	store := storeName(backendPath)
+	if backendDown(err.Error()) {
+		return fmt.Errorf("%s is not answering (%v): likely cause: its backend process is down. "+
+			"Restart it with `bashy otel serve` (same --bind/--data-dir/--port flags), "+
+			"then check health with `bashy otel query bounds`", store, err)
+	}
+	return fmt.Errorf("%s: %w", store, err)
 }
 
 func (c *Client) metricQuery(ctx context.Context, promql string) ([]MetricSeries, string, error) {
@@ -65,7 +113,7 @@ func (c *Client) metricQuery(ctx context.Context, promql string) ([]MetricSeries
 	u.RawQuery = q.Encode()
 	body, err := c.get(ctx, u.String())
 	if err != nil {
-		return nil, u.String(), err
+		return nil, u.String(), backendErr("/metrics", err)
 	}
 	series, err := decodeMetricSeries(body)
 	return series, u.String(), err
@@ -75,7 +123,7 @@ func (c *Client) jaegerTrace(ctx context.Context, traceID string) ([]map[string]
 	u := c.BaseURL + "/traces/select/jaeger/api/traces/" + url.PathEscape(traceID)
 	body, err := c.get(ctx, u)
 	if err != nil {
-		return nil, u, err
+		return nil, u, backendErr("/traces", err)
 	}
 	rows, err := decodeJaegerTrace(body)
 	return rows, u, err

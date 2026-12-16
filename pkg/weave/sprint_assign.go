@@ -247,6 +247,7 @@ func sprintAssignRecord(cmd *cobra.Command, id int64, kind string, event sprintA
 			entry.ReviewRun = &sprintReviewAssignment{Agent: event.Agent, Instance: event.Instance, Run: event.Run}
 		}
 		weaveStoryAppendEntry(s, entry)
+		emitSprintAssignEvent(cmd.Context(), s, kind, event)
 		return nil
 	})
 }

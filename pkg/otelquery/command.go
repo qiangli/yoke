@@ -131,6 +131,7 @@ func AddCommands(root *cobra.Command) {
 }
 
 func addQuestionCommands(parent *cobra.Command, opts *Options) {
+	var flowSprint string
 	parent.AddCommand(sinceCmd("guessed", "Show decisions that ran on guessed or estimated values", opts, func(ctx context.Context) (Envelope, error) {
 		return NewClient(opts.BaseURL).Guessed(ctx, *opts)
 	}))
@@ -160,6 +161,37 @@ func addQuestionCommands(parent *cobra.Command, opts *Options) {
 			return render(cmd.OutOrStdout(), cmd.ErrOrStderr(), env, err, opts.JSON)
 		},
 	})
+	flow := &cobra.Command{
+		Use:   "flow",
+		Short: "Show per-story review wait and dispatch-to-merged from sprint events",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rep, err := NewClient(opts.BaseURL).Flow(cmd.Context(), flowSprint, opts.Since)
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "otel query: %v\n", err)
+				return printedError{err: err}
+			}
+			if opts.JSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(rep)
+			}
+			for _, st := range rep.Stories {
+				review, merged := "-", "-"
+				if st.ReviewWait != nil {
+					review = st.ReviewWait.Round(time.Second).String()
+				} else if st.Submitted && !st.Accepted {
+					review = "waiting"
+				}
+				if st.DispatchToMerged != nil {
+					merged = st.DispatchToMerged.Round(time.Second).String()
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "story %s review-wait=%s dispatch-to-merged=%s\n",
+					st.Story, review, merged)
+			}
+			return nil
+		},
+	}
+	flow.Flags().StringVar(&flowSprint, "sprint", "", "sprint number to report on")
+	parent.AddCommand(flow)
 }
 
 func sinceCmd(use, short string, opts *Options, run func(context.Context) (Envelope, error)) *cobra.Command {

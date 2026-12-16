@@ -113,38 +113,77 @@ func (c *Client) Failed(ctx context.Context, opts Options) (Envelope, error) {
 	return e, nil
 }
 
+// costRowLimit bounds how many usage spans one cost report scans. Token use
+// is recorded per agent run as a span, so a day of runs is thousands of
+// rows, not the handful the other verbs sample.
+const costRowLimit = 5000
+
 func (c *Client) Cost(ctx context.Context, opts Options) (Envelope, error) {
-	query := `sum(ycode.llm.cost.dollars) by (model,pricing_known)`
-	if opts.Suspect {
-		query = `sum(ycode.llm.cost.dollars{pricing_known="false"}) by (model,pricing_known)`
-	}
-	costs, queryURL, err := c.metricQuery(ctx, query)
+	// Token use lives on GenAI call spans under the published convention
+	// names (gen_ai.usage.input_tokens / gen_ai.usage.output_tokens), read
+	// schema-aware like every other trace verb: the store buries attributes
+	// under origin prefixes. This used to read the Prometheus metrics
+	// ycode.llm.cost.dollars / ycode.llm.tokens.total, which no agent run
+	// emits — so cost reported "0 matches" after a day of runs. No new
+	// store: the trace store already holds these spans.
+	//
+	// Select by span name and filter usage in code, the same shape as the
+	// guessed/bounds verbs: LogsQL cannot match the buried attribute names.
+	query := `name:chat* OR name:cligw* OR name:gen_ai.turn`
+	rows, queryURL, err := c.logRows(ctx, backendTraces, query, opts.Since, costRowLimit+1)
 	if err != nil {
 		return Envelope{}, err
 	}
-	tokens, _, _ := c.metricQuery(ctx, `sum(ycode.llm.tokens.total) by (model)`)
-	items := make([]SummaryItem, 0, len(costs))
-	tokenByModel := map[string]float64{}
-	for _, t := range tokens {
-		tokenByModel[t.Labels["model"]] += t.Value
+	type key struct {
+		model string
+		known string
 	}
-	for _, s := range costs {
-		model := s.Labels["model"]
+	costByKey := map[key]float64{}
+	tokensByKey := map[key]float64{}
+	countByKey := map[key]int{}
+	for _, r := range capRows(rows, costRowLimit) {
+		in := number(field(r, "gen_ai.usage.input_tokens"))
+		out := number(field(r, "gen_ai.usage.output_tokens"))
+		if in == 0 && out == 0 {
+			continue // turn and non-LLM spans carry no usage
+		}
+		model := field(r, "gen_ai.response.model", "gen_ai.request.model")
+		known := field(r, "bashy.gen_ai.pricing_known")
+		if opts.Suspect && known == "true" {
+			continue // suspect mode shows only pricing-unknown use
+		}
+		k := key{model: model, known: known}
+		tokensByKey[k] += in + out
+		countByKey[k]++
+		if known == "true" {
+			costByKey[k] += number(field(r, "bashy.gen_ai.cost.usd"))
+		}
+	}
+	items := make([]SummaryItem, 0, len(tokensByKey))
+	for k, tokens := range tokensByKey {
 		items = append(items, SummaryItem{
-			Key:          joinNonEmpty(model, "pricing_known="+s.Labels["pricing_known"]),
-			Model:        model,
-			PricingKnown: s.Labels["pricing_known"],
-			CostUSD:      s.Value,
-			Tokens:       tokenByModel[model],
-			Count:        1,
+			Key:          joinNonEmpty(k.model, "pricing_known="+k.known),
+			Model:        k.model,
+			PricingKnown: k.known,
+			CostUSD:      costByKey[k],
+			Tokens:       tokens,
+			Count:        countByKey[k],
 		})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].CostUSD > items[j].CostUSD })
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Tokens != items[j].Tokens {
+			return items[i].Tokens > items[j].Tokens
+		}
+		return items[i].CostUSD > items[j].CostUSD
+	})
 	if len(items) > displayLimit {
 		items = items[:displayLimit]
 	}
-	e := mustEnv("cost", "metrics", queryURL, query, len(costs), items)
-	e.Metrics = costs
+	e := mustEnv("cost", "traces", queryURL, query, len(rows), items)
+	e.Truncated = len(rows) > costRowLimit
+	if e.Truncated {
+		e.Summary = fmt.Sprintf("%d matches, showing the %d biggest", len(rows), len(items))
+	}
 	return e, nil
 }
 
