@@ -409,6 +409,21 @@ func sprintUncheckedGoals(s *weaveStory) []string {
 	return out
 }
 
+// sprintUncheckedGoalsError is the refusal of `sprint move N done` over goal
+// items that are not checked. --force does not cover it, so the message names
+// the two ways out as commands: close the stories an item waits on, or retire
+// the item with a reason when it moved elsewhere or left scope.
+func sprintUncheckedGoalsError(id int64, remaining []string) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "sprint #%d has unchecked goal items: %s\n", id, strings.Join(remaining, ", "))
+	fmt.Fprintf(&b, "  an item checks when every story linked to it is closed; see them with `bashy sprint show %d`\n", id)
+	b.WriteString("  if an item moved to another sprint or left scope, retire it (--force does not skip this):")
+	for _, g := range remaining {
+		fmt.Fprintf(&b, "\n    bashy sprint goal rm %d %s --reason \"<where it went or why it left scope>\"", id, g)
+	}
+	return fmt.Errorf("%s", b.String())
+}
+
 func nextSprintStory(s *weaveStory) (*sprintStoryState, error) {
 	stories, err := loadSprintStories(s)
 	if err != nil {

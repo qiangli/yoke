@@ -167,3 +167,20 @@ func TestSprintGoalRmRequiresAReason(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal naming --reason", err)
 	}
 }
+
+// The refusal of `sprint move N done` over unchecked goal items names the way
+// out as a command per item, since --force does not cover it.
+func TestSprintUncheckedGoalsErrorNamesTheFix(t *testing.T) {
+	msg := sprintUncheckedGoalsError(42, []string{"g1", "g2"}).Error()
+	for _, want := range []string{
+		"sprint #42 has unchecked goal items: g1, g2",
+		"bashy sprint show 42",
+		"bashy sprint goal rm 42 g1 --reason",
+		"bashy sprint goal rm 42 g2 --reason",
+		"--force does not skip this",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("refusal lacks %q:\n%s", want, msg)
+		}
+	}
+}

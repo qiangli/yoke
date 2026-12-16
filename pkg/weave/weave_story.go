@@ -1217,7 +1217,7 @@ func newWeaveStoryMoveCmd() *cobra.Command {
 				if col == "done" {
 					sprintRetireMovedGoals(s)
 					if remaining := sprintUncheckedGoals(s); len(remaining) > 0 {
-						return "", fmt.Errorf("sprint #%d has unchecked goal items: %s", id, strings.Join(remaining, ", "))
+						return "", sprintUncheckedGoalsError(id, remaining)
 					}
 					// The goal check above asks whether the PLAN is finished.
 					// This asks whether the WORK is — a story filed into the
