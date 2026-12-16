@@ -223,6 +223,41 @@ func TestSyncRunsGoGetAndReplaceEdit(t *testing.T) {
 	}
 }
 
+// TestSyncRetriesGoGetByVersion: the module proxy can lack a nested module at
+// a commit and still have its parent; go get by commit then fails ("found,
+// but does not contain package"). Sync resolves the commit to the module's
+// version and asks again by version.
+func TestSyncRetriesGoGetByVersion(t *testing.T) {
+	root, ws := fixture(t)
+	const pseudo = "v0.0.0-20260103000000-bbbbbbbbbbbb"
+	var calls []string
+	run := func(_ context.Context, dir string, _ []string, args ...string) ([]byte, error) {
+		if args[0] == "mod" && args[1] == "download" {
+			if strings.HasPrefix(dir, root) || args[len(args)-1] != "example.com/b@"+headB {
+				t.Errorf("download in %s: %q", dir, args)
+			}
+			return []byte(`{"Path":"example.com/b","Version":"` + pseudo + `"}`), nil
+		}
+		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "get" && strings.HasSuffix(args[1], "@"+headB) {
+			return nil, errors.New("module found, but does not contain package example.com/b")
+		}
+		return nil, nil
+	}
+	ch, err := ws.Sync(context.Background(), ws.Module(filepath.Join(root, "a")), nil, fakeGit(root), run)
+	want := []string{"get example.com/b@" + headB, "get example.com/b@" + pseudo, "mod tidy"}
+	if err != nil || len(ch) != 1 || !reflect.DeepEqual(calls, want) {
+		t.Fatalf("Sync = %+v, %v\n got %q\nwant %q", ch, err, calls, want)
+	}
+	// A commit that cannot be resolved either reports the first failure.
+	fail := func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+		return nil, errors.New("go " + args[0] + " failed")
+	}
+	if _, err := ws.Sync(context.Background(), ws.Module(filepath.Join(root, "a")), nil, fakeGit(root), fail); err == nil || !strings.Contains(err.Error(), "go get failed") {
+		t.Fatalf("unresolvable commit: %v, want the go get failure", err)
+	}
+}
+
 // TestSyncRefusesSiblingWithDirtyGoMod: a sibling whose go.mod or go.sum is
 // uncommitted has a HEAD that is about to move, so pinning it is refused
 // before the go command runs.

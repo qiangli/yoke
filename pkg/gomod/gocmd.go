@@ -112,6 +112,7 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 	type step struct {
 		args   []string
 		change Change
+		head   string
 	}
 	var steps []step
 	modified := map[string][]string{}
@@ -146,12 +147,27 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 			}
 			args = []string{"mod", "edit", "-replace=" + old + "=" + r.Via + "@" + v}
 		}
-		steps = append(steps, step{args, Change{Module: m.Path, Sibling: d.Sibling, From: d.Version}})
+		steps = append(steps, step{args, Change{Module: m.Path, Sibling: d.Sibling, From: d.Version}, d.Head})
 	}
 	var changes []Change
 	for _, s := range steps {
 		if _, err := run(ctx, m.Dir, pinnedEnv, s.args...); err != nil {
-			return changes, err
+			// `go get PATH@COMMIT` asks for a package. When the module
+			// proxy does not have a nested module at that commit but has
+			// its parent, go answers from the parent ("found, but does not
+			// contain package") and never tries the repository. Asking by
+			// module version has no such ambiguity, so resolve the commit
+			// to its version and retry once.
+			if s.args[0] != "get" {
+				return changes, err
+			}
+			v, verr := forkVersion(ctx, s.change.Sibling, s.head, run)
+			if verr != nil {
+				return changes, err
+			}
+			if _, rerr := run(ctx, m.Dir, pinnedEnv, "get", s.change.Sibling+"@"+v); rerr != nil {
+				return changes, rerr
+			}
 		}
 		changes = append(changes, s.change)
 	}
