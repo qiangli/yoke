@@ -30,6 +30,7 @@ func workerStoryFixture(t *testing.T) (string, string, *weaveItem) {
 		t.Fatal(err)
 	}
 	story.Sprint = 1
+	markStoryReady(story) // Sprint 908: dispatch takes only a ready story
 	if _, err := store.Save(story); err != nil {
 		t.Fatal(err)
 	}

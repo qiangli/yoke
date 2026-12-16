@@ -117,15 +117,25 @@ func TestSprintSubmitAcceptRejectStates(t *testing.T) {
 	if _, stderr, err := f.run(t, "submit", "1", f.story.ID, "--repo", f.storyRoot, "--as", "worker", "-m", "error path covered"); err != nil {
 		t.Fatalf("resubmit: %v %s", err, stderr)
 	}
-	// Somebody other than the manager cannot close it; the story stays submitted.
-	t.Setenv("WEAVE_CONDUCTOR", "not-the-manager")
-	if _, _, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err == nil {
-		t.Fatal("accept by a non-manager succeeded")
+	// A refused accept (the caller no longer holds the manager's lease)
+	// leaves the story submitted, never done.
+	setLeaseHolder := func(holder string) {
+		t.Helper()
+		if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+			findWeaveStory(q, 1).Lease.Holder = holder
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setLeaseHolder("another-manager")
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err == nil || !strings.Contains(stderr, "current manager") {
+		t.Fatalf("accept without the lease: want refusal, got %v %q", err, stderr)
 	}
 	if it = storyNow(t, f, f.story.ID); it.Status != todopkg.StatusSubmitted || it.Closed != nil {
 		t.Fatalf("refused accept changed the story: %q closed=%v", it.Status, it.Closed)
 	}
-	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	setLeaseHolder("manager")
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
 		t.Fatalf("accept: %v %s", err, stderr)
 	}
@@ -184,4 +194,15 @@ func TestSprintCardCountsReadyAndSubmitted(t *testing.T) {
 	if line := sprintStoryStatesLine([]sprintStoryState{{Status: todopkg.StatusDone}}, now); !strings.Contains(line, "0 ready") || !strings.Contains(line, "0 submitted") {
 		t.Fatalf("card line %q must show zero counts", line)
 	}
+}
+
+// markStoryReady gives a test story the prepare record dispatch requires, in
+// place, so a fixture that files and then dispatches a story models a
+// prepared one. Call it after the story's text is final.
+func markStoryReady(it *issue.Issue) {
+	now := time.Now().UTC()
+	it.Status = todopkg.StatusReady
+	it.PreparedBy = "stand-in-preparer"
+	it.Prepared = &now
+	it.PreparedDigest = todopkg.StoryDigest(it)
 }

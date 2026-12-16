@@ -38,7 +38,8 @@ func TestTerminalAndJSONGoldens(t *testing.T) {
 	}
 	// Dashboard panels use only fixture inputs. The blocked todo stays in the
 	// steward lane and does not count toward the two dispatchable items.
-	if got, want := fmt.Sprintf("%x", sha256.Sum256(text)), "be2a9a72956c88a4aaecf8e8999b1c01770e5b70717bfb557895e627d86cdabd"; got != want {
+	// Sprint 908 added the stories line (todo/ready/submitted counts).
+	if got, want := fmt.Sprintf("%x", sha256.Sum256(text)), "1c99b8ecc97fe20bed289b42ec4a77ab9c81e4c4dd0fefe987b35b903ae98b73"; got != want {
 		t.Errorf("terminal golden changed: got %s\n%s", got, text)
 	}
 	if !strings.Contains(string(text), "Dag runs") {
@@ -56,7 +57,7 @@ func TestTerminalAndJSONGoldens(t *testing.T) {
 		t.Fatalf("bad JSON envelope: %+v", got.Summary)
 	}
 
-	if sum, want := fmt.Sprintf("%x", sha256.Sum256(raw)), "82fd936646b264f2f5d5d6008c908094831689fe4cf8009b342a583637db51c8"; sum != want {
+	if sum, want := fmt.Sprintf("%x", sha256.Sum256(raw)), "a54c0e6c72db51be3f1e13a386f6c9e0bddfd2dbe760e5adfbdee7287639e826"; sum != want {
 		t.Errorf("JSON golden changed: got %s\n%s", sum, raw)
 	}
 	if strings.Contains(string(raw), "dag_runs") {

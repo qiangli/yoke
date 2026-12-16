@@ -53,6 +53,7 @@ func TestStoryClaimHolderCloneLineage(t *testing.T) {
 		t.Skipf("todo store unavailable here: %v", err)
 	}
 	it.Sprint = 1
+	markStoryReady(it) // Sprint 908: dispatch takes only a ready story
 	if _, err := store.Save(it); err != nil {
 		t.Fatal(err)
 	}
