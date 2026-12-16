@@ -2,6 +2,7 @@ package weave
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,25 @@ func addStory(t *testing.T, repo, id string, sprint int64, status string) {
 	}
 }
 
+// wrappedUpRepo makes the story root what sprint end requires: a git
+// repository with everything committed and pushed.
+func wrappedUpRepo(t *testing.T, repo string) {
+	t.Helper()
+	origin := t.TempDir()
+	for _, args := range [][]string{
+		{"-C", origin, "init", "-q", "--bare"},
+		{"-C", repo, "init", "-q"},
+		{"-C", repo, "add", "-A"},
+		{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "stories"},
+		{"-C", repo, "remote", "add", "origin", origin},
+		{"-C", repo, "push", "-q", "-u", "origin", "HEAD"},
+	} {
+		if out, err := exec.Command(gitBin(), args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
 func balanced(time.Time, time.Time) (otelquery.Marks, error) {
 	return otelquery.Marks{OpenInSprints: 5, OpenSprints: 2, Closed: 7, Opened: 7, Delivered: 6}, nil
 }
@@ -49,6 +69,7 @@ func TestStewardClosesFinishedSprint(t *testing.T) {
 	addStory(t, repo, "aaaaaaaa0005", 5, todopkg.StatusDone)
 	addStory(t, repo, "bbbbbbbb0006", 6, todopkg.StatusDone)
 	addStory(t, repo, "cccccccc0008", 8, todopkg.StatusReady)
+	wrappedUpRepo(t, repo)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
