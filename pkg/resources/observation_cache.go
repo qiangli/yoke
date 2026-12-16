@@ -295,7 +295,7 @@ func observationSections(sys *System, now time.Time) map[string]ObservationStatu
 	}
 	out["cpu"] = cpu
 	if sys.Memory.Source == "sysctl:page_free_count" {
-		out["memory"] = observationStatus("estimated", sys.Memory.Source, "available memory estimated from free/speculative pages", now, HostObservationTTL)
+		out["memory"] = observationStatus("estimated", sys.Memory.Source, "available memory estimated from free and reclaimable pages", now, HostObservationTTL)
 	}
 	if sys.Memory.TotalBytes == 0 {
 		out["memory"] = observationStatus("unknown", "native:memory", "memory source unavailable", now, HostObservationTTL)

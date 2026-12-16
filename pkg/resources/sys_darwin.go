@@ -80,14 +80,7 @@ func memoryStats() (Memory, error) {
 		if pageSize <= 0 {
 			pageSize = unix.Getpagesize()
 		}
-		page := uint64(pageSize)
-		var free uint64
-		for _, name := range []string{"vm.page_free_count", "vm.page_speculative_count"} {
-			if pages := sysctlInt(name); pages > 0 {
-				free += uint64(pages)
-			}
-		}
-		m.AvailableBytes = free * page
+		m.AvailableBytes = darwinAvailablePages(total, uint64(pageSize), sysctlInt)
 		m.Source = "sysctl:page_free_count"
 	}
 	if total > m.AvailableBytes {

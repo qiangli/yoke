@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
@@ -153,7 +154,17 @@ func (p *Pool) load() (Status, error) {
 			s.Total = max(0, int(slots))
 		}
 		if s.Total < cfg.Total {
-			s.Pressure = "limited by available CPU, memory or disk"
+			var limits []string
+			if math.Floor(h.CPU/cfg.CPU) <= float64(s.Total) {
+				limits = append(limits, fmt.Sprintf("CPU %g cores available, %g per seat", h.CPU, cfg.CPU))
+			}
+			if h.MemoryBytes/cfg.MemoryBytes == uint64(s.Total) {
+				limits = append(limits, fmt.Sprintf("memory %d bytes available, %d per seat", h.MemoryBytes, cfg.MemoryBytes))
+			}
+			if h.DiskBytes/cfg.DiskBytes == uint64(s.Total) {
+				limits = append(limits, fmt.Sprintf("disk %d bytes available, %d per seat", h.DiskBytes, cfg.DiskBytes))
+			}
+			s.Pressure = "limited by " + strings.Join(limits, ", ")
 		}
 	}
 	s.Vendors = map[string]Bounds{}

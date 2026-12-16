@@ -189,11 +189,15 @@ func TestPoolCaps(t *testing.T) {
 	if err != nil || len(s.Sessions) != 1 {
 		t.Fatalf("total cap %+v %v", s, err)
 	}
-	for _, host := range []Host{{Measured: true, CPU: 4, DiskBytes: 8 << 30}, {Measured: true, CPU: 4, MemoryBytes: 8 << 30}, {Measured: true, MemoryBytes: 8 << 30, DiskBytes: 8 << 30}} {
+	for i, host := range []Host{{Measured: true, CPU: 4, DiskBytes: 8 << 30}, {Measured: true, CPU: 4, MemoryBytes: 8 << 30}, {Measured: true, MemoryBytes: 8 << 30, DiskBytes: 8 << 30}} {
 		p.Host = host
 		s, err = p.Reconcile(ctx)
 		if err != nil || len(s.Sessions) != 0 || len(b.procs) != 0 || s.Total != 0 {
 			t.Fatalf("pressure %+v %v", s, err)
+		}
+		want := []string{"memory 0 bytes available, 536870912 per seat", "disk 0 bytes available, 268435456 per seat", "CPU 0 cores available, 0.25 per seat"}
+		if s.Pressure != "limited by "+want[i] {
+			t.Errorf("pressure %q, want %q", s.Pressure, want[i])
 		}
 	}
 }
