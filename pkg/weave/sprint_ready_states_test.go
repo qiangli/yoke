@@ -217,9 +217,10 @@ func markStoryReady(it *issue.Issue) {
 	it.PreparedDigest = todopkg.StoryDigest(it)
 }
 
-// Review finding 1: accept closes only a handed-in story. A story held
-// without a submission is refused, unchanged.
-func TestSprintAcceptRequiresSubmitted(t *testing.T) {
+// Review finding 1 (declined, see the card): accept keeps its rule — a
+// submit entry since the last claim, yield or rejection, or the manager's
+// own claim. A worker-held story with no submission is refused, unchanged.
+func TestSprintAcceptRequiresSubmission(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
 	held := addSprintStory(t, f, "held, never submitted")
 	markStoryReady(held)
@@ -230,7 +231,7 @@ func TestSprintAcceptRequiresSubmitted(t *testing.T) {
 		t.Fatalf("claim: %v %s", err, stderr)
 	}
 	_, stderr, err := f.run(t, "accept", "1", held.ID, "--repo", f.storyRoot, "--no-rating")
-	if err == nil || !strings.Contains(stderr, "not submitted") || !strings.Contains(stderr, "bashy sprint submit 1 "+held.ID) {
+	if err == nil || !strings.Contains(stderr, "no submitted delivery evidence") || !strings.Contains(stderr, "bashy sprint submit 1 "+held.ID) {
 		t.Fatalf("accept of a held, unsubmitted story: want refusal with the submit command, got %v %q", err, stderr)
 	}
 	if it := storyNow(t, f, held.ID); it.Status != todopkg.StatusAssigned || it.Closed != nil {

@@ -574,8 +574,8 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if held == "" {
 			return "", fmt.Errorf("story %s was never claimed", it.ID)
 		}
-		if !sprintAcceptable(s, it) {
-			return "", fmt.Errorf("story %s is %s with no submitted delivery evidence — only a handed-in story is accepted; the holder runs `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, it.Status, id, it.ID)
+		if !sprintSubmissionEvidence(s, it.ID) && !strings.EqualFold(held, actor) {
+			return "", fmt.Errorf("story %s has no submitted delivery evidence — run `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, id, it.ID)
 		}
 		if todopkg.IsClosed(it.Status) {
 			return "", fmt.Errorf("story %s is already closed", it.ID)
@@ -839,20 +839,6 @@ func hasPendingStory(s *weaveStory, who string) bool {
 				return true
 			}
 		}
-	}
-	return false
-}
-
-// sprintAcceptable reports whether a story was handed in and so may be
-// accepted (Sprint 908): its status is submitted, or it was submitted before
-// that state existed (still assigned or doing, with a submit entry since its
-// last claim, yield or rejection), so in-flight work is not stranded.
-func sprintAcceptable(s *weaveStory, it *issue.Issue) bool {
-	switch it.Status {
-	case todopkg.StatusSubmitted:
-		return true
-	case todopkg.StatusAssigned, todopkg.StatusDoing:
-		return sprintSubmissionEvidence(s, it.ID)
 	}
 	return false
 }
