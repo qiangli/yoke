@@ -26,7 +26,7 @@ var errRoomRelayConflict = errors.New("meet: relay request ID already used for a
 
 // PostRoomRelay accepts a room-wide message from an authenticated human.
 // Callers must determine member and source from their own trusted context.
-// This path appends directly to Meet and does not start a secretary or turn.
+// Only new web and vendor posts start turns. Replayed receipts never do.
 // Supply the same request ID when retrying an operation after losing a receipt.
 func PostRoomRelay(ref, member, text string, origin RoomRelayOrigin) (Event, error) {
 	return postRoomRelay(ref, member, text, origin, nil)
@@ -76,8 +76,14 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 		event.Role = string(RoleParticipant)
 		event.Kind = "message"
 	}
+	accepted := func(err error) (Event, error) {
+		if err == nil && (origin.Source == RoomRelayWeb || origin.Source == RoomRelayVendor) {
+			answerPost(st, event)
+		}
+		return event, err
+	}
 	if origin.RequestID == "" {
-		return event, appendEvent(st.ID, event)
+		return accepted(appendEvent(st.ID, event))
 	}
 	dir, err := storeDir(st.ID)
 	if err != nil {
@@ -101,5 +107,5 @@ func postRoomRelay(ref, member, text string, origin RoomRelayOrigin, client *Roo
 		}
 		return previous, nil
 	}
-	return event, writeEventLocked(dir, event)
+	return accepted(writeEventLocked(dir, event))
 }

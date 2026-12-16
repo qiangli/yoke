@@ -359,6 +359,8 @@ func TestRecallOverHTTPCancelsBeforeTheAppendAndRetractsAfter(t *testing.T) {
 // a broadcast have: both append inside their own request and get no job.
 func TestRecallOverHTTPRetractsAPostedRecord(t *testing.T) {
 	st := newRoom(t)
+	withFakeAgent(t, "received")
+	t.Cleanup(func() { awaitAnswers(t, st) })
 	srv := serveTest(t)
 
 	resp, body := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post",

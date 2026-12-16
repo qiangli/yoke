@@ -237,7 +237,7 @@ export function App() {
                 side="right"
               >
                 <SheetTitle className="sr-only">Room details</SheetTitle>
-                <RoomDetails
+                <RoomDetails events={meet.events}
                   agents={meet.agents}
                   className="w-full border-0"
                   detail={meet.detail}
@@ -281,7 +281,7 @@ export function App() {
         </main>
 
         {detailsOpen && meet.selectedKind === "room" && (
-          <RoomDetails
+          <RoomDetails events={meet.events}
             agents={meet.agents}
             className="hidden xl:flex"
             detail={meet.detail}

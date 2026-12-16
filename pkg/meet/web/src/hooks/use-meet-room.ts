@@ -268,12 +268,9 @@ export function useMeetRoom() {
           await postDM(selectedRef, text)
           setQueued(`Your message to ${selectedRef} was accepted; the reply will appear here.`)
         } else if (agent === ALL_SEATS) {
-          // A broadcast is MAIL, not a floor: it lands in every participant's
-          // inbox and waits to be read. Running N turns from one browser
-          // message is what `meet round` is for, and it is chaired.
           const event = await postMessage(selectedRef, state.human, text, ALL_SEATS)
           setEvents((current) => addUnique(current, event))
-          setQueued("Delivered to everyone in the room. Each participant sees it as their own mail.")
+          setQueued("Sent to everyone in the room.")
         } else if (agent) {
           await runActionJob(selectedRef, "address", { agent, text })
           setQueued(`Your message to ${agent} was accepted; the reply will appear here.`)

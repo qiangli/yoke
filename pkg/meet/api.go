@@ -514,7 +514,7 @@ func postAs(st *State, author, to, text string, client *RoomOAuthClient) (Event,
 			return Event{}, fmt.Errorf("meet tell: %w", err)
 		}
 		if who == "" {
-			return Event{}, fmt.Errorf("meet: --as NAME is required on a board")
+			return Event{}, fmt.Errorf("meet: --as NAME is required on a board; set author to your seated name or use bashy meet tell %s --as NAME TEXT", st.ID)
 		}
 		rawActor := who
 		if client == nil {
@@ -765,6 +765,12 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 		return Event{}, err
 	}
 	j.markCommitted(asked)
+	return answerAddress(ctx, st, target, text, apiRunner)
+}
+
+// answerAddress runs the reply half of Address. A gateway or page post
+// already has an attributed record and must not append a second question.
+func answerAddress(ctx context.Context, st *State, target, text string, runner func() chat.Runner) (Event, error) {
 	// A LIVE SEAT answers as itself. The question above is directed mail in
 	// that seat's inbox — the sprint manager holding this room's lease, a
 	// weave worker, an operator's `inbox --watch`. Running a one-shot under
@@ -779,7 +785,7 @@ func addressJob(ctx context.Context, ref, agent, text string, j *liveJob) (Event
 		}
 		return note, nil
 	}
-	ev, err := runTurn(ctx, st, target, text, apiRunner())
+	ev, err := runTurn(ctx, st, target, text, runner())
 	if err != nil {
 		// The question stays UNREAD deliberately: the agent never answered it, so
 		// the next `meet dispatch` should still deliver it. Same rule Dispatch

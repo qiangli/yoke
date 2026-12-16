@@ -110,11 +110,7 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 		}
 		// Match the existing Meet composer syntax. The same PostAs resolver
 		// handles the resulting explicit addressee.
-		var to string
-		if fields := strings.Fields(text); len(fields) > 1 && strings.HasPrefix(fields[0], "@") {
-			to = fields[0]
-			text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), to))
-		}
+		to, text := postRecipient("", text)
 		client := &RoomOAuthClient{ID: clientID, Name: clientName}
 		if author != member {
 			client.verifiedSeat = author
@@ -127,6 +123,9 @@ func GatewayRoom(member, clientName, clientID, verb, ref, text string, after int
 		}
 		if err != nil {
 			return nil, err
+		}
+		if to != "" {
+			answerPost(st, ev)
 		}
 		return json.Marshal(displayRoomEvent(ev, profile))
 	default:

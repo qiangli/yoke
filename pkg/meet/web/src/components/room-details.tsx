@@ -1,3 +1,4 @@
+import { speakerOf } from "@/lib/seats"
 import { useState } from "react"
 import { ActionReview } from "./action-review"
 
@@ -33,12 +34,14 @@ import {
   memberRole,
   type AgentOption,
   type RoomDetail,
+  type MeetEvent,
   type State,
 } from "@/lib/contracts"
 import { cn } from "@/lib/utils"
 
 interface RoomDetailsProps {
   state: State | null
+  events: MeetEvent[]
   agents: AgentOption[]
   detail: RoomDetail | null
   isOrganizer: boolean
@@ -49,6 +52,7 @@ interface RoomDetailsProps {
 
 export function RoomDetails({
   agents,
+  events,
   state,
   detail,
   isOrganizer,
@@ -151,6 +155,44 @@ export function RoomDetails({
             </div>
           </section>
 
+          <div className="mb-3 space-y-1" data-room-participants>
+            <h3 className="text-xs font-semibold">Participants</h3>
+            {Array.from(new Set([
+              state?.human_display || state?.human,
+              ...events.filter((e) => e.oauth_client).map((e) => speakerOf(e, state).name),
+            ])).map((name) => name && <div key={name} className="px-2.5 py-1.5 text-xs">{name}</div>)}
+            {state?.participants.map((member) => {
+              const name = memberName(member)
+              return (
+                <div
+                  className="flex items-center gap-2 rounded-lg bg-secondary/50 px-2.5 py-1.5"
+                  key={name}
+                >
+                  <span className="min-w-0 flex-1 truncate text-[11px]">
+                    {name}
+                    {memberRole(member) && (
+                      <span className="ml-1 text-muted-foreground">
+                        · {memberRole(member)}
+                      </span>
+                    )}
+                  </span>
+                  {isOrganizer && <Button
+                    aria-label={`Remove ${name}`}
+                    className="size-6 text-muted-foreground hover:text-destructive"
+                    disabled={sending || state?.status === "closed"}
+                    onClick={() =>
+                      onAction("kick", `Remove ${name}`, { agent: name })
+                    }
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <UserRoundMinus className="size-3.5" />
+                  </Button>}
+                </div>
+              )
+            })}
+          </div>
           <section className="rounded-xl border border-dashed border-border p-3.5">
             <div className="mb-2 flex items-center gap-2 text-[11px] font-semibold">
               {isOrganizer ? (
@@ -206,39 +248,6 @@ export function RoomDetails({
                     Invite
                   </Button>
                 </form>
-                <div className="mb-3 space-y-1" data-room-participants>
-                  {state?.participants.map((member) => {
-                    const name = memberName(member)
-                    return (
-                      <div
-                        className="flex items-center gap-2 rounded-lg bg-secondary/50 px-2.5 py-1.5"
-                        key={name}
-                      >
-                        <span className="min-w-0 flex-1 truncate text-[11px]">
-                          {name}
-                          {memberRole(member) && (
-                            <span className="ml-1 text-muted-foreground">
-                              · {memberRole(member)}
-                            </span>
-                          )}
-                        </span>
-                        <Button
-                          aria-label={`Remove ${name}`}
-                          className="size-6 text-muted-foreground hover:text-destructive"
-                          disabled={sending || state?.status === "closed"}
-                          onClick={() =>
-                            onAction("kick", `Remove ${name}`, { agent: name })
-                          }
-                          size="icon-sm"
-                          type="button"
-                          variant="ghost"
-                        >
-                          <UserRoundMinus className="size-3.5" />
-                        </Button>
-                      </div>
-                    )
-                  })}
-                </div>
               </>
             )}
             <div className="flex gap-2">

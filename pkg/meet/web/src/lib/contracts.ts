@@ -42,6 +42,7 @@ export const roomSummarySchema = z.object({
 export const eventKindSchema = z.enum([
   "agenda",
   "human",
+  "message",
   "turn",
   "vote",
   "poll",
@@ -66,6 +67,7 @@ export const eventSchema = z
     speaker: z.string().default("System"),
     role: z.string().default("system"),
     kind: eventKindSchema,
+    oauth_client: z.object({ name: z.string() }).optional(),
     // Who the message is FOR. Marshalled omitempty, and an absent key is a real
     // state rather than a missing field: it means shared room history, which is
     // what every agent turn is (a reply names nobody, so it wakes nobody). A
@@ -144,6 +146,7 @@ export const stateSchema = z
     secretary_band: z.number().optional(),
     chair: z.string().default(""),
     human: z.string().default(""),
+    human_display: z.string().optional(),
     status: z.string().default("open"),
     cwd: z.string().default(""),
     out: z.string().default(""),

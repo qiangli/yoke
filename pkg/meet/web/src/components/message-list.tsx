@@ -1,3 +1,4 @@
+import { speakerOf } from "@/lib/seats"
 import { useEffect, useMemo, useRef } from "react"
 import {
   ArrowRight,
@@ -154,7 +155,7 @@ function Message({
   retracted?: boolean
   debugRaw?: boolean
 }) {
-  const from = seatOf(event.speaker, state, event.role)
+  const from = speakerOf(event, state)
   const isHuman = from.kind === "human" || event.kind === "human"
   // WHO IT IS FOR, and only where that is not already known.
   //

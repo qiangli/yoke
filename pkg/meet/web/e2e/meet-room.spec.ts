@@ -232,7 +232,7 @@ test("creates a room from the sidebar and selects it with one agent seated", asy
 
   await page.getByRole("button", { name: "New meeting" }).click();
   await page.getByLabel("Topic").fill(topic);
-  await page.getByLabel("Facilitator").selectOption(facilitatorAgent);
+  await page.getByLabel("Facilitator", { exact: true }).selectOption(facilitatorAgent);
   await page.getByLabel("Participants").selectOption(primaryAgent);
   await page.getByRole("button", { name: "Open meeting" }).click();
 
@@ -776,7 +776,7 @@ async function openChat(page: Page, agent: string) {
 async function createRoomFromUI(page: Page, topic: string, agents: string) {
   await page.getByRole("button", { name: "New meeting" }).click();
   await page.getByLabel("Topic").fill(topic);
-  await page.getByLabel("Facilitator").selectOption(facilitatorAgent);
+  await page.getByLabel("Facilitator", { exact: true }).selectOption(facilitatorAgent);
   await page.getByLabel("Participants").selectOption(agents.split(/[,\s]+/).filter(Boolean));
   await page.getByRole("button", { name: "Open meeting" }).click();
   await expect(
@@ -1025,4 +1025,30 @@ test("action adoption requires preview and fresh confirmation after edits", asyn
   await expect(page.getByRole("status")).toContainText("todo:reviewed");
   expect(confirms).toBe(1);
   expect(submitted.at(-1).actions).toEqual(submitted.at(-2).actions);
+});
+
+test("board history shows participant messages and the person's channels", async ({ page }) => {
+  const topic = unique("Board history");
+  const { id } = await createRoom(topic, [primaryAgent]);
+  const statePath = path.join(meetDir, id, "state.json");
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  writeFileSync(statePath, JSON.stringify({ ...state, board: true, chair: "", human: "e2e-human", initiator: "e2e-human" }));
+  const messages = [
+    { speaker: primaryAgent, text: "Stored board reply" },
+    { speaker: "writer@opaque-profile", text: "First question", oauth_client: { name: "Duet", id: "one" } },
+    { speaker: "editor@opaque-profile", text: "Second question", oauth_client: { name: "Notes", id: "two" } },
+  ];
+  for (const message of messages) {
+    appendFileSync(path.join(meetDir, id, "transcript.jsonl"),
+      JSON.stringify({ ...message, role: "participant", kind: "message", ts: new Date().toISOString() }) + "\n");
+  }
+  await page.setViewportSize({ width: 1500, height: 920 });
+  await openMeet(page);
+  await page.getByRole("button", { name: new RegExp(topic) }).click();
+  await expect(page.getByText("Stored board reply", { exact: true })).toBeVisible();
+  const roster = page.locator("[data-room-participants]:visible");
+  for (const label of ["e2e-human", "e2e-human (via Duet)", "e2e-human (via Notes)", primaryAgent]) {
+    await expect(roster.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByText(/opaque-profile/)).toHaveCount(0);
 });

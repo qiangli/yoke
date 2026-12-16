@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 )
 
@@ -22,6 +23,7 @@ import (
 // browser say who is accountable right now.
 type roomView struct {
 	*State
+	HumanDisplay string `json:"human_display,omitempty"`
 	// Owner is the seat accountable for this room, resolved to a name.
 	Owner string `json:"owner,omitempty"`
 	// OwnerTitle is what that owner is CALLED here: "project manager" in a
@@ -37,7 +39,11 @@ func viewOf(st *State) any {
 		return nil
 	}
 	owner, title := ownerOf(st)
-	return roomView{State: st, Owner: owner, OwnerTitle: title}
+	var display string
+	if person, ok := fleet.New().Person(st.Human); ok {
+		display = person.Display
+	}
+	return roomView{State: st, HumanDisplay: display, Owner: owner, OwnerTitle: title}
 }
 
 // ownerOf answers "who is accountable for this room, and what are they called".

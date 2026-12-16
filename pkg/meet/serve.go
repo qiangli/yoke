@@ -638,6 +638,7 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, err)
 		return
 	}
+	body.To, body.Text = postRecipient(body.To, body.Text)
 	author := strings.TrimSpace(body.Author)
 	if id, ok := coopauth.IdentityOf(r); ok {
 		author = strings.TrimSpace(id.User)
@@ -663,10 +664,18 @@ func handlePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ev, err := PostAs(r.PathValue("ref"), author, body.To, body.Text)
+	st, err := roomOf(r.PathValue("ref"))
 	if err != nil {
 		apiErr(w, err)
 		return
+	}
+	ev, err := postAs(st, author, body.To, body.Text, nil)
+	if err != nil {
+		apiErr(w, err)
+		return
+	}
+	if (ev.Kind == "human" || ev.Kind == "message") && st.humanAttendee(ev.Speaker) {
+		answerPost(st, ev)
 	}
 	if ev.Warning != "" {
 		w.Header().Set("X-Meet-Warning", ev.Warning)
@@ -980,11 +989,20 @@ var jobSeq atomic.Uint64
 // the probe and the real acquire. That is not papered over: the loser records its
 // refusal IN THE ROOM, where the caller is already watching.
 func startJob(srvCtx context.Context, id, verb string, run func(context.Context, *liveJob) error) (JobRef, error) {
-	lease, err := acquireRunLease(id)
-	if err != nil {
-		return JobRef{}, err
+	// A page can address a seat while its previous broadcast is answering.
+	// Join that queue instead of returning a 409 for a message never sent.
+	_, pending := pendingAnswers.Load(id)
+	if verb != "address" || !pending {
+		lease, err := acquireRunLease(id)
+		if err != nil {
+			return JobRef{}, err
+		}
+		lease.Release()
 	}
-	lease.Release()
+	var wait, finish func()
+	if verb == "address" {
+		wait, finish = queueAnswer(id)
+	}
 
 	job := fmt.Sprintf("%s-%d", verb, jobSeq.Add(1))
 	// The server's lifetime, not the request's: a request context is cancelled
@@ -1001,6 +1019,10 @@ func startJob(srvCtx context.Context, id, verb string, run func(context.Context,
 	go func() {
 		defer cancel()
 		defer j.retire()
+		if wait != nil {
+			defer finish()
+			wait()
+		}
 		err := run(ctx, j)
 		switch {
 		case err == nil:

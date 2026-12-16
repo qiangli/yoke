@@ -175,6 +175,8 @@ func TestAPIAgentListIsTheRegisteredFleet(t *testing.T) {
 // reads back identically to one the CLI made.
 func TestAPIPost(t *testing.T) {
 	st := newRoom(t)
+	withFakeAgent(t, "received")
+	t.Cleanup(func() { awaitAnswers(t, st) })
 	srv := serveTest(t)
 
 	resp, body := doJSON(t, srv, "POST", "/api/rooms/"+st.ID+"/post",
@@ -194,7 +196,7 @@ func TestAPIPost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Text != "morning" {
+	if len(events) == 0 || events[0].Text != "morning" {
 		t.Fatalf("transcript = %+v", events)
 	}
 
@@ -213,6 +215,8 @@ func TestAPIPost(t *testing.T) {
 // 202 and then fail where the caller is not looking. See startJob.
 func TestAPILongVerbIsBusyWhileTheLeaseIsHeld(t *testing.T) {
 	st := newRoom(t)
+	withFakeAgent(t, "received")
+	t.Cleanup(func() { awaitAnswers(t, st) })
 	srv := serveTest(t)
 
 	lease, err := acquireRunLease(st.ID)

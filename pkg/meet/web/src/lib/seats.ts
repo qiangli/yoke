@@ -159,3 +159,15 @@ export function addresseeOf(event: MeetEvent, state: State | null): Seat {
   }
   return seatOf(to, state)
 }
+
+export function speakerOf(event: MeetEvent, state: State | null): Seat {
+  const seat = seatOf(event.speaker, state, event.role)
+  if (!event.oauth_client && !eq(event.speaker, state?.human)) return seat
+  const person = event.role === "human" && !eq(event.speaker, state?.human)
+    ? event.speaker
+    : state?.human_display || state?.human || "Organizer"
+  const name = event.oauth_client
+    ? `${person} (via ${event.oauth_client.name.trim() || "assistant"})`
+    : person
+  return { name, handle: name, kind: "human", title: "" }
+}
