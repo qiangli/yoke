@@ -376,7 +376,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 	}
 	var reviewer, reviewNote string
 	var last bool
-	var rollback storyRollback
+	var pending storySave
 	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
@@ -400,6 +400,15 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		}
 		if err := preflightStoryClaimLedger(); err != nil {
 			return "", err
+		}
+		// The story itself says it waits on the manager (Sprint 908), so the
+		// board reads it from state. The write waits until the card commits,
+		// and a replayed submit below still carries it, so a retry repairs a
+		// story whose save failed after the card had recorded the delivery.
+		if !todopkg.IsClosed(it.Status) && it.Status != todopkg.StatusSubmitted {
+			now := time.Now().UTC()
+			it.Status, it.SubmittedBy, it.Submitted = todopkg.StatusSubmitted, who, &now
+			pending = storySave{root: root, it: it}
 		}
 		note := fmt.Sprintf("%s submitted story %s for merge/closure", who, shortSprintStoryID(it.ID))
 		evidenceRef := strings.TrimSpace(evidence)
@@ -431,17 +440,6 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 				}
 			}
 		}
-		// The story itself says it waits on the manager (Sprint 908), so the
-		// board reads it from state instead of event lines.
-		if !todopkg.IsClosed(it.Status) {
-			before := *it
-			now := time.Now().UTC()
-			it.Status, it.SubmittedBy, it.Submitted = todopkg.StatusSubmitted, who, &now
-			if _, err := todopkg.RepoStore(root).Save(it); err != nil {
-				return "", fmt.Errorf("record the submission on story %s: %w", shortSprintStoryID(it.ID), err)
-			}
-			rollback = storyRollback{root: root, before: &before, wrote: *it}
-		}
 		weaveStoryAppendEntry(s, weaveComment{
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
 		})
@@ -465,13 +463,17 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		return fmt.Sprintf("sprint #%d: %s submitted %s — %s can merge or close it%s",
 			id, who, shortSprintStoryID(it.ID), owner, delivery), nil
 	})
-	if err == nil {
-		if last {
-			releaseSprintRepo(cmd)
-		}
-		wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
+	if err != nil {
+		return err
 	}
-	return rollback.undo(err)
+	if err := pending.apply("submit", id); err != nil {
+		return err
+	}
+	if last {
+		releaseSprintRepo(cmd)
+	}
+	wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
+	return nil
 }
 
 func newSprintAcceptCmd() *cobra.Command {
@@ -552,7 +554,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 	var acceptedRoot, acceptedStoryID, acceptedSprintUUID, acceptedActor string
 	var acceptedStoryWeave int64
 	var acceptedMaxEpochs map[string]uint64
-	var rollback storyRollback
+	var pending storySave
 	skip, _ := cmd.Flags().GetBool("no-rating")
 	rework, _ := cmd.Flags().GetInt("rework")
 	if rework < 0 {
@@ -594,15 +596,14 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err := circleAcceptance(cmd, s.PoolLease, it.ID, held, evidence, skip); err != nil {
 			return "", err
 		}
-		before := *it
+		// The done write waits until the card commits (Sprint 908 review):
+		// a card that fails to record the acceptance leaves the story as it
+		// was, never done on its own.
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
 		it.Closed = &now
 		it.ClosedBy = actor
-		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
-			return "", err
-		}
-		rollback = storyRollback{root: root, before: &before, wrote: *it}
+		pending = storySave{root: root, it: it}
 		acceptedRoot = root
 		acceptedStoryID = it.ID
 		acceptedSprintUUID = s.UUID
@@ -619,7 +620,10 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		return fmt.Sprintf("sprint #%d: accepted story %s", id, shortSprintStoryID(it.ID)), nil
 	})
 	if err != nil {
-		return rollback.undo(err)
+		return err
+	}
+	if err := pending.apply("accept", id); err != nil {
+		return err
 	}
 	if acceptedStoryID != "" {
 		acts, rerr := reclaimStoryResources(storyReclaimOptions{
@@ -843,45 +847,27 @@ func hasPendingStory(s *weaveStory, who string) bool {
 	return false
 }
 
-// storyRollback restores a story saved inside a card mutation when the card
-// itself did not commit, so the story never claims a state (done, submitted)
-// the card has no record of. It restores only while the story on disk is
-// still exactly what this command wrote; a story someone changed in between
-// is left alone and the error says so.
-type storyRollback struct {
-	root   string
-	before *issue.Issue
-	wrote  issue.Issue
+// storySave is a story write held until the sprint card commits (Sprint
+// 908). The card is the record of a submission or an acceptance, so the
+// story is written only once the card has it: a failed card write leaves the
+// story untouched, and nothing has to be rolled back.
+type storySave struct {
+	root string
+	it   *issue.Issue
 }
 
-func (r storyRollback) undo(err error) error {
-	if err == nil || r.before == nil {
-		return err
+func (p storySave) apply(verb string, id int64) error {
+	if p.it == nil {
+		return nil
 	}
-	short := shortSprintStoryID(r.before.ID)
-	check := fmt.Sprintf("`bashy todo --base-dir %s show %s`", r.root, short)
-	st := todopkg.RepoStore(r.root)
-	cur, rerr := todopkg.ResolveRef(st, r.before.ID)
-	if rerr != nil {
-		return fmt.Errorf("%w; the story was saved but the card was not, and story %s could not be read back to restore it: %v — check it with %s", err, short, rerr, check)
+	if _, err := todopkg.RepoStore(p.root).Save(p.it); err != nil {
+		short := shortSprintStoryID(p.it.ID)
+		retry := fmt.Sprintf("bashy sprint %s %d %s", verb, id, p.it.ID)
+		if verb == "submit" {
+			retry += ` -m "<the same evidence>"`
+		}
+		return fmt.Errorf("sprint %s: sprint #%d recorded it, but saving story %s as %s failed: %w — rerun `%s` to write the story again",
+			verb, id, short, p.it.Status, err, retry)
 	}
-	if !sameStoryWrite(cur, &r.wrote) {
-		return fmt.Errorf("%w; the story was saved but the card was not, and story %s changed since (now %s), so it was NOT restored to %s — check it with %s", err, short, cur.Status, r.before.Status, check)
-	}
-	if _, rerr := st.Save(r.before); rerr != nil {
-		return fmt.Errorf("%w; the story was saved but the card was not, and restoring story %s to %s failed too: %v — check it with %s", err, short, r.before.Status, rerr, check)
-	}
-	return err
-}
-
-// sameStoryWrite reports whether the stored story is still the one a
-// command wrote: same status, holder, text and lifecycle stamps.
-func sameStoryWrite(cur, wrote *issue.Issue) bool {
-	sameTime := func(a, b *time.Time) bool {
-		return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
-	}
-	return cur.Status == wrote.Status && cur.Assignee == wrote.Assignee &&
-		todopkg.StoryDigest(cur) == todopkg.StoryDigest(wrote) &&
-		sameTime(cur.Closed, wrote.Closed) && cur.ClosedBy == wrote.ClosedBy &&
-		sameTime(cur.Submitted, wrote.Submitted) && cur.SubmittedBy == wrote.SubmittedBy
+	return nil
 }

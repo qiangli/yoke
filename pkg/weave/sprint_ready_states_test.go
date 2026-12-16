@@ -1,7 +1,6 @@
 package weave
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -241,46 +240,5 @@ func TestSprintAcceptRequiresSubmission(t *testing.T) {
 	// thread: the fixture's own story) is still accepted.
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
 		t.Fatalf("accept of a pre-908 submission: %v %s", err, stderr)
-	}
-}
-
-// Review finding 2: a story saved inside a card mutation is restored when
-// the card does not commit, so it never reads done (or submitted) alone.
-func TestStoryRollbackRestoresWhenCardFails(t *testing.T) {
-	f := newSprintLinkStoryFixture(t, false)
-	st := todopkg.RepoStore(f.storyRoot)
-	it := storyNow(t, f, f.story.ID)
-	before := *it
-	now := time.Now().UTC()
-	it.Status, it.Closed, it.ClosedBy = todopkg.StatusDone, &now, "manager"
-	if _, err := st.Save(it); err != nil {
-		t.Fatal(err)
-	}
-	wrote := it // the in-memory record, as accept and submit keep it
-	cardErr := errors.New("card write failed")
-	// Someone else changed the story in between: it is left alone.
-	concurrent := *wrote
-	concurrent.Body = "edited by another agent"
-	if _, err := st.Save(&concurrent); err != nil {
-		t.Fatal(err)
-	}
-	if err := (storyRollback{root: f.storyRoot, before: &before, wrote: *wrote}).undo(cardErr); !errors.Is(err, cardErr) || !strings.Contains(err.Error(), "NOT restored") {
-		t.Fatalf("undo over a concurrent edit: %v", err)
-	}
-	if got := storyNow(t, f, f.story.ID); got.Body != "edited by another agent" || got.Status != todopkg.StatusDone {
-		t.Fatalf("concurrent edit clobbered: %q %q", got.Status, got.Body)
-	}
-	// Nothing changed in between: the prior record is restored.
-	if _, err := st.Save(wrote); err != nil {
-		t.Fatal(err)
-	}
-	if err := (storyRollback{root: f.storyRoot, before: &before, wrote: *wrote}).undo(cardErr); !errors.Is(err, cardErr) {
-		t.Fatalf("undo must return the card error, got %v", err)
-	}
-	if got := storyNow(t, f, f.story.ID); got.Status != before.Status || got.Closed != nil || got.ClosedBy != "" {
-		t.Fatalf("story not restored: %q closed=%v by=%q", got.Status, got.Closed, got.ClosedBy)
-	}
-	if err := (storyRollback{}).undo(nil); err != nil {
-		t.Fatal(err)
 	}
 }
