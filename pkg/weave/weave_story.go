@@ -1720,23 +1720,10 @@ is still running. External managers remain the caller's responsibility.`,
 					if strings.TrimSpace(s.Owner) != strings.TrimSpace(before.Owner) {
 						return "", fmt.Errorf("sprint #%d sprint manager changed concurrently from %s to %s", id, before.Owner, s.Owner)
 					}
-					var killed, failed []string
-					for _, r := range s.Runs {
-						qd, derr := weaveQueueDirForSprintRun(r)
-						if derr != nil {
-							failed = append(failed, fmt.Sprintf("%s#%d (%v)", r.Repo, r.ID, derr))
-							continue
-						}
-						if kerr := applyDirectiveKill(qd, r.ID, "sprint abort"); kerr != nil {
-							failed = append(failed, fmt.Sprintf("%s#%d (%v)", r.Repo, r.ID, kerr))
-							continue
-						}
-						killed = append(killed, fmt.Sprintf("%s#%d", r.Repo, r.ID))
-					}
-					if err := sprintLeaseRelease(s); err != nil {
+					killed, failed, err := parkSprint(s, "sprint abort")
+					if err != nil {
 						return "", err
 					}
-					s.Column = "backlog"
 					weaveStoryAppend(s, who, kindStage, fmt.Sprintf("ABORTED — killed %d run(s), cleared lease, parked in backlog", len(killed)))
 					msg := fmt.Sprintf("sprint #%d ABORTED — killed [%s]; lease cleared; parked in backlog", id, strings.Join(killed, " "))
 					if len(s.Runs) == 0 {
@@ -1752,6 +1739,29 @@ is still running. External managers remain the caller's responsibility.`,
 	}
 	flags.attach(cmd)
 	return cmd
+}
+
+// parkSprint kills every linked run (workspaces are kept), clears the
+// conductor lease and parks the sprint in backlog: the hard stop shared by
+// sprint abort and the steward's reap. The caller holds the queue lock.
+func parkSprint(s *weaveStory, reason string) (killed, failed []string, err error) {
+	for _, r := range s.Runs {
+		qd, derr := weaveQueueDirForSprintRun(r)
+		if derr != nil {
+			failed = append(failed, fmt.Sprintf("%s#%d (%v)", r.Repo, r.ID, derr))
+			continue
+		}
+		if kerr := applyDirectiveKill(qd, r.ID, reason); kerr != nil {
+			failed = append(failed, fmt.Sprintf("%s#%d (%v)", r.Repo, r.ID, kerr))
+			continue
+		}
+		killed = append(killed, fmt.Sprintf("%s#%d", r.Repo, r.ID))
+	}
+	if err := sprintLeaseRelease(s); err != nil {
+		return killed, failed, err
+	}
+	s.Column = "backlog"
+	return killed, failed, nil
 }
 
 func newWeaveStoryCommentCmd() *cobra.Command {
