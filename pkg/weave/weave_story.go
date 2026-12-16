@@ -36,28 +36,32 @@ type weaveStory struct {
 	// UUID and Slug are the sprint's other two handles (D14): the identity
 	// across hosts and the readable name. Minted on demand when a card lacks
 	// them — see sprint_handles.go.
-	UUID        string           `json:"uuid,omitempty"`
-	Slug        string           `json:"slug,omitempty"`
-	Title       string           `json:"title"`
-	Epic        string           `json:"epic,omitempty"`         // grouping label
-	PrimaryGoal string           `json:"primary_goal,omitempty"` // one-sentence outcome the manager protects
-	SpecRef     string           `json:"spec_ref,omitempty"`     // handoff/spec doc reference
-	Acceptance  string           `json:"acceptance,omitempty"`   // done criteria
-	Column      string           `json:"column"`                 // backlog|doing|done
-	Continuity  string           `json:"continuity,omitempty"`   // the resume brief
-	Owner       string           `json:"owner,omitempty"`        // durable coordination identity across pauses
-	Reviewer    string           `json:"reviewer,omitempty"`
-	PoolLease   string           `json:"pool_lease,omitempty"`
-	Successor   string           `json:"successor,omitempty"`   // retired seat mail and follow-ups
-	Goal        []sprintGoalItem `json:"goal,omitempty"`        // durable outcomes; completion is derived
-	StoryRoots  []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
-	Execution   sprintExecution  `json:"execution,omitempty"`   // policy + current focus, never a copied order
-	Lease       *weaveStoryLease `json:"lease,omitempty"`       // current conductor + heartbeat
-	LeaseEpoch  uint64           `json:"lease_epoch,omitempty"` // fencing token: bumped each time the seat changes hands
-	LeaseRev    uint64           `json:"lease_rev,omitempty"`   // coord CAS token: bumped on every committed lease write, kept across release
-	Thread      []weaveComment   `json:"thread,omitempty"`      // sprint-level history
-	Runs        []sprintRun      `json:"runs,omitempty"`        // linked weave runs, CROSS-REPO
-	Arena       *sprintArena     `json:"arena,omitempty"`
+	UUID        string `json:"uuid,omitempty"`
+	Slug        string `json:"slug,omitempty"`
+	Title       string `json:"title"`
+	Epic        string `json:"epic,omitempty"`         // grouping label
+	PrimaryGoal string `json:"primary_goal,omitempty"` // one-sentence outcome the manager protects
+	SpecRef     string `json:"spec_ref,omitempty"`     // handoff/spec doc reference
+	Acceptance  string `json:"acceptance,omitempty"`   // done criteria
+	Column      string `json:"column"`                 // backlog|doing|done
+	Continuity  string `json:"continuity,omitempty"`   // the resume brief
+	Owner       string `json:"owner,omitempty"`        // durable coordination identity across pauses
+	Reviewer    string `json:"reviewer,omitempty"`
+	PoolLease   string `json:"pool_lease,omitempty"`
+	Successor   string `json:"successor,omitempty"` // retired seat mail and follow-ups
+	// SupersededBy / Supersedes link a superseded sprint and its replacement
+	// both ways (S914 W4, sprint supersede).
+	SupersededBy string           `json:"superseded_by,omitempty"`
+	Supersedes   []string         `json:"supersedes,omitempty"`
+	Goal         []sprintGoalItem `json:"goal,omitempty"`        // durable outcomes; completion is derived
+	StoryRoots   []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
+	Execution    sprintExecution  `json:"execution,omitempty"`   // policy + current focus, never a copied order
+	Lease        *weaveStoryLease `json:"lease,omitempty"`       // current conductor + heartbeat
+	LeaseEpoch   uint64           `json:"lease_epoch,omitempty"` // fencing token: bumped each time the seat changes hands
+	LeaseRev     uint64           `json:"lease_rev,omitempty"`   // coord CAS token: bumped on every committed lease write, kept across release
+	Thread       []weaveComment   `json:"thread,omitempty"`      // sprint-level history
+	Runs         []sprintRun      `json:"runs,omitempty"`        // linked weave runs, CROSS-REPO
+	Arena        *sprintArena     `json:"arena,omitempty"`
 	// Keep prior pool managers reachable through sprint end.
 	RetainedPoolLeases []string `json:"retained_pool_leases,omitempty"`
 	// Boxes are the sprint's TIME CYCLES, oldest first — orthogonal to Column
@@ -852,6 +856,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newWeaveStoryAddCmd(),
 		newWeaveStoryShowCmd(),
 		newWeaveStoryMoveCmd(),
+		newSprintSupersedeCmd(),
 		newWeaveStoryPruneCmd(),
 		newSprintWaitCmd(),
 		newSprintReadyCmd(),

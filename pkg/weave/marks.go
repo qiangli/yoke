@@ -39,6 +39,14 @@ func boardMarks(board *weaveQueue, from, now time.Time) (otelquery.Marks, error)
 	openSprint := map[string]bool{}
 	openSprintNum := map[int64]bool{}
 	for _, s := range board.Stories {
+		if s.SupersededBy != "" {
+			for _, e := range s.Thread {
+				if in(e.At) && strings.HasPrefix(e.Body, "superseded by ") {
+					m.Superseded++
+					break
+				}
+			}
+		}
 		if s.Column != "done" {
 			m.OpenSprints++
 			openSprint[s.UUID] = true

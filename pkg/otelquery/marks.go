@@ -25,6 +25,8 @@ type Marks struct {
 	OpenInSprints int       `json:"open_in_sprints"`
 	OpenSprints   int       `json:"open_sprints"`
 	ClosedPerDay  float64   `json:"closed_per_day"`
+	// Superseded counts sprints superseded in the window, apart from delivery.
+	Superseded int `json:"superseded"`
 	// OldestSubmitted is the story waiting longest for acceptance.
 	OldestSubmitted      string `json:"oldest_submitted,omitempty"`
 	OldestSubmittedAgeMS int64  `json:"oldest_submitted_age_ms"`
@@ -103,7 +105,7 @@ func marksCmd(opts *Options) *cobra.Command {
 				fmt.Fprintln(out, m.Message)
 			}
 			fmt.Fprintf(out, "delivered %d  opened %d  closed %d  closed/day %.1f\n", m.Delivered, m.Opened, m.Closed, m.ClosedPerDay)
-			fmt.Fprintf(out, "open in sprints %d  open sprints %d\n", m.OpenInSprints, m.OpenSprints)
+			fmt.Fprintf(out, "open in sprints %d  open sprints %d  superseded %d\n", m.OpenInSprints, m.OpenSprints, m.Superseded)
 			if m.OldestSubmitted != "" {
 				fmt.Fprintf(out, "oldest submitted %s, %s\n", m.OldestSubmitted, time.Duration(m.OldestSubmittedAgeMS)*time.Millisecond)
 			}
