@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,3 +95,19 @@ func processBaseName(name string) string {
 
 // processInvokedName returns argv[0] of pid where the platform exposes it.
 var processInvokedName = func(int) (string, bool) { return "", false }
+
+// Actual executable and at most the invocation name and two verb words.
+var processCommand = func(int) (string, []string) { return "", nil }
+
+func commandPrefix(raw []byte, count int) []string {
+	var args []string
+	for len(args) < min(count, 3) {
+		arg, rest, ok := bytes.Cut(raw, []byte{0})
+		if !ok {
+			break
+		}
+		args = append(args, string(arg))
+		raw = rest
+	}
+	return args
+}
