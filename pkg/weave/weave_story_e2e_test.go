@@ -540,6 +540,7 @@ func TestStoryClaimIsExclusiveAndAnnounced(t *testing.T) {
 		t.Skipf("todo store unavailable here: %v", err)
 	}
 	it.Sprint = 1
+	markStoryReady(it) // Sprint 908: dispatch takes only a ready story
 	if _, err := store.Save(it); err != nil {
 		t.Fatalf("attach story to sprint: %v", err)
 	}
@@ -575,7 +576,8 @@ func TestStoryClaimIsExclusiveAndAnnounced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if back.Assignee != "" || back.Status != todopkg.StatusTodo {
+	// Sprint 908: back in the queue, still prepared (its text is unchanged).
+	if back.Assignee != "" || back.Status != todopkg.StatusReady {
 		t.Fatalf("yield did not return the story to the queue: assignee=%q status=%q", back.Assignee, back.Status)
 	}
 }

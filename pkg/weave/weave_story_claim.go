@@ -159,7 +159,7 @@ func resolveSprintStoryFor(s *weaveStory, repo, ref string) (string, *issue.Issu
 
 func newSprintClaimCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var owner, repo string
+	var owner, repo, unprepared string
 	var force bool
 	cmd := &cobra.Command{
 		Use:     "claim <sprint> <story>",
@@ -184,9 +184,10 @@ Finish with submit (ready for review) or yield (handing it back unfinished).`,
 			if err != nil {
 				return err
 			}
-			return runSprintStoryClaim(cmd, id, args[1], owner, repo, force, &flags)
+			return runSprintStoryClaim(cmd, id, args[1], owner, repo, force, &flags, unprepared)
 		},
 	}
+	attachUnpreparedOverride(cmd, &unprepared)
 	role.AttachOwner(cmd.Flags(), &owner, role.Assignee,
 		"agent claiming the story (default $WEAVE_AGENT/$WEAVE_CONDUCTOR)")
 	cmd.Flags().StringVar(&owner, "as", "", "alias for --owner")
@@ -196,7 +197,8 @@ Finish with submit (ready for review) or yield (handing it back unfinished).`,
 	return cmd
 }
 
-func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, force bool, flags *weaveOutputFlags) error {
+func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, force bool, flags *weaveOutputFlags, unprepared ...string) error {
+	override := strings.Join(unprepared, " ")
 	who := strings.TrimSpace(as)
 	if who == "" {
 		who = weaveConductorName("")
@@ -212,6 +214,12 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
+		}
+		if err := sprintStoryReadyError("sprint claim", root, it, override); err != nil {
+			return "", err
+		}
+		if todopkg.Unprepared(it) {
+			recordUnpreparedOverride(s, who, "sprint claim", "story "+shortSprintStoryID(it.ID), override)
 		}
 		return claimSprintStory(s, id, root, it, who, force)
 	})
@@ -307,7 +315,7 @@ func runSprintStoryYield(cmd *cobra.Command, id int64, ref, as, repo, reason str
 			return "", err
 		}
 		it.Assignee = ""
-		it.Status = todopkg.StatusTodo
+		it.Status = todopkg.RequeueStatus(it)
 		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 			return "", fmt.Errorf("record the yield: %w", err)
 		}
@@ -368,8 +376,9 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 	}
 	var reviewer, reviewNote string
 	var last bool
+	var pending storySave
 	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
-		_, it, err := resolveSprintStoryFor(s, repo, ref)
+		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
 		}
@@ -391,6 +400,15 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		}
 		if err := preflightStoryClaimLedger(); err != nil {
 			return "", err
+		}
+		// The story itself says it waits on the manager (Sprint 908), so the
+		// board reads it from state. The write waits until the card commits,
+		// and a replayed submit below still carries it, so a retry repairs a
+		// story whose save failed after the card had recorded the delivery.
+		if !todopkg.IsClosed(it.Status) && it.Status != todopkg.StatusSubmitted {
+			now := time.Now().UTC()
+			it.Status, it.SubmittedBy, it.Submitted = todopkg.StatusSubmitted, who, &now
+			pending = storySave{root: root, it: it}
 		}
 		note := fmt.Sprintf("%s submitted story %s for merge/closure", who, shortSprintStoryID(it.ID))
 		evidenceRef := strings.TrimSpace(evidence)
@@ -442,13 +460,17 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		return fmt.Sprintf("sprint #%d: %s submitted %s — %s can merge or close it%s",
 			id, who, shortSprintStoryID(it.ID), owner, delivery), nil
 	})
-	if err == nil {
-		if last {
-			releaseSprintRepo(cmd)
-		}
-		wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
+	if err != nil {
+		return err
 	}
-	return err
+	if err := pending.apply("submit", id); err != nil {
+		return err
+	}
+	if last {
+		releaseSprintRepo(cmd)
+	}
+	wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
+	return nil
 }
 
 func newSprintAcceptCmd() *cobra.Command {
@@ -529,6 +551,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 	var acceptedRoot, acceptedStoryID, acceptedSprintUUID, acceptedActor string
 	var acceptedStoryWeave int64
 	var acceptedMaxEpochs map[string]uint64
+	var pending storySave
 	skip, _ := cmd.Flags().GetBool("no-rating")
 	rework, _ := cmd.Flags().GetInt("rework")
 	if rework < 0 {
@@ -571,13 +594,14 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
 			return "", err
 		}
+		// The done write waits until the card commits (Sprint 908 review):
+		// a card that fails to record the acceptance leaves the story as it
+		// was, never done on its own.
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
 		it.Closed = &now
 		it.ClosedBy = actor
-		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
-			return "", err
-		}
+		pending = storySave{root: root, it: it}
 		acceptedRoot = root
 		acceptedStoryID = it.ID
 		acceptedSprintUUID = s.UUID
@@ -594,6 +618,9 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		return fmt.Sprintf("sprint #%d: accepted story %s", id, shortSprintStoryID(it.ID)), nil
 	})
 	if err != nil {
+		return err
+	}
+	if err := pending.apply("accept", id); err != nil {
 		return err
 	}
 	if acceptedStoryID != "" {
@@ -816,4 +843,29 @@ func hasPendingStory(s *weaveStory, who string) bool {
 		}
 	}
 	return false
+}
+
+// storySave is a story write held until the sprint card commits (Sprint
+// 908). The card is the record of a submission or an acceptance, so the
+// story is written only once the card has it: a failed card write leaves the
+// story untouched, and nothing has to be rolled back.
+type storySave struct {
+	root string
+	it   *issue.Issue
+}
+
+func (p storySave) apply(verb string, id int64) error {
+	if p.it == nil {
+		return nil
+	}
+	if _, err := todopkg.RepoStore(p.root).Save(p.it); err != nil {
+		short := shortSprintStoryID(p.it.ID)
+		retry := fmt.Sprintf("bashy sprint %s %d %s", verb, id, p.it.ID)
+		if verb == "submit" {
+			retry += ` -m "<the same evidence>"`
+		}
+		return fmt.Errorf("sprint %s: sprint #%d recorded it, but saving story %s as %s failed: %w — rerun `%s` to write the story again",
+			verb, id, short, p.it.Status, err, retry)
+	}
+	return nil
 }

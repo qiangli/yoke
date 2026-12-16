@@ -281,6 +281,7 @@ func TestGatewayAgentRendezvousCircle(t *testing.T) {
 	it, e := todopkg.Add(store, "work", "", "p0", nil, "", "")
 	circleCheck(t, e)
 	it.Sprint = 1
+	markStoryReady(it) // Sprint 908: dispatch takes only a ready story
 	_, e = store.Save(it)
 	circleCheck(t, e)
 	run("track", "1")

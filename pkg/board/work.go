@@ -116,6 +116,8 @@ func workPanel() Panel {
 				row.stage, row.waiting, row.since = "working", "nobody", t.Created
 				if t.Status == todo.StatusTodo {
 					row.stage, row.waiting = "planned", "manager"
+				} else if t.Status == todo.StatusReady {
+					row.stage, row.waiting = "prepared", "manager"
 				} else if t.Status == todo.StatusDone {
 					row.stage = "accepted"
 				} else if !todo.IsOpen(t.Status) {
@@ -131,6 +133,13 @@ func workPanel() Panel {
 							row.stage, row.waiting = event, "nobody"
 						}
 						break
+					}
+				}
+				if t.Status == todo.StatusSubmitted {
+					// Read from state; the thread event above only refines the time.
+					row.stage, row.waiting = "submitted", "reviewer"
+					if t.Submitted != nil {
+						row.since = *t.Submitted
 					}
 				}
 				if t.Status == todo.StatusBlocked {

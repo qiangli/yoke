@@ -352,6 +352,18 @@ type Issue struct {
 	Resolution string     `yaml:"resolution,omitempty" json:"resolution,omitempty"` // fixed | declined | duplicate | obsolete
 	ClosedBy   string     `yaml:"closed_by,omitempty" json:"closed_by,omitempty"`
 
+	// The prepare record (status ready): who read the story against what
+	// exists and briefed it, when, and a digest of the text they prepared.
+	// A later edit of the text no longer matches the digest, so the story
+	// needs another look (Sprint 908).
+	PreparedBy     string     `yaml:"prepared_by,omitempty" json:"prepared_by,omitempty"`
+	Prepared       *time.Time `yaml:"prepared,omitempty" json:"prepared,omitempty"`
+	PreparedDigest string     `yaml:"prepared_digest,omitempty" json:"prepared_digest,omitempty"`
+	// The submission (status submitted): the worker that handed it in and
+	// when, read by the board as the age of the oldest unreviewed story.
+	SubmittedBy string     `yaml:"submitted_by,omitempty" json:"submitted_by,omitempty"`
+	Submitted   *time.Time `yaml:"submitted,omitempty" json:"submitted,omitempty"`
+
 	// Parent is the full ID of the item that surfaced a finding in this store.
 	Parent string `yaml:"parent,omitempty" json:"parent,omitempty"`
 	Depth  int    `yaml:"depth,omitempty" json:"depth,omitempty"`

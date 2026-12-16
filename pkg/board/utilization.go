@@ -25,7 +25,8 @@ import (
 func (b *Board) PendingItems() resources.PendingWork {
 	var work resources.PendingWork
 	for _, t := range b.Todos {
-		if t.Assignee != "" || (t.Status != "" && t.Status != "todo") {
+		// ready is prepared but not started: pending work, like todo.
+		if t.Assignee != "" || (t.Status != "" && t.Status != "todo" && t.Status != "ready") {
 			continue
 		}
 		work.Todo++

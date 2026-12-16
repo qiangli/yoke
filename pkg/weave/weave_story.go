@@ -1262,7 +1262,7 @@ func newWeaveStoryMoveCmd() *cobra.Command {
 
 func newWeaveStoryTakeCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var as string
+	var as, unprepared string
 	var force bool
 	cmd := &cobra.Command{
 		Use:     "take <sprint>",
@@ -1342,6 +1342,9 @@ you still gate, converge and report.`,
 					return err
 				}
 				if err := sprintOrientationError(before); err != nil {
+					return err
+				}
+				if err := sprintUnpreparedError("sprint take", before, unprepared); err != nil {
 					return err
 				}
 				prev, blocks := weaveStoryLeaseHeld(before)
@@ -1451,6 +1454,7 @@ you still gate, converge and report.`,
 					default:
 						weaveStoryAppend(s, who, kindStage, fmt.Sprintf("force-took conductor lease from %s", prev))
 					}
+					recordUnpreparedOverride(s, who, "sprint take", "conductor "+who, unprepared)
 					return fmt.Sprintf("sprint #%d: %s is now conductor — use this exact name for mb/Meet/chat/ping; %s\n%s\ncontinuity: %s", id, who, sprintReadyLine(id, who), sprintOrientationLine(s), brief), nil
 				})
 				if err == nil && minted {
@@ -1466,6 +1470,7 @@ you still gate, converge and report.`,
 		"accountable for delivery from start to end; required explicitly on every take")
 	cmd.Flags().BoolVar(&force, "force", false, "take over a fresh lease")
 	cmd.Flags().Bool("override", false, "override manager eligibility (requires --reason)")
+	attachUnpreparedOverride(cmd, &unprepared)
 	cmd.Flags().String("reason", "", "reason for manager eligibility override")
 	flags.attach(cmd)
 	return cmd
@@ -1492,7 +1497,7 @@ func sprintTakeOwner(cmd *cobra.Command, flags *weaveOutputFlags, as string) (st
 
 func newWeaveStoryHandoffCmd() *cobra.Command {
 	var flags weaveOutputFlags
-	var message, to, reviewer, from, story, vendor, circle string
+	var message, to, reviewer, from, story, vendor, circle, unprepared string
 	cmd := &cobra.Command{
 		Use:     "handoff <sprint>",
 		Aliases: []string{"pause"},
@@ -1535,6 +1540,16 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			if cmd.Flags().Changed("yolo") && (!strings.HasPrefix(to, "band:") || circle != "") {
 				return fmt.Errorf("--yolo requires a pool band lease (--to band:L4 without --circle)")
+			}
+			if to != "" {
+				// Checked before any seat is leased, so a refusal costs nothing.
+				before, err := sprintOwnerSnapshot(id)
+				if err != nil {
+					return err
+				}
+				if err := sprintDispatchReadyError("sprint handoff", before, story, unprepared); err != nil {
+					return err
+				}
 			}
 			var acquired string
 			if strings.HasPrefix(to, "band:") {
@@ -1632,6 +1647,7 @@ Use distinct seats even when one tool runs both. For example:
 				if to != "" {
 					s.Continuity = "to " + to + ": " + s.Continuity
 					weaveStoryAppend(s, who, kindStage, "handoff to "+to+": "+message)
+					recordUnpreparedOverride(s, who, "sprint handoff", "to "+to, unprepared)
 				}
 				weaveStoryAppend(s, who, kindStage, "handed off — released conductor lease"+roomNote)
 				if err := sprintLeaseRelease(s); err != nil {
@@ -1659,6 +1675,7 @@ Use distinct seats even when one tool runs both. For example:
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "default reviewer notified on submission")
 	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "continuity brief for whoever comes next (required)")
+	attachUnpreparedOverride(cmd, &unprepared)
 	flags.attach(cmd)
 	return cmd
 }

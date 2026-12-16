@@ -202,7 +202,7 @@ func addFromTodo(root string, st *issue.Store, it *issue.Issue, points int, ov t
 		return qi, nil
 	}
 	it.Weave = qi.ID
-	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
+	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusReady || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
 		it.Status = todopkg.StatusAssigned
 	}
 
@@ -277,7 +277,7 @@ func runWeaveAddFromIssue(cmd *cobra.Command, ref string, flags *weaveOutputFlag
 	}
 
 	it.Weave = qi.ID
-	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
+	if it.Status == todopkg.StatusTodo || it.Status == todopkg.StatusReady || it.Status == todopkg.StatusBlocked || it.Status == issue.StatusOpen {
 		it.Status = todopkg.StatusAssigned
 	}
 
@@ -360,11 +360,11 @@ func weaveReleaseRegister(root string, it *weaveItem) {
 		ri.Weave = 0
 		changed = true
 	}
-	if ri.Status == todopkg.StatusAssigned || ri.Status == todopkg.StatusDoing {
+	if ri.Status == todopkg.StatusAssigned || ri.Status == todopkg.StatusDoing || ri.Status == todopkg.StatusSubmitted {
 		if st.Sub == issue.Dir {
 			ri.Status = issue.StatusTriaged
 		} else {
-			ri.Status = todopkg.StatusTodo
+			ri.Status = todopkg.RequeueStatus(ri)
 		}
 		changed = true
 	}

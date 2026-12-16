@@ -325,7 +325,9 @@ type todoItem struct {
 	Overdue  bool       `json:"overdue"`
 	Created  time.Time  `json:"created"`
 	Closed   *time.Time `json:"closed,omitempty"`
-	Sprint   int64      `json:"sprint"`
+	// Submitted is when a story was handed in for review (status submitted).
+	Submitted *time.Time `json:"submitted,omitempty"`
+	Sprint    int64      `json:"sprint"`
 	// Assignee is WHO IS WORKING IT, and `todo list --json` has always carried
 	// it — this decoder simply did not read it. Without it the board could
 	// only sort stories into closed and not-closed, so a story with a worker
@@ -565,7 +567,7 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 			if roots := storyStores[x.Sprint]; len(roots) > 0 && !roots[sc.root] {
 				continue
 			}
-			b.Todos = append(b.Todos, Todo{FindingInfo: x.FindingInfo, SprintUUID: x.SprintUUID, ID: x.ID, Number: x.Seq, Title: x.Title, Status: x.status(), Priority: x.Priority, Scope: sc.scope, Due: x.Due, Overdue: x.Overdue, Created: x.Created, Closed: x.Closed, SprintID: x.Sprint, Assignee: x.assignee(), Store: sc.args})
+			b.Todos = append(b.Todos, Todo{FindingInfo: x.FindingInfo, SprintUUID: x.SprintUUID, ID: x.ID, Number: x.Seq, Title: x.Title, Status: x.status(), Priority: x.Priority, Scope: sc.scope, Due: x.Due, Overdue: x.Overdue, Created: x.Created, Closed: x.Closed, Submitted: x.Submitted, SprintID: x.Sprint, Assignee: x.assignee(), Store: sc.args})
 		}
 	}
 	sort.SliceStable(b.Todos, func(i, j int) bool {

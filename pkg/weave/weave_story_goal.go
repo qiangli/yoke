@@ -53,6 +53,12 @@ type sprintStoryState struct {
 	// SprintID is the uuid the story's frontmatter names, when it does; the
 	// no-card rung of the commit guard checks an optional Sprint-ID against it.
 	SprintID string `json:"sprint_id,omitempty"`
+	// Unprepared marks a story dispatch refuses until it is ready (todo, or
+	// ready whose text changed since it was prepared; Sprint 908).
+	Unprepared bool `json:"unprepared,omitempty"`
+	// Submitted is when the worker handed the story in, while it waits on
+	// review; the card shows the age of the oldest.
+	Submitted *time.Time `json:"submitted,omitempty"`
 }
 
 // sprintInboxDeliveryLive reports whether mail addressed to this owner can
@@ -250,7 +256,7 @@ func loadSprintStories(s *weaveStory) ([]sprintStoryState, error) {
 				continue
 			}
 			seen[key] = true
-			out = append(out, sprintStoryState{Ref: sprintStoryRef{Repo: root, ID: it.ID}, Title: it.Title, Status: it.Status, Priority: it.Priority, Seq: it.Seq, SprintID: it.SprintID})
+			out = append(out, sprintStoryState{Ref: sprintStoryRef{Repo: root, ID: it.ID}, Title: it.Title, Status: it.Status, Priority: it.Priority, Seq: it.Seq, SprintID: it.SprintID, Unprepared: todopkg.Unprepared(it), Submitted: it.Submitted})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -409,7 +415,9 @@ func nextSprintStory(s *weaveStory) (*sprintStoryState, error) {
 		return nil, err
 	}
 	for i := range stories {
-		if todopkg.IsOpen(stories[i].Status) && stories[i].Status != todopkg.StatusBlocked {
+		// A submitted story waits on the manager's review; it is not the next
+		// thing for a worker to run.
+		if todopkg.IsOpen(stories[i].Status) && stories[i].Status != todopkg.StatusBlocked && stories[i].Status != todopkg.StatusSubmitted {
 			return &stories[i], nil
 		}
 	}
@@ -424,6 +432,11 @@ func renderSprintExecution(w io.Writer, s *weaveStory) {
 	}
 	if next, err := nextSprintStory(s); err == nil && next != nil {
 		fmt.Fprintf(w, "  next:       [%s/%s] %s (%s)\n", next.Priority, next.Status, next.Title, next.Ref.ID)
+	}
+	if stories, err := loadSprintStories(s); err == nil {
+		if line := sprintStoryStatesLine(stories, time.Now()); line != "" {
+			fmt.Fprintf(w, "  stories:    %s\n", line)
+		}
 	}
 	renderSprintNeeds(w, s)
 	if len(s.Goal) > 0 {
@@ -1049,4 +1062,38 @@ func renderSprintNeeds(w io.Writer, s *weaveStory) {
 	for _, l := range lines {
 		fmt.Fprintln(w, l)
 	}
+}
+
+// sprintStoryStatesLine counts the sprint's stories by lifecycle state, in
+// lifecycle order, with the age of the oldest submitted story: the number a
+// manager reads to know what waits on its review (Sprint 908).
+func sprintStoryStatesLine(stories []sprintStoryState, now time.Time) string {
+	if len(stories) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	var oldest time.Time
+	for _, st := range stories {
+		status := st.Status
+		if status == todopkg.StatusReady && st.Unprepared {
+			status = todopkg.StatusTodo // edited after it was prepared
+		}
+		counts[status]++
+		if status == todopkg.StatusSubmitted && st.Submitted != nil && (oldest.IsZero() || st.Submitted.Before(oldest)) {
+			oldest = *st.Submitted
+		}
+	}
+	var parts []string
+	for _, status := range todopkg.Statuses() {
+		n := counts[status]
+		if n == 0 && status != todopkg.StatusReady && status != todopkg.StatusSubmitted {
+			continue
+		}
+		part := fmt.Sprintf("%d %s", n, status)
+		if status == todopkg.StatusSubmitted && !oldest.IsZero() {
+			part += fmt.Sprintf(" (oldest %s)", roundDur(now.Sub(oldest)))
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, " · ")
 }
