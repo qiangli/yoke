@@ -46,3 +46,45 @@ The lower-level verbs remain available:
 The board is the quick machine-global continuity record. A detailed recovery
 note may still live in the relevant repository and should be referenced from
 the sprint continuity message.
+
+## Todo and story states
+
+A todo becomes a story when a sprint manages it: it is reviewed, prepared and
+ready to be worked. It is the same record throughout; there is no separate
+story type.
+
+```text
+todo ──> ready (story) ──> in progress ──> submitted ──> done
+                ^                                   └──> deferred / won't do
+                └──────────── reopened ─────────────────────┘
+```
+
+| Step | Stored status | The one command that sets it |
+|---|---|---|
+| todo | `todo` | `bashy todo add` |
+| ready (story) | `ready`, with who prepared it, when, and a digest of its text | `bashy todo prepare ID` |
+| in progress | `assigned` or `doing` | `bashy sprint claim`, `bashy sprint assign` |
+| submitted | `submitted`, with who handed it in and when | `bashy sprint submit N ID -m "evidence"` |
+| done | `done` | `bashy sprint accept N ID` (the manager) |
+| deferred, or won't do | `wontfix`, with the reason in the notes | `bashy todo status ID wontfix --reason "TEXT"` |
+| open again | `todo` | `bashy todo status ID todo`, then prepare it again |
+
+- Dispatch takes only ready stories: `sprint claim` and `sprint assign`
+  refuse a story that is not ready, and `take`, `start` and `handoff --to`
+  refuse a sprint whose open stories still wait to be prepared. Editing a
+  ready story's text returns it to `todo`.
+- `todo status` and `todo add` refuse `ready` and `submitted`: each has the
+  one writer in the table, so its record cannot be skipped.
+- `assigned` and `doing` are both "in progress". A rejected submission
+  returns to `doing`; a claim sets `assigned`.
+- Deferred and won't do are one state. A deferral that never comes back is a
+  won't-do, and the reason says which it is. `wontfix` refuses to close
+  without `--reason`; the reason is appended to the item's notes with who
+  decided and when, and stays there if the item is reopened.
+- `done` is reached only through `sprint accept`. `todo done` refuses a
+  story.
+- A story leaves a sprint with `bashy todo edit ID --sprint 0` (or another
+  sprint number) and is a plain todo again.
+
+`ready` and `submitted` came with Sprint 908; the required reason on
+`wontfix` was added on 2026-12-16. `blocked` and `known` are unchanged.

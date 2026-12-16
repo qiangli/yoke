@@ -301,7 +301,7 @@ func TestTodoDoneWontfixAndMoveOffSprintReclaim(t *testing.T) {
 	if out, code := runSprint(t, "link", "1", "--repo", repo, "--task", "2", "--story", wf.ID); code != 0 {
 		t.Fatalf("sprint link wf: %s", out)
 	}
-	if out, err := runTodoCLI(t, "--repo", "status", wf.ID, "wontfix"); err != nil {
+	if out, err := runTodoCLI(t, "--repo", "status", wf.ID, "wontfix", "--reason", "dropped by decision"); err != nil {
 		t.Fatalf("todo status wontfix: %v\n%s", err, out)
 	}
 	if _, err := os.Lstat(wsWF); !os.IsNotExist(err) {
@@ -576,7 +576,7 @@ func TestUnpushedUniqueCommitsRefusedNeverDeleted(t *testing.T) {
 		t.Fatalf("sprint accept must refuse unmerged unique commit: exit=%d\n%s", code, out)
 	}
 	// 2. `todo status ... wontfix` refuses closure.
-	if out, err := runTodoCLI(t, "--repo", "status", st.ID, "wontfix"); err == nil || !strings.Contains(out+err.Error(), "unsettled work") {
+	if out, err := runTodoCLI(t, "--repo", "status", st.ID, "wontfix", "--reason", "dropped by decision"); err == nil || !strings.Contains(out+err.Error(), "unsettled work") {
 		t.Fatalf("todo wontfix must refuse unmerged unique commit: err=%v out=%s", err, out)
 	}
 	// 3. `todo edit ... --sprint 0` refuses unlinking.
@@ -822,7 +822,7 @@ func TestAttachedRefusalAndNewEpochReopenedClaimsPreserved(t *testing.T) {
 		_ = attachedLock.Release()
 		t.Fatalf("sprint accept must refuse live attached claim: exit=%d\n%s", code, out)
 	}
-	if out, err := runTodoCLI(t, "--repo", "status", st.ID, "wontfix"); err == nil || !strings.Contains(out+err.Error(), "live attached claim") {
+	if out, err := runTodoCLI(t, "--repo", "status", st.ID, "wontfix", "--reason", "dropped by decision"); err == nil || !strings.Contains(out+err.Error(), "live attached claim") {
 		_ = attachedLock.Release()
 		t.Fatalf("todo wontfix must refuse live attached claim: err=%v out=%s", err, out)
 	}

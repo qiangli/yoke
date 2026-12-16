@@ -19,6 +19,7 @@ import (
 
 	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/ladder"
+	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/role"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
@@ -892,13 +893,24 @@ func printLinks(w io.Writer, outbound, inbound []linkRef) {
 }
 
 func newStatusCmd(sf storeFunc) *cobra.Command {
-	var workaround, expiresStr string
+	var workaround, expiresStr, reason string
 	cmd := &cobra.Command{
 		Use:   "status <id|prefix> <todo|assigned|doing|blocked|known|done|wontfix>",
 		Long:  "update a task's status. ready is set by `todo prepare` and submitted by `sprint submit`, each with its record.",
 		Short: "update a task's status",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// A won't-fix is a decision, and a decision without its reason reads
+			// the same as an item nobody explained. The reason is what tells a
+			// deferral from a refusal, and what a later reader needs before
+			// reopening it. It goes in the item's notes: no new field.
+			reason = strings.Join(strings.Fields(reason), " ")
+			if args[1] == StatusWontfix && reason == "" {
+				return fmt.Errorf("todo: wontfix needs a reason; fix: bashy todo status %s wontfix --reason \"why it will not be done, or until when it is deferred\"", args[0])
+			}
+			if args[1] != StatusWontfix && cmd.Flags().Changed("reason") {
+				return fmt.Errorf("todo: --reason is for wontfix; fix: bashy todo status %s %s", args[0], args[1])
+			}
 			st, _, err := sf()
 			if err != nil {
 				return err
@@ -917,6 +929,13 @@ func newStatusCmd(sf storeFunc) *cobra.Command {
 				if cmd.Flags().Changed("expires") {
 					it.Expires = expires
 				}
+				if reason != "" {
+					it.Body = strings.TrimRight(it.Body, "\n")
+					if it.Body != "" {
+						it.Body += "\n\n"
+					}
+					it.Body += fmt.Sprintf("Won't fix (%s, %s): %s\n", coord.Self().Name, time.Now().UTC().Format("2006-01-02"), reason)
+				}
 			})
 			if err != nil {
 				return err
@@ -928,6 +947,7 @@ func newStatusCmd(sf storeFunc) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&workaround, "workaround", "", "bounded workaround for a known issue")
 	cmd.Flags().StringVar(&expiresStr, "expires", "", "expiry for a known issue (YYYY-MM-DD, RFC3339, or +Nd/+Nh)")
+	cmd.Flags().StringVar(&reason, "reason", "", "why a wontfix item will not be done, or until when it is deferred (required for wontfix; kept in the item's notes)")
 	return cmd
 }
 
