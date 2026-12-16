@@ -100,6 +100,11 @@
     "description": "list element"
   },
   {
+    "path": "signature_verified",
+    "type": "bool",
+    "description": "directory release verified at install"
+  },
+  {
     "path": "source",
     "type": "string",
     "description": "shaped/site only: absolute source path; a site stays linked to its live directory"
@@ -128,5 +133,10 @@
     "path": "upstream",
     "type": "string",
     "description": "owner app route for a shaped copy"
+  },
+  {
+    "path": "verified_revision",
+    "type": "string",
+    "description": "signed source revision at install"
   }
 ]
