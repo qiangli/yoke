@@ -20,6 +20,8 @@ type stallRig struct {
 	upward  []string
 	saved   []string
 	stopped int
+	order   []string
+	reclaim int
 	busy    string
 }
 
@@ -46,10 +48,15 @@ func (g *stallRig) pass(at time.Time) StallReport {
 		InFlight: func([]string) (string, bool) { return g.busy, g.busy != "" },
 		SaveWork: func(run sprintRun) (string, error) {
 			g.saved = append(g.saved, run.Repo)
+			g.order = append(g.order, "save")
 			return "pushed agent/weave-issue-3", nil
 		},
-		StopOwner: func(context.Context, *weaveStory) error { g.stopped++; return nil },
-		Reclaim:   func([]string) (int, error) { return 1, nil },
+		StopOwner: func(context.Context, *weaveStory) error { g.stopped++; g.order = append(g.order, "stop"); return nil },
+		Reclaim: func([]string) (int, error) {
+			g.reclaim++
+			g.order = append(g.order, "reclaim")
+			return 1, nil
+		},
 	})
 	if err != nil {
 		g.t.Fatal(err)
@@ -78,7 +85,12 @@ func (g *stallRig) entries(kind string) []weaveComment {
 
 func doingSprint() *weaveStory {
 	return &weaveStory{ID: 7, Column: "doing", Lease: &weaveStoryLease{Holder: "mgr", At: time.Now()},
-		Runs: []sprintRun{{Repo: "demo", ID: 3}}}
+		Runs: []sprintRun{{Repo: "demo", ID: 3}},
+		Thread: []weaveComment{
+			{Kind: "submit", Author: "w1", Body: "w1 submitted story aaaa0001 for merge/closure"},
+			{Kind: "decision", Author: "mgr", Body: "mgr accepted story aaaa0001: ok"},
+			{Kind: "submit", Author: "w1", Body: "w1 submitted story bbbb0002 for merge/closure"},
+		}}
 }
 
 func TestStewardReportsWorkerStall(t *testing.T) {
@@ -134,8 +146,11 @@ func assertReaped(t *testing.T, g *stallRig, r StallReport) {
 	if r.Reaped != 1 || card.Column != "backlog" || len(g.saved) != 1 || g.stopped != 1 || len(g.upward) != 1 {
 		t.Fatalf("report=%+v column=%s saved=%q stopped=%d upward=%q", r, card.Column, g.saved, g.stopped, g.upward)
 	}
+	if strings.Join(g.order, ",") != "save,stop,reclaim" || g.reclaim != 1 || card.Lease != nil {
+		t.Fatalf("reap order=%q reclaimed=%d lease=%+v: work must be saved before anything stops, then claims and the lease released", g.order, g.reclaim, card.Lease)
+	}
 	note := g.entries(stallReaped)
-	if len(note) != 1 || !strings.Contains(note[0].Body, "demo#3 -> pushed") {
+	if len(note) != 1 || !strings.Contains(note[0].Body, "Saved: [demo#3 -> pushed") || !strings.Contains(note[0].Body, "Done: [aaaa0001]") || !strings.Contains(note[0].Body, "awaiting acceptance: [bbbb0002]") {
 		t.Fatalf("reap note = %+v", note)
 	}
 }
@@ -182,7 +197,7 @@ func TestStewardLeavesProducingSeat(t *testing.T) {
 	g.workers = []StallSeat{{Agent: "w1", Producing: true, LastOutput: g.now.Add(-time.Minute)}}
 	r := g.pass(g.now)
 	r2 := g.pass(g.now.Add(2 * time.Hour))
-	if r.Found+r2.Found != 0 || len(g.tells) != 0 || len(g.card().Thread) != 0 || g.card().Column != "doing" {
+	if r.Found+r2.Found != 0 || len(g.tells) != 0 || len(g.card().Thread) != 3 || g.card().Column != "doing" {
 		t.Fatalf("producing seats acted on: %+v %+v tells=%q", r, r2, g.tells)
 	}
 }

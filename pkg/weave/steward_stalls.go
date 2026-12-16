@@ -252,7 +252,7 @@ func stewardReap(ctx context.Context, dir string, s *weaveStory, mgr StallSeat, 
 		r.Lines = append(r.Lines, fmt.Sprintf("sprint #%d: reap stopped: manager session still running: %v", s.ID, err))
 		return appendStewardPosts(dir, s.ID, posts)
 	}
-	submitted := submittedStories(s)
+	submitted, done := storyOutcomes(s)
 	var killed, failed []string
 	err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		card := findWeaveStory(q, s.ID)
@@ -269,8 +269,8 @@ func stewardReap(ctx context.Context, dir string, s *weaveStory, mgr StallSeat, 
 		if killed, failed, err = parkSprint(card, "steward reap"); err != nil {
 			return err
 		}
-		note := fmt.Sprintf("reaped and parked: %s. Saved: [%s]. Stopped runs: [%s]. Submitted, awaiting acceptance: [%s].",
-			why, strings.Join(saved, "; "), strings.Join(killed, " "), strings.Join(submitted, " "))
+		note := fmt.Sprintf("reaped and parked: %s. Saved: [%s]. Stopped runs: [%s]. Done: [%s]. Submitted, awaiting acceptance: [%s].",
+			why, strings.Join(saved, "; "), strings.Join(killed, " "), strings.Join(done, " "), strings.Join(submitted, " "))
 		if len(failed) > 0 {
 			note += " Could not stop: " + strings.Join(failed, ", ") + "."
 		}
@@ -302,9 +302,11 @@ func stallSince(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// submittedStories are stories submitted on the thread and not yet decided.
-func submittedStories(s *weaveStory) []string {
+// storyOutcomes reads the thread: stories submitted and not yet decided,
+// and stories accepted (done).
+func storyOutcomes(s *weaveStory) (submitted, done []string) {
 	waiting := map[string]bool{}
+	accepted := map[string]bool{}
 	var order []string
 	for _, e := range s.Thread {
 		f := strings.Fields(e.Body)
@@ -318,17 +320,22 @@ func submittedStories(s *weaveStory) []string {
 				order = append(order, id)
 			}
 			waiting[id] = true
-		case "accepted", "rejected", "yielded":
+		case "accepted":
+			waiting[id] = false
+			if !accepted[id] {
+				done = append(done, id)
+			}
+			accepted[id] = true
+		case "rejected", "yielded":
 			waiting[id] = false
 		}
 	}
-	var out []string
 	for _, id := range order {
 		if waiting[id] {
-			out = append(out, id)
+			submitted = append(submitted, id)
 		}
 	}
-	return out
+	return submitted, done
 }
 
 // seatsHoldingClaims reports a live claim a seat holds: a repo push, a
