@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/chatbuffer"
 	"github.com/qiangli/yoke/pkg/contacts"
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/qiangli/yoke/pkg/social/card"
@@ -258,6 +259,7 @@ func TestGatewayAgentRendezvousCircle(t *testing.T) {
 	}
 	t.Setenv("WEAVE_CONDUCTOR", "planner")
 	seedLiveAgent(t, "planner")
+	circleCheck(t, fleetCatalog().SaveTool(fleet.Tool{Name: "fixture"}))
 
 	run := func(args ...string) {
 		t.Helper()

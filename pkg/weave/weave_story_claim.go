@@ -535,18 +535,15 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		return fmt.Errorf("--rework must be non-negative")
 	}
 	err := runWeaveStoryMutate(cmd, id, "sprint accept", flags, func(s *weaveStory) (string, error) {
-		actor := weaveStoryConductorName(s, "")
-		if s.Lease == nil || !strings.EqualFold(strings.TrimSpace(s.Lease.Holder), actor) {
-			return "", fmt.Errorf("only sprint #%d's current manager may accept stories", id)
+		if err := requireSprintManager(s); err != nil {
+			return "", err
 		}
+		actor := s.Lease.Holder
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
 		}
 		held := strings.TrimSpace(it.Assignee)
-		if err := requireSprintManager(s); err != nil {
-			return "", err
-		}
 		if held == "" {
 			return "", fmt.Errorf("story %s was never claimed", it.ID)
 		}

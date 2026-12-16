@@ -285,6 +285,12 @@ func TestSprintEndNeverBoxedDoesNotInventDuration(t *testing.T) {
 	if out, code := runSprint(t, "add", "completed before boxes shipped"); code != 0 {
 		t.Fatalf("add exit=%d: %s", code, out)
 	}
+	if out, code := runSprint(t, "end", "1", "--gate", "true"); code == 0 || !strings.Contains(out, "bashy sprint take 1 --owner") {
+		t.Fatalf("unleased end: %s", out)
+	}
+	if out, code := runSprint(t, "take", "1", "--owner", "Ada"); code != 0 {
+		t.Fatal(out)
+	}
 	out, code := runSprint(t, "end", "1", "--gate", "true")
 	if code != 0 {
 		t.Fatalf("unboxed end exit=%d: %s", code, out)

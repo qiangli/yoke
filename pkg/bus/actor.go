@@ -302,6 +302,29 @@ func currentInstanceSession(inst fleet.Instance) string {
 	return ""
 }
 
+// VerifiedAgentSession requires an existing live seat. Unlike first-message
+// admission it cannot claim a vacant name from an environment declaration.
+func VerifiedAgentSession(canonical string) (room.Card, bool) {
+	id := room.AgentClaimID(canonical)
+	card, live := room.SessionOwner(id)
+	if !live && id != canonical {
+		card, live = room.SessionOwner(canonical)
+	}
+	if !live || card.Mode == "authored" || (card.Nick != "" && !strings.EqualFold(card.Nick, canonical)) {
+		return room.Card{}, false
+	}
+	if card.SessionClaim != "" && CurrentSessionClaim != nil {
+		if current := HashSessionClaim(CurrentSessionClaim(canonical)); current != "" {
+			return card, subtle.ConstantTimeCompare([]byte(card.SessionClaim), []byte(current)) == 1
+		}
+	}
+	anchor := card.OwnerPID
+	if anchor <= 0 {
+		anchor = card.PID
+	}
+	return card, processHasAncestor(anchor)
+}
+
 func resolveRegisteredActorClaim(actor, claimant string) (string, error) {
 	canonical, registered := resolveAgentName(actor)
 	if !registered {

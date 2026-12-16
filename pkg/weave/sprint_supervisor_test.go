@@ -74,6 +74,16 @@ func TestSupervisorHoldingLeaseNeedsIndependentApproval(t *testing.T) {
 			gitIdent(t, root)
 			gitRun(t, root, "add", "docs/todo")
 			gitRun(t, root, "commit", "-qm", "fixture")
+			if out, code = runSprint(t, "handoff", "1", "-m", "release before end"); code != 0 {
+				t.Fatal(out)
+			}
+			if out, code = runSprint(t, "end", "1", "--no-scorecard"); code == 0 || !strings.Contains(out, "bashy sprint take 1 --owner") {
+				t.Fatalf("supervisor ended without a lease: %s", out)
+			}
+			if out, code = runSprint(t, "take", "1", "--owner", "planner"); code != 0 {
+				t.Fatal(out)
+			}
+			t.Setenv(sprintLeaseTokenEnv, readSprintLeaseToken(1, "planner"))
 			out, code = runSprint(t, "end", "1", "--no-scorecard")
 			if code != 0 {
 				t.Fatal(out)

@@ -162,6 +162,9 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 	}
 	run("handoff", "1", "--to", "planner", "-m", "ready for review")
 	check("planner", "ready for review")
+	if out, code := runSprint(t, "end", "1", "--no-scorecard"); code == 0 || !strings.Contains(out, "bashy sprint take 1 --owner") {
+		t.Fatalf("end after handoff: %s", out)
+	}
 	t.Setenv("WEAVE_CONDUCTOR", "planner")
 	if instance {
 		t.Setenv("WEAVE_CONDUCTOR", "")
@@ -234,6 +237,7 @@ func approveFixtureStory(t *testing.T, story string) {
 	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
 		t.Fatal(err)
 	}
+	joinReviewSession(t, "review-b")
 	if out, code := runSprint(t, "review-result", "1", "--story", story, "--verdict", "approve"); code != 0 {
 		t.Fatal(out)
 	}
@@ -252,6 +256,7 @@ func TestSprintIndependentApproval(t *testing.T) {
 		}
 	}
 	refuse()
+	joinReviewSession(t, "peer")
 	t.Setenv("WEAVE_CONDUCTOR", "peer")
 	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
 		t.Fatal(stderr)
@@ -267,29 +272,131 @@ func TestSprintIndependentApproval(t *testing.T) {
 	}
 }
 
-func TestSprintRunApprovalRequiresRecordedCurrentDelivery(t *testing.T) {
+func joinReviewSession(t *testing.T, name string) {
+	t.Helper()
+	agent, tool, _, err := fleetCatalog().Binding(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := room.AgentClaimID(name)
+	if err := room.Join(room.Card{ID: id, Nick: name, Tool: tool.Name, Model: agent.Model, PID: os.Getpid(), Mode: "interactive"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(id) })
+}
+
+// The manager has a real token and an existing session. A different name
+// supplied on the command line must never become the author of a verdict.
+func runReviewFixture(t *testing.T, manager string) *sprintLinkStoryFixture {
+	t.Helper()
 	f := newSprintLinkStoryFixture(t, false)
 	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
 		t.Fatal(err)
 	}
-	s := f.sprint(t)
-	s.Runs = []sprintRun{{Repo: "fixture", ID: 2, Story: f.story.ID}}
-	weaveStoryAppend(s, "manager", "review", `{"Run":"fixture#2","Reviewer":"review-b","Verdict":"approve"}`)
-	check := func(want bool) {
-		t.Helper()
-		err := requireSprintReviewer(s, f.story.ID, "worker", "")
-		if (err == nil) != want {
-			t.Fatalf("want approval=%v, got %v", want, err)
-		}
-	}
-	check(false)
-	if err := sprintPlantedReview(1, "fixture#2", "review-b", "approve", nil, false); err != nil {
+	joinReviewSession(t, manager)
+	t.Setenv("WEAVE_CONDUCTOR", manager)
+	t.Setenv(sprintLeaseTokenEnv, "fixture-token")
+	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+		s := findWeaveStory(q, 1)
+		s.Owner = manager
+		s.Lease.Holder = manager
+		s.Lease.TokenHash = sprintLeaseTokenHash("fixture-token")
+		s.Runs = []sprintRun{{Repo: "fixture", ID: 2, Story: f.story.ID}}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
-	check(true)
+	return f
+}
+
+func TestSprintRunReviewerCannotBeSuppliedByManager(t *testing.T) {
+	f := runReviewFixture(t, "worker")
+	if _, _, err := f.run(t, "review-result", "1", "--run", "fixture#2", "--reviewer", "review-b", "--verdict", "approve"); err == nil {
+		t.Fatal("manager signed as another reviewer")
+	}
+	if _, _, err := f.run(t, "review-result", "1", "--run", "fixture#2", "--reviewer", "worker", "--verdict", "approve"); err == nil {
+		t.Fatal("author approved own run")
+	}
+	if records, err := sprintPlantedRead(1); err != nil || len(records.Records) != 0 {
+		t.Fatal("refusal persisted a verdict", err)
+	}
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--no-rating"); err == nil || !strings.Contains(stderr, "bashy sprint review") {
+		t.Fatalf("accept: %v %s", err, stderr)
+	}
+}
+
+func TestSprintReviewCommentCannotReplayRunVerdict(t *testing.T) {
+	f := runReviewFixture(t, "review-b")
+	run := func(args ...string) {
+		t.Helper()
+		if _, stderr, err := f.run(t, args...); err != nil {
+			t.Fatalf("%v: %v %s", args, err, stderr)
+		}
+	}
+	run("review-result", "1", "--run", "fixture#2", "--reviewer", "review-b", "--verdict", "approve")
+	s := f.sprint(t)
+	if err := requireSprintReviewer(s, f.story.ID, "worker", ""); err != nil {
+		t.Fatal(err)
+	}
+	body := s.Thread[len(s.Thread)-1].Body
 	s.Runs[0].Story = "another"
-	check(false)
-	s.Runs[0].Story = f.story.ID
-	weaveStoryAppendEntry(s, weaveComment{Kind: kindSubmit, StoryID: f.story.ID, Author: "worker", Body: "new delivery"})
-	check(false)
+	if requireSprintReviewer(s, f.story.ID, "worker", "") == nil {
+		t.Fatal("approval followed a different story")
+	}
+	run("submit", "1", f.story.ID, "--as", "worker", "-m", "another delivery")
+	run("comment", "1", "--kind", "review", "--author", "review-b", "-m", body)
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--no-rating"); err == nil || !strings.Contains(stderr, "bashy sprint review") {
+		t.Fatalf("replay: %v %s", err, stderr)
+	}
+}
+
+func TestSprintStoryVerdictRequiresReviewerSession(t *testing.T) {
+	f := runReviewFixture(t, "worker")
+	t.Setenv("WEAVE_CONDUCTOR", "review-b")
+	refuse := func() {
+		t.Helper()
+		if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err == nil || !strings.Contains(stderr, "verified live session") {
+			t.Fatalf("forged reviewer: %v %s", err, stderr)
+		}
+	}
+	refuse()
+	id := room.AgentClaimID("review-b")
+	if err := room.Join(room.Card{ID: id, Nick: "review-b", PID: os.Getpid(), SessionClaim: bus.HashSessionClaim("other-session")}); err != nil {
+		t.Fatal(err)
+	}
+	prev := bus.CurrentSessionClaim
+	bus.CurrentSessionClaim = func(string) string { return "authors-session" }
+	t.Cleanup(func() { bus.CurrentSessionClaim = prev; room.Leave(id) })
+	refuse()
+	if err := requireSprintReviewer(f.sprint(t), f.story.ID, "worker", ""); err == nil {
+		t.Fatal("forged story approval counted")
+	}
+}
+
+func TestSprintApprovalFreezesVendorAndCanonicalizesRemoteTool(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	cat := fleetCatalog()
+	if err := cat.SaveTool(fleet.Tool{Name: "review-tool", Aliases: []string{"review-alias"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveAgent(fleet.Agent{Name: "peer", Tool: "review-tool", Model: "opus5"}); err != nil {
+		t.Fatal(err)
+	}
+	joinReviewSession(t, "peer")
+	t.Setenv("WEAVE_CONDUCTOR", "peer")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
+		t.Fatal(stderr)
+	}
+	if err := cat.SaveAgent(fleet.Agent{Name: "peer", Tool: "claude", Model: "opus5"}); err != nil {
+		t.Fatal(err)
+	}
+	s := f.sprint(t)
+	if err := requireSprintReviewer(s, f.story.ID, "worker", ""); err != nil {
+		t.Fatal("reviewer rebind changed verdict", err)
+	}
+	for _, binding := range []string{"review-alias:other", "unregistered:other"} {
+		if requireSprintReviewer(s, f.story.ID, "remote", binding) == nil {
+			t.Fatalf("accepted %s", binding)
+		}
+	}
 }

@@ -400,10 +400,10 @@ func newSprintReviewResultCmd() *cobra.Command {
 	var run, story, reviewer, verdict string
 	var defects []string
 	var overturned bool
-	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID --reviewer AGENT) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome"}
+	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID [--reviewer AGENT]) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome"}
 	cmd.Flags().StringVar(&story, "story", "", "record your own verdict on a story")
 	cmd.Flags().StringVar(&run, "run", "", "linked run")
-	cmd.Flags().StringVar(&reviewer, "reviewer", "", "reviewer")
+	cmd.Flags().StringVar(&reviewer, "reviewer", "", "check the calling reviewer's identity")
 	cmd.Flags().StringVar(&verdict, "verdict", "", "review verdict")
 	cmd.Flags().StringArrayVar(&defects, "defect", nil, "observed FILE:LINE (repeatable)")
 	cmd.Flags().BoolVar(&overturned, "overturned", false, "panel or owner overturned a clean rejection")
@@ -426,52 +426,59 @@ func newSprintReviewResultCmd() *cobra.Command {
 			if s == nil {
 				return fmt.Errorf("sprint not found")
 			}
-			if story != "" {
-				actor, known := weaveConductorIdentity("")
-				if !known || run != "" || overturned || len(defects) != 0 || (reviewer != "" && reviewer != actor) || (verdict != "approve" && verdict != "request-changes") {
-					return fmt.Errorf("use --story ID --verdict approve|request-changes from the reviewer's session")
+			if (story == "") == (run == "") || (story != "" && (overturned || len(defects) != 0)) || (verdict != "approve" && verdict != "request-changes") {
+				return fmt.Errorf("use bashy sprint review-result %d --story ID or --run REPO#ID with --verdict approve or --verdict request-changes", n)
+			}
+			actor, vendor, err := verifiedSprintReviewer(reviewer)
+			if err != nil {
+				return err
+			}
+			ref := story
+			if run != "" {
+				// Retain the manager checks on the private scoring path.
+				if err := authorizeSprintLeaseToken(cmd, s, "review-result"); err != nil {
+					return err
 				}
-				_, it, err := resolveSprintStoryFor(s, "", story)
+				if err := sprintGradeManager(s); err != nil {
+					return err
+				}
+				var ok bool
+				ref, ok = sprintReviewRunStory(s, run)
+				if !ok {
+					return fmt.Errorf("run not uniquely linked; inspect bashy sprint show %d", n)
+				}
+			}
+			var storyID string
+			if ref != "" {
+				_, it, err := resolveSprintStoryFor(s, "", ref)
 				if err != nil {
 					return err
 				}
-				if _, _, _, err := fleetCatalog().Binding(actor); err != nil {
+				if strings.EqualFold(it.Assignee, actor) {
+					return fmt.Errorf("the author cannot review their own story; request independent review with bashy sprint review %d %s --author TOOL:MODEL --author-band BAND --exclude-tool %s", n, it.ID, vendor)
+				}
+				storyID = it.ID
+			}
+			if run != "" {
+				if err := sprintPlantedReview(n, run, actor, verdict, defects, overturned); err != nil {
 					return err
 				}
-				if strings.EqualFold(it.Assignee, actor) {
-					return fmt.Errorf("the author cannot review their own story")
-				}
-				body, _ := json.Marshal(struct{ Reviewer, Verdict string }{actor, verdict})
-				weaveStoryAppendEntry(s, weaveComment{Author: actor, Kind: "review", StoryID: it.ID, Body: string(body)})
-				fmt.Fprintln(cmd.OutOrStdout(), "review recorded for", it.ID)
-				return nil
 			}
-			if e := authorizeSprintLeaseToken(cmd, s, "review-result"); e != nil {
-				return e
-			}
-			if e := sprintGradeManager(s); e != nil {
-				return e
-			}
-			linked := false
-			for _, r := range s.Runs {
-				if fmt.Sprintf("%s#%d", r.Repo, r.ID) == run {
-					linked = true
-					break
-				}
-			}
-			if !linked {
-				return fmt.Errorf("run not linked")
-			}
-			if e := sprintPlantedReview(n, run, reviewer, verdict, defects, overturned); e != nil {
-				return e
-			}
-			// The public event carries no plant metadata or defect locations.
-			b, _ := json.Marshal(struct {
+			// Keep public text for readers. Only the typed field is evidence.
+			body, _ := json.Marshal(struct {
 				Run, Reviewer, Verdict string
 				Overturned             bool
-			}{run, reviewer, verdict, overturned})
-			weaveStoryAppend(s, weaveStoryConductorName(s, ""), "review", string(b))
-			fmt.Fprintln(cmd.OutOrStdout(), "review recorded for", run)
+			}{run, actor, verdict, overturned})
+			entry := weaveComment{Author: actor, Kind: "review", StoryID: storyID, Body: string(body)}
+			if storyID != "" && !overturned {
+				entry.Review = &sprintReviewVerdict{Vendor: vendor, Verdict: verdict, Run: run}
+			}
+			weaveStoryAppendEntry(s, entry)
+			target := storyID
+			if run != "" {
+				target = run
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "review recorded for", target)
 			return nil
 		})
 	}

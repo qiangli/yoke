@@ -19,6 +19,7 @@ func concurrentCloseFixture(t *testing.T) (string, string, *weaveQueue) {
 	dir := filepath.Join(home, ".bashy", "sprint")
 	t.Setenv("BASHY_SPRINT_DIR", dir)
 	t.Setenv("BASHY_AGENTIC", "")
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
 	root := dirtyHygieneRepo(t, "umbrella")
 	if _, err := gitOutputForTest(root, "checkout", "--", "tracked.txt"); err != nil {
 		t.Fatal(err)
@@ -26,7 +27,7 @@ func concurrentCloseFixture(t *testing.T) (string, string, *weaveQueue) {
 	t.Chdir(root)
 	now := time.Now().UTC()
 	q := &weaveQueue{Stories: []*weaveStory{
-		{ID: 1, Title: "closing", Column: "doing", StoryRoots: []string{root}, Boxes: []weaveStoryBox{{StartedAt: now, Planned: time.Hour, Cutoff: now.Add(time.Hour)}}},
+		{ID: 1, Owner: "manager", Lease: &weaveStoryLease{Holder: "manager", At: now}, Title: "closing", Column: "doing", StoryRoots: []string{root}, Boxes: []weaveStoryBox{{StartedAt: now, Planned: time.Hour, Cutoff: now.Add(time.Hour)}}},
 		{ID: 2, Title: "active", Column: "doing", StoryRoots: []string{root}, Boxes: []weaveStoryBox{{StartedAt: now, Planned: time.Hour, Cutoff: now.Add(time.Hour)}}},
 	}}
 	if err := saveWeaveQueue(dir, q); err != nil {
