@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"sync"
+
+	"github.com/qiangli/yoke/pkg/chat"
 )
 
 func postRecipient(to, text string) (string, string) {
@@ -64,7 +66,15 @@ func answerPost(st *State, ev Event) {
 				continue
 			}
 			replies.Go(func() {
-				_, _ = answerAddress(context.Background(), current, name, ev.Text, runner)
+				// Only the one-shot path requests a runner. Give it the
+				// same visible acknowledgement as a live delivery, even
+				// when the observer misses the transient speaking frame.
+				_, _ = answerAddress(context.Background(), current, name, ev.Text, func() chat.Runner {
+					if len(targets) > 1 {
+						_, _ = record(current, "note", otelServiceName, "", "starting a turn for "+name)
+					}
+					return runner()
+				})
 			})
 		}
 		replies.Wait()

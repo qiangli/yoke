@@ -130,3 +130,42 @@ func TestBoardPersonAndRelayRetry(t *testing.T) {
 		t.Fatal("relay must start exactly one turn")
 	}
 }
+
+func TestEveryoneStartsColdSeatAlongsideLiveSeat(t *testing.T) {
+	st := newRoom(t)
+	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
+	seatEverything(t)
+	st.Participants = []string{"codex", "claude"}
+	st.Human = "organizer"
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	claimSeat(t, "codex", "interactive", "test.sock")
+	pushed := captureSteer(t)
+	withFakeAgent(t, "ready")
+	r := concurrentSeats{make(chan string, 2), make(chan struct{})}
+	apiRunner = func() chat.Runner { return r }
+	resp, body := doJSON(t, serveTest(t), "POST", "/api/rooms/"+st.ID+"/post", map[string]string{"text": "everyone?", "to": AllSeats, "author": st.Human})
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	select {
+	case <-r.started:
+		visible := false
+		for _, ev := range mustTranscript(t, st.ID) {
+			if ev.Kind == "note" && ev.Text == "starting a turn for claude" {
+				visible = true
+			}
+		}
+		if !visible {
+			t.Error("missing cold seat acknowledgement while turn is running")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("cold seat never started")
+	}
+	close(r.release)
+	awaitAnswers(t, st)
+	if len(*pushed) != 1 || !strings.Contains((*pushed)[0], "everyone?") || len(turnsBy(t, st.ID, "codex")) != 0 || len(turnsBy(t, st.ID, "claude")) != 1 {
+		t.Fatal("expected one live push and one cold answer")
+	}
+}
