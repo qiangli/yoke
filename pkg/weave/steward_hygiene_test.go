@@ -49,8 +49,13 @@ func TestStewardClosesFinishedSprint(t *testing.T) {
 	addStory(t, repo, "aaaaaaaa0005", 5, todopkg.StatusDone)
 	addStory(t, repo, "bbbbbbbb0006", 6, todopkg.StatusDone)
 	addStory(t, repo, "cccccccc0008", 8, todopkg.StatusReady)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("WEAVE_CONDUCTOR", "host-steward")
+	seedLiveAgent(t, "host-steward")
 	var tells []string
-	opts := HygieneOptions{Marks: balanced, Window: 7 * 24 * time.Hour, MarkDays: 10,
+	opts := HygieneOptions{Steward: "host-steward", Marks: balanced, Window: 7 * 24 * time.Hour, MarkDays: 10,
 		Tell:  func(to, body string) error { tells = append(tells, to+": "+body); return nil },
 		Raise: func(string, []string) error { t.Fatal("balanced delivery raised an item"); return nil }}
 	r, err := StewardHygiene(context.Background(), opts)

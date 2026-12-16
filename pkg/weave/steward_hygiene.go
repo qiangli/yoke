@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,7 +14,9 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/otelquery"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/steward"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
+	"github.com/spf13/cobra"
 )
 
 // The steward's hygiene duty (S914 W3, first iteration of 566ad7154d78):
@@ -38,7 +41,11 @@ type HygieneOptions struct {
 	Window   time.Duration
 	// Marks reads the marks query; default the board reader (W1).
 	Marks func(from, now time.Time) (otelquery.Marks, error)
-	// End ends a finished sprint; default runs `sprint end` as the steward.
+	// Steward is the registered name the steward acts as; default the held
+	// steward seat's holder.
+	Steward string
+	// End ends a finished sprint; default takes the free lease as Steward and
+	// runs `sprint end`, so every closure gate it applies still applies.
 	End func(ctx context.Context, id int64, reason string) error
 	// Tell messages a sprint's manager; Raise posts the one item upward.
 	Tell  func(to, body string) error
@@ -84,8 +91,14 @@ func (o *HygieneOptions) defaults() {
 	if o.Marks == nil {
 		o.Marks = ReadMarks
 	}
+	if o.Steward == "" {
+		o.Steward = stewardSeatHolder()
+	}
 	if o.End == nil {
-		o.End = endSprintAsSteward
+		steward := o.Steward
+		o.End = func(ctx context.Context, id int64, reason string) error {
+			return endSprintAsSteward(ctx, steward, id, reason)
+		}
 	}
 	if o.Tell == nil {
 		o.Tell = weaveSupervisionSend
@@ -275,15 +288,26 @@ func raiseWaterMark(title string, refs []string) error {
 	return err
 }
 
-// endSprintAsSteward runs the existing `sprint end` path, so every closure
-// gate it applies still applies.
-func endSprintAsSteward(ctx context.Context, id int64, reason string) error {
-	cmd := newSprintEndCmd()
+// endSprintAsSteward takes the sprint's free lease under the steward's own
+// registered name, then runs the existing `sprint end` as that holder: only
+// a sprint's manager may end it, and the steward becomes that manager.
+func endSprintAsSteward(ctx context.Context, steward string, id int64, reason string) error {
+	if strings.TrimSpace(steward) == "" {
+		return fmt.Errorf("no steward seat is held on this host to end it as; take one with bashy steward start, or end it as its manager with bashy sprint take %d --owner NAME then bashy sprint end %d", id, id)
+	}
+	sid := strconv.FormatInt(id, 10)
+	if err := runSprintVerb(ctx, newWeaveStoryTakeCmd(), sid, "--owner", steward); err != nil {
+		return fmt.Errorf("take as %s: %w", steward, err)
+	}
+	return runSprintVerb(ctx, newSprintEndCmd(), sid, "--note", reason)
+}
+
+func runSprintVerb(ctx context.Context, cmd *cobra.Command, args ...string) error {
 	var errb bytes.Buffer
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(&errb)
 	cmd.SilenceUsage = true
-	cmd.SetArgs([]string{strconv.FormatInt(id, 10), "--note", reason})
+	cmd.SetArgs(args)
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		if s := strings.TrimSpace(errb.String()); s != "" {
 			return fmt.Errorf("%w: %s", err, s)
@@ -291,4 +315,24 @@ func endSprintAsSteward(ctx context.Context, id int64, reason string) error {
 		return err
 	}
 	return nil
+}
+
+// stewardSeatHolder is the held steward seat's holder name, or "".
+func stewardSeatHolder() string {
+	dir, err := steward.DefaultSeatDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return ""
+	}
+	st, err := steward.Open(dir)
+	if err != nil {
+		return ""
+	}
+	view, err := st.Status(time.Now())
+	if err != nil || view.Authority.Vacant {
+		return ""
+	}
+	return strings.TrimSpace(view.Authority.Holder.Name)
 }
