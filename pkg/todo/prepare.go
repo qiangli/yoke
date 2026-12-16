@@ -52,7 +52,7 @@ func Unprepared(it *issue.Issue) bool {
 func PrepareCommand(id, repo string) string {
 	cmd := "bashy todo prepare " + shortID(id)
 	if strings.TrimSpace(repo) != "" {
-		cmd = "bashy todo --repo " + repo + " prepare " + shortID(id)
+		cmd = "bashy todo --base-dir " + repo + " prepare " + shortID(id)
 	}
 	return cmd
 }
@@ -112,7 +112,7 @@ It records who prepared the story, when, and a digest of its text. Dispatch
 (sprint claim, sprint assign, and the sprint's take, start and handoff) takes
 only ready stories. Editing the text afterwards returns the story to todo.`,
 		Args:    cobra.ExactArgs(1),
-		Example: "  bashy todo --repo . prepare b279b83e --as codex-gpt6.3-astra",
+		Example: "  bashy todo --repo prepare b279b83e\n  bashy todo --base-dir ~/src/yoke prepare b279b83e --as codex-gpt6.3-astra",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			st, _, err := sf()
 			if err != nil {

@@ -41,7 +41,7 @@ func TestSprintClaimTakesOnlyReadyStories(t *testing.T) {
 	todoStory := addSprintStory(t, f, "unprepared")
 
 	_, stderr, err := f.run(t, "claim", "1", todoStory.ID, "--repo", f.storyRoot, "--as", "agent-a")
-	if err == nil || !strings.Contains(stderr, shortSprintStoryID(todoStory.ID)) || !strings.Contains(stderr, "todo --repo "+f.storyRoot+" prepare") {
+	if err == nil || !strings.Contains(stderr, shortSprintStoryID(todoStory.ID)) || !strings.Contains(stderr, "todo --base-dir "+f.storyRoot+" prepare") {
 		t.Fatalf("claim of a todo story: want refusal naming the story and the prepare command, got %v %q", err, stderr)
 	}
 	if it := storyNow(t, f, todoStory.ID); it.Status != todopkg.StatusTodo || it.Assignee != "" {
