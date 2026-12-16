@@ -38,6 +38,9 @@ func newSprintLinkStoryFixture(t *testing.T, crossRepo bool, runs ...*weaveItem)
 	t.Setenv("USERPROFILE", f.home)
 	t.Setenv("BASHY_HOME", filepath.Join(f.home, ".bashy"))
 	cat := pinFleetWith(t)
+	if err := cat.SaveAgent(fleet.Agent{Name: "worker", Tool: "claude", Model: "opus5"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := cat.SaveAgent(fleet.Agent{Name: "agent-a", Tool: "tool-a", Model: "model-a"}); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +98,7 @@ func (f *sprintLinkStoryFixture) link(t *testing.T, task int64, extra ...string)
 
 func (f *sprintLinkStoryFixture) accept(t *testing.T) string {
 	t.Helper()
+	approveFixtureStory(t, f.story.ID)
 	out, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot)
 	if err != nil {
 		t.Fatalf("accept: %v out=%s stderr=%s", err, out, stderr)

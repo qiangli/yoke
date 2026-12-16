@@ -127,31 +127,31 @@ func finishCircle(cmd *cobra.Command, ref string, review bool) error {
 	}
 	return errors.New("missing circle pairing for release")
 }
-func circleAcceptance(cmd *cobra.Command, ref, story, held, evidence string, skip bool) error {
+func circleAcceptance(cmd *cobra.Command, ref, story, held, evidence string, skip bool) (string, error) {
 	if !strings.HasPrefix(ref, "circle:") {
-		return nil
+		return "", nil
 	}
 	p, err := openSprintPool(cmd)
 	if err != nil {
-		return err
+		return "", err
 	}
 	t, err := readTicket(p.Dir, ref)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if story != t.Job.Story {
-		return nil
+		return "", nil
 	}
 	if held != t.Job.Seat+"@"+t.Host {
-		return errors.New("story is no longer held by the remote worker")
+		return "", errors.New("story is no longer held by the remote worker")
 	}
 	points, _ := cmd.Flags().GetInt("points")
 	if skip || !ladder.ValidPoints(ladder.Points(points)) || !strings.Contains(evidence, t.Job.Branch) {
-		return fmt.Errorf("remote review needs --points and -m evidence naming reviewed branch %s", t.Job.Branch)
+		return "", fmt.Errorf("remote review needs --points and -m evidence naming reviewed branch %s", t.Job.Branch)
 	}
 	binding := t.Job.Offer.Tool + ":" + t.Job.Offer.Model
 	if a, _ := cmd.Flags().GetString("agent"); a != "" && a != binding {
-		return errors.New("wrong remote worker binding")
+		return "", errors.New("wrong remote worker binding")
 	}
-	return cmd.Flags().Set("agent", binding)
+	return binding, cmd.Flags().Set("agent", binding)
 }

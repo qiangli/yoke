@@ -49,6 +49,7 @@ package weave
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -244,7 +245,9 @@ func newSprintStartCmd() *cobra.Command {
 					return err
 				}
 				expectedOwner := strings.TrimSpace(before.Owner)
-				if expectedOwner != "" && !strings.EqualFold(expectedOwner, who) {
+				// A voluntary handoff has already released the lease. Only a takeover
+				// of an existing lease requires stopping the old manager.
+				if before.Lease != nil && expectedOwner != "" && !strings.EqualFold(expectedOwner, who) {
 					if isCurrentOwnerManagedSession(id, before, expectedOwner) {
 						return sprintOwnerSelfStopError(id, expectedOwner, who)
 					}
@@ -554,7 +557,8 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				var rep drainReport
 				var closedOwner string
 				cwd, _ := os.Getwd()
-				var reclaimed, scorecard, poolLease string
+				var reclaimed, scorecard string
+				var poolLeases []string
 				if ending {
 					// ZERO RESIDUE, IN THREE STEPS, OUTSIDE THE LOCK. (1) every
 					// linked run must have a decision; (2) the settled ones come
@@ -563,7 +567,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 					var refusal error
 					var reclaimFailures []string
 					if err := weaveStoryRead(cmd, &flags, op, id, func(s *weaveStory) {
-						if refusal = requireSprintReviewer(s, ""); refusal != nil {
+						if refusal = requireSprintManager(s); refusal != nil {
 							return
 						}
 						successor, refusal = sprintEndSuccessor(s, successor, cmd.Flags().Changed("successor"))
@@ -606,7 +610,7 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				}
 				err = runWeaveStoryMutate(cmd, id, op, &flags, func(s *weaveStory) (string, error) {
 					if ending {
-						if err := requireSprintReviewer(s, ""); err != nil {
+						if err := requireSprintManager(s); err != nil {
 							return "", err
 						}
 					}
@@ -771,7 +775,8 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 							}
 							s.PoolLease = ""
 						}
-						poolLease, s.PoolLease = s.PoolLease, ""
+						poolLeases = append(s.RetainedPoolLeases, s.PoolLease)
+						s.RetainedPoolLeases, s.PoolLease = nil, ""
 						s.Column = "done"
 						_ = closeSprintRoom(s, who)
 						if err := sprintLeaseRelease(s); err != nil {
@@ -791,7 +796,11 @@ func newSprintCloseCmd(ending bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := releaseSprintSeat(cmd, poolLease); err != nil {
+				var releaseErr error
+				for _, lease := range poolLeases {
+					releaseErr = errors.Join(releaseErr, releaseSprintSeat(cmd, lease))
+				}
+				if err := releaseErr; err != nil {
 					return err
 				}
 				if scorecard != "" {

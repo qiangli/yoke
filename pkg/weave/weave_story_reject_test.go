@@ -53,6 +53,7 @@ func TestSprintRejectRecordsDecisionAndAllowsResubmit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("identical evidence resubmit: %v %s", err, stderr)
 	}
+	approveFixtureStory(t, f.story.ID)
 	_, stderr, err = f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating")
 	if err != nil {
 		t.Fatalf("accept resubmission: %v %s", err, stderr)

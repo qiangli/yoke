@@ -255,6 +255,7 @@ func TestSprintStopAndEndStopManagedOwnerSession(t *testing.T) {
 				stopped = append(stopped, req)
 				return nil
 			})
+			t.Setenv("WEAVE_CONDUCTOR", "manager")
 			args := []string{verb, "1"}
 			if out, code := runSprint(t, args...); code != 0 {
 				t.Fatalf("%s exit=%d: %s", verb, code, out)

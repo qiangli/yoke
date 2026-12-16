@@ -57,6 +57,8 @@ type weaveStory struct {
 	Thread      []weaveComment   `json:"thread,omitempty"`      // sprint-level history
 	Runs        []sprintRun      `json:"runs,omitempty"`        // linked weave runs, CROSS-REPO
 	Arena       *sprintArena     `json:"arena,omitempty"`
+	// Keep prior pool managers reachable through sprint end.
+	RetainedPoolLeases []string `json:"retained_pool_leases,omitempty"`
 	// Boxes are the sprint's TIME CYCLES, oldest first — orthogonal to Column
 	// (position) and Lease (conductor liveness). A sprint is stopped and
 	// restarted freely over its life, so this is a LIST: one entry per
@@ -1355,7 +1357,9 @@ you still gate, converge and report.`,
 					return err
 				}
 				retiredOld := false
-				if expectedOwner != "" && !strings.EqualFold(expectedOwner, who) {
+				// A voluntary handoff has already released the lease. Only a takeover
+				// of an existing lease requires stopping the old manager.
+				if before.Lease != nil && expectedOwner != "" && !strings.EqualFold(expectedOwner, who) {
 					if isCurrentOwnerManagedSession(id, before, expectedOwner) {
 						return sprintOwnerSelfStopError(id, expectedOwner, who)
 					}
@@ -1510,8 +1514,8 @@ open, so the interval with no conductor is still reachable.
 This releases the SEAT, not the CLOCK: the time box keeps running. Use stop to
 close the cadence, end when the sprint is finished.
 
-Use --to SEAT with --reviewer SEAT to send the brief and reserve acceptance
-and end for the reviewer. The worker hands the lease back after submission.
+Use --to SEAT with --reviewer SEAT to send the brief and notify a default
+reviewer on submission. The manager records acceptance after independent review.
 Use distinct seats even when one tool runs both. For example:
   bashy sprint handoff 3 --to builder --reviewer planner --todo STORY -m "Run the agreed checks"`,
 		Args: cobra.ExactArgs(1),
@@ -1532,7 +1536,7 @@ Use distinct seats even when one tool runs both. For example:
 			if cmd.Flags().Changed("yolo") && (!strings.HasPrefix(to, "band:") || circle != "") {
 				return fmt.Errorf("--yolo requires a pool band lease (--to band:L4 without --circle)")
 			}
-			var previous, acquired string
+			var acquired string
 			if strings.HasPrefix(to, "band:") {
 				if reviewer == "" {
 					return fmt.Errorf("band handoff requires --reviewer SEAT")
@@ -1574,8 +1578,12 @@ Use distinct seats even when one tool runs both. For example:
 						if acquired != "" {
 							return "", fmt.Errorf("remote worker retained through sprint end")
 						}
-					} else {
-						previous = s.PoolLease
+					} else if acquired != "" {
+						// Releasing a pool lease destroys its session. Keep the
+						// return address alive until the sprint actually ends.
+						if s.PoolLease != "" {
+							s.RetainedPoolLeases = append(s.RetainedPoolLeases, s.PoolLease)
+						}
 						s.PoolLease = acquired
 					}
 				}
@@ -1639,17 +1647,16 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			releaseSprintRepo(cmd)
 			if circle != "" {
-				return releaseSprintSeat(cmd, previous)
+				return nil
 			}
-			delivery := deliverSprintHandoff(cmd, id, from, to, message)
-			return errors.Join(delivery, releaseSprintSeat(cmd, previous))
+			return deliverSprintHandoff(cmd, id, from, to, message)
 		},
 	}
 	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")
 	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for a band lease")
 	cmd.Flags().StringVar(&vendor, "vendor", "", "preferred tool or provider for a band lease")
 	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
-	cmd.Flags().StringVar(&reviewer, "reviewer", "", "seat responsible for acceptance and sprint end")
+	cmd.Flags().StringVar(&reviewer, "reviewer", "", "default reviewer notified on submission")
 	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "continuity brief for whoever comes next (required)")
 	flags.attach(cmd)

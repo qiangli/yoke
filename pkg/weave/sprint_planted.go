@@ -397,10 +397,11 @@ func newSprintPlantCmd() *cobra.Command {
 }
 
 func newSprintReviewResultCmd() *cobra.Command {
-	var run, reviewer, verdict string
+	var run, story, reviewer, verdict string
 	var defects []string
 	var overturned bool
-	cmd := &cobra.Command{Use: "review-result N --run REPO#ID --reviewer AGENT --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome"}
+	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID --reviewer AGENT) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome"}
+	cmd.Flags().StringVar(&story, "story", "", "record your own verdict on a story")
 	cmd.Flags().StringVar(&run, "run", "", "linked run")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "reviewer")
 	cmd.Flags().StringVar(&verdict, "verdict", "", "review verdict")
@@ -424,6 +425,26 @@ func newSprintReviewResultCmd() *cobra.Command {
 			s := findWeaveStory(q, n)
 			if s == nil {
 				return fmt.Errorf("sprint not found")
+			}
+			if story != "" {
+				actor, known := weaveConductorIdentity("")
+				if !known || run != "" || overturned || len(defects) != 0 || (reviewer != "" && reviewer != actor) || (verdict != "approve" && verdict != "request-changes") {
+					return fmt.Errorf("use --story ID --verdict approve|request-changes from the reviewer's session")
+				}
+				_, it, err := resolveSprintStoryFor(s, "", story)
+				if err != nil {
+					return err
+				}
+				if _, _, _, err := fleetCatalog().Binding(actor); err != nil {
+					return err
+				}
+				if strings.EqualFold(it.Assignee, actor) {
+					return fmt.Errorf("the author cannot review their own story")
+				}
+				body, _ := json.Marshal(struct{ Reviewer, Verdict string }{actor, verdict})
+				weaveStoryAppendEntry(s, weaveComment{Author: actor, Kind: "review", StoryID: it.ID, Body: string(body)})
+				fmt.Fprintln(cmd.OutOrStdout(), "review recorded for", it.ID)
+				return nil
 			}
 			if e := authorizeSprintLeaseToken(cmd, s, "review-result"); e != nil {
 				return e

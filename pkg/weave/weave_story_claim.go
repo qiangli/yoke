@@ -434,11 +434,8 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		}
 		last = !hasPendingStory(s, who)
 		reviewer = s.Reviewer
-		reviewNote = fmt.Sprintf("sprint #%d: %s submitted %s. Review the evidence and run bashy sprint accept %d %s", id, who, it.ID, id, it.ID)
+		reviewNote = fmt.Sprintf("sprint #%d: %s submitted %s. Review the evidence and record your verdict with bashy sprint review-result %d --story %s --verdict approve (or --verdict request-changes)", id, who, it.ID, id, it.ID)
 		owner := s.Owner
-		if reviewer != "" {
-			owner = reviewer
-		}
 		if owner == "" {
 			owner = "the manager"
 		}
@@ -547,7 +544,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 			return "", err
 		}
 		held := strings.TrimSpace(it.Assignee)
-		if err := requireSprintReviewer(s, held); err != nil {
+		if err := requireSprintManager(s); err != nil {
 			return "", err
 		}
 		if held == "" {
@@ -570,7 +567,11 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 			return "", err
 		}
 		acceptedMaxEpochs = snapshotMatchingClaimEpochs(s, id, it.ID, false)
-		if err := circleAcceptance(cmd, s.PoolLease, it.ID, held, evidence, skip); err != nil {
+		remoteBinding, err := circleAcceptance(cmd, s.PoolLease, it.ID, held, evidence, skip)
+		if err != nil {
+			return "", err
+		}
+		if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
 			return "", err
 		}
 		it.Status = todopkg.StatusDone

@@ -50,6 +50,12 @@ func TestSprintLadderLifecycle(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("BASHY_HOME", filepath.Join(home, ".bashy"))
 			cat := pinFleetWith(t)
+			if err := cat.SaveTool(fleet.Tool{Name: "tool-a"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := cat.SaveModel(fleet.Model{Name: "model-a", Band: 3}); err != nil {
+				t.Fatal(err)
+			}
 			if err := cat.SaveAgent(fleet.Agent{Name: "agent-a", Tool: "tool-a", Model: "model-a"}); err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +87,7 @@ func TestSprintLadderLifecycle(t *testing.T) {
 			now := time.Now().UTC()
 			run := &weaveItem{ID: 25, Register: it.ID, Points: 1, Owner: "agent-a-w25", Tool: "tool-a", Created: now, StartedAt: now.Add(-tc.wall), FinishedAt: now, Instance: "uuid-25", InstanceFamily: "family:agent-a-v1", Band: 3, LaunchSpec: &weaveLaunchSpec{Tool: filepath.Join(home, "bin", "tool-a"), Model: "wire-model-a-v1", Agent: "agent-a-w25"}}
 			if strings.HasPrefix(tc.name, "unknown-") {
+				run.LaunchSpec.Model = "unregistered-wire-model"
 				run.LaunchSpec.Agent = "unknown-agent-w25"
 			}
 			if tc.name == "turns" {
@@ -112,6 +119,9 @@ func TestSprintLadderLifecycle(t *testing.T) {
 			weaveStoryAppend(s, "agent-a-w25", "decision", "agent-a-w25 submitted story "+shortSprintStoryID(it.ID)+" for merge/closure")
 			if err = saveWeaveQueue(board, &weaveQueue{NextStoryID: 2, Stories: []*weaveStory{s}}); err != nil {
 				t.Fatal(err)
+			}
+			if tc.verb == "accept" {
+				approveFixtureStory(t, it.ID)
 			}
 			if tc.storeError {
 				if err = os.MkdirAll(ladder.DefaultStorePath(), 0700); err != nil {

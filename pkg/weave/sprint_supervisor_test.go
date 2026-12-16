@@ -35,7 +35,7 @@ func TestSupervisorInstructionsOnScorecard(t *testing.T) {
 	}
 }
 
-func TestSupervisorNeedsReviewerSeat(t *testing.T) {
+func TestSupervisorHoldingLeaseNeedsIndependentApproval(t *testing.T) {
 	for _, reviewer := range []string{"", "someone-else", "planner"} {
 		t.Run("reviewer="+reviewer, func(t *testing.T) {
 			scorecardEndFixtureOwnedBy(t, "planner")
@@ -64,23 +64,19 @@ func TestSupervisorNeedsReviewerSeat(t *testing.T) {
 				t.Fatal(err)
 			}
 			out, code := runSprint(t, "accept", "1", it.ID, "--no-rating")
-			if reviewer == "planner" {
-				if code != 0 {
-					t.Fatal(out)
-				}
-			} else if code == 0 || !strings.Contains(out, "review") {
-				t.Errorf("accept: %s", out)
+			if code == 0 || !strings.Contains(out, "bashy sprint review") {
+				t.Fatalf("unreviewed accept: %s", out)
+			}
+			approveFixtureStory(t, it.ID)
+			if out, code = runSprint(t, "accept", "1", it.ID, "--no-rating"); code != 0 {
+				t.Fatal(out)
 			}
 			gitIdent(t, root)
 			gitRun(t, root, "add", "docs/todo")
 			gitRun(t, root, "commit", "-qm", "fixture")
 			out, code = runSprint(t, "end", "1", "--no-scorecard")
-			if reviewer == "planner" {
-				if code != 0 {
-					t.Fatal(out)
-				}
-			} else if code == 0 || !strings.Contains(out, "review") {
-				t.Errorf("end: %s", out)
+			if code != 0 {
+				t.Fatal(out)
 			}
 		})
 	}

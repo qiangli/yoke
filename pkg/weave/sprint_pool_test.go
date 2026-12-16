@@ -11,6 +11,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
 )
 
@@ -113,12 +114,37 @@ func TestSprintPoolHandoff(t *testing.T) {
 				t.Fatal(out)
 			}
 			t.Setenv(sprintLeaseTokenEnv, readSprintLeaseToken(1, "manager-1"))
+			withSprintOwnerStopper(t, func(_ context.Context, r SprintOwnerRequest) error {
+				t.Fatalf("handoff stopped %s", r.Owner)
+				return nil
+			})
 			if err := handoff("Ada"); err != nil {
 				t.Fatal(err)
 			}
 			s, err = sprintOwnerSnapshot(1)
-			if err != nil || s.PoolLease != "" || b.stopped != "manager-1" {
+			if err != nil || s.PoolLease != sessions[0].Lease || b.stopped != "" {
 				t.Fatal(s, err, b.stopped)
+			}
+			t.Setenv("WEAVE_CONDUCTOR", "Ada")
+			t.Setenv(sprintLeaseTokenEnv, "")
+			if out, code := runSprint(t, "take", "1", "--owner", "Ada"); code != 0 {
+				t.Fatal(out)
+			}
+			if err := handoff("manager-1"); err != nil {
+				t.Fatal(err)
+			}
+			posts, err := bus.Posts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, post := range posts {
+				if post.To == "manager-1" && strings.Contains(post.Body, "handoff: fixture") {
+					count++
+				}
+			}
+			if count != 2 || b.stopped != "" {
+				t.Fatalf("handoff deliveries=%d, stopped=%s", count, b.stopped)
 			}
 		})
 	}

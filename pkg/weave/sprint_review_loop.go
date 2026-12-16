@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -42,7 +43,7 @@ func sprintReviewerHolder(seat string) string {
 // Use the holder only for the same instance and owning session recorded by
 // take. An unrelated caller must never inherit the sprint owner's identity.
 func sprintReviewActor(s *weaveStory) (string, bool) {
-	if lease := s.Lease; s.Reviewer != "" && lease != nil && lease.Instance != "" {
+	if lease := s.Lease; lease != nil && lease.Instance != "" {
 		instance, session := sprintLeaseIdentity()
 		if strings.EqualFold(instance, lease.Instance) && session == lease.Session {
 			return lease.Holder, true
@@ -51,38 +52,93 @@ func sprintReviewActor(s *weaveStory) (string, bool) {
 	return weaveConductorIdentity("")
 }
 
-func requireSprintReviewer(s *weaveStory, worker string) error {
+// A sprint ends under its manager. Story approvals were checked individually
+// before closure. Preserve the existing unowned end path for unboxed cards.
+func requireSprintManager(s *weaveStory) error {
 	actor, known := sprintReviewActor(s)
-	if s.Reviewer == "" {
-		// Check the supervising seat even after take made its holder the
-		// owner. Passing that name as the stalled owner would hide the seat.
-		if known {
-			seat, held := sprintSupervisorAddress(s.ID, s.Epic, "")
-			if held && (strings.EqualFold(actor, seat) || strings.EqualFold(actor, sprintReviewerHolder(seat))) {
-				return fmt.Errorf("supervisor %s is not the reviewer for sprint #%d; designate the reviewer with sprint handoff --reviewer before acceptance or end", actor, s.ID)
-			}
-		}
-		return nil
-	}
-	reviewer := sprintReviewerHolder(s.Reviewer)
-	if strings.EqualFold(worker, reviewer) {
-		return fmt.Errorf("reviewer %s cannot accept their own story; reassign the work to a distinct worker before review", reviewer)
-	}
-	if !known || !strings.EqualFold(actor, reviewer) || s.Lease == nil || !strings.EqualFold(s.Lease.Holder, actor) {
-		holder := "unclaimed"
-		if s.Lease != nil {
-			holder = s.Lease.Holder
-		}
-		if !known {
-			actor = "unknown"
-		}
-		fix := fmt.Sprintf("run bashy sprint take %d --owner %s in the reviewer's session", s.ID, reviewer)
-		if s.Lease != nil && !strings.EqualFold(holder, reviewer) {
-			fix = fmt.Sprintf("have %s run bashy sprint handoff %d --to %s -m 'review delivery', then %s", holder, s.ID, s.Reviewer, fix)
-		}
-		return fmt.Errorf("independent review required by %s. Found actor %s and lease holder %s. To review, %s", reviewer, actor, holder, fix)
+	if s.Lease != nil && (!known || !strings.EqualFold(s.Lease.Holder, actor)) {
+		return fmt.Errorf("only sprint #%d's current manager %s may record acceptance or end the sprint (caller %s)", s.ID, s.Lease.Holder, actor)
 	}
 	return nil
+}
+
+// Read the latest verdict for this delivery only. A review assignment, prose
+// comment, or an approval from before a resubmission is not a verdict.
+func requireSprintReviewer(s *weaveStory, story, worker, remoteBinding string) error {
+	cat := fleetCatalog()
+	// Remote workers have a verified offer in the circle ticket instead
+	// of a local fleet entry.
+	binding := remoteBinding
+	vendorName, _, _ := strings.Cut(binding, ":")
+	band := 3
+	if binding == "" {
+		author, tool, model, err := cat.Binding(worker)
+		if err != nil {
+			return fmt.Errorf("cannot resolve author binding for %s: %w; request review with bashy sprint review %d %s --author TOOL:MODEL --author-band BAND --exclude-tool TOOL", worker, err, s.ID, story)
+		}
+		binding, vendorName, band = author.MatrixKey(), tool.Name, model.Band
+	}
+	short := shortSprintStoryID(story)
+	for i := len(s.Thread) - 1; i >= 0; i-- {
+		c := s.Thread[i]
+		if c.submitsStory(story) || c.storyDeliveryBoundary(short) {
+			break
+		}
+		if c.Kind != "review" {
+			continue
+		}
+		var v struct{ Run, Reviewer, Verdict string }
+		if json.Unmarshal([]byte(c.Body), &v) != nil {
+			continue
+		}
+		if c.StoryID != "" {
+			if c.StoryID != story || !strings.EqualFold(c.Author, v.Reviewer) {
+				continue
+			}
+		} else {
+			// Existing review-result --run entries are recorded by the
+			// manager for the linked run, which can be in another repo.
+			linked := false
+			for _, r := range s.Runs {
+				if r.Story == story && fmt.Sprintf("%s#%d", r.Repo, r.ID) == v.Run {
+					linked = true
+					break
+				}
+			}
+			if !linked || !recordedRunVerdict(s.ID, v.Run, v.Reviewer, v.Verdict) {
+				continue
+			}
+		}
+		if v.Verdict == "request-changes" {
+			break
+		}
+		if v.Verdict != "approve" || strings.EqualFold(worker, v.Reviewer) {
+			continue
+		}
+		_, vendor, _, bindErr := cat.Binding(v.Reviewer)
+		if bindErr == nil && vendorName != "" && !strings.EqualFold(vendorName, vendor.Name) {
+			return nil
+		}
+	}
+	if events, e := sprintAssignReadEvents(); e == nil {
+		band = seatBand(band, events, binding).Band
+	}
+	return fmt.Errorf("story %s needs approval from a different vendor than %s; request review with bashy sprint review %d %s --author %s --author-band %d --exclude-tool %s", story, worker, s.ID, story, binding, min(5, max(3, band)), vendorName)
+}
+
+// A free-form sprint comment can also have kind "review". Verify legacy
+// run events against the record written by review-result --run.
+func recordedRunVerdict(id int64, run, reviewer, verdict string) bool {
+	file, err := sprintPlantedRead(id)
+	if err != nil {
+		return false
+	}
+	for _, record := range file.Records {
+		if record.Run == run && record.Reviewer == reviewer && record.Verdict == verdict {
+			return true
+		}
+	}
+	return false
 }
 
 func wakeSprintReviewer(cmd *cobra.Command, id int64, from, to, body string) {

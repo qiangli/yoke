@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/room"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
@@ -152,11 +153,12 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 	}
 	run("submit", "1", it.ID, "--as", "builder", "-m", "tests green")
 	released()
-	check("planner", "sprint accept 1")
-	for _, args := range [][]string{{"accept", "1", it.ID, "--no-rating"}, {"end", "1", "--no-scorecard"}} {
-		if out, code := runSprint(t, args...); code == 0 || !strings.Contains(out, "planner") || !strings.Contains(out, "handoff") {
-			t.Fatalf("%v: %s", args, out)
-		}
+	check("planner", "sprint review-result 1")
+	if out, code := runSprint(t, "accept", "1", it.ID, "--no-rating"); code == 0 || !strings.Contains(out, "bashy sprint review 1 "+it.ID) {
+		t.Fatalf("missing review: %s", out)
+	}
+	if out, code := runSprint(t, "review-result", "1", "--story", it.ID, "--verdict", "approve"); code == 0 || !strings.Contains(out, "own story") {
+		t.Fatalf("self review: %s", out)
 	}
 	run("handoff", "1", "--to", "planner", "-m", "ready for review")
 	check("planner", "ready for review")
@@ -169,9 +171,11 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 		t.Setenv("BASHY_SESSION_CLAIM", "sha256:planner-session")
 	}
 	run("take", "1", "--owner", "planner")
+	approveFixtureStory(t, it.ID)
+	approveFixtureStory(t, other.ID)
 	if instance {
 		t.Setenv("BASHY_SESSION_CLAIM", "sha256:competing-session")
-		if out, code := runSprint(t, "accept", "1", it.ID, "--no-rating"); code == 0 || !strings.Contains(out, "claude-11111111") || !strings.Contains(out, "bashy sprint take 1 --owner planner") {
+		if out, code := runSprint(t, "accept", "1", it.ID, "--no-rating"); code == 0 || !strings.Contains(out, "claude-11111111") || !strings.Contains(out, "current manager planner") {
 			t.Fatalf("competing session exit %d: %s", code, out)
 		}
 		t.Setenv("BASHY_SESSION_CLAIM", "sha256:planner-session")
@@ -219,4 +223,73 @@ func TestSprintWaitThread(t *testing.T) {
 	if out, code := runSprint(t, "wait", "1", "--for", "submitted", "--timeout", "10ms"); code == 0 || !strings.Contains(out, "doing") {
 		t.Errorf("stale exit %d: %.180s", code, out)
 	}
+}
+
+// Record an actual reviewer verdict without moving the manager lease.
+func approveFixtureStory(t *testing.T, story string) {
+	t.Helper()
+	old := os.Getenv("WEAVE_CONDUCTOR")
+	t.Setenv("WEAVE_CONDUCTOR", "review-b")
+	defer t.Setenv("WEAVE_CONDUCTOR", old)
+	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runSprint(t, "review-result", "1", "--story", story, "--verdict", "approve"); code != 0 {
+		t.Fatal(out)
+	}
+}
+
+func TestSprintIndependentApproval(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "peer", Tool: "claude", Model: "opus4.8"}); err != nil {
+		t.Fatal(err)
+	}
+	refuse := func() {
+		t.Helper()
+		_, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating")
+		if err == nil || !strings.Contains(stderr, "bashy sprint review 1 "+f.story.ID+" --author claude:opus5 --author-band ") || !strings.Contains(stderr, "--exclude-tool claude") {
+			t.Fatalf("refusal: %v %s", err, stderr)
+		}
+	}
+	refuse()
+	t.Setenv("WEAVE_CONDUCTOR", "peer")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
+		t.Fatal(stderr)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	refuse()
+	approveFixtureStory(t, f.story.ID)
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
+		t.Fatal(stderr)
+	}
+	if s := f.sprint(t); s.Reviewer != "" || s.Lease.Holder != "manager" || !sprintAcceptanceEvidence(s, f.story.ID) {
+		t.Fatal("acceptance changed the seat or lost the decision")
+	}
+}
+
+func TestSprintRunApprovalRequiresRecordedCurrentDelivery(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
+		t.Fatal(err)
+	}
+	s := f.sprint(t)
+	s.Runs = []sprintRun{{Repo: "fixture", ID: 2, Story: f.story.ID}}
+	weaveStoryAppend(s, "manager", "review", `{"Run":"fixture#2","Reviewer":"review-b","Verdict":"approve"}`)
+	check := func(want bool) {
+		t.Helper()
+		err := requireSprintReviewer(s, f.story.ID, "worker", "")
+		if (err == nil) != want {
+			t.Fatalf("want approval=%v, got %v", want, err)
+		}
+	}
+	check(false)
+	if err := sprintPlantedReview(1, "fixture#2", "review-b", "approve", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	s.Runs[0].Story = "another"
+	check(false)
+	s.Runs[0].Story = f.story.ID
+	weaveStoryAppendEntry(s, weaveComment{Kind: kindSubmit, StoryID: f.story.ID, Author: "worker", Body: "new delivery"})
+	check(false)
 }
