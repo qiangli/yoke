@@ -72,6 +72,15 @@ func memberMemory(ctx context.Context, cat *fleet.Catalog, req Request, name, ac
 			in.IfRevision = &rev
 		}
 		_, err = docOp(ctx, req, target, dbdoc.OpPut, in, false)
+		if err == nil || rev != 0 || fail(Envelope{}, err).Error.Code != "not_found" {
+			return err
+		}
+		// Allocate on the first approved write, including an empty clear.
+		_, err = docOp(ctx, req, target, dbdoc.OpCollectionCreate, dbdoc.Input{Collection: view.Collection}, true)
+		if err != nil && fail(Envelope{}, err).Error.Code != "exists" {
+			return err
+		}
+		_, err = docOp(ctx, req, target, dbdoc.OpPut, in, false)
 		return err
 	}
 	if action != "add" && req.Body != nil {
@@ -95,18 +104,7 @@ func memberMemory(ctx context.Context, cat *fleet.Catalog, req Request, name, ac
 		now := clock().UTC().Format(time.RFC3339Nano)
 		r := Record{ID: id, Form: kb.FormNote, Type: kb.TypeLesson, Body: *req.Body, Tags: []string{}, Status: kb.StatusCandidate, Created: now, Updated: now, Source: Source{Tool: kb.ToolID(), Host: kb.HostID(), Episode: kb.EpisodeID()}}
 		if err := put(id, r, 0); err != nil {
-			// A member has an empty logical collection from birth. Allocate the
-			// physical collection only on the first explicit write to this target.
-			if fail(Envelope{}, err).Error.Code != "not_found" {
-				return view, err
-			}
-			_, err = docOp(ctx, req, target, dbdoc.OpCollectionCreate, dbdoc.Input{Collection: view.Collection}, true)
-			if err != nil && fail(Envelope{}, err).Error.Code != "exists" {
-				return view, err
-			}
-			if err := put(id, r, 0); err != nil {
-				return view, err
-			}
+			return view, err
 		}
 		view.Records = []Record{r}
 		return view, nil
@@ -117,17 +115,24 @@ func memberMemory(ctx context.Context, cat *fleet.Catalog, req Request, name, ac
 	// Read the marker and records in one snapshot. Never expose a partial
 	// page whose omitted records could include the visibility boundary.
 	out, err := catOp(ctx, RetrieveQuery{Session: req.Session}, target, dbdoc.OpFind, dbdoc.Input{Collection: view.Collection, Limit: dbdoc.MaxLimit, MaxBytes: MaxSyncBytes})
-	if err != nil {
-		return view, err
-	}
-	if err := completePage(out, "member memory"); err != nil {
-		return view, err
-	}
 	var page struct {
 		Documents []dbdoc.Document `json:"documents"`
 	}
-	if err := decode(out.Result, &page); err != nil {
-		return view, err
+	if err != nil {
+		if fail(Envelope{}, err).Error.Code != "not_found" {
+			return view, err
+		}
+		// Distinguish an empty logical collection from a nonexistent target.
+		if _, probe := catOp(ctx, RetrieveQuery{Session: req.Session}, target, dbdoc.OpCollectionList, dbdoc.Input{Limit: 1}); probe != nil {
+			return view, probe
+		}
+	} else {
+		if err := completePage(out, "member memory"); err != nil {
+			return view, err
+		}
+		if err := decode(out.Result, &page); err != nil {
+			return view, err
+		}
 	}
 	var rev int64
 	for _, d := range page.Documents {

@@ -3,6 +3,7 @@ package kbmemory
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +74,46 @@ func TestMemberMemory(t *testing.T) {
 	t.Setenv("BASHY_AGENT", "first-member")
 	if err := confirmMemory("clear", target, "first-member"); err == nil {
 		t.Fatal("agent authorized its own clear")
+	}
+}
+
+func TestMemberMemoryBeforeFirstWrite(t *testing.T) {
+	dir := isolate(t)
+	cat := fleet.New(fleet.WithRoot(dir), fleet.WithoutCloudOverlay())
+	if err := cat.SaveAgent(fleet.Agent{Name: "empty-member", Tool: "codex", Model: "small"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []bool{false, true} {
+		target := loc("sqlite:file:" + filepath.Join(dir, "empty.db"))
+		if memory {
+			target = loc("sqlite:mem:" + owner(t, dir) + "/empty")
+		}
+		run := func(action string, approve bool) (memberView, error) {
+			return memberMemory(t.Context(), cat, Request{Target: target}, "empty-member", action, func(string, string, string) error {
+				if !approve {
+					return errors.New("denied")
+				}
+				return nil
+			})
+		}
+		if _, err := run("recall", false); err == nil {
+			t.Fatal("missing database looked empty")
+		}
+		must(t, Request{Verb: "init", Target: target})
+		if got, err := run("recall", false); err != nil || len(got.Records) != 0 || got.Marker != nil {
+			t.Fatal(got, err)
+		}
+		if _, err := run("undo", false); err == nil || !strings.Contains(err.Error(), "no active clear") {
+			t.Fatal(err)
+		}
+		if _, err := run("clear", false); err == nil || err.Error() != "denied" {
+			t.Fatal(err)
+		}
+		if got, err := run("clear", true); err != nil || got.Marker == nil {
+			t.Fatal(got, err)
+		}
+		if got, err := run("undo", true); err != nil || got.Marker != nil {
+			t.Fatal(got, err)
+		}
 	}
 }
