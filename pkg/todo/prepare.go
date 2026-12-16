@@ -131,3 +131,14 @@ only ready stories. Editing the text afterwards returns the story to todo.`,
 	cmd.Flags().StringVar(&as, "as", "", "who prepared the story (default: this session's agent)")
 	return cmd
 }
+
+// RequeueStatus is the status a story takes when it goes back to the queue
+// unchanged (yielded, or its run ended without closing it): ready while its
+// prepare record still matches the text, so preparing is not repeated for
+// nothing; todo otherwise.
+func RequeueStatus(it *issue.Issue) string {
+	if it != nil && it.Prepared != nil && it.PreparedDigest != "" && it.PreparedDigest == StoryDigest(it) {
+		return StatusReady
+	}
+	return StatusTodo
+}

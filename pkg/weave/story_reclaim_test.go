@@ -313,6 +313,7 @@ func TestTodoDoneWontfixAndMoveOffSprintReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	mv.Sprint = 1
+	markStoryReady(mv) // Sprint 908: dispatch takes only a ready story
 	if _, err := store.Save(mv); err != nil {
 		t.Fatal(err)
 	}

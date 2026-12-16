@@ -315,7 +315,7 @@ func runSprintStoryYield(cmd *cobra.Command, id int64, ref, as, repo, reason str
 			return "", err
 		}
 		it.Assignee = ""
-		it.Status = todopkg.StatusTodo
+		it.Status = todopkg.RequeueStatus(it)
 		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 			return "", fmt.Errorf("record the yield: %w", err)
 		}

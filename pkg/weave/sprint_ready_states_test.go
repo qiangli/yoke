@@ -88,6 +88,15 @@ func TestSprintClaimTakesOnlyReadyStories(t *testing.T) {
 		t.Fatal("override not recorded on the card")
 	}
 
+	// A yielded story goes back to the queue ready (its record still
+	// matches), so the next claim does not need it prepared again.
+	if _, stderr, err := f.run(t, "yield", "1", todoStory.ID, "--repo", f.storyRoot, "--as", "agent-a"); err != nil {
+		t.Fatalf("yield: %v %s", err, stderr)
+	}
+	if it := storyNow(t, f, todoStory.ID); it.Status != todopkg.StatusReady || it.Assignee != "" {
+		t.Fatalf("yielded prepared story: %q %q", it.Status, it.Assignee)
+	}
+
 	// A story already in someone's hands when the gate landed keeps moving.
 	if _, stderr, err := f.run(t, "claim", "1", f.story.ID, "--repo", f.storyRoot, "--as", "agent-a", "--force"); err != nil {
 		t.Fatalf("re-claim of an assigned story: %v %s", err, stderr)

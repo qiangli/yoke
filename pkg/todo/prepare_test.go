@@ -105,3 +105,28 @@ func TestReadyAndSubmittedHaveOneWriterEach(t *testing.T) {
 		t.Fatal("ready and submitted are open states")
 	}
 }
+
+func TestRequeueKeepsAValidPrepareRecord(t *testing.T) {
+	isolatedHome(t)
+	if out, err := runTodo(t, "add", "seed story", "--no-sprint"); err != nil {
+		t.Fatalf("todo add: %v\n%s", err, out)
+	}
+	st, _ := UserStore(DefaultOwner)
+	items, _ := List(st, "")
+	it := items[0]
+	if RequeueStatus(it) != StatusTodo {
+		t.Fatal("a never-prepared story requeues as todo")
+	}
+	it, err := Prepare(st, it.ID, "stand-in-preparer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.Status = StatusAssigned
+	if RequeueStatus(it) != StatusReady {
+		t.Fatal("an unchanged prepared story requeues as ready")
+	}
+	it.Body = "changed while assigned"
+	if RequeueStatus(it) != StatusTodo {
+		t.Fatal("a story whose text changed requeues as todo")
+	}
+}

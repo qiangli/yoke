@@ -364,7 +364,7 @@ func weaveReleaseRegister(root string, it *weaveItem) {
 		if st.Sub == issue.Dir {
 			ri.Status = issue.StatusTriaged
 		} else {
-			ri.Status = todopkg.StatusTodo
+			ri.Status = todopkg.RequeueStatus(ri)
 		}
 		changed = true
 	}
