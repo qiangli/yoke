@@ -118,6 +118,9 @@ func MergeOverlay(lower, overlay []byte, noun string) ([]byte, error) {
 			name, _ := p["name"].(string)
 			if _, present := base["name"]; !present {
 				base["name"] = name
+				if id, _ := p["id"].(string); id != "" {
+					base["name"] = id
+				}
 			}
 			bs = []any{base}
 			base = YamlMap{"agents": bs}

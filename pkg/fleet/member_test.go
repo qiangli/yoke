@@ -88,3 +88,13 @@ func TestMemberRenamedInLowerRing(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberRenameBareFilename(t *testing.T) {
+	opts := []Option{WithRoot(t.TempDir()), WithoutCloudOverlay(), WithBaselineFS(fstest.MapFS{"baseline/agents/first.yaml": &fstest.MapFile{Data: []byte("tool: codex\nmodel: small\n")}})}
+	if err := New(opts...).RenameAgent(t.Context(), "first", "last"); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := New(opts...).Agent("last"); !ok || a.ID != "first" {
+		t.Fatal(a)
+	}
+}
