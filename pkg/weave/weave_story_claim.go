@@ -376,6 +376,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 	}
 	var reviewer, reviewNote string
 	var last bool
+	var rollback storyRollback
 	err := runWeaveStoryMutate(cmd, id, "sprint submit", flags, func(s *weaveStory) (string, error) {
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
@@ -433,11 +434,13 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		// The story itself says it waits on the manager (Sprint 908), so the
 		// board reads it from state instead of event lines.
 		if !todopkg.IsClosed(it.Status) {
+			before := *it
 			now := time.Now().UTC()
 			it.Status, it.SubmittedBy, it.Submitted = todopkg.StatusSubmitted, who, &now
 			if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 				return "", fmt.Errorf("record the submission on story %s: %w", shortSprintStoryID(it.ID), err)
 			}
+			rollback = storyRollback{root: root, before: &before}
 		}
 		weaveStoryAppendEntry(s, weaveComment{
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
@@ -468,7 +471,7 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		}
 		wakeSprintReviewer(cmd, id, who, reviewer, reviewNote)
 	}
-	return err
+	return rollback.undo(err)
 }
 
 func newSprintAcceptCmd() *cobra.Command {
@@ -549,6 +552,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 	var acceptedRoot, acceptedStoryID, acceptedSprintUUID, acceptedActor string
 	var acceptedStoryWeave int64
 	var acceptedMaxEpochs map[string]uint64
+	var rollback storyRollback
 	skip, _ := cmd.Flags().GetBool("no-rating")
 	rework, _ := cmd.Flags().GetInt("rework")
 	if rework < 0 {
@@ -570,8 +574,8 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if held == "" {
 			return "", fmt.Errorf("story %s was never claimed", it.ID)
 		}
-		if !sprintSubmissionEvidence(s, it.ID) && !strings.EqualFold(held, actor) {
-			return "", fmt.Errorf("story %s has no submitted delivery evidence — run `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, id, it.ID)
+		if !sprintAcceptable(s, it) {
+			return "", fmt.Errorf("story %s is %s with no submitted delivery evidence — only a handed-in story is accepted; the holder runs `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, it.Status, id, it.ID)
 		}
 		if todopkg.IsClosed(it.Status) {
 			return "", fmt.Errorf("story %s is already closed", it.ID)
@@ -590,6 +594,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err := circleAcceptance(cmd, s.PoolLease, it.ID, held, evidence, skip); err != nil {
 			return "", err
 		}
+		before := *it
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
 		it.Closed = &now
@@ -597,6 +602,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
 			return "", err
 		}
+		rollback = storyRollback{root: root, before: &before}
 		acceptedRoot = root
 		acceptedStoryID = it.ID
 		acceptedSprintUUID = s.UUID
@@ -613,7 +619,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		return fmt.Sprintf("sprint #%d: accepted story %s", id, shortSprintStoryID(it.ID)), nil
 	})
 	if err != nil {
-		return err
+		return rollback.undo(err)
 	}
 	if acceptedStoryID != "" {
 		acts, rerr := reclaimStoryResources(storyReclaimOptions{
@@ -835,4 +841,37 @@ func hasPendingStory(s *weaveStory, who string) bool {
 		}
 	}
 	return false
+}
+
+// sprintAcceptable reports whether a story was handed in and so may be
+// accepted (Sprint 908): its status is submitted, or it was submitted before
+// that state existed (still assigned or doing, with a submit entry since its
+// last claim, yield or rejection), so in-flight work is not stranded.
+func sprintAcceptable(s *weaveStory, it *issue.Issue) bool {
+	switch it.Status {
+	case todopkg.StatusSubmitted:
+		return true
+	case todopkg.StatusAssigned, todopkg.StatusDoing:
+		return sprintSubmissionEvidence(s, it.ID)
+	}
+	return false
+}
+
+// storyRollback restores a story saved inside a card mutation when the card
+// itself did not commit, so the story never claims a state (done, submitted)
+// the card has no record of.
+type storyRollback struct {
+	root   string
+	before *issue.Issue
+}
+
+func (r storyRollback) undo(err error) error {
+	if err == nil || r.before == nil {
+		return err
+	}
+	if _, rerr := todopkg.RepoStore(r.root).Save(r.before); rerr != nil {
+		return fmt.Errorf("%w; the story was saved but the card was not, and restoring story %s to %s failed too: %v — check it with `bashy todo --base-dir %s show %s`",
+			err, shortSprintStoryID(r.before.ID), r.before.Status, rerr, r.root, shortSprintStoryID(r.before.ID))
+	}
+	return err
 }

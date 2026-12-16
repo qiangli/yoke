@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -214,4 +215,54 @@ func markStoryReady(it *issue.Issue) {
 	it.PreparedBy = "stand-in-preparer"
 	it.Prepared = &now
 	it.PreparedDigest = todopkg.StoryDigest(it)
+}
+
+// Review finding 1: accept closes only a handed-in story. A story held
+// without a submission is refused, unchanged.
+func TestSprintAcceptRequiresSubmitted(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	held := addSprintStory(t, f, "held, never submitted")
+	markStoryReady(held)
+	if _, err := todopkg.RepoStore(f.storyRoot).Save(held); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := f.run(t, "claim", "1", held.ID, "--repo", f.storyRoot, "--as", "agent-a"); err != nil {
+		t.Fatalf("claim: %v %s", err, stderr)
+	}
+	_, stderr, err := f.run(t, "accept", "1", held.ID, "--repo", f.storyRoot, "--no-rating")
+	if err == nil || !strings.Contains(stderr, "not submitted") || !strings.Contains(stderr, "bashy sprint submit 1 "+held.ID) {
+		t.Fatalf("accept of a held, unsubmitted story: want refusal with the submit command, got %v %q", err, stderr)
+	}
+	if it := storyNow(t, f, held.ID); it.Status != todopkg.StatusAssigned || it.Closed != nil {
+		t.Fatalf("refused accept changed the story: %q closed=%v", it.Status, it.Closed)
+	}
+	// A story submitted before Sprint 908 (assigned, submit entry on the
+	// thread: the fixture's own story) is still accepted.
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
+		t.Fatalf("accept of a pre-908 submission: %v %s", err, stderr)
+	}
+}
+
+// Review finding 2: a story saved inside a card mutation is restored when
+// the card does not commit, so it never reads done (or submitted) alone.
+func TestStoryRollbackRestoresWhenCardFails(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	st := todopkg.RepoStore(f.storyRoot)
+	it := storyNow(t, f, f.story.ID)
+	before := *it
+	now := time.Now().UTC()
+	it.Status, it.Closed, it.ClosedBy = todopkg.StatusDone, &now, "manager"
+	if _, err := st.Save(it); err != nil {
+		t.Fatal(err)
+	}
+	cardErr := errors.New("card write failed")
+	if err := (storyRollback{root: f.storyRoot, before: &before}).undo(cardErr); !errors.Is(err, cardErr) {
+		t.Fatalf("undo must return the card error, got %v", err)
+	}
+	if got := storyNow(t, f, f.story.ID); got.Status != before.Status || got.Closed != nil || got.ClosedBy != "" {
+		t.Fatalf("story not restored: %q closed=%v by=%q", got.Status, got.Closed, got.ClosedBy)
+	}
+	if err := (storyRollback{}).undo(nil); err != nil {
+		t.Fatal(err)
+	}
 }
