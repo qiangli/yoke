@@ -140,7 +140,7 @@ func sprintStoreTokens(s *weaveStory) (input, output int64, ok bool) {
 	var since time.Time
 	var until time.Time
 	for _, b := range s.Boxes {
-		if b == nil || b.StartedAt.IsZero() {
+		if b.StartedAt.IsZero() {
 			continue
 		}
 		if since.IsZero() || b.StartedAt.Before(since) {
