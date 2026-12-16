@@ -31,7 +31,9 @@ func (e *ExitError) Error() string { return e.Msg }
 // comes from the command's own context.
 func NewMemoryCmd() *cobra.Command {
 	dir, _ := os.Getwd()
-	return newCmd(nil, dir)
+	cmd := newCmd(nil, dir)
+	cmd.AddCommand(memberCmd(dir))
+	return cmd
 }
 
 // inheritedStoreFlags are kb's root store selectors. A memory target is named
