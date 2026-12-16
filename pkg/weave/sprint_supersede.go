@@ -188,6 +188,7 @@ func supersedeSprint(id int64, by, trigger, open, reason, who string, now time.T
 		case "close":
 			c := now
 			it.Status, it.Resolution, it.Closed, it.ClosedBy = todopkg.StatusWontfix, "obsolete", &c, who
+			it.Body = wontfixNote(it.Body, who, now, fmt.Sprintf("%s (sprint #%d superseded by #%d, trigger %s)", strings.TrimSpace(reason), id, newID, trigger))
 		}
 		if _, err := st.Save(it); err != nil {
 			return "", fmt.Errorf("story %s: %w; nothing on the sprint cards changed, rerun supersede", it.ID, err)
@@ -243,6 +244,15 @@ func storyRootOf(s *weaveStory, it *issue.Issue) string {
 	return ""
 }
 
+// wontfixNote keeps the reason in the item's notes the way todo status
+// wontfix --reason does.
+func wontfixNote(body, who string, now time.Time, reason string) string {
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return body + fmt.Sprintf("Won't fix (%s, %s): %s\n", firstNonEmptyName(who), now.Format("2006-01-02"), reason)
+}
+
 // supersedeStory closes a story as superseded by another story, or by the
 // feature story that landed; both bodies say so.
 func supersedeStory(ref, by, trigger, who string, now time.Time) (string, error) {
@@ -284,7 +294,7 @@ func supersedeStory(ref, by, trigger, who string, now time.Time) (string, error)
 	}
 	c := now
 	old.Status, old.Resolution, old.Closed, old.ClosedBy = todopkg.StatusWontfix, "obsolete", &c, who
-	old.Body = strings.TrimRight(old.Body, "\n") + fmt.Sprintf("\n\nSuperseded by %s on %s by %s (trigger %s).\n", shortSprintStoryID(repl.ID), now.Format(time.RFC3339), who, trigger)
+	old.Body = wontfixNote(old.Body, who, now, fmt.Sprintf("superseded by %s (trigger %s)", shortSprintStoryID(repl.ID), trigger))
 	repl.Body = strings.TrimRight(repl.Body, "\n") + fmt.Sprintf("\n\nSupersedes %s (%s).\n", shortSprintStoryID(old.ID), now.Format(time.RFC3339))
 	if _, err := st.Save(old); err != nil {
 		return "", err

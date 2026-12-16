@@ -142,7 +142,7 @@ func TestSupersedeRefusesAnAgentNotHoldingIt(t *testing.T) {
 		t.Fatalf("manager: exit=%d out=%s", code, out)
 	}
 	old, repl := loadStory(t, repo, "aaaaaaaa0001"), loadStory(t, repo, "eeeeeeee0005")
-	if old.Status != todopkg.StatusWontfix || !strings.Contains(old.Body, "Superseded by eeeeeeee") || !strings.Contains(repl.Body, "Supersedes aaaaaaaa") {
+	if old.Status != todopkg.StatusWontfix || !strings.Contains(old.Body, "Won't fix (mgr, ") || !strings.Contains(old.Body, "superseded by eeeeeeee (trigger landed)") || !strings.Contains(repl.Body, "Supersedes aaaaaaaa") {
 		t.Fatalf("old=%+v repl body=%q", old, repl.Body)
 	}
 }
