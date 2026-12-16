@@ -340,7 +340,7 @@ func seatsHoldingClaims(agents []string) (string, bool) {
 	}
 	now := time.Now()
 	for _, c := range claims {
-		if c.Holder.Name == "" || !containsString(agents, c.Holder.Name) || !c.Live(now) {
+		if c.Holder.Name == "" || !seatNamed(agents, c.Holder.Name) || !c.Live(now) {
 			continue
 		}
 		return fmt.Sprintf("%s holds %s (%s)", c.Holder.Name, c.Kind+":"+strings.Join(c.Members, ","), c.Intent), true
@@ -350,12 +350,12 @@ func seatsHoldingClaims(agents []string) (string, bool) {
 
 func reclaimSeatClaims(agents []string) (int, error) {
 	got, err := coord.ReclaimClaims("", func(c *coord.Claim) (string, bool) {
-		return "steward reap", containsString(agents, c.Holder.Name)
+		return "steward reap", seatNamed(agents, c.Holder.Name)
 	})
 	return len(got), err
 }
 
-func containsString(list []string, s string) bool {
+func seatNamed(list []string, s string) bool {
 	for _, v := range list {
 		if strings.TrimSpace(v) == s && s != "" {
 			return true
