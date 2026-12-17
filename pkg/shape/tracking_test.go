@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/issue"
 	verifyevidence "github.com/qiangli/yoke/pkg/shape/evidence"
+	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -230,6 +231,9 @@ func TestTrackingActorLocatorKeepsAuditIdentity(t *testing.T) {
 
 func TestFeedWishLinksTodoAndPersistsSource(t *testing.T) {
 	s, caller, _, _, _ := testService(t)
+	if err := state.SetAuto(s.Options.Home, true); err != nil {
+		t.Fatal(err)
+	}
 	s.Options.Track = NewTracking(s.Options.Home)
 	store := &issue.Store{Root: t.TempDir(), Sub: "."}
 	item := &issue.Issue{ID: "abc123", Kind: issue.KindTask, Title: "Feed request", Status: todo.StatusTodo, Origin: "feed"}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/policy/coord"
+	"github.com/qiangli/yoke/pkg/shape/state"
 )
 
 // The steward's stall duty (S914 W2, first iteration of 74c3aa3d3254): a
@@ -147,6 +148,16 @@ func lastStewardEntry(s *weaveStory, kind, subject string) *weaveComment {
 }
 
 func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o StewardStallOptions, r *StallReport) error {
+	home, err := state.Home()
+	if err != nil {
+		return fmt.Errorf("steward stalls: %w; check BASHY_HOME with bashy inspect context", err)
+	}
+	subject := fmt.Sprintf("sprint %d", s.ID)
+	propose := func(action, target, reason string) {
+		if err := state.ProposeAt(home, action, target, reason); err != nil {
+			r.Lines = append(r.Lines, err.Error())
+		}
+	}
 	now, manager := o.Now, strings.TrimSpace(s.Lease.Holder)
 	mgr, workers := o.Seats(s.ID, manager)
 	expired := boxExpiredUnextended(s, now)
@@ -154,7 +165,7 @@ func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o Stewar
 	post := func(kind, body string) {
 		posts = append(posts, weaveComment{At: now, Author: stallAuthor, Kind: kind, Body: body})
 	}
-	reap := ""
+	reap, reapReason := "", ""
 
 	// (1) A stalled worker is told to its manager, once per stall.
 	for _, w := range workers {
@@ -165,6 +176,10 @@ func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o Stewar
 		tell := lastStewardEntry(s, stallTell, w.Agent)
 		if tell == nil || !tell.At.After(w.LastOutput) {
 			body := fmt.Sprintf("%s stalled: no output since %s; manager %s, act on it (nudge, step in or reassign)", w.Agent, stallSince(w.LastOutput), manager)
+			if !state.AutoEnabled(home) {
+				propose("nudge", subject+" worker "+w.Agent, body)
+				continue
+			}
 			post(stallTell, body)
 			r.Acted++
 			if err := o.Tell(manager, fmt.Sprintf("sprint #%d %s", s.ID, body)); err != nil {
@@ -175,6 +190,7 @@ func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o Stewar
 		// (3b) The manager did not act on the report inside the window.
 		if now.Sub(tell.At) >= o.Window && !mgr.LastOutput.After(tell.At) {
 			reap = fmt.Sprintf("manager %s did not act on the stall of %s reported %s ago", manager, w.Agent, roundDur(now.Sub(tell.At)))
+			reapReason = fmt.Sprintf("manager %s did not act on the stall of %s reported at %s", manager, w.Agent, stallSince(tell.At))
 		}
 	}
 
@@ -191,6 +207,10 @@ func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o Stewar
 		switch {
 		case !current:
 			body := fmt.Sprintf("%s stalled: %s; report progress, run sprint extend, or hand off; with no response in %s the steward reaps and parks the sprint", manager, why, roundDur(o.Window))
+			if !state.AutoEnabled(home) {
+				propose("nudge", subject, body)
+				break
+			}
 			post(stallNudge, body)
 			r.Acted++
 			if err := o.Tell(manager, fmt.Sprintf("sprint #%d %s", s.ID, body)); err != nil {
@@ -198,10 +218,15 @@ func stewardSprintStall(ctx context.Context, dir string, s *weaveStory, o Stewar
 			}
 		case now.Sub(nudge.At) >= o.Window && reap == "":
 			reap = fmt.Sprintf("manager %s did not respond to the nudge of %s ago (%s)", manager, roundDur(now.Sub(nudge.At)), why)
+			reapReason = fmt.Sprintf("manager %s did not respond to the nudge at %s (%s)", manager, stallSince(nudge.At), why)
 		}
 	}
 
 	if reap != "" {
+		if !state.AutoEnabled(home) {
+			propose("reap", subject, reapReason)
+			return nil
+		}
 		return stewardReap(ctx, dir, s, mgr, workers, reap, o, r, posts)
 	}
 	return appendStewardPosts(dir, s.ID, posts)

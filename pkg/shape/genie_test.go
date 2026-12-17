@@ -38,6 +38,9 @@ func (r *genieRunner) RunCheck(_ context.Context, c verify.CheckRun) (verify.Out
 func genieFixture(t *testing.T) (Service, Caller, *genieRunner) {
 	t.Helper()
 	s, home, _, delegate := newScopedOwnerFixture(t, "{}")
+	if err := state.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		if delegate.calls != 0 {
 			t.Errorf("leaked %d local wishes", delegate.calls)

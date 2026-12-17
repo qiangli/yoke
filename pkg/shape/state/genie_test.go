@@ -8,6 +8,9 @@ import (
 func TestGenieAccessAndLearn(t *testing.T) {
 	for _, result := range []string{"kept", "retired", "reverted"} {
 		home := t.TempDir()
+		if err := SetAuto(home, true); err != nil {
+			t.Fatal(err)
+		}
 		s, _ := OpenAt(home, "notes", "p")
 		if err := s.Write(State{ActiveRevision: "a"}); err != nil {
 			t.Fatal(err)

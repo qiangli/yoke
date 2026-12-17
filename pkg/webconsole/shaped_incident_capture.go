@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/issue"
+	shape "github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -69,14 +70,12 @@ func (a *shapedApp) recordIncident(principal string, kind IncidentKind, rel stri
 // onIncident dispatches the existing repair and files the runtime report in
 // the app owner's todo store. Filing failures are reported as warnings.
 func (a *shapedApp) onIncident(principal string, in Incident, start bool) {
-	a.logTrigger(principal, in, start)
-	if start && startRepair != nil {
-		startRepair(a, principal, in)
-	}
+	home, err := a.opts.home()
+	auto := err == nil && shape.AutoEnabled(home)
+	a.logTrigger(principal, in, auto && start)
 	if in.State == IncidentExternal {
 		return
 	}
-	home, err := a.opts.home()
 	if err == nil {
 		// The app's own issue list (todo.AppStore), where every detector files
 		// and its triage seat reads (Sprint 812).
@@ -91,6 +90,29 @@ func (a *shapedApp) onIncident(principal string, in Incident, start bool) {
 	}
 	if err != nil {
 		slog.Warn("shaped app: could not file incident todo", "app", a.name, "incident", in.ID, "err", err)
+	}
+	if auto {
+		if start && startRepair != nil {
+			startRepair(a, principal, in)
+		}
+		return
+	}
+	// The off switch sets the observation limit to zero. Observation
+	// marks a new or recurring repair as failed when the limit is reached.
+	// Check the configured limit to see whether there was work to propose.
+	if !start {
+		if in.State != IncidentFailed {
+			return
+		}
+		limit := a.repairLimit(in.BaseRev, false)
+		if limit >= 0 && len(in.Attempts) >= limit {
+			return
+		}
+	}
+	subject := fmt.Sprintf("%s incident %s (%s)", a.name, in.ID, principal)
+	reason := fmt.Sprintf("%s failure at %s", in.Kind, in.Path)
+	if err := shape.ProposeAt(home, "repair", subject, reason); err != nil {
+		slog.Warn("shaped app: could not record repair proposal", "err", err)
 	}
 }
 
