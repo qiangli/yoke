@@ -52,13 +52,19 @@ func sprintReviewActor(s *weaveStory) (string, bool) {
 	return weaveConductorIdentity("")
 }
 
+// The manager is whoever holds the sprint's lease: a caller presenting the
+// lease token is the manager, and so is the session the lease names. There is
+// one check, not a token check followed by a second identity match.
 func requireSprintManager(s *weaveStory) error {
 	if s.Lease == nil || strings.TrimSpace(s.Lease.Holder) == "" {
 		return fmt.Errorf("sprint #%d needs a manager lease; run bashy sprint take %d --owner AGENT", s.ID, s.ID)
 	}
+	if sprintLeaseTokenPresented(s) {
+		return nil
+	}
 	actor, known := sprintReviewActor(s)
 	if !known || !strings.EqualFold(s.Lease.Holder, actor) {
-		return fmt.Errorf("only sprint #%d's current manager %s may record acceptance or end the sprint (caller %s); contact them with bashy mb send %s MESSAGE", s.ID, s.Lease.Holder, actor, s.Lease.Holder)
+		return fmt.Errorf("only sprint #%d's current manager %s may record acceptance or end the sprint (caller %s); contact them with bashy mb send %s MESSAGE, or take the seat with bashy sprint take %d --owner AGENT --force", s.ID, s.Lease.Holder, actor, s.Lease.Holder, s.ID)
 	}
 	return nil
 }

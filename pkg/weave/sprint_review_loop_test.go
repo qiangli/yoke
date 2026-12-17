@@ -306,6 +306,35 @@ func TestSprintAcceptReviewIsOptIn(t *testing.T) {
 	}
 }
 
+// Where a review is required, the manager's --override --reason accepts one
+// story without it, and the reason is on the card.
+func TestSprintAcceptOverridePassesRequiredReview(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	requireFixtureReview(t, f)
+	_, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating")
+	if err == nil || !strings.Contains(stderr, "bashy sprint accept 1 "+f.story.ID+" --override --reason") {
+		t.Fatalf("refusal must name the override: %v %s", err, stderr)
+	}
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating", "--override", "--reason", "reviewed in person"); err != nil {
+		t.Fatalf("accept with override: %v %s", err, stderr)
+	}
+	if it := storyNow(t, f, f.story.ID); it.Status != todopkg.StatusDone {
+		t.Fatalf("overridden accept left the story %q", it.Status)
+	}
+	noted, audited := false, false
+	for _, c := range f.sprint(t).Thread {
+		if strings.Contains(c.Body, " accepted story "+shortSprintStoryID(f.story.ID)) && strings.Contains(c.Body, "required review overridden: reviewed in person") {
+			noted = true
+		}
+		if c.Kind == "override" && strings.Contains(c.Body, "reviewed in person") {
+			audited = true
+		}
+	}
+	if !noted || !audited {
+		t.Fatalf("override reason not recorded on the card: acceptance=%v audit=%v", noted, audited)
+	}
+}
+
 func TestSprintIndependentApproval(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
 	requireFixtureReview(t, f)
@@ -419,6 +448,21 @@ func lastReviewEntry(t *testing.T, f *sprintLinkStoryFixture) weaveComment {
 	}
 	t.Fatal("no verdict on the sprint thread")
 	return weaveComment{}
+}
+
+// One manager check: a caller presenting the lease token is the manager,
+// whatever name its session carries. Without the token the session must be
+// the one the lease names.
+func TestSprintManagerIsWhoeverHoldsTheLeaseToken(t *testing.T) {
+	f := runReviewFixture(t, "worker")
+	t.Setenv("WEAVE_CONDUCTOR", "another-session")
+	if err := requireSprintManager(f.sprint(t)); err != nil {
+		t.Fatalf("token holder refused: %v", err)
+	}
+	t.Setenv(sprintLeaseTokenEnv, "")
+	if err := requireSprintManager(f.sprint(t)); err == nil || !strings.Contains(err.Error(), "current manager worker") || !strings.Contains(err.Error(), "bashy sprint take 1 --owner") {
+		t.Fatalf("caller with neither the token nor the seat: %v", err)
+	}
 }
 
 // A verdict is a record: review-result needs no live session and no proof of

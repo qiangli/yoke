@@ -222,6 +222,8 @@ func TestSprintSubmissionEvidenceReadsTypedAndLegacyEntries(t *testing.T) {
 	}
 }
 
+// The manager closes a story it claimed and did itself with accept alone: no
+// submit, no review, no second session.
 func TestConductorAcceptsItsOwnClaimWithoutTheDance(t *testing.T) {
 	home := t.TempDir()
 	repo := t.TempDir()

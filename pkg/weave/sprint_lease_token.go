@@ -107,6 +107,30 @@ func readSprintLeaseToken(id int64, holder string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// sprintLeaseTokenPresented reports whether the caller presents the sprint's
+// lease token. Whoever holds the token is the manager; no second identity
+// match is asked of them.
+func sprintLeaseTokenPresented(s *weaveStory) bool {
+	if s == nil || s.Lease == nil || s.Lease.TokenHash == "" {
+		return false
+	}
+	raw := os.Getenv(sprintLeaseTokenEnv)
+	return raw != "" && subtle.ConstantTimeCompare([]byte(sprintLeaseTokenHash(raw)), []byte(s.Lease.TokenHash)) == 1
+}
+
+// sprintOverrideReason returns the reason of an operator override
+// (--override --reason TEXT) on cmd, or "" when there is none.
+func sprintOverrideReason(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
+	if on, _ := cmd.Flags().GetBool("override"); !on {
+		return ""
+	}
+	reason, _ := cmd.Flags().GetString("reason")
+	return strings.TrimSpace(reason)
+}
+
 func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) error {
 	override, _ := cmd.Flags().GetBool("override")
 	// focus already has a string-valued priority override. Preserve that API.
@@ -168,10 +192,10 @@ func installSprintLeaseTokenGuards(root *cobra.Command) {
 			continue
 		}
 		if cmd.Flags().Lookup("override") == nil {
-			cmd.Flags().Bool("override", false, "operator override of lease authorization (requires --reason)")
+			cmd.Flags().Bool("override", false, "operator override of lease authorization, and on accept of the sprint's opt-in review requirement (requires --reason)")
 		}
 		if cmd.Flags().Lookup("reason") == nil {
-			cmd.Flags().String("reason", "", "reason for the operator override")
+			cmd.Flags().String("reason", "", "reason for the operator override, recorded on the card")
 		}
 		run := cmd.RunE
 		verb := cmd.Name()

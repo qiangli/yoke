@@ -298,3 +298,25 @@ func TestSprintAcceptRequiresSubmission(t *testing.T) {
 		t.Fatalf("accept of a pre-908 submission: %v %s", err, stderr)
 	}
 }
+
+// Accept implies claim: the manager closes a story nobody claimed in the one
+// command, and the card says the manager took it.
+func TestSprintAcceptClaimsAnUnclaimedStoryForTheManager(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	open := addSprintStory(t, f, "done by the manager")
+	if _, stderr, err := f.run(t, "accept", "1", open.ID, "--repo", f.storyRoot, "--no-rating", "-m", "verified by hand"); err != nil {
+		t.Fatalf("accept of an unclaimed story by the manager: %v %s", err, stderr)
+	}
+	if it := storyNow(t, f, open.ID); it.Status != todopkg.StatusDone || it.Assignee != "manager" || it.ClosedBy != "manager" || it.Closed == nil {
+		t.Fatalf("after accept: status=%q assignee=%q closed_by=%q", it.Status, it.Assignee, it.ClosedBy)
+	}
+	found := false
+	for _, c := range f.sprint(t).Thread {
+		if strings.Contains(c.Body, " accepted story "+shortSprintStoryID(open.ID)) && strings.Contains(c.Body, "verified by hand") && strings.Contains(c.Body, "unclaimed until now") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the acceptance does not record the evidence and that the manager took the story")
+	}
+}

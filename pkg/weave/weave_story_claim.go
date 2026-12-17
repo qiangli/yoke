@@ -482,15 +482,19 @@ func newSprintAcceptCmd() *cobra.Command {
 	var repo, evidence string
 	cmd := &cobra.Command{
 		Use:   "accept <sprint> <story>",
-		Short: "Close a claimed and submitted story",
+		Short: "Close a story: a submitted one, or one the manager did or nobody claimed",
 		Long: `accept closes a story: the manager records the decision on the card and the
-story becomes done. Evidence comes from the submission, or from -m.
+story becomes done. Evidence comes from the submission, or from -m. A story
+nobody claimed is taken and closed by the manager in this one command; a story
+someone else holds needs their submission first (bashy sprint submit).
 
 No review is required by default. To require an approving review from another
 vendor before accept on this sprint, turn it on:
   bashy sprint directive add <sprint> "reviews on this sprint" --by operator --preapprove require:review
 and turn it off again with ` + "`bashy sprint directive rm <sprint> <directive>`" + `. A sprint
-with a designated reviewer (sprint handoff --reviewer) requires it too.`,
+with a designated reviewer (sprint handoff --reviewer) requires it too. Where
+it is required, --override --reason "<why>" accepts one story without it and
+records the reason on the card.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := strconv.ParseInt(args[0], 10, 64)
@@ -501,7 +505,7 @@ with a designated reviewer (sprint handoff --reviewer) requires it too.`,
 		},
 	}
 	cmd.Flags().StringVar(&repo, "repo", "", "repo root holding the story")
-	cmd.Flags().StringVarP(&evidence, "message", "m", "", "optional manager continuity note")
+	cmd.Flags().StringVarP(&evidence, "message", "m", "", "evidence or manager note recorded with the acceptance")
 	sprintLadderFlags(cmd)
 	cmd.Flags().Int("rework", 0, "number of rework rounds")
 	cmd.Flags().Bool("no-rating", false, "accept without a ladder event")
@@ -565,6 +569,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 	var acceptedMaxEpochs map[string]uint64
 	var pending storySave
 	skip, _ := cmd.Flags().GetBool("no-rating")
+	overrideReason := sprintOverrideReason(cmd)
 	rework, _ := cmd.Flags().GetInt("rework")
 	if rework < 0 {
 		return fmt.Errorf("--rework must be non-negative")
@@ -578,9 +583,13 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err != nil {
 			return "", err
 		}
+		// Accept implies claim: a story nobody claimed is the manager's own to
+		// close, in this one command. A story someone else holds still needs
+		// their submission.
 		held := strings.TrimSpace(it.Assignee)
-		if held == "" {
-			return "", fmt.Errorf("story %s was never claimed", it.ID)
+		claimedHere := held == ""
+		if claimedHere {
+			held = actor
 		}
 		if !sprintSubmissionEvidence(s, it.ID) && !strings.EqualFold(held, actor) {
 			return "", fmt.Errorf("story %s has no submitted delivery evidence — run `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, id, it.ID)
@@ -608,18 +617,26 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		// is a fact (a test result, a ruling) the owner may waive it for a
 		// story by a directive; the waiver is named on the acceptance so the
 		// card shows why no reviewer approved.
+		// An operator override with a reason (--override --reason TEXT) passes
+		// it once, and the reason is recorded on the acceptance.
 		var waiver SprintDirective
-		waived := false
+		waived, overridden := false, false
 		if sprintReviewRequired(s) {
 			if waiver, waived = sprintReviewWaiver(s, it.ID); !waived {
 				if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
-					return "", fmt.Errorf("%w; or waive it for this story: bashy sprint directive add %d \"<the owner's reason>\" --by operator --preapprove no-review:%s; or stop requiring reviews on this sprint: %s", err, id, shortSprintStoryID(it.ID), sprintRequirementOff(s, sprintCheckReview))
+					if overrideReason == "" {
+						return "", fmt.Errorf("%w; or waive it for this story: bashy sprint directive add %d \"<the owner's reason>\" --by operator --preapprove no-review:%s; or accept it once without one: bashy sprint accept %d %s --override --reason \"<why>\"; or stop requiring reviews on this sprint: %s", err, id, shortSprintStoryID(it.ID), id, it.ID, sprintRequirementOff(s, sprintCheckReview))
+					}
+					overridden = true
 				}
 			}
 		}
 		// The done write waits until the card commits (Sprint 908 review):
 		// a card that fails to record the acceptance leaves the story as it
 		// was, never done on its own.
+		if claimedHere {
+			it.Assignee = actor
+		}
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
 		it.Closed = &now
@@ -634,8 +651,14 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if message := strings.TrimSpace(evidence); message != "" {
 			note += ": " + message
 		}
+		if claimedHere {
+			note += " (unclaimed until now; the manager took and closed it)"
+		}
 		if waived {
 			note += fmt.Sprintf(" (review waived by %s, directive %s: %s)", waiver.By, sprintDirectiveDisplayID(waiver.ID), waiver.Text)
+		}
+		if overridden {
+			note += fmt.Sprintf(" (required review overridden: %s)", overrideReason)
 		}
 		weaveStoryAppend(s, actor, "decision", note)
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionAccept,
