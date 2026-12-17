@@ -1,0 +1,234 @@
+// Copyright (c) 2025 qiangli
+// See LICENSE for licensing information
+
+package weave
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/issue"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
+)
+
+// agendaEnv points every store the agenda reads at a scratch tree and runs
+// the test inside a scratch repository. It returns the tree's root, the
+// repository and the bashy home.
+func agendaEnv(t *testing.T) (root, repo, bashyHome string) {
+	t.Helper()
+	root = t.TempDir()
+	repo = filepath.Join(root, "repo")
+	bashyHome = filepath.Join(root, "home")
+	for _, d := range []string{filepath.Join(repo, ".git"), bashyHome} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("BASHY_HOME", bashyHome)
+	t.Setenv("BASHY_TODO_DIR", filepath.Join(bashyHome, "todo"))
+	t.Setenv("BASHY_SPRINT_DIR", filepath.Join(bashyHome, "sprint"))
+	t.Setenv("BASHY_ASK_DIR", filepath.Join(bashyHome, "ask"))
+	t.Chdir(repo)
+	return root, repo, bashyHome
+}
+
+func agendaAdd(t *testing.T, st *issue.Store, title string, edit func(*issue.Issue)) *issue.Issue {
+	t.Helper()
+	it, err := todopkg.Add(st, title, "", "", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(it)
+		if _, err := st.Save(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return it
+}
+
+func runAgendaJSON(t *testing.T) (sprintAgenda, string) {
+	t.Helper()
+	var out, errb bytes.Buffer
+	cmd := NewSprintCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&errb)
+	cmd.SetArgs([]string{"agenda", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("sprint agenda: %v\n%s", err, errb.String())
+	}
+	var env struct {
+		Result sprintAgenda `json:"result"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env); err != nil {
+		t.Fatalf("parse: %v\n%s", err, out.String())
+	}
+	if env.Result.Schema != sprintAgendaSchema {
+		t.Fatalf("schema = %q, want %q", env.Result.Schema, sprintAgendaSchema)
+	}
+	return env.Result, out.String()
+}
+
+func TestAgendaOneOfEachSeverity(t *testing.T) {
+	now := time.Now().UTC()
+	a := buildAgenda(agendaInput{
+		Needs: []agendaNeed{
+			{ID: "r1", Kind: "decision", Title: "Pick the release name", Urgency: "normal", State: "open", Created: now.Add(-time.Hour)},
+			{ID: "r2", Kind: "info", Title: "The disk is nearly full", Urgency: "urgent", State: "open", Created: now.Add(-time.Minute)},
+		},
+		Proposals: []agendaProposal{{At: now.Add(-2 * time.Hour), Action: "retire", Subject: "old app", id: "proposal-1"}},
+	}, now)
+	if a.Needs.Count != 3 || a.Needs.Severity != "red" {
+		t.Fatalf("count/severity = %d/%s, want 3/red", a.Needs.Count, a.Needs.Severity)
+	}
+	if want := "The disk is nearly full and 2 more"; a.Needs.Line != want {
+		t.Fatalf("line = %q, want %q", a.Needs.Line, want)
+	}
+	if got := a.Needs.BySeverity; got != (agendaSeverities{Red: 1, Amber: 1, Grey: 1}) {
+		t.Fatalf("by_severity = %+v, want 1/1/1", got)
+	}
+}
+
+func TestAgendaNothingWaiting(t *testing.T) {
+	a := buildAgenda(agendaInput{}, time.Now())
+	if a.Needs.Count != 0 || a.Needs.Severity != "none" || a.Needs.Line == "" {
+		t.Fatalf("needs = %+v, want count 0, severity none and a line", a.Needs)
+	}
+}
+
+func TestAgendaCountsHostStoreIntakeInsideRepository(t *testing.T) {
+	_, repo, _ := agendaEnv(t)
+	agendaAdd(t, todopkg.RepoStore(repo), "a repository chore", nil)
+	host, err := todopkg.UserStore("steward")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := agendaAdd(t, host, "a captured runtime failure", func(it *issue.Issue) {
+		it.Origin, it.Kind = "feedback:runtime", "runtime"
+	})
+	a, _ := runAgendaJSON(t)
+	if a.Needs.Count != 1 || a.Needs.Items[0].ID != it.ID || a.Needs.Items[0].Source != "intake" || a.Needs.Severity != "red" {
+		t.Fatalf("needs = %+v, want the host intake item as one red item", a.Needs)
+	}
+}
+
+func TestAgendaBacklogGroups(t *testing.T) {
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+	todos := []*issue.Issue{
+		{ID: "a1", Title: "Fix the  Login", Status: "todo", Priority: "p1", Created: now.Add(-time.Hour)},
+		{ID: "a2", Title: "fix the login", Status: "todo", Priority: "p1", Created: now.Add(-2 * day)},
+		{ID: "a3", Title: "flaky test", Status: "doing", Priority: "p0", Origin: "feedback:ci", Created: now.Add(-10 * day)},
+		{ID: "a4", Title: "old idea", Status: "todo", Created: now.Add(-40 * day)},
+		{ID: "a5", Title: "sprint story", Status: "todo", Priority: "p2", Sprint: 7, Created: now.Add(-50 * day)},
+		{ID: "a6", Title: "finished", Status: "done", Created: now.Add(-60 * day)},
+	}
+	b := buildAgendaBacklog(todos, now)
+	if b.Count != 4 {
+		t.Fatalf("count = %d, want 4", b.Count)
+	}
+	if want := map[string]int{"person": 3, "feedback:ci": 1}; !reflect.DeepEqual(b.BySource, want) {
+		t.Fatalf("by_source = %v, want %v", b.BySource, want)
+	}
+	if want := (agendaAges{Under7d: 2, D7To30d: 1, Over30d: 1}); b.ByAge != want {
+		t.Fatalf("by_age = %+v, want %+v", b.ByAge, want)
+	}
+	if want := map[string]int{"p0": 1, "p1": 2, "none": 1}; !reflect.DeepEqual(b.ByPriority, want) {
+		t.Fatalf("by_priority = %v, want %v", b.ByPriority, want)
+	}
+	if d := b.Grooming.Duplicates; len(d) != 1 || !reflect.DeepEqual(d[0].IDs, []string{"a1", "a2"}) {
+		t.Fatalf("duplicates = %+v, want one group a1,a2", d)
+	}
+	if s := b.Grooming.Stale; s.Count != 1 || !reflect.DeepEqual(s.IDs, []string{"a4"}) {
+		t.Fatalf("stale = %+v, want a4", s)
+	}
+}
+
+// writeAgendaRequest files a waiting decision directly in the request store,
+// with an argv and a working directory the agenda must never carry.
+func writeAgendaRequest(t *testing.T, argv, cwd string) {
+	t.Helper()
+	now := time.Now().UTC()
+	r := map[string]any{
+		"schema_version": "test", "id": "agendareq1", "prompt": "p", "name": "n",
+		"created": now.Add(-time.Hour), "expires": now.Add(24 * time.Hour), "kind": "approval",
+		"requester": map[string]any{"cwd": cwd, "argv": []string{argv}},
+		"approval": map[string]any{"token": "t", "source": "test", "argv": []string{argv},
+			"need": map[string]any{"kind": "decision", "title": "Pick the release name", "urgency": "normal", "human": "person", "route": "owner"}},
+	}
+	b, _ := json.Marshal(r)
+	dir := filepath.Join(os.Getenv("BASHY_ASK_DIR"), "agendareq1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "request.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgendaCarriesNoRequestArgvOrCwd(t *testing.T) {
+	agendaEnv(t)
+	const argv, cwd = "secret-argv-marker", "secret-cwd-marker"
+	writeAgendaRequest(t, argv, cwd)
+	a, raw := runAgendaJSON(t)
+	if a.Needs.Count != 1 || a.Needs.Items[0].Source != "request" || a.Needs.Severity != "amber" {
+		t.Fatalf("needs = %+v, want the request as one amber item", a.Needs)
+	}
+	if strings.Contains(raw, argv) || strings.Contains(raw, cwd) {
+		t.Fatalf("agenda JSON carries the request's argv or cwd:\n%s", raw)
+	}
+}
+
+func TestAgendaWritesNothing(t *testing.T) {
+	root, repo, bashyHome := agendaEnv(t)
+	agendaAdd(t, todopkg.RepoStore(repo), "a repository chore", nil)
+	host, _ := todopkg.UserStore("steward")
+	agendaAdd(t, host, "a captured failure", func(it *issue.Issue) { it.Origin = "feedback:runtime" })
+	writeAgendaRequest(t, "argv", "cwd")
+	if err := os.MkdirAll(filepath.Join(bashyHome, "shape"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bashyHome, "shape", "proposals.jsonl"),
+		[]byte(`{"at":"2026-12-01T00:00:00Z","action":"retire","subject":"old app","reason":"unused","by":"steward"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := saveWeaveQueue(filepath.Join(bashyHome, "sprint"), &weaveQueue{NextID: 2, Stories: []*weaveStory{{
+		ID: 1, Title: "late sprint", Column: "doing", Created: now.Add(-48 * time.Hour),
+		Boxes: []weaveStoryBox{{StartedAt: now.Add(-48 * time.Hour), Cutoff: now.Add(-time.Hour), Planned: 47 * time.Hour}},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := func() map[string][32]byte {
+		m := map[string][32]byte{}
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			b, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			m[p] = sha256.Sum256(b)
+			return nil
+		})
+		return m
+	}
+	before := snapshot()
+	a, _ := runAgendaJSON(t)
+	if a.Needs.Count != 4 || len(a.Sprints) != 1 || !a.Sprints[0].Overdue {
+		t.Fatalf("agenda = %+v, want request, intake, sprint and proposal waiting", a.Needs)
+	}
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("sprint agenda changed the stores:\nbefore %v\nafter  %v", before, after)
+	}
+}

@@ -105,7 +105,9 @@ type listItem struct {
 
 // FindingInfo carries the stop-rule inputs through todo list to the steward.
 type FindingInfo struct {
-	Feedback    bool   `json:"feedback,omitempty"`
+	Feedback bool `json:"feedback,omitempty"`
+	// Origin is how the item entered the tracker (for example feedback:SOURCE).
+	Origin      string `json:"origin,omitempty"`
 	Parent      string `json:"parent,omitempty"`
 	Depth       int    `json:"depth,omitempty"`
 	Triage      string `json:"triage,omitempty"`
@@ -130,7 +132,7 @@ func toListItems(items []*issue.Issue, scope string) []listItem {
 	out := make([]listItem, 0, len(items))
 	for _, it := range items {
 		out = append(out, listItem{
-			FindingInfo: FindingInfo{Feedback: strings.HasPrefix(it.Origin, "feedback:"), Parent: it.Parent, Depth: it.Depth, Triage: it.Triage, FixFailures: it.FixFailures},
+			FindingInfo: FindingInfo{Feedback: strings.HasPrefix(it.Origin, "feedback:"), Origin: it.Origin, Parent: it.Parent, Depth: it.Depth, Triage: it.Triage, FixFailures: it.FixFailures},
 
 			ID:          it.ID,
 			Seq:         it.Seq,
