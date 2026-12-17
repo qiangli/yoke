@@ -281,6 +281,38 @@ func fileLocalRecords(ctx context.Context, dir, outbox, frozen string) error {
 	return result
 }
 
+// fileCapturedRecord files one just-captured outbox record into the host
+// store and marks it filed, mirroring the single-record step of
+// fileLocalRecords. It is the immediate filing Capture runs so an item does
+// not wait for drain; drain's marker check makes its later pass a no-op.
+func fileCapturedRecord(ctx context.Context, dir string, record Record) error {
+	if !enabled(dir) {
+		return nil
+	}
+	outbox := filepath.Join(dir, "outbox")
+	if rec, err := readOutboxRecord(outbox, record.Signature); err == nil {
+		record = rec
+	}
+	marker := filepath.Join(outbox, record.Signature+".local")
+	if marked, err := os.ReadFile(marker); err == nil {
+		if string(marked) == "filed\n" {
+			return nil
+		}
+		if count, err := strconv.Atoi(strings.TrimSpace(string(marked))); err == nil && count >= record.Count {
+			return nil
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect local feedback marker: %w; fix: run bashy feedback status", err)
+	}
+	if err := fileLocal(ctx, record); err != nil {
+		return fmt.Errorf("file feedback %s locally: %w; fix: run bashy feedback request --kind bug --source feedback --signature %s %q", record.Signature, err, record.Signature, record.Verb)
+	}
+	if err := writeRecord(outbox, marker, []byte(strconv.Itoa(record.Count)+"\n")); err != nil {
+		return fmt.Errorf("mark feedback %s filed locally: %w; fix: run bashy feedback status", record.Signature, err)
+	}
+	return nil
+}
+
 func fileLocal(ctx context.Context, record Record) error {
 	reporter, err := bus.ResolveAuthoredActor("")
 	if err != nil {

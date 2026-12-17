@@ -306,7 +306,10 @@ func TestDrainOffAndUnauthorized(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := store.List()
-	if err != nil || len(items) != 0 {
+	// The capture above ran while feedback was on, so it was filed at
+	// capture time (intake files when captured); turning feedback off
+	// afterwards stops the hub drain, it does not un-file that item.
+	if err != nil || len(items) != 1 {
 		t.Fatalf("off local items = %d, error = %v", len(items), err)
 	}
 	cmd = feedback.NewFeedbackCmd()

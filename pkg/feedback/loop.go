@@ -36,36 +36,67 @@ func (m loopMeasures) writeText(w io.Writer) error {
 	return err
 }
 
-// Outside a repository, intake files into a separate store for each reporter.
+// feedbackTodos returns the items of the repository store, when inside
+// one, and of every owner's host store, deduped by id.
 func feedbackTodos() ([]*issue.Issue, error) {
 	store, _, err := todo.ResolveStore(todo.DefaultOwner, false, false, "")
 	if err != nil {
 		return nil, err
 	}
-	if store.Sub == todo.RepoSub {
-		return store.List()
-	}
 	var items []*issue.Issue
-	err = filepath.WalkDir(store.Root, func(path string, entry fs.DirEntry, err error) error {
+	seen := map[string]bool{}
+	add := func(rows []*issue.Issue) {
+		for _, it := range rows {
+			if it == nil || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			items = append(items, it)
+		}
+	}
+	if store.Sub == todo.RepoSub {
+		rows, err := store.List()
 		if err != nil {
-			if path == store.Root && errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		add(rows)
+	}
+	hostRoot, err := todo.Root()
+	if err != nil {
+		return items, nil
+	}
+	// Every owner's host store lives under hostRoot; walk it as before.
+	err = filepath.WalkDir(hostRoot, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if path == hostRoot && errors.Is(err, os.ErrNotExist) {
 				return nil
 			}
 			return err
 		}
-		if !entry.IsDir() || path == store.Root {
+		if !entry.IsDir() || path == hostRoot {
 			return nil
 		}
-		sub, err := filepath.Rel(store.Root, path)
+		sub, err := filepath.Rel(hostRoot, path)
 		if err != nil {
 			return err
 		}
-		owner := issue.Store{Root: store.Root, Sub: sub}
+		// Only leaf owner directories hold items; walking every dir is
+		// the existing enumeration (it also covers the nested windows
+		// owner namespace). Skip dirs that contain subdirectories with
+		// items to avoid double listing the same store twice: List on a
+		// parent with no .md files returns nothing.
+		owner := issue.Store{Root: hostRoot, Sub: sub}
 		rows, err := owner.List()
-		items = append(items, rows...)
-		return err
+		if err != nil {
+			return err
+		}
+		add(rows)
+		return nil
 	})
-	return items, err
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 func measureLoop(start, end time.Time) (loopMeasures, error) {

@@ -425,7 +425,10 @@ func newSprintReviewResultCmd() *cobra.Command {
 		if e != nil {
 			return e
 		}
-		return withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		var reviewSnap *weaveStory
+		var reviewStory, reviewActor, reviewVerdict string
+		var reviewFindings []string
+		err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 			s := findWeaveStory(q, n)
 			if s == nil {
 				return fmt.Errorf("sprint not found")
@@ -499,6 +502,21 @@ func newSprintReviewResultCmd() *cobra.Command {
 				entry.Review = &sprintReviewVerdict{Vendor: vendor, Verdict: verdict, Run: run}
 			}
 			weaveStoryAppendEntry(s, entry)
+			if verdict == "request-changes" || len(defects) != 0 {
+				cp := *s
+				reviewSnap = &cp
+				reviewStory, reviewActor, reviewVerdict = storyID, actor, verdict
+				reviewFindings = append([]string(nil), defects...)
+				// For the story path there are no structured findings; the
+				// recorded body (verdict JSON) is the evidence, handled in
+				// fileSprintReviewItem when findings are empty.
+				if storyID != "" && run == "" {
+					reviewStory = storyID
+				}
+				if reviewStory == "" && run != "" {
+					reviewStory = run
+				}
+			}
 			result := ""
 			if verdict == "approve" {
 				result = "success"
@@ -514,6 +532,10 @@ func newSprintReviewResultCmd() *cobra.Command {
 			fmt.Fprintln(cmd.OutOrStdout(), "review recorded for", target)
 			return nil
 		})
+		if err == nil && reviewSnap != nil {
+			_ = fileSprintReviewItem(reviewSnap, reviewStory, reviewActor, reviewVerdict, reviewFindings)
+		}
+		return err
 	}
 	return cmd
 }
