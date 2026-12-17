@@ -253,3 +253,27 @@ func TestAgendaTextShowsTenAndCountsTheRest(t *testing.T) {
 		t.Fatalf("no count of the rest:\n%s", text)
 	}
 }
+
+// One event is one item: a feedback record and the triage request raised
+// for it are counted once, as the request the person answers, and a runtime
+// record keeps its red.
+func TestAgendaCountsARecordAndItsRequestOnce(t *testing.T) {
+	now := time.Now().UTC()
+	a := buildAgenda(agendaInput{
+		Needs: []agendaNeed{
+			{ID: "r1", Kind: "triage", Title: "the widget crashed", Urgency: "normal", State: "open", Refs: []string{"todo:fb-1"}},
+			{ID: "r2", Kind: "triage", Title: "a typo", Urgency: "normal", State: "open", Refs: []string{"todo:fb-2"}},
+		},
+		Todos: []*issue.Issue{
+			{ID: "fb-1", Title: "the widget crashed", Status: todopkg.StatusTodo, Kind: "runtime", Origin: "feedback:service"},
+			{ID: "fb-2", Title: "a typo", Status: todopkg.StatusTodo, Kind: "bug", Origin: "feedback:cli"},
+			{ID: "fb-3", Title: "no request yet", Status: todopkg.StatusTodo, Kind: "bug", Origin: "feedback:cli"},
+		},
+	}, now)
+	if a.Needs.Count != 3 {
+		t.Fatalf("count = %d, want 3 (two answered through their request, one intake only): %+v", a.Needs.Count, a.Needs.Items)
+	}
+	if got := a.Needs.BySeverity; got != (agendaSeverities{Red: 1, Grey: 2}) {
+		t.Fatalf("by_severity = %+v, want the runtime record's request red", got)
+	}
+}

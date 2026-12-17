@@ -112,6 +112,7 @@ type agendaStale struct {
 type agendaNeed struct {
 	ID, Kind, Title, Urgency, State string
 	Created                         time.Time
+	Refs                            []string
 }
 
 // agendaProposal is one line of shape/proposals.jsonl.
@@ -183,7 +184,7 @@ func collectAgenda(now time.Time) (agendaInput, error) {
 		}
 		n := r.Approval.Need
 		in.Needs = append(in.Needs, agendaNeed{ID: r.ID, Kind: n.Kind, Title: n.Title,
-			Urgency: n.Urgency, State: ask.NeedState(r, now), Created: r.Created})
+			Urgency: n.Urgency, State: ask.NeedState(r, now), Created: r.Created, Refs: n.Refs})
 	}
 
 	seen := map[string]bool{}
@@ -337,6 +338,9 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 	}
 
 	items := []agendaItem{}
+	// asked maps an intake record to the request already raised for it, so one
+	// event is one item: the request is the one the person answers.
+	asked := map[string]int{}
 	for _, n := range in.Needs {
 		sev := "grey"
 		switch {
@@ -347,6 +351,11 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 		}
 		items = append(items, agendaItem{ID: n.ID, Kind: n.Kind, Title: agendaLine(n.Title),
 			Severity: sev, AgeSeconds: age(n.Created), Source: "request"})
+		for _, ref := range n.Refs {
+			if id, ok := strings.CutPrefix(ref, "todo:"); ok {
+				asked[id] = len(items) - 1
+			}
+		}
 	}
 	for _, it := range in.Todos {
 		if !strings.HasPrefix(it.Origin, "feedback:") || it.Status != todopkg.StatusTodo || it.Triage != "" {
@@ -355,6 +364,12 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 		sev := "grey"
 		if it.Kind == "runtime" || it.Priority == "p0" {
 			sev = "red"
+		}
+		if i, ok := asked[it.ID]; ok {
+			if sev == "red" {
+				items[i].Severity = "red"
+			}
+			continue
 		}
 		items = append(items, agendaItem{ID: it.ID, Kind: it.Kind, Title: agendaLine(it.Title),
 			Severity: sev, AgeSeconds: age(it.Created), Source: "intake"})
