@@ -571,3 +571,64 @@ func TestSyncPreservesVersionedGenieReplace(t *testing.T) {
 		t.Fatalf("changes = %+v", changes)
 	}
 }
+
+// A versioned replace that points into a sibling repository is a pin on that
+// sibling even when no require names it: an upstream module replaced by a
+// fork the sibling keeps in a nested module go.work does not list, and a
+// sibling module that is only replaced. Drift reports both and Sync moves
+// both with a replace edit.
+func TestReplaceIntoSiblingRepoIsAPin(t *testing.T) {
+	t.Setenv("GOWORK", "")
+	fakeDirty(t, nil)
+	root := t.TempDir()
+	const old = "v0.0.0-20260101000000-" + oldRevB
+	const pseudo = "v0.0.0-20260103000000-bbbbbbbbbbbb"
+	write(t, filepath.Join(root, "go.work"), "go 1.24\n\nuse (\n\t./a\n\t./b\n\t./b/nested\n)\n")
+	write(t, filepath.Join(root, "a/go.mod"), "module example.com/a\n\ngo 1.24\n\nrequire upstream.example/w v1.0.0\n\n"+
+		"replace upstream.example/w => example.com/b/external/w "+old+"\n\n"+
+		"replace example.com/b/nested => example.com/b/nested "+old+"\n\n"+
+		"replace other.example/x => elsewhere.example/x v1.0.0\n")
+	write(t, filepath.Join(root, "b/go.mod"), "module example.com/b\n\ngo 1.24\n")
+	write(t, filepath.Join(root, "b/nested/go.mod"), "module example.com/b/nested\n\ngo 1.24\n")
+	write(t, filepath.Join(root, "b/external/w/go.mod"), "module example.com/b/external/w\n\ngo 1.24\n")
+	ws, err := Load(filepath.Join(root, "a"))
+	if err != nil || ws == nil {
+		t.Fatalf("Load: %v %v", ws, err)
+	}
+	a := ws.Module(filepath.Join(root, "a"))
+	resolve := func(dir, rev string) (string, error) {
+		if filepath.Base(dir) == "b" && rev == "HEAD" {
+			return headB, nil
+		}
+		return "", errors.New("unknown revision")
+	}
+	var got []string
+	for _, d := range ws.Drift(a, resolve) {
+		got = append(got, d.Sibling+" "+d.Name+" "+string(d.State))
+	}
+	want := []string{"example.com/b/nested b/nested stale", "upstream.example/w b/external/w stale"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("drift\n got %q\nwant %q", got, want)
+	}
+	var calls []string
+	run := func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+		if args[0] == "mod" && args[1] == "download" {
+			return []byte(`{"Version":"` + pseudo + `"}`), nil
+		}
+		calls = append(calls, strings.Join(args, " "))
+		return nil, nil
+	}
+	ch, err := ws.Sync(context.Background(), a, nil, resolve, run)
+	wantCalls := []string{
+		"mod edit -replace=example.com/b/nested=example.com/b/nested@" + pseudo,
+		"mod edit -replace=upstream.example/w=example.com/b/external/w@" + pseudo,
+		"mod tidy",
+	}
+	if err != nil || len(ch) != 2 || !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("Sync = %+v, %v\n got %q\nwant %q", ch, err, calls, wantCalls)
+	}
+	// The same module's own nested forks are its own wiring, not a pin.
+	if r := ws.SiblingRequires(ws.Module(filepath.Join(root, "b"))); len(r) != 0 {
+		t.Fatalf("b pins = %+v, want none", r)
+	}
+}

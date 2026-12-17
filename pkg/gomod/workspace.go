@@ -145,8 +145,12 @@ func (ws *Workspace) ByPath(p string) *Module { return ws.byPath[p] }
 // SiblingRequires lists m's pins on other workspace modules, sorted by path.
 func (ws *Workspace) SiblingRequires(m *Module) []Require {
 	var out []Require
+	required := map[string]bool{}
 	for _, r := range m.File.Require {
 		sib := ws.byPath[r.Mod.Path]
+		if sib != nil {
+			required[r.Mod.Path] = true
+		}
 		// A pin on a module of the same repository is that repo's own
 		// wiring (it can never match HEAD after the commit that sets it).
 		if sib == nil || sib == m || ws.RepoDir(sib.Dir) == ws.RepoDir(m.Dir) {
@@ -180,8 +184,54 @@ func (ws *Workspace) SiblingRequires(m *Module) []Require {
 		}
 		out = append(out, req)
 	}
+	// A versioned replace can point at a sibling the requires above do not
+	// name: an upstream module replaced by a fork kept inside a sibling
+	// repository (upstream/x => sibling/external/x vV), or a sibling module
+	// that is only an indirect dependency. Its version is a pin on that
+	// sibling's commit all the same.
+	for _, rp := range m.File.Replace {
+		if rp.New.Version == "" || required[rp.Old.Path] {
+			continue
+		}
+		sib := ws.replaceTarget(rp.New.Path)
+		if sib == nil || ws.RepoDir(sib.Dir) == ws.RepoDir(m.Dir) {
+			continue
+		}
+		out = append(out, Require{Path: rp.Old.Path, Version: rp.New.Version, Via: rp.New.Path,
+			ReplaceOldVersion: rp.Old.Version, Sibling: sib})
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+// replaceTarget resolves the module path a versioned replace points at to a
+// module in a sibling repository: a workspace module, or a module nested in
+// one that go.work does not list (the directory under the workspace module
+// has its own go.mod declaring that path). nil when it is neither.
+func (ws *Workspace) replaceTarget(path string) *Module {
+	if m := ws.byPath[path]; m != nil {
+		return m
+	}
+	var best *Module
+	for _, m := range ws.Modules {
+		if strings.HasPrefix(path, m.Path+"/") && (best == nil || len(m.Path) > len(best.Path)) {
+			best = m
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	dir := filepath.Join(best.Dir, filepath.FromSlash(strings.TrimPrefix(path, best.Path+"/")))
+	gm := filepath.Join(dir, "go.mod")
+	b, err := os.ReadFile(gm)
+	if err != nil {
+		return nil
+	}
+	f, err := modfile.Parse(gm, b, nil)
+	if err != nil || f.Module == nil || f.Module.Mod.Path != path {
+		return nil
+	}
+	return &Module{Path: path, Dir: dir, File: f}
 }
 
 // inRepo reports whether the local replace path rel, taken from the module
