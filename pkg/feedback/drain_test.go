@@ -3,6 +3,7 @@ package feedback_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -380,4 +381,48 @@ func TestDrainBatchesByRecordsAndBytes(t *testing.T) {
 		t.Fatalf("batch sizes = %v", counts)
 	}
 	status(t, fmt.Sprintf("on\npending: 0\nsent: %d\n", total))
+}
+
+// A captured failure belongs to the host, not to the repository the command
+// happened to run in: draining inside a repository must leave its todo store,
+// and so its working tree, untouched.
+func TestDrainInsideARepositoryFilesToTheHostStore(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+	t.Setenv("BASHY_TODO_DIR", filepath.Join(home, "todo"))
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inRepo, _, err := todo.ResolveStore(reporter, false, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inRepo.Sub != todo.RepoSub {
+		t.Fatalf("setup: the default store here is %s, want the repository store", inRepo.Dir())
+	}
+	host, _, err := todo.ResolveStore(reporter, false, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
+	if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(inRepo.Dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the repository todo store %s was written (err=%v)", inRepo.Dir(), err)
+	}
+	items, err := host.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Origin != "feedback:feedback" {
+		t.Fatalf("host store %s = %+v, want the one feedback record", host.Dir(), items)
+	}
 }

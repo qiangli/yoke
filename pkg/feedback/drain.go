@@ -301,7 +301,11 @@ func fileLocal(ctx context.Context, record Record) error {
 		owner = todo.DefaultOwner
 		snapshot = record.LastSeen.UTC().Format(time.RFC3339Nano)
 	}
-	store, _, err := todo.ResolveStore(owner, false, len(labels) != 0, "")
+	// A captured failure is about bashy on this host, never about the
+	// repository the command happened to run in: it goes to the host store.
+	// Filing it in that repository left every checkout, and the superproject
+	// above it, with uncommitted records nobody made.
+	store, _, err := todo.ResolveStore(owner, false, true, "")
 	if err != nil {
 		return err
 	}
