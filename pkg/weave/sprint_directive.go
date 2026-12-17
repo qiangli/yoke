@@ -77,6 +77,33 @@ func (d SprintDirective) MatchesPreapprove(action, target string) bool {
 	return false
 }
 
+// sprintReviewWaiver reports the active directive under which the owner
+// waived the independent review for story. Only an explicit rule counts:
+// "no-review:STORY" (short or full story id, comma-separated) or
+// "no-review:*". A blanket "*" or "all" pre-approval does not waive a review.
+func sprintReviewWaiver(s *weaveStory, story string) (SprintDirective, bool) {
+	if s == nil {
+		return SprintDirective{}, false
+	}
+	full := strings.ToLower(strings.TrimSpace(story))
+	short := strings.ToLower(shortSprintStoryID(story))
+	for _, d := range s.Directives {
+		for _, raw := range d.Preapprove {
+			act, scope, hasScope := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), ":")
+			if strings.TrimSpace(act) != "no-review" || !hasScope {
+				continue
+			}
+			for _, item := range strings.Split(scope, ",") {
+				item = strings.TrimSpace(item)
+				if item != "" && (item == "*" || item == "all" || item == full || item == short) {
+					return d, true
+				}
+			}
+		}
+	}
+	return SprintDirective{}, false
+}
+
 // SprintDirectives returns a copy of the active directives recorded on sprintID.
 func SprintDirectives(sprintID int64) ([]SprintDirective, error) {
 	dir, err := sprintStoreDir()
@@ -595,7 +622,7 @@ func newSprintDirectiveAddCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&by, "by", "", "operator recording this directive")
-	cmd.Flags().StringArrayVar(&preapprove, "preapprove", nil, "standing pre-approval rule, e.g. defer:p2,p3 (repeatable)")
+	cmd.Flags().StringArrayVar(&preapprove, "preapprove", nil, "standing pre-approval rule, e.g. defer:p2,p3, or no-review:STORY for the owner's waiver of the independent review of a story (repeatable)")
 	cmd.Flags().StringVar(&customID, "id", "", "optional stable directive id (default: next number on the card)")
 	flags.attach(cmd)
 	return cmd

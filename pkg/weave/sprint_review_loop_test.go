@@ -279,6 +279,56 @@ func TestSprintIndependentApproval(t *testing.T) {
 	}
 }
 
+// The owner may waive the independent review for a story whose outcome is a
+// fact, by a directive on the card. Nothing short of an explicit rule naming
+// the story (or every story) waives it, and the acceptance names the waiver.
+func TestSprintOwnerWaivesReview(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	accept := func() (string, error) {
+		t.Helper()
+		_, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating")
+		return stderr, err
+	}
+	directive := func(text, rule string) {
+		t.Helper()
+		if _, stderr, err := f.run(t, "directive", "add", "1", text, "--by", "operator", "--preapprove", rule); err != nil {
+			t.Fatal(stderr)
+		}
+	}
+	stderr, err := accept()
+	if err == nil || !strings.Contains(stderr, "bashy sprint directive add 1 ") || !strings.Contains(stderr, "--preapprove no-review:"+shortSprintStoryID(f.story.ID)) {
+		t.Fatalf("refusal must name the waiver command: %v %s", err, stderr)
+	}
+	// A blanket pre-approval, another action and another story waive nothing.
+	directive("everything deferred work may do", "*")
+	directive("defer low priorities", "defer:p2,p3")
+	directive("no review for some other story", "no-review:0000aaaa")
+	if _, err := accept(); err == nil {
+		t.Fatal("accepted without a review and without a waiver for this story")
+	}
+	if sprintAcceptanceEvidence(f.sprint(t), f.story.ID) {
+		t.Fatal("a refused acceptance was recorded")
+	}
+	directive("outcome is a test result: pass or fail", "no-review:"+shortSprintStoryID(f.story.ID))
+	if stderr, err := accept(); err != nil {
+		t.Fatal(stderr)
+	}
+	s := f.sprint(t)
+	if !sprintAcceptanceEvidence(s, f.story.ID) {
+		t.Fatal("the acceptance was not recorded")
+	}
+	last := s.Thread[len(s.Thread)-1]
+	found := false
+	for _, c := range s.Thread {
+		if strings.Contains(c.Body, " accepted story "+shortSprintStoryID(f.story.ID)) {
+			last, found = c, true
+		}
+	}
+	if !found || !strings.Contains(last.Body, "review waived by operator") || !strings.Contains(last.Body, "outcome is a test result: pass or fail") {
+		t.Fatalf("the acceptance does not name the waiver: %q", last.Body)
+	}
+}
+
 func joinReviewSession(t *testing.T, name string) {
 	t.Helper()
 	agent, tool, _, err := fleetCatalog().Binding(name)

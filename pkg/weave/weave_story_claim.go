@@ -595,8 +595,15 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err != nil {
 			return "", err
 		}
-		if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
-			return "", err
+		// An independent review judges work. Where the outcome is a fact
+		// (a test result, a ruling) the owner may waive it, recorded as an
+		// operator directive on the card; the waiver is named on the
+		// acceptance so the card shows why no reviewer approved.
+		waiver, waived := sprintReviewWaiver(s, it.ID)
+		if !waived {
+			if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
+				return "", fmt.Errorf("%w; or, when the owner has decided this story needs no review, record that decision first: bashy sprint directive add %d \"<the owner's reason>\" --by operator --preapprove no-review:%s", err, id, shortSprintStoryID(it.ID))
+			}
 		}
 		// The done write waits until the card commits (Sprint 908 review):
 		// a card that fails to record the acceptance leaves the story as it
@@ -614,6 +621,9 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		note := fmt.Sprintf("%s accepted story %s", actor, shortSprintStoryID(it.ID))
 		if message := strings.TrimSpace(evidence); message != "" {
 			note += ": " + message
+		}
+		if waived {
+			note += fmt.Sprintf(" (review waived by %s, directive %s: %s)", waiver.By, sprintDirectiveDisplayID(waiver.ID), waiver.Text)
 		}
 		weaveStoryAppend(s, actor, "decision", note)
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionAccept,
