@@ -817,7 +817,7 @@ func gatewayRunEffects(d gatewayDirective) (effects, gated []string, err error) 
 	if !ok || len(entry.Effects) == 0 {
 		return nil, nil, fmt.Errorf("unknown atlas verb %q", d.Args.Argv[0])
 	}
-	effects = atlas.NarrowEffects(d.Args.Argv, entry.Effects)
+	effects = atlas.ArgvEffects(d.Args.Argv, entry.Effects)
 	return effects, gatewayGatedEffects(effects), nil
 }
 

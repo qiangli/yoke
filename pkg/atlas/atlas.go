@@ -333,6 +333,42 @@ func NarrowEffects(argv []string, base []string) []string {
 	return out
 }
 
+// ArgvEffects returns the effects that govern argv: NarrowEffects, plus the
+// effects of a command that argv starts by itself. `sprint start` with
+// --instruction launches the sprint manager's session through foreman, so it
+// carries foreman's effects: a gate that reads only sprint's own effects lets
+// the call through and the launch is then refused one level down, where the
+// caller cannot approve it.
+func ArgvEffects(argv []string, base []string) []string {
+	out := NarrowEffects(argv, base)
+	if len(argv) < 3 || argv[0] != "sprint" || argv[1] != "start" {
+		return out
+	}
+	launches := false
+	for _, a := range argv[2:] {
+		if a == "--instruction" || strings.HasPrefix(a, "--instruction=") {
+			launches = true
+			break
+		}
+	}
+	if !launches {
+		return out
+	}
+	// foreman registers itself only in the binary that carries it; a build
+	// without it still has to read the call the same way.
+	launched := []string{EffExec, EffNet, EffSpend}
+	if foreman, ok := Lookup("foreman"); ok && len(foreman.Effects) > 0 {
+		launched = foreman.Effects
+	}
+	out = append([]string(nil), out...)
+	for _, e := range launched {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // Idiom is one curated composite: commands naturally used together.
 type Idiom struct {
 	ID       string   `json:"id"`
