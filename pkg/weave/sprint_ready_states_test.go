@@ -1,6 +1,10 @@
 package weave
 
 import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -318,5 +322,51 @@ func TestSprintAcceptClaimsAnUnclaimedStoryForTheManager(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the acceptance does not record the evidence and that the manager took the story")
+	}
+}
+
+// A failed card write leaves the story file untouched: accept and submit hold
+// their story write (storySave) until the card has committed, so a story never
+// reads done or submitted on its own.
+func TestStoryUntouchedWhenCardWriteFails(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	// The card is written to queue.json.tmp and renamed; a directory in that
+	// place makes every card write fail, whoever runs the test.
+	blocker := filepath.Join(f.board, "queue.json.tmp")
+	if err := os.Mkdir(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	before := storyNow(t, f, f.story.ID)
+
+	accept := newSprintAcceptCmd()
+	accept.SetContext(context.Background())
+	accept.SetOut(io.Discard)
+	accept.SetErr(io.Discard)
+	if err := accept.Flags().Set("no-rating", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSprintStoryAccept(accept, 1, f.story.ID, f.storyRoot, "", &weaveOutputFlags{}); err == nil {
+		t.Fatal("accept must fail when the card cannot be written")
+	}
+	if it := storyNow(t, f, f.story.ID); it.Status != before.Status || it.Closed != nil || it.ClosedBy != "" {
+		t.Fatalf("failed accept changed the story: status=%q closed=%v by=%q", it.Status, it.Closed, it.ClosedBy)
+	}
+
+	submit := newSprintSubmitCmd()
+	submit.SetContext(context.Background())
+	submit.SetOut(io.Discard)
+	submit.SetErr(io.Discard)
+	if err := runSprintStorySubmit(submit, 1, f.story.ID, "worker", f.storyRoot, "tests green", &weaveOutputFlags{}); err == nil {
+		t.Fatal("submit must fail when the card cannot be written")
+	}
+	if it := storyNow(t, f, f.story.ID); it.Status != before.Status || it.Submitted != nil || it.SubmittedBy != "" {
+		t.Fatalf("failed submit changed the story: status=%q submitted=%v by=%q", it.Status, it.Submitted, it.SubmittedBy)
+	}
+
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if sprintAcceptanceEvidence(f.sprint(t), f.story.ID) {
+		t.Fatal("the card recorded an acceptance it failed to write")
 	}
 }
