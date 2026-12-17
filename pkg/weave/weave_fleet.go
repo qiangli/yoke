@@ -562,7 +562,12 @@ func cachedBindingReady(dir, name string, now time.Time) error {
 	ent, ok := loadFleetProbeCache(dir)[key]
 	fingerprint := fleetBindingFingerprint(launch, row.Path)
 	if !ok || ent.Path != row.Path || ent.Binding != fingerprint || ent.ProbedAt.After(now) || now.Sub(ent.ProbedAt) > fleetProbeTTL {
-		return fmt.Errorf("%s (%s): no fresh exact-binding probe in this venue; from the target repository run `bashy weave fleet --fleet %s --probe` (uses provider capacity, subject to existing account and spending permissions)", name, launch.Binding(), name)
+		// Name the repository the probe belongs to when the queue records it.
+		where := "the target repository"
+		if q, qerr := loadWeaveQueue(dir); qerr == nil && strings.TrimSpace(q.Root) != "" {
+			where = q.Root
+		}
+		return fmt.Errorf("%s (%s): no fresh exact-binding probe in this venue; from %s run `bashy weave fleet --fleet %s --probe` (uses provider capacity, subject to existing account and spending permissions)", name, launch.Binding(), where, name)
 	}
 	if !ent.Capable {
 		return fmt.Errorf("%s (%s): unusable at %s: %s; inspect the binding and re-probe after repair", name, launch.Binding(), ent.ProbedAt.Format(time.RFC3339), ent.Reason)
