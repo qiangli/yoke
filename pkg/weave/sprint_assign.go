@@ -445,7 +445,7 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			return err
 		}
 		if !review {
-			if err := sprintStoryReadyError("sprint assign", root, story, unprepared); err != nil {
+			if err := sprintStoryReadyError("sprint assign", s, root, story, unprepared); err != nil {
 				return err
 			}
 			if !dry && todopkg.Unprepared(story) {

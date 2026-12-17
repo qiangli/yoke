@@ -33,11 +33,47 @@ func storyNow(t *testing.T, f *sprintLinkStoryFixture, id string) *issue.Issue {
 	return it
 }
 
-// Sprint 908: dispatch takes only a ready story. A todo story is refused with
-// the command that prepares it; a prepared one proceeds; an override with a
-// reason proceeds and is recorded on the card.
+// requirePreparedStories turns the opt-in dispatch gate on for sprint 1.
+func requirePreparedStories(t *testing.T, f *sprintLinkStoryFixture) {
+	t.Helper()
+	if _, stderr, err := f.run(t, "directive", "add", "1", "prepared stories only", "--by", "operator", "--id", "prep", "--preapprove", "require:prepared"); err != nil {
+		t.Fatal(stderr)
+	}
+}
+
+// Preparing is a tool, not a gate: by default a story nobody prepared is
+// claimed like any other, and nothing is said about preparing it.
+func TestSprintClaimTakesUnpreparedStoryByDefault(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	todoStory := addSprintStory(t, f, "raw")
+	out, stderr, err := f.run(t, "claim", "1", todoStory.ID, "--repo", f.storyRoot, "--as", "agent-a")
+	if err != nil || strings.Contains(out+stderr, "prepare") {
+		t.Fatalf("default claim of an unprepared story: %v %s %s", err, out, stderr)
+	}
+	if it := storyNow(t, f, todoStory.ID); it.Status != todopkg.StatusAssigned || it.Assignee != "agent-a" {
+		t.Fatalf("claimed story: %q %q", it.Status, it.Assignee)
+	}
+	// Turned on and off again, the gate refuses and then lets go.
+	other := addSprintStory(t, f, "another")
+	requirePreparedStories(t, f)
+	if _, stderr, err := f.run(t, "claim", "1", other.ID, "--repo", f.storyRoot, "--as", "agent-a"); err == nil || !strings.Contains(stderr, "bashy sprint directive rm 1 prep") {
+		t.Fatalf("claim with the gate on: want refusal naming how to turn it off, got %v %q", err, stderr)
+	}
+	if _, stderr, err := f.run(t, "directive", "rm", "1", "prep", "--by", "operator"); err != nil {
+		t.Fatal(stderr)
+	}
+	if _, stderr, err := f.run(t, "claim", "1", other.ID, "--repo", f.storyRoot, "--as", "agent-a"); err != nil {
+		t.Fatalf("claim after the gate was turned off: %v %s", err, stderr)
+	}
+}
+
+// On a sprint that requires prepared stories (directive rule
+// require:prepared) dispatch takes only a ready story. A todo story is
+// refused with the command that prepares it; a prepared one proceeds; an
+// override with a reason proceeds and is recorded on the card.
 func TestSprintClaimTakesOnlyReadyStories(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
+	requirePreparedStories(t, f)
 	todoStory := addSprintStory(t, f, "unprepared")
 
 	_, stderr, err := f.run(t, "claim", "1", todoStory.ID, "--repo", f.storyRoot, "--as", "agent-a")
@@ -154,17 +190,37 @@ func TestSprintSubmitAcceptRejectStates(t *testing.T) {
 	}
 }
 
-// take, start and handoff refuse a sprint whose open stories wait to be
-// prepared, naming each; an override passes.
+// On a sprint that requires prepared stories, take, start, handoff and assign
+// refuse while open stories wait to be prepared, naming each; an override
+// passes. Without the requirement (the default) none of them refuses.
 func TestSprintSeatGateNamesUnpreparedStories(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
+	off := f.sprint(t)
 	s := f.sprint(t)
+	s.Directives = []SprintDirective{{ID: "prep", Text: "prepared stories only", By: "operator", Preapprove: []string{"require:prepared"}}}
 	if err := sprintUnpreparedError("sprint take", s, ""); err != nil {
 		t.Fatalf("sprint with only an assigned story: %v", err)
 	}
 	todoStory := addSprintStory(t, f, "unprepared")
+	for _, verb := range []string{"sprint take", "sprint start"} {
+		if err := sprintUnpreparedError(verb, off, ""); err != nil {
+			t.Fatalf("%s with the gate off must not refuse: %v", verb, err)
+		}
+	}
+	if err := sprintDispatchReadyError("sprint handoff", off, todoStory.ID, ""); err != nil {
+		t.Fatalf("handoff with the gate off must not refuse: %v", err)
+	}
+	if err := sprintStoryReadyError("sprint assign", off, f.storyRoot, storyNow(t, f, todoStory.ID), ""); err != nil {
+		t.Fatalf("assign with the gate off must not refuse: %v", err)
+	}
+	if err := sprintStoryReadyError("sprint assign", s, f.storyRoot, storyNow(t, f, todoStory.ID), ""); err == nil || !strings.Contains(err.Error(), "bashy sprint directive rm 1 prep") {
+		t.Fatalf("assign with the gate on: want refusal naming how to turn it off, got %v", err)
+	}
+	if err := sprintUnpreparedError("sprint start", s, ""); err == nil {
+		t.Fatal("start with the gate on must refuse an unprepared story")
+	}
 	err := sprintUnpreparedError("sprint take", s, "")
-	if err == nil || !strings.Contains(err.Error(), shortSprintStoryID(todoStory.ID)) || !strings.Contains(err.Error(), "prepare") || !strings.Contains(err.Error(), "--unprepared") {
+	if err == nil || !strings.Contains(err.Error(), shortSprintStoryID(todoStory.ID)) || !strings.Contains(err.Error(), "prepare") || !strings.Contains(err.Error(), "--unprepared") || !strings.Contains(err.Error(), "bashy sprint directive rm 1 prep") {
 		t.Fatalf("want refusal naming the story and the fix, got %v", err)
 	}
 	if err := sprintUnpreparedError("sprint take", s, "taking the seat to prepare them"); err != nil {
@@ -206,9 +262,9 @@ func TestSprintCardCountsReadyAndSubmitted(t *testing.T) {
 	}
 }
 
-// markStoryReady gives a test story the prepare record dispatch requires, in
-// place, so a fixture that files and then dispatches a story models a
-// prepared one. Call it after the story's text is final.
+// markStoryReady gives a test story a prepare record, in place, so a fixture
+// that files and then dispatches a story models a prepared one. Call it after
+// the story's text is final.
 func markStoryReady(it *issue.Issue) {
 	now := time.Now().UTC()
 	it.Status = todopkg.StatusReady

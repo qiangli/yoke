@@ -47,19 +47,20 @@ func TestPrepareRecordsReadyAndEditReturnsToTodo(t *testing.T) {
 	}
 
 	// An edit that leaves the text alone keeps it ready.
-	if out, err := runTodo(t, "edit", id[:8], "--priority", "p1"); err != nil || strings.Contains(out, "todo again") {
+	if out, err := runTodo(t, "edit", id[:8], "--priority", "p1"); err != nil || strings.Contains(out, "status unchanged") {
 		t.Fatalf("priority edit: %v %q", err, out)
 	}
 	if it, _ = ResolveRef(st, id); it.Status != StatusReady {
 		t.Fatalf("priority edit changed status to %q", it.Status)
 	}
-	// An edit of the text returns it to todo, and says so.
+	// An edit of the text leaves the status alone: it marks the prepare
+	// record stale and says so, naming the command that refreshes it.
 	out, err = runTodo(t, "edit", id[:8], "--note", "the scope grew")
-	if err != nil || !strings.Contains(out, "todo again") || !strings.Contains(out, "bashy todo prepare") {
+	if err != nil || !strings.Contains(out, "status unchanged") || !strings.Contains(out, "bashy todo prepare") {
 		t.Fatalf("text edit: %v %q", err, out)
 	}
-	if it, _ = ResolveRef(st, id); it.Status != StatusTodo || !Unprepared(it) {
-		t.Fatalf("after text edit: status=%q", it.Status)
+	if it, _ = ResolveRef(st, id); it.Status != StatusReady || !ReadyStale(it) || !Unprepared(it) {
+		t.Fatalf("after text edit: status=%q stale=%v", it.Status, ReadyStale(it))
 	}
 
 	// A direct edit of the file (no verb) makes a ready story stale.

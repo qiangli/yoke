@@ -202,7 +202,7 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	story.Sprint = 1
-	markStoryReady(story) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(story) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err = todopkg.RepoStore(root).Save(story); err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +466,7 @@ func TestReviewCommandUnknownStandingEscalates(t *testing.T) {
 		t.Fatal(err)
 	}
 	story.Sprint = 1
-	markStoryReady(story) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(story) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err = todopkg.RepoStore(root).Save(story); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +566,7 @@ func TestSprintAssignIdleTimeout(t *testing.T) {
 				t.Fatal(err)
 			}
 			story.Sprint = 1
-			markStoryReady(story) // Sprint 908: dispatch takes only a ready story
+			markStoryReady(story) // prepared; dispatch requires it only on a require:prepared sprint
 			if _, err = todopkg.RepoStore(root).Save(story); err != nil {
 				t.Fatal(err)
 			}

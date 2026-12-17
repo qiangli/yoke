@@ -33,22 +33,27 @@ func sprintOrientationLine(s *weaveStory) string {
 	return line
 }
 
-// The dispatch half of the orientation gate (Sprint 908): a story is handed
-// to a worker only once it is ready — prepared against what exists, triaged,
-// sized and briefed, with a record of who did it. Stories already in someone's
-// hands, waiting on review, blocked or closed pass, so work in flight when
-// this gate landed keeps moving. The only bypass is a recorded override with
-// a reason, shown on the card like the priority-first override.
+// The dispatch gate is opt-in. By default a story is dispatched whether or
+// not it was prepared, and the prepare record is shown as information. On a
+// sprint with a "require:prepared" directive a story is handed to a worker
+// only once it is ready — prepared against what exists, triaged, sized and
+// briefed, with a record of who did it. Stories already in someone's hands,
+// waiting on review, blocked or closed pass. A recorded override with a
+// reason passes too, and removing the directive turns the gate off.
 
 const unpreparedFlag = "unprepared"
 
 func attachUnpreparedOverride(cmd *cobra.Command, reason *string) {
-	cmd.Flags().StringVar(reason, unpreparedFlag, "", "dispatch a story that is not ready; the reason is recorded on the card as an override")
+	cmd.Flags().StringVar(reason, unpreparedFlag, "", "on a sprint that requires prepared stories (directive rule require:prepared), dispatch one that is not ready; the reason is recorded on the card")
 }
 
-// sprintStoryReadyError refuses one story that is not ready, naming it and
-// the command that prepares it. A non-empty override passes.
-func sprintStoryReadyError(verb, root string, it *issue.Issue, override string) error {
+// sprintStoryReadyError refuses one story that is not ready on a sprint that
+// requires prepared stories, naming it and the command that prepares it. A
+// non-empty override passes.
+func sprintStoryReadyError(verb string, s *weaveStory, root string, it *issue.Issue, override string) error {
+	if _, on := sprintRequirement(s, sprintCheckPrepared); !on {
+		return nil
+	}
 	if it == nil || !todopkg.Unprepared(it) || strings.TrimSpace(override) != "" {
 		return nil
 	}
@@ -56,15 +61,18 @@ func sprintStoryReadyError(verb, root string, it *issue.Issue, override string) 
 	if todopkg.ReadyStale(it) {
 		why = "was ready but its text changed after it was prepared"
 	}
-	return fmt.Errorf("%s: story %s (%s) %s, and only a ready story is dispatched — prepare it first: `%s` (records who, when and a digest of its text); to dispatch it anyway, pass --%s \"<reason>\", which is recorded on the card",
-		verb, shortSprintStoryID(it.ID), it.Title, why, todopkg.PrepareCommand(it.ID, root), unpreparedFlag)
+	return fmt.Errorf("%s: story %s (%s) %s, and sprint #%d requires prepared stories — prepare it first: `%s` (records who, when and a digest of its text); to dispatch it anyway, pass --%s \"<reason>\", which is recorded on the card; to stop requiring it on this sprint: `%s`",
+		verb, shortSprintStoryID(it.ID), it.Title, why, s.ID, todopkg.PrepareCommand(it.ID, root), unpreparedFlag, sprintRequirementOff(s, sprintCheckPrepared))
 }
 
 // sprintUnpreparedError refuses taking, starting or handing off a sprint
-// while any of its open stories still waits to be prepared. A non-empty
-// override passes.
+// that requires prepared stories while any of its open stories still waits
+// to be prepared. A non-empty override passes.
 func sprintUnpreparedError(verb string, s *weaveStory, override string) error {
 	if s == nil || strings.TrimSpace(override) != "" {
+		return nil
+	}
+	if _, on := sprintRequirement(s, sprintCheckPrepared); !on {
 		return nil
 	}
 	stories, err := loadSprintStories(s)
@@ -80,8 +88,8 @@ func sprintUnpreparedError(verb string, s *weaveStory, override string) error {
 	if len(lines) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s: sprint #%d has %d story(ies) not ready to dispatch — prepare each (records who, when and a digest of its text):\n%s\nor pass --%s \"<reason>\" to proceed, recorded on the card as an override",
-		verb, s.ID, len(lines), strings.Join(lines, "\n"), unpreparedFlag)
+	return fmt.Errorf("%s: sprint #%d requires prepared stories and has %d not ready to dispatch — prepare each (records who, when and a digest of its text):\n%s\nor pass --%s \"<reason>\" to proceed, recorded on the card as an override; to stop requiring it on this sprint: `%s`",
+		verb, s.ID, len(lines), strings.Join(lines, "\n"), unpreparedFlag, sprintRequirementOff(s, sprintCheckPrepared))
 }
 
 // recordUnpreparedOverride writes the override to the card, where the
@@ -96,6 +104,9 @@ func recordUnpreparedOverride(s *weaveStory, who, verb, subject, reason string) 
 // sprintDispatchReadyError is the gate for a seat-moving verb: with a story
 // named it checks that story, otherwise every open story of the sprint.
 func sprintDispatchReadyError(verb string, s *weaveStory, story, override string) error {
+	if _, on := sprintRequirement(s, sprintCheckPrepared); !on {
+		return nil
+	}
 	if strings.TrimSpace(story) == "" {
 		return sprintUnpreparedError(verb, s, override)
 	}
@@ -103,7 +114,7 @@ func sprintDispatchReadyError(verb string, s *weaveStory, story, override string
 	if err != nil {
 		return err
 	}
-	return sprintStoryReadyError(verb, root, it, override)
+	return sprintStoryReadyError(verb, s, root, it, override)
 }
 
 // recordUnpreparedOverrideOn records the override for a verb that does not

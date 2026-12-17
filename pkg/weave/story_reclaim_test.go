@@ -157,7 +157,7 @@ func TestSprintAcceptReclaimsStoryClaimLeaseWorkspaceAndGradeCheckout(t *testing
 		t.Fatal(err)
 	}
 	story.Sprint = 1
-	markStoryReady(story) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(story) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err := store.Save(story); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestTodoDoneWontfixAndMoveOffSprintReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	wf.Sprint = 1
-	markStoryReady(wf) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(wf) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err := store.Save(wf); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestTodoDoneWontfixAndMoveOffSprintReclaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	mv.Sprint = 1
-	markStoryReady(mv) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(mv) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err := store.Save(mv); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func TestUnpushedUniqueCommitsRefusedNeverDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Sprint = 1
-	markStoryReady(st) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(st) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err := store.Save(st); err != nil {
 		t.Fatal(err)
 	}
@@ -796,7 +796,7 @@ func TestAttachedRefusalAndNewEpochReopenedClaimsPreserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Sprint = 1
-	markStoryReady(st) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(st) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err := store.Save(st); err != nil {
 		t.Fatal(err)
 	}

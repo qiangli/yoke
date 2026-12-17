@@ -1183,7 +1183,7 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 					return err
 				}
 			}
-			unready := unreadyOnEdit(it)
+			unready := staleOnEdit(it)
 			if _, err := st.Save(it); err != nil {
 				return err
 			}

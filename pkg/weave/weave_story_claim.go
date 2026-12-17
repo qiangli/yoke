@@ -215,7 +215,7 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 		if err != nil {
 			return "", err
 		}
-		if err := sprintStoryReadyError("sprint claim", root, it, override); err != nil {
+		if err := sprintStoryReadyError("sprint claim", s, root, it, override); err != nil {
 			return "", err
 		}
 		if todopkg.Unprepared(it) {

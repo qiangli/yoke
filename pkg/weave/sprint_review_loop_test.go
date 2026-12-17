@@ -90,7 +90,7 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 		t.Fatal(err)
 	}
 	it.Sprint = 1
-	markStoryReady(it) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(it) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err = store.Save(it); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 		t.Fatal(err)
 	}
 	other.Sprint = 1
-	markStoryReady(other) // Sprint 908: dispatch takes only a ready story
+	markStoryReady(other) // prepared; dispatch requires it only on a require:prepared sprint
 	if _, err = store.Save(other); err != nil {
 		t.Fatal(err)
 	}

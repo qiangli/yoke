@@ -31,11 +31,11 @@ func ReadyStale(it *issue.Issue) bool {
 	return it != nil && it.Status == StatusReady && it.PreparedDigest != StoryDigest(it)
 }
 
-// Unprepared reports whether a story may not be dispatched yet: it is still
-// todo (or the issue register's open), or it is ready but stale. Stories
-// already in someone's hands, waiting on review, blocked or closed are not
-// this gate's business, so a story assigned before Sprint 908 landed keeps
-// moving.
+// Unprepared reports whether a story has no current prepare record: it is
+// still todo (or the issue register's open), or it is ready but stale. It is
+// information by default; only a sprint that requires prepared stories
+// refuses to dispatch one. Stories already in someone's hands, waiting on
+// review, blocked or closed are not this check's business.
 func Unprepared(it *issue.Issue) bool {
 	if it == nil {
 		return false
@@ -89,14 +89,15 @@ func Prepare(st *issue.Store, ref, who string) (*issue.Issue, error) {
 	return it, nil
 }
 
-// unreadyOnEdit returns an edited ready story to todo when its text changed,
-// and says so. Called by `todo edit` before the save.
-func unreadyOnEdit(it *issue.Issue) string {
+// staleOnEdit says that an edit changed the text of a prepared story, so its
+// prepare record no longer matches. The edit changes nothing else: the status
+// stays as it was, and only a sprint that requires prepared stories treats
+// the story as not ready. Called by `todo edit` before the save.
+func staleOnEdit(it *issue.Issue) string {
 	if !ReadyStale(it) {
 		return ""
 	}
-	it.Status = StatusTodo
-	return fmt.Sprintf("story %s was ready; its text changed, so it is todo again and needs another look — `%s` when it is prepared", shortID(it.ID), PrepareCommand(it.ID, ""))
+	return fmt.Sprintf("story %s was prepared before this edit and its text changed; status unchanged (%s) — `%s` records the new text as prepared", shortID(it.ID), it.Status, PrepareCommand(it.ID, ""))
 }
 
 func newPrepareCmd(sf storeFunc) *cobra.Command {
@@ -108,9 +109,13 @@ func newPrepareCmd(sf storeFunc) *cobra.Command {
 says what remains: what already exists for the need, the triage result, the
 priority, the size and the brief a worker starts from.
 
-It records who prepared the story, when, and a digest of its text. Dispatch
-(sprint claim, sprint assign, and the sprint's take, start and handoff) takes
-only ready stories. Editing the text afterwards returns the story to todo.`,
+It records who prepared the story, when, and a digest of its text, shown by
+todo show. Preparing is a tool, not a gate: by default a story is dispatched
+whether or not it was prepared. A sprint that wants the gate turns it on with
+  bashy sprint directive add <sprint> "prepared stories only" --by operator --preapprove require:prepared
+and then sprint claim, assign, take, start and handoff take only ready
+stories, until the directive is removed with bashy sprint directive rm.
+Editing the text afterwards leaves the status alone and marks the record stale.`,
 		Args:    cobra.ExactArgs(1),
 		Example: "  bashy todo --repo prepare b279b83e\n  bashy todo --base-dir ~/src/yoke prepare b279b83e --as codex-gpt6.3-astra",
 		RunE: func(cmd *cobra.Command, args []string) error {
