@@ -80,8 +80,11 @@ type weaveStory struct {
 	Capabilities    []sprintCapability `json:"capabilities,omitempty"`
 	Directives      []SprintDirective  `json:"directives,omitempty"`
 	NextDirectiveID int64              `json:"next_directive_id,omitempty"`
-	Created         time.Time          `json:"created"`
-	UpdatedAt       time.Time          `json:"updated_at,omitempty"`
+	// Budget is the paid-work record (Sprint 926, sprint_budget.go): range,
+	// weights and the accepted bid. Host-local, like the rest of the card.
+	Budget    *sprintBudget `json:"budget,omitempty"`
+	Created   time.Time     `json:"created"`
+	UpdatedAt time.Time     `json:"updated_at,omitempty"`
 }
 
 // sprintRun links a sprint to a weave run (issue) in a SPECIFIC repo.
@@ -901,6 +904,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newSprintHeatCmd(),
 		newSprintPanelCmd(),
 		newSprintEstimateCmd(),
+		newSprintBudgetCmd(),
 		newSprintPlanCmd(),
 		// Conductor-coordination, moved here from `weave` (plan layer,
 		// not per-repo execution): the cloudbox shared-session group and
