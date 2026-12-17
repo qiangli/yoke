@@ -104,6 +104,60 @@ func sprintReviewWaiver(s *weaveStory, story string) (SprintDirective, bool) {
 	return SprintDirective{}, false
 }
 
+// The opt-in checks a sprint can turn on. The tool enforces none of them by
+// default; a directive with the rule "require:CHECK" turns one on for that
+// sprint, and removing the directive turns it off again.
+const (
+	sprintCheckReview   = "review"   // accept needs an approving review from another vendor
+	sprintCheckPrepared = "prepared" // dispatch takes only a prepared (ready) story
+)
+
+// sprintRequirement reports the active directive that turns check on:
+// "require:CHECK" (comma-separated checks allowed). A blanket "*" or "all"
+// pre-approval turns nothing on.
+func sprintRequirement(s *weaveStory, check string) (SprintDirective, bool) {
+	if s == nil {
+		return SprintDirective{}, false
+	}
+	for _, d := range s.Directives {
+		for _, raw := range d.Preapprove {
+			act, scope, hasScope := strings.Cut(strings.ToLower(strings.TrimSpace(raw)), ":")
+			if strings.TrimSpace(act) != "require" || !hasScope {
+				continue
+			}
+			for _, item := range strings.Split(scope, ",") {
+				if strings.TrimSpace(item) == check {
+					return d, true
+				}
+			}
+		}
+	}
+	return SprintDirective{}, false
+}
+
+// sprintReviewRequired reports whether accept needs a review on this sprint:
+// a "require:review" directive, or a designated reviewer (sprint handoff
+// --reviewer). Neither is set by default.
+func sprintReviewRequired(s *weaveStory) bool {
+	if s == nil {
+		return false
+	}
+	if _, on := sprintRequirement(s, sprintCheckReview); on {
+		return true
+	}
+	return strings.TrimSpace(s.Reviewer) != ""
+}
+
+// sprintRequirementOff is the command that turns an opt-in check off again,
+// quoted in every refusal the check makes.
+func sprintRequirementOff(s *weaveStory, check string) string {
+	if d, on := sprintRequirement(s, check); on {
+		return fmt.Sprintf("bashy sprint directive rm %d %s", s.ID, d.ID)
+	}
+	// Review is also on while the sprint has a designated reviewer.
+	return fmt.Sprintf("bashy sprint directive add %d \"no review required\" --by operator --preapprove \"no-review:*\"", s.ID)
+}
+
 // SprintDirectives returns a copy of the active directives recorded on sprintID.
 func SprintDirectives(sprintID int64) ([]SprintDirective, error) {
 	dir, err := sprintStoreDir()
@@ -521,7 +575,11 @@ func newSprintDirectiveCmd() *cobra.Command {
 			"Active directives are shown by `sprint show` and `sprint tick`, appended to every\n" +
 			"manager payload (`sprint take`, `sprint start`, `sprint instruct`), and appended\n" +
 			"to every weave brief started for the sprint. Additions and removals are audited\n" +
-			"on the sprint thread with no separate store.",
+			"on the sprint thread with no separate store.\n\n" +
+			"A directive is also the switch for a sprint's opt-in checks. Nothing is\n" +
+			"required by default: `--preapprove require:review` makes accept need an\n" +
+			"approving review, `--preapprove require:prepared` makes dispatch take only\n" +
+			"prepared stories, and `sprint directive rm` turns either off again.",
 	}
 	cmd.AddCommand(
 		newSprintDirectiveAddCmd(),
@@ -536,10 +594,17 @@ func newSprintDirectiveAddCmd() *cobra.Command {
 	var by, customID string
 	var preapprove []string
 	cmd := &cobra.Command{
-		Use:     "add <sprint> <text>",
-		Short:   "Record a standing operator directive (and optional --preapprove rule) on a sprint card",
-		Example: "  bashy sprint directive add 576 \"ROOT CAUSE FIRST; never push\" --by operator --preapprove defer:p2,p3",
-		Args:    cobra.MinimumNArgs(2),
+		Use:   "add <sprint> <text>",
+		Short: "Record a standing operator directive (and optional --preapprove rule) on a sprint card",
+		Long: "add records a standing rule on the sprint card.\n\n" +
+			"Opt-in checks (off by default, on only while such a directive is active):\n" +
+			"  --preapprove require:review     accept needs an approving review from another vendor\n" +
+			"  --preapprove require:prepared   claim, assign, take, start and handoff take only prepared stories\n" +
+			"Turn one off with `bashy sprint directive rm <sprint> <directive>`.\n" +
+			"While review is required, `--preapprove no-review:STORY` waives it for one story.",
+		Example: "  bashy sprint directive add 576 \"ROOT CAUSE FIRST; never push\" --by operator --preapprove defer:p2,p3\n" +
+			"  bashy sprint directive add 576 \"reviews on this sprint\" --by operator --preapprove require:review",
+		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const op = "sprint directive add"
 			mode := flags.mode()
@@ -622,7 +687,7 @@ func newSprintDirectiveAddCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&by, "by", "", "operator recording this directive")
-	cmd.Flags().StringArrayVar(&preapprove, "preapprove", nil, "standing pre-approval rule, e.g. defer:p2,p3, or no-review:STORY for the owner's waiver of the independent review of a story (repeatable)")
+	cmd.Flags().StringArrayVar(&preapprove, "preapprove", nil, "standing rule, e.g. defer:p2,p3; require:review or require:prepared turns an opt-in check on; no-review:STORY waives a required review of one story (repeatable)")
 	cmd.Flags().StringVar(&customID, "id", "", "optional stable directive id (default: next number on the card)")
 	flags.attach(cmd)
 	return cmd
