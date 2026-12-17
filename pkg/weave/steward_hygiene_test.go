@@ -2,6 +2,7 @@ package weave
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/otelquery"
+	"github.com/qiangli/yoke/pkg/shape/state"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -69,6 +71,9 @@ func TestStewardClosesFinishedSprint(t *testing.T) {
 	addStory(t, repo, "aaaaaaaa0005", 5, todopkg.StatusDone)
 	addStory(t, repo, "bbbbbbbb0006", 6, todopkg.StatusDone)
 	addStory(t, repo, "cccccccc0008", 8, todopkg.StatusReady)
+	if err := state.SetAuto(os.Getenv("BASHY_HOME"), true); err != nil {
+		t.Fatal(err)
+	}
 	wrappedUpRepo(t, repo)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -158,5 +163,28 @@ func TestDeliveryMatchingGrowthRaisesNothing(t *testing.T) {
 		Tell: func(string, string) error { return nil }, Raise: func(string, []string) error { raised++; return nil }})
 	if err != nil || r.Mark || r.Trigger || raised != 0 || r.Item != "" {
 		t.Fatalf("report=%+v raised=%d err=%v", r, raised, err)
+	}
+}
+
+func TestStewardProposesEndingFinishedSprintWhileAutoOff(t *testing.T) {
+	dir, repo := hygieneBoard(t, &weaveStory{ID: 5, Title: "finished", Column: "doing"})
+	addStory(t, repo, "aaaaaaaa0005", 5, todopkg.StatusDone)
+	r, err := StewardHygiene(t.Context(), HygieneOptions{
+		Marks: balanced, Window: 7 * 24 * time.Hour, MarkDays: 10,
+		End: func(context.Context, int64, string) error {
+			t.Fatal("attempted to end the finished sprint")
+			return nil
+		},
+	})
+	if err != nil || r.ReadyToClose != 1 || r.Ended != 0 {
+		t.Fatalf("report=%+v err=%v", r, err)
+	}
+	q, err := loadWeaveQueue(dir)
+	if err != nil || q.Stories[0].Column != "doing" || q.Stories[0].Lease != nil {
+		t.Fatalf("board=%+v err=%v", q, err)
+	}
+	proposals, err := state.Proposals()
+	if err != nil || len(proposals) != 1 || proposals[0].Action != "end-sprint" || proposals[0].Subject != "sprint 5" {
+		t.Fatalf("proposals=%+v err=%v", proposals, err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/otelquery"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/steward"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"github.com/spf13/cobra"
@@ -142,6 +143,10 @@ func StewardHygiene(ctx context.Context, o HygieneOptions) (HygieneReport, error
 	if err != nil {
 		return r, err
 	}
+	home, err := state.Home()
+	if err != nil {
+		return r, fmt.Errorf("steward hygiene: %w; check BASHY_HOME with bashy inspect context", err)
+	}
 	y, mo, d := o.Now.Date()
 	var tells []int64
 	for _, s := range q.Stories {
@@ -156,6 +161,12 @@ func StewardHygiene(ctx context.Context, o HygieneOptions) (HygieneReport, error
 			continue
 		}
 		r.ReadyToClose++
+		if !state.AutoEnabled(home) {
+			if err := state.ProposeAt(home, "end-sprint", fmt.Sprintf("sprint %d", s.ID), "every story is closed"); err != nil {
+				r.Lines = append(r.Lines, err.Error())
+			}
+			continue
+		}
 		holder := ""
 		if s.Lease != nil && s.seat().Live(o.Now) == role.LivenessLive {
 			holder = strings.TrimSpace(s.Lease.Holder)

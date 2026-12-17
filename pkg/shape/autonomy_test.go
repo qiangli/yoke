@@ -119,6 +119,9 @@ func TestAutoPassingCandidateActivatesAndIsReported(t *testing.T) {
 
 func TestAutoFailingCandidateWaitsOnce(t *testing.T) {
 	f := newAutoFixture(t, "auto")
+	if err := state.SetAuto(f.s.Options.Home, true); err != nil {
+		t.Fatal(err)
+	}
 	f.v.pass = false
 	c := f.candidate(t, "feed")
 	for i := 0; i < 2; i++ {

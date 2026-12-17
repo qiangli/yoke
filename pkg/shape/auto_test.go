@@ -58,6 +58,9 @@ func TestUnattendedWishRefusedWhenOff(t *testing.T) {
 
 func TestUnattendedWishLogsTriggerVerdictActivation(t *testing.T) {
 	s, c, from, _, _ := testService(t)
+	if err := state.SetAuto(s.Options.Home, true); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	src := Source{Kind: "feed", Ref: "abc123"}
 	candidate, err := s.Import(ctx, c, Wish{Request: "change greeting", Source: src}, from)
@@ -78,6 +81,10 @@ func TestUnattendedWishLogsTriggerVerdictActivation(t *testing.T) {
 		{"activation", "activated"},
 	}
 	log := autoLog(t, s)
+	if len(log) == 0 || log[0].Event != "switch" || log[0].Result != "on" {
+		t.Fatalf("missing opt-in decision: %+v", log)
+	}
+	log = log[1:]
 	if len(log) != len(want) {
 		t.Fatalf("log = %+v", log)
 	}
@@ -91,6 +98,9 @@ func TestUnattendedWishLogsTriggerVerdictActivation(t *testing.T) {
 
 func TestUnattendedWishLogsFailedVerdictAndNoActivation(t *testing.T) {
 	s, c, from, v, a := testService(t)
+	if err := state.SetAuto(s.Options.Home, true); err != nil {
+		t.Fatal(err)
+	}
 	v.pass = false
 	ctx := context.Background()
 	candidate, err := s.Import(ctx, c, Wish{Request: "change greeting", Source: Source{Kind: "schedule", Ref: "nightly"}}, from)
@@ -101,6 +111,10 @@ func TestUnattendedWishLogsFailedVerdictAndNoActivation(t *testing.T) {
 		t.Fatalf("err = %v, activations = %d", err, a.calls)
 	}
 	log := autoLog(t, s)
+	if len(log) == 0 || log[0].Event != "switch" || log[0].Result != "on" {
+		t.Fatalf("missing opt-in decision: %+v", log)
+	}
+	log = log[1:]
 	if len(log) != 3 || log[1].Event != "verdict" || log[1].Result != "fail" || log[2].Event != "activation" || log[2].Result != "failed" || log[2].Source != "schedule" {
 		t.Fatalf("log = %+v", log)
 	}

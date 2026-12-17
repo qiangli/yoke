@@ -6,17 +6,21 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/qiangli/coreutils/pkg/lockfile"
 )
 
 // Host controls for unattended shaping (incident repair and every other
-// source that shapes without a person asking): one off switch, one one-run
+// source that shapes without a person asking): an opt-in switch, a one-run
 // override and one append-only decision log, all under <home>/shape.
 const (
 	autoOffFile      = "auto.off"
+	autoOnFile       = "auto.on"
 	autoOverrideFile = "auto.override"
 	autoLogFile      = "auto-decisions.jsonl"
 )
@@ -58,41 +62,61 @@ func autoPath(home, name string) (string, error) {
 // AutoLogPath is the decision log file under home.
 func AutoLogPath(home string) (string, error) { return autoPath(home, autoLogFile) }
 
-// AutoEnabled reports whether unattended shaping may start work on this
-// host. Only the marker file turns it off; an unresolvable home reads as on,
-// which is the behaviour before the switch existed.
+// AutoEnabled reports whether unattended shaping is explicitly enabled.
+// A legacy off marker takes precedence over the opt-in.
 func AutoEnabled(home string) bool {
-	p, err := autoPath(home, autoOffFile)
+	on, err := autoPath(home, autoOnFile)
 	if err != nil {
-		return true
+		return false
 	}
-	_, err = os.Lstat(p)
-	return err != nil
+	if _, err := os.Stat(on); err != nil {
+		return false
+	}
+	off := filepath.Join(filepath.Dir(on), autoOffFile)
+	_, err = os.Lstat(off)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // SetAuto turns unattended shaping on or off and logs the change. Turning
 // it off also drops an unused override.
-func SetAuto(home string, on bool) error {
-	p, err := autoPath(home, autoOffFile)
+func SetAuto(home string, on bool) (err error) {
+	result := "off"
+	if on {
+		result = "on"
+	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("shape: cannot set automation %s: %w; check the Bashy home is writable and retry bashy shape auto %s", result, err, result)
+		}
+	}()
+
+	p, err := autoPath(home, autoOnFile)
 	if err != nil {
 		return err
 	}
-	result := "on"
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	lock, err := lockfile.AcquireWithin(filepath.Join(dir, "auto.lock"), 5*time.Second,
+		lockfile.Holder{Intent: "set shape automation"})
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	if on {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	} else {
-		result = "off"
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			return err
-		}
 		if err := os.WriteFile(p, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 			return err
 		}
-		if op, err := autoPath(home, autoOverrideFile); err == nil {
-			_ = os.Remove(op)
+		if err := os.Remove(filepath.Join(dir, autoOffFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
+	} else {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		_ = os.Remove(filepath.Join(dir, autoOverrideFile))
 	}
 	return LogAuto(home, AutoDecision{Event: "switch", Result: result})
 }
@@ -156,20 +180,24 @@ func LogAuto(home string, d AutoDecision) error {
 	if d.Time.IsZero() {
 		d.Time = time.Now().UTC()
 	}
-	line, err := json.Marshal(d)
+	return appendJSONLine(p, d)
+}
+
+func appendJSONLine(path string, value any) error {
+	line, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(append(line, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
 	return err
 }

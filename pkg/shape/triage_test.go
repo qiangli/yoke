@@ -33,9 +33,10 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, level string
-		retry       bool
+		retry, off  bool
 	}{
 		{name: "auto", level: LevelAuto},
+		{name: "auto level with switch off", level: LevelAuto, off: true},
 		{name: "approve", level: LevelApprove},
 		{name: "observe", level: LevelObserve},
 		{name: "unset"},
@@ -68,7 +69,12 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 				repo := forkFixtureRepo(t, checkout, false)
 				commitForkFixture(t, repo, "initial", map[string]string{"README": "fixture"})
 			}
-			if tc.level == LevelAuto && !tc.retry {
+			if tc.level == LevelAuto && !tc.off {
+				if err := shapestate.SetAuto(bashyHome, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.level == LevelAuto && !tc.retry && !tc.off {
 				initCheckout()
 			}
 
@@ -96,10 +102,6 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			decisions, err := shapestate.ReadAutoLog(bashyHome)
-			if err != nil || len(decisions) != 1 || decisions[0].Ref != "todo:"+item.ID || decisions[0].Result != wantLevel {
-				t.Fatalf("routing decisions = %+v, err = %v", decisions, err)
-			}
 			cards, err := ask.ListApprovals()
 			if err != nil {
 				t.Fatal(err)
@@ -107,6 +109,26 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 			queues, err := filepath.Glob(filepath.Join(bashyHome, "weave", "*", "queue.json"))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.off {
+				proposals, err := shapestate.Proposals()
+				if err != nil || len(proposals) != 1 || proposals[0].Action != "fix" || proposals[0].Subject != "todo:"+item.ID {
+					t.Fatalf("proposals = %+v, err = %v", proposals, err)
+				}
+				if len(queues) != 0 || item.Weave != 0 || len(cards) != 0 {
+					t.Fatalf("auto off: queues=%v cards=%d todo=%+v", queues, len(cards), item)
+				}
+				return
+			}
+			decisions, err := shapestate.ReadAutoLog(bashyHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.level == LevelAuto && len(decisions) > 0 && decisions[0].Event == "switch" {
+				decisions = decisions[1:]
+			}
+			if len(decisions) != 1 || decisions[0].Ref != "todo:"+item.ID || decisions[0].Result != wantLevel {
+				t.Fatalf("routing decisions = %+v", decisions)
 			}
 			switch wantLevel {
 			case LevelAuto:

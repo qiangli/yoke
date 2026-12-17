@@ -118,6 +118,9 @@ type apiErrorBody struct {
 func TestIncidentCaptureBrokenAPI(t *testing.T) {
 	t.Setenv("BASHY_TODO_DIR", "")
 	e := newIncidentCaptureEnv(t)
+	if err := shape.SetAuto(e.home, true); err != nil {
+		t.Fatal(err)
+	}
 	const peer = "192.0.2.20:5555"
 	wideDir := filepath.Join(t.TempDir(), "granted")
 	if err := os.MkdirAll(wideDir, 0o755); err != nil {
@@ -238,6 +241,9 @@ func TestIncidentCaptureBrokenAPI(t *testing.T) {
 
 func TestIncidentReportEndpoint(t *testing.T) {
 	e := newIncidentCaptureEnv(t)
+	if err := shape.SetAuto(e.home, true); err != nil {
+		t.Fatal(err)
+	}
 	const peer = "192.0.2.20:5555"
 	post := func(who http.Header, body string, want int) string {
 		t.Helper()
@@ -478,5 +484,30 @@ func TestIncidentRedactEvidence(t *testing.T) {
 	big := strings.Repeat("z", incidentEvidenceLimit+100)
 	if len(redactEvidence(big)) != incidentEvidenceLimit {
 		t.Fatalf("redacted evidence is not tail-capped")
+	}
+}
+
+func TestIncidentFilesAndProposesRepairWhileAutoOff(t *testing.T) {
+	t.Setenv("BASHY_TODO_DIR", "")
+	e := newIncidentCaptureEnv(t)
+	t.Setenv("BASHY_HOME", e.home)
+	broken := commitFile(t, e.source, "api/list.md", "# list\n\n```bsh\nexit 3\n```\n")
+	e.pinActive("device:alice", broken)
+	oldHook := startRepair
+	startRepair = func(*shapedApp, string, Incident) { t.Fatal("started a repair while automation was off") }
+	t.Cleanup(func() { startRepair = oldHook })
+
+	w := send(e.h, http.MethodPost, "/notes/api/list", "", e.alice, "")
+	var got apiErrorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Incident == "" || w.Code != http.StatusInternalServerError {
+		t.Fatalf("capture = %d %s, err = %v", w.Code, w.Body.String(), err)
+	}
+	items, err := todo.AppStore(e.home, "notes").List()
+	if err != nil || len(items) != 1 || !strings.Contains(items[0].Body, got.Incident) {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	proposals, err := shape.Proposals()
+	if err != nil || len(proposals) != 1 || proposals[0].Action != "repair" || !strings.Contains(proposals[0].Subject, got.Incident) {
+		t.Fatalf("proposals = %+v, err = %v", proposals, err)
 	}
 }

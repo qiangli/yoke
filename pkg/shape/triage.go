@@ -89,6 +89,9 @@ func (s Service) routeSourceTodo(ctx context.Context, store *issue.Store, item *
 		}
 		d.Candidate = card
 	case LevelAuto:
+		if !shapestate.AutoEnabled(home) {
+			return "", shapestate.ProposeAt(home, "fix", ref, "auto-level Bashy source report: "+item.Title)
+		}
 		root, err := src.ResolveCheckout(home, "github.com/dhnt/bashy")
 		if err != nil {
 			return "", err

@@ -2,9 +2,12 @@ package weave
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/shape/state"
 )
 
 // S914 W2 (85a1b1c696d7); the names are asserted by the S913 chain
@@ -26,6 +29,15 @@ type stallRig struct {
 }
 
 func newStallRig(t *testing.T, s *weaveStory) *stallRig {
+	t.Helper()
+	g := newStallBoard(t, s)
+	if err := state.SetAuto(os.Getenv("BASHY_HOME"), true); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func newStallBoard(t *testing.T, s *weaveStory) *stallRig {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("BASHY_SPRINT_DIR", dir)
@@ -214,5 +226,26 @@ func TestStewardHourlyStallCounts(t *testing.T) {
 	}
 	if line, _ := HourlyStallLine(g.now.Add(3 * time.Hour)); line != "stalls in the last hour: found 0, acted on 0, reaped 0" {
 		t.Fatalf("stale entries counted: %q", line)
+	}
+}
+
+func TestStewardProposesReapWhileAutoOff(t *testing.T) {
+	s := doingSprint()
+	nudged := time.Now().Add(-time.Hour)
+	s.Thread = append(s.Thread, weaveComment{At: nudged, Author: stallAuthor, Kind: stallNudge, Body: "mgr stalled"})
+	g := newStallBoard(t, s)
+	g.mgr = StallSeat{Agent: "mgr", LastOutput: nudged.Add(-time.Hour)}
+	for _, at := range []time.Time{g.now, g.now.Add(5 * time.Minute)} {
+		r := g.pass(at)
+		card := g.card()
+		if r.Found != 1 || r.Reaped != 0 || r.Acted != 0 || card.Lease == nil || card.Column != "doing" ||
+			len(g.order) != 0 || len(g.tells) != 0 || len(g.upward) != 0 || len(card.Thread) != len(s.Thread) {
+			t.Fatalf("report=%+v card=%+v actions=%q tells=%q upward=%q", r, card, g.order, g.tells, g.upward)
+		}
+	}
+	proposals, err := state.Proposals()
+	if err != nil || len(proposals) != 1 || proposals[0].Action != "reap" || proposals[0].Subject != "sprint 7" ||
+		proposals[0].At.IsZero() || proposals[0].By != "steward" || !strings.Contains(proposals[0].Reason, "did not respond") {
+		t.Fatalf("proposals=%+v, err=%v", proposals, err)
 	}
 }

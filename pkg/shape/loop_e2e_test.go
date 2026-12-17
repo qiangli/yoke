@@ -58,6 +58,9 @@ func TestAutonomousLoopEndToEnd(t *testing.T) {
 	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "BASHY_INSTANCE", "BASHY_SPRINT", "WEAVE_AGENT", "WEAVE_STORY"} {
 		t.Setenv(key, "")
 	}
+	if err := shapestate.SetAuto(bashyHome, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := shapestate.WriteAutonomy(bashyHome, shapestate.AutonomyLevel{App: BashyKind, Level: LevelAuto, By: "fake-owner"}); err != nil {
 		t.Fatal(err)
 	}
