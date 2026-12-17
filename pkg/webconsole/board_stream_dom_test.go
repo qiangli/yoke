@@ -178,6 +178,8 @@ func TestDOMStreamDiffNeverReplacesEditedNeedRow(t *testing.T) {
 	})()`, r.ID, r.ID, r.ID[:min(8, len(r.ID))])
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
+		// The list lives in the planning panel, opened from the one box.
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
 		chromedp.Evaluate(probe, &out),
 	); err != nil {

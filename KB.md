@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [repo/page] resource watch: install and operate the host resource watcher — How to install, tune and read bashy resource watch — use when a host needs disk/memory/CPU/GPU/network threshold alarms or when auto-registered host resources appear in resource list `bashy resource watch` samples this host's registered resources and  (kb:resource-watch-install-and-operate-the-host-resource-watcher)
+- [host/page] Do not create bookkeeping-only sprints — Operator rule for filing work and commit provenance — WHEN a task needs a story/todo or a commit hook requests sprint trailers: reuse a relevant open sprint, otherwise file a repo todo, and ask before bypassing verification Before filing work, inspect the open sprint board and choose a genuinely relevant activ  (kb:sprint-story-placement)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 

@@ -244,7 +244,7 @@
   }
 
   window.bashyBoard = {
-    el, dur, conversationLink, renderNeeds,
+    el, dur, conversationLink, meetHref, renderNeeds,
     publish,
     rows(board, id) {
       const panel = board.panels?.find(p => p.id === id);

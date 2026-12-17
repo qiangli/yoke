@@ -248,6 +248,18 @@ func collectAgenda(now time.Time) (agendaInput, error) {
 	return in, nil
 }
 
+// AgendaJSON is the record `bashy sprint agenda --json` prints (its result,
+// without the envelope), for a host that draws it without running the command:
+// the board's Needs-you box reads its needs summary and the planning panel the
+// whole record. Read-only, like the command.
+func AgendaJSON(now time.Time) ([]byte, error) {
+	in, err := collectAgenda(now)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(buildAgenda(in, now))
+}
+
 // agendaHostStores lists every owner's host todo store under todo.Root().
 func agendaHostStores() ([]*issue.Store, error) {
 	root, err := todopkg.Root()

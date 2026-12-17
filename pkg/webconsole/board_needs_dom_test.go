@@ -27,11 +27,15 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Ship the check-in hotfix?",
 		Options: []ask.ApprovalOption{{ID: "ship", Name: "Ship now"}, {ID: "hold"}}, Recommend: "ship", Risk: []string{"deploy"}})
 	base, ctx, errs := domEnvWrapped(t, Options{}, nil)
-	var text string
+	var text, box string
 	var buttons int
 	var icon []float64
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
+		chromedp.WaitVisible(`bashy-needs[data-severity]`, chromedp.ByQuery),
+		chromedp.Text(`bashy-needs`, &box, chromedp.ByQuery),
+		// The list lives in the planning panel, opened from the one box.
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need`, chromedp.ByQuery),
 		chromedp.Text(`#bd-needs`, &text, chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelectorAll("#bd-needs button").length`, &buttons),
@@ -52,6 +56,14 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	}
 	if buttons != 0 {
 		t.Errorf("a reader who cannot answer was offered %d buttons", buttons)
+	}
+	// The overview shows ONE box: count, severity word, line, one action.
+	// (The count and line come from the host's agenda record, so only the
+	// shape is asserted here; TestBoardOverviewCarriesNeedsSummary pins them.)
+	low := strings.ToLower(box)
+	if !strings.Contains(box, "Plan with me") || !(strings.Contains(low, "urgent") ||
+		strings.Contains(low, "waiting") || strings.Contains(low, "low")) {
+		t.Errorf("needs box text = %q", box)
 	}
 	assertNoJSErrors(t, "needs read-only", errs())
 }
@@ -134,6 +146,8 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	var labels string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
+		// The list lives in the planning panel, opened from the one box.
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		chromedp.Evaluate(`[...document.querySelectorAll("#bd-needs button")].map(b=>b.textContent).join("|")`, &labels),
 		chromedp.SendKeys(`#bd-needs input[type=text]`, "tests green", chromedp.ByQuery),
@@ -201,6 +215,8 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 	var probe string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
+		// The list lives in the planning panel, opened from the one box.
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
 		// Type into the first row, leave the caret mid-word, and remember the
 		// exact row, input and first option button.

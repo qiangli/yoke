@@ -38,7 +38,7 @@ const boardStreamHeartbeat = 15 * time.Second
 // for an upsert (records are small; a field-level patch language would be
 // a second projection to keep in sync) and is absent for a remove.
 type boardChange struct {
-	Kind     string          `json:"kind"` // card | story | run | sprint | need | panel
+	Kind     string          `json:"kind"` // card | story | run | sprint | need | needs | panel
 	Key      string          `json:"key"`
 	Op       string          `json:"op"` // upsert | remove
 	SprintID int64           `json:"sprint_id,omitempty"`
@@ -93,6 +93,10 @@ func boardEntities(v boardView) map[string]boardChange {
 			key = nn.Short
 		}
 		put("need", key, 0, nn)
+	}
+	// The one Needs-you box: a single record, replaced whole.
+	if v.Needs != nil {
+		put("needs", "summary", 0, v.Needs)
 	}
 	for _, p := range v.Panels {
 		put("panel", p.ID, 0, p)
