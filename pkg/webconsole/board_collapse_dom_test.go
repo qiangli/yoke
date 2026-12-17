@@ -152,7 +152,7 @@ func TestSprintMoreHiddenByDefault(t *testing.T) {
 		    return node && node.getClientRects().length === 0;
 		  });
 		})()`, &hidden),
-		chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('#bd-needs, #bd-summary, #bd-controls, #bd-sprints, #bd-runbooks, #bd-sec-runs')).filter(n => !n.closest('#bd-more')).map(n => n.id)) === JSON.stringify(['bd-needs', 'bd-summary', 'bd-controls', 'bd-sprints', 'bd-runbooks', 'bd-sec-runs'])`, &order),
+		chromedp.Evaluate(`JSON.stringify(Array.from(document.querySelectorAll('#bd-needs-box, #bd-summary, #bd-controls, #bd-sprints, #bd-runbooks, #bd-sec-runs')).filter(n => !n.closest('#bd-more')).map(n => n.id)) === JSON.stringify(['bd-needs-box', 'bd-summary', 'bd-controls', 'bd-sprints', 'bd-runbooks', 'bd-sec-runs'])`, &order),
 		chromedp.Text(`#bd-summary`, &stats, chromedp.ByQuery),
 		chromedp.Evaluate(`Promise.all([renderDutyLeaderboard(), renderLeaderboard()])`, nil, awaitPromise),
 	); err != nil {

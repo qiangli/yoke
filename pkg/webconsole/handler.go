@@ -474,6 +474,9 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		// "needs you" request. No lease, sprint or run is touched; pkg/ask
 		// refuses anyone who is not the request's human (panel_needs.go).
 		mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
+		// The planning panel's record: open sprints and backlog groups beside
+		// the waiting requests. Signed-in owner only (panel_needs.go).
+		mux.HandleFunc("GET /api/sprint/agenda", s.handleBoardAgenda)
 		// Runbooks: the kb pages of type runbook that this board's sprints
 		// can cite — read-only, one list and one body (panel_runbooks.go).
 		mux.HandleFunc("GET /api/sprint/runbooks", s.handleRunbooks)

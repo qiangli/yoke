@@ -257,3 +257,79 @@
   }
   customElements.define('bashy-stats',BashyStats);
 })();
+
+// bashy-needs: the ONE Needs-you box. A bell, the count, the severity as a
+// word AND a colour (never colour alone), and one line — the `needs` summary of
+// `bashy sprint agenda`. The list itself lives in the planning panel, which
+// the box's one action, "Plan with me", asks the page to open (the bubbling
+// `bashy-plan` event). Every string is drawn as text, never markup.
+(() => {
+  if (customElements.get('bashy-needs')) return;
+  const style = document.createElement('style');
+  style.textContent = `
+    bashy-needs { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem .75rem;
+      border:1px solid var(--border); border-left:.35rem solid var(--sev); border-radius:.5rem;
+      padding:.6rem .8rem; margin:.5rem 0 1rem; background:var(--card); --sev:var(--muted-foreground); }
+    bashy-needs[data-severity=red] { --sev:#dc2626; }
+    bashy-needs[data-severity=amber] { --sev:var(--warn, darkorange); }
+    bashy-needs[data-severity=none] { padding:.3rem .6rem; font-size:.85rem; --sev:var(--ok, green); }
+    bashy-needs .bell { width:1.3rem; height:1.3rem; color:var(--sev); flex:none; }
+    bashy-needs .count { font-size:1.4rem; font-variant-numeric:tabular-nums; }
+    bashy-needs[data-severity=none] .count { font-size:1rem; }
+    bashy-needs .sev { font-weight:700; color:var(--sev); text-transform:uppercase; font-size:.72rem; letter-spacing:.05em; }
+    bashy-needs .line { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
+    bashy-needs button { padding:.4rem .7rem; border:1px solid var(--primary); border-radius:.45rem;
+      color:var(--primary); background:var(--card); cursor:pointer; font:inherit; }
+  `;
+  document.head.append(style);
+  const WORDS = { red: 'urgent', amber: 'waiting', grey: 'low', none: 'clear' };
+  const BELL = 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0';
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+
+  class BashyNeeds extends HTMLElement {
+    connectedCallback() {
+      if (this.built) return;
+      this.built = true;
+      this.setAttribute('role', 'region');
+      this.setAttribute('aria-label', 'Needs you');
+      this.setAttribute('aria-live', 'polite');
+      const bell = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      bell.setAttribute('class', 'bell');
+      bell.setAttribute('viewBox', '0 0 24 24');
+      bell.setAttribute('aria-hidden', 'true');
+      bell.setAttribute('fill', 'none');
+      bell.setAttribute('stroke', 'currentColor');
+      bell.setAttribute('stroke-width', '2');
+      bell.setAttribute('stroke-linecap', 'round');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', BELL);
+      bell.append(path);
+      this.countEl = el('b', 'count');
+      this.sevEl = el('span', 'sev');
+      this.lineEl = el('span', 'line', 'Reading what waits on you…');
+      const plan = el('button', 'plan', 'Plan with me');
+      plan.type = 'button';
+      plan.addEventListener('click', () => this.dispatchEvent(new CustomEvent('bashy-plan', { bubbles: true })));
+      this.replaceChildren(bell, this.countEl, this.sevEl, this.lineEl, plan);
+      if (this.pending) this.needs = this.pending;
+      this.unsubscribe = window.bashyBoard?.subscribe(board => { if (board.needs) this.needs = board.needs; });
+    }
+    disconnectedCallback() { this.unsubscribe?.(); this.unsubscribe = null; this.built = false; }
+
+    // needs is the summary record: {count, severity, line, by_severity}.
+    set needs(n) {
+      if (!this.countEl) { this.pending = n; return; }
+      const sev = WORDS[n?.severity] ? n.severity : 'grey';
+      this.dataset.severity = sev;
+      this.countEl.textContent = String(n?.count ?? 0);
+      this.sevEl.textContent = WORDS[sev];
+      this.lineEl.textContent = n?.line || '';
+    }
+  }
+  customElements.define('bashy-needs', BashyNeeds);
+})();

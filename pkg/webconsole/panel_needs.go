@@ -13,7 +13,67 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostauth"
+	"github.com/qiangli/yoke/pkg/weave"
 )
+
+// needsSummary is the board's ONE Needs-you box: how many things wait on the
+// person, the worst severity (red | amber | grey | none), and one line. It is
+// the `needs` of `bashy sprint agenda --json` without its items; the list is
+// drawn in the planning panel, not on the overview.
+type needsSummary struct {
+	Count      int    `json:"count"`
+	Severity   string `json:"severity"`
+	Line       string `json:"line"`
+	BySeverity struct {
+		Red   int `json:"red"`
+		Amber int `json:"amber"`
+		Grey  int `json:"grey"`
+	} `json:"by_severity"`
+}
+
+// agendaTTL bounds how stale the agenda record may be. Short: an answered
+// request must leave the box promptly, and an answer clears it at once.
+const agendaTTL = 5 * time.Second
+
+// agendaRecord returns the agenda record, read at most once per agendaTTL.
+func (c *boardCache) agendaRecord(now time.Time) ([]byte, error) {
+	c.agendaMu.Lock()
+	defer c.agendaMu.Unlock()
+	if c.agenda != nil && now.Sub(c.agendaAt) < agendaTTL {
+		return c.agenda, nil
+	}
+	raw, err := weave.AgendaJSON(now)
+	if err != nil {
+		return nil, err
+	}
+	c.agenda, c.agendaAt = raw, now
+	return raw, nil
+}
+
+func (c *boardCache) forgetAgenda() {
+	c.agendaMu.Lock()
+	c.agenda = nil
+	c.agendaMu.Unlock()
+}
+
+// handleBoardAgenda serves GET /api/sprint/agenda: the whole agenda record
+// (open sprints, backlog groups, duplicates, stale items) for the planning
+// panel. The signed-in owner only — the same rule as answering — because it
+// lists every todo title on the host, which the overview does not.
+func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
+	if who, why := s.boardAnswerer(r); who == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
+		return
+	}
+	raw, err := s.boards.agendaRecord(time.Now().UTC())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(raw)
+}
 
 // needView is one "needs you" request as the sprint board shows it: what is
 // asked, the options with the recommendation marked, how old it is and when
@@ -161,6 +221,7 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.boards.forgetAgenda()
 	// The live needs list has already changed. Refresh its gauge on the
 	// next read too, without waiting for the normal board TTL.
 	if s.stewardWindow {

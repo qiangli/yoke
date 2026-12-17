@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,6 +51,13 @@ type boardCache struct {
 	refreshing bool
 	// warm is open while the start-up collection runs; nil otherwise.
 	warm chan struct{}
+
+	// agenda is the last `sprint agenda` record (panel_needs.go), kept for
+	// agendaTTL so a stream ticking every second does not re-read every
+	// todo store each tick. An answer clears it.
+	agendaMu sync.Mutex
+	agendaAt time.Time
+	agenda   []byte
 }
 
 // Warm starts one collection in the background if nothing is cached yet, so
@@ -214,6 +222,10 @@ type boardView struct {
 	// owner); otherwise the page shows each request's CLI answer line.
 	NeedsYou  []needView `json:"needs_you"`
 	CanAnswer bool       `json:"can_answer"`
+	// Needs is the ONE box's summary (count, severity, line), from the same
+	// record `bashy sprint agenda` prints. Absent when it could not be read;
+	// the reason is in Warnings.
+	Needs *needsSummary `json:"needs,omitempty"`
 
 	// All reports whether history was included, so the page never claims to
 	// show everything while showing only the live slice.
@@ -295,6 +307,16 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	}
 	if who, _ := s.boardAnswerer(r); who != "" {
 		v.CanAnswer = true
+	}
+	if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
+		v.Warnings = append(append([]string(nil), v.Warnings...), "needs summary: "+err.Error())
+	} else {
+		var rec struct {
+			Needs needsSummary `json:"needs"`
+		}
+		if json.Unmarshal(raw, &rec) == nil {
+			v.Needs = &rec.Needs
+		}
 	}
 
 	// The `done` lane is 75 of this host's 98 cards. It is history in kanban

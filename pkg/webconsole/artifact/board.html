@@ -26,6 +26,17 @@
 .bd-loading[hidden] { display: none; }
 .bd-loading-spinner { width: 1.5rem; height: 1.5rem; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .bd-loading-spinner { animation: none; } }
+.bd-plan { border: 1px solid var(--primary); border-radius: .5rem; padding: .6rem .8rem; margin: 0 0 1rem; }
+.bd-plan[hidden] { display: none; }
+.bd-plan-head { display: flex; align-items: center; justify-content: space-between; }
+.bd-plan-head h2 { font-size: .95rem; margin: 0; }
+.bd-plan-cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1rem; margin-top: .5rem; }
+@media (max-width: 800px) { .bd-plan-cols { grid-template-columns: minmax(0, 1fr); } }
+.bd-plan .bd-needs { margin-top: 0; }
+#bd-plan-agenda h3 { font-size: .8rem; margin: .6rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-foreground); }
+#bd-plan-agenda ul { margin: 0; padding-left: 1.1rem; }
+#bd-plan-talk iframe { width: 100%; height: 28rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--card); }
+#bd-plan-talk .notice { color: var(--muted-foreground); }
 </style>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'><rect width='40' height='40' rx='10' fill='%232563eb'/><rect x='9' y='10' width='6' height='20' rx='2' fill='%23ffffff'/><rect x='17' y='10' width='6' height='13' rx='2' fill='%235eead4'/><rect x='25' y='10' width='6' height='17' rx='2' fill='%23ffffff'/></svg>">
 </head>
@@ -54,7 +65,21 @@
     <span>Loading sprint content…</span>
   </section>
   <section id="bd-warnings" hidden></section>
-  <section data-gauge-detail="needs" id="bd-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
+  <bashy-needs id="bd-needs-box" data-gauge-detail="needs"></bashy-needs>
+  <!-- The planning panel: opened by the box's "Plan with me". The waiting
+       requests (renderNeeds), the open sprints and backlog from the agenda
+       record, and a conversation with the steward. A message there decides
+       nothing; an answer here does. -->
+  <section id="bd-plan" class="bd-plan" role="region" aria-label="Plan with me" hidden>
+    <div class="bd-plan-head"><h2>Plan with me</h2><button id="bd-plan-close" class="btn" type="button">Close</button></div>
+    <div class="bd-plan-cols">
+      <div class="bd-plan-work">
+        <section id="bd-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
+        <section id="bd-plan-agenda" aria-label="Sprints and backlog"></section>
+      </div>
+      <section id="bd-plan-talk" aria-label="Conversation"></section>
+    </div>
+  </section>
 
   <section id="bd-summary"></section>
 

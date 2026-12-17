@@ -19,7 +19,7 @@ try {
 } catch (_) {}
 
 const $ = (id) => document.getElementById(id);
-const { el, dur, conversationLink, renderNeeds } = window.bashyBoard;
+const { el, dur, conversationLink, meetHref, renderNeeds } = window.bashyBoard;
 
 // state is what a refresh must NOT throw away. The page re-renders every 15s
 // with replaceChildren, so anything a reader opened lives here or it collapses
@@ -1256,6 +1256,8 @@ function applyBoard(d) {
   $("bd-page").setAttribute("aria-busy", "false");
   renderWarnings(d);
   renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); });
+  if (d.needs) $("bd-needs-box").needs = d.needs;
+  if (!$("bd-plan").hidden) renderTalk(d);
   renderSummary(d);
   state.runs = d.runs || [];
   state.data = d;
@@ -1387,6 +1389,8 @@ function applyDiff(changes) {
       if (ch.op === "remove") { if (i >= 0) d.needs_you.splice(i, 1); }
       else if (val) { if (i >= 0) d.needs_you[i] = val; else d.needs_you.push(val); }
       needsDirty = true;
+    } else if (ch.kind === "needs") {
+      if (val) { d.needs = val; $("bd-needs-box").needs = val; }
     } else if (ch.kind === "panel") {
       panelsDirty = true;
     }
@@ -1395,6 +1399,7 @@ function applyDiff(changes) {
   if (needsDirty) renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); }); // reconciles per request; an in-use row survives
   if (lanesDirty) renderLanes(d);
   if (panelsDirty) window.bashyBoard?.publish();
+  if (panelsDirty && !$("bd-plan").hidden) renderTalk(d);
   if (sprintsDirty) renderSprints(d);
 }
 
@@ -1829,8 +1834,94 @@ async function renderRunbooks() {
   if (state.runbook) openRunbook(state.runbook);
 }
 
+// ---- planning panel ----------------------------------------------------------
+//
+// The box says how much waits; the panel is where the person sits down to plan:
+// the waiting requests (renderNeeds — answering is unchanged), the open sprints
+// and backlog from `bashy sprint agenda`, and a conversation with the steward.
+// A conversation message decides nothing; only an answer to a request does.
+
+function openPlan() {
+  const panel = $("bd-plan");
+  panel.hidden = false;
+  if (state.data) renderTalk(state.data);
+  loadAgenda();
+  panel.scrollIntoView({ block: "nearest" });
+}
+
+async function loadAgenda() {
+  const host = $("bd-plan-agenda");
+  host.replaceChildren(el("p", "meta", "Reading the sprints and backlog…"));
+  let r;
+  try { r = await fetch(url("api/sprint/agenda")); } catch (e) { r = { ok: false, status: 0, json: async () => ({ error: String(e) }) }; }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    host.replaceChildren(el("p", "meta", "Sprints and backlog are not shown: " + (body.error || ("HTTP " + r.status)) +
+      ". Or run: bashy sprint agenda"));
+    return;
+  }
+  renderAgenda(body);
+}
+
+function renderAgenda(a) {
+  const host = $("bd-plan-agenda");
+  const list = (items) => {
+    const ul = el("ul");
+    for (const t of items) ul.append(el("li", null, t));
+    return ul;
+  };
+  const counts = (m) => Object.entries(m || {}).map(([k, v]) => k + " " + v).join(" · ") || "none";
+  const sprints = a.sprints || [];
+  const b = a.backlog || {};
+  const g = b.grooming || {};
+  const dups = g.duplicates || [];
+  const stale = g.stale || { count: 0, ids: [] };
+  const ages = b.by_age || {};
+  host.replaceChildren(
+    el("h3", null, "Open sprints (" + sprints.length + ")"),
+    sprints.length ? list(sprints.map((s) => "#" + s.number + " " + s.title + " · " + s.state +
+      (s.blocked ? " · blocked" : "") + " · stories " + counts(s.stories))) : el("p", "meta", "No open sprint."),
+    el("h3", null, "Backlog (" + (b.count || 0) + ")"),
+    list(["by source: " + counts(b.by_source), "by priority: " + counts(b.by_priority),
+      "by age: under 7d " + (ages.under_7d || 0) + " · 7–30d " + (ages["7d_to_30d"] || 0) + " · over 30d " + (ages.over_30d || 0)]),
+    el("h3", null, "Duplicates (" + dups.length + ")"),
+    dups.length ? list(dups.map((d) => d.title + " — " + (d.ids || []).join(", "))) : el("p", "meta", "None found."),
+    el("h3", null, "Stale (" + (stale.count || 0) + ")"),
+    stale.count ? list([(stale.ids || []).join(", ")]) : el("p", "meta", "None."),
+  );
+}
+
+// renderTalk embeds the Meet 1:1 page for the steward seat when it is live
+// (the board's steward panel: running and an agent), and otherwise says how to
+// start planning. The frame is rebuilt only when the agent changes, so a
+// refresh never reloads a conversation in progress.
+function renderTalk(d) {
+  const host = $("bd-plan-talk");
+  const seat = window.bashyBoard.rows(d, "steward")[0] || {};
+  const agent = String(seat.running) === "true" ? String(seat.agent || "") : "";
+  if (host.dataset.agent === agent && host.childElementCount) return;
+  host.dataset.agent = agent;
+  if (agent) {
+    const frame = el("iframe");
+    frame.src = meetHref("dm", agent);
+    frame.title = "Conversation with " + agent;
+    host.replaceChildren(el("h3", null, "Talk it over with " + agent), frame,
+      el("p", "meta", "A message here decides nothing; answer a request to decide it."));
+    return;
+  }
+  const notice = el("p", "notice");
+  notice.append(document.createTextNode("No steward is live to plan with. Two ways to plan: start the steward with "),
+    el("code", null, "bashy steward start"),
+    document.createTextNode(', or ask your assistant "plan my sprints with me".'));
+  const parts = [el("h3", null, "Conversation"), notice];
+  if (seat.agent) parts.push(conversationLink("dm", seat.agent, "Chat 1:1 with " + seat.agent));
+  host.replaceChildren(...parts);
+}
+
 function init() {
   mountSections();
+  document.addEventListener("bashy-plan", openPlan);
+  $("bd-plan-close").addEventListener("click", () => { $("bd-plan").hidden = true; });
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
   state.all = params.get("all") === "1";
   state.runbook = params.get("runbook") || "";
