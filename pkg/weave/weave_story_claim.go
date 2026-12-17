@@ -483,7 +483,15 @@ func newSprintAcceptCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accept <sprint> <story>",
 		Short: "Close a claimed and submitted story",
-		Args:  cobra.ExactArgs(2),
+		Long: `accept closes a story: the manager records the decision on the card and the
+story becomes done. Evidence comes from the submission, or from -m.
+
+No review is required by default. To require an approving review from another
+vendor before accept on this sprint, turn it on:
+  bashy sprint directive add <sprint> "reviews on this sprint" --by operator --preapprove require:review
+and turn it off again with ` + "`bashy sprint directive rm <sprint> <directive>`" + `. A sprint
+with a designated reviewer (sprint handoff --reviewer) requires it too.`,
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
@@ -595,14 +603,18 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err != nil {
 			return "", err
 		}
-		// An independent review judges work. Where the outcome is a fact
-		// (a test result, a ruling) the owner may waive it, recorded as an
-		// operator directive on the card; the waiver is named on the
-		// acceptance so the card shows why no reviewer approved.
-		waiver, waived := sprintReviewWaiver(s, it.ID)
-		if !waived {
-			if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
-				return "", fmt.Errorf("%w; or, when the owner has decided this story needs no review, record that decision first: bashy sprint directive add %d \"<the owner's reason>\" --by operator --preapprove no-review:%s", err, id, shortSprintStoryID(it.ID))
+		// A review is opt-in (sprintReviewRequired): the tool checks for one
+		// only on a sprint that asked for it. Where it is on and the outcome
+		// is a fact (a test result, a ruling) the owner may waive it for a
+		// story by a directive; the waiver is named on the acceptance so the
+		// card shows why no reviewer approved.
+		var waiver SprintDirective
+		waived := false
+		if sprintReviewRequired(s) {
+			if waiver, waived = sprintReviewWaiver(s, it.ID); !waived {
+				if err := requireSprintReviewer(s, it.ID, held, remoteBinding); err != nil {
+					return "", fmt.Errorf("%w; or waive it for this story: bashy sprint directive add %d \"<the owner's reason>\" --by operator --preapprove no-review:%s; or stop requiring reviews on this sprint: %s", err, id, shortSprintStoryID(it.ID), sprintRequirementOff(s, sprintCheckReview))
+				}
 			}
 		}
 		// The done write waits until the card commits (Sprint 908 review):

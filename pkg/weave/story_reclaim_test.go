@@ -204,7 +204,6 @@ func TestSprintAcceptReclaimsStoryClaimLeaseWorkspaceAndGradeCheckout(t *testing
 	}
 
 	// Commit repo todo changes so repo tree is clean if needed; accept closes and reclaims!
-	approveFixtureStory(t, story.ID)
 	if out, code := runSprint(t, "accept", "1", story.ID, "--no-rating", "-m", "verified"); code != 0 {
 		t.Fatalf("sprint accept: %s", out)
 	}
@@ -835,7 +834,6 @@ func TestAttachedRefusalAndNewEpochReopenedClaimsPreserved(t *testing.T) {
 	if err := attachedLock.Release(); err != nil {
 		t.Fatal(err)
 	}
-	approveFixtureStory(t, st.ID)
 	if out, code := runSprint(t, "accept", "1", st.ID, "--no-rating", "-m", "now free"); code != 0 {
 		t.Fatalf("sprint accept after attached release: %s", out)
 	}

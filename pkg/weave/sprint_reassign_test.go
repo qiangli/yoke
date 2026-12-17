@@ -155,7 +155,6 @@ func TestReassignAcceptFailChain(t *testing.T) {
 			cmd.SetErr(&out)
 			if accepted {
 				seedAgent(t, "agent-b")
-				approveFixtureStory(t, story.ID)
 			}
 			args := []string{name, "1", story.ID, "--repo", repo}
 			if !accepted {

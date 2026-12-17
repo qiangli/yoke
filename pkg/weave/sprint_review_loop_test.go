@@ -1,7 +1,6 @@
 package weave
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -160,12 +159,9 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 	if out, code := runSprint(t, "accept", "1", it.ID, "--no-rating"); code == 0 || !strings.Contains(out, "bashy sprint review 1 "+it.ID) {
 		t.Fatalf("missing review: %s", out)
 	}
-	joinReviewSession(t, "builder")
 	if out, code := runSprint(t, "review-result", "1", "--story", it.ID, "--verdict", "approve"); code == 0 || !strings.Contains(out, "own story") {
 		t.Fatalf("self review: %s", out)
 	}
-	room.Leave(room.AgentClaimID("builder"))
-	seedLiveAgent(t, "builder")
 	run("handoff", "1", "--to", "planner", "-m", "ready for review")
 	check("planner", "ready for review")
 	if out, code := runSprint(t, "end", "1", "--no-scorecard"); code == 0 || !strings.Contains(out, "bashy sprint take 1 --owner") {
@@ -234,7 +230,9 @@ func TestSprintWaitThread(t *testing.T) {
 	}
 }
 
-// Record an actual reviewer verdict without moving the manager lease.
+// Record a reviewer's approving verdict, from another vendor than the
+// fixtures' workers, without moving the manager lease. Only a test whose
+// sprint requires a review needs it.
 func approveFixtureStory(t *testing.T, story string) {
 	t.Helper()
 	old := os.Getenv("WEAVE_CONDUCTOR")
@@ -243,14 +241,74 @@ func approveFixtureStory(t *testing.T, story string) {
 	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
 		t.Fatal(err)
 	}
-	joinReviewSession(t, "review-b")
 	if out, code := runSprint(t, "review-result", "1", "--story", story, "--verdict", "approve"); code != 0 {
 		t.Fatal(out)
 	}
 }
 
+// requireFixtureReview turns the opt-in review check on for sprint 1.
+func requireFixtureReview(t *testing.T, f *sprintLinkStoryFixture) {
+	t.Helper()
+	if _, stderr, err := f.run(t, "directive", "add", "1", "reviews on this sprint", "--by", "operator", "--id", "reviews", "--preapprove", "require:review"); err != nil {
+		t.Fatal(stderr)
+	}
+}
+
+// By default accept needs no review and says nothing about one. A sprint
+// turns the check on with a require:review directive and off by removing it.
+func TestSprintAcceptReviewIsOptIn(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	second := addSprintStory(t, f, "second")
+	third := addSprintStory(t, f, "third")
+	for _, it := range []string{second.ID, third.ID} {
+		if _, stderr, err := f.run(t, "claim", "1", it, "--repo", f.storyRoot, "--as", "worker"); err != nil {
+			t.Fatalf("claim: %v %s", err, stderr)
+		}
+		if _, stderr, err := f.run(t, "submit", "1", it, "--repo", f.storyRoot, "--as", "worker", "-m", "tests green"); err != nil {
+			t.Fatalf("submit: %v %s", err, stderr)
+		}
+	}
+	out, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating")
+	if err != nil || strings.Contains(out+stderr, "review") {
+		t.Fatalf("default accept must close without a review and not mention one: %v %s %s", err, out, stderr)
+	}
+	if it := storyNow(t, f, f.story.ID); it.Status != todopkg.StatusDone {
+		t.Fatalf("default accept left the story %q", it.Status)
+	}
+
+	requireFixtureReview(t, f)
+	_, stderr, err = f.run(t, "accept", "1", second.ID, "--repo", f.storyRoot, "--no-rating")
+	for _, want := range []string{"bashy sprint review 1 " + second.ID, "--preapprove no-review:" + shortSprintStoryID(second.ID), "bashy sprint directive rm 1 reviews"} {
+		if err == nil || !strings.Contains(stderr, want) {
+			t.Fatalf("accept with review required: want refusal naming %q, got %v %s", want, err, stderr)
+		}
+	}
+	if it := storyNow(t, f, second.ID); it.Status != todopkg.StatusSubmitted {
+		t.Fatalf("refused accept changed the story: %q", it.Status)
+	}
+
+	if _, stderr, err := f.run(t, "directive", "rm", "1", "reviews", "--by", "operator"); err != nil {
+		t.Fatal(stderr)
+	}
+	if _, stderr, err := f.run(t, "accept", "1", second.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
+		t.Fatalf("accept after the requirement was turned off: %v %s", err, stderr)
+	}
+
+	// A designated reviewer requires a review too, as it always did.
+	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+		findWeaveStory(q, 1).Reviewer = "planner"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := f.run(t, "accept", "1", third.ID, "--repo", f.storyRoot, "--no-rating"); err == nil || !strings.Contains(stderr, "bashy sprint review 1 "+third.ID) || !strings.Contains(stderr, "no-review:*") {
+		t.Fatalf("accept on a sprint with a reviewer: %v %s", err, stderr)
+	}
+}
+
 func TestSprintIndependentApproval(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
+	requireFixtureReview(t, f)
 	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "peer", Tool: "claude", Model: "opus4.8"}); err != nil {
 		t.Fatal(err)
 	}
@@ -262,14 +320,12 @@ func TestSprintIndependentApproval(t *testing.T) {
 		}
 	}
 	refuse()
-	joinReviewSession(t, "peer")
 	t.Setenv("WEAVE_CONDUCTOR", "peer")
 	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
 		t.Fatal(stderr)
 	}
 	t.Setenv("WEAVE_CONDUCTOR", "manager")
 	refuse()
-	room.Leave(room.AgentClaimID("peer"))
 	approveFixtureStory(t, f.story.ID)
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
 		t.Fatal(stderr)
@@ -295,6 +351,7 @@ func TestSprintOwnerWaivesReview(t *testing.T) {
 			t.Fatal(stderr)
 		}
 	}
+	directive("reviews on this sprint", "require:review")
 	stderr, err := accept()
 	if err == nil || !strings.Contains(stderr, "bashy sprint directive add 1 ") || !strings.Contains(stderr, "--preapprove no-review:"+shortSprintStoryID(f.story.ID)) {
 		t.Fatalf("refusal must name the waiver command: %v %s", err, stderr)
@@ -329,28 +386,13 @@ func TestSprintOwnerWaivesReview(t *testing.T) {
 	}
 }
 
-func joinReviewSession(t *testing.T, name string) {
-	t.Helper()
-	agent, tool, _, err := fleetCatalog().Binding(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := room.AgentClaimID(name)
-	if err := room.Join(room.Card{ID: id, Nick: name, Tool: tool.Name, Model: agent.Model, PID: os.Getpid(), Mode: "interactive", Caps: []string{room.CapInboxDelivery}}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { room.Leave(id) })
-}
-
-// The manager has a real token and an existing session. A different name
-// supplied on the command line must never become the author of a verdict.
+// The manager holds a real token; the story is linked to one run.
 func runReviewFixture(t *testing.T, manager string) *sprintLinkStoryFixture {
 	t.Helper()
 	f := newSprintLinkStoryFixture(t, false)
 	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
 		t.Fatal(err)
 	}
-	joinReviewSession(t, manager)
 	t.Setenv("WEAVE_CONDUCTOR", manager)
 	t.Setenv(sprintLeaseTokenEnv, "fixture-token")
 	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
@@ -366,11 +408,63 @@ func runReviewFixture(t *testing.T, manager string) *sprintLinkStoryFixture {
 	return f
 }
 
-func TestSprintRunReviewerCannotBeSuppliedByManager(t *testing.T) {
-	f := runReviewFixture(t, "worker")
-	if _, _, err := f.run(t, "review-result", "1", "--run", "fixture#2", "--reviewer", "review-b", "--verdict", "approve"); err == nil {
-		t.Fatal("manager signed as another reviewer")
+// lastReviewEntry is the newest verdict on the fixture's sprint thread.
+func lastReviewEntry(t *testing.T, f *sprintLinkStoryFixture) weaveComment {
+	t.Helper()
+	s := f.sprint(t)
+	for i := len(s.Thread) - 1; i >= 0; i-- {
+		if s.Thread[i].Kind == "review" {
+			return s.Thread[i]
+		}
 	}
+	t.Fatal("no verdict on the sprint thread")
+	return weaveComment{}
+}
+
+// A verdict is a record: review-result needs no live session and no proof of
+// who is calling. It writes the caller's name and that name's vendor.
+func TestSprintReviewResultRecordsWithoutLiveSession(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	if err := fleetCatalog().SaveAgent(fleet.Agent{Name: "review-b", Tool: "codex", Model: "gpt-5.5"}); err != nil {
+		t.Fatal(err)
+	}
+	last := func() weaveComment {
+		t.Helper()
+		return lastReviewEntry(t, f)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "review-b")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
+		t.Fatalf("verdict with no live session: %v %s", err, stderr)
+	}
+	if c := last(); c.Kind != "review" || c.Author != "review-b" || c.StoryID != f.story.ID || c.Review == nil || c.Review.Verdict != "approve" || c.Review.Vendor != "codex" {
+		t.Fatalf("recorded verdict = %+v review=%+v", c, c.Review)
+	}
+	// The name can be given; a name the catalog does not know records no vendor.
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--reviewer", "a-person", "--verdict", "request-changes"); err != nil {
+		t.Fatalf("named reviewer: %v %s", err, stderr)
+	}
+	if c := last(); c.Author != "a-person" || c.Review == nil || c.Review.Verdict != "request-changes" || c.Review.Vendor != "" {
+		t.Fatalf("named verdict = %+v review=%+v", c, c.Review)
+	}
+	// With no review required, the author's own note is recorded too.
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--reviewer", "worker", "--verdict", "approve"); err != nil {
+		t.Fatalf("author verdict with no review required: %v %s", err, stderr)
+	}
+	// Where the sprint requires a review, the author cannot approve their own
+	// story, and the refusal names the review command and the way out.
+	requireFixtureReview(t, f)
+	_, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--reviewer", "worker", "--verdict", "approve")
+	if err == nil || !strings.Contains(stderr, "own story") || !strings.Contains(stderr, "bashy sprint review 1 "+f.story.ID) || !strings.Contains(stderr, "bashy sprint directive rm 1 reviews") {
+		t.Fatalf("author verdict with a review required: %v %s", err, stderr)
+	}
+}
+
+// With a review required, a run verdict counts only from another name than
+// the author, and nothing is persisted for a refused one.
+func TestSprintRunVerdictNeedsAnotherNameThanTheAuthor(t *testing.T) {
+	f := runReviewFixture(t, "worker")
+	requireFixtureReview(t, f)
 	if _, _, err := f.run(t, "review-result", "1", "--run", "fixture#2", "--reviewer", "worker", "--verdict", "approve"); err == nil {
 		t.Fatal("author approved own run")
 	}
@@ -380,10 +474,17 @@ func TestSprintRunReviewerCannotBeSuppliedByManager(t *testing.T) {
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--no-rating"); err == nil || !strings.Contains(stderr, "bashy sprint review") {
 		t.Fatalf("accept: %v %s", err, stderr)
 	}
+	if _, stderr, err := f.run(t, "review-result", "1", "--run", "fixture#2", "--reviewer", "review-b", "--verdict", "approve"); err != nil {
+		t.Fatalf("run verdict: %v %s", err, stderr)
+	}
+	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--no-rating"); err != nil {
+		t.Fatalf("accept after another vendor approved: %v %s", err, stderr)
+	}
 }
 
 func TestSprintReviewCommentCannotReplayRunVerdict(t *testing.T) {
 	f := runReviewFixture(t, "review-b")
+	requireFixtureReview(t, f)
 	run := func(args ...string) {
 		t.Helper()
 		if _, stderr, err := f.run(t, args...); err != nil {
@@ -407,30 +508,6 @@ func TestSprintReviewCommentCannotReplayRunVerdict(t *testing.T) {
 	}
 }
 
-func TestSprintStoryVerdictRequiresReviewerSession(t *testing.T) {
-	f := runReviewFixture(t, "worker")
-	room.Leave(room.AgentClaimID("worker"))
-	t.Setenv("WEAVE_CONDUCTOR", "review-b")
-	refuse := func() {
-		t.Helper()
-		if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err == nil || !strings.Contains(stderr, "verified live session") {
-			t.Fatalf("forged reviewer: %v %s", err, stderr)
-		}
-	}
-	refuse()
-	id := room.AgentClaimID("review-b")
-	if err := room.Join(room.Card{ID: id, Nick: "review-b", PID: os.Getpid(), SessionClaim: bus.HashSessionClaim("other-session")}); err != nil {
-		t.Fatal(err)
-	}
-	prev := bus.CurrentSessionClaim
-	bus.CurrentSessionClaim = func(string) string { return "authors-session" }
-	t.Cleanup(func() { bus.CurrentSessionClaim = prev; room.Leave(id) })
-	refuse()
-	if err := requireSprintReviewer(f.sprint(t), f.story.ID, "worker", ""); err == nil {
-		t.Fatal("forged story approval counted")
-	}
-}
-
 func TestSprintApprovalFreezesVendorAndCanonicalizesRemoteTool(t *testing.T) {
 	f := newSprintLinkStoryFixture(t, false)
 	cat := fleetCatalog()
@@ -440,7 +517,6 @@ func TestSprintApprovalFreezesVendorAndCanonicalizesRemoteTool(t *testing.T) {
 	if err := cat.SaveAgent(fleet.Agent{Name: "peer", Tool: "review-tool", Model: "opus5"}); err != nil {
 		t.Fatal(err)
 	}
-	joinReviewSession(t, "peer")
 	t.Setenv("WEAVE_CONDUCTOR", "peer")
 	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err != nil {
 		t.Fatal(stderr)
@@ -456,26 +532,6 @@ func TestSprintApprovalFreezesVendorAndCanonicalizesRemoteTool(t *testing.T) {
 		if requireSprintReviewer(s, f.story.ID, "remote", binding) == nil {
 			t.Fatalf("accepted %s", binding)
 		}
-	}
-}
-
-func TestSprintReviewerWatcherCannotSelfSeat(t *testing.T) {
-	f := runReviewFixture(t, "worker")
-	room.Leave(room.AgentClaimID("worker"))
-	t.Setenv("WEAVE_CONDUCTOR", "review-b")
-	id := room.AgentClaimID("review-b")
-	prev := bus.CurrentSessionClaim
-	bus.CurrentSessionClaim = func(string) string { return "chosen" }
-	t.Cleanup(func() { bus.CurrentSessionClaim = prev; room.Leave(id) })
-	if err := room.Join(room.Card{ID: id, Nick: "review-b", Tool: "codex", Mode: "inbox", PID: os.Getpid(), OwnerPID: os.Getpid(), SessionClaim: bus.HashSessionClaim("chosen")}); err != nil {
-		t.Fatal(err)
-	}
-	_, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve")
-	if err == nil || !strings.Contains(stderr, "bashy sprint review 1 "+f.story.ID) || strings.Contains(stderr, "inbox") {
-		t.Fatalf("%v %s", err, stderr)
-	}
-	if requireSprintReviewer(f.sprint(t), f.story.ID, "worker", "") == nil {
-		t.Fatal("watcher approval counted")
 	}
 }
 
@@ -524,38 +580,16 @@ func TestSprintReviewerWeaveLaunch(t *testing.T) {
 	if err = launchSprintReview(cmd, 1, root, sprintAssignEvent{Story: f.story.ID, Agent: "stand-in"}); err != nil {
 		t.Fatal(err)
 	}
+	// The verdict of a reviewer run is recorded under the agent that
+	// `sprint review` scheduled, with that agent's vendor.
+	if c := lastReviewEntry(t, f); c.Author != "stand-in" || c.StoryID != f.story.ID || c.Review == nil || c.Review.Verdict != "approve" || c.Review.Vendor != "review-cli" {
+		t.Fatalf("reviewer run verdict = %+v review=%+v", c, c.Review)
+	}
+	requireFixtureReview(t, f)
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--no-rating"); err != nil {
 		t.Fatal(stderr)
 	}
 	if s := f.sprint(t); s.Lease.Holder != "manager" || !sprintAcceptanceEvidence(s, f.story.ID) {
 		t.Fatal("manager did not accept")
-	}
-}
-
-func TestSprintReviewerUnassignedInstance(t *testing.T) {
-	f := runReviewFixture(t, "worker")
-	it, l := instanceRun(t)
-	l.Nick, l.Tool, l.ToolName, l.ModelName = "codex:gpt-5.5", "codex", "codex", "gpt-5.5"
-	if _, err := weaveOpenRunInstance(it, l, "review"); err != nil || it.Instance == "" {
-		t.Fatalf("open reviewer: %v", err)
-	}
-	defer weaveRetireRunInstance(it)
-	for _, kv := range weaveInstanceEnv(nil, it) {
-		k, v, _ := strings.Cut(kv, "=")
-		t.Setenv(k, v)
-	}
-	id := fmt.Sprintf("weave-%d-%d", it.ID, os.Getpid())
-	if err := room.Join(room.Card{ID: id, Mode: "weave", PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
-	defer room.Leave(id)
-	if err := sprintAssignRecord(newSprintReviewCmd(), 1, "review-assign", sprintAssignEvent{Story: "another", Agent: "review-b", Instance: it.Instance, Run: it.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if _, stderr, err := f.run(t, "review-result", "1", "--story", f.story.ID, "--verdict", "approve"); err == nil || !strings.Contains(stderr, "bashy sprint review 1 "+f.story.ID) {
-		t.Fatalf("%v %s", err, stderr)
-	}
-	if requireSprintReviewer(f.sprint(t), f.story.ID, "worker", "") == nil {
-		t.Fatal("unassigned approval counted")
 	}
 }

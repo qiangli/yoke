@@ -123,7 +123,6 @@ func TestSprintManagerAcceptIsTheOnlyClosePath(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("BASHY_HOME", home)
 	seedAgent(t, "worker")
-	approveFixtureStory(t, it.ID)
 	cmd.SetArgs([]string{"accept", "1", it.ID, "--repo", repo})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("accept: %v\n%s", err, out.String())
@@ -252,7 +251,6 @@ func TestConductorAcceptsItsOwnClaimWithoutTheDance(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("BASHY_HOME", home)
 	seedAgent(t, "manager")
-	approveFixtureStory(t, it.ID)
 	cmd.SetArgs([]string{"accept", "1", it.ID, "--repo", repo, "--no-rating"})
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("accept own claim: %v\n%s", err, out.String())

@@ -77,75 +77,29 @@ type sprintReviewAssignment struct {
 	Run      int64  `json:"run"`
 }
 
-// Use the nearest live chat or weave wrapper. Neither a watcher claiming
-// a name nor a session digest supplied by the caller proves ancestry.
-func sprintReviewSeat(s *weaveStory, story string) (string, string) {
-	cards, err := room.PeekMembers()
-	if err != nil {
-		return "", ""
-	}
-	seats := make(map[int][]room.Card)
-	for _, c := range cards {
-		if (c.Mode == "interactive" && room.HasCapability(c, room.CapInboxDelivery) && c.ID == room.AgentClaimID(c.Nick) && c.Nick != "") ||
-			(c.Mode == "weave" && (strings.HasPrefix(c.ID, "weave-") || strings.HasPrefix(c.ID, "instance:"))) {
-			seats[c.PID] = append(seats[c.PID], c)
-		}
-	}
-	pid := bus.NearestAncestor(func(pid int) bool { return len(seats[pid]) > 0 })
-	if pid == 0 {
-		return "", ""
-	}
-	for _, c := range seats[pid] {
-		if c.Mode == "weave" {
-			return sprintAssignedReviewer(s, story, pid)
-		}
-	}
-	if len(seats[pid]) == 1 {
-		seat := seats[pid][0]
-		return seat.Nick, seat.Tool
-	}
-	return "", ""
-}
-
-func sprintAssignedReviewer(s *weaveStory, story string, pid int) (string, string) {
+// sprintReviewRunAgent names the fleet reviewer this process is, when
+// `sprint review` launched it for the story: the latest review assignment
+// since the delivery records the run's instance. It links the verdict to the
+// reviewer run for the record; it is not a proof of identity.
+func sprintReviewRunAgent(s *weaveStory, story string) string {
 	uuid, ok := principal.SelfInstanceUUID()
 	if !ok || story == "" {
-		return "", ""
+		return ""
 	}
+	short := shortSprintStoryID(story)
 	for i := len(s.Thread) - 1; i >= 0; i-- {
 		c := s.Thread[i]
-		if c.submitsStory(story) || c.storyDeliveryBoundary(shortSprintStoryID(story)) {
+		if c.submitsStory(story) || c.storyDeliveryBoundary(short) {
 			break
 		}
-		r := c.ReviewRun
-		if r == nil || c.StoryID != story {
-			continue
-		}
-		if r.Instance != uuid {
+		if r := c.ReviewRun; r != nil && c.StoryID == story {
+			if r.Instance == uuid {
+				return r.Agent
+			}
 			break
 		}
-		instance, live := room.SessionOwner("instance:" + uuid)
-		wrapper, active := room.SessionOwner(fmt.Sprintf("weave-%d-%d", r.Run, pid))
-		if live && active && wrapper.Mode == "weave" && wrapper.PID == pid && instance.Mode == "weave" && instance.PID == pid {
-			return r.Agent, instance.Tool
-		}
-		break
 	}
-	return "", ""
-}
-
-func verifiedSprintReviewer(s *weaveStory, story, worker, requested string) (string, string, error) {
-	name, seatTool := sprintReviewSeat(s, story)
-	cat := fleetCatalog()
-	a, tool, _, err := cat.Binding(name)
-	bound, found := cat.Tool(seatTool)
-	if name == "" || err != nil || !found || bound.Name != tool.Name {
-		return "", "", fmt.Errorf("no verified live session for this review; request one with %s", sprintReviewCommand(s.ID, story, worker))
-	}
-	if requested != "" && !strings.EqualFold(requested, a.Name) {
-		return "", "", fmt.Errorf("cannot record a verdict for %s as %s; request review with %s", requested, a.Name, sprintReviewCommand(s.ID, story, worker))
-	}
-	return a.Name, tool.Name, nil
+	return ""
 }
 
 func sprintReviewCommand(id int64, story, worker string) string {

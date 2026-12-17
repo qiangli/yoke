@@ -181,7 +181,6 @@ func TestSprintSubmitAcceptRejectStates(t *testing.T) {
 		t.Fatalf("refused accept changed the story: %q closed=%v", it.Status, it.Closed)
 	}
 	setLeaseHolder("manager")
-	approveFixtureStory(t, f.story.ID)
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
 		t.Fatalf("accept: %v %s", err, stderr)
 	}
@@ -295,7 +294,6 @@ func TestSprintAcceptRequiresSubmission(t *testing.T) {
 	}
 	// A story submitted before Sprint 908 (assigned, submit entry on the
 	// thread: the fixture's own story) is still accepted.
-	approveFixtureStory(t, f.story.ID)
 	if _, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating"); err != nil {
 		t.Fatalf("accept of a pre-908 submission: %v %s", err, stderr)
 	}

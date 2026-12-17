@@ -120,9 +120,6 @@ func TestSprintLadderLifecycle(t *testing.T) {
 			if err = saveWeaveQueue(board, &weaveQueue{NextStoryID: 2, Stories: []*weaveStory{s}}); err != nil {
 				t.Fatal(err)
 			}
-			if tc.verb == "accept" {
-				approveFixtureStory(t, it.ID)
-			}
 			if tc.storeError {
 				if err = os.MkdirAll(ladder.DefaultStorePath(), 0700); err != nil {
 					t.Fatal(err)

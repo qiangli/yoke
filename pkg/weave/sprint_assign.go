@@ -389,6 +389,13 @@ func sprintAssignCommand(review bool) *cobra.Command {
 		short = "Schedule a fleet reviewer for a story, band-selected against the attempt's author"
 	}
 	cmd := &cobra.Command{Use: name + " <sprint> <story>", Short: short, Args: cobra.ExactArgs(2)}
+	if review {
+		cmd.Long = "review schedules a fleet reviewer for a story; the reviewer records its verdict with\n" +
+			"`bashy sprint review-result <sprint> --story <story> --verdict approve|request-changes`.\n\n" +
+			"A review is a tool, not a gate: accept needs one only on a sprint that turned it on with\n" +
+			"`bashy sprint directive add <sprint> \"reviews on this sprint\" --by operator --preapprove require:review`\n" +
+			"(off again with `bashy sprint directive rm <sprint> <directive>`)."
+	}
 	cmd.Flags().StringVar(&repo, "repo", "", "repository holding the story")
 	cmd.Flags().BoolVar(&dry, "dry-run", false, "print selection without mutation or launch")
 	cmd.Flags().StringArrayVar(&excludeTools, "exclude-tool", nil, "exclude tool (repeatable; adds to BASHY_SPRINT_DISPATCH_EXCLUDE tool:TOOL,agent:NAME)")

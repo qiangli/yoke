@@ -400,10 +400,14 @@ func newSprintReviewResultCmd() *cobra.Command {
 	var run, story, reviewer, verdict string
 	var defects []string
 	var overturned bool
-	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID [--reviewer AGENT]) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome"}
+	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID [--reviewer AGENT]) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome",
+		Long: "review-result records a verdict on a story (or a linked run) on the sprint card, under the\n" +
+			"caller's agent name and its vendor from the fleet catalog. It is a record, not a gate: accept\n" +
+			"reads it only on a sprint that requires a review (directive rule require:review, or a\n" +
+			"designated reviewer), and only there must the reviewer differ from the author."}
 	cmd.Flags().StringVar(&story, "story", "", "record your own verdict on a story")
 	cmd.Flags().StringVar(&run, "run", "", "linked run")
-	cmd.Flags().StringVar(&reviewer, "reviewer", "", "check the calling reviewer's identity")
+	cmd.Flags().StringVar(&reviewer, "reviewer", "", "agent name to record the verdict under (default: this session's agent)")
 	cmd.Flags().StringVar(&verdict, "verdict", "", "review verdict")
 	cmd.Flags().StringArrayVar(&defects, "defect", nil, "observed FILE:LINE (repeatable)")
 	cmd.Flags().BoolVar(&overturned, "overturned", false, "panel or owner overturned a clean rejection")
@@ -452,12 +456,33 @@ func newSprintReviewResultCmd() *cobra.Command {
 				}
 				storyID, worker = it.ID, it.Assignee
 			}
-			actor, vendor, err := verifiedSprintReviewer(s, storyID, worker, reviewer)
-			if err != nil {
-				return err
+			// A verdict is a record of who said what, not a proof of identity:
+			// the name is --reviewer, else the reviewer run `sprint review`
+			// launched, else this session's agent. The vendor comes from the
+			// fleet catalog; a name with no binding records no vendor.
+			actor := strings.TrimSpace(reviewer)
+			if actor == "" && run == "" {
+				actor = sprintReviewRunAgent(s, storyID)
 			}
-			if strings.EqualFold(worker, actor) {
-				return fmt.Errorf("the author cannot review their own story; request independent review with %s", sprintReviewCommand(n, storyID, worker))
+			if actor == "" {
+				who, known := weaveConductorIdentity("")
+				if !known {
+					return fmt.Errorf("sprint review-result: no agent name to record the verdict under; pass --reviewer NAME (names: bashy agent list)")
+				}
+				actor = who
+			}
+			vendor := ""
+			if a, tool, _, err := fleetCatalog().Binding(actor); err == nil {
+				actor, vendor = a.Name, tool.Name
+			}
+			// Independence matters only where the sprint asked for a review.
+			if sprintReviewRequired(s) && storyID != "" {
+				if strings.EqualFold(worker, actor) {
+					return fmt.Errorf("the author cannot review their own story while sprint #%d requires an independent review; request one with %s, or stop requiring it: %s", n, sprintReviewCommand(n, storyID, worker), sprintRequirementOff(s, sprintCheckReview))
+				}
+				if vendor == "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "sprint review-result: %s has no fleet binding, so this verdict records no vendor and cannot satisfy sprint #%d's required review; check bashy agent show %s\n", actor, n, actor)
+				}
 			}
 			if run != "" {
 				if err := sprintPlantedReview(n, run, actor, verdict, defects, overturned); err != nil {

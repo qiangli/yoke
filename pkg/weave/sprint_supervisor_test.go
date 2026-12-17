@@ -63,11 +63,17 @@ func TestSupervisorHoldingLeaseNeedsIndependentApproval(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			out, code := runSprint(t, "accept", "1", it.ID, "--no-rating")
-			if code == 0 || !strings.Contains(out, "bashy sprint review") {
-				t.Fatalf("unreviewed accept: %s", out)
+			// A review is required only on a sprint with a designated reviewer
+			// (or a require:review directive); without one accept just closes.
+			var out string
+			var code int
+			if reviewer != "" {
+				out, code = runSprint(t, "accept", "1", it.ID, "--no-rating")
+				if code == 0 || !strings.Contains(out, "bashy sprint review") {
+					t.Fatalf("unreviewed accept: %s", out)
+				}
+				approveFixtureStory(t, it.ID)
 			}
-			approveFixtureStory(t, it.ID)
 			if out, code = runSprint(t, "accept", "1", it.ID, "--no-rating"); code != 0 {
 				t.Fatal(out)
 			}

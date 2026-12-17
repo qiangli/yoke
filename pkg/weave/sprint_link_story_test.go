@@ -98,7 +98,6 @@ func (f *sprintLinkStoryFixture) link(t *testing.T, task int64, extra ...string)
 
 func (f *sprintLinkStoryFixture) accept(t *testing.T) string {
 	t.Helper()
-	approveFixtureStory(t, f.story.ID)
 	out, stderr, err := f.run(t, "accept", "1", f.story.ID, "--repo", f.storyRoot)
 	if err != nil {
 		t.Fatalf("accept: %v out=%s stderr=%s", err, out, stderr)
