@@ -322,3 +322,28 @@ func TestListJSONOutputIsPlainTextCompatible(t *testing.T) {
 		t.Errorf("text mode missing task title:\n%s", out)
 	}
 }
+
+func TestListJSONShowsOrigin(t *testing.T) {
+	t.Setenv("BASHY_TODO_DIR", t.TempDir())
+	st, _ := UserStore("steward")
+	it, err := Add(st, "captured failure", "", "", nil, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.Origin = "feedback:runtime"
+	if _, err := st.Save(it); err != nil {
+		t.Fatal(err)
+	}
+	out := runListJSON(t, func() (*issue.Store, string, error) { return st, "user steward", nil }, "--json")
+	var env struct {
+		Result struct {
+			Items []map[string]any `json:"items"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(out, &env); err != nil {
+		t.Fatalf("parse: %v\n%s", err, out)
+	}
+	if len(env.Result.Items) != 1 || env.Result.Items[0]["origin"] != "feedback:runtime" {
+		t.Fatalf("origin missing from row: %s", out)
+	}
+}
