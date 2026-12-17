@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -230,5 +231,25 @@ func TestAgendaWritesNothing(t *testing.T) {
 	}
 	if after := snapshot(); !reflect.DeepEqual(before, after) {
 		t.Fatalf("sprint agenda changed the stores:\nbefore %v\nafter  %v", before, after)
+	}
+}
+
+// The text form is for a conversation: the worst ten items and a count of
+// the rest, never the whole list.
+func TestAgendaTextShowsTenAndCountsTheRest(t *testing.T) {
+	now := time.Now().UTC()
+	var in agendaInput
+	for i := 0; i < 12; i++ {
+		in.Needs = append(in.Needs, agendaNeed{ID: fmt.Sprintf("r%d", i), Kind: "decision",
+			Title: fmt.Sprintf("decision %d", i), Urgency: "normal", State: "open", Created: now})
+	}
+	var out bytes.Buffer
+	renderAgenda(&out, buildAgenda(in, now))
+	text := out.String()
+	if got := strings.Count(text, "  amber "); got != 10 {
+		t.Fatalf("items shown = %d, want 10\n%s", got, text)
+	}
+	if !strings.Contains(text, "and 2 more: bashy sprint agenda --json") {
+		t.Fatalf("no count of the rest:\n%s", text)
 	}
 }

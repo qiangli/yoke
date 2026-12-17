@@ -516,7 +516,14 @@ func agendaLine(s string) string {
 
 func renderAgenda(w io.Writer, a sprintAgenda) {
 	fmt.Fprintf(w, "Needs you: %d [%s] %s\n", a.Needs.Count, a.Needs.Severity, a.Needs.Line)
-	for _, it := range a.Needs.Items {
+	// The text form is read in a conversation: the worst ten, then a count.
+	// The whole list is in --json.
+	const shown = 10
+	for i, it := range a.Needs.Items {
+		if i == shown {
+			fmt.Fprintf(w, "  and %d more: bashy sprint agenda --json lists them all\n", len(a.Needs.Items)-shown)
+			break
+		}
 		fmt.Fprintf(w, "  %-5s %-8s %s\n", it.Severity, it.Source, it.Title)
 	}
 	fmt.Fprintf(w, "Sprints: %d open\n", len(a.Sprints))
