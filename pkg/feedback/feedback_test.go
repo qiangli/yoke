@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -148,8 +149,9 @@ func TestRequestParent(t *testing.T) {
 		if it.Depth != depth || it.Parent != []string{"", root, child}[depth] || !it.NeedsTriage() {
 			t.Fatalf("depth %d: %+v", depth, it)
 		}
-		if depth == 1 && !strings.HasPrefix(it.Body, "seen 2 times") {
-			t.Fatal(it.Body)
+		// A recurrence is tallied on the host, not rewritten into the file.
+		if depth == 1 && issue.Seen(st, it) != 2 {
+			t.Fatalf("seen = %d, want 2: %s", issue.Seen(st, it), it.Body)
 		}
 	}
 }

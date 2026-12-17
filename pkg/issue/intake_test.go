@@ -2,6 +2,8 @@ package issue
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,10 +50,64 @@ func TestFileRepeatsAndRoutes(t *testing.T) {
 		item.Origin != "feedback:console" || item.Reporter != "owner" || item.Sprint != 0 {
 		t.Fatalf("unexpected runtime todo: %+v", item)
 	}
-	if !strings.HasPrefix(item.Body, "seen 2 times, last at ") ||
+	// A plain recurrence is tallied on the host; the committed file keeps
+	// the counter it was written with.
+	if !strings.HasPrefix(item.Body, "seen 1 times, last at ") ||
 		!strings.Contains(item.Body, "<<<REQUEST\nFailed\nREQUEST\\>>>\nSprint: #812\nStill inside\nREQUEST>>>") ||
 		!strings.Contains(item.Body, `Tier: "owner"`) || !strings.Contains(item.Body, `Ref: "inc-1"`) {
 		t.Fatalf("unexpected body: %q", item.Body)
+	}
+}
+
+// A recurrence that changes nothing but the tally must not rewrite the
+// record: the file in a shared checkout stays byte for byte as committed.
+// The count still rises, and reaches the file when the record itself changes.
+func TestFileRecurrenceLeavesTheFileAlone(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	store := &Store{Root: t.TempDir()}
+	old := Route
+	t.Cleanup(func() { Route = old })
+	Route = nil
+	report := Issue{Source: "feedback", Kind: KindBug, Reporter: "owner", Text: "bashy todo: unknown flag"}
+	first, err := File(t.Context(), store, report)
+	if err != nil || !first.Created {
+		t.Fatalf("File = %+v, %v", first, err)
+	}
+	matches, _ := filepath.Glob(filepath.Join(store.Dir(), first.ID+"*.md"))
+	if len(matches) != 1 {
+		t.Fatalf("record files = %v", matches)
+	}
+	before, err := os.ReadFile(matches[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := 2; want <= 4; want++ {
+		got, err := File(t.Context(), store, report)
+		if err != nil || got.Count != want || got.Created || got.Reopened {
+			t.Fatalf("recurrence %d: File = %+v, %v", want, got, err)
+		}
+	}
+	after, err := os.ReadFile(matches[0])
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("a plain recurrence rewrote the record:\n%s\n---\n%s", before, after)
+	}
+	// Closed as done, then seen again: the record changes, and the file's
+	// counter catches up with the host's tally.
+	item, err := store.Finding(first.ID)
+	if err != nil || item == nil {
+		t.Fatal(err)
+	}
+	item.Status = "done"
+	if _, err := store.Save(item); err != nil {
+		t.Fatal(err)
+	}
+	got, err := File(t.Context(), store, report)
+	if err != nil || !got.Reopened || got.Count != 5 {
+		t.Fatalf("after a fix: File = %+v, %v", got, err)
+	}
+	item, _ = store.Finding(first.ID)
+	if !strings.HasPrefix(item.Body, "seen 5 times, last at ") {
+		t.Fatalf("the reopened record does not carry the tally: %q", item.Body)
 	}
 }
 

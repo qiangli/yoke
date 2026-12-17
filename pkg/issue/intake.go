@@ -121,6 +121,11 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		if !hasPrefix || !hasTimestamp || err != nil || count < 1 {
 			count, rest = 1, item.Body
 		}
+		// A plain recurrence is tallied on this host, not in the committed
+		// file (see seenTally): the larger of the two is the count so far.
+		if local := readSeen(store, id); local > count {
+			count = local
+		}
 		if is.Snapshot != "" && is.Snapshot == item.Snapshot {
 			return Filed{ID: id, Unchanged: true, Count: count}, nil
 		}
@@ -134,6 +139,14 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		// and raise its priority one step. A wontfix stays closed: that was a
 		// decision, and the count still records the recurrence.
 		reopened := item.Status == "done"
+		// Nothing about the record changes but the tally: keep the file as
+		// it is. Rewriting it left every shared checkout with uncommitted
+		// files nobody made, and a commit per count carries no information.
+		// The file's counter is brought up to date the next time the record
+		// itself changes (reopened, promoted, new snapshot).
+		if !reopened && !promoted && is.Snapshot == item.Snapshot && writeSeen(store, id, count, now) == nil {
+			return Filed{ID: id, Count: count}, nil
+		}
 		if promoted {
 			item.Status = "todo"
 		}
@@ -152,6 +165,7 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 		if _, err := store.Save(item); err != nil {
 			return Filed{}, err
 		}
+		_ = writeSeen(store, id, count, now)
 		return Filed{ID: id, Count: count, Reopened: reopened, Promoted: promoted}, nil
 	}
 
@@ -288,4 +302,80 @@ func (store *Store) UpdateFinding(id string, apply func(*Issue) error) error {
 	}
 	_, err = store.Save(it)
 	return err
+}
+
+// seenTally is where this host keeps how many times a feedback record has
+// recurred: $BASHY_HOME/feedback/seen/STORE/ID, one line "COUNT<TAB>LAST".
+// STORE is a digest of the store's directory, so two checkouts never share a
+// tally. A Go test binary that set no BASHY_HOME keeps its tallies under the
+// system temporary directory, never in the host's own state.
+func seenTally(store *Store, id string) string {
+	home := os.Getenv("BASHY_HOME")
+	if home == "" {
+		if strings.HasSuffix(os.Args[0], ".test") {
+			home = filepath.Join(os.TempDir(), "bashy-feedback-seen-test")
+		} else if h, err := os.UserHomeDir(); err == nil {
+			home = filepath.Join(h, ".bashy")
+		} else {
+			return ""
+		}
+	}
+	dir := store.Dir()
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return filepath.Join(home, "feedback", "seen", hex.EncodeToString(sum[:8]), id)
+}
+
+// Seen is how many times a feedback record has been seen: the counter in
+// its body or this host's tally, whichever is larger. A plain recurrence
+// raises only the tally, so the body alone can be behind.
+func Seen(store *Store, item *Issue) int {
+	if item == nil {
+		return 0
+	}
+	line, _, _ := strings.Cut(item.Body, "\n")
+	counter, _ := strings.CutPrefix(line, "seen ")
+	number, _, _ := strings.Cut(counter, " times, last at ")
+	count, err := strconv.Atoi(number)
+	if err != nil || count < 1 {
+		count = 0
+	}
+	if local := readSeen(store, item.ID); local > count {
+		count = local
+	}
+	return count
+}
+
+func readSeen(store *Store, id string) int {
+	path := seenTally(store, id)
+	if path == "" {
+		return 0
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	number, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\t")
+	count, err := strconv.Atoi(number)
+	if err != nil || count < 1 {
+		return 0
+	}
+	return count
+}
+
+func writeSeen(store *Store, id string, count int, last string) error {
+	path := seenTally(store, id)
+	if path == "" {
+		return fmt.Errorf("issue: no host state directory for the recurrence tally")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.Itoa(count)+"\t"+last+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

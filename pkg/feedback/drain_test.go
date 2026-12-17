@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/feedback/feedbackwire"
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
+	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/todo"
 )
 
@@ -71,7 +73,7 @@ func TestDrainFilesLocalTodoAndCountsNewBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) != 1 || !strings.Contains(items[0].Body, fmt.Sprintf("seen %d times", want)) || items[0].Origin != "feedback:feedback" {
+		if len(items) != 1 || issue.Seen(store, items[0]) != want || items[0].Origin != "feedback:feedback" {
 			t.Fatalf("after drain %d: store = %s, items = %+v", want, store.Dir(), items)
 		}
 	}
@@ -99,27 +101,32 @@ func TestDrainFilesWithoutHubCredentialsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	items, err := store.List()
-	if err != nil {
-		t.Fatal(err)
+	// A recurrence is tallied on the host and leaves the record's file as
+	// written, so the count is read through issue.Seen.
+	seen := func() []int {
+		t.Helper()
+		items, err := store.List()
+		if err != nil || len(items) != 2 {
+			t.Fatalf("local filing without hub = %+v, error = %v", items, err)
+		}
+		out := []int{issue.Seen(store, items[0]), issue.Seen(store, items[1])}
+		slices.Sort(out)
+		for _, item := range items {
+			if !strings.HasPrefix(item.Body, "seen 1 times") {
+				t.Fatalf("a recurrence rewrote the record: %q", item.Body)
+			}
+		}
+		return out
 	}
-	if len(items) != 2 || !strings.Contains(items[0].Body+items[1].Body, "seen 2 times") {
-		t.Fatalf("local filing without hub = %+v", items)
-	}
-	counts := map[string]string{}
-	for _, item := range items {
-		counts[item.Title] = item.Body
-	}
-	if !strings.Contains(fmt.Sprint(counts), "seen 1 times") || !strings.Contains(fmt.Sprint(counts), "seen 2 times") {
-		t.Fatalf("local counts = %+v", items)
+	if got := seen(); !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("local counts = %v, want 1 and 2", got)
 	}
 	feedback.Capture(nil, "bashy app", nil, 2, "exit", "invalid argument")
 	if err := feedback.Drain(t.Context(), feedback.Client{}); err != nil {
 		t.Fatal(err)
 	}
-	items, err = store.List()
-	if err != nil || len(items) != 2 || !strings.Contains(items[0].Body+items[1].Body, "seen 3 times") {
-		t.Fatalf("repeated outbox record = %+v, error = %v", items, err)
+	if got := seen(); !slices.Equal(got, []int{1, 3}) {
+		t.Fatalf("repeated outbox record counts = %v, want 1 and 3", got)
 	}
 }
 
