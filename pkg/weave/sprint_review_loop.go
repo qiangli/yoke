@@ -1,15 +1,69 @@
 package weave
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"github.com/spf13/cobra"
 )
+
+// fileSprintReviewItem files one backlog item for a review that asks for
+// changes. Best effort and bounded; intake only files, it never dispatches,
+// nudges or repairs. The story path keeps no structured findings list, so
+// the verdict line is the evidence there; the run path records defects.
+func fileSprintReviewItem(s *weaveStory, storyID, reviewer, verdict string, findings []string) error {
+	if s == nil {
+		return nil
+	}
+	if verdict == "approve" && len(findings) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	store, _, err := todopkg.ResolveStore(todopkg.DefaultOwner, false, true, "")
+	if err != nil {
+		return fmt.Errorf("resolve host todo store for review filing: %w; fix: run bashy todo list --user", err)
+	}
+	reporter := reviewer
+	if reporter == "" {
+		if r, err := bus.ResolveAuthoredActor(""); err == nil {
+			reporter = r
+		} else {
+			reporter = todopkg.DefaultOwner
+		}
+	}
+	story := storyID
+	if story == "" {
+		story = "unknown-story"
+	}
+	ev := strings.Join(findings, ", ")
+	if ev == "" {
+		ev = fmt.Sprintf("verdict %s (no structured findings recorded for this review)", verdict)
+	}
+	title := s.Title
+	if title == "" {
+		title = "untitled"
+	}
+	text := fmt.Sprintf("Sprint #%d %q review of story %s by %s: verdict %s; findings: %s",
+		s.ID, title, story, reviewer, verdict, ev)
+	sig := fmt.Sprintf("review:%d:%s:%s", s.ID, story, reviewer)
+	_, err = issue.File(ctx, store, issue.Issue{
+		Source: "review", Kind: issue.KindBug, Text: text, Reporter: reporter,
+		Tier: "owner", Signature: sig,
+	})
+	if err != nil {
+		return fmt.Errorf("file review backlog item for sprint #%d story %s: %w; fix: run bashy feedback request --kind bug --source review --signature %s %q", s.ID, story, err, sig, text)
+	}
+	return nil
+}
 
 func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string) error {
 	body := fmt.Sprintf("sprint #%d handoff: %s", id, brief)

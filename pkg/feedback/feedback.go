@@ -2,6 +2,7 @@
 package feedback
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -102,6 +103,18 @@ func Capture(stderr io.Writer, verb string, argv []string, code int, class, caus
 		slog.Debug("feedback: could not write outbox record")
 		return
 	}
+	// File the backlog item now, in this process, so a captured failure does
+	// not wait for inbox delivery or a drain. Best effort and bounded: a
+	// failure here never changes the command's exit status or output, and
+	// the existing locks plus the .local marker make a concurrent repeat
+	// harmless (issue.File tallies repeats by signature).
+	func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := fileCapturedRecord(ctx, dir, r); err != nil {
+			slog.Debug("feedback: could not file captured record locally", "error", err)
+		}
+	}()
 	if first && stderr != nil {
 		if _, err := fmt.Fprintln(stderr, "bashy: defect feedback recorded locally. To disable it, run bashy feedback off."); err != nil {
 			slog.Debug("feedback: could not write first-record notice")

@@ -99,6 +99,7 @@ func reportSprintOwnerStallIf(id int64, owner, message string, claim func(*weave
 	}
 	var to string
 	reported := false
+	var snapshot *weaveStory
 	_ = withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		s := findWeaveStory(q, id)
 		if s == nil || (claim != nil && !claim(s)) {
@@ -111,8 +112,17 @@ func reportSprintOwnerStallIf(id int64, owner, message string, claim func(*weave
 			message += fmt.Sprintf("; no supervisor notified: no steward or deputy seat is held over sprint #%d", id)
 		}
 		weaveStoryAppend(s, "supervisor", kindStage, message)
+		cp := *s
+		snapshot = &cp
 		return nil
 	})
+	if snapshot != nil {
+		var stalledFor time.Duration
+		if snapshot.Lease != nil && !snapshot.Lease.At.IsZero() {
+			stalledFor = time.Since(snapshot.Lease.At)
+		}
+		_ = fileSprintStallItem(snapshot, "owner-stall", message, stalledFor)
+	}
 	if to == "" {
 		return reported
 	}
@@ -168,6 +178,9 @@ func checkSilentSprintManagers(now time.Time, dryRun bool) ([]quotaImmuneAction,
 			}
 		}
 		actions = append(actions, action)
+	}
+	if !dryRun {
+		fileParkedSprints(q.Stories)
 	}
 	return actions, nil
 }
