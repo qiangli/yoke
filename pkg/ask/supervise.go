@@ -8,12 +8,13 @@ import (
 
 // SupervisionLimits bound unattended fixes under one root request.
 type SupervisionLimits struct {
-	StallFresh   time.Duration `yaml:"stall_fresh" json:"stall_fresh"`
-	StallClaimed time.Duration `yaml:"stall_claimed" json:"stall_claimed"`
-	Priority     string        `yaml:"priority" json:"priority"`
-	MaxDepth     int           `yaml:"max_depth" json:"max_depth"`
-	RootSprints  int           `yaml:"root_sprints" json:"root_sprints"`
-	Failures     int           `yaml:"failures" json:"failures"`
+	SupervisorBand int           `yaml:"supervisor_band" json:"supervisor_band"`
+	StallFresh     time.Duration `yaml:"stall_fresh" json:"stall_fresh"`
+	StallClaimed   time.Duration `yaml:"stall_claimed" json:"stall_claimed"`
+	Priority       string        `yaml:"priority" json:"priority"`
+	MaxDepth       int           `yaml:"max_depth" json:"max_depth"`
+	RootSprints    int           `yaml:"root_sprints" json:"root_sprints"`
+	Failures       int           `yaml:"failures" json:"failures"`
 	// WaterMarkDays sizes the water mark: open stories in sprints above this
 	// many days of closed-per-day hold new starts (S914 W3).
 	WaterMarkDays float64 `yaml:"water_mark_days,omitempty" json:"water_mark_days,omitempty"`
@@ -22,7 +23,7 @@ type SupervisionLimits struct {
 }
 
 func DefaultSupervisionLimits() SupervisionLimits {
-	return SupervisionLimits{Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute,
+	return SupervisionLimits{SupervisorBand: 5, Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute,
 		WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}
 }
 

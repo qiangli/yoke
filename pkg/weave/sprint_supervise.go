@@ -30,7 +30,17 @@ func supervisorDispatch(s *weaveStory, actor string) (string, time.Time) {
 	return "", time.Time{}
 }
 
+type supervisionKey struct{}
+type sprintPlan struct {
+	Judge   string    `json:"judge"`
+	Tests   string    `json:"tests"`
+	Max     string    `json:"max"`
+	Started time.Time `json:"started"`
+}
+
 func newSprintSuperviseCmd() *cobra.Command {
+	var judge, tests string
+	var maxTime time.Duration
 	var trims, estimate, brief, band, cleanup, follow string
 	var question, recommend string
 	var resume, history bool
@@ -85,7 +95,11 @@ func newSprintSuperviseCmd() *cobra.Command {
 			sub.SetOut(cmd.OutOrStdout())
 			sub.SetErr(cmd.ErrOrStderr())
 			sub.SilenceUsage = true
-			return sub.ExecuteContext(cmd.Context())
+			ctx := cmd.Context()
+			if argv[0] == "handoff" {
+				ctx = context.WithValue(ctx, supervisionKey{}, sprintPlan{Judge: judge, Tests: tests, Max: maxTime.String()})
+			}
+			return sub.ExecuteContext(ctx)
 		}
 		if question != "" {
 			if s.Column == "done" || (recommend != "yes" && recommend != "no") {
@@ -153,6 +167,17 @@ func newSprintSuperviseCmd() *cobra.Command {
 			if strings.TrimSpace(trims) == "" || strings.TrimSpace(estimate) == "" || strings.TrimSpace(brief) == "" {
 				return fmt.Errorf("record --trims, --estimate with measured basis and --brief before dispatch")
 			}
+			judge = strings.TrimSpace(judge)
+			if judge == "" || strings.EqualFold(judge, "worker") || strings.EqualFold(judge, "manager") || strings.EqualFold(judge, "self") || strings.ContainsAny(judge, "\r\n") {
+				return fmt.Errorf("independent judge required; rerun bashy sprint supervise %s with --judge REVIEWER", n)
+			}
+			if tests != "unit" && tests != "integration" && tests != "e2e" {
+				return fmt.Errorf("missing or invalid test level; rerun bashy sprint supervise %s with --tests unit, integration or e2e", n)
+			}
+			if maxTime <= 0 {
+				return fmt.Errorf("positive hard stop required; rerun bashy sprint supervise %s with --max DURATION (for example 6h)", n)
+			}
+			terms := fmt.Sprintf("Judge: %s. Tests: %s. Hard stop: %s.", judge, tests, maxTime)
 			if _, err := sprintPoolBand("band:" + band); err != nil {
 				return err
 			}
@@ -167,10 +192,10 @@ func newSprintSuperviseCmd() *cobra.Command {
 					return err
 				}
 			}
-			if err := run("comment", n, "--kind", "decision", "-m", "Plan trims: "+trims+"\nEstimate: "+estimate); err != nil {
+			if err := run("comment", n, "--kind", "decision", "-m", "Plan trims: "+trims+"\n"+terms+"\nEstimate: "+estimate); err != nil {
 				return err
 			}
-			message := fmt.Sprintf("Take sprint %s. %s Submit with evidence, confirm cleanup and hand back with bashy sprint handoff %s --to %s -m 'delivery and gaps'. Reviewer retains acceptance and end.", n, brief, n, actor)
+			message := fmt.Sprintf("Take sprint %s. %s Submit with evidence, confirm cleanup and hand back with bashy sprint handoff %s --to %s -m 'delivery and gaps'. Reviewer retains acceptance and end.", n, terms+" "+brief, n, actor)
 			if err := run("handoff", n, "--to", "band:"+band, "--reviewer", actor, "-m", message); err != nil {
 				return err
 			}
@@ -204,6 +229,9 @@ func newSprintSuperviseCmd() *cobra.Command {
 	f.StringVar(&trims, "trims", "", "changes made at source")
 	f.StringVar(&estimate, "estimate", "", "duration, measured basis and assumptions")
 	f.StringVar(&brief, "brief", "", "reviewed manager brief")
+	f.StringVar(&judge, "judge", "", "independent reviewer")
+	f.StringVar(&tests, "tests", "", "unit, integration or e2e")
+	f.DurationVar(&maxTime, "max", 0, "hard stop from manager handoff")
 	f.StringVar(&band, "band", "L4", "manager band")
 	f.BoolVar(&history, "history", false, "show measured delivery time for reviewed sprints sharing a repository")
 	f.BoolVar(&resume, "resume", false, "resume waiting without dispatching again")

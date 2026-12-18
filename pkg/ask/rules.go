@@ -156,6 +156,9 @@ func ParseRules(b []byte, path string) (*RulesFile, error) {
 		return nil, fmt.Errorf("approve rules: %s: %v — remove the offending key or fix its value; the schema is rules: [{id, match: {kind, tier, source, labels}, limit: {field, max, unit}, allow: approve|owner}] and triage: {runtime, bug, feature, park: [{tier, kind}]} (see pkg/ask/testdata/rules.example.yaml)", path, err)
 	}
 	l := rf.Supervise
+	if l.SupervisorBand < 1 || l.SupervisorBand > 5 {
+		return nil, fmt.Errorf("invalid supervisor_band in %s; run $EDITOR %q and set supervise.supervisor_band to 1-5", path, path)
+	}
 	if l.StallFresh <= 0 || l.StallClaimed <= 0 {
 		return nil, fmt.Errorf("approve rules: %s: stall_fresh and stall_claimed must be positive durations", path)
 	}
