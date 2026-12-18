@@ -228,6 +228,10 @@ func runSprintStoryClaim(cmd *cobra.Command, id int64, ref, as, repo string, for
 // A remote worker has an authenticated lease receipt instead of a local
 // catalog entry. Both paths use the same assignment and claim ledger.
 func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who string, force bool) (string, error) {
+	return claimSprintStoryInStore(s, id, todopkg.RepoStore(root), it, who, force)
+}
+
+func claimSprintStoryInStore(s *weaveStory, id int64, store *issue.Store, it *issue.Issue, who string, force bool) (string, error) {
 	if todopkg.IsClosed(it.Status) {
 		return "", fmt.Errorf("story %s is already closed", it.ID)
 	}
@@ -241,7 +245,7 @@ func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who
 	prev := strings.TrimSpace(it.Assignee)
 	it.Assignee = who
 	it.Status = todopkg.StatusAssigned
-	if _, err := todopkg.RepoStore(root).Save(it); err != nil {
+	if _, err := store.Save(it); err != nil {
 		return "", fmt.Errorf("record the claim: %w", err)
 	}
 	note := fmt.Sprintf("%s claimed story %s — %s", who, shortSprintStoryID(it.ID), it.Title)

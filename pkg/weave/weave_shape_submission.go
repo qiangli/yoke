@@ -18,6 +18,42 @@ type ShapeRun struct {
 	State string `json:"state"`
 }
 
+// ClaimShapeSubmissionStory records the submitting actor through the ordinary
+// sprint claim path. Shaping stores need not live under a repository's docs/todo.
+// Replays by the holder leave the status and thread unchanged.
+func ClaimShapeSubmissionStory(store *issue.Store, itemID, who string) error {
+	dir, err := sprintStoreDir()
+	if err != nil {
+		return err
+	}
+	return withWeaveQueueLock(dir, func(q *weaveQueue) error {
+		it, err := store.Resolve(itemID)
+		if err != nil {
+			return err
+		}
+		who = strings.TrimSpace(who)
+		if who == "" {
+			return fmt.Errorf("shape: submit requires an accountable actor")
+		}
+		if held := strings.TrimSpace(it.Assignee); held != "" {
+			if !strings.EqualFold(held, who) {
+				return fmt.Errorf("story %s is held by %s — ask its holder to release it with: bashy sprint yield %d %s --as %s", it.ID, held, it.Sprint, it.ID, held)
+			}
+			return nil
+		}
+		s := findWeaveStory(q, it.Sprint)
+		if s == nil || (it.SprintID != "" && s.UUID != it.SprintID) {
+			ref := it.SprintID
+			if ref == "" {
+				ref = fmt.Sprint(it.Sprint)
+			}
+			return fmt.Errorf("shape: sprint for story %s is unavailable — load it with: bashy sprint show %s", it.ID, ref)
+		}
+		_, err = claimSprintStoryInStore(s, s.ID, store, it, who, false)
+		return err
+	})
+}
+
 // LinkShapeSubmission reuses the ordinary register/queue bridge. It records
 // references and a review brief only; it never starts an agent or merges code.
 // A retry recovers the existing queue link even if the item's save failed.

@@ -3,6 +3,7 @@ package shape
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -145,6 +146,18 @@ func TestSubmitApprovedVersionIsVerifiedAndIdempotent(t *testing.T) {
 }
 func TestSubmitStoryAndFailureBoundaries(t *testing.T) {
 	s, caller, c, v := submitFixture(t)
+	fleetRoot := t.TempDir()
+	t.Setenv("BASHY_FLEET_DIR", fleetRoot)
+	t.Setenv("BASHY_AGENTS_DIR", filepath.Join(fleetRoot, "agents"))
+	if err := fleet.New(fleet.WithRoot(fleetRoot), fleet.WithoutCloudOverlay()).SaveAgent(fleet.Agent{Name: caller.Actor, Tool: "fake", Model: "fake"}); err != nil {
+		t.Fatal(err)
+	}
+	board := t.TempDir()
+	t.Setenv("BASHY_SPRINT_DIR", board)
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	if err := os.WriteFile(filepath.Join(board, "queue.json"), []byte(`{"stories":[{"id":564,"uuid":"0f09b646-9acd-5bec-849d-2cf3b0e4edef","column":"doing"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	store := &issue.Store{Root: c.TrackingRoot, Sub: "."}
 	story := &issue.Issue{ID: "abc123def456", Title: "Review shape", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
@@ -167,6 +180,29 @@ func TestSubmitStoryAndFailureBoundaries(t *testing.T) {
 	v.pass = true
 	got, err := s.Submit(ctx, caller, c.Rev, SubmitOptions{Story: story.ID})
 	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.Resolve(story.ID)
+	if err != nil || claimed.Assignee != caller.Actor || claimed.Status != "assigned" {
+		t.Fatalf("submit did not claim story: %#v, %v", claimed, err)
+	}
+	thread, err := os.ReadFile(filepath.Join(board, "queue.json"))
+	if err != nil || strings.Count(string(thread), caller.Actor+" claimed story "+story.ID[:8]) != 1 {
+		t.Fatalf("claim note missing or duplicated on retry: %s, %v", thread, err)
+	}
+	claimed.Assignee = "other-member"
+	if _, err := store.Save(claimed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, caller, c.Rev, SubmitOptions{Story: story.ID}); err == nil || !strings.Contains(err.Error(), "bashy sprint yield 564 "+story.ID) {
+		t.Fatalf("another holder was not refused with yield hint: %v", err)
+	}
+	held, err := store.Resolve(story.ID)
+	if err != nil || held.Assignee != "other-member" {
+		t.Fatalf("submission took another holder: %#v, %v", held, err)
+	}
+	claimed.Assignee = caller.Actor
+	if _, err := store.Save(claimed); err != nil {
 		t.Fatal(err)
 	}
 	repo, _ := gogit.PlainOpen(s.App.SourceDir)

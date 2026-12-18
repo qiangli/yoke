@@ -248,6 +248,15 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 	if opts.Story != "" && (item.Sprint == 0 || item.Seq <= 0) {
 		return Submission{}, errors.New("shape: submission story needs its local sprint and story number")
 	}
+	if opts.Story != "" {
+		if err := weave.ClaimShapeSubmissionStory(store, item.ID, caller.Actor); err != nil {
+			return Submission{}, err
+		}
+		item, err = store.Resolve(item.ID)
+		if err != nil {
+			return Submission{}, err
+		}
+	}
 	id := submissionKey(c.App, c.Principal, c.Rev, item.ID)
 	v, loadErr := loadSubmission(home, id)
 	if loadErr == nil && v.Complete {
