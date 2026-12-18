@@ -245,3 +245,24 @@ func TestUpgradeIntake(t *testing.T) {
 		t.Fatal(it, err)
 	}
 }
+
+func TestFileKindWord(t *testing.T) {
+	st := &Store{Root: t.TempDir()}
+	report := Issue{Source: "feed", Kind: "idea", Text: "Add Saturday hours"}
+	first, err := File(t.Context(), st, report)
+	if err != nil || !first.Created {
+		t.Fatal(first, err)
+	}
+	again, err := File(t.Context(), st, report)
+	if err != nil || again.ID != first.ID || again.Created || again.Count != 2 {
+		t.Fatal(again, err)
+	}
+	it, err := st.Resolve(first.ID)
+	if err != nil || it.Kind != "idea" {
+		t.Fatal(it, err)
+	}
+	report.Kind = "bad kind"
+	if _, err := File(t.Context(), st, report); err == nil || !strings.Contains(err.Error(), "bashy todo kinds") {
+		t.Fatal(err)
+	}
+}

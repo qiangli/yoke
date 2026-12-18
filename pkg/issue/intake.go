@@ -80,9 +80,10 @@ func file(ctx context.Context, store *Store, is Issue) (Filed, error) {
 			return Filed{}, fmt.Errorf("issue: supply an upgrade signature and priority p0 to p3")
 		}
 		priority = is.Priority
-	case KindBug, KindFeature:
 	default:
-		return Filed{}, fmt.Errorf("issue: invalid kind %q", kind)
+		if !ValidWord(kind) {
+			return Filed{}, fmt.Errorf("issue: invalid kind %q; use a lowercase word such as idea (see bashy todo kinds)", kind)
+		}
 	}
 	normalized := strings.Join(strings.Fields(is.Text), " ")
 	if normalized == "" {

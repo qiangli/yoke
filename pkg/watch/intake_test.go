@@ -197,3 +197,27 @@ func TestLiveIntakeKeepsTransitionSinkBehavior(t *testing.T) {
 		}
 	}
 }
+
+func TestWatchIntakeKindWord(t *testing.T) {
+	st := todo.RepoStore(t.TempDir())
+	opts := watch.BuildOptions{Apply: true, IntakeStore: func(string) (*issue.Store, error) { return st, nil }}
+	file, err := watch.ParseRuleFile([]byte(`{"sources":[{"type":"mb"}],"rules":[{"type":"match"}],"sinks":[{"type":"intake","source":"feed","kind":"idea","signature":"{{.id}}","text":"{{.text}}"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := file.Build(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Sinks[0].Deliver(watch.Alert{Fields: map[string]any{"id": "a", "text": "Saturday hours"}}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := st.List()
+	if err != nil || len(items) != 1 || items[0].Kind != "idea" {
+		t.Fatal(items, err)
+	}
+	file.Sinks[0].Kind = "bad kind"
+	if _, err := file.Build(opts); err == nil || !strings.Contains(err.Error(), "bashy watch --rules") {
+		t.Fatal(err)
+	}
+}

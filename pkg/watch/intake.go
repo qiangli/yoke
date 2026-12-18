@@ -25,10 +25,8 @@ func newIntakeSink(opts BuildOptions, spec SinkSpec) (*intakeSink, error) {
 	if strings.TrimSpace(spec.Source) == "" || strings.ContainsRune(spec.Source, 0) {
 		return nil, fmt.Errorf("intake requires a nonempty source without NUL")
 	}
-	switch spec.Kind {
-	case issue.KindBug, issue.KindFeature, "runtime":
-	default:
-		return nil, fmt.Errorf("intake kind %q: use bug, feature or runtime", spec.Kind)
+	if !issue.ValidWord(spec.Kind) {
+		return nil, fmt.Errorf("invalid intake kind %q; set kind to a lowercase word such as idea and retry bashy watch --rules FILE", spec.Kind)
 	}
 	if strings.ContainsAny(spec.App, `/\`) || spec.App == "." || spec.App == ".." {
 		return nil, fmt.Errorf("intake app %q: use a single app name", spec.App)
