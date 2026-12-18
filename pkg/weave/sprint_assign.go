@@ -520,6 +520,9 @@ func sprintAssignCommand(review bool) *cobra.Command {
 				if current == nil {
 					return fmt.Errorf("sprint #%d not found", id)
 				}
+				if !review && current.budgetSpent(time.Now()) {
+					return fmt.Errorf("sprint #%d reached its hard stop; run bashy sprint drive %d with the original gate runner to close", id, id)
+				}
 				return authorizeSprintLeaseToken(cmd, current, name)
 			}); err != nil {
 				return err

@@ -865,6 +865,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newSprintWaitCmd(),
 		newSprintReadyCmd(),
 		newSprintSuperviseCmd(),
+		newSprintBudgetReturnCmd(),
 		newSprintClaimCmd(),
 		newSprintYieldCmd(),
 		newSprintSubmitCmd(),
@@ -1633,6 +1634,9 @@ Use distinct seats even when one tool runs both. For example:
 							return "", fmt.Errorf("manager cannot judge its own work; rerun bashy sprint supervise %d --judge %s with the reviewed plan", id, reviewer)
 						}
 						plan.Started = time.Now().UTC()
+						if limit, err := time.ParseDuration(plan.Max); err == nil && limit > 0 {
+							plan.DeadlineMS = plan.Started.Add(limit).UnixMilli()
+						}
 						s.Plan = &plan
 					}
 					s.Reviewer = reviewer

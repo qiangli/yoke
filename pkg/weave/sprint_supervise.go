@@ -32,10 +32,13 @@ func supervisorDispatch(s *weaveStory, actor string) (string, time.Time) {
 
 type supervisionKey struct{}
 type sprintPlan struct {
-	Judge   string    `json:"judge"`
-	Tests   string    `json:"tests"`
-	Max     string    `json:"max"`
-	Started time.Time `json:"started"`
+	Judge      string           `json:"judge"`
+	Tests      string           `json:"tests"`
+	Max        string           `json:"max"`
+	Started    time.Time        `json:"started"`
+	ReturnNote string           `json:"return_note,omitempty"`
+	Returned   []sprintStoryRef `json:"returned,omitempty"`
+	DeadlineMS int64            `json:"deadline_ms"`
 }
 
 func newSprintSuperviseCmd() *cobra.Command {
