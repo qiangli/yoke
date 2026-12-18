@@ -189,6 +189,9 @@ func (f *Fake) serveProfilePageRoute(w http.ResponseWriter, r *http.Request) boo
 	} else {
 		key = card.GroupAudiencePrefix + group
 		circle, selected, members, err = f.selectTeamPage(r, target, group)
+		if err != nil {
+			circle, selected, members, err = f.selectOpenTeamPage(r, target, group)
+		}
 	}
 	var ref card.ArtifactRef
 	var owner string
@@ -279,4 +282,35 @@ func (f *Fake) teamAppLink(owner, viewer, group string) string {
 		link = f.URL() + "/apps/" + url.PathEscape(group)
 	}
 	return link
+}
+
+// selectOpenTeamPage serves a team that is open for applications (S7): any
+// signed-in viewer sees the team's card, which carries the details and the
+// way to apply or ask for a meeting; the owner sees the candidates, each a
+// link to that person's own page, to pick whom to follow up. The caller
+// holds f.mu.
+func (f *Fake) selectOpenTeamPage(r *http.Request, target *card.Profile, group string) (string, card.Card, []string, *apiError) {
+	viewer, err := f.profileViewer(r)
+	if err != nil || viewer == "" || target == nil || !card.ValidGroupName(group) {
+		return "", card.Card{}, nil, notFound()
+	}
+	team := f.groups[target.Email+"/"+group]
+	if team == nil || !team.Hiring {
+		return "", card.Card{}, nil, notFound()
+	}
+	selected := target.Cards[card.GroupAudiencePrefix+group]
+	if selected.DisplayName == "" {
+		selected.DisplayName = group
+	}
+	key := card.GroupAudiencePrefix + group
+	if !strings.EqualFold(viewer, target.Email) {
+		return key, selected, nil, nil
+	}
+	pages := []string{}
+	for _, c := range team.Candidates {
+		if c.PageURL != "" {
+			pages = append(pages, c.PageURL)
+		}
+	}
+	return key, selected, pages, nil
 }

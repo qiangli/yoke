@@ -128,7 +128,11 @@ type Host struct {
 type Group struct {
 	Name    string   `json:"name"`
 	Members []string `json:"members"`
-	owner   string
+	// Hiring and Candidates: the team is open for applications on its page
+	// (teamspace_candidates.go); the list is the owner's.
+	Hiring     bool        `json:"hiring,omitempty"`
+	Candidates []Candidate `json:"-"`
+	owner      string
 }
 
 // Share is an owner grant for one host/app, evaluated against circles, groups, emails.
@@ -740,6 +744,15 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 	case func() bool { _, ok := route(p, "api/v1/groups/:name/members/:email"); return ok }() && m == http.MethodDelete:
 		ps, _ := route(p, "api/v1/groups/:name/members/:email")
 		e = f.removeGroupMember(w, r, ps[0], ps[1])
+	case func() bool { _, ok := route(p, "api/v1/groups/:name/hiring"); return ok }() && m == http.MethodPut:
+		ps, _ := route(p, "api/v1/groups/:name/hiring")
+		e = f.setGroupHiring(w, r, ps[0])
+	case func() bool { _, ok := route(p, "api/v1/groups/:name/candidates"); return ok }() && m == http.MethodGet:
+		ps, _ := route(p, "api/v1/groups/:name/candidates")
+		e = f.listCandidates(w, r, ps[0])
+	case func() bool { _, ok := route(p, "api/v1/teamspace/:profile/:group/candidates"); return ok }() && m == http.MethodPost:
+		ps, _ := route(p, "api/v1/teamspace/:profile/:group/candidates")
+		e = f.applyToTeam(w, r, ps[0], ps[1])
 	case func() bool { _, ok := route(p, "api/v1/groups/:name"); return ok }() && m == http.MethodDelete:
 		ps, _ := route(p, "api/v1/groups/:name")
 		e = f.deleteGroup(w, r, ps[0])
