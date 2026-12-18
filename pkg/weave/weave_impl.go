@@ -257,16 +257,17 @@ type weaveItem struct {
 	// VerifyOutput (last 2000 bytes) as evidence. Verify never changes
 	// the terminal state itself; `weave pull` refuses to merge
 	// submitted items whose VerifyExit is set and non-zero.
-	VerifyCommand  string    `json:"verify_command,omitempty"`
-	VerifyExit     *int      `json:"verify_exit,omitempty"`
-	VerifyOutput   string    `json:"verify_output,omitempty"`
-	VerifyTree     string    `json:"verify_tree,omitempty"`
-	ReviewVerdict  string    `json:"review_verdict,omitempty"`
-	ReviewBlocking bool      `json:"review_blocking,omitempty"`
-	ReviewNotes    string    `json:"review_notes,omitempty"`
-	ReviewExit     int       `json:"review_exit,omitempty"`
-	ReviewBy       string    `json:"review_by,omitempty"`
-	ReviewAt       time.Time `json:"review_at,omitempty"`
+	VerifyCommand  string           `json:"verify_command,omitempty"`
+	VerifyExit     *int             `json:"verify_exit,omitempty"`
+	VerifyOutput   string           `json:"verify_output,omitempty"`
+	VerifyTree     string           `json:"verify_tree,omitempty"`
+	ReviewSize     *weaveSizeReport `json:"review_size,omitempty"`
+	ReviewVerdict  string           `json:"review_verdict,omitempty"`
+	ReviewBlocking bool             `json:"review_blocking,omitempty"`
+	ReviewNotes    string           `json:"review_notes,omitempty"`
+	ReviewExit     int              `json:"review_exit,omitempty"`
+	ReviewBy       string           `json:"review_by,omitempty"`
+	ReviewAt       time.Time        `json:"review_at,omitempty"`
 	// CodingAgent and ReviewAgent make separation of duties auditable. The
 	// reviewer is an acting pair: it may add evidence, while PairVerdict records
 	// the harness/gate outcome (never a model approval).

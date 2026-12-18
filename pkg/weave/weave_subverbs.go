@@ -683,6 +683,8 @@ local verdict used by pull --require-review.`,
 		},
 	}
 	flags.attach(cmd)
+	cmd.Flags().Int("lines-per-point", defaultLinesPerPoint, "production lines budgeted per story point")
+	cmd.Flags().String("reason", "", "one-line reviewer explanation for a change between 1.5x and 3x budget")
 	return cmd
 }
 

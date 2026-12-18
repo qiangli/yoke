@@ -2,6 +2,7 @@ package weave
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,18 +16,19 @@ import (
 )
 
 type weaveReviewResult struct {
-	Issue         int64     `json:"issue"`
-	Verdict       string    `json:"verdict"`
-	Blocking      bool      `json:"blocking"`
-	Notes         string    `json:"notes"`
-	Exit          int       `json:"exit"`
-	Files         int       `json:"files"`
-	Insertions    int       `json:"insertions,omitempty"`
-	Commits       int       `json:"commits"`
-	Branch        string    `json:"branch,omitempty"`
-	ReviewBy      string    `json:"review_by"`
-	ReviewAt      time.Time `json:"review_at"`
-	VerifyCommand string    `json:"verify_command,omitempty"`
+	Size          weaveSizeReport `json:"size"`
+	Issue         int64           `json:"issue"`
+	Verdict       string          `json:"verdict"`
+	Blocking      bool            `json:"blocking"`
+	Notes         string          `json:"notes"`
+	Exit          int             `json:"exit"`
+	Files         int             `json:"files"`
+	Insertions    int             `json:"insertions,omitempty"`
+	Commits       int             `json:"commits"`
+	Branch        string          `json:"branch,omitempty"`
+	ReviewBy      string          `json:"review_by"`
+	ReviewAt      time.Time       `json:"review_at"`
+	VerifyCommand string          `json:"verify_command,omitempty"`
 }
 
 func runWeaveReview(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error {
@@ -91,19 +93,43 @@ func runWeaveReview(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error
 	baseRef := weaveReviewBaseRef(reviewDir, base)
 	commits := weaveReviewCommitCount(reviewDir, baseRef)
 	files, insertions := weaveReviewDiffStat(reviewDir, baseRef)
+	perPoint := defaultLinesPerPoint
+	if cmd.Flags().Changed("lines-per-point") {
+		perPoint, _ = cmd.Flags().GetInt("lines-per-point")
+	}
+	reason, _ := cmd.Flags().GetString("reason")
+	// Source repairs may carry the estimate only on the linked finding.
+	input := *it
+	if it.Register != "" {
+		if _, item, err := findRegisterItem(root, it.Register); err == nil {
+			if input.Points == 0 {
+				input.Points = item.Points
+			}
+			input.Title, input.Body = item.Title, item.Body
+		}
+	}
+	if perPoint <= 0 || perPoint > math.MaxInt/3/max(1, input.Points) {
+		return fmt.Errorf("invalid lines per point; run bashy weave review %d --lines-per-point %d", id, defaultLinesPerPoint)
+	}
+	size, err := reviewSize(reviewDir, baseRef, &input, perPoint, reason)
+	if err != nil {
+		return fmt.Errorf("cannot measure review diff: %w; check git diff %s..HEAD and rerun bashy weave review %d", err, baseRef, id)
+	}
 	verifyExit := 0
 	if it.VerifyCommand != "" {
 		verifyExit, _ = weaveRunVerify(reviewDir, dir, it.VerifyCommand, it)
 	}
 	real := commits > 0
-	blocking := !real || (it.VerifyCommand != "" && verifyExit != 0)
+	blocking := size.Dimension != "" || !real || (it.VerifyCommand != "" && verifyExit != 0)
 	verdict := "pass"
 	if blocking {
 		verdict = "blocked"
 	}
 	notes := fmt.Sprintf("clean-room verify exit=%d, %d files, %d commits", verifyExit, files, commits)
+	notes += "; " + size.note(id)
 	now := time.Now().UTC()
 	res := weaveReviewResult{
+		Size:          size,
 		Issue:         it.ID,
 		Verdict:       verdict,
 		Blocking:      blocking,
@@ -123,6 +149,7 @@ func runWeaveReview(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error
 		if fresh == nil {
 			return fmt.Errorf("run #%d not found%s", id, weaveOtherActiveQueuesHintSuffix(dir))
 		}
+		fresh.ReviewSize = &size
 		fresh.ReviewVerdict = verdict
 		fresh.ReviewBlocking = blocking
 		fresh.ReviewNotes = notes
