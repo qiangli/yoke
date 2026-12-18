@@ -48,7 +48,7 @@ func newSprintSuperviseCmd() *cobra.Command {
 	var question, recommend string
 	var resume, history bool
 	var timeout time.Duration
-	cmd := &cobra.Command{Use: "supervise N", Short: "Record the reviewed plan, lease a manager and wait for its return", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "supervise N", Short: "Record the reviewed plan, lease a manager and wait for its return", Long: "Record the reviewed plan, lease a manager and wait for its return.\n\nReview the sprint first. The rule is one page: bashy supervisor. It covers what to inspect, how far to cut, and the terms this command records: an independent judge (--judge), the test level (--tests) and a hard stop (--max).", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		n := args[0]
 		id, err := strconv.ParseInt(n, 10, 64)
 		if err != nil || id <= 0 || timeout <= 0 {

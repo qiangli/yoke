@@ -637,3 +637,19 @@ func TestSprintReviewerWeaveLaunch(t *testing.T) {
 		t.Fatal("manager did not accept")
 	}
 }
+
+// The review rule must reach an agent from the commands it runs.
+func TestReviewRuleIsNamedWhereAManagerIsHandedASprint(t *testing.T) {
+	if !strings.Contains(newSprintSuperviseCmd().Long, "bashy supervisor") || !strings.Contains(newWeaveStoryHandoffCmd().Long, "bashy supervisor") {
+		t.Fatal("help does not name the review rule")
+	}
+	scorecardEndFixture(t)
+	out, _ := runSprint(t, "handoff", "1", "--to", "planner", "-m", "ready")
+	if !strings.Contains(out, "no reviewed terms") || !strings.Contains(out, "bashy supervisor") {
+		t.Fatalf("handoff without reviewed terms gave no pointer: %s", out)
+	}
+	// No manager named, no pointer: a plain pause is not a handoff of work.
+	if out, _ := runSprint(t, "handoff", "1", "-m", "stepping away"); strings.Contains(out, "no reviewed terms") {
+		t.Fatalf("plain pause printed the pointer: %s", out)
+	}
+}

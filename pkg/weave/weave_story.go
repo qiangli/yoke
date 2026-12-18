@@ -1535,6 +1535,10 @@ open, so the interval with no conductor is still reachable.
 This releases the SEAT, not the CLOCK: the time box keeps running. Use stop to
 close the cadence, end when the sprint is finished.
 
+Hand a sprint to a manager only after it has been reviewed. The review rule
+is one page: bashy supervisor. A handoff with no reviewed terms on the card
+says so on stderr and goes ahead.
+
 Use --to SEAT with --reviewer SEAT to send the brief and notify a default
 reviewer on submission. The manager records acceptance after independent review.
 Use distinct seats even when one tool runs both. For example:
@@ -1565,6 +1569,11 @@ Use distinct seats even when one tool runs both. For example:
 				}
 				if err := sprintDispatchReadyError("sprint handoff", before, story, unprepared); err != nil {
 					return err
+				}
+				// A pointer, never a refusal: the rule has to reach an agent
+				// from the command it runs, since no start-up file is promised.
+				if _, supervised := cmd.Context().Value(supervisionKey{}).(sprintPlan); !supervised && before.Plan == nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "sprint handoff: sprint #%d goes to a manager with no reviewed terms (judge, test level, hard stop). The review rule: bashy supervisor. To record the terms: bashy sprint supervise %d --help\n", id, id)
 				}
 			}
 			var acquired string
