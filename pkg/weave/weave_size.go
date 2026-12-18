@@ -62,7 +62,9 @@ func reviewModules(dir, rev, file string) ([]string, error) {
 	return paths, nil
 }
 
-func reviewSize(dir, base string, it *weaveItem, perPoint int, reason string) (weaveSizeReport, error) {
+// allow lists module paths a reviewer accepted. The item's own text is never
+// read for this: a report from outside could name a module.
+func reviewSize(dir, base string, it *weaveItem, perPoint int, reason string, allow []string) (weaveSizeReport, error) {
 	r := weaveSizeReport{Schema: "bashy-size-v1", Points: it.Points, Budget: it.Points * perPoint, Verdict: "just enough"}
 	if it.Points <= 0 {
 		r.Verdict = "not gated: no points"
@@ -95,7 +97,7 @@ func reviewSize(dir, base string, it *weaveItem, perPoint int, reason string) (w
 			return r, err
 		}
 		for _, dep := range after {
-			if !slices.Contains(before, dep) && !requestedModule(it.Title+"\n"+it.Body, dep) {
+			if !slices.Contains(before, dep) && !slices.Contains(allow, dep) {
 				r.Dimension = "new dependency " + dep
 				break
 			}
@@ -122,19 +124,11 @@ func reviewSize(dir, base string, it *weaveItem, perPoint int, reason string) (w
 	return r, nil
 }
 
-func requestedModule(text, dep string) bool {
-	for _, word := range strings.Fields(text) {
-		word = strings.Trim(word, "`'\"(),:;[].")
-		name, _, _ := strings.Cut(word, "@")
-		if name == dep {
-			return true
-		}
-	}
-	return false
-}
-
 func (r weaveSizeReport) note(id int64) string {
 	summary := fmt.Sprintf("%s (%d net production lines, budget %d)", r.Verdict, r.Net, r.Budget)
+	if dep, ok := strings.CutPrefix(r.Dimension, "new dependency "); ok {
+		return fmt.Sprintf("%s: %s; remove it, or a reviewer who accepts it reruns bashy weave review %d --allow-dep %s", summary, r.Dimension, id, dep)
+	}
 	if r.Verdict == "spree" {
 		return summary + ": " + r.Dimension + "; redo smaller or split the extra with bashy todo add --no-sprint TITLE"
 	}

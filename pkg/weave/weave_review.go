@@ -105,13 +105,13 @@ func runWeaveReview(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error
 			if input.Points == 0 {
 				input.Points = item.Points
 			}
-			input.Title, input.Body = item.Title, item.Body
 		}
 	}
 	if perPoint <= 0 || perPoint > math.MaxInt/3/max(1, input.Points) {
 		return fmt.Errorf("invalid lines per point; run bashy weave review %d --lines-per-point %d", id, defaultLinesPerPoint)
 	}
-	size, err := reviewSize(reviewDir, baseRef, &input, perPoint, reason)
+	allow, _ := cmd.Flags().GetStringArray("allow-dep")
+	size, err := reviewSize(reviewDir, baseRef, &input, perPoint, reason, allow)
 	if err != nil {
 		return fmt.Errorf("cannot measure review diff: %w; check git diff %s..HEAD and rerun bashy weave review %d", err, baseRef, id)
 	}

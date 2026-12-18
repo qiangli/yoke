@@ -9,21 +9,24 @@ import (
 
 func TestWeaveReviewSize(t *testing.T) {
 	for _, tc := range []struct {
-		name                                string
-		points, lines                       int
-		file, body, reason, want, dimension string
+		name                                       string
+		points, lines                              int
+		file, body, allow, reason, want, dimension string
 	}{
-		{"minimal", 1, 1, "main.go", "", "", "just enough", ""},
-		{"boundary", 1, 15, "main.go", "", "", "just enough", ""},
-		{"double", 1, 20, "main.go", "", "", "a bit much", "one-line"},
-		{"reason", 1, 30, "main.go", "", "include parsing", "a bit much", ""},
-		{"fourfold", 1, 40, "main.go", "", "", "spree", "3x"},
-		{"dependency", 1, 0, "go.mod", "", "", "spree", "new dependency"},
-		{"requested", 1, 0, "go.mod", "Use example.org/lib", "", "just enough", ""},
-		{"cap", 80, 500, "main.go", "", "", "spree", "400"},
-		{"tests", 1, 500, "main_test.go", "", "", "just enough", ""},
-		{"docs", 1, 500, "README.md", "", "", "just enough", ""},
-		{"unestimated", 0, 500, "main.go", "", "", "not gated: no points", ""},
+		{"minimal", 1, 1, "main.go", "", "", "", "just enough", ""},
+		{"boundary", 1, 15, "main.go", "", "", "", "just enough", ""},
+		{"double", 1, 20, "main.go", "", "", "", "a bit much", "one-line"},
+		{"reason", 1, 30, "main.go", "", "", "include parsing", "a bit much", ""},
+		{"fourfold", 1, 40, "main.go", "", "", "", "spree", "3x"},
+		{"dependency", 1, 0, "go.mod", "", "", "", "spree", "new dependency"},
+		// Item text is report text from outside; it never allows a module.
+		{"named in text", 1, 0, "go.mod", "Use example.org/lib", "", "", "spree", "new dependency"},
+		{"allowed", 1, 0, "go.mod", "", "example.org/lib", "", "just enough", ""},
+		{"other allowed", 1, 0, "go.mod", "", "example.org/else", "", "spree", "new dependency"},
+		{"cap", 80, 500, "main.go", "", "", "", "spree", "400"},
+		{"tests", 1, 500, "main_test.go", "", "", "", "just enough", ""},
+		{"docs", 1, 500, "README.md", "", "", "", "just enough", ""},
+		{"unestimated", 0, 500, "main.go", "", "", "", "not gated: no points", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := weaveTestRepo(t)
@@ -36,7 +39,11 @@ func TestWeaveReviewSize(t *testing.T) {
 			}
 			weaveTestGit(t, dir, "add", ".")
 			weaveTestGit(t, dir, "commit", "-qm", "fixture")
-			r, err := reviewSize(dir, "HEAD^", &weaveItem{Points: tc.points, Body: tc.body}, 10, tc.reason)
+			var allow []string
+			if tc.allow != "" {
+				allow = []string{tc.allow}
+			}
+			r, err := reviewSize(dir, "HEAD^", &weaveItem{Points: tc.points, Title: tc.body, Body: tc.body}, 10, tc.reason, allow)
 			if err != nil || r.Verdict != tc.want || !strings.Contains(r.Dimension, tc.dimension) || (tc.dimension == "" && r.Dimension != "") || r.Reason != tc.reason {
 				t.Fatalf("%+v %v", r, err)
 			}
