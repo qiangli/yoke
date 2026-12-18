@@ -32,10 +32,11 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name, level string
-		retry, off  bool
+		name, level         string
+		retry, off, feature bool
 	}{
 		{name: "auto", level: LevelAuto},
+		{name: "feature held", level: LevelAuto, feature: true},
 		{name: "auto level with switch off", level: LevelAuto, off: true},
 		{name: "approve", level: LevelApprove},
 		{name: "observe", level: LevelObserve},
@@ -83,6 +84,10 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 				t.Fatal(err)
 			}
 			report := issue.Issue{Kind: "runtime", Text: "Panic while opening Bashy", Labels: []string{issue.BashySourceLabel}, Snapshot: "first"}
+			if tc.feature {
+				report.Kind = issue.KindFeature
+				wantLevel = LevelObserve
+			}
 			filed, err := issue.File(t.Context(), store, report)
 			if tc.retry {
 				if err == nil || filed.ID == "" {
@@ -129,6 +134,9 @@ func TestBashySourceTriageRoutesByAutonomy(t *testing.T) {
 			}
 			if len(decisions) != 1 || decisions[0].Ref != "todo:"+item.ID || decisions[0].Result != wantLevel {
 				t.Fatalf("routing decisions = %+v", decisions)
+			}
+			if tc.feature && (!strings.Contains(decisions[0].Detail, "feature") || !strings.Contains(decisions[0].Detail, "supervise.kinds")) {
+				t.Fatal(decisions)
 			}
 			switch wantLevel {
 			case LevelAuto:

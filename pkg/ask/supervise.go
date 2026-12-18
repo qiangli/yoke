@@ -2,12 +2,14 @@ package ask
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 // SupervisionLimits bound unattended fixes under one root request.
 type SupervisionLimits struct {
+	Kinds          []string      `yaml:"kinds" json:"kinds"`
 	SupervisorBand int           `yaml:"supervisor_band" json:"supervisor_band"`
 	StallFresh     time.Duration `yaml:"stall_fresh" json:"stall_fresh"`
 	StallClaimed   time.Duration `yaml:"stall_claimed" json:"stall_claimed"`
@@ -23,8 +25,13 @@ type SupervisionLimits struct {
 }
 
 func DefaultSupervisionLimits() SupervisionLimits {
-	return SupervisionLimits{SupervisorBand: 5, Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute,
+	return SupervisionLimits{Kinds: []string{"bug"}, SupervisorBand: 5, Priority: "p1", MaxDepth: 2, RootSprints: 3, Failures: 3, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute,
 		WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}
+}
+
+// AllowsKind is shared by steward findings and direct source reports.
+func (l SupervisionLimits) AllowsKind(kind string) bool {
+	return kind != "" && slices.Contains(l.Kinds, kind)
 }
 
 // WaterMarkSettings resolves the water mark and its window; a rules file

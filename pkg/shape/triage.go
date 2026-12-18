@@ -89,6 +89,17 @@ func (s Service) routeSourceTodo(ctx context.Context, store *issue.Store, item *
 		}
 		d.Candidate = card
 	case LevelAuto:
+		limits := ask.DefaultSupervisionLimits()
+		if rules, _, err := ask.LoadRules(""); err != nil {
+			return "", err
+		} else if rules != nil {
+			limits = rules.Supervise
+		}
+		if !limits.AllowsKind(item.Kind) {
+			d.Result = LevelObserve
+			d.Detail = fmt.Sprintf("kind %q is outside supervise.kinds in approve-rules.yaml", item.Kind)
+			break
+		}
 		if !shapestate.AutoEnabled(home) {
 			return "", shapestate.ProposeAt(home, "fix", ref, "auto-level Bashy source report: "+item.Title)
 		}

@@ -3,6 +3,7 @@ package ask
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -76,7 +77,7 @@ func TestSupervisionFixPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules, _, err := LoadRules("")
-	if err != nil || rules.Supervise != (SupervisionLimits{SupervisorBand: 5, Priority: "p2", MaxDepth: 0, RootSprints: 5, Failures: 2, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute, WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}) {
+	if err != nil || !reflect.DeepEqual(rules.Supervise, SupervisionLimits{Kinds: []string{"bug"}, SupervisorBand: 5, Priority: "p2", MaxDepth: 0, RootSprints: 5, Failures: 2, StallFresh: 10 * time.Minute, StallClaimed: 30 * time.Minute, WaterMarkDays: 10, MarksWindow: 7 * 24 * time.Hour}) {
 		t.Fatal(rules, err)
 	}
 	check(false)
