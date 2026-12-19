@@ -136,3 +136,32 @@ exec "$CANDIDATE" "$@"
 		t.Fatalf("wakes %d: %v %+v", wakes, err, posts)
 	}
 }
+
+// The decisions of the hard stop that need no built driver: when a budget is
+// spent, and which names a failed gate yields for the todos it files.
+func TestSprintBudgetSpentAndFailureNames(t *testing.T) {
+	now := time.Now()
+	past, future := now.Add(-time.Minute).UnixMilli(), now.Add(time.Minute).UnixMilli()
+	for _, tc := range []struct {
+		name string
+		plan *sprintPlan
+		want bool
+	}{
+		{"no supervision", nil, false},
+		{"no hard stop", &sprintPlan{}, false},
+		{"hard stop ahead", &sprintPlan{Max: "1h", DeadlineMS: future}, false},
+		{"hard stop passed", &sprintPlan{Max: "1h", DeadlineMS: past}, true},
+		{"deadline without a recorded stop", &sprintPlan{DeadlineMS: past}, false},
+	} {
+		if got := (&weaveStory{Plan: tc.plan}).budgetSpent(now); got != tc.want {
+			t.Fatalf("%s: spent=%t, want %t", tc.name, got, tc.want)
+		}
+	}
+	names := budgetFailures("--- FAIL: TestOne (0.01s)\n    --- FAIL: TestOne/case (0.00s)\n--- FAIL: TestOne (0.02s)\nsecret output\n")
+	if len(names) != 2 || names[0] != "TestOne" || names[1] != "TestOne/case" {
+		t.Fatalf("names: %q", names)
+	}
+	if got := budgetFailures("build failed: secret output"); len(got) != 1 || got[0] != "build or test gate" {
+		t.Fatalf("no test name: %q", got)
+	}
+}
