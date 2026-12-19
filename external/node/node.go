@@ -133,6 +133,9 @@ func Ensure(ctx context.Context, version string) (nodeBin, binDir string, err er
 		return p, filepath.Dir(p), nil
 	}
 
+	if binmgr.Offline() {
+		return "", "", fmt.Errorf("node %s not cached; BASHY_OFFLINE=1 refuses checksum and runtime download", version)
+	}
 	filename := base + ext
 	url := fmt.Sprintf("https://nodejs.org/dist/v%s/%s", version, filename)
 	sha, err := resolveSHA(ctx, version, filename)

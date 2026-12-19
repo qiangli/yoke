@@ -39,7 +39,7 @@ cli:
     setup: |
       mkdir -p {state_dir}
       printf '{"providers":[{"id":"bashy","name":"bashy","apiType":"openai-chat-completions","baseUrl":"%s","access":{"type":"api-key","apiKey":"%s"},"personalModelIds":["%s"]}]}\n' {base_url} "$ZCODE_API_KEY" {model} > {state_dir}/provider_config.json
-    notes: Official Z.ai CLI, source built from the pinned upstream commit with provisioned Node.js and pnpm.
+    notes: Official Z.ai CLI, source built from the pinned upstream commit with pinned Node.js. Connected initialization caches frozen dependencies. Offline rebuilds require both the complete source cache and the Node runtime.
     watchdog:
       max_runtime: 45m
       mem_limit: 12g

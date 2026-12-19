@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -276,4 +277,48 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// The gate supplies a disposable, initialized native cache with the wrapper
+// and CLI output omitted. A warm launch cannot establish a rebuild.
+func TestZcodeSourceRebuildSealed(t *testing.T) {
+	if os.Getenv("YOKE_LIVE_ZCODE_REBUILD") != "1" {
+		t.Skip("requires disposable seeded cache in a network-disabled sandbox")
+	}
+	if os.Getenv("BASHY_OFFLINE") != "1" || os.Getenv("BASHY_BIN_CACHE") == "" {
+		t.Fatal("set BASHY_OFFLINE=1 and BASHY_BIN_CACHE to a disposable seed")
+	}
+	t.Setenv(fleet.ToolBinaryOverrideEnv("zcode"), "")
+	l, err := ResolveWithCatalog("zcode-glm-5.3", Options{DryRun: true}, func() *fleet.Catalog {
+		return fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.ManagedTool == nil {
+		t.Fatal("managed ZCode pin required")
+	}
+	entry, err := binmgr.InstallPath(*l.ManagedTool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(filepath.Dir(entry))
+	js := filepath.Join(root, "apps/zcode-cli/packages/cli/dist/zcode.cjs")
+	for _, file := range []string{js, zcodeBuildPath(entry)} {
+		if _, err := os.Lstat(file); !os.IsNotExist(err) {
+			t.Fatalf("seed must omit %s: %v", file, err)
+		}
+	}
+	path, err := EnsureManaged(context.Background(), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := zcodeDependencies(context.Background(), root, l.ManagedTool.Version, ""); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), path, "--version")
+	cmd.Env = []string{"HOME=" + t.TempDir(), "BASHY_OFFLINE=1", "PATH=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil || len(bytes.TrimSpace(out)) == 0 {
+		t.Fatalf("offline CLI startup: %v: %s", err, out)
+	}
 }

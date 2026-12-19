@@ -204,3 +204,26 @@ per tool x provider; recorded event streams), `script/layer-gate.sh`, and a shri
 ratchet counting third-party tool-name literals in non-test Go. Pin bumps run the full
 yoke suite and bashy `make test` + `make test-bash` 86/86 on the remote test host.
 A3 is sequenced after S575 S1 (fleet leaves the cert build).
+
+### ZCode offline rebuild
+
+An initial connected managed launch provisions the pinned source and Node
+runtime, installs the frozen dependencies once with Corepack and records
+`.bashy-zcode-inputs.json` inside the extracted source tree. The inventory
+binds the source revision, native platform, Node version, lockfile hash and
+the contents and relative links of the hoisted dependency trees. Use a
+fresh cache when migrating a legacy installation without this inventory.
+
+For an offline rebuild, preseed both `zcode/<revision>` and `node/<version>`
+from the initialized Bashy binary cache on the same platform. Preserve hidden
+files, relative links and executable modes. Set `BASHY_OFFLINE=1`. The build
+runs the pinned Node executable directly with local TypeScript, Vite and
+esbuild inputs. Missing or modified dependencies fail before compilation.
+The model provider used after launch is separate from CLI provisioning.
+
+For gate verification use a disposable copy in a network-disabled sandbox.
+Omit the generated wrapper and `apps/zcode-cli/packages/cli/dist/zcode.cjs`
+from the copy. With `BASHY_BIN_CACHE` pointing at the copy, run
+`BASHY_OFFLINE=1 YOKE_LIVE_ZCODE_REBUILD=1 go test -count=1 ./pkg/agentlaunch -run '^TestZcodeSourceRebuildSealed$'`.
+The check rejects a warm CLI, rebuilds from the inventory, rechecks the
+dependency tree and runs the new executable with `--version`.
