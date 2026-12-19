@@ -141,7 +141,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 			return nil, false, nil
 		}
 		if !st.Native {
-			l.Tool, l.ManagedTool = st.Path, nil
+			l.Tool, l.SetupWrapped, l.ManagedTool = st.Path, "", nil
 		}
 	}
 	var preparedInbox bus.PreparedPreamble

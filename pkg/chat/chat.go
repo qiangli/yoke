@@ -332,9 +332,10 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 // match the capability matrix, whose rows are keyed by tool:model.
 type Launch struct {
 	roomSession string   // isolate room turns from the member’s private conversation
-	Nick        string   // canonical agent nickname, or the bare name the caller typed
-	Tool        string   // the executable to run
-	ToolName    string   // the tool's registry name
+	Nick         string   // canonical agent nickname, or the bare name the caller typed
+	Tool         string   // the executable to run
+	SetupWrapped string   // the tool's own executable when Tool is a setup shell wrapper
+	ToolName     string   // the tool's registry name
 	Model       string   // provider-side model id ("" when none was selected)
 	ModelName   string   // the model's registry alias
 	Args        []string // argv after the binary, prompt NOT included
@@ -373,6 +374,7 @@ func fromAgentLaunch(l agentlaunch.Launch) Launch {
 	return Launch{
 		Nick:                 l.Nick,
 		Tool:                 l.Tool,
+		SetupWrapped:         l.SetupWrapped,
 		ToolName:             l.ToolName,
 		Model:                l.Model,
 		ModelName:            l.ModelName,
@@ -390,6 +392,7 @@ func toAgentLaunch(l Launch) agentlaunch.Launch {
 	return agentlaunch.Launch{
 		Nick:                 l.Nick,
 		Tool:                 l.Tool,
+		SetupWrapped:         l.SetupWrapped,
 		ToolName:             l.ToolName,
 		Model:                l.Model,
 		ModelName:            l.ModelName,
@@ -575,7 +578,7 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 		if err != nil {
 			return "", 127, err
 		}
-		if launch.ManagedTool != nil {
+		if launch.ManagedTool != nil && launch.SetupWrapped == "" {
 			agent = path
 		}
 	}
@@ -760,7 +763,9 @@ func agentCommand(ctx context.Context, agent string, args []string, cwd string) 
 	// leaves the cache path in argv[0], and the spawn reports it.
 	if l, ok := LaunchFrom(ctx); ok && l.ManagedTool != nil {
 		if p, err := agentlaunch.EnsureManaged(ctx, toAgentLaunch(l)); err == nil {
-			bin = p
+			if l.SetupWrapped == "" {
+				bin = p
+			}
 		} else {
 			fmt.Fprintf(os.Stderr, "chat: %v\n", err)
 		}
@@ -1613,7 +1618,7 @@ func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 		if err != nil {
 			return Result{SchemaVersion: schemaVersion, Agent: lnch.Tool, Nick: name, Role: opt.Role, ExitCode: 2}, err
 		}
-		lnch.Tool, lnch.Env, lnch.ManagedTool = bin, menv, mtool
+		lnch.Tool, lnch.SetupWrapped, lnch.Env, lnch.ManagedTool = bin, "", menv, mtool
 	}
 	// A caller asking to observe a turn live needs the tool's declared event
 	// stream, not a pipe around a CLI that buffers prose until exit. The fleet

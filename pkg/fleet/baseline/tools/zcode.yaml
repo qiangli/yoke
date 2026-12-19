@@ -27,7 +27,9 @@ cli:
     # TUI, -p/--prompt is the non-interactive one-shot, and there is no
     # --model flag — the model is the personal provider config the setup
     # below writes into {state_dir}. Keep --mode yolo, drop -p/{prompt}.
-    steer_exec: zcode --mode yolo
+    # Pass --no-color so zcode's empty-screen logo shimmer (animateEmptyLogo)
+    # does not continuously redraw the PTY and block pool readiness settling.
+    steer_exec: zcode --mode yolo --no-color
     unsafe: {values: {--mode: [yolo]}}
     prompt_position: last
     key_env: [ZCODE_API_KEY]

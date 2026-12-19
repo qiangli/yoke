@@ -62,15 +62,15 @@ func TestZcodeSeedSteerExec(t *testing.T) {
 	if !ok {
 		t.Fatal("zcode seed missing")
 	}
-	if got := tool.CLI.Launch.SteerExec; got != "zcode --mode yolo" {
-		t.Errorf("steer_exec = %q, want zcode --mode yolo", got)
+	if got := tool.CLI.Launch.SteerExec; got != "zcode --mode yolo --no-color" {
+		t.Errorf("steer_exec = %q, want zcode --mode yolo --no-color", got)
 	}
 	argv, ok := tool.SteerArgvPrefix("glm-5.3")
 	if !ok {
 		t.Fatal("zcode is not steerable")
 	}
-	if got := strings.Join(argv, " "); got != "--mode yolo" {
-		t.Errorf("steer argv = %q, want --mode yolo (bound model must not be injected)", got)
+	if got := strings.Join(argv, " "); got != "--mode yolo --no-color" {
+		t.Errorf("steer argv = %q, want --mode yolo --no-color (bound model must not be injected)", got)
 	}
 	if tool.SteerTakesPrompt() {
 		t.Error("zcode steer must not take a prompt")

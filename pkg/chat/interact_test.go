@@ -1,11 +1,20 @@
 package chat
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
@@ -105,4 +114,131 @@ func TestSpawnErrorNamesPathAndOverride(t *testing.T) {
 	if got := spawnError(Launch{ToolName: "x"}, "/p/x", cause).Error(); strings.Contains(got, "BASHY_TOOL_BINARY") {
 		t.Errorf("unmanaged error should not offer an override: %s", got)
 	}
+}
+
+func TestManagedLaunchPreservesSetupWrapperAcrossChatPaths(t *testing.T) {
+	binName := binmgr.BinaryName("pinnedtool")
+	// Reject --bashsharp if chat overwrites the setup shell argv[0] with the managed binary.
+	payload := []byte("#!/bin/sh\nif [ \"$1\" = \"--bashsharp\" ]; then echo \"Unknown option '--bashsharp'\" >&2; exit 2; fi\necho \"MANAGED_OK:${SETUP_RAN:-no}:$*\"\n")
+	var zbuf bytes.Buffer
+	zw := zip.NewWriter(&zbuf)
+	zf, err := zw.Create(binName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zf.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := zbuf.Bytes()
+	sum := sha256.Sum256(archive)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(archive)
+	}))
+	defer srv.Close()
+
+	wrapperDir := t.TempDir()
+	wrapperShell := filepath.Join(wrapperDir, "fake-bashy")
+	wrapperScript := "#!/bin/sh\nif [ \"$1\" != \"--bashsharp\" ] || [ \"$2\" != \"-c\" ]; then echo \"bad wrapper args: $*\" >&2; exit 3; fi\nscript=\"$3\"; name=\"$4\"; shift 4\nexec /bin/sh -c \"$script\" \"$name\" \"$@\"\n"
+	if err := os.WriteFile(wrapperShell, []byte(wrapperScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prevShell := agentlaunch.SetupShell
+	agentlaunch.SetupShell = func() (string, error) { return wrapperShell, nil }
+	t.Cleanup(func() { agentlaunch.SetupShell = prevShell })
+
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
+	bt := &binmgr.Tool{
+		Name:    "pinnedtool",
+		Version: "1.0.0",
+		Assets: map[string]binmgr.Asset{
+			binmgr.Platform(): {URL: srv.URL + "/pinnedtool.zip", SHA256: hex.EncodeToString(sum[:]), Binary: binName},
+		},
+	}
+	makeWrapped := func(t *testing.T) agentlaunch.Launch {
+		t.Helper()
+		t.Setenv("BASHY_BIN_CACHE", t.TempDir())
+		target, err := binmgr.InstallPath(*bt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return agentlaunch.Launch{
+			Tool:         wrapperShell,
+			SetupWrapped: target,
+			ToolName:     "wrapped-managed",
+			Args:         []string{"--bashsharp", "-c", "export SETUP_RAN=yes\nexec \"$@\"", "wrapped-managed-setup", target, "-p"},
+			ManagedTool:  bt,
+		}
+	}
+
+	t.Run("setup-wrapped managed tool keeps wrapper as argv0", func(t *testing.T) {
+		// Path 1: interactiveBinary
+		al := makeWrapped(t)
+		l := fromAgentLaunch(al)
+		ibin, err := interactiveBinary(context.Background(), l)
+		if err != nil {
+			t.Fatalf("interactiveBinary: %v", err)
+		}
+		if ibin != wrapperShell {
+			t.Fatalf("interactiveBinary = %q, want setup wrapper %q", ibin, wrapperShell)
+		}
+		if _, err := os.Stat(al.SetupWrapped); err != nil {
+			t.Fatalf("interactiveBinary did not install managed binary at %q: %v", al.SetupWrapped, err)
+		}
+
+		// Path 2: agentCommand
+		al = makeWrapped(t)
+		l = fromAgentLaunch(al)
+		ctx := withLaunch(context.Background(), l)
+		cmd := agentCommand(ctx, l.Tool, l.Args, t.TempDir())
+		if cmd.Path != wrapperShell {
+			t.Fatalf("agentCommand Path = %q, want setup wrapper %q", cmd.Path, wrapperShell)
+		}
+		if _, err := os.Stat(al.SetupWrapped); err != nil {
+			t.Fatalf("agentCommand did not install managed binary at %q: %v", al.SetupWrapped, err)
+		}
+
+		// Path 3: execRunner.Run
+		al = makeWrapped(t)
+		l = fromAgentLaunch(al)
+		ctx = withLaunch(context.Background(), l)
+		out, code, err := (execRunner{}).Run(ctx, l.Tool, append(append([]string(nil), l.Args...), "hello"), t.TempDir())
+		if err != nil || code != 0 || !strings.Contains(out, "MANAGED_OK:yes:-p hello") {
+			t.Fatalf("execRunner.Run: code=%d err=%v out=%q", code, err, out)
+		}
+	})
+
+	t.Run("no-setup managed tool installs and uses managed binary as argv0", func(t *testing.T) {
+		t.Setenv("BASHY_BIN_CACHE", t.TempDir())
+		wantPath, err := binmgr.InstallPath(*bt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Simulate callers holding a bare tool name before EnsureManaged resolves the cache path.
+		l := fromAgentLaunch(agentlaunch.Launch{
+			Tool:        "pinnedtool",
+			ToolName:    "plain-managed",
+			Args:        []string{"-p"},
+			ManagedTool: bt,
+		})
+
+		ibin, err := interactiveBinary(context.Background(), l)
+		if err != nil || ibin != wantPath {
+			t.Fatalf("interactiveBinary = %q, %v; want %q", ibin, err, wantPath)
+		}
+
+		ctx := withLaunch(context.Background(), l)
+		cmd := agentCommand(ctx, l.Tool, l.Args, t.TempDir())
+		if cmd.Path != wantPath {
+			t.Fatalf("agentCommand Path = %q, want %q", cmd.Path, wantPath)
+		}
+
+		out, code, err := (execRunner{}).Run(ctx, l.Tool, append(append([]string(nil), l.Args...), "hello"), t.TempDir())
+		if err != nil || code != 0 || !strings.Contains(out, "MANAGED_OK:no:-p hello") {
+			t.Fatalf("execRunner.Run: code=%d err=%v out=%q", code, err, out)
+		}
+	})
 }

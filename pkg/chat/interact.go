@@ -480,7 +480,9 @@ func interactiveBinary(ctx context.Context, l Launch) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		tool = p
+		if l.SetupWrapped == "" {
+			tool = p
+		}
 	}
 	if p := ResolveToolBinary(tool); p != "" {
 		tool = p
