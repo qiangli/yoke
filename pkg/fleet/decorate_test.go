@@ -17,6 +17,10 @@ import (
 // ahead of it in canonical-name order and the family-alias pass had no
 // cascade exclusion.
 func TestFamilyAliasSkipsCascadesAndClones(t *testing.T) {
+	// The fixture names its own newest glm (5.3 here), so the test must not
+	// see the shipped seeds: every new baseline model would otherwise move
+	// the floating alias out from under the fixture.
+	t.Setenv("BASHY_FLEET_SEEDS", "off")
 	root := t.TempDir()
 	cat := fleet.New(fleet.WithRoot(root))
 

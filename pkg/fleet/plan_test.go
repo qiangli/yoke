@@ -74,7 +74,7 @@ func TestEmbeddedPlansAreDatedSourcedAndResolved(t *testing.T) {
 	// AI Ultra on 2026-10-20); the Muse and GLM seats are Pro.
 	for model, tier := range map[string]string{
 		"opus5.5": PlanTierMax, "gpt6-sol": PlanTierMax,
-		"gemini3.8-flash": PlanTierMax, "muse-spark1.3": PlanTierPro, "glm-5.3": PlanTierPro,
+		"gemini3.8-flash": PlanTierMax, "muse-spark1.3": PlanTierPro, "glm-5.3": PlanTierPro, "glm-5.4": PlanTierPro,
 		// Served by agy, so billed through the Google seat, not Anthropic's.
 		"opus4.6": PlanTierMax,
 	} {

@@ -1,0 +1,9 @@
+agents:
+  - name: zcode-glm-5.4
+    aliases: [glm]
+    tool: zcode
+    model: glm-5.4
+    display: "zcode · glm-5.4"
+    ledger:
+      reliability: unmeasured
+      notes: seeded from the verified zcode launch contract

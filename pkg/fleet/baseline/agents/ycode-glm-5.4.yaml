@@ -1,0 +1,8 @@
+agents:
+  - name: ycode-glm-5.4
+    tool: ycode
+    model: glm-5.4
+    display: "ycode · glm-5.4"
+    ledger:
+      reliability: unmeasured
+      notes: seeded from the verified ycode launch contract

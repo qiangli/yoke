@@ -195,8 +195,10 @@ func TestEmbeddedSeedsCurrentRoster(t *testing.T) {
 		{"opencode-glm-5.3-flash", "opencode", "glm-5.3-flash", "zai-coding-plan/glm-5.3-flash"},
 		{"ycode-glm-5.3", "ycode", "glm-5.3", "glm-5.3"},
 		{"ycode-glm-5.3-flash", "ycode", "glm-5.3-flash", "glm-5.3-flash"},
+		{"ycode-glm-5.4", "ycode", "glm-5.4", "glm-5.4"},
 		{"ycode-deepseek-v4-pro", "ycode", "deepseek-v4-pro", "deepseek-v4-pro"},
 		{"zcode-glm-5.3", "zcode", "glm-5.3", "glm-5.3"},
+		{"zcode-glm-5.4", "zcode", "glm-5.4", "glm-5.4"},
 	} {
 		a, tool, m, err := c.Binding(tc.agent)
 		if err != nil {

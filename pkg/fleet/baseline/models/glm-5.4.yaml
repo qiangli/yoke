@@ -1,0 +1,48 @@
+name: glm-5.4
+family: glm
+version: "5.4"
+band: 4
+band_source: seeded
+band_season: 1
+# Seeded at the same band as 5.3; no exam is part of S935.3. Route as a
+# coder or conductor. Do not infer L4/steward judgment from this
+# evidence: the seeded ladder proves nothing yet — bounded decomposition,
+# review, and synthesis are still to be measured for 5.4.
+
+display: GLM-5.4 (z.ai)
+provider: openai-compat
+kind: api          # AUTH: an API key (same zai key as 5.3)
+billing: flat      # PAY: the same prepaid GLM Coding Plan seat. Free at the margin.
+plan: zai-glm-coding-pro  # the seat this model is billed through; see plans/zai-glm-coding-pro.yaml
+base_url: https://api.z.ai/api/coding/paas/v4
+api_key_ref: zai
+# SAME endpoint and SAME key as 5.3 — verified live, not assumed. The coding-plan path
+# (/api/coding/paas/v4, NOT the general /api/paas/v4) still applies; a coding-plan key
+# on the general endpoint is rejected in a way that reads like "the model is broken".
+model: glm-5.4
+# CONTEXT: the vendor's model page, https://docs.z.ai/guides/llm/glm-5.4
+# (read 2026-12-19), states a 1M-token context window and a maximum output
+# length of 128K tokens (the schema has no max-output field; genie reserves
+# its own). "1M" is recorded as 1,000,000 — Z.ai does not spell the exact
+# figure, and the decimal reading is the conservative budget. Without this
+# line genie would run the model under a 32768-token fallback (20480 usable).
+context_length: 1000000
+quality: 0.86
+cost_micro: 900
+ids:
+  ycode: glm-5.4
+  # opencode takes `provider/model` and its provider for this seat is the
+  # CODING PLAN (`zai-coding-plan`, api.z.ai/api/coding/paas/v4), not `zai`
+  # (the general /api/paas/v4 that rejects a coding-plan key). S935.3 ships
+  # no opencode agent for 5.4, so no opencode id is recorded here yet.
+
+# LIVE-VERIFIED 2026-12-19 on this host, against the coding-plan endpoint:
+#   GET  /models             -> glm-5.4 present (13 ids listed, 4.5 … 5.4)
+#   POST /chat/completions   -> 200, model=glm-5.4, finish_reason=stop, content "OK"
+#   (max_tokens 256; 3 completion tokens, 2 of them reasoning — 5.4 spends
+#   reasoning tokens like 5.3, so callers must budget for them first and treat
+#   empty content on a 200 as a failure, not an answer.)
+#
+# NO PRICE ROW: the vendor's model page publishes no rate, and the
+# coding-plan seat this record rides is flat. A per-token table cannot
+# honestly price what has no list rate.
