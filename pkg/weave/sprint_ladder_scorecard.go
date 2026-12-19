@@ -78,7 +78,7 @@ func sprintManagerName(s *weaveStory) string {
 					continue
 				}
 				if strings.EqualFold(c.Author, reviewer) {
-					if prev := sprintLeaseTakenFrom(c.Body); prev != "" && !strings.EqualFold(prev, reviewer) {
+					if prev := sprintLeaseTakenFrom(c.Body); prev != "" && !sprintHolderIsReviewer(s, reviewer, prev) {
 						return prev
 					}
 					continue
@@ -96,10 +96,12 @@ func sprintManagerName(s *weaveStory) string {
 // or "" when the entry records no previous holder. A take-back after a
 // delivery manager stopped without handing off is "force-took conductor
 // lease from PREV"; a stale-lease recovery is "took STALE conductor lease
-// from PREV (recovery)". An unclaimed take and a same-seat rename name no
-// other holder.
+// from PREV (recovery)". A takeover that retires the old owner's session is
+// "renamed own conductor lease from PREV" (Sprints 931 and 933 took the
+// sprint back from a retired pool seat this way). An unclaimed take and a
+// same-seat resume name no other holder.
 func sprintLeaseTakenFrom(body string) string {
-	for _, prefix := range []string{"force-took conductor lease from ", "took STALE conductor lease from "} {
+	for _, prefix := range []string{"force-took conductor lease from ", "took STALE conductor lease from ", "renamed own conductor lease from "} {
 		if rest, ok := strings.CutPrefix(body, prefix); ok {
 			if prev := strings.Fields(rest); len(prev) > 0 {
 				return prev[0]
@@ -108,6 +110,28 @@ func sprintLeaseTakenFrom(body string) string {
 		}
 	}
 	return ""
+}
+
+// sprintHolderIsReviewer reports whether a previous holder named by a
+// reviewer-authored take entry is the reviewer under an earlier name — a
+// true same-agent rename, which keeps the reviewer's credit. Anything else
+// is another manager the lease was taken back from. The comparison is by
+// spelling (the seat and its reviewer spelling) and by catalog identity
+// (both resolve to the same canonical agent name); a shared tool:model
+// binding alone never counts, since two managers can ride one binding.
+func sprintHolderIsReviewer(s *weaveStory, reviewer, prev string) bool {
+	if strings.EqualFold(prev, reviewer) || strings.EqualFold(prev, s.Reviewer) {
+		return true
+	}
+	a, ok := fleetCatalog().Agent(prev)
+	if !ok {
+		return false
+	}
+	b, ok := fleetCatalog().Agent(reviewer)
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Name), strings.TrimSpace(b.Name))
 }
 
 // sprintScorecardAtEnd scores the ending sprint and records it. It runs inside

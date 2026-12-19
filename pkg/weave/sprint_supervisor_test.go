@@ -134,6 +134,26 @@ func TestSupervisorTakebackPrefersLatestHolder(t *testing.T) {
 	}
 }
 
+func TestSupervisorRetiredTakebackScoresManager(t *testing.T) {
+	// Real entry text from Sprint 933: the reviewer took the sprint back
+	// from the delivery manager's retired pool seat.
+	s := &weaveStory{Reviewer: "claude-fable5.2", Owner: "claude-fable5.2", Lease: &weaveStoryLease{Holder: "claude-fable5.2"}}
+	weaveStoryAppend(s, "claude-fable5.2", kindStage, "renamed own conductor lease from pool-pxozozfbbr6xghlc")
+	if got := sprintManagerName(s); got != "pool-pxozozfbbr6xghlc" {
+		t.Errorf("scored %s instead of pool-pxozozfbbr6xghlc", got)
+	}
+}
+
+func TestSupervisorSelfRenameScoresReviewer(t *testing.T) {
+	// A true same-agent rename: the previous holder is the reviewer's own
+	// earlier name, so the reviewer keeps the credit.
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "planner", kindStage, "renamed own conductor lease from PLANNER")
+	if got := sprintManagerName(s); got != "planner" {
+		t.Errorf("scored %s instead of planner", got)
+	}
+}
+
 func TestSupervisorNoHandoffScoresReviewer(t *testing.T) {
 	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
 	weaveStoryAppend(s, "planner", kindStage, "took conductor lease (was unclaimed)")
