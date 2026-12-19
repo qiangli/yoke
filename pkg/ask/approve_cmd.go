@@ -108,6 +108,7 @@ type approvalView struct {
 	Options   []ApprovalOption `json:"options,omitempty"`
 	NeedState string           `json:"need_state,omitempty"`
 	Prior     []Decision       `json:"prior_decisions,omitempty"`
+	Delivery  *Delivery        `json:"delivery,omitempty"`
 	Holder    string           `json:"holder,omitempty"`
 	HeldAt    string           `json:"held_at,omitempty"`
 	Wait      string           `json:"wait_command,omitempty"`
@@ -139,6 +140,9 @@ func viewOf(r Request) approvalView {
 			v.Resume = ResumeFlag(v.Token, d)
 		} else {
 			v.NeedState = answeredNeedState(d)
+			if rec, ok := LoadDelivery(r.ID); ok {
+				v.Delivery = &rec
+			}
 		}
 	} else if v.Need != nil {
 		now := time.Now()
@@ -303,6 +307,9 @@ func newApproveShowCmd() *cobra.Command {
 				}
 				if v.Resume != "" {
 					fmt.Fprintf(w, "resume:    %s\n", v.Resume)
+				}
+				if rec := v.Delivery; rec != nil {
+					fmt.Fprintf(w, "delivery:  %s\n", deliveryLine(*rec))
 				}
 			}
 			return nil
@@ -737,4 +744,12 @@ func clip(s string, n int) string {
 		return s
 	}
 	return s[:n-1] + "…"
+}
+
+// deliveryLine is the one human-read line of a delivery record.
+func deliveryLine(rec Delivery) string {
+	if rec.Notice == "undeliverable" {
+		return fmt.Sprintf("notice to %s undeliverable: %s; reach it with: %s", rec.To, rec.NoticeCause, rec.Reach)
+	}
+	return fmt.Sprintf("notice to %s %s", rec.To, rec.Notice)
 }

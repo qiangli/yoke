@@ -1,0 +1,194 @@
+package ask
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/room"
+)
+
+// Sprint 938, story 5b5ea98d: a needs request records a requester the answer
+// can reach, and an undeliverable answer notice is recorded on the request.
+
+// liveSession puts the two rows `bashy chat sessions` shows for one attended
+// vendor session on the room: its log-only instance row and its registered,
+// steerable name. Both name this test process, the session's ancestor.
+func liveSession(t *testing.T, name, tool string) {
+	t.Helper()
+	for _, c := range []room.Card{
+		{ID: "instance:048a683b-0000-4000-8000-000000000000", Tool: tool, Mode: "interactive", PID: os.Getpid()},
+		{ID: name, Tool: tool, Nick: tool, Mode: "interactive", PID: os.Getpid(), CtlSock: "ctl-" + name},
+	} {
+		if err := room.Join(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func asHarness(t *testing.T, tool string) {
+	t.Helper()
+	detectAgentTool = func() (string, bool) { return tool, true }
+}
+
+func stubNotify(t *testing.T, fail error) *[]string {
+	t.Helper()
+	var got []string
+	old := notifyFn
+	notifyFn = func(from, to, subject string) error {
+		got = append(got, from+">"+to+": "+subject)
+		return fail
+	}
+	t.Cleanup(func() { notifyFn = old })
+	return &got
+}
+
+// deliveryOf reads the delivery record `approve show --json` prints.
+func deliveryOf(t *testing.T, id string) map[string]any {
+	t.Helper()
+	out, _, err := runApprove(t, "show", id, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Delivery map[string]any `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("show json: %v\n%s", err, out)
+	}
+	return v.Delivery
+}
+
+// Request a19935e8: an interactive codex session the front door named only by
+// its tool recorded "codex"; its registered name was codex-048a683b.
+func TestNeedRequesterIsTheSessionsRegisteredName(t *testing.T) {
+	isolateNeeds(t)
+	liveSession(t, "codex-048a683b", "codex")
+	asHarness(t, "codex")
+	id := raise(t, "--kind", "approval", "--title", "Authorize?", "--option", "yes", "--key", "a1")
+	if from := showNeed(t, id).Need.From; from != "codex-048a683b" {
+		t.Fatalf("requester = %q, want the session's registered name codex-048a683b", from)
+	}
+}
+
+// Request a317c30c: an attended session whose front door recorded the harness
+// ("muse"), or could not attribute the caller at all, names its session.
+func TestNeedHarnessRecordedRequesterIsTheSessionsName(t *testing.T) {
+	for _, recorded := range []string{"muse", "unattributed"} {
+		t.Run(recorded, func(t *testing.T) {
+			isolateNeeds(t)
+			liveSession(t, "muse-690af3f9", "muse")
+			asHarness(t, "muse")
+			principal.RecordHarness(recorded)
+			t.Cleanup(func() { principal.RecordHarness("") })
+			id := raise(t, "--kind", "approval", "--title", "Authorize?", "--option", "yes", "--key", "m-"+recorded)
+			if from := showNeed(t, id).Need.From; from != "muse-690af3f9" {
+				t.Fatalf("requester = %q, want muse-690af3f9", from)
+			}
+		})
+	}
+}
+
+// A stamped agent or pool seat keeps its own name, even when it runs inside
+// another registered session.
+func TestNeedStampedRequesterNameUnchanged(t *testing.T) {
+	t.Run("stamped agent", func(t *testing.T) {
+		isolateNeeds(t)
+		liveSession(t, "codex-048a683b", "codex")
+		asAgent(t, "mgr-741")
+		asHarness(t, "codex")
+		id := raise(t, "--kind", "decision", "--title", "Go?", "--key", "s1")
+		if from := showNeed(t, id).Need.From; from != "mgr-741" {
+			t.Fatalf("requester = %q, want mgr-741", from)
+		}
+	})
+	t.Run("pool seat", func(t *testing.T) {
+		isolateNeeds(t)
+		liveSession(t, "muse-690af3f9", "muse")
+		asAgent(t, "pool-3ca2utjm2x5uijg4")
+		principal.RecordHarness("pool-3ca2utjm2x5uijg4")
+		t.Cleanup(func() { principal.RecordHarness("") })
+		id := raise(t, "--kind", "decision", "--title", "Go?", "--key", "s2")
+		if from := showNeed(t, id).Need.From; from != "pool-3ca2utjm2x5uijg4" {
+			t.Fatalf("requester = %q, want pool-3ca2utjm2x5uijg4", from)
+		}
+	})
+}
+
+// A notice that cannot be delivered is written on the request with its cause
+// and the command that reaches the requester; the answer still succeeds.
+func TestNeedUndeliverableNoticeIsRecorded(t *testing.T) {
+	isolateNeeds(t)
+	got := stubNotify(t, errors.New(`notify: no reader is named "mgr-741"`))
+	asAgent(t, "mgr-741")
+	id := raise(t, "--kind", "decision", "--title", "Go?", "--option", "go", "--key", "u1")
+	asHuman(t)
+	if _, _, err := runApprove(t, "allow", "key:u1", "--option", "go"); err != nil {
+		t.Fatalf("the answer must succeed: %v", err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("notice attempts = %q, want one", *got)
+	}
+	d := deliveryOf(t, id)
+	if d["to"] != "mgr-741" || d["notice"] != "undeliverable" {
+		t.Fatalf("delivery = %v, want an undeliverable notice to mgr-741", d)
+	}
+	if c, _ := d["notice_cause"].(string); !strings.Contains(c, "no reader") {
+		t.Fatalf("notice_cause = %q, want the notify error", c)
+	}
+	reach, _ := d["reach"].(string)
+	if !strings.Contains(reach, "bashy mb send mgr-741") || !strings.Contains(reach, "bashy approve show "+id) {
+		t.Fatalf("reach = %q, want the command that reaches mgr-741 with the show command", reach)
+	}
+	out, _, err := runApprove(t, "show", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "delivery:  notice to mgr-741 undeliverable") || !strings.Contains(out, reach) {
+		t.Fatalf("show does not print the delivery record:\n%s", out)
+	}
+}
+
+// A requester whose session has ended: the real notify finds no reader, and
+// the person answering gets success while the request carries the record.
+func TestNeedGoneRequesterIsRecordedNotRefused(t *testing.T) {
+	isolateNeeds(t)
+	t.Setenv("BASHY_MB_DIR", t.TempDir())
+	liveSession(t, "codex-048a683b", "codex")
+	asHarness(t, "codex")
+	id := raise(t, "--kind", "approval", "--title", "Authorize?", "--option", "yes", "--key", "g1")
+	room.Leave("codex-048a683b")
+	room.Leave("instance:048a683b-0000-4000-8000-000000000000")
+	asHuman(t)
+	if _, _, err := runApprove(t, "allow", "key:g1", "--option", "yes"); err != nil {
+		t.Fatalf("answering a gone requester must succeed: %v", err)
+	}
+	d := deliveryOf(t, id)
+	if d["to"] != "codex-048a683b" || d["notice"] != "undeliverable" || d["notice_cause"] == "" || d["reach"] == "" {
+		t.Fatalf("delivery = %v, want an undeliverable record with cause and reach", d)
+	}
+}
+
+// A request its own requester answers (on the person's instruction) delivers
+// nothing.
+func TestNeedSelfAnswerDeliversNothing(t *testing.T) {
+	isolateNeeds(t)
+	got := stubNotify(t, nil)
+	asAgent(t, "mgr-741")
+	id := raise(t, "--kind", "decision", "--title", "Go?", "--option", "go", "--key", "self")
+	if _, _, err := runApprove(t, "allow", "key:self", "--option", "go", "--on-instruction", "olivia: go ahead"); err != nil {
+		t.Fatalf("requester answering on instruction: %v", err)
+	}
+	if v := showNeed(t, id); v.Decision == nil || v.Decision.By != "mgr-741" {
+		t.Fatalf("decision = %+v, want one by mgr-741", v.Decision)
+	}
+	if len(*got) != 0 {
+		t.Fatalf("self-answered request delivered notices %q, want none", *got)
+	}
+	if d := deliveryOf(t, id); d != nil {
+		t.Fatalf("self-answered request has a delivery record %v", d)
+	}
+}

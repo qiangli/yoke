@@ -186,6 +186,69 @@ func callerAgent() string {
 	return ""
 }
 
+// requesterName is the name an answer to this caller's request must reach.
+// A stamped agent or pool seat keeps its own name. An attended vendor session
+// that the front door names only by its tool (or could not attribute) is
+// recorded by its registered session name: the nearest live interactive room
+// card above this process, the row `bashy chat sessions` lists as the session
+// (request a19935e8 recorded "codex" for session codex-048a683b).
+func requesterName() string {
+	name := callerAgent()
+	if name == "" || !namedOnlyByHarness(name) {
+		return name
+	}
+	if session := ownSessionName(); session != "" {
+		return session
+	}
+	return name
+}
+
+// namedOnlyByHarness reports whether name is the harness's tool name or the
+// front door's "unattributed", rather than a name the session was stamped with.
+func namedOnlyByHarness(name string) bool {
+	if name == "unattributed" {
+		return true
+	}
+	if strings.HasPrefix(name, "instance/") {
+		return false
+	}
+	for _, key := range []string{"BASHY_AGENT", "BASHY_AGENT_ID", "WEAVE_AGENT"} {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv(key)), name) {
+			return false
+		}
+	}
+	if s, ok := bus.CurrentSpeaker(); ok && s.Channel != "" && strings.EqualFold(s.Channel, name) {
+		return true
+	}
+	tool, ok := detectAgentTool()
+	return ok && strings.EqualFold(tool, name)
+}
+
+// ownSessionName finds the registered name of the interactive session this
+// process runs in: the nearest ancestor holding a live interactive room card.
+// The session's log-only instance and shell rows (ids with a colon or slash)
+// are not names an answer reaches. A seam for tests.
+var ownSessionName = func() string {
+	cards, err := room.PeekMembers()
+	if err != nil || len(cards) == 0 {
+		return ""
+	}
+	found := ""
+	bus.NearestAncestor(func(pid int) bool {
+		for _, c := range cards {
+			if c.Mode != "interactive" || strings.ContainsAny(c.ID, ":/") {
+				continue
+			}
+			if c.PID == pid || c.OwnerPID == pid {
+				found = c.ID
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
 // A launch stamp may name an agent. A request is still for the person
 // represented by the stamp, or for the local account when it has no owner.
 func needHuman() string {
@@ -262,7 +325,7 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 		Labels: append([]string(nil), spec.Labels...),
 		Fields: append([]FieldValue(nil), spec.Fields...),
 		App:    strings.TrimSpace(spec.App), Tier: strings.ToLower(strings.TrimSpace(spec.Tier)),
-		Key: key, Human: needHuman(), From: callerAgent(),
+		Key: key, Human: needHuman(), From: requesterName(),
 	}
 	scope := need.requestScope(sprint, now)
 	scope.At = spec.At
@@ -834,9 +897,11 @@ func PriorDecisions(id string) []Decision {
 }
 
 // wakeRequester rings the agent that raised a needs request, so a waiting
-// sprint manager continues: one subject-only notification to its inbox. Best
-// effort: approve wait and the room timeline already carry the answer, and a
-// requester that left no agent name has nobody to ring.
+// sprint manager continues: one subject-only notification to its inbox. A
+// notice that cannot be delivered never fails the answer; it is written on the
+// request with its cause and the command that reaches the requester, so the
+// silence is visible on `bashy approve show`. A request answered by its own
+// requester delivers nothing.
 func wakeRequester(r Request, d Decision) {
 	n := r.Approval.Need
 	if n == nil || n.From == "" || n.From == d.By {
@@ -852,7 +917,59 @@ func wakeRequester(r Request, d Decision) {
 	if d.Via == viaQuestionRefused {
 		subject = "Question needs revision: bashy approve show " + r.ID
 	}
-	_ = notifyFn(d.By, n.From, subject)
+	rec := Delivery{To: n.From, Notice: "sent", At: time.Now()}
+	if err := notifyFn(d.By, n.From, subject); err != nil {
+		rec.Notice = "undeliverable"
+		rec.NoticeCause = err.Error()
+		rec.Reach = fmt.Sprintf("bashy mb send %s %q", n.From, "bashy approve show "+r.ID)
+	}
+	_ = writeDelivery(r.ID, rec)
+}
+
+// Delivery is what an answer delivered to the request's requester, written on
+// the request beside its decision and shown by `bashy approve show`.
+type Delivery struct {
+	To          string    `json:"to"`
+	Notice      string    `json:"notice"` // sent | undeliverable
+	NoticeCause string    `json:"notice_cause,omitempty"`
+	Reach       string    `json:"reach,omitempty"` // the command that reaches the requester
+	At          time.Time `json:"at"`
+}
+
+const deliveryFile = "delivery.json"
+
+func writeDelivery(id string, rec Delivery) error {
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	dir := requestDir(id)
+	tmp, err := os.CreateTemp(dir, ".delivery-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(dir, deliveryFile))
+}
+
+// LoadDelivery reads the delivery record of an answered request.
+func LoadDelivery(id string) (Delivery, bool) {
+	b, err := os.ReadFile(filepath.Join(requestDir(id), deliveryFile))
+	if err != nil {
+		return Delivery{}, false
+	}
+	var rec Delivery
+	if json.Unmarshal(b, &rec) != nil {
+		return Delivery{}, false
+	}
+	return rec, true
 }
 
 // notifyFn is bus.NotifyEvent, a seam for tests.
