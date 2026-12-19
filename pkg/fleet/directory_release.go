@@ -24,6 +24,7 @@ import (
 type DirectoryRelease struct {
 	Source    string         `json:"source"`
 	Snapshot  ShapedSnapshot `json:"snapshot"`
+	Pack      *DirectoryPack `json:"pack,omitempty"`
 	Signature []byte         `json:"signature"`
 }
 
@@ -51,6 +52,10 @@ func directoryRoute(raw string) (string, bool) {
 }
 
 func readDirectoryJSON(ctx context.Context, route string, dest any, limit int64) error {
+	return readDirectoryObject(ctx, route, dest, limit, false)
+}
+
+func readDirectoryObject(ctx context.Context, route string, dest any, limit int64, external bool) error {
 	u, err := url.Parse(route)
 	if err != nil {
 		return err
@@ -63,12 +68,25 @@ func readDirectoryJSON(ctx context.Context, route string, dest any, limit int64)
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if !loopbackHTTP {
+			if !loopbackHTTP && !external {
 				return dialer.DialContext(ctx, network, addr)
 			}
 			h, port, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
+			}
+			if !loopbackHTTP {
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+				if err != nil {
+					return nil, err
+				}
+				for _, addr := range ips {
+					ip := addr.IP
+					if ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() {
+						return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+					}
+				}
+				return nil, errors.New("use a public data pack host")
 			}
 			if parsed := net.ParseIP(h); parsed != nil {
 				if !parsed.IsLoopback() {
@@ -101,6 +119,9 @@ func readDirectoryJSON(ctx context.Context, route string, dest any, limit int64)
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusGone && !external {
+		return errors.New("listing removed (410 Gone); your installed copy and records are unchanged")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("directory fetch: %s", resp.Status)
 	}
@@ -110,6 +131,10 @@ func readDirectoryJSON(ctx context.Context, route string, dest any, limit int64)
 	}
 	if int64(len(raw)) > limit {
 		return errors.New("directory response too large")
+	}
+	if out, ok := dest.(*[]byte); ok {
+		*out = raw
+		return nil
 	}
 	return json.Unmarshal(raw, dest)
 }
@@ -245,6 +270,9 @@ func fetchDirectorySnapshot(ctx context.Context, source, base string, lookup dir
 	data, err := release.payload()
 	if err != nil || release.Source != source || !ed25519.Verify(key, data, release.Signature) {
 		return empty, errors.New("invalid directory release signature")
+	}
+	if err := release.loadPack(ctx); err != nil {
+		return empty, fmt.Errorf("signed data pack: %w; check the listing with bashy directory search", err)
 	}
 	return release.Snapshot, nil
 }

@@ -197,6 +197,32 @@ The CLI uses `bashy share add HOST/APP --circle C --group G --email E`
 (repeatable flags), `bashy share ls HOST`, `bashy share rm HOST/APP ID`, and
 `bashy share who HOST/APP`. It sends one rule per `add` invocation.
 
+### Timed app access
+
+Use the member ID shown by `bashy member ls` as the owner-scoped alias.
+For example, `bashy share add studio/board --alias mem_0007 --for 30d`
+grants 30 days from the server clock. Run it again to reset the expiry
+from now. With consent, a single `--email` can replace `--alias`.
+Use `bashy share ls studio` to inspect the expiry or
+`bashy share rm studio/board SHARE_ID` to revoke the grant.
+
+The owner sends `PUT /api/v1/hosts/:host/shares/timed` with
+`{"app":"board","alias":"mem_0007","duration":"720h0m0s"}`.
+One day is 24 hours. The service requires a positive duration, the host
+owner, and one active mutual member identified by alias or consented email.
+It returns `200 {"share":{...}}` with the owner-scoped alias and RFC3339
+`expires_at`. Both selectors renew the same host, app and member row.
+Older services reject this route. Clients must never retry a permanent POST.
+
+At or after expiry, ignore this row for both admission and `share who`.
+Other grants still apply. The hosted stand-in uses the directional
+membership ID as the alias and retains existing invited-member behavior.
+For members withholding email, `who` lists their IDs in `aliases` instead.
+Revoking disclosure stops future email lookup and disclosure, while an
+existing alias grant remains valid until expiry or removal. These rules
+control access to the hosted app only. They grant no editing or approval
+rights and cannot meter downloaded copies or remove local records.
+
 ## 3. Pair once — identity-only (master)
 
 Pairing establishes **who a host is** and nothing else: it stores a host

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 func validSlug(s, code string) *apiError {
@@ -111,6 +112,58 @@ func (f *Fake) addHostShare(w http.ResponseWriter, r *http.Request, host string)
 	}
 	f.shares[s.ID] = s
 	writeJSON(w, 201, map[string]any{"share": s})
+	return nil
+}
+
+// SetMemberEmailConsent models disclosure on one owner/member edge. The
+// stand-in uses the existing directional member ID as its opaque alias.
+func (f *Fake) SetMemberEmailConsent(owner, member string, disclose bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if row := f.memberRow(owner, member); row != nil {
+		row.hideEmail = !disclose
+	}
+}
+
+func (f *Fake) putTimedShare(w http.ResponseWriter, r *http.Request, host string) *apiError {
+	t, e := f.shareOwner(r, host)
+	if e != nil {
+		return e
+	}
+	var b struct {
+		App      string `json:"app"`
+		Duration string `json:"duration"`
+		Alias    string `json:"alias"`
+		Email    string `json:"email"`
+	}
+	if e := decode(r, &b); e != nil {
+		return e
+	}
+	d, err := time.ParseDuration(b.Duration)
+	if err != nil || d <= 0 || validSlug(b.App, "invalid_share") != nil || (b.Email == "") == (b.Alias == "") {
+		return errf(400, "invalid_share", "use one alias or consented email and a positive duration")
+	}
+	m := f.members[b.Alias]
+	if b.Email != "" {
+		m = f.memberRow(t.email, strings.ToLower(b.Email))
+	}
+	if m == nil || m.owner != t.email || (b.Email != "" && m.hideEmail) || !f.mutual(t.email, m.Email) {
+		return errf(403, "invalid_member", "choose an active member alias from bashy member ls")
+	}
+	now := f.now()
+	var grant *Share
+	for _, s := range f.shares {
+		if s.owner == t.email && s.Host == host && s.App == b.App && s.Alias == m.ID {
+			grant = s
+			break
+		}
+	}
+	if grant == nil {
+		grant = &Share{ID: f.nextID("shr"), owner: t.email, Host: host, App: b.App, Alias: m.ID, Created: now, Circles: []string{}, Groups: []string{}, Emails: []string{}}
+		f.shares[grant.ID] = grant
+	}
+	grant.ExpiresAt = now.Add(d)
+	writeJSON(w, 200, map[string]any{"share": grant})
 	return nil
 }
 
@@ -515,6 +568,16 @@ func (f *Fake) appGrantRules(owner, host, app string) []grantRule {
 	var rules []grantRule
 	for _, s := range f.shares {
 		if s.Host == host && s.App == app && s.owner == owner {
+			// Resolve the alias internally and retain the existing live
+			// mutual-membership check. Never interpret a timed row as
+			// an empty audience (which would admit every member).
+			if s.Alias != "" || !s.ExpiresAt.IsZero() {
+				m := f.members[s.Alias]
+				if m != nil && m.owner == owner && f.now().Before(s.ExpiresAt) {
+					rules = append(rules, grantRule{emails: []string{m.Email}})
+				}
+				continue
+			}
 			rules = append(rules, grantRule{s.Circles, s.Groups, s.Emails})
 		}
 	}
@@ -613,13 +676,18 @@ func (f *Fake) whoAdmitted(w http.ResponseWriter, r *http.Request, host, app str
 	}
 	rules := f.appGrantRules(t.email, host, app)
 	admittedMap := map[string]bool{}
+	aliases := []string{}
 	if len(rules) > 0 {
 		for _, m := range f.members {
 			if m.owner == t.email && !strings.EqualFold(m.Email, t.email) {
 				email := strings.ToLower(m.Email)
 				for _, r := range rules {
 					if f.ruleMatches(r.circles, r.groups, r.emails, t.email, email) {
-						admittedMap[email] = true
+						if m.hideEmail {
+							aliases = append(aliases, m.ID)
+						} else {
+							admittedMap[email] = true
+						}
 						break
 					}
 				}
@@ -631,11 +699,13 @@ func (f *Fake) whoAdmitted(w http.ResponseWriter, r *http.Request, host, app str
 		admitted = append(admitted, em)
 	}
 	sort.Strings(admitted)
+	sort.Strings(aliases)
 	writeJSON(w, 200, map[string]any{
-		"host":   host,
-		"app":    app,
-		"owner":  h.OwnerEmail,
-		"emails": admitted,
+		"host":    host,
+		"app":     app,
+		"owner":   h.OwnerEmail,
+		"emails":  admitted,
+		"aliases": aliases,
 	})
 	return nil
 }

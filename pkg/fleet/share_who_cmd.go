@@ -53,15 +53,16 @@ func NewShareWhoCmd() *cobra.Command {
 				return err
 			}
 			var env struct {
-				Host   string   `json:"host"`
-				App    string   `json:"app"`
-				Owner  string   `json:"owner"`
-				Emails []string `json:"emails"`
+				Host    string   `json:"host"`
+				App     string   `json:"app"`
+				Owner   string   `json:"owner"`
+				Emails  []string `json:"emails"`
+				Aliases []string `json:"aliases"`
 			}
 			if err := json.Unmarshal(raw, &env); err != nil {
 				return err
 			}
-			for _, email := range env.Emails {
+			for _, email := range append(env.Emails, env.Aliases...) {
 				fmt.Fprintln(cmd.OutOrStdout(), email)
 			}
 			return nil

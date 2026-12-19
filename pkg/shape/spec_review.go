@@ -80,13 +80,7 @@ func (s Service) ReviewSpec(ctx context.Context, caller Caller, id string) (Cand
 	if c.Rev == "" || (c.Status != Ready && c.Status != Verified) {
 		return c, ErrConflict
 	}
-	var delta shapeverify.SpecDelta
-	work := filepath.Join(d, "work")
-	e = withVerifyHead(work, c.Rev, func() error {
-		var re error
-		delta, re = shapeverify.ReadSpecDelta(work, c.BaseRev, c.Rev, nil)
-		return re
-	})
+	delta, e := candidateSpecDelta(c, d)
 	if e != nil {
 		return c, e
 	}
@@ -114,4 +108,16 @@ func (s Service) ReviewSpec(ctx context.Context, caller Caller, id string) (Cand
 	dec.Spec = delta.Candidate
 	s.writeDecision(dec)
 	return c, nil
+}
+
+// Read both commits, including any reapplied local edits, under the candidate lock.
+func candidateSpecDelta(c Candidate, d string) (shapeverify.SpecDelta, error) {
+	var delta shapeverify.SpecDelta
+	work := filepath.Join(d, "work")
+	e := withVerifyHead(work, c.Rev, func() error {
+		var re error
+		delta, re = shapeverify.ReadSpecDelta(work, c.BaseRev, c.Rev, nil)
+		return re
+	})
+	return delta, e
 }

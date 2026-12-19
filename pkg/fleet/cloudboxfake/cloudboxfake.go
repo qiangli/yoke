@@ -77,6 +77,7 @@ type ErrorBody struct {
 
 // Member is one directional owner → member row.
 type Member struct {
+	hideEmail    bool       // consent state for a self-joined member in the hosted stand-in
 	ID           string     `json:"id"`
 	Email        string     `json:"email"`
 	Name         string     `json:"name"`
@@ -137,14 +138,16 @@ type Group struct {
 
 // Share is an owner grant for one host/app, evaluated against circles, groups, emails.
 type Share struct {
-	ID      string    `json:"id"`
-	Host    string    `json:"host"`
-	App     string    `json:"app"`
-	Circles []string  `json:"circles"`
-	Groups  []string  `json:"groups"`
-	Emails  []string  `json:"emails"`
-	Created time.Time `json:"created"`
-	owner   string
+	Alias     string    `json:"alias,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	ID        string    `json:"id"`
+	Host      string    `json:"host"`
+	App       string    `json:"app"`
+	Circles   []string  `json:"circles"`
+	Groups    []string  `json:"groups"`
+	Emails    []string  `json:"emails"`
+	Created   time.Time `json:"created"`
+	owner     string
 }
 
 type SuiteApp struct {
@@ -665,6 +668,9 @@ func (f *Fake) mutual(a, b string) bool {
 func (f *Fake) view(m *Member) Member {
 	v := *m
 	v.Mutual = f.mutual(m.owner, m.Email)
+	if m.hideEmail {
+		v.Email = ""
+	}
 	return v
 }
 
@@ -759,6 +765,9 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 	case func() bool { _, ok := route(p, "api/v1/hosts/:host/apps/:app/who"); return ok }() && m == http.MethodGet:
 		ps, _ := route(p, "api/v1/hosts/:host/apps/:app/who")
 		e = f.whoAdmitted(w, r, ps[0], ps[1])
+	case func() bool { _, ok := route(p, "api/v1/hosts/:host/shares/timed"); return ok }() && m == http.MethodPut:
+		ps, _ := route(p, "api/v1/hosts/:host/shares/timed")
+		e = f.putTimedShare(w, r, ps[0])
 	case func() bool { _, ok := route(p, "api/v1/hosts/:host/shares"); return ok }():
 		ps, _ := route(p, "api/v1/hosts/:host/shares")
 		if m == http.MethodGet {

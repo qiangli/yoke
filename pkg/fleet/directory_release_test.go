@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
@@ -178,5 +180,67 @@ func TestDirectoryReleaseInstall(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(got.Source, "public", "index.html")); err != nil || string(data) != "approved" {
 		t.Fatalf("wrong checkout: %q, %v", data, err)
+	}
+
+	// A successful install is not authorization for a different release.
+	update := release
+	update.Snapshot.Revision = strings.Repeat("c", 40)
+	upload(update)
+	if _, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err == nil || !strings.Contains(err.Error(), "invalid directory release signature") {
+		t.Fatalf("unsigned revision change on pull: %v", err)
+	}
+	update, err = update.Sign(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload(update)
+	if pulled, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err != nil || pulled.Revision != update.Snapshot.Revision {
+		t.Fatalf("signed update: rev=%q err=%v", pulled.Revision, err)
+	}
+	const content = `{"item":1}` + "\n"
+	var altered atomic.Bool
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent account credential to store")
+		}
+		if altered.Load() {
+			fmt.Fprint(w, "{}")
+			return
+		}
+		fmt.Fprint(w, content)
+	}))
+	defer store.Close()
+	update.Snapshot.Files = append(update.Snapshot.Files, SnapshotFile{Path: "public/data.json", Mode: "0100644", Content: []byte(content)})
+	if err := update.ExternalizePack(t.Context(), "public/data.json", func(name string, b []byte) (string, error) {
+		if !strings.HasPrefix(name, "packs/") || string(b) != content {
+			t.Fatal("wrong upload")
+		}
+		return store.URL + "/" + name, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if update.Snapshot.Files[1].Content != nil {
+		t.Fatal("pack copied to directory")
+	}
+	update, err = update.Sign(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload(update)
+	if pulled, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err != nil || len(pulled.Files) != 2 || string(pulled.Files[1].Content) != content {
+		t.Fatalf("read signed pack: %v", err)
+	}
+	altered.Store(true)
+	if _, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err == nil || !strings.Contains(err.Error(), "differs") {
+		t.Fatalf("tampered pack: %v", err)
+	}
+	update.Pack.URL = box.URL()
+	upload(update)
+	if _, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err == nil || !strings.Contains(err.Error(), "invalid directory release signature") {
+		t.Fatalf("tampered location: %v", err)
+	}
+	provision(substitute)
+	if _, err := FetchShapedSnapshot(t.Context(), got.Upstream, ""); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("pull after publisher key substitution: %v", err)
 	}
 }

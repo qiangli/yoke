@@ -2,6 +2,9 @@ package shape
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +20,8 @@ import (
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/shape/state"
+	"github.com/qiangli/yoke/pkg/social/card"
+	"github.com/qiangli/yoke/pkg/social/issuerfake"
 )
 
 func TestPullUpstream(t *testing.T) {
@@ -258,4 +263,123 @@ func assertUpstreamFile(t *testing.T, repo *gogit.Repository, rev, name, want st
 // output schema does not type the base64 file content as an array.
 type upstreamSiteOutput struct {
 	Result any `json:"result"`
+}
+
+func TestPullUpstreamSignedCopies(t *testing.T) {
+	ctx := t.Context()
+	mux := http.NewServeMux()
+	hub := httptest.NewServer(mux)
+	defer hub.Close()
+	issuer := issuerfake.New(t)
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := card.Profile{ID: "p-maker", Cards: map[string]card.Card{"public": {DisplayName: "Maker"}}}
+	listing := card.NewListing(hub.URL, profile, "club", "Club").Sign(key)
+	issuer.AuthorizePublisher("publisher", hub.URL, profile.ID)
+	if _, err := card.EnrollDirectoryKey(ctx, issuer.URL(), "publisher", hub.URL, profile.ID, issuer.PublicKey(), key); err != nil {
+		t.Fatal(err)
+	}
+	var published atomic.Pointer[fleet.DirectoryRelease]
+	path := strings.TrimPrefix(listing.Source, hub.URL)
+	mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(listing) })
+	mux.HandleFunc(path+"/release", func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(published.Load()) })
+	publish := func(rev, effects string) {
+		t.Helper()
+		snapshot := fleet.ShapedSnapshot{Revision: strings.Repeat(rev, 40), Files: []fleet.SnapshotFile{
+			{Path: "public/index.html", Mode: "0100644", Content: []byte("edition " + rev)},
+			{Path: "app.bsh", Mode: "0100644", Content: []byte(fmt.Sprintf("@effects(%q)\nshow() { echo ok; }\n", effects))},
+		}}
+		r, err := (fleet.DirectoryRelease{Source: listing.Source, Snapshot: snapshot}).Sign(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		published.Store(&r)
+	}
+
+	type copyOwner struct {
+		s         Service
+		caller    Caller
+		store     *state.Store
+		activator *testActivator
+	}
+	var owners []copyOwner
+	publish("1", "read")
+	for _, name := range []string{"alice", "bob"} {
+		s, caller, _, _, a := testStaleRedoService(t)
+		caller.Principal, caller.RepresentedUser = name, name
+		t.Setenv("BASHY_HOME", s.Options.Home)
+		t.Setenv("XDG_CONFIG_HOME", s.Options.Home)
+		if err := os.MkdirAll(filepath.Join(s.Options.Home, "outpost"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		pairing := fmt.Sprintf(`{"cloudbox":{"host":%q,"portal_url":%q,"token":"fixture"}}`, name, hub.URL)
+		if err := os.WriteFile(filepath.Join(s.Options.Home, "outpost", "agent.json"), []byte(pairing), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := fleet.SaveDirectoryIssuer(issuer.URL(), issuer.PublicKey()); err != nil {
+			t.Fatal(err)
+		}
+		if err := fleet.SaveTrustedDirectoryContact(hub.URL, profile.ID, pub); err != nil {
+			t.Fatal(err)
+		}
+		catalog := fleet.New(fleet.WithRoot(t.TempDir()))
+		if err := catalog.SaveApp(fleet.App{Name: "copy", Type: fleet.AppTypeShaped, Source: listing.Source}); err != nil {
+			t.Fatal(err)
+		}
+		app, ok := catalog.App("copy")
+		if !ok || !app.SignatureVerified {
+			t.Fatal("signed copy missing")
+		}
+		s.App.Name, s.App.SourceDir, s.App.Upstream = app.Name, app.Source, app.Upstream
+		store, err := state.OpenAt(s.Options.Home, app.Name, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.WriteData("notes", []byte(name+" private")); err != nil {
+			t.Fatal(err)
+		}
+		owners = append(owners, copyOwner{s, caller, store, a})
+	}
+	for _, rev := range []string{"2", "3"} {
+		effects := "read"
+		if rev == "3" {
+			effects = "read,net"
+		}
+		publish(rev, effects)
+		for _, o := range owners {
+			t.Setenv("BASHY_HOME", o.s.Options.Home)
+			t.Setenv("XDG_CONFIG_HOME", o.s.Options.Home)
+			got, err := o.s.PullUpstream(ctx, o.caller)
+			if rev == "2" {
+				if err != nil || got.Status != "moved" || got.PreviousRevision == got.Revision {
+					t.Fatalf("compatible pull = %+v, %v", got, err)
+				}
+			} else {
+				if err == nil || got.Status != "refused" || !strings.Contains(got.Cause, "upstream adds effects net") || got.Candidate == "" || !strings.Contains(got.Fix, "bashy shape show") || got.PreviousRevision != got.Revision {
+					t.Fatalf("wider pull = %+v, %v", got, err)
+				}
+				held, err := o.s.Show(ctx, o.caller, got.Candidate)
+				if err != nil || held.Status != Ready || held.Verdict != nil {
+					t.Fatalf("expected review before checks, got %+v, %v", held, err)
+				}
+				if again, err := o.s.PullUpstream(ctx, o.caller); err == nil || again != got {
+					t.Fatalf("repeat did not keep the same candidate: %+v, %v", again, err)
+				}
+			}
+			active, err := o.s.active(o.caller.Principal)
+			if err != nil || active != got.Revision || o.activator.calls != 1 {
+				t.Fatalf("active = %q, activations = %d, %v", active, o.activator.calls, err)
+			}
+			repo, err := gogit.PlainOpen(o.s.App.SourceDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertUpstreamFile(t, repo, active, "public/index.html", "edition 2")
+			if record, err := o.store.ReadData("notes"); err != nil || string(record) != o.caller.Principal+" private" {
+				t.Fatalf("private record changed: %q, %v", record, err)
+			}
+		}
+	}
 }

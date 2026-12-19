@@ -43,10 +43,17 @@ type ShapedSnapshot struct {
 	Files    []SnapshotFile `json:"files"`
 }
 
-// FetchShapedSnapshot calls the existing member route using this outpost's
-// account credential. The loopback identity is only for the local HTTP fake.
+// FetchShapedSnapshot rechecks signed listings on every pull. Only the owner
+// app route uses the member transport and its account credential.
 func FetchShapedSnapshot(ctx context.Context, route, email string) (ShapedSnapshot, error) {
 	var snapshot ShapedSnapshot
+	if _, directory := directoryRoute(route); directory {
+		base, _, paired := ResolveSocialAccount("", "")
+		if !paired {
+			return snapshot, fmt.Errorf("pair with the publishing directory before pulling a signed app")
+		}
+		return fetchDirectorySnapshot(ctx, route, base, trustedDirectoryKey)
+	}
 	endpoint, err := ParseOwnerAppBase(route)
 	if err != nil {
 		return snapshot, err
