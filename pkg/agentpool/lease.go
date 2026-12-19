@@ -93,9 +93,10 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		}
 		item := dispatch.Item{Band: r.Band, Repo: r.Repo}
 		now := time.Now()
+		vendor := strings.TrimSpace(r.Vendor)
 		var picks []dispatch.Assignment
 		// Try independent bindings (warm and cold) before permitting a reporter's tool.
-		for pass, vendor := range []string{r.Vendor, ""} {
+		for pass := range 2 {
 			for _, options := range [][]dispatch.Agent{warm, p.candidates(s)} {
 				var candidates []dispatch.Agent
 				for _, a := range options {
@@ -105,7 +106,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 					if r.Binding != "" && a.Name != r.Binding {
 						continue
 					}
-					if vendor == "" || strings.EqualFold(vendor, a.Tool) || strings.EqualFold(vendor, a.Provider) {
+					if matchesVendor(vendor, a) {
 						candidates = append(candidates, a)
 					}
 				}
@@ -114,13 +115,30 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 					break
 				}
 			}
-			if len(picks) > 0 || vendor == "" && len(r.AvoidTools) == 0 {
+			if len(picks) > 0 || len(r.AvoidTools) == 0 {
 				break
 			}
 		}
 		if len(picks) == 0 {
 			if len(s.settings.Bindings) == 0 {
 				return ErrNoBindings
+			}
+			if vendor != "" && !slices.ContainsFunc(p.Agents, func(a dispatch.Agent) bool {
+				return slices.Contains(s.settings.Bindings, a.Name) && matchesVendor(vendor, a)
+			}) {
+				var unbound []dispatch.Agent
+				for _, a := range p.Agents {
+					if matchesVendor(vendor, a) {
+						unbound = append(unbound, a)
+					}
+				}
+				if sug := dispatch.Match(now, []dispatch.Item{item}, unbound, p.Limits); len(sug) > 0 {
+					return fmt.Errorf("no enabled pool binding for vendor %q; enable one with bashy fleet pool bind %s", vendor, sug[0].Agent.Name)
+				}
+				if len(unbound) > 0 {
+					return fmt.Errorf("no enabled pool binding for vendor %q; enable one with bashy fleet pool bind %s", vendor, unbound[0].Name)
+				}
+				return fmt.Errorf("no enabled pool binding for vendor %q; choose an active %s binding with bashy agent list and run bashy fleet pool bind AGENT", vendor, vendor)
 			}
 			cause := "no enabled binding meets the band or quota floor"
 			retry := "after a qualifying binding is enabled or quota resets"
@@ -185,4 +203,8 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		return Session{}, err
 	}
 	return result, nil
+}
+
+func matchesVendor(vendor string, a dispatch.Agent) bool {
+	return vendor == "" || strings.EqualFold(vendor, a.Tool) || strings.EqualFold(vendor, a.Provider)
 }

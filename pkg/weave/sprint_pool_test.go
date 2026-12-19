@@ -149,3 +149,46 @@ func TestSprintPoolHandoff(t *testing.T) {
 		})
 	}
 }
+
+func TestSprintPoolHandoffRefusesUnboundVendor(t *testing.T) {
+	mustStoryRoot(t)
+	scorecardEndFixture(t)
+	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	b := &managerBackend{t: t}
+	p := &agentpool.Pool{
+		Dir:     t.TempDir(),
+		Backend: b,
+		Host:    agentpool.Host{Measured: true, CPU: 2, MemoryBytes: 4 << 30, DiskBytes: 4 << 30},
+		Agents: []dispatch.Agent{
+			{Name: "agy-gemini4-carbon", Tool: "agy", Band: 4},
+			{Name: "zcode-glm-5.3", Tool: "zcode", Band: 4},
+		},
+	}
+	cfg := `{"yolo":true,"bindings":["agy-gemini4-carbon"],"total":4,"vendors":{"agy":{"min":0,"max":1}}}`
+	if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := NewSprintCmd(WithSprintPool(func(context.Context) (*agentpool.Pool, error) { return p, nil }))
+	var buf bytes.Buffer
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"handoff", "1", "--to", "band:L4", "--vendor", "zcode", "--reviewer", "Ada", "--yolo", "-m", "sprint brief"})
+	err := cmd.ExecuteContext(t.Context())
+	if err == nil {
+		t.Fatalf("expected refusal when vendor zcode has no enabled pool binding; output=%s", buf.String())
+	}
+	got := err.Error() + " " + buf.String()
+	for _, want := range []string{`no enabled pool binding for vendor "zcode"`, "bashy fleet pool bind zcode-glm-5.3"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %s", want, got)
+		}
+	}
+	if b.started != 0 {
+		t.Fatalf("started %d sessions on refused vendor handoff", b.started)
+	}
+	s, snapErr := sprintOwnerSnapshot(1)
+	if snapErr != nil || s.PoolLease != "" {
+		t.Fatalf("sprint state mutated on refused vendor handoff: lease=%q err=%v", s.PoolLease, snapErr)
+	}
+}

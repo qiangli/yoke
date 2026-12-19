@@ -1707,7 +1707,7 @@ Use distinct seats even when one tool runs both. For example:
 	}
 	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")
 	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for a band lease")
-	cmd.Flags().StringVar(&vendor, "vendor", "", "preferred tool or provider for a band lease")
+	cmd.Flags().StringVar(&vendor, "vendor", "", "required tool or provider for a band lease")
 	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "default reviewer notified on submission")
 	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")

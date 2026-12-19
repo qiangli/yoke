@@ -25,11 +25,15 @@ func TestPoolExclusiveLease(t *testing.T) {
 	if _, err := p.Lease(ctx, Request{Band: 5, Role: "manager", Repo: "app"}); err == nil || !strings.Contains(err.Error(), "bashy fleet pool status") {
 		t.Fatal(err)
 	}
+	if other, err := p.Lease(ctx, req); err == nil {
+		t.Fatalf("explicit vendor beta leased another vendor %+v", other)
+	}
+	anyVendor := Request{Band: 4, Repo: "app", Role: "worker"}
 	var wg sync.WaitGroup
 	ch := make(chan Session, 2)
 	for range 2 {
 		wg.Go(func() {
-			if x, e := p.Lease(ctx, req); e == nil {
+			if x, e := p.Lease(ctx, anyVendor); e == nil {
 				ch <- x
 			}
 		})
@@ -137,5 +141,49 @@ func TestPoolLeaseApprovalPolicy(t *testing.T) {
 				t.Fatalf("lease %+v, error %v, launch yolo %t, seats %+v", x, err, b.launchYolo, seats)
 			}
 		})
+	}
+}
+
+func TestPoolVendorWithoutEnabledBindingRefuses(t *testing.T) {
+	p, b := fixture(t)
+	settings(t, p, `{"bindings":["ada"],"yolo":true,"vendors":{"alpha":{"min":0,"max":2}}}`)
+	ctx := t.Context()
+
+	// Active catalog binding exists for gamma ("not-enabled"), but is not enabled in pool settings.
+	got, err := p.Lease(ctx, Request{Band: 4, Vendor: "gamma", Repo: "app", Role: "manager"})
+	if err == nil {
+		t.Fatalf("expected refusal for unbound vendor gamma, leased %+v", got)
+	}
+	for _, want := range []string{`no enabled pool binding for vendor "gamma"`, "bashy fleet pool bind not-enabled"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
+	}
+	if b.started != 0 {
+		t.Fatalf("started %d processes on refused vendor lease", b.started)
+	}
+
+	// Unknown or inactive vendor on this host names agent list + fleet pool bind.
+	got, err = p.Lease(ctx, Request{Band: 4, Vendor: "zcode", Repo: "app", Role: "manager"})
+	if err == nil {
+		t.Fatalf("expected refusal for inactive/unbound vendor zcode, leased %+v", got)
+	}
+	for _, want := range []string{`no enabled pool binding for vendor "zcode"`, "bashy agent list", "bashy fleet pool bind"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
+	}
+	if b.started != 0 {
+		t.Fatalf("started %d processes on refused vendor lease", b.started)
+	}
+
+	// Triage multi-pass AvoidTools fallback must also never cross an explicit Vendor boundary.
+	p.Agents[0].Band = 2
+	got, err = p.Lease(ctx, Request{Band: 1, Vendor: "gamma", Repo: "app", Role: "triage", AvoidTools: []string{"alpha"}})
+	if err == nil {
+		t.Fatalf("expected refusal for unbound triage vendor gamma, leased %+v", got)
+	}
+	if b.started != 0 {
+		t.Fatalf("started %d processes on refused triage vendor lease", b.started)
 	}
 }
