@@ -313,6 +313,9 @@ func newPrShowCmd() *cobra.Command {
 			if pr.MergedSHA != "" {
 				fmt.Fprintf(cmd.OutOrStdout(), "merged_sha: %s\n", pr.MergedSHA)
 			}
+			if pr.UndoneAt != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "undone_by: %s\nundone_at: %s\nundo_sha: %s\n", pr.UndoneBy, pr.UndoneAt, pr.UndoSHA)
+			}
 			return nil
 		},
 	}
