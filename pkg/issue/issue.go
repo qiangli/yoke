@@ -248,6 +248,9 @@ func LabelsInUse(items []*Issue) []WordCount {
 // ShapeChange links one ordinary tracked item to a shaping candidate/version.
 // Several changes may refer to the same story without replacing earlier links.
 type ShapeChange struct {
+	Submission      string `yaml:"submission,omitempty" json:"submission,omitempty"`
+	Proposal        string `yaml:"proposal,omitempty" json:"proposal,omitempty"`
+	PullRequest     string `yaml:"src_pr,omitempty" json:"src_pr,omitempty"`
 	App             string `yaml:"app" json:"app"`
 	Candidate       string `yaml:"candidate" json:"candidate"`
 	Version         string `yaml:"version,omitempty" json:"version,omitempty"`

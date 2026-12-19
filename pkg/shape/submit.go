@@ -363,7 +363,19 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 	item, err = store.Resolve(item.ID)
 	if err == nil {
 		marker := "Shape submission " + id + ":"
-		if !strings.Contains(item.Body, marker) {
+		if item.Sprint != 0 {
+			// The body is the agreed and prepared story. Attach delivery
+			// metadata to its tracked candidate without rewriting the spec.
+			err = errors.New("shape: missing tracked candidate; restore the linked story and retry")
+			for i := range item.Shape {
+				change := &item.Shape[i]
+				if change.App == v.App && change.Candidate == v.Candidate && change.Version == v.SourceRevision {
+					change.Submission, change.Proposal, change.PullRequest = id, v.ProposalRevision, v.PR
+					_, err = store.Save(item)
+					break
+				}
+			}
+		} else if !strings.Contains(item.Body, marker) {
 			item.Body = strings.TrimSpace(item.Body) + fmt.Sprintf("\n\n%s proposal %s, src PR %s, weave run %d.", marker, v.ProposalRevision, v.PR, v.Run.ID)
 			_, err = store.Save(item)
 		}

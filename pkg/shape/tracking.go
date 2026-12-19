@@ -115,6 +115,9 @@ func (t Tracker) Record(ctx context.Context, change issue.ShapeChange, request, 
 					return "", err
 				}
 			}
+			if change.Version == previous.Version {
+				change.Submission, change.Proposal, change.PullRequest = previous.Submission, previous.Proposal, previous.PullRequest
+			}
 			item.Shape[i] = change
 			found = true
 			break

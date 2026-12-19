@@ -2,7 +2,6 @@ package weave
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"reflect"
@@ -13,6 +12,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/social"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"github.com/spf13/cobra"
 )
 
@@ -61,10 +61,6 @@ type contractTerms struct {
 	Checks     string            `json:"checks"`
 	Spec       string            `json:"spec"`
 	Stories    map[string]string `json:"stories"`
-}
-
-func contractStoryDigest(it *issue.Issue) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(it.Title+"\x00"+it.Body)))
 }
 
 // These values become path segments in the host's collaborator API.
@@ -129,7 +125,7 @@ func newSprintBudgetOnboardCmd() *cobra.Command {
 				terms.Stories = make(map[string]string)
 				for _, it := range stories {
 					if _, ok := b.Bid.Prices[it.ID]; ok {
-						terms.Stories[it.ID] = contractStoryDigest(it)
+						terms.Stories[it.ID] = todopkg.StoryDigest(it)
 					}
 				}
 				if len(terms.Stories) != len(b.Bid.Prices) {
@@ -233,7 +229,7 @@ func checkContractStory(s *weaveStory, it *issue.Issue, who string, working bool
 	if !strings.EqualFold(who, b.Bid.By) || terms.By != b.Bid.By {
 		return fmt.Errorf("only the winning bidder may deliver; check bashy sprint budget show %d", s.ID)
 	}
-	if terms.Spec != s.SpecRef || terms.Stories[it.ID] != contractStoryDigest(it) {
+	if terms.Spec != s.SpecRef || terms.Stories[it.ID] != todopkg.StoryDigest(it) {
 		return fmt.Errorf("story or spec differs from the award; restore the agreed work in bashy sprint budget show %d", s.ID)
 	}
 	if working {

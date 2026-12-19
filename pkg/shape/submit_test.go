@@ -160,7 +160,7 @@ func TestSubmitStoryAndFailureBoundaries(t *testing.T) {
 	}
 	ctx := context.Background()
 	store := &issue.Store{Root: c.TrackingRoot, Sub: "."}
-	story := &issue.Issue{ID: "abc123def456", Title: "Review shape", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
+	story := &issue.Issue{ID: "abc123def456", Title: "Review shape", Body: "Preserve these agreed checks.", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
 	if _, err := store.Save(story); err != nil {
 		t.Fatal(err)
 	}
@@ -185,6 +185,9 @@ func TestSubmitStoryAndFailureBoundaries(t *testing.T) {
 	claimed, err := store.Resolve(story.ID)
 	if err != nil || claimed.Assignee != caller.Actor || claimed.Status != "assigned" {
 		t.Fatalf("submit did not claim story: %#v, %v", claimed, err)
+	}
+	if claimed.Body != story.Body || len(claimed.Shape) != 1 || claimed.Shape[0].Proposal != got.ProposalRevision || claimed.Shape[0].Submission != got.ID || claimed.Shape[0].PullRequest != got.PR {
+		t.Fatalf("delivery changed the agreement or lost its receipt: %+v", claimed)
 	}
 	thread, err := os.ReadFile(filepath.Join(board, "queue.json"))
 	if err != nil || strings.Count(string(thread), caller.Actor+" claimed story "+story.ID[:8]) != 1 {
