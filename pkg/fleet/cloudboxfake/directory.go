@@ -40,19 +40,45 @@ func (f *Fake) publishListing(w http.ResponseWriter, r *http.Request) *apiError 
 	return nil
 }
 
+// ReplaceDirectoryListingForTest overwrites a stored directory listing directly
+// so tests can simulate hub key substitution or publisher key replacement.
+func (f *Fake) ReplaceDirectoryListingForTest(s card.SignedListing) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.directory == nil {
+		f.directory = make(map[string]card.SignedListing)
+	}
+	f.directory[s.Source] = s
+}
+
 func directoryWords(s string) []string {
 	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 }
 
-// Match the whole need across public fields, with no ranking or browse mode.
+// Match the whole need across public fields, or look up an exact member ID when
+// ?person= is supplied, with no ranking or browse mode.
 func (f *Fake) searchDirectory(w http.ResponseWriter, r *http.Request) *apiError {
+	if person := strings.TrimSpace(r.URL.Query().Get("person")); person != "" && r.URL.Query().Get("need") == "" {
+		if !card.ValidPersonID(person) {
+			return errf(400, "invalid_person", "invalid member profile ID")
+		}
+		matches := []card.SignedListing{}
+		for _, s := range f.directory {
+			if s.Person == person {
+				matches = append(matches, s)
+			}
+		}
+		sort.Slice(matches, func(i, j int) bool { return matches[i].Source < matches[j].Source })
+		writeJSON(w, 200, matches)
+		return nil
+	}
 	words := directoryWords(r.URL.Query().Get("need"))
 	if len(words) == 0 {
 		return errf(400, "missing_need", "describe what you need")
 	}
 	matches := []card.SignedListing{}
 	for _, s := range f.directory {
-		fields := append([]string{s.Name, s.Bio, s.App, s.Label}, s.Tags...)
+		fields := append([]string{s.Person, s.Name, s.Bio, s.App, s.Label}, s.Tags...)
 		for _, offer := range s.Offers {
 			for _, skill := range offer.Skills {
 				fields = append(fields, skill.Sentence)

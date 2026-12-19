@@ -117,15 +117,15 @@ func TestDirectoryReleaseInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trusted := directoryContact{box.URL(), profile.ID, pub}
-	substitute := directoryContact{box.URL(), profile.ID, other}
+	trusted := directoryContact{Directory: box.URL(), Person: profile.ID, Key: pub}
+	substitute := directoryContact{Directory: box.URL(), Person: profile.ID, Key: other}
 	for _, tc := range []struct {
 		cards []directoryContact
 		want  string
 	}{
-		{[]directoryContact{{"https://other.invalid", profile.ID, pub}}, "missing trusted card key"},
-		{[]directoryContact{{box.URL(), "other", pub}}, "missing trusted card key"},
-		{[]directoryContact{{box.URL(), profile.ID, pub[:31]}}, "invalid trusted card key"},
+		{[]directoryContact{{Directory: "https://other.invalid", Person: profile.ID, Key: pub}}, "missing trusted card key"},
+		{[]directoryContact{{Directory: box.URL(), Person: "other", Key: pub}}, "missing trusted card key"},
+		{[]directoryContact{{Directory: box.URL(), Person: profile.ID, Key: pub[:31]}}, "invalid trusted card key"},
 		{[]directoryContact{trusted, substitute}, "duplicate"},
 		{[]directoryContact{substitute}, "does not match"},
 	} {
