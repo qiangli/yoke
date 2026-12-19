@@ -502,7 +502,7 @@ func TestReadJSONListsPostsWithoutAdvancingCursor(t *testing.T) {
 	created := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	for i, headline := range []string{"Earlier", "Later"} {
 		p := &Post{
-			ID: fmt.Sprintf("post-%d", i+1), Author: "alice", Headline: headline,
+			ID: fmt.Sprintf("post-%d", i+1), Author: "alice", Headline: headline, Labels: []string{"essay"},
 			Dek: headline + " summary", Created: created.Add(time.Duration(i) * time.Hour).Format(time.RFC3339),
 		}
 		raw, err := p.Marshal()
@@ -536,7 +536,7 @@ func TestReadJSONListsPostsWithoutAdvancingCursor(t *testing.T) {
 	}
 	if len(posts) != 2 || posts[0].ID != "post-1" || posts[0].Author != "alice" ||
 		posts[0].Source != "https://feed.example/alice" || posts[0].Title != "Earlier" ||
-		posts[0].Summary != "Earlier summary" || posts[0].Command != "bashy feed read post-1" {
+		len(posts[0].Labels) != 1 || posts[0].Labels[0] != "essay" || posts[0].Summary != "Earlier summary" || posts[0].Command != "bashy feed read post-1" {
 		t.Fatalf("posts = %+v", posts)
 	}
 	if cur, err := ReadCursor(dir, "reader"); err != nil || cur != 0 {

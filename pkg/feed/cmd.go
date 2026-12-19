@@ -753,14 +753,15 @@ a unique prefix.`,
 }
 
 type readPost struct {
-	ID       string `json:"id"`
-	Author   string `json:"author,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Time     string `json:"time"`
-	Title    string `json:"title"`
-	Headline string `json:"headline"`
-	Summary  string `json:"summary,omitempty"`
-	Command  string `json:"command"`
+	Labels   []string `json:"labels,omitempty"`
+	ID       string   `json:"id"`
+	Author   string   `json:"author,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Time     string   `json:"time"`
+	Title    string   `json:"title"`
+	Headline string   `json:"headline"`
+	Summary  string   `json:"summary,omitempty"`
+	Command  string   `json:"command"`
 }
 
 func writeReadJSON(w io.Writer, dir, subscriber, since string) error {
@@ -805,7 +806,7 @@ func writeReadPostsJSON(w io.Writer, entries []SpoolEntry, cursor, through int64
 			continue
 		}
 		posts = append(posts, readPost{
-			ID: e.ID, Author: e.Author, Source: e.Source, Time: postTime,
+			ID: e.ID, Author: e.Author, Source: e.Source, Time: postTime, Labels: e.Labels,
 			Title: e.Headline, Headline: e.Headline, Summary: e.Dek,
 			Command: "bashy feed read " + e.ID,
 		})
