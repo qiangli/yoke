@@ -108,6 +108,40 @@ func TestSupervisorHandbackScoresManager(t *testing.T) {
 	}
 }
 
+func TestSupervisorTakebackScoresManager(t *testing.T) {
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "planner", kindStage, "force-took conductor lease from builder")
+	if got := sprintManagerName(s); got != "builder" {
+		t.Errorf("scored %s instead of builder", got)
+	}
+}
+
+func TestSupervisorStaleTakebackScoresManager(t *testing.T) {
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "planner", kindStage, "took STALE conductor lease from builder (recovery)")
+	if got := sprintManagerName(s); got != "builder" {
+		t.Errorf("scored %s instead of builder", got)
+	}
+}
+
+func TestSupervisorTakebackPrefersLatestHolder(t *testing.T) {
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "builder", kindStage, "handoff to planner: delivery ready")
+	weaveStoryAppend(s, "builder", kindStage, "handed off — released conductor lease")
+	weaveStoryAppend(s, "planner", kindStage, "force-took conductor lease from helper")
+	if got := sprintManagerName(s); got != "helper" {
+		t.Errorf("scored %s instead of helper", got)
+	}
+}
+
+func TestSupervisorNoHandoffScoresReviewer(t *testing.T) {
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "planner", kindStage, "took conductor lease (was unclaimed)")
+	if got := sprintManagerName(s); got != "planner" {
+		t.Errorf("scored %s instead of planner", got)
+	}
+}
+
 func TestSupervisorSteerIsNotStoryEvidence(t *testing.T) {
 	const id = "abcd12345678"
 	for _, kind := range []string{"coordination", "instruct"} {

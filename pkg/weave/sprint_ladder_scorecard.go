@@ -58,7 +58,9 @@ func sprintManagerIdentity(s *weaveStory) (string, error) {
 
 // Taking the lease to review overwrites both Owner and Lease.Holder.
 // The author of the directed handback ran delivery. Ignore quoted briefs
-// and the initial handoff from the reviewer to the manager.
+// and the initial handoff from the reviewer to the manager. A take-back
+// leaves no handback entry: taking the lease records who it was taken
+// from, and that previous holder ran delivery.
 func sprintManagerName(s *weaveStory) string {
 	name := ""
 	if s.Lease != nil {
@@ -72,7 +74,13 @@ func sprintManagerName(s *weaveStory) string {
 		if strings.EqualFold(name, reviewer) {
 			for i := len(s.Thread) - 1; i >= 0; i-- {
 				c := s.Thread[i]
-				if c.Kind != kindStage || c.Author == "" || strings.EqualFold(c.Author, reviewer) {
+				if c.Kind != kindStage || c.Author == "" {
+					continue
+				}
+				if strings.EqualFold(c.Author, reviewer) {
+					if prev := sprintLeaseTakenFrom(c.Body); prev != "" && !strings.EqualFold(prev, reviewer) {
+						return prev
+					}
 					continue
 				}
 				if strings.HasPrefix(c.Body, "handoff to "+s.Reviewer+": ") || strings.HasPrefix(c.Body, "handoff to "+reviewer+": ") {
@@ -82,6 +90,24 @@ func sprintManagerName(s *weaveStory) string {
 		}
 	}
 	return name
+}
+
+// sprintLeaseTakenFrom reports who a lease-take entry took the lease from,
+// or "" when the entry records no previous holder. A take-back after a
+// delivery manager stopped without handing off is "force-took conductor
+// lease from PREV"; a stale-lease recovery is "took STALE conductor lease
+// from PREV (recovery)". An unclaimed take and a same-seat rename name no
+// other holder.
+func sprintLeaseTakenFrom(body string) string {
+	for _, prefix := range []string{"force-took conductor lease from ", "took STALE conductor lease from "} {
+		if rest, ok := strings.CutPrefix(body, prefix); ok {
+			if prev := strings.Fields(rest); len(prev) > 0 {
+				return prev[0]
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // sprintScorecardAtEnd scores the ending sprint and records it. It runs inside
