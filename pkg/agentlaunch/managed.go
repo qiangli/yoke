@@ -96,7 +96,7 @@ func ensureZcodeSource(ctx context.Context, pin binmgr.Tool) (string, error) {
 	zcodeBuildMu.Lock()
 	defer zcodeBuildMu.Unlock()
 	root := filepath.Dir(filepath.Dir(entry))
-	nodeBin, binDir, err := node.Ensure(ctx, zcodeNodeVersion)
+	nodeBin, _, err := node.Ensure(ctx, zcodeNodeVersion)
 	if err != nil {
 		return "", fmt.Errorf("provision Node.js %s: %w", zcodeNodeVersion, err)
 	}
@@ -112,7 +112,7 @@ func ensureZcodeSource(ctx context.Context, pin binmgr.Tool) (string, error) {
 			}
 		}
 	}
-	if err := zcodeDependencies(ctx, root, pin.Version, binDir); err != nil {
+	if err := zcodeDependencies(ctx, root, pin.Version); err != nil {
 		return "", err
 	}
 	if err := buildZcode(ctx, root, nodeBin); err != nil {

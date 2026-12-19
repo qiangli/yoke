@@ -313,7 +313,7 @@ func TestZcodeSourceRebuildSealed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := zcodeDependencies(context.Background(), root, l.ManagedTool.Version, ""); err != nil {
+	if err := zcodeDependencies(context.Background(), root, l.ManagedTool.Version); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), path, "--version")

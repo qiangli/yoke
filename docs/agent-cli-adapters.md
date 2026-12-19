@@ -208,10 +208,10 @@ A3 is sequenced after S575 S1 (fleet leaves the cert build).
 ### ZCode offline rebuild
 
 An initial connected managed launch provisions the pinned source and Node
-runtime, installs the frozen dependencies once with Corepack and records
+runtime, stages dependencies directly from the lockfile and records
 `.bashy-zcode-inputs.json` inside the extracted source tree. The inventory
 binds the source revision, native platform, Node version, lockfile hash and
-the contents and relative links of the hoisted dependency trees. Use a
+the contents and relative links of the workspace dependency trees. Use a
 fresh cache when migrating a legacy installation without this inventory.
 
 For an offline rebuild, preseed both `zcode/<revision>` and `node/<version>`
@@ -228,12 +228,13 @@ from the copy. With `BASHY_BIN_CACHE` pointing at the copy, run
 The check rejects a warm CLI, rebuilds from the inventory, rechecks the
 dependency tree and runs the new executable with `--version`.
 
-To bypass Corepack during initialization as well, set
-`BASHY_ZCODE_SOURCES` to an archive cache outside the fresh source checkout.
+The native loader stores verified archives in `zcode-sources` under the
+Bashy binary cache by default. Set `BASHY_ZCODE_SOURCES` to override that
+directory with an archive cache outside the source checkout.
 The direct loader follows the CLI workspace links and peer snapshots in the
 pinned v9 lockfile, verifies SHA-512 archive digests, and applies the
 SHA-256-pinned workspace patches with exact hunk checks. Only a connected
 initialization downloads missing archives. For a sealed cold build, supply
 the archive cache, clean pinned source and pinned Node runtime on the
 matching native platform. The loader refuses absent or altered inputs and
-never falls back to a package manager. Keep both variables set during cold-build verification.
+never falls back to a package manager. Set `BASHY_OFFLINE=1` during cold-build verification.

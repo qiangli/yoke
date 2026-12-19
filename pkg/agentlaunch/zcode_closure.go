@@ -15,12 +15,10 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentlaunch/internal/zcodejs"
 	"github.com/qiangli/yoke/pkg/binmgr"
-	"github.com/qiangli/yoke/pkg/secrets"
 )
 
-// Keep the frozen, hoisted dependency trees in place next to their source.
-// A second archive would double the multi-gigabyte working set. Only the
-// connected initialization may use Corepack; replay runs Node directly.
+// Keep the verified workspace dependency trees next to their source.
+// Both initialization and replay use the lockfile directly.
 type zcodeInputs struct {
 	Source       string `json:"source"`
 	Platform     string `json:"platform"`
@@ -105,7 +103,18 @@ func zcodeInventory(ctx context.Context, root, version string) (zcodeInputs, err
 	return zcodeInputs{version, binmgr.Platform(), zcodeNodeVersion, fmt.Sprintf("%x", sha256.Sum256(lock)), fmt.Sprintf("%x", h.Sum(nil))}, nil
 }
 
-func zcodeDependencies(ctx context.Context, root, version, binDir string) error {
+func zcodeSources() (string, error) {
+	if cache := strings.TrimSpace(os.Getenv("BASHY_ZCODE_SOURCES")); cache != "" {
+		return cache, nil
+	}
+	base, err := binmgr.CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "zcode-sources"), nil
+}
+
+func zcodeDependencies(ctx context.Context, root, version string) error {
 	name := filepath.Join(root, ".bashy-zcode-inputs.json")
 	data, err := os.ReadFile(name)
 	if err == nil {
@@ -125,26 +134,23 @@ func zcodeDependencies(ctx context.Context, root, version, binDir string) error 
 	if !os.IsNotExist(err) {
 		return err
 	}
-	if cache := os.Getenv("BASHY_ZCODE_SOURCES"); cache != "" {
-		if err := zcodejs.Install(ctx, root, cache); err != nil {
-			return fmt.Errorf("ZCode source dependencies: %w", err)
-		}
-	} else {
-		if binmgr.Offline() {
-			return errors.New("missing ZCode dependency inventory; initialize on a connected host and transfer the complete ZCode and Node cache trees")
-		}
-		cmd := exec.CommandContext(ctx, filepath.Join(binDir, "corepack"), "pnpm", "install", "--frozen-lockfile")
-		cmd.Dir = root
-		cmd.Env = append(secrets.ScrubAgentEnv(os.Environ()), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "COREPACK_ENABLE_PROJECT_SPEC=1")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("ZCode connected preload: %w: %s", err, out)
-		}
+	cache, err := zcodeSources()
+	if err != nil {
+		return err
 	}
+	if err := zcodejs.Install(ctx, root, cache); err != nil {
+		return fmt.Errorf("ZCode source dependencies: %w", err)
+	}
+	return recordZcodeInputs(ctx, root, version)
+}
+
+func recordZcodeInputs(ctx context.Context, root, version string) error {
+	name := filepath.Join(root, ".bashy-zcode-inputs.json")
 	inputs, err := zcodeInventory(ctx, root, version)
 	if err != nil {
 		return err
 	}
-	data, err = json.MarshalIndent(inputs, "", "  ")
+	data, err := json.MarshalIndent(inputs, "", "  ")
 	if err != nil {
 		return err
 	}

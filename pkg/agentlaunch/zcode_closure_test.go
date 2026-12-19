@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func TestZcodeSources(t *testing.T) {
+	base, override := t.TempDir(), t.TempDir()
+	t.Setenv("BASHY_BIN_CACHE", base)
+	t.Setenv("BASHY_ZCODE_SOURCES", "")
+	if got, err := zcodeSources(); err != nil || got != filepath.Join(base, "zcode-sources") {
+		t.Fatalf("default sources = %q, %v", got, err)
+	}
+	t.Setenv("BASHY_ZCODE_SOURCES", override)
+	if got, err := zcodeSources(); err != nil || got != override {
+		t.Fatalf("override sources = %q, %v", got, err)
+	}
+}
+
 func TestZcodeDependencyClosure(t *testing.T) {
 	t.Setenv("BASHY_ZCODE_SOURCES", "")
 	if runtime.GOOS == "windows" {
@@ -18,7 +31,7 @@ func TestZcodeDependencyClosure(t *testing.T) {
 	bin := t.TempDir()
 	ctx := context.Background()
 	t.Setenv("BASHY_OFFLINE", "1")
-	if err := zcodeDependencies(ctx, root, "v1", bin); err == nil || !strings.Contains(err.Error(), "missing ZCode") {
+	if err := zcodeDependencies(ctx, root, "v1"); err == nil || !strings.Contains(err.Error(), "pnpm-lock.yaml") {
 		t.Fatal(err)
 	}
 	write := func(name, content string) {
@@ -31,34 +44,24 @@ func TestZcodeDependencyClosure(t *testing.T) {
 		}
 	}
 	write(filepath.Join(root, "pnpm-lock.yaml"), "lock")
-	write(filepath.Join(bin, "corepack"), `#!/bin/sh
-set -eu
-test "$*" = "pnpm install --frozen-lockfile"
-mkdir -p node_modules/.bin
-echo tsc >node_modules/.bin/tsc
-echo vite >node_modules/.bin/vite
-`)
-	t.Setenv("BASHY_OFFLINE", "0")
-	if err := zcodeDependencies(ctx, root, "v1", bin); err != nil {
+	write(filepath.Join(root, "node_modules/.bin/tsc"), "tsc")
+	write(filepath.Join(root, "node_modules/.bin/vite"), "vite")
+	if err := recordZcodeInputs(ctx, root, "v1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(bin, "corepack")); err != nil {
+	if err := zcodeDependencies(ctx, root, "v1"); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("BASHY_OFFLINE", "1")
-	if err := zcodeDependencies(ctx, root, "v1", bin); err != nil {
-		t.Fatal(err)
-	}
-	if err := zcodeDependencies(ctx, root, "v2", bin); err == nil {
+	if err := zcodeDependencies(ctx, root, "v2"); err == nil {
 		t.Fatal("accepted another source version")
 	}
 	write(filepath.Join(root, "pnpm-lock.yaml"), "changed")
-	if err := zcodeDependencies(ctx, root, "v1", bin); err == nil {
+	if err := zcodeDependencies(ctx, root, "v1"); err == nil {
 		t.Fatal("accepted changed lockfile")
 	}
 	write(filepath.Join(root, "pnpm-lock.yaml"), "lock")
 	write(filepath.Join(root, "node_modules/.bin/tsc"), "modified")
-	if err := zcodeDependencies(ctx, root, "v1", bin); err == nil {
+	if err := zcodeDependencies(ctx, root, "v1"); err == nil {
 		t.Fatal("accepted changed dependency")
 	}
 	if err := os.Symlink(bin, filepath.Join(root, "node_modules/escape")); err != nil {
