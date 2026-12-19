@@ -57,14 +57,6 @@
 </header>
 
 <main id="bd-page" aria-busy="true">
-  <bashy-stats compact></bashy-stats>
-  <bashy-sprint></bashy-sprint>
-  <bashy-agents></bashy-agents>
-  <section id="bd-loading" class="bd-loading" role="status" aria-live="polite">
-    <span class="bd-loading-spinner" aria-hidden="true"></span>
-    <span>Loading sprint content…</span>
-  </section>
-  <section id="bd-warnings" hidden></section>
   <bashy-needs id="bd-needs-box" data-gauge-detail="needs"></bashy-needs>
   <!-- The planning panel: opened by the box's "Plan with me". The waiting
        requests (renderNeeds), the open sprints and backlog from the agenda
@@ -80,6 +72,14 @@
       <section id="bd-plan-talk" aria-label="Conversation"></section>
     </div>
   </section>
+  <bashy-stats compact></bashy-stats>
+  <bashy-sprint></bashy-sprint>
+  <bashy-agents></bashy-agents>
+  <section id="bd-loading" class="bd-loading" role="status" aria-live="polite">
+    <span class="bd-loading-spinner" aria-hidden="true"></span>
+    <span>Loading sprint content…</span>
+  </section>
+  <section id="bd-warnings" hidden></section>
 
   <section id="bd-summary"></section>
 
