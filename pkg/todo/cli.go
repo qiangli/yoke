@@ -1168,7 +1168,10 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 					return err
 				}
 				if selected != 0 && PrepareSprint != nil {
-					if err := PrepareSprint(st, selected); err != nil {
+					// A story already in the sprint joins nothing by being
+					// linked to it again, so the running-sprint refusal is
+					// for newcomers only.
+					if err := PrepareSprint(st, selected); err != nil && !(it.Sprint == selected && errors.Is(err, ErrSupervisedSprintRunning)) {
 						return err
 					}
 				}

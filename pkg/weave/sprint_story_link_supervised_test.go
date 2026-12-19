@@ -67,6 +67,14 @@ func TestNoStoryJoinsASupervisedRunningSprint(t *testing.T) {
 	if storyByTitle(t, root, "unsupervised").Sprint != 30 {
 		t.Fatal("refused edit moved the story")
 	}
+	// A member linked to its own sprint again joins nothing.
+	member := storyByTitle(t, root, "unfinished").ID
+	if _, err := defaultTodo(t, root, "edit", member, "--sprint", "7"); err != nil {
+		t.Fatalf("re-link of a member was refused: %v", err)
+	}
+	if storyByTitle(t, root, "unfinished").Sprint != 7 {
+		t.Fatal("re-link moved the member")
+	}
 
 	store := todopkg.RepoStore(root)
 	room, err := meet.Create(meet.CreateOptions{Topic: "Planning", Board: true, Human: "alice"})
