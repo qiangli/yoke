@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -246,5 +247,27 @@ func TestNeedSteerLineCarriesNoFreeText(t *testing.T) {
 	}
 	if d := deliveryOf(t, id); d["steer"] != "delivered" || d["notice"] != "sent" {
 		t.Fatalf("delivery = %v, want notice sent and steer delivered", d)
+	}
+}
+
+// A live interactive session that is not an ancestor of the caller is never
+// recorded: a process names only its own session tree.
+func TestNeedNonAncestorSessionIsNotRecorded(t *testing.T) {
+	isolateNeeds(t)
+	other := exec.Command("sleep", "30")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Process.Kill(); _, _ = other.Process.Wait() })
+	if err := room.Join(room.Card{ID: "codex-ffffffff", Tool: "codex", Mode: "interactive", PID: other.Process.Pid, CtlSock: "ctl-other"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, live, _ := room.Find("codex-ffffffff"); !live {
+		t.Fatal("the stand-in session is not live on the room")
+	}
+	asHarness(t, "codex")
+	id := raise(t, "--kind", "approval", "--title", "Authorize?", "--option", "yes", "--key", "na")
+	if from := showNeed(t, id).Need.From; from != "codex" {
+		t.Fatalf("requester = %q, want the unchanged tool name: a session that is not this process's ancestor must not be recorded", from)
 	}
 }
