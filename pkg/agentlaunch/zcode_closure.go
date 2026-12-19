@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/agentlaunch/internal/zcodejs"
 	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/secrets"
 )
@@ -124,14 +125,20 @@ func zcodeDependencies(ctx context.Context, root, version, binDir string) error 
 	if !os.IsNotExist(err) {
 		return err
 	}
-	if binmgr.Offline() {
-		return errors.New("missing ZCode dependency inventory; initialize on a connected host and transfer the complete ZCode and Node cache trees")
-	}
-	cmd := exec.CommandContext(ctx, filepath.Join(binDir, "corepack"), "pnpm", "install", "--frozen-lockfile")
-	cmd.Dir = root
-	cmd.Env = append(secrets.ScrubAgentEnv(os.Environ()), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "COREPACK_ENABLE_PROJECT_SPEC=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ZCode connected preload: %w: %s", err, out)
+	if cache := os.Getenv("BASHY_ZCODE_SOURCES"); cache != "" {
+		if err := zcodejs.Install(ctx, root, cache); err != nil {
+			return fmt.Errorf("ZCode source dependencies: %w", err)
+		}
+	} else {
+		if binmgr.Offline() {
+			return errors.New("missing ZCode dependency inventory; initialize on a connected host and transfer the complete ZCode and Node cache trees")
+		}
+		cmd := exec.CommandContext(ctx, filepath.Join(binDir, "corepack"), "pnpm", "install", "--frozen-lockfile")
+		cmd.Dir = root
+		cmd.Env = append(secrets.ScrubAgentEnv(os.Environ()), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"), "COREPACK_ENABLE_PROJECT_SPEC=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("ZCode connected preload: %w: %s", err, out)
+		}
 	}
 	inputs, err := zcodeInventory(ctx, root, version)
 	if err != nil {

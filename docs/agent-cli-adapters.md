@@ -227,3 +227,13 @@ from the copy. With `BASHY_BIN_CACHE` pointing at the copy, run
 `BASHY_OFFLINE=1 YOKE_LIVE_ZCODE_REBUILD=1 go test -count=1 ./pkg/agentlaunch -run '^TestZcodeSourceRebuildSealed$'`.
 The check rejects a warm CLI, rebuilds from the inventory, rechecks the
 dependency tree and runs the new executable with `--version`.
+
+To bypass Corepack during initialization as well, set
+`BASHY_ZCODE_SOURCES` to an archive cache outside the fresh source checkout.
+The direct loader follows the CLI workspace links and peer snapshots in the
+pinned v9 lockfile, verifies SHA-512 archive digests, and applies the
+SHA-256-pinned workspace patches with exact hunk checks. Only a connected
+initialization downloads missing archives. For a sealed cold build, supply
+the archive cache, clean pinned source and pinned Node runtime on the
+matching native platform. The loader refuses absent or altered inputs and
+never falls back to a package manager. Keep both variables set during cold-build verification.

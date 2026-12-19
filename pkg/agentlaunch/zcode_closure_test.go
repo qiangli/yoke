@@ -10,6 +10,7 @@ import (
 )
 
 func TestZcodeDependencyClosure(t *testing.T) {
+	t.Setenv("BASHY_ZCODE_SOURCES", "")
 	if runtime.GOOS == "windows" {
 		t.Skip("ZCode source target is Unix only")
 	}
