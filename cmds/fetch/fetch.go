@@ -126,7 +126,11 @@ func run(rc *tool.RunContext, args []string) int {
 		return 1
 	}
 
-	body := resp.String()
+	// Resty's String trims whitespace, which can corrupt binary downloads.
+	body := string(resp.Bytes())
+	if *output == "" || *md || *asJSON {
+		body = strings.TrimSpace(body)
+	}
 	header := resp.Header()
 	block := agentwire.ResponseAgent(body, header.Get("Content-Type"))
 	shaped := strings.Join(header.Values("Bashy-Shaped"), ", ")
