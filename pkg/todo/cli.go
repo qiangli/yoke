@@ -379,6 +379,9 @@ func parseSprintSelector(selector string, allowUnlink bool) (int64, error) {
 	return n, nil
 }
 
+// PriorityHelp defines the priority levels for todo flags and triage.
+const PriorityHelp = "p0 interrupt current work; p1 next, in this or the next sprint; p2 scheduled backlog; p3 parked until it recurs"
+
 func newAddCmd(sf storeFunc) *cobra.Command {
 	var priority, note, kind, status, reporter, origin, customID, parent string
 	var workaround, expiresStr string
@@ -573,7 +576,7 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&priority, "priority", "", "priority tier (p0|p1|p2|p3)")
+	cmd.Flags().StringVar(&priority, "priority", "", PriorityHelp)
 	cmd.Flags().StringVar(&status, "status", "", "initial status (default todo, or assigned with --owner; e.g. known)")
 	cmd.Flags().StringVar(&workaround, "workaround", "", "bounded workaround for a known issue")
 	cmd.Flags().StringVar(&expiresStr, "expires", "", "expiry for a known issue (YYYY-MM-DD, RFC3339, or +Nd/+Nh)")
@@ -1232,8 +1235,8 @@ func newEditCmd(sf storeFunc) *cobra.Command {
 	cmd.Flags().StringVar(&title, "title", "", "new title")
 	cmd.Flags().StringSliceVar(&depends, "depends", nil, "replace prerequisite stories (comma-separated IDs in this store, empty clears)")
 	cmd.Flags().StringSliceVar(&resources, "resources", nil, "replace resources held for the whole story (comma-separated names, one unit each, empty clears)")
-	cmd.Flags().IntVar(&points, "points", 0, "story size for planning (1,2,3,5,8 or 0 to clear)")
-	cmd.Flags().StringVar(&priority, "priority", "", "new priority (p0|p1|p2|p3)")
+	cmd.Flags().IntVar(&points, "points", 0, "story size for planning ("+ladder.PointScaleText()+" or 0 to clear)")
+	cmd.Flags().StringVar(&priority, "priority", "", PriorityHelp)
 	cmd.Flags().StringVar(&kind, "kind", "", issue.KindHelp)
 	cmd.Flags().StringArrayVar(&labels, "label", nil, "add a label: "+issue.LabelHelp)
 	cmd.Flags().StringArrayVar(&unlabels, "unlabel", nil, "`word` — remove a label; repeatable or comma-separated")

@@ -2,6 +2,8 @@ package ladder
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -158,5 +160,19 @@ func TestEstimateMissAndPenalty(t *testing.T) {
 func TestEstimateMissInvalidFailsClosed(t *testing.T) {
 	if got := EstimateMiss(13, 1, time.Minute); got != 5 {
 		t.Fatalf("invalid estimate miss = %d, want 5", got)
+	}
+}
+
+func TestPointScaleTextComesFromTheLadder(t *testing.T) {
+	text := PointScaleText()
+	for _, p := range []Points{1, 2, 3, 5, 8} {
+		limit, ok := CapFor(p)
+		if !ok {
+			t.Fatalf("missing cap for %d points", p)
+		}
+		want := fmt.Sprintf("%d = %d min", p, limit.Wall/time.Minute)
+		if !strings.Contains(text, want) {
+			t.Errorf("point scale %q missing %q", text, want)
+		}
 	}
 }

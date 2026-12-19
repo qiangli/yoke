@@ -144,3 +144,22 @@ func mustFind(t *testing.T, st *issue.Store, id string) string {
 	t.Fatalf("no file for %s", id)
 	return ""
 }
+
+func TestPriorityLevelsHaveOneMeaning(t *testing.T) {
+	for _, meaning := range []string{
+		"p0 interrupt current work",
+		"p1 next, in this or the next sprint",
+		"p2 scheduled backlog",
+		"p3 parked until it recurs",
+	} {
+		if !strings.Contains(PriorityHelp, meaning) {
+			t.Errorf("PriorityHelp missing %q", meaning)
+		}
+	}
+	for _, cmd := range []*cobra.Command{newAddCmd(nil), newEditCmd(nil)} {
+		flag := cmd.Flags().Lookup("priority")
+		if flag == nil || !strings.Contains(flag.Usage, PriorityHelp) {
+			t.Errorf("%s --priority help missing %q", cmd.Name(), PriorityHelp)
+		}
+	}
+}

@@ -2,6 +2,9 @@ package ladder
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -11,14 +14,21 @@ type Points int
 // ErrSplit reports an estimate too large for one story.
 var ErrSplit = errors.New("must be split")
 
+var pointScale = []Points{1, 2, 3, 5, 8}
+
 // ValidPoints reports whether p is an available story estimate bucket.
 func ValidPoints(p Points) bool {
-	switch p {
-	case 1, 2, 3, 5, 8:
-		return true
-	default:
-		return false
+	return slices.Contains(pointScale, p)
+}
+
+// PointScaleText lists story points and their estimated effort in minutes.
+func PointScaleText() string {
+	entries := make([]string, len(pointScale))
+	for i, p := range pointScale {
+		limit, _ := CapFor(p)
+		entries[i] = fmt.Sprintf("%d = %d min", p, limit.Wall/time.Minute)
 	}
+	return strings.Join(entries, ", ")
 }
 
 // StoryInitialRating returns the initial rating assigned to a story estimate.
@@ -167,7 +177,7 @@ func storyBucket(p Points) int {
 }
 
 func storyActualBucket(turns int, wall time.Duration) int {
-	for index, p := range []Points{1, 2, 3, 5, 8} {
+	for index, p := range pointScale {
 		if WithinCap(p, turns, wall) {
 			return index
 		}
