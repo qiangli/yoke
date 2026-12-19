@@ -945,6 +945,9 @@ var plainOptionID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
 // only: no title, prompt, option label, reason or answerer's text, ever, so
 // nothing a person or a request wrote reaches an agent as an instruction.
 func steerLine(r Request, d Decision) string {
+	if d.Via == viaQuestionRefused {
+		return "bashy approve: request " + r.ID + " needs revision; details: bashy approve show " + r.ID
+	}
 	verdict := "deny"
 	if d.Verdict == VerdictAllow {
 		verdict = "allow"

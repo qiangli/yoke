@@ -223,7 +223,11 @@ func TestNeedSteerLineCarriesNoFreeText(t *testing.T) {
 	if unsafe != "bashy approve: request a19935e82e496946de46b9f865bdf53c answered deny; details: bashy approve show a19935e82e496946de46b9f865bdf53c" {
 		t.Fatalf("an option id that is not a plain token entered the line: %q", unsafe)
 	}
-	for _, line := range []string{allow, unsafe} {
+	revise := steerLine(r, Decision{Verdict: VerdictDeny, Via: viaQuestionRefused, By: "bashy", Reason: "REASON-SECRET"})
+	if revise != "bashy approve: request a19935e82e496946de46b9f865bdf53c needs revision; details: bashy approve show a19935e82e496946de46b9f865bdf53c" {
+		t.Fatalf("a refused question's line = %q, want the fixed needs-revision line", revise)
+	}
+	for _, line := range []string{allow, unsafe, revise} {
 		for _, secret := range []string{"PROMPT-SECRET", "TITLE-SECRET", "LABEL-SECRET", "BY-SECRET", "REASON-SECRET", "OBO-SECRET", "ignore"} {
 			if strings.Contains(line, secret) {
 				t.Fatalf("steer line carries free text %q: %q", secret, line)
