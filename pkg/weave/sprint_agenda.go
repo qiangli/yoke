@@ -50,7 +50,19 @@ type agendaNeeds struct {
 	Severity   string           `json:"severity"` // red | amber | grey | none
 	Line       string           `json:"line"`
 	BySeverity agendaSeverities `json:"by_severity"`
-	Items      []agendaItem     `json:"items"`
+	// Approvals is how many requests wait on the person's decision (the set
+	// `bashy approve list` shows as needing the person), and NewestApproval
+	// the newest of them. Count, Severity and Line keep their meaning: every
+	// item, approvals included. Today and the board's box both draw these.
+	Approvals      int                `json:"approvals"`
+	NewestApproval *agendaApprovalRef `json:"newest_approval,omitempty"`
+	Items          []agendaItem       `json:"items"`
+}
+
+// agendaApprovalRef names one request: its id and its title, as plain text.
+type agendaApprovalRef struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 type agendaSeverities struct {
@@ -341,7 +353,13 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 	// asked maps an intake record to the request already raised for it, so one
 	// event is one item: the request is the one the person answers.
 	asked := map[string]int{}
+	var newest time.Time
 	for _, n := range in.Needs {
+		a.Needs.Approvals++
+		if a.Needs.NewestApproval == nil || n.Created.After(newest) {
+			newest = n.Created
+			a.Needs.NewestApproval = &agendaApprovalRef{ID: n.ID, Title: agendaLine(n.Title)}
+		}
 		sev := "grey"
 		switch {
 		case n.Urgency == "urgent" || n.State == "overdue" || n.State == "escalated":

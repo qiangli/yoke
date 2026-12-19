@@ -1296,7 +1296,6 @@ function applyBoard(d) {
   $("bd-page").setAttribute("aria-busy", "false");
   renderWarnings(d);
   renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); });
-  $("bd-needs-box").requests = d.needs_you;
   $("bd-needs-box").needs = d.needs || null;
   if (!$("bd-plan").hidden) renderTalk(d);
   renderSummary(d);
@@ -1441,7 +1440,6 @@ function applyDiff(changes) {
   }
   // Refresh the story index after mutations for any sprint patched above.
   if (needsDirty) {
-    $("bd-needs-box").requests = d.needs_you || [];
     renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); }); // reconciles per request; an in-use row survives
   }
   if (needsSummary) $("bd-needs-box").needs = needsSummary;

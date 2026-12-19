@@ -98,6 +98,35 @@ func TestAgendaOneOfEachSeverity(t *testing.T) {
 	}
 }
 
+// Sprint 938, story 3d2d5050: the record carries how many requests wait on
+// the person and the newest of them, once, for today and the board's box;
+// count, severity and line keep their meaning.
+func TestAgendaCarriesApprovalsWaitingAndNewest(t *testing.T) {
+	now := time.Now().UTC()
+	a := buildAgenda(agendaInput{
+		Needs: []agendaNeed{
+			{ID: "r-new", Kind: "approval", Title: "Authorize the  handoff", Urgency: "normal", State: "open", Created: now.Add(-time.Minute)},
+			{ID: "r-old", Kind: "info", Title: "The disk is nearly full", Urgency: "urgent", State: "open", Created: now.Add(-time.Hour)},
+		},
+		Proposals: []agendaProposal{{At: now.Add(-2 * time.Hour), Action: "retire", Subject: "old app", id: "proposal-1"}},
+	}, now)
+	if a.Needs.Approvals != 2 || a.Needs.NewestApproval == nil ||
+		*a.Needs.NewestApproval != (agendaApprovalRef{ID: "r-new", Title: "Authorize the handoff"}) {
+		t.Fatalf("approvals = %d newest = %+v, want 2 and r-new with its plain title", a.Needs.Approvals, a.Needs.NewestApproval)
+	}
+	if a.Needs.Count != 3 || a.Needs.Severity != "red" || a.Needs.Line != "The disk is nearly full and 2 more" {
+		t.Fatalf("count/severity/line changed meaning: %d/%s/%q", a.Needs.Count, a.Needs.Severity, a.Needs.Line)
+	}
+	none := buildAgenda(agendaInput{Proposals: []agendaProposal{{At: now, Action: "retire", Subject: "old app", id: "p"}}}, now)
+	if none.Needs.Approvals != 0 || none.Needs.NewestApproval != nil {
+		t.Fatalf("no request open: approvals = %d newest = %+v, want 0 and none", none.Needs.Approvals, none.Needs.NewestApproval)
+	}
+	raw, err := json.Marshal(none.Needs)
+	if err != nil || !strings.Contains(string(raw), `"approvals":0`) || strings.Contains(string(raw), "newest_approval") {
+		t.Fatalf("record json = %s (%v), want approvals 0 and no newest_approval", raw, err)
+	}
+}
+
 func TestAgendaNothingWaiting(t *testing.T) {
 	a := buildAgenda(agendaInput{}, time.Now())
 	if a.Needs.Count != 0 || a.Needs.Severity != "none" || a.Needs.Line == "" {

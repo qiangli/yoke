@@ -105,7 +105,9 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 						mu.Unlock()
 						if done {
 							raw, _ := json.Marshal(map[string]any{"type": "diff", "seq": 2,
-								"changes": []map[string]any{{"kind": "need", "key": r.ID, "op": "remove"}}})
+								"changes": []map[string]any{{"kind": "need", "key": r.ID, "op": "remove"},
+									{"kind": "needs", "key": "summary", "op": "upsert", "value": map[string]any{
+										"count": 0, "severity": "none", "line": "Nothing is waiting on you.", "approvals": 0}}}})
 							fmt.Fprintf(w, "event: diff\ndata: %s\n\n", raw)
 							if fl != nil {
 								fl.Flush()
@@ -348,6 +350,9 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 		"by_severity": map[string]any{
 			"red": 120, "amber": 15, "grey": 2,
 		},
+		// The box draws the record's approvals and newest_approval (Sprint 938).
+		"approvals":       3,
+		"newest_approval": map[string]any{"id": "req-3333cccc", "title": "Approve Sprint 937 release"},
 	}
 
 	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
@@ -414,6 +419,9 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 			id: "req-0000dddd", short: "0000dddd", kind: "approval",
 			title: "Approve hotfix 938 deploy", state: "open", urgency: "normal",
 			created: "2026-12-19T09:15:00Z", age_seconds: 5
+		}}, {kind: "needs", key: "summary", op: "upsert", value: {
+			count: 138, severity: "red", line: "Sprint #385 is overdue: stabilize hub and 137 more",
+			approvals: 4, newest_approval: {id: "req-0000dddd", title: "Approve hotfix 938 deploy"}
 		}}])`, nil),
 		chromedp.Evaluate(readBox, &rawArrived),
 		// All open requests answered while overdue sprints remain in the agenda.
@@ -421,7 +429,10 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 			{kind: "need", key: "req-1111aaaa", op: "remove"},
 			{kind: "need", key: "req-2222bbbb", op: "remove"},
 			{kind: "need", key: "req-3333cccc", op: "remove"},
-			{kind: "need", key: "req-0000dddd", op: "remove"}
+			{kind: "need", key: "req-0000dddd", op: "remove"},
+			{kind: "needs", key: "summary", op: "upsert", value: {
+				count: 134, severity: "red", line: "Sprint #385 is overdue: stabilize hub and 133 more", approvals: 0
+			}}
 		])`, nil),
 		chromedp.Evaluate(readBox, &rawNoneWithAgenda),
 		// Agenda also clears completely.

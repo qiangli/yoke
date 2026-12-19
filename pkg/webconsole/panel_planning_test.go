@@ -74,6 +74,12 @@ func TestBoardOverviewCarriesNeedsSummary(t *testing.T) {
 		if ns, _ := d["needs_you"].([]any); len(ns) != 3 {
 			t.Fatalf("needs_you = %d rows, want 3 for the panel", len(ns))
 		}
+		if n["approvals"] != float64(3) {
+			t.Fatalf("approvals = %v, want 3", n["approvals"])
+		}
+		if na, _ := n["newest_approval"].(map[string]any); na == nil || na["title"] != "Production is down: roll back?" || na["id"] == "" {
+			t.Fatalf("newest_approval = %v, want the newest request's id and title", n["newest_approval"])
+		}
 	})
 	t.Run("none waiting", func(t *testing.T) {
 		isolatePlanning(t)
@@ -82,7 +88,7 @@ func TestBoardOverviewCarriesNeedsSummary(t *testing.T) {
 		s.boards.board, s.boards.at = fakeBoard(t), time.Now()
 		s.boards.mu.Unlock()
 		n, _ := getJSON(t, h, "/api/sprint")["needs"].(map[string]any)
-		if n == nil || n["count"] != float64(0) || n["severity"] != "none" {
+		if n == nil || n["count"] != float64(0) || n["severity"] != "none" || n["approvals"] != float64(0) || n["newest_approval"] != nil {
 			t.Fatalf("needs = %v, want count 0 and severity none", n)
 		}
 	})
@@ -165,10 +171,15 @@ closed:
 
 	stats := do(h, "GET", "/stats.js", "127.0.0.1:5555", nil).Body.String()
 	for _, want := range []string{"customElements.define('bashy-needs'", "Plan with me", "bashy-plan", "textContent",
-		"needs_you", "open requests · latest:", "No open requests waiting on you."} {
+		"n.approvals", "n.newest_approval", "open requests · latest:", "No open requests waiting on you."} {
 		if !strings.Contains(stats, want) {
 			t.Errorf("stats.js lacks %q", want)
 		}
+	}
+	// The box draws the agenda record only (Sprint 938): it computes no count
+	// or newest request of its own from needs_you.
+	if idx := strings.Index(stats, "// bashy-needs:"); idx >= 0 && strings.Contains(stats[idx:], "needs_you") {
+		t.Error("bashy-needs computes from needs_you; draw the record's approvals and newest_approval")
 	}
 	if idx := strings.Index(stats, "// bashy-needs:"); idx < 0 {
 		t.Error("stats.js lacks the bashy-needs section")
@@ -176,7 +187,10 @@ closed:
 		t.Error("bashy-needs draws record strings as markup; use textContent")
 	}
 	js := do(h, "GET", "/board.js", "127.0.0.1:5555", nil).Body.String()
-	for _, want := range []string{`$("bd-needs-box").requests`, `$("bd-needs-box").needs`, `"bashy-plan", openPlan`, `api/sprint/agenda`,
+	if strings.Contains(js, `$("bd-needs-box").requests`) {
+		t.Error("board.js feeds the box needs_you; the box draws the agenda record only")
+	}
+	for _, want := range []string{`$("bd-needs-box").needs`, `"bashy-plan", openPlan`, `api/sprint/agenda`,
 		`meetHref("dm", agent)`, "bashy steward start", "plan my sprints with me", `ch.kind === "needs"`} {
 		if !strings.Contains(js, want) {
 			t.Errorf("board.js lacks %q", want)

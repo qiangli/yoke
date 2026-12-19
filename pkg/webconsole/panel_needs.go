@@ -29,6 +29,13 @@ type needsSummary struct {
 		Amber int `json:"amber"`
 		Grey  int `json:"grey"`
 	} `json:"by_severity"`
+	// Approvals and NewestApproval are the record's requests waiting on the
+	// person: the box states them ahead of the mixed total.
+	Approvals      int `json:"approvals"`
+	NewestApproval *struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	} `json:"newest_approval,omitempty"`
 }
 
 // agendaTTL bounds how stale the agenda record may be. Short: an answered
