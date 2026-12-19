@@ -25,7 +25,7 @@ import (
 // other lines proceed. Commits already contained in the new release are
 // skipped, and empty replays are dropped, so shared history never
 // double-applies. It returns one entry per stuck line.
-func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string, carried map[string]bool) ([]string, error) {
+func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string, isCarried func(string) (bool, error)) ([]string, error) {
 	lines, err := PrincipalLines(dir)
 	if err != nil {
 		return nil, err
@@ -43,19 +43,25 @@ func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string, carr
 	if back == "" {
 		back = pristineBranch
 	}
+	if isCarried == nil {
+		var carried map[string]bool
+		isCarried = func(text string) (bool, error) {
+			if carried == nil {
+				carried, err = upstreamDigests(dir, oldPristine, newSHA)
+				if err != nil {
+					return false, err
+				}
+			}
+			return carried[commitDiffDigest(text)], nil
+		}
+	}
 	var conflicts []string
 	var stuck []string
 	for _, ln := range lines {
 		if ln.Tip == newSHA {
 			continue
 		}
-		if carried == nil {
-			carried, err = upstreamDigests(dir, oldPristine, newSHA)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if entry := replayOnePrincipalLine(home, dir, repo, ln, oldPristine, newSHA, back, carried); entry != "" {
+		if entry := replayOnePrincipalLine(home, dir, repo, ln, oldPristine, newSHA, back, isCarried); entry != "" {
 			conflicts = append(conflicts, entry)
 			stuck = append(stuck, ln.Slug)
 		}
@@ -71,7 +77,7 @@ func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string, carr
 // branch. On success it moves the line ref and returns "". On conflict it
 // leaves the line untouched, records a review version at the stuck tip, and
 // returns the conflict entry.
-func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristine, newSHA, back string, carried map[string]bool) string {
+func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristine, newSHA, back string, isCarried func(string) (bool, error)) string {
 	stuck := func(format string, args ...any) string {
 		_ = checkoutUnlocked(home, dir, repo, back)
 		if sha, err := ygit.ResolveCommit(dir, back); err == nil {
@@ -124,7 +130,7 @@ func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristin
 			return stuck("diff %s: %v", shortSHA(c.hash), err)
 		}
 		files := parseDiffFiles(text)
-		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) || carried[commitDiffDigest(text)] {
+		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) {
 			continue // nothing to replay, or the release already carries it
 		}
 		patch, err := os.CreateTemp("", "src-upgrade-line-*.patch")
@@ -142,6 +148,12 @@ func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristin
 			return stuck("replay %s: %v", shortSHA(c.hash), execErr)
 		}
 		if res.ExitCode != 0 {
+			if ok, err := isCarried(text); err != nil {
+				cleanup()
+				return stuck("carried %s: %v", shortSHA(c.hash), err)
+			} else if ok {
+				continue
+			}
 			paths := applyFailurePaths(res.Stderr)
 			if len(paths) == 0 {
 				paths = overlap(dir, oldPristine, newSHA, files)
@@ -535,9 +547,15 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	if err != nil {
 		return UpgradeResult{}, err
 	}
-	carried, err := upstreamDigests(dir, oldPristine, newSHA)
-	if err != nil {
-		return UpgradeResult{}, err
+	var carried map[string]bool
+	isCarried := func(text string) (bool, error) {
+		if carried == nil {
+			carried, err = upstreamDigests(dir, oldPristine, newSHA)
+			if err != nil {
+				return false, err
+			}
+		}
+		return carried[commitDiffDigest(text)], nil
 	}
 	var result UpgradeResult
 	drop := func(c replayCommit) {
@@ -574,7 +592,7 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 		if err != nil {
 			return abort(nil, "ancestry of %s: %v", shortSHA(c.hash), err)
 		}
-		if anc || patchUpstream(dir, c.hash, newSHA, files) || carried[commitDiffDigest(text)] {
+		if anc || patchUpstream(dir, c.hash, newSHA, files) {
 			drop(c)
 			continue
 		}
@@ -591,6 +609,12 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 			return abort(overlap(dir, oldPristine, newSHA, files), "replay %s: %v", shortSHA(c.hash), execErr)
 		}
 		if res.ExitCode != 0 {
+			if ok, err := isCarried(text); err != nil {
+				return abort(nil, "carried %s: %v", shortSHA(c.hash), err)
+			} else if ok {
+				drop(c)
+				continue
+			}
 			conflicts := applyFailurePaths(res.Stderr)
 			if len(conflicts) == 0 {
 				conflicts = overlap(dir, oldPristine, newSHA, files)
@@ -624,7 +648,7 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	// Replay every per-principal version line onto the new release. A line
 	// that conflicts stays exactly where it was and gains a review version
 	// under its own namespace; the other lines proceed independently.
-	lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, carried)
+	lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, isCarried)
 	restoreBranch()
 	result.Conflicts = lineConflicts
 	return result, lineErr

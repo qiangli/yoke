@@ -109,4 +109,25 @@ func TestUpgradeDropsCarriedCommitModifiedUpstream(t *testing.T) {
 			t.Fatalf("expected both returns, got %+v, %v, %q", result, err, readWork(t, dir, file))
 		}
 	})
+
+	t.Run("carried then reverted upstream", func(t *testing.T) {
+		home, dir, _ := fixture(t)
+		carried := strings.Replace(base, "beta()", "improved()", 1)
+		writeWork(t, dir, file, carried)
+		commitWork(t, dir, "improve second")
+
+		pushSeedCommit(t, home, map[string]string{file: carried}, "land improvement")
+		release := pushSeedCommit(t, home, map[string]string{file: base}, "revert improvement")
+
+		result, err := src.UpgradeWithReport(home, "yoke", release)
+		if err != nil || len(result.Conflicts) != 0 || len(result.Dropped) != 0 {
+			t.Fatalf("expected clean replay and no drops, got %+v, %v", result, err)
+		}
+		if resolve(t, dir, "pristine") != release || resolve(t, dir, "local^") != release || resolve(t, dir, "local") == release {
+			t.Fatalf("expected local commit replayed above release %s", release)
+		}
+		if readWork(t, dir, file) != carried {
+			t.Fatalf("expected replayed local change, got %q", readWork(t, dir, file))
+		}
+	})
 }
