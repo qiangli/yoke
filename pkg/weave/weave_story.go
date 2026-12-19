@@ -1608,6 +1608,7 @@ Use distinct seats even when one tool runs both. For example:
 				}
 			}
 			var acquired string
+			var handoffSeatAgent string
 			if strings.HasPrefix(to, "band:") {
 				if reviewer == "" {
 					return fmt.Errorf("band handoff requires --reviewer SEAT")
@@ -1626,6 +1627,7 @@ Use distinct seats even when one tool runs both. For example:
 						return err
 					}
 					to, acquired = seat.ID, seat.Lease
+					handoffSeatAgent = seat.Agent.Name
 				}
 			} else if circle != "" {
 				return fmt.Errorf("--circle requires --to band:L4")
@@ -1713,6 +1715,12 @@ Use distinct seats even when one tool runs both. For example:
 				if to != "" {
 					s.Continuity = "to " + to + ": " + s.Continuity
 					weaveStoryAppend(s, who, kindStage, "handoff to "+to+": "+message)
+					// A pool seat is released before any take-back, so its id
+					// stops resolving. Record the agent behind it while the
+					// lease names both, for the end scorecard.
+					if handoffSeatAgent != "" {
+						weaveStoryAppend(s, who, kindStage, "pool seat "+to+" runs agent "+handoffSeatAgent)
+					}
 					recordUnpreparedOverride(s, who, "sprint handoff", "to "+to, unprepared)
 				}
 				weaveStoryAppend(s, who, kindStage, "handed off — released conductor lease"+roomNote)

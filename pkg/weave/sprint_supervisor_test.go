@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
@@ -151,6 +152,45 @@ func TestSupervisorSelfRenameScoresReviewer(t *testing.T) {
 	weaveStoryAppend(s, "planner", kindStage, "renamed own conductor lease from PLANNER")
 	if got := sprintManagerName(s); got != "planner" {
 		t.Errorf("scored %s instead of planner", got)
+	}
+}
+
+func TestSupervisorRecordedSeatAgentScoresAgent(t *testing.T) {
+	// The seat is always released before a take-back, so its id resolves
+	// to nothing at end time. The card recorded the agent behind it at
+	// the pool handoff, and the scorecard credits that agent.
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "builder", kindStage, "handoff to pool-abc: delivery ready")
+	weaveStoryAppend(s, "builder", kindStage, "pool seat pool-abc runs agent builder")
+	weaveStoryAppend(s, "builder", kindStage, "handed off — released conductor lease")
+	weaveStoryAppend(s, "planner", kindStage, "renamed own conductor lease from pool-abc")
+	if got := sprintManagerName(s); got != "builder" {
+		t.Fatalf("scored %s instead of builder", got)
+	}
+	cat := fleet.New(fleet.WithRoot(t.TempDir()), fleet.WithoutCloudOverlay())
+	if err := cat.SaveAgent(fleet.Agent{Name: "builder", Tool: "muse", Model: "muse-spark1.3"}); err != nil {
+		t.Fatal(err)
+	}
+	prev := fleetCatalog
+	fleetCatalog = func() *fleet.Catalog { return cat }
+	t.Cleanup(func() { fleetCatalog = prev })
+	if _, err := sprintManagerIdentity(s); err != nil {
+		t.Errorf("recorded agent does not resolve: %v", err)
+	}
+}
+
+func TestSupervisorUnrecordedSeatKeepsFailSafe(t *testing.T) {
+	// No record (a sprint handed off before the seat's agent was
+	// recorded): the seat id is returned verbatim and the scorecard is
+	// not recorded, with the reason stated, instead of crediting the
+	// reviewer. The end itself still succeeds.
+	s := &weaveStory{Reviewer: "planner", Owner: "planner", Lease: &weaveStoryLease{Holder: "planner"}}
+	weaveStoryAppend(s, "planner", kindStage, "renamed own conductor lease from pool-abc")
+	if got := sprintManagerName(s); got != "pool-abc" {
+		t.Fatalf("scored %s instead of pool-abc", got)
+	}
+	if _, err := sprintManagerIdentity(s); err == nil || !strings.Contains(err.Error(), "does not resolve") {
+		t.Errorf("expected an unresolvable-manager error, got %v", err)
 	}
 }
 

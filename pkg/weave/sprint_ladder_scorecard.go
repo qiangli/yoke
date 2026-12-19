@@ -79,12 +79,12 @@ func sprintManagerName(s *weaveStory) string {
 				}
 				if strings.EqualFold(c.Author, reviewer) {
 					if prev := sprintLeaseTakenFrom(c.Body); prev != "" && !sprintHolderIsReviewer(s, reviewer, prev) {
-						return prev
+						return sprintSeatAgentName(s, prev)
 					}
 					continue
 				}
 				if strings.HasPrefix(c.Body, "handoff to "+s.Reviewer+": ") || strings.HasPrefix(c.Body, "handoff to "+reviewer+": ") {
-					return c.Author
+					return sprintSeatAgentName(s, c.Author)
 				}
 			}
 		}
@@ -110,6 +110,35 @@ func sprintLeaseTakenFrom(body string) string {
 		}
 	}
 	return ""
+}
+
+// sprintSeatAgentName resolves a previous holder that is a pool seat id to
+// the agent recorded for it at the pool handoff ("pool seat SEAT runs agent
+// AGENT"). The seat is always released before a take-back, so by end time
+// the id no longer resolves to anything; the record is what still names the
+// manager that delivered. A holder with no recorded agent is returned
+// verbatim, and the scorecard's existing fail-safe (not recorded, reason
+// stated, end succeeds) applies downstream.
+func sprintSeatAgentName(s *weaveStory, holder string) string {
+	for _, c := range s.Thread {
+		if c.Kind != kindStage {
+			continue
+		}
+		rest, ok := strings.CutPrefix(c.Body, "pool seat ")
+		if !ok {
+			continue
+		}
+		seat, agent, ok := strings.Cut(rest, " runs agent ")
+		if !ok {
+			continue
+		}
+		if seat = strings.TrimSpace(seat); seat != "" && seat == strings.TrimSpace(holder) {
+			if agent = strings.TrimSpace(agent); agent != "" {
+				return agent
+			}
+		}
+	}
+	return holder
 }
 
 // sprintHolderIsReviewer reports whether a previous holder named by a
