@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/shape/contain"
@@ -26,7 +29,11 @@ const (
 	PRStateOpen   = "open"
 	PRStateMerged = "merged"
 	PRStateClosed = "closed"
+	PRStateUndone = "undone"
 )
+
+// ErrNothingToUndo reports that no approved source proposal remains on local to undo.
+var ErrNothingToUndo = errors.New("src: no approved source proposal on local to undo")
 
 // PR is one local pull request: a topic branch proposed against `local`.
 // Records live as JSON under $BASHY_HOME/src/.prs/<id>.json so hosts can
@@ -75,6 +82,9 @@ type PR struct {
 	CreatedAt        string        `json:"created_at"`
 	MergedSHA        string        `json:"merged_sha,omitempty"`
 	MergedAt         string        `json:"merged_at,omitempty"`
+	UndoneBy         string        `json:"undone_by,omitempty"`
+	UndoneAt         string        `json:"undone_at,omitempty"`
+	UndoSHA          string        `json:"undo_sha,omitempty"`
 	ClosedAt         string        `json:"closed_at,omitempty"`
 }
 
@@ -525,4 +535,264 @@ func MergePRForPrincipal(home, id, principal string) (PR, error) {
 	}
 	restore()
 	return pr, nil
+}
+
+// prBeforeSHA returns the commit local was at immediately before p was merged.
+// A 3-way merge commit records [ours, theirs], so its first parent preserves
+// earlier approvals on local; a fast-forward merge returns p.BaseSHA.
+func prBeforeSHA(r *gogit.Repository, p PR) (string, error) {
+	c, err := r.CommitObject(plumbing.NewHash(p.MergedSHA))
+	if err != nil {
+		return "", err
+	}
+	if p.MergedSHA != p.HeadSHA && c.NumParents() > 0 {
+		return c.ParentHashes[0].String(), nil
+	}
+	if p.BaseSHA != "" {
+		return p.BaseSHA, nil
+	}
+	parent, err := c.Parent(0)
+	if err != nil {
+		return "", err
+	}
+	return parent.Hash.String(), nil
+}
+
+// latestMergedPR selects the topologically latest merged proposal on local.
+// ListPRs supplies numeric ID order, so equal timestamps favor the larger ID.
+func latestMergedPR(dir string, active []PR) (PR, error) {
+	sort.SliceStable(active, func(i, j int) bool { return active[i].MergedAt < active[j].MergedAt })
+next:
+	for i := len(active) - 1; i >= 0; i-- {
+		p := active[i]
+		for _, other := range active {
+			if p.MergedSHA == other.MergedSHA {
+				continue
+			}
+			ancestor, err := ygit.IsAncestor(dir, p.MergedSHA, other.MergedSHA)
+			if err != nil {
+				return PR{}, err
+			}
+			if ancestor {
+				continue next
+			}
+		}
+		return p, nil
+	}
+	return PR{}, ErrNothingToUndo
+}
+
+// undoTarget finds the latest active approval on local above pristine and
+// refuses when un-undone commits sit above it.
+func undoTarget(r *gogit.Repository, home, repo, dir, pristineSHA, localTip string) (PR, error) {
+	prs, err := ListPRs(home, "")
+	if err != nil {
+		return PR{}, err
+	}
+	var active []PR
+	undone := make(map[string]string)
+	for _, p := range prs {
+		if p.MergedSHA == "" || (p.State != PRStateMerged && p.State != PRStateUndone) {
+			continue
+		}
+		if pDir, err := ResolveCheckout(home, p.Repo); err != nil || pDir != dir {
+			continue
+		}
+		if p.State == PRStateUndone {
+			if p.UndoSHA != "" {
+				if before, berr := prBeforeSHA(r, p); berr == nil {
+					undone[p.UndoSHA] = before
+				}
+			}
+			continue
+		}
+		if p.MergedSHA == pristineSHA {
+			continue
+		}
+		above, err := ygit.IsAncestor(dir, pristineSHA, p.MergedSHA)
+		if err != nil {
+			return PR{}, err
+		}
+		if !above {
+			continue
+		}
+		onLocal, err := ygit.IsAncestor(dir, p.MergedSHA, localTip)
+		if err != nil {
+			return PR{}, err
+		}
+		if onLocal {
+			active = append(active, p)
+		}
+	}
+	target, err := latestMergedPR(dir, active)
+	if err != nil {
+		return PR{}, err
+	}
+	// Skip balanced proposal/undo spans; any intervening commit would be
+	// overwritten by restoring target's pre-merge tree.
+	var later []string
+	for cur := localTip; cur != target.MergedSHA; {
+		if before, ok := undone[cur]; ok {
+			delete(undone, cur)
+			skip, err := ygit.IsAncestor(dir, target.MergedSHA, before)
+			if err != nil {
+				return PR{}, err
+			}
+			if skip {
+				cur = before
+				continue
+			}
+		}
+		c, err := r.CommitObject(plumbing.NewHash(cur))
+		if err != nil {
+			return PR{}, err
+		}
+		subject, _, _ := strings.Cut(strings.TrimSpace(c.Message), "\n")
+		later = append(later, shortSHA(cur)+" "+subject)
+		if c.NumParents() == 0 {
+			break
+		}
+		cur = c.ParentHashes[0].String()
+	}
+	if len(later) > 0 {
+		for i, j := 0, len(later)-1; i < j; i, j = i+1, j-1 {
+			later[i], later[j] = later[j], later[i]
+		}
+		return PR{}, fmt.Errorf("later commits on local after PR %s: %s — inspect them with bashy src log %s or reset local with bashy src revert %s --apply", target.ID, strings.Join(later, "; "), repo, repo)
+	}
+	return target, nil
+}
+
+// pruneDeletedParents removes empty directories left behind after a reset deletes files.
+func pruneDeletedParents(dir string, changes object.Changes) {
+	for _, change := range changes {
+		if change.To.Name != "" || !filepath.IsLocal(change.From.Name) {
+			continue
+		}
+		for parent := filepath.Dir(change.From.Name); parent != "."; parent = filepath.Dir(parent) {
+			path := filepath.Join(dir, parent)
+			entries, err := os.ReadDir(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil || len(entries) != 0 || os.Remove(path) != nil {
+				break
+			}
+		}
+	}
+}
+
+// UndoLastMergedPR restores local to the tree before the last approved proposal
+// by recording a new commit on top, preserving git history and pristine.
+func UndoLastMergedPR(home, repo, actor string) (result PR, err error) {
+	defer func() {
+		if errors.Is(err, ErrNothingToUndo) {
+			err = fmt.Errorf("%w for %s: run bashy shape wish src/%s REQUEST or bashy src status %s", err, repo, repo, repo)
+		} else if err != nil {
+			err = fmt.Errorf("src: undo on %s: %w", repo, err)
+		}
+	}()
+	who := strings.TrimSpace(actor)
+	if who == "" {
+		who = agentName()
+	}
+	lock, err := lockfile.AcquireWithin(filepath.Join(prsDir(home), ".open.lock"), 30*time.Second, lockfile.Holder{Name: who, Intent: "undo source proposal"})
+	if err != nil {
+		return PR{}, err
+	}
+	defer lock.Release()
+	dir, policyRepo, err := resolveCheckout(home, repo, true)
+	if err != nil {
+		return PR{}, err
+	}
+	if err := requireClean(dir); err != nil {
+		return PR{}, err
+	}
+	for _, branch := range []string{pristineBranch, localBranch} {
+		ok, err := branchExists(dir, branch)
+		if err != nil {
+			return PR{}, err
+		}
+		if !ok {
+			if branch == localBranch {
+				return PR{}, ErrNothingToUndo
+			}
+			return PR{}, fmt.Errorf("missing pristine branch: run bashy src fetch %s", repo)
+		}
+	}
+	pristineSHA, err := ygit.ResolveCommit(dir, pristineBranch)
+	if err != nil {
+		return PR{}, err
+	}
+	localTip, err := ygit.ResolveCommit(dir, localBranch)
+	if err != nil {
+		return PR{}, err
+	}
+	if localTip == pristineSHA {
+		return PR{}, ErrNothingToUndo
+	}
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return PR{}, err
+	}
+	target, err := undoTarget(r, home, repo, dir, pristineSHA, localTip)
+	if err != nil {
+		return PR{}, err
+	}
+	before, err := prBeforeSHA(r, target)
+	if err != nil {
+		return PR{}, err
+	}
+	beforeCommit, err := r.CommitObject(plumbing.NewHash(before))
+	if err != nil {
+		return PR{}, err
+	}
+	tip, err := r.CommitObject(plumbing.NewHash(localTip))
+	if err != nil {
+		return PR{}, err
+	}
+	from, err := tip.Tree()
+	if err != nil {
+		return PR{}, err
+	}
+	to, err := beforeCommit.Tree()
+	if err != nil {
+		return PR{}, err
+	}
+	changes, err := object.DiffTree(from, to)
+	if err != nil {
+		return PR{}, err
+	}
+	previous, err := currentBranch(dir)
+	if err != nil {
+		return PR{}, err
+	}
+	now := time.Now().UTC()
+	undoSHA, err := recordLineCommit(dir, tip.Hash, beforeCommit.TreeHash, fmt.Sprintf("Undo PR %s: %s\n", target.ID, target.Title), who, "bashy@localhost", now)
+	if err != nil {
+		return PR{}, err
+	}
+	defer func() {
+		if previous != "" && previous != localBranch {
+			_, restoreErr := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: previous})
+			err = errors.Join(err, restoreErr)
+		}
+		err = errors.Join(err, relockRepo(dir, policyRepo))
+	}()
+	if err := checkoutUnlocked(home, dir, policyRepo, localBranch); err != nil {
+		return PR{}, err
+	}
+	if _, err := ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: undoSHA}); err != nil {
+		return PR{}, err
+	}
+	target.State = PRStateUndone
+	target.UndoneBy = who
+	target.UndoneAt = now.Format(time.RFC3339)
+	target.UndoSHA = undoSHA
+	if err := savePR(home, target); err != nil {
+		_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: localTip})
+		return PR{}, err
+	}
+	pruneDeletedParents(dir, changes)
+	return target, nil
 }
