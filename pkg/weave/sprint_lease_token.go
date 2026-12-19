@@ -132,6 +132,11 @@ func sprintOverrideReason(cmd *cobra.Command) string {
 }
 
 func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) error {
+	// The supervisor does not need the contractor's lease token. Recheck
+	// authority under the mutation lock in runSprintStoryAccept.
+	if verb == "accept" && contracted(s) && s.Lease != nil && !strings.EqualFold(budgetOwner(s), s.Lease.Holder) {
+		return requireBudgetOwner(s, "sprint accept")
+	}
 	override, _ := cmd.Flags().GetBool("override")
 	// focus already has a string-valued priority override. Preserve that API.
 	if f := cmd.Flags().Lookup("override"); f != nil && f.Value.Type() == "string" {

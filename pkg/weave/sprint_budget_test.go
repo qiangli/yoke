@@ -6,6 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/boundary"
+	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
+	"github.com/qiangli/yoke/pkg/social"
+	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
 
 // Sprint 926 S1 (A14): one test per rule of bashy/shapeware/paid-work/CONTRACT.md.
@@ -139,11 +145,11 @@ func TestSprintBudgetPaidOnce(t *testing.T) {
 	}
 }
 
-func TestSprintBudgetManagerOnly(t *testing.T) {
+func TestSprintBudgetOwnerOnly(t *testing.T) {
 	f, _, _ := budgetFixture(t)
 	t.Setenv("WEAVE_CONDUCTOR", "worker")
 	_, stderr, err := f.run(t, "budget", "bid", "1", "--by", "worker", "--amount", "600", "--venue", "freelancer")
-	if err == nil || !strings.Contains(stderr, "only the sprint's manager") {
+	if err == nil || !strings.Contains(stderr, "only the budget owner") {
 		t.Fatalf("a non-manager accepted a bid: %v %s", err, stderr)
 	}
 	if _, stderr, err := f.run(t, "budget", "set", "1", "--min", "1", "--max", "2"); err == nil {
@@ -185,4 +191,146 @@ func TestSprintBudgetKeepsAmountsOutOfCommittedFiles(t *testing.T) {
 			t.Errorf("card thread carries an amount: %s", c.Body)
 		}
 	}
+}
+
+func TestSprintBudgetPreflight(t *testing.T) {
+	f, _, _ := budgetFixture(t)
+	bid := []string{"budget", "bid", "1", "--by", "worker", "--amount", "600", "--venue", "freelancer", "--ref", "award-7"}
+	if v := budgetJSON(t, f, append(bid, "--dry-run")...); v.Bid != nil {
+		t.Fatal("preflight wrote a bid")
+	}
+	if _, _, err := f.run(t, "budget", "bid", "1", "--by", "worker", "--amount", "999", "--venue", "freelancer", "--dry-run"); err == nil {
+		t.Fatal("out-of-range preflight passed")
+	}
+	budgetJSON(t, f, "budget", "set", "1", "--min", "400", "--max", "800", "--currency", "EUR")
+	if _, _, err := f.run(t, append(bid, "--dry-run")...); err == nil {
+		t.Fatal("currency mismatch passed")
+	}
+	budgetJSON(t, f, "budget", "set", "1", "--min", "400", "--max", "800")
+	first := budgetJSON(t, f, bid...)
+	retry := budgetJSON(t, f, bid...)
+	if first.Bid == nil || retry.Bid == nil || !first.Bid.AcceptedAt.Equal(retry.Bid.AcceptedAt) {
+		t.Fatal("retry rewrote bid")
+	}
+	bid[4] = "agent-a"
+	if _, _, err := f.run(t, bid...); err == nil {
+		t.Fatal("award reference reused with a different agent")
+	}
+}
+
+func TestSprintContractAuthority(t *testing.T) {
+	f := newSprintLinkStoryFixture(t, false)
+	hub := cloudboxfake.New(t)
+	const buyer, worker = "buyer@" + "example.invalid", "worker@" + "example.invalid"
+	ownerToken, workerToken := hub.AddOwner(buyer), hub.AddOwner(worker)
+	hub.SeedProfile(buyer, social.Profile{ID: "buyer", Visibility: social.VisibilityMembers})
+	hub.SeedProfile(worker, social.Profile{ID: "winner", Visibility: social.VisibilityMembers, Cards: map[string]social.Card{"team": {DisplayName: "Worker"}}})
+	t.Setenv("BASHY_CLOUDBOX_URL", hub.URL())
+	t.Setenv("BASHY_FLEET_TOKEN", ownerToken)
+	t.Setenv("BASHY_AGENT", "")
+	t.Setenv("BASHY_SPRINT_ENFORCE", "must")
+	t.Setenv(sprintLeaseTokenEnv, "")
+	run := func(ok bool, args ...string) {
+		t.Helper()
+		_, stderr, err := f.run(t, args...)
+		if (err == nil) != ok {
+			t.Fatalf("%v: success wanted %v: %v %s", args, ok, err, stderr)
+		}
+	}
+	edit := func(change func(*weaveStory)) {
+		t.Helper()
+		if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error { change(findWeaveStory(q, 1)); return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(func(s *weaveStory) {
+		s.Reviewer = "manager"
+		s.Lease = &weaveStoryLease{Holder: "worker", At: f.now, TokenHash: sprintLeaseTokenHash("worker-token")}
+		s.Thread = nil
+	})
+	set := []string{"budget", "set", "1", "--min", "400", "--max", "800", "--contract"}
+	bid := []string{"budget", "bid", "1", "--by", "worker", "--amount", "600", "--venue", "freelancer"}
+	t.Setenv("WEAVE_CONDUCTOR", "worker")
+	run(false, set...)
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	run(true, set...)
+	run(false, bid...) // No spec.
+	edit(func(s *weaveStory) { s.SpecRef = "contract.md" })
+	t.Setenv("WEAVE_CONDUCTOR", "worker")
+	run(false, "budget", "weight", "1", f.story.ID, "20", "--repo", f.storyRoot)
+	run(false, bid...)
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	run(true, bid...)
+	claim := []string{"claim", "1", f.story.ID, "--repo", f.storyRoot, "--as", "worker", "--force"}
+	submit := []string{"submit", "1", f.story.ID, "--repo", f.storyRoot, "--as", "worker", "-m", "delivery revision"}
+	accept := []string{"accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating", "-m", "approved after checking the owner tests"}
+	paid := []string{"budget", "paid", "1", f.story.ID, "--repo", f.storyRoot, "--venue", "freelancer", "--ref", "receipt"}
+	onboard := []string{"budget", "onboard", "1", "--by", "worker", "--account", "winner", "--customer", "buyer", "--circle", "work", "--app", "starter", "--checks", "test", "--deadline", time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "--github", "worker", "--repository", "org/app"}
+	t.Setenv("WEAVE_CONDUCTOR", "worker")
+	run(false, claim...)
+	run(false, submit...)
+	run(false, onboard...)
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	run(false, onboard...) // Profile IDs alone convey no work-circle membership.
+	member := func(token string) *boundary.Client {
+		return &boundary.Client{BaseURL: hub.URL(), Token: token, HTTP: hub.Master.Client()}
+	}
+	raw, err := member(ownerToken).Do(t.Context(), "POST", "/api/v1/members", map[string]any{"email": worker, "circle": "work", "notify": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv struct{ Invitation struct{ ID string } }
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		t.Fatal(err)
+	}
+	run(false, onboard...) // A pending invitation is insufficient.
+	if _, err := member(workerToken).Do(t.Context(), "POST", boundary.InvitationPath(inv.Invitation.ID), map[string]string{"circle": "team"}); err != nil {
+		t.Fatal(err)
+	}
+	run(false, append(onboard[:len(onboard)-2:len(onboard)-2], "--repository", "org/../other")...)
+	run(true, onboard...)
+	run(true, onboard...)
+	onboard[6] = "loser"
+	run(false, onboard...)
+	run(false, accept...)
+	t.Setenv("WEAVE_CONDUCTOR", "agent-a")
+	run(false, claim...) // --as cannot impersonate the winner.
+	claim[6] = "agent-a"
+	run(false, claim...)
+	claim[6] = "worker"
+	t.Setenv("WEAVE_CONDUCTOR", "worker")
+	run(false, claim...) // Winning seat with a different signed-in account.
+	t.Setenv("BASHY_FLEET_TOKEN", workerToken)
+	run(true, claim...)
+	t.Setenv("BASHY_FLEET_TOKEN", ownerToken)
+	run(false, submit...)
+	if err := ClaimShapeSubmissionStory(todopkg.RepoStore(f.storyRoot), f.story.ID, "worker"); err == nil {
+		t.Fatal("owner impersonated worker on a held story")
+	}
+	t.Setenv("BASHY_FLEET_TOKEN", workerToken)
+	run(true, submit...)
+	t.Setenv(sprintLeaseTokenEnv, "worker-token")
+	run(false, accept...)
+	run(false, append(accept, "--override", "--reason", "manager")...)
+	t.Setenv(sprintLeaseTokenEnv, "")
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	run(false, accept...) // Supervisor holding the wrong account.
+	t.Setenv("BASHY_FLEET_TOKEN", ownerToken)
+	run(false, accept...) // A designated reviewer still requires independent review.
+	approveFixtureStory(t, f.story.ID)
+	run(false, accept[:6]...)
+	run(true, accept...)
+	run(true, append(paid, "--dry-run")...)
+	if rows, err := readSprintPayments(1); err != nil || len(rows) != 0 {
+		t.Fatalf("preflight changed ledger: %v %v", rows, err)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "worker")
+	run(false, paid...)
+	t.Setenv("BASHY_FLEET_TOKEN", workerToken)
+	run(true, "budget", "claim", "1", f.story.ID, "--repo", f.storyRoot, "--as", "worker")
+	t.Setenv("WEAVE_CONDUCTOR", "manager")
+	run(false, paid...)
+	t.Setenv("BASHY_FLEET_TOKEN", ownerToken)
+	run(true, paid...)
+	run(false, paid...)
 }

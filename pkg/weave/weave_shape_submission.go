@@ -35,13 +35,16 @@ func ClaimShapeSubmissionStory(store *issue.Store, itemID, who string) error {
 		if who == "" {
 			return fmt.Errorf("shape: submit requires an accountable actor")
 		}
+		s := findWeaveStory(q, it.Sprint)
 		if held := strings.TrimSpace(it.Assignee); held != "" {
 			if !strings.EqualFold(held, who) {
 				return fmt.Errorf("story %s is held by %s — ask its holder to release it with: bashy sprint yield %d %s --as %s", it.ID, held, it.Sprint, it.ID, held)
 			}
+			if s != nil && contracted(s) {
+				return checkContractStory(s, it, who, true)
+			}
 			return nil
 		}
-		s := findWeaveStory(q, it.Sprint)
 		if s == nil || (it.SprintID != "" && s.UUID != it.SprintID) {
 			ref := it.SprintID
 			if ref == "" {

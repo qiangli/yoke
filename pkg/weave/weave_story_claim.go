@@ -232,6 +232,9 @@ func claimSprintStory(s *weaveStory, id int64, root string, it *issue.Issue, who
 }
 
 func claimSprintStoryInStore(s *weaveStory, id int64, store *issue.Store, it *issue.Issue, who string, force bool) (string, error) {
+	if err := checkContractStory(s, it, who, true); err != nil {
+		return "", err
+	}
 	if todopkg.IsClosed(it.Status) {
 		return "", fmt.Errorf("story %s is already closed", it.ID)
 	}
@@ -394,6 +397,9 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 				who = held
 			}
 		}
+		if err := checkContractStory(s, it, who, true); err != nil {
+			return "", err
+		}
 		if held := strings.TrimSpace(it.Assignee); held != "" && !strings.EqualFold(held, who) {
 			return "", fmt.Errorf("story %s is held by %s, not %s — claim it first, or let them submit it", it.ID, held, who)
 		}
@@ -487,7 +493,8 @@ func newSprintAcceptCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "accept <sprint> <story>",
 		Short: "Close a story: a submitted one, or one the manager did or nobody claimed",
-		Long: `accept closes a story: the manager records the decision on the card and the
+		Long: `For contracted work the budget owner accepts a submitted delivery with
+-m describing the owner checks. Otherwise accept closes a story: the manager records the decision on the card and the
 story becomes done. Evidence comes from the submission, or from -m. A story
 nobody claimed is taken and closed by the manager in this one command; a story
 someone else holds needs their submission first (bashy sprint submit).
@@ -579,10 +586,18 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		return fmt.Errorf("--rework must be non-negative")
 	}
 	err := runWeaveStoryMutate(cmd, id, "sprint accept", flags, func(s *weaveStory) (string, error) {
-		if err := requireSprintManager(s); err != nil {
-			return "", err
+		var actor string
+		if contracted(s) {
+			if err := requireBudgetOwner(s, "sprint accept"); err != nil {
+				return "", err
+			}
+			actor = budgetOwner(s)
+		} else {
+			if err := requireSprintManager(s); err != nil {
+				return "", err
+			}
+			actor = s.Lease.Holder
 		}
-		actor := s.Lease.Holder
 		root, it, err := resolveSprintStoryFor(s, repo, ref)
 		if err != nil {
 			return "", err
@@ -591,6 +606,20 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		// close, in this one command. A story someone else holds still needs
 		// their submission.
 		held := strings.TrimSpace(it.Assignee)
+		if contracted(s) {
+			if err := checkContractStory(s, it, held, false); err != nil {
+				return "", err
+			}
+			if strings.EqualFold(actor, held) || it.Status != todopkg.StatusSubmitted || !strings.EqualFold(it.SubmittedBy, held) || it.Submitted == nil || it.Submitted.After(s.Budget.Onboarding.Deadline) {
+				return "", fmt.Errorf("the winning contractor must submit by the deadline; check bashy sprint budget show %d", id)
+			}
+			if err := s.Budget.Onboarding.verifyMembers(cmd.Context()); err != nil {
+				return "", err
+			}
+			if strings.TrimSpace(evidence) == "" {
+				return "", fmt.Errorf("owner approval needs a verdict; run bashy sprint accept %d %s -m OWNER_CHECKS", id, it.ID)
+			}
+		}
 		claimedHere := held == ""
 		if claimedHere {
 			held = actor
@@ -645,6 +674,12 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		now := time.Now().UTC()
 		it.Closed = &now
 		it.ClosedBy = actor
+		if contracted(s) {
+			if s.Budget.Accepted == nil {
+				s.Budget.Accepted = make(map[string]time.Time)
+			}
+			s.Budget.Accepted[it.ID] = now
+		}
 		pending = storySave{root: root, it: it}
 		acceptedRoot = root
 		acceptedStoryID = it.ID

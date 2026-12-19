@@ -7,7 +7,7 @@ package weave
 // shares by default, a percentage override per story, 0 = unpaid), and
 // accepts one bid inside the range. The bid fixes every story's price before
 // work starts: price = bid x weight, rounded down, so prices never add up to
-// more than the bid. When the manager has accepted a story, its assignee
+// more than the bid. When the owner has accepted a story, its assignee
 // claims the price; the owner then pays through the venue the contract was
 // made on and records it once. dhnt holds and moves no money: this is a
 // record only.
@@ -38,11 +38,15 @@ import (
 const sprintBudgetSchema = "bashy-sprint-budget-v1"
 
 type sprintBudget struct {
-	Currency string             `json:"currency"`
-	MinCents int64              `json:"min_cents"`
-	MaxCents int64              `json:"max_cents"`
-	Weights  map[string]float64 `json:"weights,omitempty"` // story id -> percent override
-	Bid      *sprintBid         `json:"bid,omitempty"`
+	Accepted   map[string]time.Time `json:"accepted,omitempty"`
+	Owner      string               `json:"owner,omitempty"`
+	Contract   bool                 `json:"contract"`
+	Onboarding *contractTerms       `json:"onboarding,omitempty"`
+	Currency   string               `json:"currency"`
+	MinCents   int64                `json:"min_cents"`
+	MaxCents   int64                `json:"max_cents"`
+	Weights    map[string]float64   `json:"weights,omitempty"` // story id -> percent override
+	Bid        *sprintBid           `json:"bid,omitempty"`
 }
 
 type sprintBid struct {
@@ -85,6 +89,9 @@ type sprintBudgetStory struct {
 }
 
 type sprintBudgetView struct {
+	Owner          string              `json:"owner,omitempty"`
+	Contract       bool                `json:"contract"`
+	Onboarding     *contractTerms      `json:"onboarding,omitempty"`
 	Schema         string              `json:"schema_version"`
 	Sprint         int64               `json:"sprint"`
 	Currency       string              `json:"currency"`
@@ -212,6 +219,7 @@ func budgetView(s *weaveStory) (sprintBudgetView, error) {
 	if b == nil {
 		return v, fmt.Errorf("sprint #%d has no budget; set one with bashy sprint budget set %d --min DOLLARS --max DOLLARS", s.ID, s.ID)
 	}
+	v.Owner, v.Contract, v.Onboarding = budgetOwner(s), b.Contract, b.Onboarding
 	v.Currency, v.MinCents, v.MaxCents, v.Bid = b.Currency, b.MinCents, b.MaxCents, b.Bid
 	stories, err := sprintStories(s)
 	if err != nil {
@@ -321,13 +329,6 @@ func mutateBudget(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int
 	return nil
 }
 
-func budgetManager(s *weaveStory, op string) error {
-	if err := requireSprintManager(s); err != nil {
-		return fmt.Errorf("%s: only the sprint's manager sets the budget, accepts a bid or records a payment: %w", op, err)
-	}
-	return nil
-}
-
 func newSprintBudgetCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	cmd := &cobra.Command{
@@ -337,7 +338,7 @@ func newSprintBudgetCmd() *cobra.Command {
 and price, the accepted bid, and committed, paid and remaining.
 
   bashy sprint budget show N                         the record (bare budget: the last sprint)
-  bashy sprint budget set N --min 400 --max 800      the range (manager)
+  bashy sprint budget set N --min 400 --max 800      the range (owner)
   bashy sprint budget weight N STORY PERCENT         override one story's share; 0 = unpaid
   bashy sprint budget bid N --by NAME --amount 600 --venue freelancer --ref BID
                                                      accept one bid inside the range; fixes prices
@@ -358,16 +359,17 @@ never in the committed todo store, the card thread or a message.`,
 	}
 	flags.attach(cmd)
 	cmd.AddCommand(newSprintBudgetShowCmd(), newSprintBudgetSetCmd(), newSprintBudgetWeightCmd(), newSprintBudgetBidCmd(),
-		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd())
+		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd(), newSprintBudgetOnboardCmd())
 	return cmd
 }
 
 func newSprintBudgetSetCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var min, max, currency string
+	var contract bool
 	cmd := &cobra.Command{
 		Use:   "set <sprint> --min DOLLARS --max DOLLARS",
-		Short: "Set the sprint's dollar range (manager); refused once a bid is accepted",
+		Short: "Set the sprint's dollar range (owner); refused once a bid is accepted",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := sprintArg(cmd, flags.mode(), "sprint budget set", args[0])
@@ -387,7 +389,7 @@ func newSprintBudgetSetCmd() *cobra.Command {
 					fmt.Errorf("--min %s --max %s: the range needs 0 <= min <= max and max > 0", min, max)))
 			}
 			return mutateBudget(cmd, &flags, "sprint budget set", id, func(s *weaveStory) (string, error) {
-				if err := budgetManager(s, "sprint budget set"); err != nil {
+				if err := requireBudgetOwner(s, "sprint budget set"); err != nil {
 					return "", err
 				}
 				if s.Budget != nil && s.Budget.Bid != nil {
@@ -396,13 +398,16 @@ func newSprintBudgetSetCmd() *cobra.Command {
 				if s.Budget == nil {
 					s.Budget = &sprintBudget{}
 				}
+				s.Budget.Owner = budgetOwner(s)
+				s.Budget.Contract = s.Budget.Contract || contract
 				s.Budget.MinCents, s.Budget.MaxCents = lo, hi
 				s.Budget.Currency = strings.ToUpper(strings.TrimSpace(currency))
-				weaveStoryAppend(s, weaveConductorName(""), "system", "paid-work budget range set (amounts kept on this host)")
+				weaveStoryAppend(s, budgetOwner(s), "system", "paid-work budget range set (amounts kept on this host)")
 				return "", nil
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&contract, "contract", false, "require verified contractor onboarding before work")
 	cmd.Flags().StringVar(&min, "min", "", "lowest acceptable bid, in dollars")
 	cmd.Flags().StringVar(&max, "max", "", "highest acceptable bid, in dollars")
 	cmd.Flags().StringVar(&currency, "currency", "USD", "currency code")
@@ -417,7 +422,7 @@ func newSprintBudgetWeightCmd() *cobra.Command {
 	var repo string
 	cmd := &cobra.Command{
 		Use:   "weight <sprint> <story> <percent>",
-		Short: "Override one story's share of the bid (manager); 0 makes it unpaid",
+		Short: "Override one story's share of the bid (owner); 0 makes it unpaid",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := sprintArg(cmd, flags.mode(), "sprint budget weight", args[0])
@@ -430,7 +435,7 @@ func newSprintBudgetWeightCmd() *cobra.Command {
 					fmt.Errorf("percent %q: give a number from 0 to 100", args[2])))
 			}
 			return mutateBudget(cmd, &flags, "sprint budget weight", id, func(s *weaveStory) (string, error) {
-				if err := budgetManager(s, "sprint budget weight"); err != nil {
+				if err := requireBudgetOwner(s, "sprint budget weight"); err != nil {
 					return "", err
 				}
 				if s.Budget == nil {
@@ -472,9 +477,10 @@ func newSprintBudgetWeightCmd() *cobra.Command {
 func newSprintBudgetBidCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var by, amount, venue, ref string
+	var dry bool
 	cmd := &cobra.Command{
 		Use:   "bid <sprint> --by NAME --amount DOLLARS --venue VENUE",
-		Short: "Accept one bid inside the range (manager); fixes each story's price as bid x weight",
+		Short: "Accept one bid inside the range (owner); fixes each story's price as bid x weight",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := sprintArg(cmd, flags.mode(), "sprint budget bid", args[0])
@@ -490,14 +496,20 @@ func newSprintBudgetBidCmd() *cobra.Command {
 					fmt.Errorf("--by and --venue are required: who bid and where the contract is made (freelancer, directory, other)")))
 			}
 			return mutateBudget(cmd, &flags, "sprint budget bid", id, func(s *weaveStory) (string, error) {
-				if err := budgetManager(s, "sprint budget bid"); err != nil {
+				if err := requireBudgetOwner(s, "sprint budget bid"); err != nil {
 					return "", err
 				}
 				b := s.Budget
 				if b == nil {
 					return "", fmt.Errorf("sprint #%d has no budget; set one first with bashy sprint budget set %d --min DOLLARS --max DOLLARS", id, id)
 				}
+				if strings.EqualFold(strings.TrimSpace(venue), "freelancer") && b.Currency != "USD" {
+					return "", fmt.Errorf("Freelancer fixed-price bids require USD; check bashy sprint budget show %d", id)
+				}
 				if b.Bid != nil {
+					if prev := b.Bid; prev.Ref != "" && prev.Ref == strings.TrimSpace(ref) && prev.By == strings.TrimSpace(by) && prev.Venue == strings.ToLower(strings.TrimSpace(venue)) && prev.AmountCent == cents {
+						return "bid already recorded", nil
+					}
 					return "", fmt.Errorf("sprint #%d already accepted a bid by %s; one bid per sprint", id, b.Bid.By)
 				}
 				if cents < b.MinCents || cents > b.MaxCents {
@@ -512,17 +524,29 @@ func newSprintBudgetBidCmd() *cobra.Command {
 				if err != nil {
 					return "", err
 				}
+				if b.Contract {
+					if strings.EqualFold(strings.TrimSpace(by), budgetOwner(s)) {
+						return "", fmt.Errorf("the owner cannot bid on their own contract; select another bidder for sprint %d", id)
+					}
+					if len(weights) == 0 || strings.TrimSpace(s.SpecRef) == "" {
+						return "", fmt.Errorf("contract requires open stories and a spec; run bashy sprint edit %d --spec REF and attach stories before award", id)
+					}
+				}
+				if dry {
+					return "bid eligible", nil
+				}
 				prices := map[string]int64{}
 				for sid, w := range weights {
 					prices[sid] = int64(math.Floor(float64(cents) * w / 100))
 				}
 				b.Bid = &sprintBid{By: strings.TrimSpace(by), Venue: strings.ToLower(strings.TrimSpace(venue)), Ref: strings.TrimSpace(ref),
 					AmountCent: cents, AcceptedAt: time.Now().UTC(), Prices: prices, Weights: weights}
-				weaveStoryAppend(s, weaveConductorName(""), "decision", fmt.Sprintf("paid-work bid by %s accepted on %s; story prices fixed (amounts kept on this host)", b.Bid.By, b.Bid.Venue))
+				weaveStoryAppend(s, budgetOwner(s), "decision", fmt.Sprintf("paid-work bid by %s accepted on %s; story prices fixed (amounts kept on this host)", b.Bid.By, b.Bid.Venue))
 				return "", nil
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&dry, "dry-run", false, "check eligibility without accepting a bid")
 	cmd.Flags().StringVar(&by, "by", "", "the bidder")
 	cmd.Flags().StringVar(&amount, "amount", "", "the bid, in dollars")
 	cmd.Flags().StringVar(&venue, "venue", "", "where the contract is made: freelancer, directory or other")
@@ -531,7 +555,7 @@ func newSprintBudgetBidCmd() *cobra.Command {
 	return cmd
 }
 
-// acceptedStory resolves a story and checks it is paid work the manager has
+// acceptedStory resolves a story and checks it is paid work the owner has
 // accepted.
 func acceptedStory(s *weaveStory, repo, ref string) (*issue.Issue, int64, error) {
 	if s.Budget == nil || s.Budget.Bid == nil {
@@ -546,7 +570,18 @@ func acceptedStory(s *weaveStory, repo, ref string) (*issue.Issue, int64, error)
 		return nil, 0, fmt.Errorf("story %s has no price, so it is not paid work", shortSprintStoryID(it.ID))
 	}
 	if it.Status != todopkg.StatusDone {
-		return nil, 0, fmt.Errorf("story %s is %s, not accepted; it is paid only after the owner approves the change and the manager runs bashy sprint accept %d %s", shortSprintStoryID(it.ID), it.Status, s.ID, shortSprintStoryID(it.ID))
+		return nil, 0, fmt.Errorf("story %s is %s, not accepted; it is paid only after the owner approves the change and the supervisor runs bashy sprint accept %d %s", shortSprintStoryID(it.ID), it.Status, s.ID, shortSprintStoryID(it.ID))
+	}
+	if !strings.EqualFold(it.Assignee, s.Budget.Bid.By) {
+		return nil, 0, fmt.Errorf("story %s must be assigned to the winning bidder; review the award with bashy sprint budget show %d", it.ID, s.ID)
+	}
+	if s.Budget.Contract {
+		if err := checkContractStory(s, it, it.Assignee, false); err != nil {
+			return nil, 0, err
+		}
+		if !strings.EqualFold(it.ClosedBy, budgetOwner(s)) || it.Closed == nil || !s.Budget.Accepted[it.ID].Equal(*it.Closed) {
+			return nil, 0, fmt.Errorf("missing owner acceptance; have the supervisor run bashy sprint accept %d %s -m VERDICT", s.ID, it.ID)
+		}
 	}
 	return it, price, nil
 }
@@ -570,6 +605,9 @@ func newSprintBudgetClaimCmd() *cobra.Command {
 			return mutateBudget(cmd, &flags, "sprint budget claim", id, func(s *weaveStory) (string, error) {
 				it, price, err := acceptedStory(s, repo, args[1])
 				if err != nil {
+					return "", err
+				}
+				if err := checkContractWorker(s, who); err != nil {
 					return "", err
 				}
 				if !strings.EqualFold(strings.TrimSpace(it.Assignee), who) {
@@ -604,21 +642,22 @@ func newSprintBudgetClaimCmd() *cobra.Command {
 func newSprintBudgetPaidCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var venue, ref, repo string
+	var dry bool
 	cmd := &cobra.Command{
 		Use:   "paid <sprint> <story> --venue VENUE --ref REF",
-		Short: "Record that the venue paid an accepted story (manager); once per story",
+		Short: "Record that the venue paid an accepted story (owner); once per story",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := sprintArg(cmd, flags.mode(), "sprint budget paid", args[0])
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(venue) == "" || strings.TrimSpace(ref) == "" {
+			if strings.TrimSpace(venue) == "" || (!dry && strings.TrimSpace(ref) == "") {
 				return ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), "sprint budget paid", weavecli.ExitInvalidArg,
 					fmt.Errorf("--venue and --ref are required: where it was paid and that venue's payment id")))
 			}
 			return mutateBudget(cmd, &flags, "sprint budget paid", id, func(s *weaveStory) (string, error) {
-				if err := budgetManager(s, "sprint budget paid"); err != nil {
+				if err := requireBudgetOwner(s, "sprint budget paid"); err != nil {
 					return "", err
 				}
 				it, price, err := acceptedStory(s, repo, args[1])
@@ -632,9 +671,20 @@ func newSprintBudgetPaidCmd() *cobra.Command {
 				if prev := findPayment(rows, "paid", it.ID); prev != nil {
 					return "", fmt.Errorf("story %s was already paid on %s (%s); a story is paid once", shortSprintStoryID(it.ID), prev.Venue, prev.VenueRef)
 				}
+				if contracted(s) {
+					if err := s.Budget.Onboarding.verifyMembers(cmd.Context()); err != nil {
+						return "", err
+					}
+				}
+				if s.Budget.Contract && ((s.Budget.Bid.Venue == "freelancer") != strings.EqualFold(strings.TrimSpace(venue), "freelancer")) {
+					return "", fmt.Errorf("wrong payment venue; use the venue in bashy sprint budget show %d", id)
+				}
+				if dry {
+					return "payment eligible", nil
+				}
 				p := sprintPayment{Kind: "paid", Sprint: id, Story: it.ID, Title: it.Title, Who: it.Assignee, PriceCents: price,
 					Currency: s.Budget.Currency, Venue: strings.ToLower(strings.TrimSpace(venue)), VenueRef: strings.TrimSpace(ref),
-					By: weaveConductorName(""), At: time.Now().UTC()}
+					By: budgetOwner(s), At: time.Now().UTC()}
 				if it.Closed != nil {
 					p.AcceptedAt = *it.Closed
 				}
@@ -646,6 +696,7 @@ func newSprintBudgetPaidCmd() *cobra.Command {
 			})
 		},
 	}
+	cmd.Flags().BoolVar(&dry, "dry-run", false, "check payment eligibility without recording payment")
 	cmd.Flags().StringVar(&venue, "venue", "", "where it was paid: freelancer, paypal or other")
 	cmd.Flags().StringVar(&ref, "ref", "", "the venue's payment id")
 	cmd.Flags().StringVar(&repo, "repo", "", "repo root holding the story")
