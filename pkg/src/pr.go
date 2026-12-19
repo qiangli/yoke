@@ -658,7 +658,7 @@ func undoTarget(r *gogit.Repository, home, repo, dir, pristineSHA, localTip stri
 		for i, j := 0, len(later)-1; i < j; i, j = i+1, j-1 {
 			later[i], later[j] = later[j], later[i]
 		}
-		return PR{}, fmt.Errorf("later commits on local after PR %s: %s — inspect them with bashy src log %s or reset local with bashy src revert %s --apply", target.ID, strings.Join(later, "; "), repo, repo)
+		return PR{}, fmt.Errorf("later commits on local after PR %s: %s — inspect them with bashy src log %s or preview a reset with bashy src revert %s", target.ID, strings.Join(later, "; "), repo, repo)
 	}
 	return target, nil
 }

@@ -141,8 +141,8 @@ func TestUndoLastMergedPR(t *testing.T) {
 			if tc.manual {
 				tip := resolve(t, dir, "local")
 				_, err := src.UndoLastMergedPR(home, "yoke", "alice")
-				if err == nil || !strings.Contains(err.Error(), manual[:12]+" keep manual edit") || !strings.Contains(err.Error(), "bashy src log yoke") || !strings.Contains(err.Error(), "bashy src revert yoke --apply") {
-					t.Fatalf("missing refusal details: %v", err)
+				if err == nil || !strings.Contains(err.Error(), manual[:12]+" keep manual edit") || !strings.Contains(err.Error(), "bashy src log yoke") || !strings.Contains(err.Error(), "bashy src revert yoke") || strings.Contains(err.Error(), "--apply") {
+					t.Fatalf("missing or destructive refusal details: %v", err)
 				}
 				saved, err := src.GetPR(home, first.ID)
 				if err != nil || !reflect.DeepEqual(saved, first) || resolve(t, dir, "local") != tip || readWork(t, dir, "manual.txt") != "keep" {
