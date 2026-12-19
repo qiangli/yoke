@@ -317,14 +317,26 @@ const weaveStoryUnattributedSpeaker = "unattributed"
 
 // weaveStoryCallerName authors a thread entry the caller itself writes — a
 // comment or a review note. The caller's own identity when it has one, the
-// explicit flag when the verb offers it, an unattributable name when it has
-// neither: never the sprint's owner or lease holder, whose mouth a caller
-// must not be recorded as speaking for. The holder itself lands on its own
-// identity here all the same; lifecycle entries the holder makes through
-// lease-gated verbs keep weaveStoryConductorName.
-func weaveStoryCallerName(asFlag string) string {
+// explicit flag when the verb offers it, the holder's name when the caller
+// has neither but proves it holds the lease (the token it presents, or the
+// lease's recorded instance and session — whoever presents the token IS the
+// manager, as sprintLeaseTokenPresented and requireSprintManager hold), an
+// unattributable name otherwise: never a seat the caller did not prove it
+// holds. Lifecycle entries the holder makes through lease-gated verbs keep
+// weaveStoryConductorName.
+func weaveStoryCallerName(s *weaveStory, asFlag string) string {
 	if who, ok := weaveConductorIdentity(asFlag); ok {
 		return who
+	}
+	if s != nil && s.Lease != nil && strings.TrimSpace(s.Lease.Holder) != "" {
+		if sprintLeaseTokenPresented(s) {
+			return strings.TrimSpace(s.Lease.Holder)
+		}
+		if s.Lease.Instance != "" {
+			if instance, session := sprintLeaseIdentity(); strings.EqualFold(instance, s.Lease.Instance) && session == s.Lease.Session {
+				return strings.TrimSpace(s.Lease.Holder)
+			}
+		}
 	}
 	return weaveStoryUnattributedSpeaker
 }
@@ -1840,9 +1852,10 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 				// filed under a name its author does not tick as is invisible to that
 				// author's own board delta.
 				// The AUTHOR is the caller, not the sprint's seats: a comment is a
-				// verb any session runs, so it carries the caller's identity (or an
-				// unattributable name), never the owner's or lease holder's.
-				who := weaveStoryCallerName(author)
+				// verb any session runs, so it carries the caller's identity, the
+				// holder's name when the caller proves it holds the lease, or an
+				// unattributable name — never a seat it did not prove it holds.
+				who := weaveStoryCallerName(s, author)
 				weaveStoryAppend(s, who, kind, body)
 				if action := sprintCommentAction(s, kind, who); action != "" {
 					emitSprintEvent(cmd.Context(), id, "", action,

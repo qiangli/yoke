@@ -11,11 +11,13 @@ import (
 )
 
 // clearCallerIdentity removes every environment name weaveConductorIdentity
-// reads, so a subtest speaks with no identity at all.
+// and sprintLeaseIdentity read, so a subtest speaks with no identity at all
+// and cannot match the lease's recorded instance.
 func clearCallerIdentity(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
 		"BASHY_PRINCIPAL", "WEAVE_CONDUCTOR", "BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT",
+		"BASHY_INSTANCE_UUID", "BASHY_INSTANCE", "BASHY_SESSION_CLAIM",
 	} {
 		t.Setenv(name, "")
 	}
@@ -137,6 +139,17 @@ func TestSprintHolderAndSeatWriteAsThemselves(t *testing.T) {
 		}
 		if c := lastThreadEntry(t, 1); c.Author != "agent-a" {
 			t.Fatalf("managed session entry=%+v", c)
+		}
+	})
+	t.Run("token only, no identity, writes as the holder", func(t *testing.T) {
+		raw := newAuthorshipSprint(t, "agent-a")
+		clearCallerIdentity(t)
+		t.Setenv("BASHY_SPRINT_LEASE_TOKEN", raw)
+		if out, code := runSprint(t, "comment", "1", "-m", "token-only manager"); code != 0 {
+			t.Fatal(out)
+		}
+		if c := lastThreadEntry(t, 1); c.Author != "agent-a" {
+			t.Fatalf("token-only managed session entry=%+v", c)
 		}
 	})
 	t.Run("pool seat writes as its seat", func(t *testing.T) {

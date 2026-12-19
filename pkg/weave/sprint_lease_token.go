@@ -146,7 +146,7 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 			return fmt.Errorf("--override requires --reason for sprint %d", s.ID)
 		}
 		// The override audit is the caller's act, so it is authored by the caller.
-		weaveStoryAppend(s, weaveStoryCallerName(""), "override", verb+": "+reason)
+		weaveStoryAppend(s, weaveStoryCallerName(s, ""), "override", verb+": "+reason)
 		return nil
 	}
 	if s.Lease == nil || s.Lease.TokenHash == "" {
@@ -188,7 +188,7 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), notice)
 	// The bypass audit is the caller's act, so it is authored by the caller.
-	weaveStoryAppend(s, weaveStoryCallerName(""), "bypass", verb)
+	weaveStoryAppend(s, weaveStoryCallerName(s, ""), "bypass", verb)
 	return nil
 }
 
