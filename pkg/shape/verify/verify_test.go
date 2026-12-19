@@ -485,3 +485,24 @@ func TestCopyWorkLedgerIntoIsolatedClone(t *testing.T) {
 		t.Fatalf("clone ledger = %q, %v", got, err)
 	}
 }
+
+func TestShapedCheckSealedEnvironment(t *testing.T) {
+	proxy := t.TempDir()
+	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_OFFLINE", "")
+	online := BuildID()
+	t.Setenv("BASHY_OFFLINE", "1")
+	t.Setenv(gomod.ProxyEnv, proxy)
+	t.Setenv("GOPROXY", "https://example.invalid,direct")
+	t.Setenv("GOPRIVATE", "*")
+	t.Setenv("GONOPROXY", "*")
+	got := checkEnv("log")
+	for k, v := range map[string]string{"BASHY_OFFLINE": "1", "GOENV": "off", "GOWORK": "off", "GOPROXY": gomod.FileURL(proxy), "GOSUMDB": "off", "GOTOOLCHAIN": "local", "GOPRIVATE": "", "GONOPROXY": "", "GOVCS": "*:off"} {
+		if actual, ok := got[k]; !ok || actual != v {
+			t.Errorf("%s: got %q, want %q", k, actual, v)
+		}
+	}
+	if online == BuildID() {
+		t.Error("sealed verifier reuses connected evidence")
+	}
+}

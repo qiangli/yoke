@@ -48,6 +48,14 @@ func TestShapedAppServerManifest(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(a.Source, "shaped.json")); err != nil || string(b) != good {
 		t.Fatalf("managed checkout manifest = %q, %v", b, err)
 	}
+	indexes, err := filepath.Glob(filepath.Join(a.Source, ".git", "bashy-closure", "*.json"))
+	if err != nil || len(indexes) != 1 {
+		t.Fatalf("missing imported closure: %v %v", indexes, err)
+	}
+	data, err := os.ReadFile(indexes[0])
+	if err != nil || !strings.Contains(string(data), `"minimum": "1.22"`) {
+		t.Fatalf("unexpected Go declaration: %s %v", data, err)
+	}
 	if err := cat.SaveApp(App{Name: "desk2", Type: AppTypeShaped, Port: 18095, Source: source(good)}); err == nil {
 		t.Fatal("a shaped app with a fixed port was accepted")
 	}

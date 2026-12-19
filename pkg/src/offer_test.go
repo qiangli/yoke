@@ -534,4 +534,8 @@ func TestAdoptMergeNeedsNoGitIdentity(t *testing.T) {
 	if _, err := src.Adopt(home, s525a8App, "demo", s525a8Bob, src.AdoptOptions{Gate: gate}); err != nil {
 		t.Fatalf("bob adopt (diverged merge, no git identity): %v", err)
 	}
+	indexes, err := filepath.Glob(filepath.Join(appDir, ".git", "bashy-closure", "*.json"))
+	if err != nil || len(indexes) != 1 {
+		t.Fatalf("missing adopted closure: %v %v", indexes, err)
+	}
 }

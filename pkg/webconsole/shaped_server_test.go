@@ -341,3 +341,90 @@ func TestShapedAdoptVerifiesForTheAdopter(t *testing.T) {
 		t.Fatalf("bob after adopt served %q, want v2", w.Body.String())
 	}
 }
+
+// TestSealedToday runs against the release's real embedded starter when the
+// gate supplies it. Exercise buildServer with an edited view and no warm
+// module cache, inherited proxy or toolchain download.
+func TestSealedToday(t *testing.T) {
+	starter := os.Getenv("BASHY_TEST_TODAY")
+	if starter == "" {
+		t.Skip("set BASHY_TEST_TODAY to the candidate's examples/today")
+	}
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_OFFLINE", "1")
+	t.Setenv("GOMODCACHE", t.TempDir())
+	t.Setenv("GOPROXY", "https://example.invalid,direct")
+	t.Setenv("GOTOOLCHAIN", "go1.99.0")
+	t.Setenv("GOPRIVATE", "*")
+	t.Setenv("GOFLAGS", "-invalid")
+	source := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(source, "cmd", "server"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"shaped.json", "app.mod", "cmd/server/index.html", "cmd/server/main.go", "cmd/server/view.json"} {
+		data, err := os.ReadFile(filepath.Join(starter, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "app.mod" {
+			name = "go.mod"
+		}
+		if err := os.WriteFile(filepath.Join(source, name), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, err := gogit.PlainInit(source, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := func(msg string) *object.Commit {
+		t.Helper()
+		if err := wt.AddWithOptions(&gogit.AddOptions{All: true}); err != nil {
+			t.Fatal(err)
+		}
+		h, err := wt.Commit(msg, &gogit.CommitOptions{Author: &object.Signature{Name: "fixture", Email: "fixture@example.test", When: time.Now()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := repo.CommitObject(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	commit("Today")
+	if err := os.WriteFile(filepath.Join(source, "cmd", "server", "view.json"), []byte(`{"heading":"Local updates"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	candidate := commit("Change heading")
+	bin, err := exec.LookPath("bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolated := t.TempDir()
+	if err := os.Symlink(bin, filepath.Join(isolated, filepath.Base(bin))); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", isolated)
+	app := shapedApp{name: "today", repo: source, opts: ShapeOptions{Home: home}}
+	t.Setenv("BASHY_OFFLINE", "")
+	connectedKey := serverCacheKey(candidate)
+	t.Setenv("BASHY_OFFLINE", "1")
+	if connectedKey == serverCacheKey(candidate) {
+		t.Fatal("offline build reuses a connected binary")
+	}
+	if _, err := app.buildServer(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "cmd", "server", "missing.go"), []byte("package main\nimport _ \"example.invalid/missing\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.buildServer(commit("Missing dependency")); err == nil || !strings.Contains(err.Error(), "example.invalid/missing") {
+		t.Fatalf("expected missing dependency, got %v", err)
+	}
+}

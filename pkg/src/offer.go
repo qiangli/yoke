@@ -15,6 +15,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	ygit "github.com/qiangli/yoke/git"
+	"github.com/qiangli/yoke/pkg/shape/closure"
 	shapegate "github.com/qiangli/yoke/pkg/shape/gate"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/shape/verify"
@@ -428,6 +429,9 @@ func adoptUnlocked(home, app, offerTarget, principal string, opts AdoptOptions) 
 		if err != nil {
 			return AdoptResult{}, err
 		}
+	}
+	if err := closure.Record(dir, candidateSHA); err != nil {
+		return AdoptResult{}, fmt.Errorf("src: record adopted closure: %w", err)
 	}
 	actRes, err := activateUnlocked(home, app, candidateSHA, principal, ActivateOptions{Gate: gate, ExpectedBase: oursSHA})
 	if err != nil {

@@ -27,10 +27,12 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/qiangli/yoke/pkg/artifact"
 	"github.com/qiangli/yoke/pkg/coopauth"
-	"github.com/qiangli/yoke/pkg/gomod"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
+	"github.com/qiangli/yoke/pkg/shape/closure"
 	"github.com/qiangli/yoke/pkg/shape/contain"
+	"github.com/qiangli/yoke/pkg/shape/selfbin"
 	shape "github.com/qiangli/yoke/pkg/shape/state"
 )
 
@@ -259,7 +261,7 @@ func short(sha string) string {
 // build is remembered briefly so a page's asset burst does not rebuild, and
 // it is never answered with another tree's binary.
 func (s *shapedServers) build(ctx context.Context, a *shapedApp, c *object.Commit) (string, error) {
-	key := a.name + "\x00" + c.TreeHash.String()
+	key := a.name + "\x00" + serverCacheKey(c)
 	s.mu.Lock()
 	if s.builds == nil {
 		s.builds = map[string]*serverBuild{}
@@ -298,6 +300,14 @@ func (s *shapedServers) build(ctx context.Context, a *shapedApp, c *object.Commi
 	}
 }
 
+// A connected build cannot serve as evidence of a successful sealed build.
+func serverCacheKey(c *object.Commit) string {
+	if artifact.IsSealed("") {
+		return c.TreeHash.String() + "-sealed"
+	}
+	return c.TreeHash.String()
+}
+
 // buildServer extracts c's tree and runs the fixed build. The binary lives
 // at <home>/shape-cache/<app>/<tree>/server, so a console restart reuses it.
 func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
@@ -313,7 +323,7 @@ func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(home, "shape-cache", a.name, c.TreeHash.String())
+	dir := filepath.Join(home, "shape-cache", a.name, serverCacheKey(c))
 	bin := filepath.Join(dir, "server")
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
@@ -336,11 +346,23 @@ func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
 	out := filepath.Join(work, filepath.Base(bin))
 	ctx, cancel := context.WithTimeout(context.Background(), serverBuildTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.opts.goTool(), "build", "-trimpath", "-o", out, "./"+srv.Main)
+	args := []string{"build", "-trimpath", "-o", out, "./" + srv.Main}
+	tool := a.opts.GoTool
+	if tool == "" && artifact.IsSealed("") {
+		// Use Bashy's provisioned toolchain even on a host with go on PATH.
+		tool = selfbin.Resolve("")
+		args = append([]string{"go"}, args...)
+	} else {
+		tool = a.opts.goTool()
+	}
+	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Dir = src
 	// The tree builds alone: modules it shares with other apps come from the
 	// local module proxy (`bashy mod proxy publish`), never a sibling path.
-	cmd.Env = append(append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0"), gomod.BuildEnv(gomod.ProxyDir(), nil)...)
+	cmd.Env = append(append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0"), closure.ForApp(src)...)
+	if artifact.IsSealed("") && a.opts.GoTool == "" {
+		cmd.Env = append(cmd.Env, "BASHY_ADAPTER_INPROC=1")
+	}
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log
 	if err := cmd.Run(); err != nil {

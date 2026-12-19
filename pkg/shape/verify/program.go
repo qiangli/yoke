@@ -17,7 +17,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
-	"github.com/qiangli/yoke/pkg/gomod"
+	"github.com/qiangli/yoke/pkg/shape/closure"
 	"github.com/qiangli/yoke/pkg/shape/contain"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
 	"github.com/qiangli/yoke/pkg/shape/slot"
@@ -121,7 +121,7 @@ func (runner ContainedProgramRunner) RunProgram(ctx context.Context, r ProgramRu
 	env["GOWORK"] = "off"
 	// Shared modules resolve from the host's local module proxy, read from
 	// the verifier's own environment before the isolated home replaces it.
-	for _, kv := range gomod.BuildEnv(gomod.ProxyDir(), nil) {
+	for _, kv := range closure.ForApp(r.Dir) {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}

@@ -51,8 +51,8 @@ import (
 
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/binmgr"
-	"github.com/qiangli/yoke/pkg/gomod"
 	"github.com/qiangli/yoke/pkg/policy/advice"
+	"github.com/qiangli/yoke/pkg/shape/closure"
 	"github.com/qiangli/yoke/pkg/shape/contain"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
 )
@@ -184,6 +184,9 @@ func BuildID() string {
 		if rev == "devel" && info.Main.Version != "" && info.Main.Version != "(devel)" {
 			rev = info.Main.Version
 		}
+	}
+	if binmgr.Offline() {
+		return engineVersion + "+" + rev + "+sealed"
 	}
 	return engineVersion + "+" + rev
 }
@@ -645,7 +648,7 @@ func (r TrustedRunner) RunCheck(ctx context.Context, c CheckRun) (Outcome, error
 	res, err := contain.Run(ctx, contain.Spec{
 		Dir: c.Dir, Argv: argv, Level: level, OCI: r.OCI, Cap: c.Cap, Effects: effects,
 		EnvAllow: r.EnvAllow,
-		EnvSet:   checkEnv(c.CallLog),
+		EnvSet:   checkEnvAt(c.Dir, c.CallLog),
 		Timeout:  c.Timeout, MaxRSSBytes: r.MaxRSSBytes, MaxProcs: r.MaxProcs,
 		Stdout: out, Stderr: out,
 	})
@@ -677,9 +680,10 @@ func (r TrustedRunner) RunCheck(ctx context.Context, c CheckRun) (Outcome, error
 // and, because a check builds the candidate inside the clone, the host's
 // local module proxy for shared modules, read from the verifier's own
 // environment before the isolated home replaces it.
-func checkEnv(callLog string) map[string]string {
+func checkEnv(callLog string) map[string]string { return checkEnvAt("", callLog) }
+func checkEnvAt(dir, callLog string) map[string]string {
 	env := map[string]string{CallLogEnv: callLog}
-	for _, kv := range gomod.BuildEnv(gomod.ProxyDir(), nil) {
+	for _, kv := range closure.ForApp(dir) {
 		k, v, _ := strings.Cut(kv, "=")
 		env[k] = v
 	}
@@ -734,7 +738,9 @@ func goCaches() map[string]string {
 		}
 	}
 	if len(missing) > 0 {
-		if res, err := exec.Command("go", append([]string{"env"}, missing...)...).Output(); err == nil {
+		cmd := exec.Command("go", append([]string{"env"}, missing...)...)
+		cmd.Env = append(os.Environ(), closure.BuildEnv()...)
+		if res, err := cmd.Output(); err == nil {
 			for i, line := range strings.Split(strings.TrimSpace(string(res)), "\n") {
 				if i < len(missing) && strings.TrimSpace(line) != "" {
 					out[missing[i]] = strings.TrimSpace(line)

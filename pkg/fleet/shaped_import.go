@@ -17,6 +17,7 @@ import (
 
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
+	"github.com/qiangli/yoke/pkg/shape/closure"
 	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/src/starter"
 )
@@ -80,6 +81,9 @@ func importShapedApp(a *App, lookup directoryKeyLookup) (err error) {
 				return fmt.Errorf("fleet: app %q already has a different checkout; use a new name with `bashy app add %s --type shaped --source %s`", a.Name, shellArg(a.Name+"-copy"), shellArg(owner.URL))
 			}
 			a.Upstream = owner.URL
+		}
+		if err := closure.Record(dest, shapedBaseBranch); err != nil {
+			return fmt.Errorf("fleet: app %q: record starter closure: %w", a.Name, err)
 		}
 		a.Source = dest
 		return nil
@@ -172,6 +176,9 @@ func importShapedApp(a *App, lookup directoryKeyLookup) (err error) {
 			return fmt.Errorf("fleet: app %q: record starter lineage: %w. Fix: use the release checkout and retry with `BASHY_SRC_COMMIT=<release-sha> bashy app add %s --type shaped --source %s`",
 				a.Name, err, shellArg(a.Name), shellArg(source))
 		}
+	}
+	if err := closure.Record(tmp, shapedBaseBranch); err != nil {
+		return fmt.Errorf("fleet: app %q: record starter closure: %w", a.Name, err)
 	}
 	if err := os.Rename(tmp, dest); err != nil {
 		return fmt.Errorf("fleet: app %q: install managed checkout: %w", a.Name, err)
