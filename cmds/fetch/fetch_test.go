@@ -237,7 +237,7 @@ func TestFetchUserAgentAndSign(t *testing.T) {
 // -o FILE is a download: the bytes on disk are the body, exactly (curl -o).
 // A trailing newline used to be added, so a binary's checksum never matched.
 func TestFetchOutputFileIsByteExact(t *testing.T) {
-	payload := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0x00, 'x'} // no trailing newline
+	payload := []byte{0x1f, 0x8b, 0x08, 0x00, 0xff, 0x00, 'x', 0x09} // no trailing newline
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Write(payload)
