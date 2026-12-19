@@ -196,6 +196,7 @@ bashy-claim-conflict-v1 document instead).`,
 				if err != nil {
 					return refuse(cmd, err)
 				}
+				claimStoryOnBoard(cmd, story, g.Claim)
 				child := exec.CommandContext(ctx, args[1], args[2:]...)
 				child.Stdin = cmd.InOrStdin()
 				child.Stdout = cmd.OutOrStdout()
@@ -222,6 +223,7 @@ bashy-claim-conflict-v1 document instead).`,
 			if err != nil {
 				return refuse(cmd, err)
 			}
+			claimStoryOnBoard(cmd, story, g.Claim)
 			c := g.Claim
 			if asJSON {
 				b, _ := json.MarshalIndent(c, "", "  ")
@@ -516,4 +518,21 @@ func Enforce(roots []string, intent string) error {
 	force := os.Getenv("BASHY_CLAIM_FORCE") != "" && os.Getenv("BASHY_CLAIM_FORCE") != "0"
 	_, err := Acquire(DefaultDir(), roots, Self(), intent, force)
 	return err
+}
+
+// StoryClaimed is set by pkg/weave (Sprint 938, story 561e6c2d): a resource
+// claim taken for a story claims that story on the sprint board for the
+// caller, when the story is still todo or ready in a running sprint and the
+// caller holds the sprint's lease or is the story's assignee. It returns one
+// line for the caller, or "" when the board is left as it was. The resource
+// claim itself never depends on it.
+var StoryClaimed func(story, holder, resource string) string
+
+func claimStoryOnBoard(cmd *cobra.Command, story string, c *Claim) {
+	if strings.TrimSpace(story) == "" || StoryClaimed == nil || c == nil {
+		return
+	}
+	if line := StoryClaimed(story, c.Holder.Name, shown(c)); line != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), line)
+	}
 }
