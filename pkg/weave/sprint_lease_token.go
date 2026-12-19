@@ -145,7 +145,8 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 		if strings.TrimSpace(reason) == "" {
 			return fmt.Errorf("--override requires --reason for sprint %d", s.ID)
 		}
-		weaveStoryAppend(s, weaveConductorName(""), "override", verb+": "+reason)
+		// The override audit is the caller's act, so it is authored by the caller.
+		weaveStoryAppend(s, weaveStoryCallerName(""), "override", verb+": "+reason)
 		return nil
 	}
 	if s.Lease == nil || s.Lease.TokenHash == "" {
@@ -167,12 +168,27 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	if raw != "" && subtle.ConstantTimeCompare([]byte(sprintLeaseTokenHash(raw)), []byte(s.Lease.TokenHash)) == 1 {
 		return nil
 	}
+	// Every enforcement mode names the cause and the command that fixes it:
+	// the caller was neither recognized as the holder (so the holder's saved
+	// token was not read for it) nor presenting the token itself.
 	msg := fmt.Sprintf("detected bypass: %s without the lease token for sprint %d", verb, s.ID)
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_SPRINT_ENFORCE")), "must") {
-		return fmt.Errorf("%s; set %s to the manager's token, or use --override --reason <reason>", msg, sprintLeaseTokenEnv)
+	holder := ""
+	if s.Lease != nil {
+		holder = strings.TrimSpace(s.Lease.Holder)
 	}
-	fmt.Fprintln(cmd.ErrOrStderr(), msg)
-	weaveStoryAppend(s, weaveConductorName(""), "bypass", verb)
+	cause := "cause: this session is not the lease holder"
+	if holder != "" {
+		cause += " " + holder
+	}
+	cause += " (the saved token is read only for the holder) and presents no " + sprintLeaseTokenEnv
+	fix := "fix: run it from the manager's session, or set " + sprintLeaseTokenEnv + " to the manager's token, or use --override --reason <reason>"
+	notice := msg + "; " + cause + "; " + fix
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_SPRINT_ENFORCE")), "must") {
+		return fmt.Errorf("%s", notice)
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), notice)
+	// The bypass audit is the caller's act, so it is authored by the caller.
+	weaveStoryAppend(s, weaveStoryCallerName(""), "bypass", verb)
 	return nil
 }
 

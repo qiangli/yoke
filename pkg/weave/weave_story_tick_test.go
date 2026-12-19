@@ -361,7 +361,8 @@ func TestSprintTickWaitHonoursTheCeiling(t *testing.T) {
 	}
 }
 
-// TestSprintCheckpointAndCommentFileUnderTheHoldersName drives the REAL verbs.
+// TestSprintCheckpointFilesUnderTheHolderAndCommentUnderItsCaller drives the
+// REAL verbs.
 //
 // checkpoint and comment used to resolve their author BEFORE the sprint was
 // loaded, through weaveConductorName — which consults only the ephemeral session
@@ -377,18 +378,29 @@ func TestSprintTickWaitHonoursTheCeiling(t *testing.T) {
 // manager who wrote it — the baseline never advances and every tick re-reports
 // the same delta. That was observed live on sprint 126.
 //
+// Since S933.1 the two verbs split: checkpoint is a lifecycle entry the holder
+// itself makes through the lease-gated verb, so it keeps the holder's name even
+// when the session identity is foreign; comment is a verb any session runs, so
+// it carries the CALLER's identity — the sprint's seats must not have words put
+// in their mouth (weaveStoryCallerName, chain-of-command A-59).
+//
 // It runs the cobra commands rather than the helpers they call. An earlier
 // version of this test asserted on weaveStoryConductorName directly and passed
 // against the BROKEN code, because it reimplemented the fix instead of exercising
 // it.
-func TestSprintCheckpointAndCommentFileUnderTheHoldersName(t *testing.T) {
+func TestSprintCheckpointFilesUnderTheHolderAndCommentUnderItsCaller(t *testing.T) {
 	const holder = "named-manager"
+	const caller = "some-other-session"
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	// The ambient session identity is deliberately something ELSE, so a fix that
 	// merely reads the environment cannot pass.
-	t.Setenv("WEAVE_CONDUCTOR", "some-other-session")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_AGENT_ID", "")
+	t.Setenv("BASHY_AGENT", "")
+	t.Setenv("WEAVE_AGENT", "")
+	t.Setenv("WEAVE_CONDUCTOR", caller)
 	seedLiveAgent(t, holder)
 
 	if out, code := runSprint(t, "add", "authorship"); code != 0 {
@@ -416,11 +428,19 @@ func TestSprintCheckpointAndCommentFileUnderTheHoldersName(t *testing.T) {
 		if !strings.Contains(line, "(progress):") && !strings.Contains(line, "(note):") {
 			continue
 		}
-		if strings.Contains(line, "conductor (") || strings.Contains(line, "some-other-session (") {
+		if strings.Contains(line, "conductor (") {
 			t.Errorf("entry filed under a name its author does not hold:\n  %s\nfull thread:\n%s", strings.TrimSpace(line), thread)
 		}
-		if !strings.Contains(line, holder+" (") {
-			t.Errorf("entry not attributed to the seat holder %q:\n  %s", holder, strings.TrimSpace(line))
+		if strings.Contains(line, "(progress):") {
+			// A lifecycle entry the holder itself makes keeps the holder's name.
+			if !strings.Contains(line, holder+" (") {
+				t.Errorf("checkpoint entry not attributed to the seat holder %q:\n  %s", holder, strings.TrimSpace(line))
+			}
+			continue
+		}
+		// A comment carries the caller's identity, never the seats' names.
+		if !strings.Contains(line, caller+" (") || strings.Contains(line, holder+" (") {
+			t.Errorf("comment entry not attributed to its caller %q:\n  %s", caller, strings.TrimSpace(line))
 		}
 	}
 }

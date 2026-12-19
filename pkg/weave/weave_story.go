@@ -310,6 +310,25 @@ func weaveStoryConductorName(s *weaveStory, asFlag string) string {
 	return "conductor"
 }
 
+// weaveStoryUnattributedSpeaker names a thread author whose session could
+// not be identified. No seat holds it, so an identity-less caller is
+// recorded neither as the lease holder nor as any role.
+const weaveStoryUnattributedSpeaker = "unattributed"
+
+// weaveStoryCallerName authors a thread entry the caller itself writes — a
+// comment or a review note. The caller's own identity when it has one, the
+// explicit flag when the verb offers it, an unattributable name when it has
+// neither: never the sprint's owner or lease holder, whose mouth a caller
+// must not be recorded as speaking for. The holder itself lands on its own
+// identity here all the same; lifecycle entries the holder makes through
+// lease-gated verbs keep weaveStoryConductorName.
+func weaveStoryCallerName(asFlag string) string {
+	if who, ok := weaveConductorIdentity(asFlag); ok {
+		return who
+	}
+	return weaveStoryUnattributedSpeaker
+}
+
 // ---- verbs ----------------------------------------------------------
 
 func newWeaveBoardCmd() *cobra.Command {
@@ -1820,7 +1839,10 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 				// sprint knew its owner — see the note in checkpoint above; a comment
 				// filed under a name its author does not tick as is invisible to that
 				// author's own board delta.
-				who := weaveStoryConductorName(s, author)
+				// The AUTHOR is the caller, not the sprint's seats: a comment is a
+				// verb any session runs, so it carries the caller's identity (or an
+				// unattributable name), never the owner's or lease holder's.
+				who := weaveStoryCallerName(author)
 				weaveStoryAppend(s, who, kind, body)
 				if action := sprintCommentAction(s, kind, who); action != "" {
 					emitSprintEvent(cmd.Context(), id, "", action,
@@ -1831,7 +1853,7 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&kind, "kind", "note", "note|progress|decision|review|blocker")
-	cmd.Flags().StringVar(&author, "author", "", "default $WEAVE_CONDUCTOR/$WEAVE_AGENT")
+	cmd.Flags().StringVar(&author, "author", "", "explicit author; default the caller's identity, else an unattributable name")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "comment text")
 	flags.attach(cmd)
 	return cmd

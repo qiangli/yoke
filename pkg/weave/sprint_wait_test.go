@@ -10,6 +10,9 @@ import (
 func TestSprintWaitBlocked(t *testing.T) {
 	scorecardEndFixture(t)
 	seedLiveAgent(t, "planner")
+	// The blocker's author is the caller, so pin it: an ambient identity in
+	// the host environment would otherwise leak into the thread.
+	t.Setenv("BASHY_PRINCIPAL", "Ada")
 	dir, _ := sprintStoreDir()
 	if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		s := findWeaveStory(q, 1)
