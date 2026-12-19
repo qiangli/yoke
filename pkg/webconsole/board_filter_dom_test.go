@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,8 +175,9 @@ func openSprintPage(t *testing.T, ctx context.Context, u string) {
 func eqStrings(a, b []string) bool { return strings.Join(a, "\x00") == strings.Join(b, "\x00") }
 
 // Facets come from the payload: every distinct value that occurs, with its
-// count, the absent value included, and NOTHING that does not occur — no
-// hard-coded kanban columns, no "done" while history is hidden.
+// count and the absent value included, and no unpopulated kanban columns such
+// as "backlog" — except that the column facet always offers "done" (unticked
+// while history is hidden, carrying the hidden finished count).
 func TestSprintFilterFacetsDeriveFromPayload(t *testing.T) {
 	stubFilterBoard(t)
 	base, ctx, errs := domEnv(t, Options{})
@@ -194,8 +196,14 @@ func TestSprintFilterFacetsDeriveFromPayload(t *testing.T) {
 	if o := v.opt(t, "epic", "alpha"); o.Count != 2 || !o.Checked {
 		t.Errorf("alpha option = %+v, want count 2, checked", o)
 	}
-	if !eqStrings(v.values("col"), []string{"doing", "review"}) {
-		t.Errorf("column facet = %v, want only the columns present (doing, review) — not a hard-coded list and not the hidden done", v.values("col"))
+	if !eqStrings(v.values("col"), []string{"doing", "done", "review"}) {
+		t.Errorf("column facet = %v, want the present columns plus done (doing, done, review), not unpopulated backlog", v.values("col"))
+	}
+	if o := v.opt(t, "col", "doing"); o.Count != 3 || !o.Checked {
+		t.Errorf("doing option = %+v, want count 3, checked", o)
+	}
+	if o := v.opt(t, "col", "done"); o.Count != 1 || o.Checked {
+		t.Errorf("done option = %+v, want count 1 (the hidden finished sprint) and unchecked while history is off", o)
 	}
 	if !eqStrings(v.values("mgr"), []string{"", "ada", "bea"}) {
 		t.Errorf("manager facet = %v, want (unclaimed), ada, bea (conductor counts as manager)", v.values("mgr"))
@@ -237,6 +245,9 @@ func TestSprintFilterFacetsRecomputeOnHistoryToggle(t *testing.T) {
 	v := probeFilter(t, ctx)
 	if !eqStrings(v.values("col"), []string{"doing", "done", "review"}) {
 		t.Errorf("column facet after all=1 = %v, want doing, done, review", v.values("col"))
+	}
+	if o := v.opt(t, "col", "done"); o.Count != 1 || !o.Checked {
+		t.Errorf("done option after all=1 = %+v, want count 1, checked", o)
 	}
 	if o := v.opt(t, "epic", "beta"); o.Count != 2 {
 		t.Errorf("beta count after all=1 = %d, want 2", o.Count)
@@ -824,4 +835,189 @@ func TestSprintFilterHashKeepsPagePathAndSurvivesReload(t *testing.T) {
 			assertNoJSErrors(t, "hash-path "+c.name, errs())
 		})
 	}
+}
+
+func waitHistoryLoaded(t *testing.T, ctx context.Context, want bool) {
+	t.Helper()
+	expr := `Boolean(state.data && !state.data.all)`
+	if want {
+		expr = `Boolean(state.data && state.data.all)`
+	}
+	if err := chromedp.Run(ctx, chromedp.Poll(expr, nil)); err != nil {
+		t.Fatalf("wait history all=%v: %v", want, err)
+	}
+}
+
+// Choosing "done" in the column facet loads history on demand without ticking
+// "include history", survives a reload (localStorage) and a shared link (#col=done),
+// resets back to the live-only board, and leaves pre-existing saved filters intact.
+func TestSprintFilterColumnDoneLoadsHistoryAndPersists(t *testing.T) {
+	stubFilterBoard(t)
+	var allReqs atomic.Int32
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if (r.URL.Path == "/api/sprint" || r.URL.Path == "/api/sprint/stream") && r.URL.Query().Get("all") == "1" {
+				allReqs.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	// Default load: history is not fetched, while "done" is offered unticked.
+	openSprintPage(t, ctx, base+"/sprint/")
+	if got := allReqs.Load(); got != 0 {
+		t.Fatalf("default page requested all=1 %d times, want 0", got)
+	}
+	v := probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#101", "#102", "#103", "#104"}) {
+		t.Fatalf("default cards = %v", v.Cards)
+	}
+	if o := v.opt(t, "col", "done"); o.Count != 1 || o.Checked {
+		t.Fatalf("default done option = %+v, want count 1, unchecked", o)
+	}
+
+	// "only done" loads history automatically and shows #105.
+	clickOnly(t, ctx, "col", "done")
+	waitHistoryLoaded(t, ctx, true)
+	if allReqs.Load() == 0 {
+		t.Fatal("choosing col=done did not request all=1")
+	}
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#105"}) || v.Header != "1 of 5 sprints" {
+		t.Fatalf("only done: cards=%v header=%q, want [#105] / 1 of 5 sprints", v.Cards, v.Header)
+	}
+	if !has(v.State, "1 of 5") || !has(v.State, "column") {
+		t.Errorf("only done summary state = %q", v.State)
+	}
+	if v.Hash != "#col=done" || v.Stored != "col=done" {
+		t.Fatalf("only done persistence: hash=%q stored=%q, want #col=done / col=done", v.Hash, v.Stored)
+	}
+	if !v.opt(t, "col", "done").Checked || v.opt(t, "col", "doing").Checked || v.opt(t, "col", "review").Checked {
+		t.Errorf("only done checkboxes = %+v", v.Facets["col"])
+	}
+	var includeHistoryChecked bool
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`document.getElementById('f-all').checked`, &includeHistoryChecked)); err != nil {
+		t.Fatal(err)
+	}
+	if includeHistoryChecked {
+		t.Error("choosing col=done must leave the separate 'include history' toggle independent")
+	}
+
+	// Reload with no hash: restores col=done from localStorage and loads history.
+	openSprintPage(t, ctx, base+"/sprint/")
+	waitHistoryLoaded(t, ctx, true)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#105"}) || v.Hash != "#col=done" || !v.opt(t, "col", "done").Checked {
+		t.Fatalf("reload after col=done: cards=%v hash=%q facets=%+v", v.Cards, v.Hash, v.Facets["col"])
+	}
+
+	// Shared link #col=done with empty storage loads history directly.
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`localStorage.clear()`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	openSprintPage(t, ctx, base+"/sprint/#col=done")
+	waitHistoryLoaded(t, ctx, true)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#105"}) || v.Hash != "#col=done" {
+		t.Fatalf("shared link #col=done: cards=%v hash=%q", v.Cards, v.Hash)
+	}
+
+	// Reset filters returns to the live-only board without history.
+	if err := chromedp.Run(ctx, chromedp.Click(`#bd-filter-reset`)); err != nil {
+		t.Fatal(err)
+	}
+	waitHistoryLoaded(t, ctx, false)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#101", "#102", "#103", "#104"}) || v.Header != "4 of 4 sprints · 1 finished hidden" {
+		t.Fatalf("after reset: cards=%v header=%q", v.Cards, v.Header)
+	}
+	if v.Stored != "" || has(v.Hash, "col") || v.opt(t, "col", "done").Checked || v.ResetDisabled == nil || !*v.ResetDisabled {
+		t.Fatalf("after reset state: stored=%q hash=%q done=%+v resetDisabled=%v", v.Stored, v.Hash, v.opt(t, "col", "done"), v.ResetDisabled)
+	}
+
+	// Ticking the "done" checkbox adds finished sprints alongside live ones;
+	// unticking it collapses back to the default live-only view.
+	clickBox(t, ctx, "col", "done")
+	waitHistoryLoaded(t, ctx, true)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#101", "#102", "#103", "#104", "#105"}) {
+		t.Fatalf("tick done: cards=%v, want all 5", v.Cards)
+	}
+	if v.Hash != "#col=doing&col=done&col=review" || v.Stored != "col=doing&col=done&col=review" {
+		t.Fatalf("tick done persistence: hash=%q stored=%q", v.Hash, v.Stored)
+	}
+	clickBox(t, ctx, "col", "done")
+	waitHistoryLoaded(t, ctx, false)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#101", "#102", "#103", "#104"}) || v.Stored != "" || has(v.Hash, "col") {
+		t.Fatalf("untick done: cards=%v stored=%q hash=%q", v.Cards, v.Stored, v.Hash)
+	}
+
+	// A saved filter from before this change still restores without loading history.
+	allReqs.Store(0)
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`localStorage.setItem('bashy.board.filter', 'col=doing')`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	openSprintPage(t, ctx, base+"/sprint/")
+	waitHistoryLoaded(t, ctx, false)
+	v = probeFilter(t, ctx)
+	if !eqStrings(v.Cards, []string{"#101", "#103", "#104"}) || v.Hash != "#col=doing" {
+		t.Fatalf("restored pre-existing col=doing: cards=%v hash=%q", v.Cards, v.Hash)
+	}
+	if allReqs.Load() != 0 {
+		t.Errorf("restoring col=doing requested all=1 %d times, want 0", allReqs.Load())
+	}
+	assertNoJSErrors(t, "col-done", errs())
+}
+
+// "done" is offered even when 0 sprints have finished (count 0) and when every
+// sprint on the board has already ended (0 open sprints, choosing done finds it).
+func TestSprintFilterColumnDoneZeroFinishedAndOnlyFinished(t *testing.T) {
+	t.Run("zero-finished", func(t *testing.T) {
+		stubBoardWith(t, collisionBoard)
+		base, ctx, errs := domEnv(t, Options{})
+		openSprintPage(t, ctx, base+"/sprint/")
+
+		v := probeFilter(t, ctx)
+		if !eqStrings(v.values("col"), []string{"doing", "done"}) {
+			t.Fatalf("column facet = %v, want [doing done]", v.values("col"))
+		}
+		if o := v.opt(t, "col", "done"); o.Count != 0 || o.Checked {
+			t.Errorf("done option with 0 finished = %+v, want count 0, unchecked", o)
+		}
+		assertNoJSErrors(t, "zero-finished", errs())
+	})
+
+	t.Run("only-finished", func(t *testing.T) {
+		stubBoardWith(t, func() *board.Board {
+			return &board.Board{
+				SchemaVersion: board.SchemaVersion, Role: "steward", Scope: "machine-global",
+				Title: "Bashy Steward Board", GeneratedAt: time.Now().UTC(),
+				Sprints: []board.Sprint{
+					{ID: 933, Title: "ended sprint", Column: "done", Manager: "claude-fable5.2"},
+				},
+			}
+		})
+		base, ctx, errs := domEnv(t, Options{})
+		openSprintPage(t, ctx, base+"/sprint/")
+
+		v := probeFilter(t, ctx)
+		if len(v.Cards) != 0 || !has(v.Empty, "No sprint is open") {
+			t.Fatalf("default with only finished sprints: cards=%v empty=%q", v.Cards, v.Empty)
+		}
+		if !eqStrings(v.values("col"), []string{"done"}) {
+			t.Fatalf("column facet = %v, want [done]", v.values("col"))
+		}
+		if o := v.opt(t, "col", "done"); o.Count != 1 || o.Checked {
+			t.Fatalf("done option = %+v, want count 1, unchecked", o)
+		}
+
+		clickOnly(t, ctx, "col", "done")
+		waitHistoryLoaded(t, ctx, true)
+		v = probeFilter(t, ctx)
+		if !eqStrings(v.Cards, []string{"#933"}) || v.Header != "1 of 1 sprint" || v.Hash != "#col=done" {
+			t.Fatalf("after choosing done: cards=%v header=%q hash=%q, want [#933] / 1 of 1 sprint / #col=done", v.Cards, v.Header, v.Hash)
+		}
+		assertNoJSErrors(t, "only-finished", errs())
+	})
 }

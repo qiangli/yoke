@@ -106,18 +106,19 @@ function writeHash() {
 // ---- sprint filter -----------------------------------------------------------
 //
 // The filter bar narrows the SPRINTS section client-side, over the payload the
-// page already holds: no request, no server state, and — like everything else
-// here — no lease. Facets are DERIVED from the loaded sprints (an epic that no
-// sprint carries is not offered), so they recompute whenever the payload does,
-// including when "include history" changes what the server sends.
+// page holds: no server state and — like everything else here — no lease.
+// Facets are DERIVED from the loaded sprints (an epic that no sprint carries is
+// not offered), except that the column facet always offers "done" and choosing
+// it loads history (?all=1) when history is not already loaded.
 //
-// Selection model: each facet is either null (= everything, the default, so a
-// value that appears tomorrow is shown tomorrow) or a Set of the values to
+// Selection model: each facet is either null (= everything shown by default, so
+// a value that appears tomorrow is shown tomorrow) or a Set of the values to
 // show. Facets combine as AND; values within a facet as OR. The absent value
 // ("(no epic)", "(unclaimed)", "(no gate)") is the empty string internally and
 // a real member of its facet, because "which sprints have nobody?" is one of
 // the questions the bar is for.
 const FILTER_STORE = "bashy.board.filter";
+const DONE_COL = "done";
 
 // FACETS is the shape of the bar: one entry per checkbox group, each naming the
 // URL/storage key, the heading, how to read the value off a sprint, and what to
@@ -137,6 +138,14 @@ function defaultFilter() {
 
 function filterIsDefault(f) {
   return !f.stale && !f.q && FACETS.every((fc) => f[fc.key] === null);
+}
+
+function filterWantsDone(f) {
+  return Boolean(f && f.col !== null && f.col.has(DONE_COL));
+}
+
+function wantAll() {
+  return state.all || filterWantsDone(state.filter);
 }
 
 // filterToParams / filterFromParams are the ONE codec, shared by the URL hash
@@ -203,22 +212,30 @@ function saveFilter() {
   } catch (_) {}
 }
 
-// setFilter is the one writer: it persists, mirrors the hash, and re-renders
-// the sprints from the payload already in hand — no fetch.
+// setFilter is the one writer: it persists, mirrors the hash, re-renders the
+// sprints from the payload in hand, and switches the transport when choosing or
+// clearing "done" changes whether history must be loaded.
 function setFilter(mutate) {
   mutate(state.filter);
   saveFilter();
   writeHash();
   if (state.data) renderSprints(state.data);
+  syncTransport();
 }
 
 // facetValues counts each value of one facet over the loaded sprints, sorted
 // by name with the absent value first so "(unclaimed)" is never lost mid-list.
-function facetValues(fc, sps) {
+// The column facet always offers "done", counting any hidden finished sprints
+// from sprint_total while history is off so a reader can choose done directly.
+function facetValues(fc, sps, d) {
   const counts = new Map();
   for (const sp of sps) {
     const v = fc.of(sp);
     counts.set(v, (counts.get(v) || 0) + 1);
+  }
+  if (fc.key === "col") {
+    const hidden = d && !d.all ? Math.max(0, (d.sprint_total || 0) - sps.length) : 0;
+    counts.set(DONE_COL, (counts.get(DONE_COL) || 0) + hidden);
   }
   return [...counts.keys()].sort((a, b) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))
     .map((v) => ({ value: v, count: counts.get(v) }));
@@ -232,7 +249,10 @@ function sprintMatchesText(sp, q) {
 }
 
 // sprintMatches is the AND across facets; a facet selection is OR within.
+// With no column filter and "include history" off, done sprints stay hidden
+// even while a prior history snapshot is being replaced.
 function sprintMatches(sp, f) {
+  if (!state.all && f.col === null && (sp.column || "") === DONE_COL) return false;
   for (const fc of FACETS) {
     const sel = f[fc.key];
     if (sel !== null && !sel.has(fc.of(sp))) return false;
@@ -250,23 +270,33 @@ function activeFilterNames(f) {
   return names;
 }
 
+function facetDefaultValues(fc, values) {
+  const out = new Set();
+  for (const { value } of values) {
+    if (fc.key === "col" && !state.all && value === DONE_COL) continue;
+    out.add(value);
+  }
+  return out;
+}
+
 // facetGroupEl renders one checkbox group. A checkbox adds or removes its
 // value; clicking the NAME beside it shows only that value — the gesture a
 // reader scanning for one epic wants, without unticking the other six first.
 // "all" / "none" set the whole group at once. A selection that covers every
-// value present collapses back to null (everything), so a value that appears
-// later is not silently excluded by a choice that never meant to exclude it.
+// default value collapses back to null, so a value that appears later is not
+// silently excluded by a choice that never meant to exclude it.
 function facetGroupEl(fc, values) {
   const sel = state.filter[fc.key];
   const all = new Set(values.map((v) => v.value));
-  const normalise = (s) => ([...all].every((v) => s.has(v)) ? null : s);
+  const defaults = facetDefaultValues(fc, values);
+  const normalise = (s) => (s.size === defaults.size && [...defaults].every((v) => s.has(v)) ? null : s);
   const g = el("fieldset", "bd-facet");
   g.dataset.facet = fc.key;
   const legend = el("legend");
   legend.append(el("span", "t", fc.title));
   const allBtn = el("button", "lnk", "all");
   allBtn.type = "button";
-  allBtn.addEventListener("click", () => setFilter((f) => { f[fc.key] = null; }));
+  allBtn.addEventListener("click", () => setFilter((f) => { f[fc.key] = normalise(new Set(all)); }));
   const noneBtn = el("button", "lnk", "none");
   noneBtn.type = "button";
   noneBtn.addEventListener("click", () => setFilter((f) => { f[fc.key] = new Set(); }));
@@ -278,9 +308,9 @@ function facetGroupEl(fc, values) {
     const box = el("input");
     box.type = "checkbox";
     box.value = value;
-    box.checked = sel === null || sel.has(value);
+    box.checked = sel === null ? defaults.has(value) : sel.has(value);
     box.addEventListener("change", () => setFilter((f) => {
-      const next = new Set(f[fc.key] === null ? all : f[fc.key]);
+      const next = new Set(f[fc.key] === null ? defaults : f[fc.key]);
       if (box.checked) next.add(value); else next.delete(value);
       f[fc.key] = normalise(next);
     }));
@@ -342,15 +372,15 @@ function filterBarEl() {
   return bar;
 }
 
-function renderFilterBar(sps, shown) {
+function renderFilterBar(d, sps, shown) {
   const bar = filterBarEl();
   const f = state.filter;
   const groups = bar.querySelector(".facets");
-  const want = FACETS.map((fc) => ({ fc, values: facetValues(fc, sps) }));
+  const want = FACETS.map((fc) => ({ fc, values: facetValues(fc, sps, d) }));
   const next = [];
   for (const { fc, values } of want) {
     const sig = values.map((v) => v.value + "\u0001" + v.count).join("\u0000") + "\u0002" +
-      (f[fc.key] === null ? "*" : [...f[fc.key]].sort().join("\u0000"));
+      (f[fc.key] === null ? "*" : [...f[fc.key]].sort().join("\u0000")) + "\u0003" + (state.all ? "1" : "0");
     const cur = groups.querySelector(':scope > [data-facet="' + fc.key + '"]');
     if (cur && cur.dataset.sig === sig) { next.push(cur); continue; }
     const g = facetGroupEl(fc, values);
@@ -1097,9 +1127,11 @@ function renderSprints(d) {
     (d.all || d.sprint_total === sps.length ? "" : " · " + (d.sprint_total - sps.length) + " finished hidden"));
   h.append(n);
   h.append(newSprintLink());
-  renderFilterBar(sps, shown.length);
+  renderFilterBar(d, sps, shown.length);
   const body = el("div", "cards");
-  if (!sps.length) {
+  if (wantAll() && !d.all && !shown.length) {
+    body.append(el("p", "empty", "Loading finished sprints…"));
+  } else if (!sps.length) {
     body.append(el("p", "empty", d.all ? "No sprints." : "No sprint is open. Tick “include history” for the finished ones."));
   } else if (!shown.length) {
     const p = el("p", "empty");
@@ -1249,6 +1281,13 @@ let inflight = null;
 let pollTimer = null;
 let streamAbort = null;
 let streamLive = false;
+let transportAll = false;
+
+function syncTransport() {
+  if (wantAll() === transportAll) return false;
+  restartTransport();
+  return true;
+}
 
 function applyBoard(d) {
   window.bashyBoard?.publish(d);
@@ -1272,7 +1311,9 @@ function applyBoard(d) {
 
 async function load() {
   if (inflight) return;
-  const q = state.all ? "?all=1" : "";
+  const all = wantAll();
+  transportAll = all;
+  const q = all ? "?all=1" : "";
   if (!state.data) {
     $("bd-loading").hidden = false;
     $("bd-page").setAttribute("aria-busy", "true");
@@ -1300,6 +1341,7 @@ async function load() {
     $("bd-loading").hidden = true;
     $("bd-page").setAttribute("aria-busy", "false");
   }
+  if (all !== wantAll()) { load(); return; }
   applyBoard(d);
 }
 
@@ -1409,7 +1451,9 @@ function applyDiff(changes) {
 async function connectStream() {
   const ctl = new AbortController();
   streamAbort = ctl;
-  const q = state.all ? "?all=1" : "";
+  const all = wantAll();
+  transportAll = all;
+  const q = all ? "?all=1" : "";
   const r = await fetch(url("api/sprint/stream" + q), {
     headers: { "Accept": "text/event-stream" }, signal: ctl.signal,
   });
@@ -1422,7 +1466,7 @@ async function connectStream() {
   let buf = "";
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done || ctl.signal.aborted) break;
     buf += dec.decode(value, { stream: true });
     let cut;
     while ((cut = buf.indexOf("\n\n")) >= 0) {
@@ -1436,6 +1480,7 @@ async function connectStream() {
       if (!data) continue; // heartbeat comment or empty frame
       let ev;
       try { ev = JSON.parse(data); } catch (_) { continue; }
+      if (ctl.signal.aborted) break;
       if ((type || ev.type) === "snapshot" && ev.board) applyBoard(ev.board);
       else if ((type || ev.type) === "diff") applyDiff(ev.changes || []);
     }
@@ -1931,7 +1976,7 @@ function init() {
   $("f-all").addEventListener("change", () => {
     state.all = $("f-all").checked;
     writeHash();
-    restartTransport();
+    if (!syncTransport() && state.data) renderSprints(state.data);
   });
   $("f-refresh").addEventListener("click", () => { if (pollTimer) load(); else restartTransport(); });
 
