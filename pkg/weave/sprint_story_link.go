@@ -157,13 +157,6 @@ func reclaimOnTodoStorySprintMove(st *issue.Store, previous, _ *issue.Issue) err
 // prepareTodoSprint gives all existing cards the same repository registration
 // behavior. A missing explicit numeric card retains the normal number-only link.
 func prepareTodoSprint(st *issue.Store, seq int64) error {
-	if st.Sub != todopkg.RepoSub {
-		return nil
-	}
-	root, err := normalizeStoryRoot(st.Root)
-	if err != nil {
-		return err
-	}
 	dir, err := sprintStoreDir()
 	if err != nil {
 		return err
@@ -176,6 +169,19 @@ func prepareTodoSprint(st *issue.Store, seq int64) error {
 	if s == nil {
 		return nil
 	}
+	check := func(s *weaveStory) error {
+		if s.Plan != nil && s.Column == "doing" {
+			return fmt.Errorf("sprint #%d: %w", seq, todopkg.ErrSupervisedSprintRunning)
+		}
+		return nil
+	}
+	if err := check(s); err != nil || st.Sub != todopkg.RepoSub {
+		return err
+	}
+	root, err := normalizeStoryRoot(st.Root)
+	if err != nil {
+		return err
+	}
 	for _, have := range s.StoryRoots {
 		if sameStoryRoot(have, root) {
 			return nil
@@ -185,6 +191,9 @@ func prepareTodoSprint(st *issue.Store, seq int64) error {
 		s := findWeaveStory(q, seq)
 		if s == nil {
 			return fmt.Errorf("selected sprint #%d no longer exists; story left unchanged", seq)
+		}
+		if err := check(s); err != nil {
+			return err
 		}
 		for _, have := range s.StoryRoots {
 			if sameStoryRoot(have, root) {

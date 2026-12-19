@@ -5,6 +5,7 @@ package todo
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -473,9 +474,13 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 			if status == StatusDone && selected != 0 {
 				return fmt.Errorf("sprint story cannot be created as done through generic todo; accept via `bashy sprint accept %d <id>`", selected)
 			}
+			var skippedSprint int64
 			if selected != 0 && PrepareSprint != nil {
 				if err := PrepareSprint(st, selected); err != nil {
-					return err
+					if cmd.Flags().Changed("sprint") || !errors.Is(err, ErrSupervisedSprintRunning) {
+						return err
+					}
+					skippedSprint, selected = selected, 0
 				}
 			}
 			depth := 0
@@ -518,6 +523,9 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 			})
 			if err != nil {
 				return err
+			}
+			if skippedSprint != 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Filed without a sprint because supervised sprint #%d is running.\n", skippedSprint)
 			}
 			if parent != "" {
 				app, _ := cmd.Flags().GetString("app")

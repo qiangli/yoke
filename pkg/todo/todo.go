@@ -586,6 +586,9 @@ var SprintPreflight func() error
 // the standalone default.
 var DefaultSprint func() (int64, error)
 
+// ErrSupervisedSprintRunning lets an implicit add fall back to a standalone todo.
+var ErrSupervisedSprintRunning = errors.New("supervised sprint is running and cannot accept new stories. File with `bashy todo add TITLE --no-sprint --parent STORY`. The supervisor plans the next sprint")
+
 // PrepareSprint registers a repository store with an existing selected card
 // before writing a linked story. Plain todo hosts leave it nil.
 var PrepareSprint func(*issue.Store, int64) error
