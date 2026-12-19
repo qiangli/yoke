@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -923,7 +924,53 @@ func wakeRequester(r Request, d Decision) {
 		rec.NoticeCause = err.Error()
 		rec.Reach = fmt.Sprintf("bashy mb send %s %q", n.From, "bashy approve show "+r.ID)
 	}
+	rec.Steer, rec.SteerCause = steerRequester(n.From, d.By, steerLine(r, d))
 	_ = writeDelivery(r.ID, rec)
+}
+
+// SteerRequester puts one line into the live steerable session named session,
+// through the guard of `bashy chat steer` (a visible trust, sign-in or approval
+// prompt refuses). pkg/chat sets it; it returns ErrNotSteerable when no live
+// steerable session has that name.
+var SteerRequester func(session, from, line string) error
+
+// ErrNotSteerable reports a requester with no live steerable session.
+var ErrNotSteerable = errors.New("no live steerable session by that name")
+
+// plainOptionID is an option id the steer line may carry: a plain token.
+var plainOptionID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+
+// steerLine is the one line an answer puts into the requester's session. It is
+// built from fixed words, the request id, the verdict and a plain option id
+// only: no title, prompt, option label, reason or answerer's text, ever, so
+// nothing a person or a request wrote reaches an agent as an instruction.
+func steerLine(r Request, d Decision) string {
+	verdict := "deny"
+	if d.Verdict == VerdictAllow {
+		verdict = "allow"
+	}
+	line := "bashy approve: request " + r.ID + " answered " + verdict
+	if plainOptionID.MatchString(d.OptionID) {
+		line += ", option " + d.OptionID
+	}
+	return line + "; details: bashy approve show " + r.ID
+}
+
+// steerRequester continues the requester's live session with line and says
+// what happened, for the delivery record.
+func steerRequester(session, from, line string) (outcome, cause string) {
+	if SteerRequester == nil {
+		return "not made", "this process cannot steer sessions"
+	}
+	err := SteerRequester(session, from, line)
+	switch {
+	case err == nil:
+		return "delivered", ""
+	case errors.Is(err, ErrNotSteerable):
+		return "not made", session + ": " + err.Error() + "; the inbox notice stands"
+	default:
+		return "refused", err.Error()
+	}
 }
 
 // Delivery is what an answer delivered to the request's requester, written on
@@ -933,6 +980,8 @@ type Delivery struct {
 	Notice      string    `json:"notice"` // sent | undeliverable
 	NoticeCause string    `json:"notice_cause,omitempty"`
 	Reach       string    `json:"reach,omitempty"` // the command that reaches the requester
+	Steer       string    `json:"steer,omitempty"` // delivered | not made | refused
+	SteerCause  string    `json:"steer_cause,omitempty"`
 	At          time.Time `json:"at"`
 }
 

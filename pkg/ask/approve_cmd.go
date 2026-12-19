@@ -748,8 +748,15 @@ func clip(s string, n int) string {
 
 // deliveryLine is the one human-read line of a delivery record.
 func deliveryLine(rec Delivery) string {
+	line := fmt.Sprintf("notice to %s %s", rec.To, rec.Notice)
 	if rec.Notice == "undeliverable" {
-		return fmt.Sprintf("notice to %s undeliverable: %s; reach it with: %s", rec.To, rec.NoticeCause, rec.Reach)
+		line = fmt.Sprintf("notice to %s undeliverable: %s; reach it with: %s", rec.To, rec.NoticeCause, rec.Reach)
 	}
-	return fmt.Sprintf("notice to %s %s", rec.To, rec.Notice)
+	if rec.Steer != "" {
+		line += "; steer " + rec.Steer
+		if rec.SteerCause != "" {
+			line += ": " + rec.SteerCause
+		}
+	}
+	return line
 }
