@@ -84,6 +84,10 @@ type gatewayTaskRecord struct {
 	// SyncReply is the sync handler's verbatim reply, so a duplicate sync
 	// call answers with the same shape the first call returned.
 	SyncReply json.RawMessage `json:"sync_reply,omitempty"`
+	// Steers keeps the say messages that arrived while the task ran. A
+	// delegated worker is one vendor CLI turn with no channel into it, so a
+	// say is kept here and returned with the result, never dropped.
+	Steers []string `json:"steers,omitempty"`
 }
 
 // gatewayApprovalWait bounds how long a gated run waits for its approval
@@ -483,7 +487,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
 	}
 	if d.Verb == "say" {
-		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
+		ack := g.steer(d)
+		ack["directive_seq"] = gatewayDirectiveSeq(ev)
+		return g.emit(ctx, taskID, "ack", ack)
 	}
 	record := gatewayTaskRecord{TaskID: taskID, State: "queued"}
 	var unsupported string
@@ -623,6 +629,58 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	g.finishResult(context.Background(), d, text, exit, verified, "")
 }
 
+// steer handles a say for a task. Nothing reaches a running delegated worker
+// mid-turn (it is one vendor CLI call; live steering comes when delegate runs
+// as a weave run). So the message is kept on the task and returned with its
+// result, and the ack says plainly that it was not delivered and what to do.
+func (g *gatewayConductor) steer(d gatewayDirective) map[string]any {
+	text := strings.TrimSpace(d.Args.Text)
+	ack := map[string]any{"delivered": false}
+	if text == "" {
+		ack["reason"] = "nothing to say: the message is empty"
+		ack["fix"] = "call reply again with the text of the message"
+		return ack
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	path := gatewayRecordPath(g.dir, d.IdempotencyKey)
+	r, err := readGatewayRecord(path)
+	switch {
+	case d.IdempotencyKey == "" || err != nil || r.TaskID != d.TaskID:
+		ack["reason"] = "no task with this key on this host, so the message has nowhere to go"
+		ack["fix"] = "start the work with delegate and put the instruction in its prompt"
+	case r.State == "done" || r.State == "failed" || r.State == "cancelled":
+		ack["reason"] = "the task already ended (" + r.State + ")"
+		ack["fix"] = "delegate again with the instruction in the prompt"
+	default:
+		r.Steers = append(r.Steers, text)
+		if err := writeGatewayRecord(path, r); err != nil {
+			ack["reason"] = "the message could not be kept: " + err.Error()
+			ack["fix"] = "cancel the task and delegate again with the instruction in the prompt"
+			return ack
+		}
+		ack["kept"] = true
+		ack["reason"] = "a delegated worker runs one turn and cannot read messages mid-run; the message is kept and returned with the result"
+		ack["fix"] = "to apply it now, cancel this task and delegate again with the instruction in the prompt"
+	}
+	return ack
+}
+
+// gatewaySteerNote lists the kept say messages ahead of a result (the wire
+// trim keeps the head), so the caller sees that the worker never read them.
+func gatewaySteerNote(steers []string) string {
+	if len(steers) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Not read by the worker (sent while it ran; a delegated worker cannot be steered mid-run). To apply them, delegate again with them in the prompt:\n")
+	for _, s := range steers {
+		b.WriteString("- " + s + "\n")
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
 // finishResult records a terminal run outcome unless a cancellation won the
 // race, then hands the result and state to the outbox.
 func (g *gatewayConductor) finishResult(ctx context.Context, d gatewayDirective, text string, exit int, verified bool, reason string) {
@@ -639,7 +697,7 @@ func (g *gatewayConductor) finishResult(ctx context.Context, d gatewayDirective,
 	}
 	r.State = state
 	r.Reason = reason
-	r.Result = &gatewayResult{Text: text, Exit: exit, Verified: verified}
+	r.Result = &gatewayResult{Text: gatewaySteerNote(r.Steers) + text, Exit: exit, Verified: verified}
 	if err := writeGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey), r); err != nil {
 		fmt.Fprintln(os.Stderr, "weave conduct: persist result:", err)
 		g.mu.Unlock()

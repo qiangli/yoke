@@ -864,3 +864,114 @@ func TestGatewayResultDefaultLimit(t *testing.T) {
 		t.Fatalf("trimmed length %d", len(got))
 	}
 }
+
+func gatewaySayEvent(t *testing.T, id, task, key, text string) Event {
+	t.Helper()
+	d := gatewayDirective{Verb: "say", TaskID: task, IdempotencyKey: key, Host: sessionHostName()}
+	d.Args.Text = text
+	b, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Event{ID: id, Kind: "directive", Detail: b}
+}
+
+type gatewaySayAck struct {
+	Delivered bool   `json:"delivered"`
+	Kept      bool   `json:"kept"`
+	Reason    string `json:"reason"`
+	Fix       string `json:"fix"`
+}
+
+func lastGatewayAck(t *testing.T, c *gatewayTestClient) gatewaySayAck {
+	t.Helper()
+	evs := c.snapshot()
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == "ack" {
+			var a gatewaySayAck
+			if err := json.Unmarshal(evs[i].Detail, &a); err != nil {
+				t.Fatal(err)
+			}
+			return a
+		}
+	}
+	t.Fatal("no ack")
+	return gatewaySayAck{}
+}
+
+// A say to a running delegated worker is never dropped: it is kept on the
+// task, the ack says it was not delivered and names the fix, and the result
+// carries it ahead of the worker's answer (058aa616).
+func TestGatewaySayWhileRunningIsKeptAndReturned(t *testing.T) {
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
+	release := make(chan struct{})
+	g.execute = func(context.Context, gatewayDirective) (string, int, bool) {
+		<-release
+		return "worker says done", 0, false
+	}
+	if err := g.apply(context.Background(), "task", gatewayEvent(t, "1", "task", "key", "delegate")); err != nil {
+		t.Fatal(err)
+	}
+	waitGatewayState(t, g, "key", "running")
+	if err := g.apply(context.Background(), "task", gatewaySayEvent(t, "2", "task", "key", "use the staging branch")); err != nil {
+		t.Fatal(err)
+	}
+	ack := lastGatewayAck(t, c)
+	if ack.Delivered || !ack.Kept || ack.Reason == "" || !strings.Contains(ack.Fix, "cancel") {
+		t.Fatalf("ack = %+v", ack)
+	}
+	close(release)
+	waitGatewayState(t, g, "key", "done")
+	g.wg.Wait()
+	var text string
+	for _, ev := range c.snapshot() {
+		if ev.Kind == "result" {
+			var r gatewayResult
+			if err := json.Unmarshal(ev.Detail, &r); err != nil {
+				t.Fatal(err)
+			}
+			text = r.Text
+		}
+	}
+	if !strings.HasPrefix(text, "Not read by the worker") || !strings.Contains(text, "- use the staging branch") || !strings.HasSuffix(text, "worker says done") {
+		t.Fatalf("result text = %q", text)
+	}
+}
+
+// A say with nowhere to go (no task, an ended task, empty text) is refused
+// in the ack with its reason and fix, and changes nothing.
+func TestGatewaySayWithNowhereToGoSaysWhy(t *testing.T) {
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g := newOwnerGatewayTestConductor(c, t.TempDir())
+	if err := g.apply(context.Background(), "task", gatewaySayEvent(t, "1", "task", "missing", "hello")); err != nil {
+		t.Fatal(err)
+	}
+	if a := lastGatewayAck(t, c); a.Delivered || a.Kept || !strings.Contains(a.Reason, "no task") || a.Fix == "" {
+		t.Fatalf("unknown task ack = %+v", a)
+	}
+	if _, err := os.Stat(gatewayRecordPath(g.dir, "missing")); !os.IsNotExist(err) {
+		t.Fatalf("say created a task record: %v", err)
+	}
+	g.execute = func(context.Context, gatewayDirective) (string, int, bool) { return "done", 0, true }
+	if err := g.apply(context.Background(), "task", gatewayEvent(t, "2", "task", "key", "delegate")); err != nil {
+		t.Fatal(err)
+	}
+	waitGatewayState(t, g, "key", "done")
+	g.wg.Wait()
+	if err := g.apply(context.Background(), "task", gatewaySayEvent(t, "3", "task", "key", "too late")); err != nil {
+		t.Fatal(err)
+	}
+	if a := lastGatewayAck(t, c); a.Kept || !strings.Contains(a.Reason, "already ended") || a.Fix == "" {
+		t.Fatalf("ended task ack = %+v", a)
+	}
+	if r, _ := readGatewayRecord(gatewayRecordPath(g.dir, "key")); len(r.Steers) != 0 || r.Result.Text != "done" {
+		t.Fatalf("ended task changed: %+v", r)
+	}
+	if err := g.apply(context.Background(), "task", gatewaySayEvent(t, "4", "task", "key", "  ")); err != nil {
+		t.Fatal(err)
+	}
+	if a := lastGatewayAck(t, c); a.Kept || !strings.Contains(a.Reason, "empty") {
+		t.Fatalf("empty say ack = %+v", a)
+	}
+}
