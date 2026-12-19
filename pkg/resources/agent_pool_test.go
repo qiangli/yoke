@@ -7,9 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -375,5 +379,105 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 	}
 	if err := b.Stop(t.Context(), state.Sessions[0]); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestOpenAgentPoolResolvesVaultKeyWithoutMutatingEnv(t *testing.T) {
+	fakePoolBackend(t)
+	cfgDir := os.Getenv("XDG_CONFIG_HOME")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("BASHY_SECRETS_TOKEN", "fixture-token")
+	for _, k := range []string{"ZAI_API_KEY", "ZAI_TOKEN", "ZAI_KEY", "ZAI"} {
+		os.Unsetenv(k)
+		t.Cleanup(func() { os.Unsetenv(k) })
+	}
+
+	const secretVal = "secret-zai-fixture-do-not-leak"
+	vaultHits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		vaultHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"secrets":[{"name":"host-zai","value":"` + secretVal + `"}]}`))
+	}))
+	defer srv.Close()
+	t.Setenv("BASHY_CLOUDBOX_URL", srv.URL)
+
+	if err := os.MkdirAll(filepath.Join(cfgDir, "bashy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "bashy", "secrets.map"), []byte("ZAI_API_KEY=@host-zai\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := fleet.New()
+	if err := cat.SaveModel(fleet.Model{Name: "vaultmodel", Kind: fleet.ModelKindAPI, APIKeyRef: "zai", Provider: "openai-compat", Band: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "vaultmodel2", Kind: fleet.ModelKindAPI, APIKeyRef: "zai", Provider: "openai-compat", Band: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cat.SaveModel(fleet.Model{Name: "unboundmodel", Kind: fleet.ModelKindAPI, APIKeyRef: "missingref", Provider: "openai-compat", Band: 4}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []fleet.Agent{
+		{Name: "vault-agent", Tool: "poolfake", Model: "vaultmodel"},
+		{Name: "vault-agent-2", Tool: "poolfake", Model: "vaultmodel2"},
+		{Name: "unbound-agent", Tool: "poolfake", Model: "unboundmodel"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	origOut, origErr := os.Stdout, os.Stderr
+	rOut, wOut, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rErr, wErr, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout, os.Stderr = wOut, wErr
+	defer func() { os.Stdout, os.Stderr = origOut, origErr }()
+
+	p, openErr := OpenAgentPool(t.Context())
+	var cmdBuf bytes.Buffer
+	cmd := agentpool.NewCommand(OpenAgentPool)
+	cmd.SetOut(&cmdBuf)
+	cmd.SetErr(&cmdBuf)
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs([]string{"bind", "vault-agent"})
+	bindErr := cmd.ExecuteContext(t.Context())
+
+	_ = wOut.Close()
+	_ = wErr.Close()
+	os.Stdout, os.Stderr = origOut, origErr
+	outBytes, _ := io.ReadAll(rOut)
+	errBytes, _ := io.ReadAll(rErr)
+	_ = rOut.Close()
+	_ = rErr.Close()
+
+	for _, captured := range []string{string(outBytes), string(errBytes), cmdBuf.String()} {
+		if strings.Contains(captured, secretVal) {
+			t.Fatalf("leaked secret value in output: %q", captured)
+		}
+	}
+	for _, k := range []string{"ZAI_API_KEY", "ZAI_TOKEN", "ZAI_KEY", "ZAI"} {
+		if got, set := os.LookupEnv(k); set || got != "" {
+			t.Fatalf("caller env %s was mutated: set=%v val=%q", k, set, got)
+		}
+	}
+	if openErr != nil {
+		t.Fatalf("OpenAgentPool: %v", openErr)
+	}
+	if !slices.ContainsFunc(p.Agents, func(a dispatch.Agent) bool { return a.Name == "vault-agent" }) {
+		t.Fatalf("vault-agent missing from pool agents: %+v", p.Agents)
+	}
+	if slices.ContainsFunc(p.Agents, func(a dispatch.Agent) bool { return a.Name == "unbound-agent" }) {
+		t.Fatalf("unbound-agent unexpectedly active in pool agents: %+v", p.Agents)
+	}
+	if bindErr != nil {
+		t.Fatalf("fleet pool bind vault-agent failed: %v", bindErr)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
@@ -56,13 +57,28 @@ func AgentPoolOpener(executable func() (string, error)) func(context.Context) (*
 		agents, _ := cat.Agents()
 		now := time.Now()
 		q := dispatch.Snapshot(ctx, now)
+		env := os.Environ()
+		resolvedKeys := map[string]bool{}
 		for _, a := range agents {
-			if a.Ephemeral || a.ClonedFrom != "" || !cat.AgentActive(a) {
+			if a.Ephemeral || a.ClonedFrom != "" {
 				continue
 			}
 			_, tool, m, err := cat.Binding(a.Name)
 			if err != nil || tool.CLI.Launch.SteerExec == "" {
 				continue
+			}
+			if !cat.AgentActive(a) {
+				if a.Base != "" || !tool.Active() || m.Kind != fleet.ModelKindAPI || m.APIKeyRef == "" {
+					continue
+				}
+				ok, seen := resolvedKeys[m.APIKeyRef]
+				if !seen {
+					_, ok = secrets.ResolveAgentKey(env, m.APIKeyRef)
+					resolvedKeys[m.APIKeyRef] = ok
+				}
+				if !ok {
+					continue
+				}
 			}
 			band := a.Band
 			if band <= 0 {
