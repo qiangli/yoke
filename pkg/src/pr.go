@@ -244,9 +244,52 @@ func openPRUnlocked(home, repo, branch, title, testCmd, author string, shape *Sh
 		pr.Author = author
 		pr.AuthorVendor = vendor(author)
 	}
+	return testAndSavePR(home, dir, pr, testCmd)
+}
+
+// UpdatePRHead refreshes an open proposal at its topic branch tip and reruns its test.
+func UpdatePRHead(home, id, headSHA, testCmd string) (PR, error) {
+	lock, err := lockfile.AcquireWithin(filepath.Join(prsDir(home), ".open.lock"), 30*time.Second, lockfile.Holder{Name: agentName(), Intent: "update source proposal"})
+	if err != nil {
+		return PR{}, err
+	}
+	defer lock.Release()
+	pr, err := GetPR(home, id)
+	if err != nil {
+		return PR{}, err
+	}
+	if pr.State != PRStateOpen {
+		return PR{}, fmt.Errorf("src: PR %s is %s, not open. Try 'bashy shape wish src/%s REQUEST' or 'bashy shape status src/%s'", id, pr.State, pr.Repo, pr.Repo)
+	}
+	dir, err := ResolveCheckout(home, pr.Repo)
+	if err != nil {
+		return PR{}, err
+	}
+	tip, err := ygit.ResolveCommit(dir, plumbing.NewBranchReferenceName(pr.Head).String())
+	if err != nil {
+		return PR{}, err
+	}
+	if tip != headSHA {
+		return PR{}, fmt.Errorf("src: branch %q is at %s, expected %s", pr.Head, tip, headSHA)
+	}
+	pr.HeadSHA = headSHA
+	if files, err := prDiffFiles(dir, pr); err != nil {
+		return PR{}, err
+	} else if len(files) == 0 {
+		return PR{}, fmt.Errorf("src: branch %q has no diff against base %s", pr.Head, localBranch)
+	}
+	pr.Suites, pr.SuiteComplete = nil, false
+	pr.Reviewer, pr.ReviewVerdict, pr.ReviewEvidence = "", "", ""
+	if strings.TrimSpace(testCmd) == "" {
+		testCmd = pr.TestCmd
+	}
+	return testAndSavePR(home, dir, pr, testCmd)
+}
+
+func testAndSavePR(home, dir string, pr PR, testCmd string) (PR, error) {
 	if testCmd != "" {
 		pr.TestCmd = testCmd
-		out, ok := runPRTest(dir, headSHA, testCmd)
+		out, ok := runPRTest(dir, pr.HeadSHA, testCmd)
 		pr.TestOutput = out
 		if ok {
 			pr.TestResult = "pass"
