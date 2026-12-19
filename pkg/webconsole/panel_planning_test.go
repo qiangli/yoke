@@ -100,7 +100,7 @@ func TestBoardPageHasOneNeedsBoxAndPlanningPanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	var boxes int
-	var list, plan *html.Node
+	var mainEl, list, plan *html.Node
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
@@ -108,6 +108,9 @@ func TestBoardPageHasOneNeedsBoxAndPlanningPanel(t *testing.T) {
 				boxes++
 			}
 			for _, a := range n.Attr {
+				if a.Key == "id" && a.Val == "bd-page" {
+					mainEl = n
+				}
 				if a.Key == "id" && a.Val == "bd-needs" {
 					list = n
 				}
@@ -124,8 +127,24 @@ func TestBoardPageHasOneNeedsBoxAndPlanningPanel(t *testing.T) {
 	if boxes != 1 {
 		t.Fatalf("page has %d bashy-needs boxes, want exactly one", boxes)
 	}
-	if plan == nil || list == nil {
-		t.Fatalf("page lacks the planning panel (%v) or the needs list (%v)", plan != nil, list != nil)
+	if plan == nil || list == nil || mainEl == nil {
+		t.Fatalf("page lacks main (%v), planning panel (%v) or needs list (%v)", mainEl != nil, plan != nil, list != nil)
+	}
+	var topElems []string
+	for c := mainEl.FirstChild; c != nil && len(topElems) < 3; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		label := c.Data
+		for _, a := range c.Attr {
+			if a.Key == "id" && a.Val != "" {
+				label += "#" + a.Val
+			}
+		}
+		topElems = append(topElems, label)
+	}
+	if got := strings.Join(topElems, ","); got != "bashy-needs#bd-needs-box,section#bd-plan,bashy-stats" {
+		t.Fatalf("top of #bd-page = %q, want bashy-needs#bd-needs-box,section#bd-plan,bashy-stats", got)
 	}
 	inside := false
 	for p := list.Parent; p != nil; p = p.Parent {
@@ -145,13 +164,19 @@ func TestBoardPageHasOneNeedsBoxAndPlanningPanel(t *testing.T) {
 closed:
 
 	stats := do(h, "GET", "/stats.js", "127.0.0.1:5555", nil).Body.String()
-	for _, want := range []string{"customElements.define('bashy-needs'", "Plan with me", "bashy-plan", "textContent"} {
+	for _, want := range []string{"customElements.define('bashy-needs'", "Plan with me", "bashy-plan", "textContent",
+		"needs_you", "open requests · latest:", "No open requests waiting on you."} {
 		if !strings.Contains(stats, want) {
 			t.Errorf("stats.js lacks %q", want)
 		}
 	}
+	if idx := strings.Index(stats, "// bashy-needs:"); idx < 0 {
+		t.Error("stats.js lacks the bashy-needs section")
+	} else if strings.Contains(stats[idx:], "innerHTML") {
+		t.Error("bashy-needs draws record strings as markup; use textContent")
+	}
 	js := do(h, "GET", "/board.js", "127.0.0.1:5555", nil).Body.String()
-	for _, want := range []string{`$("bd-needs-box").needs`, `"bashy-plan", openPlan`, `api/sprint/agenda`,
+	for _, want := range []string{`$("bd-needs-box").requests`, `$("bd-needs-box").needs`, `"bashy-plan", openPlan`, `api/sprint/agenda`,
 		`meetHref("dm", agent)`, "bashy steward start", "plan my sprints with me", `ch.kind === "needs"`} {
 		if !strings.Contains(js, want) {
 			t.Errorf("board.js lacks %q", want)

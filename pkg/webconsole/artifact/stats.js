@@ -258,11 +258,12 @@
   customElements.define('bashy-stats',BashyStats);
 })();
 
-// bashy-needs: the ONE Needs-you box. A bell, the count, the severity as a
-// word AND a colour (never colour alone), and one line — the `needs` summary of
-// `bashy sprint agenda`. The list itself lives in the planning panel, which
-// the box's one action, "Plan with me", asks the page to open (the bubbling
-// `bashy-plan` event). Every string is drawn as text, never markup.
+// bashy-needs: the ONE Needs-you box. A bell, the open-request count, the
+// severity as a word AND a colour (never colour alone), and the newest open
+// request waiting on the owner ahead of any mixed agenda summary. The list
+// itself lives in the planning panel, which the box's one action, "Plan with
+// me", asks the page to open (the bubbling `bashy-plan` event). Every string
+// is drawn as text, never markup.
 (() => {
   if (customElements.get('bashy-needs')) return;
   const style = document.createElement('style');
@@ -278,17 +279,54 @@
     bashy-needs[data-severity=none] .count { font-size:1rem; }
     bashy-needs .sev { font-weight:700; color:var(--sev); text-transform:uppercase; font-size:.72rem; letter-spacing:.05em; }
     bashy-needs .line { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
+    bashy-needs .line .more { display:block; font-size:.78rem; color:var(--muted-foreground); margin-top:.1rem; }
     bashy-needs button { padding:.4rem .7rem; border:1px solid var(--primary); border-radius:.45rem;
       color:var(--primary); background:var(--card); cursor:pointer; font:inherit; }
   `;
   document.head.append(style);
   const WORDS = { red: 'urgent', amber: 'waiting', grey: 'low', none: 'clear' };
+  const RANK = { none: 0, grey: 1, amber: 2, red: 3 };
   const BELL = 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0';
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text != null) n.textContent = text;
     return n;
+  };
+  const cleanTitle = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+  const createdMs = r => {
+    if (!r?.created || String(r.created).startsWith('0001-')) return null;
+    const t = Date.parse(r.created);
+    return Number.isFinite(t) ? t : null;
+  };
+  const newestRequest = list => {
+    if (!list?.length) return null;
+    let best = list[0];
+    for (let i = 1; i < list.length; i++) {
+      const cur = list[i];
+      const bt = createdMs(best), ct = createdMs(cur);
+      if (bt != null && ct != null) {
+        if (ct >= bt) best = cur;
+      } else if (Number.isFinite(best?.age_seconds) && Number.isFinite(cur?.age_seconds)) {
+        if (cur.age_seconds <= best.age_seconds) best = cur;
+      } else {
+        best = cur;
+      }
+    }
+    return best;
+  };
+  const requestSeverity = r => {
+    if (r?.urgency === 'urgent' || r?.urgency === 'high' || r?.state === 'overdue' || r?.state === 'escalated') return 'red';
+    if (!r?.kind || r.kind === 'decision' || r.kind === 'approval' || r.kind === 'action') return 'amber';
+    return 'grey';
+  };
+  const worstRequestsSeverity = list => {
+    let best = 'none';
+    for (const r of list || []) {
+      const s = requestSeverity(r);
+      if (RANK[s] > RANK[best]) best = s;
+    }
+    return best;
   };
 
   class BashyNeeds extends HTMLElement {
@@ -316,19 +354,71 @@
       plan.type = 'button';
       plan.addEventListener('click', () => this.dispatchEvent(new CustomEvent('bashy-plan', { bubbles: true })));
       this.replaceChildren(bell, this.countEl, this.sevEl, this.lineEl, plan);
-      if (this.pending) this.needs = this.pending;
-      this.unsubscribe = window.bashyBoard?.subscribe(board => { if (board.needs) this.needs = board.needs; });
+      if (this.requestsData !== undefined || this.summaryData !== undefined) this.render();
+      this.unsubscribe = window.bashyBoard?.subscribe(board => {
+        if (Array.isArray(board?.needs_you)) this.requests = board.needs_you;
+        if (board?.needs !== undefined) this.needs = board.needs;
+      });
     }
     disconnectedCallback() { this.unsubscribe?.(); this.unsubscribe = null; this.built = false; }
 
-    // needs is the summary record: {count, severity, line, by_severity}.
+    // requests is needs_you: the open requests waiting on the owner.
+    set requests(list) {
+      const hadRequests = Array.isArray(this.requestsData);
+      this.requestsData = Array.isArray(list) ? list : [];
+      if (!hadRequests && this.summaryData) {
+        this.otherCount = Math.max(0, (this.summaryData.count ?? 0) - this.requestsData.length);
+      }
+      this.render();
+    }
+
+    // needs is the agenda summary record: {count, severity, line, by_severity}.
     set needs(n) {
-      if (!this.countEl) { this.pending = n; return; }
-      const sev = WORDS[n?.severity] ? n.severity : 'grey';
+      if (n !== this.summaryData) {
+        this.summaryData = n || null;
+        this.otherCount = n
+          ? (Array.isArray(this.requestsData) ? Math.max(0, (n.count ?? 0) - this.requestsData.length) : (n.count ?? 0))
+          : 0;
+      }
+      this.render();
+    }
+
+    render() {
+      if (!this.countEl) return;
+      const n = this.summaryData;
+      if (!Array.isArray(this.requestsData)) {
+        if (!n) return;
+        const sev = WORDS[n.severity] ? n.severity : 'grey';
+        this.dataset.severity = sev;
+        this.countEl.textContent = String(n.count ?? 0);
+        this.sevEl.textContent = WORDS[sev];
+        this.lineEl.replaceChildren(document.createTextNode(n.line || ''));
+        return;
+      }
+      const reqs = this.requestsData;
+      const reqSev = worstRequestsSeverity(reqs);
+      const sumSev = (reqs.length > 0 || this.otherCount > 0) && WORDS[n?.severity] ? n.severity : 'none';
+      const sev = RANK[reqSev] >= RANK[sumSev] ? reqSev : sumSev;
       this.dataset.severity = sev;
-      this.countEl.textContent = String(n?.count ?? 0);
+      this.countEl.textContent = String(reqs.length);
       this.sevEl.textContent = WORDS[sev];
-      this.lineEl.textContent = n?.line || '';
+
+      let headline;
+      if (reqs.length === 0) {
+        headline = 'No open requests waiting on you.';
+      } else {
+        const newest = newestRequest(reqs);
+        const title = cleanTitle(newest?.title || newest?.kind || newest?.id);
+        headline = reqs.length === 1
+          ? '1 open request: ' + title
+          : reqs.length + ' open requests · latest: ' + title;
+      }
+      const parts = [el('span', 'req', headline)];
+      if (this.otherCount > 0 && n?.line) {
+        parts.push(document.createTextNode('\n'),
+          el('small', 'more', 'Agenda (' + (n.count ?? this.otherCount) + '): ' + n.line));
+      }
+      this.lineEl.replaceChildren(...parts);
     }
   }
   customElements.define('bashy-needs', BashyNeeds);

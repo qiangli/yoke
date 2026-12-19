@@ -1290,12 +1290,14 @@ function syncTransport() {
 }
 
 function applyBoard(d) {
+  d.needs_you = d.needs_you || [];
   window.bashyBoard?.publish(d);
   $("bd-loading").hidden = true;
   $("bd-page").setAttribute("aria-busy", "false");
   renderWarnings(d);
   renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); });
-  if (d.needs) $("bd-needs-box").needs = d.needs;
+  $("bd-needs-box").requests = d.needs_you;
+  $("bd-needs-box").needs = d.needs || null;
   if (!$("bd-plan").hidden) renderTalk(d);
   renderSummary(d);
   state.runs = d.runs || [];
@@ -1385,7 +1387,7 @@ function keyedNode(kind, key) {
 function applyDiff(changes) {
   if (!state.data || !changes || !changes.length) return;
   const d = state.data;
-  let sprintsDirty = false, lanesDirty = false, panelsDirty = false, needsDirty = false;
+  let sprintsDirty = false, lanesDirty = false, panelsDirty = false, needsDirty = false, needsSummary = null;
   const patchSprint = (id) => {
     const sp = (d.sprints || []).find((s) => s.id === id);
     const node = keyedNode("sprint", String(id));
@@ -1432,13 +1434,17 @@ function applyDiff(changes) {
       else if (val) { if (i >= 0) d.needs_you[i] = val; else d.needs_you.push(val); }
       needsDirty = true;
     } else if (ch.kind === "needs") {
-      if (val) { d.needs = val; $("bd-needs-box").needs = val; }
+      if (val) { d.needs = val; needsSummary = val; }
     } else if (ch.kind === "panel") {
       panelsDirty = true;
     }
   }
   // Refresh the story index after mutations for any sprint patched above.
-  if (needsDirty) renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); }); // reconciles per request; an in-use row survives
+  if (needsDirty) {
+    $("bd-needs-box").requests = d.needs_you || [];
+    renderNeeds(d, $("bd-needs"), () => { if (!streamLive) load(); }); // reconciles per request; an in-use row survives
+  }
+  if (needsSummary) $("bd-needs-box").needs = needsSummary;
   if (lanesDirty) renderLanes(d);
   if (panelsDirty) window.bashyBoard?.publish();
   if (panelsDirty && !$("bd-plan").hidden) renderTalk(d);

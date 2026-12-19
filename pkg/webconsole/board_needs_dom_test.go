@@ -57,12 +57,12 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	if buttons != 0 {
 		t.Errorf("a reader who cannot answer was offered %d buttons", buttons)
 	}
-	// The overview shows ONE box: count, severity word, line, one action.
-	// (The count and line come from the host's agenda record, so only the
-	// shape is asserted here; TestBoardOverviewCarriesNeedsSummary pins them.)
+	// The overview shows ONE box: open-request count, severity word, newest
+	// open request title, and one action.
 	low := strings.ToLower(box)
-	if !strings.Contains(box, "Plan with me") || !(strings.Contains(low, "urgent") ||
-		strings.Contains(low, "waiting") || strings.Contains(low, "low")) {
+	if !strings.Contains(box, "Plan with me") ||
+		!strings.Contains(box, "1 open request: Ship the check-in hotfix?") ||
+		!(strings.Contains(low, "urgent") || strings.Contains(low, "waiting") || strings.Contains(low, "low")) {
 		t.Errorf("needs box text = %q", box)
 	}
 	assertNoJSErrors(t, "needs read-only", errs())
@@ -143,7 +143,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 			}
 		})
 	})
-	var labels string
+	var labels, boxAfter string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		// The list lives in the planning panel, opened from the one box.
@@ -153,11 +153,15 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 		chromedp.SendKeys(`#bd-needs input[type=text]`, "tests green", chromedp.ByQuery),
 		chromedp.Click(`#bd-needs button.rec`, chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector("#bd-needs .bd-need")`, nil),
+		chromedp.Text(`bashy-needs`, &boxAfter, chromedp.ByQuery),
 	); err != nil {
 		t.Fatal(err)
 	}
 	if labels != "Accept (recommended)|Rework|Decline all" {
 		t.Errorf("buttons = %q", labels)
+	}
+	if !strings.Contains(boxAfter, "No open requests waiting on you.") || strings.Contains(boxAfter, "Review the lifted specs") {
+		t.Errorf("needs box after answer = %q, want none-open message without answered title", boxAfter)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -316,4 +320,169 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 		t.Errorf("answered row must leave without touching the typed row: %v", gone)
 	}
 	assertNoJSErrors(t, "needs preserve typing", errs())
+}
+
+// The one Needs-you box and its planning panel sit at the very top of the
+// sprint board body (above bashy-stats gauges), state the open-request count
+// and newest request title ahead of any mixed agenda line, say when none are
+// open, and update live when requests arrive or leave.
+func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
+	stubFilterBoard(t)
+	isolatePlanning(t)
+
+	initialNeedsYou := []any{
+		map[string]any{"id": "req-1111aaaa", "short": "1111aaaa", "kind": "decision",
+			"title": "Oldest question on Sprint 401", "state": "open", "urgency": "normal",
+			"created": "2026-12-19T08:00:00Z", "age_seconds": 3600},
+		map[string]any{"id": "req-2222bbbb", "short": "2222bbbb", "kind": "decision",
+			"title": "Middle question on Sprint 812", "state": "open", "urgency": "normal",
+			"created": "2026-12-19T08:30:00Z", "age_seconds": 1800},
+		map[string]any{"id": "req-3333cccc", "short": "3333cccc", "kind": "approval",
+			"title": "Approve Sprint 937 release", "state": "open", "urgency": "normal",
+			"created": "2026-12-19T09:00:00Z", "age_seconds": 120},
+	}
+	mixedSummary := map[string]any{
+		"count":    137,
+		"severity": "red",
+		"line":     "Sprint #385 is overdue: stabilize hub and 136 more",
+		"by_severity": map[string]any{
+			"red": 120, "amber": 15, "grey": 2,
+		},
+	}
+
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodGet && req.URL.Path == "/api/sprint/stream" {
+				v := boardMapThrough(next, req)
+				v["needs_you"] = initialNeedsYou
+				v["needs"] = mixedSummary
+				writeStreamSnapshot(w, v)
+				<-req.Context().Done()
+				return
+			}
+			if req.Method == http.MethodGet && req.URL.Path == "/api/sprint" {
+				v := boardMapThrough(next, req)
+				v["needs_you"] = initialNeedsYou
+				v["needs"] = mixedSummary
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(v)
+				return
+			}
+			next.ServeHTTP(w, req)
+		})
+	})
+
+	type boxProbe struct {
+		Children  []string `json:"children"`
+		BoxAbove  bool     `json:"boxAbove"`
+		PlanAbove bool     `json:"planAbove"`
+		Count     string   `json:"count"`
+		Severity  string   `json:"severity"`
+		SevWord   string   `json:"sevWord"`
+		Line      string   `json:"line"`
+	}
+	readBox := `JSON.stringify((() => {
+		const main = document.getElementById("bd-page");
+		const box = document.getElementById("bd-needs-box");
+		const plan = document.getElementById("bd-plan");
+		const stats = main.querySelector("bashy-stats");
+		const br = box.getBoundingClientRect();
+		const pr = plan.getBoundingClientRect();
+		const sr = stats.getBoundingClientRect();
+		return {
+			children: [...main.children].slice(0, 3).map(n => n.id || n.tagName.toLowerCase()),
+			boxAbove: br.height > 0 && sr.height > 0 && br.bottom <= sr.top + 1,
+			planAbove: !plan.hidden && pr.height > 0 && br.bottom <= pr.top + 1 && pr.bottom <= sr.top + 1,
+			count: box.querySelector(".count")?.textContent || "",
+			severity: box.dataset.severity || "",
+			sevWord: (box.querySelector(".sev")?.textContent || "").toLowerCase(),
+			line: box.querySelector(".line")?.textContent || "",
+		};
+	})())`
+
+	var rawInitial, rawOpenPlan, rawArrived, rawNoneWithAgenda, rawAllClear string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.WaitVisible(`bashy-needs[data-severity]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`bashy-stats svg[data-gauge], bashy-stats .instruments`, chromedp.ByQuery),
+		chromedp.Evaluate(readBox, &rawInitial),
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-plan`, chromedp.ByQuery),
+		chromedp.Evaluate(readBox, &rawOpenPlan),
+		// Live arrival of a 4th, newer approval over the board stream.
+		chromedp.Evaluate(`applyDiff([{kind: "need", key: "req-0000dddd", op: "upsert", value: {
+			id: "req-0000dddd", short: "0000dddd", kind: "approval",
+			title: "Approve hotfix 938 deploy", state: "open", urgency: "normal",
+			created: "2026-12-19T09:15:00Z", age_seconds: 5
+		}}])`, nil),
+		chromedp.Evaluate(readBox, &rawArrived),
+		// All open requests answered while overdue sprints remain in the agenda.
+		chromedp.Evaluate(`applyDiff([
+			{kind: "need", key: "req-1111aaaa", op: "remove"},
+			{kind: "need", key: "req-2222bbbb", op: "remove"},
+			{kind: "need", key: "req-3333cccc", op: "remove"},
+			{kind: "need", key: "req-0000dddd", op: "remove"}
+		])`, nil),
+		chromedp.Evaluate(readBox, &rawNoneWithAgenda),
+		// Agenda also clears completely.
+		chromedp.Evaluate(`applyDiff([{kind: "needs", key: "summary", op: "upsert", value: {
+			count: 0, severity: "none", line: "Nothing is waiting on you."
+		}}])`, nil),
+		chromedp.Evaluate(readBox, &rawAllClear),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	decode := func(name, raw string) boxProbe {
+		t.Helper()
+		var p boxProbe
+		if err := json.Unmarshal([]byte(raw), &p); err != nil {
+			t.Fatalf("%s: %v (%s)", name, err, raw)
+		}
+		return p
+	}
+
+	initP := decode("initial", rawInitial)
+	if strings.Join(initP.Children, ",") != "bd-needs-box,bd-plan,bashy-stats" {
+		t.Errorf("top of #bd-page = %v, want [bd-needs-box bd-plan bashy-stats]", initP.Children)
+	}
+	if !initP.BoxAbove {
+		t.Errorf("needs box is not rendered above bashy-stats gauges: %+v", initP)
+	}
+	if initP.Count != "3" || initP.Severity != "red" || initP.SevWord != "urgent" {
+		t.Errorf("initial box = %+v, want count=3 severity=red/urgent", initP)
+	}
+	reqIdx := strings.Index(initP.Line, "3 open requests · latest: Approve Sprint 937 release")
+	mixIdx := strings.Index(initP.Line, "Sprint #385 is overdue")
+	if reqIdx < 0 || mixIdx < 0 || reqIdx >= mixIdx {
+		t.Errorf("initial line = %q, want open-request count and newest title ahead of mixed agenda line", initP.Line)
+	}
+	if strings.Contains(initP.Line, "Oldest question") {
+		t.Errorf("initial line showed oldest instead of newest request: %q", initP.Line)
+	}
+
+	openP := decode("openPlan", rawOpenPlan)
+	if !openP.PlanAbove {
+		t.Errorf("opened planning panel must sit directly below needs box and above bashy-stats: %+v", openP)
+	}
+
+	arrP := decode("arrived", rawArrived)
+	if arrP.Count != "4" || !strings.Contains(arrP.Line, "4 open requests · latest: Approve hotfix 938 deploy") {
+		t.Errorf("after arrival = %+v, want count=4 and newest title Approve hotfix 938 deploy", arrP)
+	}
+
+	noneAgendaP := decode("noneWithAgenda", rawNoneWithAgenda)
+	if noneAgendaP.Count != "0" || noneAgendaP.Severity != "red" ||
+		!strings.HasPrefix(noneAgendaP.Line, "No open requests waiting on you.") ||
+		!strings.Contains(noneAgendaP.Line, "Sprint #385 is overdue") {
+		t.Errorf("after answering all requests with overdue sprints remaining = %+v", noneAgendaP)
+	}
+
+	clearP := decode("allClear", rawAllClear)
+	if clearP.Count != "0" || clearP.Severity != "none" || clearP.SevWord != "clear" ||
+		clearP.Line != "No open requests waiting on you." {
+		t.Errorf("when nothing is open = %+v, want count=0 severity=none/clear and none-open message", clearP)
+	}
+
+	assertNoJSErrors(t, "needs box top position and live updates", errs())
 }
