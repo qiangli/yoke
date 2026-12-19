@@ -144,7 +144,7 @@ func fetchExisting(home, dest, repo, commit string) (string, error) {
 		// An upgrade found the checkout in use and kept it working. This
 		// run is the later one that moves it: retry, and keep it again
 		// only if its files are still held open.
-		conflicts, err := upgradeCheckout(home, dest, repo, commit, "")
+		result, err := upgradeCheckout(home, dest, repo, commit, "")
 		if err != nil {
 			return "", err
 		}
@@ -152,7 +152,7 @@ func fetchExisting(home, dest, repo, commit string) (string, error) {
 			return fmt.Sprintf("%s kept at %s while it is in use; it moves to %s once nothing runs from it (%s)",
 				dest, shortSHA(rev.Hash), shortSHA(commit), inUseFix(repo)), nil
 		}
-		if len(conflicts) > 0 {
+		if conflicts := result.Conflicts; len(conflicts) > 0 {
 			return fmt.Sprintf("%s moved to %s; review versions wait for: %s", dest, shortSHA(commit), strings.Join(conflicts, ", ")), nil
 		}
 		return fmt.Sprintf("%s moved to %s (the move kept while it was in use is done)", dest, shortSHA(commit)), nil

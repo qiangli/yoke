@@ -479,15 +479,18 @@ func newUpgradeCmd() *cobra.Command {
 			if cmd.Flags().Changed("adopt") && !starter.ValidPath(adopt) {
 				return fmt.Errorf("src: invalid starter path %q; use `%s` with the original starter path and release commit", adopt, adoptStarterCommand(args[0]))
 			}
-			conflicts, err := upgrade("", args[0], args[1], adopt)
+			result, err := upgradeWithReport("", args[0], args[1], adopt)
 			if err != nil {
-				if len(conflicts) > 0 {
+				if conflicts := result.Conflicts; len(conflicts) > 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(), "conflicts: %s\n", strings.Join(conflicts, ", "))
 				}
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "upgraded %s: pristine at %s, local rebased\n",
 				args[0], shortSHA(args[1]))
+			for _, d := range result.Dropped {
+				fmt.Fprintf(cmd.OutOrStdout(), "dropped %s (already upstream): %s\n", shortSHA(d.Hash), d.Subject)
+			}
 			return nil
 		},
 	}

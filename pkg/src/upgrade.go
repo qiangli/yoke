@@ -2,10 +2,12 @@ package src
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -23,7 +25,7 @@ import (
 // other lines proceed. Commits already contained in the new release are
 // skipped, and empty replays are dropped, so shared history never
 // double-applies. It returns one entry per stuck line.
-func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string) ([]string, error) {
+func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string, carried map[string]bool) ([]string, error) {
 	lines, err := PrincipalLines(dir)
 	if err != nil {
 		return nil, err
@@ -47,7 +49,13 @@ func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string) ([]s
 		if ln.Tip == newSHA {
 			continue
 		}
-		if entry := replayOnePrincipalLine(home, dir, repo, ln, oldPristine, newSHA, back); entry != "" {
+		if carried == nil {
+			carried, err = upstreamDigests(dir, oldPristine, newSHA)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if entry := replayOnePrincipalLine(home, dir, repo, ln, oldPristine, newSHA, back, carried); entry != "" {
 			conflicts = append(conflicts, entry)
 			stuck = append(stuck, ln.Slug)
 		}
@@ -63,7 +71,7 @@ func replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur string) ([]s
 // branch. On success it moves the line ref and returns "". On conflict it
 // leaves the line untouched, records a review version at the stuck tip, and
 // returns the conflict entry.
-func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristine, newSHA, back string) string {
+func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristine, newSHA, back string, carried map[string]bool) string {
 	stuck := func(format string, args ...any) string {
 		_ = checkoutUnlocked(home, dir, repo, back)
 		if sha, err := ygit.ResolveCommit(dir, back); err == nil {
@@ -116,7 +124,7 @@ func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristin
 			return stuck("diff %s: %v", shortSHA(c.hash), err)
 		}
 		files := parseDiffFiles(text)
-		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) {
+		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) || carried[commitDiffDigest(text)] {
 			continue // nothing to replay, or the release already carries it
 		}
 		patch, err := os.CreateTemp("", "src-upgrade-line-*.patch")
@@ -308,6 +316,17 @@ func overlap(dir, base, upstream string, patchFiles []string) []string {
 	return out
 }
 
+// DroppedCommit identifies a local commit already carried upstream.
+type DroppedCommit struct {
+	Hash, Subject string
+}
+
+// UpgradeResult reports conflicts and local commits skipped during replay.
+type UpgradeResult struct {
+	Conflicts []string
+	Dropped   []DroppedCommit
+}
+
 // Upgrade moves repo to the new release commit: it fetches, points
 // `pristine` at newCommit, and rebases `local` onto it by replaying every
 // local commit past the old pristine. On conflict it aborts — `local`,
@@ -323,14 +342,20 @@ func overlap(dir, base, upstream string, patchFiles []string) []string {
 // per-principal state records (active revision, last-known-good) are never
 // rewritten by an upgrade.
 func Upgrade(home, repo, newCommit string) ([]string, error) {
-	return upgrade(home, repo, newCommit, "")
+	result, err := UpgradeWithReport(home, repo, newCommit)
+	return result.Conflicts, err
 }
 
-func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
+// UpgradeWithReport is like Upgrade but also identifies dropped local commits.
+func UpgradeWithReport(home, repo, newCommit string) (UpgradeResult, error) {
+	return upgradeWithReport(home, repo, newCommit, "")
+}
+
+func upgradeWithReport(home, repo, newCommit, adopt string) (UpgradeResult, error) {
 	if repo != dhntBashyCheckout {
 		dir, err := repoDir(home, repo)
 		if err != nil {
-			return nil, err
+			return UpgradeResult{}, err
 		}
 		return upgradeCheckout(home, dir, repo, newCommit, adopt)
 	}
@@ -338,19 +363,19 @@ func upgrade(home, repo, newCommit, adopt string) ([]string, error) {
 	// with it.
 	dir, err := ResolveCheckout(home, repo)
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
-	conflicts, err := upgradeCheckout(home, dir, repo, newCommit, adopt)
+	result, err := upgradeCheckout(home, dir, repo, newCommit, adopt)
 	if err != nil {
-		return conflicts, err
+		return result, err
 	}
-	return nil, hydrateStack(dir, false)
+	return result, hydrateStack(dir, false)
 }
 
-func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error) {
+func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, error) {
 	base, err := readPristine(dir)
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	lineage := starter.ReadLineage(base)
 	_, oss := allowedRepos[repo]
@@ -363,28 +388,28 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		}
 	}
 	if lineage.Commit == "" && plumbing.IsHash(fleet.SnapshotRevision(base)) {
-		return nil, fmt.Errorf("src: %s tracks an owner snapshot; open its upstream controls from `bashy app show %s`", repo, quoteStarterArg(repo))
+		return UpgradeResult{}, fmt.Errorf("src: %s tracks an owner snapshot; open its upstream controls from `bashy app show %s`", repo, quoteStarterArg(repo))
 	}
 	if adopt != "" {
 		if oss || lineage.Commit != "" || !starter.ValidPath(adopt) {
-			return nil, fmt.Errorf("src: adoption requires a checkout with no lineage and an examples/<name> or optional/<name> path; inspect it with `bashy src status %s`", quoteStarterArg(repo))
+			return UpgradeResult{}, fmt.Errorf("src: adoption requires a checkout with no lineage and an examples/<name> or optional/<name> path; inspect it with `bashy src status %s`", quoteStarterArg(repo))
 		}
 		lineage.Path = adopt
 	} else if lineage.Commit == "" && !oss {
 		r, err := gogit.PlainOpen(dir)
 		if err != nil {
-			return nil, fmt.Errorf("src: open %s: %w; inspect the checkout with `bashy src status %s`", repo, err, quoteStarterArg(repo))
+			return UpgradeResult{}, fmt.Errorf("src: open %s: %w; inspect the checkout with `bashy src status %s`", repo, err, quoteStarterArg(repo))
 		}
 		// Git clones already have release history. Directory imports need
 		// an explicit starter path and release before they can be upgraded.
 		if _, err := r.Remote("origin"); err == gogit.ErrRemoteNotFound {
-			return nil, fmt.Errorf("src: %s has no lineage; adopt it with `%s` (use the original starter path and release commit)", repo, adoptStarterCommand(repo))
+			return UpgradeResult{}, fmt.Errorf("src: %s has no lineage; adopt it with `%s` (use the original starter path and release commit)", repo, adoptStarterCommand(repo))
 		} else if err != nil {
-			return nil, fmt.Errorf("src: read %s origin: %w; check the checkout's Git configuration", repo, err)
+			return UpgradeResult{}, fmt.Errorf("src: read %s origin: %w; check the checkout's Git configuration", repo, err)
 		}
 	}
 	if err := requireClean(dir); err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	oldPristine := base.Hash.String()
 	var newSHA string
@@ -399,25 +424,25 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		if err != nil && repo == dhntBashyCheckout {
 			// A bashy release commit names the stack commit that pins it.
 			if newSHA, err = stackPin(dir, newCommit); err != nil && fetchErr == nil {
-				return nil, err
+				return UpgradeResult{}, err
 			}
 		}
 		if err != nil && fetchErr != nil {
-			return nil, fmt.Errorf("src: upgrade %s: fetch: %v; unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, fetchErr, shortSHA(newCommit), quoteStarterArg(repo))
+			return UpgradeResult{}, fmt.Errorf("src: upgrade %s: fetch: %v; unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, fetchErr, shortSHA(newCommit), quoteStarterArg(repo))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("src: upgrade %s: unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, shortSHA(newCommit), quoteStarterArg(repo))
+			return UpgradeResult{}, fmt.Errorf("src: upgrade %s: unknown commit %s; check the upstream with `bashy src upstream show %s`", repo, shortSHA(newCommit), quoteStarterArg(repo))
 		}
 	}
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	if newSHA == oldPristine {
-		return nil, nil
+		return UpgradeResult{}, nil
 	}
 	anc, err := ygit.IsAncestor(dir, oldPristine, newSHA)
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 
 	local := localBranch
@@ -428,12 +453,12 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		hasLocal, err = branchExists(dir, local)
 	}
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	localTip := oldPristine
 	if hasLocal {
 		if localTip, err = ygit.ResolveCommit(dir, local); err != nil {
-			return nil, err
+			return UpgradeResult{}, err
 		}
 	}
 	// A release may be cut off the main line (a hotfix release), so the next
@@ -442,18 +467,18 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 	// release the new one does not descend from are refused, never replayed
 	// across a history jump.
 	if !anc && localTip != oldPristine {
-		return nil, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s and %s carries local commits (would clobber history); inspect them with `bashy src diff %s --base pristine`",
+		return UpgradeResult{}, fmt.Errorf("src: refusing upgrade: %s is not a descendant of %s and %s carries local commits (would clobber history); inspect them with `bashy src diff %s --base pristine`",
 			shortSHA(newSHA), shortSHA(oldPristine), quoteStarterArg(repo), quoteStarterArg(repo))
 	}
 	cur, err := currentBranch(dir)
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	restore := cur
 	if restore == "" {
 		restore, err = ygit.ResolveCommit(dir, "HEAD")
 		if err != nil {
-			return nil, err
+			return UpgradeResult{}, err
 		}
 		// Older releases left a fetched checkout detached at the release
 		// commit. That checkout is on the release, not on a commit someone
@@ -471,12 +496,12 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 	// No local divergence: slide both pins forward, no replay.
 	if localTip == oldPristine {
 		if err := unlockRepo(dir, repo); err != nil {
-			return nil, err
+			return UpgradeResult{}, err
 		}
 		if err := moveBranch(home, dir, repo, pristineBranch, newSHA); err != nil {
 			if !upgradeInUse(err) {
 				restoreBranch()
-				return nil, err
+				return UpgradeResult{}, err
 			}
 			// Files in the checkout are held open (Windows: outpost's
 			// supervisord runs scripts from it). Keep it working at its
@@ -485,44 +510,53 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 			_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: oldPristine})
 			restoreBranch()
 			if werr := writePendingRelease(dir, newSHA); werr != nil {
-				return nil, fmt.Errorf("%w; record the pending move: %v", err, werr)
+				return UpgradeResult{}, fmt.Errorf("%w; record the pending move: %v", err, werr)
 			}
 			fmt.Fprintf(os.Stderr, "src: keeping %s at %s because it is in use (%v); it moves to %s on a later run (%s).\n",
 				dir, shortSHA(oldPristine), err, shortSHA(newSHA), inUseFix(repo))
-			return nil, nil
+			return UpgradeResult{}, nil
 		}
 		clearPendingRelease(dir)
 		if hasLocal {
 			if err := moveBranchTo(home, dir, repo, local, newSHA); err != nil {
 				restoreBranch()
-				return nil, err
+				return UpgradeResult{}, err
 			}
 		}
-		lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur)
+		lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, nil)
 		restoreBranch()
 		if lineErr != nil {
-			return lineConflicts, lineErr
+			return UpgradeResult{Conflicts: lineConflicts}, lineErr
 		}
-		return nil, nil
+		return UpgradeResult{}, nil
 	}
 
 	commits, err := localCommitsSince(dir, oldPristine, localTip)
 	if err != nil {
-		return nil, err
+		return UpgradeResult{}, err
+	}
+	carried, err := upstreamDigests(dir, oldPristine, newSHA)
+	if err != nil {
+		return UpgradeResult{}, err
+	}
+	var result UpgradeResult
+	drop := func(c replayCommit) {
+		subject, _, _ := strings.Cut(strings.TrimSpace(c.message), "\n")
+		result.Dropped = append(result.Dropped, DroppedCommit{Hash: c.hash, Subject: subject})
 	}
 	if err := unlockRepo(dir, repo); err != nil {
-		return nil, err
+		return UpgradeResult{}, err
 	}
-	abort := func(conflicts []string, format string, args ...any) ([]string, error) {
+	abort := func(conflicts []string, format string, args ...any) (UpgradeResult, error) {
 		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: local})
 		_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: localTip})
 		restoreBranch()
-		return conflicts, fmt.Errorf("src: upgrade aborted: %s; inspect the edits with `bashy src diff %s --base pristine` and reconcile them before retrying", fmt.Sprintf(format, args...), quoteStarterArg(repo))
+		return UpgradeResult{Conflicts: conflicts}, fmt.Errorf("src: upgrade aborted: %s; inspect the edits with `bashy src diff %s --base pristine` and reconcile them before retrying", fmt.Sprintf(format, args...), quoteStarterArg(repo))
 	}
 	// Stage local at the new release, then replay.
 	if err := checkoutUnlocked(home, dir, repo, local); err != nil {
 		restoreBranch()
-		return nil, err
+		return UpgradeResult{}, err
 	}
 	if _, err := ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: newSHA}); err != nil {
 		return abort(nil, "reset to %s: %v", shortSHA(newSHA), err)
@@ -533,8 +567,16 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 			return abort(nil, "diff %s: %v", shortSHA(c.hash), err)
 		}
 		files := parseDiffFiles(text)
-		if len(files) == 0 || patchUpstream(dir, c.hash, newSHA, files) {
-			continue // nothing to replay, or the release already carries it
+		if len(files) == 0 {
+			continue
+		}
+		anc, err := ygit.IsAncestor(dir, c.hash, newSHA)
+		if err != nil {
+			return abort(nil, "ancestry of %s: %v", shortSHA(c.hash), err)
+		}
+		if anc || patchUpstream(dir, c.hash, newSHA, files) || carried[commitDiffDigest(text)] {
+			drop(c)
+			continue
 		}
 		tmp, err := os.CreateTemp("", "src-upgrade-*.patch")
 		if err != nil {
@@ -561,7 +603,8 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 		if _, entries, err := ygit.Status(dir); err != nil {
 			return abort(nil, "status: %v", err)
 		} else if len(entries) == 0 {
-			continue // already upstream; drop the empty replay.
+			drop(c)
+			continue
 		}
 		name, email := c.authorName, c.authorEmail
 		if name == "" {
@@ -581,12 +624,86 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) ([]string, error)
 	// Replay every per-principal version line onto the new release. A line
 	// that conflicts stays exactly where it was and gains a review version
 	// under its own namespace; the other lines proceed independently.
-	lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur)
+	lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, carried)
 	restoreBranch()
-	if lineErr != nil {
-		return lineConflicts, lineErr
+	result.Conflicts = lineConflicts
+	return result, lineErr
+}
+
+// upstreamDigests visits oldPristine..newSHA across all parents. Merge
+// commits lead to their constituent changes but aren't themselves patches.
+func upstreamDigests(dir, oldPristine, newSHA string) (map[string]bool, error) {
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return nil, err
 	}
-	return nil, nil
+	old, err := r.CommitObject(plumbing.NewHash(oldPristine))
+	if err != nil {
+		return nil, err
+	}
+	tip, err := r.CommitObject(plumbing.NewHash(newSHA))
+	if err != nil {
+		return nil, err
+	}
+	excluded := make(map[plumbing.Hash]bool)
+	err = object.NewCommitPreorderIter(old, nil, nil).ForEach(func(c *object.Commit) error {
+		excluded[c.Hash] = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	carried := make(map[string]bool)
+	err = object.NewCommitPreorderIter(tip, excluded, nil).ForEach(func(c *object.Commit) error {
+		if c.NumParents() != 1 {
+			return nil
+		}
+		parent, err := c.Parent(0)
+		if err != nil {
+			return err
+		}
+		patch, err := parent.Patch(c)
+		if err != nil {
+			return err
+		}
+		if key := commitDiffDigest(patch.String()); key != "" {
+			carried[key] = true
+		}
+		return nil
+	})
+	return carried, err
+}
+
+// commitDiffDigest ignores file order, text blob IDs and hunk offsets.
+// Context distinguishes identical edits in different parts of a file.
+// Binary patches need their blob IDs because they have no textual hunks.
+func commitDiffDigest(text string) string {
+	var blocks []string
+	for _, block := range strings.Split("\n"+strings.TrimSuffix(text, "\n"), "\ndiff --git ")[1:] {
+		binary := strings.Contains(block, "\nBinary files ")
+		var normalized strings.Builder
+		normalized.WriteString("diff --git ")
+		for line := range strings.SplitSeq(block, "\n") {
+			switch {
+			case !binary && strings.HasPrefix(line, "index "):
+				_, mode, ok := strings.Cut(line[len("index "):], " ")
+				if !ok {
+					continue
+				}
+				line = "index " + mode
+			case strings.HasPrefix(line, "@@ -"):
+				line = "@@"
+			}
+			normalized.WriteString(line)
+			normalized.WriteByte('\n')
+		}
+		blocks = append(blocks, normalized.String())
+	}
+	if len(blocks) == 0 {
+		return ""
+	}
+	sort.Strings(blocks)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(blocks, ""))))
 }
 
 // patchUpstream reports whether the release already carries a local commit's
