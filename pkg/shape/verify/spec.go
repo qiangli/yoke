@@ -61,9 +61,17 @@ func SpecChange(base, candidate Contract) []string {
 // against its own spec: the base and candidate spec digests and the checks
 // the candidate changes.
 type SpecDelta struct {
-	Base      string   `json:"base"`
-	Candidate string   `json:"candidate"`
-	Changed   []string `json:"changed,omitempty"`
+	Base         string   `json:"base"`
+	Candidate    string   `json:"candidate"`
+	Changed      []string `json:"changed,omitempty"`
+	AddedEffects []string `json:"added_effects,omitempty"`
+}
+
+func specDelta(base, cand Contract) SpecDelta {
+	return SpecDelta{
+		Base: base.Digest(), Candidate: cand.Digest(),
+		Changed: SpecChange(base, cand), AddedEffects: escalated(base.Effects, cand.Effects),
+	}
 }
 
 // ReadSpecDelta reads the spec of base and candidate from repoDir (never
@@ -88,7 +96,7 @@ func ReadSpecDelta(repoDir, baseSHA, candidateSHA string, reader ContractReader)
 	if err != nil {
 		return SpecDelta{}, err
 	}
-	return SpecDelta{Base: base.Digest(), Candidate: cand.Digest(), Changed: SpecChange(base, cand)}, nil
+	return specDelta(base, cand), nil
 }
 
 // gradingSpec decides which contract grades the candidate. It returns the

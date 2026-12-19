@@ -803,7 +803,7 @@ func BindingSpec(repoDir, candidateSHA, baseSHA, principal string, reader Contra
 	if err != nil {
 		return evidence.Binding{}, SpecDelta{}, err
 	}
-	delta := SpecDelta{Base: base.Digest(), Candidate: cand.Digest(), Changed: SpecChange(base, cand)}
+	delta := specDelta(base, cand)
 	graded := delta.Base
 	if len(delta.Changed) > 0 {
 		graded = delta.Candidate

@@ -175,6 +175,18 @@ func (s Service) PullUpstream(ctx context.Context, caller Caller) (UpstreamPullR
 		}
 		return refuse(err, status)
 	}
+	// A publisher's signature does not authorize new effects. Hold the exact
+	// candidate for owner review even with a custom verifier. Normal approval
+	// still enforces the base cap and rechecks the active revision.
+	addedEffects, err := s.upstreamAddedEffects(caller, c)
+	if err != nil {
+		return refuse(err, status)
+	}
+	if len(addedEffects) > 0 {
+		refusalTip = next
+		return refuse(fmt.Errorf("upstream adds effects %s and requires owner approval", strings.Join(addedEffects, ", ")),
+			fmt.Sprintf("review with `bashy shape show %s %s` before `bashy shape approve %s %s`. Effects outside the base cap still require a compatible release", app, c.ID, app, c.ID))
+	}
 	// Approve's locked path verifies and checks the expected active revision.
 	// A concurrent member edit must cause a retry, never stale wish regeneration.
 	c, err = s.approve(ctx, caller, c.ID)
@@ -196,6 +208,20 @@ func (s Service) PullUpstream(ctx context.Context, caller Caller) (UpstreamPullR
 		return out, fmt.Errorf("%w. Fix: %s", err, out.Fix)
 	}
 	return out, nil
+}
+
+func (s Service) upstreamAddedEffects(caller Caller, c Candidate) ([]string, error) {
+	l, err := s.lock(caller)
+	if err != nil {
+		return nil, err
+	}
+	defer l.Release()
+	dir, err := s.CandidateDir(s.candidateQueuePrincipal(c), c.ID)
+	if err != nil {
+		return nil, err
+	}
+	delta, err := candidateSpecDelta(c, dir)
+	return delta.AddedEffects, err
 }
 
 type upstreamRefusal struct {
