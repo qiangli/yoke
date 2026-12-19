@@ -137,12 +137,19 @@ func nextPRID(home string) (string, error) {
 // recorded test failed. A PR with no test command carries no result and is
 // gated on verification evidence and policy alone.
 func OpenPR(home, repo, branch, title, testCmd string) (PR, error) {
+	return OpenPRBy(home, repo, branch, title, testCmd, "")
+}
+
+// OpenPRBy opens a PR on behalf of a named author, for a caller that knows
+// which agent wrote the change (a shaping delegate) when $BASHY_AGENT does
+// not. An empty author keeps OpenPR's own resolution.
+func OpenPRBy(home, repo, branch, title, testCmd, author string) (PR, error) {
 	lock, err := lockfile.AcquireWithin(filepath.Join(prsDir(home), ".open.lock"), 30*time.Second, lockfile.Holder{Name: agentName(), Intent: "open source proposal"})
 	if err != nil {
 		return PR{}, err
 	}
 	defer lock.Release()
-	return openPRUnlocked(home, repo, branch, title, testCmd, nil)
+	return openPRUnlocked(home, repo, branch, title, testCmd, author, nil)
 }
 
 // OpenShapePR records one idempotent proposal for a shaping submission.
@@ -165,14 +172,14 @@ func OpenShapePR(home, repo, branch, title string, shape ShapePR) (PR, error) {
 			return pr, nil
 		}
 	}
-	pr, err := openPRUnlocked(home, repo, branch, title, "", &shape)
+	pr, err := openPRUnlocked(home, repo, branch, title, "", "", &shape)
 	if err != nil {
 		return pr, err
 	}
 	return pr, nil
 }
 
-func openPRUnlocked(home, repo, branch, title, testCmd string, shape *ShapePR) (PR, error) {
+func openPRUnlocked(home, repo, branch, title, testCmd, author string, shape *ShapePR) (PR, error) {
 	if strings.TrimSpace(title) == "" {
 		return PR{}, fmt.Errorf("src: pr open needs --title")
 	}
@@ -222,6 +229,10 @@ func openPRUnlocked(home, repo, branch, title, testCmd string, shape *ShapePR) (
 	if shape != nil && shape.SubmittedBy != "" {
 		pr.Author = shape.SubmittedBy
 		pr.AuthorVendor = vendor(pr.Author)
+	}
+	if author = strings.TrimSpace(author); author != "" {
+		pr.Author = author
+		pr.AuthorVendor = vendor(author)
 	}
 	if testCmd != "" {
 		pr.TestCmd = testCmd
