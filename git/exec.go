@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -275,11 +276,29 @@ func nativePull(_ context.Context, dir string, args []string) (*ExecResult, erro
 func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	opts := CloneOptions{}
 	quiet := false
+	dissociate := false
+	type refDir struct {
+		path   string
+		ifAble bool
+	}
+	var refs []refDir
 	rest := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		switch {
 		case args[i] == "-q" || args[i] == "--quiet":
 			quiet = true
+		case args[i] == "--dissociate":
+			dissociate = true
+		case args[i] == "--reference" || args[i] == "--reference-if-able":
+			if i+1 >= len(args) {
+				return nil, ErrUnsupported
+			}
+			refs = append(refs, refDir{args[i+1], args[i] == "--reference-if-able"})
+			i++
+		case strings.HasPrefix(args[i], "--reference="):
+			refs = append(refs, refDir{strings.TrimPrefix(args[i], "--reference="), false})
+		case strings.HasPrefix(args[i], "--reference-if-able="):
+			refs = append(refs, refDir{strings.TrimPrefix(args[i], "--reference-if-able="), true})
 		case args[i] == "--depth" && i+1 < len(args):
 			i++
 			var n int
@@ -321,14 +340,73 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 	if !filepath.IsAbs(opts.Path) {
 		opts.Path = filepath.Join(dir, opts.Path)
 	}
+	// Validate reference repositories before anything is created.
+	var alternates []string
+	var warn strings.Builder
+	for _, r := range refs {
+		objs, err := referenceObjects(dir, r.path)
+		if err != nil {
+			if r.ifAble {
+				fmt.Fprintf(&warn, "warning: reference repository '%s' is not a local repository; skipped\n", r.path)
+				continue
+			}
+			return nil, fmt.Errorf("fatal: reference repository '%s' is not a local repository", r.path)
+		}
+		alternates = append(alternates, objs)
+	}
 	res, err := Clone(opts)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	if quiet {
-		return &ExecResult{}, nil
+	// The clone above is a full one: every object is copied into the new
+	// repository, so it is complete without the reference. Without
+	// --dissociate we still record the reference in objects/info/alternates
+	// as git does; with --dissociate the repository stays independent.
+	if len(alternates) > 0 && !dissociate {
+		if err := writeAlternates(opts.Path, alternates); err != nil {
+			return nil, fmt.Errorf("fatal: cannot record reference: %w", err)
+		}
 	}
-	return &ExecResult{Stdout: res.Message + "\n"}, nil
+	out := &ExecResult{Stderr: warn.String()}
+	if !quiet {
+		out.Stdout = res.Message + "\n"
+	}
+	return out, nil
+}
+
+// referenceObjects returns the absolute objects directory of the local
+// repository at ref (relative to dir), or an error if it is not one.
+func referenceObjects(dir, ref string) (string, error) {
+	if !filepath.IsAbs(ref) {
+		ref = filepath.Join(dir, ref)
+	}
+	for _, c := range []string{filepath.Join(ref, "objects"), filepath.Join(ref, ".git", "objects")} {
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			if _, err := os.Stat(filepath.Join(filepath.Dir(c), "HEAD")); err == nil {
+				return filepath.Abs(c)
+			}
+		}
+	}
+	return "", fmt.Errorf("not a repository: %s", ref)
+}
+
+// writeAlternates appends objs to the repository's objects/info/alternates.
+func writeAlternates(repo string, objs []string) error {
+	gitDir := filepath.Join(repo, ".git")
+	if st, err := os.Stat(gitDir); err != nil || !st.IsDir() {
+		gitDir = repo // bare
+	}
+	info := filepath.Join(gitDir, "objects", "info")
+	if err := os.MkdirAll(info, 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(info, "alternates"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(strings.Join(objs, "\n") + "\n")
+	return err
 }
 
 // relToRepoRoot resolves arg (relative to dir) into a path relative to
