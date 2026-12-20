@@ -149,6 +149,27 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 		}
 		steps = append(steps, step{args, Change{Module: m.Path, Sibling: d.Sibling, From: d.Version}, d.Head})
 	}
+	// Hold the consumer from before the first write through the last
+	// (S936.3): two agents bumping the same consumer's pins race on go.mod and
+	// on the commit that follows. Planning above is read-only; nothing has been
+	// written when a rival's hold refuses us.
+	if len(steps) > 0 && SyncHold != nil {
+		var siblings []string
+		for _, s := range steps {
+			siblings = append(siblings, s.change.Sibling)
+		}
+		release, err := SyncHold(m.Path, m.Dir, "mod sync: bump "+strings.Join(siblings, ", ")+" in "+m.Dir)
+		if err != nil {
+			return nil, &Error{Code: weavecli.ExitPrecondFail, Err: err, Msg: fmt.Sprintf(
+				"another agent is bumping %s's pins. Nothing was changed.\n%v\n"+
+					"See the hold: bashy claim show %s\n"+
+					"Wait for it, then sync: bashy claim %s --wait 10m && bashy claim release %s && bashy mod sync %s",
+				m.Path, err, SyncHoldName(m.Path), SyncHoldName(m.Path), SyncHoldName(m.Path), m.Dir)}
+		}
+		if release != nil {
+			defer release()
+		}
+	}
 	var changes []Change
 	for _, s := range steps {
 		if _, err := run(ctx, m.Dir, pinnedEnv, s.args...); err != nil {
@@ -190,6 +211,16 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 	}
 	return changes, nil
 }
+
+// SyncHold, when set, takes a host-local hold on the consumer module path
+// for the length of a pin bump and returns its release (nil when the caller
+// already held it, so a hold the caller took by hand is kept). The claim
+// package sets it: gomod cannot import coord, which depends on gomod.
+var SyncHold func(modulePath, dir, intent string) (release func(), err error)
+
+// SyncHoldName is the claim name a pin bump of modulePath takes, so an agent
+// can see or take the same hold with `bashy claim`.
+func SyncHoldName(modulePath string) string { return "mod-sync@" + modulePath }
 
 // forkVersion resolves commit sha of the replacement module via to the
 // canonical module version the go command assigns it (a pseudo-version
