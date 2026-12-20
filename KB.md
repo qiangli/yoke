@@ -2,7 +2,7 @@
 
 Check these before you start — they may save you a failed approach:
 
-- [host/page] Do not create bookkeeping-only sprints — Operator rule for filing work and commit provenance — WHEN a task needs a story/todo or a commit hook requests sprint trailers: reuse a relevant open sprint, otherwise file a repo todo, and ask before bypassing verification Before filing work, inspect the open sprint board and choose a genuinely relevant activ  (kb:sprint-story-placement)
+- [repo/page] A service unit's expose.app with no port routes AT the primary listener — WHEN a bashy/outpost service unit fronts its real server with a translating proxy (loom/gitea + X-WEBAUTH-*, or any auth-header gateway): expose.app / expose.mesh with no 'port:' resolve to the unit's PRIMARY listener, so the proxy is sil  (kb:a-service-unit-s-expose-app-with-no-port-routes-at-the-primary-l)
 
 More: `bashy kb search <query>` (or `bashy kb show <slug>`).
 
