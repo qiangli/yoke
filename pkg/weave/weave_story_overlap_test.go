@@ -103,6 +103,18 @@ func TestSprintOverlapNamesLivePeerCountsStale(t *testing.T) {
 	if !strings.Contains(prune.String(), "SHARED:") || !strings.Contains(handoff, "UNCLEAN:") {
 		t.Fatalf("existing lines lost:\nprune:\n%s\nhandoff:\n%s", prune.String(), handoff)
 	}
+	// 2 again, over the COMPLETE rendered output: SHARED keeps its
+	// attribution but names only the live peer and counts the stale one.
+	for name, full := range map[string]string{"prune": prune.String(), "handoff": handoff} {
+		if strings.Contains(full, "#886") || strings.Contains(full, "peer-gone") {
+			t.Fatalf("%s output names the stale peer:\n%s", name, full)
+		}
+		if !strings.Contains(full, "SHARED: ") || !strings.Contains(full, "#934 (peer-live)") ||
+			!strings.Contains(full, "1 sprint(s) with no live manager") {
+			t.Fatalf("%s SHARED line lost its attribution:\n%s", name, full)
+		}
+	}
+	t.Logf("prune output:\n%s\nhandoff output:%s", prune.String(), handoff)
 	if strings.Contains(strings.Join(before.Problems, "\n"), "OVERLAP") {
 		t.Fatalf("overlap must not become a problem: %+v", before.Problems)
 	}

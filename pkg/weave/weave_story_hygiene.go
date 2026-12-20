@@ -42,6 +42,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 // sprintHygiene is the reported cleanliness of one sprint.
@@ -107,7 +109,7 @@ func sprintCheckHygiene(s *weaveStory) sprintHygiene {
 			h.Problems = append(h.Problems, fmt.Sprintf("%s: %d uncommitted file(s) in %s", run.Repo, dirty, root))
 		}
 		if ids := shared[hygieneRootKey(root)]; len(ids) > 0 {
-			h.Shared = append(h.Shared, sprintSharedHygieneLabel(run.Repo, root, ids))
+			h.Shared = append(h.Shared, sprintSharedHygieneLabel(run.Repo, root, ids, board))
 			continue
 		}
 		sprintInspectRepo(root, run.Repo, &h)
@@ -134,7 +136,7 @@ func sprintCheckHygiene(s *weaveStory) sprintHygiene {
 			h.Problems = append(h.Problems, fmt.Sprintf("%s: %d uncommitted file(s) in %s", filepath.Base(root), dirty, root))
 		}
 		if ids := shared[hygieneRootKey(root)]; len(ids) > 0 {
-			h.Shared = append(h.Shared, sprintSharedHygieneLabel(filepath.Base(root), root, ids))
+			h.Shared = append(h.Shared, sprintSharedHygieneLabel(filepath.Base(root), root, ids, board))
 			continue
 		}
 		sprintInspectRepo(root, filepath.Base(root), &h)
@@ -198,13 +200,36 @@ func hygieneRootKey(root string) string {
 	return filepath.Clean(root)
 }
 
-func sprintSharedHygieneLabel(label, root string, ids []int64) string {
-	refs := make([]string, len(ids))
-	for i, id := range ids {
-		refs[i] = fmt.Sprintf("#%d", id)
+// sprintSharedHygieneLabel names the live peers sharing root and only counts
+// the rest (S936.2 case 2): on a busy host most "active" sprints have nobody
+// behind the lease, and listing them buried the one that mattered.
+func sprintSharedHygieneLabel(label, root string, ids []int64, board []*weaveStory) string {
+	now := time.Now()
+	var live []string
+	stale := 0
+	for _, id := range ids {
+		var peer *weaveStory
+		for _, b := range board {
+			if b != nil && b.ID == id {
+				peer = b
+				break
+			}
+		}
+		if peer != nil && peer.Lease != nil && peer.seatAt(now).Live(now) == role.LivenessLive {
+			live = append(live, fmt.Sprintf("#%d (%s)", id, peer.Lease.Holder))
+		} else {
+			stale++
+		}
 	}
-	return fmt.Sprintf("%s: shared with active sprint(s) %s in %s — dirty state is attributed, not ignored",
-		label, strings.Join(refs, ", "), root)
+	var who []string
+	if len(live) > 0 {
+		who = append(who, "live sprint(s) "+strings.Join(live, ", "))
+	}
+	if stale > 0 {
+		who = append(who, fmt.Sprintf("%d sprint(s) with no live manager", stale))
+	}
+	return fmt.Sprintf("%s: shared with %s in %s — dirty state is attributed, not ignored",
+		label, strings.Join(who, " and "), root)
 }
 
 // sprintInspectRepo reports the git-visible state of one checkout.
