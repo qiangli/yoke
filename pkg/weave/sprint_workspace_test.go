@@ -51,7 +51,7 @@ func wsOriginAndCheckout(t *testing.T, name string) (checkout, origin, tip strin
 func TestSprintWorkspaceClonesOriginTipsAndEndKeepsWork(t *testing.T) {
 	home := scorecardEndFixture(t)
 	yoke, yokeOrigin, yokeTip := wsOriginAndCheckout(t, "yoke")
-	bashy, _, bashyTip := wsOriginAndCheckout(t, "bashy")
+	bashy, bashyOrigin, bashyTip := wsOriginAndCheckout(t, "bashy")
 	yokeHead := wsGit(t, yoke, "rev-parse", "HEAD")
 	cwd, _ := os.Getwd()
 
@@ -66,8 +66,8 @@ func TestSprintWorkspaceClonesOriginTipsAndEndKeepsWork(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("workspace exit=%d: %s", code, out)
 	}
-	yc := filepath.Join(wsRoot, "1", "yoke")
-	bc := filepath.Join(wsRoot, "1", "bashy")
+	yc := filepath.Join(wsRoot, "1", sprintWorkspaceName(yoke, yokeOrigin))
+	bc := filepath.Join(wsRoot, "1", sprintWorkspaceName(bashy, bashyOrigin))
 	for _, p := range []string{yc, bc} {
 		if !strings.Contains(out, p) {
 			t.Fatalf("path %s not printed:\n%s", p, out)
@@ -152,7 +152,8 @@ func TestSprintWorkspaceClonesOriginTipsAndEndKeepsWork(t *testing.T) {
 // 5. Every kind of uncertain work keeps the clone.
 func TestSprintWorkspaceKeepReasons(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
-	checkout, _, _ := wsOriginAndCheckout(t, "repo")
+	checkout, origin, _ := wsOriginAndCheckout(t, "repo")
+	restore := func() {}
 	mk := func(id int64) string {
 		c, err := sprintWorkspaceMake(id, checkout)
 		if err != nil {
@@ -183,7 +184,12 @@ func TestSprintWorkspaceKeepReasons(t *testing.T) {
 			wsGit(t, p, "checkout", "-q", "main")
 		},
 		"origin unreachable": func(p string) {
-			wsGit(t, p, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+			// The recorded origin is what proves integration; take it away.
+			aside := origin + ".aside"
+			if err := os.Rename(origin, aside); err != nil {
+				t.Fatal(err)
+			}
+			restore = func() { _ = os.Rename(aside, origin) }
 		},
 	}
 	var id int64
@@ -191,11 +197,13 @@ func TestSprintWorkspaceKeepReasons(t *testing.T) {
 		id++
 		p := mk(id)
 		mutate(p)
-		why := sprintWorkspaceKeepReason(p)
+		why := sprintWorkspaceKeepReason(id, p)
 		if (name == "clean") != (why == "") {
 			t.Errorf("%s: keep reason %q", name, why)
 		}
 		acts := reclaimSprintWorkspaces(id)
+		restore()
+		restore = func() {}
 		_, err := os.Stat(p)
 		if name == "clean" {
 			if !os.IsNotExist(err) || len(acts) != 1 || !acts[0].Done {
@@ -227,5 +235,149 @@ func TestSprintHandoffNamesWorkspaceVerb(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".bashy", "sprint", "workspace")); !os.IsNotExist(err) {
 		t.Fatalf("handoff created a workspace: %v", err)
+	}
+}
+
+// Review repros at 7916536c: each must now be refused or retained.
+func TestSprintWorkspaceReviewRepros(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	root, err := sprintWorkspaceRootDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: two origins with the same basename get two clones.
+	a, aOrigin, aTip := wsOriginAndCheckout(t, "same")
+	b, bOrigin, bTip := wsOriginAndCheckout(t, "same")
+	ca, err := sprintWorkspaceMake(1, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := sprintWorkspaceMake(1, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ca.Path == cb.Path || cb.Reused || ca.Head != aTip || cb.Head != bTip {
+		t.Fatalf("same basename collided: %+v %+v", ca, cb)
+	}
+	if wsGit(t, cb.Path, "remote", "get-url", "origin") != bOrigin || wsGit(t, ca.Path, "remote", "get-url", "origin") != aOrigin {
+		t.Fatal("clone points at the wrong origin")
+	}
+
+	// A symlink at the clone path is never reused or followed.
+	target, _ := sprintWorkspaceMake(2, a)
+	dir3 := filepath.Join(root, "3")
+	if err := os.MkdirAll(dir3, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target.Path, filepath.Join(dir3, filepath.Base(target.Path))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sprintWorkspaceMake(3, a); err == nil {
+		t.Fatal("reused a symlinked clone path")
+	}
+	acts := reclaimSprintWorkspaces(3)
+	if _, err := os.Stat(target.Path); err != nil || len(acts) != 1 || acts[0].Kept == "" {
+		t.Fatalf("symlink followed or not named: %v %+v", err, acts)
+	}
+
+	// Cases 4/5: a clean repo the verb did not make is left alone.
+	foreign := filepath.Join(root, "4", "foreign")
+	wsGit(t, filepath.Dir(aOrigin), "clone", "-q", aOrigin, foreign)
+	acts = reclaimSprintWorkspaces(4)
+	if _, err := os.Stat(foreign); err != nil || len(acts) != 1 || !strings.Contains(acts[0].Kept, "marker") {
+		t.Fatalf("foreign clone deleted or not named: %v %+v", err, acts)
+	}
+	// Another sprint's clone is not ours either.
+	moved := filepath.Join(root, "5", filepath.Base(ca.Path))
+	if err := os.MkdirAll(filepath.Dir(moved), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(ca.Path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if why := sprintWorkspaceKeepReason(5, moved); why == "" {
+		t.Fatal("sprint 1's clone treated as sprint 5's")
+	}
+
+	retained := map[string]func(p string){
+		"untracked hidden by config": func(p string) {
+			wsGit(t, p, "config", "status.showUntrackedFiles", "no")
+			_ = os.WriteFile(filepath.Join(p, "hidden"), []byte("x"), 0o644)
+		},
+		"ignored file": func(p string) {
+			_ = os.WriteFile(filepath.Join(p, ".git", "info", "exclude"), []byte("build/\n"), 0o644)
+			_ = os.MkdirAll(filepath.Join(p, "build"), 0o755)
+			_ = os.WriteFile(filepath.Join(p, "build", "out"), []byte("x"), 0o644)
+		},
+		"stale tracking ref": func(p string) {
+			wsGit(t, p, "checkout", "-qb", "feature")
+			_ = os.WriteFile(filepath.Join(p, "f"), []byte("feat\n"), 0o644)
+			wsGit(t, p, "commit", "-qam", "feat")
+			wsGit(t, p, "push", "-q", "origin", "feature")
+			wsGit(t, p, "push", "-q", "origin", "--delete", "feature")
+			wsGit(t, p, "update-ref", "refs/remotes/origin/feature", "HEAD")
+			wsGit(t, p, "checkout", "-q", "main")
+		},
+		"other remote": func(p string) {
+			other := filepath.Join(t.TempDir(), "other.git")
+			wsGit(t, filepath.Dir(other), "init", "-q", "--bare", other)
+			_ = os.WriteFile(filepath.Join(p, "f"), []byte("o\n"), 0o644)
+			wsGit(t, p, "commit", "-qam", "o")
+			wsGit(t, p, "remote", "add", "fork", other)
+			wsGit(t, p, "push", "-q", "fork", "HEAD:main")
+			wsGit(t, p, "fetch", "-q", "fork")
+		},
+		"reset away commit": func(p string) {
+			_ = os.WriteFile(filepath.Join(p, "f"), []byte("r\n"), 0o644)
+			wsGit(t, p, "commit", "-qam", "r")
+			wsGit(t, p, "reset", "-q", "--hard", "HEAD~1")
+		},
+		"initialized submodule": func(p string) {
+			sub, subOrigin, _ := wsOriginAndCheckout(t, "sub")
+			_ = sub
+			wsGit(t, p, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subOrigin, "sub")
+			wsGit(t, p, "commit", "-qm", "add sub")
+			wsGit(t, p, "push", "-q", "origin", "HEAD:main")
+		},
+	}
+	var id int64 = 100
+	for name, mutate := range retained {
+		id++
+		c, err := sprintWorkspaceMake(id, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutate(c.Path)
+		acts := reclaimSprintWorkspaces(id)
+		if _, err := os.Stat(c.Path); err != nil || len(acts) != 1 || acts[0].Kept == "" || acts[0].Err != "" {
+			t.Errorf("%s: not retained and named: %v %+v", name, err, acts)
+		}
+	}
+
+	// An existing clone whose origin was changed is never reused, and end
+	// does not trust it to prove integration.
+	changed, err := sprintWorkspaceMake(300, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsGit(t, changed.Path, "remote", "set-url", "origin", bOrigin)
+	if _, err := sprintWorkspaceMake(300, a); err == nil || !strings.Contains(err.Error(), "origin was changed") {
+		t.Fatalf("repointed clone reused: %v", err)
+	}
+	if why := sprintWorkspaceKeepReason(300, changed.Path); !strings.Contains(why, "origin was changed") {
+		t.Fatalf("repointed clone keep reason %q", why)
+	}
+	// The marker holds a digest, never the URL.
+	if b, err := os.ReadFile(filepath.Join(cb.Path, ".git", sprintWorkspaceMarkerFile)); err != nil || strings.Contains(string(b), bOrigin) || !strings.Contains(string(b), sprintOriginDigest(bOrigin)) {
+		t.Fatalf("marker %s (%v)", b, err)
+	}
+
+	// Credentials in an origin URL never reach an error.
+	cred, _, _ := wsOriginAndCheckout(t, "cred")
+	wsGit(t, cred, "remote", "set-url", "origin", "https://user:s3cret-token@127.0.0.1:1/x.git")
+	_, err = sprintWorkspaceMake(200, cred)
+	if err == nil || strings.Contains(err.Error(), "s3cret-token") {
+		t.Fatalf("error leaks credentials or succeeded: %v", err)
 	}
 }

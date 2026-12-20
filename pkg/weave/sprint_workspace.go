@@ -19,11 +19,14 @@ package weave
 // deleted, and never blocks the end.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -57,17 +60,95 @@ type sprintWorkspaceClone struct {
 	Reused bool   `json:"reused,omitempty"`
 }
 
+// sprintGit runs git in dir. Its error never carries credentials: a URL's
+// userinfo is redacted, since an origin may embed a token.
 func sprintGit(dir string, args ...string) (string, error) {
 	cmd := exec.Command(gitBin(), append([]string{"-C", dir}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return strings.TrimSpace(string(out)), fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("git %s: %w: %s", redactURLUserinfo(strings.Join(args, " ")), err, redactURLUserinfo(strings.TrimSpace(string(out))))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
+var urlUserinfo = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
+
+func redactURLUserinfo(s string) string { return urlUserinfo.ReplaceAllString(s, "${1}***@") }
+
+// sprintWorkspaceMarker is the positive proof of ownership: written into the
+// clone's own .git when `sprint workspace` makes it. `sprint end` deletes
+// nothing that lacks a marker for this sprint, at the path its origin names.
+type sprintWorkspaceMarker struct {
+	Sprint int64  `json:"sprint"`
+	Source string `json:"source"`
+	// OriginDigest is sha256 of the origin URL: the URL may carry a token,
+	// so the marker never holds a second copy of it.
+	OriginDigest string `json:"origin_digest"`
+}
+
+const sprintWorkspaceMarkerFile = "bashy-sprint-workspace.json"
+
+// sprintWorkspaceName keeps two origins with the same basename apart.
+func sprintWorkspaceName(top, origin string) string {
+	return sprintWorkspaceNameFromDigest(top, sprintOriginDigest(origin))
+}
+
+func sprintWorkspaceNameFromDigest(top, digest string) string {
+	if len(digest) > 8 {
+		digest = digest[:8]
+	}
+	return filepath.Base(top) + "-" + digest
+}
+
+func sprintOriginDigest(url string) string {
+	sum := sha256.Sum256([]byte(url))
+	return hex.EncodeToString(sum[:])
+}
+
+// sprintWorkspaceCurrentOrigin returns the clone's origin URL only when it is
+// still the origin the clone was made from.
+func sprintWorkspaceCurrentOrigin(path string, m sprintWorkspaceMarker) (string, error) {
+	url, err := sprintGit(path, "remote", "get-url", "origin")
+	if err != nil || url == "" {
+		return "", fmt.Errorf("clone has no origin remote")
+	}
+	if sprintOriginDigest(url) != m.OriginDigest {
+		return "", fmt.Errorf("clone's origin was changed since it was made")
+	}
+	return url, nil
+}
+
+// sprintWorkspaceOwned reads the marker of the clone at path and checks it
+// belongs to sprint id at exactly this path. Symlinks are never followed.
+func sprintWorkspaceOwned(id int64, path string) (sprintWorkspaceMarker, error) {
+	var m sprintWorkspaceMarker
+	for _, p := range []string{path, filepath.Join(path, ".git")} {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return m, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return m, fmt.Errorf("%s is not a plain directory", p)
+		}
+	}
+	mp := filepath.Join(path, ".git", sprintWorkspaceMarkerFile)
+	if info, err := os.Lstat(mp); err != nil || !info.Mode().IsRegular() {
+		return m, fmt.Errorf("no ownership marker: not made by `bashy sprint workspace %d`", id)
+	}
+	b, err := os.ReadFile(mp)
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(b, &m); err != nil || m.Sprint != id || len(m.OriginDigest) != 64 ||
+		filepath.Base(path) != sprintWorkspaceNameFromDigest(m.Source, m.OriginDigest) {
+		return m, fmt.Errorf("ownership marker does not name sprint #%d at this path", id)
+	}
+	return m, nil
+}
+
 // sprintWorkspaceMake clones src's repository for sprint id at its origin's
-// default-branch tip. An existing clone is reused as is: it may hold work.
+// default-branch tip. An existing clone of the same origin is reused as is:
+// it may hold work.
 func sprintWorkspaceMake(id int64, src string) (sprintWorkspaceClone, error) {
 	var c sprintWorkspaceClone
 	top, err := sprintGit(src, "rev-parse", "--show-toplevel")
@@ -78,21 +159,39 @@ func sprintWorkspaceMake(id int64, src string) (sprintWorkspaceClone, error) {
 	if err != nil || url == "" {
 		return c, fmt.Errorf("%s has no origin remote, so there is no tip to clone — fix: git -C %s remote add origin URL", top, top)
 	}
+	shown := redactURLUserinfo(url)
+	root, err := sprintWorkspaceRootDir()
+	if err != nil {
+		return c, err
+	}
 	dir, err := sprintWorkspaceSprintDir(id)
 	if err != nil {
 		return c, err
 	}
-	c = sprintWorkspaceClone{Repo: filepath.Base(top), Source: top, Path: filepath.Join(dir, filepath.Base(top))}
-	if st, err := os.Stat(filepath.Join(c.Path, ".git")); err == nil && st.IsDir() {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return c, err
+	}
+	for _, p := range []string{root, dir} {
+		if info, err := os.Lstat(p); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return c, fmt.Errorf("%s must be a plain directory, not a symlink; move it aside, then rerun `bashy sprint workspace %d --repo %s`", p, id, src)
+		}
+	}
+	c = sprintWorkspaceClone{Repo: filepath.Base(top), Source: top, Path: filepath.Join(dir, sprintWorkspaceName(top, url))}
+	if _, err := os.Lstat(c.Path); err == nil {
+		m, oerr := sprintWorkspaceOwned(id, c.Path)
+		if oerr == nil && m.OriginDigest != sprintOriginDigest(url) {
+			oerr = fmt.Errorf("made for another origin")
+		}
+		if oerr == nil {
+			_, oerr = sprintWorkspaceCurrentOrigin(c.Path, m)
+		}
+		if oerr != nil {
+			return c, fmt.Errorf("%s exists but is not sprint #%d's clone of %s (%v); move it aside, then rerun `bashy sprint workspace %d --repo %s`", c.Path, id, shown, oerr, id, src)
+		}
 		c.Reused = true
 		c.Branch, _ = sprintGit(c.Path, "rev-parse", "--abbrev-ref", "HEAD")
 		c.Head, _ = sprintGit(c.Path, "rev-parse", "HEAD")
 		return c, nil
-	} else if _, err := os.Lstat(c.Path); err == nil {
-		return c, fmt.Errorf("%s exists and is not a clone; move it aside, then rerun `bashy sprint workspace %d --repo %s`", c.Path, id, src)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return c, err
 	}
 	// Local clone for speed (no hardlinks: its objects are its own), then
 	// point origin at the real origin and take its tip.
@@ -108,7 +207,7 @@ func sprintWorkspaceMake(id int64, src string) (sprintWorkspaceClone, error) {
 		return fail(err)
 	}
 	if _, err := sprintGit(c.Path, "fetch", "--quiet", "--prune", "origin"); err != nil {
-		return fail(fmt.Errorf("cannot reach origin %s, so the clone would not be at its tip; retry when it is reachable: %w", url, err))
+		return fail(fmt.Errorf("cannot reach origin %s, so the clone would not be at its tip; retry when it is reachable: %w", shown, err))
 	}
 	if _, err := sprintGit(c.Path, "remote", "set-head", "origin", "--auto"); err != nil {
 		return fail(err)
@@ -124,34 +223,58 @@ func sprintWorkspaceMake(id int64, src string) (sprintWorkspaceClone, error) {
 	if initial != "" && initial != "HEAD" && initial != c.Branch {
 		_, _ = sprintGit(c.Path, "branch", "-D", initial)
 	}
+	// The local clone's history (the shared checkout's own HEAD) is not this
+	// sprint's work; forget it so end judges only what was done here.
+	if _, err := sprintGit(c.Path, "reflog", "expire", "--expire=now", "--all"); err != nil {
+		return fail(err)
+	}
+	b, _ := json.Marshal(sprintWorkspaceMarker{Sprint: id, Source: top, OriginDigest: sprintOriginDigest(url)})
+	if err := os.WriteFile(filepath.Join(c.Path, ".git", sprintWorkspaceMarkerFile), b, 0o600); err != nil {
+		return fail(err)
+	}
 	c.Head, _ = sprintGit(c.Path, "rev-parse", "HEAD")
 	return c, nil
 }
 
 // sprintWorkspaceKeepReason says why a clone must be kept, or "" when it is
-// provably redundant. Any doubt keeps it.
-func sprintWorkspaceKeepReason(path string) string {
-	if info, err := os.Lstat(path); err != nil {
-		return "cannot inspect: " + err.Error()
-	} else if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "not a clone directory"
+// provably redundant. Any doubt keeps it. Integration is proven only against
+// a fresh fetch of the recorded origin into a private namespace, so stale
+// tracking refs or other remotes prove nothing.
+func sprintWorkspaceKeepReason(id int64, path string) string {
+	m, err := sprintWorkspaceOwned(id, path)
+	if err != nil {
+		return "left alone: " + err.Error()
 	}
-	status, err := sprintGit(path, "status", "--porcelain")
+	status, err := sprintGit(path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none")
 	if err != nil {
 		return "cannot inspect: " + err.Error()
 	}
 	if status != "" {
-		return fmt.Sprintf("%d uncommitted or untracked path(s)", len(strings.Split(status, "\n")))
+		return fmt.Sprintf("%d uncommitted, untracked or ignored path(s)", len(strings.Split(status, "\n")))
+	}
+	if subs, err := sprintGit(path, "submodule", "status", "--recursive"); err != nil {
+		return "cannot inspect submodules: " + err.Error()
+	} else {
+		for _, line := range strings.Split(subs, "\n") {
+			if line != "" && !strings.HasPrefix(line, "-") {
+				return "initialized submodule(s) may hold work"
+			}
+		}
 	}
 	if stash, err := sprintGit(path, "stash", "list"); err != nil {
 		return "cannot inspect: " + err.Error()
 	} else if stash != "" {
 		return "stash entries"
 	}
-	if _, err := sprintGit(path, "fetch", "--quiet", "origin"); err != nil {
+	url, err := sprintWorkspaceCurrentOrigin(path, m)
+	if err != nil {
+		return "origin cannot be checked: " + err.Error()
+	}
+	if _, err := sprintGit(path, "fetch", "--quiet", "--prune", "--no-tags", url,
+		"+refs/heads/*:refs/bashy-verify/heads/*", "+refs/tags/*:refs/bashy-verify/tags/*"); err != nil {
 		return "origin cannot be checked, so unpushed commits cannot be ruled out"
 	}
-	n, err := sprintGit(path, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes")
+	n, err := sprintGit(path, "rev-list", "--count", "HEAD", "--branches", "--tags", "--reflog", "--not", "--glob=refs/bashy-verify/*")
 	if err != nil {
 		return "cannot inspect: " + err.Error()
 	}
@@ -168,6 +291,12 @@ func reclaimSprintWorkspaces(id int64) []sprintPruneAction {
 	if err != nil {
 		return nil
 	}
+	if info, err := os.Lstat(dir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if err == nil {
+			return []sprintPruneAction{{Kind: "manager-workspace", Target: dir, Kept: "left alone: not a plain directory"}}
+		}
+		return nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -180,7 +309,7 @@ func reclaimSprintWorkspaces(id int64) []sprintPruneAction {
 			acts = append(acts, sprintPruneAction{Kind: "manager-workspace", Repo: e.Name(), Target: path, Kept: err.Error()})
 			continue
 		}
-		if why := sprintWorkspaceKeepReason(path); why != "" {
+		if why := sprintWorkspaceKeepReason(id, path); why != "" {
 			acts = append(acts, sprintPruneAction{Kind: "manager-workspace", Repo: e.Name(), Target: path, Kept: why})
 			continue
 		}
@@ -219,9 +348,12 @@ Nothing is created unless asked: a manager that only dispatches workers needs
 no clone, and dispatched workers already get their own workspace. Rerunning
 reuses an existing clone as is.
 
-` + "`sprint end`" + ` removes a clone that is clean, has no stash and whose commits are
-all on origin. A clone with uncommitted, untracked, stashed or unpushed work, or
-whose origin cannot be checked, is kept and named.
+` + "`sprint end`" + ` removes only clones this verb made for this sprint (an ownership
+marker in the clone's .git, keyed on a digest of its origin), and only when it
+is clean (untracked and ignored files included), has no stash or initialized
+submodule, and every local commit, reflog entry and tag is on a fresh fetch of
+that same origin. Anything else — including a clone whose origin was changed —
+is kept and named. Symlinks are never followed.
 
 Clones, not git worktrees: a worktree shares objects and refs with the checkout
 it came from, so work in one can move the other's branches.`,
