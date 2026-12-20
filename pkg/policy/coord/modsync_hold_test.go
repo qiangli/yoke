@@ -80,3 +80,49 @@ func liveResource(t *testing.T, dir, name string) *Claim {
 	}
 	return nil
 }
+
+// Supervisor finding on a0226034: a seat with the same name but another
+// episode is a rival, not the caller, and must be refused, not bypassed.
+func TestModSyncHoldSameNameOtherEpisodeIsRival(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "coord")
+	t.Setenv("BASHY_COORD_DIR", dir)
+	const consumer = "github.com/qiangli/bashy"
+	name := gomod.SyncHoldName(consumer)
+	self := Self()
+	twin := self
+	twin.Episode = self.Episode + "-other"
+	if _, err := AcquireResource(dir, name, twin, "twin seat bump", false); err != nil {
+		t.Fatal(err)
+	}
+	release, err := gomod.SyncHold(consumer, "/w/bashy", "mod sync: bump yoke")
+	if err == nil {
+		if release != nil {
+			release()
+		}
+		t.Fatal("same name, other episode bypassed the rival's hold")
+	}
+	if c := liveResource(t, dir, name); c == nil || c.Holder.Episode != twin.Episode {
+		t.Fatalf("rival hold disturbed: %+v", c)
+	}
+}
+
+// Release is fenced: a hold that changed hands after we took it is not ours
+// to drop.
+func TestModSyncHoldReleaseIsFenced(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "coord")
+	t.Setenv("BASHY_COORD_DIR", dir)
+	const consumer = "github.com/qiangli/bashy"
+	name := gomod.SyncHoldName(consumer)
+	release, err := gomod.SyncHold(consumer, "/w/bashy", "mod sync: bump yoke")
+	if err != nil || release == nil {
+		t.Fatalf("hold: %v", err)
+	}
+	other := principal.Ref{Name: "successor"}
+	if _, err := AcquireResource(dir, name, other, "took over", true); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if c := liveResource(t, dir, name); c == nil || c.Holder.Name != "successor" {
+		t.Fatalf("stale release dropped the successor's hold: %+v", c)
+	}
+}

@@ -20,13 +20,18 @@ func holdModSync(modulePath, _ string, intent string) (func(), error) {
 	if claims, err := List(dir); err == nil {
 		now := time.Now()
 		for _, c := range claims {
-			if c.Resource == name && c.Holder.Name == self.Name && c.Live(now) {
+			// The ledger's own identity rule: same name with another episode
+			// is a rival seat, not the caller.
+			if c.Kind == KindName && c.Resource == name && sameHolder(c.Holder, self) && c.Live(now) {
 				return nil, nil // the caller's own hold: keep it after the sync
 			}
 		}
 	}
-	if _, err := AcquireResource(dir, name, self, intent, false); err != nil {
+	c, err := AcquireResource(dir, name, self, intent, false)
+	if err != nil {
 		return nil, err
 	}
-	return func() { _ = ReleaseResource(dir, name, self) }, nil
+	epoch := c.Epoch
+	// Fenced: drop only the hold this sync took, never a successor's.
+	return func() { _ = store{dir}.release(Ref{Kind: KindName, Name: name}, self, epoch) }, nil
 }
