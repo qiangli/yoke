@@ -56,6 +56,10 @@ type sprintHygiene struct {
 	// informational: leftover disk is untidy, not unsafe, and must never make a
 	// sprint unclosable on its own.
 	Reclaimable []string `json:"reclaimable,omitempty"`
+	// Overlap is who else is working in these repos (S936.2). Advisory and
+	// read-only: it never adds a Problem.
+	Overlap   *sprintOverlap `json:"overlap,omitempty"`
+	overlapID int64
 }
 
 // Clean reports whether anything BLOCKS a clean close. Reclaimable disk does
@@ -72,6 +76,7 @@ func sprintCheckHygiene(s *weaveStory) sprintHygiene {
 	if s == nil {
 		return h
 	}
+	h.overlapID = s.ID
 	seen := map[string]bool{}
 	board := sprintHygieneBoard()
 	shared := sprintSharedHygieneRoots(s, board)
@@ -135,6 +140,7 @@ func sprintCheckHygiene(s *weaveStory) sprintHygiene {
 		sprintInspectRepo(root, filepath.Base(root), &h)
 	}
 	sprintInspectRuns(s, &h)
+	h.Overlap = sprintOverlapReport(s, board, h.Repos)
 	sort.Strings(h.Problems)
 	sort.Strings(h.Reclaimable)
 	sort.Strings(h.Repos)
@@ -171,20 +177,7 @@ func sprintSharedHygieneRoots(s *weaveStory, stories []*weaveStory) map[string][
 		if other == nil || s == nil || other.ID == s.ID || other.currentBox() == nil {
 			continue
 		}
-		roots := map[string]bool{}
-		for _, root := range sprintDeclaredStoryRoots(other) {
-			roots[hygieneRootKey(root)] = true
-		}
-		for _, run := range other.Runs {
-			dir, err := weaveQueueDirForSprintRun(run)
-			if err != nil {
-				continue
-			}
-			if root, ok := weaveRepoRootForQueue(dir); ok {
-				roots[hygieneRootKey(root)] = true
-			}
-		}
-		for root := range roots {
+		for root := range sprintAttributedRoots(other) {
 			out[root] = append(out[root], other.ID)
 		}
 	}
@@ -406,6 +399,9 @@ func renderSprintHygiene(w io.Writer, h sprintHygiene) {
 	for _, shared := range h.Shared {
 		fmt.Fprintf(w, "  SHARED: %s\n", shared)
 	}
+	for _, line := range h.Overlap.lines(h.overlapID) {
+		fmt.Fprintf(w, "  OVERLAP: %s\n", line)
+	}
 }
 
 // sprintStateAddendum renders the sprint's current findings as a block to
@@ -423,7 +419,7 @@ func sprintStateAddendum(s *weaveStory) string {
 	hy := sprintCheckHygiene(s)
 	coverage := sprintCoverageProblems(s)
 	reach := sprintCheckReachability(s)
-	if hy.Clean() && len(coverage) == 0 && len(reach.Problems) == 0 && len(hy.Reclaimable) == 0 && len(hy.Shared) == 0 {
+	if hy.Clean() && len(coverage) == 0 && len(reach.Problems) == 0 && len(hy.Reclaimable) == 0 && len(hy.Shared) == 0 && hy.Overlap.empty() {
 		return ""
 	}
 	var b strings.Builder
@@ -441,6 +437,9 @@ func sprintStateAddendum(s *weaveStory) string {
 	}
 	for _, shared := range hy.Shared {
 		b.WriteString("\n  SHARED: " + shared)
+	}
+	for _, line := range hy.Overlap.lines(s.ID) {
+		b.WriteString("\n  OVERLAP: " + line)
 	}
 	if n := len(hy.Reclaimable); n > 0 {
 		b.WriteString(fmt.Sprintf("\n  reclaimable: %d item(s) — `bashy sprint prune %d --apply`", n, s.ID))

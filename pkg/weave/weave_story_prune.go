@@ -170,6 +170,7 @@ func runSprintPrune(cmd *cobra.Command, id int64, apply bool, flags *weaveOutput
 			"removed_count": removed,
 			"removed_bytes": bytes,
 			"reclaim_plan":  sprintPlanRunArtifacts(s, older),
+			"overlap":       hy.Overlap,
 		}))
 	}
 
@@ -312,6 +313,7 @@ func runSprintPruneAll(cmd *cobra.Command, apply bool, flags *weaveOutputFlags, 
 				"reclaimable": hy.Reclaimable, "uncovered": coverage,
 				"reachability": reach, "actions": actions, "reclaim_plan": sprintPlanRunArtifacts(s, older),
 				"removed_count": removed, "removed_bytes": bytes,
+				"overlap": hy.Overlap,
 			})
 			continue
 		}
