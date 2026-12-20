@@ -223,6 +223,7 @@ An enclosing attestation launcher may export its receipt as BASHY_ATTEST_ID.`,
 	cmd.Flags().Int64Var(&tokens, "max-tokens", 0, "require a hard total token cap; refuse adapters that cannot enforce it")
 	cmd.Flags().StringVar(&opt.Sandbox, "sandbox", "", "sandbox override, e.g. workspace-write or danger-full-access")
 	cmd.Flags().StringArrayVar(&opt.WritableRoots, "writable-root", nil, "explicitly grant an extra writable path to a --sandbox workspace-write launch (repeatable)")
+	cmd.Flags().BoolVar(&opt.DenyUnsafe, "no-yolo", false, "keep the agent's approval gate on (as bashy chat --no-yolo)")
 	cmd.Flags().BoolVar(&opt.ReadOnly, "read-only", false, "launch with NO write authority (as bashy chat --read-only)")
 	cmd.Flags().BoolVar(&opt.JSON, "json", false, "print a bashy-chat-v1 JSON result envelope (usage {input, output} when the tool reports it)")
 	cmd.Flags().BoolVar(&opt.DryRun, "dry-run", false, "print the resolved invocation (incl. a self-fork) without running it")

@@ -29,7 +29,7 @@ func TestInteractiveFixHandoff(t *testing.T) {
 		{"terminate", "welcome", 143, false, false, false, true},
 		{"normal", "Worked for 2m 18s", 0, false, false, false, false},
 		{"opened-and-closed", "welcome", 0, false, false, false, true},
-		{"no-turn", "welcome", 37, false, false, true, true},
+		{"no-turn", "Error: Unexpected server error.", 37, false, false, true, true},
 		{"disabled", "Worked for 2m 18s", 37, false, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,6 +79,12 @@ func TestInteractiveFixHandoff(t *testing.T) {
 			data, _ := os.ReadFile(trace)
 			if ExitCode(err) != tc.code || strings.Count(string(data), "fix --session ") != btoi(tc.handoff) || strings.Contains(status.String(), "bashy fix --session") != tc.hint {
 				t.Errorf("exit=%d err=%v calls=%q status=%s", ExitCode(err), err, data, &status)
+			}
+			if tc.name == "no-turn" {
+				before, _, ok := strings.Cut(status.String(), "Requesting a repair")
+				if !ok || !strings.Contains(before, "chat: codex exited with status 37\n"+tc.screen) || strings.Contains(before, "fixture-value-for-redaction") {
+					t.Errorf("missing sanitized failure before repair: %q", before)
+				}
 			}
 			binding, report, readErr := ReadFixSession("")
 			if !tc.hint {

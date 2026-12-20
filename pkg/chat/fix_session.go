@@ -207,6 +207,15 @@ func (s *fixSession) finish(ctx context.Context, exit int, cause error, status i
 		reason = cause.Error()
 	}
 	if exit != 0 {
+		// A TUI may clear its alternate screen on exit. Show the last
+		// diagnostic before repair output, without replaying the conversation.
+		lines := strings.Split(SanitizeFixEvidence(s.screen), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if isErrorLine(lines[i]) {
+				fmt.Fprintf(status, "chat: %s exited with status %d\n%s\n", l.ToolName, exit, lines[i])
+				break
+			}
+		}
 		feedback.Capture(status, "chat "+l.ToolName, []string{"-i"}, exit, "self-heal", reason+" "+s.screen)
 	}
 	self, err := agentShellLauncher()
