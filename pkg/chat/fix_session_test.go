@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -164,5 +166,33 @@ func TestFixUnwritableSessionStreamsEvidence(t *testing.T) {
 	var ev FixEvidence
 	if err := json.Unmarshal(data, &ev); err != nil || ev.Binding != "codex" || !strings.Contains(ev.Report, "disk free 0 bytes") {
 		t.Fatalf("evidence=%q err=%v", data, err)
+	}
+}
+
+func TestOpenCodeSessionDatabaseCause(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "opencode", "log")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := newFixSession("opencode")
+	s.launch = Launch{ToolName: "opencode", ManagedTool: &binmgr.Tool{Name: "opencode"}, Env: []string{"XDG_DATA_HOME=" + dir}}
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(screen, []byte("Error: Unexpected server error."), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const cause = "SQLiteError: no such column: project_id"
+	log := fmt.Sprintf("timestamp=%s level=ERROR run=abc message=failed error=%q cause=private-stack\n", time.Now().UTC().Format(time.RFC3339Nano), cause)
+	if err := os.WriteFile(filepath.Join(logDir, "opencode.log"), []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.capture(screen, "")
+	if !strings.Contains(s.screen, cause) || strings.Contains(s.screen, "private-stack") {
+		t.Fatal("missing scoped database cause")
+	}
+	s.start = time.Now().Add(time.Minute)
+	s.capture(screen, "")
+	if strings.Contains(s.screen, cause) {
+		t.Fatal("reported a previous session")
 	}
 }

@@ -322,7 +322,8 @@ func ExecBinary(toolName string, newCatalog CatalogFunc) (bin string, env []stri
 			return "", nil, nil, fmt.Errorf("agent launch: tool %q managed install %s: %w (set %s to launch another binary explicitly)",
 				tool.Name, bt.Version, err, fleet.ToolBinaryOverrideEnv(tool.Name))
 		}
-		return path, append([]string(nil), tool.CLI.Managed.Env...), &bt, nil
+		env, err = managedEnv(tool)
+		return path, env, &bt, err
 	}
 	return tool.Binary(), nil, nil, nil
 }

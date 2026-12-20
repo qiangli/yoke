@@ -44,8 +44,8 @@ func resolveManaged(l *Launch, tool fleet.Tool) error {
 		l.Tool = zcodeBuildPath(path)
 	}
 	l.ManagedTool = &bt
-	l.Env = append([]string(nil), tool.CLI.Managed.Env...)
-	return nil
+	l.Env, err = managedEnv(tool)
+	return err
 }
 
 // EnsureManaged installs the launch's pinned tool on first use — download,
@@ -73,6 +73,11 @@ func EnsureManaged(ctx context.Context, l Launch) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("agent launch: tool %q managed install %s: %w (no PATH fallback; set %s to launch another binary explicitly)",
 			l.ToolName, l.ManagedTool.Version, err, fleet.ToolBinaryOverrideEnv(l.ToolName))
+	}
+	if l.ManagedTool.Name == "opencode" {
+		if err := seedOpenCodeAuth(l.Env); err != nil {
+			return "", fmt.Errorf("agent launch: prepare managed OpenCode sign-in: %w; check XDG_DATA_HOME permissions and retry", err)
+		}
 	}
 	return path, nil
 }

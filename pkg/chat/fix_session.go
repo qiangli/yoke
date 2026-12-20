@@ -165,6 +165,9 @@ func SanitizeFixEvidence(raw string) string {
 	return redact.FromHost().String(strings.Join(lines, "\n"))
 }
 
+// Only surface the SQLite diagnostic, never the log's stack or request data.
+var openCodeDBError = regexp.MustCompile(`(?m)^timestamp=(\S+) level=ERROR [^\n]*?error="(SQLiteError: [^"\\\r\n]{1,256})"`)
+
 func (s *fixSession) capture(logPath, events string) {
 	tool, _ := newCatalog().Tool(s.launch.ToolName)
 	done := tool.CLI.Launch.EventsDone
@@ -173,6 +176,19 @@ func (s *fixSession) capture(logPath, events string) {
 	}
 	s.completed = completedFixTurn(events, done, false) || completedFixTurn(logPath, done, true)
 	_, _, s.screen, _ = readFileTail(logPath, 8192)
+	if s.launch.ToolName == "opencode" && s.launch.ManagedTool != nil && strings.Contains(s.screen, "Unexpected server error") {
+		for _, kv := range s.launch.Env {
+			if data, ok := strings.CutPrefix(kv, "XDG_DATA_HOME="); ok && filepath.IsAbs(data) {
+				_, _, tail, _ := readFileTail(filepath.Join(data, "opencode", "log", "opencode.log"), 64<<10)
+				for _, match := range openCodeDBError.FindAllStringSubmatch(tail, -1) {
+					if at, err := time.Parse(time.RFC3339Nano, match[1]); err == nil && !at.Before(s.start) && !at.After(time.Now()) {
+						s.screen += "\n" + match[2]
+						break
+					}
+				}
+			}
+		}
+	}
 }
 
 func fixObservation(ctx context.Context, self string, args ...string) string {
