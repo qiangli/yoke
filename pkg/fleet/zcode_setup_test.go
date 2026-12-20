@@ -14,17 +14,17 @@ import (
 // shell WORDS — never inside a heredoc or a double-quoted string, where the
 // quotes would land literally in the path or the JSON.
 func TestZcodeSetupWritesValidProviderConfig(t *testing.T) {
-	sh, err := exec.LookPath("sh")
+	sh, err := exec.LookPath("bashy")
 	if err != nil {
-		t.Skip("no sh")
+		t.Skip("no bashy for Bash# setup")
 	}
 	tool, ok := New(WithRoot(t.TempDir()), WithoutCloudOverlay()).Tool("zcode")
 	if !ok {
 		t.Fatal("zcode seed missing")
 	}
 	state := filepath.Join(t.TempDir(), "zc state")
-	script := tool.SetupScript(LaunchVars{Model: "glm-5.3", BaseURL: "https://api.example.test/v4", StateDir: state})
-	cmd := exec.Command(sh, "-c", script)
+	script := tool.SetupScript(LaunchVars{Model: "glm-5.3", BaseURL: "https://api.z.ai/api/coding/paas/v4", StateDir: state})
+	cmd := exec.Command(sh, "--bashsharp", "-c", script)
 	cmd.Env = append(os.Environ(), "ZCODE_API_KEY=k-123")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("setup failed: %v\n%s\nscript:\n%s", err, out, script)
@@ -34,23 +34,32 @@ func TestZcodeSetupWritesValidProviderConfig(t *testing.T) {
 		t.Fatalf("provider config not written where the launch env points: %v\nscript:\n%s", err, script)
 	}
 	var cfg struct {
-		Providers []struct {
-			BaseURL string `json:"baseUrl"`
-			Access  struct {
-				APIKey string `json:"apiKey"`
-			} `json:"access"`
-			Models []string `json:"personalModelIds"`
-		} `json:"providers"`
+		SchemaVersion int
+		Config        struct {
+			DefaultModelSelection struct{ ProviderID, ModelID string }
+			ProviderConfigRules   struct {
+				ProviderRules []struct {
+					ProviderID string
+					Config     struct {
+						API              struct{ BaseURL string }
+						Access           struct{ APIKey string }
+						PersonalModelIDs []string
+					}
+				}
+			}
+		}
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatalf("provider config is not JSON: %v\n%s", err, raw)
+		t.Fatal(err)
 	}
-	if len(cfg.Providers) != 1 {
-		t.Fatalf("providers = %+v", cfg.Providers)
+	rules := cfg.Config.ProviderConfigRules.ProviderRules
+	selection := cfg.Config.DefaultModelSelection
+	if cfg.SchemaVersion != 1 || len(rules) != 1 || selection.ProviderID != rules[0].ProviderID || selection.ModelID != "glm-5.3" {
+		t.Fatal("wrong personal provider or default model")
 	}
-	p := cfg.Providers[0]
-	if p.BaseURL != "https://api.example.test/v4" || p.Access.APIKey != "k-123" || len(p.Models) != 1 || p.Models[0] != "glm-5.3" {
-		t.Fatalf("provider config = %s", raw)
+	c := rules[0].Config
+	if c.API.BaseURL != "https://api.z.ai/api/coding/paas/v4" || c.Access.APIKey != "k-123" || strings.Join(c.PersonalModelIDs, ",") != "glm-5.3,glm-5.3-flash,glm-5.4" {
+		t.Fatal("wrong endpoint, fixture credential or GLM choices")
 	}
 }
 

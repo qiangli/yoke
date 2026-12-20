@@ -39,8 +39,36 @@ cli:
     # Tokens are substituted already shell-quoted: use them as bare words,
     # never inside "..." or a heredoc, or the quotes land in the path/JSON.
     setup: |
-      mkdir -p {state_dir}
-      printf '{"providers":[{"id":"bashy","name":"bashy","apiType":"openai-chat-completions","baseUrl":"%s","access":{"type":"api-key","apiKey":"%s"},"personalModelIds":["%s"]}]}\n' {base_url} "$ZCODE_API_KEY" {model} > {state_dir}/provider_config.json
+      (
+        set -eu
+        : "${ZCODE_API_KEY:?no stored API key for the selected ZCode model}"
+        umask 077
+        state={state_dir}
+        mkdir -p "$state" || exit
+        tmp=$(mktemp "$state/provider_config.XXXXXX") || exit
+        trap 'rm -f "$tmp"' EXIT
+        "$BASH" jq -n --arg model {model} --arg baseURL {base_url} '
+          {
+            schemaVersion: 1,
+            config: {
+              providerConfigRules: {providerRules: [{
+                providerId: "bashy", providerName: "Bashy",
+                config: {
+                  group: "standard-personal",
+                  api: {type: "openai-chat-completions", baseUrl: $baseURL},
+                  access: {type: "api-key", apiKey: env.ZCODE_API_KEY},
+                  personalModelIds: (if $baseURL == "https://api.z.ai/api/coding/paas/v4"
+                    then ([$model, "glm-5.4", "glm-5.3", "glm-5.3-flash"] | unique)
+                    else [$model] end)
+                }
+              }]},
+              modelConfigRules: {providerModelRules: [], manualProviderModelRules: []},
+              defaultModelSelection: {providerId: "bashy", modelId: $model}
+            }
+          }
+        ' > "$tmp" || exit
+        mv -f "$tmp" "$state/provider_config.json"
+      ) || exit $?
     notes: Official Z.ai CLI, source built from the pinned upstream commit with pinned Node.js. Connected initialization caches frozen dependencies. Offline rebuilds require both the complete source cache and the Node runtime.
     watchdog:
       max_runtime: 45m
@@ -57,3 +85,7 @@ integration:
     - {file: ~/.zcode/AGENTS.md}
     - {file: AGENTS.md, scope: project}
   mcp: {config: ~/.zcode/cli/config.json, format: json, key: mcp.servers}
+commands:
+  - name: exit
+    slash: /exit
+    mode: tui

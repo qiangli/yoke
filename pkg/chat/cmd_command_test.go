@@ -545,6 +545,7 @@ func TestSessionQuitUsesDeclaredExitAndFallsBackToQuit(t *testing.T) {
 		want string
 	}{
 		{"claude", agentpty.TextFrame("/exit")},
+		{"zcode", agentpty.TextFrame("/exit")},
 		{"customexit", agentpty.TextFrame("/bye-now")},
 		{"undeclaredexit", agentpty.TextFrame("/quit")},
 	} {

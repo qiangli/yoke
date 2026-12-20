@@ -1,6 +1,6 @@
 agents:
   - name: zcode-glm-5.4
-    aliases: [glm]
+    aliases: [glm, zcode]
     tool: zcode
     model: glm-5.4
     display: "zcode · glm-5.4"
