@@ -772,6 +772,20 @@ func reclaimStoryResources(opts storyReclaimOptions) ([]sprintPruneAction, error
 		}
 	}
 
+	// 4. The manager's own clones (`sprint workspace`): remove the redundant,
+	// keep and name the rest.
+	if opts.SprintID > 0 && opts.StoryID == "" {
+		for _, a := range reclaimSprintWorkspaces(opts.SprintID) {
+			acts = append(acts, a)
+			switch {
+			case a.Done && a.Err == "":
+				reclaimRecordTimeline(opts.SprintID, "", opts.Actor, verb, "deleted manager workspace "+a.Target)
+			case a.Kept != "":
+				reclaimRecordTimeline(opts.SprintID, "", opts.Actor, verb, "kept manager workspace "+a.Target+": "+a.Kept)
+			}
+		}
+	}
+
 	return acts, claimErr
 }
 
@@ -849,8 +863,12 @@ func sprintReclaimSummary(actions []sprintPruneAction) (string, []string) {
 		bytes uint64
 	}
 	kinds := map[string]*tally{}
-	var failures []string
+	var failures, kept []string
 	for _, a := range actions {
+		if a.Kept != "" {
+			kept = append(kept, fmt.Sprintf("%s (%s)", a.Target, a.Kept))
+			continue
+		}
 		if a.Err != "" {
 			failures = append(failures, fmt.Sprintf("%s %s: %s", a.Kind, a.Target, a.Err))
 			continue
@@ -867,7 +885,7 @@ func sprintReclaimSummary(actions []sprintPruneAction) (string, []string) {
 		t.bytes += a.ActualBytes
 	}
 	var parts []string
-	for _, k := range []string{"workspace", "cache", "agent-data", "log", "socket", "lock", "branch", "grade", "claim"} {
+	for _, k := range []string{"workspace", "cache", "agent-data", "log", "socket", "lock", "branch", "grade", "claim", "manager-workspace"} {
 		if t := kinds[k]; t != nil {
 			if t.bytes > 0 {
 				parts = append(parts, fmt.Sprintf("%d %s (%d apparent bytes)", t.n, k, t.bytes))
@@ -877,10 +895,15 @@ func sprintReclaimSummary(actions []sprintPruneAction) (string, []string) {
 		}
 	}
 	sort.Strings(failures)
-	if len(parts) == 0 {
-		return "nothing to reclaim", failures
+	sort.Strings(kept)
+	keptNote := ""
+	if len(kept) > 0 {
+		keptNote = "; kept " + strings.Join(kept, ", ")
 	}
-	return "reclaimed " + strings.Join(parts, ", "), failures
+	if len(parts) == 0 {
+		return "nothing to reclaim" + keptNote, failures
+	}
+	return "reclaimed " + strings.Join(parts, ", ") + keptNote, failures
 }
 
 // weaveStoryRead is the lock-free read counterpart of runWeaveStoryMutate for

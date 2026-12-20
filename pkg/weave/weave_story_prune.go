@@ -59,6 +59,9 @@ type sprintPruneAction struct {
 	ActualBytes   uint64 `json:"actual_bytes"`
 	BytesComplete bool   `json:"bytes_complete"`
 	ByteKind      string `json:"byte_kind,omitempty"`
+	// Kept is why an artifact was deliberately left in place (it may hold
+	// work). A kept artifact is reported, never a failure.
+	Kept string `json:"kept,omitempty"`
 }
 
 func newWeaveStoryPruneCmd() *cobra.Command {

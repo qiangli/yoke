@@ -947,6 +947,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 	)
 
 	cmd.AddCommand(newSprintGradeCommands()...)
+	cmd.AddCommand(newSprintWorkspaceCmd())
 	cmd.AddCommand(newSprintPlantCmd(), newSprintReviewResultCmd(), newSprintShadowPlanCmd())
 	// Positional-argument half. Must follow AddCommand: it walks
 	// root.Commands() to wrap each subverb's Args validator, so a
@@ -1713,7 +1714,7 @@ Use distinct seats even when one tool runs both. For example:
 				// a heartbeat; the brief follows the same reasoning.
 				s.Continuity = message + sprintStateAddendum(s)
 				if to != "" {
-					s.Continuity = "to " + to + ": " + s.Continuity
+					s.Continuity = "to " + to + ": " + s.Continuity + sprintWorkspaceHint(s.ID)
 					weaveStoryAppend(s, who, kindStage, "handoff to "+to+": "+message)
 					// A pool seat is released before any take-back, so its id
 					// stops resolving. Record the agent behind it while the
