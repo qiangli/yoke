@@ -1377,10 +1377,19 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	quiet := false
 	all := false
 	allowEmpty := false
+	// Paths to commit, and nothing else (git-commit(1) <pathspec>...).
+	var paths []string
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--":
+			paths = append(paths, args[i+1:]...)
+			i = len(args)
+		case arg == "-o" || arg == "--only":
+			// The default whenever paths are given.
+		case arg != "" && !strings.HasPrefix(arg, "-"):
+			paths = append(paths, arg)
 		case arg == "-m":
 			if i+1 >= len(args) {
 				return nil, ErrUnsupported
@@ -1458,6 +1467,9 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	}
 	if fromFile && len(msgs) > 0 {
 		return &ExecResult{Stderr: "fatal: Option -m cannot be combined with -F\n", ExitCode: 128}, nil
+	}
+	if all && len(paths) > 0 {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: paths '%s ...' with -a does not make sense\n", paths[0]), ExitCode: 128}, nil
 	}
 	msg := strings.Join(msgs, "\n\n")
 
@@ -1542,8 +1554,14 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 		opts.Committer = sig
 	}
 
-	hash, err := wt.Commit(msg, opts)
-	if err != nil {
+	var hash plumbing.Hash
+	if len(paths) > 0 {
+		var refusal *ExecResult
+		hash, refusal, err = commitOnlyPaths(repo, wt, dir, paths, msg, opts)
+		if err != nil || refusal != nil {
+			return refusal, err
+		}
+	} else if hash, err = wt.Commit(msg, opts); err != nil {
 		return nil, ErrUnsupported
 	}
 
