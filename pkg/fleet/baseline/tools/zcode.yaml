@@ -58,7 +58,7 @@ cli:
                   api: {type: "openai-chat-completions", baseUrl: $baseURL},
                   access: {type: "api-key", apiKey: env.ZCODE_API_KEY},
                   personalModelIds: (if $baseURL == "https://api.z.ai/api/coding/paas/v4"
-                    then ([$model, "glm-5.4", "glm-5.3", "glm-5.3-flash"] | unique)
+                    then ([$model] + (["glm-5.4", "glm-5.3", "glm-5.3-flash"] - [$model]))
                     else [$model] end)
                 }
               }]},

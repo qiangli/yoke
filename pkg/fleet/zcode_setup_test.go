@@ -23,7 +23,7 @@ func TestZcodeSetupWritesValidProviderConfig(t *testing.T) {
 		t.Fatal("zcode seed missing")
 	}
 	state := filepath.Join(t.TempDir(), "zc state")
-	script := tool.SetupScript(LaunchVars{Model: "glm-5.3", BaseURL: "https://api.z.ai/api/coding/paas/v4", StateDir: state})
+	script := tool.SetupScript(LaunchVars{Model: "glm-5.4", BaseURL: "https://api.z.ai/api/coding/paas/v4", StateDir: state})
 	cmd := exec.Command(sh, "--bashsharp", "-c", script)
 	cmd.Env = append(os.Environ(), "ZCODE_API_KEY=k-123")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -54,11 +54,11 @@ func TestZcodeSetupWritesValidProviderConfig(t *testing.T) {
 	}
 	rules := cfg.Config.ProviderConfigRules.ProviderRules
 	selection := cfg.Config.DefaultModelSelection
-	if cfg.SchemaVersion != 1 || len(rules) != 1 || selection.ProviderID != rules[0].ProviderID || selection.ModelID != "glm-5.3" {
+	if cfg.SchemaVersion != 1 || len(rules) != 1 || selection.ProviderID != rules[0].ProviderID || selection.ModelID != "glm-5.4" {
 		t.Fatal("wrong personal provider or default model")
 	}
 	c := rules[0].Config
-	if c.API.BaseURL != "https://api.z.ai/api/coding/paas/v4" || c.Access.APIKey != "k-123" || strings.Join(c.PersonalModelIDs, ",") != "glm-5.3,glm-5.3-flash,glm-5.4" {
+	if c.API.BaseURL != "https://api.z.ai/api/coding/paas/v4" || c.Access.APIKey != "k-123" || strings.Join(c.PersonalModelIDs, ",") != "glm-5.4,glm-5.3,glm-5.3-flash" {
 		t.Fatal("wrong endpoint, fixture credential or GLM choices")
 	}
 }
