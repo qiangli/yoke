@@ -27,9 +27,24 @@ type GuidancePolicy struct {
 	Precedence         []Kind `json:"precedence"`
 }
 
+// shapeExcludedExits are the exit statuses that never ask for a shaping
+// wish: success, an ordinary failure, usage, a refusal, not found, and 141,
+// a command ended by SIGPIPE because its reader closed the pipe
+// (`... | head -1`), which real tools treat as a normal end, not a defect.
+var shapeExcludedExits = []int{0, 1, 2, 125, 127, 141}
+
+func shapeExcluded(code int) bool {
+	for _, c := range shapeExcludedExits {
+		if c == code {
+			return true
+		}
+	}
+	return false
+}
+
 // Policy returns a fresh inspection record; changing it does not change policy.
 func Policy() GuidancePolicy {
-	return GuidancePolicy{3, "process-session", "BASHY_HINTS=off", []int{0, 1, 2, 125, 127}, []Kind{KindCorrect, KindReuse, KindRegister, KindShape}}
+	return GuidancePolicy{3, "process-session", "BASHY_HINTS=off", append([]int(nil), shapeExcludedExits...), []Kind{KindCorrect, KindReuse, KindRegister, KindShape}}
 }
 
 var guidanceSession = struct {
@@ -192,7 +207,7 @@ func commandGuidance(dir string, args []string, code int, stderr string) (Guidan
 		g.Verify = "bashy commands verify " + name
 		return g, key, true
 	}
-	if front && ((code != 0 && code != 1 && code != 2 && code != 125 && code != 127) || containsAny(low, "panic:", "internal error", "internal-error")) {
+	if front && (!shapeExcluded(code) || containsAny(low, "panic:", "internal error", "internal-error")) {
 		summary := "correct " + key + " failure"
 		g := NewGuidance(KindShape, summary)
 		g.Command = []string{"bashy", "shape", "wish", "bashy", summary}

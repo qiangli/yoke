@@ -102,6 +102,10 @@ func TestHandlerCases(t *testing.T) {
 		{"internal", []string{"bashy", "app"}, 1, "internal-error", KindShape},
 		{"ordinary", []string{"bashy", "app"}, 1, "failed", ""},
 		{"refusal", []string{"bashy", "app"}, 125, "refused", ""},
+		// `bashy git ls-tree ... | head -1`: head closes the pipe and git ends
+		// with SIGPIPE (exit 141), as real git does; not a defect to shape.
+		{"closed pipe", []string{"bashy", "git", "ls-tree", "--name-only", "HEAD"}, 141, "", ""},
+		{"closed pipe after a panic", []string{"bashy", "app"}, 141, "panic: broken", KindShape},
 		{"external", []string{"foreign"}, 3, "panic: broken", ""},
 		{"shell mode", []string{"bashy", "-c", "false"}, 3, "failed", ""},
 		{"success", []string{"bashy", "app"}, 0, "", ""},
@@ -219,6 +223,9 @@ func TestGuidancePolicy(t *testing.T) {
 	}
 	if _, err := json.Marshal(p); err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(p.ShapeExcludedExits, []int{0, 1, 2, 125, 127, 141}) {
+		t.Fatalf("shape excluded exits = %v", p.ShapeExcludedExits)
 	}
 	p.ShapeExcludedExits[0] = 99
 	if Policy().ShapeExcludedExits[0] != 0 {
