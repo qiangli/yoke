@@ -3,6 +3,8 @@ package git
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -14,8 +16,17 @@ import (
 // source submodules without a host git). --recursive does the same for the
 // submodules of each submodule; it is the form a bootstrap script writes, and
 // refusing it stopped a source build on a host whose only git is this one
-// (todo b0f81504). Other forms return ErrUnsupported.
-func nativeSubmodule(_ context.Context, dir string, args []string) (*ExecResult, error) {
+// (todo b0f81504). `submodule [--quiet] foreach [--quiet] [--recursive] CMD`
+// is served when the embedder supplies a shell (SubmoduleShell). Other forms
+// return ErrUnsupported.
+func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	quiet := false
+	for len(args) > 0 && (args[0] == "--quiet" || args[0] == "-q") {
+		quiet, args = true, args[1:]
+	}
+	if len(args) > 0 && args[0] == "foreach" {
+		return nativeSubmoduleForeach(ctx, dir, args[1:], quiet)
+	}
 	if len(args) == 0 || args[0] != "update" {
 		return nil, ErrUnsupported
 	}
@@ -89,4 +100,112 @@ func nativeSubmodule(_ context.Context, dir string, args []string) (*ExecResult,
 		}
 	}
 	return &ExecResult{Stdout: out.String()}, nil
+}
+
+// SubmoduleShell runs the command of `submodule foreach` in dir with env
+// added to the process environment, and returns what it wrote and its exit
+// status. git hands that command to a shell; this package has none, so the
+// embedder that is a shell sets it (bashy does, at init). While it is nil,
+// foreach returns ErrUnsupported.
+var SubmoduleShell func(ctx context.Context, dir, script string, env []string) (stdout, stderr string, exit int, err error)
+
+// nativeSubmoduleForeach serves `submodule foreach [--quiet] [--recursive]
+// COMMAND` as git-submodule(1) describes it: COMMAND runs in each checked-out
+// submodule, in path order, with $name, $sm_path, $displaypath, $sha1
+// and $toplevel set. A submodule that is not checked out is skipped. A
+// non-zero status stops the walk.
+func nativeSubmoduleForeach(ctx context.Context, dir string, args []string, quiet bool) (*ExecResult, error) {
+	recursive := false
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		switch args[0] {
+		case "--quiet", "-q":
+			quiet = true
+		case "--recursive":
+			recursive = true
+		case "--":
+			args = args[1:]
+			goto parsed
+		default:
+			return nil, ErrUnsupported
+		}
+		args = args[1:]
+	}
+parsed:
+	if len(args) == 0 || SubmoduleShell == nil {
+		return nil, ErrUnsupported
+	}
+	script := args[0]
+	if len(args) > 1 {
+		quoted := make([]string, len(args))
+		for i, a := range args {
+			quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+		script = strings.Join(quoted, " ")
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return &ExecResult{Stderr: "fatal: not a git repository (or any of the parent directories): .git\n", ExitCode: 128}, nil
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return &ExecResult{Stderr: "fatal: this operation must be run in a work tree\n", ExitCode: 128}, nil
+	}
+	var out, errOut strings.Builder
+	code, err := submoduleForeachIn(ctx, wt.Filesystem.Root(), "", script, quiet, recursive, &out, &errOut)
+	if err != nil {
+		return nil, err
+	}
+	return &ExecResult{Stdout: out.String(), Stderr: errOut.String(), ExitCode: code}, nil
+}
+
+func submoduleForeachIn(ctx context.Context, top, prefix, script string, quiet, recursive bool, out, errOut *strings.Builder) (int, error) {
+	repo, err := gogit.PlainOpen(top)
+	if err != nil {
+		return 0, fmt.Errorf("git submodule foreach: open %s: %w", top, err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return 0, err
+	}
+	subs, err := wt.Submodules()
+	if err != nil {
+		return 0, fmt.Errorf("git submodule foreach: read .gitmodules: %w", err)
+	}
+	// git walks the index, which is sorted by path; go-git returns map order.
+	sort.Slice(subs, func(i, j int) bool { return subs[i].Config().Path < subs[j].Config().Path })
+	for _, sub := range subs {
+		st, err := sub.Status()
+		if err != nil || st.Current.IsZero() {
+			continue // not checked out: git skips it too
+		}
+		cfg := sub.Config()
+		display := prefix + cfg.Path
+		subDir := filepath.Join(top, filepath.FromSlash(cfg.Path))
+		if !quiet {
+			fmt.Fprintf(out, "Entering '%s'\n", display)
+		}
+		env := []string{
+			"name=" + cfg.Name,
+			"sm_path=" + cfg.Path,
+			"displaypath=" + display,
+			"sha1=" + st.Expected.String(),
+			"toplevel=" + top,
+		}
+		so, se, code, err := SubmoduleShell(ctx, subDir, script, env)
+		out.WriteString(so)
+		errOut.WriteString(se)
+		if err != nil {
+			return 0, fmt.Errorf("git submodule foreach: run the command in %s: %w", display, err)
+		}
+		if code != 0 {
+			fmt.Fprintf(errOut, "fatal: run_command returned non-zero status for %s\n.\n", display)
+			return 128, nil
+		}
+		if recursive {
+			if code, err := submoduleForeachIn(ctx, subDir, display+"/", script, quiet, recursive, out, errOut); err != nil || code != 0 {
+				return code, err
+			}
+		}
+	}
+	return 0, nil
 }
