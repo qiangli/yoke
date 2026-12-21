@@ -14,6 +14,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -72,6 +74,59 @@ func Ensure(ctx context.Context, version string) (string, error) {
 // ChildEnv returns env with gh tracking disabled (GH_NO_UPDATE_NOTIFIER=1, etc).
 func ChildEnv(env []string) []string { return notrack.Env(env) }
 
+// managedEnv lets gh write a version-independent executable into Git config.
+// A hard link survives eviction of the old release. Refresh it on subsequent
+// invocations, even if the first command after an upgrade isn't an auth command.
+func managedEnv(bin string, args []string) ([]string, error) {
+	env := ChildEnv(os.Environ())
+	if os.Getenv("GH_PATH") != "" {
+		return env, nil
+	}
+	root, err := binmgr.CacheDir()
+	if err != nil {
+		return nil, err
+	}
+	// gh quotes helper names containing spaces with single quotes. Keep the
+	// entire path quoted in Git's shell snippet, including custom cache roots.
+	dir, err := filepath.Abs(filepath.Join(root, "git helpers"))
+	if err != nil {
+		return nil, err
+	}
+	stable := filepath.Join(dir, binmgr.BinaryName("gh"))
+	current, err := os.Lstat(stable)
+	if os.IsNotExist(err) && !slices.Contains(args, "auth") {
+		return env, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if strings.ContainsAny(stable, "'\r\n") {
+		return nil, fmt.Errorf("gh: cache path cannot be quoted safely in a Git credential helper")
+	}
+	source, err := os.Stat(bin)
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || !os.SameFile(current, source) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		tmp, err := os.MkdirTemp(dir, ".gh-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(tmp)
+		link := filepath.Join(tmp, filepath.Base(stable))
+		if err := os.Link(bin, link); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(link, stable); err != nil {
+			return nil, err
+		}
+	}
+	return append(env, "GH_PATH="+stable), nil
+}
+
 // NewGhCmd is the `bashy gh` front-door: a transparent passthrough to the managed
 // GitHub CLI. $GH_VERSION selects a pinned release; all args pass through to gh.
 func NewGhCmd() *cobra.Command {
@@ -90,7 +145,10 @@ With bashy act + go + git it closes the CI/CD loop without any system tooling.`,
 			}
 			c := binmgr.Command(cmd.Context(), bin, args...)
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-			c.Env = notrack.Env(os.Environ())
+			c.Env, err = managedEnv(bin, args)
+			if err != nil {
+				return fmt.Errorf("gh: prepare Git credential helper: %w", err)
+			}
 			return c.Run()
 		},
 	}
