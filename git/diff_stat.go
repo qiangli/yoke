@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -204,6 +206,59 @@ func diffStatRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []str
 		trees = append(trees, tree)
 	}
 	return diffStatTrees(repo, trees[0], trees[1], paths, noRenames, diffFilter)
+}
+
+// diffNameOnlyRevisions is `diff --name-only A [B]`: the changed paths
+// between two revisions (one revision: against the tracked worktree),
+// sorted, one per line. Rename pairing is host git's (it prints only the
+// new name), so a tree pair with a rename stays loud unless --no-renames.
+func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []string, noRenames bool, diffFilter string) (string, error) {
+	trees := make([]*object.Tree, 0, 2)
+	for _, rev := range revs {
+		tree, err := resolveTree(repo, rev)
+		if err != nil {
+			return "", ErrUnsupported
+		}
+		trees = append(trees, tree)
+	}
+	if len(trees) == 1 {
+		tree, err := trackedWorktreeTree(repo)
+		if err != nil {
+			return "", err
+		}
+		trees = append(trees, tree)
+	}
+	changes, err := object.DiffTree(trees[0], trees[1])
+	if err != nil {
+		return "", ErrUnsupported
+	}
+	if !noRenames {
+		if renamed, err := treeRenames(trees[0], trees[1]); err != nil || renamed {
+			return "", ErrUnsupported
+		}
+	}
+	var names []string
+	for _, c := range changes {
+		name := c.To.Name
+		if name == "" {
+			name = c.From.Name
+		}
+		if len(paths) > 0 && !slices.ContainsFunc(paths, func(p string) bool {
+			return name == p || strings.HasPrefix(name, strings.TrimSuffix(p, "/")+"/")
+		}) {
+			continue
+		}
+		if diffFilter != "" && !diffFilterKeep(diffFilter, diffChangeLetter(*c)) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		b.WriteString(quotePath(n, false) + "\n")
+	}
+	return b.String(), nil
 }
 
 // Start with the index and overlay only tracked worktree changes in memory.

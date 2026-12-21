@@ -32,6 +32,9 @@ func nativeCatFile(_ context.Context, dir string, args []string) (*ExecResult, e
 	}
 	flag := args[0]
 	hashStr := args[1]
+	if flag == "-e" {
+		return catFileExists(repo, hashStr)
+	}
 
 	// A full object id is looked up directly; anything else (HEAD,
 	// branch~2, abbreviated ids) resolves as a revision, and rev:path
@@ -990,17 +993,39 @@ func nativeShowRef(_ context.Context, dir string, args []string) (*ExecResult, e
 
 	headsOnly := false
 	tagsOnly := false
-	for _, arg := range args {
-		switch arg {
-		case "--heads":
+	verify, quiet := false, false
+	var names []string
+	for i, arg := range args {
+		switch {
+		case arg == "--":
+			names = append(names, args[i+1:]...)
+		case arg == "--heads":
 			headsOnly = true
-		case "--tags":
+		case arg == "--tags":
 			tagsOnly = true
+		case arg == "--verify":
+			verify = true
+		case arg == "-q" || arg == "--quiet":
+			quiet = true
+		case strings.HasPrefix(arg, "-"):
+			return nil, ErrUnsupported
 		default:
-			if strings.HasPrefix(arg, "-") {
-				return nil, ErrUnsupported
-			}
+			names = append(names, arg)
 		}
+		if arg == "--" {
+			break
+		}
+	}
+	if verify {
+		if headsOnly || tagsOnly {
+			return nil, ErrUnsupported
+		}
+		return showRefVerify(repo, names, quiet)
+	}
+	// Pattern matching (show-ref PATTERN...) and a quiet listing are not
+	// modelled; they stay host git's.
+	if len(names) > 0 || quiet {
+		return nil, ErrUnsupported
 	}
 
 	refs, err := repo.References()
@@ -1033,6 +1058,109 @@ func nativeShowRef(_ context.Context, dir string, args []string) (*ExecResult, e
 		return nil, ErrUnsupported
 	}
 
+	return &ExecResult{Stdout: b.String()}, nil
+}
+
+// catFileExists is `cat-file -e OBJECT`: exit 0 when the object exists,
+// 1 (silent) when a well-formed object id names no object, and 128 with a
+// diagnostic when the name does not resolve. OBJECT may be a full id, a
+// revision, REV:PATH, or one of those peeled with ^{commit}, ^{tree} or ^{}.
+func catFileExists(repo *gogit.Repository, spec string) (*ExecResult, error) {
+	base, peel := spec, ""
+	if i := strings.LastIndex(spec, "^{"); i > 0 && strings.HasSuffix(spec, "}") && !strings.Contains(spec[i:], ":") {
+		base, peel = spec[:i], spec[i+2:len(spec)-1]
+	}
+	switch peel {
+	case "", "commit", "tree":
+	default:
+		return nil, ErrUnsupported
+	}
+	var hash plumbing.Hash
+	if len(base) == 40 && plumbing.IsHash(base) {
+		hash = plumbing.NewHash(base)
+		if _, err := repo.Storer.EncodedObject(plumbing.AnyObject, hash); err != nil {
+			if errors.Is(err, plumbing.ErrObjectNotFound) {
+				if peel != "" { // peeling needs the object: a name error
+					return &ExecResult{Stderr: fmt.Sprintf("fatal: Not a valid object name %s\n", spec), ExitCode: 128}, nil
+				}
+				return &ExecResult{ExitCode: 1}, nil
+			}
+			return nil, ErrUnsupported
+		}
+	} else if rev, p, ok := SplitRevPath(base); ok {
+		if peel != "" {
+			return nil, ErrUnsupported
+		}
+		rp, err := ResolveRevPath(repo, rev, p)
+		if errors.Is(err, ErrPathNotInRev) {
+			return &ExecResult{Stderr: "fatal: " + strings.TrimPrefix(err.Error(), ErrPathNotInRev.Error()+": ") + "\n", ExitCode: 128}, nil
+		}
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		hash = rp.Hash
+	} else if h, err := repo.ResolveRevision(plumbing.Revision(base)); err == nil {
+		hash = *h
+	} else {
+		return nil, ErrUnsupported
+	}
+	if peel == "" {
+		return &ExecResult{}, nil
+	}
+	// Peel tags (bounded), then a commit to its tree when ^{tree} is asked.
+	for i := 0; i < 16; i++ {
+		obj, err := repo.Object(plumbing.AnyObject, hash)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		switch o := obj.(type) {
+		case *object.Tag:
+			hash = o.Target
+			continue
+		case *object.Commit:
+			return &ExecResult{}, nil // a commit is both ^{commit} and has a ^{tree}
+		case *object.Tree:
+			if peel == "tree" {
+				return &ExecResult{}, nil
+			}
+		}
+		// A tree or blob asked as ^{commit}, or a blob as ^{tree}.
+		return nil, ErrUnsupported
+	}
+	return nil, ErrUnsupported
+}
+
+// showRefVerify is `show-ref --verify [--quiet] REF...`: each REF must be
+// HEAD or a full refname that exists. Host git prints "<oid> <ref>" per
+// ref, stops at the first one that is not valid with
+// "fatal: '<ref>' - not a valid ref" (128), and under --quiet prints
+// nothing and exits 1 instead.
+func showRefVerify(repo *gogit.Repository, names []string, quiet bool) (*ExecResult, error) {
+	if len(names) == 0 {
+		return &ExecResult{Stderr: "fatal: --verify requires a reference\n", ExitCode: 128}, nil
+	}
+	var b strings.Builder
+	for _, name := range names {
+		var ref *plumbing.Reference
+		var err error
+		if name == "HEAD" || strings.HasPrefix(name, "refs/") {
+			ref, err = repo.Reference(plumbing.ReferenceName(name), true)
+		} else {
+			err = plumbing.ErrReferenceNotFound
+		}
+		if errors.Is(err, plumbing.ErrReferenceNotFound) {
+			if quiet {
+				return &ExecResult{ExitCode: 1}, nil
+			}
+			return &ExecResult{Stdout: b.String(), Stderr: fmt.Sprintf("fatal: '%s' - not a valid ref\n", name), ExitCode: 128}, nil
+		}
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		if !quiet {
+			fmt.Fprintf(&b, "%s %s\n", ref.Hash(), name)
+		}
+	}
 	return &ExecResult{Stdout: b.String()}, nil
 }
 

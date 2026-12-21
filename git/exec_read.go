@@ -421,7 +421,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 
 // nativeStatus serves short and porcelain status, and long status for paths.
 func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	short, porcelain, branch := false, false, false
+	short, porcelain, branch, ignored := false, false, false, false
 	untracked := "normal"
 	var specs []string
 flags:
@@ -444,6 +444,10 @@ flags:
 			untracked = "normal"
 		case "-uno", "--untracked-files=no":
 			untracked = "no"
+		case "--ignored", "--ignored=traditional":
+			ignored = true
+		case "--ignored=no":
+			ignored = false
 		default:
 			if strings.HasPrefix(a, "-") {
 				return nil, ErrUnsupported
@@ -452,6 +456,11 @@ flags:
 		}
 	}
 	if !short && len(specs) == 0 {
+		return nil, ErrUnsupported
+	}
+	// --ignored is modelled for the file-by-file listing (-uall) of the
+	// whole worktree; directory collapsing and pathspecs stay host git's.
+	if ignored && (!short || untracked != "all" || len(specs) > 0) {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -555,6 +564,17 @@ flags:
 		b.WriteString("?? ")
 		b.WriteString(display(p))
 		b.WriteByte('\n')
+	}
+	if ignored {
+		paths, err := ignoredFiles(wt.Filesystem.Root(), ps)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range paths {
+			b.WriteString("!! ")
+			b.WriteString(display(p))
+			b.WriteByte('\n')
+		}
 	}
 	return &ExecResult{Stdout: b.String()}, nil
 }
@@ -966,9 +986,9 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	// Interpret positionals after parsing flags so --stat may follow its revisions.
 	for _, arg := range operands {
 		_, pathErr := os.Stat(filepath.Join(dir, arg))
-		if pathErr != nil && (cached || stat) {
+		if pathErr != nil && (cached || stat || nameOnly) {
 			candidates := []string{arg}
-			if stat && !cached {
+			if (stat || nameOnly) && !cached {
 				if a, b, ok := strings.Cut(arg, ".."); ok {
 					candidates = []string{a, b}
 				}
@@ -1000,6 +1020,13 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			}
 		}
 		paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
+	}
+	if nameOnly && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
+		out, err := diffNameOnlyRevisions(repo, revs, paths, noRenames, diffFilter)
+		if err != nil {
+			return nil, err
+		}
+		return &ExecResult{Stdout: out}, nil
 	}
 	if len(revs) > 2 || (cached && len(revs) > 1) || ((stat || len(revs) > 0) && (quiet || nameOnly)) {
 		return nil, ErrUnsupported
@@ -2720,6 +2747,60 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 // nativeShow serves `show <commit>` for a commit with at most one parent:
 // git's medium header and the patch from treePatch (renames, binary and
 // C-quoted names decline there). Flags, rev:path, tags and merges decline.
+// showRevPath is `git show REV:PATH`: a blob prints its bytes as stored
+// (a symlink its target), a tree prints "tree SPEC", a blank line, and its
+// entry names with "/" after subtrees. Textconv drivers, gitlinks and the
+// index forms (:path) stay host git's.
+func showRevPath(dir, spec string) (*ExecResult, error) {
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	if cfg, err := repo.Config(); err != nil {
+		return nil, ErrUnsupported
+	} else {
+		for _, sub := range cfg.Raw.Section("diff").Subsections {
+			if sub.Option("textconv") != "" {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+	rev, p, _ := SplitRevPath(spec)
+	rp, err := ResolveRevPath(repo, rev, p)
+	switch {
+	case errors.Is(err, ErrPathNotInRev):
+		return &ExecResult{Stderr: "fatal: " + strings.TrimPrefix(err.Error(), ErrPathNotInRev.Error()+": ") + "\n", ExitCode: 128}, nil
+	case errors.Is(err, plumbing.ErrReferenceNotFound):
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid object name '%s'.\n", rev), ExitCode: 128}, nil
+	case err != nil:
+		return nil, ErrUnsupported
+	}
+	switch rp.Mode {
+	case filemode.Dir:
+		tree, err := repo.TreeObject(rp.Hash)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "tree %s\n\n", spec)
+		for _, e := range tree.Entries {
+			b.WriteString(e.Name)
+			if e.Mode == filemode.Dir {
+				b.WriteByte('/')
+			}
+			b.WriteByte('\n')
+		}
+		return &ExecResult{Stdout: b.String()}, nil
+	case filemode.Regular, filemode.Executable, filemode.Symlink, filemode.Deprecated:
+		data, err := blobBytes(repo, rp.Hash)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		return &ExecResult{Stdout: string(data)}, nil
+	}
+	return nil, ErrUnsupported
+}
+
 func nativeShow(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	noPatch := false
 	format := ""
@@ -2740,6 +2821,9 @@ func nativeShow(_ context.Context, dir string, args []string) (*ExecResult, erro
 	}
 	if len(revs) == 0 {
 		revs = []string{"HEAD"}
+	}
+	if len(revs) == 1 && strings.Contains(revs[0], ":") && !noPatch && format == "" {
+		return showRevPath(dir, revs[0])
 	}
 	if len(revs) != 1 || strings.Contains(revs[0], ":") || (format != "" && !noPatch) {
 		return nil, ErrUnsupported

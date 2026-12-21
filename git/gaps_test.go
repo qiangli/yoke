@@ -1105,8 +1105,9 @@ func TestNativeDiff_NameOnlyFilter(t *testing.T) {
 	}
 	_ = res
 
+	// `diff --name-only REV` is served since todo 2c6cfe42; its parity with
+	// host git is TestKitFormDiffNameOnly.
 	for _, argv := range [][]string{
-		{"diff", "--name-only", "HEAD"},
 		{"diff", "--cached", "--word-diff"},
 	} {
 		if _, err := Exec(ctx, dir, argv); err != ErrUnsupported {

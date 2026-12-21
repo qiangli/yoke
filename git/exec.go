@@ -77,6 +77,7 @@ var execHandlers = map[string]execFunc{
 	"apply":        nativeApply,
 	"format-patch": nativeFormatPatch,
 	// plumbing
+	"archive":      nativeArchive,
 	"cat-file":     nativeCatFile,
 	"hash-object":  nativeHashObject,
 	"read-tree":    nativeReadTree,

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -401,4 +402,63 @@ func quotePath(p string, sp bool) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// ignoredFiles lists, sorted, every file on disk under root that is neither
+// in the index nor untracked: what `status --ignored -uall` prints as "!!".
+// Gitlink (submodule) directories are skipped as host git skips them; an
+// untracked nested repository is host git's to render, so it stays loud.
+func ignoredFiles(root string, ps *porcelainState) ([]string, error) {
+	known := make(map[string]bool, len(ps.idx.Entries)+len(ps.untracked))
+	gitlinks := map[string]bool{}
+	for _, e := range ps.idx.Entries {
+		known[e.Name] = true
+		if e.Mode == filemode.Submodule {
+			gitlinks[e.Name] = true
+		}
+	}
+	for _, p := range ps.untracked {
+		known[p] = true
+	}
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if gitlinks[rel] {
+				return filepath.SkipDir
+			}
+			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
+				return ErrUnsupported // an untracked or ignored nested repository
+			}
+			return nil
+		}
+		if d.Name() == ".git" && filepath.Dir(rel) == "." {
+			return nil
+		}
+		if !known[rel] {
+			out = append(out, rel)
+		}
+		return nil
+	})
+	if errors.Is(err, ErrUnsupported) {
+		return nil, ErrUnsupported
+	}
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	sort.Strings(out)
+	return out, nil
 }
