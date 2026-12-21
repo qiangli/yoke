@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 const ownerWords = "clear up needs you; it is silly if I could not ask you to do it for me"
@@ -12,6 +14,7 @@ const ownerWords = "clear up needs you; it is silly if I could not ask you to do
 // and the decision records who decided, for whom, and the person's words.
 func TestInstructedAgentAnswersTriageNeed(t *testing.T) {
 	isolateNeeds(t)
+	seatAssistant(t, "assistant-1")
 	id := raise(t, "--kind", "triage", "--title", "bashy git: unknown flag")
 	human := showNeed(t, id).Need.Human
 	asAgent(t, "assistant-1")
@@ -58,6 +61,7 @@ func TestAgentWithoutInstructionRefusedWithFix(t *testing.T) {
 // A request with a non-delegable risk tag stays the person's, instruction or not.
 func TestInstructionNeverAnswersRiskTaggedNeed(t *testing.T) {
 	isolateNeeds(t)
+	seatAssistant(t, "assistant-1")
 	id := raise(t, "--kind", "decision", "--title", "Publish to the store?", "--option", "go", "--option", "hold", "--risk", "deploy")
 	asAgent(t, "assistant-1")
 	_, _, err := runApprove(t, "allow", id, "--option", "go", "--on-instruction", ownerWords)
@@ -73,6 +77,7 @@ func TestInstructionNeverAnswersRiskTaggedNeed(t *testing.T) {
 // never widening a risk tag.
 func TestInstructedDelegationCappedNoRisk(t *testing.T) {
 	isolateNeeds(t)
+	seatAssistant(t, "assistant-1")
 	asAgent(t, "assistant-1")
 	if _, err := SetDelegation(Delegation{To: "assistant-1", Kinds: []string{"triage"}}); err == nil || !strings.Contains(err.Error(), "--on-instruction") {
 		t.Fatalf("want refusal naming --on-instruction, got %v", err)
@@ -97,6 +102,7 @@ func TestInstructedDelegationCappedNoRisk(t *testing.T) {
 // denying with an option chosen still stays the person's.
 func TestInstructionDeniesRiskTaggedNeed(t *testing.T) {
 	isolateNeeds(t)
+	seatAssistant(t, "assistant-1")
 	id := raise(t, "--kind", "decision", "--title", "Publish to the store?", "--option", "go", "--option", "hold", "--risk", "access")
 	asAgent(t, "assistant-1")
 	if _, _, err := runApprove(t, "deny", id, "--option", "go", "--on-instruction", ownerWords); err == nil {
@@ -109,4 +115,11 @@ func TestInstructionDeniesRiskTaggedNeed(t *testing.T) {
 	if !ok || d.Allowed() || d.Instruction != ownerWords || d.By != "assistant-1" {
 		t.Fatalf("decision = %+v, %v; want an instructed deny by the assistant", d, ok)
 	}
+}
+
+// seatAssistant seats name in the person's assistant seat: only that seat
+// answers on the person's words (story 84c9cc33).
+func seatAssistant(t *testing.T, name string) {
+	t.Helper()
+	writeChainFixture(t, map[string]team.Role{}, name)
 }

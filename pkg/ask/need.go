@@ -517,6 +517,22 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 		return nil
 	}
 	if instr := strings.TrimSpace(opt.Instruction); instr != "" {
+		// Only the agent holding the person's assistant seat records a
+		// decision on the person's words, and never on a request it raised
+		// itself (story 84c9cc33; the approvals kb: the assistant answers by
+		// role, no agent seats itself, no agent decides its own request).
+		if n.From != "" && strings.EqualFold(strings.TrimSpace(n.From), agent) {
+			return fmt.Errorf("%w (%s raised this request, and an agent never decides its own request, even on instruction) — %s or the agent holding %s's assistant seat answers it (see bashy team show)",
+				ErrNotYours, agent, n.Human, n.Human)
+		}
+		seated, err := team.HoldsSeat("assistant", n.requestScope(r.Approval.Sprint, time.Now()), time.Now())
+		if err != nil {
+			return err
+		}
+		if !seated {
+			return fmt.Errorf("%w (%s does not hold %s's assistant seat, and only that seat answers on %s's words) — the agent holding %s's assistant seat answers it with --on-instruction (see bashy team show), or %s does",
+				ErrNotYours, agent, n.Human, n.Human, n.Human, n.Human)
+		}
 		// A risk-tagged need stays the person's to ALLOW. A plain deny on their
 		// instruction grants nothing (no option, nothing goes ahead), so the
 		// assistant may record it: that is how a person clears a stale ask.
@@ -556,8 +572,8 @@ func checkNeedDecider(r Request, d *Decision, opt DecideOpts) error {
 // byte for byte (Sprint 791 kept it; `bashy approve show` names who holds the
 // request).
 func needDeciderRefusal(agent, human string) error {
-	return fmt.Errorf("%w (%s is not %s's delegate for this request) — if %s asked you to answer it, rerun with --on-instruction \"<their words>\" (recorded as your decision on their behalf, with their words)",
-		ErrNotYours, agent, human, human)
+	return fmt.Errorf("%w (%s is not %s's delegate for this request) — if %s asked for it, the agent holding %s's assistant seat answers it with --on-instruction \"<their words>\" (see bashy team show), or %s does",
+		ErrNotYours, agent, human, human, human, human)
 }
 
 // nonDelegableRisk lists a request's risk tags that no agent answers.

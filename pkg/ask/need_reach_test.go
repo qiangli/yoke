@@ -181,11 +181,13 @@ func TestNeedSelfAnswerDeliversNothing(t *testing.T) {
 	steered := stubSteer(t, nil)
 	asAgent(t, "mgr-741")
 	id := raise(t, "--kind", "decision", "--title", "Go?", "--option", "go", "--key", "self")
-	if _, _, err := runApprove(t, "allow", "key:self", "--option", "go", "--on-instruction", "olivia: go ahead"); err != nil {
-		t.Fatalf("requester answering on instruction: %v", err)
+	// An agent never decides its own request, even on the person's words
+	// (story 84c9cc33): the self-answer is refused and records nothing.
+	if _, _, err := runApprove(t, "allow", "key:self", "--option", "go", "--on-instruction", "olivia: go ahead"); err == nil || !strings.Contains(err.Error(), "never decides its own request") {
+		t.Fatalf("requester answering its own request on instruction: %v, want a refusal", err)
 	}
-	if v := showNeed(t, id); v.Decision == nil || v.Decision.By != "mgr-741" {
-		t.Fatalf("decision = %+v, want one by mgr-741", v.Decision)
+	if v := showNeed(t, id); v.Decision != nil {
+		t.Fatalf("a refused self-answer recorded %+v", v.Decision)
 	}
 	if len(*got) != 0 || len(*steered) != 0 {
 		t.Fatalf("self-answered request delivered notices %q steers %q, want none", *got, *steered)

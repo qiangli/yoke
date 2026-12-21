@@ -353,6 +353,22 @@ func RequestHolder(label string, scope RequestScope, now time.Time) (string, boo
 	return entry.address(), ok && entry.skipReason(scope, now) == ""
 }
 
+// HoldsSeat reports whether the caller holds the seat named label in the
+// request's graph, whatever the request's tags: it answers who the seat
+// holder is, and what that holder may decide is the caller's to check (a
+// risk-tagged request is skipped by the assistant link, yet its seated
+// assistant may still record the person's deny). A lapsed or vacant seat is
+// held by no one.
+func HoldsSeat(label string, scope RequestScope, now time.Time) (bool, error) {
+	g, err := requestGraph(scope, now)
+	if err != nil {
+		return false, err
+	}
+	actor, _ := currentCaller(false)
+	entry, ok := g[label]
+	return ok && entry.heldBy(actor) && entry.seatSkip() == "", nil
+}
+
 // RequestDecider identifies the caller if they hold the current link or a
 // higher link in the recorded path. The person is authenticated by approvals.
 func RequestDecider(r RequestRoute, scope RequestScope, now time.Time) (Link, error) {
