@@ -101,6 +101,18 @@ printf 'username=%s\npassword=%s\n' "$FAKE_USER" "$FAKE_PASS"
 	if p.challenges != 4 {
 		t.Fatalf("got %d anonymous challenges, want one per operation", p.challenges)
 	}
+	write(t, p.source.Path, "hello.txt", "upstream change\n")
+	hostGit(t, p.source.Path, "commit", "-qm", "advance upstream", "--", "hello.txt")
+	want := hostGit(t, p.source.Path, "rev-parse", "HEAD")
+	if _, err := Pull(PullOptions{RepoPath: dst}); err != nil {
+		t.Fatal("private pull failed")
+	}
+	if hostGit(t, dst, "rev-parse", "HEAD") != want || hostGit(t, dst, "diff", "HEAD", "--", "hello.txt") != "" {
+		t.Fatal("pull did not fast-forward HEAD and the worktree to the upstream commit")
+	}
+	if p.challenges != 5 {
+		t.Fatalf("got %d anonymous challenges, want one more for pull", p.challenges)
+	}
 	challenge := transport.ErrAuthenticationRequired
 	for _, raw := range []string{"http://example.invalid", "https://example.invalid:8443/team/private.git%0A", "https://user@example.invalid"} {
 		if challengeAuth(challenge, nil, dir, raw) != nil {
