@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -1975,7 +1976,7 @@ func nativeCheckout(_ context.Context, dir string, args []string) (result *ExecR
 	}
 
 	// -f/--force discards local changes on branch switches (host parity
-	// for the switch itself; pathspec checkouts stay unsupported).
+	// for the switch itself).
 	force := false
 flags:
 	for len(args) > 0 {
@@ -1991,6 +1992,10 @@ flags:
 	}
 	if len(args) == 0 {
 		return nil, ErrUnsupported
+	}
+
+	if !force && len(args) == 2 && args[0] == "--" {
+		return checkoutIndexFile(repo, wt.Filesystem.Root(), dir, args[1])
 	}
 
 	// git checkout -b|-B <new-branch> [<start-point>]: create the branch at
@@ -2065,6 +2070,84 @@ flags:
 	}
 
 	return nil, ErrUnsupported
+}
+
+// checkoutIndexFile restores one literal file without moving HEAD or staging it.
+func checkoutIndexFile(repo *gogit.Repository, root, dir, arg string) (*ExecResult, error) {
+	prefix := filepath.ToSlash(relToRepoRoot(root, dir, ".")) + "/"
+	name, ok, err := normalizePathspec(root, prefix, filepath.ToSlash(arg))
+	if err != nil || !ok || !filepath.IsLocal(name) || strings.HasPrefix(arg, ":") {
+		return nil, ErrUnsupported
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	entry, err := idx.Entry(name)
+	if err != nil || entry.SkipWorktree {
+		return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: pathspec '%s' did not match any file(s) known to git\n", arg)}, nil
+	}
+	if entry.Stage != 0 {
+		return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: path '%s' is unmerged\n", name)}, nil
+	}
+	if !entry.Mode.IsFile() {
+		return nil, ErrUnsupported
+	}
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer tree.Close()
+	// Do not follow a replaced directory into another tracked directory.
+	parent := filepath.Dir(name)
+	for d := parent; d != "."; d = filepath.Dir(d) {
+		if fi, err := tree.Lstat(d); err == nil && !fi.IsDir() {
+			return nil, fmt.Errorf("checkout: restore directory %q before checking out %q", d, name)
+		}
+	}
+	if err := tree.MkdirAll(parent, 0o755); err != nil {
+		return nil, err
+	}
+	// Replace the directory entry, never truncate a symlink or hardlink target.
+	tmp := filepath.Join(parent, ".checkout-"+rand.Text())
+	if entry.Mode == filemode.Symlink {
+		target, err := blobBytes(repo, entry.Hash)
+		if err != nil {
+			return nil, err
+		}
+		if err := tree.Symlink(string(target), tmp); err != nil {
+			return nil, err
+		}
+	} else {
+		blob, err := repo.BlobObject(entry.Hash)
+		if err != nil {
+			return nil, err
+		}
+		reader, err := blob.Reader()
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		mode, err := entry.Mode.ToOSFileMode()
+		if err != nil {
+			return nil, err
+		}
+		f, err := tree.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode.Perm())
+		if err != nil {
+			return nil, err
+		}
+		_, err = io.Copy(f, reader)
+		closeErr := f.Close()
+		if err := errors.Join(err, closeErr); err != nil {
+			tree.Remove(tmp)
+			return nil, err
+		}
+	}
+	if err := tree.Rename(tmp, name); err != nil {
+		tree.Remove(tmp)
+		return nil, err
+	}
+	return &ExecResult{}, nil
 }
 
 func repoIndexPath(repo *gogit.Repository, wt *gogit.Worktree) string {

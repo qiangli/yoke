@@ -286,3 +286,51 @@ func TestCheckoutNewBranchDirtyIsUnsupported(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeCheckoutFileMatchesHostGit(t *testing.T) {
+	needHostGit(t)
+	for _, tc := range []struct{ sub, file string }{
+		{"", "other.txt"}, // staged content differs from HEAD
+		{"", "gone.txt"},
+		{"dir", "c.txt"},
+		{"dir", "../a.txt"},
+		{"", "untracked.txt"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			host, native := pathspecRepo(t), pathspecRepo(t)
+			for _, repo := range []string{host, native} {
+				write(t, repo, "other.txt", "unstaged\n")
+			}
+			args := []string{"checkout", "--", tc.file}
+			out, stderr, code := hostGitCode(t, filepath.Join(host, tc.sub), args...)
+			got, err := Exec(t.Context(), filepath.Join(native, tc.sub), args)
+			if err != nil || got.ExitCode != code || got.Stdout != out || got.Stderr != stderr {
+				t.Fatalf("checkout = %+v, %v; git = %d %q %q", got, err, code, out, stderr)
+			}
+			for _, probe := range [][]string{{"ls-files", "--stage"}, {"status", "--porcelain"}, {"diff"}, {"symbolic-ref", "HEAD"}} {
+				if want, got := hostGit(t, host, probe...), hostGit(t, native, probe...); got != want {
+					t.Errorf("git %v = %q, want %q", probe, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeCheckoutFileReplacesSymlink(t *testing.T) {
+	needHostGit(t)
+	repo := pathspecRepo(t)
+	name := filepath.Join(repo, "a.txt")
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("b.txt", name); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	mustExec(t, repo, "checkout", "--", "a.txt")
+	if got := readA(t, repo); got != "one\n" {
+		t.Errorf("restored file = %q", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(repo, "b.txt")); err != nil || string(got) != "two\n" {
+		t.Errorf("symlink target = %q, %v", got, err)
+	}
+}
