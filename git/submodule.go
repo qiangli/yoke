@@ -8,15 +8,18 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 )
 
-// nativeSubmodule serves `submodule update --init [--] [PATH...]`: each
-// selected submodule is cloned from its configured URL and checked out at the
-// commit the superproject pins (Sprint 227: building the stack needs yoke's
-// source submodules without a host git). Other forms return ErrUnsupported.
+// nativeSubmodule serves `submodule update --init [--recursive] [--] [PATH...]`:
+// each selected submodule is cloned from its configured URL and checked out at
+// the commit the superproject pins (Sprint 227: building the stack needs yoke's
+// source submodules without a host git). --recursive does the same for the
+// submodules of each submodule; it is the form a bootstrap script writes, and
+// refusing it stopped a source build on a host whose only git is this one
+// (todo b0f81504). Other forms return ErrUnsupported.
 func nativeSubmodule(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 || args[0] != "update" {
 		return nil, ErrUnsupported
 	}
-	init := false
+	init, recursive := false, false
 	var paths []string
 	dashdash := false
 	for _, a := range args[1:] {
@@ -27,6 +30,8 @@ func nativeSubmodule(_ context.Context, dir string, args []string) (*ExecResult,
 			dashdash = true
 		case a == "--init":
 			init = true
+		case a == "--recursive":
+			recursive = true
 		case a == "--quiet" || a == "-q":
 		case strings.HasPrefix(a, "-"):
 			return nil, ErrUnsupported
@@ -58,7 +63,11 @@ func nativeSubmodule(_ context.Context, dir string, args []string) (*ExecResult,
 			continue
 		}
 		matched[p] = true
-		if err := sub.Update(&gogit.SubmoduleUpdateOptions{Init: init}); err != nil {
+		opts := &gogit.SubmoduleUpdateOptions{Init: init}
+		if recursive {
+			opts.RecurseSubmodules = gogit.DefaultSubmoduleRecursionDepth
+		}
+		if err := sub.Update(opts); err != nil {
 			return &ExecResult{
 				Stdout:   out.String(),
 				Stderr:   fmt.Sprintf("fatal: submodule '%s': %v\n", p, err),
