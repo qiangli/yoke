@@ -1,5 +1,5 @@
 // Package tarcmd implements tar(1) — the GNU tar common surface:
-// -c create, -x extract, -t list, -f FILE ('-' = stdin/stdout),
+// -c create, -r append, -x extract, -t list, -f FILE ('-' = stdin/stdout),
 // -z gzip, -J xz, -v verbose, -C DIR, --exclude=PATTERN (create), and
 // --strip-components=N (extract), -O/--to-stdout (extract), and
 // -T/--files-from FILE (names one per line, '-' = stdin).
@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -39,8 +40,9 @@ import (
 
 var cmd = &tool.Tool{
 	Name:     "tar",
-	Synopsis: "Create, list, or extract tar archives (optionally gzip- or xz-compressed).",
+	Synopsis: "Create, append to, list, or extract tar archives (append requires uncompressed tar).",
 	Usage: "tar -c [-zJv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] [-T FILE] FILE...\n" +
+		"   or: tar -r [-v] -f ARCHIVE [-C DIR] [-T FILE] FILE...\n" +
 		"   or: tar -t [-zJv] [--json] -f ARCHIVE [-T FILE] [MEMBER...]\n" +
 		"   or: tar -x [-zJv] -f ARCHIVE [-C DIR] [--strip-components=N] [-T FILE] [MEMBER...]",
 }
@@ -58,6 +60,7 @@ func run(rc *tool.RunContext, args []string) int {
 
 	fs := tool.NewFlags(cmd.Name)
 	create := fs.BoolP("create", "c", false, "create a new archive")
+	appendMode := fs.BoolP("append", "r", false, "append files to the end of an uncompressed archive")
 	extract := fs.BoolP("extract", "x", false, "extract files from an archive")
 	list := fs.BoolP("list", "t", false, "list the contents of an archive")
 	file := fs.StringP("file", "f", "", "use archive FILE ('-' means stdin/stdout)")
@@ -77,16 +80,16 @@ func run(rc *tool.RunContext, args []string) int {
 	}
 
 	modes := 0
-	for _, m := range []bool{*create, *extract, *list} {
+	for _, m := range []bool{*create, *appendMode, *extract, *list} {
 		if m {
 			modes++
 		}
 	}
 	if modes == 0 {
-		return tool.UsageError(rc, cmd, "You must specify one of the '-ctx' options")
+		return tool.UsageError(rc, cmd, "You must specify one of the '-crtx' options")
 	}
 	if modes > 1 {
-		return tool.UsageError(rc, cmd, "You may not specify more than one '-ctx' option")
+		return tool.UsageError(rc, cmd, "You may not specify more than one '-crtx' option")
 	}
 	if *file == "" {
 		return tool.UsageError(rc, cmd, "no archive file specified; use -f FILE ('-' means stdin/stdout)")
@@ -110,8 +113,15 @@ func run(rc *tool.RunContext, args []string) int {
 	case *xzf:
 		compression = "xz"
 	}
-	if fs.Changed("exclude") && !*create {
-		return tool.UsageError(rc, cmd, "--exclude is only supported with -c")
+	if *appendMode && compression != "" {
+		fmt.Fprintln(rc.Err, "tar:", compressedAppendError)
+		return 2
+	}
+	if *appendMode && *file == "-" {
+		return tool.UsageError(rc, cmd, "Cannot update an archive on standard input or output")
+	}
+	if fs.Changed("exclude") && !*create && !*appendMode {
+		return tool.UsageError(rc, cmd, "--exclude is only supported with -c or -r")
 	}
 
 	// Base directory for member resolution (-C), resolved against the
@@ -128,7 +138,7 @@ func run(rc *tool.RunContext, args []string) int {
 		base = "."
 	}
 
-	if *create {
+	if *create || *appendMode {
 		// A -T FILE operand stands for the names it lists, in its place,
 		// with the exclusions seen before it.
 		var expanded []createOperand
@@ -146,10 +156,10 @@ func run(rc *tool.RunContext, args []string) int {
 				expanded = append(expanded, createOperand{name: n, excludes: op.excludes})
 			}
 		}
-		if len(expanded) == 0 {
+		if len(expanded) == 0 && *create {
 			return tool.UsageError(rc, cmd, "Cowardly refusing to create an empty archive")
 		}
-		return doCreate(rc, *file, base, expanded, compression, *verbose)
+		return doCreate(rc, *file, base, expanded, compression, *verbose, *appendMode)
 	}
 	for _, f := range *filesFrom {
 		names, err := readNameList(rc, f)
@@ -175,7 +185,7 @@ func expandOldStyle(args []string) []string {
 		return args
 	}
 	for _, r := range first {
-		if !strings.ContainsRune("cxtzJvfCOT", r) {
+		if !strings.ContainsRune("crxtzJvfCOT", r) {
 			return args // not old-style; leave as an operand
 		}
 	}
@@ -245,7 +255,7 @@ func readNameList(rc *tool.RunContext, file string) ([]string, error) {
 // --exclude, so accepting pflag's general unique-prefix extension here would
 // let an abbreviation bypass the scanner.
 var tarLongOptions = map[string]bool{
-	"create": true, "extract": true, "list": true, "file": true,
+	"create": true, "append": true, "extract": true, "list": true, "file": true,
 	"gzip": true, "xz": true, "verbose": true, "directory": true, "exclude": true,
 	"strip-components": true, "to-stdout": true, "json": true, "help": true, "version": true,
 	"files-from": true,
@@ -345,13 +355,85 @@ func orderedCreateOperands(args []string) []createOperand {
 	return operands
 }
 
-func doCreate(rc *tool.RunContext, archive, base string, operands []createOperand, compression string, verbose bool) int {
+var compressedAppendError = errors.New("Cannot update compressed archives. Decompress the archive first.")
+
+// openAppendArchive leaves the file at the first trailer block. Next validates
+// headers and seeks over payloads, so even runs of zero blocks inside a member
+// are data. A host tar may pad the trailer out to a much larger record.
+func openAppendArchive(name string) (*os.File, error) {
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return nil, err
+	}
+	end, err := archiveEnd(f)
+	if err == nil {
+		_, err = f.Seek(end, io.SeekStart)
+	}
+	if err == nil {
+		err = f.Truncate(end)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func archiveEnd(f *os.File) (int64, error) {
+	const block = 512
+	var end int64
+	tr := tar.NewReader(f)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			// Next also accepts a missing or single-block trailer. Never
+			// blindly back up two blocks into the preceding member.
+			return end, nil
+		}
+		if err != nil {
+			if end == 0 {
+				var magic [6]byte
+				_, _ = f.ReadAt(magic[:], 0)
+				for _, sig := range []string{"\x1f\x8b", "\xfd7zXZ\x00", "BZh", "\x28\xb5\x2f\xfd", "\x1f\x9d", "LZIP"} {
+					if bytes.HasPrefix(magic[:], []byte(sig)) {
+						return 0, compressedAppendError
+					}
+				}
+			}
+			return 0, err
+		}
+		// Let Next seek past ordinary payloads. For special headers (including
+		// sparse files), logical size need not match physical bytes on disk.
+		size := h.Size
+		if h.Typeflag != tar.TypeReg || len(h.PAXRecords) != 0 {
+			if _, err := io.Copy(io.Discard, tr); err != nil {
+				return 0, err
+			}
+			size = 0
+		}
+		pos, err := f.Seek(0, io.SeekCurrent)
+		if err != nil {
+			return 0, err
+		}
+		end = (pos + size + block - 1) &^ (block - 1)
+	}
+}
+
+func doCreate(rc *tool.RunContext, archive, base string, operands []createOperand, compression string, verbose, appendMode bool) int {
 	var w io.Writer
 	var closers []io.Closer
 	vout := rc.Out
 	if archive == "-" {
 		w = rc.Out
 		vout = rc.Err // archive occupies stdout; GNU moves -v there
+	} else if appendMode {
+		f, err := openAppendArchive(rc.Path(archive))
+		if err != nil {
+			fmt.Fprintf(rc.Err, "tar: %v\n", err)
+			return 2
+		}
+		w = f
+		closers = append(closers, f)
 	} else {
 		f, err := os.Create(rc.Path(archive))
 		if err != nil {
