@@ -168,6 +168,10 @@ func Clone(opts CloneOptions) (*Result, error) {
 		return plainClone(opts.Path, cloneOpts)
 	}
 	r, err := clone()
+	if a := challengeAuth(err, cloneOpts.Auth, "", opts.URL); a != nil {
+		cloneOpts.Auth = a
+		r, err = clone()
+	}
 	if err != nil {
 		// If the branch lookup failed, retry as a tag — go-git won't
 		// auto-fall-back like upstream git does.
@@ -786,7 +790,7 @@ func Push(opts PushOptions) (*Result, error) {
 		Force:      opts.Force,
 		Auth:       auth,
 	}
-	err = r.Push(pushOpts)
+	err = pushWithHelper(r, opts.RepoPath, pushOpts)
 	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 		return &Result{Success: true, Message: "Everything up-to-date"}, nil
 	}
@@ -864,7 +868,12 @@ func Pull(opts PullOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build auth: %w", err)
 	}
-	err = r.Fetch(&gogit.FetchOptions{RemoteName: remoteName, Auth: auth})
+	fo := &gogit.FetchOptions{RemoteName: remoteName, Auth: auth}
+	err = r.Fetch(fo)
+	if a := challengeAuth(err, fo.Auth, opts.RepoPath, fo.RemoteURL); a != nil {
+		fo.Auth = a
+		err = r.Fetch(fo)
+	}
 	if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 		return nil, fmt.Errorf("fetch %s: %w", remoteName, err)
 	}
@@ -975,7 +984,12 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	// The advertisement is the ref map's source of truth: go-git's Fetch
 	// reports nothing about what it matched (and nothing at all when the
 	// fetch is a no-op), yet FETCH_HEAD must list every fetched ref.
-	adv, err := rem.List(&gogit.ListOptions{Auth: auth, PeelingOption: gogit.AppendPeeled})
+	list := &gogit.ListOptions{Auth: auth, PeelingOption: gogit.AppendPeeled}
+	adv, err := rem.List(list)
+	if a := challengeAuth(err, auth, opts.RepoPath, remoteURL); a != nil {
+		auth, list.Auth = a, a
+		adv, err = rem.List(list)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
@@ -992,6 +1006,10 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	// for glob refspecs.
 	fo.Tags = gogit.NoTags
 	err = rem.FetchContext(bundleFetchContext(r.Storer), fo)
+	if a := challengeAuth(err, fo.Auth, opts.RepoPath, remoteURL); a != nil {
+		fo.Auth = a
+		err = rem.FetchContext(bundleFetchContext(r.Storer), fo)
+	}
 	for _, tmp := range plan.temps {
 		_ = r.Storer.RemoveReference(tmp)
 	}

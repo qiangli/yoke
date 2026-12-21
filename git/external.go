@@ -38,8 +38,8 @@ var currentExecutable = os.Executable
 //     the day those verbs route, with no call-site change.
 //
 // Both preserve exit codes in ExecResult. A missing host binary with an
-// unrouted verb fails loud (128), never silently. Stdin is left alone
-// (nil): interactive host-git prompts fail rather than hang the caller.
+// unrouted verb fails loud (128), never silently. Only credential fill supplies
+// stdin, to consult a configured helper after an HTTPS challenge.
 
 // RunExternal runs a git argv through the native tier, falling back to
 // the host git binary with the verbatim argv on ErrUnsupported.
@@ -85,6 +85,10 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 }
 
 func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	return runHostInput(ctx, dir, args, nil)
+}
+
+func runHostInput(ctx context.Context, dir string, args []string, input io.Reader) (*ExecResult, error) {
 	self, _ := currentExecutable()
 	if marker := activeHostFallback(); marker != "" {
 		return &ExecResult{
@@ -116,6 +120,12 @@ func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error
 		cmd.Dir = dir
 	}
 	cmd.Env = withEnv(os.Environ(), HostFallbackEnv, path)
+	if input != nil {
+		cmd.Stdin = input
+		cmd.Env = withEnv(cmd.Env, "GIT_TERMINAL_PROMPT", "0")
+		cmd.Env = withEnv(cmd.Env, "GIT_ASKPASS", "")
+		cmd.Env = withEnv(cmd.Env, "SSH_ASKPASS", "")
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

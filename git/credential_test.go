@@ -1,0 +1,113 @@
+package git
+
+import (
+	"crypto/rand"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+)
+
+// Challenge the first session, then serve the repository entirely in memory
+// and on local disk. No request goes to the network.
+type privateRemote struct {
+	source     *transport.Endpoint
+	want       githttp.BasicAuth
+	challenges int
+}
+
+func (p *privateRemote) authorize(auth transport.AuthMethod) error {
+	if auth == nil {
+		p.challenges++
+		return transport.ErrAuthenticationRequired
+	}
+	if a, ok := auth.(*githttp.BasicAuth); !ok || *a != p.want {
+		return transport.ErrAuthorizationFailed
+	}
+	return nil
+}
+
+func (p *privateRemote) NewUploadPackSession(_ *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	if err := p.authorize(auth); err != nil {
+		return nil, err
+	}
+	return client.Protocols["file"].NewUploadPackSession(p.source, nil)
+}
+
+func (p *privateRemote) NewReceivePackSession(_ *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
+	if err := p.authorize(auth); err != nil {
+		return nil, err
+	}
+	return client.Protocols["file"].NewReceivePackSession(p.source, nil)
+}
+
+func TestHTTPSCredentialHelper(t *testing.T) {
+	needHostGit(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for _, key := range []string{"GITHUB_TOKEN", "GIT_TOKEN", HostFallbackEnv, "GIT_CONFIG_PARAMETERS", "GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
+	t.Setenv("FAKE_HELPER", filepath.Join(dir, "helper"))
+	write(t, dir, "config", `[credential "https://example.invalid:8443"]
+	useHttpPath = true
+	helper = "!sh \"$FAKE_HELPER\""
+`)
+	// Generated values only travel over the helper's private pipe.
+	write(t, dir, "helper", `[ "$1" = get ] || exit 1
+while IFS= read -r field && [ -n "$field" ]; do
+	case "$field" in
+		protocol=https) proto=yes ;;
+		host=example.invalid:8443) host=yes ;;
+		path=team/private.git) path=yes ;;
+	esac
+done
+[ "$proto:$host:$path" = yes:yes:yes ] || exit 1
+printf 'username=%s\npassword=%s\n' "$FAKE_USER" "$FAKE_PASS"
+`)
+	p := &privateRemote{
+		source: &transport.Endpoint{Protocol: "file", Path: setupTestRepo(t)},
+		want:   githttp.BasicAuth{Username: rand.Text(), Password: rand.Text() + "="},
+	}
+	t.Setenv("FAKE_USER", p.want.Username)
+	t.Setenv("FAKE_PASS", p.want.Password)
+	defer client.InstallProtocol("https", client.Protocols["https"])
+	client.InstallProtocol("https", p)
+
+	const remote = "https://example.invalid:8443/team/private.git"
+	dst := filepath.Join(dir, "clone")
+	if _, err := Clone(CloneOptions{URL: remote, Path: dst}); err != nil {
+		t.Fatal("private clone failed")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "hello.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Fetch(FetchOptions{RepoPath: dst}); err != nil {
+		t.Fatal("private fetch failed")
+	}
+	if _, err := Push(PushOptions{RepoPath: dst}); err != nil {
+		t.Fatal("private push failed")
+	}
+	if res, err := Exec(t.Context(), dst, []string{"push"}); err != nil || res == nil || res.ExitCode != 0 {
+		t.Fatal("argv push failed")
+	}
+	if p.challenges != 4 {
+		t.Fatalf("got %d anonymous challenges, want one per operation", p.challenges)
+	}
+	challenge := transport.ErrAuthenticationRequired
+	for _, raw := range []string{"http://example.invalid", "https://example.invalid:8443/team/private.git%0A", "https://user@example.invalid"} {
+		if challengeAuth(challenge, nil, dir, raw) != nil {
+			t.Fatal("unexpected credential for ineligible URL")
+		}
+	}
+	if challengeAuth(errors.New("offline"), nil, dir, remote) != nil || challengeAuth(challenge, &p.want, dir, remote) != nil {
+		t.Fatal("unexpected retry")
+	}
+}

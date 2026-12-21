@@ -124,7 +124,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 		opts.RefSpecs = []config.RefSpec{spec}
 	}
 
-	err = repo.Push(opts)
+	err = pushWithHelper(repo, dir, opts)
 	if err != nil {
 		if err == gogit.NoErrAlreadyUpToDate {
 			return &ExecResult{Stdout: "Everything up-to-date\n"}, nil
