@@ -94,6 +94,9 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	for _, e := range orig.Entries {
 		inIndex[e.Name] = e
 	}
+	// wt.Add and wt.Remove rewrite the index. Capture the original race
+	// boundary before either can advance it.
+	originalIndex, _ := os.Stat(repoIndexPath(repo, wt))
 	before, beforeMode := indexSnapshot(repo), indexModes(repo)
 	links := map[string]plumbing.Hash{}
 	for name := range selected {
@@ -131,6 +134,13 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	for _, e := range after.Entries {
 		if h, ok := links[e.Name]; ok {
 			e.Hash = h
+		}
+		// Git's racy-clean check compares file mtimes to the index mtime.
+		// Restoring this index makes it newer, so force a content check for
+		// untouched entries that could have raced the old index. Some Git
+		// builds compare only whole seconds. Never change the staged blob.
+		if !selected[e.Name] && e.Mode.IsFile() && (originalIndex == nil || e.ModifiedAt.Unix() >= originalIndex.ModTime().Unix()) {
+			e.Size = 0
 		}
 	}
 

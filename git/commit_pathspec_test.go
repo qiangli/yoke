@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // pathspecRepo builds the same repository every time: four tracked files,
@@ -87,6 +88,48 @@ func TestNativeCommitPathspecMatchesHostGit(t *testing.T) {
 				t.Errorf("state after commit differs\nhost git:\n%s\nengine:\n%s", want, got)
 			}
 		})
+	}
+}
+
+func TestNativeCommitPathspecRacyIndex(t *testing.T) {
+	needHostGit(t)
+	build := func() string {
+		dir := t.TempDir()
+		hostGit(t, dir, "init", "-q", "-b", "main")
+		// Model a filesystem where the same-size edit cannot be distinguished
+		// by ctime or subsecond stat fields, without relying on clock speed.
+		hostGit(t, dir, "config", "core.trustctime", "false")
+		hostGit(t, dir, "config", "core.checkStat", "minimal")
+		stamp := time.Unix(1600000000, 0)
+		setTime := func(name string) {
+			t.Helper()
+			if err := os.Chtimes(filepath.Join(dir, name), stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write(t, dir, "a.txt", "one\n")
+		write(t, dir, "b.txt", "one\n")
+		setTime("b.txt")
+		hostGit(t, dir, "add", ".")
+		hostGit(t, dir, "commit", "-qm", "base")
+		write(t, dir, "a.txt", "two\n")
+		write(t, dir, "b.txt", "two\n")
+		setTime("b.txt")
+		setTime(".git/index")
+		return dir
+	}
+	host, engine := build(), build()
+	hostGit(t, host, "commit", "-qm", "msg", "--", "a.txt")
+	res, err := engineCommit(t, engine, "-qm", "msg", "--", "a.txt")
+	if err != nil || res == nil || res.ExitCode != 0 {
+		t.Fatalf("engine commit = %+v, %v", res, err)
+	}
+	want := hostGit(t, host, "status", "--porcelain")
+	if want != " M b.txt\n" {
+		t.Fatalf("host did not see the uncommitted edit: %q", want)
+	}
+	if got := hostGit(t, engine, "status", "--porcelain"); got != want {
+		t.Fatalf("status after native commit = %q, want %q", got, want)
 	}
 }
 
