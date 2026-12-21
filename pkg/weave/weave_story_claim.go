@@ -372,6 +372,7 @@ up, and pretending otherwise is how two agents end up on one story.`,
 	cmd.Flags().StringVar(&as, "owner", "", "alias for --as")
 	cmd.Flags().StringVar(&repo, "repo", "", "repo root holding the story")
 	cmd.Flags().StringVarP(&evidence, "message", "m", "", "verification evidence for the manager")
+	cmd.Flags().String("commit", "", "the candidate commit this submission delivers, REPO@SHA or SHA: a review verdict naming it counts even when recorded before the submission")
 	flags.attach(cmd)
 	return cmd
 }
@@ -452,8 +453,10 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 				}
 			}
 		}
+		commit, _ := cmd.Flags().GetString("commit")
 		weaveStoryAppendEntry(s, weaveComment{
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
+			Commit: strings.TrimSpace(commit),
 		})
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionSubmit,
 			sprintEventSeats{conductor: s.Owner, worker: who, reviewer: s.Reviewer}, "")

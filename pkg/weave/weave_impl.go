@@ -429,14 +429,17 @@ type weaveItem struct {
 // weaveComment is one entry in an issue or sprint history thread. For a
 // sprint submission, Author is the submitter and StoryID is the full story ID.
 type weaveComment struct {
-	At          time.Time               `json:"at"`
-	Author      string                  `json:"author,omitempty"`
-	Kind        string                  `json:"kind,omitempty"`
-	Body        string                  `json:"body"`
-	StoryID     string                  `json:"story_id,omitempty"`
-	EvidenceRef string                  `json:"evidence_ref,omitempty"`
-	ReviewRun   *sprintReviewAssignment `json:"review_run,omitempty"`
-	Review      *sprintReviewVerdict    `json:"review,omitempty"`
+	At          time.Time `json:"at"`
+	Author      string    `json:"author,omitempty"`
+	Kind        string    `json:"kind,omitempty"`
+	Body        string    `json:"body"`
+	StoryID     string    `json:"story_id,omitempty"`
+	EvidenceRef string    `json:"evidence_ref,omitempty"`
+	// Commit is the candidate a submission delivers (sprint submit
+	// --commit REPO@SHA): a verdict naming it counts before or after it.
+	Commit    string                  `json:"commit,omitempty"`
+	ReviewRun *sprintReviewAssignment `json:"review_run,omitempty"`
+	Review    *sprintReviewVerdict    `json:"review,omitempty"`
 }
 
 type weaveLaunchSpec struct {

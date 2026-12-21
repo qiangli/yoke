@@ -397,7 +397,7 @@ func newSprintPlantCmd() *cobra.Command {
 }
 
 func newSprintReviewResultCmd() *cobra.Command {
-	var run, story, reviewer, verdict string
+	var run, story, reviewer, verdict, commit string
 	var defects []string
 	var overturned bool
 	cmd := &cobra.Command{Use: "review-result N (--story ID | --run REPO#ID [--reviewer AGENT]) --verdict approve|request-changes", Args: cobra.ExactArgs(1), Short: "Record a review outcome",
@@ -409,6 +409,7 @@ func newSprintReviewResultCmd() *cobra.Command {
 	cmd.Flags().StringVar(&run, "run", "", "linked run")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "agent name to record the verdict under (default: this session's agent)")
 	cmd.Flags().StringVar(&verdict, "verdict", "", "review verdict")
+	cmd.Flags().StringVar(&commit, "commit", "", "the commit you reviewed, REPO@SHA or SHA: the verdict then counts for a submission naming it, even one recorded after the verdict")
 	cmd.Flags().StringArrayVar(&defects, "defect", nil, "observed FILE:LINE (repeatable)")
 	cmd.Flags().BoolVar(&overturned, "overturned", false, "panel or owner overturned a clean rejection")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
@@ -499,7 +500,7 @@ func newSprintReviewResultCmd() *cobra.Command {
 			}{run, actor, verdict, overturned})
 			entry := weaveComment{Author: actor, Kind: "review", StoryID: storyID, Body: string(body)}
 			if storyID != "" && !overturned {
-				entry.Review = &sprintReviewVerdict{Vendor: vendor, Verdict: verdict, Run: run}
+				entry.Review = &sprintReviewVerdict{Vendor: vendor, Verdict: verdict, Run: run, Commit: strings.TrimSpace(commit)}
 			}
 			weaveStoryAppendEntry(s, entry)
 			if verdict == "request-changes" || len(defects) != 0 {

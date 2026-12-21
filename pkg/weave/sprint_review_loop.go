@@ -129,6 +129,9 @@ type sprintReviewVerdict struct {
 	Vendor  string `json:"vendor"`
 	Verdict string `json:"verdict"`
 	Run     string `json:"run,omitempty"`
+	// Commit is the candidate the reviewer reviewed (review-result
+	// --commit REPO@SHA).
+	Commit string `json:"commit,omitempty"`
 }
 
 type sprintReviewAssignment struct {
@@ -192,10 +195,21 @@ func requireSprintReviewer(s *weaveStory, story, worker, remoteBinding string) e
 		return fmt.Errorf("cannot resolve author binding for %s; check bashy agent show %s and request review with bashy sprint review %d %s --author TOOL:MODEL --author-band BAND --exclude-tool TOOL", worker, worker, s.ID, story)
 	}
 	short := shortSprintStoryID(story)
+	// Newest first, within the delivery round. A verdict recorded after the
+	// latest submission counts as always. One recorded before it counts only
+	// when it names the commit that submission names: a review on the branch
+	// before the push, of exactly what was then submitted.
+	submitted, seenSubmit, otherCommit := "", false, false
 	for i := len(s.Thread) - 1; i >= 0; i-- {
 		c := s.Thread[i]
-		if c.submitsStory(story) || c.storyDeliveryBoundary(short) {
+		if c.storyDeliveryBoundary(short) {
 			break
+		}
+		if c.submitsStory(story) {
+			if !seenSubmit {
+				seenSubmit, submitted = true, c.Commit
+			}
+			continue
 		}
 		v := c.Review
 		if c.Kind != "review" || c.StoryID != story || v == nil || c.Author == "" || strings.EqualFold(c.Author, worker) {
@@ -205,6 +219,10 @@ func requireSprintReviewer(s *weaveStory, story, worker, remoteBinding string) e
 			if linked, ok := sprintReviewRunStory(s, v.Run); !ok || linked != story {
 				continue
 			}
+		}
+		if seenSubmit && !sameReviewCommit(v.Commit, submitted) {
+			otherCommit = otherCommit || v.Verdict == "approve"
+			continue
 		}
 		if v.Verdict == "request-changes" {
 			break
@@ -216,7 +234,39 @@ func requireSprintReviewer(s *weaveStory, story, worker, remoteBinding string) e
 	if events, e := sprintAssignReadEvents(); e == nil {
 		band = seatBand(band, events, binding).Band
 	}
+	if otherCommit {
+		want := submitted
+		if want == "" {
+			want = "REPO@SHA"
+		}
+		return fmt.Errorf("story %s: the approval recorded before the submission names a different commit than the one submitted (%s), so it does not count; review the submitted commit and record it with bashy sprint review-result %d --story %s --verdict approve --commit %s, or request review with bashy sprint review %d %s --author %s --author-band %d --exclude-tool %s", story, want, s.ID, story, want, s.ID, story, binding, min(5, max(3, band)), vendorName)
+	}
 	return fmt.Errorf("story %s needs approval from a different vendor than %s; request review with bashy sprint review %d %s --author %s --author-band %d --exclude-tool %s", story, worker, s.ID, story, binding, min(5, max(3, band)), vendorName)
+}
+
+// sameReviewCommit reports whether a verdict's commit and a submission's
+// commit name the same candidate: REPO@SHA or SHA, an abbreviation of at
+// least 7 hex digits matching the full hash, and the repos equal when both
+// name one. Either one empty never matches.
+func sameReviewCommit(a, b string) bool {
+	split := func(v string) (repo, sha string) {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if r, h, ok := strings.Cut(v, "@"); ok {
+			return r, h
+		}
+		return "", v
+	}
+	ra, ha := split(a)
+	rb, hb := split(b)
+	if len(ha) < 7 || len(hb) < 7 || (ra != "" && rb != "" && ra != rb) {
+		return false
+	}
+	for _, r := range ha + hb {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return false
+		}
+	}
+	return strings.HasPrefix(ha, hb) || strings.HasPrefix(hb, ha)
 }
 
 func sprintReviewRunStory(s *weaveStory, run string) (string, bool) {
