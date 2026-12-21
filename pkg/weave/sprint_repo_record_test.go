@@ -141,6 +141,60 @@ func TestBoardCreatesCardsForOpenRecordsInTheCheckout(t *testing.T) {
 	}
 }
 
+func TestBoardCreatesCardsForDirectSubmoduleRecords(t *testing.T) {
+	home, repo := repoWithForeignSprint(t)
+	sub := filepath.Join(repo, "sub")
+	nested := filepath.Join(sub, "nested")
+	const id = "55555555-5555-5555-8555-555555555555"
+	writeRecordFile(t, sub, sprintRecord{UUID: id, Title: "Submodule sprint", Seq: 651, Column: "doing"})
+	writeRecordFile(t, nested, sprintRecord{UUID: "66666666-6666-5666-8666-666666666666", Title: "Nested sprint", Seq: 652, Column: "backlog"})
+	if err := os.WriteFile(filepath.Join(sub, ".gitmodules"), []byte("[submodule \"nested\"]\n path = nested\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modules := `[submodule "uninitialized"]
+	path = missing
+[submodule "different-name"]
+	path = "sub"
+`
+	if err := os.WriteFile(filepath.Join(repo, ".gitmodules"), []byte(modules), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, err := runSprintErr(t, "board"); err != nil {
+		t.Fatal(err, out)
+	}
+	q, err := loadWeaveQueue(filepath.Join(home, "sprint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Stories) != 1 {
+		t.Fatalf("want only the direct submodule card, got %d", len(q.Stories))
+	}
+	s := q.Stories[0]
+	if s.ID != 651 || s.UUID != id || s.Column != "doing" || len(s.StoryRoots) != 1 || s.StoryRoots[0] != sub {
+		t.Fatalf("card must keep the submodule's column and story root: %+v", s)
+	}
+	if out, err := runSprintErr(t, "board"); err != nil || strings.Contains(out, "sprint: created #") {
+		t.Fatalf("second board must create nothing: %v\n%s", err, out)
+	}
+}
+
+func TestSprintRecordRootsSkipUnavailableSubmodules(t *testing.T) {
+	_, repo := repoWithForeignSprint(t)
+	if err := os.WriteFile(filepath.Join(repo, ".gitmodules"), []byte("[submodule \"absent\"]\n path = missing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if roots := sprintRecordRoots(); len(roots) != 1 || roots[0] != repo {
+		t.Fatalf("missing submodule changed the checkout roots: %v", roots)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "missing"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if roots := sprintRecordRoots(); len(roots) != 1 || roots[0] != repo {
+		t.Fatalf("non-directory submodule changed the checkout roots: %v", roots)
+	}
+}
+
 func TestSprintShowWithoutARecordWritesNone(t *testing.T) {
 	_, repo := repoWithForeignSprint(t)
 	if out, err := runSprintErr(t, "show", "0a478ce2"); err != nil {

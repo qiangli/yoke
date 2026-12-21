@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
 // A repository sprint's state travels in the repository.
@@ -241,14 +243,39 @@ func homeSprintRepos() []string {
 	return out
 }
 
-// sprintRecordRoots is where the board looks for records: the checkout around
-// the working directory, or, when there is none, the repositories under
-// $BASHY_HOME/src.
+// sprintRecordRoots reads the checkout and its direct submodules only.
+// Outside a checkout, discovery stays limited to repositories under $BASHY_HOME/src.
 func sprintRecordRoots() []string {
-	if root, err := normalizeStoryRoot(""); err == nil {
-		return []string{root}
+	root, err := normalizeStoryRoot("")
+	if err != nil {
+		return homeSprintRepos()
 	}
-	return homeSprintRepos()
+	roots := []string{root}
+	checkout, err := os.OpenRoot(root)
+	if err != nil {
+		return roots
+	}
+	defer checkout.Close()
+	f, err := checkout.Open(".gitmodules")
+	if err != nil {
+		return roots
+	}
+	defer f.Close()
+	cfg := gitconfig.New()
+	if err := gitconfig.NewDecoder(f).Decode(cfg); err != nil {
+		return roots
+	}
+	// Resolve paths within the checkout even when a component is a symlink.
+	for _, sub := range cfg.Section("submodule").Subsections {
+		path := filepath.Clean(filepath.FromSlash(sub.Option("path")))
+		if path == "." || !filepath.IsLocal(path) {
+			continue
+		}
+		if st, err := checkout.Stat(filepath.Join(path, repoSprintRecordSub)); err == nil && st.IsDir() {
+			roots = append(roots, filepath.Join(root, path))
+		}
+	}
+	return roots
 }
 
 // adoptOpenRepoSprints creates a card for each open record this host has no
