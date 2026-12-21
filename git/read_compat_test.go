@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,15 @@ func TestLogDatePlaceholdersParity(t *testing.T) {
 			t.Run(date+placeholder, func(t *testing.T) {
 				args := []string{"log", "--format=" + placeholder}
 				want := hostGit(t, dir, args...)
+				// Strict ISO at a zero offset: current git prints "Z", an
+				// older host git (2.43 on the gate host) prints "+00:00".
+				// The engine follows current git, so the older spelling is
+				// read as the same instant (umbrella todo b0f81504).
+				if placeholder == "%cI" || placeholder == "%aI" {
+					if older, ok := strings.CutSuffix(want, "+00:00\n"); ok {
+						want = older + "Z\n"
+					}
+				}
 				got, err := Exec(context.Background(), dir, args)
 				if err != nil || got.ExitCode != 0 || got.Stdout != want || got.Stderr != "" {
 					t.Fatalf("git %v = %+v, %v, want stdout %q", args, got, err, want)
