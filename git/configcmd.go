@@ -165,6 +165,53 @@ func ConfigGet(repoPath, key string) (value string, found bool, err error) {
 	return "", false, nil
 }
 
+// rawLookupAll returns every value of a multi-valued key in file order.
+func rawLookupAll(cfg *config.Config, section, subsection, name string) []string {
+	if cfg == nil || !cfg.Raw.HasSection(section) {
+		return nil
+	}
+	s := cfg.Raw.Section(section)
+	if subsection != "" {
+		if !s.HasSubsection(subsection) {
+			return nil
+		}
+		return s.Subsection(subsection).Options.GetAll(name)
+	}
+	return s.Options.GetAll(name)
+}
+
+// ConfigGetAll reads every value of a multi-valued key, as
+// `git config --get-all` does: without a scope it lists system, then
+// global, then repo-local values (lowest precedence first); global=true
+// reads only the global file. An empty slice with a nil error means the
+// key is not set — git exits 1 for that case.
+func ConfigGetAll(repoPath, key string, global bool) ([]string, error) {
+	section, subsection, name, err := splitConfigKey(key)
+	if err != nil {
+		return nil, err
+	}
+	var values []string
+	if !global {
+		if cfg, cerr := config.LoadConfig(config.SystemScope); cerr == nil {
+			values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+		}
+	}
+	if cfg, cerr := config.LoadConfig(config.GlobalScope); cerr == nil {
+		values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+	}
+	if !global {
+		if repoPath == "" {
+			repoPath = "."
+		}
+		if r, rerr := gogit.PlainOpenWithOptions(repoPath, &gogit.PlainOpenOptions{DetectDotGit: true}); rerr == nil {
+			if cfg, cerr := r.Storer.Config(); cerr == nil {
+				values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+			}
+		}
+	}
+	return values, nil
+}
+
 // applyBranchOption mutates the typed Branches map (go-git regenerates
 // the raw branch section from it on Marshal).
 func applyBranchOption(cfg *config.Config, branch, name, value string, unset bool) error {
