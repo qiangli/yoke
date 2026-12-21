@@ -148,23 +148,43 @@ func readSprintRecords(root string) map[string]sprintRecord {
 	return out
 }
 
+// readSprintRecord reads one sprint's record from a checkout.
+func readSprintRecord(root, uuid string) (sprintRecord, bool) {
+	raw, err := os.ReadFile(sprintRecordPath(root, uuid))
+	if err != nil {
+		return sprintRecord{}, false
+	}
+	r, ok := parseSprintRecord(string(raw))
+	r.Root = root
+	return r, ok
+}
+
 // syncSprintRecords writes the record of every repository sprint whose column
 // changed since it was last written. It runs on every board save. A failed
 // write is reported and leaves RecordColumn unset, so the next save retries.
+//
+// The file is the truth about what was written, RecordColumn only saves the
+// read: an older bashy on the same host drops the field when it saves the
+// board, and the record must not be rewritten for that.
 func syncSprintRecords(q *weaveQueue, warn io.Writer) {
 	for _, s := range q.Stories {
 		if s.Column == s.RecordColumn || s.UUID == "" {
 			continue
 		}
-		if s.Column == "done" && s.RecordColumn == "" {
-			continue // ended before records existed: history is not backfilled
-		}
 		root := sprintRecordRoot(s)
 		if root == "" {
 			continue
 		}
+		old, have := readSprintRecord(root, s.UUID)
+		if have && old.Column == s.Column {
+			s.RecordColumn = s.Column
+			continue
+		}
+		if s.Column == "done" && !have {
+			continue // ended before records existed: history is not backfilled
+		}
 		rec := sprintRecord{UUID: s.UUID, Title: s.Title, Seq: s.ID, Column: s.Column, SpecRef: s.SpecRef, Updated: time.Now()}
-		if old, ok := readSprintRecords(root)[strings.ToLower(s.UUID)]; ok && old.Seq > 0 {
+		if have && old.Seq > 0 {
 			rec.Seq = old.Seq // the filer's number stays; this host's may differ
 		}
 		if err := writeSprintRecord(root, rec); err != nil {

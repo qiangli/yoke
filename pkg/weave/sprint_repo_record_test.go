@@ -68,6 +68,17 @@ func TestSyncSprintRecordsWritesOnlyWhatChangedInARepository(t *testing.T) {
 		t.Fatal("an unchanged card must not rewrite its record")
 	}
 
+	// An older bashy saved the board and dropped the field: the file already
+	// says the same, so it is not rewritten, and the field comes back.
+	open.RecordColumn = ""
+	syncSprintRecords(q, &warn)
+	after, _ = os.ReadFile(sprintRecordPath(repo, open.UUID))
+	if string(before) != string(after) || open.RecordColumn != "backlog" {
+		t.Fatalf("a dropped field must not rewrite an unchanged record (RecordColumn %q)", open.RecordColumn)
+	}
+
+	// The end still travels when the field was dropped before the sprint ended.
+	open.RecordColumn = ""
 	// A sprint that had a record and ends is written as done, and keeps the
 	// filer's number even when this host numbers the card differently.
 	open.Column, open.ID = "done", 70
