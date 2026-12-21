@@ -317,7 +317,7 @@ func (ps *porcelainState) sortedTracked() []string {
 // collapsedUntracked applies host git's default -unormal rendering: an
 // untracked file inside a directory that holds no tracked path is shown
 // as that outermost directory ("dir/").
-func (ps *porcelainState) collapsedUntracked() []string {
+func (ps *porcelainState) collapsedUntracked(specs ...string) []string {
 	indexDirs := map[string]bool{}
 	for _, e := range ps.idx.Entries {
 		for d := pathDir(e.Name); d != ""; d = pathDir(d) {
@@ -331,7 +331,7 @@ func (ps *porcelainState) collapsedUntracked() []string {
 		parts := strings.Split(p, "/")
 		for i := 1; i < len(parts); i++ {
 			d := strings.Join(parts[:i], "/")
-			if !indexDirs[d] {
+			if !indexDirs[d] && statusMatches(specs, d+"/") {
 				shown = d + "/"
 				break
 			}

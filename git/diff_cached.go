@@ -188,6 +188,10 @@ func stagedPatch(repo *gogit.Repository, rev string, paths []string, noRenames b
 	if err != nil {
 		return "", ErrUnsupported
 	}
+	return renderTreePatch(repo, base, idxTree, paths, noRenames)
+}
+
+func renderTreePatch(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool) (string, error) {
 	abbr, err := newAbbreviator(repo)
 	if err != nil {
 		return "", ErrUnsupported
@@ -200,7 +204,7 @@ func stagedPatch(repo *gogit.Repository, rev string, paths []string, noRenames b
 	if err != nil {
 		return "", err
 	}
-	return treePatch(wt.Filesystem.Root(), base, idxTree, paths, noRenames, indent, abbr)
+	return treePatch(wt.Filesystem.Root(), base, target, paths, noRenames, indent, abbr)
 }
 
 // diffIndentHeuristic reads the configuration that shapes hunks:

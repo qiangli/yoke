@@ -186,28 +186,66 @@ func rawLookupAll(cfg *config.Config, section, subsection, name string) []string
 // reads only the global file. An empty slice with a nil error means the
 // key is not set — git exits 1 for that case.
 func ConfigGetAll(repoPath, key string, global bool) ([]string, error) {
+	scope := ""
+	if global {
+		scope = "--global"
+	}
+	return configValues(repoPath, key, scope)
+}
+
+func configValues(repoPath, key, scope string) ([]string, error) {
 	section, subsection, name, err := splitConfigKey(key)
 	if err != nil {
 		return nil, err
 	}
 	var values []string
-	if !global {
-		if cfg, cerr := config.LoadConfig(config.SystemScope); cerr == nil {
-			values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+	for _, source := range []string{"--system", "--global", "--local"} {
+		if scope != "" && source != scope {
+			continue
 		}
-	}
-	if cfg, cerr := config.LoadConfig(config.GlobalScope); cerr == nil {
-		values = append(values, rawLookupAll(cfg, section, subsection, name)...)
-	}
-	if !global {
-		if repoPath == "" {
-			repoPath = "."
-		}
-		if r, rerr := gogit.PlainOpenWithOptions(repoPath, &gogit.PlainOpenOptions{DetectDotGit: true}); rerr == nil {
-			if cfg, cerr := r.Storer.Config(); cerr == nil {
-				values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+		var cfg *config.Config
+		switch source {
+		case "--local":
+			if repoPath == "" {
+				repoPath = "."
+			}
+			repo, openErr := openRepo(repoPath)
+			if openErr != nil {
+				if scope == "--local" {
+					return nil, openErr
+				}
+				continue
+			}
+			cfg, err = repo.Storer.Config()
+		case "--system", "--global":
+			system := source == "--system"
+			if system && scope == "" && os.Getenv("GIT_CONFIG_NOSYSTEM") != "" {
+				continue
+			}
+			path, explicit := os.LookupEnv("GIT_CONFIG_GLOBAL")
+			if system {
+				path, explicit = os.LookupEnv("GIT_CONFIG_SYSTEM")
+			}
+			if explicit {
+				var data []byte
+				data, err = os.ReadFile(path)
+				if err == nil {
+					cfg = config.NewConfig()
+					err = cfg.Unmarshal(data)
+				}
+			} else if system {
+				cfg, err = config.LoadConfig(config.SystemScope)
+			} else {
+				cfg, err = config.LoadConfig(config.GlobalScope)
 			}
 		}
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, rawLookupAll(cfg, section, subsection, name)...)
 	}
 	return values, nil
 }

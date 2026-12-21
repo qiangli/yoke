@@ -419,15 +419,17 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 	}
 }
 
-// nativeStatus serves only the machine-readable forms (--short / -s /
-// --porcelain[=v1], with -u{all,normal,no}); their output is
-// byte-identical to host git. The long form, --branch, --ignored,
-// pathspecs and any shape porcelainState cannot render exactly decline.
+// nativeStatus serves short and porcelain status, and long status for paths.
 func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	short, porcelain, branch := false, false, false
 	untracked := "normal"
-	for _, a := range args {
+	var specs []string
+flags:
+	for i, a := range args {
 		switch a {
+		case "--":
+			specs = append(specs, args[i+1:]...)
+			break flags
 		case "-sb", "-bs":
 			short, branch = true, true
 		case "-b", "--branch":
@@ -443,10 +445,13 @@ func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, er
 		case "-uno", "--untracked-files=no":
 			untracked = "no"
 		default:
-			return nil, ErrUnsupported
+			if strings.HasPrefix(a, "-") {
+				return nil, ErrUnsupported
+			}
+			specs = append(specs, a)
 		}
 	}
-	if !short {
+	if !short && len(specs) == 0 {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -460,6 +465,46 @@ func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, er
 	ps, err := loadPorcelainState(repo, wt)
 	if err != nil || ps.unsupported != "" {
 		return nil, ErrUnsupported
+	}
+	prefix := filepath.ToSlash(relToRepoRoot(wt.Filesystem.Root(), dir, "."))
+	for i, spec := range specs {
+		if spec == "" || strings.HasPrefix(spec, ":") {
+			return nil, ErrUnsupported
+		}
+		name, ok, err := normalizePathspec(wt.Filesystem.Root(), prefix+"/", filepath.ToSlash(spec))
+		if err != nil || !ok {
+			return nil, ErrUnsupported
+		}
+		specs[i] = name
+	}
+	if len(specs) != 0 {
+		for name := range ps.tracked {
+			if !statusMatches(specs, name) {
+				delete(ps.tracked, name)
+			}
+		}
+		ps.untracked = slices.DeleteFunc(ps.untracked, func(p string) bool { return !statusMatches(specs, p) })
+	}
+	var others []string
+	switch untracked {
+	case "all":
+		others = ps.untracked
+	case "normal":
+		others = ps.collapsedUntracked(specs...)
+	}
+	display := func(p string) string {
+		if !porcelain && prefix != "." {
+			if rel, err := filepath.Rel(filepath.FromSlash(prefix), filepath.FromSlash(p)); err == nil {
+				if strings.HasSuffix(p, "/") {
+					rel += "/"
+				}
+				p = filepath.ToSlash(rel)
+			}
+		}
+		return quotePath(p, short)
+	}
+	if !short {
+		return longPathStatus(repo, ps, others, display, untracked == "no")
 	}
 	var b strings.Builder
 	if branch {
@@ -503,19 +548,12 @@ func nativeStatus(_ context.Context, dir string, args []string) (*ExecResult, er
 		b.WriteByte(xy[0])
 		b.WriteByte(xy[1])
 		b.WriteByte(' ')
-		b.WriteString(quotePath(p, true))
+		b.WriteString(display(p))
 		b.WriteByte('\n')
-	}
-	var others []string
-	switch untracked {
-	case "all":
-		others = ps.untracked
-	case "normal":
-		others = ps.collapsedUntracked()
 	}
 	for _, p := range others {
 		b.WriteString("?? ")
-		b.WriteString(quotePath(p, true))
+		b.WriteString(display(p))
 		b.WriteByte('\n')
 	}
 	return &ExecResult{Stdout: b.String()}, nil
@@ -745,6 +783,12 @@ func formatCommit(placeholder string, c *object.Commit) (string, bool) {
 	switch placeholder {
 	case "%H":
 		return c.Hash.String(), true
+	case "%P":
+		parents := make([]string, len(c.ParentHashes))
+		for i, hash := range c.ParentHashes {
+			parents[i] = hash.String()
+		}
+		return strings.Join(parents, " "), true
 	case "%s":
 		return subject, true
 	case "%b":
@@ -1080,19 +1124,26 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return nil, ErrUnsupported
 	}
 
-	// Unstaged changes: diff between index and working tree
-	status, err := worktreeStatus(wt)
-	if err != nil {
+	// Reuse the cached patch renderer with the index as the base.
+	if diffFilter != "" || ignoreSubmodules {
 		return nil, ErrUnsupported
 	}
-
-	if status.IsClean() {
-		return &ExecResult{Stdout: ""}, nil
+	if len(changed()) == 0 {
+		return &ExecResult{}, nil
 	}
-
-	// For full diff output, fall through to host git — go-git's patch generation
-	// for worktree diffs requires manual file comparison.
-	return nil, ErrUnsupported
+	base, err := indexTree(repo)
+	if err != nil {
+		return nil, err
+	}
+	target, err := worktreeTree(repo, wt, ps)
+	if err != nil {
+		return nil, err
+	}
+	patch, err := renderTreePatch(repo, base, target, paths, noRenames)
+	if err != nil {
+		return nil, err
+	}
+	return &ExecResult{Stdout: patch}, nil
 }
 
 func nativeMergeBase(_ context.Context, dir string, args []string) (*ExecResult, error) {
@@ -1279,37 +1330,46 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 
-	// Only handle reads (single key argument or --get key)
-	key := ""
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "--get" && i+1 < len(args):
-			i++
-			key = args[i]
-		case !strings.HasPrefix(args[i], "-"):
-			if key == "" {
-				key = args[i]
-			} else {
-				// Two non-flag args = a write operation
+	var key, scope string
+	all := false
+	for _, arg := range args {
+		switch arg {
+		case "--local", "--global", "--system":
+			if scope != "" {
 				return nil, ErrUnsupported
 			}
+			scope = arg
+		case "--get", "--get-all":
+			all = arg == "--get-all"
 		default:
-			return nil, ErrUnsupported
+			if key != "" || strings.HasPrefix(arg, "-") {
+				return nil, ErrUnsupported
+			}
+			key = arg
 		}
 	}
-
 	if key == "" {
 		return nil, ErrUnsupported
 	}
-
-	val, found, err := ConfigGetWithContext(ctx, dir, key)
+	values, err := configValues(dir, key, scope)
 	if err != nil {
+		if scope == "--local" && errors.Is(err, gogit.ErrRepositoryNotExists) {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: --local can only be used inside a git repository\n"}, nil
+		}
 		return nil, ErrUnsupported
 	}
-	if !found {
+	if scope == "" {
+		if v, ok := ConfigOverridesFromContext(ctx)[normalizeConfigKey(key)]; ok {
+			values = append(values, v)
+		}
+	}
+	if len(values) == 0 {
 		return &ExecResult{ExitCode: 1}, nil
 	}
-	return &ExecResult{Stdout: val + "\n"}, nil
+	if !all {
+		values = values[len(values)-1:]
+	}
+	return &ExecResult{Stdout: strings.Join(values, "\n") + "\n"}, nil
 }
 
 func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error) {
@@ -1786,7 +1846,16 @@ func nativeBranch(_ context.Context, dir string, args []string) (*ExecResult, er
 				name := prefix + ref.Name().Short()
 				if ref.Type() == plumbing.SymbolicReference {
 					if containsHash != nil {
-						return nil, ErrUnsupported
+						tip, err := repo.Reference(ref.Name(), true)
+						if errors.Is(err, plumbing.ErrReferenceNotFound) {
+							continue
+						}
+						if err != nil {
+							return nil, ErrUnsupported
+						}
+						if !contains(tip) {
+							continue
+						}
 					}
 					rows = append(rows, row{mark: "  ", name: name, sym: ref.Target().Short()})
 					continue
@@ -2649,7 +2718,7 @@ func nativeShow(_ context.Context, dir string, args []string) (*ExecResult, erro
 		}, nil
 	}
 	commit, err := repo.CommitObject(*hash)
-	if err != nil || commit.NumParents() > 1 {
+	if err != nil || (commit.NumParents() > 1 && format == "") {
 		return nil, ErrUnsupported
 	}
 	if format != "" {
@@ -3492,18 +3561,37 @@ func trackingNote(repo *gogit.Repository, ref *plumbing.Reference, remote string
 	if err != nil {
 		return "[gone]", true
 	}
+	ahead, behind, err := trackingCounts(repo, ref.Hash(), up.Hash())
+	if err != nil {
+		return "", false
+	}
+	switch {
+	case ahead > 0 && behind > 0:
+		return fmt.Sprintf("[ahead %d, behind %d]", ahead, behind), true
+	case ahead > 0:
+		return fmt.Sprintf("[ahead %d]", ahead), true
+	case behind > 0:
+		return fmt.Sprintf("[behind %d]", behind), true
+	}
+	return "", true
+}
+
+func trackingCounts(repo *gogit.Repository, tip, upstream plumbing.Hash) (int, int, error) {
+	if tip == upstream {
+		return 0, 0, nil
+	}
 	reach := func(h plumbing.Hash) (map[plumbing.Hash]bool, error) {
 		set := map[plumbing.Hash]bool{}
 		err := walkAncestors(repo, h, func(c *object.Commit) { set[c.Hash] = true })
 		return set, err
 	}
-	mine, err := reach(ref.Hash())
+	mine, err := reach(tip)
 	if err != nil {
-		return "", false
+		return 0, 0, err
 	}
-	theirs, err := reach(up.Hash())
+	theirs, err := reach(upstream)
 	if err != nil {
-		return "", false
+		return 0, 0, err
 	}
 	ahead, behind := 0, 0
 	for h := range mine {
@@ -3516,13 +3604,5 @@ func trackingNote(repo *gogit.Repository, ref *plumbing.Reference, remote string
 			behind++
 		}
 	}
-	switch {
-	case ahead > 0 && behind > 0:
-		return fmt.Sprintf("[ahead %d, behind %d]", ahead, behind), true
-	case ahead > 0:
-		return fmt.Sprintf("[ahead %d]", ahead), true
-	case behind > 0:
-		return fmt.Sprintf("[behind %d]", behind), true
-	}
-	return "", true
+	return ahead, behind, nil
 }

@@ -333,9 +333,8 @@ func TestNativeStatus_Clean(t *testing.T) {
 	if result.Stdout != "" {
 		t.Errorf("expected empty status for clean repo, got %q", result.Stdout)
 	}
-	// The long form (and -b, --ignored, pathspecs) is host git's to
-	// render; the native engine declines rather than approximate it.
-	for _, args := range [][]string{nil, {"-b"}, {"--short", "--ignored"}, {"--short", "--", "."}} {
+	// Long status without a path and ignored-file listing still decline.
+	for _, args := range [][]string{nil, {"-b"}, {"--short", "--ignored"}} {
 		if _, err := nativeStatus(context.Background(), dir, args); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("status %v: want ErrUnsupported, got %v", args, err)
 		}

@@ -217,6 +217,10 @@ func trackedWorktreeTree(repo *gogit.Repository) (*object.Tree, error) {
 	if err != nil || (ps.unsupported != "" && ps.unsupported != unsupportedRenames) {
 		return nil, ErrUnsupported
 	}
+	return worktreeTree(repo, wt, ps)
+}
+
+func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState) (*object.Tree, error) {
 	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
 	entries := make([]*index.Entry, 0, len(ps.idx.Entries))
 	autocrlf := coreAutoCRLF(repo)

@@ -157,7 +157,7 @@ Abbreviated object names (`log --oneline`, `%h`, `rev-parse --short`,
 rule — `ceil((msb(packed objects)+1)/2)`, at least 7, extended to a
 unique prefix (`abbrev.go`); a multi-pack-index declines.
 
-**Patches — clean-room line diff.** Native patches (`diff --cached`,
+**Patches — clean-room line diff.** Native patches (`diff`, `diff --cached`,
 `show <commit>`) take their hunks from `linediff.go`, written from the
 published Myers algorithm and git's documented behavior and fitted to
 host git black-box (`linediff_oracle_test.go`; git's xdiff is LGPL and
@@ -179,12 +179,18 @@ diff. `diff.indentHeuristic` is honored; a `diff.algorithm` other than
 Myers declines. Any mismatch found later is a bug: minimize it against
 host git and fix the model.
 
-Declined by design (host git via `--external`): long-form `status`,
-`status -b`/`--ignored`/pathspecs, any `status`/`diff`/`ls-files` over an
+Path-limited status supports plain files, directories and wildcards in
+both short and long output. Branch containment follows symbolic remote
+refs. Config reads honor `--local`, `--global` and `--system`.
+`show -s --format` can format a merge without computing a combined patch.
+
+Declined by design (host git via `--external`) are long-form `status`
+without paths, `status --ignored`, pathspec magic, long status on a
+detached HEAD, any `status`/`diff`/`ls-files` over an
 index with merge conflicts, staged renames (unless `diff --no-renames`),
 bare `ls-files --others` (lists ignored files), submodule patch hunks,
 `branch` on a detached HEAD, `log` once a merge enters the walk,
-`show` with flags other than `-s`/`--format`, `rev:path`, merges or
+`show` with flags other than `-s`/`--format`, `rev:path`, merge patches or
 renames, `diff`/`show` patches under gitattributes diff drivers, `grep`
 with a BRE metacharacter or with tracked changes on disk, and `blame`.
 - [ ] `fetch --tags` / `--prune` — accepted, no effect.
