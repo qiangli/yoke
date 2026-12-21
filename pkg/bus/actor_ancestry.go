@@ -20,6 +20,13 @@ func processHasAncestor(anchor int) bool {
 	return NearestAncestor(func(pid int) bool { return pid == anchor }) != 0
 }
 
+// ParentProcess returns pid's parent; every ancestry walk goes through it.
+// A test suite run inside an agent session replaces it with one that finds
+// no parent, so the harness above `go test` is never taken for the caller of
+// the tests (bashy story 2c0c0c11): the suite then sees what a plain shell
+// sees. Production never changes it.
+var ParentProcess = parentProcessID
+
 // NearestAncestor finds the first matching process, starting with this one.
 // A nested worker must not inherit the identity of an outer chat.
 func NearestAncestor(matches func(int) bool) int {
@@ -33,7 +40,7 @@ func NearestAncestor(matches func(int) bool) int {
 			return 0
 		}
 		seen[pid] = true
-		parent, ok := parentProcessID(pid)
+		parent, ok := ParentProcess(pid)
 		if !ok || parent == pid {
 			return 0
 		}
@@ -64,7 +71,7 @@ func ancestorNamed(names ...string) (int, bool) {
 			return 0, false
 		}
 		seen[pid] = true
-		parent, ok := parentProcessID(pid)
+		parent, ok := ParentProcess(pid)
 		if !ok || parent == pid || parent <= 1 {
 			return 0, false
 		}
