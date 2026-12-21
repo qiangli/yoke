@@ -123,7 +123,16 @@ func commandName(arg0 string) string {
 func classifyCommand(ctx context.Context, args []string) (string, []string) {
 	name := commandName(args[0])
 	if !isSelf(args[0], name) {
-		return name, vouchedEffects(ctx, atlasEffectsFor(name))
+		effects := vouchedEffects(ctx, atlasEffectsFor(name))
+		if effects == nil && strings.ContainsAny(args[0], `/\`) {
+			// A program run by its path (`scripts/x.sh`, `./tool`) that neither
+			// the atlas nor a vouch classifies is a child process the body
+			// starts and no longer governs: exec, exactly as `bashy
+			// scripts/x.sh` is below, not an unknown leaf. A bare unknown
+			// name still reports unknown.
+			effects = []string{atlas.EffExec}
+		}
+		return name, effects
 	}
 	if len(args) < 2 {
 		return name, nil

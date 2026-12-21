@@ -133,6 +133,36 @@ func TestCapUnknownCommandReportedAndRuns(t *testing.T) {
 	}
 }
 
+// A script the body runs by its path is exec: silent under a cap that
+// declares exec (bashy's build-bash running scripts/go-product.sh printed
+// `"go-product.sh" needs unknown` on every install), and reported as
+// needing exec under one that does not.
+func TestCapPathScriptIsExec(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh script")
+	}
+	for _, lang := range capLangs {
+		t.Run(lang, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\ntouch via-script.txt\n"
+			if err := os.WriteFile(filepath.Join(dir, "x.sh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r := runCapped(t, dir, lang, "read, write, exec", "./x.sh")
+			if r.ExitCode != 0 || !exists(dir, "via-script.txt") {
+				t.Fatalf("script must run; exit=%d stderr=%q", r.ExitCode, r.Stderr)
+			}
+			if strings.Contains(r.Stderr, "effect cap") {
+				t.Errorf("exec declared, yet reported: %q", r.Stderr)
+			}
+			r = runCapped(t, dir, lang, "read", "./x.sh")
+			if !strings.Contains(r.Stderr, `"x.sh" needs exec`) {
+				t.Errorf("report = %q", r.Stderr)
+			}
+		})
+	}
+}
+
 // No Effects: declaration → no cap → the body is unconstrained exactly as
 // before enforcement existed (a destroy-class command runs).
 func TestCapAbsentEffectsUnconstrained(t *testing.T) {
@@ -254,6 +284,14 @@ func TestCapRecursiveBashyClassifiedByVerb(t *testing.T) {
 		{[]string{"bashy", "scripts/x.sh"}, "bashy", []string{"exec"}},
 		{[]string{"bashy"}, "bashy", nil},
 		{[]string{"bashy", "pwd"}, "pwd", []string{"read"}},
+		// A program run by its path is a child process too: exec, the same
+		// as through bashy above (bashy's build-bash runs
+		// scripts/go-product.sh this way). The atlas still wins for a path
+		// to a tool it knows; a bare unknown name stays unknown.
+		{[]string{"scripts/go-product.sh", "build"}, "go-product.sh", []string{"exec"}},
+		{[]string{`.\tools\gen.cmd`}, "gen.cmd", []string{"exec"}},
+		{[]string{"/usr/bin/pwd"}, "pwd", []string{"read"}},
+		{[]string{"unheard-of-tool"}, "unheard-of-tool", nil},
 	}
 	for _, c := range cases {
 		name, effects := classifyCommand(ctx, c.args)
