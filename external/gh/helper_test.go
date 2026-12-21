@@ -116,3 +116,48 @@ printf 'username=%s\npassword=%s\n' "$FAKE_USER" "$FAKE_PASS"
 		t.Fatal("git ls-remote failed to authenticate with the upgraded helper")
 	}
 }
+
+func TestHelperRefreshFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses a POSIX shell stand-in for gh")
+	}
+	dir := t.TempDir()
+	t.Setenv("BASHY_OFFLINE", "1")
+	t.Setenv("BASHY_BIN_CACHE", dir)
+	t.Setenv("GH_VERSION", "")
+	t.Setenv("GH_PATH", "")
+	// A directory cannot be replaced by the new hard link, even as root.
+	if err := os.MkdirAll(filepath.Join(dir, "git helpers", "gh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "gh", DefaultVersion, "gh")
+	if err := os.MkdirAll(filepath.Dir(bin), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+[ -z "$GH_PATH" ] && [ "$GH_NO_UPDATE_NOTIFIER" = 1 ]
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range []string{"pr list", "auth status", "auth login", "auth setup-git", "--repo owner/repo auth setup-git"} {
+		t.Run(args, func(t *testing.T) {
+			var stderr strings.Builder
+			cmd := NewGhCmd()
+			cmd.SetArgs(strings.Fields(args))
+			cmd.SetErr(&stderr)
+			err := cmd.Execute()
+			if args == "pr list" || args == "auth status" {
+				if err != nil {
+					t.Fatalf("unrelated command failed: %v", err)
+				}
+				got := stderr.String()
+				if strings.Count(got, "\n") != 1 || !strings.Contains(got, "refresh failed") || !strings.Contains(got, "rerun bashy gh auth setup-git") {
+					t.Fatalf("expected one actionable warning, got %q", got)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "prepare Git credential helper") {
+				t.Fatalf("expected a hard helper error, got %v", err)
+			}
+		})
+	}
+}

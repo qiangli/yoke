@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -74,6 +73,20 @@ func Ensure(ctx context.Context, version string) (string, error) {
 // ChildEnv returns env with gh tracking disabled (GH_NO_UPDATE_NOTIFIER=1, etc).
 func ChildEnv(env []string) []string { return notrack.Env(env) }
 
+// Only these commands can persist a broken helper if the link is missing.
+func writesGitHelper(args []string) bool {
+	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+		if args[0] == "-R" || args[0] == "--repo" {
+			if len(args) < 2 {
+				return false
+			}
+			args = args[1:]
+		}
+		args = args[1:]
+	}
+	return len(args) >= 2 && args[0] == "auth" && (args[1] == "login" || args[1] == "setup-git")
+}
+
 // managedEnv lets gh write a version-independent executable into Git config.
 // A hard link survives eviction of the old release. Refresh it on subsequent
 // invocations, even if the first command after an upgrade isn't an auth command.
@@ -94,7 +107,7 @@ func managedEnv(bin string, args []string) ([]string, error) {
 	}
 	stable := filepath.Join(dir, binmgr.BinaryName("gh"))
 	current, err := os.Lstat(stable)
-	if os.IsNotExist(err) && !slices.Contains(args, "auth") {
+	if os.IsNotExist(err) && !writesGitHelper(args) {
 		return env, nil
 	}
 	if err != nil && !os.IsNotExist(err) {
@@ -147,7 +160,11 @@ With bashy act + go + git it closes the CI/CD loop without any system tooling.`,
 			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 			c.Env, err = managedEnv(bin, args)
 			if err != nil {
-				return fmt.Errorf("gh: prepare Git credential helper: %w", err)
+				if writesGitHelper(args) {
+					return fmt.Errorf("gh: prepare Git credential helper: %w", err)
+				}
+				cmd.PrintErrf("gh: warning: Git credential helper refresh failed (%q). Free the cache and rerun bashy gh auth setup-git.\n", err)
+				c.Env = ChildEnv(os.Environ())
 			}
 			return c.Run()
 		},
