@@ -39,6 +39,19 @@ import (
 // for any other version misses that cache (story 389edc3a9dc8).
 const DefaultVersion = "1.27.5"
 
+// The go commands `bashy mod` runs (go get, go mod tidy, go mod download)
+// use this same toolchain and environment as `bashy go`, never a go found on
+// PATH: a host whose only go is bashy's has none there.
+func init() {
+	gomod.GoCommand = func(ctx context.Context) (string, []string, error) {
+		goBin, goroot, err := Ensure(ctx, "")
+		if err != nil {
+			return "", nil, err
+		}
+		return goBin, goCommandEnv(goroot), nil
+	}
+}
+
 // ProxyURLEnv passes an already-started loopback CAS Go module proxy URL to
 // nested child `bashy go` invocations (such as productgo) so they reuse the
 // same ephemeral proxy without contending on catalog.db.

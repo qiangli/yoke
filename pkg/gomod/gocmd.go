@@ -23,12 +23,27 @@ import (
 // returns stdout. Tests replace it; nothing here reimplements the go command.
 type Runner func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error)
 
-// RunGo is the default Runner: the go on PATH (bashy's own `bashy go`
-// provisions one when there is none).
+// GoCommand resolves the go command RunGo runs: its executable and the
+// environment to run it in. external/gotoolchain sets it at init to the
+// toolchain `bashy go` runs (provisioned, GOROOT pinned), so `bashy mod`
+// never needs a go on PATH. gomod cannot import that package, which imports
+// gomod; a binary that does not link it keeps the go on PATH.
+var GoCommand func(ctx context.Context) (goBin string, env []string, err error)
+
+// RunGo is the default Runner: the toolchain GoCommand names, else the go
+// on PATH.
 var RunGo Runner = func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "go", args...)
+	goBin, base := "go", os.Environ()
+	if GoCommand != nil {
+		bin, benv, err := GoCommand(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("go %s: provision the go toolchain `bashy go` runs: %w (check it with: bashy go version)", strings.Join(args, " "), err)
+		}
+		goBin, base = bin, benv
+	}
+	cmd := exec.CommandContext(ctx, goBin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(append([]string{}, base...), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -118,7 +133,7 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 	modified := map[string][]string{}
 	for _, d := range ws.Drift(m, resolve) {
 		r := reqs[d.Sibling]
-		if d.State == InSync || d.State == Cycle || d.Head == "" || r.Local || (len(want) > 0 && !want[d.Sibling] && !want[d.Name]) {
+		if d.State == InSync || d.State == Cycle || d.Head == "" || r.Local || !onlyMatch(want, d.Sibling, d.Name) {
 			continue
 		}
 		repo, dirty, err := ws.dirtyModFiles(r.Sibling.Dir, modified)
@@ -199,7 +214,11 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 		return changes, err
 	}
 	if fresh, err := ListWorkspace(ws.WorkFile); err == nil {
-		if fm := fresh.Module(m.Dir); fm != nil {
+		fm := fresh.Module(m.Dir)
+		if fm == nil {
+			fm, _ = fresh.LoadModule(m.Dir)
+		}
+		if fm != nil {
 			now := map[string]string{}
 			for _, r := range fresh.SiblingRequires(fm) {
 				now[r.Path] = r.Version
@@ -210,6 +229,21 @@ func (ws *Workspace) Sync(ctx context.Context, m *Module, only []string, resolve
 		}
 	}
 	return changes, nil
+}
+
+// onlyMatch reports whether --only selects a sibling: by its module path or
+// workspace name, or as a nested module of one, so `yoke` also selects
+// yoke/pkg/core (github.com/qiangli/yoke/pkg/core). No --only selects all.
+func onlyMatch(only map[string]bool, path, name string) bool {
+	if len(only) == 0 {
+		return true
+	}
+	for o := range only {
+		if path == o || name == o || strings.HasPrefix(path, o+"/") || strings.HasPrefix(name, o+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // SyncHold, when set, takes a host-local hold on the consumer module path

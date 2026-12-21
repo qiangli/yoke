@@ -75,7 +75,14 @@ Exit codes: 3 a pin is stale, 5 a pin cannot be compared.`,
 		if abs, err := filepath.Abs(dir); err == nil && filepath.Clean(abs) == ws.Root {
 			return ws, ws.Modules, nil
 		}
-		return nil, nil, &Error{Code: weavecli.ExitInvalidArg, Msg: dir + " is not a module of " + ws.WorkFile}
+		// A nested module the workspace does not use (bashy/optional)
+		// still pins siblings: take it from its own go.mod.
+		if m, err := ws.LoadModule(dir); err != nil {
+			return nil, nil, err
+		} else if m != nil {
+			return ws, []*Module{m}, nil
+		}
+		return nil, nil, &Error{Code: weavecli.ExitInvalidArg, Msg: dir + " is not a module of " + ws.WorkFile + " and has no go.mod: give a module directory (one with a go.mod), or the workspace root for every module"}
 	}
 
 	root.AddCommand(&cobra.Command{

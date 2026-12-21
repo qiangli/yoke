@@ -9,7 +9,9 @@
 package gomod
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -137,6 +139,38 @@ func (ws *Workspace) Module(dir string) *Module {
 		return nil
 	}
 	return ws.byDir[filepath.Clean(abs)]
+}
+
+// LoadModule returns the module whose go.mod is at dir when dir lies inside
+// the workspace root but is not in go.work's use list: a nested module such
+// as bashy/optional pins siblings like any workspace module, though the
+// workspace does not build it. It returns nil when dir is outside the root
+// or has no go.mod.
+func (ws *Workspace) LoadModule(dir string) (*Module, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	abs = filepath.Clean(abs)
+	if rel, err := filepath.Rel(ws.Root, abs); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil, nil
+	}
+	gm := filepath.Join(abs, "go.mod")
+	b, err := os.ReadFile(gm)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	f, err := modfile.Parse(gm, b, nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.Module == nil {
+		return nil, fmt.Errorf("%s: no module directive", gm)
+	}
+	return &Module{Path: f.Module.Mod.Path, Dir: abs, File: f}, nil
 }
 
 // ByPath returns the workspace module with module path p, or nil.
