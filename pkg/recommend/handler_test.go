@@ -319,11 +319,12 @@ func TestHandlerFeedbackPreservesCommandResult(t *testing.T) {
 		t.Fatalf("repeat stderr = %q", repeat)
 	}
 	dir := filepath.Join(os.Getenv("BASHY_HOME"), "feedback", "outbox")
-	files, err := os.ReadDir(dir)
-	if err != nil || len(files) != 1 {
-		t.Fatalf("outbox = %v, %v", files, err)
+	// Local filing can leave a .local marker beside each record.
+	records, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("outbox records = %v, %v", records, err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, files[0].Name()))
+	data, err := os.ReadFile(records[0])
 	if err != nil {
 		t.Fatal(err)
 	}
