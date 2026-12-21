@@ -1,7 +1,8 @@
 // Package tarcmd implements tar(1) — the GNU tar common surface:
 // -c create, -x extract, -t list, -f FILE ('-' = stdin/stdout),
 // -z gzip, -J xz, -v verbose, -C DIR, --exclude=PATTERN (create), and
-// --strip-components=N (extract), -O/--to-stdout (extract).
+// --strip-components=N (extract), -O/--to-stdout (extract), and
+// -T/--files-from FILE (names one per line, '-' = stdin).
 //
 // Portions adapted from https://github.com/u-root/u-root
 // pkg/tarutil/tar.go and cmds/core/tar/tar.go (BSD-3-Clause).
@@ -39,9 +40,9 @@ import (
 var cmd = &tool.Tool{
 	Name:     "tar",
 	Synopsis: "Create, list, or extract tar archives (optionally gzip- or xz-compressed).",
-	Usage: "tar -c [-zJv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] FILE...\n" +
-		"   or: tar -t [-zJv] [--json] -f ARCHIVE [MEMBER...]\n" +
-		"   or: tar -x [-zJv] -f ARCHIVE [-C DIR] [--strip-components=N] [MEMBER...]",
+	Usage: "tar -c [-zJv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] [-T FILE] FILE...\n" +
+		"   or: tar -t [-zJv] [--json] -f ARCHIVE [-T FILE] [MEMBER...]\n" +
+		"   or: tar -x [-zJv] -f ARCHIVE [-C DIR] [--strip-components=N] [-T FILE] [MEMBER...]",
 }
 
 // Run is wired in init: a literal would create an initialization
@@ -68,6 +69,7 @@ func run(rc *tool.RunContext, args []string) int {
 	strip := fs.Uint("strip-components", 0, "strip N leading components from file names on extraction")
 	toStdout := fs.BoolP("to-stdout", "O", false, "extract regular-file contents to standard output instead of the filesystem")
 	asJSON := fs.Bool("json", false, "format output as JSON")
+	filesFrom := fs.StringArrayP("files-from", "T", nil, "get names to create or extract from FILE, one per line ('-' means stdin)")
 
 	operands, code := flagwish.ParseUpstream(rc, cmd, fs, args)
 	if code >= 0 {
@@ -127,17 +129,42 @@ func run(rc *tool.RunContext, args []string) int {
 	}
 
 	if *create {
-		if len(operands) == 0 {
+		// A -T FILE operand stands for the names it lists, in its place,
+		// with the exclusions seen before it.
+		var expanded []createOperand
+		for _, op := range orderedOperands {
+			if op.filesFrom == "" {
+				expanded = append(expanded, op)
+				continue
+			}
+			names, err := readNameList(rc, op.filesFrom)
+			if err != nil {
+				fmt.Fprintf(rc.Err, "tar: %v\n", err)
+				return 2
+			}
+			for _, n := range names {
+				expanded = append(expanded, createOperand{name: n, excludes: op.excludes})
+			}
+		}
+		if len(expanded) == 0 {
 			return tool.UsageError(rc, cmd, "Cowardly refusing to create an empty archive")
 		}
-		return doCreate(rc, *file, base, orderedOperands, compression, *verbose)
+		return doCreate(rc, *file, base, expanded, compression, *verbose)
+	}
+	for _, f := range *filesFrom {
+		names, err := readNameList(rc, f)
+		if err != nil {
+			fmt.Fprintf(rc.Err, "tar: %v\n", err)
+			return 2
+		}
+		operands = append(operands, names...)
 	}
 	return doRead(rc, *file, base, operands, compression, *verbose, *extract, *toStdout, int(*strip), *asJSON)
 }
 
 // expandOldStyle handles GNU tar's "old option style": a first operand
 // of bundled option letters without a leading dash ("tar xzf a.tgz").
-// Letters that take an argument (f, C) consume subsequent operands in
+// Letters that take an argument (f, C, T) consume subsequent operands in
 // order, exactly as GNU documents.
 func expandOldStyle(args []string) []string {
 	if len(args) == 0 {
@@ -148,7 +175,7 @@ func expandOldStyle(args []string) []string {
 		return args
 	}
 	for _, r := range first {
-		if !strings.ContainsRune("cxtzJvfCO", r) {
+		if !strings.ContainsRune("cxtzJvfCOT", r) {
 			return args // not old-style; leave as an operand
 		}
 	}
@@ -156,7 +183,7 @@ func expandOldStyle(args []string) []string {
 	var out []string
 	for _, r := range first {
 		out = append(out, "-"+string(r))
-		if (r == 'f' || r == 'C') && len(rest) > 0 {
+		if (r == 'f' || r == 'C' || r == 'T') && len(rest) > 0 {
 			out = append(out, rest[0])
 			rest = rest[1:]
 		}
@@ -169,6 +196,48 @@ func expandOldStyle(args []string) []string {
 type createOperand struct {
 	name     string
 	excludes []string
+	// filesFrom, when set, stands for the names listed in that file
+	// (-T FILE): they take this operand's place and exclusions.
+	filesFrom string
+}
+
+// readNameList reads the names of a -T/--files-from FILE, one per line
+// ('-' means stdin; a relative path is resolved against the invocation
+// directory). Empty lines are skipped. GNU tar also reads option lines
+// such as "-C DIR" from the file; that is not supported, and such a line
+// is refused rather than archived as a file name.
+func readNameList(rc *tool.RunContext, file string) ([]string, error) {
+	var r io.Reader
+	if file == "-" {
+		if rc.In == nil {
+			return nil, fmt.Errorf("-T -: no stdin available")
+		}
+		r = rc.In
+	} else {
+		f, err := os.Open(rc.Path(file))
+		if err != nil {
+			return nil, fmt.Errorf("%s: Cannot open: %v", file, err)
+		}
+		defer f.Close()
+		r = f
+	}
+	var names []string
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "-") {
+			return nil, fmt.Errorf("%s: option line %q in a -T file is not supported; list file names only", file, line)
+		}
+		names = append(names, line)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %v", file, err)
+	}
+	return names, nil
 }
 
 // tarLongOptions is the canonical long-option grammar used by both the
@@ -179,10 +248,12 @@ var tarLongOptions = map[string]bool{
 	"create": true, "extract": true, "list": true, "file": true,
 	"gzip": true, "xz": true, "verbose": true, "directory": true, "exclude": true,
 	"strip-components": true, "to-stdout": true, "json": true, "help": true, "version": true,
+	"files-from": true,
 }
 
 var tarLongOptionsWithValue = map[string]bool{
 	"file": true, "directory": true, "exclude": true, "strip-components": true,
+	"files-from": true,
 }
 
 func validateTarLongOptions(rc *tool.RunContext, args []string) int {
@@ -234,6 +305,12 @@ func orderedCreateOperands(args []string) []createOperand {
 						value = args[i]
 					}
 					excludes = append(excludes, value)
+				case "files-from":
+					if !equal && i+1 < len(args) {
+						i++
+						value = args[i]
+					}
+					operands = append(operands, createOperand{filesFrom: value, excludes: append([]string(nil), excludes...)})
 				case "file", "directory", "strip-components":
 					if !equal && i+1 < len(args) {
 						i++
@@ -250,6 +327,14 @@ func orderedCreateOperands(args []string) []createOperand {
 					if pos+1 == len(short) && i+1 < len(args) {
 						i++
 					}
+					pos = len(short)
+				case 'T':
+					value := short[pos+1:]
+					if value == "" && i+1 < len(args) {
+						i++
+						value = args[i]
+					}
+					operands = append(operands, createOperand{filesFrom: value, excludes: append([]string(nil), excludes...)})
 					pos = len(short)
 				}
 			}
