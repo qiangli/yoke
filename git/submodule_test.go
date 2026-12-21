@@ -42,7 +42,7 @@ func TestNativeRevParseRevPathResolvesThePath(t *testing.T) {
 
 func TestNativeSubmoduleServesOnlyUpdate(t *testing.T) {
 	dir := setupTestRepo(t)
-	for _, args := range [][]string{{"status"}, {"update", "--remote"}, {"sync"}, {}} {
+	for _, args := range [][]string{{"update", "--remote"}, {"sync"}, {"status", "--bogus"}, {}} {
 		if _, err := nativeSubmodule(context.Background(), dir, args); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("submodule %q: err = %v, want ErrUnsupported", args, err)
 		}
@@ -190,5 +190,144 @@ func TestNativeSubmoduleForeach(t *testing.T) {
 	res, err = nativeSubmodule(context.Background(), work, []string{"foreach", "--quiet", "--recursive", "exit 3"})
 	if err != nil || res.ExitCode != 128 || !strings.Contains(res.Stderr, "run_command returned non-zero status for outer") {
 		t.Fatalf("failing command: res=%+v err=%v, want exit 128 naming outer", res, err)
+	}
+}
+
+// describeFixture builds a history with the shapes the describe walk has to
+// get right: an annotated tag behind a merge, a newer lightweight tag on the
+// side branch, an exact annotated match, and a second annotated tag reached
+// only through the merge.
+//
+//	c1 (annotated v1) - c2 - c3 ----------- m (merge) - c6 (annotated v2) - c7
+//	                      \- s1 (light) - s2 (annotated side) -/
+func describeFixture(t *testing.T) (dir string, rev map[string]string) {
+	t.Helper()
+	dir = t.TempDir()
+	rev = map[string]string{}
+	n := 0
+	commit := func(name string) {
+		n++
+		write(t, dir, name+".txt", name+"\n")
+		hostGit(t, dir, "add", "-A")
+		cmd := exec.Command("git", "commit", "-q", "-m", name)
+		cmd.Dir = dir
+		date := "2024-01-0" + string(rune('0'+n)) + "T00:00:00+00:00"
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+			"GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("commit %s: %v\n%s", name, err, out)
+		}
+		rev[name] = strings.TrimSpace(hostGit(t, dir, "rev-parse", "HEAD"))
+	}
+	hostGit(t, dir, "init", "-q", "-b", "main")
+	commit("c1")
+	hostGit(t, dir, "tag", "-a", "-m", "v1", "v1")
+	commit("c2")
+	hostGit(t, dir, "checkout", "-q", "-b", "side")
+	commit("s1")
+	hostGit(t, dir, "tag", "light")
+	commit("s2")
+	hostGit(t, dir, "tag", "-a", "-m", "side", "side-tag")
+	hostGit(t, dir, "checkout", "-q", "main")
+	commit("c3")
+	hostGit(t, dir, "merge", "-q", "--no-ff", "-m", "m", "side")
+	rev["m"] = strings.TrimSpace(hostGit(t, dir, "rev-parse", "HEAD"))
+	commit("c6")
+	hostGit(t, dir, "tag", "-a", "-m", "v2", "v2")
+	commit("c7")
+	return dir, rev
+}
+
+// `git describe` with no flag, --tags, --all and --always gives what host
+// git gives, for every commit of the fixture and for a repository with no
+// tag: the same name on success, the same message and status on failure.
+func TestNativeDescribeMatchesHostGit(t *testing.T) {
+	needHostGit(t)
+	dir, rev := describeFixture(t)
+	bare := t.TempDir()
+	hostGit(t, bare, "init", "-q", "-b", "main")
+	write(t, bare, "a.txt", "a\n")
+	hostGit(t, bare, "add", "-A")
+	hostGit(t, bare, "commit", "-q", "-m", "only")
+	rev["bare"] = "HEAD"
+
+	flagSets := [][]string{{}, {"--tags"}, {"--all"}, {"--always"}, {"--tags", "--always"}, {"--all", "--always"}}
+	for _, name := range []string{"c1", "c2", "s1", "s2", "c3", "m", "c6", "c7", "bare"} {
+		repo := dir
+		if name == "bare" {
+			repo = bare
+		}
+		for _, flags := range flagSets {
+			args := append(append([]string{"describe"}, flags...), rev[name])
+			t.Run(name+" "+strings.Join(flags, " "), func(t *testing.T) {
+				wantOut, wantErr, wantCode := hostGitCode(t, repo, args...)
+				got, err := Exec(context.Background(), repo, args)
+				if err != nil {
+					t.Fatalf("git %v: %v (host git: %q, exit %d)", args, err, wantOut, wantCode)
+				}
+				if got.Stdout != wantOut || got.ExitCode != wantCode || got.Stderr != wantErr {
+					t.Fatalf("git %v = %+v\nhost git: stdout %q stderr %q exit %d", args, got, wantOut, wantErr, wantCode)
+				}
+			})
+		}
+	}
+}
+
+// `submodule status` prints what host git prints: a checked-out submodule
+// with its describe, one whose checkout moved off the pin ("+"), with
+// --cached, by path, nested with --recursive, and one never checked out
+// ("-").
+func TestNativeSubmoduleStatusMatchesHostGit(t *testing.T) {
+	needHostGit(t)
+	tagged, rev := describeFixture(t)
+	base := t.TempDir()
+	mk := func(name string) string {
+		d := filepath.Join(base, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hostGit(t, d, "init", "-q", "-b", "main")
+		write(t, d, name+".txt", name+"\n")
+		hostGit(t, d, "add", "-A")
+		hostGit(t, d, "commit", "-q", "-m", "init")
+		return d
+	}
+	addSub := func(parent, child, path string) {
+		hostGit(t, parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, path)
+		hostGit(t, parent, "commit", "-q", "-m", "add "+path)
+	}
+	leaf, mid, top := mk("leaf"), mk("mid"), mk("top")
+	addSub(mid, leaf, "inner")
+	addSub(top, mid, "nested")
+	addSub(top, tagged, "tagged")
+	addSub(top, leaf, "plain")
+	addSub(top, leaf, "unfetched")
+
+	work := filepath.Join(base, "work")
+	hostGit(t, base, "clone", "-q", top, work)
+	hostGit(t, work, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init", "--recursive", "nested", "tagged", "plain")
+
+	check := func(args ...string) {
+		t.Helper()
+		args = append([]string{"submodule"}, args...)
+		wantOut, wantErr, wantCode := hostGitCode(t, work, args...)
+		got, err := Exec(context.Background(), work, args)
+		if err != nil {
+			t.Fatalf("git %v: %v (host git: %q)", args, err, wantOut)
+		}
+		if got.Stdout != wantOut || got.ExitCode != wantCode || got.Stderr != wantErr {
+			t.Fatalf("git %v = %+v\nhost git: stdout %q stderr %q exit %d", args, got, wantOut, wantErr, wantCode)
+		}
+	}
+	check("status")
+	check("status", "--recursive")
+	check("status", "tagged")
+	check("--quiet", "status")
+	// Move one checkout off its pin, to each shape of the tagged history.
+	for _, name := range []string{"c2", "s1", "m", "c6"} {
+		hostGit(t, filepath.Join(work, "tagged"), "checkout", "-q", rev[name])
+		check("status")
+		check("status", "--cached")
 	}
 }

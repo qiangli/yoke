@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -17,8 +18,9 @@ import (
 // submodules of each submodule; it is the form a bootstrap script writes, and
 // refusing it stopped a source build on a host whose only git is this one
 // (todo b0f81504). `submodule [--quiet] foreach [--quiet] [--recursive] CMD`
-// is served when the embedder supplies a shell (SubmoduleShell). Other forms
-// return ErrUnsupported.
+// is served when the embedder supplies a shell (SubmoduleShell), and
+// `submodule status [--cached] [--recursive] [PATH...]` from the top of the
+// work tree. Other forms return ErrUnsupported.
 func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	quiet := false
 	for len(args) > 0 && (args[0] == "--quiet" || args[0] == "-q") {
@@ -26,6 +28,9 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 	}
 	if len(args) > 0 && args[0] == "foreach" {
 		return nativeSubmoduleForeach(ctx, dir, args[1:], quiet)
+	}
+	if len(args) > 0 && args[0] == "status" {
+		return nativeSubmoduleStatus(dir, args[1:], quiet)
 	}
 	if len(args) == 0 || args[0] != "update" {
 		return nil, ErrUnsupported
@@ -208,4 +213,125 @@ func submoduleForeachIn(ctx context.Context, top, prefix, script string, quiet, 
 		}
 	}
 	return 0, nil
+}
+
+// nativeSubmoduleStatus serves `submodule status [--cached] [--recursive]
+// [--] [PATH...]` as git-submodule(1) describes it: one line per submodule,
+// "-" when it is not checked out, "+" when its checkout is not the commit
+// the superproject records, a space otherwise; then the commit, the path
+// and, for a checked-out submodule, the `git describe` of that commit.
+func nativeSubmoduleStatus(dir string, args []string, quiet bool) (*ExecResult, error) {
+	cached, recursive, dashdash := false, false, false
+	var paths []string
+	for _, a := range args {
+		switch {
+		case dashdash:
+			paths = append(paths, strings.TrimSuffix(a, "/"))
+		case a == "--":
+			dashdash = true
+		case a == "--cached":
+			cached = true
+		case a == "--recursive":
+			recursive = true
+		case a == "--quiet" || a == "-q":
+			quiet = true
+		case strings.HasPrefix(a, "-"):
+			return nil, ErrUnsupported
+		default:
+			paths = append(paths, strings.TrimSuffix(a, "/"))
+		}
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return &ExecResult{Stderr: "fatal: not a git repository (or any of the parent directories): .git\n", ExitCode: 128}, nil
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return &ExecResult{Stderr: "fatal: this operation must be run in a work tree\n", ExitCode: 128}, nil
+	}
+	top := wt.Filesystem.Root()
+	// git prints paths relative to where it runs; only the top is served.
+	if rel := filepath.ToSlash(relToRepoRoot(top, dir, ".")); rel != "." && rel != "" {
+		return nil, ErrUnsupported
+	}
+	var out strings.Builder
+	if err := submoduleStatusIn(top, "", paths, cached, recursive, &out); err != nil {
+		var miss *errSubmodulePathspec
+		if errors.As(err, &miss) {
+			return &ExecResult{Stderr: fmt.Sprintf("error: pathspec '%s' did not match any file(s) known to git\n", miss.path), ExitCode: 1}, nil
+		}
+		return nil, err
+	}
+	if quiet {
+		return &ExecResult{}, nil
+	}
+	return &ExecResult{Stdout: out.String()}, nil
+}
+
+type errSubmodulePathspec struct{ path string }
+
+func (e *errSubmodulePathspec) Error() string { return "pathspec " + e.path }
+
+func submoduleStatusIn(top, prefix string, paths []string, cached, recursive bool, out *strings.Builder) error {
+	repo, err := gogit.PlainOpen(top)
+	if err != nil {
+		return fmt.Errorf("git submodule status: open %s: %w", top, err)
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	subs, err := wt.Submodules()
+	if err != nil {
+		return fmt.Errorf("git submodule status: read .gitmodules: %w", err)
+	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].Config().Path < subs[j].Config().Path })
+	want, matched := map[string]bool{}, map[string]bool{}
+	for _, p := range paths {
+		want[p] = true
+	}
+	for _, sub := range subs {
+		p := sub.Config().Path
+		if len(want) > 0 && !want[p] {
+			continue
+		}
+		matched[p] = true
+		st, err := sub.Status()
+		if err != nil {
+			return fmt.Errorf("git submodule status: %s: %w", p, err)
+		}
+		display := prefix + p
+		if st.Current.IsZero() {
+			fmt.Fprintf(out, "-%s %s\n", st.Expected, display)
+			continue
+		}
+		state, id := " ", st.Expected
+		if st.Current != st.Expected {
+			state = "+"
+			if !cached {
+				id = st.Current
+			}
+		}
+		subDir := filepath.Join(top, filepath.FromSlash(p))
+		subRepo, err := gogit.PlainOpen(subDir)
+		if err != nil {
+			return fmt.Errorf("git submodule status: open %s: %w", display, err)
+		}
+		name, err := submoduleRevName(subRepo, id)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s%s %s (%s)\n", state, id, display, name)
+		if recursive {
+			if err := submoduleStatusIn(subDir, display+"/", nil, cached, recursive, out); err != nil {
+				return err
+			}
+		}
+	}
+	for _, p := range paths {
+		if !matched[p] {
+			return &errSubmodulePathspec{p}
+		}
+	}
+	return nil
 }

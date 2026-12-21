@@ -22,29 +22,34 @@ import (
 //   - "fatal: no tag exactly matches '<full-sha>'" when tags exist but none
 //     points at the commit (respecting --tags filtering)
 //
-// Any other flag combination returns ErrUnsupported so callers fall back.
+// Without --exact-match it serves `git describe [--tags] [--all] [--always]
+// [commit-ish]` through describeGeneral. Any other flag (--long, --abbrev,
+// --contains, --dirty, --match ...) returns ErrUnsupported so callers fall
+// back.
 func nativeDescribe(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	tagsFlag := false
 	exactMatch := false
+	allFlag, alwaysFlag := false, false
 	var positionals []string
 	for _, a := range args {
 		switch {
 		case a == "--tags":
 			tagsFlag = true
+		case a == "--all":
+			allFlag = true
+		case a == "--always":
+			alwaysFlag = true
 		case a == "--exact-match":
 			exactMatch = true
 		case a == "--exact-match=1" || a == "--exact-match=true":
 			exactMatch = true
 		case strings.HasPrefix(a, "-"):
-			// Any other flag (including --all, --long, --abbrev etc.)
+			// Any other flag (including --long, --abbrev etc.)
 			// is unsupported — fail loudly per repo contract.
 			return nil, ErrUnsupported
 		default:
 			positionals = append(positionals, a)
 		}
-	}
-	if !exactMatch {
-		return nil, ErrUnsupported
 	}
 	if len(positionals) > 1 {
 		return nil, ErrUnsupported
@@ -52,6 +57,12 @@ func nativeDescribe(_ context.Context, dir string, args []string) (*ExecResult, 
 	rev := "HEAD"
 	if len(positionals) == 1 {
 		rev = positionals[0]
+	}
+	if !exactMatch {
+		return describeGeneral(dir, rev, describeMode{tags: tagsFlag, all: allFlag, always: alwaysFlag})
+	}
+	if allFlag || alwaysFlag {
+		return nil, ErrUnsupported
 	}
 
 	repo, err := openRepo(dir)
