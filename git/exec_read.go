@@ -1996,7 +1996,15 @@ func nativeBranch(_ context.Context, dir string, args []string) (*ExecResult, er
 	return nil, ErrUnsupported
 }
 
-func nativeCheckout(_ context.Context, dir string, args []string) (result *ExecResult, retErr error) {
+func nativeCheckout(_ context.Context, dir string, args []string) (*ExecResult, error) {
+	return checkout(dir, args, false)
+}
+
+func nativeSwitch(_ context.Context, dir string, args []string) (*ExecResult, error) {
+	return checkout(dir, args, true)
+}
+
+func checkout(dir string, args []string, switching bool) (result *ExecResult, retErr error) {
 	quiet := false
 	defer func() {
 		if quiet && retErr == nil && result != nil && result.ExitCode == 0 {
@@ -2051,6 +2059,9 @@ flags:
 	for len(args) > 0 {
 		switch args[0] {
 		case "-f", "--force":
+			if switching {
+				return nil, ErrUnsupported
+			}
 			force = true
 		case "-q", "--quiet":
 			quiet = true
@@ -2061,6 +2072,15 @@ flags:
 	}
 	if len(args) == 0 {
 		return nil, ErrUnsupported
+	}
+
+	if switching {
+		switch args[0] {
+		case "-c", "--create", "-C", "--force-create":
+			return checkoutNewBranch(repo, wt, args, false, restoreIndex)
+		default:
+			return nil, ErrUnsupported
+		}
 	}
 
 	if !force && len(args) == 2 && args[0] == "--" {
@@ -2260,12 +2280,16 @@ func checkoutUnsupported(format string, args ...any) error {
 // <start-point> defaults to HEAD. -b refuses an existing branch; -B
 // creates it or, if it exists, resets it to <start-point> ("transactional
 // equivalent of git branch -f <branch> [<start-point>]; git checkout
-// <branch>"). args[0] is the -b/-B switch itself. Messages and exit codes
+// <branch>"). args[0] is the creation flag. Messages and exit codes
 // follow host git; forms not modelled here (--track, --orphan, pathspecs
 // after --, a dirty worktree) return ErrUnsupported before any write.
 func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force bool, restoreIndex func()) (*ExecResult, error) {
-	reset := args[0] == "-B"
+	switching := args[0] != "-b" && args[0] != "-B"
+	reset := args[0] == "-B" || args[0] == "-C" || args[0] == "--force-create"
 	if len(args) < 2 {
+		if strings.HasPrefix(args[0], "--") {
+			return &ExecResult{Stderr: fmt.Sprintf("error: option `%s' requires a value\n", args[0][2:]), ExitCode: 129}, nil
+		}
 		return &ExecResult{Stderr: fmt.Sprintf("error: switch `%s' requires a value\n", strings.TrimPrefix(args[0], "-")), ExitCode: 129}, nil
 	}
 	for _, a := range args[1:] {
@@ -2275,6 +2299,9 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 	}
 	branchName := args[1]
 	if len(args) > 3 {
+		if switching {
+			return &ExecResult{Stderr: "fatal: only one reference expected\n", ExitCode: 128}, nil
+		}
 		// Operands after <start-point> are pathspecs, which git rejects
 		// in combination with a branch switch.
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: Cannot update paths and switch to branch '%s' at the same time.\n", branchName), ExitCode: 128}, nil
@@ -2288,6 +2315,9 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		if len(args) == 2 {
 			// Implicit HEAD that does not resolve: an unborn branch.
 			return nil, checkoutUnsupported("cannot resolve HEAD: %v", err)
+		}
+		if switching {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", startPoint), ExitCode: 128}, nil
 		}
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a commit and a branch '%s' cannot be created from it\n", startPoint, branchName), ExitCode: 128}, nil
 	}
@@ -2319,14 +2349,17 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		}
 	}
 
-	// A clone made with --no-checkout has an index for HEAD but no
-	// working-tree files; populating exactly that state with a hard reset
-	// is safe. Any other dirty state stays unsupported before refs move.
-	populate, err := checkoutNeedsPopulate(wt)
-	if err != nil {
-		return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
+	// With no start point switch only changes refs. Preserve staged,
+	// unstaged and untracked edits, including deleted files.
+	refsOnly := switching && len(args) == 2
+	populate := false
+	if !switching {
+		populate, err = checkoutNeedsPopulate(wt)
+		if err != nil {
+			return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
+		}
 	}
-	if !force && !populate {
+	if !refsOnly && !force && !populate {
 		status, err := worktreeStatus(wt)
 		if err != nil {
 			return nil, checkoutUnsupported("cannot inspect worktree status: %v", err)
@@ -2339,7 +2372,12 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 	if err := repo.Storer.SetReference(plumbing.NewHashReference(branchRef, commit.Hash)); err != nil {
 		return nil, checkoutUnsupported("cannot set branch %q: %v", branchName, err)
 	}
-	if err := wt.Checkout(&gogit.CheckoutOptions{Branch: branchRef, Force: force || populate}); err != nil {
+	if refsOnly {
+		err = repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, branchRef))
+	} else {
+		err = wt.Checkout(&gogit.CheckoutOptions{Branch: branchRef, Force: force || populate})
+	}
+	if err != nil {
 		// Do not leave a partial native attempt for RunExternal to trip
 		// over: restore the branch (or drop the new one), HEAD and index.
 		if oldBranch == nil {

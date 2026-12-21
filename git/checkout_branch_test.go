@@ -334,3 +334,45 @@ func TestNativeCheckoutFileReplacesSymlink(t *testing.T) {
 		t.Errorf("symlink target = %q, %v", got, err)
 	}
 }
+
+func TestSwitchCreateMatchesHostGit(t *testing.T) {
+	needHostGit(t)
+	t.Setenv("LC_ALL", "C")
+	seed := makeTwoCommitRepo(t)
+	for _, args := range [][]string{
+		{"-c", "review/X"},
+		{"--create", "topic", "HEAD~1"},
+		{"-C", "existing", "HEAD~1"},
+		{"--force-create", "existing"},
+		{"-C", "new"},
+		{"-q", "-c", "quiet"},
+		{"-c", "existing"},
+		{"-c", "topic", "missing"},
+		{"-c"},
+		{"--force-create"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			host, native := t.TempDir(), t.TempDir()
+			for _, dir := range []string{host, native} {
+				hostGit(t, dir, "clone", "-q", seed, ".")
+				hostGit(t, dir, "branch", "existing")
+				if args[0] == "-c" && len(args) == 2 {
+					write(t, dir, "a.txt", "staged\n")
+					hostGit(t, dir, "add", "a.txt")
+					write(t, dir, "a.txt", "unstaged\n")
+				}
+			}
+			argv := append([]string{"switch"}, args...)
+			out, diag, code := hostGitCode(t, host, argv...)
+			got, err := Exec(t.Context(), native, argv)
+			if err != nil || got == nil || got.ExitCode != code || got.Stdout != out || got.Stderr != diag {
+				t.Fatalf("native %+v, %v; host (%q, %q, %d)", got, err, out, diag, code)
+			}
+			for _, probe := range [][]string{{"symbolic-ref", "HEAD"}, {"show-ref", "--heads"}, {"ls-files", "--stage"}, {"diff"}} {
+				if want, got := hostGit(t, host, probe...), hostGit(t, native, probe...); got != want {
+					t.Errorf("%q: got %q, want %q", probe, got, want)
+				}
+			}
+		})
+	}
+}

@@ -57,6 +57,7 @@ var execHandlers = map[string]execFunc{
 	"commit":   nativeCommit,
 	"branch":   nativeBranch,
 	"checkout": nativeCheckout,
+	"switch":   nativeSwitch,
 	"reset":    nativeReset,
 	"stash":    nativeStash,
 	"worktree": nativeWorktree,
