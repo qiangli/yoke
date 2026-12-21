@@ -200,6 +200,17 @@ func newQueueInTempRepo(t *testing.T) (queueDir, root string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	// A go command run under this HOME starts the toolchain's telemetry child,
+	// which creates $HOME/.config/go/telemetry/upload after the test body has
+	// returned; the TempDir cleanup then fails with "directory not empty".
+	// Telemetry mode off starts no child.
+	t.Setenv("XDG_CONFIG_HOME", home+"/.config")
+	if err := os.MkdirAll(home+"/.config/go/telemetry", 0o755); err != nil {
+		t.Fatalf("telemetry dir: %v", err)
+	}
+	if err := os.WriteFile(home+"/.config/go/telemetry/mode", []byte("off\n"), 0o644); err != nil {
+		t.Fatalf("telemetry mode: %v", err)
+	}
 
 	old, err := os.Getwd()
 	if err != nil {

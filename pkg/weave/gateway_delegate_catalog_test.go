@@ -30,6 +30,12 @@ func fakeWorkerCatalog(t *testing.T, name string, signedIn bool) (*fleet.Catalog
 	cat := fleet.New(fleet.WithRoot(t.TempDir()))
 	tool := fleet.Tool{Name: name, Kind: "cli", CLI: fleet.ToolCLI{Binary: bin}}
 	tool.CLI.Launch.Exec = "{binary} exec {prompt}"
+	if name == "zcode" {
+		// The bare name zcode is an alias of the agent zcode-glm-5.4, so its
+		// launch binds a model, and a tool with no {model} in its template is
+		// refused. The real zcode tool carries the model; so does this one.
+		tool.CLI.Launch.Exec = "{binary} exec --model {model} {prompt}"
+	}
 	tool.CLI.Launch.Auth.CheckExec = "login status"
 	if err := cat.SaveTool(tool); err != nil {
 		t.Fatal(err)
