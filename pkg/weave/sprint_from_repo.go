@@ -183,52 +183,75 @@ func ensureSprintFromRepo(dir, handle string) (s *weaveStory, created bool, err 
 	if cand == nil {
 		return nil, false, fmt.Errorf("%w, and no story in %s names it (a story carries its sprint as sprint_id in docs/todo/ frontmatter — pull, or check the uuid)", ferr, root)
 	}
+	var rec *sprintRecord
+	if r, ok := readSprintRecords(root)[cand.UUID]; ok {
+		rec = &r
+	}
 	lerr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
-		// Re-check under the lock: a concurrent verb may have created it.
-		for _, have := range q.Stories {
-			if strings.EqualFold(have.UUID, cand.UUID) {
-				s = have
-				return nil
-			}
-		}
-		if q.NextStoryID == 0 {
-			q.NextStoryID = 1
-		}
-		id := cand.Seq
-		if id <= 0 || findWeaveStory(q, id) != nil {
-			id = nextSprintID(q)
-		}
-		if q.NextStoryID <= id {
-			q.NextStoryID = id + 1
-		}
-		title := cand.Title
-		if title == "" {
-			title = "sprint " + cand.UUID
-		}
-		now := time.Now().UTC()
-		s = &weaveStory{
-			ID: id, UUID: cand.UUID, Title: title, Column: "backlog",
-			StoryRoots: []string{root},
-			Execution:  sprintExecution{PriorityFirst: true},
-			Created:    now, UpdatedAt: now,
-		}
-		if cand.Seq > 0 {
-			// A repo-relative doc ref is a git path: forward slashes on every OS.
-			plan := fmt.Sprintf("docs/sprint-%d-master-execution-plan.md", cand.Seq)
-			if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(plan))); err == nil && !st.IsDir() {
-				s.SpecRef = plan
-			}
-		}
-		weaveStoryAppend(s, "conductor", kindStage, fmt.Sprintf("created from the checkout %s: %d stories carry sprint_id %s (filed as #%d there)", root, cand.Stories, cand.UUID, cand.Seq))
-		q.Stories = append(q.Stories, s)
-		mintSprintHandles(q)
-		created = true
+		s, created = cardFromRepoLocked(q, cand, rec)
 		return nil
 	})
 	if lerr != nil {
 		return nil, false, lerr
 	}
 	return s, created, nil
+}
+
+// cardFromRepoLocked returns this host's card for a sprint the checkout
+// carries, creating it when there is none. rec is the sprint's committed
+// record when the checkout has one: an open record gives the card its column
+// and plan reference. Call it with the queue lock held.
+func cardFromRepoLocked(q *weaveQueue, cand *repoSprint, rec *sprintRecord) (s *weaveStory, created bool) {
+	// Re-check under the lock: a concurrent verb may have created it.
+	for _, have := range q.Stories {
+		if strings.EqualFold(have.UUID, cand.UUID) {
+			return have, false
+		}
+	}
+	if q.NextStoryID == 0 {
+		q.NextStoryID = 1
+	}
+	id := cand.Seq
+	if id <= 0 || findWeaveStory(q, id) != nil {
+		id = nextSprintID(q)
+	}
+	if q.NextStoryID <= id {
+		q.NextStoryID = id + 1
+	}
+	title := cand.Title
+	if title == "" {
+		title = "sprint " + cand.UUID
+	}
+	column := "backlog"
+	if rec != nil && rec.Column == "doing" {
+		column = "doing"
+	}
+	now := time.Now().UTC()
+	s = &weaveStory{
+		ID: id, UUID: cand.UUID, Title: title, Column: column,
+		StoryRoots: []string{cand.Root},
+		Execution:  sprintExecution{PriorityFirst: true},
+		Created:    now, UpdatedAt: now,
+		// The card mirrors the checkout; it has changed nothing to write back.
+		RecordColumn: column,
+	}
+	if rec != nil && rec.SpecRef != "" {
+		s.SpecRef = rec.SpecRef
+	} else if cand.Seq > 0 {
+		// A repo-relative doc ref is a git path: forward slashes on every OS.
+		plan := fmt.Sprintf("docs/sprint-%d-master-execution-plan.md", cand.Seq)
+		if st, err := os.Stat(filepath.Join(cand.Root, filepath.FromSlash(plan))); err == nil && !st.IsDir() {
+			s.SpecRef = plan
+		}
+	}
+	from := fmt.Sprintf("%d stories carry sprint_id %s", cand.Stories, cand.UUID)
+	if rec != nil {
+		from = fmt.Sprintf("its record says %s", rec.Column)
+	}
+	weaveStoryAppend(s, "conductor", kindStage, fmt.Sprintf("created from the checkout %s: %s (filed as #%d there)", cand.Root, from, cand.Seq))
+	q.Stories = append(q.Stories, s)
+	mintSprintHandles(q)
+	return s, true
 }
 
 // sprintArg resolves a verb's <sprint> argument — a number, uuid, slug or
@@ -275,8 +298,12 @@ func repoSprintsNotOnBoard(q *weaveQueue) []repoSprint {
 	for _, s := range q.Stories {
 		have[strings.ToLower(s.UUID)] = true
 	}
+	records := readSprintRecords(root)
 	var out []repoSprint
 	for _, c := range cands {
+		if records[c.UUID].Column == "done" {
+			continue // ended, by its committed record
+		}
 		if !have[c.UUID] {
 			out = append(out, c)
 		}

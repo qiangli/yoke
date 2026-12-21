@@ -822,6 +822,7 @@ func saveWeaveQueue(dir string, q *weaveQueue) error {
 		}
 	}
 	weaveReconcileRunInstances(q)
+	syncSprintRecords(q, os.Stderr)
 	path := filepath.Join(dir, "queue.json")
 	tmp := path + ".tmp"
 	b, err := json.MarshalIndent(q, "", "  ")

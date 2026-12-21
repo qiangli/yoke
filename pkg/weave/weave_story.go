@@ -56,6 +56,9 @@ type weaveStory struct {
 	Supersedes   []string         `json:"supersedes,omitempty"`
 	Goal         []sprintGoalItem `json:"goal,omitempty"`        // durable outcomes; completion is derived
 	StoryRoots   []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
+	// RecordColumn is the column last written to the sprint's committed record
+	// (sprint_repo_record.go); empty when none was written.
+	RecordColumn string `json:"record_column,omitempty"`
 	Execution    sprintExecution  `json:"execution,omitempty"`   // policy + current focus, never a copied order
 	Lease        *weaveStoryLease `json:"lease,omitempty"`       // current conductor + heartbeat
 	LeaseEpoch   uint64           `json:"lease_epoch,omitempty"` // fencing token: bumped each time the seat changes hands
@@ -384,6 +387,13 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 	dir, err := weaveStoryDir(cmd, mode, "sprint board")
 	if err != nil {
 		return err
+	}
+	if !brief {
+		// Open sprints the checkout's records name get their card here, so a
+		// fresh clone shows them in their columns without naming any.
+		if aerr := adoptOpenRepoSprints(dir, cmd.ErrOrStderr()); aerr != nil {
+			return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint board", weavecli.ExitGenericFail, aerr))
+		}
 	}
 	load := loadWeaveQueue
 	if brief {
