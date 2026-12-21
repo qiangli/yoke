@@ -322,3 +322,76 @@ func TestPullExplicitBranch(t *testing.T) {
 		t.Errorf("feature branch did not advance")
 	}
 }
+
+// A fast-forward that moves a submodule pin goes through with an unrelated
+// untracked file in the superproject: the gitlink moves in the index, the
+// submodule's checkout is left for `submodule update`, as git does it.
+func TestPullMovesSubmodulePinWithUnrelatedUntrackedFile(t *testing.T) {
+	needHostGit(t)
+	base := t.TempDir()
+	mk := func(name string) string {
+		d := filepath.Join(base, name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hostGit(t, d, "init", "-q", "-b", "main")
+		write(t, d, name+".txt", "one\n")
+		hostGit(t, d, "add", "-A")
+		hostGit(t, d, "commit", "-q", "-m", "init")
+		return d
+	}
+	sub, top := mk("sub"), mk("top")
+	hostGit(t, top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "dep")
+	hostGit(t, top, "commit", "-q", "-m", "add dep")
+	oldPin := strings.TrimSpace(hostGit(t, sub, "rev-parse", "HEAD"))
+
+	clone := filepath.Join(base, "clone")
+	hostGit(t, base, "clone", "-q", top, clone)
+	if res, err := nativeSubmodule(t.Context(), clone, []string{"update", "--init"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("submodule update: res=%+v err=%v", res, err)
+	}
+
+	// Upstream moves the pin and changes one ordinary file.
+	write(t, sub, "sub.txt", "two\n")
+	hostGit(t, sub, "commit", "-q", "-am", "advance sub")
+	newPin := strings.TrimSpace(hostGit(t, sub, "rev-parse", "HEAD"))
+	hostGit(t, filepath.Join(top, "dep"), "-c", "protocol.file.allow=always", "pull", "-q", "origin", "main")
+	write(t, top, "top.txt", "two\n")
+	hostGit(t, top, "commit", "-q", "-am", "move the pin")
+	tip := strings.TrimSpace(hostGit(t, top, "rev-parse", "HEAD"))
+
+	write(t, clone, "note.txt", "unrelated\n")
+	res, err := Pull(PullOptions{RepoPath: clone})
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	if !strings.Contains(res.Message, "Fast-forward") {
+		t.Errorf("message = %q, want Fast-forward", res.Message)
+	}
+	if got := strings.TrimSpace(hostGit(t, clone, "rev-parse", "HEAD")); got != tip {
+		t.Errorf("HEAD = %s, want %s", got, tip)
+	}
+	if got := hostGit(t, clone, "ls-files", "-s", "dep"); !strings.HasPrefix(got, "160000 "+newPin+" 0") {
+		t.Errorf("index gitlink = %q, want 160000 %s", got, newPin)
+	}
+	if got := strings.TrimSpace(hostGit(t, filepath.Join(clone, "dep"), "rev-parse", "HEAD")); got != oldPin {
+		t.Errorf("submodule checkout moved to %s; pull must leave it at %s", got, oldPin)
+	}
+	if got := readFile(t, clone, "top.txt"); got != "two\n" {
+		t.Errorf("top.txt = %q, want the pulled content", got)
+	}
+	if got := readFile(t, clone, "note.txt"); got != "unrelated\n" {
+		t.Errorf("untracked file changed: %q", got)
+	}
+	// Host git reads the result the way it reads its own pull: the pin is
+	// ahead of the checkout, nothing else is off.
+	if got := hostGit(t, clone, "status", "--porcelain"); got != " M dep\n?? note.txt\n" {
+		t.Errorf("host git status after pull = %q, want the moved pin and the untracked file", got)
+	}
+	if res, err := nativeSubmodule(t.Context(), clone, []string{"update", "--init"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("submodule update after pull: res=%+v err=%v", res, err)
+	}
+	if got := strings.TrimSpace(hostGit(t, filepath.Join(clone, "dep"), "rev-parse", "HEAD")); got != newPin {
+		t.Errorf("after submodule update the checkout is %s, want %s", got, newPin)
+	}
+}

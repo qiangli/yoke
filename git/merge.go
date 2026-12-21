@@ -149,7 +149,22 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 			// A rename surfaces as Delete+Insert, so From handling above
 			// plus this branch covers it.
 			if ch.To.TreeEntry.Mode == filemode.Submodule {
-				return fmt.Errorf("fast-forward touches submodule %q, which cannot be updated with a dirty worktree — commit or discard local changes and retry", ch.To.Name)
+				// A moved pin changes the gitlink in the index and nothing
+				// else, as git does: the submodule's own checkout stays where
+				// it is until `submodule update`. This path used to refuse,
+				// so one unrelated untracked file in the superproject blocked
+				// every pull that moved a pin (umbrella todo b0f81504).
+				if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(ch.To.Name)), 0o755); err != nil {
+					return fmt.Errorf("mkdir for submodule %s: %w", ch.To.Name, err)
+				}
+				entry, err := idx.Entry(ch.To.Name)
+				if err != nil {
+					entry = idx.Add(ch.To.Name)
+				}
+				entry.Hash = ch.To.TreeEntry.Hash
+				entry.Mode = filemode.Submodule
+				entry.Size = 0
+				continue
 			}
 			size, err := writeBlobToWorktree(r, root, ch.To.Name, ch.To.TreeEntry)
 			if err != nil {
