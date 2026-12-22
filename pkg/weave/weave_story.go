@@ -58,7 +58,7 @@ type weaveStory struct {
 	StoryRoots   []string         `json:"story_roots,omitempty"` // repo todo stores contributing stories
 	// RecordColumn is the column last written to the sprint's committed record
 	// (sprint_repo_record.go); empty when none was written.
-	RecordColumn string `json:"record_column,omitempty"`
+	RecordColumn string           `json:"record_column,omitempty"`
 	Execution    sprintExecution  `json:"execution,omitempty"`   // policy + current focus, never a copied order
 	Lease        *weaveStoryLease `json:"lease,omitempty"`       // current conductor + heartbeat
 	LeaseEpoch   uint64           `json:"lease_epoch,omitempty"` // fencing token: bumped each time the seat changes hands
@@ -1094,13 +1094,11 @@ func newWeaveStoryShowCmd() *cobra.Command {
 		Short: "Show a sprint card: spec, acceptance, continuity, lease, thread, tasks",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// A seq, a uuid, a slug or an ancestral path (D14) — and a card this
-			// host has not got yet is created from the checkout's stories.
-			id, err := sprintArg(cmd, flags.mode(), "sprint show", args[0])
+			s, err := sprintCardArg(cmd, flags.mode(), "sprint show", args[0], true)
 			if err != nil {
 				return err
 			}
-			return runWeaveStoryShow(cmd, id, &flags, links)
+			return runWeaveStoryShow(cmd, s, &flags, links)
 		},
 	}
 	flags.attach(cmd)
@@ -1128,21 +1126,9 @@ func weaveStoryLeaseStatus(s *weaveStory, stale bool, now time.Time) string {
 	return fmt.Sprintf("STALE (no heartbeat for %s — take it)", now.Sub(s.Lease.At).Round(time.Minute))
 }
 
-func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, links bool) error {
+func runWeaveStoryShow(cmd *cobra.Command, s *weaveStory, flags *weaveOutputFlags, links bool) error {
 	mode := flags.mode()
-	dir, err := weaveStoryDir(cmd, mode, "sprint show")
-	if err != nil {
-		return err
-	}
-	q, lerr := loadWeaveQueue(dir)
-	if lerr != nil {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint show", weavecli.ExitGenericFail, lerr))
-	}
-	s := findWeaveStory(q, id)
-	if s == nil {
-		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint show", weavecli.ExitInvalidArg,
-			fmt.Errorf("sprint #%d not found", id)))
-	}
+	id := s.ID
 	if mode == weavecli.OutputJSON {
 		progress := make([]map[string]any, 0, len(s.Goal))
 		for _, g := range s.Goal {
@@ -1163,7 +1149,11 @@ func runWeaveStoryShow(cmd *cobra.Command, id int64, flags *weaveOutputFlags, li
 		return ec(emitOK(cmd.OutOrStdout(), mode, "sprint show", payload))
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintf(out, "sprint #%d [%s] — %s\n", s.ID, s.Column, s.Title)
+	column := s.Column
+	if column == "" {
+		column = "no recorded column"
+	}
+	fmt.Fprintf(out, "sprint #%d [%s] — %s\n", s.ID, column, s.Title)
 	r := sprintRefOf(s)
 	fmt.Fprintf(out, "  ref:        %s · %s · %s\n", r.Ref, r.UUID, r.Slug)
 	fmt.Fprintf(out, "  path:       %s\n", r.Path)

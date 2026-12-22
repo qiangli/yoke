@@ -51,7 +51,7 @@ func sprintOutcomeCost(s *weaveStory, now time.Time) sprintOutcomeCostReport {
 			continue
 		}
 		for _, it := range items {
-			if it.Sprint != s.ID {
+			if !storyBelongsToSprint(it, s) {
 				continue
 			}
 			total++

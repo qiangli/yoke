@@ -51,23 +51,11 @@ func newSprintPlanCmd() *cobra.Command {
 			if agents < 1 {
 				return fmt.Errorf("--agents must be positive")
 			}
-			id, err := sprintArg(cmd, (&weaveOutputFlags{}).mode(), "sprint plan", args[0])
+			s, err := sprintCardArg(cmd, (&weaveOutputFlags{}).mode(), "sprint plan", args[0], true)
 			if err != nil {
 				return err
 			}
-			dir, err := sprintStoreDir()
-			if err != nil {
-				return err
-			}
-			q, err := loadWeaveQueue(dir)
-			if err != nil {
-				return err
-			}
-			s := findWeaveStory(q, id)
-			if s == nil {
-				return fmt.Errorf("sprint #%d not found", id)
-			}
-			cutoff := id
+			cutoff := s.ID
 			if replay {
 				cutoff = 0
 			}

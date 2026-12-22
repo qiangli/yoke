@@ -175,6 +175,10 @@ func TestSprintFromRepoTakesTheNextNumberWhenTheForeignOneIsTaken(t *testing.T) 
 	if !strings.Contains(out, "S1 frontmatter") {
 		t.Fatalf("stories match by uuid:\n%s", out)
 	}
+	out, err = runSprintErr(t, "show", "229", "--json")
+	if err != nil || !strings.Contains(out, "0/2 stories closed") {
+		t.Fatalf("show must count stories by UUID after renumbering: %v\n%s", err, out)
+	}
 }
 
 func TestSprintFromRepoRefusesWhatNoStoryNames(t *testing.T) {

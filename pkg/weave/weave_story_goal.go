@@ -968,22 +968,11 @@ func newSprintNextCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	cmd := &cobra.Command{Use: "next <sprint>", Short: "Show the highest-priority runnable sprint story", Args: cobra.ExactArgs(1)}
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		id, err := sprintArg(cmd, flags.mode(), "sprint next", args[0])
+		s, err := sprintCardArg(cmd, flags.mode(), "sprint next", args[0], true)
 		if err != nil {
 			return err
 		}
-		dir, err := weaveStoryDir(cmd, flags.mode(), "sprint next")
-		if err != nil {
-			return err
-		}
-		q, err := loadWeaveQueue(dir)
-		if err != nil {
-			return err
-		}
-		s := findWeaveStory(q, id)
-		if s == nil {
-			return fmt.Errorf("sprint #%d not found", id)
-		}
+		id := s.ID
 		next, err := nextSprintStory(s)
 		if err != nil {
 			return err

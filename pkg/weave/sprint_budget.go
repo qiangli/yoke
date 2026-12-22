@@ -296,13 +296,11 @@ func mutateBudget(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int
 		if s == nil {
 			return fmt.Errorf("sprint #%d not found", id)
 		}
-		if fn != nil {
-			l, err := fn(s)
-			if err != nil {
-				return err
-			}
-			line = l
+		l, err := fn(s)
+		if err != nil {
+			return err
 		}
+		line = l
 		v, err := budgetView(s)
 		if err != nil {
 			return err
@@ -313,6 +311,22 @@ func mutateBudget(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int
 	if lockErr != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, weavecli.ExitPrecondFail, lockErr))
 	}
+	return renderSprintBudget(cmd, mode, view, line)
+}
+
+func showSprintBudget(cmd *cobra.Command, flags *weaveOutputFlags, op, handle string) error {
+	s, err := sprintCardArg(cmd, flags.mode(), op, handle, true)
+	if err != nil {
+		return err
+	}
+	view, err := budgetView(s)
+	if err != nil {
+		return ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), op, weavecli.ExitPrecondFail, err))
+	}
+	return renderSprintBudget(cmd, flags.mode(), view, "")
+}
+
+func renderSprintBudget(cmd *cobra.Command, mode weavecli.OutputMode, view sprintBudgetView, line string) error {
 	if mode == weavecli.OutputJSON {
 		data, err := json.MarshalIndent(view, "", "  ")
 		if err != nil {
@@ -350,11 +364,7 @@ Amounts stay on this host: in the card and the ledger beside the board,
 never in the committed todo store, the card thread or a message.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := sprintArg(cmd, flags.mode(), "sprint budget", "last")
-			if err != nil {
-				return err
-			}
-			return mutateBudget(cmd, &flags, "sprint budget", id, nil)
+			return showSprintBudget(cmd, &flags, "sprint budget", "last")
 		},
 	}
 	flags.attach(cmd)
@@ -711,10 +721,11 @@ func newSprintBudgetLedgerCmd() *cobra.Command {
 		Short: "Every claim and payment recorded for the sprint",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := sprintArg(cmd, flags.mode(), "sprint budget ledger", args[0])
+			s, err := sprintCardArg(cmd, flags.mode(), "sprint budget ledger", args[0], true)
 			if err != nil {
 				return err
 			}
+			id := s.ID
 			rows, err := readSprintPayments(id)
 			if err != nil {
 				return ec(weavecli.EmitError(cmd.ErrOrStderr(), flags.mode(), "sprint budget ledger", weavecli.ExitGenericFail, err))
@@ -750,11 +761,7 @@ func newSprintBudgetShowCmd() *cobra.Command {
 		Short: "Show the range, story weights and prices, the bid, and committed, paid and remaining",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, err := sprintArg(cmd, flags.mode(), "sprint budget show", args[0])
-			if err != nil {
-				return err
-			}
-			return mutateBudget(cmd, &flags, "sprint budget show", id, nil)
+			return showSprintBudget(cmd, &flags, "sprint budget show", args[0])
 		},
 	}
 	flags.attach(cmd)

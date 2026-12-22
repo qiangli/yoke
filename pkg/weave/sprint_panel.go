@@ -261,10 +261,11 @@ func newSprintPanelCmd() *cobra.Command {
 		}
 
 		flags := &weaveOutputFlags{}
-		id, err := sprintArg(cmd, flags.mode(), "sprint panel", sprintArgStr)
+		s, err := sprintCardArg(cmd, flags.mode(), "sprint panel", sprintArgStr, subverb == "audit")
 		if err != nil {
 			return err
 		}
+		id := s.ID
 
 		switch subverb {
 		case "draw":
@@ -274,7 +275,7 @@ func newSprintPanelCmd() *cobra.Command {
 		case "verdict":
 			return runSprintPanelVerdict(cmd, id, flags, caseID)
 		case "audit":
-			return runSprintPanelAudit(cmd, id, flags, season, rate)
+			return runSprintPanelAudit(cmd, s, season, rate)
 		default:
 			return fmt.Errorf("unknown panel subverb %q; want draw|vote|verdict|audit", subverb)
 		}
@@ -599,7 +600,7 @@ func runSprintPanelVerdict(cmd *cobra.Command, id int64, flags *weaveOutputFlags
 	return nil
 }
 
-func runSprintPanelAudit(cmd *cobra.Command, id int64, flags *weaveOutputFlags, season int, rate float64) error {
+func runSprintPanelAudit(cmd *cobra.Command, s *weaveStory, season int, rate float64) error {
 	if season <= 0 {
 		season = ladder.SeasonOf(time.Now().UTC())
 	}
@@ -607,44 +608,23 @@ func runSprintPanelAudit(cmd *cobra.Command, id int64, flags *weaveOutputFlags, 
 		rate = 0.10
 	}
 
-	board, err := sprintStoreDir()
-	if err != nil {
-		return err
-	}
-
-	plantedPath, _ := sprintPlantedPath(id)
+	plantedPath, _ := sprintPlantedPath(s.ID)
 	plantedMap, _ := readPlantedFile(plantedPath)
 
-	var verdicts []panelVerdictEvent
-	err = withWeaveQueueLock(board, func(q *weaveQueue) error {
-		s := findWeaveStory(q, id)
-		if s == nil {
-			return fmt.Errorf("sprint #%d not found", id)
-		}
-
-		verdictsByCase := make(map[string]panelVerdictEvent)
-		for _, c := range s.Thread {
-			if c.Kind == "verdict" || c.Kind == "decision" {
-				var ev panelVerdictEvent
-				if err := json.Unmarshal([]byte(c.Body), &ev); err == nil && ev.Case != "" {
-					if ev.Season == 0 {
-						ev.Season = ladder.SeasonOf(c.At)
-					}
-					verdictsByCase[ev.Case] = ev
+	verdictsByCase := make(map[string]panelVerdictEvent)
+	for _, c := range s.Thread {
+		if c.Kind == "verdict" || c.Kind == "decision" {
+			var ev panelVerdictEvent
+			if err := json.Unmarshal([]byte(c.Body), &ev); err == nil && ev.Case != "" {
+				if ev.Season == 0 {
+					ev.Season = ladder.SeasonOf(c.At)
 				}
+				verdictsByCase[ev.Case] = ev
 			}
 		}
-		for _, v := range verdictsByCase {
-			verdicts = append(verdicts, v)
-		}
-		return nil
-	})
-	if err != nil {
-		return err
 	}
-
 	var sampled []panelVerdictEvent
-	for _, v := range verdicts {
+	for _, v := range verdictsByCase {
 		// Non-planted only
 		if plantedMap[v.Case].Planted {
 			continue

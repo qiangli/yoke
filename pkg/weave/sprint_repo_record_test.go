@@ -2,6 +2,7 @@ package weave
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -232,5 +233,159 @@ func TestBoardFindsRecordsUnderBashyHomeWhenNoCheckoutIsAround(t *testing.T) {
 	}
 	if !strings.Contains(out, "sprint: created #12 [backlog] on this host from its record in "+repo) {
 		t.Fatalf("with no checkout around, the board finds the repository under the bashy home:\n%s", out)
+	}
+}
+
+func TestSprintLookupColumns(t *testing.T) {
+	const uuid = "0a478ce2-e8fd-5c6f-8846-056bada92a7c"
+	for _, tc := range []struct {
+		name, record, second, want string
+		existing                   bool
+	}{
+		{"done", "done", "wontfix", "done", false},
+		{"historical", "", "wontfix", "", false},
+		{"active", "", "todo", "backlog", false},
+		{"known", "", "known", "backlog", false},
+		{"planned", "backlog", "done", "backlog", false},
+		{"doing", "doing", "done", "doing", false},
+		{"existing", "", "done", "doing", true},
+	} {
+		for _, handle := range []string{"228", uuid} {
+			t.Run(tc.name+"/"+handle, func(t *testing.T) {
+				home, repo := repoWithForeignSprint(t)
+				dir := filepath.Join(home, "sprint")
+				for name, state := range map[string]string{"aaaaaaaaaaa1-s1.md": "done", "aaaaaaaaaaa2-s2.md": tc.second} {
+					path := filepath.Join(repo, "docs", "todo", name)
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if state == "done" || state == "wontfix" {
+						state += "\nclosed: 2026-12-20T12:00:00Z"
+					}
+					if err := os.WriteFile(path, bytes.Replace(raw, []byte("status: todo"), []byte("status: "+state), 1), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r := sprintRecord{UUID: uuid, Seq: 228, Title: "Local-only sprint and todo", Column: tc.record}
+				if tc.existing {
+					r.Column = "doing"
+					if err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
+						cardFromRepoLocked(q, &repoSprint{UUID: uuid, Seq: 228, Title: r.Title, Root: repo}, &r)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var original string
+				if tc.record != "" {
+					original = writeRecordFile(t, repo, r)
+				}
+				run := func(args ...string) string {
+					t.Helper()
+					out, stderr, code, _ := runSprintStreams(t, append(args, "--json")...)
+					if code != 0 {
+						t.Fatalf("%v: %d %s %s", args, code, out, stderr)
+					}
+					return out
+				}
+				board := func(want string, flags ...string) {
+					t.Helper()
+					var doc struct {
+						Result struct{ Stories []weaveStory }
+					}
+					if err := json.Unmarshal([]byte(run(append([]string{"board"}, flags...)...)), &doc); err != nil {
+						t.Fatal(err)
+					}
+					rows := doc.Result.Stories
+					if want == "" && len(rows) == 0 {
+						return
+					}
+					if len(rows) != 1 || rows[0].UUID != uuid || rows[0].Column != want || want == "" {
+						t.Fatalf("board %v want %q, got %+v", flags, want, rows)
+					}
+				}
+				before := tc.want
+				if !tc.existing && (tc.record == "" || tc.record == "done") {
+					before = ""
+				}
+				board(before)
+				var first []byte
+				for range 2 {
+					var doc struct{ Result struct{ Sprint weaveStory } }
+					out := run("show", handle)
+					if err := json.Unmarshal([]byte(out), &doc); err != nil {
+						t.Fatal(err)
+					}
+					s := doc.Result.Sprint
+					card, err := json.Marshal(s)
+					if err != nil || (first != nil && !bytes.Equal(first, card)) {
+						t.Fatalf("unstable lookup: %v\n%s\n%s", err, first, card)
+					}
+					first = card
+					if s.UUID != uuid || s.ID != 228 || s.Column != tc.want || s.Title != r.Title || len(s.StoryRoots) != 1 || s.StoryRoots[0] != repo {
+						t.Fatalf("show: %+v", s)
+					}
+					q, err := loadWeaveQueue(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.want == "" {
+						if len(q.Stories) != 0 || !s.Created.IsZero() || len(s.Thread) != 0 || !strings.Contains(out, "2/2 stories closed") {
+							t.Fatalf("expected a transient view with both stories closed, got %d saved cards and %s", len(q.Stories), out)
+						}
+					} else if len(q.Stories) != 1 || q.Stories[0].UUID != uuid || q.Stories[0].Column != tc.want || q.Stories[0].RecordColumn != tc.want || len(q.Stories[0].Thread) != 1 {
+						t.Fatalf("reload: %+v", q.Stories)
+					}
+					board(tc.want)
+					open, done := tc.want, ""
+					if tc.want == "done" {
+						open, done = "", "done"
+					}
+					board(open, "--brief", "--column", "doing,backlog")
+					board(done, "--brief", "--column", "done")
+					raw, err := os.ReadFile(sprintRecordPath(repo, uuid))
+					if (tc.record == "" && !os.IsNotExist(err)) || string(raw) != original {
+						t.Fatalf("record changed: %v %s", err, raw)
+					}
+				}
+				if tc.want == "" {
+					checkHistoricalCommands(t, repo, handle)
+					board("")
+					run("move", handle, "doing", "--announce=false")
+					board("doing")
+				}
+			})
+		}
+	}
+}
+
+func checkHistoricalCommands(t *testing.T, repo, handle string) {
+	t.Helper()
+	plan := filepath.Join(repo, "plan.json")
+	if err := os.WriteFile(plan, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"show", handle}, {"next", handle}, {"directive", "list", handle},
+		{"budget", "ledger", handle}, {"budget", "show", handle},
+		{"panel", handle, "audit"}, {"plan", handle, "--schedule"},
+		{"shadow-plan", handle, "--plan", plan},
+	} {
+		out, err := runSprintErr(t, args...)
+		var wantError string
+		switch {
+		case args[0] == "budget" && args[1] == "show":
+			wantError = "no budget"
+		case args[0] == "shadow-plan":
+			wantError = "no assign"
+		}
+		if wantError != "" {
+			if err == nil || !strings.Contains(out+err.Error(), wantError) {
+				t.Fatalf("%v: %s %v", args, out, err)
+			}
+		} else if err != nil || strings.Contains(out, "sprint: created") {
+			t.Fatalf("%v: %s %v", args, out, err)
+		}
 	}
 }

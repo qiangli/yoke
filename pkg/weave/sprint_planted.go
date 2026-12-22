@@ -549,7 +549,7 @@ func newSprintShadowPlanCmd() *cobra.Command {
 	cmd.Flags().IntVar(&days, "days", 14, "simulation horizon")
 	cmd.Flags().IntVar(&slots, "slots", 2, "parallel slots")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		n, e := sprintArg(cmd, (&weaveOutputFlags{}).mode(), "sprint shadow-plan", args[0])
+		s, e := sprintCardArg(cmd, (&weaveOutputFlags{}).mode(), "sprint shadow-plan", args[0], true)
 		if e != nil {
 			return e
 		}
@@ -561,18 +561,7 @@ func newSprintShadowPlanCmd() *cobra.Command {
 		if e = json.Unmarshal(b, &proposed); e != nil {
 			return e
 		}
-		dir, e := sprintStoreDir()
-		if e != nil {
-			return e
-		}
-		q, e := loadWeaveQueue(dir)
-		if e != nil {
-			return e
-		}
-		s := findWeaveStory(q, n)
-		if s == nil {
-			return fmt.Errorf("sprint not found")
-		}
+		n := s.ID
 		var actual []ladder.PlanStep
 		events, e := sprintAssignReadEvents()
 		if e != nil {

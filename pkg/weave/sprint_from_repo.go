@@ -33,7 +33,8 @@ import (
 // point: sessions and cards are local, coordination between people happens
 // outside, keyed by the uuid.
 //
-// The card is created on the first verb that names it and the next verb finds
+// Except for read-only lookups of recordless, terminal stories, the card
+// is created on the first verb that names it and the next verb finds
 // it by uuid, so there is no adopt step and nothing to undo. A host-local
 // board write is not a write to the checkout (D13 holds). The number may
 // differ from the one in the frontmatter — that is the seq being a label
@@ -41,11 +42,12 @@ import (
 
 // repoSprint is one sprint as the checkout's stories describe it.
 type repoSprint struct {
-	UUID    string
-	Title   string
-	Seq     int64 // the number most stories carry — the filer's local label
-	Stories int
-	Root    string
+	UUID      string
+	Title     string
+	Seq       int64 // the number most stories carry — the filer's local label
+	Stories   int
+	AllClosed bool
+	Root      string
 }
 
 // repoSprints groups the checkout's stories by sprint_id. Stories without one
@@ -59,6 +61,7 @@ func repoSprints(root string) ([]repoSprint, error) {
 		titles map[string]int
 		seqs   map[int64]int
 		n      int
+		active bool
 	}
 	byUUID := map[string]*acc{}
 	for _, it := range items {
@@ -72,6 +75,9 @@ func repoSprints(root string) ([]repoSprint, error) {
 			byUUID[id] = a
 		}
 		a.n++
+		if !todopkg.IsClosed(it.Status) {
+			a.active = true
+		}
 		if t := strings.TrimSpace(it.SprintTitle); t != "" {
 			a.titles[t]++
 		}
@@ -81,7 +87,7 @@ func repoSprints(root string) ([]repoSprint, error) {
 	}
 	out := make([]repoSprint, 0, len(byUUID))
 	for id, a := range byUUID {
-		rs := repoSprint{UUID: id, Stories: a.n, Root: root}
+		rs := repoSprint{UUID: id, Stories: a.n, Root: root, AllClosed: !a.active}
 		best := 0
 		for t, n := range a.titles {
 			if n > best || (n == best && t < rs.Title) {
@@ -153,10 +159,9 @@ func notOnThisHost(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "not found")
 }
 
-// ensureSprintFromRepo answers a handle with this host's card, creating it
-// from the checkout's stories when this host has none. created reports the
-// second case so the caller can say so once.
-func ensureSprintFromRepo(dir, handle string) (s *weaveStory, created bool, err error) {
+// ensureSprintFromRepo resolves a local card or derives it from checkout
+// stories. Only newly persisted cards are announced to the caller.
+func ensureSprintFromRepo(dir, handle string, readOnly bool) (s *weaveStory, created bool, err error) {
 	q, err := loadWeaveQueue(dir)
 	if err != nil {
 		return nil, false, err
@@ -186,6 +191,10 @@ func ensureSprintFromRepo(dir, handle string) (s *weaveStory, created bool, err 
 	var rec *sprintRecord
 	if r, ok := readSprintRecords(root)[cand.UUID]; ok {
 		rec = &r
+	} else if readOnly && cand.AllClosed {
+		// A pre-record sprint has no known column. Use the private queue
+		// snapshot for number and slug allocation only. Never save it.
+		return repoSprintView(q, cand, nil), false, nil
 	}
 	lerr := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		s, created = cardFromRepoLocked(q, cand, rec)
@@ -199,7 +208,7 @@ func ensureSprintFromRepo(dir, handle string) (s *weaveStory, created bool, err 
 
 // cardFromRepoLocked returns this host's card for a sprint the checkout
 // carries, creating it when there is none. rec is the sprint's committed
-// record when the checkout has one: an open record gives the card its column
+// record when the checkout has one: the record gives the card its column
 // and plan reference. Call it with the queue lock held.
 func cardFromRepoLocked(q *weaveQueue, cand *repoSprint, rec *sprintRecord) (s *weaveStory, created bool) {
 	// Re-check under the lock: a concurrent verb may have created it.
@@ -208,6 +217,25 @@ func cardFromRepoLocked(q *weaveQueue, cand *repoSprint, rec *sprintRecord) (s *
 			return have, false
 		}
 	}
+	s = repoSprintView(q, cand, rec)
+	s.Column = "backlog"
+	if rec != nil && isValidColumn(rec.Column) {
+		s.Column = rec.Column
+	}
+	// The card mirrors the checkout. There is nothing to write back.
+	s.RecordColumn = s.Column
+	s.Created = time.Now().UTC()
+	from := fmt.Sprintf("%d stories carry sprint_id %s", cand.Stories, cand.UUID)
+	if rec != nil {
+		from = fmt.Sprintf("its record says %s", rec.Column)
+	}
+	weaveStoryAppend(s, "conductor", kindStage, fmt.Sprintf("created from the checkout %s: %s (filed as #%d there)", cand.Root, from, cand.Seq))
+	return s, true
+}
+
+// repoSprintView allocates handles in q without asserting a lifecycle state.
+// For a historical lookup q is a disposable snapshot.
+func repoSprintView(q *weaveQueue, cand *repoSprint, rec *sprintRecord) *weaveStory {
 	if q.NextStoryID == 0 {
 		q.NextStoryID = 1
 	}
@@ -222,18 +250,10 @@ func cardFromRepoLocked(q *weaveQueue, cand *repoSprint, rec *sprintRecord) (s *
 	if title == "" {
 		title = "sprint " + cand.UUID
 	}
-	column := "backlog"
-	if rec != nil && rec.Column == "doing" {
-		column = "doing"
-	}
-	now := time.Now().UTC()
-	s = &weaveStory{
-		ID: id, UUID: cand.UUID, Title: title, Column: column,
+	s := &weaveStory{
+		ID: id, UUID: cand.UUID, Title: title,
 		StoryRoots: []string{cand.Root},
 		Execution:  sprintExecution{PriorityFirst: true},
-		Created:    now, UpdatedAt: now,
-		// The card mirrors the checkout; it has changed nothing to write back.
-		RecordColumn: column,
 	}
 	if rec != nil && rec.SpecRef != "" {
 		s.SpecRef = rec.SpecRef
@@ -244,34 +264,34 @@ func cardFromRepoLocked(q *weaveQueue, cand *repoSprint, rec *sprintRecord) (s *
 			s.SpecRef = plan
 		}
 	}
-	from := fmt.Sprintf("%d stories carry sprint_id %s", cand.Stories, cand.UUID)
-	if rec != nil {
-		from = fmt.Sprintf("its record says %s", rec.Column)
-	}
-	weaveStoryAppend(s, "conductor", kindStage, fmt.Sprintf("created from the checkout %s: %s (filed as #%d there)", cand.Root, from, cand.Seq))
 	q.Stories = append(q.Stories, s)
 	mintSprintHandles(q)
-	return s, true
+	return s
 }
 
-// sprintArg resolves a verb's <sprint> argument — a number, uuid, slug or
-// ancestral path — to this host's card, creating it from the checkout when
-// this host has none, and says so once on stderr. The verbs a host reaches
-// for first (show, take, start, next, claim, track, tick, move) go through
-// it; every other verb finds the card that one of these created.
+// Mutating verbs require a persisted card. Readers use sprintCardArg
+// directly so they can also render a transient historical view.
 func sprintArg(cmd *cobra.Command, mode weavecli.OutputMode, op, arg string) (int64, error) {
-	dir, err := weaveStoryDir(cmd, mode, op)
+	s, err := sprintCardArg(cmd, mode, op, arg, false)
 	if err != nil {
 		return 0, err
 	}
-	s, created, err := ensureSprintFromRepo(dir, arg)
+	return s.ID, nil
+}
+
+func sprintCardArg(cmd *cobra.Command, mode weavecli.OutputMode, op, arg string, readOnly bool) (*weaveStory, error) {
+	dir, err := weaveStoryDir(cmd, mode, op)
 	if err != nil {
-		return 0, ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, weavecli.ExitInvalidArg, err))
+		return nil, err
+	}
+	s, created, err := ensureSprintFromRepo(dir, arg, readOnly)
+	if err != nil {
+		return nil, ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, weavecli.ExitInvalidArg, err))
 	}
 	if created {
 		announceSprintFromRepo(cmd.ErrOrStderr(), s)
 	}
-	return s.ID, nil
+	return s, nil
 }
 
 func announceSprintFromRepo(w io.Writer, s *weaveStory) {
@@ -317,7 +337,7 @@ func renderSprintsFromRepo(w io.Writer, cands []repoSprint) {
 	if len(cands) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "\nin this checkout, not on this host (%d) — `sprint show <uuid>` creates the card here:\n", len(cands))
+	fmt.Fprintf(w, "\nin this checkout, not on this host (%d) — `sprint show <uuid>` shows the details:\n", len(cands))
 	for _, c := range cands {
 		title := c.Title
 		if title == "" {

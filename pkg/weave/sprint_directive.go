@@ -703,23 +703,11 @@ func newSprintDirectiveListCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const op = "sprint directive list"
 			mode := flags.mode()
-			id, err := sprintArg(cmd, mode, op, args[0])
+			s, err := sprintCardArg(cmd, mode, op, args[0], true)
 			if err != nil {
 				return err
 			}
-			dir, err := weaveStoryDir(cmd, mode, op)
-			if err != nil {
-				return err
-			}
-			q, err := loadWeaveQueue(dir)
-			if err != nil {
-				return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, weavecli.ExitGenericFail, err))
-			}
-			s := findWeaveStory(q, id)
-			if s == nil {
-				return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, op, weavecli.ExitInvalidArg,
-					fmt.Errorf("sprint #%d not found", id)))
-			}
+			id := s.ID
 			directives := activeSprintDirectives(s)
 			if mode == weavecli.OutputJSON {
 				return ec(emitOK(cmd.OutOrStdout(), mode, op, map[string]any{

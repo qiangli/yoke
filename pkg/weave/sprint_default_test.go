@@ -242,7 +242,7 @@ func TestHistoricalUUIDHydratesLikeAnyOther(t *testing.T) {
 	if _, err := st.Save(it); err != nil {
 		t.Fatal(err)
 	}
-	s, created, err := ensureSprintFromRepo(board, historical)
+	s, created, err := ensureSprintFromRepo(board, historical, false)
 	if err != nil || !created || s.ID != 9999 || s.UUID != historical || s.Title != "Maintenance" || s.Epic != "" || s.SpecRef != "" {
 		t.Fatalf("hydration: %v %v %+v", err, created, s)
 	}
@@ -256,7 +256,7 @@ func TestHistoricalUUIDHydratesLikeAnyOther(t *testing.T) {
 	if _, err := st.Save(it); err != nil {
 		t.Fatal(err)
 	}
-	s, _, err = ensureSprintFromRepo(board, other)
+	s, _, err = ensureSprintFromRepo(board, other, false)
 	if err != nil || s.ID != 10000 || s.UUID != other {
 		t.Fatalf("collision: %v %+v", err, s)
 	}
