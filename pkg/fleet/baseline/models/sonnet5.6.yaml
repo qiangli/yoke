@@ -1,0 +1,18 @@
+name: sonnet5.6
+family: sonnet
+version: "5.6"
+band: 4
+band_source: seeded
+band_season: 1
+# A PRIOR, not a measurement. Seeded 2026-12-22 as the successor of Sonnet 5.5
+# (Anthropic's models overview: Claude Sonnet 5.6, `claude-sonnet-5-6`, $2 / $10
+# per MTok, 1M context). It inherits sonnet5.5's declared peg. The `sonnet`
+# family alias re-points to 5.6. Claude Code carries the id from 2.1.354.
+display: Claude Sonnet 5.6
+provider: anthropic
+kind: subscription
+plan: claude-max  # the seat this model is billed through; see plans/claude-max.yaml
+model: claude-sonnet-5-6
+quality: 0.86
+# Carried over from sonnet5.5; not re-priced.
+cost_micro: 6000
