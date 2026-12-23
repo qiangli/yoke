@@ -152,11 +152,24 @@ func (s *typingState) feedByte(b byte) {
 				s.esc = 0
 			case 0x1b:
 				s.esc = 4
+			case '\r', '\n', 0x03:
+				// A person's Enter or Ctrl-C ends the string too and
+				// acts as it does in plain text: terminal replies
+				// never contain CR, so this only fires for a person
+				// who pressed an Alt-] style key and kept typing —
+				// their line must stay tracked (b80b38a59fde review).
+				s.esc = 0
+				s.clearLineLocked()
 			}
 			return
 		case 4: // ESC inside a string: ST ends it, anything else aborts
-			if b == '\\' {
+			switch b {
+			case '\\':
 				s.esc = 0
+				return
+			case '\r', '\n', 0x03:
+				s.esc = 0
+				s.clearLineLocked()
 				return
 			}
 			s.esc = 1

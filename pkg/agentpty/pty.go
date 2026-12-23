@@ -376,10 +376,6 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			return opts.Dialogs.controlLineHeld(ctl, line, typing)
 		}
 	}
-	// A steer that times out held leaves a receipt in the session log,
-	// so the sender learns why (story b80b38a59fde) instead of only
-	// seeing a pending turn.
-	sendControl = withHeldNotice(sendControl, logSink)
 	// One keyboard controller over the same channel (story 43eec872b99f):
 	// steer lines keep the handling above, keyboard frames are arbitrated.
 	ctlSrv := newControlServer(typing, ctl, sendControl)

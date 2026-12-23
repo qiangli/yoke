@@ -233,9 +233,6 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		}
 	}
 	// One keyboard controller over the same channel (story 43eec872b99f).
-	// A steer that times out held leaves a receipt in the session log
-	// (story b80b38a59fde).
-	sendControl = withHeldNotice(sendControl, logSink)
 	ctlSrv := newControlServer(typing, ctl, sendControl)
 
 	// Control socket: Windows 10 1803+ speaks AF_UNIX, and Go's net package

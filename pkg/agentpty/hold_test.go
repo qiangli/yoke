@@ -103,6 +103,30 @@ func TestTypingStateReplyBetweenTypedTextStillHeld(t *testing.T) {
 	}
 }
 
+// A string ended by the person's own Enter or Ctrl-C acts as it does
+// in plain text, and typing after it is tracked again: Alt-] or
+// Alt-Shift-P must not put the tracker in a string until BEL and
+// swallow everything after, Enter included (b80b38a59fde review).
+func TestTypingStateStringEndedByEnterThenTypingHeld(t *testing.T) {
+	for _, end := range []string{"\r", "\n", "\x03"} {
+		s := newTypingState()
+		s.feed([]byte("\x1bP"))  // Alt-Shift-P opens a DCS string
+		s.feed([]byte("x"))      // string content
+		s.feed([]byte(end))      // the person's Enter / Ctrl-C ends it
+		s.feed([]byte("hello"))  // typing after it
+		if string(s.line) != "hello" || !s.unfinished() {
+			t.Fatalf("end %q: line = %q unfinished=%v, want hello held", end, s.line, s.unfinished())
+		}
+		osc := newTypingState()
+		osc.feed([]byte("\x1b]")) // Alt-] opens an OSC string
+		osc.feed([]byte(end))
+		osc.feed([]byte("hello"))
+		if string(osc.line) != "hello" || !osc.unfinished() {
+			t.Fatalf("osc end %q: line = %q, want hello held", end, osc.line)
+		}
+	}
+}
+
 // A lone ESC key followed by typing does not swallow the typing.
 func TestTypingStateLoneEscapeThenTyping(t *testing.T) {
 	s := newTypingState()
@@ -171,24 +195,6 @@ func TestTypingStateHeldDeliveredInOrderAfterSubmit(t *testing.T) {
 
 // Past the bound the sender is told the message is held, and the message
 // stays queued: it is still delivered when the line is finally cleared.
-// A steer that times out held leaves its receipt in the session log
-// (story b80b38a59fde); other outcomes leave nothing.
-func TestWithHeldNotice(t *testing.T) {
-	var sink bytes.Buffer
-	held := withHeldNotice(func(string) error { return ErrHeldTyping }, &sink)
-	if err := held("NOTICE"); !errors.Is(err, ErrHeldTyping) {
-		t.Fatalf("err = %v, want ErrHeldTyping passthrough", err)
-	}
-	if !strings.Contains(sink.String(), HeldNotice) {
-		t.Fatalf("log = %q, want the held notice", sink.String())
-	}
-	sink.Reset()
-	ok := withHeldNotice(func(string) error { return nil }, &sink)
-	if err := ok("NOTICE"); err != nil || sink.Len() != 0 {
-		t.Fatalf("delivered steer wrote %q, err %v; want silence", sink.String(), err)
-	}
-}
-
 func TestTypingStateBoundTellsSenderAndKeepsMessage(t *testing.T) {
 	old := steerHoldBound
 	steerHoldBound = 60 * time.Millisecond
