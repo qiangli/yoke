@@ -57,6 +57,7 @@ func TestRemoteVerifiedCaller(t *testing.T) {
 	}
 }
 func TestRemoteRequestID(t *testing.T) {
+	t.Run("disconnect and limit", TestRemoteDisconnectAndLimit)
 	var calls atomic.Int32
 	opts, o := remoteFixture(t, func(context.Context, OfferRecord, map[string]any) (json.RawMessage, any, error) {
 		calls.Add(1)
