@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/mcp"
 	"github.com/qiangli/yoke/pkg/broker/door"
 )
@@ -310,7 +312,16 @@ func RemoteUsagePath() (string, error) {
 	return filepath.Join(filepath.Dir(dir), "remote-usage.jsonl"), nil
 }
 
+type measuredResponse struct {
+	OfferUsage
+	Receipt string `json:"receipt,omitempty"`
+}
+
 func AppendRemoteUsage(host string, u OfferUsage) error {
+	return appendRemoteUsage(host, measuredResponse{OfferUsage: u})
+}
+
+func appendRemoteUsage(host string, u measuredResponse) error {
 	if !ValidPeerName(host) || u.Tool == "" || u.Digest == "" || u.Units < 0 {
 		return fmt.Errorf("invalid remote usage")
 	}
@@ -321,11 +332,37 @@ func AppendRemoteUsage(host string, u OfferUsage) error {
 	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	row := struct {
+	type usageRow struct {
 		Time time.Time `json:"time"`
 		Host string    `json:"host"`
-		OfferUsage
-	}{time.Now().UTC(), host, u}
+		measuredResponse
+	}
+	row := usageRow{time.Now().UTC(), host, u}
+	// A replay may be the first response the caller actually received.
+	// Serialize the lookup and append across separate CLI invocations.
+	if u.Receipt != "" {
+		lock, err := lockfile.Acquire(path+".lock", lockfile.Holder{Intent: "record remote usage"})
+		if err != nil {
+			return err
+		}
+		defer lock.Release()
+		f, err := os.Open(path)
+		if err == nil {
+			defer f.Close()
+			s := bufio.NewScanner(f)
+			for s.Scan() {
+				var old usageRow
+				if json.Unmarshal(s.Bytes(), &old) == nil && old.Host == host && old.Tool == u.Tool && old.Receipt == u.Receipt {
+					return nil
+				}
+			}
+			if err := s.Err(); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	if err != nil {
 		return err
@@ -351,9 +388,9 @@ func RecordRemoteResponse(host string, resp *http.Response) error {
 	if raw == "" {
 		return nil
 	}
-	var u OfferUsage
+	var u measuredResponse
 	if err := json.Unmarshal([]byte(raw), &u); err != nil {
 		return err
 	}
-	return AppendRemoteUsage(host, u)
+	return appendRemoteUsage(host, u)
 }

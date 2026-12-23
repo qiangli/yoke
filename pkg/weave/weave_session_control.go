@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
@@ -15,6 +16,20 @@ import (
 // ControlSession applies one existing weave verb to an exact room card.
 // The web host checks owner access and supplies the native process reader.
 func ControlSession(ctx context.Context, id, action string, lookup func(context.Context, int) (string, error)) error {
+	return controlSession(ctx, id, action, lookup, nil)
+}
+
+// StopSprintWorker checks local approval against the resolved queue entry.
+// A service has no dashboard conductor identity. Its only authority here is
+// an approved stop of this exact sprint assignment.
+func StopSprintWorker(ctx context.Context, id string, lookup func(context.Context, int) (string, error), approve func(root, story string, born time.Time) error) error {
+	if approve == nil {
+		return errors.New("missing sprint approval")
+	}
+	return controlSession(ctx, id, "kill", lookup, approve)
+}
+
+func controlSession(ctx context.Context, id, action string, lookup func(context.Context, int) (string, error), approve func(string, string, time.Time) error) error {
 	var run int64
 	var pid int
 	if _, err := fmt.Sscanf(id, "weave-%d-%d", &run, &pid); err != nil || run <= 0 || pid <= 0 || fmt.Sprintf("weave-%d-%d", run, pid) != id {
@@ -54,7 +69,7 @@ func ControlSession(ctx context.Context, id, action string, lookup func(context.
 			return errors.New("ambiguous weave session. Check bashy weave list --all")
 		}
 		dir, root, target = d, q.Root, it
-		if !weaveControlOwned(d, q, it) {
+		if approve == nil && !weaveControlOwned(d, q, it) {
 			return fmt.Errorf("session %s requires its conductor. Check bashy weave list --all", id)
 		}
 	}
@@ -78,7 +93,17 @@ func ControlSession(ctx context.Context, id, action string, lookup func(context.
 		err = weaveResumeIn(cmd, root, dir, run, id, flags)
 	case "kill":
 		if err = weaveVerifiedWrapper(cmd.Context(), target); err == nil {
-			err = weaveKillIn(cmd, root, dir, run, target, "dashboard", true, flags)
+			reason := "dashboard"
+			if approve != nil {
+				if target.Register == "" || target.Created.IsZero() {
+					return errors.New("missing sprint assignment")
+				}
+				if err := approve(root, target.Register, target.Created); err != nil {
+					return err
+				}
+				reason = "approved sprint stop"
+			}
+			err = weaveKillIn(cmd, root, dir, run, target, reason, true, flags)
 		}
 	}
 	if err != nil && stderr.Len() > 0 {

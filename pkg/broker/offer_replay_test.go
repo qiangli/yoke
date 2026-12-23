@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,7 +17,7 @@ import (
 func remoteFixture(t *testing.T, run OfferRunner) (Options, OfferRecord) {
 	t.Helper()
 	opts := Options{OffersDir: t.TempDir(), Token: testToken}
-	o := OfferRecord{Name: "sample", SSOSecret: "fixture", Definition: json.RawMessage(`{"name":"sample","class":"tool","unit":"call"}`)}
+	o := OfferRecord{Name: "sample", Digest: "sample-digest", SSOSecret: "fixture", Definition: json.RawMessage(`{"name":"sample","class":"tool","unit":"call"}`)}
 	if err := SaveOffer(opts.OffersDir, o); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +82,23 @@ func TestRemoteRequestID(t *testing.T) {
 	a, c := <-results, <-results
 	if a.Code != 200 || c.Code != 200 || a.Body.String() != c.Body.String() || calls.Load() != 1 {
 		t.Fatal("concurrent replay", a.Code, c.Code, calls.Load())
+	}
+	t.Setenv("BASHY_HOME", t.TempDir())
+	for _, name := range []string{"BASHY_FLEET_TOKEN", "BASHY_API_KEY", "BASHY_CLOUDBOX_URL"} {
+		t.Setenv(name, "")
+	}
+	for _, w := range []*httptest.ResponseRecorder{a, c} {
+		if err := RecordRemoteResponse("receiver", w.Result()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	usagePath, err := RemoteUsagePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := os.ReadFile(usagePath)
+	if err != nil || strings.Count(string(rows), "\n") != 1 {
+		t.Fatal("expected one caller record", string(rows), err)
 	}
 	var units float64
 	for _, rec := range b.audit.snapshot() {

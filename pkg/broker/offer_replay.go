@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -107,6 +108,18 @@ func (b *Broker) replayOffer(parent context.Context, w http.ResponseWriter, dir 
 			return
 		}
 		rec.Status, rec.Header, rec.Body = capture.Code, capture.Header(), capture.Body.Bytes()
+		// Persist one opaque usage receipt with the result. Both the first
+		// response and all retries carry the same measurement.
+		if raw := rec.Header.Get(OfferUsageHeader); ran && raw != "" {
+			var u measuredResponse
+			if json.Unmarshal([]byte(raw), &u) != nil {
+				unknown()
+				return
+			}
+			u.Receipt = rand.Text()
+			encoded, _ := json.Marshal(u)
+			rec.Header.Set(OfferUsageHeader, string(encoded))
+		}
 		if ran && !save() {
 			unknown()
 			return
