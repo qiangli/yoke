@@ -424,21 +424,32 @@ func nativeRebase(_ context.Context, dir string, args []string) (*ExecResult, er
 		return &ExecResult{Stdout: "Current branch is up to date.\n"}, nil
 	}
 
-	// Reset to target
-	wt, err := repo.Worktree()
+	// Preflight BEFORE resetting HEAD or writing a single byte:
+	// build the set of paths changed between mergeBase and target, and refuse
+	// (hand over to host git) if any rebased commit is a merge, binary, rename,
+	// mode change, or touches any path that also changed on target.
+	baseTree, err := bases[0].Tree()
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-
-	err = wt.Reset(&gogit.ResetOptions{
-		Mode:   gogit.HardReset,
-		Commit: *targetHash,
-	})
+	targetTree, err := targetCommit.Tree()
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-
-	// Cherry-pick each commit in reverse order (oldest first)
+	targetChanges, err := baseTree.Diff(targetTree)
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	targetChanged := map[string]bool{}
+	for _, ch := range targetChanges {
+		if ch.From.Name != "" {
+			targetChanged[ch.From.Name] = true
+		}
+		if ch.To.Name != "" {
+			targetChanged[ch.To.Name] = true
+		}
+	}
+	var patches []*object.Patch
 	for i := len(commits) - 1; i >= 0; i-- {
 		c := commits[i]
 		if c.NumParents() != 1 {
@@ -448,65 +459,52 @@ func nativeRebase(_ context.Context, dir string, args []string) (*ExecResult, er
 		if err != nil {
 			return nil, ErrUnsupported
 		}
-
 		patch, err := parent.Patch(c)
 		if err != nil {
 			return nil, ErrUnsupported
 		}
-
-		// Apply patch
 		for _, fp := range patch.FilePatches() {
 			if fp.IsBinary() {
 				return nil, ErrUnsupported
 			}
 			from, to := fp.Files()
-
-			if to == nil {
-				path := from.Path()
-				fullPath := filepath.Join(wt.Filesystem.Root(), path)
-				os.Remove(fullPath)
-				continue
-			}
-
-			if from == nil {
-				content := reconstructContent(fp)
-				fullPath := filepath.Join(wt.Filesystem.Root(), to.Path())
-				dir := filepath.Dir(fullPath)
-				_ = os.MkdirAll(dir, 0755)
-				if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
-					return nil, ErrUnsupported
-				}
-				continue
-			}
-
-			fullPath := filepath.Join(wt.Filesystem.Root(), to.Path())
-			existing, err := os.ReadFile(fullPath)
-			if err != nil {
+			if from != nil && to != nil && (from.Path() != to.Path() || from.Mode() != to.Mode()) {
 				return nil, ErrUnsupported
 			}
-
-			newContent, err := applyChunks(string(existing), fp)
-			if err != nil {
-				return nil, ErrUnsupported
-			}
-
-			if from.Path() != to.Path() {
-				oldPath := filepath.Join(wt.Filesystem.Root(), from.Path())
-				os.Remove(oldPath)
-			}
-
-			if err := os.WriteFile(fullPath, []byte(newContent), 0644); err != nil {
+			if (from != nil && targetChanged[from.Path()]) || (to != nil && targetChanged[to.Path()]) {
 				return nil, ErrUnsupported
 			}
 		}
+		patches = append(patches, patch)
+	}
 
-		// Stage and commit
-		status, stErr := worktreeStatus(wt)
-		if stErr != nil {
-			return nil, ErrUnsupported
-		}
-		for path := range status {
-			wt.Add(path)
+	// Reset to target (all commits verified disjoint and safe to replay).
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	root := wt.Filesystem.Root()
+
+	err = wt.Reset(&gogit.ResetOptions{
+		Mode:   gogit.HardReset,
+		Commit: *targetHash,
+	})
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+
+	// Replay each commit in reverse order (oldest first) via the shared
+	// verified all-or-nothing patch planner.
+	for idx, patch := range patches {
+		c := commits[len(commits)-1-idx]
+		if patch.String() != "" {
+			plans, err := planPatchApplication(root, patch)
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			if err := writePatchPlans(wt, root, plans); err != nil {
+				return nil, ErrUnsupported
+			}
 		}
 
 		_, err = wt.Commit(c.Message, &gogit.CommitOptions{
@@ -673,13 +671,25 @@ func planPatchApplication(root string, patch *object.Patch) (map[string]*string,
 		}
 
 		if from == nil {
-			// New file — reconstruct content from added chunks.
+			// New file — refuse add/add collisions rather than silently overwriting.
+			fullPath := filepath.Join(root, filepath.FromSlash(to.Path()))
+			if _, err := os.Lstat(fullPath); err == nil {
+				return nil, fmt.Errorf("add/add conflict on %s", to.Path())
+			}
 			content := reconstructContent(fp)
 			plans[filepath.ToSlash(to.Path())] = &content
 			continue
 		}
 
-		// Modified file (possibly renamed) — apply hunks to current bytes.
+		// Refuse renames and mode changes rather than guessing or dropping modes.
+		if from.Path() != to.Path() {
+			return nil, fmt.Errorf("rename %s -> %s not supported natively", from.Path(), to.Path())
+		}
+		if from.Mode() != to.Mode() {
+			return nil, fmt.Errorf("mode change on %s not supported natively", to.Path())
+		}
+
+		// Modified file — apply hunks to current bytes with exact line matching.
 		fullPath := filepath.Join(root, filepath.FromSlash(to.Path()))
 		existing, err := os.ReadFile(fullPath)
 		if err != nil {
@@ -690,9 +700,6 @@ func planPatchApplication(root string, patch *object.Patch) (map[string]*string,
 			return nil, err
 		}
 		plans[filepath.ToSlash(to.Path())] = &newContent
-		if from.Path() != to.Path() {
-			plans[filepath.ToSlash(from.Path())] = nil
-		}
 	}
 	return plans, nil
 }
@@ -760,9 +767,12 @@ func applyChunks(content string, fp diff.FilePatch) (string, error) {
 
 		switch chunk.Type() {
 		case diff.Equal:
-			for range chunkLines {
+			for _, want := range chunkLines {
 				if lineIdx >= len(lines) {
 					return "", fmt.Errorf("conflict: unexpected end of file")
+				}
+				if lines[lineIdx] != want {
+					return "", fmt.Errorf("conflict: line %d mismatch (got %q, want %q)", lineIdx+1, lines[lineIdx], want)
 				}
 				result = append(result, lines[lineIdx])
 				lineIdx++
@@ -770,9 +780,12 @@ func applyChunks(content string, fp diff.FilePatch) (string, error) {
 		case diff.Add:
 			result = append(result, chunkLines...)
 		case diff.Delete:
-			for range chunkLines {
+			for _, want := range chunkLines {
 				if lineIdx >= len(lines) {
 					return "", fmt.Errorf("conflict: unexpected end of file")
+				}
+				if lines[lineIdx] != want {
+					return "", fmt.Errorf("conflict: line %d mismatch (got %q, want %q)", lineIdx+1, lines[lineIdx], want)
 				}
 				lineIdx++
 			}
