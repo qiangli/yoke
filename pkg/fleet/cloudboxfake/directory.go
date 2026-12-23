@@ -27,6 +27,9 @@ func (f *Fake) publishListing(w http.ResponseWriter, r *http.Request) *apiError 
 	if !reflect.DeepEqual(s.Listing, card.NewListing(f.URL(), *p, s.App, s.Label)) {
 		return errf(403, "wrong_profile", "listing must match your public card")
 	}
+	if key := f.itemKeys[s.Person]; key != nil && !bytes.Equal(key, s.PublicKey) {
+		return errf(403, "wrong_key", "unexpected signing key")
+	}
 	for _, old := range f.directory {
 		if old.Person == s.Person && !bytes.Equal(old.PublicKey, s.PublicKey) {
 			return errf(403, "wrong_key", "unexpected signing key")

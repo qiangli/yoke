@@ -273,6 +273,8 @@ type Fake struct {
 	suiteShares      map[string]*SuiteShare
 	groups           map[string]*Group
 	directory        map[string]card.SignedListing
+	items            map[[2]string]card.SignedItem
+	itemKeys         map[string][]byte
 	appReleases      map[string]json.RawMessage
 	profiles         map[string]*socialProfile
 	profileApps      map[string]profileApp
@@ -712,6 +714,8 @@ func (f *Fake) serveMaster(w http.ResponseWriter, r *http.Request) {
 		e = f.listMembers(w, r)
 	case p == "/api/v1/members" && m == http.MethodPost:
 		e = f.addMember(w, r)
+	case p == card.ItemPath:
+		e = f.directoryItems(w, r)
 	case p == card.DirectoryPath && m == http.MethodGet:
 		e = f.searchDirectory(w, r)
 	case p == card.DirectoryPath && m == http.MethodPut:
