@@ -59,6 +59,9 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 		_ = json.Unmarshal(value, &envelope)
 		return value, envelope.Usage, nil
 	case "tool":
+		if rec.WorkSet != "" {
+			return runWork(ctx, rec, args)
+		}
 		cat := fleet.New()
 		toolName, command, qualified := strings.Cut(d.Name, ":")
 		var t fleet.Tool

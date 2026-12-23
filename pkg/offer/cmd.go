@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/qiangli/yoke/pkg/broker"
 	"github.com/qiangli/yoke/pkg/broker/door"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -35,7 +36,11 @@ var outpostRun = func(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 // NewOfferCmd builds the owner-facing offer noun.
-func NewOfferCmd() *cobra.Command {
+func NewOfferCmd() *cobra.Command { return NewWorkOfferCmd("") }
+
+// NewWorkOfferCmd binds a registered work command to its local offering.
+// Only the local set publisher supplies a generation.
+func NewWorkOfferCmd(generation string) *cobra.Command {
 	var circles, groups, emails, tags []string
 	var limit uint64
 	var duration time.Duration
@@ -53,6 +58,10 @@ func NewOfferCmd() *cobra.Command {
 		if duration < 0 {
 			return errors.New("--for must be positive")
 		}
+		work := strings.HasPrefix(name, "work-worker-") || strings.HasPrefix(name, "work-sprint-")
+		if work != (generation != "") || (strings.HasPrefix(name, "work-worker-") && !owner) {
+			return errors.New("publish scoped work through bashy remote work offer --help")
+		}
 		d, err := Offerable(fleet.New(), name)
 		if err != nil {
 			return err
@@ -62,6 +71,11 @@ func NewOfferCmd() *cobra.Command {
 		}
 		if d.Class != "agent" && tokenCap != 0 {
 			return errors.New("--token-cap applies only to agent offers")
+		}
+		if work {
+			// A mounted tool must be reaccepted when the owner changes its binding.
+			d = d.WithTags("set-" + generation)
+			d.Output = &jsonschema.Schema{Type: "object"}
 		}
 		d = d.WithTags(tags...)
 		digest, err := d.Digest()
@@ -73,6 +87,7 @@ func NewOfferCmd() *cobra.Command {
 			return err
 		}
 		rec := broker.OfferRecord{Name: name, Definition: definition, Digest: digest, Limit: limit, TokenCap: tokenCap}
+		rec.WorkSet = generation
 		rec.Audience.Owner = owner
 		rec.Audience.Circles, rec.Audience.Groups, rec.Audience.Emails = circles, groups, emails
 		if duration > 0 {

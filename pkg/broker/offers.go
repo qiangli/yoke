@@ -36,6 +36,7 @@ type OfferRecord struct {
 	Limit     uint64    `json:"limit,omitempty"`
 	Expires   time.Time `json:"expires,omitempty"`
 	TokenCap  int64     `json:"token_cap,omitempty"`
+	WorkSet   string    `json:"work_set,omitempty"`
 	SSOSecret string    `json:"sso_secret"`
 }
 
