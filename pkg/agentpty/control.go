@@ -53,6 +53,13 @@ var steerEnterDelay = 150 * time.Millisecond
 // so the second Enter is harmless when the first one was taken.
 var steerResubmitDelay = 3 * time.Second
 
+// errHeldBeforeWrite aborts a steer delivery before any byte is
+// written because the person's line (or an open form) makes injected
+// text unsafe right now. The typing queue requeues the message and
+// delivers it when the line clears; nothing was typed, so no text can
+// join or submit the person's line.
+var errHeldBeforeWrite = errors.New("held before write: the person is typing")
+
 // isVerbatimFrame reports whether a control line carries exact key
 // bytes (chat interrupt, explicit Enter, approval keys) rather than text
 // to type. Verbatim frames are never held behind the person's line.
@@ -80,6 +87,15 @@ func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) e
 		}
 		_, err = ptmx.Write(decoded)
 		return err
+	}
+
+	// Hold enforced at write time, not only at decision time: the
+	// person may have started typing since this delivery was chosen.
+	// Writing now would land our text inside their line (and a later
+	// Enter could submit it), so abort before the first byte and let
+	// the queue deliver the message whole when the line clears.
+	if typing.blocked() {
+		return errHeldBeforeWrite
 	}
 
 	// Text first, THEN Enter, as two writes with a pause between them.

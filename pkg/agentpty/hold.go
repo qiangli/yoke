@@ -99,8 +99,19 @@ func (s *typingState) clearLineLocked() {
 // feed observes the person's key bytes. It never blocks beyond the mutex
 // and never delays the keys themselves; callers write them on untouched.
 func (s *typingState) feed(p []byte) {
+	if s.feedObserved(p) {
+		s.kick()
+	}
+}
+
+// feedObserved feeds key bytes into the line state and reports whether
+// they cleared the line. It does NOT release held messages: callers
+// that forward the keys to the PTY kick only after the write lands, so
+// a held steer can never reach the terminal ahead of the person's own
+// Enter that submitted or cleared the line.
+func (s *typingState) feedObserved(p []byte) (cleared bool) {
 	if s == nil || len(p) == 0 {
-		return
+		return false
 	}
 	s.mu.Lock()
 	was := len(s.line)
@@ -109,9 +120,7 @@ func (s *typingState) feed(p []byte) {
 	}
 	now := len(s.line)
 	s.mu.Unlock()
-	if was > 0 && now == 0 {
-		s.kick()
-	}
+	return was > 0 && now == 0
 }
 
 func (s *typingState) feedByte(b byte) {
@@ -173,7 +182,10 @@ func (s *typingState) feedByte(b byte) {
 // submitControl delivers injected text now when the person's line is
 // empty and nothing is queued; otherwise it queues the message in order
 // and waits up to steerHoldBound for the pump to deliver it. On timeout
-// it returns ErrHeldTyping and the message stays queued.
+// it returns ErrHeldTyping and the message stays queued. A delivery
+// aborted before its first byte (errHeldBeforeWrite — the person
+// started typing after the fast path was chosen) is queued the same
+// way, so its text can never join the person's line.
 func (s *typingState) submitControl(deliver func() error) error {
 	if s == nil {
 		return deliver()
@@ -188,10 +200,21 @@ func (s *typingState) submitControl(deliver func() error) error {
 		s.mu.Lock()
 		s.active = false
 		s.mu.Unlock()
+		if errors.Is(err, errHeldBeforeWrite) {
+			return s.enqueueAndWait(deliver)
+		}
 		s.kick()
 		return err
 	}
+	s.mu.Unlock()
+	return s.enqueueAndWait(deliver)
+}
+
+// enqueueAndWait queues one message in sender order and waits up to
+// steerHoldBound for the pump to deliver it.
+func (s *typingState) enqueueAndWait(deliver func() error) error {
 	e := &heldControlLine{deliver: deliver, done: make(chan struct{})}
+	s.mu.Lock()
 	s.queue = append(s.queue, e)
 	s.mu.Unlock()
 	s.kick()
@@ -238,6 +261,18 @@ func (s *typingState) pump() {
 		err := e.deliver()
 		s.serial.Unlock()
 
+		if errors.Is(err, errHeldBeforeWrite) {
+			// The person started typing after this message reached
+			// the head of the queue. Nothing was written; put it
+			// back at the head and wait for the line to clear.
+			s.mu.Lock()
+			s.queue = append([]*heldControlLine{e}, s.queue...)
+			s.active = false
+			s.pumping = false
+			s.mu.Unlock()
+			return
+		}
+
 		s.mu.Lock()
 		e.err = err
 		s.active = false
@@ -258,9 +293,12 @@ func (s *typingState) writeKeys(w io.Writer, p []byte) error {
 		return err
 	}
 	s.serial.Lock()
-	defer s.serial.Unlock()
-	s.feed(p)
+	cleared := s.feedObserved(p)
 	_, err := w.Write(p)
+	s.serial.Unlock()
+	if cleared {
+		s.kick() // after the keys land, never ahead of them
+	}
 	return err
 }
 
@@ -279,9 +317,12 @@ func copyPersonInputNotify(dst io.Writer, src io.Reader, typing *typingState, no
 	for {
 		n, rerr := src.Read(buf)
 		if n > 0 {
-			typing.feed(buf[:n])
+			cleared := typing.feedObserved(buf[:n])
 			wn, werr := dst.Write(buf[:n])
 			total += int64(wn)
+			if cleared {
+				typing.kick() // after the person's keys land, never ahead of them
+			}
 			if notify != nil {
 				notify()
 			}

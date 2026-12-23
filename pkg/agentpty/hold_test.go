@@ -161,6 +161,66 @@ func TestWritePTYControlLineHeldSkipsSecondEnterWhileTyping(t *testing.T) {
 	}
 }
 
+// The hold is enforced at write time too: a delivery chosen while the
+// line was empty aborts before its first byte if the person has since
+// started typing, so its text can never join the person's line.
+func TestWritePTYControlLineHeldAbortsBeforeWriteWhileTyping(t *testing.T) {
+	s := newTypingState()
+	s.feed([]byte("mine"))
+	var w writeLog
+	err := writePTYControlLineHeld(&w, "STEER", s)
+	if !errors.Is(err, errHeldBeforeWrite) {
+		t.Fatalf("err = %v, want errHeldBeforeWrite", err)
+	}
+	if len(w.writes) != 0 {
+		t.Fatalf("writes = %q, want nothing written into the person's line", w.writes)
+	}
+}
+
+// An aborted delivery is requeued whole and delivered after the person
+// clears their line — not dropped, not split.
+func TestSubmitControlRequeuesAbortedDelivery(t *testing.T) {
+	oldEnter, oldResubmit := steerEnterDelay, steerResubmitDelay
+	steerEnterDelay, steerResubmitDelay = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { steerEnterDelay, steerResubmitDelay = oldEnter, oldResubmit })
+	oldBound := steerHoldBound
+	steerHoldBound = 5 * time.Second
+	t.Cleanup(func() { steerHoldBound = oldBound })
+
+	s := newTypingState()
+	var w writeLog
+	fed := false
+	deliver := func() error {
+		if !fed {
+			fed = true
+			s.feed([]byte("x")) // the person starts typing as delivery begins
+		}
+		return writePTYControlLineHeld(&w, "STEER", s)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.submitControl(deliver) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		n := len(s.queue)
+		s.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(w.writes) != 0 {
+		t.Fatalf("writes = %q, want the aborted steer fully requeued", w.writes)
+	}
+	s.feed([]byte("\x15")) // person clears their line
+	if err := <-done; err != nil {
+		t.Fatalf("submitControl: %v", err)
+	}
+	if !strings.Contains(strings.Join(w.writes, ""), "STEER") {
+		t.Fatalf("writes = %q, want the requeued steer delivered after the line cleared", w.writes)
+	}
+}
+
 // A verbatim frame (chat interrupt ESC) is a key, not text: it bypasses.
 func TestVerbatimFramesBypassHold(t *testing.T) {
 	if !isVerbatimFrame(VerbatimFrame([]byte{0x1b})) {
