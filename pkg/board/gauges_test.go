@@ -121,7 +121,8 @@ func TestPanelGaugeEntries(t *testing.T) {
 		t.Errorf("missing %s", id)
 	}
 	check("decisions", 2, "alert", "oldest 4m")
-	check("ready", 1, "warning", "")
+	// One finished sprint is not confirmed in the installed build: the warning says so (Sprint 968).
+	check("ready", 1, "warning", "1 finished, not confirmed in your installed build · bashy sprint ready")
 	check("flat-tire", 1, "alert", "oldest 11m")
 	check("odometer", 7, "ok", "Model cost $1.25")
 	b.dashboard.ages = nil
