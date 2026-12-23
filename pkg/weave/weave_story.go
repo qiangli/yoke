@@ -1234,7 +1234,7 @@ func runWeaveStoryShow(cmd *cobra.Command, s *weaveStory, flags *weaveOutputFlag
 					identity = " [" + text + "]"
 				}
 			}
-			fmt.Fprintf(out, "  [%s] %s%s (%s): %s\n", c.At.Format("01-02 15:04"), c.Author, identity, c.Kind, c.Body)
+			fmt.Fprintf(out, "  [%s] %s (%s)%s: %s\n", c.At.Format("01-02 15:04"), c.Author, c.Kind, identity, c.Body)
 		}
 	}
 	return nil

@@ -36,7 +36,7 @@ func TestSprintCommentStampsIdentity(t *testing.T) {
 	if code != 0 {
 		t.Fatal(out)
 	}
-	if !strings.Contains(out, "agent-b [owner:"+owner.Username+"]") {
+	if !strings.Contains(out, "agent-b (note) [owner:"+owner.Username+"]:") {
 		t.Fatalf("sprint show does not render the identity form:\n%s", out)
 	}
 }
