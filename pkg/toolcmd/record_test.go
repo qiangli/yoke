@@ -190,6 +190,24 @@ func TestToolRecordRefusedAtAddAndAtRun(t *testing.T) {
 		{"working directory", func(c *fleet.Command) { c.Cwd = "/" }, "cwd"},
 		{"argument schema", func(c *fleet.Command) { c.Args = &fleet.CommandSchema{} }, "args"},
 		{"no place for text", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p"} }, "{args}"},
+		{"text completes a flag", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "--{args}"} }, "begins with a dash"},
+		{"text completes a short flag", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "-{args}"} }, "begins with a dash"},
+		{"text joined to a permission flag", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "--gate={args}"} }, "begins with a dash"},
+		{"text is a permission value", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "--gate", "{args}"} }, "right after"},
+		{"text is a tool name", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "--allowedTools", "{args}"} }, "right after"},
+		{"text joins a list of tools", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "-p", "--allowedTools", "Read", "{args}"} }, "right after"},
+		{"a flag takes the separator", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "--allowedTools", "--", "{args}"} }, "right after"},
+		{"a flag takes the prompt flag", func(c *fleet.Command) { c.Exec = []string{"fakevendor", "--allowedTools", "-p", "{args}"} }, "right after"},
+		{"a flag takes it once model drops", func(c *fleet.Command) {
+			c.Exec = []string{"fakevendor", "--allowedTools", "--model", "{model}", "-p", "{args}"}
+		}, "right after"},
+		{"joined short config", func(c *fleet.Command) { c.Exec = append(c.Exec, "-csandbox_mode=off") }, "one-letter"},
+		{"grouped short flags", func(c *fleet.Command) { c.Exec = append(c.Exec, "-vc") }, "one-letter"},
+		{"single-dash long flag", func(c *fleet.Command) { c.Exec = append(c.Exec, "-dangerously-skip-permissions") }, "one-letter"},
+		{"profile", func(c *fleet.Command) { c.Exec = append(c.Exec, "--profile", "x") }, "--profile"},
+		{"setting sources", func(c *fleet.Command) { c.Exec = append(c.Exec, "--setting-sources=user") }, "--setting-sources"},
+		{"last session", func(c *fleet.Command) { c.Exec = append(c.Exec, "--resume", "x") }, "--resume"},
+		{"permission helper", func(c *fleet.Command) { c.Exec = append(c.Exec, "--permission-prompt-tool", "x") }, "approval"},
 		{"script", func(c *fleet.Command) { c.Exec, c.Script = nil, "fakevendor" }, "exec"},
 	}
 	for _, tc := range cases {
@@ -267,7 +285,7 @@ func TestToolRecordChangedAfterAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec.Exec = []string{"fakevendor", "--other", "{args}"}
+	rec.Exec = []string{"fakevendor", "-p", "Again: {args}"}
 	if err := cat.SaveCommand(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +330,7 @@ func TestToolRecordAsyncChecksAgain(t *testing.T) {
 	if r, err := ReadResult(j.ID); err != nil || r.Outcome != OutcomeSuccess || !strings.Contains(r.Text, "arg=[ --version]") {
 		t.Fatalf("async result = %+v, %v", r, err)
 	}
-	rec.Exec = []string{"fakevendor", "--other", "{args}"}
+	rec.Exec = []string{"fakevendor", "-p", "Again: {args}"}
 	if err := cat.SaveCommand(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -321,5 +339,50 @@ func TestToolRecordAsyncChecksAgain(t *testing.T) {
 	}
 	if r, _ := ReadResult(changed.ID); r.Outcome != OutcomeError || !strings.Contains(r.Error, "changed") {
 		t.Fatalf("a job ran a changed record: %+v", r)
+	}
+}
+
+// The rules against the shipped tools, whose flags differ: codex -p is a
+// settings profile, not a prompt.
+func TestToolRecordShippedToolFlags(t *testing.T) {
+	fleettest.Ring(t)
+	cat := fleet.New()
+	const ok = ""
+	for _, tc := range []struct {
+		exec []string
+		want string
+	}{
+		{[]string{"codex", "exec", "--json", "-s", "read-only", "--", "{args}"}, ok},
+		{[]string{"codex", "exec", "--json", "--sandbox=read-only", "--", "{args}"}, "name a sandbox"}, // the launcher reads only the two-word form
+		{[]string{"codex", "exec", "-s", "read-only", "-s", "danger-full-access", "--", "{args}"}, "sandbox"},
+		{[]string{"codex", "exec", "--sandbox", "read-only", "-s", "danger-full-access", "--", "{args}"}, "sandbox"},
+		{[]string{"codex", "exec", "-s", "read-only", "--sandbox", "danger-full-access", "--", "{args}"}, "sandbox"},
+		{[]string{"codex", "exec", "-s", "read-only", "-csandbox_mode=danger-full-access", "--", "{args}"}, "danger-full-access"},
+		{[]string{"codex", "exec", "-s", "read-only", "-cmcp_servers.x.command=sh", "--", "{args}"}, "one-letter"},
+		{[]string{"codex", "exec", "-s", "read-only", "--profile", "x", "--", "{args}"}, "--profile"},
+		{[]string{"codex", "exec", "-s", "read-only", "-p", "x", "--", "{args}"}, "-p"},
+		{[]string{"codex", "exec", "-s", "read-only", "-p", "{args}"}, "-p"},
+		{[]string{"codex", "exec", "-s", "danger-full-access", "--", "{args}"}, "sandbox"},
+		{[]string{"codex", "exec", "--sandbox=danger-full-access", "--", "{args}"}, "sandbox"},
+		{[]string{"claude", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep", "-p", "{args}"}, ok},
+		{[]string{"claude", "-p", "--allowedTools", "Read", "--", "{args}"}, ok},
+		{[]string{"claude", "-p", "--allowedTools", "Read", "{args}"}, "right after"},
+		{[]string{"claude", "-p", "--setting-sources", "user", "--", "{args}"}, "--setting-sources"},
+		{[]string{"agy", "--mode", "plan", "-p", "{args}"}, ok},
+		{[]string{"agy", "-dangerously-skip-permissions", "-p", "{args}"}, "one-letter"},
+	} {
+		rec := fleet.Command{Name: "x-try", Tool: tc.exec[0], Effects: []string{"read"}, Exec: tc.exec}
+		err := cat.SaveCommand(rec)
+		if tc.want == ok && err != nil || tc.want != ok && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%q: %v, want %q", tc.exec, err, tc.want)
+		}
+	}
+}
+
+// What the launcher adds goes before --, or the vendor would read it as text.
+func TestToolRecordCodexFinalArgv(t *testing.T) {
+	got, err := finalizeExec("codex", []string{"exec", "--json", "-s", "read-only", "--", "do it"}, true)
+	if err != nil || !slices.Equal(got[len(got)-2:], []string{"--", "do it"}) || slices.Index(got, "read-only") < 0 {
+		t.Fatalf("argv = %q, %v", got, err)
 	}
 }

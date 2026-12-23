@@ -179,7 +179,13 @@ func SplitArgs(s string) ([]string, error) {
 }
 
 // finalizeExec applies the launcher's own argument policy to an exec argv.
+// Operands after -- stay last: a flag the launcher adds behind them would be
+// read as text.
 func finalizeExec(tool string, execArgs []string, dryRun bool) ([]string, error) {
+	var operands []string
+	if i := slices.Index(execArgs, "--"); i >= 0 {
+		execArgs, operands = execArgs[:i:i], execArgs[i:]
+	}
 	launchOpts := agentlaunch.Options{DryRun: dryRun}
 	// An exec override can declare Codex's own safe sandbox. Preserve that
 	// choice when finalizing: the generic Codex default otherwise replaces
@@ -193,7 +199,11 @@ func finalizeExec(tool string, execArgs []string, dryRun bool) ([]string, error)
 			}
 		}
 	}
-	return finalizeArgs(tool, execArgs, launchOpts)
+	out, err := finalizeArgs(tool, execArgs, launchOpts)
+	if err != nil {
+		return nil, err
+	}
+	return append(out[:len(out):len(out)], operands...), nil
 }
 
 // runPrint runs a print-mode command once through chat.Invoke.
