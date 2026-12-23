@@ -144,7 +144,7 @@ through one cursor-safe view.`,
 		"cap posts NOT addressed to you by name (0 = no cap); directed posts and declared concerns are never capped")
 	f.DurationVar(&wait, "wait", 0, "wait up to this duration for a new relevant post")
 	f.StringVar(&sprint, "sprint", "", "show only posts about this sprint number or UUID without advancing the board cursor")
-	cmd.AddCommand(newMBSendCmd(), newMBPostCmd(), newMBShowCmd())
+	cmd.AddCommand(newMBSendCmd(), newMBPostCmd(), newMBShowCmd(), newMBPruneCmd())
 	cmd.CompletionOptions.DisableDefaultCmd = true
 	return cmd
 }

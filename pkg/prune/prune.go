@@ -27,6 +27,12 @@ type Options struct {
 	Older time.Duration `json:"older"`
 	Apply bool          `json:"apply"`
 	JSON  bool          `json:"json"`
+	// Filters a noun may honour (the message-shaped nouns do): only
+	// items by this author, for this audience, or before this sequence.
+	// Empty/zero means the filter is unset.
+	Author    string `json:"author,omitempty"`
+	Audience  string `json:"audience,omitempty"`
+	BeforeSeq int64  `json:"before_seq,omitempty"`
 }
 
 type Counts struct {

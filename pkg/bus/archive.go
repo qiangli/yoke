@@ -109,10 +109,28 @@ func archivedThrough() int64 {
 }
 
 func writeArchiveWatermark(seq int64) error {
+	// The watermark is the sequence offset PostMessageSeq builds on:
+	// next seq = watermark + live count + 1. Filtered pruning (mb prune)
+	// may archive a non-prefix set, leaving holes, so the invariant is
+	// watermark = highest seq ever assigned - live count, and it must
+	// never move backwards or a later sequence could collide with a
+	// surviving post.
+	if cur := archivedThrough(); seq < cur {
+		seq = cur
+	}
 	if err := os.MkdirAll(archiveDir(), 0o755); err != nil {
 		return err
 	}
 	return writeFileAtomic(archiveWatermarkPath(), []byte(strconv.FormatInt(seq, 10)+"\n"), 0o644)
+}
+
+// watermarkFor computes the watermark after a removal: the highest
+// sequence present before the removal minus the posts that remain.
+func watermarkFor(before []Post, remaining []Post) int64 {
+	if len(before) == 0 {
+		return archivedThrough()
+	}
+	return before[len(before)-1].Seq - int64(len(remaining))
 }
 
 // archiveMonthKey names the monthly file a post rotates into: YYYY-MM, from
@@ -281,7 +299,7 @@ func RotateBoard(now time.Time) (archived int, err error) {
 	if err := rewritePosts(remaining); err != nil {
 		return 0, err
 	}
-	if err := writeArchiveWatermark(toArchive[len(toArchive)-1].Seq); err != nil {
+	if err := writeArchiveWatermark(watermarkFor(all, remaining)); err != nil {
 		return 0, err
 	}
 	return len(toArchive), nil

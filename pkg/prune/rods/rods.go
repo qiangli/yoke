@@ -4,9 +4,11 @@ package rods
 
 import (
 	"github.com/qiangli/yoke/pkg/artifact"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/prune"
 	"github.com/qiangli/yoke/pkg/src"
 	"github.com/qiangli/yoke/pkg/weave"
@@ -17,6 +19,7 @@ func Registry() *prune.Registry {
 	r := prune.NewRegistry()
 	for _, n := range []prune.Noun{
 		artifact.Pruner{}, weave.AgentPruner{}, coord.ClaimPruner{}, binmgr.SelfPruner{},
+		&bus.MBPruner{}, &room.RoomPruner{},
 		src.Pruner{}, weave.SprintPruner{}, weave.WeavePruner{},
 		&fleet.HostPruner{}, &fleet.SatellitePruner{},
 	} {
@@ -52,3 +55,7 @@ func NewSatellitePruneCommand() *cobra.Command {
 }
 
 func NewSatelliteTransferCommand() *cobra.Command { return fleet.NewSatelliteTransferCmd() }
+
+func NewMBPruneCommand() *cobra.Command { return prune.NewNounCommand(&bus.MBPruner{}) }
+
+func NewRoomPruneCommand() *cobra.Command { return prune.NewNounCommand(&room.RoomPruner{}) }

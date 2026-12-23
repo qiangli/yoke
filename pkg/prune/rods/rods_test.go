@@ -33,7 +33,7 @@ func TestOverviewListsEveryRegisteredNounInTempHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chdir(old) })
 	rows := Registry().Overview(context.Background())
-	want := []string{"agent", "artifact", "claim", "host", "satellite", "self", "sprint", "src", "weave"}
+	want := []string{"agent", "artifact", "claim", "host", "mb", "room", "satellite", "self", "sprint", "src", "weave"}
 	if len(rows) != len(want) {
 		t.Fatalf("overview rows = %+v", rows)
 	}

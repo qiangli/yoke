@@ -18,7 +18,8 @@ type Result struct {
 
 // NewNounCommand gives a rod the common --older, --apply, and --json surface.
 func NewNounCommand(n Noun) *cobra.Command {
-	var older string
+	var older, author, audience string
+	var beforeSeq int64
 	var apply, asJSON, dryRun bool
 	c := &cobra.Command{
 		Use:   "prune",
@@ -28,7 +29,7 @@ func NewNounCommand(n Noun) *cobra.Command {
 			if apply && dryRun {
 				return fmt.Errorf("--apply and --dry-run cannot be combined")
 			}
-			opt := Options{Apply: apply, JSON: asJSON}
+			opt := Options{Apply: apply, JSON: asJSON, Author: author, Audience: audience, BeforeSeq: beforeSeq}
 			if older != "" {
 				var err error
 				opt.Older, err = ParseOlder(older)
@@ -58,6 +59,9 @@ func NewNounCommand(n Noun) *cobra.Command {
 		},
 	}
 	c.Flags().StringVar(&older, "older", "", "only items older than duration (e.g. 30d)")
+	c.Flags().StringVar(&author, "author", "", "only items by this author (message nouns)")
+	c.Flags().StringVar(&audience, "audience", "", "only items for this audience (message nouns)")
+	c.Flags().Int64Var(&beforeSeq, "before-seq", 0, "only items before this sequence (message nouns)")
 	c.Flags().BoolVar(&apply, "apply", false, "remove eligible items after rechecking them")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "list eligible items without removing them (default)")
 	c.Flags().BoolVar(&asJSON, "json", false, "emit structured items and counts")
