@@ -72,6 +72,9 @@ const (
 	Chat    Kind = "chat"    // a chat session transcript, by chat session id
 	App     Kind = "app"     // an item owned by a registered app command, by <command>/<id>
 
+	Resource     Kind = "resource"     // a named claim target, including its aliases
+	ResourceKind Kind = "resourcekind" // a user-defined claim rule, by name
+
 	// Unknown is what a parser files a `<scheme>:<rest>` under when the scheme
 	// is not in the vocabulary. It is NEVER a member of Kinds() and never
 	// resolvable; it exists so a misspelled or foreign scheme is REPORTED
@@ -84,7 +87,7 @@ const (
 // reachable through `kb show` is a vocabulary kind with an owning resolver.
 // cleanID leaves both ids verbatim — an out handle is a digest prefix (never
 // `#`-stripped) and a chat id is a session id.
-var kinds = []Kind{KB, Todo, Sprint, Run, Meet, MB, Bus, Agent, Person, Host, Tool, Model, Skill, Episode, Role, Out, Chat, App}
+var kinds = []Kind{KB, Todo, Sprint, Run, Meet, MB, Bus, Agent, Person, Host, Tool, Model, Skill, Episode, Role, Out, Chat, App, Resource, ResourceKind}
 
 var known = func() map[Kind]bool {
 	m := make(map[Kind]bool, len(kinds))

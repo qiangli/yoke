@@ -24,25 +24,27 @@ type (
 )
 
 const (
-	KB      = ref.KB
-	Todo    = ref.Todo
-	Sprint  = ref.Sprint
-	Run     = ref.Run
-	Meet    = ref.Meet
-	MB      = ref.MB
-	Bus     = ref.Bus
-	Agent   = ref.Agent
-	Person  = ref.Person
-	Host    = ref.Host
-	Tool    = ref.Tool
-	Model   = ref.Model
-	Skill   = ref.Skill
-	Episode = ref.Episode
-	Role    = ref.Role
-	Out     = ref.Out
-	Chat    = ref.Chat
-	App     = ref.App
-	Unknown = ref.Unknown
+	KB           = ref.KB
+	Todo         = ref.Todo
+	Sprint       = ref.Sprint
+	Run          = ref.Run
+	Meet         = ref.Meet
+	MB           = ref.MB
+	Bus          = ref.Bus
+	Agent        = ref.Agent
+	Person       = ref.Person
+	Host         = ref.Host
+	Tool         = ref.Tool
+	Model        = ref.Model
+	Skill        = ref.Skill
+	Episode      = ref.Episode
+	Role         = ref.Role
+	Out          = ref.Out
+	Chat         = ref.Chat
+	App          = ref.App
+	Resource     = ref.Resource
+	ResourceKind = ref.ResourceKind
+	Unknown      = ref.Unknown
 
 	URNPrefix = ref.URNPrefix
 

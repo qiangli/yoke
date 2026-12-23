@@ -17,12 +17,12 @@ import (
 // reviewed decision and the atlas/docs row lands with it.
 func TestKindsIsTheVocabulary(t *testing.T) {
 	want := []Kind{"kb", "todo", "sprint", "run", "meet", "mb", "bus",
-		"agent", "person", "host", "tool", "model", "skill", "episode", "role", "out", "chat", "app"}
+		"agent", "person", "host", "tool", "model", "skill", "episode", "role", "out", "chat", "app", "resource", "resourcekind"}
 	if got := Kinds(); !slices.Equal(got, want) {
 		t.Fatalf("vocabulary drifted:\n got %v\nwant %v\n(a new kind needs a table row here, a resolver in its store, and an atlas row)", got, want)
 	}
-	if len(Kinds()) != 18 {
-		t.Fatalf("18 kinds, got %d", len(Kinds()))
+	if len(Kinds()) != 20 {
+		t.Fatalf("20 kinds, got %d", len(Kinds()))
 	}
 	for _, k := range Kinds() {
 		if !Known(k) {
