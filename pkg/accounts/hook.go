@@ -141,7 +141,26 @@ func (s *Store) ObserveTransition(ctx context.Context, category Category, f Fact
 	s.observe(ctx, category, f, status, code)
 }
 
+type dryRunKey struct{}
+
+// WithDryRun returns a context on which observation hooks do not write to the
+// inventory store. Used by `account discover --dry-run`.
+func WithDryRun(ctx context.Context) context.Context {
+	return context.WithValue(ctx, dryRunKey{}, true)
+}
+
+func isDryRun(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(dryRunKey{}).(bool)
+	return v
+}
+
 func (s *Store) observe(ctx context.Context, category Category, f Facts, status Status, code string) {
+	if isDryRun(ctx) {
+		return
+	}
 	// The caller's operation already succeeded. Nothing in here — not a
 	// corrupt store, not a bug of ours — may change that outcome, so the
 	// panic path is contained here too, where every entry point passes.

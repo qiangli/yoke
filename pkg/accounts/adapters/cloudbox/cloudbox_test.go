@@ -1,6 +1,7 @@
 package cloudbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -399,4 +400,38 @@ func TestDiscoverRecordsProvenProfiles(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(store.Path)
 	accountstest.AssertNoSecret(t, string(raw))
+}
+
+func TestDiscoverDryRunLeavesStoreUnchanged(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "accounts.json")
+	store := accounts.Open(storePath)
+	accounts.SetHookStore(store)
+	t.Cleanup(func() { accounts.SetHookStore(nil) })
+
+	reg := accounts.NewRegistry()
+	a := &Adapter{
+		ConfigDir: fixture(t),
+		Exec:      okExec,
+		Now:       func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+	}
+	if err := reg.Register(a); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	cmd := accounts.NewAccountCmd(accounts.WithStore(store), accounts.WithRegistry(reg))
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"discover", "--dry-run", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("discover --dry-run failed: %v (stderr: %s)", err, errOut.String())
+	}
+
+	if _, err := os.Stat(storePath); err == nil {
+		raw, _ := os.ReadFile(storePath)
+		t.Fatalf("discover --dry-run created/modified store %s:\n%s", storePath, string(raw))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat store: %v", err)
+	}
+	accountstest.AssertNoSecret(t, out.String(), errOut.String())
 }

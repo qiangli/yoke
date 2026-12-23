@@ -549,8 +549,12 @@ func (s *commandState) discoverCmd() *cobra.Command {
 				return err
 			}
 			var found []Account
+			ctx := cmd.Context()
+			if dryRun {
+				ctx = WithDryRun(ctx)
+			}
 			for _, adapter := range s.registry.Adapters(Discover) {
-				observations, err := adapter.Discover(cmd.Context())
+				observations, err := adapter.Discover(ctx)
 				if err != nil {
 					return fail("adapter_failed", "account discovery failed")
 				}
