@@ -66,6 +66,7 @@ var QualityCaps = []Capability{
 // `plan` and `search` reuse the quality columns planning and web-search.
 const (
 	CapAnimate    Capability = "animate"
+	CapDelegate   Capability = "delegate"
 	CapDraw       Capability = "draw"
 	CapDrive      Capability = "drive"
 	CapEmail      Capability = "email"
@@ -79,7 +80,7 @@ const (
 )
 
 var ServiceCaps = []Capability{
-	CapAnimate, CapDraw, CapDrive, CapEmail, CapFilm, CapImage, CapNarrate,
+	CapAnimate, CapDelegate, CapDraw, CapDrive, CapEmail, CapFilm, CapImage, CapNarrate,
 	CapPDF, CapSong, CapTranscribe, CapVideo,
 }
 

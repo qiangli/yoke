@@ -244,6 +244,7 @@ commands:
   - name: review
     slash: /review {args}
     mode: print
+    effects: [read, net]
     capability: code-review
     output: turn
     exec: codex exec review --json --skip-git-repo-check {args}
@@ -259,21 +260,27 @@ commands:
   - name: clear
     slash: /clear
     mode: tui
+    effects: [read, net]
   - name: compact
     slash: /compact
     mode: tui
+    effects: [read, net]
   - name: exit
     slash: /exit
     mode: tui
+    effects: [read, net]
   - name: rename
     slash: /rename {args}
     mode: tui
+    effects: [read, net]
   - name: resume
     slash: /resume {args}
     mode: tui
+    effects: [read, net]
   - name: status
     slash: /status
     mode: tui
+    effects: [read, net]
 # Where this tool reads skills, instructions and MCP servers (dhnt research
 # agentic-cli-integration-surfaces-2026-10): bashy skill export --tool reads it.
 integration:

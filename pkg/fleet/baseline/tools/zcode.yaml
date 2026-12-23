@@ -89,3 +89,4 @@ commands:
   - name: exit
     slash: /exit
     mode: tui
+    effects: [read, net]

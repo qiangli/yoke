@@ -231,7 +231,7 @@ commands:
   - name: draw
     slash: Create a valid SVG for this request. Write one SVG file in the current working directory and report its path. {args}
     mode: print
-    capability: svg-drawing
+    capability: draw
     effects: [write]
     output: 'file:*.svg'
     exec: claude -p --permission-mode acceptEdits --allowedTools Write --output-format json {prompt}
@@ -242,7 +242,7 @@ commands:
   - name: pdf
     slash: Read the PDF named in this request and write a plain UTF-8 summary to one TXT file in the current working directory. Report its path. {args}
     mode: print
-    capability: pdf-reading
+    capability: pdf
     effects: [read, write]
     output: 'file:*.txt'
     exec: claude -p --permission-mode acceptEdits --allowedTools Read,Write --output-format json {prompt}
@@ -261,6 +261,7 @@ commands:
   - name: plan
     slash: /plan {args}
     mode: print
+    effects: [read, net]
     capability: planning
     output: turn
     exec: claude -p --permission-mode plan --output-format json --model {model} {args}
@@ -276,10 +277,14 @@ commands:
   # Names are the dotted roles, never the bare service: the selector matches
   # a role's head (email.send -> email), so a command named `email` would be
   # chosen for email.send. Sending or sharing stays a separate command that
-  # declares the send effect. A claude parent session exports
-  # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which keeps claude.ai
-  # connectors from loading; the child then answers "no Gmail tool" with
-  # subtype success. Run from a plain shell, or unset it.
+  # declares the send effect.
+  # RE-MEASURED 2026-12-23 (claude 2.1.355, Sprint #969): the managed switch
+  # CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 does NOT keep the connectors
+  # from loading (3 of 3 count-only reads with it, 3 of 3 without). They load
+  # after the session starts, though, and an answer given before that, or on
+  # an account without them, still ends in subtype success. toolcmd therefore
+  # calls the run unavailable unless an allowed connector tool returned a
+  # result, which only --output-format stream-json shows.
   # email.read: "search Gmail for newer_than:7d (max 5), count only" ran
   # ToolSearch then search_threads (ids-only view), 5 threads, 10.8 s,
   # no permission denials.
@@ -289,7 +294,7 @@ commands:
     capability: email
     output: turn
     effects: [read, net, remote]
-    exec: claude -p --permission-mode dontAsk --allowedTools mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__get_message,mcp__claude_ai_Gmail__list_labels,mcp__claude_ai_Gmail__list_drafts,mcp__claude_ai_Gmail__get_draft --disallowedTools Bash,Edit,Write,NotebookEdit,mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__reply,mcp__claude_ai_Gmail__forward,mcp__claude_ai_Gmail__create_draft,mcp__claude_ai_Gmail__update_draft,mcp__claude_ai_Gmail__delete_draft,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs --output-format json --model {model} {args}
+    exec: claude -p --permission-mode dontAsk --allowedTools mcp__claude_ai_Gmail__search_threads,mcp__claude_ai_Gmail__get_thread,mcp__claude_ai_Gmail__get_message,mcp__claude_ai_Gmail__list_labels,mcp__claude_ai_Gmail__list_drafts,mcp__claude_ai_Gmail__get_draft --disallowedTools Bash,Edit,Write,NotebookEdit,mcp__claude_ai_Gmail__send_message,mcp__claude_ai_Gmail__reply,mcp__claude_ai_Gmail__forward,mcp__claude_ai_Gmail__create_draft,mcp__claude_ai_Gmail__update_draft,mcp__claude_ai_Gmail__delete_draft,mcp__claude_ai_Google_Drive,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs --output-format stream-json --verbose --model {model} {args}
   # drive.read: "list my 5 most recently modified Drive files, count only"
   # ran ToolSearch then list_recent_files, 5 files, 6.9 s, no permission
   # denials.
@@ -299,7 +304,7 @@ commands:
     capability: drive
     output: turn
     effects: [read, net, remote]
-    exec: claude -p --permission-mode dontAsk --allowedTools mcp__claude_ai_Google_Drive__search_files,mcp__claude_ai_Google_Drive__list_recent_files,mcp__claude_ai_Google_Drive__read_file_content,mcp__claude_ai_Google_Drive__download_file_content,mcp__claude_ai_Google_Drive__get_file_metadata,mcp__claude_ai_Google_Drive__get_file_permissions,mcp__claude_ai_Google_Drive__list_shared_drives,mcp__claude_ai_Google_Drive__get_shared_drive_metadata,mcp__claude_ai_Google_Drive__list_file_revisions --disallowedTools Bash,Edit,Write,NotebookEdit,mcp__claude_ai_Google_Drive__share_file,mcp__claude_ai_Google_Drive__create_file,mcp__claude_ai_Google_Drive__update_file,mcp__claude_ai_Google_Drive__copy_file,mcp__claude_ai_Google_Drive__trash_file,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs --output-format json --model {model} {args}
+    exec: claude -p --permission-mode dontAsk --allowedTools mcp__claude_ai_Google_Drive__search_files,mcp__claude_ai_Google_Drive__list_recent_files,mcp__claude_ai_Google_Drive__read_file_content,mcp__claude_ai_Google_Drive__download_file_content,mcp__claude_ai_Google_Drive__get_file_metadata,mcp__claude_ai_Google_Drive__get_file_permissions,mcp__claude_ai_Google_Drive__list_shared_drives,mcp__claude_ai_Google_Drive__get_shared_drive_metadata,mcp__claude_ai_Google_Drive__list_file_revisions --disallowedTools Bash,Edit,Write,NotebookEdit,mcp__claude_ai_Google_Drive__share_file,mcp__claude_ai_Google_Drive__create_file,mcp__claude_ai_Google_Drive__update_file,mcp__claude_ai_Google_Drive__copy_file,mcp__claude_ai_Google_Drive__trash_file,mcp__claude_ai_Gmail,mcp__claude_ai_Google_Calendar,mcp__claude_ai_Claude_Docs --output-format stream-json --verbose --model {model} {args}
   # MEASURED 2026-11-20 (claude 2.1.295, Sprint #681 L1): interactive slash
   # menu / `/help` descriptions and argument hints read from the pinned 2.1.295
   # binary's built-in slash command registry:
@@ -312,21 +317,27 @@ commands:
   - name: clear
     slash: /clear {args}
     mode: tui
+    effects: [read, net]
   - name: compact
     slash: /compact {args}
     mode: tui
+    effects: [read, net]
   - name: exit
     slash: /exit
     mode: tui
+    effects: [read, net]
   - name: rename
     slash: /rename {args}
     mode: tui
+    effects: [read, net]
   - name: resume
     slash: /resume {args}
     mode: tui
+    effects: [read, net]
   - name: status
     slash: /status
     mode: tui
+    effects: [read, net]
 # Where this tool reads skills, instructions and MCP servers (dhnt research
 # agentic-cli-integration-surfaces-2026-10): bashy skill export --tool reads it.
 integration:

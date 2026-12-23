@@ -101,6 +101,9 @@ func checkRecordTool(rec fleet.Command, tool fleet.Tool) error {
 	if err := checkTextPlace(dropModel(args), prompt); err != nil {
 		return bad("%v", err)
 	}
+	if err := checkConnectorEvents(args); err != nil {
+		return bad("%v", err)
+	}
 	// Judge the argv as the launcher would send it: it can add a bypass of its
 	// own (Codex with no sandbox named).
 	final, err := finalizeExec(tool.Name, args, true)

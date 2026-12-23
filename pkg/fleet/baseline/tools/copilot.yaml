@@ -54,6 +54,7 @@ commands:
   - name: plan
     slash: /plan {args}
     mode: print
+    effects: [read, net]
     capability: planning
     exec: copilot --plan --output-format json --model {model} -p {prompt}
   # The slash command /search searches conversation history.
@@ -66,11 +67,12 @@ commands:
   - name: review
     slash: /review {args}
     mode: tui
+    effects: [read, net]
     capability: code-review
   - name: delegate
     slash: /delegate {args}
     mode: tui
-    capability: cloud-agent
+    capability: delegate
     effects: [send, write, spend]
 integration:
   detect: ${COPILOT_HOME:-~/.copilot}

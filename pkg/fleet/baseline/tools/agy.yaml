@@ -170,7 +170,7 @@ commands:
   - name: pdf
     slash: Read the PDF named in this request and write a plain UTF-8 summary to one TXT file in the current working directory. Report its path. {args}
     mode: print
-    capability: pdf-reading
+    capability: pdf
     effects: [read, write]
     output: 'file:*.txt'
     exec: agy --mode accept-edits --output-format text -p {prompt}
@@ -187,6 +187,7 @@ commands:
   - name: plan
     slash: /plan {args}
     mode: print
+    effects: [read, net]
     capability: planning
     output: turn
     exec: agy --mode plan --output-format text --model {model} -p {args}
@@ -199,6 +200,7 @@ commands:
   - name: video
     slash: /video {args}
     mode: print
+    effects: [read, net]
     capability: video
     output: turn
     exec: agy --output-format text --model {model} -p {args}
@@ -238,18 +240,23 @@ commands:
   - name: clear
     slash: /clear
     mode: tui
+    effects: [read, net]
   - name: compact
     slash: /compact {args}
     mode: tui
+    effects: [read, net]
   - name: exit
     slash: /exit
     mode: tui
+    effects: [read, net]
   - name: rename
     slash: /rename {args}
     mode: tui
+    effects: [read, net]
   - name: resume
     slash: /resume {args}
     mode: tui
+    effects: [read, net]
 # Where this tool reads skills, instructions and MCP servers (dhnt research
 # agentic-cli-integration-surfaces-2026-10): bashy skill export --tool reads it.
 integration:

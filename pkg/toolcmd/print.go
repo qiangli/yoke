@@ -320,6 +320,9 @@ func runPrint(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args 
 	case tool.CLI.Launch.EventsOutcome.Declared() && ev.parsed && ev.verdict != fleet.VerdictSucceeded:
 		return finish(OutcomeError, fmt.Errorf("toolcmd: %s:%s: no success verdict from the tool (%s)", tool.Name, cmd.Name, ev.verdict))
 	}
+	if allowed := connectorTools(plan.ExecArgv); len(allowed) > 0 && !connectorAnswered(allowed, cres.Output) {
+		return finish(OutcomeUnavailable, connectorMissing(allowed))
+	}
 	return finish(OutcomeSuccess, nil)
 }
 
