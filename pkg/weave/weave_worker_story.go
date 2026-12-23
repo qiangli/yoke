@@ -254,7 +254,29 @@ func weaveWorkerCommits(it *weaveItem) ([]*object.Commit, error) {
 }
 
 func weaveSubmitWorkerStories(cmd *cobra.Command, it *weaveItem) error {
-	if len(it.WorkerStories) == 0 || it.State != "submitted" || it.Dirty || it.UntrackedFiles > 0 || it.IsolationViolated || it.VerifyExit != nil && *it.VerifyExit != 0 {
+	if len(it.WorkerStories) == 0 {
+		return nil
+	}
+	var skipReason string
+	switch {
+	case it.State != "submitted":
+		skipReason = fmt.Sprintf("run state is %q, not submitted", it.State)
+	case it.Dirty:
+		skipReason = "workspace has uncommitted tracked changes"
+	case it.UntrackedFiles > 0:
+		skipReason = fmt.Sprintf("workspace has %d untracked file(s)", it.UntrackedFiles)
+	case it.IsolationViolated:
+		skipReason = "workspace isolation was violated"
+	case it.VerifyExit != nil && *it.VerifyExit != 0:
+		skipReason = fmt.Sprintf("verify command %q exited %d", it.VerifyCommand, *it.VerifyExit)
+		if out := strings.TrimSpace(it.VerifyOutput); out != "" {
+			skipReason += " (" + out + ")"
+		}
+	}
+	if skipReason != "" {
+		for _, st := range it.WorkerStories {
+			fmt.Fprintf(cmd.ErrOrStderr(), "weave: story %s was NOT submitted: %s; to submit manually after fixing, run: bashy sprint submit %d %s --as %s -m \"<evidence>\"\n", st.ID, skipReason, st.Sprint, st.ID, st.Actor)
+		}
 		return nil
 	}
 	commits, err := weaveWorkerCommits(it)
