@@ -290,10 +290,43 @@ func TestSprint967DiffCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\n\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := Exec(ctx, dir, []string{"diff", "--check"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("diff --check blank EOF: expected ErrUnsupported, got %v", err)
+	}
+
+	// Final review (c): ||||||| marker, tab-space-tab indent, marker+trailing WS refused, path with space.
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("||||||| base\n\t \tx\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
 	res, err = Exec(ctx, dir, []string{"diff", "--check"})
 	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
-		t.Fatalf("diff --check blank EOF:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+		t.Fatalf("diff --check ||||||| + tab-space-tab:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("<<<<<<< HEAD  \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Exec(ctx, dir, []string{"diff", "--check"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("diff --check marker+trailing WS: expected ErrUnsupported, got %v", err)
+	}
+
+	spaceFile := filepath.Join(dir, "sp ace")
+	if err := os.WriteFile(spaceFile, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hostGitCmd(t, dir, "add", "sp ace")
+	hostGitCmd(t, dir, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "space file")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spaceFile, []byte("ok  \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
+	res, err = Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("diff --check path with space:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
 	}
 }
 
@@ -317,11 +350,11 @@ func TestSprint967ReviewRegressions(t *testing.T) {
 		}
 	})
 
-	// (6) config -f --list prints 'flag' (not 'flag=') for a key with no '='.
+	// (6) config -f --list prints 'flag' (not 'flag=') and strips inline comments (final review b).
 	t.Run("config_file_list_valueless_flag", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := filepath.Join(dir, "cfg")
-		if err := os.WriteFile(cfg, []byte("[sec]\n\tflag\n\tempty =\n"), 0o644); err != nil {
+		if err := os.WriteFile(cfg, []byte("[sec]\n\tflag\n\tempty =\n\tName = one ; note\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		wantOut, _, wantCode := hostGitCmd(t, dir, "config", "-f", "cfg", "--list")
@@ -376,6 +409,14 @@ func TestSprint967ReviewRegressions(t *testing.T) {
 		res, err := Exec(ctx, dir, []string{"log", "--oneline", "^side"})
 		if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
 			t.Fatalf("git log ^side:\n got (rc=%d): %q\nwant (rc=%d): %q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+		}
+
+		// Final review (a): unsupported BRE patterns must be refused.
+		for _, badPat := range []string{"$f", `\<one\>`, "^*a", `a\n`, "[^a-z ]$"} {
+			args := []string{"log", "--oneline", "--grep=" + badPat}
+			if _, err := Exec(ctx, dir, args); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("expected ErrUnsupported for %v, got %v", args, err)
+			}
 		}
 
 		// Two positive revisions must be refused.

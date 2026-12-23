@@ -1393,7 +1393,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			return nil, err
 		}
 		if check {
-			return diffCheckResult(patch), nil
+			return diffCheckResult(patch)
 		}
 		return &ExecResult{Stdout: patch}, nil
 	}
@@ -1421,59 +1421,55 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return nil, err
 	}
 	if check {
-		return diffCheckResult(patch), nil
+		return diffCheckResult(patch)
 	}
 	return &ExecResult{Stdout: patch}, nil
 }
 
-// compileBRE translates a POSIX basic regular expression (used by host git
-// log --grep) into a Go regexp anchored per line via (?m). Unescaped
-// + ? ( ) { } | are literal; \+ \? \( \) \| are ERE operators.
-// Unsupported escapes (such as \{ \} or backreferences) return ok=false.
+// compileBRE serves only plain text, '.', one leading '^', one trailing '$',
+// and \| between such parts, anchored per line via (?m). Any pattern with
+// another backslash, '[', '*', or a '^'/'$' elsewhere returns ok=false.
 func compileBRE(pat string, ignoreCase bool) (*regexp.Regexp, bool) {
+	parts := strings.Split(pat, `\|`)
 	var b strings.Builder
 	if ignoreCase {
 		b.WriteString("(?mi)")
 	} else {
 		b.WriteString("(?m)")
 	}
-	inClass := false
-	for i := 0; i < len(pat); i++ {
-		ch := pat[i]
-		if inClass {
-			b.WriteByte(ch)
-			if ch == '\\' && i+1 < len(pat) {
-				i++
-				b.WriteByte(pat[i])
-			} else if ch == ']' {
-				inClass = false
-			}
-			continue
+	for pi, part := range parts {
+		if pi > 0 {
+			b.WriteByte('|')
 		}
-		switch ch {
-		case '[':
-			inClass = true
-			b.WriteByte(ch)
-		case '+', '?', '(', ')', '{', '}', '|':
-			b.WriteByte('\\')
-			b.WriteByte(ch)
-		case '\\':
-			if i+1 >= len(pat) {
-				return nil, false
-			}
-			i++
-			next := pat[i]
-			switch next {
-			case '+', '?', '(', ')', '|':
-				b.WriteByte(next)
-			case '{', '}', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-				return nil, false
-			default:
+		lead := false
+		if strings.HasPrefix(part, "^") {
+			lead = true
+			part = part[1:]
+		}
+		trail := false
+		if strings.HasSuffix(part, "$") {
+			trail = true
+			part = part[:len(part)-1]
+		}
+		// Reject any unsupported metacharacter or misplaced ^/$.
+		if strings.ContainsAny(part, `\[*^$`) {
+			return nil, false
+		}
+		if lead {
+			b.WriteByte('^')
+		}
+		for i := 0; i < len(part); i++ {
+			ch := part[i]
+			switch ch {
+			case '+', '?', '(', ')', '{', '}', '|':
 				b.WriteByte('\\')
-				b.WriteByte(next)
+				b.WriteByte(ch)
+			default:
+				b.WriteByte(ch)
 			}
-		default:
-			b.WriteByte(ch)
+		}
+		if trail {
+			b.WriteByte('$')
 		}
 	}
 	re, err := regexp.Compile(b.String())
@@ -1483,36 +1479,34 @@ func compileBRE(pat string, ignoreCase bool) (*regexp.Regexp, bool) {
 	return re, true
 }
 
-// diffCheckResult inspects a unified diff for whitespace errors, leftover
-// conflict markers, and new blank lines at EOF, matching host git diff --check
-// (exit 0 when clean, 2 with FILE:LINE diagnostics otherwise).
-func diffCheckResult(patch string) *ExecResult {
+// diffCheckResult inspects a unified diff for whitespace errors and leftover
+// conflict markers, matching host git diff --check (exit 0 when clean, 2 with
+// FILE:LINE diagnostics otherwise). Refuses (ErrUnsupported) when an added
+// marker line also ends in whitespace, or when blank/whitespace-only lines
+// are added at the end of a file.
+func diffCheckResult(patch string) (*ExecResult, error) {
 	var out strings.Builder
 	file := ""
 	lineNo := 0
 	inHunk := false
-	blankEOFLine := 0 // first added blank line at the current trailing run (0 = none)
-	flushEOF := func() {
-		if file != "" && blankEOFLine > 0 {
-			fmt.Fprintf(&out, "%s:%d: new blank line at EOF.\n", file, blankEOFLine)
-		}
-		blankEOFLine = 0
-	}
+	blankEOF := false
 	for _, raw := range strings.Split(patch, "\n") {
 		switch {
 		case strings.HasPrefix(raw, "diff --git "):
-			flushEOF()
+			if blankEOF {
+				return nil, ErrUnsupported
+			}
 			inHunk = false
 		case strings.HasPrefix(raw, "+++ b/"):
-			file = strings.TrimPrefix(raw, "+++ b/")
+			file = strings.TrimSuffix(strings.TrimPrefix(raw, "+++ b/"), "\t")
 			inHunk = false
-			blankEOFLine = 0
+			blankEOF = false
 		case strings.HasPrefix(raw, "+++ /dev/null"):
 			file = ""
 			inHunk = false
-			blankEOFLine = 0
+			blankEOF = false
 		case strings.HasPrefix(raw, "@@ "):
-			blankEOFLine = 0
+			blankEOF = false
 			if _, rest, ok := strings.Cut(raw, " +"); ok {
 				numStr, _, _ := strings.Cut(rest, ",")
 				numStr, _, _ = strings.Cut(numStr, " ")
@@ -1526,14 +1520,18 @@ func diffCheckResult(patch string) *ExecResult {
 		case strings.HasPrefix(raw, "+"):
 			content := raw[1:]
 			isMarker := len(content) >= 7 &&
-				(content[:7] == "<<<<<<<" || content[:7] == "=======" || content[:7] == ">>>>>>>") &&
+				(content[:7] == "<<<<<<<" || content[:7] == "=======" || content[:7] == ">>>>>>>" || content[:7] == "|||||||") &&
 				(len(content) == 7 || content[7] == ' ')
+			trailingWS := strings.HasSuffix(content, " ") || strings.HasSuffix(content, "\t") || strings.HasSuffix(content, "\r")
 			if isMarker {
-				blankEOFLine = 0
+				if trailingWS {
+					return nil, ErrUnsupported
+				}
+				blankEOF = false
 				fmt.Fprintf(&out, "%s:%d: leftover conflict marker\n", file, lineNo)
 			} else {
 				var reasons []string
-				if strings.HasSuffix(content, " ") || strings.HasSuffix(content, "\t") || strings.HasSuffix(content, "\r") {
+				if trailingWS {
 					reasons = append(reasons, "trailing whitespace")
 				}
 				sawSpace := false
@@ -1543,8 +1541,8 @@ func diffCheckResult(patch string) *ExecResult {
 					} else if content[i] == '\t' {
 						if sawSpace {
 							reasons = append(reasons, "space before tab in indent")
+							break
 						}
-						break
 					} else {
 						break
 					}
@@ -1552,27 +1550,23 @@ func diffCheckResult(patch string) *ExecResult {
 				if len(reasons) > 0 {
 					fmt.Fprintf(&out, "%s:%d: %s.\n+%s\n", file, lineNo, strings.Join(reasons, ", "), content)
 				}
-				if content == "" {
-					if blankEOFLine == 0 {
-						blankEOFLine = lineNo
-					}
-				} else {
-					blankEOFLine = 0
-				}
+				blankEOF = strings.Trim(content, " \t\r") == ""
 			}
 			lineNo++
 		case strings.HasPrefix(raw, " "):
-			blankEOFLine = 0
+			blankEOF = false
 			lineNo++
 		case strings.HasPrefix(raw, "-"):
-			blankEOFLine = 0
+			blankEOF = false
 		}
 	}
-	flushEOF()
-	if out.Len() > 0 {
-		return &ExecResult{Stdout: out.String(), ExitCode: 2}
+	if blankEOF {
+		return nil, ErrUnsupported
 	}
-	return &ExecResult{ExitCode: 0}
+	if out.Len() > 0 {
+		return &ExecResult{Stdout: out.String(), ExitCode: 2}, nil
+	}
+	return &ExecResult{ExitCode: 0}, nil
 }
 
 func nativeMergeBase(_ context.Context, dir string, args []string) (*ExecResult, error) {
@@ -1828,14 +1822,15 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 		if hasVal {
 			return nil, ErrUnsupported
 		}
-		// Collect entries in file order, preserving valueless flags (no '=').
+		// Collect entries from cfg.Raw (so comments/quoting match git),
+		// using the raw lines only to distinguish 'flag' (no '=') from 'empty ='.
 		type cfgEntry struct {
-			key    string
-			val    string
-			hasEq  bool
+			key   string
+			val   string
+			hasEq bool
 		}
 		collectEntries := func() []cfgEntry {
-			var out []cfgEntry
+			valueless := map[string]bool{}
 			secName, subName := "", ""
 			for _, rawLine := range strings.Split(string(data), "\n") {
 				line := strings.TrimSpace(rawLine)
@@ -1864,17 +1859,29 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 				if secName == "" {
 					continue
 				}
-				prefix := secName + "."
-				if subName != "" {
-					prefix += subName + "."
+				if !strings.ContainsRune(line, '=') {
+					k := secName + "."
+					if subName != "" {
+						k += subName + "."
+					}
+					valueless[k+strings.ToLower(line)] = true
 				}
-				if k, v, ok := strings.Cut(line, "="); ok {
-					k = strings.ToLower(strings.TrimSpace(k))
-					v = strings.TrimSpace(v)
-					out = append(out, cfgEntry{key: prefix + k, val: v, hasEq: true})
-				} else {
-					k = strings.ToLower(line)
-					out = append(out, cfgEntry{key: prefix + k, val: "", hasEq: false})
+			}
+			var out []cfgEntry
+			for _, sec := range cfg.Raw.Sections {
+				sn := strings.ToLower(sec.Name)
+				for _, opt := range sec.Options {
+					k := sn + "." + strings.ToLower(opt.Key)
+					hasEq := !(opt.Value == "" && valueless[k])
+					out = append(out, cfgEntry{key: k, val: opt.Value, hasEq: hasEq})
+				}
+				for _, sub := range sec.Subsections {
+					prefix := sn + "." + sub.Name + "."
+					for _, opt := range sub.Options {
+						k := prefix + strings.ToLower(opt.Key)
+						hasEq := !(opt.Value == "" && valueless[k])
+						out = append(out, cfgEntry{key: k, val: opt.Value, hasEq: hasEq})
+					}
 				}
 			}
 			return out
