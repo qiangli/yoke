@@ -101,7 +101,7 @@ func fetchDefinition(ctx context.Context, host, name string) (ToolDefinition, st
 		return ToolDefinition{}, "", err
 	}
 	if resp.StatusCode >= 300 {
-		return ToolDefinition{}, "", fmt.Errorf("remote offer: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+		return ToolDefinition{}, "", remoteOfferError(host, name, resp.StatusCode, data)
 	}
 	var meta struct {
 		Definition ToolDefinition `json:"definition"`

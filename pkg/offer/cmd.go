@@ -287,7 +287,7 @@ func newRemoteCallCmd() *cobra.Command {
 				return nil, err
 			}
 			if resp.StatusCode >= 300 {
-				return nil, fmt.Errorf("remote offer: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+				return nil, remoteOfferError(host, name, resp.StatusCode, data)
 			}
 			return data, nil
 		}
@@ -385,6 +385,15 @@ func parseRemoteArgs(d ToolDefinition, flags []string) (map[string]any, error) {
 	return args, nil
 }
 
+var errRemoteSignIn = errors.New("this host is not signed in to the selected server. Run bashy login")
+
+func remoteOfferError(host, name string, status int, data []byte) error {
+	if status == http.StatusNotFound {
+		return fmt.Errorf("%s has no offer named %s. On %s run bashy offer list --json", host, name, host)
+	}
+	return fmt.Errorf("remote offer: HTTP %d: %s", status, strings.TrimSpace(string(data)))
+}
+
 func remoteEndpoint(ctx context.Context, host, name string) (string, string, error) {
 	peer, peerErr := toolcmd.LoadPeer(host)
 	if peerErr == nil {
@@ -400,7 +409,7 @@ func remoteEndpoint(ctx context.Context, host, name string) (string, string, err
 		base = fleet.CoordinationBase()
 	}
 	if base == "" {
-		return "", "", errors.New("remote call needs a toolcmd peer or BASHY_SATELLITE_URL")
+		return "", "", errRemoteSignIn
 	}
 	url := strings.TrimRight(base, "/") + "/matrix/h/" + host + "/app/offer-" + name + "/offers/" + name
 	parsed, err := fleet.ParseSatelliteAppBase(url)
@@ -412,7 +421,7 @@ func remoteEndpoint(ctx context.Context, host, name string) (string, string, err
 		_, account = fleet.ResolveCloud(parsed.Satellite, "")
 	}
 	if account == "" {
-		return "", "", errors.New("remote call needs BASHY_FLEET_TOKEN")
+		return "", "", errRemoteSignIn
 	}
 	source := fleet.SatelliteTokenSource{Client: fleet.SatelliteClient{BaseURL: parsed.Satellite, Token: account}}
 	token, err := source.Token(ctx)

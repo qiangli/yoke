@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/toolcmd"
+	"github.com/spf13/cobra"
 )
 
 func offerFixture(t *testing.T) *[]string {
@@ -150,5 +152,35 @@ func TestRemoteTokenBoundary(t *testing.T) {
 	t.Setenv("BASHY_SATELLITE_URL", other.URL)
 	if _, _, err := remoteEndpoint(t.Context(), "host", "sample"); err == nil {
 		t.Fatal("wrong origin")
+	}
+}
+
+func TestRemoteSignInFix(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "BASHY_HOME", "USERPROFILE", "XDG_CONFIG_HOME", "PATH"} {
+		t.Setenv(name, home)
+	}
+	for _, name := range []string{"BASHY_SATELLITE_URL", "BASHY_FLEET_TOKEN", "BASHY_API_KEY", "BASHY_CLOUDBOX_URL"} {
+		t.Setenv(name, "")
+	}
+	for _, cmd := range []*cobra.Command{newRemoteCallCmd(), newRemoteAddCmd(nil)} {
+		_, err := runMount(t, cmd, "host", "sample")
+		if err == nil || !strings.Contains(err.Error(), "not signed in") || !strings.Contains(err.Error(), "bashy login") || strings.Contains(err.Error(), "TOKEN") {
+			t.Errorf("sign-in diagnostic: %v", err)
+		}
+	}
+}
+func TestRemoteMissingFix(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	if err := toolcmd.SavePeer("host", toolcmd.PeerDoor{URL: srv.URL, Credential: "bpeer_fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []*cobra.Command{newRemoteCallCmd(), newRemoteAddCmd(nil)} {
+		_, err := runMount(t, cmd, "host", "sample")
+		if err == nil || !strings.Contains(err.Error(), "host has no offer named sample") || !strings.Contains(err.Error(), "bashy offer list --json") {
+			t.Errorf("missing offer diagnostic: %v", err)
+		}
 	}
 }
