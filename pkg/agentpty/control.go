@@ -60,8 +60,6 @@ var steerResubmitDelay = 3 * time.Second
 // join or submit the person's line.
 var errHeldBeforeWrite = errors.New("held before write: the person is typing")
 
-
-
 // isVerbatimFrame reports whether a control line carries exact key
 // bytes (chat interrupt, explicit Enter, approval keys) rather than text
 // to type. Verbatim frames are never held behind the person's line.
