@@ -355,7 +355,8 @@ func (s *server) handleAccountRefresh(w http.ResponseWriter, r *http.Request) {
 	if body.All {
 		refreshed, err := accounts.RefreshAll(r.Context(), store, reg)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "refresh failed: " + err.Error()})
+			code, msg := accounts.ClassifyError(err)
+			writeJSON(w, http.StatusBadGateway, map[string]any{"code": code, "error": msg})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -369,16 +370,18 @@ func (s *server) handleAccountRefresh(w http.ResponseWriter, r *http.Request) {
 	a, err := store.Get(body.ID)
 	if err != nil {
 		if errors.Is(err, accounts.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"error": "account not found"})
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "not_found", "error": "account not found"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		code, msg := accounts.ClassifyError(err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"code": code, "error": msg})
 		return
 	}
 
 	item, err := accounts.RefreshOne(r.Context(), store, reg, a)
 	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "refresh failed: " + err.Error()})
+		code, msg := accounts.ClassifyError(err)
+		writeJSON(w, http.StatusBadGateway, map[string]any{"code": code, "error": msg})
 		return
 	}
 	var snapPtr *accounts.Snapshot
@@ -397,7 +400,7 @@ func (s *server) authorizeAccountsRefresh(r *http.Request) bool {
 	if !isSameOrigin(r) {
 		return false
 	}
-	if coopauth.ArrivedViaCloud(r) {
+	if cloudOwnerVerified(r, s.cloudApp()) {
 		return true
 	}
 	if s.sessions != nil {

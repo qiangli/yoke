@@ -6,6 +6,7 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -617,5 +618,127 @@ func TestAccountsSecretSentinelNeverEscapes(t *testing.T) {
 	} {
 		rec := do(h, "GET", path, "127.0.0.1:5555", nil)
 		accountstest.AssertNoSecret(t, rec.Body.String())
+	}
+}
+
+type failingRefreshAdapter struct {
+	err error
+}
+
+func (f *failingRefreshAdapter) Name() string { return "digitalocean" }
+func (f *failingRefreshAdapter) Capabilities() accounts.Capability {
+	return accounts.Verify
+}
+func (f *failingRefreshAdapter) Discover(context.Context) ([]accounts.Observation, error) {
+	return nil, f.err
+}
+func (f *failingRefreshAdapter) Verify(context.Context, accounts.Account) (accounts.Observation, error) {
+	return accounts.Observation{}, f.err
+}
+func (f *failingRefreshAdapter) Resources(context.Context, accounts.Account) ([]accounts.ResourceRef, error) {
+	return nil, f.err
+}
+func (f *failingRefreshAdapter) Usage(context.Context, accounts.Account, string) ([]accounts.Metric, error) {
+	return nil, f.err
+}
+func (f *failingRefreshAdapter) Billing(context.Context, accounts.Account, string) ([]accounts.Metric, error) {
+	return nil, f.err
+}
+func (f *failingRefreshAdapter) Select(context.Context, accounts.Account, accounts.Operation) (accounts.Selection, error) {
+	return accounts.Selection{}, f.err
+}
+
+// TestAccountsRefreshRejectsForgedForwardedPrefix proves that a forged
+// X-Forwarded-Prefix header cannot authorize account refresh from loopback or
+// non-loopback peers when login is required, while a genuine signed owner
+// request through the portal still succeeds.
+func TestAccountsRefreshRejectsForgedForwardedPrefix(t *testing.T) {
+	store, reg := setupTestAccountsStore(t)
+	adapter := &mockRefreshAdapter{}
+	if err := reg.Register(adapter); err != nil {
+		t.Fatalf("register mock adapter: %v", err)
+	}
+	doID, _ := seedSampleAccounts(t, store)
+	writeOutpostConfig(t, fullConfig(), 0o600)
+	h := newTestHandler(t, Options{RequireLogin: true})
+
+	body := `{"id":"` + doID + `"}`
+	now := time.Now().Unix()
+
+	// 1. Forged X-Forwarded-Prefix from loopback with no session or signature
+	for _, path := range []string{"/api/accounts/refresh", "/api/accounts/" + doID + "/refresh"} {
+		for _, peer := range []string{"127.0.0.1:5555", "192.168.1.100:5555"} {
+			r := httptest.NewRequest("POST", path, strings.NewReader(body))
+			r.RemoteAddr = peer
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("X-Forwarded-Prefix", synthCloudBase)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("forged X-Forwarded-Prefix POST %s from %s = %d (%s), want 403", path, peer, w.Code, w.Body.String())
+			}
+		}
+	}
+
+	// 2. Signed sharee (not owner) from loopback must also be refused
+	{
+		r := httptest.NewRequest("POST", "/api/accounts/refresh", strings.NewReader(body))
+		r.RemoteAddr = loPeer
+		r.Header = signedCloud(synthSSOSecret, synthSharee, "admin", now)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("signed sharee refresh = %d (%s), want 403", w.Code, w.Body.String())
+		}
+	}
+
+	// 3. Genuine signed owner request from loopback must succeed
+	{
+		r := httptest.NewRequest("POST", "/api/accounts/refresh", strings.NewReader(body))
+		r.RemoteAddr = loPeer
+		r.Header = signedCloud(synthSSOSecret, synthOwner, "admin", now)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("signed owner refresh = %d (%s), want 200", w.Code, w.Body.String())
+		}
+	}
+}
+
+// TestAccountsRefreshErrorsUseFixedCodes verifies refresh error replies carry
+// fixed error codes and never leak raw err.Error() text (such as lock paths).
+func TestAccountsRefreshErrorsUseFixedCodes(t *testing.T) {
+	store, reg := setupTestAccountsStore(t)
+	const secretSentinel = "secret-lock-path-/etc/shadow-sentinel"
+	if err := reg.Register(&failingRefreshAdapter{err: errors.New(secretSentinel)}); err != nil {
+		t.Fatalf("register failing adapter: %v", err)
+	}
+	doID, _ := seedSampleAccounts(t, store)
+	h := newTestHandler(t, Options{})
+
+	// Single account refresh failure
+	r := httptest.NewRequest("POST", "/api/accounts/refresh", strings.NewReader(`{"id":"`+doID+`"}`))
+	r.RemoteAddr = "127.0.0.1:5555"
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("refresh failure status = %d, want 502", w.Code)
+	}
+	if strings.Contains(w.Body.String(), secretSentinel) {
+		t.Fatalf("refresh error leaked raw error text: %s", w.Body.String())
+	}
+	var resp struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode error JSON: %v", err)
+	}
+	if resp.Code != "adapter_failed" {
+		t.Fatalf("error code = %q, want %q (body: %s)", resp.Code, "adapter_failed", w.Body.String())
 	}
 }

@@ -123,31 +123,42 @@ func (s *commandState) run(name string, fn func(*cobra.Command, []string) error)
 	}
 }
 
+// ClassifyError maps an accounts error to a stable, secret-free diagnostic code
+// and message suitable for CLI and HTTP callers alike.
+func ClassifyError(err error) (code, message string) {
+	var ce *commandError
+	if errors.As(err, &ce) {
+		return ce.Code, ce.Message
+	}
+	var dup *DuplicateIdentityError
+	if errors.As(err, &dup) {
+		return "duplicate_identity", dup.Message()
+	}
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return "not_found", "account not found"
+	case errors.Is(err, ErrReferenced):
+		return "referenced", "account still has bindings"
+	case errors.Is(err, ErrAmbiguous):
+		return "ambiguous", "account reference is ambiguous"
+	case errors.Is(err, ErrAdapterFailed):
+		return "adapter_failed", "account refresh failed"
+	case errors.Is(err, ErrUnsupported):
+		return "unsupported", "operation is not supported for this account"
+	default:
+		// Provider and storage errors can contain credential material. The CLI
+		// deliberately returns a stable diagnostic instead of forwarding them.
+		return "operation_failed", "account operation failed"
+	}
+}
+
 func classifyError(err error) *commandError {
 	var ce *commandError
 	if errors.As(err, &ce) {
 		return ce
 	}
-	var dup *DuplicateIdentityError
-	if errors.As(err, &dup) {
-		return &commandError{Code: "duplicate_identity", Message: dup.Message()}
-	}
-	switch {
-	case errors.Is(err, ErrNotFound):
-		return &commandError{Code: "not_found", Message: "account not found"}
-	case errors.Is(err, ErrReferenced):
-		return &commandError{Code: "referenced", Message: "account still has bindings"}
-	case errors.Is(err, ErrAmbiguous):
-		return &commandError{Code: "ambiguous", Message: "account reference is ambiguous"}
-	case errors.Is(err, ErrAdapterFailed):
-		return &commandError{Code: "adapter_failed", Message: "account refresh failed"}
-	case errors.Is(err, ErrUnsupported):
-		return &commandError{Code: "unsupported", Message: "operation is not supported for this account"}
-	default:
-		// Provider and storage errors can contain credential material. The CLI
-		// deliberately returns a stable diagnostic instead of forwarding them.
-		return &commandError{Code: "operation_failed", Message: "account operation failed"}
-	}
+	code, msg := ClassifyError(err)
+	return &commandError{Code: code, Message: msg}
 }
 
 func (s *commandState) envelope(cmd *cobra.Command, name, key string, value any) error {
