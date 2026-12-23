@@ -92,6 +92,20 @@ func TestZcodeManagerFreeBuild(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Like the real tsc: every file the project selects is compiled, and a
+	// test file fails because vitest is not in the locked closure.
+	bootstrap := filepath.Join(root, "apps/zcode-cli/packages/bootstrap")
+	if err := os.MkdirAll(filepath.Join(bootstrap, "src"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"tsconfig.json":        `{"include": ["src/**/*"]}`,
+		"src/contract.test.ts": `import { it } from "vitest"`,
+	} {
+		if err := os.WriteFile(filepath.Join(bootstrap, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	bin := filepath.Join(root, "node")
 	if err := os.WriteFile(bin, []byte(`#!/bin/sh
 set -eu
@@ -102,6 +116,14 @@ case "$1" in
  */node_modules/.bin/tsc|*/node_modules/.bin/vite|scripts/build.mjs|scripts/generate-libs.mjs) ;;
  *) exit 17 ;;
 esac
+if test -f src/contract.test.ts; then
+ project=tsconfig.json
+ if test "${2-}" = -p; then project=$3; fi
+ case "$(/bin/cat "$project")" in
+  *'"extends": "./tsconfig.json"'*'"**/*.test.ts"'*) ;;
+  *) echo "src/contract.test.ts(1,20): error TS2307: Cannot find module 'vitest'"; exit 2 ;;
+ esac
+fi
 echo "$PWD $*" >>"$PATH/log"
 `), 0755); err != nil {
 		t.Fatal(err)
