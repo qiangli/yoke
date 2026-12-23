@@ -109,11 +109,66 @@ func TestRemoteRequestID(t *testing.T) {
 				t.Fatal("expected interrupted run")
 			}
 		}()
-		b.replayOffer(httptest.NewRecorder(), opts.OffersDir, o, peerAuthorization{}, "lost", nil, func(http.ResponseWriter) { panic("interrupted") })
+		b.replayOffer(t.Context(), httptest.NewRecorder(), opts.OffersDir, o, peerAuthorization{}, "lost", nil, func(http.ResponseWriter, context.Context) (bool, error) { panic("interrupted") })
 	}()
 	w := httptest.NewRecorder()
-	restart().replayOffer(w, opts.OffersDir, o, peerAuthorization{}, "lost", nil, func(http.ResponseWriter) { t.Fatal("repeated an unknown effect") })
+	restart().replayOffer(t.Context(), w, opts.OffersDir, o, peerAuthorization{}, "lost", nil, func(http.ResponseWriter, context.Context) (bool, error) {
+		t.Fatal("repeated an unknown effect")
+		return false, nil
+	})
 	if w.Code != 503 || strings.TrimSpace(w.Body.String()) != "unknown" {
 		t.Fatal("expected unknown")
+	}
+}
+
+func TestRemoteDisconnectAndLimit(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	opts, o := remoteFixture(t, func(run context.Context, _ OfferRecord, args map[string]any) (json.RawMessage, any, error) {
+		calls++
+		cancel()
+		if _, ok := run.Deadline(); !ok {
+			t.Fatal("unbounded execution")
+		}
+		if run.Err() != nil {
+			return nil, nil, run.Err()
+		}
+		if args["timeout"] == true {
+			return nil, nil, context.DeadlineExceeded
+		}
+		return json.RawMessage(`{"done":true}`), nil, nil
+	})
+	o.Limit = 1
+	if err := SaveOffer(opts.OffersDir, o); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = `{"request_id":"first"}`
+	r := signedOfferAt("POST", "/offers/sample", o.Name, o.SSOSecret, coopauth.RelOwner, time.Now()).WithContext(ctx)
+	r.Body = io.NopCloser(strings.NewReader(first))
+	b.ServeHTTP(httptest.NewRecorder(), r)
+	post := func(body string) *httptest.ResponseRecorder { return remotePost(b, o, coopauth.RelOwner, body) }
+	if w := post(first); w.Code != 200 || !strings.Contains(w.Body.String(), `"done":true`) || calls != 1 {
+		t.Fatal("lost result after disconnect", w.Code, calls)
+	}
+	const second = `{"request_id":"second"}`
+	if w := post(second); w.Code != 429 || calls != 1 {
+		t.Fatal("expected limit refusal")
+	}
+	o.Limit = 0
+	if err := SaveOffer(opts.OffersDir, o); err != nil {
+		t.Fatal(err)
+	}
+	if w := post(second); w.Code != 200 || calls != 2 {
+		t.Fatal("cached refusal", w.Code, calls)
+	}
+	for range 2 {
+		if w := post(`{"request_id":"timeout","args":{"timeout":true}}`); w.Code != 503 || strings.TrimSpace(w.Body.String()) != "unknown" || calls != 3 {
+			t.Fatal("timeout outcome", w.Code, calls)
+		}
 	}
 }

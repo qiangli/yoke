@@ -340,15 +340,17 @@ func (b *Broker) serveOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo,
 		http.Error(w, "invalid offer args", 400)
 		return
 	}
-	call := func(w http.ResponseWriter) { b.executeOffer(w, r, ri, o, input.Args, auth) }
+	call := func(w http.ResponseWriter, ctx context.Context) (bool, error) {
+		return b.executeOffer(w, r.WithContext(ctx), ri, o, input.Args, auth)
+	}
 	if input.RequestID != "" {
-		b.replayOffer(w, dir, o, auth, input.RequestID, input.Args, call)
+		b.replayOffer(r.Context(), w, dir, o, auth, input.RequestID, input.Args, call)
 		return
 	}
-	call(w)
+	call(w, r.Context())
 }
 
-func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo, o OfferRecord, args map[string]any, auth peerAuthorization) {
+func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo, o OfferRecord, args map[string]any, auth peerAuthorization) (ran bool, runErr error) {
 	name := o.Name
 	d, _ := o.kind()
 	if !b.admitUsage(w, ri, o, d) {
@@ -364,6 +366,7 @@ func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInf
 		inner.URL.Path = "/files/" + strings.TrimPrefix(name, "files-")
 		inner.Body = io.NopCloser(bytes.NewReader(body))
 		capture := httptest.NewRecorder()
+		ran = true
 		b.serveFiles(capture, inner, ri)
 		if capture.Code >= 300 {
 			w.WriteHeader(capture.Code)
@@ -390,7 +393,9 @@ func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInf
 		caller.User = strings.TrimPrefix(auth.principal, "member:")
 	}
 	ctx := coopauth.WithOfferCaller(r.Context(), caller)
+	ran = true
 	result, usage, err := run(cligw.WithPrincipal(ctx, runPrincipal), o, args)
+	runErr = err
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -401,4 +406,5 @@ func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInf
 	}
 	ri.offerUsage.setHeader(w.Header())
 	_ = json.NewEncoder(w).Encode(map[string]any{"result": result, "usage": ri.offerUsage})
+	return
 }

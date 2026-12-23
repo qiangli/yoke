@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -22,7 +23,7 @@ type offerReceipt struct {
 
 // A zero status reserves the ID before any effect. Losing the process or the
 // final write leaves an unknown outcome, never permission to repeat the call.
-func (b *Broker) replayOffer(w http.ResponseWriter, dir string, o OfferRecord, auth peerAuthorization, id string, args map[string]any, run func(http.ResponseWriter)) {
+func (b *Broker) replayOffer(parent context.Context, w http.ResponseWriter, dir string, o OfferRecord, auth peerAuthorization, id string, args map[string]any, run func(http.ResponseWriter, context.Context) (bool, error)) {
 	if !ValidPeerName(id) {
 		http.Error(w, "invalid request ID. See bashy remote call --help", 400)
 		return
@@ -92,9 +93,21 @@ func (b *Broker) replayOffer(w http.ResponseWriter, dir string, o OfferRecord, a
 			return
 		}
 		capture := httptest.NewRecorder()
-		run(capture)
+		// An ID belongs to the operation, not to the connection that began it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Minute)
+		defer cancel()
+		ran, runErr := run(capture, ctx)
+		if !ran {
+			if os.Remove(path) != nil {
+				unknown()
+				return
+			}
+		} else if ctx.Err() != nil || errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded) {
+			unknown()
+			return
+		}
 		rec.Status, rec.Header, rec.Body = capture.Code, capture.Header(), capture.Body.Bytes()
-		if !save() {
+		if ran && !save() {
 			unknown()
 			return
 		}
