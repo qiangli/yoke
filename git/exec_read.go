@@ -1047,7 +1047,13 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return nil, ErrUnsupported
 	}
 	ps, err := loadPorcelainState(repo, wt)
-	if err != nil || (ps.unsupported != "" && !(noRenames && ps.unsupported == unsupportedRenames)) {
+	// For --cached --name-only with a filter that keeps both A and R and
+	// drops D (e.g. --diff-filter=ACMR), rename pairing cannot change the
+	// printed path set: the destination is emitted either way and the source
+	// is excluded either way.
+	renamesOK := noRenames || (cached && nameOnly && !stat && !quiet &&
+		diffFilterKeep(diffFilter, 'A') && diffFilterKeep(diffFilter, 'R') && !diffFilterKeep(diffFilter, 'D'))
+	if err != nil || (ps.unsupported != "" && !(renamesOK && ps.unsupported == unsupportedRenames)) {
 		return nil, ErrUnsupported
 	}
 	// When --ignore-submodules is given, gitlink paths are excluded from

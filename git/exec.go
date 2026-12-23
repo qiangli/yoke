@@ -184,6 +184,22 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 					return nil, errCompatibilityFallback
 				}
 			}
+		case "diff":
+			var cached, nameOnly bool
+			for _, arg := range args[1:] {
+				if arg == "--" {
+					break
+				}
+				if arg == "--cached" || arg == "--staged" {
+					cached = true
+				}
+				if arg == "--name-only" {
+					nameOnly = true
+				}
+			}
+			if cached && nameOnly {
+				return nil, errCompatibilityFallback
+			}
 		}
 	}
 	return res, err
