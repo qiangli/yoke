@@ -1166,6 +1166,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	}
 
 	cached := false
+	check := false
 	noRenames := false
 	stat := false
 	quiet := false
@@ -1198,6 +1199,8 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			// refuses (ErrUnsupported) rather than emitting a stub.
 		case arg == "--stat":
 			stat = true
+		case arg == "--check":
+			check = true
 		case arg == "--quiet":
 			quiet = true
 		case arg == "--name-only":
@@ -1382,6 +1385,9 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		if err != nil {
 			return nil, err
 		}
+		if check {
+			return diffCheckResult(patch), nil
+		}
 		return &ExecResult{Stdout: patch}, nil
 	}
 	if rev != "" {
@@ -1407,7 +1413,71 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	if err != nil {
 		return nil, err
 	}
+	if check {
+		return diffCheckResult(patch), nil
+	}
 	return &ExecResult{Stdout: patch}, nil
+}
+
+// diffCheckResult inspects a unified diff for whitespace errors and leftover
+// conflict markers, matching host git diff --check (exit 0 when clean, 2 with
+// FILE:LINE diagnostics otherwise).
+func diffCheckResult(patch string) *ExecResult {
+	var out strings.Builder
+	file := ""
+	lineNo := 0
+	inHunk := false
+	for _, raw := range strings.Split(patch, "\n") {
+		switch {
+		case strings.HasPrefix(raw, "+++ b/"):
+			file = strings.TrimPrefix(raw, "+++ b/")
+			inHunk = false
+		case strings.HasPrefix(raw, "+++ /dev/null"):
+			file = ""
+			inHunk = false
+		case strings.HasPrefix(raw, "@@ "):
+			if _, rest, ok := strings.Cut(raw, " +"); ok {
+				numStr, _, _ := strings.Cut(rest, ",")
+				numStr, _, _ = strings.Cut(numStr, " ")
+				if n, err := strconv.Atoi(numStr); err == nil {
+					lineNo = n
+					inHunk = true
+				}
+			}
+		case !inHunk || file == "":
+			continue
+		case strings.HasPrefix(raw, "+"):
+			content := raw[1:]
+			switch {
+			case strings.HasPrefix(content, "<<<<<<<") || strings.HasPrefix(content, "=======") || strings.HasPrefix(content, ">>>>>>>"):
+				fmt.Fprintf(&out, "%s:%d: leftover conflict marker\n", file, lineNo)
+			case strings.HasSuffix(content, " ") || strings.HasSuffix(content, "\t"):
+				fmt.Fprintf(&out, "%s:%d: trailing whitespace.\n+%s\n", file, lineNo, content)
+			default:
+				// Space before tab in leading indent.
+				sawSpace := false
+				for i := 0; i < len(content); i++ {
+					if content[i] == ' ' {
+						sawSpace = true
+					} else if content[i] == '\t' {
+						if sawSpace {
+							fmt.Fprintf(&out, "%s:%d: space before tab in indent.\n+%s\n", file, lineNo, content)
+						}
+						break
+					} else {
+						break
+					}
+				}
+			}
+			lineNo++
+		case strings.HasPrefix(raw, " "):
+			lineNo++
+		}
+	}
+	if out.Len() > 0 {
+		return &ExecResult{Stdout: out.String(), ExitCode: 2}
+	}
+	return &ExecResult{ExitCode: 0}
 }
 
 func nativeMergeBase(_ context.Context, dir string, args []string) (*ExecResult, error) {

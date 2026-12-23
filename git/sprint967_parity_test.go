@@ -245,3 +245,31 @@ func TestSprint967StatusLongUallIgnored(t *testing.T) {
 		})
 	}
 }
+
+func TestSprint967DiffCheck(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	hostGitCmd(t, dir, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hostGitCmd(t, dir, "add", "a")
+	hostGitCmd(t, dir, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "init")
+
+	// Clean tree -> exit 0, empty stdout.
+	wantOut, _, wantCode := hostGitCmd(t, dir, "diff", "--check")
+	res, err := Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("clean diff --check: got (rc=%d, %q, err=%v), want (rc=%d, %q)", res.ExitCode, res.Stdout, err, wantCode, wantOut)
+	}
+
+	// Trailing whitespace, space before tab, and conflict marker -> exit 2 matching host git.
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok  \n \tbad\n<<<<<<< HEAD\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
+	res, err = Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("dirty diff --check:\n got (rc=%d):\n%s\nwant (rc=%d):\n%s\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+	}
+}
