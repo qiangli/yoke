@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/ask"
@@ -660,12 +664,19 @@ func newChatInterruptCmd() *cobra.Command {
 
 // newChatAttachCmd follows an instance's capture and forwards typed lines as steers
 // — the `weave attach` pattern over any room member, so a SECOND party can watch
-// and instruct a session someone else (or a coach) is driving.
+// and instruct a session someone else (or a coach) is driving. With --control it
+// instead takes the session's keyboard (story 6ee4f6878c54).
 func newChatAttachCmd() *cobra.Command {
+	var control bool
 	cmd := &cobra.Command{
 		Use:   "attach <id>",
-		Short: "watch and steer a live session (type to instruct, /detach to leave)",
-		Args:  cobra.MaximumNArgs(1),
+		Short: "watch and steer a live session (type to instruct, /detach to leave; --control takes the keyboard, Ctrl-] detaches)",
+		Long: "watch and steer a live session (type to instruct, /detach to leave; --control takes the keyboard, Ctrl-] detaches).\n\n" +
+			"Without --control, attach follows the session's capture and forwards typed lines as steers, exactly as before.\n\n" +
+			"With --control, your terminal becomes the session's keyboard: every key (Escape, arrows, Ctrl-C included) goes to the " +
+			"program raw, and Ctrl-] detaches — the program keeps running. It needs a person at a real terminal; from an agent " +
+			"session or a pipe, use `bashy chat steer` instead. Taking the keyboard approves nothing by itself.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := ""
 			if len(args) > 0 {
@@ -675,10 +686,182 @@ func newChatAttachCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if control {
+				return AttachControlTo(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), c)
+			}
 			return attachSession(cmd, c)
 		},
 	}
+	cmd.Flags().BoolVar(&control, "control", false, "take the keyboard of the live session (raw keys; Ctrl-] detaches; needs a real terminal)")
 	return cmd
+}
+
+// detachKeyByte (Ctrl-]) is the one documented sequence that leaves
+// keyboard control. It is checked before keys are forwarded, so it
+// never reaches the program.
+const detachKeyByte = 0x1d
+
+// Seams for the caller's terminal, replaced by tests: production attach
+// --control only ever runs against the real stdin/stdout pair.
+var controlGOOS = runtime.GOOS
+
+var callerTerminal = func(in io.Reader, out io.Writer) bool {
+	inf, ok1 := in.(*os.File)
+	outf, ok2 := out.(*os.File)
+	return ok1 && ok2 && term.IsTerminal(int(inf.Fd())) && term.IsTerminal(int(outf.Fd()))
+}
+
+var controlMakeRaw = func() (func(), error) {
+	st, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = term.Restore(int(os.Stdin.Fd()), st) }, nil
+}
+
+var controlTermSize = func() (w, h int) {
+	w, h, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil {
+		return 0, 0
+	}
+	return w, h
+}
+
+var dialKeyboard = agentpty.DialKeyboard
+
+// AttachControlTo takes the keyboard of a live session from this
+// terminal: the program's current screen is shown (capture tail, then
+// the program redraws itself on Ctrl-L), every key is forwarded raw,
+// and Ctrl-], session exit, control loss, error or signal detaches
+// with the caller's terminal restored. The session program is never
+// ended, restarted or resized by attaching or detaching.
+func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer, c room.Card) error {
+	if controlGOOS == "windows" {
+		return fmt.Errorf("chat: attach --control is not yet supported on Windows — use `bashy chat steer %s \"...\"` from another terminal", c.ID)
+	}
+	if !room.HasCapability(c, room.CapKeyboardControl) {
+		return fmt.Errorf("chat: %s predates keyboard control (started by an older bashy) — restart it to take the keyboard; `bashy chat steer %s \"...\"` still works", c.ID, c.ID)
+	}
+	if strings.TrimSpace(c.CtlSock) == "" {
+		return fmt.Errorf("chat: %s has no control socket to take the keyboard over (it may have launched without one) — `bashy chat log %s` still follows it", c.ID, c.ID)
+	}
+	if strings.TrimSpace(c.LogPath) == "" {
+		return fmt.Errorf("chat: %s has no capture to show (it may have launched without a log)", c.ID)
+	}
+	if !callerTerminal(in, out) {
+		return fmt.Errorf("chat: attach --control needs a person at a real terminal — from an agent session or a pipe use `bashy chat steer %s \"...\"`", c.ID)
+	}
+	f, err := os.Open(c.LogPath)
+	if err != nil {
+		return fmt.Errorf("chat: capture missing on disk: %s", c.LogPath)
+	}
+	defer f.Close()
+
+	kb, err := dialKeyboard(c.CtlSock, principalName())
+	if err != nil {
+		return fmt.Errorf("chat: could not take the keyboard of %s: %w", c.ID, err)
+	}
+	defer func() { _ = kb.Release() }()
+
+	restore, err := controlMakeRaw()
+	if err != nil {
+		return fmt.Errorf("chat: could not set raw terminal mode: %w", err)
+	}
+	defer restore()
+
+	if w, h := controlTermSize(); w > 0 && c.Cols > 0 && (w != c.Cols || h != c.Rows) {
+		fmt.Fprintf(errOut, "chat: your terminal is %dx%d, the session is %dx%d — the session keeps its size\n", w, h, c.Cols, c.Rows)
+	}
+	fmt.Fprintf(errOut, "attached to %s (%s) with keyboard control — Ctrl-] detaches (the session keeps running)\n", c.ID, c.Binding)
+
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	// Show the current screen: replay the capture tail, follow growth,
+	// then have the program redraw itself (Ctrl-L) so what is on screen
+	// is the program's own current frame, not a replay artifact.
+	if st, err := f.Stat(); err == nil && st.Size() > (256<<10) {
+		_, _ = f.Seek(st.Size()-(256<<10), io.SeekStart)
+	}
+	_, _ = io.Copy(out, f)
+	ended := make(chan struct{})
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(150 * time.Millisecond):
+			}
+			if !room.PidAlive(c.PID) {
+				close(ended)
+				return
+			}
+			for {
+				nr, rerr := f.Read(buf)
+				if nr > 0 {
+					_, _ = out.Write(buf[:nr])
+				}
+				if rerr != nil || nr == 0 {
+					break
+				}
+			}
+		}
+	}()
+	_ = kb.WriteKeys([]byte{0x0c}) // Ctrl-L: the program redraws itself
+	lost := kb.WatchLost()
+
+	inputDone := make(chan struct{})
+	go func() {
+		defer close(inputDone)
+		buf := make([]byte, 1024)
+		for {
+			n, rerr := in.Read(buf)
+			if n > 0 {
+				chunk := buf[:n]
+				if i := bytes.IndexByte(chunk, detachKeyByte); i >= 0 {
+					if i > 0 {
+						_ = kb.WriteKeys(chunk[:i])
+					}
+					return
+				}
+				if err := kb.WriteKeys(chunk); err != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-inputDone:
+		fmt.Fprintln(errOut, "detached (the session keeps running)")
+		return nil
+	case msg := <-lost:
+		if strings.TrimSpace(msg) != "" {
+			fmt.Fprintf(errOut, "\nchat: %s\n", strings.TrimSpace(msg))
+		} else {
+			fmt.Fprintln(errOut, "\nchat: keyboard control ended (the session closed the control channel)")
+		}
+		return nil
+	case <-ended:
+		fmt.Fprintln(errOut, "\nchat: session ended")
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
 }
 
 func attachSession(cmd *cobra.Command, c room.Card) error {
