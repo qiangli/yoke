@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/spacetime"
 )
@@ -45,7 +46,11 @@ func Project(records []fleet.Command, tools []fleet.Tool, opt Options) []Candida
 			route = "oss"
 		}
 		c := Candidate{Name: rec.Name, Role: opt.Role, Route: route, Kind: "command", Effects: rec.Effects}
-		if opt.Route != "" && opt.Provider == "" && opt.Route != route {
+		if rec.Tool != "" {
+			c.Kind = "tool-command"
+			c.Rejected = rejectToolRecord(rec, tools, opt)
+		}
+		if c.Rejected == "" && opt.Route != "" && opt.Provider == "" && opt.Route != route {
 			c.Rejected = "route is " + route
 		}
 		if c.Rejected == "" {
@@ -183,6 +188,35 @@ func rank(route string) int {
 
 // roleEffect is the effect a dotted role's action implies: send for
 // *.send, write for *.write; "" for a read or an undotted role.
+// rejectToolRecord applies the tool-command rules to a registered vendor
+// record: the record checks, the effect its role needs, and confirmation.
+func rejectToolRecord(rec fleet.Command, tools []fleet.Tool, opt Options) string {
+	i := slices.IndexFunc(tools, func(t fleet.Tool) bool { return t.Name == rec.Tool })
+	if i < 0 {
+		return "invalid command record: unknown tool " + rec.Tool
+	}
+	err := rec.Validate(nil)
+	if err == nil {
+		err = corefleet.CheckCommandTool(rec, tools[i])
+	}
+	if err != nil {
+		return "invalid command record: " + err.Error()
+	}
+	if need := roleEffect(opt.Role); need != "" && !slices.Contains(rec.Effects, need) {
+		return "declares no " + need + " effect for " + opt.Role
+	}
+	if !tools[i].Active() {
+		return "vendor CLI is not installed"
+	}
+	if need, reason := (fleet.ToolCommand{Effects: rec.Effects}).NeedsConfirmation(); need && !opt.Yes {
+		if needsYes(rec.Effects) {
+			return "requires --yes for spend/send effect"
+		}
+		return "requires --yes: " + reason
+	}
+	return ""
+}
+
 func roleEffect(role string) string {
 	_, action, ok := strings.Cut(role, ".")
 	if !ok {

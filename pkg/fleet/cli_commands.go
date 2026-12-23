@@ -52,6 +52,18 @@ command has:
   script     an inline body run as ` + "`bashy -c BODY NAME ARGS`" + ` (--set script=…;
              its effects are yours to declare: --set effects.0=read)
 
+An exec record may name the vendor tool that owns it (--set tool=claude). Then
+the argv runs through that tool's managed launcher: its pinned binary, budget
+and launch guard. exec.0 is the tool's binary name (never a path), exactly one
+element holds {args}, the caller's text as one operand, and effects are yours
+to declare; spend, send and write need --yes before the text. env, cwd, args
+and flags that lift approvals or load other settings are refused. The checks
+run when the record is added and again each time it runs:
+
+  bashy commands add my-review --set tool=claude --set route=vendor \
+    --set exec.0=claude --set exec.1=-p --set 'exec.2={args}' \
+    --set provides.0=review --set effects.0=read --set effects.1=net
+
 Any mode may also advertise itself for automatic selection without adding a
 new dispatcher or plugin loader:
 

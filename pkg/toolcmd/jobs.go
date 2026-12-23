@@ -41,6 +41,7 @@ type Job struct {
 	ID      string    `json:"id"`
 	Tool    string    `json:"tool"`
 	Command string    `json:"command"`
+	Record  string    `json:"record,omitempty"` // digest of the registered vendor record admitted at start
 	Args    string    `json:"args,omitempty"`
 	Argv    []string  `json:"argv,omitempty"`
 	Yes     bool      `json:"yes,omitempty"` // operator confirmation captured at start (Options.Yes)
@@ -113,8 +114,12 @@ func newJobID() string {
 	return time.Now().UTC().Format("20060102T150405") + "-" + hex.EncodeToString(b[:])
 }
 
-// LookupCommand resolves "TOOL:NAME" against the fleet catalog.
+// LookupCommand resolves "TOOL:NAME" against the fleet catalog, or NAME, a
+// registered vendor record (`bashy commands add` with tool:).
 func LookupCommand(ref string) (fleet.Tool, fleet.ToolCommand, error) {
+	if ref != "" && !strings.Contains(ref, ":") {
+		return lookupRecord(ref)
+	}
 	toolName, name, ok := strings.Cut(ref, ":")
 	if !ok || toolName == "" || name == "" {
 		return fleet.Tool{}, fleet.ToolCommand{}, fmt.Errorf("toolcmd: want TOOL:NAME, got %q", ref)
@@ -229,7 +234,7 @@ func StartJob(ref, args string, opts Options) (Job, error) {
 		return Job{}, err
 	}
 	j := Job{
-		ID: newJobID(), Tool: tool.Name, Command: cmd.Name, Args: args, Argv: opts.Argv, Yes: opts.Yes,
+		ID: newJobID(), Tool: tool.Name, Command: cmd.Name, Record: cmd.RecordDigest, Args: args, Argv: opts.Argv, Yes: opts.Yes,
 		Dir: opts.Dir, Model: opts.Model, Agent: opts.Agent,
 		Status: JobQueued, Created: time.Now().UTC(),
 	}
@@ -299,7 +304,14 @@ func RunJob(ctx context.Context, id string) error {
 		opts.Stdout = logf
 		defer logf.Close()
 	}
-	tool, cmd, lookErr := lookupCommand(j.Tool + ":" + j.Command)
+	ref := j.Tool + ":" + j.Command
+	if j.Record != "" {
+		ref = j.Command
+	}
+	tool, cmd, lookErr := lookupCommand(ref)
+	if lookErr == nil {
+		lookErr = sameRecord(cmd, j.Record)
+	}
 	if lookErr != nil {
 		runErr = lookErr
 		res = Result{Tool: j.Tool, Command: j.Command, Outcome: OutcomeError, Error: lookErr.Error()}

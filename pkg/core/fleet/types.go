@@ -222,18 +222,24 @@ const (
 // registers the same feature under the same name (CanonicalToolCommands) —
 // and Slash is this tool's own spelling of it.
 type ToolCommand struct {
-	Name       string                 `yaml:"name" json:"name" doc:"canonical cross-tool command name (plan, review, deep-research, ...); unique per tool"`
-	Effects    []string               `yaml:"effects,omitempty" json:"effects,omitempty" doc:"declared effect atoms for guarded callers"`
-	Confirm    bool                   `yaml:"confirm,omitempty" json:"confirm,omitempty" doc:"require explicit operator confirmation (--yes) even without a mutating effect; see NeedsConfirmation"`
-	Slash      string                 `yaml:"slash" json:"slash" doc:"the tool-specific line to send; {args} is replaced by the caller's text"`
-	Mode       string                 `yaml:"mode" json:"mode" doc:"print (one-shot via the exec template), tui (steered session), or http (typed JSON request)"`
-	Capability string                 `yaml:"capability,omitempty" json:"capability,omitempty" doc:"capability tag for --capability routing"`
-	Timeout    string                 `yaml:"timeout,omitempty" json:"timeout,omitempty" doc:"Go duration bounding the whole command; empty = runner default"`
-	Output     string                 `yaml:"output,omitempty" json:"output,omitempty" doc:"turn (final message, default), transcript, or file:<glob> (artifacts in the workdir)"`
-	Exec       string                 `yaml:"exec,omitempty" json:"exec,omitempty" doc:"print only: argv template used instead of cli.launch.exec, for a feature that is a subcommand ({args}, {model}, {workspace})"`
-	Steps      []ToolCommandStep      `yaml:"steps,omitempty" json:"steps,omitempty" doc:"tui only: scripted frames after the slash line"`
-	Quit       string                 `yaml:"quit,omitempty" json:"quit,omitempty" doc:"tui only: line that ends the session; empty = the tool's graceful quit"`
-	HTTP       *ToolCommandHTTPAction `yaml:"http,omitempty" json:"http,omitempty" doc:"http only: typed request declaration; JSON is encoded by the runner, never by a shell"`
+	Name       string            `yaml:"name" json:"name" doc:"canonical cross-tool command name (plan, review, deep-research, ...); unique per tool"`
+	Effects    []string          `yaml:"effects,omitempty" json:"effects,omitempty" doc:"declared effect atoms for guarded callers"`
+	Confirm    bool              `yaml:"confirm,omitempty" json:"confirm,omitempty" doc:"require explicit operator confirmation (--yes) even without a mutating effect; see NeedsConfirmation"`
+	Slash      string            `yaml:"slash" json:"slash" doc:"the tool-specific line to send; {args} is replaced by the caller's text"`
+	Mode       string            `yaml:"mode" json:"mode" doc:"print (one-shot via the exec template), tui (steered session), or http (typed JSON request)"`
+	Capability string            `yaml:"capability,omitempty" json:"capability,omitempty" doc:"capability tag for --capability routing"`
+	Timeout    string            `yaml:"timeout,omitempty" json:"timeout,omitempty" doc:"Go duration bounding the whole command; empty = runner default"`
+	Output     string            `yaml:"output,omitempty" json:"output,omitempty" doc:"turn (final message, default), transcript, or file:<glob> (artifacts in the workdir)"`
+	Exec       string            `yaml:"exec,omitempty" json:"exec,omitempty" doc:"print only: argv template used instead of cli.launch.exec, for a feature that is a subcommand ({args}, {model}, {workspace})"`
+	Steps      []ToolCommandStep `yaml:"steps,omitempty" json:"steps,omitempty" doc:"tui only: scripted frames after the slash line"`
+	Quit       string            `yaml:"quit,omitempty" json:"quit,omitempty" doc:"tui only: line that ends the session; empty = the tool's graceful quit"`
+	// ExecArgv is a registered vendor record's exec list (Command.Tool), one
+	// element per operand; it takes the place of Exec. RecordDigest is that
+	// record's Digest. Neither is part of a tool file.
+	ExecArgv     []string `yaml:"-" json:"-"`
+	RecordDigest string   `yaml:"-" json:"-"`
+
+	HTTP *ToolCommandHTTPAction `yaml:"http,omitempty" json:"http,omitempty" doc:"http only: typed request declaration; JSON is encoded by the runner, never by a shell"`
 
 	Description string         `yaml:"description,omitempty" json:"description,omitempty" doc:"model-facing command description"`
 	Args        *CommandSchema `yaml:"args,omitempty" json:"args,omitempty" doc:"typed arguments to a print command"`

@@ -37,6 +37,7 @@ commands: and keyed by a canonical cross-tool name (TOOL:NAME).
 
 Async jobs are detached runner processes (no daemon); their state lives in
 $BASHY_HOME/toolcmd/jobs/<id>/ (else ~/.bashy/toolcmd/jobs/<id>/).
+A bare NAME is a registered command that carries tool: (bashy commands add).
 See docs/tool-commands-design.md in the dhnt umbrella.`,
 		SilenceUsage: true,
 	}
@@ -163,10 +164,11 @@ func newRunCmd() *cobra.Command {
 	var (
 		asJSON, dryRun, async, yes                      bool
 		dir, model, agent, capabilityName, caller, peer string
+		recordDigest                                    string
 		timeout                                         time.Duration
 	)
 	c := &cobra.Command{
-		Use:   "run [TOOL:NAME] [--capability CAPABILITY] [-- ARGS...]",
+		Use:   "run [TOOL:NAME | NAME] [--capability CAPABILITY] [-- ARGS...]",
 		Short: "Run one tool command (sync, --dry-run, or --async)",
 		Example: `  bashy tool cmd run codex:review --dry-run -- --uncommitted
   bashy tool cmd run claude:deep-research --async -- "why do tides lag the moon"`,
@@ -221,6 +223,15 @@ func newRunCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if err := sameRecord(tc, recordDigest); err != nil {
+					return err
+				}
+				if tc.RecordDigest != "" {
+					if agent != "" {
+						return fmt.Errorf("toolcmd: %s names its own vendor tool; drop --agent (use --model to pick a model)", tc.Name)
+					}
+					opts.Argv = nil // the words are one text, never separate operands
+				}
 			}
 			if async && !dryRun {
 				j, err := StartJob(ref, text, opts)
@@ -272,6 +283,8 @@ func newRunCmd() *cobra.Command {
 	f.BoolVar(&dryRun, "dry-run", false, "print the rendered argv (print) or steps (tui) without running")
 	f.BoolVar(&async, "async", false, "start a detached job and print its id")
 	f.BoolVar(&yes, "yes", false, "confirm a command that declares a mutating effect or confirm: true")
+	f.StringVar(&recordDigest, "record-digest", "", "run a registered vendor record only if it is still the one with this digest")
+	_ = f.MarkHidden("record-digest")
 	f.StringVar(&dir, "dir", "", "working directory (default: a fresh temp dir)")
 	f.StringVar(&model, "model", "", "model to bind (TOOL:MODEL)")
 	f.StringVar(&agent, "agent", "", "agent nick to resolve the launch from (default: the tool)")

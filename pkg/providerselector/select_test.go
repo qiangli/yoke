@@ -248,3 +248,22 @@ func TestManagedCommonWordsRespectOverridesAndApproval(t *testing.T) {
 		t.Errorf("fallback = %+v, %v", got, err)
 	}
 }
+
+// A tool: record is a vendor command: the confirmation rule and the record
+// checks are the tool-command ones, not the looser registered-command ones.
+func TestToolRecordProjection(t *testing.T) {
+	bin, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendor := fleet.Tool{Name: "vendor", Kind: fleet.ToolKindCLI}
+	vendor.CLI.Binary = bin
+	rec := fleet.Command{Name: "vendor-ask", Tool: "vendor", Route: "vendor", Provides: []string{"ask"}, Effects: []string{"write"}, Exec: []string{"vendor", "{args}"}}
+	opt := Options{Role: "ask"}
+	for _, tools := range [][]fleet.Tool{nil, {vendor}} {
+		got := Project([]fleet.Command{rec}, tools, opt)
+		if len(got) != 1 || got[0].Kind != "tool-command" || got[0].Rejected == "" {
+			t.Fatalf("tools %d: an unusable record was offered: %+v", len(tools), got)
+		}
+	}
+}

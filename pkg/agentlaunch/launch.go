@@ -744,6 +744,17 @@ func unsafeAtCore(args []string, i int) (string, string, int, bool) {
 	return "", "", 0, false
 }
 
+// UnsafeFlag reports the first approval or sandbox kill-switch in args. Unlike
+// GuardUnsafeArgs it has no opt-in: it is for a caller that never accepts one.
+func UnsafeFlag(spec fleet.ToolUnsafe, args []string) (flag, why string, found bool) {
+	for i := range args {
+		if a, why, _, bad := unsafeAtWith(spec, args, i); bad {
+			return a, why, true
+		}
+	}
+	return "", "", false
+}
+
 func GuardUnsafeArgs(tool string, args []string) error {
 	return GuardUnsafeArgsFor(tool, args, Options{})
 }

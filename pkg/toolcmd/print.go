@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,18 +56,19 @@ func agentName(tool fleet.Tool, opts Options) string {
 // workspace is the workdir substituted for {workspace} in an exec template.
 func planPrint(tool fleet.Tool, cmd fleet.ToolCommand, args string, opts Options, workspace string) (printPlan, error) {
 	p := printPlan{Agent: agentName(tool, opts), Slash: RenderSlash(cmd.Slash, args)}
-	if strings.TrimSpace(cmd.Exec) == "" {
+	record := len(cmd.ExecArgv) > 0
+	if !record && strings.TrimSpace(cmd.Exec) == "" {
 		return p, nil
 	}
 	argv := opts.Argv
-	if argv == nil {
+	if argv == nil && !record {
 		var err error
 		if argv, err = SplitArgs(args); err != nil {
 			return p, fmt.Errorf("toolcmd: %s:%s: %w", tool.Name, cmd.Name, err)
 		}
 	}
 	model := ""
-	if strings.Contains(cmd.Exec, fleet.ModelToken) {
+	if strings.Contains(cmd.Exec, fleet.ModelToken) || slices.Contains(cmd.ExecArgv, fleet.ModelToken) {
 		var m string
 		var err error
 		if opts.Catalog != nil {
@@ -81,7 +83,13 @@ func planPrint(tool fleet.Tool, cmd fleet.ToolCommand, args string, opts Options
 		}
 		model = m
 	}
-	out, err := RenderExec(cmd.Exec, argv, model, workspace, p.Slash)
+	var out []string
+	var err error
+	if record {
+		out, err = renderRecord(cmd.ExecArgv, args, model, workspace)
+	} else {
+		out, err = RenderExec(cmd.Exec, argv, model, workspace, p.Slash)
+	}
 	if err != nil {
 		return p, fmt.Errorf("toolcmd: %s:%s: %w", tool.Name, cmd.Name, err)
 	}
@@ -170,6 +178,24 @@ func SplitArgs(s string) ([]string, error) {
 	return out, nil
 }
 
+// finalizeExec applies the launcher's own argument policy to an exec argv.
+func finalizeExec(tool string, execArgs []string, dryRun bool) ([]string, error) {
+	launchOpts := agentlaunch.Options{DryRun: dryRun}
+	// An exec override can declare Codex's own safe sandbox. Preserve that
+	// choice when finalizing: the generic Codex default otherwise replaces
+	// it with the host bypass flag, even though the template says -s.
+	if tool == "codex" {
+		for i, arg := range execArgs {
+			if (arg == "-s" || arg == "--sandbox") && i+1 < len(execArgs) {
+				launchOpts.Sandbox = execArgs[i+1]
+				execArgs = append(append([]string{}, execArgs[:i]...), execArgs[i+2:]...)
+				break
+			}
+		}
+	}
+	return finalizeArgs(tool, execArgs, launchOpts)
+}
+
 // runPrint runs a print-mode command once through chat.Invoke.
 func runPrint(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args string, opts Options) (Result, error) {
 	started := time.Now()
@@ -220,21 +246,7 @@ func runPrint(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args 
 		copt.Stream = opts.Stdout
 	}
 	if plan.ExecArgv != nil {
-		launchOpts := agentlaunch.Options{DryRun: opts.DryRun}
-		execArgs := plan.ExecArgv[1:]
-		// An exec override can declare Codex's own safe sandbox. Preserve that
-		// choice when finalizing: the generic Codex default otherwise replaces
-		// it with the host bypass flag, even though the template says -s.
-		if tool.Name == "codex" {
-			for i, arg := range execArgs {
-				if (arg == "-s" || arg == "--sandbox") && i+1 < len(execArgs) {
-					launchOpts.Sandbox = execArgs[i+1]
-					execArgs = append(append([]string{}, execArgs[:i]...), execArgs[i+2:]...)
-					break
-				}
-			}
-		}
-		fin, err := finalizeArgs(tool.Name, execArgs, launchOpts)
+		fin, err := finalizeExec(tool.Name, plan.ExecArgv[1:], opts.DryRun)
 		if err != nil {
 			cleanupTemp(tempDir, dir, cmd)
 			return finish(OutcomeError, err)

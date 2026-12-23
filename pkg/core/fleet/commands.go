@@ -51,6 +51,7 @@ type Command struct {
 	Exec     []string         `yaml:"exec,omitempty" json:"exec,omitempty" doc:"argv template: an absolute path or PATH name plus fixed args; user args are appended, or spliced at a single {args} element"`
 	Download *CommandDownload `yaml:"download,omitempty" json:"download,omitempty" doc:"pinned release to provision (binmgr); the sha256 in the record is the trust root"`
 	Script   string           `yaml:"script,omitempty" json:"script,omitempty" doc:"inline body run as bashy -c BODY NAME ARGS ($0 = NAME)"`
+	Tool     string           `yaml:"tool,omitempty" json:"tool,omitempty" doc:"vendor tool that owns exec: the argv runs through that tool's managed launcher (pinned binary, budget, launch guard, --yes for spend/send/write); exec.0 is the tool's binary name, {args} is the caller's text as one operand, and env, cwd and args are refused"`
 	Dialect  string           `yaml:"dialect,omitempty" json:"dialect,omitempty" doc:"script dialect: bashpp (default) or bash"`
 	UI       string           `yaml:"ui,omitempty" json:"ui,omitempty" doc:"path to one HTML file relative to this command record, served as an MCP Apps view (text/html;profile=mcp-app)"`
 
@@ -192,7 +193,8 @@ func (c *Command) ApplyDefaults() {
 	if c.Script != "" && c.Dialect == "" {
 		c.Dialect = DialectBashPP
 	}
-	if len(c.Effects) == 0 {
+	// A vendor record's effects are the author's to declare, like a script's.
+	if len(c.Effects) == 0 && c.Tool == "" {
 		switch c.Mode() {
 		case atlas.RegisteredExec:
 			c.Effects = []string{atlas.EffExec}
@@ -294,6 +296,11 @@ func (c Command) Validate(reserved ReservedName) error {
 	}
 	if c.Kind != "" && c.Kind != KindCommand {
 		return fmt.Errorf("fleet: command %q: kind must be %q, got %q", c.Name, KindCommand, c.Kind)
+	}
+	if c.Tool != "" {
+		if err := c.validateTool(); err != nil {
+			return err
+		}
 	}
 	switch c.Mode() {
 	case atlas.RegisteredExec:
@@ -408,6 +415,9 @@ func countToken(argv []string, tok string) int {
 // executable (scripts re-enter it); bin is the provisioned binary for a
 // download record (see Ensure) and is ignored otherwise.
 func (c Command) Argv(self, bin string, args []string) []string {
+	if c.Tool != "" {
+		return c.toolArgv(self, args)
+	}
 	switch c.Mode() {
 	case atlas.RegisteredExec:
 		out := make([]string, 0, len(c.Exec)+len(args))
@@ -449,6 +459,10 @@ func (c Command) Argv(self, bin string, args []string) []string {
 func (c Command) Executable() (string, bool) {
 	if c.Mode() != atlas.RegisteredExec {
 		return "", false
+	}
+	if c.Tool != "" {
+		// The managed launcher resolves the binary; PATH says nothing about it.
+		return "managed tool " + c.Tool, true
 	}
 	prog := c.Exec[0]
 	look := prog
@@ -545,7 +559,10 @@ func (c *Catalog) CommandShadows() map[string]string {
 // vocabularies, the one-implementation rule, and the embedding shell's
 // reserved names (a registered command may shadow PATH, never a shipped one).
 func (c *Catalog) checkCommand(r Command) error {
-	return r.Validate(c.cfg.reservedName)
+	if err := r.Validate(c.cfg.reservedName); err != nil {
+		return err
+	}
+	return c.checkCommandTool(r)
 }
 
 // SaveCommand validates and writes a command into the local store as
@@ -602,6 +619,18 @@ func (c *Catalog) VerifyCommand(ctx context.Context, name string) Check {
 	}
 	if holder, taken := c.shadowedBy(r); taken {
 		chk.Reason = "shadowed: " + holder + " now owns this name; rename the record (commands set " + r.Name + " --set name=…)"
+		return chk
+	}
+	if r.Tool != "" {
+		if err := c.checkCommandTool(r); err != nil {
+			chk.Reason = err.Error()
+			return chk
+		}
+		if t, _ := c.Tool(r.Tool); !t.Active() {
+			chk.Reason = "vendor tool " + r.Tool + " is not usable on this host; run `bashy tool verify " + r.Tool + "`"
+			return chk
+		}
+		chk.OK, chk.Reason, chk.Detail = true, "vendor tool", r.Tool
 		return chk
 	}
 	switch r.Mode() {
