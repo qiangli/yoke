@@ -15,6 +15,18 @@ import (
 
 func workerStoryFixture(t *testing.T) (string, string, *weaveItem) {
 	t.Helper()
+	// Inside a bashy agent session, PATH prepends ~/.bashy/shims whose `sh`
+	// execs bashy; VerifyCommand ("git diff --check") then runs through the
+	// native git engine (which declines --check with exit 1), silently
+	// suppressing submission. Strip shims so the fixture runs like the gate lane.
+	var cleanPath []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if strings.HasSuffix(filepath.ToSlash(dir), "/.bashy/shims") {
+			continue
+		}
+		cleanPath = append(cleanPath, dir)
+	}
+	t.Setenv("PATH", strings.Join(cleanPath, string(os.PathListSeparator)))
 	root := setupIsolationFixture(t)
 	t.Setenv("BASHY_HOME", filepath.Join(t.TempDir(), "bashy"))
 	t.Setenv("BASHY_SPRINT_DIR", t.TempDir())
