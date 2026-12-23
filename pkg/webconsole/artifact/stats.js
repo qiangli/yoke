@@ -9,9 +9,14 @@
       --instrument-warn:var(--warn, color-mix(in srgb, orange 70%, var(--foreground)));
     }
     bashy-stats [hidden] { display:none; }
+    /* Rows of tiles, each row filled to its last edge: the tiles of a short
+       last row share the width, so no cell is left blank at any width. */
     bashy-stats .instruments {
-      display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:1px;
+      display:flex; flex-wrap:wrap; gap:1px;
       border:1px solid var(--border); background:var(--border); border-radius:.85rem; overflow:hidden;
+    }
+    bashy-stats .instruments > bashy-gauge {
+      display:block; box-sizing:border-box; flex:1 1 calc(20% - 1px); min-width:0; background:var(--card);
     }
     bashy-gauge { color:var(--primary); font-variant-numeric:tabular-nums; }
     bashy-gauge[data-level=warning], bashy-gauge[data-level=alert] { color:var(--warn, darkorange); }
@@ -27,9 +32,11 @@
       font-weight:650; font-size:.68rem; color:var(--muted-foreground); text-transform:uppercase; letter-spacing:.06em;
     }
     bashy-gauge .icon { display:inline-block; vertical-align:middle; margin-right:.35em; }
-    bashy-gauge svg[data-gauge] { display:block; width:min(100%,8rem); height:auto; margin:.2rem 0; }
+    /* One image per stat, in one box of one size: the arc dial for a
+       percentage, the bare figure for a count. The reading sits at the same
+       place in both, so every row has one height and one number baseline. */
+    bashy-gauge svg[data-gauge] { display:block; width:min(100%,8rem); height:auto; margin:.25rem 0 .2rem; }
     bashy-stats[compact] svg[data-gauge] { width:min(100%,6.3rem); }
-    bashy-gauge b { display:block; font-size:1.7rem; margin-block:auto; }
     bashy-gauge span { font-weight:600; font-size:.75rem; color:var(--foreground); }
     bashy-gauge [data-light] { border:1px solid currentColor; border-radius:8px; padding:3px 8px; margin:.2rem; }
     bashy-gauge code { display:block; }
@@ -48,11 +55,11 @@
     bashy-stats td div { white-space:nowrap; }
     bashy-stats td code { display:block; margin-top:.15rem; }
     bashy-stats tr[data-account]:hover { background:color-mix(in srgb,var(--primary) 5%,var(--card)); }
-    @container (max-width: 610px) {
-      bashy-stats .instruments { grid-template-columns:repeat(6,minmax(0,1fr)); }
-      bashy-stats .instruments bashy-gauge { grid-column:span 2; padding:.5rem .2rem; }
-      bashy-stats .instruments bashy-gauge:nth-last-child(-n+2) { grid-column:span 3; }
+    @container (max-width: 700px) {
+      bashy-stats .instruments > bashy-gauge { flex-basis:calc(33.333% - 1px); padding:.5rem .2rem; }
       bashy-stats svg[data-gauge] { width:min(100%,6.4rem); }
+    }
+    @container (max-width: 610px) {
       bashy-stats summary code { display:block; }
     }
   `;
@@ -78,28 +85,27 @@
   const headroom = q => remaining(q) == null ? null : remaining(q) * 100;
 
   // Only the artwork varies by cue. Labels, readings and severity are data.
+  // The two lights keep their one icon; every dial and count is its own image.
   const icons = {
-    speed: 'M2 18a10 10 0 1 1 20 0H2M12 15l5-7',
-    revs: 'M2 18a10 10 0 1 1 20 0H2M12 15L7 9M12 4v3M19 7l-2 2',
-    temperature: 'M10 14V5a2 2 0 1 1 4 0v9a4 4 0 1 1-4 0M17 6h4M17 10h3',
-    disk: 'M3 14l3-9h12l3 9v5H3zM3 14h18M6 17h2M10 17h2',
-    fuel: 'M3 21h13M5 21V3h10v18M5 10h10M15 12h2v4a2 2 0 0 0 4 0V8l-3-3',
     alarm: 'M12 3L2 21h20zM12 9v5M12 17v1',
-    review: 'M2 12Q12-4 22 12Q12 28 2 12M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
-    decisions: 'M3 4h18v13H9l-5 4v-4H3zM9 9a3 3 0 1 1 3 3M12 14v1',
-    ready: 'M3 12l6 6L21 5',
-    'flat-tire': 'M4 19a10 10 0 1 1 16 0H4M8 11a4 4 0 1 0 8 0a4 4 0 1 0-8 0',
-    odometer: 'M2 6h20v12H2zM8 6v12M16 6v12M12 10v4'
+    review: 'M2 12Q12-4 22 12Q12 28 2 12M9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0'
   };
-  function dial({label,value:pct}, text) {
+  // One image in one box: the arc dial for a percentage, the bare figure for
+  // a count. Both put the reading on one baseline, so the rows line up.
+  function dial({label,value,unit}, text) {
     const dial = svg('svg', {viewBox:'0 0 144 80', role:'img','aria-label':label+' '+text});
-    const arc = {d:'M 10 70 A 62 62 0 0 1 134 70', fill:'none', pathLength:100, 'stroke-width':9, 'stroke-linecap':'round'};
-    dial.append(svg('path', {...arc,stroke:'var(--border)'}));
-    const value = Math.min(100, Math.max(0,pct));
-    if (value > 0) dial.append(svg('path', {...arc, stroke:'currentColor', 'stroke-dasharray':value+' 100'}));
-    dial.append(svg('path', {d:'M 19 70 A 53 53 0 0 1 125 70', pathLength:100,
-      fill:'none', stroke:'var(--muted-foreground)', 'stroke-width':3, 'stroke-dasharray':'0.6 9.4', opacity:.65}));
-    const reading = svg('text', {x:72,y:67,fill:'var(--foreground)','text-anchor':'middle','font-size':24,'font-weight':650});
+    const isPercent = unit === '%';
+    if (isPercent) {
+      const arc = {d:'M 10 70 A 62 62 0 0 1 134 70', fill:'none', pathLength:100, 'stroke-width':9, 'stroke-linecap':'round'};
+      dial.append(svg('path', {...arc,stroke:'var(--border)'}));
+      const used = Math.min(100, Math.max(0,value ?? 0));
+      if (used > 0) dial.append(svg('path', {...arc, stroke:'currentColor', 'stroke-dasharray':used+' 100'}));
+      dial.append(svg('path', {d:'M 19 70 A 53 53 0 0 1 125 70', pathLength:100,
+        fill:'none', stroke:'var(--muted-foreground)', 'stroke-width':3, 'stroke-dasharray':'0.6 9.4', opacity:.65}));
+    }
+    // The level's colour is on the arc of a percentage and on the figure of a count.
+    const reading = svg('text', {x:72,y:67,'text-anchor':'middle', fill:isPercent ? 'var(--foreground)' : 'currentColor',
+      'font-size':isPercent ? 24 : 38,'font-weight':650});
     reading.textContent = text;
     dial.append(reading);
     return dial;
@@ -115,20 +121,18 @@
       button.type = 'button';
       button.title = command || label;
       button.onclick = () => open(record);
-      const icon = svg('svg', {class:'icon',viewBox:'0 0 24 24',width:16,height:16,fill:'none',
-        stroke:'currentColor','stroke-width':2,'aria-hidden':true});
-      icon.append(svg('path',{d:icons[cue]}));
       if (this.light(record)) {
+        const icon = svg('svg', {class:'icon',viewBox:'0 0 24 24',width:16,height:16,fill:'none',
+          stroke:'currentColor','stroke-width':2,'aria-hidden':true});
+        icon.append(svg('path',{d:icons[cue]}));
         button.dataset.light = id;
         button.dataset.count = value;
         button.append(icon, [label,value,text].filter(v => v !== '' && v != null).join(' · '), el('code',command));
       } else {
         button.className = 'dial';
-        const title = el('strong');
-        title.append(icon,label);
-        const reading = unit === '%' ? dial(record,percent(value)) : el('b',value ?? '—');
+        const reading = dial(record, unit === '%' ? percent(value) : value ?? '—');
         reading.dataset.gauge = id;
-        button.append(title,reading,el('span',text));
+        button.append(el('strong',label),reading,el('span',text));
       }
       part.append(button);
       return part;

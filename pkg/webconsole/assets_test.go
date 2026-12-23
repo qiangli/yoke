@@ -174,6 +174,63 @@ func TestStatsRendersGaugeRecords(t *testing.T) {
 	}
 }
 
+// One image per stat (Sprint 968). A dial or a count carried a 16 px icon
+// beside a second graphic, and renderSummary drew cpu, memory and disk again
+// under the gauges that already show them. The browser test counts what is
+// painted (stats_dom_test.go); this pins the bytes, so a restored icon or a
+// restored summary cell is caught without a browser.
+func TestStatsOneImagePerStat(t *testing.T) {
+	h := newTestHandler(t, Options{})
+	stats := do(h, "GET", "/stats.js", "127.0.0.1:5555", nil).Body.String()
+	// The gauges end where the Needs-you box begins; it has a bold count of its own.
+	if at := strings.Index(stats, "// bashy-needs:"); at > 0 {
+		stats = stats[:at]
+	}
+	from, to := strings.Index(stats, "const icons = {"), strings.Index(stats, "function dial(")
+	if from < 0 || to <= from {
+		t.Fatal("stats.js has no icon table above dial()")
+	}
+	table := stats[from:to]
+	// The two lights have no second graphic and keep their one icon.
+	for _, light := range []string{"alarm:", "review:"} {
+		if !strings.Contains(table, light) {
+			t.Errorf("stats.js drops the %s icon: a light is its icon", light)
+		}
+	}
+	// Every other cue is drawn by its own dial or figure: an icon beside it is
+	// the second image.
+	for _, key := range []string{"speed:", "revs:", "temperature:", "disk:", "fuel:", "decisions:", "ready:", "'flat-tire':", "odometer:"} {
+		if strings.Contains(table, key) {
+			t.Errorf("stats.js still keeps the %s icon beside the image that shows the number", key)
+		}
+	}
+	for _, second := range []string{"el('b'", "title.append(icon"} {
+		if strings.Contains(stats, second) {
+			t.Errorf("stats.js still draws %q: a second figure next to the icon", second)
+		}
+	}
+
+	board := do(h, "GET", "/board.js", "127.0.0.1:5555", nil).Body.String()
+	from = strings.Index(board, "function renderSummary(")
+	if from < 0 {
+		t.Fatal("board.js does not define renderSummary")
+	}
+	summary := board[from:]
+	if end := strings.Index(summary, "\n}\n"); end > 0 {
+		summary = summary[:end]
+	}
+	for _, again := range []string{"d.resources", "host.cpu", "host.memory", "host.disks", `stat("cpu"`, `stat("memory"`, `stat("disk"`} {
+		if strings.Contains(summary, again) {
+			t.Errorf("#bd-summary still draws %s: the gauges above show it once", again)
+		}
+	}
+	for _, kept := range []string{`stat("sprints"`, `stat("runs"`, `stat("needs steward"`, `stat("in flight"`, `stat("todos"`, `stat("median eta"`} {
+		if !strings.Contains(summary, kept) {
+			t.Errorf("#bd-summary lost its %s cell", kept)
+		}
+	}
+}
+
 func TestStewardPanelDetails(t *testing.T) {
 	h := newTestHandler(t, Options{})
 	for script, want := range map[string]string{"/agents.js": "row.age_seconds", "/dashboard.js": `"ready"`} {

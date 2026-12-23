@@ -1438,11 +1438,15 @@ func TestDOMSprintShowsDiskAndWorkspaceUsage(t *testing.T) {
 	if !panelsHidden {
 		t.Error("workspace and claims panels must default hidden")
 	}
-	if !strings.Contains(summary, "cpu=31%") || !strings.Contains(summary, "memory=42%") || !strings.Contains(summary, "disk=73%") {
-		t.Errorf("resource summary = %q", summary)
+	// CPU, memory and disk are read once, from the gauges above (Sprint 968);
+	// the summary keeps the work counts.
+	for _, again := range []string{"cpu=", "memory=", "disk="} {
+		if strings.Contains(summary, again) {
+			t.Errorf("summary = %q: the gauges show %s once", summary, again)
+		}
 	}
-	if strings.Index(summary, "memory=42%") > strings.Index(summary, "disk=73%") {
-		t.Errorf("disk does not follow memory: %q", summary)
+	if !strings.Contains(summary, "sprints=") || !strings.Contains(summary, "todos=") || !strings.Contains(summary, "median eta=") {
+		t.Errorf("work summary = %q", summary)
 	}
 	if !strings.Contains(panels, "Workspaces") || !strings.Contains(panels, "3.0GiB on disk") {
 		t.Errorf("workspace panel is absent: %q", panels)
