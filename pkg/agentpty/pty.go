@@ -356,6 +356,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	typing := newTypingState()
 	ctl := &inputTap{w: ptmx, typed: &typed}
 	sendControl := func(line string) error {
+		if isKeyboardFrame(line) {
+			return nil // keyboard control needs a live socket (controlServer), never the file fallback
+		}
 		if isVerbatimFrame(line) {
 			return writePTYControlLine(ctl, line)
 		}
@@ -366,8 +369,16 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		opts.Dialogs.pty = ptmx
 		opts.Dialogs.typing = typing
 		opts.Dialogs.mu.Unlock()
-		sendControl = func(line string) error { return opts.Dialogs.controlLineHeld(ctl, line, typing) }
+		sendControl = func(line string) error {
+			if isKeyboardFrame(line) {
+				return nil
+			}
+			return opts.Dialogs.controlLineHeld(ctl, line, typing)
+		}
 	}
+	// One keyboard controller over the same channel (story 43eec872b99f):
+	// steer lines keep the handling above, keyboard frames are arbitrated.
+	ctlSrv := newControlServer(typing, ctl, sendControl)
 
 	// Control socket for `weave say`: every line received becomes
 	// keystrokes on the PTY master (trailing \r = Enter, which the
@@ -387,13 +398,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 					if acceptErr != nil {
 						return // listener closed at tool exit
 					}
-					go func(c net.Conn) {
-						defer c.Close()
-						sc := newPTYControlScanner(c)
-						for sc.Scan() {
-							_ = sendControl(sc.Text())
-						}
-					}(conn)
+					go ctlSrv.serveConn(conn)
 				}
 			}()
 		} else {
@@ -483,7 +488,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
-		go func() { _, _ = copyPersonInput(ptmx, os.Stdin, typing) }()
+		go func() { _, _ = copyPersonInputNotify(ptmx, os.Stdin, typing, ctlSrv.localKey) }()
 		_, _ = io.Copy(tap(trustTap(dst)), ptmx)
 	} else {
 		// Non-TTY parent (orchestrator pipe / backgrounded by `cmd &`).

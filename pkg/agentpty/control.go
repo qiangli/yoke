@@ -12,9 +12,12 @@ import (
 	"bufio"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -272,6 +275,300 @@ func (a *activityTap) Write(p []byte) (int, error) {
 	n, err := a.w.Write(p)
 	a.bump(n)
 	return n, err
+}
+
+// --- One keyboard controller (story 43eec872b99f) ---
+//
+// The control channel already carries two frame kinds: prose to type
+// (a steer) and verbatim key bytes (\x00R/\x00F: interrupt, explicit
+// Enter, approval keys). Keyboard control adds three more on the SAME
+// channel — no new socket, service or dependency:
+//
+//	\x00C acquire <holder>   ask for the keyboard (answered on the conn)
+//	\x00C release            give the keyboard back
+//	\x00K<base64>            raw key bytes from the current controller
+//
+// One controller at a time. A second acquire is refused with the
+// holder's name. The session's own (local) keyboard takes control back
+// just by typing. Control ends on release, disconnect or loss of the
+// client; keys still in flight are dropped. None of this touches the
+// child process, its size, or the watchdogs.
+
+// KeyboardAcquireFrame asks for exclusive keyboard control as holder.
+func KeyboardAcquireFrame(holder string) string {
+	return "\x00C acquire " + sanitizeHolder(holder) + "\n"
+}
+
+// KeyboardReleaseFrame gives keyboard control back.
+func KeyboardReleaseFrame() string { return "\x00C release\n" }
+
+// KeyboardKeysFrame carries raw key bytes from the keyboard controller,
+// exactly as typed.
+func KeyboardKeysFrame(p []byte) string {
+	return "\x00K" + base64.StdEncoding.EncodeToString(p) + "\n"
+}
+
+func sanitizeHolder(holder string) string {
+	holder = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, holder)
+	holder = strings.Join(strings.Fields(holder), " ")
+	if holder == "" {
+		holder = "unknown"
+	}
+	return holder
+}
+
+// isKeyboardFrame reports whether a control line belongs to the
+// keyboard-control protocol rather than the steer protocol.
+func isKeyboardFrame(line string) bool {
+	return strings.HasPrefix(line, "\x00C ") || strings.HasPrefix(line, "\x00K")
+}
+
+func parseKeyboardAcquire(line string) (string, bool) {
+	const p = "\x00C acquire "
+	if !strings.HasPrefix(line, p) {
+		return "", false
+	}
+	h := strings.TrimSpace(line[len(p):])
+	return h, h != ""
+}
+
+func isKeyboardRelease(line string) bool { return line == "\x00C release" }
+
+func parseKeyboardKeys(line string) ([]byte, bool) {
+	if !strings.HasPrefix(line, "\x00K") {
+		return nil, false
+	}
+	b, err := base64.StdEncoding.DecodeString(line[len("\x00K"):])
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
+// keyboardControl arbitrates the one keyboard controller. The zero
+// value is not usable; use newKeyboardControl.
+type keyboardControl struct {
+	mu     sync.Mutex
+	holder string
+	conn   uint64
+}
+
+func newKeyboardControl() *keyboardControl { return &keyboardControl{} }
+
+// acquire grants the keyboard to conn, or reports who already holds it.
+func (k *keyboardControl) acquire(conn uint64, holder string) (heldBy string, ok bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.holder != "" && k.conn != conn {
+		return k.holder, false
+	}
+	k.holder, k.conn = holder, conn
+	return "", true
+}
+
+// release frees the keyboard when conn holds it; a non-holder's release
+// changes nothing.
+func (k *keyboardControl) release(conn uint64) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.conn == conn {
+		k.holder, k.conn = "", 0
+	}
+}
+
+// dropConn frees the keyboard when the holding connection is gone
+// (release, disconnect or loss of the client are the same event here).
+func (k *keyboardControl) dropConn(conn uint64) { k.release(conn) }
+
+// reclaimLocal takes the keyboard back for the session's own keyboard.
+// It reports the evicted connection, if any, so the server can tell
+// that client it lost control.
+func (k *keyboardControl) reclaimLocal() (evicted uint64, held bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.holder == "" {
+		return 0, false
+	}
+	evicted, k.holder, k.conn = k.conn, "", 0
+	return evicted, true
+}
+
+func (k *keyboardControl) isHolder(conn uint64) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.holder != "" && k.conn == conn
+}
+
+// controlServer serves one control listener: steer lines keep their
+// existing one-way handling, keyboard frames are arbitrated, and only
+// the acquire handshake is answered on the connection.
+type controlServer struct {
+	typing *typingState
+	kb     *keyboardControl
+	keys   io.Writer
+	send   func(string) error
+
+	mu    sync.Mutex
+	seq   uint64
+	conns map[uint64]net.Conn
+}
+
+func newControlServer(typing *typingState, keys io.Writer, send func(string) error) *controlServer {
+	return &controlServer{typing: typing, kb: newKeyboardControl(), keys: keys, send: send, conns: map[uint64]net.Conn{}}
+}
+
+// serveConn handles one accepted control connection until it closes.
+func (s *controlServer) serveConn(c net.Conn) {
+	s.mu.Lock()
+	s.seq++
+	id := s.seq
+	s.conns[id] = c
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, id)
+		s.mu.Unlock()
+		s.kb.dropConn(id)
+		_ = c.Close()
+	}()
+	sc := newPTYControlScanner(c)
+	for sc.Scan() {
+		line := sc.Text()
+		if holder, ok := parseKeyboardAcquire(line); ok {
+			if heldBy, ok := s.kb.acquire(id, holder); ok {
+				_, _ = fmt.Fprintf(c, "OK keyboard %s\n", holder)
+			} else {
+				_, _ = fmt.Fprintf(c, "REFUSED keyboard held by %s\n", heldBy)
+			}
+			continue
+		}
+		if isKeyboardRelease(line) {
+			s.kb.release(id)
+			continue
+		}
+		if keys, ok := parseKeyboardKeys(line); ok {
+			if s.kb.isHolder(id) {
+				_ = s.typing.writeKeys(s.keys, keys)
+			}
+			continue // keys from anyone else, or after control ended, are dropped
+		}
+		_ = s.send(line)
+	}
+}
+
+// localKey records a keypress at the session's own keyboard: control
+// passes back to the local person, and the evicted controller is told
+// and disconnected so keys it still has in flight go nowhere.
+func (s *controlServer) localKey() {
+	evicted, held := s.kb.reclaimLocal()
+	if !held {
+		return
+	}
+	s.mu.Lock()
+	c := s.conns[evicted]
+	s.mu.Unlock()
+	if c != nil {
+		_, _ = fmt.Fprintf(c, "LOST keyboard: the session's own keyboard took control back\n")
+		_ = c.Close()
+	}
+}
+
+// KeyboardHeldError reports a refused keyboard acquire: the named
+// holder has the keyboard, and the fix is to ask them for it.
+type KeyboardHeldError struct{ HeldBy string }
+
+func (e *KeyboardHeldError) Error() string {
+	return fmt.Sprintf("keyboard control is held by %s; ask them to detach (Ctrl-] in `chat attach --control`) or wait for them to release it", e.HeldBy)
+}
+
+// KeyboardClient is one held keyboard-control connection.
+type KeyboardClient struct {
+	conn     net.Conn
+	r        *bufio.Reader
+	holder   string
+	released bool
+}
+
+// DialKeyboard acquires exclusive keyboard control of the session on
+// ctlSock as holder. A refused acquire returns *KeyboardHeldError.
+// Keyboard control needs the live control socket; the steer file
+// fallback cannot carry it.
+func DialKeyboard(ctlSock, holder string) (*KeyboardClient, error) {
+	if strings.TrimSpace(ctlSock) == "" {
+		return nil, fmt.Errorf("control socket unavailable")
+	}
+	holder = sanitizeHolder(holder)
+	conn, err := net.DialTimeout("unix", ctlSock, 3*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("keyboard control needs a live control socket: %w", err)
+	}
+	k := &KeyboardClient{conn: conn, holder: holder, r: bufio.NewReader(conn)}
+	if _, err := conn.Write([]byte(KeyboardAcquireFrame(holder))); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("keyboard acquire: %w", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	line, err := k.r.ReadString('\n')
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("keyboard acquire: %w", err)
+	}
+	line = strings.TrimRight(line, "\r\n")
+	switch {
+	case strings.HasPrefix(line, "OK keyboard"):
+		return k, nil
+	case strings.HasPrefix(line, "REFUSED keyboard held by "):
+		heldBy := strings.TrimPrefix(line, "REFUSED keyboard held by ")
+		_ = conn.Close()
+		return nil, &KeyboardHeldError{HeldBy: heldBy}
+	default:
+		_ = conn.Close()
+		return nil, fmt.Errorf("keyboard acquire: unexpected reply %q (the session may predate keyboard control; restart it)", line)
+	}
+}
+
+// WriteKeys sends raw key bytes to the session exactly as typed.
+func (k *KeyboardClient) WriteKeys(p []byte) error {
+	if k.released {
+		return fmt.Errorf("keyboard control already released")
+	}
+	_, err := k.conn.Write([]byte(KeyboardKeysFrame(p)))
+	return err
+}
+
+// WatchLost delivers the server's loss notice (local reclaim) or the
+// close of the connection, whichever comes first.
+func (k *KeyboardClient) WatchLost() <-chan string {
+	ch := make(chan string, 1)
+	go func() {
+		line, _ := k.r.ReadString('\n')
+		ch <- strings.TrimRight(line, "\r\n")
+	}()
+	return ch
+}
+
+// Release gives the keyboard back and closes the connection.
+func (k *KeyboardClient) Release() error {
+	if k.released {
+		return nil
+	}
+	k.released = true
+	_, err := k.conn.Write([]byte(KeyboardReleaseFrame()))
+	_ = k.conn.Close()
+	return err
+}
+
+// Close drops the connection without releasing first — the abrupt
+// disconnect the server treats as loss of the client.
+func (k *KeyboardClient) Close() error {
+	k.released = true
+	return k.conn.Close()
 }
 
 // ptySize returns the controlling terminal's size, or 24x80 as

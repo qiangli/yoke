@@ -212,6 +212,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	typing := newTypingState()
 	ctl := &inputTap{w: p, typed: &typed}
 	sendControl := func(line string) error {
+		if isKeyboardFrame(line) {
+			return nil // keyboard control needs a live socket (controlServer), never the file fallback
+		}
 		if isVerbatimFrame(line) {
 			return writePTYControlLine(ctl, line)
 		}
@@ -222,8 +225,15 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		opts.Dialogs.pty = p
 		opts.Dialogs.typing = typing
 		opts.Dialogs.mu.Unlock()
-		sendControl = func(line string) error { return opts.Dialogs.controlLineHeld(ctl, line, typing) }
+		sendControl = func(line string) error {
+			if isKeyboardFrame(line) {
+				return nil
+			}
+			return opts.Dialogs.controlLineHeld(ctl, line, typing)
+		}
 	}
+	// One keyboard controller over the same channel (story 43eec872b99f).
+	ctlSrv := newControlServer(typing, ctl, sendControl)
 
 	// Control socket: Windows 10 1803+ speaks AF_UNIX, and Go's net package
 	// dials it; the file-tail fallback covers an older host.
@@ -240,13 +250,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 					if acceptErr != nil {
 						return
 					}
-					go func(c net.Conn) {
-						defer c.Close()
-						sc := newPTYControlScanner(c)
-						for sc.Scan() {
-							_ = sendControl(sc.Text())
-						}
-					}(conn)
+					go ctlSrv.serveConn(conn)
 				}
 			}()
 		} else if f, err := os.OpenFile(opts.CtlSock, os.O_CREATE|os.O_RDONLY, 0o600); err == nil {
@@ -290,7 +294,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
-		go func() { _, _ = copyPersonInput(p, os.Stdin, typing) }()
+		go func() { _, _ = copyPersonInputNotify(p, os.Stdin, typing, ctlSrv.localKey) }()
 		// Resize follows the console: there is no SIGWINCH, so poll.
 		go func() {
 			ticker := time.NewTicker(500 * time.Millisecond)

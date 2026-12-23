@@ -202,7 +202,7 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		PID:       os.Getpid(),
 		Cwd:       cwd,
 		Native:    native,
-		Caps:      []string{room.CapInboxDelivery, newSteerInboxCap()},
+		Caps:      []string{room.CapInboxDelivery, room.CapKeyboardControl, newSteerInboxCap()},
 		Joined:    time.Now().UTC().Format(time.RFC3339),
 	}
 	// An ad hoc launch (a bare tool or tool:model, no named agent behind it) is

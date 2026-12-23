@@ -114,6 +114,12 @@ const CapInboxDelivery = "inbox-delivery-v1"
 // Unlike CapInboxDelivery, Bashy is not claiming it can inject a model turn.
 const CapInboxStream = "inbox-stream-v1"
 
+// CapKeyboardControl means the member's control channel accepts one
+// exclusive keyboard controller (`chat attach --control`, story
+// 43eec872b99f). Sessions started by an older bashy do not advertise it;
+// steering them still works, keyboard control requires a restart.
+const CapKeyboardControl = "keyboard-control-v1"
+
 // HasCapability reports an exact capability advertised by a room member.
 func HasCapability(c Card, capability string) bool {
 	for _, candidate := range c.Caps {

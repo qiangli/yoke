@@ -246,9 +246,34 @@ func (s *typingState) pump() {
 	}
 }
 
+// writeKeys delivers one keyboard controller's raw keys: they feed the
+// same line state as the local person's keys (so injected text waits
+// behind the controller's half-typed line or open form), then reach the
+// terminal exactly as typed. The shared serial lock keeps a controller
+// chunk from splitting a steer delivery already in flight, and vice
+// versa.
+func (s *typingState) writeKeys(w io.Writer, p []byte) error {
+	if s == nil {
+		_, err := w.Write(p)
+		return err
+	}
+	s.serial.Lock()
+	defer s.serial.Unlock()
+	s.feed(p)
+	_, err := w.Write(p)
+	return err
+}
+
 // copyPersonInput forwards the person's keys to the PTY, observing them
 // for the shared line state. Keys are written immediately, never held.
 func copyPersonInput(dst io.Writer, src io.Reader, typing *typingState) (int64, error) {
+	return copyPersonInputNotify(dst, src, typing, nil)
+}
+
+// copyPersonInputNotify is copyPersonInput with a hook run after each
+// local key chunk lands — the keyboard arbiter's local-reclaim trigger:
+// a person typing at the session's own keyboard takes control back.
+func copyPersonInputNotify(dst io.Writer, src io.Reader, typing *typingState, notify func()) (int64, error) {
 	buf := make([]byte, 4096)
 	var total int64
 	for {
@@ -257,6 +282,9 @@ func copyPersonInput(dst io.Writer, src io.Reader, typing *typingState) (int64, 
 			typing.feed(buf[:n])
 			wn, werr := dst.Write(buf[:n])
 			total += int64(wn)
+			if notify != nil {
+				notify()
+			}
 			if werr != nil {
 				return total, werr
 			}
