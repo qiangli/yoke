@@ -455,12 +455,12 @@ flags:
 			specs = append(specs, a)
 		}
 	}
-	if !short && len(specs) == 0 {
+	if !short && len(specs) == 0 && untracked != "all" {
 		return nil, ErrUnsupported
 	}
 	// --ignored is modelled for the file-by-file listing (-uall) of the
 	// whole worktree; directory collapsing and pathspecs stay host git's.
-	if ignored && (!short || untracked != "all" || len(specs) > 0) {
+	if ignored && (untracked != "all" || len(specs) > 0) {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -513,7 +513,15 @@ flags:
 		return quotePath(p, short)
 	}
 	if !short {
-		return longPathStatus(repo, ps, others, display, untracked == "no")
+		var igPaths []string
+		if ignored {
+			var igErr error
+			igPaths, igErr = ignoredFiles(wt.Filesystem.Root(), ps)
+			if igErr != nil {
+				return nil, igErr
+			}
+		}
+		return longPathStatus(repo, ps, others, display, untracked == "no", igPaths)
 	}
 	var b strings.Builder
 	if branch {
@@ -592,6 +600,12 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	formatStr := ""
 	customFormat, terminator, dateOverride := false, true, false
 	var sinceTime, untilTime *time.Time
+	var grepPats []string
+	grepIgnoreCase, allMatch, invertGrep := false, false, false
+	var excludeRevs []string
+	var symLeft, symRight string
+	hasSymDiff := false
+	hasFrom := false
 	logOpts := &gogit.LogOptions{
 		Order: gogit.LogOrderCommitterTime,
 	}
@@ -602,6 +616,17 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 			oneline = true
 		case args[i] == "--first-parent":
 			firstParent = true
+		case args[i] == "-i" || args[i] == "--regexp-ignore-case":
+			grepIgnoreCase = true
+		case args[i] == "--all-match":
+			allMatch = true
+		case args[i] == "--invert-grep":
+			invertGrep = true
+		case strings.HasPrefix(args[i], "--grep="):
+			grepPats = append(grepPats, strings.TrimPrefix(args[i], "--grep="))
+		case args[i] == "--grep" && i+1 < len(args):
+			i++
+			grepPats = append(grepPats, args[i])
 		case strings.HasPrefix(args[i], "-") && len(args[i]) > 1 && args[i][1] >= '0' && args[i][1] <= '9':
 			fmt.Sscanf(args[i], "-%d", &limit)
 		case strings.HasPrefix(args[i], "-n"):
@@ -655,17 +680,217 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 				return nil, ErrUnsupported
 			}
 		case !strings.HasPrefix(args[i], "-"):
-			// Revision argument (e.g. HEAD, HEAD~1, branch name, sha)
 			rev := args[i]
-			fromHash, herr := repo.ResolveRevision(plumbing.Revision(rev))
-			if herr != nil {
-				return nil, ErrUnsupported
+			switch {
+			case strings.HasPrefix(rev, "^"):
+				excludeRevs = append(excludeRevs, strings.TrimPrefix(rev, "^"))
+			case strings.Contains(rev, "..."):
+				left, right, _ := strings.Cut(rev, "...")
+				if left == "" {
+					left = "HEAD"
+				}
+				if right == "" {
+					right = "HEAD"
+				}
+				symLeft, symRight, hasSymDiff = left, right, true
+			case strings.Contains(rev, ".."):
+				left, right, _ := strings.Cut(rev, "..")
+				if left == "" {
+					left = "HEAD"
+				}
+				if right == "" {
+					right = "HEAD"
+				}
+				fromHash, herr := repo.ResolveRevision(plumbing.Revision(right))
+				if herr != nil {
+					return nil, ErrUnsupported
+				}
+				logOpts.From = *fromHash
+				hasFrom = true
+				excludeRevs = append(excludeRevs, left)
+			default:
+				fromHash, herr := repo.ResolveRevision(plumbing.Revision(rev))
+				if herr != nil {
+					return nil, ErrUnsupported
+				}
+				logOpts.From = *fromHash
+				hasFrom = true
 			}
-			logOpts.From = *fromHash
 		default:
 			// Unsupported flags (e.g., path specs)
 			return nil, ErrUnsupported
 		}
+	}
+
+	var grepREs []*regexp.Regexp
+	for _, pat := range grepPats {
+		if grepIgnoreCase {
+			pat = "(?i)" + pat
+		}
+		re, rerr := regexp.Compile(pat)
+		if rerr != nil {
+			return nil, ErrUnsupported
+		}
+		grepREs = append(grepREs, re)
+	}
+	matchGrep := func(msg string) bool {
+		if len(grepREs) == 0 {
+			return true
+		}
+		matched := false
+		if allMatch {
+			matched = true
+			for _, re := range grepREs {
+				if !re.MatchString(msg) {
+					matched = false
+					break
+				}
+			}
+		} else {
+			for _, re := range grepREs {
+				if re.MatchString(msg) {
+					matched = true
+					break
+				}
+			}
+		}
+		if invertGrep {
+			return !matched
+		}
+		return matched
+	}
+	collectAncestors := func(h plumbing.Hash) (map[plumbing.Hash]bool, error) {
+		seen := make(map[plumbing.Hash]bool)
+		queue := []plumbing.Hash{h}
+		for len(queue) > 0 {
+			cur := queue[0]
+			queue = queue[1:]
+			if seen[cur] {
+				continue
+			}
+			seen[cur] = true
+			c, cerr := repo.CommitObject(cur)
+			if cerr != nil {
+				return nil, cerr
+			}
+			for _, p := range c.ParentHashes {
+				if !seen[p] {
+					queue = append(queue, p)
+				}
+			}
+		}
+		return seen, nil
+	}
+	excluded := map[plumbing.Hash]bool{}
+	for _, ex := range excludeRevs {
+		eh, herr := repo.ResolveRevision(plumbing.Revision(ex))
+		if herr != nil {
+			return nil, ErrUnsupported
+		}
+		anc, aerr := collectAncestors(*eh)
+		if aerr != nil {
+			return nil, ErrUnsupported
+		}
+		for h := range anc {
+			excluded[h] = true
+		}
+	}
+	if hasSymDiff {
+		if firstParent || hasFrom || len(excludeRevs) > 0 {
+			return nil, ErrUnsupported
+		}
+		lh, lerr := repo.ResolveRevision(plumbing.Revision(symLeft))
+		rh, rerr := repo.ResolveRevision(plumbing.Revision(symRight))
+		if lerr != nil || rerr != nil {
+			return nil, ErrUnsupported
+		}
+		leftAnc, laerr := collectAncestors(*lh)
+		rightAnc, raerr := collectAncestors(*rh)
+		if laerr != nil || raerr != nil {
+			return nil, ErrUnsupported
+		}
+		for h := range leftAnc {
+			if rightAnc[h] {
+				excluded[h] = true
+			}
+		}
+		// Collect non-common commits from both sides, sorted newest-first.
+		var commits []*object.Commit
+		seenBoth := map[plumbing.Hash]bool{}
+		for h := range leftAnc {
+			if excluded[h] || seenBoth[h] {
+				continue
+			}
+			if c, cerr := repo.CommitObject(h); cerr == nil {
+				commits = append(commits, c)
+				seenBoth[h] = true
+			}
+		}
+		for h := range rightAnc {
+			if excluded[h] || seenBoth[h] {
+				continue
+			}
+			if c, cerr := repo.CommitObject(h); cerr == nil {
+				commits = append(commits, c)
+				seenBoth[h] = true
+			}
+		}
+		sort.Slice(commits, func(i, j int) bool {
+			return commits[i].Committer.When.After(commits[j].Committer.When)
+		})
+		var b strings.Builder
+		count := 0
+		var abbr *abbreviator
+		var abbrErr error
+		for _, c := range commits {
+			if sinceTime != nil && c.Committer.When.Before(*sinceTime) {
+				continue
+			}
+			if untilTime != nil && c.Committer.When.After(*untilTime) {
+				continue
+			}
+			if !matchGrep(c.Message) {
+				continue
+			}
+			if limit > 0 && count >= limit {
+				break
+			}
+			count++
+			if oneline {
+				if abbr == nil && abbrErr == nil {
+					abbr, abbrErr = newAbbreviator(repo)
+				}
+				hashStr := c.Hash.String()[:7]
+				if abbr != nil {
+					hashStr = abbr.abbrev(c.Hash, 0)
+				}
+				msg := strings.SplitN(c.Message, "\n", 2)[0]
+				b.WriteString(hashStr + " " + msg + "\n")
+			} else if customFormat {
+				if abbr == nil && strings.Contains(formatStr, "%h") {
+					if abbr, abbrErr = newAbbreviator(repo); abbrErr != nil {
+						return nil, ErrUnsupported
+					}
+				}
+				line, ok := formatCommitExact(formatStr, c, abbr)
+				if !ok {
+					return nil, ErrUnsupported
+				}
+				if !terminator && count > 1 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(line)
+				if terminator && formatStr != "" {
+					b.WriteByte('\n')
+				}
+			} else {
+				if count > 1 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(mediumHeader(c))
+			}
+		}
+		return &ExecResult{Stdout: b.String()}, nil
 	}
 
 	if customFormat && (oneline || dateOverride) {
@@ -722,6 +947,12 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	var abbr *abbreviator
 	var abbrErr error
 	emit := func(c *object.Commit) error {
+		if excluded[c.Hash] {
+			return nil
+		}
+		if !matchGrep(c.Message) {
+			return nil
+		}
 		if limit > 0 && count >= limit {
 			return fmt.Errorf("stop")
 		}
@@ -1363,23 +1594,160 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 
-	var key, scope string
-	all := false
-	for _, arg := range args {
-		switch arg {
-		case "--local", "--global", "--system":
-			if scope != "" {
+	var key, scope, file, val string
+	all, getRegexp, list, hasVal := false, false, false, false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--local" || arg == "--global" || arg == "--system":
+			if scope != "" || file != "" {
 				return nil, ErrUnsupported
 			}
 			scope = arg
-		case "--get", "--get-all":
-			all = arg == "--get-all"
-		default:
-			if key != "" || strings.HasPrefix(arg, "-") {
+		case arg == "-f" || arg == "--file":
+			if i+1 >= len(args) || scope != "" || file != "" {
 				return nil, ErrUnsupported
 			}
-			key = arg
+			i++
+			file = args[i]
+		case strings.HasPrefix(arg, "--file="):
+			if scope != "" || file != "" {
+				return nil, ErrUnsupported
+			}
+			file = strings.TrimPrefix(arg, "--file=")
+		case arg == "--get":
+			all = false
+		case arg == "--get-all":
+			all = true
+		case arg == "--get-regexp":
+			getRegexp = true
+		case arg == "-l" || arg == "--list":
+			list = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return nil, ErrUnsupported
+			}
+			if key == "" {
+				key = arg
+			} else if !hasVal {
+				val = arg
+				hasVal = true
+			} else {
+				return nil, ErrUnsupported
+			}
 		}
+	}
+	if file != "" {
+		cfgPath := file
+		if !filepath.IsAbs(cfgPath) {
+			cfgPath = filepath.Join(dir, cfgPath)
+		}
+		data, rerr := os.ReadFile(cfgPath)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				return &ExecResult{
+					Stderr:   fmt.Sprintf("fatal: unable to read config file '%s': No such file or directory\n", file),
+					ExitCode: 128,
+				}, nil
+			}
+			return nil, ErrUnsupported
+		}
+		cfg, perr := config.ReadConfig(strings.NewReader(string(data)))
+		if perr != nil {
+			return &ExecResult{
+				Stderr:   fmt.Sprintf("fatal: bad config file '%s'\n", file),
+				ExitCode: 128,
+			}, nil
+		}
+		// Write single key/value to -f file.
+		if hasVal {
+			if list || getRegexp || key == "" {
+				return nil, ErrUnsupported
+			}
+			section, subsection, name, kerr := splitConfigKey(key)
+			if kerr != nil {
+				return &ExecResult{Stderr: fmt.Sprintf("error: key does not contain a section: %s\n", key), ExitCode: 2}, nil
+			}
+			if subsection != "" {
+				cfg.Raw.Section(section).Subsection(subsection).SetOption(name, val)
+			} else {
+				cfg.Raw.Section(section).SetOption(name, val)
+			}
+			raw, merr := cfg.Marshal()
+			if merr != nil {
+				return nil, ErrUnsupported
+			}
+			if werr := os.WriteFile(cfgPath, raw, 0o644); werr != nil {
+				return nil, ErrUnsupported
+			}
+			return &ExecResult{Stdout: ""}, nil
+		}
+		// Collect entries in file order for --list and --get-regexp.
+		collectEntries := func() [][2]string {
+			var out [][2]string
+			for _, sec := range cfg.Raw.Sections {
+				sn := strings.ToLower(sec.Name)
+				for _, opt := range sec.Options {
+					out = append(out, [2]string{sn + "." + strings.ToLower(opt.Key), opt.Value})
+				}
+				for _, sub := range sec.Subsections {
+					prefix := sn + "." + sub.Name + "."
+					for _, opt := range sub.Options {
+						out = append(out, [2]string{prefix + strings.ToLower(opt.Key), opt.Value})
+					}
+				}
+			}
+			return out
+		}
+		if list {
+			if key != "" {
+				return nil, ErrUnsupported
+			}
+			var b strings.Builder
+			for _, kv := range collectEntries() {
+				b.WriteString(kv[0] + "=" + kv[1] + "\n")
+			}
+			return &ExecResult{Stdout: b.String()}, nil
+		}
+		if getRegexp {
+			if key == "" {
+				return nil, ErrUnsupported
+			}
+			re, rerr := regexp.Compile("(?i)" + key)
+			if rerr != nil {
+				return &ExecResult{ExitCode: 1}, nil
+			}
+			var b strings.Builder
+			found := false
+			for _, kv := range collectEntries() {
+				if re.MatchString(kv[0]) {
+					b.WriteString(kv[0] + " " + kv[1] + "\n")
+					found = true
+				}
+			}
+			if !found {
+				return &ExecResult{ExitCode: 1}, nil
+			}
+			return &ExecResult{Stdout: b.String()}, nil
+		}
+		if key == "" {
+			return nil, ErrUnsupported
+		}
+		section, subsection, name, kerr := splitConfigKey(key)
+		if kerr != nil {
+			return &ExecResult{ExitCode: 1}, nil
+		}
+		values := rawLookupAll(cfg, section, subsection, name)
+		if len(values) == 0 {
+			return &ExecResult{ExitCode: 1}, nil
+		}
+		if !all {
+			values = values[len(values)-1:]
+		}
+		return &ExecResult{Stdout: strings.Join(values, "\n") + "\n"}, nil
+	}
+	if getRegexp || list || hasVal {
+		return nil, ErrUnsupported
 	}
 	if key == "" {
 		return nil, ErrUnsupported
@@ -2619,6 +2987,32 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 			return &ExecResult{ExitCode: 1}, nil
 		}
 		return &ExecResult{Stdout: urls[0] + "\n"}, nil
+
+	case "set-url":
+		// `remote set-url <name> <url>` only; flags and <oldurl> decline.
+		if len(args) != 3 || strings.HasPrefix(args[1], "-") || strings.HasPrefix(args[2], "-") {
+			return nil, ErrUnsupported
+		}
+		cfg, cerr := repo.Config()
+		if cerr != nil {
+			return nil, ErrUnsupported
+		}
+		rc, ok := cfg.Remotes[remoteName]
+		if !ok {
+			return &ExecResult{
+				Stderr:   fmt.Sprintf("error: No such remote '%s'\n", remoteName),
+				ExitCode: 2,
+			}, nil
+		}
+		if len(rc.URLs) == 0 {
+			rc.URLs = []string{args[2]}
+		} else {
+			rc.URLs[0] = args[2]
+		}
+		if serr := repo.SetConfig(cfg); serr != nil {
+			return nil, ErrUnsupported
+		}
+		return &ExecResult{Stdout: ""}, nil
 
 	case "remove", "rm":
 		if err := repo.DeleteRemote(remoteName); err != nil {

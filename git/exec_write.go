@@ -86,6 +86,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 		opts.ForceWithLease = &gogit.ForceWithLease{}
 	}
 
+	upstreamBranch := ""
 	if len(deletes) > 0 {
 		for _, name := range deletes {
 			dst := name
@@ -102,11 +103,26 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 		// path (caught by sdlc idempotency through the S252.6 door).
 		var spec config.RefSpec
 		switch {
+		case refSpec == "HEAD":
+			head, err := repo.Head()
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			if !head.Name().IsBranch() {
+				return &ExecResult{
+					Stderr:   fmt.Sprintf("fatal: HEAD is detached; to push to a named branch run:\n\n    git push %s HEAD:refs/heads/<name-of-remote-branch>\n", opts.RemoteName),
+					ExitCode: 128,
+				}, nil
+			}
+			branchName := head.Name().Short()
+			upstreamBranch = branchName
+			spec = config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", branchName, branchName))
 		case strings.Contains(refSpec, ":"):
 			spec = config.RefSpec(refSpec)
 		case strings.Contains(refSpec, "refs/"):
 			spec = config.RefSpec(refSpec + ":" + refSpec)
 		default:
+			upstreamBranch = refSpec
 			spec = config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", refSpec, refSpec))
 		}
 		opts.RefSpecs = []config.RefSpec{spec}
@@ -146,13 +162,13 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 	}
 
 	// Set upstream tracking if requested
-	if setUpstream && refSpec != "" {
+	if setUpstream && upstreamBranch != "" {
 		cfg, err := repo.Config()
 		if err == nil {
-			cfg.Branches[refSpec] = &config.Branch{
-				Name:   refSpec,
+			cfg.Branches[upstreamBranch] = &config.Branch{
+				Name:   upstreamBranch,
 				Remote: opts.RemoteName,
-				Merge:  plumbing.NewBranchReferenceName(refSpec),
+				Merge:  plumbing.NewBranchReferenceName(upstreamBranch),
 			}
 			_ = repo.SetConfig(cfg)
 		}

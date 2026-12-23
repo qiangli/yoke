@@ -20,7 +20,7 @@ func statusMatches(specs []string, name string) bool {
 
 // longPathStatus renders the same filtered paths as short status. A path
 // with changes in both columns belongs in both sections.
-func longPathStatus(repo *gogit.Repository, ps *porcelainState, others []string, display func(string) string, hideUntracked bool) (*ExecResult, error) {
+func longPathStatus(repo *gogit.Repository, ps *porcelainState, others []string, display func(string) string, hideUntracked bool, ignoredPaths ...[]string) (*ExecResult, error) {
 	head, err := repo.Reference(plumbing.HEAD, false)
 	if err != nil || head.Type() != plumbing.SymbolicReference {
 		return nil, ErrUnsupported
@@ -79,6 +79,17 @@ func longPathStatus(repo *gogit.Repository, ps *porcelainState, others []string,
 	if len(others) > 0 {
 		b.WriteString("Untracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n")
 		for _, p := range others {
+			fmt.Fprintf(&b, "\t%s\n", display(p))
+		}
+		b.WriteByte('\n')
+	}
+	var ignored []string
+	if len(ignoredPaths) > 0 {
+		ignored = ignoredPaths[0]
+	}
+	if len(ignored) > 0 {
+		b.WriteString("Ignored files:\n  (use \"git add -f <file>...\" to include in what will be committed)\n")
+		for _, p := range ignored {
 			fmt.Fprintf(&b, "\t%s\n", display(p))
 		}
 		b.WriteByte('\n')
