@@ -303,6 +303,7 @@ func TestBaselineToolCommandsValidate(t *testing.T) {
 		"copilot": {"plan/print", "search/print", "review/tui", "delegate/tui"},
 		"grok":    {"plan/print", "search/print", "review/tui", "delegate/print"},
 		"muse":    {"plan/print", "transcribe/print", "clear/tui", "compact/tui", "exit/tui", "rename/tui", "resume/tui", "status/tui"},
+		"zcode":   {"exit/tui"}, // added in b4ddec0fca37 (patched TUI /exit -> onExit(0))
 	}
 	if len(seeded) != len(want) {
 		t.Errorf("seeded commands %v, want exactly %v (seed only what is measured)", seeded, want)

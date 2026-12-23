@@ -139,10 +139,12 @@ func TestNativeAgentsRenderUnchangedBesideBedrockSeeds(t *testing.T) {
 		},
 		"opencode-glm-5.3": {
 			args: []string{"run", "--auto", "--model", "zai-coding-plan/glm-5.3"},
+			// Commit 083ee9f3038a adds managed SQLite isolation via XDG_DATA_HOME=<data>/bashy-managed.
 			env: []string{
 				"OPENCODE_DISABLE_AUTOUPDATE=1",
 				"OPENCODE_DISABLE_SHARE=1",
 				"DO_NOT_TRACK=1",
+				"XDG_DATA_HOME=",
 			},
 			cred: map[string][]string{"ZHIPU_API_KEY": secrets.CredentialEnvNames("zai")},
 		},
@@ -171,6 +173,19 @@ func TestNativeAgentsRenderUnchangedBesideBedrockSeeds(t *testing.T) {
 			t.Errorf("%s argv = %q, want %q", name, args, want.args)
 		}
 		switch name {
+		case "opencode-glm-5.3": // managed SQLite isolation adds XDG_DATA_HOME=<data>/bashy-managed (083ee9f3038a)
+			for _, wantKV := range want.env {
+				if strings.HasSuffix(wantKV, "=") {
+					if !slices.ContainsFunc(l.Env, func(kv string) bool { return strings.HasPrefix(kv, wantKV) && strings.HasSuffix(kv, "/bashy-managed") }) {
+						t.Errorf("%s env missing %q*/bashy-managed: %q", name, wantKV, l.Env)
+					}
+				} else if !slices.Contains(l.Env, wantKV) {
+					t.Errorf("%s env missing %q: %q", name, wantKV, l.Env)
+				}
+			}
+			if len(l.Env) != len(want.env) {
+				t.Errorf("%s env = %q, want exactly %d entries", name, l.Env, len(want.env))
+			}
 		case "zcode-glm-5.3": // pairs carry the run's temp state_dir: pin names, then count
 			for _, prefix := range want.env {
 				if !slices.ContainsFunc(l.Env, func(kv string) bool { return strings.HasPrefix(kv, prefix) }) {
