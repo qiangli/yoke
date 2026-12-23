@@ -12,6 +12,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/diff"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -234,6 +235,12 @@ func nativeCherryPick(_ context.Context, dir string, args []string) (*ExecResult
 		return &ExecResult{Stdout: ""}, nil
 	}
 
+	// Refuse when the worktree/index has any uncommitted or staged changes,
+	// rather than overwriting or sweeping them into the cherry-pick commit.
+	if st, serr := worktreeStatus(wt); serr != nil || !st.IsClean() {
+		return nil, ErrUnsupported
+	}
+
 	// All-or-nothing: plan first so a conflict writes nothing.
 	plans, err := planPatchApplication(wt.Filesystem.Root(), patch)
 	if err != nil {
@@ -317,6 +324,11 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 	root := wt.Filesystem.Root()
+	// Refuse when the worktree/index has any uncommitted or staged changes,
+	// rather than overwriting or sweeping them into the revert commit.
+	if st, serr := worktreeStatus(wt); serr != nil || !st.IsClean() {
+		return nil, ErrUnsupported
+	}
 	if patch.String() != "" {
 		plans, err := planPatchApplication(root, patch)
 		if err != nil {
@@ -349,177 +361,11 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 	return &ExecResult{Stdout: fmt.Sprintf("[%s %s] Revert %q\n", branchName, newHash.String()[:7], subject)}, nil
 }
 
-// nativeRebase implements simple linear "git rebase <target>" via go-git.
-// Returns ErrUnsupported for interactive rebase or conflicts.
-func nativeRebase(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	if len(args) == 0 {
-		return nil, ErrUnsupported
-	}
-
-	// Reject interactive and other complex flags
-	for _, arg := range args {
-		if arg == "-i" || arg == "--interactive" || arg == "--onto" ||
-			arg == "--continue" || arg == "--abort" || arg == "--skip" {
-			return nil, ErrUnsupported
-		}
-	}
-
-	target := args[0]
-	if strings.HasPrefix(target, "-") {
-		return nil, ErrUnsupported
-	}
-
-	repo, err := openRepo(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Resolve target
-	targetHash, err := repo.ResolveRevision(plumbing.Revision(target))
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Get current HEAD
-	head, err := repo.Head()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Find merge base
-	targetCommit, err := repo.CommitObject(*targetHash)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	headCommit, err := repo.CommitObject(head.Hash())
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	bases, err := targetCommit.MergeBase(headCommit)
-	if err != nil || len(bases) == 0 {
-		return nil, ErrUnsupported
-	}
-	mergeBase := bases[0].Hash
-
-	// Collect commits from merge-base to HEAD (exclusive of merge-base)
-	var commits []*object.Commit
-	iter, err := repo.Log(&gogit.LogOptions{From: head.Hash()})
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	err = iter.ForEach(func(c *object.Commit) error {
-		if c.Hash == mergeBase {
-			return fmt.Errorf("stop")
-		}
-		commits = append(commits, c)
-		return nil
-	})
-	if err != nil && err.Error() != "stop" {
-		return nil, ErrUnsupported
-	}
-
-	if len(commits) == 0 {
-		return &ExecResult{Stdout: "Current branch is up to date.\n"}, nil
-	}
-
-	// Preflight BEFORE resetting HEAD or writing a single byte:
-	// build the set of paths changed between mergeBase and target, and refuse
-	// (hand over to host git) if any rebased commit is a merge, binary, rename,
-	// mode change, or touches any path that also changed on target.
-	baseTree, err := bases[0].Tree()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	targetTree, err := targetCommit.Tree()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	targetChanges, err := baseTree.Diff(targetTree)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	targetChanged := map[string]bool{}
-	for _, ch := range targetChanges {
-		if ch.From.Name != "" {
-			targetChanged[ch.From.Name] = true
-		}
-		if ch.To.Name != "" {
-			targetChanged[ch.To.Name] = true
-		}
-	}
-	var patches []*object.Patch
-	for i := len(commits) - 1; i >= 0; i-- {
-		c := commits[i]
-		if c.NumParents() != 1 {
-			return nil, ErrUnsupported
-		}
-		parent, err := c.Parent(0)
-		if err != nil {
-			return nil, ErrUnsupported
-		}
-		patch, err := parent.Patch(c)
-		if err != nil {
-			return nil, ErrUnsupported
-		}
-		for _, fp := range patch.FilePatches() {
-			if fp.IsBinary() {
-				return nil, ErrUnsupported
-			}
-			from, to := fp.Files()
-			if from != nil && to != nil && (from.Path() != to.Path() || from.Mode() != to.Mode()) {
-				return nil, ErrUnsupported
-			}
-			if (from != nil && targetChanged[from.Path()]) || (to != nil && targetChanged[to.Path()]) {
-				return nil, ErrUnsupported
-			}
-		}
-		patches = append(patches, patch)
-	}
-
-	// Reset to target (all commits verified disjoint and safe to replay).
-	wt, err := repo.Worktree()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	root := wt.Filesystem.Root()
-
-	err = wt.Reset(&gogit.ResetOptions{
-		Mode:   gogit.HardReset,
-		Commit: *targetHash,
-	})
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Replay each commit in reverse order (oldest first) via the shared
-	// verified all-or-nothing patch planner.
-	for idx, patch := range patches {
-		c := commits[len(commits)-1-idx]
-		if patch.String() != "" {
-			plans, err := planPatchApplication(root, patch)
-			if err != nil {
-				return nil, ErrUnsupported
-			}
-			if err := writePatchPlans(wt, root, plans); err != nil {
-				return nil, ErrUnsupported
-			}
-		}
-
-		_, err = wt.Commit(c.Message, &gogit.CommitOptions{
-			Author: &object.Signature{
-				Name:  c.Author.Name,
-				Email: c.Author.Email,
-				When:  time.Now(),
-			},
-		})
-		if err != nil {
-			return nil, ErrUnsupported
-		}
-	}
-
-	return &ExecResult{Stdout: fmt.Sprintf("Successfully rebased and updated.\n")}, nil
+// nativeRebase always hands over to host git. Replaying commits safely
+// requires full three-way merge, worktree/index cleanliness checks, mode and
+// symlink preservation, and conflict/sequencer state.
+func nativeRebase(_ context.Context, _ string, _ []string) (*ExecResult, error) {
+	return nil, ErrUnsupported
 }
 
 // nativeApply lives in apply.go (S252.5): real worktree patch application.
@@ -658,6 +504,11 @@ func planPatchApplication(root string, patch *object.Patch) (map[string]*string,
 			return nil, fmt.Errorf("binary patch")
 		}
 		from, to := fp.Files()
+		// Only regular 0644 files are handled natively; executable bits,
+		// symlinks, and submodules hand over to host git.
+		if (from != nil && from.Mode() != filemode.Regular) || (to != nil && to.Mode() != filemode.Regular) {
+			return nil, fmt.Errorf("non-regular file mode not supported natively")
+		}
 
 		if to == nil {
 			// File deleted by the patch.
