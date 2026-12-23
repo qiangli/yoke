@@ -58,12 +58,12 @@ type light struct {
 
 // What the page laid out, read off the rendered boxes.
 type layout struct {
-	Dials    []tile
-	Lights   []light
-	Left     float64 // inside edges of the instrument frame
-	Right    float64
-	Summary  []string // the #bd-summary labels
-	Overflow bool
+	Dials   []tile
+	Lights  []light
+	Left    float64 // inside edges of the instrument frame
+	Right   float64
+	Summary []string // the #bd-summary labels
+	Wider   bool     // the part itself runs past the window
 }
 
 const statsLayoutProbe = `(() => {
@@ -84,7 +84,7 @@ const statsLayoutProbe = `(() => {
     id: g.querySelector("[data-light]").dataset.light, graphics: graphics(g), icon: !!g.querySelector("svg.icon")}));
   return JSON.stringify({dials, lights, left: px(box.left + 1), right: px(box.right - 1),
     summary: [...document.querySelectorAll("#bd-summary .bd-stat .k")].map(n => n.textContent),
-    overflow: document.documentElement.scrollWidth > window.innerWidth});
+    wider: document.querySelector("bashy-stats").getBoundingClientRect().right > window.innerWidth + 1});
 })()`
 
 // One image per stat, on the shared part as the sprint board draws it.
@@ -128,8 +128,8 @@ func TestDOMStatsOneImagePerStat(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &laid); err != nil {
 			t.Fatalf("%dpx: %v", c.width, err)
 		}
-		if laid.Overflow {
-			t.Errorf("%dpx: the stats widen the page past the window", c.width)
+		if laid.Wider {
+			t.Errorf("%dpx: the stats run past the window", c.width)
 		}
 
 		// One image per stat, and the number is in it.

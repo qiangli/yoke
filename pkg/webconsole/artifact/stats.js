@@ -9,14 +9,21 @@
       --instrument-warn:var(--warn, color-mix(in srgb, orange 70%, var(--foreground)));
     }
     bashy-stats [hidden] { display:none; }
-    /* Rows of tiles, each row filled to its last edge: the tiles of a short
-       last row share the width, so no cell is left blank at any width. */
+    /* One grid of tiles. Every row is as tall as the tallest, so the figures
+       sit on one line down the page; the tiles of a short last row share its
+       width, so no cell is left blank at any width. */
     bashy-stats .instruments {
-      display:flex; flex-wrap:wrap; gap:1px;
+      display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); grid-auto-rows:1fr; gap:1px;
       border:1px solid var(--border); background:var(--border); border-radius:.85rem; overflow:hidden;
     }
-    bashy-stats .instruments > bashy-gauge {
-      display:block; box-sizing:border-box; flex:1 1 calc(20% - 1px); min-width:0; background:var(--card);
+    bashy-stats .instruments > bashy-gauge { display:block; box-sizing:border-box; min-width:0; background:var(--card); }
+    @container (width > 700px) {
+      /* How the 1 to 4 tiles of a last row split five columns. */
+      bashy-stats .instruments > bashy-gauge:nth-child(5n+1):last-child { grid-column:span 5; }
+      bashy-stats .instruments > bashy-gauge:nth-child(5n+1):nth-last-child(2) { grid-column:span 3; }
+      bashy-stats .instruments > bashy-gauge:nth-child(5n+1):nth-last-child(4),
+      bashy-stats .instruments > bashy-gauge:nth-child(5n+1):nth-last-child(3),
+      bashy-stats .instruments > bashy-gauge:nth-child(5n+2):nth-last-child(2) { grid-column:span 2; }
     }
     bashy-gauge { color:var(--primary); font-variant-numeric:tabular-nums; }
     bashy-gauge[data-level=warning], bashy-gauge[data-level=alert] { color:var(--warn, darkorange); }
@@ -55,8 +62,16 @@
     bashy-stats td div { white-space:nowrap; }
     bashy-stats td code { display:block; margin-top:.15rem; }
     bashy-stats tr[data-account]:hover { background:color-mix(in srgb,var(--primary) 5%,var(--card)); }
-    @container (max-width: 700px) {
-      bashy-stats .instruments > bashy-gauge { flex-basis:calc(33.333% - 1px); padding:.5rem .2rem; }
+    @container (width <= 700px) {
+      /* Three across; the one or two tiles of a last row split the width. */
+      bashy-stats .instruments { grid-template-columns:repeat(6,minmax(0,1fr)); }
+      bashy-stats .instruments > bashy-gauge { grid-column:span 2; padding:.5rem .2rem; }
+      bashy-stats .instruments > bashy-gauge:nth-child(3n+1):last-child { grid-column:span 6; }
+      bashy-stats .instruments > bashy-gauge:nth-child(3n+1):nth-last-child(2),
+      bashy-stats .instruments > bashy-gauge:nth-child(3n+2):last-child { grid-column:span 3; }
+      /* A long label wraps here. Two lines are kept for every label, so the
+         figure stays on one line across the row. */
+      bashy-gauge .dial strong { display:block; min-height:2.8em; }
       bashy-stats svg[data-gauge] { width:min(100%,6.4rem); }
     }
     @container (max-width: 610px) {

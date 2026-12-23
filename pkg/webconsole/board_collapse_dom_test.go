@@ -159,8 +159,10 @@ func TestSprintMoreHiddenByDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The summary is drawn in the default layout: work counts, and no second
-	// cpu, memory or disk (the gauges above show them, Sprint 968).
-	if !hidden || !order || !has(stats, "sprints") || !has(stats, "todos") || has(stats, "cpu") || has(stats, "memory") || has(stats, "disk") {
+	// cpu, memory or disk (the gauges above show them, Sprint 968). The labels
+	// come back as the page prints them, in capitals.
+	shown := strings.ToLower(stats)
+	if !hidden || !order || !has(shown, "sprints") || !has(shown, "todos") || has(shown, "cpu") || has(shown, "memory") || has(shown, "disk") {
 		t.Fatalf("default layout: hidden=%v order=%v stats=%q", hidden, order, stats)
 	}
 	if n := requests.Load(); n != 0 {
