@@ -609,3 +609,161 @@ func TestAccountCommandDuplicateIdentity(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", stderr, wantNoAliasErr)
 	}
 }
+
+type partialAdapter struct {
+	name      string
+	obs       []Observation
+	discErr   error
+	verifyErr map[string]error
+	verified  []string
+}
+
+func (p *partialAdapter) Name() string { return p.name }
+func (p *partialAdapter) Capabilities() Capability {
+	return Discover | Verify
+}
+func (p *partialAdapter) Discover(context.Context) ([]Observation, error) {
+	if p.discErr != nil {
+		return nil, p.discErr
+	}
+	return p.obs, nil
+}
+func (p *partialAdapter) Verify(_ context.Context, a Account) (Observation, error) {
+	if err := p.verifyErr[a.ProviderAccountID]; err != nil {
+		return Observation{}, err
+	}
+	p.verified = append(p.verified, a.ProviderAccountID)
+	obs := a
+	obs.Alias = ""
+	obs.Status = Resolved
+	return Observation{Account: obs, SourceKey: a.ProviderAccountID}, nil
+}
+func (p *partialAdapter) Resources(context.Context, Account) ([]ResourceRef, error) {
+	return nil, ErrUnsupported
+}
+func (p *partialAdapter) Usage(context.Context, Account, string) ([]Metric, error) {
+	return nil, ErrUnsupported
+}
+func (p *partialAdapter) Billing(context.Context, Account, string) ([]Metric, error) {
+	return nil, ErrUnsupported
+}
+func (p *partialAdapter) Select(context.Context, Account, Operation) (Selection, error) {
+	return Selection{}, ErrUnsupported
+}
+
+func TestAccountRefreshAllContinuesPastFailure(t *testing.T) {
+	store := Open(t.TempDir() + "/accounts.json")
+	reg := NewRegistry()
+
+	bad, err := store.Add(Account{
+		Alias:             "a-bad",
+		Category:          DigitalOcean,
+		Provider:          "digitalocean",
+		ProviderAccountID: "bad-1",
+		Status:            Resolved,
+		Connections:       []Connection{{ID: "c1", CredentialRef: "secret:bad"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, err := store.Add(Account{
+		Alias:             "z-good",
+		Category:          DigitalOcean,
+		Provider:          "digitalocean",
+		ProviderAccountID: "good-1",
+		Status:            Resolved,
+		Connections:       []Connection{{ID: "c1", CredentialRef: "secret:good"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := &partialAdapter{
+		name: "digitalocean",
+		verifyErr: map[string]error{
+			"bad-1": errors.New("raw-secret-path-do-not-leak"),
+		},
+	}
+	if err := reg.Register(adapter); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := invokeAccount(t, store, reg, "refresh", "--all", "--json")
+	if err == nil {
+		t.Fatal("refresh --all succeeded despite failing account")
+	}
+	if strings.Contains(stdout, "raw-secret-path-do-not-leak") || strings.Contains(stderr, "raw-secret-path-do-not-leak") {
+		t.Fatalf("raw error text leaked: stdout=%s stderr=%s", stdout, stderr)
+	}
+	if len(adapter.verified) != 1 || adapter.verified[0] != "good-1" {
+		t.Fatalf("expected good-1 to be refreshed despite bad-1 failure, verified=%v", adapter.verified)
+	}
+	env := decodeEnvelope(t, stdout)
+	rows, _ := env["accounts"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["id"] != good.ID {
+		t.Fatalf("refreshed accounts = %v, want [%s]", rows, good.ID)
+	}
+	failures, _ := env["failures"].([]any)
+	if len(failures) != 1 {
+		t.Fatalf("failures = %v, want 1 entry for %s", failures, bad.ID)
+	}
+	f0 := failures[0].(map[string]any)
+	if f0["id"] != bad.ID || f0["code"] != "adapter_failed" {
+		t.Fatalf("failure[0] = %v, want id=%s code=adapter_failed", f0, bad.ID)
+	}
+}
+
+func TestAccountDiscoverContinuesPastFailure(t *testing.T) {
+	store := Open(t.TempDir() + "/accounts.json")
+	reg := NewRegistry()
+
+	failing := &partialAdapter{
+		name:    "alpha",
+		discErr: errors.New("raw-alpha-secret-do-not-leak"),
+	}
+	working := &partialAdapter{
+		name: "beta",
+		obs: []Observation{{
+			Account: Account{
+				Category:          DigitalOcean,
+				Provider:          "beta",
+				ProviderAccountID: "beta-1",
+				Name:              "Beta Account",
+				Status:            Resolved,
+				Connections:       []Connection{{ID: "c1", CredentialRef: "secret:beta"}},
+			},
+			SourceKey: "beta-1",
+		}},
+	}
+	if err := reg.Register(failing); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register(working); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := invokeAccount(t, store, reg, "discover", "--json")
+	if err == nil {
+		t.Fatal("discover succeeded despite failing adapter")
+	}
+	if strings.Contains(stdout, "raw-alpha-secret-do-not-leak") || strings.Contains(stderr, "raw-alpha-secret-do-not-leak") {
+		t.Fatalf("raw error text leaked: stdout=%s stderr=%s", stdout, stderr)
+	}
+	env := decodeEnvelope(t, stdout)
+	rows, _ := env["accounts"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("discovered accounts = %v, want 1 account from beta", rows)
+	}
+	failures, _ := env["failures"].([]any)
+	if len(failures) != 1 {
+		t.Fatalf("failures = %v, want 1 entry for alpha", failures)
+	}
+	f0 := failures[0].(map[string]any)
+	if f0["adapter"] != "alpha" || f0["code"] != "adapter_failed" {
+		t.Fatalf("failure[0] = %v, want adapter=alpha code=adapter_failed", f0)
+	}
+	list, err := store.List()
+	if err != nil || len(list) != 1 || list[0].Provider != "beta" {
+		t.Fatalf("store list = %+v (err=%v), want beta-1 stored", list, err)
+	}
+}

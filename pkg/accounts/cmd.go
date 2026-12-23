@@ -538,6 +538,10 @@ func materialize(adapter string, observations []Observation) ([]Account, error) 
 }
 
 func (s *commandState) discoverCmd() *cobra.Command {
+	type discoverFailure struct {
+		Adapter string `json:"adapter"`
+		Code    string `json:"code"`
+	}
 	var dryRun bool
 	c := &cobra.Command{
 		Use:   "discover",
@@ -549,6 +553,7 @@ func (s *commandState) discoverCmd() *cobra.Command {
 				return err
 			}
 			var found []Account
+			var failures []discoverFailure
 			ctx := cmd.Context()
 			if dryRun {
 				ctx = WithDryRun(ctx)
@@ -556,16 +561,20 @@ func (s *commandState) discoverCmd() *cobra.Command {
 			for _, adapter := range s.registry.Adapters(Discover) {
 				observations, err := adapter.Discover(ctx)
 				if err != nil {
-					return fail("adapter_failed", "account discovery failed")
+					failures = append(failures, discoverFailure{Adapter: adapter.Name(), Code: "adapter_failed"})
+					continue
 				}
 				items, err := materialize(adapter.Name(), observations)
 				if err != nil {
-					return fail("invalid_observation", "adapter returned invalid account metadata")
+					failures = append(failures, discoverFailure{Adapter: adapter.Name(), Code: "invalid_observation"})
+					continue
 				}
 				found = append(found, items...)
 				if !dryRun {
 					if err := s.store.Observe(adapter.Name(), observations); err != nil {
-						return err
+						code, _ := ClassifyError(err)
+						failures = append(failures, discoverFailure{Adapter: adapter.Name(), Code: code})
+						continue
 					}
 				}
 			}
@@ -575,12 +584,33 @@ func (s *commandState) discoverCmd() *cobra.Command {
 				return err
 			}
 			if s.json {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"schema_version": CommandSchemaVersion, "command": "discover", "dry_run": dryRun, "accounts": rows})
+				env := map[string]any{"schema_version": CommandSchemaVersion, "command": "discover", "dry_run": dryRun, "accounts": rows}
+				if len(failures) > 0 {
+					env["failures"] = failures
+				}
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(env); err != nil {
+					return err
+				}
+			} else {
+				if dryRun {
+					fmt.Fprintln(cmd.OutOrStdout(), "# dry-run")
+				}
+				if len(rows) > 0 || len(failures) == 0 {
+					if err := writeTable(cmd.OutOrStdout(), fields, rows); err != nil {
+						return err
+					}
+				}
+				for _, f := range failures {
+					fmt.Fprintf(cmd.ErrOrStderr(), "account: discover %s: %s\n", f.Adapter, f.Code)
+				}
 			}
-			if dryRun {
-				fmt.Fprintln(cmd.OutOrStdout(), "# dry-run")
+			if len(failures) > 0 {
+				if len(failures) == 1 {
+					return fail(failures[0].Code, "account discovery failed for "+failures[0].Adapter)
+				}
+				return fail("partial_failure", "one or more adapters failed during discovery")
 			}
-			return writeTable(cmd.OutOrStdout(), fields, rows)
+			return nil
 		}),
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "report discoveries without changing the store")
@@ -613,8 +643,14 @@ func (s *commandState) refreshCmd() *cobra.Command {
 				return err
 			}
 			var refreshed []Account
+			var failures []RefreshFailure
 			if all {
 				refreshed, err = RefreshAll(cmd.Context(), s.store, s.registry)
+				var rae *RefreshAllError
+				if errors.As(err, &rae) {
+					failures = rae.Failures
+					err = nil
+				}
 			} else {
 				var a Account
 				a, err = s.lookup(args[0])
@@ -634,9 +670,30 @@ func (s *commandState) refreshCmd() *cobra.Command {
 				return err
 			}
 			if s.json {
-				return s.envelope(cmd, "refresh", "accounts", rows)
+				env := map[string]any{"schema_version": CommandSchemaVersion, "command": "refresh", "accounts": rows}
+				if len(failures) > 0 {
+					env["failures"] = failures
+				}
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(env); err != nil {
+					return err
+				}
+			} else {
+				if len(rows) > 0 || len(failures) == 0 {
+					if err := writeTable(cmd.OutOrStdout(), fields, rows); err != nil {
+						return err
+					}
+				}
+				for _, f := range failures {
+					fmt.Fprintf(cmd.ErrOrStderr(), "account: refresh %s: %s\n", f.ID, f.Code)
+				}
 			}
-			return writeTable(cmd.OutOrStdout(), fields, rows)
+			if len(failures) > 0 {
+				if len(failures) == 1 {
+					return fail(failures[0].Code, "account refresh failed for "+failures[0].ID)
+				}
+				return fail("partial_failure", "one or more accounts failed to refresh")
+			}
+			return nil
 		}),
 	}
 	c.Flags().BoolVar(&all, "all", false, "refresh every nonsuppressed account")

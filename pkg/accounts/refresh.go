@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 )
@@ -115,12 +116,30 @@ func RefreshOne(ctx context.Context, s *Store, reg *Registry, a Account) (Accoun
 	return items[0], nil
 }
 
+// RefreshFailure records one account that RefreshAll could not refresh, using
+// a secret-free code from ClassifyError.
+type RefreshFailure struct {
+	ID   string `json:"id"`
+	Code string `json:"code"`
+}
+
+// RefreshAllError is returned by RefreshAll when one or more accounts failed
+// to refresh while the remaining accounts were still refreshed.
+type RefreshAllError struct {
+	Failures []RefreshFailure `json:"failures"`
+}
+
+func (e *RefreshAllError) Error() string {
+	return fmt.Sprintf("accounts: %d account(s) failed to refresh", len(e.Failures))
+}
+
 func RefreshAll(ctx context.Context, s *Store, reg *Registry) ([]Account, error) {
 	targets, err := s.List()
 	if err != nil {
 		return nil, err
 	}
 	var refreshed []Account
+	var failures []RefreshFailure
 	for _, a := range targets {
 		if a.Status == Suppressed {
 			continue
@@ -130,9 +149,14 @@ func RefreshAll(ctx context.Context, s *Store, reg *Registry) ([]Account, error)
 			if errors.Is(err, ErrUnsupported) {
 				continue
 			}
-			return nil, err
+			code, _ := ClassifyError(err)
+			failures = append(failures, RefreshFailure{ID: a.ID, Code: code})
+			continue
 		}
 		refreshed = append(refreshed, item)
+	}
+	if len(failures) > 0 {
+		return refreshed, &RefreshAllError{Failures: failures}
 	}
 	return refreshed, nil
 }
