@@ -1,0 +1,267 @@
+package agentpty
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The line tracker: typing makes a line unfinished; Enter, Ctrl-C and
+// Ctrl-U finish it; backspace can empty it; a paste's newlines do not
+// submit it.
+func TestTypingStateLineLifecycle(t *testing.T) {
+	s := newTypingState()
+	if s.unfinished() {
+		t.Fatal("fresh state must be finished")
+	}
+	s.feed([]byte("please run "))
+	if !s.unfinished() {
+		t.Fatal("typed text must be unfinished")
+	}
+	s.feed([]byte("\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f")) // erase "please run "
+	if s.unfinished() {
+		t.Fatal("backspacing to empty must finish the line")
+	}
+	s.feed([]byte("draft"))
+	s.feed([]byte("\x15")) // Ctrl-U
+	if s.unfinished() {
+		t.Fatal("Ctrl-U must finish the line")
+	}
+	s.feed([]byte("draft"))
+	s.feed([]byte("\x03")) // Ctrl-C
+	if s.unfinished() {
+		t.Fatal("Ctrl-C must finish the line")
+	}
+	s.feed([]byte("draft"))
+	s.feed([]byte("\r"))
+	if s.unfinished() {
+		t.Fatal("Enter must finish the line")
+	}
+	// Bracketed paste with several lines: nothing submits mid-paste, and
+	// the pasted text leaves the line unfinished until Enter.
+	s.feed([]byte("\x1b[200~one\ntwo\rthree\x1b[201~"))
+	if !s.unfinished() {
+		t.Fatal("pasted text must be unfinished")
+	}
+	s.feed([]byte("\n"))
+	if s.unfinished() {
+		t.Fatal("Enter after a paste must finish the line")
+	}
+	// Escape sequences (arrow keys) do not count as text.
+	s.feed([]byte("\x1b[A\x1b[B"))
+	if s.unfinished() {
+		t.Fatal("arrow keys must not start a line")
+	}
+}
+
+// Held messages are delivered whole, in order, only after the person
+// submits; several senders keep their order.
+func TestTypingStateHeldDeliveredInOrderAfterSubmit(t *testing.T) {
+	old := steerHoldBound
+	steerHoldBound = 5 * time.Second
+	t.Cleanup(func() { steerHoldBound = old })
+
+	s := newTypingState()
+	s.feed([]byte("mine"))
+	var mu sync.Mutex
+	var delivered []string
+	errs := make(chan error, 3)
+	for i, msg := range []string{"ONE", "TWO", "THREE"} {
+		msg := msg
+		go func() {
+			errs <- s.submitControl(func() error {
+				mu.Lock()
+				delivered = append(delivered, msg)
+				mu.Unlock()
+				return nil
+			})
+		}()
+		// Keep queue order deterministic: wait for this sender to queue.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			s.mu.Lock()
+			n := len(s.queue)
+			s.mu.Unlock()
+			if n == i+1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("sender %q never queued", msg)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	mu.Lock()
+	if len(delivered) != 0 {
+		mu.Unlock()
+		t.Fatalf("delivered %v while the person was typing", delivered)
+	}
+	mu.Unlock()
+	s.feed([]byte("\r"))
+	for range []string{"ONE", "TWO", "THREE"} {
+		if err := <-errs; err != nil {
+			t.Fatalf("submitControl: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(delivered, ",") != "ONE,TWO,THREE" {
+		t.Fatalf("delivered %v, want [ONE TWO THREE] in order", delivered)
+	}
+}
+
+// Past the bound the sender is told the message is held, and the message
+// stays queued: it is still delivered when the line is finally cleared.
+func TestTypingStateBoundTellsSenderAndKeepsMessage(t *testing.T) {
+	old := steerHoldBound
+	steerHoldBound = 60 * time.Millisecond
+	t.Cleanup(func() { steerHoldBound = old })
+
+	s := newTypingState()
+	s.feed([]byte("abandoned draft"))
+	delivered := make(chan struct{}, 1)
+	err := s.submitControl(func() error { delivered <- struct{}{}; return nil })
+	if !errors.Is(err, ErrHeldTyping) {
+		t.Fatalf("submitControl err = %v, want ErrHeldTyping", err)
+	}
+	select {
+	case <-delivered:
+		t.Fatal("message delivered into an unfinished line")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.feed([]byte("\x03")) // person abandons the line with Ctrl-C
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("held message not delivered after the line cleared")
+	}
+}
+
+// The delayed second Enter never fires while the person has a line.
+func TestWritePTYControlLineHeldSkipsSecondEnterWhileTyping(t *testing.T) {
+	oldEnter, oldResubmit := steerEnterDelay, steerResubmitDelay
+	steerEnterDelay, steerResubmitDelay = 10*time.Millisecond, 120*time.Millisecond
+	t.Cleanup(func() { steerEnterDelay, steerResubmitDelay = oldEnter, oldResubmit })
+
+	s := newTypingState()
+	var w writeLog
+	done := make(chan error, 1)
+	go func() { done <- writePTYControlLineHeld(&w, "STEER", s) }()
+	time.Sleep(50 * time.Millisecond) // first Enter has fired; resubmit pending
+	s.feed([]byte("my own words"))
+	if err := <-done; err != nil {
+		t.Fatalf("writePTYControlLineHeld: %v", err)
+	}
+	joined := strings.Join(w.writes, "")
+	if strings.Count(joined, "\r") != 1 {
+		t.Fatalf("writes = %q, want text and exactly one Enter", w.writes)
+	}
+}
+
+// A verbatim frame (chat interrupt ESC) is a key, not text: it bypasses.
+func TestVerbatimFramesBypassHold(t *testing.T) {
+	if !isVerbatimFrame(VerbatimFrame([]byte{0x1b})) {
+		t.Fatal("ESC verbatim frame must be recognized")
+	}
+	if isVerbatimFrame("please run the tests") {
+		t.Fatal("plain text must not be treated as verbatim")
+	}
+}
+
+// The person's keys are forwarded immediately and observed, never held.
+func TestCopyPersonInputForwardsImmediately(t *testing.T) {
+	s := newTypingState()
+	var out bytes.Buffer
+	n, err := copyPersonInput(&out, strings.NewReader("hello"), s)
+	if err != nil || n != 5 || out.String() != "hello" {
+		t.Fatalf("copyPersonInput = %d, %v, %q", n, err, out.String())
+	}
+	if !s.unfinished() {
+		t.Fatal("forwarded keys must mark the line unfinished")
+	}
+}
+
+// An open question form blocks injected text with an empty line, and
+// releasing the form delivers what was held.
+func TestTypingStateFormBlocksAndReleases(t *testing.T) {
+	old := steerHoldBound
+	steerHoldBound = 5 * time.Second
+	t.Cleanup(func() { steerHoldBound = old })
+	s := newTypingState()
+	s.setForm(true)
+	if !s.blocked() {
+		t.Fatal("open form must block")
+	}
+	delivered := make(chan struct{}, 1)
+	errs := make(chan error, 1)
+	go func() {
+		errs <- s.submitControl(func() error { delivered <- struct{}{}; return nil })
+	}()
+	select {
+	case <-delivered:
+		t.Fatal("message delivered into an open form")
+	case <-time.After(80 * time.Millisecond):
+	}
+	s.setForm(false)
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("held message not delivered after the form closed")
+	}
+	if err := <-errs; err != nil {
+		t.Fatalf("submitControl: %v", err)
+	}
+}
+
+// Form detection: known and unknown menus hold; a composer does not.
+func TestLooksLikeQuestionForm(t *testing.T) {
+	if !looksLikeQuestionForm("Do you want to run this?\r\n\u276f 1. Allow once\r\n  2. Always allow\r\n  3. No\r\n") {
+		t.Fatal("approval menu must be a form")
+	}
+	if !looksLikeQuestionForm("Choose a model:\r\n\u276f 1. Alpha\r\n  2. Beta\r\n") {
+		t.Fatal("unknown menu must be a form (safe side)")
+	}
+	if looksLikeQuestionForm("\u276f ask anything\r\n? for shortcuts\r\n") {
+		t.Fatal("bare composer must not be a form")
+	}
+	if looksLikeQuestionForm("Steps:\r\n1. first\r\n2. second\r\n") {
+		t.Fatal("numbered prose without a cursor must not be a form")
+	}
+}
+
+// The dialog guard mirrors an open form into the typing hold, and a
+// held steer lands only after the person clears the form.
+func TestDialogGuardFormHoldsSteer(t *testing.T) {
+	oldEnter, oldResubmit := steerEnterDelay, steerResubmitDelay
+	steerEnterDelay, steerResubmitDelay = time.Millisecond, time.Millisecond
+	t.Cleanup(func() { steerEnterDelay, steerResubmitDelay = oldEnter, oldResubmit })
+	oldBound := steerHoldBound
+	steerHoldBound = 5 * time.Second
+	t.Cleanup(func() { steerHoldBound = oldBound })
+
+	typing := newTypingState()
+	guard := NewDialogGuard(nil)
+	guard.typing = typing
+	var buf bytes.Buffer
+	guard.pty = &buf
+	guard.observe("Do you want to run this command?\r\n\u276f 1. Allow once\r\n  2. Always allow\r\n")
+	if !typing.blocked() {
+		t.Fatal("guard did not mirror the open form into the hold")
+	}
+	errs := make(chan error, 1)
+	go func() { errs <- guard.controlLineHeld(&buf, "STEER", typing) }()
+	time.Sleep(80 * time.Millisecond)
+	if buf.Len() != 0 {
+		t.Fatalf("steer written into an open form: %q", buf.String())
+	}
+	guard.observe("\x1b[2J\u276f ask anything\r\n")
+	if err := <-errs; err != nil {
+		t.Fatalf("controlLineHeld: %v", err)
+	}
+	if !strings.Contains(buf.String(), "STEER") {
+		t.Fatalf("held steer not delivered after form cleared: %q", buf.String())
+	}
+}

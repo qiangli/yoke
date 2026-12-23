@@ -353,13 +353,20 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 
 	// Set once a control line is typed at the session: the trust tap stands down.
 	var typed atomic.Bool
+	typing := newTypingState()
 	ctl := &inputTap{w: ptmx, typed: &typed}
-	sendControl := func(line string) error { return writePTYControlLine(ctl, line) }
+	sendControl := func(line string) error {
+		if isVerbatimFrame(line) {
+			return writePTYControlLine(ctl, line)
+		}
+		return typing.submitControl(func() error { return writePTYControlLineHeld(ctl, line, typing) })
+	}
 	if opts.Dialogs != nil {
 		opts.Dialogs.mu.Lock()
 		opts.Dialogs.pty = ptmx
+		opts.Dialogs.typing = typing
 		opts.Dialogs.mu.Unlock()
-		sendControl = func(line string) error { return opts.Dialogs.controlLine(ctl, line) }
+		sendControl = func(line string) error { return opts.Dialogs.controlLineHeld(ctl, line, typing) }
 	}
 
 	// Control socket for `weave say`: every line received becomes
@@ -476,7 +483,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
-		go func() { _, _ = io.Copy(ptmx, os.Stdin) }()
+		go func() { _, _ = copyPersonInput(ptmx, os.Stdin, typing) }()
 		_, _ = io.Copy(tap(trustTap(dst)), ptmx)
 	} else {
 		// Non-TTY parent (orchestrator pipe / backgrounded by `cmd &`).

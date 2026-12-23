@@ -209,13 +209,20 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 
 	// Set once a control line is typed at the session: the trust tap stands down.
 	var typed atomic.Bool
+	typing := newTypingState()
 	ctl := &inputTap{w: p, typed: &typed}
-	sendControl := func(line string) error { return writePTYControlLine(ctl, line) }
+	sendControl := func(line string) error {
+		if isVerbatimFrame(line) {
+			return writePTYControlLine(ctl, line)
+		}
+		return typing.submitControl(func() error { return writePTYControlLineHeld(ctl, line, typing) })
+	}
 	if opts.Dialogs != nil {
 		opts.Dialogs.mu.Lock()
 		opts.Dialogs.pty = p
+		opts.Dialogs.typing = typing
 		opts.Dialogs.mu.Unlock()
-		sendControl = func(line string) error { return opts.Dialogs.controlLine(ctl, line) }
+		sendControl = func(line string) error { return opts.Dialogs.controlLineHeld(ctl, line, typing) }
 	}
 
 	// Control socket: Windows 10 1803+ speaks AF_UNIX, and Go's net package
@@ -283,7 +290,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
-		go func() { _, _ = io.Copy(p, os.Stdin) }()
+		go func() { _, _ = copyPersonInput(p, os.Stdin, typing) }()
 		// Resize follows the console: there is no SIGWINCH, so poll.
 		go func() {
 			ticker := time.NewTicker(500 * time.Millisecond)

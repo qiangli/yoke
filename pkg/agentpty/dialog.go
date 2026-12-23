@@ -45,6 +45,10 @@ type DialogGuard struct {
 	wanted string
 	done   bool
 	redraw string
+
+	// typing is the person's line state, wired by Run. nil means no
+	// person is typing at this session and nothing is ever held.
+	typing *typingState
 }
 
 // NewDialogGuard enables the trust fallback when answered is supplied. The
@@ -59,6 +63,7 @@ func (g *DialogGuard) Clear() bool {
 	if g.dialog && VisibleDialogGate(g.tail).Kind == GateNone && g.done {
 		g.dialog = false
 	}
+	g.syncFormLocked()
 	return !g.dialog
 }
 
@@ -71,6 +76,7 @@ func (g *DialogGuard) ActiveGate() GateVerdict {
 	if v.Kind == GateNone && g.done {
 		g.dialog = false
 	}
+	g.syncFormLocked()
 	return v
 }
 
@@ -102,7 +108,18 @@ func (g *DialogGuard) Send(frame string) error {
 			g.mu.Unlock()
 		}()
 	}
-	return writePTYControlLine(g, line)
+	return writePTYControlLineHeld(g, line, g.typing)
+}
+
+// SendHeld is Send with the person's line held: text for an attended
+// session waits in the shared queue while the person has an unfinished
+// line, instead of landing in the middle of it. Verbatim frames bypass.
+func (g *DialogGuard) SendHeld(frame string) error {
+	line := strings.TrimSuffix(strings.TrimSuffix(frame, "\n"), "\r")
+	if g.typing == nil || line == "" || isVerbatimFrame(line) {
+		return g.Send(frame)
+	}
+	return g.typing.submitControl(func() error { return g.Send(frame) })
 }
 
 // SendEnter handles an explicit `chat steer --enter`. If a recognized gate is
@@ -158,6 +175,18 @@ func (g *DialogGuard) Write(p []byte) (int, error) {
 	return dst.Write(p)
 }
 
+// controlLineHeld routes a control line with the person's line held:
+// text waits in the shared queue while a line is unfinished; verbatim
+// key frames and explicit Enters are acts of the person/operator and
+// are never held.
+func (g *DialogGuard) controlLineHeld(pty io.Writer, line string, typing *typingState) error {
+	if typing == nil || isVerbatimFrame(line) ||
+		line+"\n" == EnterFrame(false) || line+"\n" == EnterFrame(true) {
+		return g.controlLine(pty, line)
+	}
+	return typing.submitControl(func() error { return g.Send(line) })
+}
+
 func (g *DialogGuard) controlLine(pty io.Writer, line string) error {
 	if line+"\n" == EnterFrame(false) {
 		return g.SendEnter(pty, false)
@@ -194,7 +223,22 @@ func isComposerReadyRow(low string) bool {
 		strings.Contains(low, "tab to queue message")
 }
 
+// syncFormLocked mirrors the dialog latch into the typing hold, so an
+// open form blocks injected text even when the person has typed nothing.
+func (g *DialogGuard) syncFormLocked() {
+	if g.typing != nil {
+		g.typing.setForm(g.dialog)
+	}
+}
+
 func (g *DialogGuard) observe(chunk string) {
+	g.observeScreen(chunk)
+	g.mu.Lock()
+	g.syncFormLocked()
+	g.mu.Unlock()
+}
+
+func (g *DialogGuard) observeScreen(chunk string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.tail = appendDialogTail(g.tail, chunk)
@@ -210,13 +254,16 @@ func (g *DialogGuard) observe(chunk string) {
 	for i, row := range fresh {
 		low := strings.ToLower(ScreenText(row))
 		if isComposerReadyRow(low) &&
-			VisibleDialogGate(strings.Join(fresh[i:], "\n")).Kind == GateNone {
+			VisibleDialogGate(strings.Join(fresh[i:], "\n")).Kind == GateNone &&
+			!looksLikeQuestionForm(strings.Join(fresh[i:], "\n")) {
 			g.tail, g.dialog = strings.Join(fresh[i:], "\n"), false
 			return
 		}
 	}
 	// Keep the dialog blocked across cursor-only redraws until a prompt is drawn.
-	g.dialog = g.dialog || verdict.Kind != GateNone
+	// An open question form/menu blocks too, even when no known gate
+	// signature matches it: its Enter selects an option.
+	g.dialog = g.dialog || verdict.Kind != GateNone || looksLikeQuestionForm(g.tail)
 	if g.answer == nil || g.done || !g.dialog {
 		return
 	}

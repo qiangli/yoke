@@ -50,7 +50,21 @@ var steerEnterDelay = 150 * time.Millisecond
 // so the second Enter is harmless when the first one was taken.
 var steerResubmitDelay = 3 * time.Second
 
+// isVerbatimFrame reports whether a control line carries exact key
+// bytes (chat interrupt, explicit Enter, approval keys) rather than text
+// to type. Verbatim frames are never held behind the person's line.
+func isVerbatimFrame(line string) bool {
+	return strings.HasPrefix(line, "\x00R") || strings.HasPrefix(line, "\x00F")
+}
+
 func writePTYControlLine(ptmx io.Writer, line string) error {
+	return writePTYControlLineHeld(ptmx, line, nil)
+}
+
+// writePTYControlLineHeld is writePTYControlLine with the person's line
+// state: no Enter it sends — first or second — may fire while the person
+// has an unfinished line, because that Enter would submit their text.
+func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) error {
 	if line == "" {
 		return nil
 	}
@@ -93,6 +107,12 @@ func writePTYControlLine(ptmx io.Writer, line string) error {
 		return err
 	}
 	time.Sleep(steerEnterDelay)
+	if typing.blocked() {
+		// The person started typing while this text was landing. Its
+		// text is already in their line, but no Enter of ours may
+		// submit that line for them.
+		return nil
+	}
 	if _, err := io.WriteString(ptmx, "\r"); err != nil {
 		return err
 	}
@@ -100,6 +120,12 @@ func writePTYControlLine(ptmx io.Writer, line string) error {
 	// steerResubmitDelay). Synchronous on purpose: frames are written in order,
 	// so the next steer's text can never be split by a late Enter.
 	time.Sleep(steerResubmitDelay)
+	if typing.blocked() {
+		// The person began a line inside the resubmit window. A second
+		// Enter here would submit their unfinished text (story
+		// d1d24fe22ca5, cause 2): skip it.
+		return nil
+	}
 	_, _ = io.WriteString(ptmx, "\r")
 	return nil
 }

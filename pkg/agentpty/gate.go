@@ -337,6 +337,31 @@ func VisibleDialogGate(rawTail string) GateVerdict {
 	return GateVerdict{Kind: GateNone}
 }
 
+var formOptionRow = regexp.MustCompile(`^\s*(?:[❯›>➤]\s*)?(?:\d+[.)]|[-•])\s+\S`)
+var formCursorRow = regexp.MustCompile(`^\s*[❯›➤]\s*(?:\d+[.)]\s*)?\S`)
+
+// looksLikeQuestionForm reports whether the screen shows an open
+// question form or menu a person is answering — a selection cursor over
+// at least two option rows — even when no known gate signature matches.
+// It is the safe-side detector for the typing hold: an injected Enter on
+// such a screen selects an option, so unknown forms hold rather than
+// risk answering for the person. A bare composer prompt (one cursor
+// row, no option rows) is not a form.
+func looksLikeQuestionForm(tail string) bool {
+	screen := screenEnd(tail, trustDialogLines)
+	options, cursor := 0, false
+	for _, row := range strings.Split(screen, "\n") {
+		text := ScreenText(row)
+		if formOptionRow.MatchString(text) {
+			options++
+		}
+		if formCursorRow.MatchString(text) && !isComposerReadyRow(strings.ToLower(text)) {
+			cursor = true
+		}
+	}
+	return options >= 2 && cursor
+}
+
 // VerbatimFrame carries arbitrary BYTES — control characters, Tab, a bare Enter,
 // an escape sequence — which a plain line cannot express. This is what `weave say
 // --raw/--enter/--tab` needs, and it is why the wire has two frame kinds rather

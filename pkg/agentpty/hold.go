@@ -1,0 +1,274 @@
+package agentpty
+
+// The person's line is never interrupted (story d1d24fe22ca5).
+//
+// One shared tracker, used by both PTY backends: the person's own key
+// stream is observed (never delayed) to learn whether a line is
+// unfinished, and injected text waits while it is. A held message is
+// delivered whole, in sender order, after the person submits or clears
+// the line; past the bound the caller is told it is held and the message
+// stays queued, so an abandoned line blocks nothing forever and loses
+// nothing. Verbatim key frames (chat interrupt ESC, explicit Enter,
+// approval keys) are not text and are never held.
+
+import (
+	"errors"
+	"io"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// ErrHeldTyping is returned to a sender whose message is still queued
+// after steerHoldBound because the person has an unfinished line. The
+// message stays queued and is delivered when the line is submitted or
+// cleared.
+var ErrHeldTyping = errors.New("held, the person is typing")
+
+// steerHoldBound bounds how long one sender waits for delivery before it
+// is told the message is held. Delivery itself is not bounded by it: the
+// queued message is delivered when the person's line finishes.
+var steerHoldBound = 30 * time.Second
+
+type heldControlLine struct {
+	deliver func() error
+	done    chan struct{}
+	err     error
+}
+
+// typingState tracks the person's unfinished line and the queue of held
+// injected text. The zero value is not usable; use newTypingState.
+type typingState struct {
+	mu       sync.Mutex
+	line     []byte // current unfinished line, as typed bytes
+	form     bool   // an open question form/menu the person is answering
+	paste    bool   // inside a bracketed paste
+	esc      int    // 0 plain, 1 after ESC, 2 inside a CSI sequence
+	csi      []byte // CSI parameter bytes collected so far
+	queue    []*heldControlLine
+	pumping  bool
+	active   bool // a delivery is in flight
+	serial   sync.Mutex
+}
+
+// blocked reports whether injected text must wait: the person has an
+// unfinished line, or a question form/menu is open — where they may
+// have typed nothing, but an injected Enter would select an option and
+// answer the question for them.
+func (s *typingState) blocked() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.line) > 0 || s.form
+}
+
+// setForm records whether a question form/menu is open on screen. It is
+// fed from the dialog guard's screen observation; when a form closes,
+// queued messages are kicked toward delivery.
+func (s *typingState) setForm(open bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	was := s.form
+	s.form = open
+	s.mu.Unlock()
+	if was && !open {
+		s.kick()
+	}
+}
+
+func newTypingState() *typingState { return &typingState{} }
+
+// unfinished reports whether the person has an unsubmitted line.
+func (s *typingState) unfinished() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.line) > 0
+}
+
+func (s *typingState) clearLineLocked() {
+	s.line = s.line[:0]
+}
+
+// feed observes the person's key bytes. It never blocks beyond the mutex
+// and never delays the keys themselves; callers write them on untouched.
+func (s *typingState) feed(p []byte) {
+	if s == nil || len(p) == 0 {
+		return
+	}
+	s.mu.Lock()
+	was := len(s.line)
+	for _, b := range p {
+		s.feedByte(b)
+	}
+	now := len(s.line)
+	s.mu.Unlock()
+	if was > 0 && now == 0 {
+		s.kick()
+	}
+}
+
+func (s *typingState) feedByte(b byte) {
+	switch s.esc {
+	case 1: // after ESC
+		s.esc = 0
+		if b == '[' {
+			s.esc = 2
+			s.csi = s.csi[:0]
+		}
+		return
+	case 2: // inside CSI, ends at a final byte 0x40-0x7e
+		if b >= 0x40 && b <= 0x7e {
+			if b == '~' {
+				switch string(s.csi) {
+				case "200":
+					s.paste = true
+				case "201":
+					s.paste = false
+				}
+			}
+			s.esc = 0
+			s.csi = s.csi[:0]
+		} else {
+			s.csi = append(s.csi, b)
+		}
+		return
+	}
+	if b == 0x1b {
+		s.esc = 1
+		return
+	}
+	if s.paste {
+		// Inside a paste nothing submits; content (including its
+		// newlines) leaves the composer non-empty.
+		s.line = append(s.line, b)
+		return
+	}
+	switch b {
+	case '\r', '\n': // submitted
+		s.clearLineLocked()
+	case 0x03, 0x15: // Ctrl-C, Ctrl-U: line cleared
+		s.clearLineLocked()
+	case 0x7f, 0x08: // backspace
+		if len(s.line) > 0 {
+			_, size := utf8.DecodeLastRune(s.line)
+			if size <= 0 {
+				size = 1
+			}
+			s.line = s.line[:len(s.line)-size]
+		}
+	default:
+		if b >= 0x20 || b == '\t' {
+			s.line = append(s.line, b)
+		}
+	}
+}
+
+// submitControl delivers injected text now when the person's line is
+// empty and nothing is queued; otherwise it queues the message in order
+// and waits up to steerHoldBound for the pump to deliver it. On timeout
+// it returns ErrHeldTyping and the message stays queued.
+func (s *typingState) submitControl(deliver func() error) error {
+	if s == nil {
+		return deliver()
+	}
+	s.mu.Lock()
+	if len(s.line) == 0 && !s.form && len(s.queue) == 0 && !s.active {
+		s.active = true
+		s.mu.Unlock()
+		s.serial.Lock()
+		err := deliver()
+		s.serial.Unlock()
+		s.mu.Lock()
+		s.active = false
+		s.mu.Unlock()
+		s.kick()
+		return err
+	}
+	e := &heldControlLine{deliver: deliver, done: make(chan struct{})}
+	s.queue = append(s.queue, e)
+	s.mu.Unlock()
+	s.kick()
+	timer := time.NewTimer(steerHoldBound)
+	defer timer.Stop()
+	select {
+	case <-e.done:
+		return e.err
+	case <-timer.C:
+		return ErrHeldTyping
+	}
+}
+
+func (s *typingState) kick() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.pumping {
+		s.mu.Unlock()
+		return
+	}
+	s.pumping = true
+	s.mu.Unlock()
+	go s.pump()
+}
+
+// pump delivers queued messages in order whenever the person's line is
+// empty. It runs off the person's key path, so their keys never wait.
+func (s *typingState) pump() {
+	for {
+		s.mu.Lock()
+		if len(s.queue) == 0 || len(s.line) > 0 || s.form || s.active {
+			s.pumping = false
+			s.mu.Unlock()
+			return
+		}
+		e := s.queue[0]
+		s.queue = s.queue[1:]
+		s.active = true
+		s.mu.Unlock()
+
+		s.serial.Lock()
+		err := e.deliver()
+		s.serial.Unlock()
+
+		s.mu.Lock()
+		e.err = err
+		s.active = false
+		s.mu.Unlock()
+		close(e.done)
+	}
+}
+
+// copyPersonInput forwards the person's keys to the PTY, observing them
+// for the shared line state. Keys are written immediately, never held.
+func copyPersonInput(dst io.Writer, src io.Reader, typing *typingState) (int64, error) {
+	buf := make([]byte, 4096)
+	var total int64
+	for {
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			typing.feed(buf[:n])
+			wn, werr := dst.Write(buf[:n])
+			total += int64(wn)
+			if werr != nil {
+				return total, werr
+			}
+			if wn != n {
+				return total, io.ErrShortWrite
+			}
+		}
+		if rerr != nil {
+			if rerr == io.EOF {
+				return total, nil
+			}
+			return total, rerr
+		}
+	}
+}

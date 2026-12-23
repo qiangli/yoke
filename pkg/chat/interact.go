@@ -385,7 +385,7 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		runDone = make(chan struct{})
 		go func() {
 			err := deliverInteractivePrompt(runCtx, card.Nick, sock, promptText, ready, runDone, status,
-				func(text string) error { return dialogs.Send(agentpty.TextFrame(text)) })
+				func(text string) error { return dialogs.SendHeld(agentpty.TextFrame(text)) })
 			if err != nil {
 				cancel() // do not leave a session running after silently losing its instruction
 			} else {
@@ -412,7 +412,7 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		go runInboxRelay(ctx, sessionDone, inboxReady,
 			func() bus.PreparedPreamble { return bus.PrepareForAgent(inboxAddr, "") },
 			func(p bus.PreparedPreamble) error {
-				complete, err := mail.deliver(p.Text, func(text string) error { return dialogs.Send(agentpty.TextFrame(text)) })
+				complete, err := mail.deliver(p.Text, func(text string) error { return dialogs.SendHeld(agentpty.TextFrame(text)) })
 				if err != nil || !complete {
 					return err
 				}
