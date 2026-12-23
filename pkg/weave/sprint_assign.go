@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,18 @@ import (
 )
 
 const sprintAssignDefaultIdleTimeout = 10 * time.Minute
+
+type sprintAssignGuardKey struct{}
+
+// WithSprintAssignGuard lets a local service recheck its grant after the
+// run is linked, immediately before the selected worker starts.
+func WithSprintAssignGuard(cmd *cobra.Command, guard func(int64, time.Time, string, string) error) {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd.SetContext(context.WithValue(ctx, sprintAssignGuardKey{}, guard))
+}
 
 type sprintAssignEvent struct {
 	Instance    string  `json:"instance,omitempty"`
@@ -681,6 +694,14 @@ func sprintAssignCommand(review bool) *cobra.Command {
 			}
 			if maxRuntime > 0 {
 				r.MaxRuntime = maxRuntime
+			}
+			if guard, ok := cmd.Context().Value(sprintAssignGuardKey{}).(func(int64, time.Time, string, string) error); ok {
+				r.beforeLaunch = func(it *weaveItem) error {
+					if it.ID != r.Run || it.Register != story.ID || it.LaunchSpec == nil || it.LaunchSpec.Agent != r.Agent {
+						return fmt.Errorf("worker assignment changed. Check bashy weave list --all")
+					}
+					return guard(it.ID, it.Created, it.Register, r.Agent)
+				}
 			}
 			return sprintAssignLaunchWorker(cmd, r)
 		}}, effIdleTimeout)

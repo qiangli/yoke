@@ -208,6 +208,7 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 	}
 	seedAssignmentReady(t, root)
 	launched := 0
+	guarded := 0
 	oldLaunch := sprintAssignLaunchWorker
 	t.Cleanup(func() { sprintAssignLaunchWorker = oldLaunch })
 	sprintAssignLaunchWorker = func(_ *cobra.Command, r sprintAssignLaunch) error {
@@ -243,7 +244,11 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 		if !bytes.Contains(data, []byte("assign")) {
 			t.Fatalf("missing assignment before launch: %s", data)
 		}
-		return nil
+		if r.beforeLaunch == nil {
+			t.Fatal("assignment lost its local launch guard")
+		}
+		run.LaunchSpec = &weaveLaunchSpec{Agent: r.Agent}
+		return r.beforeLaunch(run)
 	}
 	for _, tc := range []struct {
 		name, env, reason       string
@@ -341,8 +346,15 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 	}
 	seedAssignmentReady(t, root)
 	for _, dry := range []bool{true, false} {
-		cmd := newSprintAssignCmd()
-		args := []string{"1", story.ID, "--repo", root, "--points", "5", "--agent", "agent-a"}
+		cmd := NewSprintCmd()
+		WithSprintAssignGuard(cmd, func(run int64, born time.Time, registered, selected string) error {
+			if dry || run < 1 || born.IsZero() || registered != story.ID || selected != "agent-a" {
+				t.Fatal("guard received a different worker")
+			}
+			guarded++
+			return nil
+		})
+		args := []string{"assign", "1", story.ID, "--repo", root, "--points", "5", "--agent", "agent-a"}
 		if dry {
 			args = append(args, "--dry-run")
 		}
@@ -356,8 +368,8 @@ func TestAssignCommandSeedsLinksAndInjectsIdentity(t *testing.T) {
 			t.Fatal("dry run launched")
 		}
 	}
-	if launched != 1 {
-		t.Fatal(launched)
+	if launched != 1 || guarded != 1 {
+		t.Fatal(launched, guarded)
 	}
 	loaded, err := todopkg.RepoStore(root).Resolve(story.ID)
 	if err != nil {
