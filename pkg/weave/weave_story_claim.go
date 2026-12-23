@@ -428,18 +428,29 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 		if evidenceRef != "" {
 			note += ": " + evidenceRef
 		}
-		// The terminal wrapper may replay after a crash. The board lock makes
-		// matching evidence idempotent without a second outbox or lock order.
+		commit, _ := cmd.Flags().GetString("commit")
+		commit = strings.TrimSpace(commit)
+		// The terminal wrapper may replay after a crash. Only deduplicate
+		// matching evidence for the same revision. A new candidate must
+		// reach the thread so acceptance checks its own review.
 		for i := len(s.Thread) - 1; i >= 0; i-- {
 			c := s.Thread[i]
 			if c.storyDeliveryBoundary(shortSprintStoryID(it.ID)) {
 				break
 			}
-			if c.Body == note && c.Author == who && c.submitsStory(it.ID) {
+			// A rollback (A, B, A) is a new submission, even if its note
+			// matches the first delivery.
+			if !c.submitsStory(it.ID) {
+				continue
+			}
+			if c.Commit != commit {
+				break
+			}
+			if c.Body == note && c.Author == who {
 				return "delivery already submitted", nil
 			}
 		}
-		if strings.HasPrefix(evidence, "weave worker Story-ID: ") {
+		if commit == "" && strings.HasPrefix(evidence, "weave worker Story-ID: ") {
 			// A worker may explicitly submit before its wrapper exits. Do not
 			// submit twice in the same claim lifecycle. A later claim/yield
 			// starts a new lifecycle and permits a new delivery.
@@ -453,10 +464,9 @@ func runSprintStorySubmit(cmd *cobra.Command, id int64, ref, as, repo, evidence 
 				}
 			}
 		}
-		commit, _ := cmd.Flags().GetString("commit")
 		weaveStoryAppendEntry(s, weaveComment{
 			Author: who, Kind: kindSubmit, Body: note, StoryID: it.ID, EvidenceRef: evidenceRef,
-			Commit: strings.TrimSpace(commit),
+			Commit: commit,
 		})
 		emitSprintEvent(cmd.Context(), id, it.ID, sprintActionSubmit,
 			sprintEventSeats{conductor: s.Owner, worker: who, reviewer: s.Reviewer}, "")

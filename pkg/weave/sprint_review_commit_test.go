@@ -141,3 +141,73 @@ func TestSameReviewCommit(t *testing.T) {
 		}
 	}
 }
+
+// A reviewer can approve a candidate while the worker is integrating it.
+// Reusing the verification note must not carry approval to another commit.
+func TestSprintSubmitSameEvidenceChangedCommit(t *testing.T) {
+	f := reviewCommitFixture(t)
+	id := f.story.ID
+	submit := func(commit string) {
+		t.Helper()
+		if _, stderr, err := f.run(t, "submit", "1", id, "--as", "worker", "-m", "tests green", "--commit", commit); err != nil {
+			t.Fatal(stderr)
+		}
+	}
+	const first, second = "yoke@aaaaaaa1", "yoke@bbbbbbb2"
+	submit(first)
+	t.Setenv("WEAVE_CONDUCTOR", "peer")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", id, "--verdict", "approve", "--commit", first); err != nil {
+		t.Fatal(stderr)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "")
+	before := len(f.sprint(t).Thread)
+	submit(first)
+	if len(f.sprint(t).Thread) != before {
+		t.Fatal("retry of reviewed candidate created another submission")
+	}
+	submit(second)
+	submit("  " + second + " ")
+	s := f.sprint(t)
+	if len(s.Thread) != before+1 || s.Thread[before].Commit != second {
+		t.Fatalf("expected one new submission of %s, got %+v", second, s.Thread[before:])
+	}
+	if err := requireSprintReviewer(s, id, "worker", ""); err == nil || !strings.Contains(err.Error(), "--commit "+second) {
+		t.Fatalf("expected review of replacement commit, got %v", err)
+	}
+	t.Setenv("WEAVE_CONDUCTOR", "peer")
+	if _, stderr, err := f.run(t, "review-result", "1", "--story", id, "--verdict", "approve", "--commit", second); err != nil {
+		t.Fatal(stderr)
+	}
+	if err := requireSprintReviewer(f.sprint(t), id, "worker", ""); err != nil {
+		t.Fatalf("review of replacement commit failed: %v", err)
+	}
+	submit(first)
+	s = f.sprint(t)
+	if latest := s.Thread[len(s.Thread)-1]; latest.Commit != first || !latest.submitsStory(id) {
+		t.Fatal("return to the original revision was mistaken for a retry")
+	}
+}
+
+func TestSprintSubmitWrapperKeepsExplicitRevision(t *testing.T) {
+	f := reviewCommitFixture(t)
+	id := f.story.ID
+	submit := func(note, commit string) {
+		t.Helper()
+		if _, stderr, err := f.run(t, "submit", "1", id, "--as", "worker", "-m", note, "--commit", commit); err != nil {
+			t.Fatal(stderr)
+		}
+	}
+	submit("tests green", "aaaaaaa1")
+	before := len(f.sprint(t).Thread)
+	wrapper := "weave worker Story-ID: " + id + "; verify: tests green"
+	submit(wrapper, "")
+	if len(f.sprint(t).Thread) != before {
+		t.Fatal("unversioned terminal wrapper duplicated the manual submission")
+	}
+	submit(wrapper, "bbbbbbb2")
+	submit(wrapper, "bbbbbbb2")
+	s := f.sprint(t)
+	if len(s.Thread) != before+1 || s.Thread[before].Commit != "bbbbbbb2" {
+		t.Fatalf("expected exactly one versioned wrapper submission, got %+v", s.Thread[before:])
+	}
+}
