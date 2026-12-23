@@ -199,14 +199,9 @@ func TestSprint967ConfigFile(t *testing.T) {
 			}
 		})
 	}
-	// Write with -f and read back with host git.
-	res, err := Exec(ctx, dir, []string{"config", "-f", ".gitmodules", "submodule.alpha.branch", "main"})
-	if err != nil || res.ExitCode != 0 {
-		t.Fatalf("config -f write: res=%+v err=%v", res, err)
-	}
-	got, _, code := hostGitCmd(t, dir, "config", "-f", ".gitmodules", "--get", "submodule.alpha.branch")
-	if code != 0 || strings.TrimSpace(got) != "main" {
-		t.Fatalf("host git read-back = %q (rc=%d)", got, code)
+	// Writes with -f are refused (never rewrite/corrupt the file).
+	if _, err := Exec(ctx, dir, []string{"config", "-f", ".gitmodules", "submodule.alpha.branch", "main"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("config -f write: expected ErrUnsupported, got %v", err)
 	}
 }
 
@@ -272,4 +267,125 @@ func TestSprint967DiffCheck(t *testing.T) {
 	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
 		t.Fatalf("dirty diff --check:\n got (rc=%d):\n%s\nwant (rc=%d):\n%s\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
 	}
+
+	// Review item (5): 8-char heading and =======x are NOT markers; both faults on one line; trailing CR; blank line at EOF.
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\n \tbad  \n========\n=======x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
+	res, err = Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("diff --check markers+both:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
+	res, err = Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("diff --check trailing CR:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("ok\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantOut, _, wantCode = hostGitCmd(t, dir, "diff", "--check")
+	res, err = Exec(ctx, dir, []string{"diff", "--check"})
+	if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+		t.Fatalf("diff --check blank EOF:\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+	}
+}
+
+func TestSprint967ReviewRegressions(t *testing.T) {
+	ctx := context.Background()
+
+	// (1) config -f FILE KEY VALUE must refuse (never rewrite/corrupt file).
+	t.Run("config_file_write_refused", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, ".gitmodules")
+		orig := "# keep comment\n[submodule \"alpha\"]\n\tpath = alpha\n\turl = https://example.invalid/alpha.git\n"
+		if err := os.WriteFile(cfg, []byte(orig), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Exec(ctx, dir, []string{"config", "-f", ".gitmodules", "submodule.alpha.branch", "main"}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("expected ErrUnsupported for config -f write, got %v", err)
+		}
+		after, _ := os.ReadFile(cfg)
+		if string(after) != orig {
+			t.Fatalf("config -f write mutated file:\n got: %q\nwant: %q", string(after), orig)
+		}
+	})
+
+	// (6) config -f --list prints 'flag' (not 'flag=') for a key with no '='.
+	t.Run("config_file_list_valueless_flag", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, "cfg")
+		if err := os.WriteFile(cfg, []byte("[sec]\n\tflag\n\tempty =\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wantOut, _, wantCode := hostGitCmd(t, dir, "config", "-f", "cfg", "--list")
+		res, err := Exec(ctx, dir, []string{"config", "-f", "cfg", "--list"})
+		if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+			t.Fatalf("config -f --list:\n got (rc=%d): %q\nwant (rc=%d): %q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+		}
+	})
+
+	// (3) log --grep uses BRE line-by-line; (4) log two positive revs refused, ^A alone empty.
+	t.Run("log_bre_and_revs", func(t *testing.T) {
+		dir := t.TempDir()
+		hostGitCmd(t, dir, "init", "-q", "-b", "main")
+		commit := func(file, msg, when string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(dir, file), []byte(msg+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hostGitCmd(t, dir, "add", file)
+			cmd := exec.Command("git", "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", msg)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE="+when, "GIT_COMMITTER_DATE="+when)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("commit %q: %v\n%s", msg, err, out)
+			}
+		}
+		commit("f1", "alpha line\n\nSprint: #967", "2026-01-01T00:00:00Z")
+		commit("f2", "fix(git): one", "2026-01-02T00:00:00Z")
+		commit("f3", "fixgit two", "2026-01-03T00:00:00Z")
+		commit("f4", "check a+b sum", "2026-01-04T00:00:00Z")
+		hostGitCmd(t, dir, "checkout", "-q", "-b", "side", "HEAD~2")
+		commit("f5", "first on side", "2026-01-05T00:00:00Z")
+		hostGitCmd(t, dir, "checkout", "-q", "main")
+
+		grepCases := [][]string{
+			{"log", "--oneline", "--grep=fix(git)"},
+			{"log", "--oneline", "--grep=a+b"},
+			{"log", "--oneline", "--grep=^Sprint:"},
+			{"log", "--oneline", "--grep=sum$"},
+			{"log", "--oneline", `--grep=alpha\|first`},
+		}
+		for _, args := range grepCases {
+			wantOut, _, wantCode := hostGitCmd(t, dir, args...)
+			res, err := Exec(ctx, dir, args)
+			if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+				t.Fatalf("git %v\n got (rc=%d):\n%q\nwant (rc=%d):\n%q\nerr=%v", args, res.ExitCode, res.Stdout, wantCode, wantOut, err)
+			}
+		}
+
+		// ^A alone prints nothing.
+		wantOut, _, wantCode := hostGitCmd(t, dir, "log", "--oneline", "^side")
+		res, err := Exec(ctx, dir, []string{"log", "--oneline", "^side"})
+		if err != nil || res.ExitCode != wantCode || res.Stdout != wantOut {
+			t.Fatalf("git log ^side:\n got (rc=%d): %q\nwant (rc=%d): %q\nerr=%v", res.ExitCode, res.Stdout, wantCode, wantOut, err)
+		}
+
+		// Two positive revisions must be refused.
+		for _, args := range [][]string{
+			{"log", "--oneline", "main", "side"},
+			{"log", "--oneline", "side..main", "side"},
+		} {
+			if _, err := Exec(ctx, dir, args); !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("expected ErrUnsupported for %v, got %v", args, err)
+			}
+		}
+	})
 }

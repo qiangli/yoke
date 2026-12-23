@@ -694,6 +694,9 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 				}
 				symLeft, symRight, hasSymDiff = left, right, true
 			case strings.Contains(rev, ".."):
+				if hasFrom {
+					return nil, ErrUnsupported
+				}
 				left, right, _ := strings.Cut(rev, "..")
 				if left == "" {
 					left = "HEAD"
@@ -709,6 +712,9 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 				hasFrom = true
 				excludeRevs = append(excludeRevs, left)
 			default:
+				if hasFrom {
+					return nil, ErrUnsupported
+				}
 				fromHash, herr := repo.ResolveRevision(plumbing.Revision(rev))
 				if herr != nil {
 					return nil, ErrUnsupported
@@ -724,11 +730,8 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	var grepREs []*regexp.Regexp
 	for _, pat := range grepPats {
-		if grepIgnoreCase {
-			pat = "(?i)" + pat
-		}
-		re, rerr := regexp.Compile(pat)
-		if rerr != nil {
+		re, ok := compileBRE(pat, grepIgnoreCase)
+		if !ok {
 			return nil, ErrUnsupported
 		}
 		grepREs = append(grepREs, re)
@@ -895,6 +898,10 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	if customFormat && (oneline || dateOverride) {
 		return nil, ErrUnsupported
+	}
+	if len(excludeRevs) > 0 && !hasFrom && !hasSymDiff {
+		// e.g. `git log ^side`: no positive revision, so host git prints nothing.
+		return &ExecResult{Stdout: ""}, nil
 	}
 	if sinceTime != nil {
 		logOpts.Since = sinceTime
@@ -1419,23 +1426,93 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	return &ExecResult{Stdout: patch}, nil
 }
 
-// diffCheckResult inspects a unified diff for whitespace errors and leftover
-// conflict markers, matching host git diff --check (exit 0 when clean, 2 with
-// FILE:LINE diagnostics otherwise).
+// compileBRE translates a POSIX basic regular expression (used by host git
+// log --grep) into a Go regexp anchored per line via (?m). Unescaped
+// + ? ( ) { } | are literal; \+ \? \( \) \| are ERE operators.
+// Unsupported escapes (such as \{ \} or backreferences) return ok=false.
+func compileBRE(pat string, ignoreCase bool) (*regexp.Regexp, bool) {
+	var b strings.Builder
+	if ignoreCase {
+		b.WriteString("(?mi)")
+	} else {
+		b.WriteString("(?m)")
+	}
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		ch := pat[i]
+		if inClass {
+			b.WriteByte(ch)
+			if ch == '\\' && i+1 < len(pat) {
+				i++
+				b.WriteByte(pat[i])
+			} else if ch == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+			b.WriteByte(ch)
+		case '+', '?', '(', ')', '{', '}', '|':
+			b.WriteByte('\\')
+			b.WriteByte(ch)
+		case '\\':
+			if i+1 >= len(pat) {
+				return nil, false
+			}
+			i++
+			next := pat[i]
+			switch next {
+			case '+', '?', '(', ')', '|':
+				b.WriteByte(next)
+			case '{', '}', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+				return nil, false
+			default:
+				b.WriteByte('\\')
+				b.WriteByte(next)
+			}
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return nil, false
+	}
+	return re, true
+}
+
+// diffCheckResult inspects a unified diff for whitespace errors, leftover
+// conflict markers, and new blank lines at EOF, matching host git diff --check
+// (exit 0 when clean, 2 with FILE:LINE diagnostics otherwise).
 func diffCheckResult(patch string) *ExecResult {
 	var out strings.Builder
 	file := ""
 	lineNo := 0
 	inHunk := false
+	blankEOFLine := 0 // first added blank line at the current trailing run (0 = none)
+	flushEOF := func() {
+		if file != "" && blankEOFLine > 0 {
+			fmt.Fprintf(&out, "%s:%d: new blank line at EOF.\n", file, blankEOFLine)
+		}
+		blankEOFLine = 0
+	}
 	for _, raw := range strings.Split(patch, "\n") {
 		switch {
+		case strings.HasPrefix(raw, "diff --git "):
+			flushEOF()
+			inHunk = false
 		case strings.HasPrefix(raw, "+++ b/"):
 			file = strings.TrimPrefix(raw, "+++ b/")
 			inHunk = false
+			blankEOFLine = 0
 		case strings.HasPrefix(raw, "+++ /dev/null"):
 			file = ""
 			inHunk = false
+			blankEOFLine = 0
 		case strings.HasPrefix(raw, "@@ "):
+			blankEOFLine = 0
 			if _, rest, ok := strings.Cut(raw, " +"); ok {
 				numStr, _, _ := strings.Cut(rest, ",")
 				numStr, _, _ = strings.Cut(numStr, " ")
@@ -1448,32 +1525,50 @@ func diffCheckResult(patch string) *ExecResult {
 			continue
 		case strings.HasPrefix(raw, "+"):
 			content := raw[1:]
-			switch {
-			case strings.HasPrefix(content, "<<<<<<<") || strings.HasPrefix(content, "=======") || strings.HasPrefix(content, ">>>>>>>"):
+			isMarker := len(content) >= 7 &&
+				(content[:7] == "<<<<<<<" || content[:7] == "=======" || content[:7] == ">>>>>>>") &&
+				(len(content) == 7 || content[7] == ' ')
+			if isMarker {
+				blankEOFLine = 0
 				fmt.Fprintf(&out, "%s:%d: leftover conflict marker\n", file, lineNo)
-			case strings.HasSuffix(content, " ") || strings.HasSuffix(content, "\t"):
-				fmt.Fprintf(&out, "%s:%d: trailing whitespace.\n+%s\n", file, lineNo, content)
-			default:
-				// Space before tab in leading indent.
+			} else {
+				var reasons []string
+				if strings.HasSuffix(content, " ") || strings.HasSuffix(content, "\t") || strings.HasSuffix(content, "\r") {
+					reasons = append(reasons, "trailing whitespace")
+				}
 				sawSpace := false
 				for i := 0; i < len(content); i++ {
 					if content[i] == ' ' {
 						sawSpace = true
 					} else if content[i] == '\t' {
 						if sawSpace {
-							fmt.Fprintf(&out, "%s:%d: space before tab in indent.\n+%s\n", file, lineNo, content)
+							reasons = append(reasons, "space before tab in indent")
 						}
 						break
 					} else {
 						break
 					}
 				}
+				if len(reasons) > 0 {
+					fmt.Fprintf(&out, "%s:%d: %s.\n+%s\n", file, lineNo, strings.Join(reasons, ", "), content)
+				}
+				if content == "" {
+					if blankEOFLine == 0 {
+						blankEOFLine = lineNo
+					}
+				} else {
+					blankEOFLine = 0
+				}
 			}
 			lineNo++
 		case strings.HasPrefix(raw, " "):
+			blankEOFLine = 0
 			lineNo++
+		case strings.HasPrefix(raw, "-"):
+			blankEOFLine = 0
 		}
 	}
+	flushEOF()
 	if out.Len() > 0 {
 		return &ExecResult{Stdout: out.String(), ExitCode: 2}
 	}
@@ -1664,7 +1759,7 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 
-	var key, scope, file, val string
+	var key, scope, file string
 	all, getRegexp, list, hasVal := false, false, false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -1700,7 +1795,6 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 			if key == "" {
 				key = arg
 			} else if !hasVal {
-				val = arg
 				hasVal = true
 			} else {
 				return nil, ErrUnsupported
@@ -1729,42 +1823,58 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 				ExitCode: 128,
 			}, nil
 		}
-		// Write single key/value to -f file.
+		// Writes with -f would drop comments/formatting via go-git's Marshal;
+		// refuse loudly so the caller can use --external=true.
 		if hasVal {
-			if list || getRegexp || key == "" {
-				return nil, ErrUnsupported
-			}
-			section, subsection, name, kerr := splitConfigKey(key)
-			if kerr != nil {
-				return &ExecResult{Stderr: fmt.Sprintf("error: key does not contain a section: %s\n", key), ExitCode: 2}, nil
-			}
-			if subsection != "" {
-				cfg.Raw.Section(section).Subsection(subsection).SetOption(name, val)
-			} else {
-				cfg.Raw.Section(section).SetOption(name, val)
-			}
-			raw, merr := cfg.Marshal()
-			if merr != nil {
-				return nil, ErrUnsupported
-			}
-			if werr := os.WriteFile(cfgPath, raw, 0o644); werr != nil {
-				return nil, ErrUnsupported
-			}
-			return &ExecResult{Stdout: ""}, nil
+			return nil, ErrUnsupported
 		}
-		// Collect entries in file order for --list and --get-regexp.
-		collectEntries := func() [][2]string {
-			var out [][2]string
-			for _, sec := range cfg.Raw.Sections {
-				sn := strings.ToLower(sec.Name)
-				for _, opt := range sec.Options {
-					out = append(out, [2]string{sn + "." + strings.ToLower(opt.Key), opt.Value})
+		// Collect entries in file order, preserving valueless flags (no '=').
+		type cfgEntry struct {
+			key    string
+			val    string
+			hasEq  bool
+		}
+		collectEntries := func() []cfgEntry {
+			var out []cfgEntry
+			secName, subName := "", ""
+			for _, rawLine := range strings.Split(string(data), "\n") {
+				line := strings.TrimSpace(rawLine)
+				if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+					continue
 				}
-				for _, sub := range sec.Subsections {
-					prefix := sn + "." + sub.Name + "."
-					for _, opt := range sub.Options {
-						out = append(out, [2]string{prefix + strings.ToLower(opt.Key), opt.Value})
+				if strings.HasPrefix(line, "[") {
+					end := strings.IndexByte(line, ']')
+					if end < 0 {
+						continue
 					}
+					hdr := strings.TrimSpace(line[1:end])
+					secName, subName = "", ""
+					if sp := strings.IndexAny(hdr, " \t"); sp >= 0 {
+						secName = strings.ToLower(hdr[:sp])
+						rest := strings.TrimSpace(hdr[sp+1:])
+						if len(rest) >= 2 && rest[0] == '"' && rest[len(rest)-1] == '"' {
+							rest = rest[1 : len(rest)-1]
+						}
+						subName = rest
+					} else {
+						secName = strings.ToLower(hdr)
+					}
+					continue
+				}
+				if secName == "" {
+					continue
+				}
+				prefix := secName + "."
+				if subName != "" {
+					prefix += subName + "."
+				}
+				if k, v, ok := strings.Cut(line, "="); ok {
+					k = strings.ToLower(strings.TrimSpace(k))
+					v = strings.TrimSpace(v)
+					out = append(out, cfgEntry{key: prefix + k, val: v, hasEq: true})
+				} else {
+					k = strings.ToLower(line)
+					out = append(out, cfgEntry{key: prefix + k, val: "", hasEq: false})
 				}
 			}
 			return out
@@ -1775,7 +1885,11 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 			}
 			var b strings.Builder
 			for _, kv := range collectEntries() {
-				b.WriteString(kv[0] + "=" + kv[1] + "\n")
+				if kv.hasEq {
+					b.WriteString(kv.key + "=" + kv.val + "\n")
+				} else {
+					b.WriteString(kv.key + "\n")
+				}
 			}
 			return &ExecResult{Stdout: b.String()}, nil
 		}
@@ -1790,8 +1904,12 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 			var b strings.Builder
 			found := false
 			for _, kv := range collectEntries() {
-				if re.MatchString(kv[0]) {
-					b.WriteString(kv[0] + " " + kv[1] + "\n")
+				if re.MatchString(kv.key) {
+					if kv.hasEq {
+						b.WriteString(kv.key + " " + kv.val + "\n")
+					} else {
+						b.WriteString(kv.key + "\n")
+					}
 					found = true
 				}
 			}
@@ -1800,6 +1918,7 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 			}
 			return &ExecResult{Stdout: b.String()}, nil
 		}
+		_ = cfg
 		if key == "" {
 			return nil, ErrUnsupported
 		}
