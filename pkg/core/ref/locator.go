@@ -39,6 +39,9 @@ func RegisterLocatorScheme(scheme string) {
 func ParseLocator(s string) (Locator, error) { return ParseLocatorWithSchemes(s, nil) }
 
 func ParseLocatorWithSchemes(s string, extra map[string]bool) (Locator, error) {
+	if strings.HasPrefix(s, "bashy:") {
+		return parseRecordURI(s)
+	}
 	if s == "" {
 		return Locator{}, fmt.Errorf("locator: empty resource")
 	}
@@ -51,7 +54,7 @@ func ParseLocatorWithSchemes(s string, extra map[string]bool) (Locator, error) {
 		kind, value, keyed := strings.Cut(scope, ":")
 		if keyed {
 			switch kind {
-			case "ws", "sandbox", "k8s", "cloud":
+			case "ws", "sandbox", "k8s", "cloud", "owner":
 			default:
 				return l, fmt.Errorf("locator: unknown location scope %q", kind)
 			}
