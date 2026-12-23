@@ -53,6 +53,11 @@ type delegateGuard struct {
 	duration    time.Duration
 }
 
+// newDelegateGuard is the policy the environment sets, before any flag.
+func newDelegateGuard() *delegateGuard {
+	return &delegateGuard{allow: os.Getenv("BASHY_DELEGATE_ALLOW"), genie: os.Getenv("BASHY_DELEGATE_CALLER") == "genie", depth: delegateDepth()}
+}
+
 func delegation(ctx context.Context) *delegateGuard {
 	g, _ := ctx.Value(delegateKey{}).(*delegateGuard)
 	return g

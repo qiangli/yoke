@@ -170,10 +170,11 @@ An enclosing attestation launcher may export its receipt as BASHY_ATTEST_ID.`,
 			}
 			plain, _ := cmd.Flags().GetBool("plain")
 			opt.JSON = opt.JSON || (os.Getenv("BASHY_AGENTIC") != "" && !plain)
-			g := &delegateGuard{allow: allow, genie: os.Getenv("BASHY_DELEGATE_CALLER") == "genie", depth: delegateDepth(), idle: idle,
-				capRequired: cmd.Flags().Changed("budget-usd") || cmd.Flags().Changed("max-tokens")}
-			if !cmd.Flags().Changed("allow") {
-				g.allow = os.Getenv("BASHY_DELEGATE_ALLOW")
+			g := newDelegateGuard()
+			g.idle = idle
+			g.capRequired = cmd.Flags().Changed("budget-usd") || cmd.Flags().Changed("max-tokens")
+			if cmd.Flags().Changed("allow") {
+				g.allow = allow
 			}
 			ctx := context.WithValue(cmd.Context(), delegateKey{}, g)
 			if opt.Timeout > 0 {
