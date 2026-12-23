@@ -25,6 +25,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/binmgr"
 	"github.com/qiangli/yoke/pkg/capability"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/kb"
 	"github.com/qiangli/yoke/pkg/llmbudget"
@@ -331,14 +332,14 @@ func toAgentLaunchOptions(opt Options) agentlaunch.Options {
 // are what attribution records: a binding written with a binary path would not
 // match the capability matrix, whose rows are keyed by tool:model.
 type Launch struct {
-	roomSession string   // isolate room turns from the member’s private conversation
+	roomSession  string   // isolate room turns from the member’s private conversation
 	Nick         string   // canonical agent nickname, or the bare name the caller typed
 	Tool         string   // the executable to run
 	SetupWrapped string   // the tool's own executable when Tool is a setup shell wrapper
 	ToolName     string   // the tool's registry name
-	Model       string   // provider-side model id ("" when none was selected)
-	ModelName   string   // the model's registry alias
-	Args        []string // argv after the binary, prompt NOT included
+	Model        string   // provider-side model id ("" when none was selected)
+	ModelName    string   // the model's registry alias
+	Args         []string // argv after the binary, prompt NOT included
 	// PreserveEnv carries environment-variable names only. The runner copies
 	// matching entries from its own environment after scrubbing.
 	PreserveEnv []string
@@ -930,7 +931,10 @@ func agentChildEnvFor(ctx context.Context, instance string) []string {
 	// identity token, not an operator vault secret: the scrub above is about
 	// keys an agent must not inherit; this one the agent's own bashy needs.
 	// Only when no explicit token is already carried.
-	env = fleetTokenEnv(env)
+	caller, offered := coopauth.CallerFromOffer(ctx)
+	if !offered {
+		env = fleetTokenEnv(env)
+	}
 	// Give the child the same search path its launcher just used to find it.
 	// Appended, so nothing already on PATH is shadowed; applied BEFORE the shim
 	// dir is prepended, so shell forcing keeps priority.
@@ -963,7 +967,20 @@ func agentChildEnvFor(ctx context.Context, instance string) []string {
 		// cannot drift.
 		env = agentlaunch.ApplyYcodeDataDir(env, parent, toAgentLaunch(l), chatStateDir(), agentID(l))
 	}
-	return secrets.ProjectAgentEnvFor(instance, env, nil, nil, nil)
+	env = secrets.ProjectAgentEnvFor(instance, env, nil, nil, nil)
+	if offered {
+		clean := env[:0]
+		for _, pair := range env {
+			name, _, _ := strings.Cut(pair, "=")
+			switch strings.ToUpper(name) {
+			case "BASHY_FLEET_TOKEN", "BASHY_API_KEY", sprintLeaseTokenEnv, "BASHY_OFFER_USER", "BASHY_OFFER_RELATION":
+				continue
+			}
+			clean = append(clean, pair)
+		}
+		env = append(clean, "BASHY_OFFER_USER="+caller.User, "BASHY_OFFER_RELATION="+caller.Relation)
+	}
+	return env
 }
 
 // chatStateDir is the bashy state root used for per-run agent stores launched by

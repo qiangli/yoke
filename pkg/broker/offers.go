@@ -28,6 +28,7 @@ type OfferRecord struct {
 	Definition json.RawMessage `json:"definition"`
 	Digest     string          `json:"digest"`
 	Audience   struct {
+		Owner   bool     `json:"owner,omitempty"`
 		Circles []string `json:"circles,omitempty"`
 		Groups  []string `json:"groups,omitempty"`
 		Emails  []string `json:"emails,omitempty"`
@@ -76,6 +77,9 @@ func offerPath(dir, name string) (string, error) {
 
 // SaveOffer writes a record owner-only. Its audience is enforced by outpost.
 func SaveOffer(dir string, o OfferRecord) error {
+	if o.Audience.Owner && len(o.Audience.Circles)+len(o.Audience.Groups)+len(o.Audience.Emails) > 0 {
+		return errors.New("use --owner alone. See bashy offer --help")
+	}
 	path, err := offerPath(dir, o.Name)
 	if err != nil {
 		return err
@@ -217,11 +221,14 @@ func (b *Broker) authorizeOfferMember(r *http.Request) (peerAuthorization, error
 	if !ok || (rel.Kind != coopauth.RelMember && rel.Kind != coopauth.RelOwner) {
 		return peerAuthorization{}, errors.New("offer requires a signed member relationship")
 	}
+	if rec.Audience.Owner && rel.Kind != coopauth.RelOwner {
+		return peerAuthorization{}, errors.New("owner account required. Check bashy offer list")
+	}
 	email := strings.ToLower(strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteUser)))
 	if _, err := SelfPeerName(email); err != nil {
 		return peerAuthorization{}, errors.New("invalid member email")
 	}
-	return peerAuthorization{principal: "member:" + email, offerName: tail}, nil
+	return peerAuthorization{principal: "member:" + email, offerName: tail, relation: rel.Kind}, nil
 }
 
 func (b *Broker) memberOfferRouteAllowed(w http.ResponseWriter, r *http.Request, path, name string) bool {
@@ -301,6 +308,10 @@ func (b *Broker) serveOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo,
 		http.Error(w, "offer expired", 403)
 		return
 	}
+	if o.Audience.Owner && auth.relation != coopauth.RelOwner {
+		http.Error(w, "owner account required. Check bashy offer list", 403)
+		return
+	}
 	if strings.HasPrefix(auth.principal, PeerPrincipalPrefix) && !slices.Contains(auth.commands, name) {
 		http.Error(w, "offer not shared with peer", 403)
 		return
@@ -321,19 +332,30 @@ func (b *Broker) serveOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo,
 		http.Error(w, "offer definition changed (now "+o.Digest+"); run `bashy remote add HOST "+name+"` to accept it", http.StatusConflict)
 		return
 	}
-	d, _ := o.kind()
-	if !b.admitUsage(w, ri, o, d) {
-		return
-	}
 	var input struct {
-		Args map[string]any `json:"args"`
+		RequestID string         `json:"request_id"`
+		Args      map[string]any `json:"args"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&input); err != nil {
 		http.Error(w, "invalid offer args", 400)
 		return
 	}
+	call := func(w http.ResponseWriter) { b.executeOffer(w, r, ri, o, input.Args, auth) }
+	if input.RequestID != "" {
+		b.replayOffer(w, dir, o, auth, input.RequestID, input.Args, call)
+		return
+	}
+	call(w)
+}
+
+func (b *Broker) executeOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo, o OfferRecord, args map[string]any, auth peerAuthorization) {
+	name := o.Name
+	d, _ := o.kind()
+	if !b.admitUsage(w, ri, o, d) {
+		return
+	}
 	if strings.HasPrefix(name, "files-") {
-		body, err := json.Marshal(input.Args)
+		body, err := json.Marshal(args)
 		if err != nil {
 			http.Error(w, "invalid file args", 400)
 			return
@@ -363,7 +385,12 @@ func (b *Broker) serveOffer(w http.ResponseWriter, r *http.Request, ri *reqInfo,
 	if runPrincipal == b.opts.Principal {
 		runPrincipal = "owner"
 	}
-	result, usage, err := run(cligw.WithPrincipal(r.Context(), runPrincipal), o, input.Args)
+	caller := coopauth.OfferCaller{Relation: auth.relation}
+	if auth.relation != "" {
+		caller.User = strings.TrimPrefix(auth.principal, "member:")
+	}
+	ctx := coopauth.WithOfferCaller(r.Context(), caller)
+	result, usage, err := run(cligw.WithPrincipal(ctx, runPrincipal), o, args)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return

@@ -293,6 +293,7 @@ type peerAuthorization struct {
 	member    *boundary.Decision
 	commands  []string
 	offerName string
+	relation  string
 }
 
 type peerMemberRefusal struct{ reason string }

@@ -40,15 +40,15 @@ func NewOfferCmd() *cobra.Command {
 	var limit uint64
 	var duration time.Duration
 	var tokenCap int64
-	var asJSON bool
+	var asJSON, owner bool
 	cmd := &cobra.Command{Use: "offer NAME", Short: "share a typed model, tool or agent call through a gated app", Args: cobra.ExactArgs(1), SilenceUsage: true}
 	cmd.RunE = func(c *cobra.Command, args []string) error {
 		name := args[0]
 		if !broker.ValidPeerName(name) {
 			return fmt.Errorf("invalid offer name %q", name)
 		}
-		if len(circles)+len(groups)+len(emails) == 0 {
-			return errors.New("offer needs --circle, --group or --email")
+		if owner == (len(circles)+len(groups)+len(emails) > 0) {
+			return errors.New("choose --owner alone or share with --circle, --group or --email. See bashy offer --help")
 		}
 		if duration < 0 {
 			return errors.New("--for must be positive")
@@ -73,6 +73,7 @@ func NewOfferCmd() *cobra.Command {
 			return err
 		}
 		rec := broker.OfferRecord{Name: name, Definition: definition, Digest: digest, Limit: limit, TokenCap: tokenCap}
+		rec.Audience.Owner = owner
 		rec.Audience.Circles, rec.Audience.Groups, rec.Audience.Emails = circles, groups, emails
 		if duration > 0 {
 			rec.Expires = time.Now().Add(duration).UTC()
@@ -117,6 +118,7 @@ func NewOfferCmd() *cobra.Command {
 		fmt.Fprintf(c.OutOrStdout(), "offered %s (%s, %s); post: bashy remote call HOST %s\n", name, d.Class, d.Unit, name)
 		return nil
 	}
+	cmd.Flags().BoolVar(&owner, "owner", false, "only the verified owner account")
 	cmd.Flags().StringSliceVar(&circles, "circle", nil, "audience circle")
 	cmd.Flags().StringSliceVar(&groups, "group", nil, "audience group")
 	cmd.Flags().StringSliceVar(&emails, "email", nil, "audience email")
@@ -232,7 +234,21 @@ func newRemoteCallCmd() *cobra.Command {
 		}
 		var definition bool
 		var flags []string
-		for _, arg := range argv[2:] {
+		var requestID string
+		for i := 2; i < len(argv); i++ {
+			arg := argv[i]
+			if arg == "--request-id" || strings.HasPrefix(arg, "--request-id=") {
+				_, id, inline := strings.Cut(arg, "=")
+				if !inline && i+1 < len(argv) {
+					i++
+					id = argv[i]
+				}
+				if requestID != "" || !broker.ValidPeerName(id) {
+					return errors.New("use one --request-id with a lowercase identifier, for example --request-id task-1")
+				}
+				requestID = id
+				continue
+			}
 			if arg == "--json" {
 				continue
 			} else if arg == "--definition" {
@@ -300,13 +316,18 @@ func newRemoteCallCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		body, _ := json.Marshal(map[string]any{"args": args})
+		payload := map[string]any{"args": args}
+		if requestID != "" {
+			payload["request_id"] = requestID
+		}
+		body, _ := json.Marshal(payload)
 		_, err = request("POST", "", body)
 		return err
 	}}
 	// Parsing stays manual (the offer's own flags pass through); these are
 	// declared so the front door and help know the call speaks --json.
 	c.Flags().Bool("json", false, "print the JSON result (the output is always JSON)")
+	c.Flags().String("request-id", "", "retry identifier remembered for 24 hours")
 	c.Flags().Bool("definition", false, "print the offer's typed definition instead of calling it")
 	return c
 }
@@ -387,6 +408,9 @@ func remoteEndpoint(ctx context.Context, host, name string) (string, string, err
 		return "", "", err
 	}
 	account := strings.TrimSpace(os.Getenv("BASHY_FLEET_TOKEN"))
+	if account == "" && parsed.Satellite == fleet.CoordinationBase() {
+		_, account = fleet.ResolveCloud(parsed.Satellite, "")
+	}
 	if account == "" {
 		return "", "", errors.New("remote call needs BASHY_FLEET_TOKEN")
 	}

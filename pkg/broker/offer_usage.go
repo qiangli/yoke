@@ -175,6 +175,10 @@ func (b *Broker) admitInferenceOffer(w http.ResponseWriter, ri *reqInfo, command
 	if d.Class != "model" {
 		return true
 	}
+	if o.Audience.Owner {
+		http.Error(w, "signed owner required. Use bashy remote call --help", 403)
+		return false
+	}
 	if !o.Expires.IsZero() && !b.opts.Now().Before(o.Expires) {
 		http.Error(w, "offer expired", 403)
 		return false
