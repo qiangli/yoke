@@ -153,7 +153,7 @@ func sendResolved(req SendRequest) (SendResult, error) {
 		}
 		seq, err := PostMessageSeq(Post{
 			From: req.From, Audience: &aud, Mode: mode, Topic: req.Topic, Body: body,
-			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From),
+			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), Identity: stampIdentity(),
 		})
 		if err != nil {
 			return SendResult{}, err
@@ -221,7 +221,7 @@ func sendResolved(req SendRequest) (SendResult, error) {
 		}
 		seq, err := PostMessageSeq(Post{
 			From: req.From, To: rec.Addr, Seat: seat, Mode: mode, Topic: req.Topic, Body: body,
-			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), ToParty: rec.Party,
+			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), ToParty: rec.Party, Identity: stampIdentity(),
 		})
 		if err != nil {
 			return SendResult{}, err
@@ -235,7 +235,7 @@ func sendResolved(req SendRequest) (SendResult, error) {
 	}
 	seq, err := PostMessageSeq(Post{
 		From: req.From, Topic: req.Topic, Body: body,
-		FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From),
+		FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), Identity: stampIdentity(),
 	})
 	if err != nil {
 		return SendResult{}, err

@@ -35,6 +35,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/gate"
 	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/qiangli/yoke/pkg/room"
@@ -440,6 +441,11 @@ type weaveComment struct {
 	Commit    string                  `json:"commit,omitempty"`
 	ReviewRun *sprintReviewAssignment `json:"review_run,omitempty"`
 	Review    *sprintReviewVerdict    `json:"review,omitempty"`
+	// Identity is the shared agent identity (pkg/principal) stamped when
+	// a caller writes this entry: which agent acted and who started it,
+	// in the same form as a board post. Attribution only; Author remains
+	// the speaker. Older entries have none and print as before.
+	Identity *principal.Identity `json:"identity,omitempty"`
 }
 
 type weaveLaunchSpec struct {

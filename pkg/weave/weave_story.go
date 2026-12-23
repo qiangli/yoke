@@ -1228,7 +1228,13 @@ func runWeaveStoryShow(cmd *cobra.Command, s *weaveStory, flags *weaveOutputFlag
 	if len(s.Thread) > 0 {
 		fmt.Fprintln(out, "  ── thread ──")
 		for _, c := range s.Thread {
-			fmt.Fprintf(out, "  [%s] %s (%s): %s\n", c.At.Format("01-02 15:04"), c.Author, c.Kind, c.Body)
+			identity := ""
+			if c.Identity != nil {
+				if text := c.Identity.String(); text != "" {
+					identity = " [" + text + "]"
+				}
+			}
+			fmt.Fprintf(out, "  [%s] %s%s (%s): %s\n", c.At.Format("01-02 15:04"), c.Author, identity, c.Kind, c.Body)
 		}
 	}
 	return nil
@@ -1865,7 +1871,11 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 				// holder's name when the caller proves it holds the lease, or an
 				// unattributable name — never a seat it did not prove it holds.
 				who := weaveStoryCallerName(s, author)
-				weaveStoryAppend(s, who, kind, body)
+				entry := weaveComment{Author: who, Kind: kind, Body: body}
+				if id, ok := bus.CurrentIdentity(); ok && id.String() != "" {
+					entry.Identity = &id
+				}
+				weaveStoryAppendEntry(s, entry)
 				if action := sprintCommentAction(s, kind, who); action != "" {
 					emitSprintEvent(cmd.Context(), id, "", action,
 						sprintEventSeats{conductor: who}, "")

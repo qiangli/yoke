@@ -115,6 +115,11 @@ type Post struct {
 	// display name and family binding it was written under.
 	FromParty *Party `json:"from_party,omitempty"`
 	ToParty   *Party `json:"to_party,omitempty"`
+	// Identity is the shared agent identity (pkg/principal) stamped at
+	// send time from the launch record: which agent acted and who
+	// started it. Attribution only; From remains the speaker. Records
+	// written before this field existed have none and print as before.
+	Identity *principal.Identity `json:"identity,omitempty"`
 }
 
 // Broadcast reports a post for everyone: no named recipient and no selector.

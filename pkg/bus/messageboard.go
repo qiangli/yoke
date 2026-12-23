@@ -302,7 +302,7 @@ func readBoard(cmd *cobra.Command, o boardRead) error {
 						to += " [" + strings.Join(v, ", ") + "]"
 					}
 				}
-				fmt.Fprintf(w, "- [mb:%d] **%s** from `%s`%s → %s\n  %s\n", p.Seq, p.Topic, formatPostFrom(p), formatFromSeats(p.FromSeats), to, p.Body)
+				fmt.Fprintf(w, "- [mb:%d] **%s** from `%s`%s%s → %s\n  %s\n", p.Seq, p.Topic, formatPostFrom(p), formatFromSeats(p.FromSeats), formatPostIdentity(p), to, p.Body)
 				if line := refsLine(MessageLocators(p.Body, p.From)); line != "" {
 					fmt.Fprintf(w, "  %s\n", line)
 				}
@@ -343,6 +343,18 @@ func formatFromSeats(seats []string) string {
 		return ""
 	}
 	return " [" + strings.Join(seats, ", ") + "]"
+}
+
+// formatPostIdentity renders the post's stamped identity in the one
+// form, or nothing for a record written before the field existed.
+func formatPostIdentity(p Post) string {
+	if p.Identity == nil {
+		return ""
+	}
+	if s := p.Identity.String(); s != "" {
+		return " [" + s + "]"
+	}
+	return ""
 }
 
 func formatPostFrom(p Post) string {
@@ -396,7 +408,7 @@ func newMBShowCmd() *cobra.Command {
 				enc.SetIndent("", "  ")
 				return enc.Encode(out)
 			}
-			fmt.Fprintf(w, "mb:%d  %s from %s%s -> %s\n", p.Seq, p.Topic, formatPostFrom(p), formatFromSeats(p.FromSeats), p.Audiences())
+			fmt.Fprintf(w, "mb:%d  %s from %s%s%s -> %s\n", p.Seq, p.Topic, formatPostFrom(p), formatFromSeats(p.FromSeats), formatPostIdentity(p), p.Audiences())
 			if p.Seat != "" {
 				fmt.Fprintf(w, "seat   %s\n", p.Seat)
 			}
