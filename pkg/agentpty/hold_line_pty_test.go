@@ -280,6 +280,20 @@ func TestPTYSteerHeldWhilePersonTypes(t *testing.T) {
 	h.waitFor(`GOT:"LATER"`, 5*time.Second)
 }
 
+// The same form hold WITHOUT a dialog guard (weave workers and
+// held-open chat sessions run steerable with no Dialogs): the session
+// still watches its own screen for an open form, so an injected
+// message never answers the question for the person (mb evidence,
+// 2026-12-23, story d1d24fe22ca5).
+func TestPTYSteerHeldWhileQuestionFormOpenNoDialogGuard(t *testing.T) {
+	h := startHoldPTYEnv(t, "AGENTPTY_HOLD_FORM=1")
+	h.steer("NOTICE")
+	h.assertNoGOT(700*time.Millisecond, "ANSWERED", "NOTICE")
+	h.typeKeys("\r") // the person answers the form themselves
+	h.waitFor(`ANSWERED:""`, 5*time.Second)
+	h.waitFor(`GOT:"NOTICE"`, 5*time.Second)
+}
+
 // An open question form holds injected text even though the person has
 // typed nothing: its Enter would answer the question for them. The
 // person answers it themselves; only then is the steer delivered.

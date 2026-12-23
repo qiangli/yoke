@@ -204,6 +204,57 @@ func (g *DialogGuard) output(w io.Writer) io.Writer {
 	return &dialogOutput{w: w, guard: g}
 }
 
+// formWatchTap is the passive half of the dialog guard for steerable
+// sessions that run without one (weave workers, held-open chat
+// sessions): it watches the output for an open question form/menu and
+// mirrors it into the typing hold, so injected text waits instead of
+// answering the question for the person (story d1d24fe22ca5). It never
+// answers anything itself, and it deliberately does not latch on a
+// trust gate: the trust tap clears those, and holding its answer
+// would deadlock the dialog it exists to clear.
+type formWatchTap struct {
+	w      io.Writer
+	typing *typingState
+	tail   string
+}
+
+func newFormWatchTap(typing *typingState) *formWatchTap {
+	return &formWatchTap{typing: typing}
+}
+
+// wrap returns the tap in front of w. The wrapped writer still receives
+// every byte; the tap only observes.
+func (t *formWatchTap) wrap(w io.Writer) io.Writer {
+	t.w = w
+	return t
+}
+
+func (t *formWatchTap) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	if len(p) == 0 || t.typing == nil {
+		return n, err
+	}
+	chunk := string(p)
+	t.tail = appendDialogTail(t.tail, chunk)
+	open := looksLikeQuestionForm(t.tail) && VisibleDialogGate(t.tail).Kind != GateTrust
+	if open {
+		// A composer redraw under the form releases the latch, the
+		// same release the dialog guard uses.
+		fresh := strings.Split(screenEnd(chunk, trustDialogLines), "\n")
+		for i, row := range fresh {
+			low := strings.ToLower(ScreenText(row))
+			if isComposerReadyRow(low) &&
+				VisibleDialogGate(strings.Join(fresh[i:], "\n")).Kind == GateNone &&
+				!looksLikeQuestionForm(strings.Join(fresh[i:], "\n")) {
+				t.tail, open = strings.Join(fresh[i:], "\n"), false
+				break
+			}
+		}
+	}
+	t.typing.setForm(open)
+	return n, err
+}
+
 type dialogOutput struct {
 	w     io.Writer
 	guard *DialogGuard
