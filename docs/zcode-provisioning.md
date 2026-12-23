@@ -22,3 +22,21 @@ to add one, verify the source build on that target and add its platform pin.
 The GLM API key is resolved from the existing `zai` secret reference and
 projected as `ZCODE_API_KEY` for the child process; it is never stored in the
 tool definition.
+
+## Markdown native memory regression
+
+On fresh builds and cache hits, yoke patches the generated TUI to reuse one
+OpenTUI `SyntaxStyle` per built-in theme. The pinned ZCode Markdown component
+otherwise creates a native style on each render without destroying it. Dropping
+the JavaScript wrapper leaves the native allocation live. The two theme objects
+are stable for the process lifetime. Recheck that assumption on source upgrades.
+
+Run the following with the managed Node and the built source tree. The test
+uses the actual theme factory and native module without sending a model request.
+It checks style identity across 10,000 alternating calls and prints physical
+footprint on macOS. An optional second argument selects a saved TUI bundle
+for a before/after comparison against the same dependencies.
+
+```sh
+node --expose-gc pkg/agentlaunch/testdata/zcode-markdown.mjs "$root/apps/zcode-cli/packages/tui"
+```

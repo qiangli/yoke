@@ -113,7 +113,7 @@ func ensureZcodeSource(ctx context.Context, pin binmgr.Tool) (string, error) {
 	if prev, err := os.ReadFile(dest); err == nil && string(prev) == content {
 		if fi, err := os.Stat(js); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 {
 			if fi, err := os.Stat(dest); err == nil && fi.Mode()&0111 != 0 {
-				return dest, installZcodeExit(root)
+				return dest, installZcodeTUI(root)
 			}
 		}
 	}
@@ -134,7 +134,7 @@ func ensureZcodeSource(ctx context.Context, pin binmgr.Tool) (string, error) {
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	return dest, installZcodeExit(root)
+	return dest, installZcodeTUI(root)
 }
 
 // ApplyLaunchEnv sets the launch's registry-declared KEY=VALUE pairs on a
