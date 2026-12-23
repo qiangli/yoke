@@ -269,6 +269,12 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			lastWriteUnixNs.Store(time.Now().UnixNano())
 		}
 	}
+	// Steerable sessions without a dialog guard still watch for an open
+	// question form, so injected text cannot answer it (d1d24fe22ca5).
+	var formWatch *formWatchTap
+	if opts.Dialogs == nil && opts.CtlSock != "" {
+		formWatch = newFormWatchTap(typing)
+	}
 	tap := func(w io.Writer) io.Writer { return &activityTap{w: w, bump: bump} }
 	trustTap := func(w io.Writer) io.Writer {
 		if opts.Dialogs != nil {
@@ -277,7 +283,11 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		if opts.CtlSock == "" {
 			return w
 		}
-		return newTrustClearTap(w, opts.CtlSock, &typed, opts.OnGateRouted)
+		out := io.Writer(newTrustClearTap(w, opts.CtlSock, &typed, opts.OnGateRouted))
+		if formWatch != nil {
+			out = formWatch.wrap(out)
+		}
+		return out
 	}
 
 	if parentTTY && !opts.Capture {

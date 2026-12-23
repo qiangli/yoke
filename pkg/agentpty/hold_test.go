@@ -276,6 +276,45 @@ func TestTypingStateFormBlocksAndReleases(t *testing.T) {
 	}
 }
 
+// The passive form watch (no dialog guard): an approval menu and an
+// unknown menu latch the hold; a trust gate does not (the trust tap
+// clears it); a composer redraw releases.
+func TestFormWatchTapLatchesMenusNotTrust(t *testing.T) {
+	s := newTypingState()
+	tap := newFormWatchTap(s)
+	var buf bytes.Buffer
+	w := tap.wrap(&buf)
+	if _, err := w.Write([]byte("Do you want to run this command?\r\n\u276f 1. Allow once\r\n  2. Always allow\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.blocked() {
+		t.Fatal("approval menu must latch the hold without a dialog guard")
+	}
+	if _, err := w.Write([]byte("\x1b[2J\u276f ask anything\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if s.blocked() {
+		t.Fatal("composer redraw must release the hold")
+	}
+	if _, err := w.Write([]byte("Pick a theme:\r\n\u276f - dark\r\n  - light\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if !s.blocked() {
+		t.Fatal("unknown bullet menu must latch the hold (safe side)")
+	}
+
+	trustState := newTypingState()
+	trustTap := newFormWatchTap(trustState)
+	var tbuf bytes.Buffer
+	tw := trustTap.wrap(&tbuf)
+	if _, err := tw.Write([]byte("Do you trust the files in this folder?\r\n\u276f 1. Yes, I trust\r\n  2. No\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if v := VisibleDialogGate(trustTap.tail); v.Kind == GateTrust && trustState.blocked() {
+		t.Fatal("trust gate must not latch the passive watch; the trust tap clears it")
+	}
+}
+
 // Form detection: known and unknown menus hold; a composer does not.
 func TestLooksLikeQuestionForm(t *testing.T) {
 	if !looksLikeQuestionForm("Do you want to run this?\r\n\u276f 1. Allow once\r\n  2. Always allow\r\n  3. No\r\n") {

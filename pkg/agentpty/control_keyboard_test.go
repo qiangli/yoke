@@ -272,6 +272,7 @@ func TestPTYKeyboardLocalReclaim(t *testing.T) {
 	if err := alice.WriteKeys([]byte("draft")); err != nil {
 		t.Fatalf("alice keys: %v", err)
 	}
+	time.Sleep(150 * time.Millisecond) // the server lands the controller's keys before the local person types
 	lost := alice.WatchLost()
 	h.typeKeys("!\r") // the local person types: control is theirs again
 	h.waitFor(`GOT:"draft!"`, 5*time.Second)
