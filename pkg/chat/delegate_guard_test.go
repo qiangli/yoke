@@ -105,6 +105,7 @@ case "$DELEGATE_TEST_MODE" in
  idle|timeout) sleep 10;;
  heartbeat) for n in 1 2 3 4 5; do echo tick >&2; sleep 0.04; done;;
  vendor) echo failed >&2; exit 7;;
+ probe) echo PROBE_OK; exit 0;;
 esac
 echo delegated
 `
@@ -529,6 +530,61 @@ func TestDelegateAgyProbeOutcome(t *testing.T) {
 			var failure *DelegateError
 			if !errors.As(err, &failure) || failure.Kind != "auth" || !strings.Contains(failure.Message, tc.want) || strings.Contains(failure.Message, "private diagnostic") {
 				t.Fatalf("unexpected probe result: %v", err)
+			}
+		})
+	}
+}
+
+// A tool with no declared login check, like the free opencode agent, answers a
+// plain probe but delegate refuses it. The delegate probe must say so.
+func TestProbeDelegateAppliesDelegateGuard(t *testing.T) {
+	marker := fakeDelegateVendor(t, "codex")
+	t.Setenv("BASHY_DELEGATE_CALLER", "")
+	t.Setenv("BASHY_DELEGATE_ALLOW", "")
+	freeMarker := filepath.Join(t.TempDir(), "launched")
+	free := filepath.Join(t.TempDir(), "free-fixture")
+	if err := os.WriteFile(free, []byte("#!/bin/sh\n: > '"+freeMarker+"'\necho PROBE_OK\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := newCatalog().SaveTool(fleet.Tool{Name: "free-fixture", Kind: fleet.ToolKindCLI,
+		CLI: fleet.ToolCLI{Binary: free, Launch: fleet.ToolLaunch{Exec: free + " {prompt}"}}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if status, note := ProbeAgent(ctx, "free-fixture", 0); !status.OK() {
+		t.Fatalf("fixture must answer a plain probe: %s %s", status, note)
+	}
+	_ = os.Remove(freeMarker)
+
+	for _, tc := range []struct{ name, agent, mode, depth, want string }{
+		{"ready", "codex:test-model", "probe", "", ""},
+		{"no login check", "free-fixture", "probe", "", "no subscription login check for free-fixture"},
+		{"signed out", "codex:test-model", "auth", "", "codex subscription probe failed"},
+		{"nested", "codex:test-model", "probe", "1", "refusing nested delegation"},
+		{"no answer", "codex:test-model", "vendor", "", "probe of codex:test-model: failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(marker)
+			t.Setenv("DELEGATE_TEST_MODE", tc.mode)
+			t.Setenv(delegateDepthEnv, tc.depth)
+			err := ProbeDelegate(ctx, tc.agent, 0)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+			var refused *DelegateError
+			if !errors.As(err, &refused) {
+				return
+			}
+			for _, launched := range []string{marker, freeMarker} {
+				if _, err := os.Stat(launched); !os.IsNotExist(err) {
+					t.Fatalf("a refused agent was asked anyway: %v", err)
+				}
 			}
 		})
 	}

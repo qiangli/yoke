@@ -166,11 +166,23 @@ func recordZcodeInputs(ctx context.Context, root, version string) error {
 	return os.Rename(tmp.Name(), name)
 }
 
+// Upstream's bootstrap tsconfig compiles the *.test.ts files under src, which
+// import vitest without declaring it: pnpm's hoisted root install supplied it.
+// The locked closure links only declared dependencies, so build the package
+// without its tests, as upstream's own core package does.
+const (
+	zcodeBootstrapConfig = "tsconfig.bashy.json"
+	zcodeBootstrapBuild  = `{"extends": "./tsconfig.json", "exclude": ["node_modules", "dist", "**/*.test.ts"]}` + "\n"
+)
+
 // Build only the workspaces in @zcode/cli's pinned dependency graph. The
 // source uses node-linker=hoisted. Resolve the nearest compiler exactly as
 // the workspace would, without executing shell commands from package.json.
 func buildZcode(ctx context.Context, root, nodeBin string) error {
 	const app = "apps/zcode-cli/packages/"
+	if err := os.WriteFile(filepath.Join(root, app+"bootstrap", zcodeBootstrapConfig), []byte(zcodeBootstrapBuild), 0o644); err != nil {
+		return err
+	}
 	for _, step := range []struct{ dir, script string }{
 		{"packages/model-option-map", "tsc"},
 		{"packages/session-control", "tsc -p tsconfig.build.json"},
@@ -187,7 +199,7 @@ func buildZcode(ctx context.Context, root, nodeBin string) error {
 		{"packages/provider-node", "tsc"},
 		{app + "telemetry", "tsc"},
 		{"packages/formal-proof", "vite build"},
-		{app + "bootstrap", "tsc"},
+		{app + "bootstrap", "tsc -p " + zcodeBootstrapConfig},
 		{app + "tui", "tsc"},
 		{app + "tui", "scripts/build.mjs"},
 		{app + "cli", "scripts/build.mjs"},
