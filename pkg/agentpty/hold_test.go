@@ -57,6 +57,62 @@ func TestTypingStateLineLifecycle(t *testing.T) {
 	}
 }
 
+// Terminal replies are not typing (story b80b38a59fde): a terminal
+// answers the program's queries (colour reports, DCS/APC strings, SS3
+// keys) on the same input stream, and none of it may count as the
+// person's half-typed line — otherwise every steer is held forever
+// behind a line nobody typed. Each reply is also fed split at every
+// byte, because a read boundary can fall anywhere inside it.
+func TestTypingStateTerminalRepliesAreNotTyping(t *testing.T) {
+	replies := map[string]string{
+		"OSC colour, BEL":  "\x1b]11;rgb:0000/0000/0000\x07",
+		"OSC colour, ST":   "\x1b]11;rgb:0000/0000/0000\x1b\\",
+		"DCS device":       "\x1bP>|Term 1.0\x1b\\",
+		"APC kitty":        "\x1b_Gi=1;OK\x1b\\",
+		"PM":               "\x1b^note\x1b\\",
+		"SOS":              "\x1bXnote\x1b\\",
+		"SS3 arrow":        "\x1bOA",
+		"CSI attributes":   "\x1b[?62;22c",
+		"CSI version":      "\x1b[>0;10;1c",
+	}
+	for name, reply := range replies {
+		for split := 0; split <= len(reply); split++ {
+			s := newTypingState()
+			s.feed([]byte(reply[:split]))
+			s.feed([]byte(reply[split:]))
+			if s.unfinished() {
+				t.Fatalf("%s split %d: reply counted as typing, line %q", name, split, s.line)
+			}
+		}
+	}
+}
+
+// Text typed before and after a terminal reply is still the person's
+// line, held exactly as before.
+func TestTypingStateReplyBetweenTypedTextStillHeld(t *testing.T) {
+	s := newTypingState()
+	s.feed([]byte("ab"))
+	s.feed([]byte("\x1b]11;rgb:0000/0000/0000\x07"))
+	s.feed([]byte("cd"))
+	if !s.unfinished() || string(s.line) != "abcd" {
+		t.Fatalf("line = %q unfinished=%v, want abcd held", s.line, s.unfinished())
+	}
+	s.feed([]byte("\r"))
+	if s.unfinished() {
+		t.Fatal("Enter must still submit the person's line")
+	}
+}
+
+// A lone ESC key followed by typing does not swallow the typing.
+func TestTypingStateLoneEscapeThenTyping(t *testing.T) {
+	s := newTypingState()
+	s.feed([]byte("\x1b"))
+	s.feed([]byte("hi"))
+	if string(s.line) != "hi" {
+		t.Fatalf("line = %q, want hi (ESC must not swallow typing)", s.line)
+	}
+}
+
 // Held messages are delivered whole, in order, only after the person
 // submits; several senders keep their order.
 func TestTypingStateHeldDeliveredInOrderAfterSubmit(t *testing.T) {
@@ -115,6 +171,24 @@ func TestTypingStateHeldDeliveredInOrderAfterSubmit(t *testing.T) {
 
 // Past the bound the sender is told the message is held, and the message
 // stays queued: it is still delivered when the line is finally cleared.
+// A steer that times out held leaves its receipt in the session log
+// (story b80b38a59fde); other outcomes leave nothing.
+func TestWithHeldNotice(t *testing.T) {
+	var sink bytes.Buffer
+	held := withHeldNotice(func(string) error { return ErrHeldTyping }, &sink)
+	if err := held("NOTICE"); !errors.Is(err, ErrHeldTyping) {
+		t.Fatalf("err = %v, want ErrHeldTyping passthrough", err)
+	}
+	if !strings.Contains(sink.String(), HeldNotice) {
+		t.Fatalf("log = %q, want the held notice", sink.String())
+	}
+	sink.Reset()
+	ok := withHeldNotice(func(string) error { return nil }, &sink)
+	if err := ok("NOTICE"); err != nil || sink.Len() != 0 {
+		t.Fatalf("delivered steer wrote %q, err %v; want silence", sink.String(), err)
+	}
+}
+
 func TestTypingStateBoundTellsSenderAndKeepsMessage(t *testing.T) {
 	old := steerHoldBound
 	steerHoldBound = 60 * time.Millisecond

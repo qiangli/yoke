@@ -58,6 +58,37 @@ func TestSteerTurnReceipt(t *testing.T) {
 	}
 }
 
+// A steer held behind the person's typing reports held, not a bare
+// pending (story b80b38a59fde): the pty layer leaves the notice in the
+// capture and the receipt surfaces it.
+func TestSteerReceiptHeldNotice(t *testing.T) {
+	old := steerSend
+	t.Cleanup(func() { steerSend = old })
+	p := t.TempDir() + "/log"
+	if err := os.WriteFile(p, []byte("screen"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		steerSend = func(string, string) error {
+			time.AfterFunc(5*time.Second, func() {
+				f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0600)
+				if err == nil {
+					_, _ = f.WriteString("\r\n[agent] steer held, the person is typing\r\n")
+					_ = f.Close()
+				}
+			})
+			return nil
+		}
+		r, err := SteerSession(room.Card{ID: "seat", Tool: "claude", CtlSock: "fake", LogPath: p}, "", "work")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.Held || !strings.Contains(r.TurnStatus(), "held, the person is typing") {
+			t.Fatalf("receipt = %+v (%q), want held", r, r.TurnStatus())
+		}
+	})
+}
+
 func TestCodexInteractiveReceipt(t *testing.T) {
 	old := steerSend
 	defer func() { steerSend = old }()

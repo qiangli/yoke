@@ -60,6 +60,22 @@ var steerResubmitDelay = 3 * time.Second
 // join or submit the person's line.
 var errHeldBeforeWrite = errors.New("held before write: the person is typing")
 
+// HeldNotice is the receipt a held steer leaves in the session log;
+// chat's steer receipt reports it to the sender (b80b38a59fde).
+const HeldNotice = "[agent] steer held, the person is typing"
+
+// withHeldNotice wraps a steer handler so a steer that times out held
+// (ErrHeldTyping) leaves the HeldNotice receipt in the session log.
+func withHeldNotice(send func(string) error, logSink io.Writer) func(string) error {
+	return func(line string) error {
+		err := send(line)
+		if errors.Is(err, ErrHeldTyping) && logSink != nil {
+			fmt.Fprintf(logSink, "\r\n%s\r\n", HeldNotice)
+		}
+		return err
+	}
+}
+
 // isVerbatimFrame reports whether a control line carries exact key
 // bytes (chat interrupt, explicit Enter, approval keys) rather than text
 // to type. Verbatim frames are never held behind the person's line.

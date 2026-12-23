@@ -60,6 +60,13 @@ func TestHoldReaderHelper(t *testing.T) {
 		out("Do you want to run this command?\r\n\u276f 1. Allow once\r\n  2. Always allow\r\n  3. No\r\n")
 	}
 	out("READY\r\n")
+	if os.Getenv("AGENTPTY_HOLD_QUERY") == "1" {
+		// Ask the terminal for its background colour, as TUIs do at
+		// startup; the test answers on the outer PTY, playing the
+		// terminal (story b80b38a59fde).
+		out("\x1b]11;?\x07")
+		out("QUERYSENT\r\n")
+	}
 	var line []byte
 	paste := false
 	buf := make([]byte, 1)
@@ -93,13 +100,21 @@ func TestHoldReaderHelper(t *testing.T) {
 			line = append(line, b)
 		case b == 0x1b:
 			// Consume an escape sequence; ESC [ 200 ~ starts a paste.
+			// An OSC reply (ESC ] ... BEL) is consumed to its BEL, as a
+			// real TUI consumes its terminal replies.
 			seq := make([]byte, 0, 8)
-			for len(seq) < 6 {
+			for len(seq) < 64 {
 				var sb [1]byte
 				if _, err := os.Stdin.Read(sb[:]); err != nil {
 					os.Exit(0)
 				}
 				seq = append(seq, sb[0])
+				if seq[0] == ']' {
+					if sb[0] == 0x07 {
+						break // OSC string ends at BEL
+					}
+					continue
+				}
 				if sb[0] == '~' || (sb[0] >= 0x40 && sb[0] <= 0x7e && len(seq) > 1) {
 					break
 				}
@@ -292,6 +307,18 @@ func TestPTYSteerHeldWhileQuestionFormOpenNoDialogGuard(t *testing.T) {
 	h.typeKeys("\r") // the person answers the form themselves
 	h.waitFor(`ANSWERED:""`, 5*time.Second)
 	h.waitFor(`GOT:"NOTICE"`, 5*time.Second)
+}
+
+// Terminal replies are not a half-typed line (story b80b38a59fde):
+// the child asks for its background colour, the terminal (this test,
+// on the outer PTY) answers, and a steer is still delivered promptly
+// as its own line instead of being held forever.
+func TestPTYSteerDeliveredAfterTerminalReply(t *testing.T) {
+	h := startHoldPTYEnv(t, "AGENTPTY_HOLD_QUERY=1")
+	h.waitFor("QUERYSENT", 5*time.Second)
+	h.typeKeys("\x1b]11;rgb:0000/0000/0000\x07") // the terminal answers
+	h.steer("DELIVERED")
+	h.waitFor(`GOT:"DELIVERED"`, 5*time.Second)
 }
 
 // An open question form holds injected text even though the person has

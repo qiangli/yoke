@@ -359,11 +359,17 @@ type SteerReceipt struct {
 	Headless    bool `json:"headless"`
 	TurnStarted bool `json:"turn_started"`
 	LineWaiting bool `json:"line_waiting"`
+	// Held: the steer waits behind the person's typing and is delivered
+	// when their line clears (story b80b38a59fde).
+	Held bool `json:"held"`
 }
 
 func (r SteerReceipt) TurnStatus() string {
 	if r.TurnStarted {
 		return "turn started"
+	}
+	if r.Held {
+		return "held, the person is typing; it will be delivered when they finish their line"
 	}
 	if r.Headless {
 		return "pending: check with bashy chat sessions; retained for resume"
@@ -439,8 +445,21 @@ func SteerSession(c room.Card, from, text string) (SteerReceipt, error) {
 			}
 		}
 	}
+	// Any tool: watch the capture for the held-steer receipt the pty
+	// layer leaves when a steer waits behind the person's typing.
+	var heldLog *os.File
+	var heldOff int64
+	if c.LogPath != "" {
+		if f, err := os.Open(c.LogPath); err == nil {
+			heldLog = f
+			defer f.Close()
+			if info, err := f.Stat(); err == nil {
+				heldOff = info.Size()
+			}
+		}
+	}
 	rec, err := steerCard(c, from, text)
-	if err != nil || (tail.path == "" && log == nil) || rec.Headless {
+	if err != nil || (tail.path == "" && log == nil && heldLog == nil) || rec.Headless {
 		return rec, err
 	}
 	deadline := time.Now().Add(time.Minute)
@@ -452,6 +471,15 @@ func SteerSession(c room.Card, from, text string) (SteerReceipt, error) {
 				rec.TurnStarted, rec.LineWaiting = codexTurn(log, offset, lastSize, text)
 				if rec.TurnStarted {
 					return rec, nil
+				}
+			}
+		}
+		if heldLog != nil && !rec.Held {
+			if st, err := heldLog.Stat(); err == nil && st.Size() > heldOff {
+				if _, serr := heldLog.Seek(heldOff, io.SeekStart); serr == nil {
+					nb, _ := io.ReadAll(heldLog)
+					heldOff += int64(len(nb))
+					rec.Held = strings.Contains(string(nb), agentpty.HeldNotice)
 				}
 			}
 		}
