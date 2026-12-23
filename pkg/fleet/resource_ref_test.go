@@ -108,3 +108,23 @@ func TestResourceRefBrokenRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestResourceRefAliasWithAmbiguousCanonicalName(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BASHY_HOME", root)
+	t.Setenv("BASHY_RESOURCES_PATH", "")
+	t.Setenv("BASHY_RESOURCES_DIR", "")
+	c := New(WithRoot(root), WithoutCloudOverlay())
+	for name, alias := range map[string]string{"alpha": "beta", "beta": "gamma"} {
+		if err := c.SaveResource(Resource{Name: name, Aliases: []string{alias}, Kind: "name"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := ref.NewRegistry()
+	c.RegisterRefs(g)
+	for _, term := range []string{"resource:beta", "urn:dhnt:resource:gamma"} {
+		if n, err := g.Resolve(term); err == nil || !strings.Contains(err.Error(), "ambiguous") || n.Open != "" {
+			t.Fatalf("%s: expected ambiguous lookup without open command, got %+v, %v", term, n, err)
+		}
+	}
+}

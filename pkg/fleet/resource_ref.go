@@ -30,7 +30,17 @@ func resourceOperand(name string) string {
 
 func (c *Catalog) refResource(id string) (ref.Node, error) {
 	entries, errs := c.Resources()
-	r, err := resolveResourceRecord("resource", id, entries, errs, func(entry Resource) bool { return slices.Contains(entry.Names(), id) })
+	lookup := func(name string) (Resource, error) {
+		return resolveResourceRecord("resource", name, entries, errs, func(entry Resource) bool {
+			return slices.Contains(entry.Names(), name)
+		})
+	}
+	r, err := lookup(id)
+	// Both Ref and Open use the canonical name. An otherwise unique alias
+	// can point at a name shadowed by another record's alias.
+	if err == nil && r.Name != id {
+		r, err = lookup(r.Name)
+	}
 	if err != nil {
 		return ref.Node{}, err
 	}
