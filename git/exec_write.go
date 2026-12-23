@@ -541,10 +541,21 @@ func planPatchApplication(root string, patch *object.Patch) (map[string]*string,
 		}
 
 		// Modified file — apply hunks to current bytes with exact line matching.
+		// Hand over to host git if any chunk lacks a trailing newline (EOF
+		// newline added or removed), since line-split patching does not preserve
+		// that distinction byte-for-byte.
+		for _, ch := range fp.Chunks() {
+			if c := ch.Content(); c != "" && !strings.HasSuffix(c, "\n") {
+				return nil, fmt.Errorf("EOF newline change not supported natively")
+			}
+		}
 		fullPath := filepath.Join(root, filepath.FromSlash(to.Path()))
 		existing, err := os.ReadFile(fullPath)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", to.Path(), err)
+		}
+		if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+			return nil, fmt.Errorf("file without trailing newline not supported natively")
 		}
 		newContent, err := applyChunks(string(existing), fp)
 		if err != nil {

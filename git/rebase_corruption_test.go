@@ -157,4 +157,20 @@ func TestCherryPickAndRevertSafety(t *testing.T) {
 		hostGitCmd(t, dir, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "main")
 		assertUntouched(t, dir, []string{"revert", strings.TrimSpace(sha)})
 	})
+
+	// Trailing newline added/removed must hand over to host git (ErrUnsupported).
+	for _, op := range []string{"cherry-pick", "revert"} {
+		t.Run(op+"_eof_newline_removed", func(t *testing.T) {
+			dir := initSimpleRepo(t, map[string]string{"f.txt": "a\nb\n"})
+			hostGitCmd(t, dir, "checkout", "-q", "-b", "topic")
+			_ = os.WriteFile(filepath.Join(dir, "f.txt"), []byte("a\nb"), 0o644)
+			hostGitCmd(t, dir, "add", "f.txt")
+			hostGitCmd(t, dir, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "drop newline")
+			sha, _, _ := hostGitCmd(t, dir, "rev-parse", "HEAD")
+			if op == "cherry-pick" {
+				hostGitCmd(t, dir, "checkout", "-q", "main")
+			}
+			assertUntouched(t, dir, []string{op, strings.TrimSpace(sha)})
+		})
+	}
 }
