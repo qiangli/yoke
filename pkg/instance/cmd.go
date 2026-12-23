@@ -6,7 +6,9 @@
 package instance
 
 import (
+	"encoding/json"
 	"fmt"
+	"os/user"
 	"strings"
 	"text/tabwriter"
 
@@ -33,8 +35,48 @@ func NewCmd(store *fleet.InstanceStore) *cobra.Command {
 	return cmd
 }
 
+// instanceRow is one `instance list --json` row: the instance plus the
+// shared agent identity (story 20207ad57c93), in the same form as every
+// other surface.
+type instanceRow struct {
+	fleet.Instance
+	Identity *principal.Identity `json:"identity,omitempty"`
+}
+
+// instanceIdentity builds the shared identity for one instance: its
+// frozen binding is the declared tool:model, its session is the
+// instance UUID, and its starter, when a live session owns it, is that
+// session's principal.
+func instanceIdentity(i fleet.Instance) principal.Identity {
+	var id principal.Identity
+	for _, b := range i.Bindings {
+		if tool, model, ok := strings.Cut(b, ":"); ok && tool != "" {
+			id.Tool, id.Model, id.ModelSource = tool, model, principal.ModelDeclared
+			break
+		}
+	}
+	if id.Tool == "" {
+		if ag, ok := fleet.New().Agent(i.Family); ok && ag.Tool != "" {
+			id.Tool, id.Model, id.ModelSource = ag.Tool, ag.Model, principal.ModelDeclared
+		}
+	}
+	if id.Tool != "" && id.Model == "" {
+		id.ModelSource = principal.ModelUnknown
+	}
+	id.Session = i.UUID
+	if owner, ok := principal.InstanceOwner(i); ok && strings.TrimSpace(owner.Principal) != "" {
+		kind := "person"
+		if u, err := user.Current(); err == nil && strings.EqualFold(u.Username, owner.Principal) {
+			kind = "owner"
+		}
+		id.StartedBy = []principal.Starter{{Kind: kind, Name: owner.Principal}}
+	}
+	return id
+}
+
 func newListCmd(store *fleet.InstanceStore) *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:           "list",
 		Short:         "list instances, live and retired",
 		Args:          cobra.NoArgs,
@@ -45,18 +87,38 @@ func newListCmd(store *fleet.InstanceStore) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if asJSON {
+				rows := make([]instanceRow, 0, len(all))
+				for _, i := range all {
+					identity := instanceIdentity(i)
+					row := instanceRow{Instance: i}
+					if identity.String() != "" {
+						row.Identity = &identity
+					}
+					rows = append(rows, row)
+				}
+				enc := json.NewEncoder(cmd.OutOrStdout())
+				enc.SetIndent("", "  ")
+				return enc.Encode(rows)
+			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
-			fmt.Fprintln(w, "UUID\tLABEL\tFAMILY\tSTATE")
+			fmt.Fprintln(w, "UUID\tLABEL\tFAMILY\tSTATE\tAGENT / STARTED BY")
 			for _, i := range all {
 				state := "active"
 				if !i.Active() {
 					state = "retired"
 				}
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", i.UUID, i.Label, i.Family, state)
+				identity := instanceIdentity(i).String()
+				if identity == "" {
+					identity = "-"
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", i.UUID, i.Label, i.Family, state, identity)
 			}
 			return w.Flush()
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
+	return cmd
 }
 
 func newOpenCmd(store *fleet.InstanceStore) *cobra.Command {

@@ -18,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
@@ -66,6 +67,9 @@ type SessionSummary struct {
 	Cwd      string   `json:"cwd,omitempty"`
 	Joined   string   `json:"joined,omitempty"`
 	Commands []string `json:"commands"`
+	// Identity is the shared agent identity (story 20207ad57c93): the
+	// agent as tool:model with its model source, and who started it.
+	Identity *principal.Identity `json:"identity,omitempty"`
 }
 
 // SummarizeSessions projects a room snapshot in input order for chat and the board.
@@ -82,6 +86,7 @@ func SummarizeSessions(members []room.Card) SessionsEnvelope {
 				cmds = names
 			}
 		}
+		identity := bus.IdentityForCard(c, members, osAccountName())
 		rows = append(rows, SessionSummary{
 			ID:       c.ID,
 			Binding:  c.Binding,
@@ -96,6 +101,7 @@ func SummarizeSessions(members []room.Card) SessionsEnvelope {
 			Cwd:      c.Cwd,
 			Joined:   c.Joined,
 			Commands: cmds,
+			Identity: &identity,
 		})
 	}
 	return SessionsEnvelope{
@@ -127,8 +133,8 @@ func newChatSessionsCmd() *cobra.Command {
 				fmt.Fprintln(w, "nothing live — start an agent with `bashy chat --agent NICK` or `--band N`")
 				return nil
 			}
-			fmt.Fprintf(w, "%-24s %-22s %-4s %-11s %-8s %-9s %s\n",
-				"ID", "BINDING", "BAND", "MODE", "PID", "REACH", "JOINED")
+			fmt.Fprintf(w, "%-24s %-22s %-4s %-11s %-8s %-9s %-20s %s\n",
+				"ID", "BINDING", "BAND", "MODE", "PID", "REACH", "JOINED", "AGENT / STARTED BY")
 			for _, c := range members {
 				band := "-"
 				if c.Band > 0 {
@@ -138,8 +144,12 @@ func newChatSessionsCmd() *cobra.Command {
 				if mode == "" {
 					mode = "-"
 				}
-				fmt.Fprintf(w, "%-24s %-22s %-4s %-11s %-8d %-9s %s\n",
-					c.ID, c.Binding, band, mode, c.PID, reachLabel(c), c.Joined)
+				identity := bus.IdentityForCard(c, members, osAccountName()).String()
+				if identity == "" {
+					identity = "-"
+				}
+				fmt.Fprintf(w, "%-24s %-22s %-4s %-11s %-8d %-9s %-20s %s\n",
+					c.ID, c.Binding, band, mode, c.PID, reachLabel(c), c.Joined, identity)
 			}
 			// WHAT TO DO WITH A ROW. The list already answered "what is alive";
 			// it did not answer the question anyone reading it actually has,

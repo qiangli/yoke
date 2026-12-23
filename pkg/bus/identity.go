@@ -38,27 +38,7 @@ func identityFor(speaker ProcessSpeaker, hasSpeaker bool, cards []room.Card, anc
 
 	var id principal.Identity
 	if card != nil {
-		id.Tool, id.Model = cardToolModel(*card)
-		if id.Model != "" {
-			id.ModelSource = principal.ModelObserved
-		}
-		id.Session = card.ID
-		id.StartedBy = starterChain(*card, cards, login)
-		// A dispatcher-launched member whose card states no model: the
-		// catalog binding is a declaration, shown as declared.
-		if id.Model == "" && card.Member != "" {
-			if ag, ok := FleetAgentLookup(card.Member); ok {
-				if id.Tool == "" {
-					id.Tool = ag.Tool
-				}
-				if ag.Model != "" {
-					id.Model, id.ModelSource = ag.Model, principal.ModelDeclared
-				}
-			}
-		}
-		if id.Model == "" && id.Tool != "" {
-			id.ModelSource = principal.ModelUnknown
-		}
+		id = IdentityForCard(*card, cards, login)
 	}
 
 	if hasSpeaker {
@@ -130,20 +110,6 @@ func ancestorCard(cards []room.Card, ancestor func(int) bool) *room.Card {
 	return fallback
 }
 
-func cardToolModel(c room.Card) (tool, model string) {
-	tool, model = strings.TrimSpace(c.Tool), strings.TrimSpace(c.Model)
-	if b := strings.TrimSpace(c.Binding); b != "" {
-		if bt, bm, ok := strings.Cut(b, ":"); ok {
-			if tool == "" {
-				tool = strings.TrimSpace(bt)
-			}
-			if model == "" {
-				model = strings.TrimSpace(bm)
-			}
-		}
-	}
-	return tool, model
-}
 
 // starterChain walks who launched this session, then who launched them,
 // keeping every link. A principal with no card behind it is the end of
@@ -225,4 +191,48 @@ func stampIdentity() *principal.Identity {
 		return nil
 	}
 	return &id
+}
+
+// IdentityForCard builds the shared identity for one live session card:
+// the agent as tool:model (observed from the card, declared from its
+// binding or the catalog, or unknown — never guessed), its session id,
+// and who started it. A card that leaves Principal empty is a session a
+// person opened on this host, so its starter is the host account.
+func IdentityForCard(c room.Card, cards []room.Card, login string) principal.Identity {
+	var id principal.Identity
+	id.Tool = strings.TrimSpace(c.Tool)
+	switch {
+	case strings.TrimSpace(c.Model) != "":
+		id.Model, id.ModelSource = strings.TrimSpace(c.Model), principal.ModelObserved
+	default:
+		if b := strings.TrimSpace(c.Binding); b != "" {
+			if bt, bm, ok := strings.Cut(b, ":"); ok {
+				if id.Tool == "" {
+					id.Tool = strings.TrimSpace(bt)
+				}
+				if bm = strings.TrimSpace(bm); bm != "" {
+					id.Model, id.ModelSource = bm, principal.ModelDeclared
+				}
+			}
+		}
+	}
+	if id.Model == "" && c.Member != "" {
+		if ag, ok := FleetAgentLookup(c.Member); ok {
+			if id.Tool == "" {
+				id.Tool = ag.Tool
+			}
+			if ag.Model != "" {
+				id.Model, id.ModelSource = ag.Model, principal.ModelDeclared
+			}
+		}
+	}
+	if id.Model == "" && id.Tool != "" {
+		id.ModelSource = principal.ModelUnknown
+	}
+	id.Session = c.ID
+	id.StartedBy = starterChain(c, cards, login)
+	if len(id.StartedBy) == 0 && strings.TrimSpace(c.Principal) == "" && login != "" {
+		id.StartedBy = []principal.Starter{{Kind: "owner", Name: login}}
+	}
+	return id
 }
