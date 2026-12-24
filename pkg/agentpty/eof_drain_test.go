@@ -68,7 +68,7 @@ func (s *slowWriter) Write(p []byte) (int, error) {
 // can race flush(), while a silence-bounded drain waits for active writes and
 // delivers every line with exit code 3.
 func TestRunDrainsSlowSinkWithoutLoss(t *testing.T) {
-	cmd := exec.Command("sh", "-c", "seq 1 1000; exit 3")
+	cmd := exec.Command("/bin/sh", "-c", "seq 1 1000; exit 3")
 	sw := &slowWriter{delay: 100 * time.Millisecond}
 	exit, reason, err := Run(cmd, sw, Options{Capture: true, MaxRuntime: 15 * time.Second})
 	if err != nil || exit != 3 || reason != "" {
