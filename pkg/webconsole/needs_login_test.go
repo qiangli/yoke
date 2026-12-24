@@ -109,8 +109,13 @@ func TestNeedsCrossSite(t *testing.T) {
 func TestNeedsContext(t *testing.T) {
 	isolateNeedsStore(t)
 	req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: strings.Repeat("word ", 110) + "end", Refs: []string{"story:abc"}, Sprint: "741", Risk: []string{"deploy"}})
-	c := ask.DescribeNeed(req)
 	ns := needsForBoard(time.Now())
+	report := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedTriage, Title: "Activity report"})
+	report.Approval.Need.Recommend = "see"
+	if c := ask.DescribeNeed(report); !report.ClearableReport() || c.Answer != "" {
+		t.Fatalf("report must have no command, got %q", c.Answer)
+	}
+	c := ask.DescribeNeed(req)
 	if len(ns) != 1 || ns[0].Description != c.Description || len(strings.Fields(c.Description)) != 100 || !strings.Contains(c.Full, "end") || !strings.Contains(c.Description, "story:abc") || c.Outpost == "" || len(c.Chain) == 0 || len(c.History) == 0 || !strings.HasPrefix(c.Answer, "bashy approve allow ") {
 		t.Fatalf("context %+v", c)
 	}

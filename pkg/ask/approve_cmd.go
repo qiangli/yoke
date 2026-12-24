@@ -208,20 +208,15 @@ func newApproveListCmd() *cobra.Command {
 				what := strings.Join(v.Argv, " ")
 				state := v.State
 				if v.Need != nil {
-					what = v.Need.Kind + ": " + v.Description
+					what = v.Outpost + " · " + v.Need.Kind + ": " + v.Need.Title
 					if v.Decision != nil && v.Decision.OnBehalfOf != "" {
-						what += " (" + v.Decision.By + " for " + v.Decision.OnBehalfOf + ")"
+						what = "(" + v.Decision.By + " for " + v.Decision.OnBehalfOf + ") " + what
 					}
 					if v.Decision == nil {
 						state = v.NeedState
 					}
 				}
-				if v.NeedContext != nil {
-					what = v.Outpost + " · " + what
-				} else {
-					what = clip(what, 80)
-				}
-				fmt.Fprintf(w, "%-10s %-9s %-8s %-8s %s\n", shortID(v.ID), state, v.Source, v.Token, what)
+				fmt.Fprintf(w, "%-10s %-9s %-8s %-8s %s\n", shortID(v.ID), state, v.Source, v.Token, clip(what, 80))
 			}
 			return nil
 		},

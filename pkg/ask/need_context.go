@@ -28,7 +28,7 @@ func DescribeNeed(r Request) NeedContext {
 	if !r.ClearableReport() {
 		c.Answer = "bashy approve allow " + shortID(r.ID)
 	}
-	if id := n.Recommend; id != "" {
+	if id := n.Recommend; c.Answer != "" && id != "" {
 		if !plainOptionID.MatchString(id) {
 			id = "'" + strings.ReplaceAll(id, "'", "'\\''") + "'"
 		}

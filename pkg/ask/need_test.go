@@ -408,3 +408,16 @@ func TestNeedForgetWithdrawsApproval(t *testing.T) {
 		t.Fatalf("re-raised approval did not ask again: %+v", v)
 	}
 }
+
+func TestNeedBriefListFullShow(t *testing.T) {
+	isolateNeeds(t)
+	id := raise(t, "--kind", "decision", "--title", strings.Repeat("context ", 120)+"final words")
+	list, _, err := runApprove(t, "list")
+	if err != nil || strings.Count(strings.TrimSpace(list), "\n") != 1 || !strings.Contains(list, "context") || !strings.Contains(list, "…") || len(list) > 240 {
+		t.Fatalf("list: %q, %v", list, err)
+	}
+	show, _, err := runApprove(t, "show", id)
+	if err != nil || !strings.Contains(show, "final words") {
+		t.Fatalf("show: %q, %v", show, err)
+	}
+}
