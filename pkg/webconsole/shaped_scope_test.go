@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	core "github.com/qiangli/yoke/pkg/shape"
 	"github.com/qiangli/yoke/pkg/shape/evidence"
+	shape "github.com/qiangli/yoke/pkg/shape/state"
 	shapeverify "github.com/qiangli/yoke/pkg/shape/verify"
 )
 
@@ -227,6 +228,38 @@ func TestWebconsoleOutOfScopeWishQueuesOnOwnerAndCoOwnerDecides(t *testing.T) {
 		hdr = hdr.Clone()
 		hdr.Set("Content-Type", "application/json")
 		return send(h, http.MethodPost, path, "127.0.0.1:4100", hdr, body).Result()
+	}
+
+	// Unattended shaping is opt-in on every host. With no opt-in in this home
+	// a repairable incident is recorded and reported only: it fails at once,
+	// no repair starts, and the refusal is on the decision log.
+	oldHook := startRepair
+	startRepair = func(*shapedApp, string, Incident) { t.Fatal("started a repair without the opt-in") }
+	t.Cleanup(func() { startRepair = oldHook })
+	refused := postJSON(hdrO, "/api/shape/site/incidents", `{"kind":"script","path":"/","message":"unit failed"}`)
+	startRepair = oldHook
+	var off struct {
+		ID    string `json:"incident"`
+		State string `json:"state"`
+	}
+	if refused.StatusCode != http.StatusCreated || json.NewDecoder(refused.Body).Decode(&off) != nil || off.ID == "" || off.State != string(IncidentFailed) {
+		t.Fatalf("incident without the opt-in = %d %s, want 201 failed", refused.StatusCode, refused.Body)
+	}
+	log, err := shape.ReadAutoLog(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onRecord := false
+	for _, d := range log {
+		if d.Event == "refusal" && d.Result == "off" && d.Ref == off.ID {
+			onRecord = true
+		}
+	}
+	if !onRecord {
+		t.Fatalf("refusal of %s is not on the decision log: %+v", off.ID, log)
+	}
+	if err := shape.SetAuto(home, true); err != nil {
+		t.Fatal(err)
 	}
 
 	// A (edit only) posts a wish -> 202 Accepted, filed as a request on O's queue.

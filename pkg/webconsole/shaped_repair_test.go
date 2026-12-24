@@ -98,6 +98,11 @@ func TestRepairPipeline(t *testing.T) {
 	}{{"fix", "activated", 1}, {"add", "refused", 1}, {"fail", "failed", 2}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			app, incidents, delegate, base := repairFixture(t, tc.mode)
+			// Unattended shaping is opt-in on every host; the fixture's home
+			// starts without it (TestRepairPipelineRefusedWithoutOptIn).
+			if err := shape.SetAuto(app.opts.Home, true); err != nil {
+				t.Fatal(err)
+			}
 			in, start, err := incidents.Observe(Incident{App: "notes", Kind: IncidentAPI, Path: "api/list", Status: 500, Message: "unit list failed", Evidence: "exit 1", BaseRev: base}, time.Now())
 			if err != nil || !start {
 				t.Fatalf("observe: %v %v", start, err)
@@ -150,6 +155,27 @@ func TestRepairPipeline(t *testing.T) {
 				t.Fatalf("retry briefs: %v", delegate.tasks)
 			}
 		})
+	}
+}
+
+// Unattended shaping is opt-in: with no opt-in in the home the same repair is
+// refused before any attempt, and the delegate never runs.
+func TestRepairPipelineRefusedWithoutOptIn(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture uses /bin/sh")
+	}
+	app, incidents, delegate, base := repairFixture(t, "fix")
+	in, start, err := incidents.Observe(Incident{App: "notes", Kind: IncidentAPI, Path: "api/list", Status: 500, Message: "unit list failed", Evidence: "exit 1", BaseRev: base}, time.Now())
+	if err != nil || !start {
+		t.Fatalf("observe: %v %v", start, err)
+	}
+	app.repairIncident(context.Background(), "device:alice", in.ID)
+	got, err := incidents.Get(in.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Attempts) != 0 || len(delegate.tasks) != 0 {
+		t.Fatalf("repair ran without the opt-in: %+v %v", got, delegate.tasks)
 	}
 }
 
