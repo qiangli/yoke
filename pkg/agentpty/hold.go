@@ -124,14 +124,63 @@ func (s *typingState) feedObserved(p []byte) (cleared bool) {
 }
 
 func (s *typingState) feedByte(b byte) {
-	switch s.esc {
-	case 1: // after ESC
-		s.esc = 0
-		if b == '[' {
-			s.esc = 2
-			s.csi = s.csi[:0]
+	// Escape-sequence states. Terminal replies (OSC/DCS/APC/PM/SOS
+	// strings, SS3 keys) arrive on this same stream and are consumed
+	// whole, split reads included, so they never count as typing
+	// (story b80b38a59fde).
+	for {
+		switch s.esc {
+		case 1: // after ESC
+			s.esc = 0
+			switch b {
+			case '[':
+				s.esc = 2
+				s.csi = s.csi[:0]
+				return
+			case ']', 'P', '_', '^', 'X': // OSC, DCS, APC, PM, SOS
+				s.esc = 3
+				return
+			case 'O': // SS3: exactly one more byte
+				s.esc = 5
+				return
+			}
+			// Not a sequence starter: the byte is the person's own
+			// typing after a lone ESC key. Count it, below.
+		case 3: // inside a string, ends at BEL or ST (ESC \)
+			switch b {
+			case 0x07:
+				s.esc = 0
+			case 0x1b:
+				s.esc = 4
+			case '\r', '\n', 0x03:
+				// A person's Enter or Ctrl-C ends the string too and
+				// acts as it does in plain text: terminal replies
+				// never contain CR, so this only fires for a person
+				// who pressed an Alt-] style key and kept typing —
+				// their line must stay tracked (b80b38a59fde review).
+				s.esc = 0
+				s.clearLineLocked()
+			}
+			return
+		case 4: // ESC inside a string: ST ends it, anything else aborts
+			switch b {
+			case '\\':
+				s.esc = 0
+				return
+			case '\r', '\n', 0x03:
+				s.esc = 0
+				s.clearLineLocked()
+				return
+			}
+			s.esc = 1
+			continue
+		case 5: // SS3 final byte
+			s.esc = 0
+			return
 		}
-		return
+		break
+	}
+	switch s.esc {
 	case 2: // inside CSI, ends at a final byte 0x40-0x7e
 		if b >= 0x40 && b <= 0x7e {
 			if b == '~' {

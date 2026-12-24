@@ -57,6 +57,86 @@ func TestTypingStateLineLifecycle(t *testing.T) {
 	}
 }
 
+// Terminal replies are not typing (story b80b38a59fde): a terminal
+// answers the program's queries (colour reports, DCS/APC strings, SS3
+// keys) on the same input stream, and none of it may count as the
+// person's half-typed line — otherwise every steer is held forever
+// behind a line nobody typed. Each reply is also fed split at every
+// byte, because a read boundary can fall anywhere inside it.
+func TestTypingStateTerminalRepliesAreNotTyping(t *testing.T) {
+	replies := map[string]string{
+		"OSC colour, BEL":  "\x1b]11;rgb:0000/0000/0000\x07",
+		"OSC colour, ST":   "\x1b]11;rgb:0000/0000/0000\x1b\\",
+		"DCS device":       "\x1bP>|Term 1.0\x1b\\",
+		"APC kitty":        "\x1b_Gi=1;OK\x1b\\",
+		"PM":               "\x1b^note\x1b\\",
+		"SOS":              "\x1bXnote\x1b\\",
+		"SS3 arrow":        "\x1bOA",
+		"CSI attributes":   "\x1b[?62;22c",
+		"CSI version":      "\x1b[>0;10;1c",
+	}
+	for name, reply := range replies {
+		for split := 0; split <= len(reply); split++ {
+			s := newTypingState()
+			s.feed([]byte(reply[:split]))
+			s.feed([]byte(reply[split:]))
+			if s.unfinished() {
+				t.Fatalf("%s split %d: reply counted as typing, line %q", name, split, s.line)
+			}
+		}
+	}
+}
+
+// Text typed before and after a terminal reply is still the person's
+// line, held exactly as before.
+func TestTypingStateReplyBetweenTypedTextStillHeld(t *testing.T) {
+	s := newTypingState()
+	s.feed([]byte("ab"))
+	s.feed([]byte("\x1b]11;rgb:0000/0000/0000\x07"))
+	s.feed([]byte("cd"))
+	if !s.unfinished() || string(s.line) != "abcd" {
+		t.Fatalf("line = %q unfinished=%v, want abcd held", s.line, s.unfinished())
+	}
+	s.feed([]byte("\r"))
+	if s.unfinished() {
+		t.Fatal("Enter must still submit the person's line")
+	}
+}
+
+// A string ended by the person's own Enter or Ctrl-C acts as it does
+// in plain text, and typing after it is tracked again: Alt-] or
+// Alt-Shift-P must not put the tracker in a string until BEL and
+// swallow everything after, Enter included (b80b38a59fde review).
+func TestTypingStateStringEndedByEnterThenTypingHeld(t *testing.T) {
+	for _, end := range []string{"\r", "\n", "\x03"} {
+		s := newTypingState()
+		s.feed([]byte("\x1bP"))  // Alt-Shift-P opens a DCS string
+		s.feed([]byte("x"))      // string content
+		s.feed([]byte(end))      // the person's Enter / Ctrl-C ends it
+		s.feed([]byte("hello"))  // typing after it
+		if string(s.line) != "hello" || !s.unfinished() {
+			t.Fatalf("end %q: line = %q unfinished=%v, want hello held", end, s.line, s.unfinished())
+		}
+		osc := newTypingState()
+		osc.feed([]byte("\x1b]")) // Alt-] opens an OSC string
+		osc.feed([]byte(end))
+		osc.feed([]byte("hello"))
+		if string(osc.line) != "hello" || !osc.unfinished() {
+			t.Fatalf("osc end %q: line = %q, want hello held", end, osc.line)
+		}
+	}
+}
+
+// A lone ESC key followed by typing does not swallow the typing.
+func TestTypingStateLoneEscapeThenTyping(t *testing.T) {
+	s := newTypingState()
+	s.feed([]byte("\x1b"))
+	s.feed([]byte("hi"))
+	if string(s.line) != "hi" {
+		t.Fatalf("line = %q, want hi (ESC must not swallow typing)", s.line)
+	}
+}
+
 // Held messages are delivered whole, in order, only after the person
 // submits; several senders keep their order.
 func TestTypingStateHeldDeliveredInOrderAfterSubmit(t *testing.T) {
