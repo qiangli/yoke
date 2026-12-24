@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/assetring"
+	"github.com/qiangli/yoke/pkg/outpostagent"
 )
 
 // The optional org overlay.
@@ -63,7 +64,8 @@ func (c CloudConfig) Resolve() (CloudClient, error) {
 //	       attachment token, cloudbox host token, or the legacy Outpost
 //	       pairing token) > the read-only legacy master credential
 //
-// A credential is never sent to a server that did not issue it (S490.5). An
+// A credential is never sent to a server that did not issue it (S490.5); an
+// inherited token this host stores for another server is passed over. An
 // empty token means "not paired and nothing set"; the caller words the
 // refusal for its own feature. Account reads use ResolveMaster.
 func ResolveCloud(urlOverride, tokenOverride string) (base, token string) {
@@ -80,11 +82,41 @@ func ResolveMaster(urlOverride, tokenOverride string) (base, token string) {
 
 func resolveCloud(urlOverride, tokenOverride, configBase string) (base, token string) {
 	base = strings.TrimRight(firstNonEmptyStr(urlOverride, os.Getenv("BASHY_CLOUDBOX_URL"), configBase, "https://ai.dhnt.io"), "/")
-	token = firstNonEmptyStr(tokenOverride, os.Getenv("BASHY_FLEET_TOKEN"), os.Getenv("BASHY_API_KEY"))
+	inherited := firstNonEmptyStr(os.Getenv("BASHY_FLEET_TOKEN"), os.Getenv("BASHY_API_KEY"))
+	if issuedElsewhere(inherited, base) {
+		inherited = "" // a launched agent carries one server's token; base has its own
+	}
+	token = firstNonEmptyStr(tokenOverride, inherited)
 	if token == "" {
 		token = pairedToken(base)
 	}
 	return base, token
+}
+
+// issuedElsewhere reports whether token is a credential this host stores for
+// a server other than base.
+func issuedElsewhere(token, base string) bool {
+	a, ok := pairingRecord()
+	if !ok || token == "" {
+		return false
+	}
+	origin, elsewhere := outpostagent.Origin(base), false
+	issued := func(tok, server string) bool {
+		if strings.TrimSpace(tok) != token {
+			return false
+		}
+		elsewhere = true
+		return outpostagent.Origin(server) == origin
+	}
+	if a.Cloudbox.Paired() && issued(a.Cloudbox.Token, a.Cloudbox.PortalURL) {
+		return false
+	}
+	for _, at := range a.Attachments {
+		if issued(at.Token, at.Endpoint) {
+			return false
+		}
+	}
+	return elsewhere
 }
 
 func outpostToken() string {

@@ -1,8 +1,12 @@
 package weave
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +68,17 @@ func TestSessionBaseIsTheMasterOnASatelliteAttachedHost(t *testing.T) {
 	base, _, err = resolveSessionCredentials(&SessionPointer{CloudboxBase: "https://pinned.example"})
 	if err != nil || base != "https://pinned.example" {
 		t.Fatalf("pinned pointer: base=%q err=%v", base, err)
+	}
+}
+
+// The refusal names the server and what to run next (todo 2497342e22c1).
+func TestSessionUnauthorizedNamesServerAndNextStep(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"code":"unauthorized","error":"invalid token"}`, http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	err := (&httpSessionClient{BaseURL: srv.URL, Token: "t"}).RevokeShare(context.Background(), "x", "y")
+	if err == nil || !strings.Contains(err.Error(), srv.URL) || !strings.Contains(err.Error(), "env -u BASHY_FLEET_TOKEN") || !strings.Contains(err.Error(), "bashy login") {
+		t.Fatalf("err = %v", err)
 	}
 }

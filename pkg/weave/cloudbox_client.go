@@ -423,7 +423,11 @@ func (c *httpSessionClient) doJSON(ctx context.Context, method, path string, bod
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return mapCloudboxError(resp.Status, respBody)
+		err := mapCloudboxError(resp.Status, respBody)
+		if resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("%w; %s refused this credential: run the command again with `env -u BASHY_FLEET_TOKEN`, and if that is refused too, `bashy login`", err, c.BaseURL)
+		}
+		return err
 	}
 	if out == nil || len(respBody) == 0 {
 		return nil
