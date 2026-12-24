@@ -29,6 +29,10 @@ func TestDOMRepairOverlay(t *testing.T) {
 	notes := Panel{Name: "notes", Label: "Notes", Path: "/notes/", ShapedSource: source,
 		Auth: AuthSystem, Source: "registered", Available: true}
 	home := t.TempDir()
+	// Repairs start by themselves only where the owner turned automation on.
+	if err := shape.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	base, ctx, errs := domEnv(t, Options{Panels: []Panel{notes},
 		Shape: ShapeOptions{Home: home, WorkRoot: t.TempDir(), Runner: []string{"/bin/sh"}, Level: contain.LevelProcess}})
 

@@ -17,6 +17,10 @@ import (
 func TestDOMGenieAccess(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
+	// The change notice belongs to automation the owner turned on.
+	if err := state.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	source, a, b, _, _, _, _, _ := historyFixture(t, home)
 	opts := productionShapeOptions()
 	opts.Home, opts.WorkRoot, opts.Runner = home, t.TempDir(), shapedFixtureRunner(t)

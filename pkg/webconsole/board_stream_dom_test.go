@@ -151,6 +151,7 @@ func TestDOMStreamDiffNeverReplacesEditedNeedRow(t *testing.T) {
 				var v map[string]any
 				_ = json.Unmarshal(rec.Body.Bytes(), &v)
 				v["can_answer"] = true
+				delete(v, "outposts") // This fixture supplies a single console permission.
 				raw, _ := json.Marshal(map[string]any{"type": "snapshot", "seq": 1, "board": v})
 				w.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", raw)
