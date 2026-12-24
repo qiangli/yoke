@@ -22,7 +22,7 @@ func TestChatSteerAndInterruptJSON(t *testing.T) {
 		value any
 		frame string
 	}{
-		{[]string{"hello"}, "queued", false, agentpty.TextFrame("hello")},
+		{[]string{"hello"}, "queued", false, agentpty.TextFrame("[steer] from conductor: hello")},
 		{[]string{"--enter"}, "turn_started", false, agentpty.EnterFrame(false)},
 		{nil, "sent", "ESC", agentpty.VerbatimFrame([]byte{0x1b})},
 	} {

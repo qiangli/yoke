@@ -134,6 +134,8 @@ func HasCapability(c Card, capability string) bool {
 
 // Event is one timeline entry — a join/leave/steer/command/status/note the room records.
 type Event struct {
+	SenderLabel string `json:"sender_label,omitempty"` // display only, never a principal
+
 	Seq       int64  `json:"seq"`
 	TS        string `json:"ts"`
 	Type      string `json:"type"` // join | leave | steer | command | interrupt | status | note | notify | sprint | handoff | todo | approval | usage | inbound

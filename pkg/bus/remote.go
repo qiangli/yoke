@@ -256,7 +256,12 @@ func sendRemote(req SendRequest, route RemoteRoute) (SendResult, error) {
 	// The outbox copy. Its To is the remote address, so no local reader is
 	// obliged by it; it is the record of what was sent, with the same ID the
 	// recipient host will file it under.
-	seq, err := PostMessageSeq(Post{ID: id, From: req.From, To: route.Participant, Topic: req.Topic, Body: req.Body, FromParty: SenderParty(req.From)})
+	post := Post{ID: id, From: req.From, To: route.Participant, Topic: req.Topic, Body: req.Body}
+	if req.sender != nil {
+		post.From, post.Identity = req.sender.Name, req.sender.Identity
+	}
+	post.FromParty = SenderParty(post.From)
+	seq, err := PostMessageSeq(post)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("relay accepted %s (id %s) but the local outbox copy failed: %w", route.Participant, id, err)
 	}

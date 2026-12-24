@@ -195,6 +195,8 @@ func formatEvent(e room.Event) string {
 	switch {
 	case e.Principal != "":
 		line += "  <" + e.Principal + ">"
+	case e.SenderLabel != "":
+		line += "  <" + e.SenderLabel + ">"
 	case e.Actor != "":
 		line += "  <" + e.Actor + ">"
 	}
@@ -255,6 +257,8 @@ the raw append-only record; for messages addressed to you, read 'bashy inbox'.`,
 }
 
 // newChatSteerCmd injects a line into a live session mid-turn.
+var steerSender = bus.CurrentMessageSender
+
 func newChatSteerCmd() *cobra.Command {
 	var enter, force, asJSON bool
 	cmd := &cobra.Command{
@@ -313,7 +317,8 @@ func newChatSteerCmd() *cobra.Command {
 				}
 				return nil
 			}
-			_ = room.Emit(room.Event{Type: room.EventSteer, Actor: principalName(), Target: c.ID, Body: text})
+			sender := steerSender("")
+			_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: text})
 			if asJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(SteerReceipt{ID: c.ID})
 			}
@@ -513,21 +518,22 @@ func steerCard(c room.Card, from, text string) (SteerReceipt, error) {
 	if strings.TrimSpace(text) == "" {
 		return rec, fmt.Errorf("chat: steer needs text, or --enter to press Enter")
 	}
+	sender := bus.MessageSender{Name: from}
 	if strings.TrimSpace(from) == "" {
-		from = principalName()
+		sender = steerSender("")
 	}
 	if inbox := steerInbox(c); inbox != "" {
-		if err := bus.PostMessage(bus.Post{To: inbox, From: from, Topic: c.ID, Body: text}); err != nil {
+		if err := bus.PostMessage(bus.Post{To: inbox, From: sender.Name, Identity: sender.Identity, Topic: c.ID, Body: text}); err != nil {
 			return rec, err
 		}
 		rec.Queued = true
 		rec.Headless = c.Mode == "weave" && c.CtlSock == ""
 		return rec, nil
 	}
-	if err := deliverSteer(c, text); err != nil {
+	if err := deliverSteer(c, sender.SteerLine(text)); err != nil {
 		return rec, err
 	}
-	_ = room.Emit(room.Event{Type: room.EventSteer, Actor: from, Target: c.ID, Body: text})
+	_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: text})
 	return rec, nil
 }
 

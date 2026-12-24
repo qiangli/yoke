@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/principal"
 )
 
 // SendRequest is one authored post, with its target already chosen.
@@ -21,6 +22,7 @@ import (
 // skipping the live push. See dhnt/docs/agent-interaction-surfaces-design.md §5,
 // "a feature reaching one by a private path is a parity bug by construction".
 type SendRequest struct {
+	sender *MessageSender
 	// From is the resolved sender. Callers resolve it with BoardIdentity;
 	// PostMessageSeq refuses an empty one, because the board's one guarantee is
 	// that a post names who sent it.
@@ -124,6 +126,13 @@ func Send(req SendRequest) (SendResult, error) {
 
 func sendResolved(req SendRequest) (SendResult, error) {
 	body := req.Body
+	from, label := req.From, req.From
+	var identity *principal.Identity
+	if req.sender != nil {
+		from, label, identity = req.sender.Name, req.sender.Label(), req.sender.Identity
+	} else {
+		identity = stampIdentity()
+	}
 
 	if req.Audience != nil && !req.Audience.Empty() {
 		if err := req.Audience.Validate(); err != nil {
@@ -152,15 +161,15 @@ func sendResolved(req SendRequest) (SendResult, error) {
 			return SendResult{}, err
 		}
 		seq, err := PostMessageSeq(Post{
-			From: req.From, Audience: &aud, Mode: mode, Topic: req.Topic, Body: body,
-			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), Identity: stampIdentity(),
+			From: from, Audience: &aud, Mode: mode, Topic: req.Topic, Body: body,
+			FromParty: SenderParty(from), FromSeats: SenderSeats(from), Identity: identity,
 		})
 		if err != nil {
 			return SendResult{}, err
 		}
 		res := SendResult{Seq: seq, Kind: SendAudience, Label: aud.describe()}
 		for _, n := range names {
-			d := SteerLive(n, steerNotice(req.From, body))
+			d := steerLive(n, from, steerNotice(label, body))
 			d.State = deliveryState(n, seq, d.Steered, true)
 			res.Deliveries = append(res.Deliveries, d)
 		}
@@ -220,13 +229,13 @@ func sendResolved(req SendRequest) (SendResult, error) {
 			mode = ModeAny
 		}
 		seq, err := PostMessageSeq(Post{
-			From: req.From, To: rec.Addr, Seat: seat, Mode: mode, Topic: req.Topic, Body: body,
-			FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), ToParty: rec.Party, Identity: stampIdentity(),
+			From: from, To: rec.Addr, Seat: seat, Mode: mode, Topic: req.Topic, Body: body,
+			FromParty: SenderParty(from), FromSeats: SenderSeats(from), ToParty: rec.Party, Identity: identity,
 		})
 		if err != nil {
 			return SendResult{}, err
 		}
-		d := deliverDirect(rec, seq, steerNotice(req.From, body))
+		d := deliverDirect(rec, seq, from, steerNotice(label, body))
 		return SendResult{Seq: seq, Kind: SendDirect, Label: d.To, Deliveries: []Delivery{d}}, nil
 	}
 
@@ -234,8 +243,8 @@ func sendResolved(req SendRequest) (SendResult, error) {
 		return SendResult{}, &BodyError{Err: err}
 	}
 	seq, err := PostMessageSeq(Post{
-		From: req.From, Topic: req.Topic, Body: body,
-		FromParty: SenderParty(req.From), FromSeats: SenderSeats(req.From), Identity: stampIdentity(),
+		From: from, Topic: req.Topic, Body: body,
+		FromParty: SenderParty(from), FromSeats: SenderSeats(from), Identity: identity,
 	})
 	if err != nil {
 		return SendResult{}, err
@@ -243,7 +252,7 @@ func sendResolved(req SendRequest) (SendResult, error) {
 	res := SendResult{Seq: seq, Kind: SendBroadcast, Label: "the board"}
 	if FleetNames != nil {
 		for _, n := range FleetNames() {
-			d := SteerLive(n, steerNotice(req.From, body))
+			d := steerLive(n, from, steerNotice(label, body))
 			d.State = deliveryState(n, seq, d.Steered, true)
 			res.Deliveries = append(res.Deliveries, d)
 		}
@@ -257,7 +266,7 @@ func sendResolved(req SendRequest) (SendResult, error) {
 // post is merely accepted. An instance is steered by its ownership claim and
 // judged by its UUID-named cursor. Anything the board cannot prove stays
 // unverified and says so: acceptance is not delivery.
-func deliverDirect(rec Recipient, seq int64, notice string) Delivery {
+func deliverDirect(rec Recipient, seq int64, from, notice string) Delivery {
 	if rec.HuntGroup {
 		// Hunt-group main-line mail is never pushed into multiple live PTYs;
 		// the first live instance that consumes it claims it once.
@@ -277,7 +286,7 @@ func deliverDirect(rec Recipient, seq int64, notice string) Delivery {
 			steerTo, cursorOf, perReader = rec.RoleHolder, rec.RoleHolder, true
 		}
 	}
-	d := SteerLive(steerTo, notice)
+	d := steerLive(steerTo, from, notice)
 	d.State = deliveryState(cursorOf, seq, d.Steered, perReader)
 	d.To = rec.Label
 	switch {

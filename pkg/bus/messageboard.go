@@ -469,6 +469,7 @@ manually send numbered <=1024-byte parts using one token: '[ref:abc 1/3]',
 			if err != nil {
 				return err
 			}
+			sender := CurrentMessageSender(from)
 			body := strings.Join(args, " ")
 			if !aud.Empty() {
 				// ONE post carrying the selector — not one per member. See
@@ -479,7 +480,7 @@ manually send numbered <=1024-byte parts using one token: '[ref:abc 1/3]',
 					mode = ModeAny
 				}
 				res, err := Send(SendRequest{
-					From: from, Audience: &aud, Mode: mode, Topic: topic, Body: body,
+					From: from, sender: &sender, Audience: &aud, Mode: mode, Topic: topic, Body: body,
 				})
 				if err != nil {
 					return verbError("mb send", err)
@@ -510,7 +511,7 @@ manually send numbered <=1024-byte parts using one token: '[ref:abc 1/3]',
 			// none of the three fails with choices and writes nothing — a post to a
 			// name nobody answers was a receipt indistinguishable from a real
 			// delivery, which is exactly the defect being closed here.
-			res, err := Send(SendRequest{From: from, To: target, Topic: topic, Body: body})
+			res, err := Send(SendRequest{From: from, sender: &sender, To: target, Topic: topic, Body: body})
 			if err != nil {
 				return verbError("mb send", err)
 			}

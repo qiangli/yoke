@@ -7,12 +7,21 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 )
 
+func fixtureSender(t *testing.T) {
+	old := steerSender
+	t.Cleanup(func() { steerSender = old })
+	steerSender = func(string) bus.MessageSender {
+		return bus.MessageSender{Name: "conductor", Identity: &principal.Identity{StartedBy: []principal.Starter{{Kind: "person", Name: "conductor"}}}}
+	}
+}
 func steerAPIEnv(t *testing.T) *[]string {
 	t.Helper()
 	setTestHome(t, t.TempDir())
+	fixtureSender(t)
 	t.Setenv("BASHY_MB_DIR", t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv("BASHY_PRINCIPAL", "conductor")
@@ -139,5 +148,42 @@ func TestSteerableCard(t *testing.T) {
 		if got := SteerableCard(c.card); got != c.want {
 			t.Errorf("%s: SteerableCard = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+func TestSteerSender(t *testing.T) {
+	for _, tc := range []struct{ name, tool, starter string }{
+		{"person", "", ""}, {"reviewer", "tool", "owner"}, {"tool:unknown", "tool", "owner"}, {"worker", "tool", "manager"}, {"unknown", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := steerAPIEnv(t)
+			id := &principal.Identity{Tool: tc.tool}
+			if tc.starter != "" {
+				id.StartedBy = []principal.Starter{{Kind: tc.starter, Name: "starter"}}
+			}
+			steerSender = func(string) bus.MessageSender { return bus.MessageSender{Name: tc.name, Identity: id} }
+			c := room.Card{ID: "target", PID: os.Getpid(), CtlSock: "fake"}
+			if _, err := SteerSession(c, "", "decision"); err != nil {
+				t.Fatal(err)
+			}
+			label := tc.name
+			if tc.starter != "" {
+				label += " [tool:unknown, started by " + tc.starter + ":starter]"
+			}
+			if len(*frames) != 1 || (*frames)[0] != "fake|"+agentpty.TextFrame("[steer] from "+label+": decision") {
+				t.Fatal(*frames)
+			}
+			if ev := steerEvents(t, c.ID); len(ev) != 1 || !strings.Contains(formatEvent(ev[0]), label) {
+				t.Fatal(ev)
+			}
+			c.Caps = []string{newSteerInboxCap()}
+			if r, err := SteerSession(c, "", "decision"); err != nil || !r.Queued {
+				t.Fatal(r, err)
+			}
+			posts, err := bus.Posts()
+			if err != nil || len(posts) != 1 || posts[0].From != tc.name || posts[0].Identity == nil || posts[0].Identity.String() != id.String() {
+				t.Fatal(posts, err)
+			}
+		})
 	}
 }

@@ -158,10 +158,12 @@ func startSteerRelay(c room.Card, replayedThrough int64, openingDelivered func()
 					err = agentpty.ErrDialogActive
 					break
 				}
+				sender := bus.MessageSender{Name: post.From, Identity: post.Identity}
+				line := sender.SteerLine(post.Body)
 				if dialogs == nil {
-					err = deliverSteer(c, post.Body)
+					err = deliverSteer(c, line)
 				} else {
-					err = deliverSteerWith(c, post.Body, dialogs.Send)
+					err = deliverSteerWith(c, line, dialogs.Send)
 				}
 				if err != nil {
 					break
@@ -169,7 +171,7 @@ func startSteerRelay(c room.Card, replayedThrough int64, openingDelivered func()
 				if err = bus.MarkSeen(addr, post.Seq); err != nil {
 					break
 				}
-				_ = room.Emit(room.Event{Type: room.EventSteer, Actor: post.From, Target: c.ID, Body: post.Body})
+				_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: post.Body})
 			}
 			if err == nil && (len(posts) == 0 || ready) {
 				gate.Commit(sum, ok, time.Now())

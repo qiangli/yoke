@@ -18,6 +18,7 @@ func TestChatSteerQueuesUntilReadyOrTimeout(t *testing.T) {
 	for _, signal := range []string{"prompt", "room", "timeout"} {
 		t.Run(signal, func(t *testing.T) {
 			setTestHome(t, t.TempDir())
+			fixtureSender(t)
 			t.Setenv("BASHY_MB_DIR", t.TempDir())
 			t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 			t.Setenv("BASHY_PRINCIPAL", "conductor")
@@ -81,7 +82,7 @@ func TestChatSteerQueuesUntilReadyOrTimeout(t *testing.T) {
 				t.Fatal("queued lines not acknowledged")
 			}
 			// Join the writer before inspecting its in-memory trace.
-			want := []string{agentpty.TextFrame("first line"), agentpty.TextFrame("first line"), agentpty.TextFrame("second line")}
+			want := []string{agentpty.TextFrame("[steer] from conductor: first line"), agentpty.TextFrame("[steer] from conductor: first line"), agentpty.TextFrame("[steer] from conductor: second line")}
 			relay.Close()
 			if signal == "timeout" {
 				if firstAttempt.Sub(start) < timeout || strings.Count(warnings.String(), "warning:") != 1 {

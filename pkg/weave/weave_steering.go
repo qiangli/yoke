@@ -69,7 +69,7 @@ func weaveResumePrompt(it *weaveItem) (string, int64, error) {
 				if reader == runInbox {
 					replayedThrough = p.Seq
 				}
-				fmt.Fprintf(&thread, "\n[mb:%d] %s: %s\n", p.Seq, p.From, p.Body)
+				fmt.Fprintf(&thread, "\n[mb:%d] %s: %s\n", p.Seq, (bus.MessageSender{Name: p.From, Identity: p.Identity}).Label(), p.Body)
 				break
 			}
 		}

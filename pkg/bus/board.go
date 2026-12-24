@@ -1161,6 +1161,9 @@ type Delivery struct {
 // lose the message entirely if the post failed, and the durable copy is the one
 // that must not be optional.
 func SteerLive(agent, text string) Delivery {
+	return steerLive(agent, "", text)
+}
+func steerLive(agent, from, text string) Delivery {
 	d := Delivery{To: agent}
 	members, err := room.Members()
 	if err != nil {
@@ -1193,7 +1196,7 @@ func SteerLive(agent, text string) Delivery {
 		}
 		d.Steered = true
 		d.Reason = ""
-		_ = room.Emit(room.Event{Type: room.EventSteer, Target: c.ID, Body: text})
+		_ = room.Emit(room.Event{Type: room.EventSteer, Actor: from, Target: c.ID, Body: text})
 		return d
 	}
 	if d.Reason == "" {
