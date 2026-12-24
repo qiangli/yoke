@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,7 +100,7 @@ func (p *ProxyServer) Start(_ context.Context) error {
 	mux.HandleFunc("/", p.landingPage)
 
 	p.mux = mux
-	p.server = &http.Server{Addr: p.listenAddr, Handler: mux}
+	p.server = &http.Server{Addr: p.listenAddr, Handler: hostOriginGuard(mux)}
 
 	slog.Info("otel proxy: starting", "addr", p.listenAddr)
 	go func() {
@@ -214,4 +215,74 @@ func displayName(path string) string {
 	}
 	s = strings.ReplaceAll(s, "-", " ")
 	return strings.Title(s)
+}
+
+// hostOriginGuard refuses a request a web page could have made to this
+// loopback telemetry proxy: a name that is not this computer's, or any
+// foreign web-page Origin. Exporters and container senders carry no Origin
+// and reach the host by a loopback address or a container-host name, so they
+// pass. This is the short form of yoke/pkg/hostguard (the full rule), inlined
+// because this external module does not import the main yoke module.
+func hostOriginGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !telemetryOwnName(r.Host) {
+			http.Error(w, "this address is not one of this computer's own names (see yoke/pkg/hostguard)", http.StatusForbidden)
+			return
+		}
+		origin, site := r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site")
+		blindWrite := origin == "" && r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			site != "" && site != "same-origin" && site != "none"
+		if blindWrite || origin != "" && !telemetryOwnOrigin(r, origin) {
+			http.Error(w, "this request comes from another web page (see yoke/pkg/hostguard)", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func telemetryOwnName(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return false
+	}
+	switch strings.ToLower(host) {
+	case "localhost", "host.docker.internal", "host.containers.internal":
+		return true
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	self, _ := os.Hostname()
+	self = strings.TrimSuffix(self, ".")
+	short, _, _ := strings.Cut(self, ".")
+	return short != "" && (strings.EqualFold(host, self) || strings.EqualFold(host, short) || strings.EqualFold(host, short+".local"))
+}
+
+// telemetryOwnOrigin accepts the page this proxy served itself, exact port
+// included, and the page outpost published it as. A foreign page cannot claim
+// the second: a browser does not let it add these headers to another site.
+func telemetryOwnOrigin(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "http" && strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if r.Header.Get("X-Forwarded-Prefix") == "" {
+		return false
+	}
+	for _, host := range strings.Split(r.Header.Get("X-Forwarded-Host"), ",") {
+		if host = strings.TrimSpace(host); host != "" && strings.EqualFold(u.Host, host) {
+			return true
+		}
+	}
+	return false
 }
