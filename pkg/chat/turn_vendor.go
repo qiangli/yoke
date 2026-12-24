@@ -1,13 +1,17 @@
 package chat
 
 import (
+	"database/sql"
 	"encoding/json"
+	"net/url"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/room"
+	_ "modernc.org/sqlite"
 )
 
 // Never put arbitrary provider messages (which can include the request,
@@ -58,7 +62,28 @@ type turnEvent struct {
 	success bool
 }
 
+// ZCode gives every new conversation a fresh bootstrap, even within the
+// same PTY. A directory or a trace alone cannot distinguish sibling processes.
+// Only inspect the runtime registration. Never read conversation contents.
+func zcodePresence(home string, pid int) string {
+	if pid <= 0 || home == "" {
+		return ""
+	}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(home, ".zcode/cli/db/db.sqlite")), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return ""
+	}
+	defer db.Close()
+	var id string
+	if err = db.QueryRow("SELECT min(session_id) FROM session_runtime_presence WHERE process_id=? HAVING count(DISTINCT session_id)=1", pid).Scan(&id); err != nil {
+		return ""
+	}
+	return id
+}
+
 type vendorLog struct {
+	boundAt                     time.Time
 	tool, cwd, session, hardRun string
 	pid                         int
 	start                       time.Time
@@ -82,7 +107,9 @@ func (v *vendorLog) zcode(line []byte) turnEvent {
 		return turnEvent{}
 	}
 	at := r.Timestamp.UTC()
-	if r.Event == "bootstrap.app.startup.runtime_config.completed" && r.Context.WorkingDirectory == v.cwd && at.Sub(v.start) < 30*time.Second {
+	// A standalone log replay can establish the original bootstrap only.
+	// Live streams are bound by process before reading any records.
+	if v.pid == 0 && r.Event == "bootstrap.app.startup.runtime_config.completed" && r.Context.WorkingDirectory == v.cwd && at.Sub(v.start) < 30*time.Second {
 		if v.session != "" && v.session != r.SessionID {
 			v.ambiguous = true
 		}
@@ -116,6 +143,7 @@ func (v *vendorLog) muse(line []byte, dir string) turnEvent {
 		Payload struct {
 			Kind    string
 			Run     string `json:"run_id"`
+			Record  struct{ PID int }
 			Payload struct {
 				Route struct{ PID int } `json:"route_facts"`
 			}
@@ -133,8 +161,18 @@ func (v *vendorLog) muse(line []byte, dir string) turnEvent {
 		return turnEvent{}
 	}
 	p := r.Payload
-	if r.Kind == "runtime.session_start.intake_v3" && p.Payload.Route.PID == v.pid && v.pid > 0 {
-		v.session = dir
+	var pid int
+	switch r.Kind {
+	case "runtime.session_start.intake_v3":
+		pid = p.Payload.Route.PID
+	case "runtime.session.route_facts":
+		pid = p.Record.PID
+	}
+	if pid > 0 && pid == v.pid && at.After(v.boundAt) {
+		if v.session != dir {
+			v.hardRun = ""
+		}
+		v.session, v.boundAt = dir, at
 	}
 	if dir != v.session || r.Kind != "runtime.session" || p.Kind != "run" || p.Run == "" {
 		return turnEvent{}

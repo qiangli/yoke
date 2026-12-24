@@ -109,9 +109,7 @@ func (w *turnWatch) screen(now time.Time) turnEvent {
 
 func (w *turnWatch) read(path string, now time.Time) {
 	dir := filepath.Base(filepath.Dir(path))
-	if w.tool == "muse" && w.session != "" && dir != w.session {
-		return
-	}
+
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() || st.ModTime().Before(w.start) {
 		return
@@ -119,6 +117,16 @@ func (w *turnWatch) read(path string, now time.Time) {
 	off := w.offsets[path]
 	if off == st.Size() {
 		return
+	}
+	if w.tool == "zcode" {
+		id := zcodePresence(w.home, w.pid)
+		if id == "" {
+			return
+		} // retry a registration in progress on the next poll
+		if w.session != "" && w.session != id {
+			w.conversationChanged()
+		}
+		w.session = id
 	}
 	if off > st.Size() {
 		off = 0
@@ -151,7 +159,11 @@ func (w *turnWatch) read(path string, now time.Time) {
 		}
 		var e turnEvent
 		if w.tool == "muse" {
+			previous := w.session
 			e = w.muse(line, dir)
+			if previous != "" && previous != w.session {
+				w.conversationChanged()
+			}
 		} else {
 			e = w.zcode(line)
 		}
@@ -163,6 +175,22 @@ func (w *turnWatch) read(path string, now time.Time) {
 		}
 	}
 }
+
+// A terminal failure belongs to the old conversation. A plan limit,
+// including one with an inferred time, still applies to the next one.
+func (w *turnWatch) conversationChanged() {
+	if w.pending != nil && w.pending.State != "limit" {
+		w.pending = nil
+	}
+	if w.current != nil && w.current.State != "limit" {
+		w.current = nil
+		w.notified = false
+	}
+	w.mu.Lock()
+	w.tail = ""
+	w.mu.Unlock()
+}
+
 func (w *turnWatch) observe(e turnEvent, now time.Time) {
 	if e.success {
 		w.pending = nil
@@ -203,10 +231,9 @@ func (w *turnWatch) poll(now time.Time) {
 		w.current = nil
 	}
 	if w.card.Turn != w.current {
-		if room.SetTurn(w.card, w.current) != nil {
-			return
+		if room.SetTurn(w.card, w.current) == nil {
+			w.card.Turn = w.current
 		}
-		w.card.Turn = w.current
 	}
 	if w.current != nil && !w.notified {
 		w.notified = w.notify() == nil

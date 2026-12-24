@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,15 +32,39 @@ func fakeWatch(t *testing.T, tool string) *turnWatch {
 	}
 	w := newTurnWatch(c)
 	w.pid = 42
+	if tool == "zcode" {
+		presence(t, w, "fake")
+	}
 	w.start = failedAt.Add(-3 * time.Second)
 	return w
 }
 
-func sample(t *testing.T, w *turnWatch, lines ...string) {
+func presence(t *testing.T, w *turnWatch, id string) {
+	t.Helper()
+	dir := filepath.Join(w.home, ".zcode/cli/db")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{"create table if not exists session_runtime_presence(session_id text, process_id integer)", "delete from session_runtime_presence", "insert into session_runtime_presence values('other',43)"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("insert into session_runtime_presence values(?,42)", id); err != nil {
+		t.Fatal(err)
+	}
+}
+func sample(t *testing.T, w *turnWatch, lines ...string) { sampleIn(t, w, "fake", lines...) }
+func sampleIn(t *testing.T, w *turnWatch, dir string, lines ...string) {
 	t.Helper()
 	path := ".zcode/cli/log/zcode-day.jsonl"
 	if w.tool == "muse" {
-		path = ".local/share/muse/sessions/year/month/day/fake/session.jsonl"
+		path = ".local/share/muse/sessions/year/month/day/" + dir + "/session.jsonl"
 	}
 	path = filepath.Join(w.home, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -231,5 +256,71 @@ func TestStoppedTurnRecovery(t *testing.T) {
 	w.poll(now.Add(time.Hour))
 	if w.current != nil {
 		t.Fatal("confirmed reset")
+	}
+}
+
+func TestStoppedTurnNewConversation(t *testing.T) {
+	t.Run("zcode", func(t *testing.T) {
+		w := fakeWatch(t, "zcode")
+		sample(t, w, zStart)
+		w.poll(failedAt)
+		at := failedAt.Add(time.Minute)
+		change := func(line, id string) string { return strings.NewReplacer("fake", id, "01:13", "01:14").Replace(line) }
+		sample(t, w, change(zStart, "other"), change(zFailure, "other"))
+		w.poll(at)
+		if w.pending != nil {
+			t.Fatal("followed another process")
+		}
+		presence(t, w, "next")
+		sample(t, w, change(zStart, "next"), change(zFailure, "next"), zSuccess)
+		w.poll(at)
+		w.poll(at.Add(10 * time.Second))
+		if w.current == nil || w.current.State != "limit" || w.session != "next" {
+			t.Fatal(w.current)
+		}
+	})
+	t.Run("muse", func(t *testing.T) {
+		w := fakeWatch(t, "muse")
+		sample(t, w, mStart, hard)
+		w.poll(failedAt)
+		at := failedAt.Add(time.Minute)
+		route := func(id string, pid int) string {
+			return fmt.Sprintf(`{"recorded_at":%d,"record_type":"event","stream":{"kind":"session","id":"%s"},"payload_type":"runtime.session.route_facts","payload":{"kind":"route_facts","record":{"pid":%d}}}`, at.UnixMicro(), id, pid)
+		}
+		next := func(id string) string {
+			return strings.NewReplacer("fake", id, fmt.Sprint(failedAt.UnixMicro()), fmt.Sprint(at.Add(time.Second).UnixMicro())).Replace(failed)
+		}
+		sampleIn(t, w, "other", route("other", 43), next("other"))
+		w.poll(at)
+		if w.pending != nil {
+			t.Fatal("followed another process")
+		}
+		sampleIn(t, w, "next", route("next", 42), next("next"))
+		w.poll(at.Add(time.Second))
+		sample(t, w, mStart, failed)
+		w.poll(at.Add(15 * time.Second))
+		if w.current == nil || w.current.State != "error" || w.session != "next" {
+			t.Fatal("wrong stream or paired across conversations", w.current)
+		}
+	})
+}
+func TestStoppedTurnCardWriteFailure(t *testing.T) {
+	w := fakeWatch(t, "muse")
+	sample(t, w, mStart, hard, failed)
+	room.Leave(w.card.ID)
+	w.poll(failedAt)
+	w.poll(failedAt.Add(10 * time.Second))
+	if p, _ := bus.Posts(); len(p) != 1 {
+		t.Fatal("missing notice")
+	}
+	if err := room.Join(w.card); err != nil {
+		t.Fatal(err)
+	}
+	w.poll(failedAt.Add(20 * time.Second))
+	if c, _, _ := room.Find(w.card.ID); c.Turn == nil {
+		t.Fatal("mark not retried")
+	}
+	if p, _ := bus.Posts(); len(p) != 1 {
+		t.Fatal("repeat notice")
 	}
 }
