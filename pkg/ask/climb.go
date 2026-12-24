@@ -122,6 +122,15 @@ func climbPendingRequest(id string, now time.Time) error {
 func deliverClimbedRequest(r Request) error {
 	n := r.Approval.Need
 	if n.OwnerNoticePending {
+		if r.FullyRedactedReport() {
+			// Refused at the handoff, as a malformed question is: it never
+			// enters the owner's queue and nobody is told. The record itself
+			// stays in the host intake.
+			_, err := settleApproval(r, Decision{
+				By: "bashy", Via: viaQuestionRefused, Verdict: VerdictDeny, Reason: ErrUnreadableReport.Error(),
+			}, DecideOpts{}, nil)
+			return err
+		}
 		d, err := prepareOwner(r)
 		if err != nil {
 			return err

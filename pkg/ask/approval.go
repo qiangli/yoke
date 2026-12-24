@@ -230,6 +230,12 @@ func raiseApproval(spec ApprovalSpec, now time.Time) (Request, error) {
 		if existing, ok := findPending(spec.Source, token, spec.Session, spec.Argv); ok {
 			return existing, nil
 		}
+		// A report whose text says nothing a person could act on is not put
+		// to the owner: nothing is saved and nobody is told. The record itself
+		// stays in the host intake.
+		if r.FullyRedactedReport() {
+			return Request{}, ErrUnreadableReport
+		}
 		precedent, err = prepareOwner(r)
 		if err != nil {
 			return Request{}, err

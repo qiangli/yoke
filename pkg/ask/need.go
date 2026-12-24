@@ -445,9 +445,10 @@ func (n *Need) pendingState(heldAt string, now time.Time) string {
 }
 
 // NeedsHuman reports whether an undecided needs request is waiting on the human
-// (open, overdue or escalated), which is what the board alerts on.
+// (open, overdue or escalated), which is what the board alerts on. A report
+// whose text is fully redacted is not listed: it is never put to a person.
 func NeedsHuman(r Request, now time.Time) bool {
-	if !r.IsNeed() {
+	if !r.IsNeed() || r.FullyRedactedReport() {
 		return false
 	}
 	switch NeedState(r, now) {
