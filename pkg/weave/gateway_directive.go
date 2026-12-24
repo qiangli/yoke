@@ -1004,7 +1004,7 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 }
 
 // gatewayWorkerProbeTimeout bounds the pre-launch subscription check.
-var gatewayWorkerProbeTimeout = 30 * time.Second
+var gatewayWorkerProbeTimeout = fleet.SubscriptionProbeTimeout
 
 // gatewayDelegateTool resolves a delegate worker from the fleet catalog: a
 // CLI tool by name or alias, or an agent whose bound tool is a CLI tool.

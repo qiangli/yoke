@@ -162,7 +162,7 @@ func delegateAuth(ctx context.Context, agent, cwd string, l Launch) error {
 		return delegateFailure("auth", "delegate: "+err.Error())
 	}
 	args := fleet.AuthCheckArgv(tool)
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, fleet.SubscriptionProbeTimeout)
 	defer cancel()
 	cmd := agentCommand(probeCtx, agent, args, cwd)
 	setProcessGroup(cmd)

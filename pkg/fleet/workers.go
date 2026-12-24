@@ -377,6 +377,9 @@ func museLoginReport(t Tool, binary string, env []string) WorkerReport {
 	return report
 }
 
+// SubscriptionProbeTimeout allows for a cold CLI start before delegation.
+const SubscriptionProbeTimeout = 30 * time.Second
+
 // ProbeWorker runs one tool's declared subscription check in the same
 // worker environment a delegation would see (scrubbed launcher env plus the
 // per-worker config dir and vault token), then classifies the outcome.

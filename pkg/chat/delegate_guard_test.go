@@ -66,7 +66,8 @@ probe_ok() {
  case "$DELEGATE_TEST_MODE" in
   auth) echo 'not logged in'; exit 1;;
   metered) echo 'Logged in using an API key'; exit 0;;
-  authhang) sleep 10; exit 0;;
+  authslow) sleep 6;;
+  authhang) sleep 60; exit 0;;
   startfail) printf '#!/nonexistent/delegate-test-interpreter\n' > "$0";;
  esac
 }
@@ -324,6 +325,22 @@ func TestDelegatePolicyUsesResolvedBinding(t *testing.T) {
 				t.Fatalf("resolved binding refused: %+v %v", res, err)
 			}
 		})
+	}
+}
+
+func TestDelegateAuthColdStart(t *testing.T) {
+	fakeDelegateVendor(t, "codex")
+	ctx := context.WithValue(t.Context(), delegateKey{}, &delegateGuard{})
+	launch := Launch{ToolName: "codex"}
+	t.Setenv("DELEGATE_TEST_MODE", "authslow")
+	if err := delegateAuth(ctx, "codex", t.TempDir(), launch); err != nil {
+		t.Fatalf("six-second login check: %v", err)
+	}
+	t.Setenv("DELEGATE_TEST_MODE", "authhang")
+	short, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := delegateAuth(short, "codex", t.TempDir(), launch); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hung login check: %v", err)
 	}
 }
 
