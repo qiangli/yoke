@@ -235,7 +235,7 @@ func decisionCall(p *serverProc, facet appFacet, method, path string, body []byt
 	if err != nil {
 		return err
 	}
-	setFacetHeaders(req.Header, facet)
+	p.identify(req, facet)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

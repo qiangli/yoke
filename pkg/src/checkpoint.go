@@ -2,9 +2,10 @@ package src
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -160,13 +161,17 @@ func pruneCheckpointBuilds(home, app string, repo *gogit.Repository) error {
 		return err
 	}
 	defer root.Close()
-	name := "server"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
 	for tree := range trees {
-		if err = root.Remove(filepath.Join("shape-cache", app, tree, name)); err != nil && !os.IsNotExist(err) {
+		dir := path.Join("shape-cache", app, tree)
+		// "server" is a build from before the name carried the check's version.
+		builds, err := fs.Glob(root.FS(), path.Join(dir, "server*"))
+		if err != nil {
 			return err
+		}
+		for _, name := range builds {
+			if err = root.Remove(filepath.FromSlash(name)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
 	return nil

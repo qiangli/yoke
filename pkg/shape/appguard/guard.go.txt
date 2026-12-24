@@ -1,0 +1,80 @@
+// Added by bashy when it builds a shaped app's server. See package appguard.
+
+package http
+
+import (
+	"crypto/subtle"
+	"net"
+	"net/url"
+	"os"
+	"strings"
+)
+
+var bashyAppKey, bashyAppPort = func() (string, string) {
+	key := os.Getenv("BASHY_APP_KEY")
+	_ = os.Unsetenv("BASHY_APP_KEY") // not for app code or a program it starts
+	_, port, _ := net.SplitHostPort(os.Getenv("BASHY_APP_ADDR"))
+	return key, port
+}()
+
+// bashyAppGuard reports whether the app may answer req. It has answered a
+// refused request itself.
+func bashyAppGuard(rw ResponseWriter, req *Request) bool {
+	if bashyAppKey == "" {
+		return true
+	}
+	local, _ := req.Context().Value(LocalAddrContextKey).(net.Addr)
+	if local == nil {
+		return true
+	}
+	localHost, localPort, err := net.SplitHostPort(local.String())
+	if err != nil || localPort != bashyAppPort {
+		return true // another server of the same program
+	}
+	key := req.Header.Get("X-Bashy-App-Key")
+	req.Header.Del("X-Bashy-App-Key")
+	if subtle.ConstantTimeCompare([]byte(key), []byte(bashyAppKey)) == 1 {
+		return true
+	}
+	for name := range req.Header {
+		if strings.HasPrefix(name, "X-Bashy-") {
+			delete(req.Header, name)
+		}
+	}
+	if bashyLoopback(localHost) && bashyLocalCaller(req) {
+		return true
+	}
+	rw.Header().Set("X-Bashy-App-Guard", "refused")
+	Error(rw, "this address answers only bashy and the commands on this computer; open the app from the bashy console (`bashy app list` shows its address)", StatusForbidden)
+	return false
+}
+
+func bashyLocalCaller(req *Request) bool {
+	host := req.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if !bashyLoopback(strings.Trim(host, "[]")) {
+		return false
+	}
+	switch req.Header.Get("Sec-Fetch-Site") {
+	case "", "none", "same-origin":
+	default:
+		return false
+	}
+	for _, origin := range req.Header.Values("Origin") {
+		u, err := url.Parse(origin)
+		if err != nil || u.Scheme != "http" || !strings.EqualFold(u.Host, req.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+func bashyLoopback(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}

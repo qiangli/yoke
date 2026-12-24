@@ -6,6 +6,7 @@ package webconsole
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +31,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/artifact"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/shape/appguard"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
 	"github.com/qiangli/yoke/pkg/shape/closure"
 	"github.com/qiangli/yoke/pkg/shape/contain"
@@ -86,6 +89,7 @@ type serverBuild struct {
 type serverProc struct {
 	key     string
 	addr    string
+	secret  string // proves to the server that the console sent a request (pkg/shape/appguard)
 	ready   chan struct{}
 	err     error // set before ready closes when the start failed
 	exited  chan struct{}
@@ -108,6 +112,16 @@ func (p *serverProc) touch(delta int) {
 	p.inflight += delta
 	p.last = time.Now()
 	p.mu.Unlock()
+}
+
+// identify marks req as sent by the console for the caller facet names. Any
+// copy of these headers the caller sent is replaced.
+func (p *serverProc) identify(req *http.Request, facet appFacet) {
+	setFacetHeaders(req.Header, facet)
+	req.Header.Del(appguard.KeyHeader)
+	if p.secret != "" {
+		req.Header.Set(appguard.KeyHeader, p.secret)
+	}
 }
 
 func (p *serverProc) idleSince(cut time.Time) bool {
@@ -309,7 +323,7 @@ func serverCacheKey(c *object.Commit) string {
 }
 
 // buildServer extracts c's tree and runs the fixed build. The binary lives
-// at <home>/shape-cache/<app>/<tree>/server, so a console restart reuses it.
+// at <home>/shape-cache/<app>/<tree>/ (appguard.Binary), so a console restart reuses it.
 func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
 	tree, err := c.Tree()
 	if err != nil {
@@ -324,7 +338,7 @@ func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(home, "shape-cache", a.name, serverCacheKey(c))
-	bin := filepath.Join(dir, "server")
+	bin := filepath.Join(dir, appguard.Binary())
 	if runtime.GOOS == "windows" {
 		bin += ".exe"
 	}
@@ -346,23 +360,50 @@ func (a *shapedApp) buildServer(c *object.Commit) (string, error) {
 	out := filepath.Join(work, filepath.Base(bin))
 	ctx, cancel := context.WithTimeout(context.Background(), serverBuildTimeout)
 	defer cancel()
-	args := []string{"build", "-trimpath", "-o", out, "./" + srv.Main}
+	var pre []string // what runs go: nothing, or bashy's own "go" command
 	tool := a.opts.GoTool
 	if tool == "" && artifact.IsSealed("") {
 		// Use Bashy's provisioned toolchain even on a host with go on PATH.
 		tool = selfbin.Resolve("")
-		args = append([]string{"go"}, args...)
+		pre = []string{"go"}
 	} else {
 		tool = a.opts.goTool()
 	}
-	cmd := exec.CommandContext(ctx, tool, args...)
-	cmd.Dir = src
 	// The tree builds alone: modules it shares with other apps come from the
 	// local module proxy (`bashy mod proxy publish`), never a sibling path.
-	cmd.Env = append(append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0"), closure.ForApp(src)...)
+	env := append(append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0"), closure.ForApp(src)...)
 	if artifact.IsSealed("") && a.opts.GoTool == "" {
-		cmd.Env = append(cmd.Env, "BASHY_ADAPTER_INPROC=1")
+		env = append(env, "BASHY_ADAPTER_INPROC=1")
 	}
+	// Asked in the tree: its go.mod may select another toolchain.
+	ask := exec.CommandContext(ctx, tool, append(slices.Clone(pre), "env", "-json", "GOROOT", "GOMODCACHE")...)
+	ask.Dir, ask.Env = src, env
+	var askLog bytes.Buffer
+	ask.Stderr = &askLog
+	answer, err := ask.Output()
+	var goEnv struct{ GOROOT, GOMODCACHE string }
+	if err == nil {
+		err = json.Unmarshal(answer, &goEnv)
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot find the Go toolchain this app selects: %w\n%s\nFix: connect this computer to the internet once so Go can download that version, or lower the go and toolchain lines in the app's go.mod to the version `bashy go version` prints", err, strings.TrimSpace(askLog.String()))
+	}
+	root, unlink, err := appguard.Outside(goEnv.GOROOT, goEnv.GOMODCACHE, work)
+	if err != nil {
+		return "", err
+	}
+	defer unlink()
+	if root != goEnv.GOROOT {
+		tool, pre = filepath.Join(root, "bin", "go"), nil
+		env = append(env, "GOROOT="+root, "GOTOOLCHAIN=local")
+	}
+	overlay, err := appguard.Overlay(root, work)
+	if err != nil {
+		return "", err
+	}
+	args := append(pre, "build", "-trimpath", "-overlay", overlay, "-o", out, "./"+srv.Main)
+	cmd := exec.CommandContext(ctx, tool, args...)
+	cmd.Dir, cmd.Env = src, env
 	var log bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &log, &log
 	if err := cmd.Run(); err != nil {
@@ -496,9 +537,11 @@ func (s *shapedServers) launch(a *shapedApp, p *serverProc, bin string, srv *app
 		return err
 	}
 	p.addr = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	p.secret = appguard.NewKey()
 	env := map[string]string{
 		shape.AppDataEnv: dataDir, "BASHY_APP": a.name, "BASHY_PRINCIPAL": principal,
 		"BASHY_APP_ADDR": p.addr, "BASHY_APP_DATA_MODE": mode,
+		appguard.KeyEnv: p.secret,
 	}
 	if relayURL != "" {
 		env["BASHY_APP_UPSTREAM"] = relayURL
@@ -534,6 +577,11 @@ func (s *shapedServers) launch(a *shapedApp, p *serverProc, bin string, srv *app
 		}
 		if c, err := net.DialTimeout("tcp", p.addr, 200*time.Millisecond); err == nil {
 			_ = c.Close()
+			if err := appguard.Probe(ctx, p.addr); err != nil {
+				cancel()
+				<-p.exited
+				return err
+			}
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -710,7 +758,7 @@ func shapedServerProxyFor(p *serverProc, facet appFacet, genie func(page string)
 	inner := rp.Director
 	rp.Director = func(req *http.Request) {
 		inner(req)
-		setFacetHeaders(req.Header, facet)
+		p.identify(req, facet)
 		dropCookie(req, sessionCookie)
 		if genie != nil {
 			req.Header.Del("Accept-Encoding")

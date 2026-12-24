@@ -99,6 +99,11 @@ func TestCheckpointReleasePrunesBuildOnly(t *testing.T) {
 	if err := os.WriteFile(server, []byte("cached server"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// The name of a build with the console's check carries a version.
+	guarded := filepath.Join(cache, "server-0a1b2c3d")
+	if err := os.WriteFile(guarded, []byte("cached server"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	var before string
 	for i, rev := range []string{a, b, c, d} {
 		if _, err = src.Activate(home, app, rev, "host", src.ActivateOptions{Gate: alwaysPassGate()}); err != nil {
@@ -121,6 +126,9 @@ func TestCheckpointReleasePrunesBuildOnly(t *testing.T) {
 	}
 	if _, err = os.Stat(server); !os.IsNotExist(err) {
 		t.Fatalf("old server build survived: %v", err)
+	}
+	if _, err = os.Stat(guarded); !os.IsNotExist(err) {
+		t.Fatalf("old guarded server build survived: %v", err)
 	}
 	h, err := src.History(home, app, "host")
 	if err != nil || h.Tip != before || len(h.Entries) != 4 || len(h.Releases) != 4 || len(h.Checkpoints) != 3 {
