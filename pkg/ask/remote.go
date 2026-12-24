@@ -160,8 +160,8 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 		// launched this process (the local identity says who RAN the hub, not
 		// who answered) — and only when that admitted person IS the request's
 		// person: a needs request is answered by its own person.
-		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(d.By), "person:"), "@")
-		if !sameHuman(name, r.Approval.Need.Human) {
+		name, ok := remoteNeedPerson(d, r.Approval.Need.Human)
+		if !ok {
 			return Request{}, Decision{}, fmt.Errorf("remote approver %q is not %s, the person this request is for", d.By, r.Approval.Need.Human)
 		}
 		opts.Caller = Caller{Human: name}
@@ -174,6 +174,27 @@ func applyRemote(d RemoteDirective, pol RemotePolicy) (Request, Decision, error)
 		return Request{}, Decision{}, errors.New("decision vanished after it was recorded")
 	}
 	return r, dec, nil
+}
+
+// remoteNeedPerson returns the person d answers as when that person is human,
+// the one a needs request is for.
+//
+// A plain name is compared with the name part of the seat person:<name>@<host>.
+// An email is compared as a whole: its local part names nobody, so neither
+// person:<local>@<elsewhere> nor a bare person:<local> is that person. A seat
+// can also be made to look like an email, by a host named like its domain, so
+// an account the transport proved (ByURN) must be that email too.
+func remoteNeedPerson(d RemoteDirective, human string) (string, bool) {
+	seat := strings.TrimPrefix(strings.TrimSpace(d.By), "person:")
+	if !strings.Contains(human, "@") {
+		name, _, _ := strings.Cut(seat, "@")
+		return name, sameHuman(name, human)
+	}
+	// Not sameHuman alone: it drops a DOMAIN\ or path prefix.
+	same := func(s string) bool {
+		return sameHuman(s, human) && strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(human))
+	}
+	return seat, same(seat) && (d.ByURN == "" || same(d.ByURN))
 }
 
 // admits reports whether seat names an allowed PERSON. An agent seat never

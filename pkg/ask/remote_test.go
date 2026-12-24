@@ -172,3 +172,63 @@ func TestApplyRemoteNeedOnlyFromItsOwnPerson(t *testing.T) {
 		t.Fatalf("alice's own remote verdict: rc=%+v err=%v", rc, err)
 	}
 }
+
+// A person known by email answers from elsewhere only as that whole email. The
+// local part alone, another domain, or a seat whose proven account is someone
+// else is refused and records nothing; a plain name keeps its rule. Allow and
+// deny are checked alike.
+func TestApplyRemoteNeedPersonByEmail(t *testing.T) {
+	const email = "operator@example.test"
+	cases := []struct {
+		name, human, by, urn string
+		want                 bool
+	}{
+		{"email", email, "person:" + email, "", true},
+		{"email in other case", email, "person:Operator@Example.test", "", true},
+		{"email with its proven account", email, "person:" + email, email, true},
+		{"email seat of another account", email, "person:" + email, "bob@example.test", false},
+		{"same local part, other domain", email, "person:operator@other.test", "", false},
+		{"local part at a host", email, "person:operator@host-b", email, false},
+		{"longer domain", email, "person:operator@example.test.evil", "", false},
+		{"second at sign", email, "person:operator@example.test@host-b", "", false},
+		{"path prefix", email, "person:evil/" + email, "", false},
+		{"domain prefix", email, `person:evil\` + email, "", false},
+		{"bare local part", email, "person:operator", "", false},
+		{"no person prefix", email, email, "", false},
+		{"other person", email, "person:mallory@example.test", "", false},
+		{"plain name at a host", "operator", "person:operator@host-b", "", true},
+		{"plain name with an account", "operator", "person:operator@host-b", email, true},
+		{"plain name, other person", "operator", "person:mallory@host-b", "", false},
+	}
+	for _, tc := range cases {
+		for _, verdict := range []string{VerdictAllow, VerdictDeny} {
+			t.Run(tc.name+"/"+verdict, func(t *testing.T) {
+				isolateNeeds(t)
+				t.Setenv("BASHY_PRINCIPAL", "")
+				t.Setenv("USER", tc.human)
+				t.Setenv("LOGNAME", tc.human)
+				r, err := RaiseNeed(NeedSpec{Kind: "approval", Title: "Add the app?"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Approval.Need.Human != tc.human {
+					t.Fatalf("setup: the request is for %q, want %q", r.Approval.Need.Human, tc.human)
+				}
+				rc, err := ApplyRemote(remoteDirective(r, func(d *RemoteDirective) {
+					d.By, d.ByURN, d.Verdict = tc.by, tc.urn, verdict
+				}), RemotePolicy{Approvers: []string{tc.by}})
+				got, decided := LoadDecision(r.ID)
+				if !tc.want {
+					if !errors.Is(err, ErrRemoteRejected) || rc.Applied() || decided {
+						t.Fatalf("must be refused and record nothing: rc=%+v err=%v decided=%v", rc, err, decided)
+					}
+					return
+				}
+				if err != nil || !rc.Applied() || !decided || got.Verdict != verdict || got.Via != ViaRemote ||
+					got.OnBehalfOf != "" || !strings.Contains(got.By, tc.by) {
+					t.Fatalf("own verdict: rc=%+v err=%v decision=%+v", rc, err, got)
+				}
+			})
+		}
+	}
+}
