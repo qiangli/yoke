@@ -22,7 +22,7 @@ import (
 )
 
 // The Needs-you alert leads the board: a loopback reader sees each request
-// and the shell line that answers it, and no buttons.
+// and the shell line that answers it, and no decision buttons.
 func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	stubFilterBoard(t)
 	isolateNeedsStore(t)
@@ -41,7 +41,7 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need`, chromedp.ByQuery),
 		chromedp.Text(`#bd-needs`, &text, chromedp.ByQuery),
-		chromedp.Evaluate(`document.querySelectorAll("#bd-needs button").length`, &buttons),
+		chromedp.Evaluate(`document.querySelectorAll("#bd-needs .acts button").length`, &buttons),
 		chromedp.Evaluate(`(() => { const s = document.querySelector("#bd-needs .conversation-link svg");
 			if (!s) return [];
 			const r = s.getBoundingClientRect(); return [r.width, r.height]; })()`, &icon),
@@ -90,6 +90,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 				// removes that request, as the server's stream would.
 				v := boardMapThrough(next, req)
 				v["can_answer"] = true
+				delete(v, "outposts") // This fixture supplies a single console permission.
 				mu.Lock()
 				if len(posted) > 0 {
 					v["needs_you"] = []any{}
@@ -127,6 +128,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 				var v map[string]any
 				_ = json.Unmarshal(rec.Body.Bytes(), &v)
 				v["can_answer"] = true
+				delete(v, "outposts") // This fixture supplies a single console permission.
 				mu.Lock()
 				if len(posted) > 0 {
 					v["needs_you"] = []any{}
@@ -155,7 +157,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 		// The list lives in the planning panel, opened from the one box.
 		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
-		chromedp.Evaluate(`[...document.querySelectorAll("#bd-needs button")].map(b=>b.textContent).join("|")`, &labels),
+		chromedp.Evaluate(`[...document.querySelectorAll("#bd-needs .acts button")].map(b=>b.textContent).join("|")`, &labels),
 		chromedp.SendKeys(`#bd-needs input[type=text]`, "tests green", chromedp.ByQuery),
 		chromedp.Click(`#bd-needs button.rec`, chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector("#bd-needs .bd-need")`, nil),
@@ -547,7 +549,7 @@ func TestDOMSprintNeedsYouCardNamesOptions(t *testing.T) {
 	base, ctx, errs := domEnvWrapped(t, Options{}, needsServer(&needs))
 	const read = `JSON.stringify((() => {
 		const row = document.querySelector('#bd-needs .bd-need');
-		const buttons = [...row.querySelectorAll('button')];
+		const buttons = [...row.querySelectorAll('.acts button')];
 		const opts = buttons.slice(0, -1), decline = buttons[buttons.length - 1];
 		const under = (b, a) => !!b && !!a && b.getBoundingClientRect().top >= a.getBoundingClientRect().bottom - 1;
 		return {
@@ -645,7 +647,7 @@ func TestDOMSprintNeedsYouDefaultAndRecommendationDiffer(t *testing.T) {
 		chromedp.Navigate(base+"/sprint/"),
 		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
-		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need button')].map(b => b.textContent + (b.classList.contains('rec') ? ' [marked]' : '')))`, &labels),
+		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need .acts button')].map(b => b.textContent + (b.classList.contains('rec') ? ' [marked]' : '')))`, &labels),
 		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need button .mark')].map(m => m.textContent))`, &marks),
 	); err != nil {
 		t.Fatal(err)
@@ -768,4 +770,86 @@ func jsObject(m map[string]any) string {
 		panic(err)
 	}
 	return string(raw)
+}
+
+// Exercise the login form, the redirected board and real decision writes.
+func TestDOMNeedsLogin(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	var requests []ask.Request
+	for _, title := range []string{"Approve this change?", "Reject this change?", "Another approval?", "Another rejection?"} {
+		requests = append(requests, raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: title, Risk: []string{"deploy"}}))
+	}
+	base, ctx, errs := domEnvWrapped(t, Options{Auth: okAuth{password: "fixture"}}, nil)
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.Click("bashy-needs button.plan", chromedp.ByQuery),
+		chromedp.WaitVisible("#bd-needs .need-host a", chromedp.ByQuery),
+		chromedp.Evaluate(`navigator.clipboard.writeText=async text=>window.copied=text`, nil),
+		chromedp.Click("#bd-needs button.copy", chromedp.ByQuery),
+		chromedp.Poll(`window.copied===document.querySelector("#bd-needs code").textContent && document.querySelectorAll("#bd-needs .need-host a").length===1`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Click("#bd-needs .need-host a", chromedp.ByQuery),
+		chromedp.SendKeys("input[name=password]", "fixture", chromedp.ByQuery),
+		chromedp.Click("button[type=submit]", chromedp.ByQuery),
+		chromedp.WaitReady("#bd-plan", chromedp.ByQuery),
+		chromedp.Poll(`location.pathname==="/sprint/" && !document.querySelector("#bd-plan").hidden && document.querySelectorAll("#bd-needs input").length===4`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for i, req := range requests {
+		row := `#bd-needs [data-need-id="` + req.ID + `"]`
+		note := ""
+		if i >= 2 {
+			note = "reviewed"
+			if err := chromedp.Run(ctx, chromedp.SendKeys(row+" input", note, chromedp.ByQuery)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		verdict, selector := "allow", " button.rec"
+		if i%2 == 1 {
+			verdict, selector = "deny", " .decline button"
+		}
+		if err := chromedp.Run(ctx, chromedp.Click(row+selector, chromedp.ByQuery),
+			chromedp.Poll(`!document.querySelector('`+row+`')`, nil, chromedp.WithPollingTimeout(12*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+		if d, ok := ask.LoadDecision(req.ID); !ok || d.Verdict != verdict || d.Reason != note {
+			t.Fatalf("decision %+v", d)
+		}
+	}
+	assertNoJSErrors(t, "board sign-in", errs())
+}
+
+func TestDOMNeedsGroups(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	base, ctx, errs := domEnvWrapped(t, Options{}, nil)
+	var ok bool
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/sprint/"),
+		chromedp.WaitReady("#bd-needs", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+   const host=document.createElement("section");
+   host.id="bd-needs";
+   const item={id:"same",title:"Review?",kind:"decision",answer:"bashy approve allow same"};
+   const board={needs_you:[{...item,outpost:"one"},{...item,outpost:"two"},{...item,id:"more",outpost:"one"}],
+     outposts:{one:{mount:"/one/"},two:{mount:"/two/"}}};
+   window.bashyBoard.renderNeeds(board,host);
+   const links=[...host.querySelectorAll(".need-host a")].map(a=>new URL(a.href).pathname);
+   board.outposts.one.can_answer=true;
+   window.bashyBoard.renderNeeds(board,host);
+   const saved=window.fetch;
+   let path;
+   try {
+     window.fetch = async u => { path = u.pathname; return {ok:true}; };
+     host.querySelector("[data-outpost=one] button.rec").click();
+   } finally { window.fetch=saved; }
+   board.outposts.two={mount:"//other.invalid/",can_answer:true};
+   window.bashyBoard.renderNeeds(board,host);
+   return path==="/one/api/sprint/needs/same" && links.join()==="/one/login,/two/login" && host.querySelectorAll("[data-outpost=one] input").length===2 &&
+     !host.querySelector("[data-outpost=two] input") && host.querySelectorAll(".need-host a").length===0 &&
+     host.querySelectorAll("button.copy").length===3;
+ })()`, &ok)); err != nil || !ok {
+		t.Fatalf("grouping %v: %v", ok, err)
+	}
+	assertNoJSErrors(t, "outpost grouping", errs())
 }

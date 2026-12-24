@@ -142,6 +142,7 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 		const a = s ? s.getBoundingClientRect() : null, b = c ? c.getBoundingClientRect() : null;
 		const clear = group ? group.querySelector(':scope > .acts button') : null;
 		return {
+			signIns: host.querySelectorAll(".need-host a").length,
 			heading: host.querySelector('h2').textContent,
 			asks: asks.map(r => r.querySelector('.t').textContent),
 			askLines: asks.map(r => [...r.querySelectorAll('.acts > *')].map(x => x.className + '=' +
@@ -260,7 +261,7 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := probe("read-only"); got["group"] != true || join(got["buttons"]) != "" || got["reportControls"] != float64(0) ||
-		strings.Count(join(got["askLines"]), "Sign in as the host owner") != 2 {
+		got["signIns"] != float64(1) {
 		t.Errorf("read-only: %v", got)
 	}
 	assertNoJSErrors(t, "reports stand apart", errs())

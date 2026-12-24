@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/board"
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/resources"
 )
 
@@ -220,8 +221,9 @@ type boardView struct {
 	// NeedsYou are the "needs you" requests waiting on the human (Sprint 745),
 	// and CanAnswer whether THIS caller may answer them here (a signed-in
 	// owner); otherwise the page shows each request's CLI answer line.
-	NeedsYou  []needView `json:"needs_you"`
-	CanAnswer bool       `json:"can_answer"`
+	Outposts  map[string]needSource `json:"outposts,omitempty"`
+	NeedsYou  []needView            `json:"needs_you"`
+	CanAnswer bool                  `json:"can_answer"`
 	// Needs is the ONE box's summary (count, severity, line), from the same
 	// record `bashy sprint agenda` prints. Absent when it could not be read;
 	// the reason is in Warnings.
@@ -307,6 +309,9 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	}
 	if who, _ := s.boardAnswerer(r); who != "" {
 		v.CanAnswer = true
+	}
+	if len(v.NeedsYou) > 0 {
+		v.Outposts = map[string]needSource{v.NeedsYou[0].Outpost: {Mount: coopauth.BaseHref(r), CanAnswer: v.CanAnswer}}
 	}
 	if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
 		v.Warnings = append(append([]string(nil), v.Warnings...), "needs summary: "+err.Error())

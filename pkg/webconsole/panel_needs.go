@@ -82,6 +82,11 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+type needSource struct {
+	Mount     string `json:"mount"`
+	CanAnswer bool   `json:"can_answer"`
+}
+
 // needView is one "needs you" request as the sprint board shows it: what is
 // asked, the options with the recommendation marked, how old it is and when
 // it is due, and what `bashy approve show` names for it (the default, the
@@ -110,7 +115,7 @@ type needView struct {
 	Created    time.Time            `json:"created"`
 	Deadline   time.Time            `json:"deadline,omitzero"`
 	AgeSeconds int                  `json:"age_seconds"`
-	Answer     string               `json:"answer"` // the CLI line that answers it
+	ask.NeedContext
 }
 
 // needsForBoard lists the needs requests waiting on the human: open, overdue,
@@ -142,18 +147,11 @@ func needsForBoard(now time.Time) []needView {
 			Sprint: r.Approval.Sprint, From: n.From, Human: n.Human,
 			Report:  r.ClearableReport(),
 			Created: r.Created, Deadline: n.Deadline,
-			AgeSeconds: int(now.Sub(r.Created).Seconds()),
-			Answer:     "bashy approve allow " + short + answerOptionHint(n.Recommend),
+			AgeSeconds:  int(now.Sub(r.Created).Seconds()),
+			NeedContext: ask.DescribeNeed(r),
 		})
 	}
 	return out
-}
-
-func answerOptionHint(rec string) string {
-	if rec == "" {
-		return ""
-	}
-	return " --option " + rec
 }
 
 // boardAnswerer says who may answer on the board, and why not when nobody may.

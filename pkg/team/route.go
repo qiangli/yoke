@@ -92,11 +92,13 @@ type Hop struct {
 
 // RequestRoute is the path stored with an approval.
 type RequestRoute struct {
-	Chain       []string  `json:"chain"`
-	CurrentLink string    `json:"current_link"`
-	Holder      string    `json:"holder"`
-	Hops        []Hop     `json:"hops"`
-	NextClimb   time.Time `json:"next_climb,omitzero"`
+	// Occupants at intake are for display only. Authority follows live seats.
+	Occupants   map[string]string `json:"occupants,omitempty"`
+	Chain       []string          `json:"chain"`
+	CurrentLink string            `json:"current_link"`
+	Holder      string            `json:"holder"`
+	Hops        []Hop             `json:"hops"`
+	NextClimb   time.Time         `json:"next_climb,omitzero"`
 }
 
 // RouteRequest starts a held role at its parent and an unseated caller at the
@@ -139,6 +141,12 @@ func RouteRequest(from string, scope RequestScope, now time.Time) (RequestRoute,
 	r := RequestRoute{}
 	for _, entry := range path {
 		r.Chain = append(r.Chain, entry.Label)
+		if entry.Label != "owner" && entry.Holder != "" {
+			if r.Occupants == nil {
+				r.Occupants = make(map[string]string)
+			}
+			r.Occupants[entry.Label] = entry.Holder
+		}
 		if scope.Sprint == "" {
 			if sprint, ok := strings.CutPrefix(entry.Scope, "sprint:"); ok {
 				scope.Sprint = sprint

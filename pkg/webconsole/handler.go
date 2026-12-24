@@ -176,6 +176,7 @@ type server struct {
 	pages          *pagecontrol.Hub
 	opts           Options
 	guard          *coopauth.Guard
+	boardLoginOnly bool
 	sessions       *websession.Store
 	auth           hostauth.Authenticator
 	limiter        *websession.Limiter
@@ -464,6 +465,12 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// nothing. Read-only for sprint state: Sprint's browser projection must not
 	// acquire the command's lifecycle mutations merely because it shares a noun.
 	if on["sprint"] {
+		// Reading on loopback needs no login. Answering still needs a
+		// password and a real, rate-limited session, even on loopback.
+		if s.sessions == nil {
+			s.boardLoginOnly = true
+			s.initLoginSessions()
+		}
 		mux.HandleFunc("GET /sprint/", s.handleBoardPage)
 		mux.Handle("GET /sprint", redirectTo("/sprint/"))
 		mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
@@ -474,8 +481,9 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		// signed-in owner answers one request, or clears the reports in one
 		// go. No lease, sprint or run is touched; pkg/ask refuses anyone who
 		// is not the request's human (panel_needs.go).
-		mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
-		mux.HandleFunc("POST /api/sprint/needs/reports/clear", s.handleNeedClearReports)
+		protect := http.NewCrossOriginProtection()
+		mux.Handle("POST /api/sprint/needs/{id}", protect.Handler(http.HandlerFunc(s.handleNeedAnswer)))
+		mux.Handle("POST /api/sprint/needs/reports/clear", protect.Handler(http.HandlerFunc(s.handleNeedClearReports)))
 		// The planning panel's record: open sprints and backlog groups beside
 		// the waiting requests. Signed-in owner only (panel_needs.go).
 		mux.HandleFunc("GET /api/sprint/agenda", s.handleBoardAgenda)

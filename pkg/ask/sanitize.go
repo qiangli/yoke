@@ -50,6 +50,15 @@ var ansiEscape = regexp.MustCompile(
 // prompt cannot grow vertically, and the whole thing is capped. What survives is
 // printable text with no ability to move the cursor.
 func sanitizePrompt(s string) string {
+	out := sanitizeText(s)
+	if rs := []rune(out); len(rs) > maxPromptRunes {
+		out = string(rs[:maxPromptRunes]) + "…"
+	}
+	return out
+}
+
+// sanitizeText removes terminal controls without applying the prompt frame limit.
+func sanitizeText(s string) string {
 	s = ansiEscape.ReplaceAllString(s, "")
 
 	// Fold every line break to a space FIRST, so a multi-line prompt becomes one
@@ -81,9 +90,6 @@ func sanitizePrompt(s string) string {
 	}
 
 	out := strings.TrimSpace(collapseSpaces(b.String()))
-	if rs := []rune(out); len(rs) > maxPromptRunes {
-		out = string(rs[:maxPromptRunes]) + "…"
-	}
 	return out
 }
 

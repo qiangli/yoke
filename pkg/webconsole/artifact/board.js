@@ -1966,6 +1966,7 @@ function init() {
   document.addEventListener("bashy-plan", openPlan);
   $("bd-plan-close").addEventListener("click", () => { $("bd-plan").hidden = true; });
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
+  if (params.has("needs")) openPlan();
   state.all = params.get("all") === "1";
   state.runbook = params.get("runbook") || "";
   restoreFilter(params);

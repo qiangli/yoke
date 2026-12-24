@@ -111,6 +111,7 @@ type Need struct {
 	Precedent string    `json:"precedent,omitempty"`
 	Kind      string    `json:"kind"`
 	Title     string    `json:"title"`
+	Question  string    `json:"question,omitempty"` // sanitized text when the prompt frame clipped the title
 	Recommend string    `json:"recommend,omitempty"`
 	Refs      []string  `json:"refs,omitempty"`
 	Deadline  time.Time `json:"deadline,omitzero"`
@@ -327,6 +328,9 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 		Fields: append([]FieldValue(nil), spec.Fields...),
 		App:    strings.TrimSpace(spec.App), Tier: strings.ToLower(strings.TrimSpace(spec.Tier)),
 		Key: key, Human: needHuman(), From: requesterName(),
+	}
+	if question := sanitizeText(spec.Title); question != need.Title {
+		need.Question = question
 	}
 	scope := need.requestScope(sprint, now)
 	scope.At = spec.At

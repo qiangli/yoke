@@ -86,6 +86,7 @@ an approval.`,
 }
 
 type approvalView struct {
+	*NeedContext
 	SchemaVersion string    `json:"schema_version"`
 	ID            string    `json:"id"`
 	State         string    `json:"state"`
@@ -129,6 +130,8 @@ func viewOf(r Request) approvalView {
 		v.Token, v.Source, v.Argv, v.Effects = a.Token, a.Source, a.Argv, a.Effects
 		v.Sprint, v.Session, v.Mode = a.Sprint, a.Session, a.Mode
 		if a.Need != nil {
+			context := DescribeNeed(r)
+			v.NeedContext = &context
 			v.Need, v.Options = a.Need, a.Options
 			v.Prior = PriorDecisions(r.ID)
 		}
@@ -205,7 +208,7 @@ func newApproveListCmd() *cobra.Command {
 				what := strings.Join(v.Argv, " ")
 				state := v.State
 				if v.Need != nil {
-					what = v.Need.Kind + ": " + v.Need.Title
+					what = v.Need.Kind + ": " + v.Description
 					if v.Decision != nil && v.Decision.OnBehalfOf != "" {
 						what += " (" + v.Decision.By + " for " + v.Decision.OnBehalfOf + ")"
 					}
@@ -213,8 +216,12 @@ func newApproveListCmd() *cobra.Command {
 						state = v.NeedState
 					}
 				}
-				fmt.Fprintf(w, "%-10s %-9s %-8s %-8s %s\n", shortID(v.ID), state, v.Source, v.Token,
-					clip(what, 80))
+				if v.NeedContext != nil {
+					what = v.Outpost + " · " + what
+				} else {
+					what = clip(what, 80)
+				}
+				fmt.Fprintf(w, "%-10s %-9s %-8s %-8s %s\n", shortID(v.ID), state, v.Source, v.Token, what)
 			}
 			return nil
 		},
@@ -296,6 +303,13 @@ func newApproveShowCmd() *cobra.Command {
 				for _, hop := range n.Hops {
 					fmt.Fprintf(w, "hop:       %s %s %s\n", hop.At.Format(time.RFC3339), hop.Link, hop.Why)
 				}
+			}
+			if v.NeedContext != nil {
+				text := v.Description
+				if v.Full != "" {
+					text = v.Full
+				}
+				fmt.Fprintf(w, "request:   %s · %s\n", v.Outpost, text)
 			}
 			if v.Prompt != "" {
 				fmt.Fprintf(w, "prompt:    %s\n", v.Prompt)

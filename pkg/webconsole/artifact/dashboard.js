@@ -39,7 +39,8 @@
     .bd-needs { border: 1px solid var(--primary); border-radius: .5rem; padding: .6rem .8rem; margin: .5rem 0 1rem; }
     .bd-needs[hidden] { display: none; }
     .bd-needs h2 { font-size: .9rem; margin: 0 0 .4rem; }
-    .bd-need { border-top: 1px solid var(--border); padding: .45rem 0; }
+    .need-host, .bd-need .command { display:flex; align-items:center; flex-wrap:wrap; gap:.6rem; margin:.6rem 0; }
+    .bd-need { overflow-wrap:anywhere; border-top: 1px solid var(--border); padding: .45rem 0; }
     .bd-need:first-of-type { border-top: 0; }
     .bd-need .meta { color: var(--muted-foreground); font-size: .78rem; }
     .bd-need .acts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-top: .35rem; }
@@ -126,6 +127,21 @@
     return a;
   }
 
+  function copyButton(command, cls = "btn copy") {
+    const button = el("button", cls, "Copy");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        button.textContent = "Copied!";
+      } catch {
+        button.textContent = "Select the command to copy";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    });
+    return button;
+  }
+
   // askBack offers to ask the requester what happens: the same 1:1 chat the
   // card links to beside the asker's name, as a control with words on it.
   function askBack(n) {
@@ -149,7 +165,7 @@
   // renderNeeds is the "Needs you" alert: every request waiting on the human,
   // with its options (the recommendation marked), and, apart from them and
   // folded, the reports that need no decision. A signed-in owner answers with
-  // the buttons; anyone else sees the shell line that answers it.
+  // the buttons. Anyone can copy the matching shell command.
   //
   // It reconciles by request instead of rebuilding: a row in use (needRowInUse)
   // is kept exactly as it is across any number of updates, however its payload
@@ -167,26 +183,56 @@
     // The count is of what waits on a choice; the reports keep their own.
     const asks = ns.filter((n) => !n.report);
     head.textContent = "Needs you (" + asks.length + ")";
-    const existing = [...host.querySelectorAll(":scope > .bd-need")];
-    const matches = (row, n) => row.dataset.needId === n.id || row.dataset.need === n.short ||
-      row.dataset.needId === (n.id || n.short) || row.dataset.need === (n.id || n.short);
-    for (const row of existing) {
-      if (!asks.some((n) => matches(row, n))) row.remove();
-    }
-    let ref = head;
+    const existing = new Set(host.querySelectorAll(":scope > .bd-need"));
+    const groups = new Map();
     for (const n of asks) {
-      let row = existing.find((r) => r.parentNode === host && matches(r, n));
-      const inUse = d.can_answer && !!row && needRowInUse(row);
-      if (!inUse) {
-        const fresh = needEl(n, d.can_answer, onAnswered);
-        if (row) row.replaceWith(fresh);
-        row = fresh;
-      }
-      // Keep an in-use row where it is: moving it would drop focus and caret.
-      if (!inUse && ref.nextElementSibling !== row) ref.after(row);
-      if (row.parentNode === host) ref = row;
+      const name = n.outpost || "local";
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(n);
     }
-    renderReports(ns.filter((n) => n.report), d, host, onAnswered);
+    host.querySelectorAll(":scope > .need-host").forEach(h => h.remove());
+    let ref = head;
+    for (const [name, items] of groups) {
+      // A combined view supplies each console's own mount and permission.
+      // Never apply one console's capability to a different outpost.
+      const source = Object.hasOwn(d.outposts || {}, name) && d.outposts[name];
+      const path = source ? source.mount : !d.outposts && groups.size === 1 ? base.pathname : null;
+      const mount = typeof path === "string" && path.startsWith("/") && URL.canParse(path, base)
+        ? new URL(path, base) : null;
+      const reachable = mount && mount.origin === base.origin && mount.pathname === path && path.endsWith("/");
+      const canAnswer = reachable && (source ? source.can_answer : d.can_answer);
+      const heading = el("h3", "need-host", name === "local" ? "This outpost" : name);
+      if (reachable && !canAnswer) {
+        const login = el("a", "btn", "Sign in as the host owner");
+        const dest = new URL("login", mount);
+        if (host.id === "bd-needs") dest.searchParams.set("next", "/sprint/#needs");
+        login.href = dest;
+        heading.append(login);
+      }
+      ref.after(heading);
+      ref = heading;
+      for (const n of items) {
+        const row = [...existing].find(r => r.dataset.outpost === name &&
+          (r.dataset.needId === (n.id || n.short) || (!r.dataset.needId && r.dataset.need === n.short)));
+        if (row && reachable && row.dataset.mount === mount.href &&
+            !!row.querySelector("input") === !!canAnswer && needRowInUse(row)) {
+          existing.delete(row);
+          ref = row;
+          continue;
+        }
+        const fresh = needEl(n, canAnswer, onAnswered, false, mount);
+        fresh.dataset.outpost = name;
+        if (reachable) fresh.dataset.mount = mount.href;
+        if (row?.querySelector("details[open]") && fresh.querySelector("details")) fresh.querySelector("details").open = true;
+        ref.after(fresh);
+        ref = fresh;
+      }
+    }
+    for (const row of existing) row.remove();
+    // Clear-all is local to this board and cannot cover a combined feed.
+    const reports = ns.filter((n) => n.report);
+    const local = reports.every(n => !n.outpost || d.outposts?.[n.outpost]?.mount === base.pathname);
+    renderReports(reports, local && d.can_answer, host, onAnswered);
   }
 
   // renderReports draws the reports that need no decision as one group after
@@ -196,11 +242,11 @@
   // never changes the group under the reader — an open fold is being read, and
   // so is one under the pointer or the keyboard — except for its count. The
   // reader's own clear asks for the change.
-  function renderReports(reports, d, host, onAnswered) {
+  function renderReports(reports, canAnswer, host, onAnswered) {
     let group = host.querySelector(":scope > .bd-reports");
     const fold = group ? group.querySelector("details") : null;
     const kept = !!group && Date.now() >= clearAskedUntil &&
-      (!!fold && fold.open || (d.can_answer && needRowInUse(group)));
+      (!!fold && fold.open || (canAnswer && needRowInUse(group)));
     if (!reports.length) {
       if (group && !kept) group.remove();
       return;
@@ -224,7 +270,7 @@
     for (const n of reports) rows.append(needEl(n, false, onAnswered, true));
     details.append(summary, rows);
     group.append(details);
-    if (!d.can_answer) return;
+    if (!canAnswer) return;
     const clear = el("button", "btn", "Clear all reports");
     clear.type = "button";
     clear.addEventListener("click", () => clearReports(group, clear, onAnswered));
@@ -266,14 +312,19 @@
     onAnswered?.(); // live feeds already deliver the change as a diff
   }
 
-  function needEl(n, canAnswer, onAnswered, report = false) {
+  function needEl(n, canAnswer, onAnswered, report = false, mount = base) {
     const box = el("div", "bd-need" + (report ? " report" : ""));
     box.dataset.need = n.short;
     box.dataset.key = "need:" + (n.id || n.short);
     if (n.id) box.dataset.needId = n.id;
     const title = el("div", "t");
-    title.append(el("strong", null, n.kind + ": "), document.createTextNode(n.title));
+    title.append(el("strong", null, n.kind + ": "), document.createTextNode(n.description || n.title));
     box.append(title);
+    if (n.full_text) {
+      const detail = el("details");
+      detail.append(el("summary", null, "Full request"), el("p", null, n.full_text));
+      box.append(detail);
+    }
     const meta = el("div", "meta");
     const addBit = (text) => {
       if (meta.childNodes.length) meta.append(document.createTextNode(" · "));
@@ -283,9 +334,9 @@
     addBit(n.urgency);
     addBit(dur(n.age_seconds) ? "asked " + dur(n.age_seconds) + " ago" : "asked just now");
     if (n.deadline) addBit("due " + new Date(n.deadline).toLocaleString());
-    if (n.sprint) addBit("sprint " + n.sprint);
+    if (!n.description && n.sprint) addBit("sprint " + n.sprint);
     if (n.from) {
-      addBit("from " + n.from);
+      if (!n.description) addBit("from " + n.from);
       // The same 1:1 chat link the sprint card puts beside its manager's name,
       // here beside the asker: 'from AGENT' is who to talk to about this request.
       // An unknown asker (no from) gets no link — there is nobody to address.
@@ -294,6 +345,8 @@
     if (n.risk && n.risk.length) addBit("risk " + n.risk.join(", "));
     if (n.precedent) addBit("recommended by " + n.precedent);
     box.append(meta);
+    if (n.reporting_chain?.length) box.append(el("div", "meta", "Chain: " + n.reporting_chain.join(" → ")));
+    if (n.routing_history?.length) box.append(el("div", "meta", n.routing_history.join(" · ")));
     if (n.refs && n.refs.length) box.append(el("div", "meta", "belongs to: " + n.refs.join(", ")));
     const opts = n.options || [];
     // What happens, in the request's own words: the effect it declares and
@@ -348,7 +401,7 @@
       acts.append(why);
       const send = async (verdict, option, btn) => {
         btn.disabled = true;
-        const r = await fetch(url("/needs/" + encodeURIComponent(n.id)), {
+        const r = await fetch(new URL("api/sprint/needs/" + encodeURIComponent(n.id), mount), {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ verdict, option, reason: reason.value }),
         }).catch((e) => ({ ok: false, json: async () => ({ error: String(e) }) }));
@@ -391,11 +444,13 @@
       acts.append(decline);
     } else {
       if (opts.length) acts.append(el("span", "meta", ranked.map(optionLabel).join(" · ")));
-      const login = el("a", null, "Sign in as the host owner");
-      login.href = new URL("login", base);
-      acts.append(login, document.createTextNode(" or run "), el("code", null, n.answer));
     }
     box.append(acts);
+    if (n.answer) {
+      const command = el("div", "command");
+      command.append(el("code", null, n.answer), copyButton(n.answer));
+      box.append(command);
+    }
     return box;
   }
 

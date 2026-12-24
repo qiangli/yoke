@@ -337,16 +337,16 @@ func TestDOMStewardDecisions(t *testing.T) {
 		chromedp.Navigate(base+"/?app=steward"),
 		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
-		chromedp.Poll(`!document.querySelector(".bd-need button") &&
+		chromedp.Poll(`!document.querySelector(".bd-need .acts button") &&
 			document.querySelector(".bd-need")?.textContent.includes("Recommended: second Second") &&
 			document.querySelector(".bd-need code")?.textContent.includes("bashy approve allow") &&
-			document.querySelector(".bd-need a[href$='/login']") != null`, nil, chromedp.WithPollingTimeout(5*time.Second)),
-		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
+			document.querySelector(".need-host a[href$='/login']") != null`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Click(`.need-host a[href$='/login']`, chromedp.ByQuery),
 		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
 		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
-		chromedp.Poll(`[...document.querySelectorAll(".bd-need button")].map(b=>b.textContent).join("|")==="Recommended: second Second|first First|third Third|Decline all"`, nil),
+		chromedp.Poll(`[...document.querySelectorAll(".bd-need .acts button")].map(b=>b.textContent).join("|")==="Recommended: second Second|first First|third Third|Decline all"`, nil),
 		chromedp.Click(".bd-need button.rec", chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector(".bd-need") && document.querySelector('[data-gauge="decisions"]')?.textContent==="0"`, nil, chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
@@ -413,7 +413,7 @@ func TestDOMStewardReportsClear(t *testing.T) {
 		chromedp.Poll(`document.querySelectorAll('.bd-reports .bd-need.report').length === 5 && !document.querySelector('.bd-reports button') &&
 			document.querySelector('.bd-reports details').open === false && document.querySelector('.bd-reports summary').textContent.startsWith('Reports (5)')`,
 			nil, chromedp.WithPollingTimeout(5*time.Second)),
-		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
+		chromedp.Click(`.need-host a[href$='/login']`, chromedp.ByQuery),
 		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
 		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
@@ -427,7 +427,7 @@ func TestDOMStewardReportsClear(t *testing.T) {
 		})()`, nil),
 		chromedp.Click(`.bd-reports .acts button`, chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector('.bd-reports') && document.querySelectorAll('.bd-need').length === 1 &&
-			document.querySelectorAll('.bd-need button').length === 3 && document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`,
+			document.querySelectorAll('.bd-need .acts button').length === 3 && document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`,
 			nil, chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
 		var text string

@@ -88,6 +88,9 @@ func TestChainCustomRoleStartsAtParent(t *testing.T) {
 	}
 	v := showNeed(t, id)
 	assertLanding(t, v, "regional", "regional-agent", "regional landed")
+	if v.NeedContext == nil || !slices.Contains(v.Chain, "regional (regional-agent)") || len(v.History) == 0 || !strings.Contains(v.Description, "Check the site") {
+		t.Fatalf("approve show context: %+v", v.NeedContext)
+	}
 	if !slices.Equal(v.Need.Chain, []string{"site", "regional", "steward", "assistant", "owner"}) {
 		t.Fatalf("chain: %v", v.Need.Chain)
 	}

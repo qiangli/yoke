@@ -16,6 +16,17 @@ import (
 // standing grant, long enough not to interrupt work.
 const sessionTTLSeconds = 12 * 60 * 60
 
+// Allow only the board destination. Never redirect to a supplied URL.
+const needsReturn = "/sprint/#needs"
+
+func needsLogin(r *http.Request) bool {
+	if err := r.ParseForm(); err != nil {
+		return false
+	}
+	targets := r.Form["next"]
+	return len(targets) == 1 && targets[0] == needsReturn
+}
+
 // handleLoginPage renders the sign-in form.
 //
 // Server-rendered HTML rather than part of the SPA, for two reasons: it must
@@ -33,6 +44,10 @@ func (s *server) renderLogin(w http.ResponseWriter, r *http.Request, errMsg stri
 	}
 
 	owner := currentOSUser()
+	next := ""
+	if needsLogin(r) && !s.stewardWindow {
+		next = `<input type="hidden" name="next" value="` + needsReturn + `">`
+	}
 	errBlock := ""
 	if errMsg != "" {
 		errBlock = `<p class="err">` + htmlEscape(errMsg) + `</p>`
@@ -46,7 +61,7 @@ func (s *server) renderLogin(w http.ResponseWriter, r *http.Request, errMsg stri
 </head><body>
 <main class="login">
   <form method="post" action="api/login">
-    <h1>bashy <b>apps</b></h1>
+    `+next+`<h1>bashy <b>apps</b></h1>
     <p class="sub">This host's shell and files. Sign in as
       <strong>`+htmlEscape(owner)+`</strong> with that account's password.</p>
     `+errBlock+`
@@ -171,15 +186,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A loopback console mints NO sessions: cmd.go builds the store only when it
-	// binds off-loopback. /login is routed regardless, so without this guard a
-	// CORRECT password reached Mint on a nil *websession.Store and panicked --
-	// the page after signing in was blank, while a WRONG password returned a
-	// tidy 401. That asymmetry is why it survived every negative test.
-	//
-	// There is nothing to sign in TO here: the gate already admits the machine
-	// owner on loopback. Send them where they were trying to go.
-	if s.sessions == nil {
+	// Preserve the sessionless landing for ordinary loopback visits.
+	if s.sessions == nil || (s.boardLoginOnly && !needsLogin(r)) {
 		http.Redirect(w, r, coopauth.PrefixPath(r, "/"), http.StatusSeeOther)
 		return
 	}
@@ -204,7 +212,9 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   sessionTTLSeconds,
 	})
 	dest := "/"
-	if s.stewardWindow {
+	if needsLogin(r) && !s.stewardWindow {
+		dest = needsReturn
+	} else if s.stewardWindow {
 		dest = "/?app=steward"
 	}
 	http.Redirect(w, r, coopauth.PrefixPath(r, dest), http.StatusSeeOther)
