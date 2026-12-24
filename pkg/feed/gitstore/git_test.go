@@ -194,3 +194,29 @@ printf 'url=https://github.com/fixture/shared.git\n\n' | "$FIXTURE_REAL_GIT" cre
 		}
 	})
 }
+
+func TestGitProbeReadStep(t *testing.T) {
+	for _, code := range []string{"401", "403", "404"} {
+		want := "credential"
+		if code == "404" {
+			want = "address or credential"
+		}
+		for _, message := range []string{
+			"fatal: unable to access 'https://example.invalid/repo': The requested URL returned error: " + code,
+			"error: RPC failed; HTTP " + code + " curl 22",
+		} {
+			if got := gitProbeReadStep(fmt.Errorf("%s", message)); got != want {
+				t.Errorf("%q: got %q, want %q", message, got, want)
+			}
+		}
+		for _, path := range []string{
+			"/tmp/bashy-circle-store-3814816" + code + "/probe",
+			"https://example.invalid:" + code + "/store.git",
+			"https://example.invalid/" + code + ".git",
+		} {
+			if got := gitProbeReadStep(fmt.Errorf("fatal: '%s' does not appear to be a git repository", path)); got != "address" {
+				t.Errorf("%q: got %q, want address", path, got)
+			}
+		}
+	}
+}

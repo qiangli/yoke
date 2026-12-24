@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -138,12 +139,20 @@ func Probe(ctx context.Context, remote string, write bool, file string) (branch,
 	return branch, "", nil
 }
 
+// Git includes paths and URLs in its errors. Only a status in an HTTP
+// diagnostic describes the response.
+var gitHTTPStatus = regexp.MustCompile(`\b(?:requested url returned error:|http) (401|403|404)\b`)
+
 func gitProbeReadStep(err error) string {
 	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "repository not found") || strings.Contains(message, "404") {
+	status := gitHTTPStatus.FindStringSubmatch(message)
+	if strings.Contains(message, "repository not found") || (status != nil && status[1] == "404") {
 		return "address or credential"
 	}
-	for _, marker := range []string{"authentication", "credential", "access denied", "permission denied", "403", "401"} {
+	if status != nil {
+		return "credential"
+	}
+	for _, marker := range []string{"authentication", "credential", "access denied", "permission denied"} {
 		if strings.Contains(message, marker) {
 			return "credential"
 		}
