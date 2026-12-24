@@ -178,9 +178,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			return 127, "pty registration failed", err
 		}
 	}
-	var closePTYOnce sync.Once
-	closePTY := func() { closePTYOnce.Do(func() { _ = ptmx.Close() }) }
-	defer closePTY()
+	defer ptmx.Close()
 
 	// Forward EXPLICIT termination signals (SIGTERM/SIGINT) from the wrapper
 	// to the subagent tree. Without this, SIGTERM kills the wrapper instantly
@@ -479,65 +477,29 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		return out
 	}
 
-	// drainCopy waits for the PTY reader goroutine to finish after cmd.Wait()
-	// returns. It bounds the QUIET spell (250ms with no read returning and no
-	// write in progress), never total drain time — so a slow sink finishes
-	// cleanly with zero lost bytes. Once closed, it waits for copyDone before
-	// returning so flush() never races sink writes.
-	var (
-		inWrite        atomic.Int64
-		lastProgressNs atomic.Int64
-	)
-	lastProgressNs.Store(time.Now().UnixNano())
-	trackRead := func(r io.Reader) io.Reader {
-		return &progressReader{r: r, bump: func() { lastProgressNs.Store(time.Now().UnixNano()) }}
-	}
-	trackWrite := func(w io.Writer) io.Writer {
-		return &progressWriter{w: w, inWrite: &inWrite, bump: func() { lastProgressNs.Store(time.Now().UnixNano()) }}
-	}
-	drainCopy := func(copyDone <-chan struct{}) {
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-copyDone:
-				return
-			case <-ticker.C:
-				if inWrite.Load() > 0 {
-					continue
-				}
-				if time.Since(time.Unix(0, lastProgressNs.Load())) < 250*time.Millisecond {
-					continue
-				}
-				closePTY()
-				<-copyDone
-				return
-			}
-		}
-	}
-
-	var waitErr error
 	if parentTTY && !opts.Capture {
 		// Raw mode so the user's keystrokes go straight to the
 		// subagent's TTY. Goroutine for stdin→PTY (os.Stdin reads
-		// block); PTY→stdout in a goroutine so cmd.Wait() never hangs
-		// if the master never delivers EOF.
+		// block); PTY→stdout in the foreground (blocks until child
+		// closes the slave).
 		oldState, err = term.MakeRaw(int(os.Stdout.Fd()))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentpty: term.MakeRaw: %v\n", err)
 		}
+		// A human at the keyboard sees the tool's native TUI on os.Stdout.
+		// When a logSink is also supplied, tee the raw PTY bytes to it too —
+		// that capture is what makes a foreground, human-driven session
+		// OBSERVABLE and ATTACHABLE (`chat attach`/`observe`) instead of a
+		// black box. Without it, an interactive session steers (the ctlsock
+		// works in both branches) but nobody else can watch it. The capture
+		// is raw ANSI, so it follows and steers but is not a clean transcript
+		// — headless capture (Capture:true) remains the path for that.
 		dst := io.Writer(os.Stdout)
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
 		go func() { _, _ = copyPersonInputNotify(ptmx, os.Stdin, typing, ctlSrv.localKey) }()
-		copyDone := make(chan struct{})
-		go func() {
-			defer close(copyDone)
-			_, _ = io.Copy(trackWrite(tap(trustTap(dst))), trackRead(ptmx))
-		}()
-		waitErr = cmd.Wait()
-		drainCopy(copyDone)
+		_, _ = io.Copy(tap(trustTap(dst)), ptmx)
 	} else {
 		// Non-TTY parent (orchestrator pipe / backgrounded by `cmd &`).
 		// Subagent gets a PTY but stdin is closed; PTY output is
@@ -552,17 +514,13 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		// The caller decides what the output IS — weave decodes stream-json into
 		// a worker log, a meeting streams the raw lines to whoever is watching.
 		sink, flush := opts.filter(logSink)
-		copyDone := make(chan struct{})
-		go func() {
-			defer close(copyDone)
-			_, _ = io.Copy(trackWrite(tap(trustTap(newTermQueryTap(sink, ptmx)))), trackRead(ptmx))
-		}()
-		waitErr = cmd.Wait()
-		drainCopy(copyDone)
+		_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), ptmx)
 		if flush != nil {
 			_ = flush()
 		}
 	}
+
+	waitErr := cmd.Wait()
 	if parentGuard != nil {
 		parentGuard.Disarm()
 	}
@@ -586,34 +544,6 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		}
 		return 1, reason, waitErr
 	}
-}
-
-type progressReader struct {
-	r    io.Reader
-	bump func()
-}
-
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.r.Read(b)
-	if n > 0 {
-		p.bump()
-	}
-	return n, err
-}
-
-type progressWriter struct {
-	w       io.Writer
-	inWrite *atomic.Int64
-	bump    func()
-}
-
-func (p *progressWriter) Write(b []byte) (int, error) {
-	p.inWrite.Add(1)
-	defer func() {
-		p.bump()
-		p.inWrite.Add(-1)
-	}()
-	return p.w.Write(b)
 }
 
 // procSnapshot returns the child-map, RSS (bytes), and command
