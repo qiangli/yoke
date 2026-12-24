@@ -329,13 +329,46 @@ func TestDOMStewardVoiceDraft(t *testing.T) {
 // The dashboard source and the POST both use the isolated approval store.
 // Keep the SSE feed, evaluator and decision handler in the loop.
 func TestDOMStewardDecisions(t *testing.T) {
+	base, ctx, errs := stewardNeedsWindow(t)
+	req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Which track?",
+		Options: []ask.ApprovalOption{{ID: "first", Name: "First"}, {ID: "second", Name: "Second"}, {ID: "third", Name: "Third"}}, Recommend: "second"})
+	defer func() { assertNoJSErrors(t, "Steward decisions", errs()) }()
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/?app=steward"),
+		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
+		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector(".bd-need button") &&
+			document.querySelector(".bd-need")?.textContent.includes("Recommended: second Second") &&
+			document.querySelector(".bd-need code")?.textContent.includes("bashy approve allow") &&
+			document.querySelector(".bd-need a[href$='/login']") != null`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
+		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
+		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
+		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
+		chromedp.Poll(`[...document.querySelectorAll(".bd-need button")].map(b=>b.textContent).join("|")==="Recommended: second Second|first First|third Third|Decline all"`, nil),
+		chromedp.Click(".bd-need button.rec", chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector(".bd-need") && document.querySelector('[data-gauge="decisions"]')?.textContent==="0"`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+	); err != nil {
+		var text string
+		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector("bashy-stats")?.innerText || ""`, &text))
+		t.Fatalf("decisions: %v, instruments %q", err, text)
+	}
+	if d, ok := ask.LoadDecision(req.ID); !ok || d.Verdict != ask.VerdictAllow || d.OptionID != "second" || d.Via != ask.ViaBoard {
+		t.Fatalf("saved decision = %+v, found %v", d, ok)
+	}
+}
+
+// stewardNeedsWindow serves the Steward window over its own approval store,
+// with the dashboard source, the SSE feed, the evaluator and the decision
+// handler in the loop, and its owner signing in with the test password.
+func stewardNeedsWindow(t *testing.T) (base string, ctx context.Context, errs func() []string) {
+	t.Helper()
 	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("BASHY_MEET_DIR", t.TempDir())
 	t.Setenv("BASHY_STEWARD_DIR", t.TempDir())
 	t.Setenv("BASHY_OTEL_QUERY_URL", "http://127.0.0.1:1")
 	isolateNeedsStore(t)
-	req := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Which track?",
-		Options: []ask.ApprovalOption{{ID: "first", Name: "First"}, {ID: "second", Name: "Second"}, {ID: "third", Name: "Third"}}, Recommend: "second"})
 	previous, host := collectBoardFn, meet.StewardHost
 	t.Cleanup(func() { collectBoardFn, meet.StewardHost = previous, host })
 	meet.StewardHost = &runningSteward{}
@@ -354,30 +387,53 @@ func TestDOMStewardDecisions(t *testing.T) {
 		s.auth = hostauth.StubAuth{Want: map[string]string{currentOSUser(): "test-password"}}
 		return s.stewardHandler()
 	}
-	base, ctx, errs := domEnvWrapped(t, Options{}, func(http.Handler) http.Handler { return meet.Handler(t.Context()) })
-	defer func() { assertNoJSErrors(t, "Steward decisions", errs()) }()
+	base, ctx, errs = domEnvWrapped(t, Options{}, func(http.Handler) http.Handler { return meet.Handler(t.Context()) })
+	return base, ctx, errs
+}
+
+// In the Steward window too a report is never drawn as a decision: the reports
+// stand apart, folded with their count, and the signed-in owner clears them
+// with one button through the real route. Five reports leave; the decision
+// stays, with its buttons.
+func TestDOMStewardReportsClear(t *testing.T) {
+	base, ctx, errs := stewardNeedsWindow(t)
+	var reports []string
+	for _, title := range []string{"Report one", "Report two", "Report three", "Report four", "Report five"} {
+		reports = append(reports, raiseNeed(t, ask.NeedSpec{Kind: ask.NeedTriage, Title: title}).ID)
+	}
+	decision := raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Which track?",
+		Options: []ask.ApprovalOption{{ID: "first", Name: "First"}, {ID: "second", Name: "Second"}}, Recommend: "second"}).ID
+	defer func() { assertNoJSErrors(t, "Steward reports", errs()) }()
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/?app=steward"),
-		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
+		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="6"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
-		chromedp.Poll(`!document.querySelector(".bd-need button") &&
-			document.querySelector(".bd-need")?.textContent.includes("Second (recommended)") &&
-			document.querySelector(".bd-need code")?.textContent.includes("bashy approve allow") &&
-			document.querySelector(".bd-need a[href$='/login']") != null`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		// Signed out, the decision offers the sign-in and the reports offer nothing.
+		chromedp.Poll(`document.querySelectorAll('.bd-reports .bd-need.report').length === 5 && !document.querySelector('.bd-reports button') &&
+			document.querySelector('.bd-reports').open === false && document.querySelector('.bd-reports summary').textContent.startsWith('Reports (5)')`,
+			nil, chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
 		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
 		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
-		chromedp.Poll(`[...document.querySelectorAll(".bd-need button")].map(b=>b.textContent).join("|")==="First|Second (recommended)|Third|Decline all"`, nil),
-		chromedp.Click(".bd-need button.rec", chromedp.ByQuery),
-		chromedp.Poll(`!document.querySelector(".bd-need") && document.querySelector('[data-gauge="decisions"]')?.textContent==="0"`, nil, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Poll(`[...document.querySelectorAll('.bd-reports button')].map(b=>b.textContent).join("|")==="Clear all reports"`, nil),
+		chromedp.Click(`.bd-reports summary`, chromedp.ByQuery),
+		chromedp.Click(`.bd-reports .acts button`, chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('.bd-reports') && document.querySelectorAll('.bd-need').length === 1 &&
+			document.querySelectorAll('.bd-need button').length === 3 && document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`,
+			nil, chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
 		var text string
 		_ = chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector("bashy-stats")?.innerText || ""`, &text))
-		t.Fatalf("decisions: %v, instruments %q", err, text)
+		t.Fatalf("reports: %v, instruments %q", err, text)
 	}
-	if d, ok := ask.LoadDecision(req.ID); !ok || d.Verdict != ask.VerdictAllow || d.OptionID != "second" || d.Via != ask.ViaBoard {
-		t.Fatalf("saved decision = %+v, found %v", d, ok)
+	for _, id := range reports {
+		if d, ok := ask.LoadDecision(id); !ok || d.Via != ask.ViaBoard || d.Verdict != ask.VerdictAllow || d.OptionID != "" {
+			t.Fatalf("report %s: decided=%v decision=%+v", id, ok, d)
+		}
+	}
+	if _, decided := ask.LoadDecision(decision); decided {
+		t.Fatal("the clear-all answered the decision")
 	}
 }

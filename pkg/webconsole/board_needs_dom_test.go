@@ -9,11 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/ask"
 )
@@ -68,8 +71,9 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 	assertNoJSErrors(t, "needs read-only", errs())
 }
 
-// A viewer the server says can answer gets one button per option, the
-// recommendation marked, and a click posts that option.
+// A viewer the server says can answer gets one button per option, each naming
+// its key and its sentence, with the recommendation first and marked; decline
+// stands apart with its effect; and a click posts that option.
 func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	stubFilterBoard(t)
 	isolateNeedsStore(t)
@@ -159,7 +163,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if labels != "Accept (recommended)|Rework|Decline all" {
+	if labels != "Recommended: accept Accept|rework Rework|Decline all" {
 		t.Errorf("buttons = %q", labels)
 	}
 	if !strings.Contains(boxAfter, "No open requests waiting on you.") || strings.Contains(boxAfter, "Review the lifted specs") {
@@ -283,7 +287,7 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 	if got["value"] != "my typed reason" || got["focused"] != true || got["caret"] != float64(3) {
 		t.Errorf("typing not preserved (value/focus/caret): %v", got)
 	}
-	if got["option"] != "Ship now (recommended)" {
+	if got["option"] != "Recommended: ship Ship now" {
 		t.Errorf("chosen option not preserved: %v", got)
 	}
 	if got["otherTitle"] != "decision: Second question CHANGED" {
@@ -496,4 +500,485 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 	}
 
 	assertNoJSErrors(t, "needs box top position and live updates", errs())
+}
+
+// needsServer serves the board with these request rows, answerable, on the
+// poll and on the stream, so the page shows them as the server would and a
+// refresh brings the same rows back.
+func needsServer(needs *[]any) func(http.Handler) http.Handler {
+	with := func(v map[string]any) map[string]any {
+		v["can_answer"] = true
+		v["needs_you"] = *needs
+		return v
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint/stream":
+				writeStreamSnapshot(w, with(boardMapThrough(next, req)))
+				<-req.Context().Done()
+			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(with(boardMapThrough(next, req)))
+			default:
+				next.ServeHTTP(w, req)
+			}
+		})
+	}
+}
+
+// The owner's own request: each option names the key an agent's advice and
+// the CLI use, then its sentence; the default comes first and is marked at the
+// start, not at the end of the sentence; decline stands apart on its own line
+// and says what it does; a request asked this instant does not read "just now
+// ago"; and the card carries what `bashy approve show` names — the precedent
+// behind the recommendation, what the request belongs to and what it
+// declares. At phone width every option has the page's width for its sentence.
+func TestDOMSprintNeedsYouCardNamesOptions(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	needs := []any{map[string]any{"id": "6c24a69d", "short": "6c24a69d", "kind": "decision", "title": "Drive Duet through your browser?",
+		"state": "open", "urgency": "normal", "age_seconds": 0, "from": "agent-one", "recommend": "sheet", "default": "sheet",
+		"precedent": "story-4762", "refs": []any{"todo:0f9bac25"}, "fields": []any{map[string]any{"name": "cost", "value": 5, "unit": "usd"}},
+		"answer": "bashy approve allow 6c24a69d --option sheet",
+		"options": []any{
+			map[string]any{"id": "drive", "name": "Drive Duet through my browser anyway, I accept the terms question"},
+			map[string]any{"id": "sheet", "name": "I type them myself from the prompt list (browser or phone)"}}}}
+	base, ctx, errs := domEnvWrapped(t, Options{}, needsServer(&needs))
+	const read = `JSON.stringify((() => {
+		const row = document.querySelector('#bd-needs .bd-need');
+		const buttons = [...row.querySelectorAll('button')];
+		const opts = buttons.slice(0, -1), decline = buttons[buttons.length - 1];
+		const under = (b, a) => !!b && !!a && b.getBoundingClientRect().top >= a.getBoundingClientRect().bottom - 1;
+		return {
+			labels: buttons.map(b => b.textContent),
+			keys: opts.map(b => b.querySelector('.key')?.textContent || ""),
+			rec: opts.map(b => b.classList.contains('rec')),
+			sentenceBelowKey: opts.map(b => under(b.querySelector('.name'), b.querySelector('.key'))),
+			stacked: under(opts[1], opts[0]),
+			apart: decline.parentElement.classList.contains('decline') && under(decline.parentElement, opts[1]),
+			effect: decline.parentElement.textContent,
+			meta: row.querySelector('.meta').textContent,
+			lines: [...row.querySelectorAll(':scope > .meta')].map(m => m.textContent),
+			fits: opts.every(b => b.scrollWidth <= b.clientWidth + 1),
+			width: window.innerWidth,
+		};
+	})())`
+	probe := func(width, height int64, mobile bool) map[string]any {
+		t.Helper()
+		var raw string
+		if err := chromedp.Run(ctx,
+			emulation.SetDeviceMetricsOverride(width, height, 1, mobile),
+			chromedp.Sleep(250*time.Millisecond),
+			chromedp.Evaluate(read, &raw),
+		); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("probe: %v (%s)", err, raw)
+		}
+		return got
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []struct {
+		width, height int64
+		mobile        bool
+	}{{1280, 900, false}, {390, 844, true}} {
+		got := probe(size.width, size.height, size.mobile)
+		if labels := got["labels"].([]any); len(labels) != 3 ||
+			labels[0] != "Default: sheet I type them myself from the prompt list (browser or phone)" ||
+			labels[1] != "drive Drive Duet through my browser anyway, I accept the terms question" ||
+			labels[2] != "Decline all" {
+			t.Errorf("%dpx: buttons = %v", size.width, labels)
+		}
+		if !reflect.DeepEqual(got["keys"], []any{"sheet", "drive"}) || !reflect.DeepEqual(got["rec"], []any{true, false}) {
+			t.Errorf("%dpx: keys = %v marked = %v, want sheet first and marked, then drive", size.width, got["keys"], got["rec"])
+		}
+		if below, ok := got["sentenceBelowKey"].([]any); !ok || below[0] != true || below[1] != true {
+			t.Errorf("%dpx: a sentence shares the key's line: %v", size.width, got["sentenceBelowKey"])
+		}
+		if got["apart"] != true {
+			t.Errorf("%dpx: decline is not apart on its own line", size.width)
+		}
+		if effect := got["effect"].(string); !strings.Contains(effect, "Decline all") || !strings.Contains(effect, "none of the options is chosen") {
+			t.Errorf("%dpx: decline does not say what it does: %q", size.width, effect)
+		}
+		if meta := got["meta"].(string); !strings.Contains(meta, "asked just now") || strings.Contains(meta, "just now ago") ||
+			!strings.Contains(meta, "recommended by story-4762") {
+			t.Errorf("%dpx: the line of facts reads %q", size.width, meta)
+		}
+		if lines := strings.Join(toStrings(got["lines"]), "|"); !strings.Contains(lines, "belongs to: todo:0f9bac25") ||
+			!strings.Contains(lines, "declares: cost 5 usd") {
+			t.Errorf("%dpx: the card lacks what approve show names: %q", size.width, lines)
+		}
+		if got["fits"] != true {
+			t.Errorf("%dpx: an option does not fit the page width", size.width)
+		}
+	}
+	assertNoJSErrors(t, "needs card names options", errs())
+}
+
+// A recommendation may follow a recorded answer and so name another option
+// than the requester's default. Both are then marked for what they are: the
+// default first, the recommendation after it, each with its own word.
+func TestDOMSprintNeedsYouDefaultAndRecommendationDiffer(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	needs := []any{map[string]any{
+		"id": "6c24a69d", "short": "6c24a69d", "kind": "decision", "title": "Drive Duet through your browser?",
+		"recommend": "sheet", "default": "drive", "state": "open", "urgency": "normal",
+		"options": []any{
+			map[string]any{"id": "drive", "name": "Drive Duet anyway"},
+			map[string]any{"id": "sheet", "name": "I type them myself"},
+			map[string]any{"id": "later", "name": "Ask me tomorrow"},
+		}}}
+	base, ctx, errs := domEnvWrapped(t, Options{}, needsServer(&needs))
+	var labels, marks string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
+		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need button')].map(b => b.textContent + (b.classList.contains('rec') ? ' [marked]' : '')))`, &labels),
+		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need button .mark')].map(m => m.textContent))`, &marks),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(toStrings(jsonList(t, labels)), "|"); got != "Default: drive Drive Duet anyway [marked]|Recommended: sheet I type them myself [marked]|later Ask me tomorrow|Decline all" {
+		t.Errorf("buttons = %q", got)
+	}
+	if got := strings.Join(toStrings(jsonList(t, marks)), "|"); got != "Default:|Recommended:" {
+		t.Errorf("marks = %q", got)
+	}
+	assertNoJSErrors(t, "default and recommendation differ", errs())
+}
+
+// toStrings joins a probed list of strings.
+func toStrings(v any) []string {
+	parts, _ := v.([]any)
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		out[i], _ = p.(string)
+	}
+	return out
+}
+
+// jsonList is a JSON array of strings as the page returned it.
+func jsonList(t *testing.T, raw string) []any {
+	t.Helper()
+	var v []any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatalf("probe: %v (%s)", err, raw)
+	}
+	return v
+}
+
+// A refresh never changes a row under the reader: one with the keyboard
+// focus in it, or the pointer on it, is kept as it is, and is rebuilt once
+// neither is. A row with neither is rebuilt, as before.
+func TestDOMSprintNeedsYouKeepsRowUnderReader(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	row := func(id, title string) map[string]any {
+		return map[string]any{"id": "req-" + id, "short": id, "kind": "decision", "title": title, "state": "open", "urgency": "normal", "age_seconds": 120,
+			"options": []any{map[string]any{"id": "yes", "name": "Yes"}}, "recommend": "yes"}
+	}
+	needs := []any{row("aaaa1111", "First question"), row("bbbb2222", "Second question")}
+	base, ctx, errs := domEnvWrapped(t, Options{}, needsServer(&needs))
+	const remember = `(() => {
+		window.__a = document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]');
+		window.__b = document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]');
+		return true; })()`
+	const probe = `JSON.stringify({
+		sameA: document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"]') === window.__a,
+		sameB: document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]') === window.__b,
+		titleA: window.__a.isConnected ? window.__a.querySelector('.t').textContent : document.querySelector('#bd-needs .bd-need[data-need="aaaa1111"] .t').textContent,
+		titleB: document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"] .t').textContent,
+		focused: document.activeElement === window.__a.querySelector('button'),
+	})`
+	refresh := func(a, b string) map[string]any {
+		t.Helper()
+		first, second := row("aaaa1111", a), row("bbbb2222", b)
+		needs[0], needs[1] = first, second
+		var raw string
+		if err := chromedp.Run(ctx,
+			chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [`+jsObject(first)+`, `+jsObject(second)+`]})`, nil),
+			chromedp.Evaluate(probe, &raw),
+		); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("probe: %v (%s)", err, raw)
+		}
+		return got
+	}
+	// A viewport tall enough for both rows: the pointer can only rest on a
+	// row it can reach.
+	if err := chromedp.Run(ctx,
+		emulation.SetDeviceMetricsOverride(1280, 900, 1, false),
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
+		// The keyboard reaches the first option of the first row: no typing.
+		chromedp.Focus(`#bd-needs .bd-need[data-need="aaaa1111"] button`, chromedp.ByQuery),
+		chromedp.Evaluate(remember, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := refresh("First question CHANGED", "Second question CHANGED"); got["sameA"] != true || got["focused"] != true ||
+		got["titleA"] != "decision: First question" || got["sameB"] != false || got["titleB"] != "decision: Second question CHANGED" {
+		t.Errorf("focused row changed, or untouched row kept: %v", got)
+	}
+	// The pointer comes to rest on the second row: it is now under the reader.
+	var at struct{ X, Y float64 }
+	if err := chromedp.Run(ctx, chromedp.Evaluate(remember, nil),
+		chromedp.Evaluate(`(() => {
+			const r = document.querySelector('#bd-needs .bd-need[data-need="bbbb2222"]').getBoundingClientRect();
+			return {X: r.left + r.width / 2, Y: r.top + r.height / 2}; })()`, &at),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(ctx, chromedp.MouseEvent(input.MouseMoved, at.X, at.Y)); err != nil {
+		t.Fatal(err)
+	}
+	if got := refresh("First question CHANGED AGAIN", "Second question CHANGED AGAIN"); got["sameB"] != true || got["titleB"] != "decision: Second question CHANGED" {
+		t.Errorf("row under the pointer changed: %v", got)
+	}
+	// The pointer leaves: the next refresh brings the row up to date.
+	if err := chromedp.Run(ctx, chromedp.MouseEvent(input.MouseMoved, 2, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := refresh("First question CHANGED ONCE MORE", "Second question CHANGED ONCE MORE"); got["sameB"] != false || got["titleB"] != "decision: Second question CHANGED ONCE MORE" {
+		t.Errorf("row was kept after the pointer left: %v", got)
+	}
+	assertNoJSErrors(t, "needs row under reader", errs())
+}
+
+// jsObject is one request row as the page's JavaScript literal.
+func jsObject(m map[string]any) string {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+// A report that needs no decision is never drawn as one: the reports stand
+// apart from the requests that wait on a choice, folded, with their count and
+// one "Clear all reports" button that says what it does. One click posts one
+// clear; the reports leave and the approval stays with its buttons, each
+// saying which answer it is. While the fold is open under the reader a refresh
+// changes nothing in it but its count. A viewer who cannot answer sees the
+// reports and no button.
+func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
+	stubFilterBoard(t)
+	isolateNeedsStore(t)
+	approval := map[string]any{"id": "approval-1", "short": "approval-1", "kind": "approval", "title": "Deploy the hotfix",
+		"state": "open", "urgency": "normal", "age_seconds": 60, "from": "agent-one", "answer": "bashy approve allow approval-1"}
+	report := func(i int, title string) map[string]any {
+		return map[string]any{"id": fmt.Sprintf("fb-%08d", i), "short": fmt.Sprintf("fb-%d", i), "kind": "triage", "title": title,
+			"state": "open", "urgency": "low", "age_seconds": 120, "from": "intake", "report": true, "refs": []any{fmt.Sprintf("todo:fb-%d", i)}}
+	}
+	var needs []any
+	mu := sync.Mutex{}
+	cleared := 0
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch {
+			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint/stream":
+				// The stream carries the board the poll case serves, and
+				// brings one diff after the clear, as the server's stream would.
+				v := boardMapThrough(next, req)
+				v["can_answer"] = true
+				mu.Lock()
+				v["needs_you"] = needs
+				mu.Unlock()
+				writeStreamSnapshot(w, v)
+				fl, _ := w.(http.Flusher)
+				tick := time.NewTicker(50 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-req.Context().Done():
+						return
+					case <-tick.C:
+						mu.Lock()
+						done := cleared > 0
+						mu.Unlock()
+						if !done {
+							continue
+						}
+						changes := []map[string]any{}
+						for i := 1; i <= 5; i++ {
+							changes = append(changes, map[string]any{"kind": "need", "key": fmt.Sprintf("fb-%08d", i), "op": "remove"})
+						}
+						changes = append(changes, map[string]any{"kind": "needs", "key": "summary", "op": "upsert", "value": map[string]any{
+							"count": 1, "severity": "grey", "line": "Deploy the hotfix", "approvals": 1}})
+						raw, _ := json.Marshal(map[string]any{"type": "diff", "seq": 2, "changes": changes})
+						fmt.Fprintf(w, "event: diff\ndata: %s\n\n", raw)
+						if fl != nil {
+							fl.Flush()
+						}
+						<-req.Context().Done()
+						return
+					}
+				}
+			case req.Method == http.MethodGet && req.URL.Path == "/api/sprint":
+				rec := httptest.NewRecorder()
+				next.ServeHTTP(rec, req)
+				var v map[string]any
+				_ = json.Unmarshal(rec.Body.Bytes(), &v)
+				v["can_answer"] = true
+				mu.Lock()
+				v["needs_you"] = needs
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(v)
+			case req.Method == http.MethodPost && req.URL.Path == "/api/sprint/needs/reports/clear":
+				mu.Lock()
+				cleared++
+				needs = []any{approval}
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"cleared":5}`))
+			default:
+				next.ServeHTTP(w, req)
+			}
+		})
+	})
+	mu.Lock()
+	needs = []any{approval, report(1, "Report one"), report(2, "Report two"), report(3, "Report three"),
+		report(4, "Report four"), report(5, "Report five")}
+	mu.Unlock()
+
+	const read = `JSON.stringify((() => {
+		const host = document.getElementById('bd-needs');
+		const group = host.querySelector('.bd-reports');
+		const asks = [...host.querySelectorAll(':scope > .bd-need')];
+		return {
+			heading: host.querySelector('h2').textContent,
+			asks: asks.map(r => r.querySelector('.t').textContent),
+			askLines: asks.flatMap(r => [...r.querySelectorAll('.acts > *')].map(x => x.className + '=' + [...x.childNodes].map(c => c.textContent.trim()).filter(Boolean).join(' '))),
+			group: !!group,
+			same: group === window.__g,
+			open: group ? group.open : null,
+			summary: group ? group.querySelector('summary').textContent : '',
+			reports: group ? [...group.querySelectorAll('.bd-need.report')].map(r => r.querySelector('.t').textContent) : [],
+			reportControls: group ? group.querySelectorAll('.bd-need button, .bd-need input').length : -1,
+			reportLines: group ? [...group.querySelectorAll('.bd-need.report')].map(r => [...r.querySelectorAll(':scope > .meta')].map(m => m.textContent.trim()).join(' / ')) : [],
+			buttons: group ? [...group.querySelectorAll(':scope > .acts button')].map(b => b.textContent) : [],
+			effect: group && group.querySelector(':scope > .acts .decline') ? group.querySelector(':scope > .acts .decline').textContent : '',
+			// The count is read where it belongs: inside the folded line, not
+			// carried off by some other rule on its class.
+			countInLine: (() => {
+				const s = group ? group.querySelector('summary') : null, c = group ? group.querySelector('summary .reports-count') : null;
+				if (!s || !c) return false;
+				const a = s.getBoundingClientRect(), b = c.getBoundingClientRect();
+				return b.width > 30 && b.height > 8 && b.left >= a.left - 1 && b.right <= a.right + 1 && b.top >= a.top - 1 && b.bottom <= a.bottom + 1;
+			})(),
+		};
+	})())`
+	probe := func(step string) map[string]any {
+		t.Helper()
+		var raw string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(read, &raw)); err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(raw), &got); err != nil {
+			t.Fatalf("%s: probe: %v (%s)", step, err, raw)
+		}
+		return got
+	}
+	join := func(v any) string {
+		parts, _ := v.([]any)
+		out := make([]string, len(parts))
+		for i, p := range parts {
+			out[i], _ = p.(string)
+		}
+		return strings.Join(out, "|")
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/sprint/"),
+		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	got := probe("folded")
+	if got["heading"] != "Needs you (6)" || join(got["asks"]) != "approval: Deploy the hotfix" {
+		t.Errorf("heading/asks: %v %v", got["heading"], got["asks"])
+	}
+	if lines := join(got["askLines"]); !strings.Contains(lines, "plain=Allow answers yes") || !strings.Contains(lines, "decline=Deny answers no") {
+		t.Errorf("the approval's answers do not say which they are: %q", lines)
+	}
+	if got["group"] != true || got["open"] != false || !strings.HasPrefix(got["summary"].(string), "Reports (5)") || got["countInLine"] != true {
+		t.Errorf("reports are not folded apart with their count: group=%v open=%v summary=%q count in the line=%v",
+			got["group"], got["open"], got["summary"], got["countInLine"])
+	}
+	if reports := join(got["reports"]); reports != "triage: Report one|triage: Report two|triage: Report three|triage: Report four|triage: Report five" {
+		t.Errorf("reports = %q", reports)
+	}
+	if got["reportControls"] != float64(0) {
+		t.Errorf("a report carries an answer control: %v", got["reportControls"])
+	}
+	if lines := join(got["reportLines"]); !strings.Contains(lines, "belongs to: todo:fb-1") || !strings.Contains(lines, "from intake") {
+		t.Errorf("a report does not say what it belongs to or who asks: %q", lines)
+	}
+	if buttons := join(got["buttons"]); buttons != "Clear all reports" {
+		t.Errorf("clear buttons = %q", buttons)
+	}
+	if !strings.Contains(got["effect"].(string), "answers no approval or decision") {
+		t.Errorf("the clear does not say what it does: %q", got["effect"])
+	}
+
+	// The reader opens the fold; a refresh changes nothing in it but its count.
+	six := report(6, "Report six")
+	first := report(1, "Report one CHANGED")
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`#bd-needs .bd-reports summary`, chromedp.ByQuery),
+		chromedp.Evaluate(`window.__g = document.querySelector('#bd-needs .bd-reports'); true`, nil),
+		chromedp.Evaluate(`renderNeeds({can_answer: true, needs_you: [`+jsObject(approval)+`, `+jsObject(first)+`, `+jsObject(report(2, "Report two"))+`, `+
+			jsObject(report(3, "Report three"))+`, `+jsObject(report(4, "Report four"))+`, `+jsObject(report(5, "Report five"))+`, `+jsObject(six)+`]})`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe("open under the reader"); got["same"] != true || got["open"] != true || len(got["reports"].([]any)) != 5 ||
+		!strings.HasPrefix(got["summary"].(string), "Reports (6)") || got["countInLine"] != true || strings.Contains(join(got["reports"]), "CHANGED") {
+		t.Errorf("an open fold changed under the reader: %v", got)
+	}
+
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`#bd-needs .bd-reports .acts button`, chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('#bd-needs .bd-reports') && document.querySelectorAll('#bd-needs > .bd-need').length === 1`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	posts := cleared
+	mu.Unlock()
+	if posts != 1 {
+		t.Errorf("the clear posted %d times, want once", posts)
+	}
+	if got := probe("after the clear"); got["group"] != false || join(got["asks"]) != "approval: Deploy the hotfix" ||
+		!strings.Contains(join(got["askLines"]), "Allow") || !strings.Contains(join(got["askLines"]), "Deny") {
+		t.Errorf("after the clear: %v", got)
+	}
+
+	// Someone who cannot answer sees the reports, and no button.
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`renderNeeds({can_answer: false, needs_you: [`+jsObject(approval)+`, `+jsObject(report(1, "Report one"))+`]})`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe("read-only"); got["group"] != true || join(got["buttons"]) != "" || got["reportControls"] != float64(0) ||
+		!strings.Contains(join(got["askLines"]), "Sign in as the host owner") {
+		t.Errorf("read-only: %v", got)
+	}
+	assertNoJSErrors(t, "reports stand apart", errs())
 }

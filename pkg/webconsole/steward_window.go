@@ -28,6 +28,7 @@ func (s *server) stewardHandler() http.Handler {
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("GET /api/sprint", s.handleBoardOverview)
 	mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
+	mux.HandleFunc("POST /api/sprint/needs/reports/clear", s.handleNeedClearReports)
 	mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
 	mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
 	mux.HandleFunc("GET /api/steward/trip", s.handleDashboardTrip)

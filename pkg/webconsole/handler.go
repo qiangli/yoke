@@ -470,10 +470,12 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		mux.HandleFunc("GET /api/sprint/stream", s.handleBoardStream)
 		mux.HandleFunc("GET /api/sprint/panel/{id}", s.handleBoardPanel)
 		mux.HandleFunc("GET /api/sprint/story/{id}", s.handleBoardStory)
-		// The board's one write (Sprint 745): the signed-in owner answers a
-		// "needs you" request. No lease, sprint or run is touched; pkg/ask
-		// refuses anyone who is not the request's human (panel_needs.go).
+		// The board's writes to its "needs you" list (Sprint 745): the
+		// signed-in owner answers one request, or clears the reports in one
+		// go. No lease, sprint or run is touched; pkg/ask refuses anyone who
+		// is not the request's human (panel_needs.go).
 		mux.HandleFunc("POST /api/sprint/needs/{id}", s.handleNeedAnswer)
+		mux.HandleFunc("POST /api/sprint/needs/reports/clear", s.handleNeedClearReports)
 		// The planning panel's record: open sprints and backlog groups beside
 		// the waiting requests. Signed-in owner only (panel_needs.go).
 		mux.HandleFunc("GET /api/sprint/agenda", s.handleBoardAgenda)

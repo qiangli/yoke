@@ -84,7 +84,10 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 
 // needView is one "needs you" request as the sprint board shows it: what is
 // asked, the options with the recommendation marked, how old it is and when
-// it is due. It never carries the requester's argv or cwd.
+// it is due, and what `bashy approve show` names for it (the default, the
+// precedent behind the recommendation, the declared fields). A report — a
+// request that needs no decision — is marked as one, and only when a clear-all
+// may answer it. It never carries the requester's argv or cwd.
 type needView struct {
 	ID         string               `json:"id"`
 	Short      string               `json:"short"`
@@ -94,11 +97,15 @@ type needView struct {
 	Urgency    string               `json:"urgency"`
 	Options    []ask.ApprovalOption `json:"options,omitempty"`
 	Recommend  string               `json:"recommend,omitempty"`
+	Default    string               `json:"default,omitempty"`
+	Precedent  string               `json:"precedent,omitempty"`
+	Fields     []ask.FieldValue     `json:"fields,omitempty"`
 	Refs       []string             `json:"refs,omitempty"`
 	Risk       []string             `json:"risk,omitempty"`
 	Sprint     string               `json:"sprint,omitempty"`
 	From       string               `json:"from,omitempty"`
 	Human      string               `json:"human"`
+	Report     bool                 `json:"report,omitempty"`
 	Created    time.Time            `json:"created"`
 	Deadline   time.Time            `json:"deadline,omitzero"`
 	AgeSeconds int                  `json:"age_seconds"`
@@ -128,8 +135,10 @@ func needsForBoard(now time.Time) []needView {
 		out = append(out, needView{
 			ID: r.ID, Short: short, Kind: n.Kind, Title: n.Title,
 			State: ask.NeedState(r, now), Urgency: n.Urgency,
-			Options: r.Approval.Options, Recommend: n.Recommend, Refs: n.Refs, Risk: n.Risk,
+			Options: r.Approval.Options, Recommend: n.Recommend, Default: n.Default, Precedent: n.Precedent, Fields: n.Fields,
+			Refs: n.Refs, Risk: n.Risk,
 			Sprint: r.Approval.Sprint, From: n.From, Human: n.Human,
+			Report:  r.ClearableReport(),
 			Created: r.Created, Deadline: n.Deadline,
 			AgeSeconds: int(now.Sub(r.Created).Seconds()),
 			Answer:     "bashy approve allow " + short + answerOptionHint(n.Recommend),
@@ -191,9 +200,9 @@ type needAnswerBody struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-// handleNeedAnswer is the board's ONE write: the human answers one needs
-// request. It takes no identity from the request body; the answerer is the
-// authenticated caller (boardAnswerer), and pkg/ask refuses anyone who is not
+// handleNeedAnswer is one of the board's two writes: the human answers one
+// needs request. It takes no identity from the request body; the answerer is
+// the authenticated caller (boardAnswerer), and pkg/ask refuses anyone who is not
 // the request's human. It touches no lease, no sprint and no run.
 func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 	human, why := s.boardAnswerer(r)
@@ -228,14 +237,42 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.needsChanged()
+	dec, _ := ask.LoadDecision(req.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "decision": dec})
+}
+
+// handleNeedClearReports is the board's other write: the human clears the
+// reports in one go. The set is the server's and never the request's — the
+// body is not read — so it answers reports and nothing else: not an approval,
+// a decision or a tagged request (ask.ClearReports).
+func (s *server) handleNeedClearReports(w http.ResponseWriter, r *http.Request) {
+	human, why := s.boardAnswerer(r)
+	if human == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
+		return
+	}
+	cleared, err := ask.ClearReports(time.Now().UTC(), ask.Caller{Human: human})
+	if err != nil && cleared == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.needsChanged()
+	body := map[string]any{"cleared": cleared}
+	if err != nil {
+		body["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// needsChanged is called after a write to the needs list: the live list has
+// already changed, so its gauge is refreshed on the next read too, without
+// waiting for the normal board TTL.
+func (s *server) needsChanged() {
 	s.boards.forgetAgenda()
-	// The live needs list has already changed. Refresh its gauge on the
-	// next read too, without waiting for the normal board TTL.
 	if s.stewardWindow {
 		s.boards.mu.Lock()
 		s.boards.board = nil
 		s.boards.mu.Unlock()
 	}
-	dec, _ := ask.LoadDecision(req.ID)
-	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "decision": dec})
 }

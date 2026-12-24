@@ -44,8 +44,16 @@
     .bd-need .meta { color: var(--muted-foreground); font-size: .78rem; }
     .bd-need .acts { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-top: .35rem; }
     .bd-need .rec { font-weight: 700; }
+    .bd-need .acts .opt { flex: 1 1 16rem; text-align: left; overflow-wrap: anywhere; }
+    .bd-need .opt .name { display: block; font-weight: 400; }
+    .bd-need .plain, .bd-need .decline { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+    .bd-need .decline { margin-top: .3rem; padding-top: .35rem; border-top: 1px dashed var(--border); }
     .bd-need code { font-size: .78rem; }
     .bd-need .conversation-link svg { width: 1rem; height: 1rem; }
+    .bd-needs .bd-reports { margin-top: .5rem; border-top: 1px solid var(--border); padding-top: .45rem; }
+    .bd-reports summary { cursor: pointer; }
+    .bd-reports summary .meta { margin-left: .4rem; }
+    .bd-reports .bd-need { border-top: 0; padding: .35rem 0; }
     bashy-trip .bd-need button, bashy-trip .bd-need input {
       padding: .4rem .6rem; border: 1px solid var(--border); border-radius: .45rem;
       color: var(--foreground); background: var(--card);
@@ -115,19 +123,21 @@
     return a;
   }
 
-  // needRowInUse says whether a person is typing in a row or has typed in it:
-  // its reason box holds text, or it holds focus (typing has begun, the box may
-  // still be empty). Such a row is never replaced by a refresh — replacing it
-  // would clear the text, drop focus and caret, and rebuild its option buttons
-  // — the same rule the filter bar and the open sprint cards already follow.
+  // needRowInUse says whether a row is under the reader: the person is typing
+  // in it or has typed in it (its reason box holds text, or the keyboard is in
+  // it), or the pointer rests on it. Such a row is never replaced by a refresh
+  // — replacing it would clear the text, drop focus and caret, and rebuild its
+  // option buttons under the reader's eyes — the same rule the filter bar and
+  // the open sprint cards already follow.
   function needRowInUse(row) {
+    if (row.contains(document.activeElement) || row.matches(":hover")) return true;
     const input = row.querySelector("input[type=text]");
-    if (!input) return false;
-    return input.value !== "" || document.activeElement === input;
+    return !!input && input.value !== "";
   }
 
   // renderNeeds is the "Needs you" alert: every request waiting on the human,
-  // with its options (the recommendation marked). A signed-in owner answers with
+  // with its options (the recommendation marked), and, apart from them and
+  // folded, the reports that need no decision. A signed-in owner answers with
   // the buttons; anyone else sees the shell line that answers it.
   //
   // It reconciles by request instead of rebuilding: a row in use (needRowInUse)
@@ -144,14 +154,15 @@
       host.prepend(head);
     }
     head.textContent = "Needs you (" + ns.length + ")";
+    const asks = ns.filter((n) => !n.report);
     const existing = [...host.querySelectorAll(":scope > .bd-need")];
     const matches = (row, n) => row.dataset.needId === n.id || row.dataset.need === n.short ||
       row.dataset.needId === (n.id || n.short) || row.dataset.need === (n.id || n.short);
     for (const row of existing) {
-      if (!ns.some((n) => matches(row, n))) row.remove();
+      if (!asks.some((n) => matches(row, n))) row.remove();
     }
     let ref = head;
-    for (const n of ns) {
+    for (const n of asks) {
       let row = existing.find((r) => r.parentNode === host && matches(r, n));
       const inUse = d.can_answer && !!row && needRowInUse(row);
       if (!inUse) {
@@ -163,10 +174,77 @@
       if (!inUse && ref.nextElementSibling !== row) ref.after(row);
       if (row.parentNode === host) ref = row;
     }
+    renderReports(ns.filter((n) => n.report), d, host, onAnswered);
   }
 
-  function needEl(n, canAnswer, onAnswered) {
-    const box = el("div", "bd-need");
+  // renderReports draws the reports that need no decision as one group after
+  // the requests that wait on a choice: folded, with their count, and for the
+  // signed-in owner one button that clears them. A refresh never changes the
+  // group under the reader — an open fold is being read, and so is one under
+  // the pointer or the keyboard — except for its count. The reader's own
+  // clear asks for the change.
+  function renderReports(reports, d, host, onAnswered) {
+    let group = host.querySelector(":scope > .bd-reports");
+    const kept = !!group && Date.now() >= clearAskedUntil &&
+      (group.open || (d.can_answer && needRowInUse(group)));
+    if (!reports.length) {
+      if (group && !kept) group.remove();
+      return;
+    }
+    if (!group) {
+      group = el("details", "bd-reports");
+      host.append(group);
+    }
+    if (kept) {
+      group.querySelector("summary .reports-count").textContent = "Reports (" + reports.length + ")";
+      return;
+    }
+    group.replaceChildren();
+    const summary = el("summary");
+    // Not the class "count": the page's stylesheet makes that an unread badge.
+    summary.append(el("span", "reports-count", "Reports (" + reports.length + ")"), el("span", "meta", "need no answer"));
+    const rows = el("div", "bd-report-rows");
+    for (const n of reports) rows.append(needEl(n, false, onAnswered, true));
+    group.append(summary, rows);
+    if (!d.can_answer) return;
+    const clear = el("button", "btn", "Clear all reports");
+    clear.type = "button";
+    clear.addEventListener("click", () => clearReports(group, clear, onAnswered));
+    const acts = el("div", "acts");
+    const line = el("div", "decline");
+    line.append(clear, el("span", "meta", "marks " + reports.length + " reports as seen; answers no approval or decision"));
+    acts.append(line);
+    group.append(acts);
+  }
+
+  // clearAskedUntil is when the reader's clear stops asking for the group to
+  // be replaced. It lasts from the click, not from the answer: the change may
+  // reach the card before the clear's own response does, and any group built
+  // meanwhile stands under the same ask.
+  let clearAskedUntil = 0;
+
+  async function clearReports(group, btn, onAnswered) {
+    clearAskedUntil = Date.now() + 10000;
+    btn.disabled = true;
+    const r = await fetch(url("/needs/reports/clear"), { method: "POST" })
+      .catch((e) => ({ ok: false, json: async () => ({ error: String(e) }) }));
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok || body.error) {
+      // What could not be cleared stays on the card under the reader, with
+      // the reason beside the button.
+      clearAskedUntil = 0;
+      const msg = el("span", "meta", (body.cleared ? "Cleared " + body.cleared + ". " : "") +
+        "Not cleared: " + (body.error || ("HTTP " + r.status)));
+      msg.setAttribute("role", "alert");
+      btn.parentElement.append(msg);
+      btn.disabled = false;
+      return;
+    }
+    onAnswered?.(); // live feeds already deliver the change as a diff
+  }
+
+  function needEl(n, canAnswer, onAnswered, report = false) {
+    const box = el("div", "bd-need" + (report ? " report" : ""));
     box.dataset.need = n.short;
     box.dataset.key = "need:" + (n.id || n.short);
     if (n.id) box.dataset.needId = n.id;
@@ -180,7 +258,7 @@
     };
     addBit(n.state);
     addBit(n.urgency);
-    addBit("asked " + (dur(n.age_seconds) || "just now") + " ago");
+    addBit(dur(n.age_seconds) ? "asked " + dur(n.age_seconds) + " ago" : "asked just now");
     if (n.deadline) addBit("due " + new Date(n.deadline).toLocaleString());
     if (n.sprint) addBit("sprint " + n.sprint);
     if (n.from) {
@@ -191,11 +269,31 @@
       meta.append(conversationLink("dm", n.from, "Chat 1:1 with " + n.from));
     }
     if (n.risk && n.risk.length) addBit("risk " + n.risk.join(", "));
+    if (n.precedent) addBit("recommended by " + n.precedent);
     box.append(meta);
-    if (n.refs && n.refs.length) box.append(el("div", "meta", "refs: " + n.refs.join(", ")));
+    if (n.refs && n.refs.length) box.append(el("div", "meta", "belongs to: " + n.refs.join(", ")));
+    if (n.fields && n.fields.length) {
+      box.append(el("div", "meta", "declares: " + n.fields.map((f) => [f.name, f.value, f.unit].filter((x) => x !== undefined && x !== "").join(" ")).join(" · ")));
+    }
     const acts = el("div", "acts");
+    // An answer names the key that an agent's advice and `bashy approve show`
+    // name, then its sentence. The default comes first and is marked at the
+    // start, where it is read before the sentence and not after it; an option
+    // that is only recommended is marked so.
     const opts = n.options || [];
-    const optionLabel = o => (o.name || o.id) + (o.id === n.recommend ? " (recommended)" : "");
+    const isDefault = (o) => !!o.id && o.id === n.default;
+    const isRecommended = (o) => !!o.id && o.id === n.recommend;
+    const mark = (o) => (isDefault(o) ? "Default" : isRecommended(o) ? "Recommended" : "");
+    const rank = (o) => (isDefault(o) ? 0 : isRecommended(o) ? 1 : 2);
+    const ranked = [...opts].sort((a, b) => rank(a) - rank(b));
+    const optionParts = (o) => [
+      ...(mark(o) ? [el("span", "mark", mark(o) + ":")] : []),
+      ...(o.id ? [el("span", "key", o.id)] : []),
+      ...(o.name ? [el("span", "name", o.name)] : []),
+    ];
+    const optionLabel = (o) => optionParts(o).map((p) => p.textContent).join(" ");
+    // A report needs no answer: there is nothing to choose and nothing to sign in for.
+    if (report) return box;
     if (canAnswer) {
       const reason = el("input");
       reason.type = "text";
@@ -217,24 +315,32 @@
         }
         onAnswered?.(); // live feeds already deliver the change as a diff
       };
-      for (const o of opts) {
-        const b = el("button", "btn" + (o.id === n.recommend ? " rec" : ""), optionLabel(o));
+      for (const o of ranked) {
+        const b = el("button", "btn opt" + (mark(o) ? " rec" : ""));
         b.type = "button";
+        b.append(...optionParts(o).flatMap((p, i) => (i ? [document.createTextNode(" "), p] : [p])));
         b.addEventListener("click", () => send("allow", o.id, b));
         acts.append(b);
       }
       if (!opts.length) {
-        const b = el("button", "btn rec", n.kind === "info" ? "Acknowledge" : "Allow");
-        b.type = "button";
-        b.addEventListener("click", () => send("allow", "", b));
-        acts.append(b);
+        // With no options the answer is yes or no; each says which it is.
+        const yes = el("button", "btn rec", n.kind === "info" ? "Acknowledge" : "Allow");
+        yes.type = "button";
+        yes.addEventListener("click", () => send("allow", "", yes));
+        const plain = el("div", "plain");
+        plain.append(yes, el("span", "meta", "answers yes"));
+        acts.append(plain);
       }
+      // Decline is not a third answer beside the others: it stands apart on
+      // its own line and says what it does.
+      const decline = el("div", "decline");
       const no = el("button", "btn", opts.length ? "Decline all" : "Deny");
       no.type = "button";
       no.addEventListener("click", () => send("deny", "", no));
-      acts.append(no, reason);
+      decline.append(no, el("span", "meta", opts.length ? "answers no: none of the options is chosen" : "answers no"));
+      acts.append(decline, reason);
     } else {
-      if (opts.length) acts.append(el("span", "meta", opts.map(optionLabel).join(" · ")));
+      if (opts.length) acts.append(el("span", "meta", ranked.map(optionLabel).join(" · ")));
       const login = el("a", null, "Sign in as the host owner");
       login.href = new URL("login", base);
       acts.append(login, document.createTextNode(" or run "), el("code", null, n.answer));
