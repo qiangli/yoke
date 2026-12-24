@@ -9,6 +9,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/src"
@@ -153,9 +154,38 @@ func TestAppTidySupportWindow(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(st.Dir(), "data", "tidy.txt")); err != nil || strings.TrimSpace(string(b)) != "tidied" {
 		t.Fatalf("unit not invoked: %q %v", b, err)
 	}
-	for _, e := range after.Entries {
-		if _, err := src.Restore(home, "notes", e.Revision, "device:alice", src.RestoreOptions{Gate: gate}); err != nil {
-			t.Fatalf("kept version %s not restorable: %v", e.Revision, err)
+	// Restore bounds (5fb48fc6): v1 is a released checkpoint, so restoring it
+	// succeeds and records v5 as last known good; restoring v5 then succeeds.
+	if _, err := src.Restore(home, "notes", v1, "device:alice", src.RestoreOptions{Gate: gate}); err != nil {
+		t.Fatalf("kept checkpoint v1 (%s) not restorable: %v", v1, err)
+	}
+	if _, err := src.Restore(home, "notes", v5, "device:alice", src.RestoreOptions{Gate: gate}); err != nil {
+		t.Fatalf("last known good v5 (%s) not restorable: %v", v5, err)
+	}
+	beforeRefusals, err := src.History(home, "notes", "device:alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// v3 and v2 are neither kept checkpoints nor last known good: Restore must
+	// refuse with the checkpoint message, leave the active revision unchanged,
+	// and tidy must still keep their commit and tree readable in the repo.
+	for _, rev := range []string{v3, v2} {
+		if _, err := src.Restore(home, "notes", rev, "device:alice", src.RestoreOptions{Gate: gate}); err == nil || !strings.Contains(err.Error(), "choose a kept checkpoint") {
+			t.Fatalf("restore %s: want checkpoint refusal, got %v", rev, err)
+		}
+		cur, err := src.History(home, "notes", "device:alice")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur.Tip != beforeRefusals.Tip {
+			t.Fatalf("refused restore %s changed active tip: got %s want %s", rev, cur.Tip, beforeRefusals.Tip)
+		}
+		c, err := r.CommitObject(plumbing.NewHash(rev))
+		if err != nil {
+			t.Fatalf("kept commit %s unreadable after tidy: %v", rev, err)
+		}
+		if _, err := c.Tree(); err != nil {
+			t.Fatalf("kept tree for %s unreadable after tidy: %v", rev, err)
 		}
 	}
 	bobAfter, err := src.History(home, "notes", "device:bob")

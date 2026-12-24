@@ -62,6 +62,17 @@ func TestDashboardControlsOwner(t *testing.T) {
 			t.Fatalf("%s %d want %d: %s", path, w.Code, want, w.Body.String())
 		}
 	}
+	// Unattended shaping defaults off (5662b92a): guest cannot turn it on.
+	if state.AutoEnabled(home) {
+		t.Fatal("expected auto shaping off by default")
+	}
+	post("guest", "shape/auto", `{"enabled":true}`, 403)
+	if state.AutoEnabled(home) {
+		t.Fatal("guest turned auto shaping on")
+	}
+	if err := state.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{"steward/start", "steward/stop", "shape/auto", "sessions/x/pause", "sessions/x/resume", "sessions/x/kill"} {
 		post("guest", path, `{"enabled":false}`, 403)
 	}
