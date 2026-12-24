@@ -33,6 +33,15 @@ func TestVisitFramePrivate(t *testing.T) {
 			}
 		}
 	}
+	file := filepath.Join(home, "shape", "visits.jsonl")
+	// Unattended shaping is opt-in (off by default): nothing is written.
+	send(extOrigin, "default-off")
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("visit file written with auto off: err=%v", err)
+	}
+	if err := state.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	send("https://example.invalid", "forged")
 	send(extOrigin, "private")
 	if err := state.SetAuto(home, false); err != nil {
@@ -40,7 +49,7 @@ func TestVisitFramePrivate(t *testing.T) {
 	}
 	send(extOrigin, "disabled")
 	noShape(t, messages)
-	data, err := os.ReadFile(filepath.Join(home, "shape", "visits.jsonl"))
+	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}

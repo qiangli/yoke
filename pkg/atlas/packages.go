@@ -353,6 +353,10 @@ var packages = map[string]Package{
 	"agentctl":    supPkg("control contract for driving a third-party agent CLI"),
 	"agentlaunch": supPkg("launch-line rendering for agent CLIs"),
 	"agentmem":    supPkg("keyed agent memory storage and bounded brief assembly"),
+	"agentpool":   libPkg("sprint", "leased worker pool substrate used by resources and weave for sprint and circle workers; has no verb of its own"),
+	"dispatch":    libPkg("sprint", "agent scoring and quota routing helpers used by agentpool, resources and weave; has no verb of its own"),
+	"internal":    supPkg("internal helper packages (boardwait) shared by todo and weave; no command surface"),
+	"emptylink":   supPkg("coreutils helper creating and reading empty symlinks on kernels that refuse symlink(\"\", path); shared by ln, ls, stat, readlink, file, cp, mv and pax"),
 	// Classified 2026-12-08 for the rc.48 release gate: these packages landed in Sprints 740-812
 	// without a census record. Their own verbs (contacts, feedback, offer, profile, files) are
 	// registered in bashy's front door, not in this atlas, so each names the yoke verb it serves.

@@ -431,6 +431,7 @@ func TestAttachCoachErrorsWhenLogCannotBeOpened(t *testing.T) {
 // readers use it; what survives is this fallback, and it is correct precisely
 // because it reproduces the behaviour such a card had when it was written.
 func TestCardEventsFileFallsBackToBindingAndPid(t *testing.T) {
+	t.Setenv("BASHY_HOME", "")
 	binding := "ycode:glm-5.2"
 	pid := os.Getpid()
 	card := room.Card{Binding: binding, PID: pid, Events: true} // no EventsPath: legacy

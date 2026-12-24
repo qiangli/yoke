@@ -19,10 +19,20 @@ func TestVisitStore(t *testing.T) {
 	trap := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer trap.Close()
 	address := trap.URL + "/read"
+	file := filepath.Join(home, "shape", "visits.jsonl")
+	// Unattended shaping is opt-in (off by default): nothing is written.
+	if err := Record(home, address+"?before=optin", "default-off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("visit file written with auto off: err=%v", err)
+	}
+	if err := state.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := Record(home, address+"?token=secret#secret", "Example"); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(home, "shape", "visits.jsonl")
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
