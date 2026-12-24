@@ -160,7 +160,10 @@ func TestSprintBudgetOwnerOnly(t *testing.T) {
 // No amount reaches the committed todo store or the card thread.
 func TestSprintBudgetKeepsAmountsOutOfCommittedFiles(t *testing.T) {
 	f, _, _ := budgetFixture(t)
-	budgetJSON(t, f, "budget", "bid", "1", "--by", "worker", "--amount", "612.34", "--venue", "freelancer")
+	// Use 7-digit amounts so random hex UUID/ID substrings never collide,
+	// while keeping plain substring matching (catches forms like 7391846c).
+	budgetJSON(t, f, "budget", "set", "1", "--min", "4719283", "--max", "8941273")
+	budgetJSON(t, f, "budget", "bid", "1", "--by", "worker", "--amount", "7391846.34", "--venue", "freelancer")
 	acceptStory(t, f, f.story.ID)
 	budgetJSON(t, f, "budget", "claim", "1", f.story.ID, "--as", "worker", "--repo", f.storyRoot)
 	budgetJSON(t, f, "budget", "paid", "1", f.story.ID, "--venue", "freelancer", "--ref", "m-9", "--repo", f.storyRoot)
@@ -172,7 +175,7 @@ func TestSprintBudgetKeepsAmountsOutOfCommittedFiles(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, amount := range []string{"612", "306.17", "30617", "61234", "400", "800"} {
+		for _, amount := range []string{"7391846", "3695923.17", "369592317", "739184634", "4719283", "8941273"} {
 			if strings.Contains(string(data), amount) {
 				t.Errorf("committed file %s carries amount %s", path, amount)
 			}
@@ -187,7 +190,7 @@ func TestSprintBudgetKeepsAmountsOutOfCommittedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range findWeaveStory(q, 1).Thread {
-		if strings.Contains(c.Body, "612") || strings.Contains(c.Body, "306") {
+		if strings.Contains(c.Body, "7391846") || strings.Contains(c.Body, "3695923") {
 			t.Errorf("card thread carries an amount: %s", c.Body)
 		}
 	}
