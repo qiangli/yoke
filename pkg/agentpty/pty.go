@@ -178,7 +178,9 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			return 127, "pty registration failed", err
 		}
 	}
-	defer ptmx.Close()
+	var closePTYOnce sync.Once
+	closePTY := func() { closePTYOnce.Do(func() { _ = ptmx.Close() }) }
+	defer closePTY()
 
 	// Forward EXPLICIT termination signals (SIGTERM/SIGINT) from the wrapper
 	// to the subagent tree. Without this, SIGTERM kills the wrapper instantly
@@ -477,29 +479,49 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		return out
 	}
 
+	// drainCopy waits for the PTY reader goroutine to finish after cmd.Wait()
+	// returns. A short bound lets buffered output from a fast-exiting child
+	// drain completely; if the master read still blocks (e.g. Linux PTY EOF
+	// never arrives), closePTY unblocks it so Run never hangs.
+	drainCopy := func(copyDone <-chan struct{}) {
+		drain := time.NewTimer(250 * time.Millisecond)
+		defer drain.Stop()
+		select {
+		case <-copyDone:
+			return
+		case <-drain.C:
+			closePTY()
+		}
+		grace := time.NewTimer(250 * time.Millisecond)
+		defer grace.Stop()
+		select {
+		case <-copyDone:
+		case <-grace.C:
+		}
+	}
+
+	var waitErr error
 	if parentTTY && !opts.Capture {
 		// Raw mode so the user's keystrokes go straight to the
 		// subagent's TTY. Goroutine for stdin→PTY (os.Stdin reads
-		// block); PTY→stdout in the foreground (blocks until child
-		// closes the slave).
+		// block); PTY→stdout in a goroutine so cmd.Wait() never hangs
+		// if the master never delivers EOF.
 		oldState, err = term.MakeRaw(int(os.Stdout.Fd()))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentpty: term.MakeRaw: %v\n", err)
 		}
-		// A human at the keyboard sees the tool's native TUI on os.Stdout.
-		// When a logSink is also supplied, tee the raw PTY bytes to it too —
-		// that capture is what makes a foreground, human-driven session
-		// OBSERVABLE and ATTACHABLE (`chat attach`/`observe`) instead of a
-		// black box. Without it, an interactive session steers (the ctlsock
-		// works in both branches) but nobody else can watch it. The capture
-		// is raw ANSI, so it follows and steers but is not a clean transcript
-		// — headless capture (Capture:true) remains the path for that.
 		dst := io.Writer(os.Stdout)
 		if logSink != nil {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
 		go func() { _, _ = copyPersonInputNotify(ptmx, os.Stdin, typing, ctlSrv.localKey) }()
-		_, _ = io.Copy(tap(trustTap(dst)), ptmx)
+		copyDone := make(chan struct{})
+		go func() {
+			defer close(copyDone)
+			_, _ = io.Copy(tap(trustTap(dst)), ptmx)
+		}()
+		waitErr = cmd.Wait()
+		drainCopy(copyDone)
 	} else {
 		// Non-TTY parent (orchestrator pipe / backgrounded by `cmd &`).
 		// Subagent gets a PTY but stdin is closed; PTY output is
@@ -514,13 +536,17 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		// The caller decides what the output IS — weave decodes stream-json into
 		// a worker log, a meeting streams the raw lines to whoever is watching.
 		sink, flush := opts.filter(logSink)
-		_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), ptmx)
+		copyDone := make(chan struct{})
+		go func() {
+			defer close(copyDone)
+			_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), ptmx)
+		}()
+		waitErr = cmd.Wait()
+		drainCopy(copyDone)
 		if flush != nil {
 			_ = flush()
 		}
 	}
-
-	waitErr := cmd.Wait()
 	if parentGuard != nil {
 		parentGuard.Disarm()
 	}

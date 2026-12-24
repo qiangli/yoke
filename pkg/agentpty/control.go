@@ -465,6 +465,7 @@ func (s *controlServer) serveConn(c net.Conn) {
 		}
 		if isKeyboardRelease(line) {
 			s.kb.release(id)
+			_, _ = fmt.Fprintf(c, "OK released\n")
 			continue
 		}
 		if keys, ok := parseKeyboardKeys(line); ok {
@@ -504,10 +505,13 @@ func (e *KeyboardHeldError) Error() string {
 
 // KeyboardClient is one held keyboard-control connection.
 type KeyboardClient struct {
+	mu       sync.Mutex
 	conn     net.Conn
 	r        *bufio.Reader
 	holder   string
 	released bool
+	watching bool
+	done     chan struct{}
 }
 
 // DialKeyboard acquires exclusive keyboard control of the session on
@@ -562,20 +566,47 @@ func (k *KeyboardClient) WriteKeys(p []byte) error {
 // close of the connection, whichever comes first.
 func (k *KeyboardClient) WatchLost() <-chan string {
 	ch := make(chan string, 1)
+	k.mu.Lock()
+	k.watching = true
+	done := make(chan struct{})
+	k.done = done
+	k.mu.Unlock()
 	go func() {
+		defer close(done)
 		line, _ := k.r.ReadString('\n')
 		ch <- strings.TrimRight(line, "\r\n")
 	}()
 	return ch
 }
 
-// Release gives the keyboard back and closes the connection.
+// Release gives the keyboard back, waits for the server to acknowledge that
+// control is freed, and closes the connection.
 func (k *KeyboardClient) Release() error {
+	k.mu.Lock()
 	if k.released {
+		k.mu.Unlock()
 		return nil
 	}
 	k.released = true
+	watching := k.watching
+	done := k.done
+	k.mu.Unlock()
+
 	_, err := k.conn.Write([]byte(KeyboardReleaseFrame()))
+	if err == nil {
+		if watching && done != nil {
+			t := time.NewTimer(2 * time.Second)
+			select {
+			case <-done:
+			case <-t.C:
+			}
+			t.Stop()
+		} else {
+			_ = k.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			_, _ = k.r.ReadString('\n')
+			_ = k.conn.SetReadDeadline(time.Time{})
+		}
+	}
 	_ = k.conn.Close()
 	return err
 }
@@ -583,7 +614,9 @@ func (k *KeyboardClient) Release() error {
 // Close drops the connection without releasing first — the abrupt
 // disconnect the server treats as loss of the client.
 func (k *KeyboardClient) Close() error {
+	k.mu.Lock()
 	k.released = true
+	k.mu.Unlock()
 	return k.conn.Close()
 }
 
