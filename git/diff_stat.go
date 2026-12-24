@@ -460,7 +460,7 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 	// Collect the non-empty worktree column, honoring paths and filter.
 	var kept []string
 	for _, path := range ps.sortedTracked() {
-		if len(paths) > 0 && !containsPath(paths, path) {
+		if len(paths) > 0 && !pathspecMatch(paths, path) {
 			continue
 		}
 		c := ps.tracked[path][1]
@@ -576,15 +576,6 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		})
 	}
 	return renderStat(entries)
-}
-
-func containsPath(list []string, p string) bool {
-	for _, q := range list {
-		if p == q {
-			return true
-		}
-	}
-	return false
 }
 
 func blobString(repo *gogit.Repository, h plumbing.Hash) (string, error) {

@@ -1166,6 +1166,69 @@ func diffFilterKeep(filter string, letter byte) bool {
 	return included
 }
 
+// diffPathspecs turns the paths of a diff, given relative to dir, into names
+// below the repository root: files, or directories without a trailing slash.
+// No paths means the whole repository. It declines what it cannot match rather
+// than match nothing, which would read as "no differences".
+func diffPathspecs(repo *gogit.Repository, dir string, specs []string) ([]string, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	root, err := filepath.EvalSymlinks(wt.Filesystem.Root())
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	if dir == "" {
+		dir = "."
+	}
+	abs, err := filepath.Abs(dir)
+	if err == nil {
+		abs, err = filepath.EvalSymlinks(abs)
+	}
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	prefix, err := filepath.Rel(root, abs)
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	prefix = filepath.ToSlash(prefix)
+	if prefix == "." {
+		prefix = ""
+	} else {
+		prefix += "/"
+	}
+	var out []string
+	whole := false
+	for _, spec := range specs {
+		if spec == "" || strings.HasPrefix(spec, ":") || strings.ContainsAny(spec, "*?[\\") {
+			return nil, ErrUnsupported // pathspec magic and wildcards
+		}
+		name, ok, err := normalizePathspec(root, prefix, filepath.ToSlash(spec))
+		if err != nil || !ok {
+			return nil, ErrUnsupported // outside the repository
+		}
+		if trimmed := strings.TrimSuffix(name, "/"); trimmed != name {
+			if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(trimmed))); err == nil && !info.IsDir() {
+				return nil, ErrUnsupported // "file/" matches nothing in git
+			}
+			name = trimmed
+		}
+		if name == "" {
+			whole = true
+		}
+		out = append(out, name)
+	}
+	if whole {
+		return nil, nil
+	}
+	return out, nil
+}
+
 func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
@@ -1187,7 +1250,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		arg := args[i]
 		switch {
 		case dashDash:
-			paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
+			paths = append(paths, arg)
 		case arg == "--":
 			dashDash = true
 		case arg == "--cached" || arg == "--staged":
@@ -1260,7 +1323,10 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 				return nil, ErrUnsupported
 			}
 		}
-		paths = append(paths, filepath.ToSlash(filepath.Clean(arg)))
+		paths = append(paths, arg)
+	}
+	if paths, err = diffPathspecs(repo, dir, paths); err != nil {
+		return nil, err
 	}
 	if nameOnly && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
 		out, err := diffNameOnlyRevisions(repo, revs, paths, noRenames, diffFilter)
@@ -1322,7 +1388,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	changed := func() []string {
 		var out []string
 		for _, path := range ps.sortedTracked() {
-			if len(paths) > 0 && !slices.Contains(paths, path) {
+			if len(paths) > 0 && !pathspecMatch(paths, path) {
 				continue
 			}
 			if ignoreSubmodules && submoduleSet[path] {

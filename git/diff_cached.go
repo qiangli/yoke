@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -411,32 +413,78 @@ func defFuncName(line string) (string, bool) {
 
 // diffDriversConfigured reports whether a gitattributes file that could
 // apply to a changed path (the root's, an ancestor directory's, or
-// $GIT_DIR/info/attributes) sets diff or binary attributes.
+// $GIT_DIR/info/attributes) gives that path a diff or binary attribute.
 func diffDriversConfigured(root string, changes object.Changes) bool {
 	if root == "" {
 		return true
 	}
-	files := map[string]bool{}
+	files := map[string][]string{} // attributes file -> base names it can apply to
+	info := ""
 	if gitDir, err := resolveGitDir(root); err == nil {
-		files[filepath.Join(gitDir, "info", "attributes")] = true
+		info = filepath.Join(gitDir, "info", "attributes")
 	}
 	for _, c := range changes {
 		for _, name := range []string{c.From.Name, c.To.Name} {
+			if name == "" {
+				continue
+			}
+			base := name[strings.LastIndexByte(name, '/')+1:]
+			if info != "" {
+				files[info] = append(files[info], base)
+			}
 			for d := pathDir(name); ; d = pathDir(d) {
-				files[filepath.Join(root, filepath.FromSlash(d), ".gitattributes")] = true
+				f := filepath.Join(root, filepath.FromSlash(d), ".gitattributes")
+				files[f] = append(files[f], base)
 				if d == "" {
 					break
 				}
 			}
 		}
 	}
-	for f := range files {
+	for f, bases := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
 			continue
 		}
-		if strings.Contains(string(data), "diff") || strings.Contains(string(data), "binary") {
+		if attributesNameDiff(string(data), bases) {
 			return true
+		}
+	}
+	return false
+}
+
+// attributesNameDiff reports whether a gitattributes file may give one of the
+// files the diff or binary attribute, in any form: set, unset, a value, or in
+// a macro. Comments do not count, nor does a line whose pattern cannot match:
+// its last part has to match the file's own name. A pattern this does not read
+// counts as a match.
+func attributesNameDiff(data string, bases []string) bool {
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		fields := strings.Fields(line)
+		pattern, attrs := fields[0], fields[1:]
+		plain := !strings.HasPrefix(line, "[attr]") && !strings.ContainsAny(pattern, "\"\\[") && !strings.HasSuffix(pattern, "/")
+		if !plain {
+			attrs = fields // a quoted pattern may hold spaces: read every word
+		}
+		named := slices.ContainsFunc(attrs, func(attr string) bool {
+			name, _, _ := strings.Cut(strings.TrimLeft(attr, "-!"), "=")
+			return name == "diff" || name == "binary"
+		})
+		if !named {
+			continue
+		}
+		if !plain {
+			return true
+		}
+		last := strings.ToLower(pattern[strings.LastIndexByte(pattern, '/')+1:]) // core.ignoreCase may be on
+		for _, base := range bases {
+			if ok, err := path.Match(last, strings.ToLower(base)); ok || err != nil {
+				return true
+			}
 		}
 	}
 	return false
