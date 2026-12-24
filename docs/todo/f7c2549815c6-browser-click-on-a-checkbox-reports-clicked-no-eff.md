@@ -8,6 +8,9 @@ priority: p2
 labels:
     - browser
 created: 2026-11-16T14:11:20.839961Z
+sprint: 978
+sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
+sprint_title: 'Browser fixes: bashy browser reports what really happened'
 ---
 
 Seen 2026-11-16 (S529.1 screenshot run, live mode, extension 0.11.1): bashy browser click '#terms' on <input type=checkbox> printed 'clicked: no-effect' while document.querySelector('#terms').checked was true afterwards. The effect classifier likely ignores property-only state changes (checked/value) that mutate no attribute. Root cause not yet identified; reproduce in probe/solo too before fixing.

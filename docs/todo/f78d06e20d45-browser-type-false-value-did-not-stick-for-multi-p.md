@@ -8,6 +8,9 @@ priority: p2
 labels:
     - browser
 created: 2026-12-24T23:37:26.259439Z
+sprint: 978
+sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
+sprint_title: 'Browser fixes: bashy browser reports what really happened'
 ---
 
 Seen by an agent, 2026-12-24, extension 0.12.0 (tab id shortened, text replaced):
