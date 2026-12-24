@@ -226,7 +226,7 @@ func TestMainLine_SelfSendCallerIDAndCrossGenerationRefusal(t *testing.T) {
 		t.Fatalf("posts = %+v (err=%v), want 2", posts, err)
 	}
 	for _, p := range posts {
-		if p.From != "claude+2" || p.FromParty == nil || p.FromParty.UUID != i2.UUID {
+		if p.From != "claude+2" || p.FromParty == nil || p.FromParty.UUID != i2.UUID || p.Identity == nil || p.Identity.Session != i2.ClaimID() {
 			t.Fatalf("wrong caller ID attribution on post %+v; want From=claude+2 UUID=%s", p, i2.UUID)
 		}
 	}

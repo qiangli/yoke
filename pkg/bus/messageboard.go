@@ -469,7 +469,7 @@ manually send numbered <=1024-byte parts using one token: '[ref:abc 1/3]',
 			if err != nil {
 				return err
 			}
-			sender := CurrentMessageSender(from)
+			sender := currentMessageSender(from, strings.TrimSpace(as) != "")
 			body := strings.Join(args, " ")
 			if !aud.Empty() {
 				// ONE post carrying the selector — not one per member. See

@@ -1,9 +1,13 @@
 package chat
 
 import (
+	"encoding/json"
+	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
@@ -152,6 +156,7 @@ func TestSteerableCard(t *testing.T) {
 }
 
 func TestSteerSender(t *testing.T) {
+	t.Run("commands", checkSteerSenderCommands)
 	for _, tc := range []struct{ name, tool, starter string }{
 		{"person", "", ""}, {"reviewer", "tool", "owner"}, {"tool:unknown", "tool", "owner"}, {"worker", "tool", "manager"}, {"unknown", "", ""},
 	} {
@@ -183,6 +188,68 @@ func TestSteerSender(t *testing.T) {
 			posts, err := bus.Posts()
 			if err != nil || len(posts) != 1 || posts[0].From != tc.name || posts[0].Identity == nil || posts[0].Identity.String() != id.String() {
 				t.Fatal(posts, err)
+			}
+		})
+	}
+}
+
+// Delivery must preserve native command parsing while the audit trail retains the author.
+func checkSteerSenderCommands(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(map[bool]string{true: "queued", false: "direct"}[queued], func(t *testing.T) {
+			frames := steerAPIEnv(t)
+			sender := bus.MessageSender{Name: "reviewer", Identity: &principal.Identity{Tool: "tool", Session: "reviewer", StartedBy: []principal.Starter{{Kind: "owner", Name: "starter"}}}}
+			steerSender = func(string) bus.MessageSender { return sender }
+			c := room.Card{ID: "target", PID: os.Getpid(), CtlSock: "fake"}
+			if queued {
+				c.Caps = []string{newSteerInboxCap()}
+			}
+			var want []string
+			inputs := []string{"/compact", "/reset", "/new", "/compact keep tests", "/tmp/x is full", "/reset\nmore", "plain text"}
+			for i, text := range inputs {
+				r, err := SteerSession(c, "", text)
+				if err != nil || r.Queued != queued {
+					t.Fatal(r, err)
+				}
+				data, _ := json.Marshal(r)
+				if !strings.Contains(string(data), `"from":"reviewer"`) || !strings.Contains(string(data), "starter") {
+					t.Errorf("sender missing in receipt %s", data)
+				}
+				line := text
+				if i >= 4 {
+					line = "[steer] from " + sender.Label() + ": " + text
+				}
+				want = append(want, "fake|"+agentpty.TextFrame(line))
+			}
+			if queued {
+				posts, err := bus.Posts()
+				if err != nil || len(posts) != len(inputs) {
+					t.Fatal(posts, err)
+				}
+				for i, p := range posts {
+					if p.From != sender.Name || p.Body != inputs[i] || p.Identity == nil || p.Identity.String() != sender.Identity.String() {
+						t.Fatal(p)
+					}
+				}
+				relay := startSteerRelay(c, 0, nil, 5*time.Millisecond, time.Minute, io.Discard, nil)
+				relay.Write([]byte("❯ "))
+				until := time.Now().Add(4 * time.Second)
+				for time.Now().Before(until) && bus.SeenSeq(steerInbox(c)) < posts[len(posts)-1].Seq {
+					time.Sleep(5 * time.Millisecond)
+				}
+				relay.Close()
+			}
+			if !slices.Equal(*frames, want) {
+				t.Errorf("delivery %q, want %q", *frames, want)
+			}
+			events := steerEvents(t, c.ID)
+			if len(events) != len(inputs) {
+				t.Fatal(len(events))
+			}
+			for i, e := range events {
+				if e.Actor != sender.Name || e.Body != inputs[i] || !strings.Contains(formatEvent(e), sender.Label()) {
+					t.Fatal(e)
+				}
 			}
 		})
 	}

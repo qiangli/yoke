@@ -3,6 +3,7 @@ package bus
 import (
 	"os"
 	"os/user"
+	"regexp"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/principal"
@@ -23,9 +24,14 @@ func (s MessageSender) Label() string {
 	}
 	return s.Name
 }
+
+// A native command must be the entire input line. A path or a multiline
+// message that happens to begin with a slash remains attributed prose.
+var slashCommand = regexp.MustCompile(`^/[A-Za-z][A-Za-z0-9_-]*(?:[ \t][^\r\n]*)?$`)
+
 func (s MessageSender) SteerLine(text string) string {
 	// Internal steers without an identity already carry their own framing.
-	if s.Identity == nil {
+	if s.Identity == nil || slashCommand.MatchString(text) {
 		return text
 	}
 	return "[steer] from " + s.Label() + ": " + text
@@ -35,11 +41,27 @@ func (s MessageSender) SteerLine(text string) string {
 // identity stamp. A claimed environment name is never enough to identify
 // an author or to select the person who opened the terminal.
 func CurrentMessageSender(resolved string) MessageSender {
+	return currentMessageSender(resolved, false)
+}
+
+func currentMessageSender(resolved string, explicit bool) MessageSender {
 	speaker, ok := CurrentSpeaker()
 	cards, err := room.PeekMembers()
 	login := ""
 	if u, e := user.Current(); e == nil {
 		login = u.Username
+	}
+	// ResolveAuthoredActor has already verified the instance or accepted
+	// --as. Do not let another card sharing an ancestor supply its stamp.
+	if resolved != "" {
+		party := SenderParty(resolved)
+		registered := false
+		if !ok && party == nil {
+			_, registered = resolveAgentName(resolved)
+		}
+		if explicit || party != nil || registered || ok && speaker.Channel == "" {
+			return provenSender(resolved, party, cards, login)
+		}
 	}
 	tty := term.IsTerminal(int(os.Stdin.Fd()))
 	if err != nil {
@@ -48,10 +70,35 @@ func CurrentMessageSender(resolved string) MessageSender {
 	if _, declared := declaredAgentIdentity(); declared {
 		tty = false
 	}
-	return messageSender(resolved, speaker, ok, cards, processHasAncestor, login, tty)
+	return messageSender(speaker, ok, cards, processHasAncestor, login, tty)
 }
 
-func messageSender(resolved string, speaker ProcessSpeaker, ok bool, cards []room.Card, ancestor func(int) bool, login string, tty bool) MessageSender {
+func provenSender(name string, party *Party, cards []room.Card, login string) MessageSender {
+	var id principal.Identity
+	card := findCard(cards, name)
+	if party != nil {
+		card = findCard(cards, "instance:"+party.UUID)
+		if card == nil {
+			for i, c := range cards {
+				if uuid, ok := ExplicitInstanceID(c.Principal); ok && uuid == party.UUID {
+					card = &cards[i]
+					break
+				}
+			}
+		}
+	}
+	if card != nil {
+		id = IdentityForCard(*card, cards, login)
+	} else if party != nil {
+		id = principal.Identity{Session: "instance:" + party.UUID, Tool: "unknown", ModelSource: principal.ModelUnknown}
+	}
+	if id.Agent() != "" && len(id.StartedBy) == 0 {
+		id.StartedBy = []principal.Starter{{Kind: "starter", Name: "unknown"}}
+	}
+	return MessageSender{Name: name, Identity: &id}
+}
+
+func messageSender(speaker ProcessSpeaker, ok bool, cards []room.Card, ancestor func(int) bool, login string, tty bool) MessageSender {
 	// A shell presence can be newer than its enclosing launch. Prefer
 	// the launch when both are ancestors of this command.
 	if card := ancestorCard(cards, ancestor); card != nil && strings.HasPrefix(card.ID, "shell:") {
@@ -82,9 +129,6 @@ func messageSender(resolved string, speaker ProcessSpeaker, ok bool, cards []roo
 		if sender.Name == "" || sender.Name == login || strings.HasPrefix(sender.Name, "shell:") {
 			sender.Name = id.Agent()
 		}
-	case resolved != "" && SenderParty(resolved) != nil:
-		sender.Name = resolved
-		id = principal.Identity{Tool: "unknown", Session: resolved, ModelSource: principal.ModelUnknown}
 	case tty && login != "":
 		sender.Name = login
 	default:

@@ -9,6 +9,21 @@ import (
 )
 
 func TestBoardSender(t *testing.T) {
+	t.Run("accepted author", func(t *testing.T) {
+		boardInTempHome(t)
+		if err := room.Join(room.Card{ID: "unrelated", Tool: "other", PID: os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := room.Join(room.Card{ID: "resolved", Tool: "selected", PID: os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"resolved", "unrelated"} {
+			sender := currentMessageSender(name, true)
+			if sender.Name != name || sender.Identity == nil || sender.Identity.Session != name {
+				t.Fatal(sender)
+			}
+		}
+	})
 	for _, tc := range []struct {
 		name        string
 		speaker     ProcessSpeaker
@@ -23,7 +38,7 @@ func TestBoardSender(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			boardInTempHome(t)
-			sender := messageSender("", tc.speaker, tc.speaker.Name != "", tc.cards, ancestorOnly(42), "person", tc.name == "terminal")
+			sender := messageSender(tc.speaker, tc.speaker.Name != "", tc.cards, ancestorOnly(42), "person", tc.name == "terminal")
 			if sender.Name != tc.want || !strings.Contains(sender.Label(), tc.chain) {
 				t.Fatal(sender.Label())
 			}

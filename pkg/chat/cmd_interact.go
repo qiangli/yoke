@@ -307,6 +307,7 @@ func newChatSteerCmd() *cobra.Command {
 				if asJSON {
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(rec)
 				}
+				fmt.Fprintf(cmd.ErrOrStderr(), "from %s\n", (bus.MessageSender{Name: rec.From, Identity: rec.Identity}).Label())
 				switch {
 				case rec.Headless:
 					fmt.Fprintf(cmd.ErrOrStderr(), "chat: steering queued for %s (headless worker, retained for resume)\n", c.ID)
@@ -320,9 +321,9 @@ func newChatSteerCmd() *cobra.Command {
 			sender := steerSender("")
 			_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: text})
 			if asJSON {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(SteerReceipt{ID: c.ID})
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(SteerReceipt{ID: c.ID, From: sender.Name, Identity: sender.Identity})
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "chat: steered %s\n", c.ID)
+			fmt.Fprintf(cmd.ErrOrStderr(), "chat: steered %s from %s\n", c.ID, sender.Label())
 			return nil
 		},
 	}
@@ -358,7 +359,9 @@ func visibleCardGate(c room.Card) agentpty.GateVerdict {
 
 // SteerReceipt says where a steer went.
 type SteerReceipt struct {
-	ID string `json:"id"` // the session steered
+	From     string              `json:"from,omitempty"`
+	Identity *principal.Identity `json:"identity,omitempty"`
+	ID       string              `json:"id"` // the session steered
 	// Queued: the line waits on the session's steer inbox and is typed when
 	// the session is ready, rather than having been typed now.
 	Queued bool `json:"queued"`
@@ -522,6 +525,7 @@ func steerCard(c room.Card, from, text string) (SteerReceipt, error) {
 	if strings.TrimSpace(from) == "" {
 		sender = steerSender("")
 	}
+	rec.From, rec.Identity = sender.Name, sender.Identity
 	if inbox := steerInbox(c); inbox != "" {
 		if err := bus.PostMessage(bus.Post{To: inbox, From: sender.Name, Identity: sender.Identity, Topic: c.ID, Body: text}); err != nil {
 			return rec, err
