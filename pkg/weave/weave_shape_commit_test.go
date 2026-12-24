@@ -99,3 +99,51 @@ func TestShapeProposalPassesNormalHistoricalAgentAttribution(t *testing.T) {
 		t.Fatal("normal guard accepted mismatched Agent")
 	}
 }
+
+// An assigned story accepts its creator: an agent by its registered
+// identity, a person only by being exactly the assignee, and then with no
+// agent attribution. Every other mismatch is refused.
+func TestShapeAgentAttributionPersonWhoIsAssignee(t *testing.T) {
+	repo, _, baseMessage := commitAttributionFixture(t, "agent-a", true)
+	store := todopkg.RepoStore(repo)
+	story, err := store.Resolve("d1e86f29d7a7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assigned := func(who string) *issue.Issue {
+		item := *story
+		item.Assignee = who
+		return &item
+	}
+	// A registered person, and an operator principal the fleet never registers.
+	for _, person := range []string{"Person A", "os:operator"} {
+		if agent, err := ShapeAgentAttribution(person, assigned(person)); err != nil || agent != "" {
+			t.Errorf("%s as the assignee: agent=%q err=%v, want no attribution and no error", person, agent, err)
+		}
+		// Not exactly the assignee: someone else, the same person under an
+		// alias, or an agent.
+		for _, other := range []string{"Person B", "person-alias", "agent-a"} {
+			if _, err := ShapeAgentAttribution(person, assigned(other)); err == nil {
+				t.Errorf("creator %q accepted assignee %q", person, other)
+			}
+		}
+	}
+	if _, err := ShapeAgentAttribution("agent-a-w25", assigned("Person A")); err == nil {
+		t.Fatal("agent accepted a person as assignee")
+	}
+
+	// The person's proposal carries no Agent trailer and passes the delivery check.
+	item := assigned("Person A")
+	item.Origin = "shape"
+	item.Shape = []issue.ShapeChange{{App: "hello", Version: "version", Actor: "Person A"}}
+	if _, err := store.Save(item); err != nil {
+		t.Fatal(err)
+	}
+	message := baseMessage + "Shape: hello@version\nShaped-By: Person A\nShape-Item: todo:" + item.ID + "\n"
+	old := ShapeSubmissionResolver
+	ShapeSubmissionResolver = func(app, revision, id string) (*issue.Issue, error) { return store.Resolve(id) }
+	defer func() { ShapeSubmissionResolver = old }()
+	if err := ValidateShapeDeliveryForItem(message, item); err != nil {
+		t.Fatalf("person's proposal without an Agent trailer: %v", err)
+	}
+}

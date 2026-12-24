@@ -249,6 +249,16 @@ func (s Service) Submit(ctx context.Context, caller Caller, revision string, opt
 		return Submission{}, errors.New("shape: submission story needs its local sprint and story number")
 	}
 	if opts.Story != "" {
+		// An unassigned story is claimed for the submitter, and a refused
+		// submission leaves no claim: the story must accept its creator as
+		// the claim would leave it. A held story is the claim's to refuse.
+		if strings.TrimSpace(item.Assignee) == "" {
+			claimed := *item
+			claimed.Assignee = caller.Actor
+			if _, err := weave.ShapeAgentAttribution(c.Actor, &claimed); err != nil {
+				return Submission{}, err
+			}
+		}
 		if err := weave.ClaimShapeSubmissionStory(store, item.ID, caller.Actor); err != nil {
 			return Submission{}, err
 		}

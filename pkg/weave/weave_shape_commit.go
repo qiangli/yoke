@@ -137,8 +137,9 @@ func ValidateShapeDeliveryForItem(message string, item *issue.Issue) error {
 }
 
 // ShapeAgentAttribution uses the normal registered-agent/clone resolution. A
-// person is not relabeled as an agent. An assigned story must already match
-// the creator; submission never changes ownership to make a guard pass.
+// person is not relabeled as an agent: one who is exactly the assignee
+// submits with no agent attribution. Any other mismatch with an assigned
+// story is refused; submission never changes ownership to make a guard pass.
 func ShapeAgentAttribution(creator string, item *issue.Issue) (string, error) {
 	cat := fleet.New(fleet.WithoutCloudOverlay())
 	canonical, kind, err := cat.ResolvePrincipal(creator)
@@ -150,9 +151,17 @@ func ShapeAgentAttribution(creator string, item *issue.Issue) (string, error) {
 		agent = canonical
 	}
 	if item != nil && item.Sprint != 0 && item.Assignee != "" {
-		if agent == "" || !sprintCommitIdentityMatches(cat, item.Assignee, agent) {
-			return "", fmt.Errorf("commit attribution: shaping creator %q does not supply the registered agent attribution required by story assignee %q", creator, item.Assignee)
+		if agent != "" {
+			if !sprintCommitIdentityMatches(cat, item.Assignee, agent) {
+				return "", shapeAttributionMismatch(creator, item)
+			}
+		} else if item.Assignee != creator {
+			return "", shapeAttributionMismatch(creator, item)
 		}
 	}
 	return agent, nil
+}
+
+func shapeAttributionMismatch(creator string, item *issue.Issue) error {
+	return fmt.Errorf("commit attribution: shaping creator %q does not match story assignee %q; an agent matches by its registered name and a person by exactly theirs: submit as the creator, or the holder releases the story with: bashy sprint yield %d %s --as %s", creator, item.Assignee, item.Sprint, item.ID, item.Assignee)
 }

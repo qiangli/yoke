@@ -152,12 +152,7 @@ func TestSubmitStoryAndFailureBoundaries(t *testing.T) {
 	if err := fleet.New(fleet.WithRoot(fleetRoot), fleet.WithoutCloudOverlay()).SaveAgent(fleet.Agent{Name: caller.Actor, Tool: "fake", Model: "fake"}); err != nil {
 		t.Fatal(err)
 	}
-	board := t.TempDir()
-	t.Setenv("BASHY_SPRINT_DIR", board)
-	t.Setenv("BASHY_COORD_DIR", t.TempDir())
-	if err := os.WriteFile(filepath.Join(board, "queue.json"), []byte(`{"stories":[{"id":564,"uuid":"0f09b646-9acd-5bec-849d-2cf3b0e4edef","column":"doing"}]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	board := submitStoryBoard(t)
 	ctx := context.Background()
 	store := &issue.Store{Root: c.TrackingRoot, Sub: "."}
 	story := &issue.Issue{ID: "abc123def456", Title: "Review shape", Body: "Preserve these agreed checks.", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
@@ -254,5 +249,79 @@ func TestSubmitPersistsAgentAttributionBeforeVerification(t *testing.T) {
 	checked := v.requests[len(v.requests)-1]
 	if checked.CandidateRev != commit.Hash.String() {
 		t.Fatal("attribution added after verification")
+	}
+}
+
+// submitStoryBoard is sprint 564's card in an isolated store: submission
+// claims its story through the sprint board.
+func submitStoryBoard(t *testing.T) string {
+	t.Helper()
+	board := t.TempDir()
+	t.Setenv("BASHY_SPRINT_DIR", board)
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	if err := os.WriteFile(filepath.Join(board, "queue.json"), []byte(`{"stories":[{"id":564,"uuid":"0f09b646-9acd-5bec-849d-2cf3b0e4edef","column":"doing"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return board
+}
+
+func submitUnheldStory(t *testing.T, root string) *issue.Issue {
+	t.Helper()
+	story := &issue.Issue{ID: "abc123def456", Title: "Review shape", Body: "Preserve these agreed checks.", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
+	if _, err := (&issue.Store{Root: root, Sub: "."}).Save(story); err != nil {
+		t.Fatal(err)
+	}
+	return story
+}
+
+// A person who is exactly the assignee submits with no agent attribution.
+func TestSubmitPersonWhoIsAssigneeNeedsNoAgent(t *testing.T) {
+	fleetRoot := t.TempDir()
+	t.Setenv("BASHY_FLEET_DIR", fleetRoot)
+	t.Setenv("BASHY_AGENTS_DIR", filepath.Join(fleetRoot, "agents"))
+	s, caller, c, _ := submitFixture(t)
+	submitStoryBoard(t)
+	store := &issue.Store{Root: c.TrackingRoot, Sub: "."}
+	story := submitUnheldStory(t, c.TrackingRoot)
+	got, err := s.Submit(context.Background(), caller, c.Rev, SubmitOptions{Story: story.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.Resolve(story.ID)
+	if err != nil || claimed.Assignee != caller.Actor || claimed.Status != "assigned" {
+		t.Fatalf("person's submission did not claim its story: %+v %v", claimed, err)
+	}
+	repo, _ := gogit.PlainOpen(s.App.SourceDir)
+	commit, err := repo.CommitObject(plumbing.NewHash(got.ProposalRevision))
+	if err != nil {
+		t.Fatal(err)
+	}
+	by, shapedBy := "Shaped-By: "+caller.Actor, false
+	for line := range strings.Lines(commit.Message) {
+		shapedBy = shapedBy || line == by+"\n" || strings.HasPrefix(line, by+" for ")
+	}
+	if strings.Contains(commit.Message, "Agent:") || !shapedBy {
+		t.Fatalf("person's proposal attribution: %s", commit.Message)
+	}
+}
+
+// A submission refused for its attribution leaves no claim.
+func TestSubmitRefusedAttributionLeavesNoClaim(t *testing.T) {
+	board := submitStoryBoard(t)
+	s, caller, c, _ := submitFixture(t)
+	store := &issue.Store{Root: c.TrackingRoot, Sub: "."}
+	story := submitUnheldStory(t, c.TrackingRoot)
+	other := caller
+	other.Actor = "other-member"
+	if _, err := s.Submit(context.Background(), other, c.Rev, SubmitOptions{Story: story.ID}); err == nil || !strings.Contains(err.Error(), "commit attribution") {
+		t.Fatalf("a submitter who is not the creator accepted: %v", err)
+	}
+	got, err := store.Resolve(story.ID)
+	if err != nil || got.Assignee != "" || got.Status != "todo" {
+		t.Fatalf("refused submission left a claim: %+v %v", got, err)
+	}
+	thread, err := os.ReadFile(filepath.Join(board, "queue.json"))
+	if err != nil || strings.Contains(string(thread), "claimed story") {
+		t.Fatalf("refused submission noted a claim: %s %v", thread, err)
 	}
 }
