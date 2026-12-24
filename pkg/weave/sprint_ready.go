@@ -41,16 +41,20 @@ func tested(thread []weaveComment) bool {
 }
 
 var (
-	deliverySHA     = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
-	evidenceStoryID = regexp.MustCompile(`\bstory(?:-id)?[: ]+\s*[0-9a-f]{8,12}\b`)
+	deliverySHA = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	// An id that names something else: a story, a todo, or an agent session
+	// (codex-e28cfe3b). Each is a hex word the length of a short commit.
+	otherID = regexp.MustCompile(`\b(?:[a-z]+-[0-9a-f]{8}\b|(?:story(?:-id)?|todo)[: ]+\s*[0-9a-f]{8,12}\b)`)
 )
 
-// Only the accepted delivery round counts. Exclude the story id and the
-// actor from the evidence: both can themselves look like short hashes.
+// Only the accepted delivery round counts. Exclude the story id, the actor, a
+// todo and an agent session from the evidence: each can itself look like a
+// short hash. On Sprint 964 two agent session ids and a todo id were listed
+// as missing commits, so the sprint read as outside the installed build.
 func acceptedCommits(thread []weaveComment) []string {
 	var hashes []string
 	record := func(evidence string) {
-		text := evidenceStoryID.ReplaceAllString(strings.ToLower(evidence), "")
+		text := otherID.ReplaceAllString(strings.ToLower(evidence), "")
 		hashes = append(hashes, deliverySHA.FindAllString(text, -1)...)
 	}
 	for i, c := range thread {

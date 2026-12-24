@@ -44,6 +44,41 @@ type gaugeSpec struct {
 	Match, Warning                  []string
 	Level                           string
 	Above                           float64
+	// Fix names, per cause of a missing reading (the keys of whyWords), the
+	// command that brings it back.
+	Fix map[string]string `yaml:"fix"`
+	// WarningText says what the rows that carry a warning value are; %d is their count.
+	WarningText string `yaml:"warning_text"`
+}
+
+// Why a gauge has no reading: the first cause that accounts for its rows.
+// The table names, per cause, the command that brings the reading back.
+const (
+	noRows       = "none"         // the panel had no row for it
+	unconfigured = "unconfigured" // every row is an account that is not configured
+	staleRows    = "stale"        // a row was dropped as stale
+	noReadingYet = "unreadable"   // the rows carry no number yet
+	telemetryOff = "telemetry"    // the stack was asked and did not answer
+)
+
+var whyWords = map[string]string{
+	noRows:       "No readings",
+	unconfigured: "No account is configured",
+	staleRows:    "Readings are stale",
+	noReadingYet: "No reading yet",
+	telemetryOff: "the telemetry stack is not answering",
+}
+
+func whyNoReading(rows, off, expired int) string {
+	switch {
+	case rows == 0:
+		return noRows
+	case off == rows:
+		return unconfigured
+	case expired > 0:
+		return staleRows
+	}
+	return noReadingYet
 }
 
 type reading map[string]string
@@ -87,6 +122,7 @@ func gaugeInputs(b *Board, specs []gaugeSpec) map[string][]reading {
 		trip["cost_usd"] = strconv.FormatFloat(*b.Trip.CostUSD, 'f', 2, 64)
 		trip["estimated"] = strconv.FormatBool(b.Trip.Estimated)
 	}
+	trip["cost_missing"] = b.Trip.CostMissing
 	if b.Trip.Failed != nil {
 		trip["failures"] = strconv.Itoa(len(b.Trip.Failed))
 	}
@@ -111,8 +147,9 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 		}
 		g := Gauge{ID: s.ID, Cue: s.Cue, Label: s.Label, Detail: s.Detail, Command: s.Command, Level: "ok"}
 		seen := map[string]bool{}
-		var count float64
+		var count, flagged float64
 		var oldest int64
+		var off, expired int
 		if s.Form == "count" {
 			g.Value = &count
 		}
@@ -121,6 +158,7 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 		}
 		for _, r := range inputs[s.Panel] {
 			if r["configured"] == "false" {
+				off++
 				continue
 			}
 			if s.Select == "stories" {
@@ -133,6 +171,7 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 			raw := r[s.Field]
 			if s.Form == "count" && slices.Contains(s.Warning, raw) {
 				g.Level = "warning"
+				flagged++
 			}
 			if len(s.Match) > 0 && !slices.Contains(s.Match, raw) {
 				continue
@@ -161,11 +200,19 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 			switch s.Form {
 			case "number":
 				if s.Cost != "" {
-					note = "Model cost unavailable"
-					if dollars, err := strconv.ParseFloat(r[s.Cost], 64); err == nil {
-						note = fmt.Sprintf("Model cost $%.2f", dollars)
-						if r["estimated"] == "true" {
-							note += " (estimated)"
+					// A day with no cost recorded has nothing to say about cost.
+					switch {
+					case r[s.Cost] != "":
+						if dollars, err := strconv.ParseFloat(r[s.Cost], 64); err == nil {
+							note = fmt.Sprintf("Model cost $%.2f", dollars)
+							if r["estimated"] == "true" {
+								note += " (estimated)"
+							}
+						}
+					case r["cost_missing"] != "":
+						note = "Model cost: " + whyWords[telemetryOff]
+						if fix := s.Fix[telemetryOff]; fix != "" {
+							note += " · " + fix
 						}
 					}
 				}
@@ -197,6 +244,7 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 				}
 			case "fraction":
 				if r["stale"] == "true" || r["status"] == "stale" {
+					expired++
 					continue
 				}
 				v *= 100
@@ -216,9 +264,18 @@ func evaluateGauges(b *Board, table []byte) ([]Gauge, error) {
 				g.Level = "warning"
 			}
 		}
-		if g.Value == nil {
-			g.Text = "Unavailable"
-		} else if g.Level == "ok" && s.Level != "" && *g.Value > s.Above {
+		// No reading: say why, and name the command that fixes it. A warning
+		// count: say what the warned rows are. Otherwise a threshold.
+		switch {
+		case g.Value == nil:
+			why := whyNoReading(len(inputs[s.Panel]), off, expired)
+			g.Text = whyWords[why]
+			if fix := s.Fix[why]; fix != "" {
+				g.Text += " · " + fix
+			}
+		case flagged > 0 && s.WarningText != "":
+			g.Text = fmt.Sprintf(s.WarningText, int(flagged))
+		case g.Level == "ok" && s.Level != "" && *g.Value > s.Above:
 			g.Level = s.Level
 		}
 		out = append(out, g)

@@ -291,15 +291,15 @@ func TestTodoSourceKeepsReadingAfterOneStoreFails(t *testing.T) {
 
 	var asked [][]string
 	var askedMu sync.Mutex // the board reads stores concurrently
-	todoExec = func(args ...string) ([]byte, error) {
+	todoExec = func(args ...string) ([]byte, string, error) {
 		askedMu.Lock()
 		asked = append(asked, args)
 		askedMu.Unlock()
 		if slices.Contains(args, "--user") {
-			return nil, errors.New("unknown flag: --owner")
+			return nil, "", errors.New("unknown flag: --owner")
 		}
 		return []byte(`{"schema_version":"loom-v2","status":"ok","result":{"count":1,` +
-			`"items":[{"id":"abc","seq":7,"title":"a story","state":"todo","sprint":42}]}}`), nil
+			`"items":[{"id":"abc","seq":7,"title":"a story","state":"todo","sprint":42}]}}`), "", nil
 	}
 
 	b := &Board{Sprints: []Sprint{{ID: 42, StoryRoots: []string{"/repos/umbrella"}}}}
@@ -343,7 +343,7 @@ func TestTodoSourceUsesRegisteredSprintStoresInsteadOfCheckoutSnapshots(t *testi
 		t.Run(fmt.Sprintf("registered-store-unreadable=%t", unreadable), func(t *testing.T) {
 			orig := todoExec
 			t.Cleanup(func() { todoExec = orig })
-			todoExec = func(args ...string) ([]byte, error) {
+			todoExec = func(args ...string) ([]byte, string, error) {
 				items := []todoItem{}
 				if slices.Contains(args, "/repos/checkout") {
 					items = []todoItem{
@@ -355,7 +355,7 @@ func TestTodoSourceUsesRegisteredSprintStoresInsteadOfCheckoutSnapshots(t *testi
 				}
 				if slices.Contains(args, "/repos/registered") {
 					if unreadable {
-						return nil, errors.New("registered store unreadable")
+						return nil, "", errors.New("registered store unreadable")
 					}
 					items = []todoItem{
 						{ID: "fixed", State: "done", Sprint: 99},
@@ -364,7 +364,8 @@ func TestTodoSourceUsesRegisteredSprintStoresInsteadOfCheckoutSnapshots(t *testi
 				}
 				env := todoEnvelope{SchemaVersion: "loom-v2"}
 				env.Result.Items, env.Result.Count = items, len(items)
-				return json.Marshal(env)
+				raw, err := json.Marshal(env)
+				return raw, "", err
 			}
 			b := &Board{
 				Sprints: []Sprint{{ID: 99, StoryRoots: []string{"/repos/registered"}}, {ID: 100}},

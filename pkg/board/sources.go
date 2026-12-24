@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,15 +103,37 @@ func (claimSource) Load(_ context.Context, b *Board, _ Options) error {
 	return nil
 }
 
-func executeJSON(cmd *cobra.Command, args ...string) ([]byte, error) {
-	var out bytes.Buffer
+// executeJSON runs a verb in process. The answer is stdout alone; what the
+// verb reported on stderr comes back apart. A verb may report and still
+// answer: sprint board names each card it creates on this host from a
+// committed record. Mixed into one buffer, that line came ahead of the JSON
+// and the sprint source failed on every host that has such records.
+func executeJSON(cmd *cobra.Command, args ...string) ([]byte, string, error) {
+	var out, reported bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetErr(&out)
+	cmd.SetErr(&reported)
 	cmd.SetArgs(args)
 	if err := cmd.Execute(); err != nil {
-		return nil, fmt.Errorf("%w: %s", err, bytes.TrimSpace(out.Bytes()))
+		said := bytes.TrimSpace(bytes.Join([][]byte{reported.Bytes(), out.Bytes()}, []byte(" ")))
+		return nil, reported.String(), fmt.Errorf("%w: %s", err, said)
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), reported.String(), nil
+}
+
+// note keeps what a verb reported: on the board, as a warning under the
+// source's name, or in the log where no board is in scope. Nothing a verb
+// said is dropped unread.
+func note(b *Board, source, reported string) {
+	for _, line := range strings.Split(reported, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if b == nil {
+			slog.Info("board: a verb reported on stderr", "source", source, "said", line)
+			continue
+		}
+		b.Warnings = append(b.Warnings, source+": "+line)
+	}
 }
 
 type wireEnvelope struct {
@@ -126,7 +149,8 @@ func (weaveSource) Load(ctx context.Context, b *Board, o Options) error {
 	if o.All {
 		args = append(args, "--history")
 	}
-	raw, err := executeJSON(weave.NewWeaveCmd(), args...)
+	raw, reported, err := executeJSON(weave.NewWeaveCmd(), args...)
+	note(b, "weave", reported)
 	if err != nil {
 		return err
 	}
@@ -239,7 +263,8 @@ type sprintSource struct{}
 
 func (sprintSource) Name() string { return "sprint" }
 func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
-	raw, err := executeJSON(weave.NewSprintCmd(), "board", "--json")
+	raw, reported, err := executeJSON(weave.NewSprintCmd(), "board", "--json")
+	note(b, "sprint", reported)
 	if err != nil {
 		return err
 	}
@@ -412,7 +437,7 @@ func (todoSource) Name() string { return "todo" }
 // fail and assert the others still load — the whole point of the per-store
 // recovery below, and not otherwise reachable: an unreadable store on a real
 // host is a flag or envelope mismatch, not something a fixture can arrange.
-var todoExec = func(args ...string) ([]byte, error) {
+var todoExec = func(args ...string) ([]byte, string, error) {
 	return executeJSON(todo.NewTodoCmd(), args...)
 }
 
@@ -529,8 +554,9 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 	// on the disk: read a few at once. Results keep the store order, so the
 	// board is the same whatever order the reads finish in.
 	type storeRead struct {
-		raw []byte
-		err error
+		raw      []byte
+		reported string
+		err      error
 	}
 	reads := make([]storeRead, len(stores))
 	work := make(chan int)
@@ -544,7 +570,7 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 				if o.All {
 					args = append(args, "--all")
 				}
-				reads[i].raw, reads[i].err = todoExec(args...)
+				reads[i].raw, reads[i].reported, reads[i].err = todoExec(args...)
 			}
 		}()
 	}
@@ -554,6 +580,7 @@ func (todoSource) Load(_ context.Context, b *Board, o Options) error {
 	close(work)
 	wg.Wait()
 	for i, sc := range stores {
+		note(b, sc.scope, reads[i].reported)
 		raw, err := reads[i].raw, reads[i].err
 		if err != nil {
 			unreadable = append(unreadable, sc.scope+": "+err.Error())
@@ -785,7 +812,8 @@ func loadWeaveFleetAvailability() (map[string]fleetAvailability, error) {
 		return available, nil
 	}
 
-	raw, fleetErr := executeJSON(weave.NewWeaveCmd(), "fleet", "--agents", "--json")
+	raw, reported, fleetErr := executeJSON(weave.NewWeaveCmd(), "fleet", "--agents", "--json")
+	note(nil, "weave fleet", reported)
 	if fleetErr != nil {
 		return available, fleetErr
 	}
@@ -817,7 +845,8 @@ func StoryDetail(t Todo) (*Story, error) {
 		return nil, fmt.Errorf("story: no id")
 	}
 	args := append(append([]string(nil), t.Store...), "show", t.ID, "--json", "--links")
-	raw, err := executeJSON(todo.NewTodoCmd(), args...)
+	raw, reported, err := executeJSON(todo.NewTodoCmd(), args...)
+	note(nil, "todo", reported)
 	if err != nil {
 		return nil, err
 	}

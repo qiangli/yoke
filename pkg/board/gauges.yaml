@@ -3,7 +3,9 @@
 - {id: cpu, cue: revs, label: CPU, panel: resources, field: used, select: cpu, form: percent, warning: &high [high, warning, critical, elevated], detail: resources, command: &system bashy resources system --json}
 - {id: memory, cue: temperature, label: Memory free, panel: resources, field: used, select: memory, form: free, warning: *high, detail: resources, command: *system}
 - {id: disk, cue: disk, label: Disk free, panel: resources, field: used, select: disk, form: free, warning: *high, detail: resources, command: *system}
-- {id: fuel, cue: fuel, label: Quota left, panel: quota, field: headroom, form: fraction, warning: &limited [rate-limited, throttled, exhausted, cooldown, immune], detail: quota, command: bashy model quota --json}
+# A gauge with no reading says which cause dropped its rows, and Fix names the command for that cause.
+# A count with a warning says what WarningText says, with the count of warned rows.
+- {id: fuel, cue: fuel, label: Quota left, panel: quota, field: headroom, form: fraction, warning: &limited [rate-limited, throttled, exhausted, cooldown, immune], detail: quota, command: bashy model quota --json, fix: {none: bashy model quota --refresh, unconfigured: bashy model quota enable, stale: bashy model quota --refresh, unreadable: bashy model quota --refresh}}
 - {id: resources, cue: alarm, label: Resources, panel: resources, field: pressure, match: *high, form: count, above: 0, level: warning, detail: resources, command: *system}
 - {id: throttled, cue: alarm, label: Throttled accounts, panel: quota, field: status, match: [rate-limited, throttled, exhausted, cooldown], distinct: account, form: count, above: 0, level: warning, detail: quota, command: bashy model quota --refresh}
 - {id: review, cue: review, label: Waiting for review, panel: work, oldest: age_seconds, field: stage, match: [submitted], select: stories, form: count, above: 0, level: notice, detail: work, command: bashy sprint accept N STORY}
@@ -12,6 +14,6 @@
 - {id: failed, cue: alarm, label: Failed commands · last hour, panel: trip, field: failures, form: number, above: 0, level: warning, detail: trip, command: bashy otel failed}
 - {id: duties, cue: alarm, label: Failed duties, panel: steward, field: failed, match: ['true'], form: count, above: 0, level: warning, detail: steward, command: bashy steward duties --json}
 - {id: runs, cue: alarm, label: Blocked or stale runs, panel: runs, field: attention, match: ['true'], form: count, above: 0, level: warning, detail: runs, command: bashy weave doctor}
-- {id: ready, cue: ready, label: Ready for test, panel: ready, field: contained, match: ['true'], warning: ['false'], form: count, above: 0, level: notice, detail: ready, command: bashy sprint ready --json}
+- {id: ready, cue: ready, label: Ready for test, panel: ready, field: contained, match: ['true'], warning: ['false'], form: count, above: 0, level: notice, detail: ready, command: bashy sprint ready --json, warning_text: '%d finished, not confirmed in your installed build · bashy sprint ready'}
 - {id: flat-tire, cue: flat-tire, label: Stalled sessions, panel: sessions, field: state, match: [stalled], form: count, oldest: age_seconds, above: 0, level: alert, detail: sessions, command: bashy steward dashboard --expand sessions}
-- {id: odometer, cue: odometer, label: Closed today, panel: trip, field: closed_today, form: number, cost: cost_usd, detail: trip, command: bashy todo list --all}
+- {id: odometer, cue: odometer, label: Closed today, panel: trip, field: closed_today, form: number, cost: cost_usd, detail: trip, command: bashy todo list --all, fix: {telemetry: bashy otel serve}}

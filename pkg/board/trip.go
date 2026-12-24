@@ -16,6 +16,10 @@ type Trip struct {
 	CostUSD     *float64 `json:"cost_usd"`
 	Estimated   bool     `json:"estimated"`
 	Failed      []string `json:"failed"`
+	// CostMissing is set when the stack was asked for today's model cost and
+	// did not answer. A day with no cost recorded leaves both it and CostUSD
+	// empty: that is no cost to show, not a reading that is missing.
+	CostMissing string `json:"cost_missing,omitempty"`
 }
 
 func CollectTrip(ctx context.Context, b *Board, now time.Time) Trip {
@@ -42,6 +46,8 @@ func CollectTrip(ctx context.Context, b *Board, now time.Time) Trip {
 			trip.Estimated = trip.Estimated || m.Labels["pricing_known"] != "true"
 		}
 		trip.CostUSD = &total
+	} else if err != nil {
+		trip.CostMissing = "the telemetry stack is not answering"
 	}
 	if failed, err := client.Failed(ctx, otelquery.Options{Since: time.Hour}); err == nil {
 		trip.Failed = []string{}
