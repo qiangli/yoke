@@ -14,6 +14,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/browser/visits"
 	"github.com/qiangli/yoke/pkg/browser/wire"
+	"github.com/qiangli/yoke/pkg/shape/state"
 )
 
 func writeFakeChromeArgRecorder(t *testing.T) (exePath, argsFile string) {
@@ -148,6 +149,9 @@ func TestLiveSoloNavigateBodyTextInCSS(t *testing.T) {
 	t.Setenv("BASHY_HOME", home)
 	if os.Getenv("BASHY_BROWSER_LIVE") == "" {
 		t.Skip("live Chrome test disabled; set BASHY_BROWSER_LIVE=1 to run (launches a real Chrome)")
+	}
+	if err := state.SetAuto(home, true); err != nil { // off by default: no visit is recorded
+		t.Fatal(err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

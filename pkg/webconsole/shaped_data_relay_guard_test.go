@@ -1,35 +1,50 @@
 package webconsole
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
-
-	"github.com/qiangli/yoke/pkg/hostguard"
 )
 
-// guards startDataRelay's listener: the same wrap it puts in front of the
-// owner-credential-injecting relay handler.
+// The relay as the console starts it, on its own listener.
 func TestDataRelayGuard(t *testing.T) {
-	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	g := hostguard.Wrap(hostguard.Options{}, inner)
-	call := func(method, host, origin string) int {
-		r := httptest.NewRequest(method, "http://127.0.0.1:0/", nil)
-		r.Host = host
-		if origin != "" {
-			r.Header.Set("Origin", origin)
+	var reached atomic.Int32
+	owner := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached.Add(1) }))
+	defer owner.Close()
+	app := shapedApp{name: "copy", upstream: owner.URL + "/app/club", opts: ShapeOptions{Email: "member@example.test"}}
+	relayURL, relay, err := app.startDataRelay(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	for _, c := range []struct {
+		name, host, origin string
+		want               int
+	}{
+		{"the app's own server", "", "", 200},
+		{"foreign name", "outside.example", "", 403},
+		{"other site", "", "https://outside.example", 403},
+	} {
+		before := reached.Load()
+		r, err := http.NewRequest("POST", relayURL+"api/x", nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		w := httptest.NewRecorder()
-		g.ServeHTTP(w, r)
-		return w.Code
-	}
-	if got := call(http.MethodGet, "127.0.0.1:12345", ""); got != http.StatusOK {
-		t.Errorf("own-name no-origin = %d, want 200", got)
-	}
-	if got := call(http.MethodGet, "evil.example:12345", ""); got != http.StatusForbidden {
-		t.Errorf("foreign host = %d, want 403", got)
-	}
-	if got := call(http.MethodPost, "127.0.0.1:12345", "https://evil.example"); got != http.StatusForbidden {
-		t.Errorf("foreign origin = %d, want 403", got)
+		if c.host != "" {
+			r.Host = c.host
+		}
+		if c.origin != "" {
+			r.Header.Set("Origin", c.origin)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.want || (reached.Load() != before) != (c.want == 200) {
+			t.Errorf("%s: %d, owner reached %v", c.name, resp.StatusCode, reached.Load() != before)
+		}
 	}
 }
