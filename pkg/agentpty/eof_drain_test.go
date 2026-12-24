@@ -50,3 +50,33 @@ func TestRunReturnsPromptlyWhenGrandchildHoldsTTY(t *testing.T) {
 		t.Fatalf("missing output: %q", buf.String())
 	}
 }
+
+type slowWriter struct {
+	buf    bytes.Buffer
+	delay  time.Duration
+	writes int
+}
+
+func (s *slowWriter) Write(p []byte) (int, error) {
+	s.writes++
+	time.Sleep(s.delay)
+	return s.buf.Write(p)
+}
+
+// TestRunDrainsSlowSinkWithoutLoss reproduces a slow consumer where draining
+// takes longer than the quiet spell: a fixed total deadline drops lines and
+// can race flush(), while a silence-bounded drain waits for active writes and
+// delivers every line with exit code 3.
+func TestRunDrainsSlowSinkWithoutLoss(t *testing.T) {
+	cmd := exec.Command("sh", "-c", "seq 1 1000; exit 3")
+	sw := &slowWriter{delay: 100 * time.Millisecond}
+	exit, reason, err := Run(cmd, sw, Options{Capture: true, MaxRuntime: 15 * time.Second})
+	if err != nil || exit != 3 || reason != "" {
+		t.Fatalf("Run: exit=%d reason=%q err=%v", exit, reason, err)
+	}
+	out := sw.buf.String()
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(out, "\r\n", "\n")), "\n")
+	if len(lines) != 1000 {
+		t.Fatalf("captured %d/1000 lines from slow sink (writes=%d len=%d)", len(lines), sw.writes, len(out))
+	}
+}

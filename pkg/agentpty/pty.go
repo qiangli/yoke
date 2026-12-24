@@ -480,23 +480,39 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	}
 
 	// drainCopy waits for the PTY reader goroutine to finish after cmd.Wait()
-	// returns. A short bound lets buffered output from a fast-exiting child
-	// drain completely; if the master read still blocks (e.g. Linux PTY EOF
-	// never arrives), closePTY unblocks it so Run never hangs.
+	// returns. It bounds the QUIET spell (250ms with no read returning and no
+	// write in progress), never total drain time — so a slow sink finishes
+	// cleanly with zero lost bytes. Once closed, it waits for copyDone before
+	// returning so flush() never races sink writes.
+	var (
+		inWrite        atomic.Int64
+		lastProgressNs atomic.Int64
+	)
+	lastProgressNs.Store(time.Now().UnixNano())
+	trackRead := func(r io.Reader) io.Reader {
+		return &progressReader{r: r, bump: func() { lastProgressNs.Store(time.Now().UnixNano()) }}
+	}
+	trackWrite := func(w io.Writer) io.Writer {
+		return &progressWriter{w: w, inWrite: &inWrite, bump: func() { lastProgressNs.Store(time.Now().UnixNano()) }}
+	}
 	drainCopy := func(copyDone <-chan struct{}) {
-		drain := time.NewTimer(250 * time.Millisecond)
-		defer drain.Stop()
-		select {
-		case <-copyDone:
-			return
-		case <-drain.C:
-			closePTY()
-		}
-		grace := time.NewTimer(250 * time.Millisecond)
-		defer grace.Stop()
-		select {
-		case <-copyDone:
-		case <-grace.C:
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-copyDone:
+				return
+			case <-ticker.C:
+				if inWrite.Load() > 0 {
+					continue
+				}
+				if time.Since(time.Unix(0, lastProgressNs.Load())) < 250*time.Millisecond {
+					continue
+				}
+				closePTY()
+				<-copyDone
+				return
+			}
 		}
 	}
 
@@ -518,7 +534,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		copyDone := make(chan struct{})
 		go func() {
 			defer close(copyDone)
-			_, _ = io.Copy(tap(trustTap(dst)), ptmx)
+			_, _ = io.Copy(trackWrite(tap(trustTap(dst))), trackRead(ptmx))
 		}()
 		waitErr = cmd.Wait()
 		drainCopy(copyDone)
@@ -539,7 +555,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		copyDone := make(chan struct{})
 		go func() {
 			defer close(copyDone)
-			_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), ptmx)
+			_, _ = io.Copy(trackWrite(tap(trustTap(newTermQueryTap(sink, ptmx)))), trackRead(ptmx))
 		}()
 		waitErr = cmd.Wait()
 		drainCopy(copyDone)
@@ -570,6 +586,34 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		}
 		return 1, reason, waitErr
 	}
+}
+
+type progressReader struct {
+	r    io.Reader
+	bump func()
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.bump()
+	}
+	return n, err
+}
+
+type progressWriter struct {
+	w       io.Writer
+	inWrite *atomic.Int64
+	bump    func()
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	p.inWrite.Add(1)
+	defer func() {
+		p.bump()
+		p.inWrite.Add(-1)
+	}()
+	return p.w.Write(b)
 }
 
 // procSnapshot returns the child-map, RSS (bytes), and command
