@@ -368,10 +368,20 @@ func exerciseBandHandoff(t *testing.T, handback bool) {
 		t.Setenv("WEAVE_CONDUCTOR", original.ID)
 		run("take", "1", "--owner", original.ID)
 		run("handoff", "1", "--to", "fixture", "-m", "ready for review")
-	} else {
-		run("take", "1", "--owner", "fixture")
-		run("end", "1", "--no-scorecard")
+		// b6d6b8dc keeps the pool seat alive on handback so the return address
+		// remains reachable until the sprint actually ends.
+		var kept agentpool.Status
+		data, err := os.ReadFile(filepath.Join(home, "state.json"))
+		if err != nil || json.Unmarshal(data, &kept) != nil || len(kept.Sessions) != 1 || kept.Sessions[0].ID != original.ID || kept.Sessions[0].Lease == "" || !room.PidAlive(original.PID) {
+			t.Fatalf("expected pool seat kept alive on handback: %s %v", data, err)
+		}
+		if shown := run("show", "1"); !strings.Contains(shown, "handoff to fixture") {
+			t.Fatalf("expected sprint handed back to fixture, got: %s", shown)
+		}
+		t.Setenv("WEAVE_CONDUCTOR", "fixture")
 	}
+	run("take", "1", "--owner", "fixture")
+	run("end", "1", "--no-scorecard")
 	var state agentpool.Status
 	data, err := os.ReadFile(filepath.Join(home, "state.json"))
 	if err != nil || json.Unmarshal(data, &state) != nil || len(state.Sessions) != 1 || state.Sessions[0].ID == original.ID || state.Sessions[0].Lease != "" || room.PidAlive(original.PID) {
