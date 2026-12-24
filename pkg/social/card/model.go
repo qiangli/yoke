@@ -128,7 +128,7 @@ func ValidateProfile(p Profile) error {
 }
 
 func ValidateCard(c Card) error {
-	if err := c.validateData(); err != nil {
+	if err := c.validateData(false); err != nil {
 		return err
 	}
 	if len(c.Bio) > MaxItemLen {

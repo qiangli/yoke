@@ -35,7 +35,7 @@ func (c *Card) UnmarshalJSON(raw []byte) error {
 	if err := d.Decode(&w); err != nil {
 		return fmt.Errorf("card: %w; use only supported data fields and remove executable checks", err)
 	}
-	if err := Card(w).validateData(); err != nil {
+	if err := Card(w).validateData(true); err != nil {
 		return err
 	}
 	w.LinkProofs = nil // Recompute locally. Wire claims never confer verification.
@@ -55,16 +55,26 @@ func DecodeSkills(input string, skills *[]Skill) error {
 var active = regexp.MustCompile(`(?i)<\s*(script|iframe|object|embed|svg)\b|<[^>]+\son\w+\s*=|\b(?:javascript|vbscript)\s*:|^\s*data:`)
 var taskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)?$`)
 
+// IsPlain reports whether text is free of control characters and active content.
+func IsPlain(text string) bool { return plain(text) }
+
 func plain(text string) bool {
 	return !strings.ContainsAny(text, "\r\n\x00\x1b") && !active.MatchString(text)
 }
 
-func (c Card) validateData() error {
-	for _, fields := range [][]string{{c.DisplayName, c.Bio, c.Embed}, c.Tags, c.Links, c.Emails, c.Phones} {
+func (c Card) validateData(allowActiveLinks bool) error {
+	for _, fields := range [][]string{{c.DisplayName, c.Bio, c.Embed}, c.Tags, c.Emails, c.Phones} {
 		for _, value := range fields {
 			if !plain(value) {
 				return fmt.Errorf("card: active content or control character; use plain text and remove scripts or executable URLs")
 			}
+		}
+	}
+	for _, value := range c.Links {
+		// Decode relaxes only the active-scheme check so legacy bad-link
+		// cards stay readable for Verify; control characters stay refused.
+		if strings.ContainsAny(value, "\r\n\x00\x1b") || (!allowActiveLinks && !plain(value)) {
+			return fmt.Errorf("card: active content or control character; use plain text and remove scripts or executable URLs")
 		}
 	}
 	for _, a := range c.Agents {

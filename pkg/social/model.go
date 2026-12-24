@@ -60,6 +60,10 @@ func RenderMarkdown(v View) string {
 		fmt.Fprintf(&b, "- Phone: %s\n", p)
 	}
 	for i, l := range v.Card.Links {
+		if !card.IsPlain(l) {
+			b.WriteString("- Link: (unsafe link hidden)\n")
+			continue
+		}
 		label := "self-claimed"
 		if i < len(v.Card.LinkProofs) && v.Card.LinkProofs[i].URL == l {
 			p := v.Card.LinkProofs[i]
@@ -135,6 +139,10 @@ func RenderVCard(v View) string {
 		fmt.Fprintf(&b, "TEL:%s\r\n", vcardEscape(p))
 	}
 	for _, l := range v.Card.Links {
+		if !card.IsPlain(l) {
+			b.WriteString("NOTE:unsafe link hidden\r\n")
+			continue
+		}
 		fmt.Fprintf(&b, "URL:%s\r\n", vcardEscape(l))
 	}
 	if v.Card.Embed != "" {
