@@ -111,6 +111,7 @@ func TestRepairMaxAttemptsZero(t *testing.T) {
 	}
 	delegate := &repairShaper{mode: "fix"}
 	app, base := repairLimitFixture(t, delegate, `{"repair": {"max_attempts": 0}}`)
+	optIn(t, app)
 	in, ok := app.recordIncident("device:alice", IncidentAPI, "api/list", 500, "unit list failed", "exit 1", base)
 	if !ok {
 		t.Fatal("zero-attempt incident was not recorded")
@@ -148,6 +149,7 @@ func TestRepairMaxAttemptsHostDefault(t *testing.T) {
 		t.Run("", func(t *testing.T) {
 			delegate := &repairShaper{mode: "fail"}
 			app, base := repairLimitFixture(t, delegate, "")
+			optIn(t, app)
 			app.opts.RepairMaxAttempts = repairIntPtr(n)
 			s := repairLimitStore(t, app, "device:alice", base)
 			in, start, err := s.Observe(Incident{App: "notes", Kind: IncidentAPI, Path: "api/list", Status: 500, Message: "unit list failed", Evidence: "exit 1", BaseRev: base}, time.Now())
@@ -202,6 +204,7 @@ func TestRepairMaxAttemptsUnlimited(t *testing.T) {
 	}
 	delegate := &repairCountdown{succeedOn: 4}
 	app, base := repairLimitFixture(t, delegate, `{"repair": {"max_attempts": "unlimited"}}`)
+	optIn(t, app)
 	// Unlimited is the host's choice to make: the app's value alone is capped.
 	app.opts.RepairMaxAttempts = repairIntPtr(RepairUnlimited)
 	s := repairLimitStore(t, app, "device:alice", base)
@@ -262,6 +265,13 @@ func TestRepairLimitResolution(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&warned, nil)))
 	defer slog.SetDefault(old)
 
+	// These apps carry no home of their own, so the switch is read from the
+	// process's: keep that this test's, not the host's.
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	if err := shape.SetAuto(home, true); err != nil {
+		t.Fatal(err)
+	}
 	app, rev := newRepo(t, `{"repair": {"max_attempts": 5}}`)
 	app.opts.RepairMaxAttempts = repairIntPtr(7)
 	if got := app.repairLimitForRev(rev); got != 5 {
@@ -320,6 +330,7 @@ func TestRepairCancelledStopsLoop(t *testing.T) {
 	}
 	delegate := &repairShaper{mode: "fix"}
 	app, base := repairLimitFixture(t, delegate, "")
+	optIn(t, app)
 	s := repairLimitStore(t, app, "device:alice", base)
 	in, _, err := s.Observe(Incident{App: "notes", Kind: IncidentAPI, Path: "api/list", Status: 500, Message: "unit list failed", Evidence: "exit 1", BaseRev: base}, time.Now())
 	if err != nil {

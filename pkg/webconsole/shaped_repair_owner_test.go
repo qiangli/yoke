@@ -63,6 +63,7 @@ func skipOnWindows(t *testing.T) {
 func TestRepairWithContractWaitsForTheOwner(t *testing.T) {
 	skipOnWindows(t)
 	app, incidents, _, base := repairFixture(t, "fix")
+	optIn(t, app)
 	isolateNeedsStore(t)
 	t.Setenv("BASHY_AGENT", "")
 	stubRepairGate(t, repairGateResult{contract: true})
@@ -93,6 +94,7 @@ func TestRepairWithContractWaitsForTheOwner(t *testing.T) {
 func TestRepairFailingTheContractIsAFailedAttempt(t *testing.T) {
 	skipOnWindows(t)
 	app, incidents, delegate, base := repairFixture(t, "fix")
+	optIn(t, app)
 	stubRepairGate(t, repairGateResult{contract: true, fail: "contract: FAIL C-03 exit 1 != expected 0"})
 	got := observeRepair(t, app, incidents, base)
 	if string(got.State) != "failed" || len(got.Attempts) != 2 || !strings.Contains(got.Attempts[0].Reason, "contract: FAIL C-03") {
@@ -112,6 +114,7 @@ func TestRepairWithContractUnderAuto(t *testing.T) {
 		want string
 	}{{repairGateResult{contract: true}, "activated"}, {repairGateResult{contract: true, hold: "no contained runner to judge the contract"}, "refused"}} {
 		app, incidents, _, base := repairFixture(t, "fix")
+		optIn(t, app)
 		isolateNeedsStore(t)
 		t.Setenv("BASHY_AGENT", "")
 		stubRepairGate(t, tc.gate)

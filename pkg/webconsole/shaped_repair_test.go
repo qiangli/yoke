@@ -88,6 +88,16 @@ func repairFixture(t *testing.T, mode string) (*shapedApp, *incidentStore, *repa
 	return app, incidents, delegate, base.String()
 }
 
+// optIn turns unattended shaping on in the fixture's home. Every host starts
+// with it off (yoke 5662b92a), so a test of the repair pipeline opts in
+// there; the fixtures themselves keep the default.
+func optIn(t *testing.T, app *shapedApp) {
+	t.Helper()
+	if err := shape.SetAuto(app.opts.Home, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRepairPipeline(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses /bin/sh")
@@ -98,11 +108,7 @@ func TestRepairPipeline(t *testing.T) {
 	}{{"fix", "activated", 1}, {"add", "refused", 1}, {"fail", "failed", 2}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			app, incidents, delegate, base := repairFixture(t, tc.mode)
-			// Unattended shaping is opt-in on every host; the fixture's home
-			// starts without it (TestRepairPipelineRefusedWithoutOptIn).
-			if err := shape.SetAuto(app.opts.Home, true); err != nil {
-				t.Fatal(err)
-			}
+			optIn(t, app)
 			in, start, err := incidents.Observe(Incident{App: "notes", Kind: IncidentAPI, Path: "api/list", Status: 500, Message: "unit list failed", Evidence: "exit 1", BaseRev: base}, time.Now())
 			if err != nil || !start {
 				t.Fatalf("observe: %v %v", start, err)

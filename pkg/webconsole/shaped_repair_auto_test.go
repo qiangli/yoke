@@ -71,6 +71,7 @@ func TestRepairHostBoundWins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			delegate := &repairShaper{mode: "fail"}
 			app, base := repairLimitFixture(t, delegate, tc.manifest)
+			optIn(t, app)
 			app.opts.RepairMaxAttempts = tc.host
 			if got := app.repairLimitForRev(base); got != tc.want {
 				t.Fatalf("limit = %d, want %d", got, tc.want)
@@ -154,6 +155,7 @@ func TestRepairAutoOffStopsRunningRepair(t *testing.T) {
 	}
 	delegate := &offAfterFirst{repairShaper: repairShaper{mode: "fail"}}
 	app, base := repairLimitFixture(t, delegate, "")
+	optIn(t, app)
 	delegate.home = app.opts.Home
 	app.opts.RepairMaxAttempts = repairIntPtr(3)
 	s := repairLimitStore(t, app, "device:alice", base)
@@ -166,7 +168,7 @@ func TestRepairAutoOffStopsRunningRepair(t *testing.T) {
 	if len(delegate.tasks) != 1 || len(got.Attempts) != 1 || got.State != IncidentFailed {
 		t.Fatalf("incident = %+v with %d delegate calls, want stopped after 1 of 3", got, len(delegate.tasks))
 	}
-	sameEvents(t, autoEvents(t, app.opts.Home), "switch:off", "attempt:failed", "verdict:pass", "refusal:off")
+	sameEvents(t, autoEvents(t, app.opts.Home), "switch:on", "switch:off", "attempt:failed", "verdict:pass", "refusal:off")
 }
 
 // A passing repair logs its trigger, attempt, verdict and activation, one
@@ -177,6 +179,7 @@ func TestRepairDecisionLog(t *testing.T) {
 	}
 	delegate := &repairShaper{mode: "fix"}
 	app, base := repairLimitFixture(t, delegate, "")
+	optIn(t, app)
 	var queued []Incident
 	old := startRepair
 	startRepair = func(_ *shapedApp, _ string, in Incident) { queued = append(queued, in) }
@@ -189,7 +192,7 @@ func TestRepairDecisionLog(t *testing.T) {
 	if activeRev(t, app, "device:alice") == base {
 		t.Fatal("passing repair was not activated")
 	}
-	sameEvents(t, autoEvents(t, app.opts.Home), "trigger:repair", "attempt:activated", "verdict:pass", "activation:activated")
+	sameEvents(t, autoEvents(t, app.opts.Home), "switch:on", "trigger:repair", "attempt:activated", "verdict:pass", "activation:activated")
 }
 
 // The wall-time bound stops an incident's repair before its next attempt.
@@ -199,6 +202,7 @@ func TestRepairWallTimeBound(t *testing.T) {
 	}
 	delegate := &repairShaper{mode: "fail"}
 	app, base := repairLimitFixture(t, delegate, "")
+	optIn(t, app)
 	app.opts.RepairMaxWallTime = time.Nanosecond
 	s := repairLimitStore(t, app, "device:alice", base)
 	in := observeBroken(t, s, base)
@@ -210,7 +214,7 @@ func TestRepairWallTimeBound(t *testing.T) {
 	if len(delegate.tasks) != 0 || got.State != IncidentFailed {
 		t.Fatalf("incident = %+v with %d delegate calls, want stopped by wall time", got, len(delegate.tasks))
 	}
-	sameEvents(t, autoEvents(t, app.opts.Home), "refusal:wall-time")
+	sameEvents(t, autoEvents(t, app.opts.Home), "switch:on", "refusal:wall-time")
 	if app.repairWallTime() != time.Nanosecond || (&shapedApp{}).repairWallTime() != DefaultRepairWallTime {
 		t.Fatal("wall-time default or host option not applied")
 	}
@@ -224,6 +228,7 @@ func TestRepairOverride(t *testing.T) {
 	}
 	delegate := &repairShaper{mode: "fail"}
 	app, base := repairLimitFixture(t, delegate, `{"repair": {"max_attempts": 3}}`)
+	optIn(t, app)
 	app.opts.RepairMaxAttempts = repairIntPtr(1)
 	home := app.opts.Home
 	if err := shape.ArmAutoOverride(home, "  "); err == nil {

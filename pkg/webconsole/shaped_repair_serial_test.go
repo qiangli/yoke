@@ -172,6 +172,7 @@ func TestRepairSerialSecondWaitsAndHeals(t *testing.T) {
 
 	gate := &gatedFixAll{release: make(chan struct{})}
 	app, base := serialFixture(t, gate)
+	optIn(t, app)
 	const principal = "device:alice"
 	s := serialStore(t, app, principal)
 	in1 := serialObserve(t, s, "notes", "api", "api/list", "unit list failed", base)
@@ -247,6 +248,7 @@ func TestRepairSerialRebaseOnNewBase(t *testing.T) {
 
 	delegate := &perPathShaper{}
 	app, base := serialFixture(t, delegate)
+	optIn(t, app)
 	const principal = "device:alice"
 	s := serialStore(t, app, principal)
 	in1 := serialObserve(t, s, "notes", "api", "api/list", "unit list failed", base)
