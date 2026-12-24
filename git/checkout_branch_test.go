@@ -2,7 +2,6 @@ package git
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -264,18 +263,18 @@ func TestCheckoutForceBRefusesBranchInOtherWorktree(t *testing.T) {
 	}
 }
 
-// TestCheckoutNewBranchDirtyIsUnsupported: a dirty worktree is left to the
-// host tier before any ref is written.
-func TestCheckoutNewBranchDirtyIsUnsupported(t *testing.T) {
+// TestCheckoutNewBranchRefusesDirty: a start point that would overwrite a
+// local change is refused, as in host git, before any ref is written.
+func TestCheckoutNewBranchRefusesDirty(t *testing.T) {
 	for _, flag := range []string{"-b", "-B"} {
 		t.Run(flag, func(t *testing.T) {
 			dir := makeTwoCommitRepo(t)
 			if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("dirty\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			_, err := Exec(context.Background(), dir, []string{"checkout", flag, "topic", "HEAD~1"})
-			if !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("err = %v, want ErrUnsupported", err)
+			res, err := Exec(context.Background(), dir, []string{"checkout", flag, "topic", "HEAD~1"})
+			if err != nil || res.ExitCode != 1 || !strings.Contains(res.Stderr, "would be overwritten by checkout:\n\ta.txt\n") {
+				t.Fatalf("got %+v, %v, want exit 1 naming a.txt", res, err)
 			}
 			if res, _ := Exec(context.Background(), dir, []string{"rev-parse", "--verify", "-q", "refs/heads/topic"}); res != nil && res.ExitCode == 0 {
 				t.Errorf("topic was created by a refused checkout")

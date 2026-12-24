@@ -89,7 +89,7 @@ func TestNativeCheckoutDetached(t *testing.T) {
 			args := append([]string{"checkout"}, tc.flags...)
 			res, err := Exec(context.Background(), dir, append(args, target))
 			if tc.refuse {
-				if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "dirty worktree") {
+				if err != nil || res.ExitCode != 1 || !strings.Contains(res.Stderr, "Your local changes to the following files would be overwritten by checkout:\n\thello.txt\n") {
 					t.Fatalf("expected dirty refusal, got %+v, %v", res, err)
 				}
 				head, headErr := repo.Storer.Reference(plumbing.HEAD)

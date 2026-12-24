@@ -231,13 +231,9 @@ func TestNativeCheckoutFailureRestoresOriginalIndex(t *testing.T) {
 		t.Fatalf("read index: %v", err)
 	}
 
-	// Make writing `sub/c.txt` fail mid-checkout, after the index is
-	// written: a non-empty directory where the file must go cannot be
-	// opened for writing on any OS or by any user (a read-only directory
-	// stops neither Windows nor root).
-	if err := os.MkdirAll(filepath.Join(src, "sub", "c.txt", "blocker"), 0o755); err != nil {
-		t.Fatalf("mkdir blocker: %v", err)
-	}
+	// Make writing `sub/c.txt` fail mid-checkout with an unreadable object,
+	// which fails on any OS and for any user.
+	corruptBlob(t, src, strings.TrimSpace(sha)+":sub/c.txt")
 
 	// Attempt checkout -b to the second commit which needs to create sub/c.txt
 	res, err := Exec(ctx, src, []string{"checkout", "-b", "agent/blocked", strings.TrimSpace(sha)})

@@ -1165,7 +1165,8 @@ type CheckoutOptions struct {
 
 // Checkout switches the working tree to opts.Branch, optionally
 // creating it first when Create is set, or creating-or-resetting it to
-// HEAD when Force is set (the -B form).
+// HEAD when Force is set (the -B form). Local work is kept; a checkout that
+// would overwrite some is refused and changes nothing.
 func Checkout(opts CheckoutOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
@@ -1178,72 +1179,31 @@ func Checkout(opts CheckoutOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	if opts.Force {
-		headRef, err := r.Head()
-		if err != nil {
-			return nil, fmt.Errorf("HEAD: %w", err)
-		}
-		ref := plumbing.NewHashReference(plumbing.NewBranchReferenceName(opts.Branch), headRef.Hash())
-		if err := r.Storer.SetReference(ref); err != nil {
-			return nil, fmt.Errorf("reset branch: %w", err)
-		}
-		if err := checkoutClean(w, &gogit.CheckoutOptions{Branch: plumbing.NewBranchReferenceName(opts.Branch)}); err != nil {
-			return nil, fmt.Errorf("checkout: %w", err)
-		}
-		return &Result{Success: true, Message: fmt.Sprintf("Reset branch '%s'", opts.Branch)}, nil
-	}
-	if opts.Create {
-		headRef, err := r.Head()
-		if err != nil {
-			return nil, fmt.Errorf("HEAD: %w", err)
-		}
-		newRef := plumbing.NewHashReference(plumbing.NewBranchReferenceName(opts.Branch), headRef.Hash())
-		if err := r.Storer.SetReference(newRef); err != nil {
-			return nil, fmt.Errorf("create branch: %w", err)
-		}
-	}
-	if err := checkoutClean(w, &gogit.CheckoutOptions{
-		Branch: plumbing.NewBranchReferenceName(opts.Branch),
-	}); err != nil {
-		// Not a branch name — try it as a revision (commit SHA, short
-		// SHA, tag). Upstream `git checkout <sha>` lands on a detached
-		// HEAD; mirror that. This is what lets `.sibling-pins` SHAs and
-		// build-script `--ref <sha>` arguments check out without system git.
-		if !opts.Create {
-			if hash, rerr := r.ResolveRevision(plumbing.Revision(opts.Branch)); rerr == nil {
-				if herr := checkoutClean(w, &gogit.CheckoutOptions{Hash: *hash}); herr == nil {
-					return &Result{Success: true, Message: fmt.Sprintf("HEAD is now at %s (detached)", hash.String()[:7])}, nil
-				}
+	var res *ExecResult
+	message := fmt.Sprintf("Switched to branch '%s'", opts.Branch)
+	switch {
+	case opts.Force:
+		message = fmt.Sprintf("Reset branch '%s'", opts.Branch)
+		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false, func() {})
+	case opts.Create:
+		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false, func() {})
+	default:
+		res, err = checkoutExisting(r, w, opts.Branch, false, func() {})
+		if err == nil && res.ExitCode == 0 && res.Stdout == "" {
+			head, herr := r.Head()
+			if herr != nil {
+				return nil, fmt.Errorf("HEAD: %w", herr)
 			}
+			message = fmt.Sprintf("HEAD is now at %s (detached)", head.Hash().String()[:7])
 		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("checkout: %w", err)
 	}
-	return &Result{Success: true, Message: fmt.Sprintf("Switched to branch '%s'", opts.Branch)}, nil
-}
-
-// checkoutClean allows a checkout when go-git's raw status sees only changes
-// that Git configuration says to ignore (notably executable bits on Windows).
-// Force is safe only after the normalized status confirms there are no staged,
-// unstaged, or untracked changes to lose.
-func checkoutClean(w *gogit.Worktree, opts *gogit.CheckoutOptions) error {
-	if !opts.Force {
-		raw, err := w.Status()
-		if err != nil {
-			return err
-		}
-		if !raw.IsClean() {
-			clean, err := worktreeStatus(w)
-			if err != nil {
-				return err
-			}
-			if clean.IsClean() {
-				copy := *opts
-				copy.Force = true
-				opts = &copy
-			}
-		}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("checkout: %s", strings.TrimSpace(res.Stderr))
 	}
-	return w.Checkout(opts)
+	return &Result{Success: true, Message: message}, nil
 }
 
 // RemoteRemove removes the named remote (`git remote remove <name>`).
