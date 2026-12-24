@@ -234,6 +234,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	}
 	// One keyboard controller over the same channel (story 43eec872b99f).
 	ctlSrv := newControlServer(typing, ctl, sendControl)
+	ctlSrv.raw = func() bool { return true }
 
 	// Control socket: Windows 10 1803+ speaks AF_UNIX, and Go's net package
 	// dials it; the file-tail fallback covers an older host.

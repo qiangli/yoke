@@ -442,6 +442,7 @@ type controlServer struct {
 	typing *typingState
 	kb     *keyboardControl
 	keys   io.Writer
+	raw    func() bool // nil = false (canonical / unknown)
 	send   func(string) error
 
 	mu    sync.Mutex
@@ -473,6 +474,11 @@ func (s *controlServer) serveConn(c net.Conn) {
 		if holder, ok := parseKeyboardAcquire(line); ok {
 			if heldBy, ok := s.kb.acquire(id, holder); ok {
 				_, _ = fmt.Fprintf(c, "OK keyboard %s\n", holder)
+				if s.raw != nil && s.raw() {
+					// Send via writeKeys so it waits its turn behind any
+					// in-flight agent text rather than breaking its hold.
+					_ = s.typing.writeKeys(s.keys, []byte{0x0c})
+				}
 			} else {
 				_, _ = fmt.Fprintf(c, "REFUSED keyboard held by %s\n", heldBy)
 			}

@@ -379,6 +379,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	// One keyboard controller over the same channel (story 43eec872b99f):
 	// steer lines keep the handling above, keyboard frames are arbitrated.
 	ctlSrv := newControlServer(typing, ctl, sendControl)
+	ctlSrv.raw = func() bool { return ptyInRawMode(ptmx) }
 
 	// Control socket for `weave say`: every line received becomes
 	// keystrokes on the PTY master (trailing \r = Enter, which the

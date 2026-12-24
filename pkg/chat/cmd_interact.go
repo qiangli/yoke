@@ -758,7 +758,7 @@ var dialKeyboard = agentpty.DialKeyboard
 
 // AttachControlTo takes the keyboard of a live session from this
 // terminal: the program's current screen is shown (capture tail, then
-// the program redraws itself on Ctrl-L), every key is forwarded raw,
+// the control server sends Ctrl-L only when the session PTY is not in line mode), every key is forwarded raw,
 // and Ctrl-], session exit, control loss, error or signal detaches
 // with the caller's terminal restored. The session program is never
 // ended, restarted or resized by attaching or detaching.
@@ -814,9 +814,9 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 		}
 	}()
 
-	// Show the current screen: replay the capture tail, follow growth,
-	// then have the program redraw itself (Ctrl-L) so what is on screen
-	// is the program's own current frame, not a replay artifact.
+	// Show the current screen: replay the capture tail and follow growth.
+	// The control server sends Ctrl-L on keyboard acquire only when the
+	// session PTY is in raw mode, so canonical shells (e.g. dash) never see it.
 	if st, err := f.Stat(); err == nil && st.Size() > (256<<10) {
 		_, _ = f.Seek(st.Size()-(256<<10), io.SeekStart)
 	}
@@ -845,7 +845,6 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 			}
 		}
 	}()
-	_ = kb.WriteKeys([]byte{0x0c}) // Ctrl-L: the program redraws itself
 	lost := kb.WatchLost()
 
 	inputDone := make(chan struct{})
