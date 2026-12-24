@@ -79,6 +79,9 @@ func TestVisitDownloadDisclosure(t *testing.T) {
 func TestExtensionE2EVisits(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
+	if err := state.SetAuto(home, true); err != nil { // off by default: nothing is recorded
+		t.Fatal(err)
+	}
 	_, ctx := startExtensionE2E(t, map[string]string{"/": "<title>start</title>", "/read": "<title>Read one</title>"}, "/")
 	var base string
 	if err := chromedp.Run(ctx, chromedp.Location(&base)); err != nil {
