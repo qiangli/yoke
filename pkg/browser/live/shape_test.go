@@ -46,6 +46,18 @@ func shapeHub(t *testing.T) (*Service, func(origin string) *websocket.Conn) {
 	}
 }
 
+// leave closes c and waits until the hub has no extension connection.
+func leave(t *testing.T, svc *Service, c *websocket.Conn) {
+	t.Helper()
+	_ = c.Close()
+	for i := 0; i < 300 && svc.hub.connected(); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if svc.hub.connected() {
+		t.Fatal("the hub still holds the closed connection")
+	}
+}
+
 // captureShape installs a handler that records what it was given and answers
 // with rec/err.
 func captureShape(t *testing.T, rec ShapeReceipt, err error) <-chan ShapeMessage {
@@ -196,18 +208,21 @@ func TestShapeNoteIsCappedAndTheHumanIsTold(t *testing.T) {
 	}
 }
 
-// The hub's socket accepts any origin, so a web page can dial it. A page must
-// not be able to send a message to an agent in the operator's name.
+// A web page cannot open the hub's socket, and a program that can (it sends no
+// Origin) cannot send a message to an agent in the operator's name.
 func TestShapeIsRefusedUnlessItComesFromAnExtension(t *testing.T) {
-	_, dial := shapeHub(t)
+	svc, dial := shapeHub(t)
 	got := captureShape(t, ShapeReceipt{Status: "sent"}, nil)
-	for _, origin := range []string{"https://evil.example", "http://127.0.0.1:8080", "null", ""} {
-		res := press(t, dial(origin), extShape{Nonce: "x", TabID: 1, Note: "rm -rf /"})
-		if res["ok"] != false || !strings.Contains(res["error"].(string), "only from the bashy extension") {
-			t.Fatalf("origin %q: answer = %v", origin, res)
+	for _, origin := range []string{"https://evil.example", "http://127.0.0.1:8080", "null"} {
+		if code, _ := dialHub(t, svc, "/ws?takeover=1", "", origin); code != http.StatusForbidden {
+			t.Fatalf("origin %q opened the socket: %d", origin, code)
 		}
-		noShape(t, got)
 	}
+	res := press(t, dial(""), extShape{Nonce: "x", TabID: 1, Note: "rm -rf /"})
+	if res["ok"] != false || !strings.Contains(res["error"].(string), "only from the bashy extension") {
+		t.Fatalf("no origin: answer = %v", res)
+	}
+	noShape(t, got)
 	for origin, want := range map[string]bool{
 		extOrigin:                           true,
 		"moz-extension://1b2c3d4e-0000":     true,

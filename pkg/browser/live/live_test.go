@@ -212,7 +212,7 @@ func TestHubProfilesDoNotEvictEachOther(t *testing.T) {
 
 	dial := func(url string) *websocket.Conn {
 		t.Helper()
-		c, _, err := websocket.DefaultDialer.Dial(url, nil)
+		c, _, err := websocket.DefaultDialer.Dial(url, http.Header{"Origin": {extOrigin}})
 		if err != nil {
 			t.Fatalf("dial %s: %v", url, err)
 		}

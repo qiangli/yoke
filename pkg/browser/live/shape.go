@@ -272,9 +272,8 @@ func clipText(s string, max int) string {
 }
 
 // extensionOrigin reports whether a WebSocket handshake came from a browser
-// extension. The hub's socket accepts any origin, so a web page can dial it;
-// a page must not be able to put words in the operator's mouth, and a page
-// cannot forge the Origin header its browser sends.
+// extension. A page must not be able to put words in the operator's mouth,
+// and it cannot forge the Origin header its browser sends.
 func extensionOrigin(origin string) bool {
 	u, err := url.Parse(strings.TrimSpace(origin))
 	if err != nil || u.Host == "" {

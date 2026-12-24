@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func handoff(t *testing.T, c *websocket.Conn, nonce, op, id string) map[string]a
 // The picker's list and the person's decision are the handler's; the hub
 // carries them, and only for the extension.
 func TestShapeHandoffFrameIsAnsweredForTheExtensionOnly(t *testing.T) {
-	_, dial := shapeHub(t)
+	svc, dial := shapeHub(t)
 	type call struct{ op, id string }
 	calls := make(chan call, 4)
 	SetShapeHandoffHandler(func(_ context.Context, op, id string) (map[string]any, error) {
@@ -72,18 +73,22 @@ func TestShapeHandoffFrameIsAnsweredForTheExtensionOnly(t *testing.T) {
 		t.Fatalf("an unknown op: %v", got)
 	}
 
-	page := dial("https://evil.example")
-	got = handoff(t, page, "n4", "approve", "r1")
+	if code, _ := dialHub(t, svc, "/ws?takeover=1", "", "https://evil.example"); code != http.StatusForbidden {
+		t.Fatalf("a web page opened the socket: %d", code)
+	}
+	leave(t, svc, ext)
+	program := dial("")
+	got = handoff(t, program, "n4", "approve", "r1")
 	if got["ok"] != false || !strings.Contains(got["error"].(string), "only from the bashy extension") {
-		t.Fatalf("a web page decided for the person: %v", got)
+		t.Fatalf("a program without an origin decided for the person: %v", got)
 	}
 	select {
 	case c := <-calls:
-		t.Fatalf("the handler was reached from a page or for an unknown op: %+v", c)
+		t.Fatalf("the handler was reached from a program or for an unknown op: %+v", c)
 	default:
 	}
 
-	// The page's connection took the hub over; dial again as the extension.
+	// Connect in the extension takes the hub over from the program.
 	SetShapeHandoffHandler(nil)
 	if got = handoff(t, dial("chrome-extension://abcdefghijklmnop"), "n5", "agents", ""); got["ok"] != false {
 		t.Fatalf("no handler: %v", got)

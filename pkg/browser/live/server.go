@@ -89,7 +89,7 @@ func newHub(port int) *hub {
 	h := &hub{
 		port:      port,
 		addr:      fmt.Sprintf("127.0.0.1:%d", port),
-		up:        websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
+		up:        websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}, // admit checked it
 		pending:   make(map[int64]chan wsResponse),
 		reloadDir: DefaultExtractDir(),
 		reloaded:  make(map[string]bool),
@@ -191,7 +191,7 @@ func (h *hub) handleWS(w http.ResponseWriter, r *http.Request) {
 	// live connection, two profiles would evict each other every second
 	// (todo 105a358a). So only an explicit popup Connect (?takeover=1)
 	// replaces it; any other dial is refused while a connection is up.
-	takeover := r.URL.Query().Get("takeover") == "1"
+	takeover := r.URL.Query().Get("takeover") == "1" && fromExtension(r)
 	if h.isPaused() {
 		refuse(conn, CloseHubPaused, pausedMessage)
 		return

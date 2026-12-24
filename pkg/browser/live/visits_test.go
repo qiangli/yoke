@@ -2,6 +2,7 @@ package live
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,7 @@ func TestVisitFramePrivate(t *testing.T) {
 				t.Fatal("visit barrier failed")
 			}
 		}
+		leave(t, svc, conn)
 	}
 	file := filepath.Join(home, "shape", "visits.jsonl")
 	// Unattended shaping is opt-in (off by default): nothing is written.
@@ -42,7 +44,10 @@ func TestVisitFramePrivate(t *testing.T) {
 	if err := state.SetAuto(home, true); err != nil {
 		t.Fatal(err)
 	}
-	send("https://example.invalid", "forged")
+	if code, _ := dialHub(t, svc, "/ws", "", "https://example.invalid"); code != http.StatusForbidden {
+		t.Fatalf("a web page opened the socket: %d", code)
+	}
+	send("", "forged")
 	send(extOrigin, "private")
 	if err := state.SetAuto(home, false); err != nil {
 		t.Fatal(err)

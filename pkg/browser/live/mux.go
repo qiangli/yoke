@@ -226,6 +226,9 @@ func (h *hub) drop(code int, reason string) {
 // serve is the listening hub's handler: its own endpoints, and every
 // proxied profile's.
 func (h *hub) serve(w http.ResponseWriter, r *http.Request) {
+	if !h.admit(w, r) {
+		return
+	}
 	switch p := r.URL.Path; {
 	case p == "/mux":
 		h.handleMux(w, r)
