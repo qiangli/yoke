@@ -344,9 +344,6 @@ func TestCheckoutSpecialStatesMatchHostGit(t *testing.T) {
 		{"branch in another worktree", func(t *testing.T, d string) {
 			hostGit(t, d, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "conf")
 		}, []string{"checkout", "conf"}},
-		{"reset a branch in another worktree", func(t *testing.T, d string) {
-			hostGit(t, d, "worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "conf")
-		}, []string{"checkout", "-B", "conf", "main"}},
 		{"from detached HEAD", func(t *testing.T, d string) {
 			hostGit(t, d, "checkout", "-q", "--detach", "old")
 			write(t, d, "d", "mine\n")

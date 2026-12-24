@@ -283,6 +283,9 @@ func nativePull(_ context.Context, dir string, args []string) (*ExecResult, erro
 		}
 	}
 	res, err := Pull(PullOptions{RepoPath: dir, Remote: remote, Branch: branch})
+	if refused, ok := unsafePathResult(err); ok {
+		return refused, nil
+	}
 	if err != nil {
 		return nil, ErrUnsupported
 	}

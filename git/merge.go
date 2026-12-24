@@ -83,6 +83,15 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 	if err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
+	// Before anything moves: both ways below would leave a mark.
+	root := w.Filesystem.Root()
+	paths, err := safePathsBetween(r, root, oldHash, target)
+	if err != nil {
+		return err
+	}
+	if err := refuseSymlinkedParents(root, paths); err != nil {
+		return err
+	}
 	if st.IsClean() && raw.IsClean() {
 		// MergeReset moves the branch ref and rebuilds index + worktree.
 		if err := w.Reset(&gogit.ResetOptions{Mode: gogit.MergeReset, Commit: target}); err != nil {
@@ -129,25 +138,27 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 	if err != nil {
 		return fmt.Errorf("index: %w", err)
 	}
-	root := w.Filesystem.Root()
+	// Removals first: a removed path may make room for a written one.
+	for _, p := range paths {
+		if p.to != nil {
+			continue
+		}
+		if err := removeTracked(root, p.name); err != nil {
+			return err
+		}
+		if _, err := idx.Remove(p.name); err != nil && !errors.Is(err, index.ErrEntryNotFound) {
+			return fmt.Errorf("index remove %s: %w", p.name, err)
+		}
+	}
 	for _, ch := range changes {
 		action, err := ch.Action()
 		if err != nil {
 			return fmt.Errorf("change action: %w", err)
 		}
 		switch action {
-		case merkletrie.Delete:
-			full := filepath.Join(root, filepath.FromSlash(ch.From.Name))
-			if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-				return fmt.Errorf("remove %s: %w", ch.From.Name, err)
-			}
-			if _, err := idx.Remove(ch.From.Name); err != nil && !errors.Is(err, index.ErrEntryNotFound) {
-				return fmt.Errorf("index remove %s: %w", ch.From.Name, err)
-			}
-			removeEmptyParents(root, ch.From.Name)
 		case merkletrie.Insert, merkletrie.Modify:
-			// A rename surfaces as Delete+Insert, so From handling above
-			// plus this branch covers it.
+			// A rename surfaces as Delete+Insert, so the removals above
+			// plus this branch cover it.
 			if ch.To.TreeEntry.Mode == filemode.Submodule {
 				// A moved pin changes the gitlink in the index and nothing
 				// else, as git does: the submodule's own checkout stays where
@@ -200,22 +211,21 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 	if err != nil {
 		return 0, fmt.Errorf("blob %s (%s): %w", te.Hash, name, err)
 	}
-	full := filepath.Join(root, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return 0, fmt.Errorf("mkdir for %s: %w", name, err)
-	}
 	rd, err := blob.Reader()
 	if err != nil {
 		return 0, fmt.Errorf("read blob %s: %w", name, err)
 	}
 	defer rd.Close()
+	full, err := prepareWrite(root, name)
+	if err != nil {
+		return 0, err
+	}
 
 	if te.Mode == filemode.Symlink {
 		data, err := io.ReadAll(rd)
 		if err != nil {
 			return 0, fmt.Errorf("read symlink blob %s: %w", name, err)
 		}
-		_ = os.Remove(full)
 		if err := os.Symlink(string(data), full); err != nil {
 			return 0, fmt.Errorf("symlink %s: %w", name, err)
 		}
@@ -226,7 +236,7 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 	if err != nil {
 		mode = 0o644
 	}
-	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", name, err)
 	}
@@ -237,9 +247,7 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 	if err := f.Close(); err != nil {
 		return 0, fmt.Errorf("close %s: %w", name, err)
 	}
-	// O_TRUNC reuses an existing file's permissions, so a mode-only
-	// change (e.g. adding the exec bit) would be lost on the worktree.
-	// Chmod explicitly to honor the target tree entry's mode.
+	// Chmod explicitly: the umask must not drop the tree entry's exec bit.
 	if err := os.Chmod(full, mode.Perm()); err != nil {
 		return 0, fmt.Errorf("chmod %s: %w", name, err)
 	}

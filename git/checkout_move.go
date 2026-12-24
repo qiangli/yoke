@@ -66,6 +66,9 @@ func (e *checkoutPartial) Unwrap() error { return e.cause }
 // checkoutRefusal turns a refusal or a partial write into the result the
 // argv engine reports; ok is false for any other error.
 func checkoutRefusal(err error) (res *ExecResult, ok bool) {
+	if res, ok := unsafePathResult(err); ok {
+		return res, true
+	}
 	var conflict *checkoutConflict
 	var partial *checkoutPartial
 	if errors.As(err, &conflict) || errors.As(err, &partial) {
@@ -166,7 +169,7 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 	}
 	for _, p := range removes {
 		full := filepath.Join(root, filepath.FromSlash(p.name))
-		if info, err := os.Lstat(full); err != nil || behindSymlink(root, p.name) || (info.IsDir() && p.from.Mode != filemode.Submodule) {
+		if info, err := os.Lstat(full); err != nil || symlinkedParent(root, p.name) != "" || (info.IsDir() && p.from.Mode != filemode.Submodule) {
 			continue // the tracked file is gone already; leave what replaced it
 		}
 		if p.from.Mode == filemode.Submodule {
@@ -242,7 +245,8 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 	return nil
 }
 
-// checkoutPaths lists the paths that differ between HEAD and target. A clone
+// checkoutPaths lists the paths that differ between HEAD and target, or
+// refuses a target that must not be written. A clone
 // made with --no-checkout has no index file yet: there every path is new.
 func checkoutPaths(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Hash) ([]checkoutPath, error) {
 	to, err := repo.CommitObject(target)
@@ -269,31 +273,7 @@ func checkoutPaths(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.H
 			return nil, fmt.Errorf("tree %s: %w", head.Hash(), err)
 		}
 	}
-	changes, err := object.DiffTree(fromTree, toTree)
-	if err != nil {
-		return nil, fmt.Errorf("compare %s: %w", target, err)
-	}
-	byName := map[string]*checkoutPath{}
-	at := func(name string) *checkoutPath {
-		if byName[name] == nil {
-			byName[name] = &checkoutPath{name: name}
-		}
-		return byName[name]
-	}
-	for _, c := range changes {
-		if c.From.Name != "" {
-			at(c.From.Name).from = &c.From.TreeEntry
-		}
-		if c.To.Name != "" {
-			at(c.To.Name).to = &c.To.TreeEntry
-		}
-	}
-	paths := make([]checkoutPath, 0, len(byName))
-	for _, p := range byName {
-		paths = append(paths, *p)
-	}
-	sort.Slice(paths, func(i, j int) bool { return paths[i].name < paths[j].name })
-	return paths, nil
+	return safePaths(repo, wt.Filesystem.Root(), fromTree, toTree, target)
 }
 
 func entryIs(e *index.Entry, te *object.TreeEntry) bool {
@@ -371,17 +351,6 @@ func checkoutObstacles(root string, p checkoutPath, entries map[string]*index.En
 		}
 		return nil
 	})
-}
-
-// behindSymlink reports whether a parent directory of name is a symlink, so
-// that the path leads to a file the checkout does not own.
-func behindSymlink(root, name string) bool {
-	for dir, _ := parentOf(name); dir != ""; dir, _ = parentOf(dir) {
-		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(dir))); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-			return true
-		}
-	}
-	return false
 }
 
 // inNestedRepo reports whether name lies in another repository's checkout,

@@ -2757,6 +2757,9 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		return nil, checkoutUnsupported("cannot read branch %q: %v", name, err)
 	}
 	if force {
+		if res, ok := unsafeTarget(repo, wt, target); ok {
+			return res, nil
+		}
 		if err := wt.Checkout(opts); err != nil {
 			_ = repo.Storer.SetReference(oldHead)
 			restoreIndex()
@@ -2771,6 +2774,13 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		return nil, checkoutUnsupported("%v", err)
 	}
 	return done, nil
+}
+
+// unsafeTarget refuses a forced checkout of a commit that must not be written
+// before go-git, which moves HEAD first, gets to it.
+func unsafeTarget(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Hash) (*ExecResult, bool) {
+	_, err := checkoutPaths(repo, wt, target)
+	return unsafePathResult(err)
 }
 
 // checkoutIndexFile restores one literal file without moving HEAD or staging it.
@@ -2982,6 +2992,9 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 	_, statErr := os.Stat(repoIndexPath(repo, wt))
 	switch {
 	case force:
+		if res, ok := unsafeTarget(repo, wt, commit.Hash); ok {
+			return res, nil
+		}
 		if err := setRefs(); err != nil {
 			return nil, checkoutUnsupported("%v", err)
 		}
@@ -3550,6 +3563,9 @@ func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, e
 			}
 			b.WriteString("Automatic merge failed; fix conflicts and then commit the result.\n")
 			return &ExecResult{Stdout: b.String(), ExitCode: 1}, nil
+		}
+		if res, ok := unsafePathResult(err); ok {
+			return res, nil
 		}
 		// Unresolvable revision, dirty tree, missing identity, etc. —
 		// fall through to host git, which has the full toolset.

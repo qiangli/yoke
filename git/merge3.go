@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -94,6 +93,14 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 	if err != nil {
 		return nil, err
 	}
+	root := w.Filesystem.Root()
+	incoming, err := safePathsBetween(r, root, base, theirs)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseSymlinkedParents(root, incoming); err != nil {
+		return nil, err
+	}
 	theirsCh, err := collectChanges(r, base, theirs)
 	if err != nil {
 		return nil, err
@@ -150,7 +157,13 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 	if err != nil {
 		return nil, fmt.Errorf("index: %w", err)
 	}
-	root := w.Filesystem.Root()
+	// Removals first: a removed path may make room for a written one.
+	sort.Slice(ops, func(i, j int) bool {
+		if ops[i].info.deleted != ops[j].info.deleted {
+			return ops[i].info.deleted
+		}
+		return ops[i].name < ops[j].name
+	})
 	for _, op := range ops {
 		switch {
 		case op.merged != nil:
@@ -160,14 +173,12 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 			}
 			upsertIndexEntry(idx, op.name, h, op.info.mode, size)
 		case op.info.deleted:
-			full := filepath.Join(root, filepath.FromSlash(op.name))
-			if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
-				return nil, fmt.Errorf("remove %s: %w", op.name, err)
+			if err := removeTracked(root, op.name); err != nil {
+				return nil, err
 			}
 			if _, err := idx.Remove(op.name); err != nil && !errors.Is(err, index.ErrEntryNotFound) {
 				return nil, fmt.Errorf("index remove %s: %w", op.name, err)
 			}
-			removeEmptyParents(root, op.name)
 		default:
 			if op.info.mode == filemode.Submodule {
 				return nil, fmt.Errorf("merge touches submodule %q, which is not supported", op.name)
@@ -267,9 +278,9 @@ func writeBytesBlob(r *gogit.Repository, root, name string, data []byte, mode fi
 	if err != nil {
 		return plumbing.ZeroHash, 0, fmt.Errorf("store blob: %w", err)
 	}
-	full := filepath.Join(root, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return plumbing.ZeroHash, 0, fmt.Errorf("mkdir for %s: %w", name, err)
+	full, err := prepareWrite(root, name)
+	if err != nil {
+		return plumbing.ZeroHash, 0, err
 	}
 	osMode, err := mode.ToOSFileMode()
 	if err != nil {

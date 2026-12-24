@@ -250,7 +250,9 @@ func TestCheckoutForceBRefusesBranchInOtherWorktree(t *testing.T) {
 	wtPath := filepath.Join(t.TempDir(), "side-wt")
 	mustExec(t, dir, "worktree", "add", wtPath, "side")
 	side := checkoutRev(t, dir, "refs/heads/side")
+	before := checkoutState(t, dir)
 
+	// Asserted directly: git 2.43 still allows this.
 	res, err := Exec(context.Background(), dir, []string{"checkout", "-B", "side", "HEAD"})
 	if err != nil {
 		t.Fatalf("checkout -B side: %v", err)
@@ -260,6 +262,9 @@ func TestCheckoutForceBRefusesBranchInOtherWorktree(t *testing.T) {
 	}
 	if got := checkoutRev(t, dir, "refs/heads/side"); got != side {
 		t.Errorf("side moved to %s, want %s", got, side)
+	}
+	if after := checkoutState(t, dir); after != before {
+		t.Errorf("refused but changed the repository:\n--- before\n%s\n--- after\n%s", before, after)
 	}
 }
 
