@@ -20,9 +20,16 @@ func warmFixture(t *testing.T) *State {
 	t.Helper()
 	st := newRoom(t)
 	nowFn = time.Now
+	// The control sockets live below this folder. t.TempDir() on macOS leaves
+	// too little of the 103 bytes a socket path may have.
+	home, err := os.MkdirTemp(testTempRoot(), "ym")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Cleanup(func() { dropWarm(st.ID, "") })
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
-	t.Setenv("BASHY_HOME", t.TempDir())
+	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_MEET_READONLY", "1")
 	bin := t.TempDir()
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -42,9 +49,11 @@ reply(){
  echo '{"type":"turn.end","data":{"status":"ok","text":"First piece of the answer. Last piece of the answer."}}' >> "$events"
  fi
 }
+# Like a real assistant, read the terminal byte by byte: in line mode macOS
+# drops a line over 1024 bytes, and a room's question is longer than that.
+if [ "$mode" = "interactive" ]; then stty -echo -icanon; fi
 reply
 if [ "$mode" = "interactive" ]; then
- stty -echo
  while IFS= read -r line; do
  case "$line" in
  *"/quit"*|*"/exit"*) exit 0;;
