@@ -1183,6 +1183,10 @@ func SteerLive(agent, text string) Delivery {
 			d.Reason = "session has no control socket (not bashy-launched)"
 			continue
 		}
+		if c.Turn.Blocks(time.Now()) {
+			d.Reason = c.Turn.String()
+			return d
+		}
 		if serr := SteerFrame(c.CtlSock, text); serr != nil {
 			d.Reason = serr.Error()
 			return d

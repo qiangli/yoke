@@ -93,6 +93,7 @@ const (
 
 // Claim is one agent's hold on a project or named resource.
 type Claim struct {
+	TurnStatus    string `json:"turn_status,omitempty"` // list projection only
 	SchemaVersion string `json:"schema_version"`
 
 	// Kind is the class of resource (see Kind); v1 records read as repo for

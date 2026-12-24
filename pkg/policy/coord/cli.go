@@ -17,6 +17,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/prune"
+	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
 )
 
@@ -268,8 +269,12 @@ the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 				return err
 			}
 			now := time.Now()
+			cards, _ := room.PeekMembers()
 			for _, c := range claims {
 				c.normalize()
+				if stop := room.TurnFor(cards, c.Holder.Name, now); stop != nil {
+					c.TurnStatus = stop.String()
+				}
 				if c.Live(now) {
 					last := c.Heartbeat
 					if last.IsZero() {
@@ -295,6 +300,10 @@ the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			fmt.Fprintln(w, "HOLDER\tKIND\tNAME\tSTATE\tMODE\tEPOCH\tIDLE\tINTENT")
 			for _, c := range claims {
+				state := c.TurnStatus
+				if state == "" {
+					state = string(c.Liveness(now))
+				}
 				mode := c.Mode
 				if c.Resource == "" {
 					mode = "project"
@@ -304,7 +313,7 @@ the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 					epoch = strconv.FormatUint(c.Epoch, 10)
 				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					c.Holder.Name, c.Kind, shown(c), c.Liveness(now), mode, epoch, c.Idle, c.Intent)
+					c.Holder.Name, c.Kind, shown(c), state, mode, epoch, c.Idle, c.Intent)
 			}
 			return w.Flush()
 		},

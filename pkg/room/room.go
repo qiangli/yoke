@@ -42,6 +42,8 @@ import (
 // everything live on the host. Keeping their ID SHAPES apart is what makes Join
 // able to enforce the singleton without also refusing legitimate parallel tasks.
 type Card struct {
+	Turn *TurnStop `json:"turn_stop,omitempty"`
+
 	Member       string   `json:"member,omitempty"`
 	HarnessPID   int      `json:"harness_pid,omitempty"`
 	HarnessStart string   `json:"harness_start,omitempty"`
@@ -422,6 +424,7 @@ func Join(c Card) error {
 			// another join event (3347a701: geometry republishes on every
 			// resize step rendered as dozens of joins for one session).
 			revision = cardAlive(prior)
+			c.Turn = prior.Turn
 			// The same holder revising its own card. Carry the fence forward:
 			// a card left in place but claiming nothing refuses nobody, which
 			// is the same end state as deleting it.

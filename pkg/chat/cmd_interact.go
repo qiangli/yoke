@@ -277,6 +277,9 @@ func newChatSteerCmd() *cobra.Command {
 			text := strings.Join(args[1:], " ")
 			switch {
 			case enter:
+				if err := checkTurn(c); err != nil {
+					return err
+				}
 				if !force {
 					if v := visibleCardGate(c); v.Kind != agentpty.GateNone {
 						detail := string(v.Kind)
@@ -409,7 +412,21 @@ func codexTurn(log *os.File, offset, size int64, text string) (started, waiting 
 	return false, agentpty.ScreenText(line) == strings.Join(strings.Fields(text), " ") && agentpty.VisibleDialogGate(raw).Kind == agentpty.GateNone
 }
 
+func checkTurn(c room.Card) error {
+	if c.Turn == nil && c.Joined != "" {
+		if fresh, ok, _ := room.Find(c.ID); ok && fresh.ID == c.ID && fresh.Joined == c.Joined {
+			c.Turn = fresh.Turn
+		}
+	}
+	if c.Turn.Blocks(time.Now()) {
+		return fmt.Errorf("chat: %s %s", c.ID, c.Turn)
+	}
+	return nil
+}
 func checkSessionPrompt(c room.Card) error {
+	if err := checkTurn(c); err != nil {
+		return err
+	}
 	if v := visibleCardGate(c); v.Kind != agentpty.GateNone {
 		return fmt.Errorf("chat: %s prompt visible on %s — inspect with bashy chat attach %s and resolve it before sending input", v.Kind, c.ID, c.ID)
 	}
@@ -949,6 +966,9 @@ func AttachTo(parent context.Context, in io.Reader, out, errOut io.Writer, c roo
 // attach to a session that will never answer, which reads as a hang rather than
 // as a missing capability.
 func reachLabel(c room.Card) string {
+	if c.Turn.Active(time.Now()) {
+		return c.Turn.String()
+	}
 	if strings.TrimSpace(c.CtlSock) == "" {
 		return "log-only"
 	}

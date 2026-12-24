@@ -423,7 +423,10 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 
 	// Foreground + parent-is-a-TTY + Capture:false → agentpty gives native raw-mode
 	// passthrough (the tool's own TUI), teeing to logSink for observers.
-	exit, killed, runErr := agentpty.Run(cmd, logSink, agentpty.Options{
+	watch := newTurnWatch(card)
+	var endWatch func()
+	exit, killed, runErr := agentpty.Run(cmd, io.MultiWriter(logSink, watch), agentpty.Options{
+		OnStart:    func(string) error { endWatch = watch.run(cmd.Process.Pid); return nil },
 		CtlSock:    sock,
 		Capture:    false,
 		MaxRuntime: opt.Timeout,
@@ -432,6 +435,9 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	})
 	if opt.fix != nil {
 		opt.fix.started = cmd.Process != nil
+	}
+	if endWatch != nil {
+		endWatch()
 	}
 	relay.Close()
 	if runDone != nil {

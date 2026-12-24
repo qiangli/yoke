@@ -483,13 +483,21 @@ func Start(ctx context.Context, agent string, opt SessionOptions) (*Session, err
 			output = io.MultiWriter(sink, relay)
 			onGate = relay.GateAnswered
 		}
-		exit, killed, err := agentpty.Run(cmd, output, agentpty.Options{
+		watch := newTurnWatch(card)
+		var endWatch func()
+		defer func() {
+			if endWatch != nil {
+				endWatch()
+			}
+		}()
+		exit, killed, err := agentpty.Run(cmd, io.MultiWriter(output, watch), agentpty.Options{
 			OnGateRouted:     onGate,
 			CtlSock:          sock,
 			Capture:          true, // the caller records this; the human watches via observe
 			MaxRuntime:       opt.Timeout,
 			KillOnParentExit: opt.KillOnParentExit,
 			OnStart: func(realTTY string) error {
+				endWatch = watch.run(cmd.Process.Pid)
 				if !opt.Attended && cmd.Process != nil {
 					if err := card.RecordDispatch(cmd.Process.Pid, l.Nick); err != nil {
 						reportStarted(err)

@@ -1116,6 +1116,9 @@ func newWeaveStoryShowCmd() *cobra.Command {
 // 2562047h47m0s" on Sprint 412's board (todo 4a18c41ef997). role.Seat.Live
 // already returns LivenessUnknown there; say so instead of inventing an age.
 func weaveStoryLeaseStatus(s *weaveStory, stale bool, now time.Time) string {
+	if stop := sprintTurn(s, now); stop != nil {
+		return stop.String()
+	}
 	if !stale {
 		return "fresh"
 	}
@@ -1142,6 +1145,9 @@ func runWeaveStoryShow(cmd *cobra.Command, s *weaveStory, flags *weaveOutputFlag
 			"sprint": s, "ref": sprintRefOf(s), "goal_progress": progress, "next_story": next,
 			"directives": activeSprintDirectives(s),
 			"resources":  sprintResources(cmd, id), "outcome_cost": sprintOutcomeCost(s, time.Now().UTC()),
+		}
+		if stop := sprintTurn(s, time.Now()); stop != nil {
+			payload["turn_stop"] = stop
 		}
 		if links {
 			payload["links"] = resolveSprintLinks(s)

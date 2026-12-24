@@ -804,3 +804,30 @@ func TestClaimShowReadsHeldClaimWithoutAcquiring(t *testing.T) {
 		t.Fatal("missing claim was shown")
 	}
 }
+
+func TestStoppedTurnClaimList(t *testing.T) {
+	cliEnv(t)
+	ctx := context.Background()
+	if _, _, err := runClaim(ctx, "do1", "--intent", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	c := room.Card{ID: "codex-b", PID: os.Getpid(), Joined: time.Now().UTC().Format(time.RFC3339Nano)}
+	if err := room.Join(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"limit", "error", "terminal", ""} {
+		var stop *room.TurnStop
+		if state != "" {
+			stop = &room.TurnStop{State: state, Reason: "test", Since: time.Now()}
+		}
+		if err := room.SetTurn(c, stop); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"list"}, {"list", "--json"}} {
+			out, _, err := runClaim(ctx, args...)
+			if err != nil || strings.Contains(out, "stopped ("+state+")") != (stop != nil) || stop == nil && strings.Contains(out, "stopped") {
+				t.Fatal(state, out, err)
+			}
+		}
+	}
+}

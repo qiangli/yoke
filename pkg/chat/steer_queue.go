@@ -150,6 +150,10 @@ func startSteerRelay(c room.Card, replayedThrough int64, openingDelivered func()
 				if post.Seq <= replayedThrough {
 					continue
 				}
+				if fresh, ok, _ := room.Find(c.ID); ok && fresh.ID == c.ID && fresh.Turn.Blocks(time.Now()) {
+					err = checkTurn(fresh)
+					break
+				}
 				if !inputReady() {
 					err = agentpty.ErrDialogActive
 					break
