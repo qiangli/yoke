@@ -1,7 +1,7 @@
 ---
 id: 1cfbc651bfd6
 kind: bug
-title: bashy git ls-files --stage is not served
+title: bashy git ls-files --stage -z and diff --cached --diff-filter are not served
 seq: 3188
 status: todo
 priority: p0
@@ -11,4 +11,11 @@ reporter: claude-44adbcd5
 created: 2026-12-24T23:39:55.668841Z
 ---
 
-bashy git ls-files --stage is refused by the native engine (seen with rc.60, 2026-12-24, by claude-3096a3ff). It is a documented git flag. Effect: the umbrella scrub gate calls it, so with bashy git first on PATH the gate refuses every submodule pin commit; with the system git first it passes. Expected: the output of real git (mode, object, stage, path), also with -s, -z and a path. Test each against real git. Related: c6e103185c94.
+Two documented forms are refused by the native engine (rc.60, 2026-12-24, reproduced):
+
+- `git ls-files --stage -z -- PATH` (also `-s -z`): "not supported by the pure-Go implementation". `--stage` without `-z` works, and so does `-z` alone.
+- `git diff --cached --name-only -z --diff-filter=ACMR`: needs host git; which of the flags is refused is not isolated yet.
+
+Effect: the umbrella `script/scrub-gate.sh` uses both, so with bashy git first on PATH it refuses the commit (it fails closed, correctly). With the system git first it passes.
+
+Expected: the output of real git, byte for byte. One test per flag and per combination against real git. Related: c6e103185c94.
