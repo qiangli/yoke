@@ -531,9 +531,10 @@ var promptStart = regexp.MustCompile(`(?i)^(?:` +
 	`(?:please )?(?:log ?in|sign[ -]in|authenticate)[.!:]?$|` +
 	`(?:please )?(?:log ?in|sign[ -]in|authenticate) (?:to continue|with |at )|you must log in|session expired(?:[.!:]| [—-]|$)|` +
 	`(?:error: |authentication failed: )?(?:no api key|api key (?:is )?not set|missing api key|api key required|enter your api key)|` +
+	`browser didn[’']t open\? use the url below to sign in|` +
 	`(?:to authenticate, visit|first copy your one-time code|go to the following link in your browser|open the following (?:url|link)|visit (?:this|the) url|enter the code|device (?:code|login))[: ])`)
 
-var liveChoice = regexp.MustCompile(`(?i)^(?:[❯›➤●>]\s*\d+[.)]\s+\S|(?:[❯›➤]|> )?\s*(?:Password|API key|Enter (?:the )?code):\s*$)`)
+var liveChoice = regexp.MustCompile(`(?i)^(?:>$|[❯›➤●>]\s*\d+[.)]\s+\S|(?:[❯›➤]|> )?\s*(?:Password|API key|Enter (?:the )?code):\s*$)`)
 
 func promptRows(raw string) string {
 	rows := strings.Split(screenEnd(raw, trustDialogLines), "\n")
@@ -551,7 +552,7 @@ func promptRows(raw string) string {
 			start, choice = -1, -1
 			continue
 		}
-		if i >= len(rows)-5 && liveChoice.MatchString(strings.Trim(line, " │┃║")) {
+		if i >= len(rows)-8 && liveChoice.MatchString(strings.Trim(line, " │┃║")) {
 			choice = i
 		}
 		if boundary < 0 && start < 0 && promptStart.MatchString(line) {
@@ -571,6 +572,7 @@ func promptRows(raw string) string {
 func authLoginGateSignature(low string) (string, bool) {
 	signatures := append([]string{}, authGateSignatures...)
 	signatures = append(signatures,
+		"select login method:", "how would you like to authenticate",
 		"login to continue",
 		"log in to continue",
 		"open the following url",

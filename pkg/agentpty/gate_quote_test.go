@@ -36,6 +36,13 @@ func TestQuotedGateSignatures(t *testing.T) {
 		}
 	}
 	for name, screen := range map[string]string{
+		"box apikey input": "╭───╮\n│ Enter your API key: │\n│ > │\n╰───╯",
+		"claude login":     " Claude Code can be used with your Claude subscription or billed based on API usage.\n\n Select login method:\n\n ❯ 1. Claude account with subscription · Pro, Max, Team, or Enterprise\n\n   2. Anthropic Console account · API usage billing\n\n   3. 3rd-party platform · Bedrock\n",
+		"claude oauth":     " Browser didn't open? Use the url below to sign in (c to copy)\n\nhttps://claude.ai/oauth/authorize?x=1\n\n Paste code here if prompted >",
+		"claude trust":     " Accessing workspace:\n\n /tmp/x\n\n Quick safety check: Is this a project you created or one you trust?\n\n Claude Code'll be able to read, edit, and execute files here.\n\n Security guide\n\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n\n Enter to confirm · Esc to cancel",
+		"codex login":      "  Welcome to Codex\n\n  Sign in with ChatGPT to use Codex as part of your paid plan\n  or connect an API key for usage-based billing\n\n> 1. Sign in with ChatGPT\n     Usage included with Plus, Pro\n\n  2. Sign in with Device Code\n     Sign in from another device\n\n  3. Provide your own API key\n     Pay for what you use\n\n  Press enter to continue",
+		"gemini auth":      "╭───╮\n│ How would you like to authenticate for this project? │\n│ │\n│ ● 1. Login with Google │\n│ 2. Use Gemini API Key │\n│ 3. Vertex AI │\n│ │\n│ (Use Enter to select) │\n╰───╯",
+
 		"box password":          "│ Unauthorized │\n│ Password: │",
 		"box trust":             "╭──────╮\n│ Do you trust the files in this folder? │\n│ ❯ 1. Yes, proceed │\n╰──────╯",
 		"box trust gemini":      "╭──────╮\n│ Do you trust this folder? │\n│ ● 1. Trust folder │\n│ 2. Don't trust │\n╰──────╯",
@@ -54,6 +61,9 @@ func TestQuotedGateSignatures(t *testing.T) {
 			g := NewDialogGuard(nil)
 			g.observe(screen)
 			want := name != "prose" && name != "prose start"
+			if name == "claude oauth" && ClassifyGate(screen).Kind != GateBrowserOAuth {
+				t.Fatal("lost browser sign-in")
+			}
 			if want && g.Send("next") == nil {
 				t.Fatal("steer reached a dialog")
 			}
