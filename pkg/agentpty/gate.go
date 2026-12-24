@@ -529,42 +529,43 @@ var promptStart = regexp.MustCompile(`(?i)^(?:` +
 	`(?:you are (?:currently )?)?not (?:signed|logged) in[.!]?$|` +
 	`(?:authentication|login) required(?:[.!:]| before continuing|$)|` +
 	`(?:please )?(?:log ?in|sign[ -]in|authenticate)[.!:]?$|` +
-	`(?:please )?(?:log ?in|sign[ -]in|authenticate) (?:to|with|at) |you must log in|session expired(?:[.!:]| [—-]|$)|` +
+	`(?:please )?(?:log ?in|sign[ -]in|authenticate) (?:to continue|with |at )|you must log in|session expired(?:[.!:]| [—-]|$)|` +
 	`(?:error: |authentication failed: )?(?:no api key|api key (?:is )?not set|missing api key|api key required|enter your api key)|` +
-	`(?:first copy your one-time code|go to the following link in your browser|open the following (?:url|link)|visit (?:this|the) url|enter the code|device (?:code|login))[: ])`)
+	`(?:to authenticate, visit|first copy your one-time code|go to the following link in your browser|open the following (?:url|link)|visit (?:this|the) url|enter the code|device (?:code|login))[: ])`)
+
+var liveChoice = regexp.MustCompile(`(?i)^(?:[❯›➤●>]\s*\d+[.)]\s+\S|(?:[❯›➤]|> )?\s*(?:Password|API key|Enter (?:the )?code):\s*$)`)
 
 func promptRows(raw string) string {
 	rows := strings.Split(screenEnd(raw, trustDialogLines), "\n")
-	fenced, tool := false, false
-	start := -1
-	for i, row := range rows {
-		line := ScreenText(row)
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			if fenced {
-				tool = false
-			}
-			fenced = !fenced
-			start = -1
+	// A selected option near the bottom can be the only intact row of a
+	// wrapped or boxed dialog. A lone fence above it may be a closing fence
+	// whose opening scrolled off. Do not consume an earlier quoted block.
+	for i := range rows {
+		rows[i] = ScreenText(rows[i])
+	}
+	boundary := -1
+	start, choice := -1, -1
+	for i, line := range rows {
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") || strings.EqualFold(line, "tool output:") || strings.EqualFold(line, "tool result:") {
+			boundary = i
+			start, choice = -1, -1
 			continue
 		}
-		if strings.EqualFold(line, "tool output:") || strings.EqualFold(line, "tool result:") {
-			tool = true
-			start = -1
+		if i >= len(rows)-5 && liveChoice.MatchString(strings.Trim(line, " │┃║")) {
+			choice = i
 		}
-		if fenced || tool {
-			if strings.EqualFold(line, "end tool output") || isComposerReadyRow(strings.ToLower(line)) {
-				tool = false
-			}
-			continue
-		}
-		if start < 0 && promptStart.MatchString(line) {
+		if boundary < 0 && start < 0 && promptStart.MatchString(line) {
 			start = i
 		}
+	}
+	if choice >= 0 {
+		// Check only the question and its choices, not unrelated scrollback.
+		return strings.Join(rows[max(boundary+1, choice-4):], " ")
 	}
 	if start < 0 {
 		return ""
 	}
-	return ScreenText(strings.Join(rows[start:], "\n"))
+	return strings.Join(rows[start:], " ")
 }
 
 func authLoginGateSignature(low string) (string, bool) {
