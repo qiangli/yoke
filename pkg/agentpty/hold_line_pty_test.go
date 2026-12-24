@@ -68,6 +68,7 @@ func TestHoldReaderHelper(t *testing.T) {
 		out("QUERYSENT\r\n")
 	}
 	var line []byte
+	has := os.Getenv("AGENTPTY_HOLD_HAS") == "1" // report the unfinished line too
 	paste := false
 	buf := make([]byte, 1)
 	for {
@@ -141,6 +142,9 @@ func TestHoldReaderHelper(t *testing.T) {
 			}
 		default:
 			line = append(line, b)
+			if has {
+				out("HAS:" + strconv.Quote(string(line)) + "\r\n")
+			}
 		}
 	}
 }
@@ -258,7 +262,7 @@ func (h *holdPTY) assertNoGOT(timeout time.Duration, forbidden ...string) {
 // waits, never joins, and never submits the person's text — including the
 // delayed second Enter.
 func TestPTYSteerHeldWhilePersonTypes(t *testing.T) {
-	h := startHoldPTY(t)
+	h := startHoldPTYEnv(t, "AGENTPTY_HOLD_HAS=1")
 
 	// Between lines: delivered promptly as its own submission.
 	h.steer("BETWEEN")
@@ -267,6 +271,7 @@ func TestPTYSteerHeldWhilePersonTypes(t *testing.T) {
 
 	// Mid-line: the steer must wait and must not join or submit.
 	h.typeKeys("please run ")
+	h.waitFor(`HAS:"please run "`, 20*time.Second) // typed, not still on its way
 	h.steer("STEER")
 	h.assertNoGOT(600*time.Millisecond, "STEER", `GOT:"please run`)
 	h.typeKeys("\r")
@@ -282,6 +287,7 @@ func TestPTYSteerHeldWhilePersonTypes(t *testing.T) {
 	h.steer("AGAIN")
 	h.waitFor(`GOT:"AGAIN"`, 5*time.Second)
 	h.typeKeys("next line")
+	h.waitFor(`HAS:"next line"`, 20*time.Second)
 	h.assertNoGOT(1200*time.Millisecond, `GOT:"next line"`)
 	h.typeKeys("\x15") // Ctrl-U clears it
 	h.waitFor("CLR", 5*time.Second)
@@ -289,6 +295,7 @@ func TestPTYSteerHeldWhilePersonTypes(t *testing.T) {
 	// Abandoned line: a held steer stays queued, then is delivered whole
 	// after the person clears the line with Ctrl-U.
 	h.typeKeys("draft")
+	h.waitFor(`HAS:"draft"`, 20*time.Second)
 	h.steer("LATER")
 	h.assertNoGOT(700*time.Millisecond, "LATER", `GOT:"draft`)
 	h.typeKeys("\x15")

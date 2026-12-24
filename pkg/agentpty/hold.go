@@ -3,8 +3,10 @@ package agentpty
 // The person's line is never interrupted (story d1d24fe22ca5).
 //
 // One shared tracker, used by both PTY backends: the person's own key
-// stream is observed (never delayed) to learn whether a line is
-// unfinished, and injected text waits while it is. A held message is
+// stream is observed to learn whether a line is unfinished, and injected
+// text waits while it is. The other way round, keys pressed while an
+// injected text is being written wait until its Enter, a fraction of a
+// second and never more than keyHoldCap, and then pass on unchanged. A held message is
 // delivered whole, in sender order, after the person submits or clears
 // the line; past the bound the caller is told it is held and the message
 // stays queued, so an abandoned line blocks nothing forever and loses
@@ -30,6 +32,14 @@ var ErrHeldTyping = errors.New("held, the person is typing")
 // queued message is delivered when the person's line finishes.
 var steerHoldBound = 30 * time.Second
 
+// keyHoldCap bounds how long the person's keys may wait for an injected
+// text. If the write hangs or takes longer, the keys go through anyway.
+var keyHoldCap = time.Second
+
+// errInterruptedText reports a text that stopped part-way because the
+// person's keys went through at keyHoldCap.
+var errInterruptedText = errors.New("text stopped part-way: writing it took too long and the person is typing; wait for their line to finish, then send it again")
+
 type heldControlLine struct {
 	deliver func() error
 	done    chan struct{}
@@ -39,16 +49,19 @@ type heldControlLine struct {
 // typingState tracks the person's unfinished line and the queue of held
 // injected text. The zero value is not usable; use newTypingState.
 type typingState struct {
-	mu       sync.Mutex
-	line     []byte // current unfinished line, as typed bytes
-	form     bool   // an open question form/menu the person is answering
-	paste    bool   // inside a bracketed paste
-	esc      int    // 0 plain, 1 after ESC, 2 inside a CSI sequence
-	csi      []byte // CSI parameter bytes collected so far
-	queue    []*heldControlLine
-	pumping  bool
-	active   bool // a delivery is in flight
-	serial   sync.Mutex
+	mu      sync.Mutex
+	line    []byte // current unfinished line, as typed bytes
+	form    bool   // an open question form/menu the person is answering
+	paste   bool   // inside a bracketed paste
+	esc     int    // 0 plain, 1 after ESC, 2 inside a CSI sequence
+	csi     []byte // CSI parameter bytes collected so far
+	queue   []*heldControlLine
+	pumping bool
+	active  bool          // a delivery is in flight
+	keys    bool          // the person's keys are on their way to the terminal
+	hold    chan struct{} // open while injected text holds the person's keys
+	holdEnd time.Time     // when the keys go through even if hold is open
+	serial  sync.Mutex
 }
 
 // blocked reports whether injected text must wait: the person has an
@@ -62,6 +75,69 @@ func (s *typingState) blocked() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.line) > 0 || s.form
+}
+
+// beginText claims the terminal for injected bytes: from here until end
+// is called (or keyHoldCap passes) the person's keys wait. It refuses
+// when the person has a line, a form, or keys on their way.
+func (s *typingState) beginText() (end func(), ok bool) {
+	if s == nil {
+		return func() {}, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.line) > 0 || s.form || s.keys {
+		return func() {}, false
+	}
+	hold := make(chan struct{})
+	s.hold, s.holdEnd = hold, time.Now().Add(keyHoldCap)
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		if s.hold == hold {
+			s.hold = nil
+		}
+		s.mu.Unlock()
+		close(hold)
+	}), true
+}
+
+// passKeys writes one chunk of the person's keys whole, after any
+// injected text that is being written. The keys count as typing from the
+// moment they pass, so a later Enter of ours sees their line.
+func (s *typingState) passKeys(dst io.Writer, p []byte) (int, error) {
+	if s == nil {
+		return dst.Write(p)
+	}
+	s.mu.Lock()
+	for s.hold != nil {
+		wait := time.Until(s.holdEnd)
+		if wait <= 0 {
+			break
+		}
+		hold := s.hold
+		s.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case <-hold:
+		case <-timer.C:
+		}
+		timer.Stop()
+		s.mu.Lock()
+	}
+	for _, b := range p {
+		s.feedByte(b)
+	}
+	s.keys = true
+	s.mu.Unlock()
+	n, err := dst.Write(p)
+	s.mu.Lock()
+	s.keys = false
+	waiting := len(s.queue) > 0 && len(s.line) == 0
+	s.mu.Unlock()
+	if waiting {
+		s.kick() // after the person's keys land, never ahead of them
+	}
+	return n, err
 }
 
 // setForm records whether a question form/menu is open on screen. It is
@@ -296,7 +372,7 @@ func (s *typingState) kick() {
 func (s *typingState) pump() {
 	for {
 		s.mu.Lock()
-		if len(s.queue) == 0 || len(s.line) > 0 || s.form || s.active {
+		if len(s.queue) == 0 || len(s.line) > 0 || s.form || s.active || s.keys {
 			s.pumping = false
 			s.mu.Unlock()
 			return
@@ -313,13 +389,13 @@ func (s *typingState) pump() {
 		if errors.Is(err, errHeldBeforeWrite) {
 			// The person started typing after this message reached
 			// the head of the queue. Nothing was written; put it
-			// back at the head and wait for the line to clear.
+			// back at the head; the check above decides whether to wait
+			// for the line to clear or whether it already has.
 			s.mu.Lock()
 			s.queue = append([]*heldControlLine{e}, s.queue...)
 			s.active = false
-			s.pumping = false
 			s.mu.Unlock()
-			return
+			continue
 		}
 
 		s.mu.Lock()
@@ -352,7 +428,8 @@ func (s *typingState) writeKeys(w io.Writer, p []byte) error {
 }
 
 // copyPersonInput forwards the person's keys to the PTY, observing them
-// for the shared line state. Keys are written immediately, never held.
+// for the shared line state. Keys wait only while injected text is being
+// written (see passKeys).
 func copyPersonInput(dst io.Writer, src io.Reader, typing *typingState) (int64, error) {
 	return copyPersonInputNotify(dst, src, typing, nil)
 }
@@ -366,12 +443,8 @@ func copyPersonInputNotify(dst io.Writer, src io.Reader, typing *typingState, no
 	for {
 		n, rerr := src.Read(buf)
 		if n > 0 {
-			cleared := typing.feedObserved(buf[:n])
-			wn, werr := dst.Write(buf[:n])
+			wn, werr := typing.passKeys(dst, buf[:n])
 			total += int64(wn)
-			if cleared {
-				typing.kick() // after the person's keys land, never ahead of them
-			}
 			if notify != nil {
 				notify()
 			}

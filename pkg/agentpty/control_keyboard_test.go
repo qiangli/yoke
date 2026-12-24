@@ -296,7 +296,7 @@ func TestPTYKeyboardLocalReclaim(t *testing.T) {
 // delivered whole after the controller submits; after release a steer
 // between lines lands promptly.
 func TestPTYKeyboardSteerHeldDuringControl(t *testing.T) {
-	h := startHoldPTY(t)
+	h := startHoldPTYEnv(t, "AGENTPTY_HOLD_HAS=1")
 	alice, err := DialKeyboard(h.sock, "alice")
 	if err != nil {
 		t.Fatalf("alice acquire: %v", err)
@@ -304,6 +304,8 @@ func TestPTYKeyboardSteerHeldDuringControl(t *testing.T) {
 	if err := alice.WriteKeys([]byte("half")); err != nil {
 		t.Fatalf("alice keys: %v", err)
 	}
+	// Keys and steer travel on two connections: wait until the keys arrived.
+	h.waitFor(`HAS:"half"`, 20*time.Second)
 	h.steer("STEER")
 	h.assertNoGOT(600*time.Millisecond, "STEER", `GOT:"half"`)
 	if err := alice.WriteKeys([]byte("\r")); err != nil {

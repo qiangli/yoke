@@ -93,10 +93,14 @@ func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) e
 	// person may have started typing since this delivery was chosen.
 	// Writing now would land our text inside their line (and a later
 	// Enter could submit it), so abort before the first byte and let
-	// the queue deliver the message whole when the line clears.
-	if typing.blocked() {
+	// the queue deliver the message whole when the line clears. From the
+	// first byte to our Enter the person's keys wait in turn, so what they
+	// start now cannot land inside our text either.
+	release, ok := typing.beginText()
+	if !ok {
 		return errHeldBeforeWrite
 	}
+	defer release()
 
 	// Text first, THEN Enter, as two writes with a pause between them.
 	//
@@ -122,29 +126,32 @@ func writePTYControlLineHeld(ptmx io.Writer, line string, typing *typingState) e
 	// conductor prompt is 4 KB, so opening a session on any tool that does not take
 	// its prompt on argv (opencode, codex) was structurally broken — and it failed
 	// as "deepseek did nothing", which is a lie about the model.
-	if err := writePTYChunked(ptmx, line); err != nil {
+	if err := writePTYChunkedUntil(ptmx, line, typing.unfinished); err != nil {
 		return err
 	}
 	time.Sleep(steerEnterDelay)
 	if typing.blocked() {
-		// The person started typing while this text was landing. Its
-		// text is already in their line, but no Enter of ours may
-		// submit that line for them.
+		// A form opened, or the write took longer than keyHoldCap and the
+		// person's keys went through. No Enter of ours may answer that
+		// form or submit that line for them.
 		return nil
 	}
 	if _, err := io.WriteString(ptmx, "\r"); err != nil {
 		return err
 	}
+	release()
 	// Again, for a TUI that dropped the first Enter while busy (see
 	// steerResubmitDelay). Synchronous on purpose: frames are written in order,
 	// so the next steer's text can never be split by a late Enter.
 	time.Sleep(steerResubmitDelay)
-	if typing.blocked() {
+	again, ok := typing.beginText()
+	if !ok {
 		// The person began a line inside the resubmit window. A second
 		// Enter here would submit their unfinished text (story
 		// d1d24fe22ca5, cause 2): skip it.
 		return nil
 	}
+	defer again()
 	_, _ = io.WriteString(ptmx, "\r")
 	return nil
 }
@@ -159,6 +166,11 @@ const ptyChunkDelay = 25 * time.Millisecond
 
 // writePTYChunked feeds text to the terminal in pieces, the way typing does.
 func writePTYChunked(ptmx io.Writer, s string) error {
+	return writePTYChunkedUntil(ptmx, s, func() bool { return false })
+}
+
+// writePTYChunkedUntil stops between chunks once stop reports true.
+func writePTYChunkedUntil(ptmx io.Writer, s string, stop func() bool) error {
 	b := []byte(s)
 	for len(b) > 0 {
 		n := min(ptyChunkBytes, len(b))
@@ -176,6 +188,9 @@ func writePTYChunked(ptmx io.Writer, s string) error {
 		b = b[n:]
 		if len(b) > 0 {
 			time.Sleep(ptyChunkDelay)
+			if stop() {
+				return errInterruptedText
+			}
 		}
 	}
 	return nil
