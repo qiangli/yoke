@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -107,7 +108,9 @@ func fixtureSession(t *testing.T, prog string, args ...string) (room.Card, chan 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = lf.Close() })
-	cmd := exec.Command(prog, args...)
+	pidFile := filepath.Join(short, "pid")
+	wrapArgs := append([]string{"-c", `echo $$ > "$1"; shift; exec "$@"`, "sh", pidFile, prog}, args...)
+	cmd := exec.Command("/bin/sh", wrapArgs...)
 	cmd.Dir = short
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	done := make(chan struct{})
@@ -116,16 +119,22 @@ func fixtureSession(t *testing.T, prog string, args ...string) (room.Card, chan 
 		_, _, _ = agentpty.Run(cmd, lf, agentpty.Options{CtlSock: sock, Capture: true})
 	}()
 	deadline := time.Now().Add(10 * time.Second)
+	var pid int
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(sock); err == nil && cmd.Process != nil {
-			break
+		if _, err := os.Stat(sock); err == nil {
+			if b, rerr := os.ReadFile(pidFile); rerr == nil {
+				if n, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && n > 0 {
+					pid = n
+					break
+				}
+			}
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if cmd.Process == nil {
+	if pid == 0 {
 		t.Fatal("fixture program never started")
 	}
-	return controlCard(sock, logPath, cmd.Process.Pid), done
+	return controlCard(sock, logPath, pid), done
 }
 
 type lockedBuilder struct {
