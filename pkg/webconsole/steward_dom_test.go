@@ -134,6 +134,7 @@ func TestDOMStewardDashboard(t *testing.T) {
 		chromedp.Poll(`document.querySelectorAll("bashy-stats svg[data-gauge]").length===5 &&
             document.querySelector("bashy-stats [data-gauge=fuel]").textContent==="37%" &&
             document.querySelector("bashy-stats [data-gauge=cpu]").textContent==="—" &&
+            [...document.querySelectorAll("bashy-stats .instruments bashy-gauge")].every(g=>g.querySelectorAll("svg").length===1) &&
             document.querySelectorAll("bashy-gauge [data-light]").length===8 &&
             document.querySelector("bashy-gauge[data-level=warning] [data-gauge=memory]") &&
             document.querySelector("bashy-stats").innerText.includes("2 GiB free") &&
