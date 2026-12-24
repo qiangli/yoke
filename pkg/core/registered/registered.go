@@ -37,6 +37,10 @@ func (c Commands) certifying() bool { return c.Certification != nil && c.Certifi
 // record is provisioned first (cache-first; the record's digest is the trust
 // root), an exec record splices the user args, a script body re-enters bashy.
 func (c Commands) Argv(ctx context.Context, rec fleet.Command, args []string) ([]string, error) {
+	// --help never runs the record, on any door (Command.HelpArgv).
+	if argv := rec.HelpArgv(c.SelfPath(), args); argv != nil {
+		return argv, nil
+	}
 	bin := ""
 	if rec.Mode() == atlas.RegisteredDownload {
 		if c.Installer == nil {
