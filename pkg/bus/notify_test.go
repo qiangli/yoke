@@ -107,7 +107,7 @@ func TestNotifyRefusesBodiesAndExtraOperands(t *testing.T) {
 func TestNotifyUnresolvableTargetReportsFailedAndWritesNothing(t *testing.T) {
 	isolate(t)
 	withNotifyTargets(t, "alice")
-	_, _, err := runNotifyCommand(t, "--as", "scheduler", "nobody", "gate finished")
+	_, _, err := runNotifyCommand(t, "--as", "scheduler", "no-such-recipient-s973", "gate finished")
 	if err == nil || !strings.Contains(err.Error(), StateFailed) {
 		t.Fatalf("unresolvable target returned %v", err)
 	}
@@ -214,7 +214,7 @@ func TestNotifyResolvesARecipientKnownOnlyToTheBusCursor(t *testing.T) {
 func TestNotifyJSONFailureIsNonzeroAndMachineReadable(t *testing.T) {
 	isolate(t)
 	withNotifyTargets(t, "alice")
-	_, errOut, err := runNotifyCommand(t, "--as", "scheduler", "--json", "nobody", "gate finished")
+	_, errOut, err := runNotifyCommand(t, "--as", "scheduler", "--json", "no-such-recipient-s973", "gate finished")
 	if err == nil || !Reported(err) {
 		t.Fatalf("JSON failure returned %v", err)
 	}
