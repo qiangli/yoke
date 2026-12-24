@@ -133,6 +133,9 @@ func TestHoldReaderHelper(t *testing.T) {
 			}
 			out("GOT:" + strconv.Quote(string(line)) + "\r\n")
 			line = line[:0]
+		case b == 0x0c:
+			// Ctrl-L redraw key sent by the control server on keyboard acquire
+			// in raw mode (9c5e9ce4); ignore it as a real TUI does.
 		case b == 0x03 || b == 0x15:
 			out("CLR\r\n")
 			line = line[:0]
