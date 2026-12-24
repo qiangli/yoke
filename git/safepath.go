@@ -176,6 +176,10 @@ func fileAndDirectory(root string, writes []string) (name, file string) {
 	return "", ""
 }
 
+// errPathIsSymlink is the cause when a plain file is expected at a symlink.
+// Callers that know the change is about the link itself leave it to host git.
+var errPathIsSymlink = errors.New("it is a symbolic link")
+
 // checkPatchPaths refuses a change to plain files, such as a patch, before
 // its first write if a path must not be written or leads through a symlink.
 // names are all paths it reads, writes or removes; writes those it writes.
@@ -190,7 +194,7 @@ func checkPatchPaths(r *gogit.Repository, root string, names, writes []string) e
 			if link := symlinkedParent(root, name); link != "" {
 				err = fmt.Errorf("it is beyond the symbolic link %q", link)
 			} else if info, serr := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); serr == nil && info.Mode()&fs.ModeSymlink != 0 {
-				err = errors.New("it is a symbolic link")
+				err = errPathIsSymlink
 			}
 		}
 		if err != nil {

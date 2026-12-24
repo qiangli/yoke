@@ -2,9 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -41,8 +43,10 @@ type applyFile struct {
 	newPath string // "" = delete
 	hunks   []applyHunk
 	execBit *bool // non-nil = chmod to 0755 (true) / 0644 (false)
-	special bool  // a new symlink or submodule, not a plain file
+	special bool  // a symlink or submodule, not a plain file
 }
+
+var specialMode = regexp.MustCompile(`^(?:(?:new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+) 1[26]0000$`)
 
 func stripP1(p string) string {
 	if i := strings.Index(p, "/"); i >= 0 {
@@ -165,7 +169,7 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			oldMode = strings.TrimSpace(strings.TrimPrefix(line, "old mode"))
 		case strings.HasPrefix(line, "new mode"):
 			newMode = strings.TrimSpace(strings.TrimPrefix(line, "new mode"))
-		case cur != nil && (strings.HasPrefix(line, "new file mode 12") || strings.HasPrefix(line, "new file mode 16")):
+		case cur != nil && hunk == nil && specialMode.MatchString(line):
 			cur.special = true
 		case strings.HasPrefix(line, "new file mode") || strings.HasPrefix(line, "deleted file mode") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "similarity ") || strings.HasPrefix(line, "dissimilarity "):
 			// Informational only.
@@ -371,7 +375,9 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 
 	// Before anything is read or written through a path.
 	var names, writes []string
+	special := false
 	for _, f := range files {
+		special = special || f.special
 		for _, name := range []string{f.oldPath, f.newPath} {
 			if name != "" {
 				names = append(names, name)
@@ -386,16 +392,17 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		repo = nil // apply works outside a repository too
 	}
 	if err := checkPatchPaths(repo, dir, names, writes); err != nil {
-		if res, ok := unsafePathResult(err); ok {
+		if res, ok := unsafePathResult(err); ok && !(special && errors.Is(err, errPathIsSymlink)) {
 			return res, nil
 		}
 		return nil, ErrUnsupported
 	}
 
+	if special {
+		return nil, ErrUnsupported
+	}
+
 	for _, f := range files {
-		if f.special {
-			return nil, ErrUnsupported
-		}
 		oldRel, newRel := f.oldPath, f.newPath
 		if oldRel == "" && newRel == "" {
 			return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil

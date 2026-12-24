@@ -412,6 +412,9 @@ func rmCheckLocalMods(ctx context.Context, repo *gogit.Repository, wt *gogit.Wor
 // is fine), then prune now-empty parent directories, stopping at the
 // directory the command was started from.
 func rmRemovePath(root, name, cwd string) error {
+	if symlinkedParent(root, name) != "" {
+		return nil // what is there is not the tracked file
+	}
 	full := filepath.Join(root, filepath.FromSlash(name))
 	if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
 		return fmt.Errorf("%s: is a directory", name)

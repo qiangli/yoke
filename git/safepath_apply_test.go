@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -85,5 +86,25 @@ func TestApplyReplacesFiles(t *testing.T) {
 	}
 	if got, want := checkoutState(t, repo), checkoutState(t, host); got != want {
 		t.Errorf("left:\n%s\n--- host git:\n%s", got, want)
+	}
+}
+
+// A patch about a tracked symlink is host git's work, not an unsafe path.
+func TestApplyLeavesSymlinkPatchesToHostGit(t *testing.T) {
+	needHostGit(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symlinks")
+	}
+	_, repo := unsafeRepo(t, nil)
+	symlinkTo(t, "f", filepath.Join(repo, "l"))
+	hostGit(t, repo, "add", "l")
+	hostGit(t, repo, "commit", "-qm", "l")
+	write(t, repo, "p.diff", hostGit(t, repo, "diff", "HEAD", "HEAD~1"))
+	before := checkoutState(t, repo)
+	if _, err := Exec(t.Context(), repo, []string{"apply", "p.diff"}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("err = %v, want ErrUnsupported", err)
+	}
+	if after := checkoutState(t, repo); after != before {
+		t.Errorf("changed:\n%s\n--- before\n%s", after, before)
 	}
 }

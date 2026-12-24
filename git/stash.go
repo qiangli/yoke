@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -151,14 +152,10 @@ func shelterUntracked(w *gogit.Worktree) (map[string][]byte, error) {
 
 func unshelterUntracked(root string, shelter map[string][]byte) error {
 	for path, raw := range shelter {
-		full := filepath.Join(root, filepath.FromSlash(path))
-		if _, err := os.Stat(full); err == nil {
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); err == nil {
 			continue // reset kept it; never overwrite
 		}
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(full, raw, 0o644); err != nil {
+		if err := writeFile(root, path, raw); err != nil {
 			return err
 		}
 	}
@@ -263,6 +260,13 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 	}
 
 	root := w.Filesystem.Root()
+	// A stash entry holds plain files only.
+	if err := checkPatchPaths(repo, root, changed, nil); err != nil {
+		if res, ok := unsafePathResult(err); ok && !errors.Is(err, errPathIsSymlink) {
+			return res, nil
+		}
+		return nil, ErrUnsupported
+	}
 	entry := stashEntry{Base: head.Hash.String(), Created: time.Now()}
 	for _, p := range changed {
 		full := filepath.Join(root, filepath.FromSlash(p))
@@ -319,9 +323,8 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 			if herr != nil {
 				return nil, ErrUnsupported
 			}
-			full := filepath.Join(root, filepath.FromSlash(p))
 			if want == nil {
-				if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+				if err := removeTracked(root, p); err != nil {
 					return nil, ErrUnsupported
 				}
 				if err := unindexPath(repo, p); err != nil {
@@ -329,10 +332,7 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 				}
 				continue
 			}
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return nil, ErrUnsupported
-			}
-			if err := os.WriteFile(full, want, 0o644); err != nil {
+			if err := writeFile(root, p, want); err != nil {
 				return nil, ErrUnsupported
 			}
 			if _, err := w.Add(p); err != nil {
@@ -406,6 +406,19 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 	root := w.Filesystem.Root()
+	var names, writes []string
+	for _, f := range entry.Files {
+		names = append(names, f.Path)
+		if !f.Deleted {
+			writes = append(writes, f.Path)
+		}
+	}
+	if err := checkPatchPaths(repo, root, names, writes); err != nil {
+		if res, ok := unsafePathResult(err); ok {
+			return res, nil
+		}
+		return nil, ErrUnsupported
+	}
 
 	// Two-phase: check every file for overlap first so a conflict
 	// applies nothing (real git keeps the worktree usable + the entry).
@@ -447,9 +460,8 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 	}
 
 	for _, f := range entry.Files {
-		full := filepath.Join(root, filepath.FromSlash(f.Path))
 		if f.Deleted {
-			if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+			if err := removeTracked(root, f.Path); err != nil {
 				return nil, ErrUnsupported
 			}
 			if err := unindexPath(repo, f.Path); err != nil {
@@ -458,10 +470,7 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 			continue
 		}
 		stashed, _ := base64.StdEncoding.DecodeString(f.Content)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, ErrUnsupported
-		}
-		if err := os.WriteFile(full, stashed, 0o644); err != nil {
+		if err := writeFile(root, f.Path, stashed); err != nil {
 			return nil, ErrUnsupported
 		}
 		if _, err := w.Add(f.Path); err != nil {

@@ -242,8 +242,10 @@ func nativeCherryPick(_ context.Context, dir string, args []string) (*ExecResult
 	}
 
 	// All-or-nothing: plan first so a conflict writes nothing.
-	plans, err := planPatchApplication(wt.Filesystem.Root(), patch)
-	if err != nil {
+	plans, err := planPatchApplication(repo, wt.Filesystem.Root(), patch)
+	if res, ok := unsafePathResult(err); ok {
+		return res, nil
+	} else if err != nil {
 		return nil, ErrUnsupported
 	}
 	if err := writePatchPlans(wt, wt.Filesystem.Root(), plans); err != nil {
@@ -330,8 +332,10 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return nil, ErrUnsupported
 	}
 	if patch.String() != "" {
-		plans, err := planPatchApplication(root, patch)
-		if err != nil {
+		plans, err := planPatchApplication(repo, root, patch)
+		if res, ok := unsafePathResult(err); ok {
+			return res, nil
+		} else if err != nil {
 			return nil, ErrUnsupported
 		}
 		if err := writePatchPlans(wt, root, plans); err != nil {
@@ -497,19 +501,31 @@ func nativeFormatPatch(_ context.Context, dir string, args []string) (*ExecResul
 // with a nil content meaning "delete path". All-or-nothing: a binary file,
 // a missing delete target, or a chunk mismatch aborts the whole plan before
 // a byte is written, so callers never leave a half-applied tree.
-func planPatchApplication(root string, patch *object.Patch) (map[string]*string, error) {
-	plans := map[string]*string{}
+func planPatchApplication(repo *gogit.Repository, root string, patch *object.Patch) (map[string]*string, error) {
+	var names, writes []string
 	for _, fp := range patch.FilePatches() {
-		if fp.IsBinary() {
-			return nil, fmt.Errorf("binary patch")
-		}
 		from, to := fp.Files()
 		// Only regular 0644 files are handled natively; executable bits,
 		// symlinks, and submodules hand over to host git.
 		if (from != nil && from.Mode() != filemode.Regular) || (to != nil && to.Mode() != filemode.Regular) {
 			return nil, fmt.Errorf("non-regular file mode not supported natively")
 		}
-
+		if from != nil {
+			names = append(names, from.Path())
+		}
+		if to != nil {
+			names, writes = append(names, to.Path()), append(writes, to.Path())
+		}
+	}
+	if err := checkPatchPaths(repo, root, names, writes); err != nil {
+		return nil, err
+	}
+	plans := map[string]*string{}
+	for _, fp := range patch.FilePatches() {
+		if fp.IsBinary() {
+			return nil, fmt.Errorf("binary patch")
+		}
+		from, to := fp.Files()
 		if to == nil {
 			// File deleted by the patch.
 			path := from.Path()
@@ -574,19 +590,20 @@ func writePatchPlans(wt *gogit.Worktree, root string, plans map[string]*string) 
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
+	// Removals first: a removed path may make room for a written one.
 	for _, p := range paths {
-		content := plans[p]
-		fullPath := filepath.Join(root, filepath.FromSlash(p))
-		if content == nil {
-			if err := os.Remove(fullPath); err != nil {
-				return err
-			}
+		if plans[p] != nil {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+		if err := removeTracked(root, p); err != nil {
 			return err
 		}
-		if err := os.WriteFile(fullPath, []byte(*content), 0644); err != nil {
+	}
+	for _, p := range paths {
+		if plans[p] == nil {
+			continue
+		}
+		if err := writeFile(root, p, []byte(*plans[p])); err != nil {
 			return err
 		}
 	}

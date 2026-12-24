@@ -3112,11 +3112,7 @@ func checkoutSide(repo *gogit.Repository, wt *gogit.Worktree, root string, their
 		if err != nil {
 			return nil, ErrUnsupported
 		}
-		full := filepath.Join(root, filepath.FromSlash(p))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return nil, ErrUnsupported
-		}
-		if err := os.WriteFile(full, raw, 0o644); err != nil {
+		if err := writeFile(root, p, raw); err != nil {
 			return nil, ErrUnsupported
 		}
 		// Collapse every stage of this path to the chosen blob: the
