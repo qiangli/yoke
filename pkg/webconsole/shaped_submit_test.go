@@ -201,6 +201,14 @@ func TestShapeSubmitOperatorCanSelectStory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(e.source)
+	// Submission claims the story through the sprint board (yoke 75bc9128),
+	// so sprint 564 needs its card in an isolated store, as in pkg/shape.
+	board := t.TempDir()
+	t.Setenv("BASHY_SPRINT_DIR", board)
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	if err := os.WriteFile(filepath.Join(board, "queue.json"), []byte(`{"stories":[{"id":564,"uuid":"0f09b646-9acd-5bec-849d-2cf3b0e4edef","column":"doing"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	store := &issue.Store{Root: e.source, Sub: "docs/todo"}
 	story := &issue.Issue{ID: "abc123def456", Title: "Review a shaped change", Kind: issue.KindTask, Status: "todo", Seq: 8, Sprint: 564, SprintID: "0f09b646-9acd-5bec-849d-2cf3b0e4edef"}
 	if _, err = store.Save(story); err != nil {
