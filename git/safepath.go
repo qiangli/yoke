@@ -13,14 +13,16 @@ import (
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-billy/v5/memfs"
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/memory"
 )
 
-// unsafePathError refuses a commit that holds a name which must not be
-// written. Nothing has been changed when it is returned.
+// unsafePathError refuses a commit, or a patch if commit is zero, that holds
+// a name which must not be written. Nothing has been changed when it is
+// returned.
 type unsafePathError struct {
 	name   string
 	cause  error
@@ -28,6 +30,9 @@ type unsafePathError struct {
 }
 
 func (e *unsafePathError) Error() string {
+	if e.commit.IsZero() {
+		return fmt.Sprintf("error: invalid path %q: %v\nNothing was changed. Take this path out of the change, or fix what stands at it in the working tree, then run the command again", e.name, e.cause)
+	}
 	return fmt.Sprintf("error: invalid path %q: %v\nNothing was changed. This commit cannot be written to a working tree; list its names with: git ls-tree -r %s", e.name, e.cause, e.commit)
 }
 
@@ -48,10 +53,15 @@ func unsafePathResult(err error) (*ExecResult, bool) {
 // repository's core.protectNTFS and core.protectHFS only.
 type pathRules struct{ fs billy.Filesystem }
 
+// newPathRules reads the settings from r; nil, outside a repository, stands
+// for the defaults.
 func newPathRules(r *gogit.Repository) (*pathRules, error) {
-	cfg, err := r.Config()
-	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+	cfg := config.NewConfig()
+	if r != nil {
+		var err error
+		if cfg, err = r.Config(); err != nil {
+			return nil, fmt.Errorf("config: %w", err)
+		}
 	}
 	empty, err := gogit.Init(memory.NewStorage(), memfs.New())
 	if err != nil {
@@ -129,33 +139,90 @@ func safePaths(r *gogit.Repository, root string, from, to *object.Tree, commit p
 	}
 	sort.Slice(paths, func(i, j int) bool { return paths[i].name < paths[j].name })
 
-	key := func(name string) string { return name }
-	if ignoresCase(root) {
-		key = strings.ToLower
-	}
-	writes := map[string]string{}
+	var writes []string
 	for _, p := range paths {
 		mode := filemode.Regular
 		if p.to != nil {
 			mode = p.to.Mode
-			writes[key(p.name)] = p.name
+			writes = append(writes, p.name)
 		}
 		if err := rules.check(p.name, mode); err != nil {
 			return nil, &unsafePathError{name: p.name, cause: err, commit: commit}
 		}
 	}
-	// One name cannot be both a file and a directory.
-	for _, p := range paths {
-		if p.to == nil {
-			continue
-		}
-		for dir, _ := parentOf(p.name); dir != ""; dir, _ = parentOf(dir) {
-			if file, ok := writes[key(dir)]; ok {
-				return nil, &unsafePathError{name: p.name, cause: fmt.Errorf("%q is also a file", file), commit: commit}
+	if name, file := fileAndDirectory(root, writes); name != "" {
+		return nil, &unsafePathError{name: name, cause: fmt.Errorf("%q is also a file", file), commit: commit}
+	}
+	return paths, nil
+}
+
+// fileAndDirectory finds a path to write whose parent is written as a file.
+func fileAndDirectory(root string, writes []string) (name, file string) {
+	key := func(name string) string { return name }
+	if ignoresCase(root) {
+		key = strings.ToLower
+	}
+	files := map[string]string{}
+	for _, name := range writes {
+		files[key(name)] = name
+	}
+	for _, name := range writes {
+		for dir, _ := parentOf(name); dir != ""; dir, _ = parentOf(dir) {
+			if file, ok := files[key(dir)]; ok {
+				return name, file
 			}
 		}
 	}
-	return paths, nil
+	return "", ""
+}
+
+// checkPatchPaths refuses a change to plain files, such as a patch, before
+// its first write if a path must not be written or leads through a symlink.
+// names are all paths it reads, writes or removes; writes those it writes.
+func checkPatchPaths(r *gogit.Repository, root string, names, writes []string) error {
+	rules, err := newPathRules(r)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		err := rules.check(name, filemode.Regular)
+		if err == nil {
+			if link := symlinkedParent(root, name); link != "" {
+				err = fmt.Errorf("it is beyond the symbolic link %q", link)
+			} else if info, serr := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); serr == nil && info.Mode()&fs.ModeSymlink != 0 {
+				err = errors.New("it is a symbolic link")
+			}
+		}
+		if err != nil {
+			return &unsafePathError{name: name, cause: err}
+		}
+	}
+	if name, file := fileAndDirectory(root, writes); name != "" {
+		return &unsafePathError{name: name, cause: fmt.Errorf("%q is also a file", file)}
+	}
+	return nil
+}
+
+// writeFile replaces the file at name, keeping its permissions if it has
+// some.
+func writeFile(root, name string, data []byte) error {
+	perm := fs.FileMode(0o644)
+	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
+	kept := err == nil && info.Mode().IsRegular()
+	if kept {
+		perm = info.Mode().Perm()
+	}
+	full, err := prepareWrite(root, name)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(full, data, perm); err != nil {
+		return err
+	}
+	if kept {
+		return os.Chmod(full, perm)
+	}
+	return nil
 }
 
 // safePathsBetween is safePaths for two commits.

@@ -41,6 +41,7 @@ type applyFile struct {
 	newPath string // "" = delete
 	hunks   []applyHunk
 	execBit *bool // non-nil = chmod to 0755 (true) / 0644 (false)
+	special bool  // a new symlink or submodule, not a plain file
 }
 
 func stripP1(p string) string {
@@ -164,6 +165,8 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			oldMode = strings.TrimSpace(strings.TrimPrefix(line, "old mode"))
 		case strings.HasPrefix(line, "new mode"):
 			newMode = strings.TrimSpace(strings.TrimPrefix(line, "new mode"))
+		case cur != nil && (strings.HasPrefix(line, "new file mode 12") || strings.HasPrefix(line, "new file mode 16")):
+			cur.special = true
 		case strings.HasPrefix(line, "new file mode") || strings.HasPrefix(line, "deleted file mode") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "similarity ") || strings.HasPrefix(line, "dissimilarity "):
 			// Informational only.
 		case strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch"):
@@ -343,6 +346,7 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		origPath string
 	}
 	var plans []plan
+	var files []applyFile
 	for _, p := range patches {
 		full := p
 		if !filepath.IsAbs(full) {
@@ -355,130 +359,154 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 				ExitCode: 128,
 			}, nil
 		}
-		files, err := parseApplyPatch(string(raw))
+		parsed, err := parseApplyPatch(string(raw))
 		if err != nil {
 			if err == ErrUnsupported {
 				return nil, ErrUnsupported
 			}
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: unrecognized input\n"), ExitCode: 128}, nil
 		}
-		for _, f := range files {
-			oldRel, newRel := f.oldPath, f.newPath
-			if oldRel == "" && newRel == "" {
+		files = append(files, parsed...)
+	}
+
+	// Before anything is read or written through a path.
+	var names, writes []string
+	for _, f := range files {
+		for _, name := range []string{f.oldPath, f.newPath} {
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+		if f.newPath != "" {
+			writes = append(writes, f.newPath)
+		}
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		repo = nil // apply works outside a repository too
+	}
+	if err := checkPatchPaths(repo, dir, names, writes); err != nil {
+		if res, ok := unsafePathResult(err); ok {
+			return res, nil
+		}
+		return nil, ErrUnsupported
+	}
+
+	for _, f := range files {
+		if f.special {
+			return nil, ErrUnsupported
+		}
+		oldRel, newRel := f.oldPath, f.newPath
+		if oldRel == "" && newRel == "" {
+			return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
+		}
+		target := newRel
+		if target == "" {
+			target = oldRel
+		}
+		if target == "" || strings.HasPrefix(target, "/") || target == "/dev/null" {
+			return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
+		}
+		fullTarget := filepath.Join(dir, filepath.FromSlash(target))
+		cur, rerr := os.ReadFile(fullTarget)
+		exists := rerr == nil
+		switch {
+		case oldRel == "":
+			// New file.
+			if exists {
+				return &ExecResult{Stderr: fmt.Sprintf("error: %s: already exists in working directory\n", target), ExitCode: 1}, nil
+			}
+			if len(f.hunks) == 0 && f.execBit == nil {
 				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
 			}
-			target := newRel
-			if target == "" {
-				target = oldRel
-			}
-			if target == "" || strings.HasPrefix(target, "/") || target == "/dev/null" {
-				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-			}
-			fullTarget := filepath.Join(dir, filepath.FromSlash(target))
-			cur, rerr := os.ReadFile(fullTarget)
-			exists := rerr == nil
-			switch {
-			case oldRel == "":
-				// New file.
-				if exists {
-					return &ExecResult{Stderr: fmt.Sprintf("error: %s: already exists in working directory\n", target), ExitCode: 1}, nil
+			var lines []string
+			newline := true
+			for _, h := range f.hunks {
+				if h.oldCount != 0 {
+					return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
 				}
-				if len(f.hunks) == 0 && f.execBit == nil {
-					return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-				}
-				var lines []string
-				newline := true
-				for _, h := range f.hunks {
-					if h.oldCount != 0 {
+				for _, op := range h.ops {
+					if op.kind != '+' {
 						return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
 					}
-					for _, op := range h.ops {
-						if op.kind != '+' {
-							return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-						}
-						lines = append(lines, op.line)
-					}
-					if h.noNewlineNew {
-						newline = false
-					}
+					lines = append(lines, op.line)
 				}
-				plans = append(plans, plan{rel: target, create: true, lines: lines, newline: newline, execBit: f.execBit})
-			case newRel == "":
-				// Deleted file.
-				if !exists {
-					return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", target), ExitCode: 1}, nil
+				if h.noNewlineNew {
+					newline = false
 				}
-				cls, _ := splitTextLines(string(cur))
-				if len(f.hunks) == 0 {
-					return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-				}
-				total := 0
-				for _, h := range f.hunks {
-					total += h.oldCount
-				}
-				if total != len(cls) {
-					return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-				}
-				if _, _, err := applyOneFile(cls, true, f.hunks); err != nil {
-					return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-				}
-				plans = append(plans, plan{rel: target, delete: true, execBit: f.execBit, origPath: oldRel})
-			default:
-				// Modified (possibly renamed) file.
-				src := fullTarget
-				if oldRel != newRel {
-					src = filepath.Join(dir, filepath.FromSlash(oldRel))
-				}
-				rawCur, rerr := os.ReadFile(src)
-				if rerr != nil {
-					return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", oldRel), ExitCode: 1}, nil
-				}
-				cls, nl := splitTextLines(string(rawCur))
-				newLines, newNl, err := applyOneFile(cls, nl, f.hunks)
-				if err != nil {
-					return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-				}
-				plans = append(plans, plan{rel: target, lines: newLines, newline: newNl, execBit: f.execBit, origPath: oldRel})
 			}
+			plans = append(plans, plan{rel: target, create: true, lines: lines, newline: newline, execBit: f.execBit})
+		case newRel == "":
+			// Deleted file.
+			if !exists {
+				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", target), ExitCode: 1}, nil
+			}
+			cls, _ := splitTextLines(string(cur))
+			if len(f.hunks) == 0 {
+				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
+			}
+			total := 0
+			for _, h := range f.hunks {
+				total += h.oldCount
+			}
+			if total != len(cls) {
+				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
+			}
+			if _, _, err := applyOneFile(cls, true, f.hunks); err != nil {
+				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
+			}
+			plans = append(plans, plan{rel: target, delete: true, execBit: f.execBit, origPath: oldRel})
+		default:
+			// Modified (possibly renamed) file.
+			src := fullTarget
+			if oldRel != newRel {
+				src = filepath.Join(dir, filepath.FromSlash(oldRel))
+			}
+			rawCur, rerr := os.ReadFile(src)
+			if rerr != nil {
+				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", oldRel), ExitCode: 1}, nil
+			}
+			cls, nl := splitTextLines(string(rawCur))
+			newLines, newNl, err := applyOneFile(cls, nl, f.hunks)
+			if err != nil {
+				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
+			}
+			plans = append(plans, plan{rel: target, lines: newLines, newline: newNl, execBit: f.execBit, origPath: oldRel})
 		}
 	}
 
 	if check {
 		return &ExecResult{Stdout: ""}, nil
 	}
+	// Removals first: a removed path may make room for a written one.
 	for _, pl := range plans {
-		full := filepath.Join(dir, filepath.FromSlash(pl.rel))
+		gone := ""
 		switch {
 		case pl.delete:
-			if err := os.Remove(full); err != nil {
-				return nil, ErrUnsupported
-			}
-		case pl.create:
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return nil, ErrUnsupported
-			}
-			if err := os.WriteFile(full, []byte(joinTextLines(pl.lines, pl.newline)), 0o644); err != nil {
-				return nil, ErrUnsupported
-			}
-		default:
-			if pl.origPath != "" && pl.origPath != pl.rel {
-				if err := os.Remove(filepath.Join(dir, filepath.FromSlash(pl.origPath))); err != nil && !os.IsNotExist(err) {
-					return nil, ErrUnsupported
-				}
-			}
-			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-				return nil, ErrUnsupported
-			}
-			if err := os.WriteFile(full, []byte(joinTextLines(pl.lines, pl.newline)), 0o644); err != nil {
-				return nil, ErrUnsupported
-			}
+			gone = pl.rel
+		case pl.origPath != "" && pl.origPath != pl.rel:
+			gone = pl.origPath
+		}
+		if gone == "" {
+			continue
+		}
+		if err := removeTracked(dir, gone); err != nil {
+			return nil, ErrUnsupported
+		}
+	}
+	for _, pl := range plans {
+		if pl.delete {
+			continue
+		}
+		if err := writeFile(dir, pl.rel, []byte(joinTextLines(pl.lines, pl.newline))); err != nil {
+			return nil, ErrUnsupported
 		}
 		if pl.execBit != nil {
 			mode := os.FileMode(0o644)
 			if *pl.execBit {
 				mode = os.FileMode(0o755)
 			}
-			if err := os.Chmod(full, mode); err != nil {
+			if err := os.Chmod(filepath.Join(dir, filepath.FromSlash(pl.rel)), mode); err != nil {
 				return nil, ErrUnsupported
 			}
 		}
