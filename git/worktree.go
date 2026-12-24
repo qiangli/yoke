@@ -299,6 +299,17 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		}
 	}
 
+	tree, err := target.Tree()
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	paths, err := safePaths(repo, filepath.Dir(mainGit), &object.Tree{}, tree, target.Hash)
+	if res, ok := unsafePathResult(err); ok {
+		return res, nil
+	} else if err != nil {
+		return nil, ErrUnsupported
+	}
+
 	// The path must be absent or an empty directory.
 	if fi, serr := os.Stat(wtPath); serr == nil {
 		if !fi.IsDir() {
@@ -326,51 +337,22 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	}
 
 	// Populate the worktree from the target tree.
-	tree, err := target.Tree()
-	if err != nil {
-		cleanup()
-		return nil, ErrUnsupported
-	}
 	idx := &index.Index{Version: 2}
-	failed := false
-	_ = tree.Files().ForEach(func(f *object.File) error {
-		dest := filepath.Join(wtPath, filepath.FromSlash(f.Name))
-		contents, cerr := f.Contents()
-		if cerr != nil {
-			failed = true
-			return cerr
+	for _, p := range paths {
+		if p.to.Mode == filemode.Submodule {
+			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			failed = true
-			return err
-		}
-		if f.Mode == filemode.Symlink {
-			if err := os.Symlink(contents, dest); err != nil {
-				failed = true
-				return err
-			}
-		} else {
-			mode := os.FileMode(0o644)
-			if f.Mode == filemode.Executable {
-				mode = os.FileMode(0o755)
-			}
-			if err := os.WriteFile(dest, []byte(contents), mode); err != nil {
-				failed = true
-				return err
-			}
+		if _, err := writeBlobToWorktree(repo, wtPath, p.name, *p.to); err != nil {
+			cleanup()
+			return nil, ErrUnsupported
 		}
 		idx.Entries = append(idx.Entries, &index.Entry{
-			Name:       f.Name,
-			Hash:       f.Blob.Hash,
-			Mode:       f.Mode,
+			Name:       p.name,
+			Hash:       p.to.Hash,
+			Mode:       p.to.Mode,
 			CreatedAt:  time.Now(),
 			ModifiedAt: time.Now(),
 		})
-		return nil
-	})
-	if failed {
-		cleanup()
-		return nil, ErrUnsupported
 	}
 	idxFile, err := os.Create(filepath.Join(admin, "index"))
 	if err != nil {
