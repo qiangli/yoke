@@ -4,9 +4,13 @@
 package webconsole
 
 import (
+	"bytes"
+	"html"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/gtsteffaniak/filebrowser/backend/fbembed"
@@ -47,6 +51,10 @@ var filesLogoSVG = []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 // loopback and through outpost's direct tunnel; a download path that rides the
 // cloudbox relay would violate the fail-closed data-plane block.
 func filesPanel(scope string, allowWrite bool) (http.Handler, func() error, error) {
+	return filesPanelWithMode(scope, allowWrite, nil)
+}
+
+func filesPanelWithMode(scope string, allowWrite bool, openApps func() string) (http.Handler, func() error, error) {
 	// Default to the user's home, NOT fbembed's own default of the working
 	// directory. A launcher is usually started from whatever directory the shell
 	// happened to be in, so a cwd default means the same command shows a
@@ -59,7 +67,7 @@ func filesPanel(scope string, allowWrite bool) (http.Handler, func() error, erro
 		}
 	}
 	p := &lazyFilesPanel{opts: fbembed.Options{Scope: scope, AllowWrite: allowWrite}}
-	return filesBrandLogo(p), p.close, nil
+	return filesBrandLogo(p, openApps), p.close, nil
 }
 
 // lazyFilesPanel boots the embedded File Browser on first use and closes it
@@ -111,6 +119,32 @@ func (p *lazyFilesPanel) close() error {
 	return closer()
 }
 
+// filesLauncherHref derives the console launcher URL from X-Forwarded-Prefix.
+func filesLauncherHref(r *http.Request) string {
+	raw := strings.TrimRight(r.Header.Get("X-Forwarded-Prefix"), "/")
+	if raw == "" {
+		return "/"
+	}
+	if strings.HasSuffix(raw, "/files") {
+		return strings.TrimSuffix(raw, "/files") + "/"
+	}
+	return raw + "/"
+}
+
+// filesAppsControlSnippet builds the small style+link injected into the Files
+// HTML page so it carries the console's own 4-square Apps return link (reusing
+// allAppsButtonHTML), positioned cleanly above the bottom bar with solid
+// contrast in both themes.
+func filesAppsControlSnippet(launcherHref string) string {
+	btn := strings.Replace(allAppsButtonHTML(), `id="all-apps-btn" class="iconbtn" href="./"`, `class="apps-button" href="`+html.EscapeString(launcherHref)+`"`, 1)
+	return `<style>` +
+		`.apps-button{position:fixed;bottom:56px;right:16px;z-index:2147483647;display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:10px;background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;box-shadow:0 2px 8px rgba(0,0,0,0.18);text-decoration:none}` +
+		`html.dark-mode .apps-button{background:#1e293b;color:#f8fafc;border:1px solid #475569;box-shadow:0 2px 8px rgba(0,0,0,0.45)}` +
+		`.apps-button svg{width:20px;height:20px;display:block}` +
+		`</style>` +
+		btn
+}
+
 // filesBrandLogo serves the branded icon over File Browser's stock one. The
 // SPA has no header mark of its own; its icon is the favicon the page links
 // from <staticURL>/favicon.svg, which reaches this handler mount-relative as
@@ -123,7 +157,7 @@ func (p *lazyFilesPanel) close() error {
 // on every boot, and favicon.svg ships inside fbembed's generated dist.zip (a
 // Node-toolchain rebuild to repatch). This keeps the vendored bytes pristine
 // and the branding where the seam already lives.
-func filesBrandLogo(next http.Handler) http.Handler {
+func filesBrandLogo(next http.Handler, openApps func() string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/public/static/favicon.svg" {
 			w.Header().Set("Content-Type", "image/svg+xml")
@@ -131,6 +165,28 @@ func filesBrandLogo(next http.Handler) http.Handler {
 			_, _ = w.Write(filesLogoSVG)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if openApps != nil && openApps() == OpenNewTab {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet || !strings.Contains(r.Header.Get("Accept"), "text/html") || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/public/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r)
+		for k, vals := range rec.Header() {
+			for _, v := range vals {
+				w.Header().Add(k, v)
+			}
+		}
+		body := rec.Body.Bytes()
+		ct := strings.ToLower(rec.Header().Get("Content-Type"))
+		if strings.HasPrefix(ct, "text/html") && bytes.Contains(bytes.ToLower(body), []byte("</body>")) {
+			body = insertBeforeLast(body, "</body>", filesAppsControlSnippet(filesLauncherHref(r)))
+			w.Header().Del("Content-Length")
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(body)
 	})
 }

@@ -571,7 +571,7 @@ func (s *server) panelHandler(p Panel) (http.Handler, func() error) {
 		// Served above, at the launcher's own root, not mounted here.
 		return nil, nil
 	case "files":
-		h, closer, err := filesPanel(s.opts.Scope, s.opts.AllowWrite)
+		h, closer, err := filesPanelWithMode(s.opts.Scope, s.opts.AllowWrite, s.openAppsMode)
 		if err != nil {
 			// An unmountable panel must not take the whole launcher down: the
 			// tile says why and everything else still works.
