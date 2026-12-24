@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/shape/appserver"
 )
 
@@ -109,8 +110,12 @@ func (a *shapedApp) startDataRelay(ctx context.Context) (string, *http.Server, e
 	if err != nil {
 		return "", nil, fmt.Errorf("bind owner data relay: %w. Fix: %s", err, fix)
 	}
+	// Stand hostguard in front of the owner-data relay: it injects the
+	// owner's member credential downstream, so only a request made to this
+	// computer's own name, from no web page, may reach it. The only caller is
+	// the local shaped-app server over loopback with no Origin, which passes.
 	server := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 10 * time.Second,
+		Handler: hostguard.Wrap(hostguard.Options{}, handler), ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	go func() { _ = server.Serve(listener) }()
