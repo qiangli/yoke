@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -145,6 +146,48 @@ func filesAppsControlSnippet(launcherHref string) string {
 		btn
 }
 
+// filesThemeScript makes the Files page follow the console's theme.
+//
+// File Browser takes its theme from the user record's darkMode only, which is
+// true for the embedded user, and that record knows nothing of the choice the console
+// keeps in this browser. The script answers that one field with the console's
+// choice. Once the person uses the page's own moon button, their choice there
+// wins until the page is loaded again.
+const filesThemeScript = `(() => {
+  let cfg = {};
+  try { cfg = JSON.parse(localStorage.getItem("bashy.apps.config") || "{}") || {}; } catch {}
+  const dark = cfg.theme === "dark" || (cfg.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark-mode", dark);
+  const real = window.fetch.bind(window);
+  let follow = true;
+  window.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, location.href);
+    if (!url.pathname.endsWith("/api/users")) return real(input, init);
+    if (init && typeof init.body === "string") {
+      try { if (JSON.parse(init.body).which.some((f) => /darkmode/i.test(f))) follow = false; } catch {}
+      return real(input, init);
+    }
+    const res = await real(input, init);
+    if (!follow || !res.ok || url.searchParams.get("username") !== "self") return res;
+    const user = await res.clone().json().catch(() => null);
+    if (!user) return res;
+    return new Response(JSON.stringify({ ...user, darkMode: dark }), { status: res.status, headers: res.headers });
+  };
+})();`
+
+// filesScriptNonce finds the nonce File Browser gave this response. Its
+// script policy runs no inline script without it.
+var filesScriptNonce = regexp.MustCompile(`<script nonce="([^"]+)">`)
+
+// filesFollowTheme puts filesThemeScript first in the page's head.
+func filesFollowTheme(body []byte) []byte {
+	m := filesScriptNonce.FindSubmatch(body)
+	if m == nil {
+		return body
+	}
+	return bytes.Replace(body, []byte("<head>"), []byte(`<head><script nonce="`+string(m[1])+`">`+filesThemeScript+`</script>`), 1)
+}
+
 // filesBrandLogo serves the branded icon over File Browser's stock one. The
 // SPA has no header mark of its own; its icon is the favicon the page links
 // from <staticURL>/favicon.svg, which reaches this handler mount-relative as
@@ -165,10 +208,6 @@ func filesBrandLogo(next http.Handler, openApps func() string) http.Handler {
 			_, _ = w.Write(filesLogoSVG)
 			return
 		}
-		if openApps != nil && openApps() == OpenNewTab {
-			next.ServeHTTP(w, r)
-			return
-		}
 		if r.Method != http.MethodGet || !strings.Contains(r.Header.Get("Accept"), "text/html") || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/public/") {
 			next.ServeHTTP(w, r)
 			return
@@ -183,7 +222,10 @@ func filesBrandLogo(next http.Handler, openApps func() string) http.Handler {
 		body := rec.Body.Bytes()
 		ct := strings.ToLower(rec.Header().Get("Content-Type"))
 		if strings.HasPrefix(ct, "text/html") && bytes.Contains(bytes.ToLower(body), []byte("</body>")) {
-			body = insertBeforeLast(body, "</body>", filesAppsControlSnippet(filesLauncherHref(r)))
+			body = filesFollowTheme(body)
+			if openApps == nil || openApps() != OpenNewTab {
+				body = insertBeforeLast(body, "</body>", filesAppsControlSnippet(filesLauncherHref(r)))
+			}
 			w.Header().Del("Content-Length")
 		}
 		w.WriteHeader(rec.Code)

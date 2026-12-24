@@ -929,43 +929,48 @@ func TestDOMOneMarkEverywhere(t *testing.T) {
 func TestDOMFilesFollowsTheConsoleTheme(t *testing.T) {
 	base, ctx, errs := domEnv(t, Options{})
 
-	read := `JSON.stringify({
-		cls: document.documentElement.className,
-		bg: getComputedStyle(document.body).backgroundColor,
-	})`
-	set := func(theme string) chromedp.Action {
-		return chromedp.Evaluate(
-			`localStorage.setItem("bashy.apps.config", JSON.stringify({theme:`+
-				strconv.Quote(theme)+`}))`, nil)
+	// The listing carries its own class, apart from the document's.
+	read := `JSON.stringify([document.documentElement, document.querySelector("#main")].map((e) => e.classList.contains("dark-mode")))`
+	open := func(theme string, got *string) chromedp.Action {
+		return chromedp.Tasks{
+			chromedp.Evaluate(`localStorage.setItem("bashy.apps.config", JSON.stringify({theme:`+strconv.Quote(theme)+`}))`, nil),
+			chromedp.Navigate(base + "/files/"),
+			chromedp.WaitVisible(`[aria-label="Toggle Theme"]`, chromedp.ByQuery),
+			chromedp.Sleep(time.Second),
+			chromedp.Evaluate(read, got),
+		}
+	}
+	moon := func(got *string) chromedp.Action {
+		return chromedp.Tasks{
+			chromedp.Evaluate(`document.querySelector('[aria-label="Toggle Theme"]').click()`, nil),
+			chromedp.Sleep(time.Second),
+			chromedp.Evaluate(read, got),
+		}
 	}
 
-	var dark, light string
+	var dark, light, toggled, back, again string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/files/"),
-		chromedp.Sleep(1500*time.Millisecond),
-		set("dark"),
-		chromedp.Navigate(base+"/files/"),
-		chromedp.Sleep(2500*time.Millisecond),
-		chromedp.Evaluate(read, &dark),
-		set("light"),
-		chromedp.Navigate(base+"/files/"),
-		chromedp.Sleep(2500*time.Millisecond),
-		chromedp.Evaluate(read, &light),
+		open("dark", &dark),
+		open("light", &light),
+		moon(&toggled), // the page's own button still works
+		moon(&back),
+		moon(&again),
+		open("light", &again), // and a new load follows the console again
 	); err != nil {
 		t.Fatalf("chromedp: %v", err)
 	}
 	assertNoJSErrors(t, "files theme", errs())
-	t.Logf("console dark  -> files %s", dark)
-	t.Logf("console light -> files %s", light)
-
-	if !strings.Contains(dark, `"cls":"dark"`) {
-		t.Errorf("files ignored the console's dark choice: %s", dark)
-	}
-	if !strings.Contains(light, `"cls":"light"`) {
-		t.Errorf("files ignored the console's light choice: %s", light)
-	}
-	if dark == light {
-		t.Errorf("files renders identically in both themes: %s", dark)
+	for _, c := range []struct{ when, got, want string }{
+		{"console dark", dark, "[true,true]"},
+		{"console light", light, "[false,false]"},
+		{"moon button", toggled, "[true,true]"},
+		{"moon button again", back, "[false,false]"},
+		{"reload after the moon button", again, "[false,false]"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: dark on [page,list] = %s, want %s", c.when, c.got, c.want)
+		}
 	}
 }
 
@@ -2194,7 +2199,7 @@ func TestDOMCloudSectionPairs(t *testing.T) {
 func TestDOMNeighborhoodSection(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "outpost")
 	script := "#!/bin/sh\ncase \"$1 $2\" in\n" +
-		"'mesh status') echo '{\"status\":{\"peers\":[{\"id\":\"12D3KooWAAA\",\"name\":\"winbox\",\"direct\":true,\"link_class\":\"lan\",\"remote\":[\"/ip4/10.0.0.45/udp/2/quic-v1\"]}]}}';;\n" +
+		"'mesh status') echo '{\"status\":{\"peers\":[{\"id\":\"12D3KooWAAA\",\"name\":\"winbox\",\"direct\":true,\"link_class\":\"lan\",\"remote\":[\"/ip4/192.0.2.45/udp/2/quic-v1\"]}]}}';;\n" +
 		"'scan --json') echo '[{\"agent_name\":\"guest-laptop\",\"os_username\":\"guest\",\"paired\":false,\"endpoints\":[{\"kind\":\"http\",\"host\":\"guest-laptop.local\",\"port\":17778}]}]';;\n" +
 		"*) echo ok;;\nesac\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
