@@ -65,23 +65,22 @@ func TestRunSurvivesSIGHUPButHonorsSIGTERM(t *testing.T) {
 		err    error
 	}
 	done := make(chan result, 1)
+	started := make(chan struct{})
 	go func() {
-		exit, reason, err := Run(cmd, io.Discard, Options{Capture: true})
+		exit, reason, err := Run(cmd, io.Discard, Options{Capture: true, OnStart: func(string) error {
+			close(started)
+			return nil
+		}})
 		done <- result{exit, reason, err}
 	}()
 
 	// Wait for the subagent to actually start, then give Run a beat to install
-	// its signal handlers (pty.Start sets cmd.Process just before Notify).
-	deadline := time.Now().Add(5 * time.Second)
-	for cmd.Process == nil && time.Now().Before(deadline) {
-		select {
-		case r := <-done:
-			t.Fatalf("Run returned before the subagent started: exit=%d reason=%q err=%v", r.exit, r.reason, r.err)
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if cmd.Process == nil {
+	// its signal handlers (Run reports the start just before Notify).
+	select {
+	case <-started:
+	case r := <-done:
+		t.Fatalf("Run returned before the subagent started: exit=%d reason=%q err=%v", r.exit, r.reason, r.err)
+	case <-time.After(5 * time.Second):
 		t.Skip("subagent never started (no PTY available in this environment)")
 	}
 	time.Sleep(300 * time.Millisecond) // ensure signal.Notify is armed
