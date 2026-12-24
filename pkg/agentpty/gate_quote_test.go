@@ -6,6 +6,11 @@ import (
 )
 
 func TestQuotedGateSignatures(t *testing.T) {
+	for _, composer := range []string{">", "│ >  │"} {
+		if got := ClassifyGate("● The gate matched \"please log in\" again.\n\n" + composer + "\nstatus"); got.Kind != GateNone {
+			t.Errorf("composer %q held as %s", composer, got.Kind)
+		}
+	}
 	for _, sig := range authGateSignatures {
 		for _, tail := range []string{
 			"I saw “" + sig + "” in the report.",

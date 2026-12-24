@@ -534,7 +534,7 @@ var promptStart = regexp.MustCompile(`(?i)^(?:` +
 	`browser didn[’']t open\? use the url below to sign in|` +
 	`(?:to authenticate, visit|first copy your one-time code|go to the following link in your browser|open the following (?:url|link)|visit (?:this|the) url|enter the code|device (?:code|login))[: ])`)
 
-var liveChoice = regexp.MustCompile(`(?i)^(?:>$|[❯›➤●>]\s*\d+[.)]\s+\S|(?:[❯›➤]|> )?\s*(?:Password|API key|Enter (?:the )?code):\s*$)`)
+var liveChoice = regexp.MustCompile(`(?i)^(?:[❯›➤●>]\s*\d+[.)]\s+\S|(?:[❯›➤]|> )?\s*(?:Password|API key|Enter your API key|Enter (?:the )?code):\s*$)`)
 
 func promptRows(raw string) string {
 	rows := strings.Split(screenEnd(raw, trustDialogLines), "\n")
