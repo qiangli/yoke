@@ -5,6 +5,7 @@ package nft
 import (
 	"encoding/binary"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/google/nftables"
@@ -30,7 +31,16 @@ func TestListRuleFromNetlinkWithoutUserdata(t *testing.T) {
 		t.Fatal(err)
 	}
 	const want = `{"chain":"POSTROUTING","expr":[{"match":{"left":{"&":[{"meta":{"key":"mark"}},8192]},"op":"==","right":8192}},{"masquerade":null}],"family":"inet","handle":123,"table":"netavark"}`
-	if string(got) != want {
+	// Compare decoded values so json.Marshal's HTML escaping of "&" as "\u0026"
+	// does not cause a spurious text mismatch.
+	var gotVal, wantVal any
+	if err := json.Unmarshal(got, &gotVal); err != nil {
+		t.Fatalf("unmarshal got: %v\n%s", err, got)
+	}
+	if err := json.Unmarshal([]byte(want), &wantVal); err != nil {
+		t.Fatalf("unmarshal want: %v", err)
+	}
+	if !reflect.DeepEqual(gotVal, wantVal) {
 		t.Fatalf("rule = %s, want %s", got, want)
 	}
 }
