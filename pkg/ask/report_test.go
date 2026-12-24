@@ -134,7 +134,7 @@ func TestClearReportsAnswersReportsOnly(t *testing.T) {
 	}
 	for _, id := range append(slices.Clone(reports), notice) {
 		d, ok := LoadDecision(id)
-		if !ok || d.Via != ViaBoard || d.Verdict != VerdictAllow || d.OptionID != "" || !strings.EqualFold(d.By, "olivia") {
+		if !ok || d.Via != ViaBoard || d.Verdict != VerdictAllow || d.OptionID != "" || !strings.Contains(d.Reason, "not an approval") || !strings.EqualFold(d.By, "olivia") {
 			t.Fatalf("report %s: decided=%v decision=%+v", id, ok, d)
 		}
 	}
