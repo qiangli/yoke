@@ -85,9 +85,9 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 // needView is one "needs you" request as the sprint board shows it: what is
 // asked, the options with the recommendation marked, how old it is and when
 // it is due, and what `bashy approve show` names for it (the default, the
-// precedent behind the recommendation, the declared fields). A report — a
-// request that needs no decision — is marked as one, and only when a clear-all
-// may answer it. It never carries the requester's argv or cwd.
+// precedent behind the recommendation, the declared fields and effects). A
+// report — a request that needs no decision — is marked as one, and only when
+// a clear-all may answer it. It never carries the requester's argv or cwd.
 type needView struct {
 	ID         string               `json:"id"`
 	Short      string               `json:"short"`
@@ -100,6 +100,7 @@ type needView struct {
 	Default    string               `json:"default,omitempty"`
 	Precedent  string               `json:"precedent,omitempty"`
 	Fields     []ask.FieldValue     `json:"fields,omitempty"`
+	Effects    []string             `json:"effects,omitempty"`
 	Refs       []string             `json:"refs,omitempty"`
 	Risk       []string             `json:"risk,omitempty"`
 	Sprint     string               `json:"sprint,omitempty"`
@@ -136,7 +137,8 @@ func needsForBoard(now time.Time) []needView {
 			ID: r.ID, Short: short, Kind: n.Kind, Title: n.Title,
 			State: ask.NeedState(r, now), Urgency: n.Urgency,
 			Options: r.Approval.Options, Recommend: n.Recommend, Default: n.Default, Precedent: n.Precedent, Fields: n.Fields,
-			Refs: n.Refs, Risk: n.Risk,
+			Effects: r.Approval.Effects,
+			Refs:    n.Refs, Risk: n.Risk,
 			Sprint: r.Approval.Sprint, From: n.From, Human: n.Human,
 			Report:  r.ClearableReport(),
 			Created: r.Created, Deadline: n.Deadline,

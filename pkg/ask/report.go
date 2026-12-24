@@ -7,11 +7,16 @@ import (
 	"time"
 )
 
-// Reports are the needs requests that need no decision: an info notice, or a
-// triage routing request, which is how a filed todo is put on the chain's
-// way. A report has no options. The only answer a person gives it is that
-// they have seen it, so the sprint board sets reports apart from the requests
-// that wait on a choice, and clears them together.
+// Reports are the needs requests that need no decision: a triage routing
+// request, which is how a filed todo is put on the chain's way, and the info
+// notice the automatic error intake raises. A report has no options. The only
+// answer a person gives it is that they have seen it, so the sprint board sets
+// reports apart from the requests that wait on a choice, and clears them
+// together.
+
+// Info is also how an agent asks the person something (the Meet director
+// answers such a request with text), so kind alone does not make a report:
+// the intake's notice carries its tier, as findPrecedent reads it too.
 
 // redactedMark is what pkg/feedback writes in place of a word it does not
 // keep. The mark is copied rather than imported so pkg/ask does not inherit
@@ -21,15 +26,18 @@ const redactedMark = "<redacted>"
 // ErrUnreadableReport refuses to put a fully redacted report to a person.
 var ErrUnreadableReport = errors.New("approve: the report's text is fully redacted, so it is not put to a person; the record stays in the host intake")
 
-// IsReport reports whether r is a report that needs no decision: an info
-// notice or a triage routing request.
+// IsReport reports whether r is a report that needs no decision: a triage
+// routing request, or an info notice the automatic intake raised.
 func (r Request) IsReport() bool {
 	if !r.IsNeed() {
 		return false
 	}
-	switch r.Approval.Need.Kind {
-	case NeedInfo, NeedTriage:
+	n := r.Approval.Need
+	switch n.Kind {
+	case NeedTriage:
 		return true
+	case NeedInfo:
+		return n.Tier != ""
 	}
 	return false
 }

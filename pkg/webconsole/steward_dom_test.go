@@ -392,9 +392,10 @@ func stewardNeedsWindow(t *testing.T) (base string, ctx context.Context, errs fu
 }
 
 // In the Steward window too a report is never drawn as a decision: the reports
-// stand apart, folded with their count, and the signed-in owner clears them
-// with one button through the real route. Five reports leave; the decision
-// stays, with its buttons.
+// stand apart, folded with their count, and the badge counts the one decision,
+// not the five reports. The signed-in owner clears them with one button
+// through the real route, without opening the fold. Five reports leave; the
+// decision stays, with its buttons, and the badge still reads one.
 func TestDOMStewardReportsClear(t *testing.T) {
 	base, ctx, errs := stewardNeedsWindow(t)
 	var reports []string
@@ -406,19 +407,24 @@ func TestDOMStewardReportsClear(t *testing.T) {
 	defer func() { assertNoJSErrors(t, "Steward reports", errs()) }()
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/?app=steward"),
-		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="6"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
+		chromedp.Poll(`document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`, nil, chromedp.WithPollingTimeout(12*time.Second)),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		// Signed out, the decision offers the sign-in and the reports offer nothing.
 		chromedp.Poll(`document.querySelectorAll('.bd-reports .bd-need.report').length === 5 && !document.querySelector('.bd-reports button') &&
-			document.querySelector('.bd-reports').open === false && document.querySelector('.bd-reports summary').textContent.startsWith('Reports (5)')`,
+			document.querySelector('.bd-reports details').open === false && document.querySelector('.bd-reports summary').textContent.startsWith('Reports (5)')`,
 			nil, chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Click(`.bd-need a[href$='/login']`, chromedp.ByQuery),
 		chromedp.SendKeys(`input[name=password]`, "test-password", chromedp.ByQuery),
 		chromedp.Click(`button[type=submit]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`[data-gauge="decisions"]`, chromedp.ByQuery),
 		chromedp.Click(`[data-gauge="decisions"]`, chromedp.ByQuery),
-		chromedp.Poll(`[...document.querySelectorAll('.bd-reports button')].map(b=>b.textContent).join("|")==="Clear all reports"`, nil),
-		chromedp.Click(`.bd-reports summary`, chromedp.ByQuery),
+		// The clear is there while the reports are folded: no opening needed.
+		chromedp.Poll(`(() => {
+			const b = document.querySelector('.bd-reports .acts button');
+			if (!b || document.querySelectorAll('.bd-reports button').length !== 1) return false;
+			const r = b.getBoundingClientRect();
+			return r.width > 0 && r.height > 0 && document.querySelector('.bd-reports details').open === false;
+		})()`, nil),
 		chromedp.Click(`.bd-reports .acts button`, chromedp.ByQuery),
 		chromedp.Poll(`!document.querySelector('.bd-reports') && document.querySelectorAll('.bd-need').length === 1 &&
 			document.querySelectorAll('.bd-need button').length === 3 && document.querySelector('[data-gauge="decisions"]')?.textContent==="1"`,

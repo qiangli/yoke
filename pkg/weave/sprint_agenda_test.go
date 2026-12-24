@@ -127,6 +127,33 @@ func TestAgendaCarriesApprovalsWaitingAndNewest(t *testing.T) {
 	}
 }
 
+// A report needs no decision, so it is an agenda item but not a request: the
+// count the board's badge and top bar draw (Approvals), the severity and the
+// newest request take real requests only, and a list of reports alone waits on
+// nobody. Count keeps every item, reports included, so they keep their count.
+func TestAgendaCountsRealRequestsOnly(t *testing.T) {
+	now := time.Now().UTC()
+	a := buildAgenda(agendaInput{Needs: []agendaNeed{
+		{ID: "r1", Kind: "approval", Title: "Deploy the hotfix", Urgency: "normal", State: "open", Created: now.Add(-time.Hour)},
+		{ID: "fb1", Kind: "triage", Title: "Report one", Urgency: "low", State: "open", Created: now.Add(-time.Minute), Report: true},
+		{ID: "fb2", Kind: "triage", Title: "Report two", Urgency: "low", State: "open", Created: now.Add(-2 * time.Minute), Report: true},
+	}}, now)
+	if a.Needs.Approvals != 1 || a.Needs.NewestApproval == nil || a.Needs.NewestApproval.ID != "r1" {
+		t.Fatalf("approvals = %d newest = %+v, want the one real request", a.Needs.Approvals, a.Needs.NewestApproval)
+	}
+	if a.Needs.Count != 3 || a.Needs.Severity != "amber" || a.Needs.BySeverity != (agendaSeverities{Amber: 1}) {
+		t.Fatalf("count/severity/by_severity = %d/%s/%+v, want 3 (every item) and the real request's amber once",
+			a.Needs.Count, a.Needs.Severity, a.Needs.BySeverity)
+	}
+	only := buildAgenda(agendaInput{Needs: []agendaNeed{
+		{ID: "fb1", Kind: "triage", Title: "Report one", Urgency: "low", State: "open", Created: now, Report: true},
+	}}, now)
+	if only.Needs.Approvals != 0 || only.Needs.NewestApproval != nil || only.Needs.Severity != "none" || only.Needs.Count != 1 {
+		t.Fatalf("reports alone: approvals = %d newest = %+v severity = %s count = %d, want 0, none, none, 1",
+			only.Needs.Approvals, only.Needs.NewestApproval, only.Needs.Severity, only.Needs.Count)
+	}
+}
+
 func TestAgendaNothingWaiting(t *testing.T) {
 	a := buildAgenda(agendaInput{}, time.Now())
 	if a.Needs.Count != 0 || a.Needs.Severity != "none" || a.Needs.Line == "" {

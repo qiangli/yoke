@@ -1,6 +1,7 @@
 package ask
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -105,8 +106,10 @@ func TestFullyRedactedReportIsRefusedWhenItClimbsToTheOwner(t *testing.T) {
 }
 
 // The pitfall the owner named: a clear-all must never answer an approval, a
-// decision or a tagged request. With one real approval among five reports, the
-// approval stays open.
+// decision or a tagged request. Nor a question: info is also how an agent
+// asks the person something (the Meet director answers such a request with
+// text), and only the automatic intake's notice is a report. With one real
+// approval and one real question among five reports, both stay open.
 func TestClearReportsAnswersReportsOnly(t *testing.T) {
 	isolateNeeds(t)
 	asAgent(t, "intake-agent")
@@ -114,16 +117,20 @@ func TestClearReportsAnswersReportsOnly(t *testing.T) {
 	for _, title := range []string{"Report one", "Report two", "Report three", "Report four", "Report five"} {
 		reports = append(reports, raise(t, "--kind", "triage", "--title", title, "--ref", "todo:"+title))
 	}
-	notice := raise(t, "--kind", "info", "--title", "Build finished on the test machine")
+	notice, err := RaiseTriage(context.Background(), "fb-1", "Session server incident", "p0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	approval := raise(t, "--kind", "approval", "--title", "Deploy the hotfix")
 	decision := raise(t, "--kind", "decision", "--title", "Ship the check-in hotfix?",
 		"--option", "ship:Ship now", "--option", "hold", "--recommend", "ship")
 	tagged := raise(t, "--kind", "triage", "--title", "Report six", "--risk", "money")
+	question := raise(t, "--kind", "info", "--title", "Which database shall I use for the import?")
 
 	asHuman(t)
 	cleared, err := ClearReports(time.Now(), Caller{Human: "olivia"})
 	if err != nil || cleared != len(reports)+1 {
-		t.Fatalf("cleared %d, err %v; want the five reports and the notice", cleared, err)
+		t.Fatalf("cleared %d, err %v; want the five reports and the intake's notice", cleared, err)
 	}
 	for _, id := range append(slices.Clone(reports), notice) {
 		d, ok := LoadDecision(id)
@@ -132,7 +139,7 @@ func TestClearReportsAnswersReportsOnly(t *testing.T) {
 		}
 	}
 	now := time.Now()
-	for _, id := range []string{approval, decision, tagged} {
+	for _, id := range []string{approval, decision, tagged, question} {
 		if _, decided := LoadDecision(id); decided {
 			t.Fatalf("%s was answered by a clear-all", id)
 		}
@@ -142,6 +149,25 @@ func TestClearReportsAnswersReportsOnly(t *testing.T) {
 	}
 	if cleared, err := ClearReports(now, Caller{Human: "olivia"}); err != nil || cleared != 0 {
 		t.Fatalf("a second clear: %d, %v", cleared, err)
+	}
+}
+
+// What counts as a report: a triage request; an info notice the automatic
+// intake raised, which carries its tier; not the info request an agent raises
+// to ask the person something.
+func TestInfoQuestionIsNotAReport(t *testing.T) {
+	isolateNeeds(t)
+	asAgent(t, "intake-agent")
+	notice, err := RaiseTriage(context.Background(), "fb-1", "Session server incident", "p0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	question := raise(t, "--kind", "info", "--title", "Which database shall I use for the import?")
+	if n := mustFind(t, notice).Approval.Need; n.Kind != NeedInfo || n.Tier != "p0" || !mustFind(t, notice).IsReport() {
+		t.Fatalf("the intake's notice is not a report: kind=%q tier=%q", n.Kind, n.Tier)
+	}
+	if mustFind(t, question).IsReport() {
+		t.Fatal("an agent's info question is drawn as a report")
 	}
 }
 

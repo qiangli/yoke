@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type dashboardInputs struct {
@@ -71,17 +72,27 @@ func (dashboardSource) Load(ctx context.Context, b *Board, opts Options) error {
 		if err != nil {
 			b.Warnings = append(b.Warnings, err.Error())
 		}
-		for _, r := range pending {
-			if ask.NeedsHuman(r, b.GeneratedAt) {
-				b.dashboard.ages = append(b.dashboard.ages, int64(b.GeneratedAt.Sub(r.Created).Seconds()))
-			}
-		}
+		b.dashboard.ages = needsAges(pending, b.GeneratedAt)
 	}
 	runs, _ := json.Marshal(duties)
 	home, _ := state.Home()
 	b.dashboard.seat = []string{auth.Holder.Name, strconv.FormatUint(auth.Epoch, 10), strconv.FormatBool(kept), strconv.FormatBool(running), s.Agent, s.Tool, s.Model, strconv.Itoa(s.Band), strconv.FormatBool(state.AutoEnabled(home)), string(session), string(runs)}
 	b.dashboard.summary = fmt.Sprintf("epoch %d, running %t, %d duties", auth.Epoch, running, len(duties))
 	return nil
+}
+
+// needsAges is the age of each request that waits on the person's decision,
+// oldest list order kept. It feeds the decisions gauge. A report needs no
+// decision (ask.Request.ClearableReport), so the gauge does not count it: the person
+// is told how many things wait on a choice, not how many cards they hold.
+func needsAges(pending []ask.Request, now time.Time) []int64 {
+	var ages []int64
+	for _, r := range pending {
+		if ask.NeedsHuman(r, now) && !r.ClearableReport() {
+			ages = append(ages, int64(now.Sub(r.Created).Seconds()))
+		}
+	}
+	return ages
 }
 
 func stewardPanel() Panel {

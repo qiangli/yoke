@@ -52,15 +52,18 @@ func needsByTitle(t *testing.T, h http.Handler, cookie *http.Cookie) map[string]
 	return out
 }
 
-// A report that needs no decision is marked as one on the board: an info
-// notice, or a triage request with no risk tag. A tagged report, an approval
-// and a decision are not marked: a clear-all must never answer them. A request
-// also carries what `bashy approve show` names and the card lacked: the
-// default, the precedent behind the recommendation and the declared fields.
+// A report that needs no decision is marked as one on the board: a triage
+// request, or the info notice the automatic intake raises (it carries a tier).
+// An info request an agent raises to ask something is a question, not a
+// report. Nor is a tagged report, an approval or a decision: a clear-all must
+// never answer them. A request also carries what `bashy approve show` names
+// and the card lacked: the default, the precedent behind the recommendation,
+// the declared fields and effects.
 func TestBoardOverviewMarksReportsAndCarriesTheDefault(t *testing.T) {
 	isolateNeedsStore(t)
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedTriage, Title: "bashy git: unknown flag", Refs: []string{"todo:fb-1"}})
-	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Build finished"})
+	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Session server incident", Tier: "p0", Urgency: "urgent"})
+	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Which database shall I use for the import?"})
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedTriage, Title: "Report six", Risk: []string{"money"}})
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedApproval, Title: "Deploy the hotfix"})
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: "Drive Duet through your browser?",
@@ -68,11 +71,12 @@ func TestBoardOverviewMarksReportsAndCarriesTheDefault(t *testing.T) {
 		Recommend: "sheet", Default: "sheet", Fields: []ask.FieldValue{{Name: "cost", Value: 5, Unit: "usd"}}})
 
 	byTitle := needsByTitle(t, boardWithNeeds(t), nil)
-	if len(byTitle) != 5 {
+	if len(byTitle) != 6 {
 		t.Fatalf("needs_you holds %d: %v", len(byTitle), byTitle)
 	}
 	for title, report := range map[string]bool{
-		"bashy git: unknown flag": true, "Build finished": true, "Report six": false,
+		"bashy git: unknown flag": true, "Session server incident": true,
+		"Which database shall I use for the import?": false, "Report six": false,
 		"Deploy the hotfix": false, "Drive Duet through your browser?": false,
 	} {
 		if got := byTitle[title]["report"] == true; got != report {

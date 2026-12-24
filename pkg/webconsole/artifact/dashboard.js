@@ -46,8 +46,11 @@
     .bd-need .rec { font-weight: 700; }
     .bd-need .acts .opt { flex: 1 1 16rem; text-align: left; overflow-wrap: anywhere; }
     .bd-need .opt .name { display: block; font-weight: 400; }
-    .bd-need .plain, .bd-need .decline { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+    .bd-need .plain, .bd-need .decline, .bd-need .reason { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
     .bd-need .decline { margin-top: .3rem; padding-top: .35rem; border-top: 1px dashed var(--border); }
+    .bd-need .reason input { flex: 1 1 12rem; }
+    .bd-need .what { margin-top: .15rem; }
+    .bd-need .opt .note { display: block; font-weight: 400; font-size: .78rem; color: var(--muted-foreground); }
     .bd-need code { font-size: .78rem; }
     .bd-need .conversation-link svg { width: 1rem; height: 1rem; }
     .bd-needs .bd-reports { margin-top: .5rem; border-top: 1px solid var(--border); padding-top: .45rem; }
@@ -123,6 +126,14 @@
     return a;
   }
 
+  // askBack offers to ask the requester what happens: the same 1:1 chat the
+  // card links to beside the asker's name, as a control with words on it.
+  function askBack(n) {
+    const a = el("a", "btn ask-back", "Ask " + n.from + " for details");
+    a.href = conversationLink("dm", n.from, "").href;
+    return a;
+  }
+
   // needRowInUse says whether a row is under the reader: the person is typing
   // in it or has typed in it (its reason box holds text, or the keyboard is in
   // it), or the pointer rests on it. Such a row is never replaced by a refresh
@@ -153,8 +164,9 @@
       head = el("h2");
       host.prepend(head);
     }
-    head.textContent = "Needs you (" + ns.length + ")";
+    // The count is of what waits on a choice; the reports keep their own.
     const asks = ns.filter((n) => !n.report);
+    head.textContent = "Needs you (" + asks.length + ")";
     const existing = [...host.querySelectorAll(":scope > .bd-need")];
     const matches = (row, n) => row.dataset.needId === n.id || row.dataset.need === n.short ||
       row.dataset.needId === (n.id || n.short) || row.dataset.need === (n.id || n.short);
@@ -179,42 +191,53 @@
 
   // renderReports draws the reports that need no decision as one group after
   // the requests that wait on a choice: folded, with their count, and for the
-  // signed-in owner one button that clears them. A refresh never changes the
-  // group under the reader — an open fold is being read, and so is one under
-  // the pointer or the keyboard — except for its count. The reader's own
-  // clear asks for the change.
+  // signed-in owner one button that clears them. The rows fold; the button
+  // does not, so the owner need not open the reports to clear them. A refresh
+  // never changes the group under the reader — an open fold is being read, and
+  // so is one under the pointer or the keyboard — except for its count. The
+  // reader's own clear asks for the change.
   function renderReports(reports, d, host, onAnswered) {
     let group = host.querySelector(":scope > .bd-reports");
+    const fold = group ? group.querySelector("details") : null;
     const kept = !!group && Date.now() >= clearAskedUntil &&
-      (group.open || (d.can_answer && needRowInUse(group)));
+      (!!fold && fold.open || (d.can_answer && needRowInUse(group)));
     if (!reports.length) {
       if (group && !kept) group.remove();
       return;
     }
     if (!group) {
-      group = el("details", "bd-reports");
+      group = el("div", "bd-reports");
       host.append(group);
     }
     if (kept) {
       group.querySelector("summary .reports-count").textContent = "Reports (" + reports.length + ")";
+      const effect = group.querySelector(":scope > .acts .effect");
+      if (effect) effect.textContent = clearEffect(reports.length);
       return;
     }
     group.replaceChildren();
+    const details = el("details");
     const summary = el("summary");
     // Not the class "count": the page's stylesheet makes that an unread badge.
     summary.append(el("span", "reports-count", "Reports (" + reports.length + ")"), el("span", "meta", "need no answer"));
     const rows = el("div", "bd-report-rows");
     for (const n of reports) rows.append(needEl(n, false, onAnswered, true));
-    group.append(summary, rows);
+    details.append(summary, rows);
+    group.append(details);
     if (!d.can_answer) return;
     const clear = el("button", "btn", "Clear all reports");
     clear.type = "button";
     clear.addEventListener("click", () => clearReports(group, clear, onAnswered));
     const acts = el("div", "acts");
     const line = el("div", "decline");
-    line.append(clear, el("span", "meta", "marks " + reports.length + " reports as seen; answers no approval or decision"));
+    // A real space, not only the gap of the layout: the text is read and copied too.
+    line.append(clear, document.createTextNode(" "), el("span", "meta effect", clearEffect(reports.length)));
     acts.append(line);
     group.append(acts);
+  }
+
+  function clearEffect(count) {
+    return "marks " + count + " reports as seen; answers no approval or decision";
   }
 
   // clearAskedUntil is when the reader's clear stops asking for the group to
@@ -272,15 +295,27 @@
     if (n.precedent) addBit("recommended by " + n.precedent);
     box.append(meta);
     if (n.refs && n.refs.length) box.append(el("div", "meta", "belongs to: " + n.refs.join(", ")));
+    const opts = n.options || [];
+    // What happens, in the request's own words: the effect it declares and
+    // what it may cost. An option's sentence says what choosing it does. A
+    // requester who gave none of that is quoted as such, and the person is
+    // offered to ask.
+    const shown = (list) => list.map((f) => [f.name, f.value, f.unit].filter((x) => x !== undefined && x !== "").join(" ")).join(" · ");
+    const facts = [];
+    if (n.effects && n.effects.length) facts.push("Effect: " + n.effects.join(", "));
     if (n.fields && n.fields.length) {
-      box.append(el("div", "meta", "declares: " + n.fields.map((f) => [f.name, f.value, f.unit].filter((x) => x !== undefined && x !== "").join(" ")).join(" · ")));
+      const cost = n.fields.filter((f) => /^(cost|price|amount)$/i.test(f.name || ""));
+      const other = n.fields.filter((f) => !cost.includes(f));
+      if (cost.length) facts.push("Cost: " + cost.map((f) => [f.value, f.unit].filter((x) => x !== undefined && x !== "").join(" ")).join(" · ") +
+        (other.length ? " · declares " + shown(other) : ""));
+      else facts.push("Declares: " + shown(other));
     }
+    const hasDetails = facts.length > 0 || opts.some((o) => o.name);
     const acts = el("div", "acts");
     // An answer names the key that an agent's advice and `bashy approve show`
     // name, then its sentence. The default comes first and is marked at the
     // start, where it is read before the sentence and not after it; an option
     // that is only recommended is marked so.
-    const opts = n.options || [];
     const isDefault = (o) => !!o.id && o.id === n.default;
     const isRecommended = (o) => !!o.id && o.id === n.recommend;
     const mark = (o) => (isDefault(o) ? "Default" : isRecommended(o) ? "Recommended" : "");
@@ -289,16 +324,28 @@
     const optionParts = (o) => [
       ...(mark(o) ? [el("span", "mark", mark(o) + ":")] : []),
       ...(o.id ? [el("span", "key", o.id)] : []),
+      // Nothing applies the default by itself: past its deadline the request waits.
+      ...(isDefault(o) && n.deadline ? [el("span", "note", "nothing is chosen until you answer")] : []),
       ...(o.name ? [el("span", "name", o.name)] : []),
     ];
     const optionLabel = (o) => optionParts(o).map((p) => p.textContent).join(" ");
+    for (const text of facts) box.append(el("div", "meta what", text));
     // A report needs no answer: there is nothing to choose and nothing to sign in for.
     if (report) return box;
+    if (!hasDetails) {
+      const none = el("div", "meta what", "The agent gave no details");
+      if (n.from) none.append(document.createTextNode(" "), askBack(n));
+      acts.append(none);
+    }
     if (canAnswer) {
+      // The reason goes with every answer, so it comes before them all, not
+      // after decline as if it were decline's own.
       const reason = el("input");
       reason.type = "text";
-      reason.placeholder = "reason (optional)";
       reason.setAttribute("aria-label", "Reason for " + n.title);
+      const why = el("label", "reason");
+      why.append(el("span", "meta", "Reason (optional), sent with any answer"), reason);
+      acts.append(why);
       const send = async (verdict, option, btn) => {
         btn.disabled = true;
         const r = await fetch(url("/needs/" + encodeURIComponent(n.id)), {
@@ -323,12 +370,14 @@
         acts.append(b);
       }
       if (!opts.length) {
-        // With no options the answer is yes or no; each says which it is.
+        // With no options the answer is a yes or a no to this very request;
+        // each says so.
         const yes = el("button", "btn rec", n.kind === "info" ? "Acknowledge" : "Allow");
         yes.type = "button";
         yes.addEventListener("click", () => send("allow", "", yes));
         const plain = el("div", "plain");
-        plain.append(yes, el("span", "meta", "answers yes"));
+        plain.append(yes, document.createTextNode(" "),
+          el("span", "meta", n.kind === "info" ? "the agent is told you have read this" : "yes to: " + n.title));
         acts.append(plain);
       }
       // Decline is not a third answer beside the others: it stands apart on
@@ -337,8 +386,9 @@
       const no = el("button", "btn", opts.length ? "Decline all" : "Deny");
       no.type = "button";
       no.addEventListener("click", () => send("deny", "", no));
-      decline.append(no, el("span", "meta", opts.length ? "answers no: none of the options is chosen" : "answers no"));
-      acts.append(decline, reason);
+      decline.append(no, document.createTextNode(" "),
+        el("span", "meta", opts.length ? "no to all: none of the options is chosen" : "no to: " + n.title));
+      acts.append(decline);
     } else {
       if (opts.length) acts.append(el("span", "meta", ranked.map(optionLabel).join(" · ")));
       const login = el("a", null, "Sign in as the host owner");

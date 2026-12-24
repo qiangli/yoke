@@ -52,8 +52,10 @@ type agendaNeeds struct {
 	BySeverity agendaSeverities `json:"by_severity"`
 	// Approvals is how many requests wait on the person's decision (the set
 	// `bashy approve list` shows as needing the person), and NewestApproval
-	// the newest of them. Count, Severity and Line keep their meaning: every
-	// item, approvals included. Today and the board's box both draw these.
+	// the newest of them. Count and Line keep their meaning: every item,
+	// requests included. Severity and BySeverity take the items that wait on
+	// a decision, like Approvals: a report needs none, so it is counted and
+	// listed, and raises nothing. Today and the board's box both draw these.
 	Approvals      int                `json:"approvals"`
 	NewestApproval *agendaApprovalRef `json:"newest_approval,omitempty"`
 	Items          []agendaItem       `json:"items"`
@@ -78,6 +80,8 @@ type agendaItem struct {
 	Severity   string `json:"severity"`
 	AgeSeconds int64  `json:"age_seconds"`
 	Source     string `json:"source"` // request | intake | sprint | proposal
+	// Report marks a request that needs no decision (ask.Request.ClearableReport).
+	Report bool `json:"report,omitempty"`
 }
 
 type agendaSprint struct {
@@ -125,6 +129,8 @@ type agendaNeed struct {
 	ID, Kind, Title, Urgency, State string
 	Created                         time.Time
 	Refs                            []string
+	// Report: the request needs no decision (ask.Request.ClearableReport).
+	Report bool
 }
 
 // agendaProposal is one line of shape/proposals.jsonl.
@@ -196,7 +202,7 @@ func collectAgenda(now time.Time) (agendaInput, error) {
 		}
 		n := r.Approval.Need
 		in.Needs = append(in.Needs, agendaNeed{ID: r.ID, Kind: n.Kind, Title: n.Title,
-			Urgency: n.Urgency, State: ask.NeedState(r, now), Created: r.Created, Refs: n.Refs})
+			Urgency: n.Urgency, State: ask.NeedState(r, now), Created: r.Created, Refs: n.Refs, Report: r.ClearableReport()})
 	}
 
 	seen := map[string]bool{}
@@ -355,10 +361,12 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 	asked := map[string]int{}
 	var newest time.Time
 	for _, n := range in.Needs {
-		a.Needs.Approvals++
-		if a.Needs.NewestApproval == nil || n.Created.After(newest) {
-			newest = n.Created
-			a.Needs.NewestApproval = &agendaApprovalRef{ID: n.ID, Title: agendaLine(n.Title)}
+		if !n.Report {
+			a.Needs.Approvals++
+			if a.Needs.NewestApproval == nil || n.Created.After(newest) {
+				newest = n.Created
+				a.Needs.NewestApproval = &agendaApprovalRef{ID: n.ID, Title: agendaLine(n.Title)}
+			}
 		}
 		sev := "grey"
 		switch {
@@ -368,7 +376,7 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 			sev = "amber"
 		}
 		items = append(items, agendaItem{ID: n.ID, Kind: n.Kind, Title: agendaLine(n.Title),
-			Severity: sev, AgeSeconds: age(n.Created), Source: "request"})
+			Severity: sev, AgeSeconds: age(n.Created), Source: "request", Report: n.Report})
 		for _, ref := range n.Refs {
 			if id, ok := strings.CutPrefix(ref, "todo:"); ok {
 				asked[id] = len(items) - 1
@@ -442,6 +450,9 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 	a.Needs.Items = items
 	a.Needs.Count = len(items)
 	for _, it := range items {
+		if it.Report {
+			continue
+		}
 		switch it.Severity {
 		case "red":
 			a.Needs.BySeverity.Red++
@@ -455,7 +466,13 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 		a.Needs.Severity = "none"
 		a.Needs.Line = "Nothing is waiting on you."
 	} else {
-		a.Needs.Severity = items[0].Severity
+		a.Needs.Severity = "none"
+		for _, it := range items {
+			if !it.Report {
+				a.Needs.Severity = it.Severity
+				break
+			}
+		}
 		a.Needs.Line = items[0].Title
 		if len(items) > 1 {
 			a.Needs.Line += fmt.Sprintf(" and %d more", len(items)-1)
