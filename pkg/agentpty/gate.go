@@ -147,6 +147,7 @@ const GateNagClearPayload = "0"
 // the raw tail never sees "trust this folder", the prompt is never cleared, and
 // the next write (an instruction, a mail block) lands in the dialog and quits it.
 func ClassifyGate(tail string) GateVerdict {
+	raw := tail
 	tail = ScreenText(tail)
 	low := strings.ToLower(tail)
 	if strings.TrimSpace(low) == "" {
@@ -157,6 +158,8 @@ func ClassifyGate(tail string) GateVerdict {
 	if sig, ok := findSignature(low, nagGateSignatures); ok {
 		return GateVerdict{Kind: GateNag, Signature: sig}
 	}
+	tail = promptRows(raw)
+	low = strings.ToLower(tail)
 	if sig, ok := findSignature(low, []string{
 		"do you trust", "do you want to trust", "trust the contents", "trust this directory",
 		"quick safety check", "yes, i trust", "trust this workspace",
@@ -167,7 +170,7 @@ func ClassifyGate(tail string) GateVerdict {
 	}
 	if sig, ok := findSignature(low, []string{
 		"no api key", "api key not set", "api key is not set",
-		"missing api key", "api key required",
+		"missing api key", "api key required", "enter your api key",
 	}); ok {
 		return GateVerdict{Kind: GateAPIKey, Signature: sig}
 	}
@@ -491,7 +494,8 @@ func screenEnd(raw string, n int) string {
 	raw = cursorRow.ReplaceAllStringFunc(raw, func(m string) string {
 		r := cursorRow.FindStringSubmatch(m)[1]
 		if r == row {
-			return m
+			// Preserve the word break without leaving a second cursor move.
+			return " "
 		}
 		row = r
 		return "\n"
@@ -515,6 +519,52 @@ func findSignature(low string, signatures []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Keep row boundaries until we have identified a dialog. A phrase in a
+// transcript is not a reason to hold input or automatically answer trust.
+var promptStart = regexp.MustCompile(`(?i)^(?:` +
+	`(?:quick safety check:? )?(?:do you (?:want to )?trust|trust (?:this|the contents)) .+\?|` +
+	`[❯›➤] [0-9]+[.)] (?:yes, i trust|trust and continue|sign in)|` +
+	`(?:you are (?:currently )?)?not (?:signed|logged) in[.!]?$|` +
+	`(?:authentication|login) required(?:[.!:]| before continuing|$)|` +
+	`(?:please )?(?:log ?in|sign[ -]in|authenticate)[.!:]?$|` +
+	`(?:please )?(?:log ?in|sign[ -]in|authenticate) (?:to|with|at) |you must log in|session expired(?:[.!:]| [—-]|$)|` +
+	`(?:error: |authentication failed: )?(?:no api key|api key (?:is )?not set|missing api key|api key required|enter your api key)|` +
+	`(?:first copy your one-time code|go to the following link in your browser|open the following (?:url|link)|visit (?:this|the) url|enter the code|device (?:code|login))[: ])`)
+
+func promptRows(raw string) string {
+	rows := strings.Split(screenEnd(raw, trustDialogLines), "\n")
+	fenced, tool := false, false
+	start := -1
+	for i, row := range rows {
+		line := ScreenText(row)
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			if fenced {
+				tool = false
+			}
+			fenced = !fenced
+			start = -1
+			continue
+		}
+		if strings.EqualFold(line, "tool output:") || strings.EqualFold(line, "tool result:") {
+			tool = true
+			start = -1
+		}
+		if fenced || tool {
+			if strings.EqualFold(line, "end tool output") || isComposerReadyRow(strings.ToLower(line)) {
+				tool = false
+			}
+			continue
+		}
+		if start < 0 && promptStart.MatchString(line) {
+			start = i
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	return ScreenText(strings.Join(rows[start:], "\n"))
 }
 
 func authLoginGateSignature(low string) (string, bool) {
