@@ -16,8 +16,8 @@ import (
 	"github.com/go-git/go-git/v5/storage/memory"
 )
 
-func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, error) {
-	var heads, tags, exitCode, endOptions bool
+func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	var heads, tags, exitCode, endOptions, symref bool
 	var positional []string
 	for _, arg := range args {
 		if endOptions || !strings.HasPrefix(arg, "-") {
@@ -31,6 +31,8 @@ func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, 
 			heads = true
 		case "--tags", "-t":
 			tags = true
+		case "--symref":
+			symref = true
 		case "--exit-code":
 			exitCode = true
 		default:
@@ -40,17 +42,37 @@ func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, 
 	if len(positional) == 0 || len(ConfigOverridesFromContext(ctx)) != 0 {
 		return nil, ErrUnsupported
 	}
-	ep, err := transport.NewEndpoint(positional[0])
-	// Hosts, credentials, SSH commands and named remotes use Git's
-	// transport configuration. The in-process file transport needs none.
-	if err != nil || ep.Protocol != "file" || ep.Host != "" || !strings.HasPrefix(positional[0], "file://") {
+	raw := positional[0]
+	if symref && !strings.Contains(raw, ":") {
+		repo, err := openRepo(dir)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		r, err := repo.Remote(raw)
+		if err != nil || len(r.Config().URLs) == 0 {
+			return nil, ErrUnsupported
+		}
+		raw = r.Config().URLs[0]
+	}
+	ep, err := transport.NewEndpoint(raw)
+	if err != nil {
 		return nil, ErrUnsupported
 	}
-	// file:///C:/... has a URL path with a leading slash before the drive.
-	if strings.HasPrefix(ep.Path, "/") && filepath.VolumeName(ep.Path[1:]) != "" {
-		ep.Path = ep.Path[1:]
-	}
-	if !filepath.IsAbs(ep.Path) {
+	// The default-branch query needs only the advertised HEAD and its
+	// target. No tag peeling or host credential helper is needed on
+	// a public HTTPS origin. Preserve fallback for other transports.
+	headOnly := symref && len(positional) == 2 && positional[1] == "HEAD"
+	switch {
+	case ep.Protocol == "https" && headOnly && ep.User == "" && ep.Password == "":
+	case ep.Protocol == "file" && ep.Host == "" && strings.HasPrefix(raw, "file://"):
+		if strings.HasPrefix(ep.Path, "/") && filepath.VolumeName(ep.Path[1:]) != "" {
+			ep.Path = ep.Path[1:]
+		}
+		if !filepath.IsAbs(ep.Path) {
+			return nil, ErrUnsupported
+		}
+		raw = ep.Path
+	default:
 		return nil, ErrUnsupported
 	}
 	patterns := positional[1:]
@@ -60,7 +82,7 @@ func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, 
 		}
 	}
 
-	remote := gogit.NewRemote(memory.NewStorage(), &config.RemoteConfig{URLs: []string{ep.Path}})
+	remote := gogit.NewRemote(memory.NewStorage(), &config.RemoteConfig{URLs: []string{raw}})
 	refs, err := remote.ListContext(ctx, &gogit.ListOptions{PeelingOption: gogit.IgnorePeeled})
 	if err != nil && !errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return nil, ErrUnsupported
@@ -69,7 +91,7 @@ func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, 
 	// The file transport's go-git server does not advertise peeled tags.
 	var repo *gogit.Repository
 	for _, ref := range refs {
-		if !ref.Name().IsTag() {
+		if headOnly || !ref.Name().IsTag() {
 			continue
 		}
 		if repo == nil {
@@ -113,6 +135,9 @@ func nativeLsRemote(ctx context.Context, _ string, args []string) (*ExecResult, 
 			}
 		}
 		if hash != plumbing.ZeroHash && matchesRemoteRef(ref.Name().String(), patterns) {
+			if symref && ref.Type() == plumbing.SymbolicReference {
+				fmt.Fprintf(&out, "ref: %s\t%s\n", ref.Target(), ref.Name())
+			}
 			fmt.Fprintf(&out, "%s\t%s\n", hash, ref.Name())
 		}
 	}

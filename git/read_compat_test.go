@@ -108,12 +108,16 @@ func bareRemoteFixture(t *testing.T) (string, string, string) {
 
 func TestNativeLsRemoteParity(t *testing.T) {
 	dir, _, remote := bareRemoteFixture(t)
+	hostGit(t, dir, "remote", "add", "origin", remote)
 	for _, tc := range []struct {
 		name string
 		args []string
 		code int
 	}{
 		{"all", []string{remote}, 0},
+		{"symref HEAD", []string{"--symref", remote, "HEAD"}, 0},
+		{"symref origin HEAD", []string{"--symref", "origin", "HEAD"}, 0},
+		{"symref heads", []string{"--symref", "--heads", remote}, 0},
 		{"exact", []string{remote, "refs/heads/main"}, 0},
 		{"tail glob", []string{remote, "topic/*"}, 0},
 		{"multiple patterns", []string{remote, "main", "v1*"}, 0},
