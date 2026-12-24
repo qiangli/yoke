@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
@@ -117,7 +118,7 @@ func runMeetServe(ctx context.Context, out io.Writer, surface, bind string, port
 	addr := fmt.Sprintf("%s:%d", bind, port)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newServeHandler(ctx, MountOptions{}),
+		Handler:           newServeHandler(ctx, MountOptions{Names: []string{bind}}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	fmt.Fprintf(out, "%s serve → http://%s/  (Bashy Meet; channels + direct messages)\n", surface, addr)
@@ -263,7 +264,19 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	// with no OTLP exporter configured the global provider is a no-op, so this is
 	// span-shaped bookkeeping that never leaves the process. Telemetry is never a
 	// hard dependency of serving a room.
-	return otelhttp.NewHandler(mux, otelServiceName)
+	served := otelhttp.NewHandler(mux, otelServiceName)
+	if opts.Gate != nil {
+		// The embedder has its own names, sign-in and gate.
+		return served
+	}
+	// In front of every route, sockets, health and the page included: direct
+	// loopback callers need no sign-in, so the name they used has to be ours.
+	return hostguard.Wrap(hostguard.Options{
+		Names: opts.Names, AllowOrigin: coopauth.RelayedOrigin,
+		Refuse: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("meet: %w", err))
+		},
+	}, served)
 }
 
 // serveGuard builds the cooperative-auth policy for the room routes.
@@ -1072,34 +1085,16 @@ var wsUpgrader = websocket.Upgrader{CheckOrigin: originAllowed}
 // read-only, which bounds the damage to disclosure — disclosure of the entire
 // transcript.
 //
-// Three cases, in order:
-//
-//   - No Origin header at all: not a browser. A CLI, a Go client, a test. Browsers
-//     always send one on a WebSocket handshake, so its absence cannot be a page.
-//   - A loopback origin: the machine owner at their own keyboard, on whatever port
-//     the SPA dev server happens to be using. This is the local development path
-//     the design insists must work with no cloudbox and no pairing.
-//   - Anything else must match the host the request arrived for. Behind outpost
-//     that is X-Forwarded-Host (r.Host is the loopback hop, and comparing against
-//     it would refuse every legitimate tunneled client).
+// No Origin is a program, not a page. Otherwise the page must be this server's
+// own, exact port included, or the one the relay published. The name the
+// request used is checked in front of the whole server (hostguard).
 func originAllowed(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
+	origin := r.Header.Get("Origin")
+	if origin == "" || coopauth.RelayedOrigin(r, origin) {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	if isLoopbackHost(u.Hostname()) {
-		return true
-	}
-	for _, h := range requestHosts(r) {
-		if strings.EqualFold(u.Host, h) {
-			return true
-		}
-	}
-	return false
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
 }
 
 func isLoopbackHost(host string) bool {
@@ -1108,22 +1103,6 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(strings.Trim(host, "[]"))
 	return ip != nil && ip.IsLoopback()
-}
-
-// requestHosts lists the hosts this request may legitimately have been made for,
-// most-external first. X-Forwarded-Host may carry a comma-separated chain when
-// more than one proxy is in front; the first entry is the one the browser typed.
-func requestHosts(r *http.Request) []string {
-	var out []string
-	for h := range strings.SplitSeq(r.Header.Get("X-Forwarded-Host"), ",") {
-		if h = strings.TrimSpace(h); h != "" {
-			out = append(out, h)
-		}
-	}
-	if r.Host != "" {
-		out = append(out, r.Host)
-	}
-	return out
 }
 
 func handleObserveWS(w http.ResponseWriter, r *http.Request) {

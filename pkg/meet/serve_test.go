@@ -744,9 +744,10 @@ func TestObserveWSOriginPolicy(t *testing.T) {
 		want                              bool
 	}{
 		{"no origin at all is not a browser", "", "", "127.0.0.1:8637", true},
-		{"loopback by ip", "http://127.0.0.1:5173", "", "127.0.0.1:8637", true},
-		{"loopback by name", "http://localhost:5173", "", "127.0.0.1:8637", true},
-		{"ipv6 loopback", "http://[::1]:5173", "", "127.0.0.1:8637", true},
+		{"our own page", "http://127.0.0.1:8637", "", "127.0.0.1:8637", true},
+		{"another server here, by ip", "http://127.0.0.1:5173", "", "127.0.0.1:8637", false},
+		{"another server here, by name", "http://localhost:5173", "", "127.0.0.1:8637", false},
+		{"another server here, ipv6", "http://[::1]:5173", "", "127.0.0.1:8637", false},
 		{"same host as the request", "https://box.example", "", "box.example", true},
 		{"the tunnelled host", "https://cloud.example", "cloud.example", "127.0.0.1:8637", true},
 		{"a proxy chain names the browser's host first", "https://cloud.example", "cloud.example, inner.local", "127.0.0.1:8637", true},
@@ -763,6 +764,7 @@ func TestObserveWSOriginPolicy(t *testing.T) {
 			}
 			if c.forwardedHost != "" {
 				r.Header.Set("X-Forwarded-Host", c.forwardedHost)
+				r.Header.Set("X-Forwarded-Prefix", "/h/box/app/meet")
 			}
 			if got := originAllowed(r); got != c.want {
 				t.Errorf("originAllowed(%q via %q) = %v, want %v", c.origin, c.forwardedHost, got, c.want)

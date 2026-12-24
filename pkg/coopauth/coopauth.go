@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -359,4 +360,24 @@ func ExternalBase(r *http.Request) string {
 		host = r.Host
 	}
 	return proto + "://" + host
+}
+
+// RelayedOrigin reports whether a request came through the relay from the page
+// the relay itself published. Hand it to hostguard: a foreign page cannot pass
+// it, because a browser does not let it add these headers to a request to
+// another site. It is not a sign-in; the server's own gate still decides.
+func RelayedOrigin(r *http.Request, origin string) bool {
+	if !ArrivedViaCloud(r) {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	for host := range strings.SplitSeq(r.Header.Get(HdrForwardedHost), ",") {
+		if host = strings.TrimSpace(host); host != "" && strings.EqualFold(u.Host, host) {
+			return true
+		}
+	}
+	return false
 }

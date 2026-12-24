@@ -33,7 +33,7 @@ func TestRoomRelayTranscriptAndConnectedDevice(t *testing.T) {
 	}
 	backend := Handler(t.Context())
 	request := func(ctx context.Context, method, path, body, member, prefix string) *httptest.ResponseRecorder {
-		r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(ctx, method, "http://localhost"+path, strings.NewReader(body))
 		stamp := strconv.FormatInt(time.Now().Unix(), 10)
 		secret := "relay-fixture-secret"
 		if prefix == "/meet" {

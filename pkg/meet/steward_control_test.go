@@ -80,7 +80,7 @@ func TestStewardControlRefusesCloudCallers(t *testing.T) {
 	installFakeStewardHost(t, host)
 	h := newServeHandler(context.Background(), MountOptions{})
 	for _, path := range []string{"/api/steward/start", "/api/steward/stop"} {
-		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"agent":"codex"}`))
+		r := httptest.NewRequest(http.MethodPost, "http://localhost"+path, strings.NewReader(`{"agent":"codex"}`))
 		r.RemoteAddr = "127.0.0.1:1234"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(coopauth.HdrForwardedPrefix, "/matrix/h/box/app/meet")

@@ -59,7 +59,7 @@ func TestEventsFeedFollowsUnitState(t *testing.T) {
 	get := func() int {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		req := httptest.NewRequest("GET", "/api/events", nil).WithContext(ctx)
+		req := httptest.NewRequest("GET", "http://localhost/api/events", nil).WithContext(ctx)
 		req.RemoteAddr = "127.0.0.1:1"
 		rec := httptest.NewRecorder()
 		done := make(chan struct{})

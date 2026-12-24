@@ -18,6 +18,10 @@ type MountOptions struct {
 	// so the default gate would read a freshly-mounted loopback request as
 	// "arrived via cloud" and 403 the machine owner on their own machine.
 	Gate func(http.Handler) http.Handler
+
+	// Names are further host names the operator gave this server. Only the
+	// default gate uses them; an embedder checks names in front of its own.
+	Names []string
 }
 
 // Handler is the web room as an http.Handler: the embedded SPA at /, the JSON

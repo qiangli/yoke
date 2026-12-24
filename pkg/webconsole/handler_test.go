@@ -14,6 +14,7 @@ import (
 func newTestHandler(t *testing.T, opts Options) http.Handler {
 	t.Helper()
 	opts.Ctx = context.Background()
+	opts.Names = append(opts.Names, "example.com") // the Host httptest.NewRequest gives
 	h, closer, err := Handler(opts)
 	if err != nil {
 		t.Fatalf("Handler: %v", err)

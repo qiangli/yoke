@@ -128,7 +128,7 @@ func TestRelayDMHTTPUsesChatAndPersistsTranscript(t *testing.T) {
 	t.Cleanup(func() { invokeRelayDM = old })
 
 	h := newServeHandler(context.Background(), MountOptions{})
-	post := httptest.NewRequest(http.MethodPost, "/api/dms", strings.NewReader(`{"Agent":"codex"}`))
+	post := httptest.NewRequest(http.MethodPost, "http://localhost/api/dms", strings.NewReader(`{"Agent":"codex"}`))
 	post.RemoteAddr = "127.0.0.1:1234"
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, post)
@@ -136,7 +136,7 @@ func TestRelayDMHTTPUsesChatAndPersistsTranscript(t *testing.T) {
 		t.Fatalf("create status=%d body=%s", w.Code, w.Body.String())
 	}
 
-	get := httptest.NewRequest(http.MethodGet, "/api/dms/codex", nil)
+	get := httptest.NewRequest(http.MethodGet, "http://localhost/api/dms/codex", nil)
 	get.RemoteAddr = "127.0.0.1:1234"
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, get)
@@ -176,7 +176,7 @@ func TestRelayDMRecallRetractsTheMessageItNamed(t *testing.T) {
 	h := newServeHandler(context.Background(), MountOptions{})
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:1234"
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

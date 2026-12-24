@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostauth"
+	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/pagecontrol"
 	"github.com/qiangli/yoke/pkg/social/profilepage"
@@ -59,6 +60,10 @@ type Options struct {
 	// Scope is the filesystem root the Files panel is confined to. Empty means
 	// the working directory.
 	Scope string
+	// Names are further host names the operator gave this console, for example
+	// the name it is bound to. It answers only to these, localhost, IP
+	// addresses and the computer's own name.
+	Names []string
 	// Launcher replaces the start page with a directory containing index.html.
 	Launcher string
 	// AllowWrite enables the Files panel's write operations. Default read-only.
@@ -228,7 +233,21 @@ func consoleGuard(opts Options) *coopauth.Guard {
 // and outpost or a desktop shell is the same shape.
 func Handler(opts Options) (http.Handler, func() error, error) {
 	_, h, closer, err := newHandler(opts)
-	return h, closer, err
+	if err != nil {
+		return nil, closer, err
+	}
+	// In front of every route and socket: a local caller needs no sign-in for
+	// most of them, so the name and the page it comes from have to be ours.
+	return hostguard.Wrap(guardOptions(opts.Names), h), closer, nil
+}
+
+func guardOptions(names []string) hostguard.Options {
+	return hostguard.Options{
+		Names: names, AllowOrigin: coopauth.RelayedOrigin,
+		Refuse: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+		},
+	}
 }
 
 // newHandler is Handler plus the server it built. Tests use it to reach state
@@ -618,7 +637,17 @@ func (s *server) proxyTo(p Panel) http.Handler {
 		principal, hasPrincipal := PrincipalFromRequest(req)
 		prefix := coopauth.BasePrefix(req)
 		host, proto := forwardedHostProto(req)
+		ownPage := hostguard.Check(req, guardOptions(s.opts.Names)) == nil
 		inner(req)
+		if p.hostAdmin {
+			// The outpost page answers to its own address and its own pages
+			// only. This console has checked the caller's; a foreign Origin
+			// stays as it is and is refused there.
+			req.Host = endpoint
+			if ownPage && req.Header.Get("Origin") != "" {
+				req.Header.Set("Origin", "http://"+endpoint)
+			}
+		}
 		req.Header.Del(PrincipalHeader)
 		if hasPrincipal {
 			req.Header.Set(PrincipalHeader, principal)

@@ -17,7 +17,7 @@ import (
 
 func meetAPIRequest(t *testing.T, h http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:1234"
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -84,7 +84,7 @@ func TestWebStartWorkRefusesUncontainedHostBeforeLaunch(t *testing.T) {
 	h := newServeHandler(context.Background(), MountOptions{})
 	// Extra client fields are deliberately powerless: the server derives every
 	// launch option and refuses before invoking the launcher.
-	w := meetAPIRequest(t, h, http.MethodPost, "/api/dms/codex/work",
+	w := meetAPIRequest(t, h, http.MethodPost, "http://localhost/api/dms/codex/work",
 		`{"text":"edit and test","allowUnsafe":true,"attended":true}`)
 	if w.Code != http.StatusForbidden || called {
 		t.Fatalf("status=%d launched=%v body=%s", w.Code, called, w.Body.String())
@@ -121,7 +121,7 @@ func TestWebStartWorkRefusesUnnamedCloudActorBeforeLaunch(t *testing.T) {
 	}
 	t.Cleanup(func() { trustedBashyWorkContainment, startRelayDMWork = oldContained, oldStart })
 
-	r := httptest.NewRequest(http.MethodPost, "/api/dms/codex/work", strings.NewReader(`{"text":"edit"}`))
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/api/dms/codex/work", strings.NewReader(`{"text":"edit"}`))
 	r.SetPathValue("agent", "codex")
 	r.Header.Set(coopauth.HdrForwardedPrefix, "/matrix/h/box/app/meet")
 	w := httptest.NewRecorder()
