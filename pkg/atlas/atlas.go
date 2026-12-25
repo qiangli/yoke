@@ -341,6 +341,9 @@ func NarrowEffects(argv []string, base []string) []string {
 // caller cannot approve it.
 func ArgvEffects(argv []string, base []string) []string {
 	out := NarrowEffects(argv, base)
+	if NamesOutputFile(argv) && !slices.Contains(out, EffWrite) {
+		out = append(append([]string(nil), out...), EffWrite)
+	}
 	if len(argv) < 3 || argv[0] != "sprint" || argv[1] != "start" {
 		return out
 	}
@@ -367,6 +370,44 @@ func ArgvEffects(argv []string, base []string) []string {
 		}
 	}
 	return out
+}
+
+// NamesOutputFile reports whether argv makes a filter that otherwise only
+// writes to standard output write a file it names: sort -o, shuf -o and the
+// second operand of uniq. An argument that cannot be told apart counts as one.
+func NamesOutputFile(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	name := argv[0]
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.TrimSuffix(name, ".exe")
+	if name != "sort" && name != "shuf" && name != "uniq" {
+		return false
+	}
+	operands := 0
+	for i := 1; i < len(argv); i++ {
+		a := argv[i]
+		switch {
+		case a == "--":
+			return name == "uniq" && operands+len(argv)-i-1 > 1
+		case len(a) < 2 || a[0] != '-':
+			operands++
+		case name != "uniq":
+			if strings.HasPrefix(a, "--o") || a[1] != '-' && strings.Contains(a, "o") {
+				return true
+			}
+		case a[1] == '-':
+			if a == "--skip-fields" || a == "--skip-chars" || a == "--check-chars" {
+				i++
+			}
+		case strings.ContainsAny(a[len(a)-1:], "fsw"):
+			i++ // the count is the next argument
+		}
+	}
+	return name == "uniq" && operands > 1
 }
 
 // Idiom is one curated composite: commands naturally used together.

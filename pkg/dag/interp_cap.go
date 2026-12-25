@@ -124,6 +124,9 @@ func classifyCommand(ctx context.Context, args []string) (string, []string) {
 	name := commandName(args[0])
 	if !isSelf(args[0], name) {
 		effects := vouchedEffects(ctx, atlasEffectsFor(name))
+		if atlas.NamesOutputFile(args) {
+			effects = append(append([]string(nil), effects...), atlas.EffWrite)
+		}
 		if effects == nil && strings.ContainsAny(args[0], `/\`) {
 			// A program run by its path (`scripts/x.sh`, `./tool`) that neither
 			// the atlas nor a vouch classifies is a child process the body
