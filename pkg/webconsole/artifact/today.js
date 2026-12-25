@@ -149,6 +149,11 @@
     try {
       switch (msg.call) {
         case 'today.read': {
+          if (streamRecord) {
+            if (statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
+            replyTo(senderWin, msg, stripCoreOwned(streamRecord));
+            return;
+          }
           const doc = await readJSON('today/data.json');
           if (statusEl && doc.stats) statusEl.textContent = doc.stats;
           replyTo(senderWin, msg, stripCoreOwned(doc));
@@ -206,11 +211,32 @@
 
   let lastNeedsDigest = '';
 
+  // The needs list is redrawn only when a need itself changes: moving
+  // clocks and gauges in the board payload are not a change.
+  function needsDigest(board) {
+    const strip = function (v) {
+      if (Array.isArray(v)) return v.map(strip);
+      if (v && typeof v === 'object') {
+        const out = {};
+        for (const k of Object.keys(v)) {
+          if (/time|at$|elapsed|age|gauge|live/i.test(k)) continue;
+          out[k] = strip(v[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    return JSON.stringify(strip({
+      needs_you: (board && board.needs_you) || [],
+      can_answer: !!(board && board.can_answer),
+    }));
+  }
+
   function loadNeeds() {
     if (!needsEl || !window.bashyBoard || typeof window.bashyBoard.renderNeeds !== 'function') return;
     readJSON('api/sprint')
       .then(function (board) {
-        const digest = JSON.stringify(board);
+        const digest = needsDigest(board);
         if (digest === lastNeedsDigest) return;
         lastNeedsDigest = digest;
         window.bashyBoard.renderNeeds(board, needsEl, loadNeeds, { plain: true });
@@ -230,6 +256,7 @@
   }
 
   let streamLive = false;
+  let streamRecord = null;
   let streamSource = null;
   let streamRetry = null;
   let stagingFrame = null;
@@ -267,24 +294,46 @@
   // New content is prepared out of sight in a second frame with the same
   // sandbox and only shown once that frame reports itself ready. If it is
   // not ready in 5 seconds the old frame stays.
-  function stageSwap(doc, force) {
-    if (!frame || !feedHTML) return;
+  async function stageSwap(doc, force) {
+    if (!frame) return;
     if (!force && frameHasFocus()) {
       pendingDoc = doc;
       updateBtn.hidden = false;
       return;
     }
+    // Fetch the feed again: a page rendered on the server may itself have
+    // changed, so the first HTML is never reused for new content.
+    try {
+      const res = await fetch('today/feed', { cache: 'no-store', credentials: 'same-origin' });
+      if (res.ok) {
+        feedHTML = await res.text();
+        defaultsGroup = (res.headers.get('X-Today-Defaults') || '').trim() || defaultsGroup;
+      }
+    } catch (e) {}
+    if (!feedHTML) return;
     clearStaging();
     const f = document.createElement('iframe');
     f.setAttribute('sandbox', frame.getAttribute('sandbox') || '');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.title = frame.title || '';
     f.className = frame.className || '';
-    f.hidden = true;
+    // Laid out at the visible frame's width but out of sight and inert, so
+    // the page inside can measure itself and report a real size.
+    const w = frame.clientWidth || frame.offsetWidth || 600;
+    f.style.cssText = 'position:absolute;left:-10000px;top:0;width:' + w + 'px;visibility:hidden;';
+    f.setAttribute('aria-hidden', 'true');
+    f.setAttribute('tabindex', '-1');
+    try { f.inert = true; } catch (e) {}
     f.dataset.staging = '1';
     frame.parentNode.insertBefore(f, frame);
     stagingFrame = f;
-    stagingTimer = setTimeout(clearStaging, 5000);
+    stagingTimer = setTimeout(function () {
+      // Not ready in time: keep the change pending and offer it, never
+      // drop it just because the digest already moved on.
+      clearStaging();
+      pendingDoc = doc;
+      updateBtn.hidden = false;
+    }, Number(window.todayStagingTimeoutMs) || 5000);
     f.srcdoc = feedHTML;
   }
 
@@ -300,6 +349,10 @@
     f.title = old.title || f.title || '';
     f.className = old.className || '';
     if (old.getAttribute('aria-label')) f.setAttribute('aria-label', old.getAttribute('aria-label'));
+    f.style.cssText = '';
+    f.removeAttribute('aria-hidden');
+    f.removeAttribute('tabindex');
+    try { f.inert = false; } catch (e) {}
     f.dataset.loaded = '1';
     f.dataset.bridgeRefused = old.dataset.bridgeRefused || '0';
     f.hidden = false;
@@ -313,6 +366,7 @@
   }
 
   function applyRecord(doc) {
+    streamRecord = doc;
     if (statusEl && doc.stats) statusEl.textContent = doc.stats;
     const digest = recordDigest(doc);
     if (lastRecordDigest && digest !== lastRecordDigest) {
@@ -360,6 +414,7 @@
       if (msg.type === 'status') {
         if (statusEl && msg.stats) statusEl.textContent = msg.stats;
       } else if (msg.type === 'record' && msg.record) {
+        streamRecord = msg.record;
         applyRecord(msg.record);
       }
     };
@@ -395,6 +450,7 @@
   }
 
   window.todayRefresh = function () { loadStatus(true); };
+  window.todayLoadNeeds = loadNeeds;
 
   loadNeeds();
   loadStatus(false);
