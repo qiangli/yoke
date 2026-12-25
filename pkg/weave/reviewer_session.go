@@ -23,7 +23,7 @@ func newReviewerSessionCmd(flags *weaveOutputFlags) *cobra.Command {
 			reviewer := sprintReviewerHolder(s.Reviewer)
 			actor, err := bus.ResolveAuthoredActor(reviewer)
 			if err != nil || actor == "" || actor != reviewer {
-				return "", fmt.Errorf("the handoff reviewer must connect from its own session. Check bashy sprint show %d", n)
+				return "", reviewerSessionError("the handoff reviewer must connect from its own session", n)
 			}
 			if err := bindReviewer(s, p, actor); err != nil {
 				return "", err
@@ -36,8 +36,12 @@ func newReviewerSessionCmd(flags *weaveOutputFlags) *cobra.Command {
 func bindReviewer(s *weaveStory, p bus.ProvenCaller, actor string) error {
 	to, _ := supervisorDispatch(s, actor)
 	if !sprintColumnOpen(s.Column) || actor == "" || actor != sprintReviewerHolder(s.Reviewer) || p.Session == "" || p.Start == "" || s.Lease == nil || to == "" || to != s.Lease.Holder || s.ReviewerSession != "" && (s.ReviewerSession != p.Session || s.ReviewerStart != p.Start) {
-		return fmt.Errorf("no matching open handoff for this session. Check bashy sprint show %d", s.ID)
+		return reviewerSessionError("no matching open handoff for this session", s.ID)
 	}
 	s.ReviewerSession, s.ReviewerStart, s.AssignedManager = p.Session, p.Start, to
 	return nil
+}
+
+func reviewerSessionError(reason string, id int64) error {
+	return fmt.Errorf("%s. Check bashy sprint show %d. If the handoff records only a name, the manager hands the sprint back to the supervisor. The supervisor takes it and hands it over again using the updated bashy so the session is recorded", reason, id)
 }
