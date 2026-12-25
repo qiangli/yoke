@@ -51,7 +51,12 @@ func fastTodayStream(t *testing.T) {
 	t.Helper()
 	tick, age := todayStreamTick, todayRecordMaxAge
 	todayStreamTick, todayRecordMaxAge = 10*time.Millisecond, 40*time.Millisecond
-	t.Cleanup(func() { todayStreamTick, todayRecordMaxAge = tick, age })
+	t.Cleanup(func() {
+		// Wait for hub readers to notice the last page has gone and stop,
+		// so restoring the timings cannot race a running reader.
+		time.Sleep(1500 * time.Millisecond)
+		todayStreamTick, todayRecordMaxAge = tick, age
+	})
 }
 
 type todayStreamClient struct {
@@ -164,6 +169,38 @@ func TestTodayStreamReadsOnceForAllPagesAndStops(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if n := feed.reads.Load(); n != 1 {
 		t.Fatalf("%d reads with no page open", n-1)
+	}
+}
+
+// One change reaches three pages with one read, even when the read is slow
+// enough for the pages' timers to overlap.
+func TestTodayStreamOneReadPerChangeForAllPages(t *testing.T) {
+	fastTodayStream(t)
+	feed := &todayStreamFeed{record: todayRecordFor("1", "", "one")}
+	slow := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(30 * time.Millisecond)
+		feed.ServeHTTP(w, r)
+	})
+	srv := httptest.NewServer((&server{}).todayFrameHandler(slow))
+	defer srv.Close()
+	var clients []todayStreamClient
+	for range 3 {
+		clients = append(clients, openTodayStream(t, srv.URL))
+	}
+	for _, c := range clients {
+		c.next(t)
+	}
+	if n := feed.reads.Load(); n != 1 {
+		t.Fatalf("3 pages caused %d reads, want 1", n)
+	}
+	feed.set(todayRecordFor("2", "", "two"))
+	for _, c := range clients {
+		if ev := c.next(t); ev.Type != "record" {
+			t.Fatalf("change event = %+v", ev)
+		}
+	}
+	if n := feed.reads.Load(); n != 2 {
+		t.Fatalf("one change caused %d total reads, want 2", n)
 	}
 }
 
