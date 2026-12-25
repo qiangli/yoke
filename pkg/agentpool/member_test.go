@@ -336,3 +336,12 @@ func TestTodayLease(t *testing.T) {
 		}
 	}
 }
+
+func TestTodayAmbiguity(t *testing.T) {
+	x := Session{ID: "a", Lease: "held", Agent: dispatch.Agent{Name: "alpha"}, Request: &Request{Today: true}}
+	y := x
+	y.ID = "b"
+	if _, err := TodaySessions([]Session{x, y}); err == nil {
+		t.Fatal("ambiguous sessions")
+	}
+}

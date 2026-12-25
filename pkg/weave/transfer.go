@@ -106,8 +106,12 @@ func todayMember(name string) (bus.ProvenCaller, error) {
 	if err != nil {
 		return bus.ProvenCaller{}, err
 	}
+	sessions, err = agentpool.TodaySessions(sessions)
+	if err != nil {
+		return bus.ProvenCaller{}, err
+	}
 	for _, x := range sessions {
-		if x.Request == nil || !x.Request.Today || x.Lease == "" || x.Agent.Name != name {
+		if x.Agent.Name != name {
 			continue
 		}
 		c, ok, err := room.Find(x.ID)
@@ -142,9 +146,9 @@ func newTransferCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		var message string
+		var message, id string
 		err = withWeaveQueueLock(dir, func(q *weaveQueue) error {
-			id, err := offerReview(q, caller, target, brief, time.Now())
+			id, err = offerReview(q, caller, target, brief, time.Now())
 			if err != nil {
 				return err
 			}
@@ -164,7 +168,8 @@ func newTransferCmd() *cobra.Command {
 			return err
 		}
 		if err = bus.SendReview(caller.Session, target.Session, "supervision", message); err != nil {
-			return fmt.Errorf("brief delivery failed, current supervisor retained. Check bashy chat sessions: %w", err)
+			cleanup := withWeaveQueueLock(dir, func(q *weaveQueue) error { cancelOffer(q, id); return nil })
+			return fmt.Errorf("brief delivery unconfirmed. Check bashy sprint board and bashy chat sessions: %w", errors.Join(err, cleanup))
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"waiting": true, "member": member})
 	}}
@@ -173,4 +178,13 @@ func newTransferCmd() *cobra.Command {
 	cmd.Flags().StringVar(&confirm, "confirm", "", "offer from a brief you have read")
 	cmd.Flags().Bool("json", true, "emit JSON")
 	return cmd
+}
+
+// A late send failure must never cancel a more recent handoff.
+func cancelOffer(q *weaveQueue, id string) {
+	for _, s := range q.Stories {
+		if s != nil && s.Offer != nil && s.Offer.ID == id {
+			s.Offer = nil
+		}
+	}
 }
