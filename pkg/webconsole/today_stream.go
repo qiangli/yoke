@@ -1,0 +1,226 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"time"
+)
+
+// todayStreamTick is how often the shared reader checks whether its cached
+// record has aged out; todayRecordMaxAge is how long one read is shared by
+// every open page. Tests shorten both.
+var (
+	todayStreamTick   = time.Second
+	todayRecordMaxAge = 15 * time.Second
+)
+
+// todayStreamMaxAge bounds one stream so a reconnect re-checks access.
+const todayStreamMaxAge = 10 * time.Minute
+
+// todayStreamEvent is one server-sent event: a full record, or only the
+// status line when nothing but the live counts moved.
+type todayStreamEvent struct {
+	Type   string          `json:"type"`
+	Record json.RawMessage `json:"record,omitempty"`
+	Stats  string          `json:"stats,omitempty"`
+}
+
+// todayStreamHub shares one read of the feed record across every open page.
+// It exists only while at least one page is listening.
+type todayStreamHub struct {
+	next http.Handler
+
+	mu       sync.Mutex
+	subs     map[chan todayStreamEvent]struct{}
+	running  bool
+	record   json.RawMessage
+	canon    string
+	stats    string
+	fetched  time.Time
+	haveGood bool
+}
+
+func newTodayStreamHub(next http.Handler) *todayStreamHub {
+	return &todayStreamHub{next: next, subs: map[chan todayStreamEvent]struct{}{}}
+}
+
+// todayRecordParts splits a feed record into the part that is content
+// (everything but the moving times and live counts) and its status line.
+func todayRecordParts(raw []byte) (canon string, stats string, ok bool) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", "", false
+	}
+	if s, err := json.Marshal(doc["stats"]); err == nil && len(doc["stats"]) > 0 {
+		_ = json.Unmarshal(doc["stats"], &stats)
+		_ = s
+	}
+	delete(doc, "generated_at")
+	delete(doc, "last_seen")
+	delete(doc, "stats")
+	b, err := json.Marshal(doc)
+	if err != nil {
+		return "", "", false
+	}
+	return string(b), stats, true
+}
+
+func (h *todayStreamHub) readRecord() ([]byte, bool) {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/data.json", nil)
+	h.next.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return nil, false
+	}
+	return rec.Body.Bytes(), true
+}
+
+// refresh reads once when the cache has aged out and broadcasts what changed.
+// A failed read keeps the last good record and says nothing.
+func (h *todayStreamHub) refresh() {
+	h.mu.Lock()
+	if h.haveGood && time.Since(h.fetched) < todayRecordMaxAge {
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+
+	raw, ok := h.readRecord()
+	if !ok {
+		return
+	}
+	canon, stats, ok := todayRecordParts(raw)
+	if !ok {
+		return
+	}
+
+	h.mu.Lock()
+	var ev *todayStreamEvent
+	switch {
+	case !h.haveGood || canon != h.canon:
+		cp := make(json.RawMessage, len(raw))
+		copy(cp, raw)
+		e := todayStreamEvent{Type: "record", Record: cp, Stats: stats}
+		ev = &e
+	case stats != h.stats:
+		e := todayStreamEvent{Type: "status", Stats: stats}
+		ev = &e
+	}
+	h.record = make(json.RawMessage, len(raw))
+	copy(h.record, raw)
+	h.canon, h.stats, h.fetched, h.haveGood = canon, stats, time.Now(), true
+	subs := make([]chan todayStreamEvent, 0, len(h.subs))
+	for ch := range h.subs {
+		subs = append(subs, ch)
+	}
+	h.mu.Unlock()
+
+	if ev == nil {
+		return
+	}
+	for _, ch := range subs {
+		select {
+		case ch <- *ev:
+		default: // a stalled page must not hold up the others
+		}
+	}
+}
+
+func (h *todayStreamHub) run() {
+	t := time.NewTicker(todayStreamTick)
+	defer t.Stop()
+	for range t.C {
+		h.mu.Lock()
+		n := len(h.subs)
+		h.mu.Unlock()
+		if n == 0 {
+			h.mu.Lock()
+			h.running = false
+			h.mu.Unlock()
+			return
+		}
+		h.refresh()
+	}
+}
+
+func (h *todayStreamHub) subscribe() chan todayStreamEvent {
+	ch := make(chan todayStreamEvent, 16)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	start := !h.running
+	h.running = true
+	rec, stats, have := h.record, h.stats, h.haveGood
+	h.mu.Unlock()
+	if start {
+		go h.run()
+	}
+	if have {
+		ch <- todayStreamEvent{Type: "record", Record: rec, Stats: stats}
+	} else {
+		go h.refresh()
+	}
+	return ch
+}
+
+func (h *todayStreamHub) unsubscribe(ch chan todayStreamEvent) {
+	h.mu.Lock()
+	delete(h.subs, ch)
+	h.mu.Unlock()
+}
+
+// serveStream answers one /stream request with server-sent events until the
+// page goes away or the stream reaches its age limit.
+func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "stream unsupported", http.StatusInternalServerError)
+		return
+	}
+	ch := h.subscribe()
+	defer h.unsubscribe(ch)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	fl.Flush()
+	end := time.NewTimer(todayStreamMaxAge)
+	defer end.Stop()
+	// A stream with nothing to say for a long while ends and the page
+	// reconnects, so no connection is held open forever.
+	idle := time.NewTimer(25 * todayRecordMaxAge)
+	defer idle.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-end.C:
+			return
+		case <-idle.C:
+			return
+		case ev := <-ch:
+			if !idle.Stop() {
+				<-idle.C
+			}
+			idle.Reset(25 * todayRecordMaxAge)
+			b, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", bytes.TrimSpace(b)); err != nil {
+				return
+			}
+			fl.Flush()
+		}
+	}
+}
