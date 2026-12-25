@@ -986,3 +986,45 @@ func TestGatewaySayWithNowhereToGoSaysWhy(t *testing.T) {
 		t.Fatalf("empty say ack = %+v", a)
 	}
 }
+
+// slowResultClient takes its time over a result, as a hub far away does.
+type slowResultClient struct{ *gatewayTestClient }
+
+func (c slowResultClient) AppendEvent(ctx context.Context, id string, req AppendEventReq) (Event, error) {
+	if req.Kind == "result" {
+		time.Sleep(100 * time.Millisecond)
+	}
+	return c.gatewayTestClient.AppendEvent(ctx, id, req)
+}
+
+// The manager loop and outpost's pick-up are two processes over one outbox:
+// an outcome is posted by one of them, once.
+func TestGatewayResultIsPostedOnceByTwoConductors(t *testing.T) {
+	c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	dir := t.TempDir()
+	first, second := newOwnerGatewayTestConductor(slowResultClient{c}, dir), newOwnerGatewayTestConductor(slowResultClient{c}, dir)
+	path := gatewayRecordPath(dir, "key")
+	if _, _, err := claimGatewayTaskRoute(dir, "key", "task", gatewayTaskRecord{TaskID: "task", State: "failed",
+		Reason: "gateway-refused", Result: &gatewayResult{Text: "refused", Exit: 126, Verified: true}}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, g := range []*gatewayConductor{first, second} {
+		wg.Go(func() {
+			if err := g.flushOutbox(context.Background()); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	posted := map[string]int{}
+	for _, ev := range c.snapshot() {
+		posted[ev.Kind]++
+	}
+	if posted["result"] != 1 || posted["state"] != 1 {
+		t.Errorf("posted %v, want one result and one state", posted)
+	}
+	if r, err := readGatewayRecord(path); err != nil || !r.ResultSent || !r.TerminalStateSent {
+		t.Errorf("record after the posts: %+v %v", r, err)
+	}
+}

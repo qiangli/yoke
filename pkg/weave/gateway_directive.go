@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/atlas"
@@ -1326,6 +1327,16 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// Another process may serve the same outbox (outpost's pick-up beside the
+	// manager loop). Who holds the lock posts this record; the other leaves it.
+	lock, err := lockfile.TryAcquire(strings.TrimSuffix(path, ".json")+".posting", lockfile.Holder{Name: "gateway-outbox", Intent: "post the outcome"})
+	if errors.Is(err, lockfile.ErrHeld) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	r, err := readGatewayRecord(path)
 	if err != nil {
 		return err
