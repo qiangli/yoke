@@ -1098,7 +1098,7 @@ func envHasName(env []string, name string) bool {
 	return false
 }
 
-// SendControlFrame is agentpty.SendFrame.
+// SendControlFrame is agentpty.SendSystemFrame.
 //
 // This package used to carry its own copy of the transport — the same twenty
 // lines, dialling the same socket, with the same file fallback. Two copies of one
@@ -1106,7 +1106,7 @@ func envHasName(env []string, name string) bool {
 // why they were kept apart ("a terminal does not need to know what claude is") had
 // the dependency backwards: agentpty depends on nothing, so anyone may import IT.
 func SendControlFrame(path, frame string) error {
-	return agentpty.SendFrame(path, frame)
+	return agentpty.SendSystemFrame(path, frame)
 }
 
 func SendControlLine(path, line string) error {

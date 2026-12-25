@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
 )
 
@@ -130,4 +131,32 @@ func (s *Session) deliverPreparedInbox(p bus.PreparedPreamble) error {
 		return s.waitACPTurn(s.acp.ctx)
 	}
 	return nil
+}
+
+// relayMemberInbox gives a pool session the mail of the member it is leased
+// as. The mail stays in the member's own inbox, so the next session of that
+// member continues from the same place.
+func relayMemberInbox(ctx context.Context, done <-chan struct{}, ready func() bool, session string, deliver func(string) func(bus.PreparedPreamble) error) {
+	dir, err := agentpool.DefaultDir()
+	if err != nil {
+		return
+	}
+	tick := time.NewTicker(managedInboxPoll)
+	defer tick.Stop()
+	for {
+		if member, ok := agentpool.LeasedMember(dir, session); ok {
+			// A lease ends by stopping its session, so the member never changes.
+			runInboxRelay(ctx, done, ready,
+				func() bus.PreparedPreamble { return bus.PrepareAddressed(member) },
+				deliver(member), bus.NewInboxPollGate(member))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-tick.C:
+		}
+	}
 }

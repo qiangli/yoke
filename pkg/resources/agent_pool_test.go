@@ -21,6 +21,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -489,5 +490,63 @@ func TestOpenAgentPoolResolvesVaultKeyWithoutMutatingEnv(t *testing.T) {
 	}
 	if bindErr != nil {
 		t.Fatalf("fleet pool bind vault-agent failed: %v", bindErr)
+	}
+}
+
+// Mail to a leased member is typed into its live session, and stays in the
+// member's inbox when that session has ended.
+func TestMemberMailReachesLeasedSession(t *testing.T) {
+	b := fakePoolBackend(t)
+	home := os.Getenv("HOME")
+	t.Chdir(home)
+	p := fixturePool(b)
+	p.Dir = filepath.Join(home, "fleet", "pool")
+	if err := os.MkdirAll(p.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(`{"bindings":["fixture"],"yolo":true,"vendors":{"poolfake":{"max":1}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := p.Lease(t.Context(), agentpool.Request{Member: "fixture", Role: "worker", Repo: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			_ = p.Release(context.Background(), s.Lease)
+		}
+	}()
+	rec, err := bus.ResolveRecipient("fixture")
+	if err != nil || rec.Addr != "fixture" {
+		t.Fatalf("mail to the member goes to %+v %v", rec, err)
+	}
+	if err := bus.Publish(bus.Notification{To: rec.Addr, Principal: "tester", Body: "hello-member"}); err != nil {
+		t.Fatal(err)
+	}
+	card, ok, err := room.Find(s.ID)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		screen, _ := os.ReadFile(card.LogPath)
+		// The read mark follows the typing, so wait for both.
+		unread, err := bus.UnreadPending("fixture")
+		if bytes.Contains(screen, []byte("hello-member")) && err == nil && len(unread) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the session never got the mail: %q", screen)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := p.Release(context.Background(), s.Lease); err != nil {
+		t.Fatal(err)
+	}
+	released = true
+	mail, err := bus.ReadPending("fixture")
+	if err != nil || len(mail) != 1 || mail[0].Body != "hello-member" || mail[0].Unread() {
+		t.Fatalf("member inbox after release: %+v %v", mail, err)
 	}
 }

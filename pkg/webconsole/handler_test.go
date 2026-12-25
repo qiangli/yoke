@@ -28,6 +28,9 @@ func newTestHandler(t *testing.T, opts Options) http.Handler {
 func do(h http.Handler, method, path, peer string, hdr http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, nil)
 	r.RemoteAddr = peer
+	if strings.HasPrefix(peer, "127.") {
+		r.Host = "localhost" // httptest's example.com is a rebound name here
+	}
 	for k, vs := range hdr {
 		for _, v := range vs {
 			r.Header.Add(k, v)

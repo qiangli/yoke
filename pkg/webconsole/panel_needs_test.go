@@ -40,6 +40,7 @@ func raiseNeed(t *testing.T, spec ask.NeedSpec) ask.Request {
 func postAnswer(h http.Handler, id, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/api/sprint/needs/"+id, strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:5555"
+	r.Host = "localhost"
 	r.Header.Set("Content-Type", "application/json")
 	if cookie != nil {
 		r.AddCookie(cookie)
@@ -215,7 +216,7 @@ func TestStewardAnswersOnlyLocally(t *testing.T) {
 	s.auth = hostauth.StubAuth{Want: map[string]string{currentOSUser(): "test-password"}}
 	login := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader("user="+url.QueryEscape(currentOSUser())+"&password=test-password"))
 	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	login.RemoteAddr = "127.0.0.1:5555"
+	login.RemoteAddr, login.Host = "127.0.0.1:5555", "localhost"
 	resp := httptest.NewRecorder()
 	h.ServeHTTP(resp, login)
 	if resp.Code != http.StatusSeeOther || len(resp.Result().Cookies()) != 1 {

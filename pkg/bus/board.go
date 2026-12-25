@@ -1209,7 +1209,7 @@ func steerLive(agent, from, text string) Delivery {
 // not depend on the pty layer's transport details, and so a test can observe a
 // steer without a live agent on the other end.
 var SteerFrame = func(sock, text string) error {
-	return agentpty.SendFrame(sock, agentpty.TextFrame(text))
+	return agentpty.SendSystemFrame(sock, agentpty.TextFrame(text))
 }
 
 // --- delivery modes: who, of a group, is expected to act --------------------

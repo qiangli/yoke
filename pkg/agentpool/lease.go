@@ -11,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
+	"github.com/qiangli/yoke/pkg/room"
 	"golang.org/x/term"
 )
 
@@ -24,11 +26,27 @@ func (p *Pool) Sessions() ([]Session, error) {
 	return s.Sessions, err
 }
 
+// Inventory reads the enabled bindings and the sessions, without tokens.
+func (p *Pool) Inventory() ([]string, []Session, error) {
+	s, err := p.load()
+	if err != nil {
+		return nil, nil, err
+	}
+	sessions := slices.Clone(s.Sessions)
+	for i := range sessions {
+		if sessions[i].Lease != "" {
+			sessions[i].Lease = "held"
+		}
+	}
+	return s.settings.Bindings, sessions, nil
+}
+
 type Request struct {
 	Item      string `json:"item,omitempty"`
 	Branch    string `json:"-"`
 	Brief     string `json:"-"` // one-shot input, never written to inventory
 	Binding   string `json:"binding,omitempty"`
+	Member    string `json:"member,omitempty"` // a name, nick or id; recorded as the id
 	Workspace string `json:"workspace,omitempty"`
 	Band      int    `json:"band"`
 	Vendor    string `json:"vendor,omitempty"`
@@ -36,8 +54,18 @@ type Request struct {
 	Role      string `json:"role"`
 	Sprint    int64  `json:"sprint,omitempty"`
 
+	// For binds the lease to its holder's life and to this time limit. A
+	// sprint's lease has neither: the sprint outlives whoever started it.
+	For time.Duration `json:"-"`
+
 	// Triage prefers a tool outside the reporting set, subject to capacity.
 	AvoidTools []string `json:"-"`
+}
+
+// leaseCaller is the proven session asking for a lease.
+func leaseCaller() string {
+	c, _ := proveCaller()
+	return c.Session
 }
 
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
@@ -54,6 +82,13 @@ func unattendedCaller() bool {
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
+	if r.Member != "" {
+		a, err := p.member(r.Member)
+		if err != nil {
+			return Session{}, err
+		}
+		r.Member, r.Binding, r.Band = memberID(a), a.Name, max(1, a.Band)
+	}
 	if r.Band < 1 || r.Band > 5 || r.Repo == "" || (r.Role != "manager" && r.Role != "worker" && r.Role != "triage" && !(r.Role == "supervisor" && r.Item != "")) {
 		return Session{}, errors.New("lease requires band L1-L5, repository and manager, worker, triage or item-bound supervisor role")
 	}
@@ -62,6 +97,16 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		if !s.settings.Yolo && unattendedCaller() {
 			settingsPath := filepath.Join(p.Dir, "settings.json")
 			return fmt.Errorf(`agent pool: refused to start a seat that would wait at an approval prompt: this caller is unattended and approvals are off; rerun the same command with --yolo (for example bashy sprint handoff N --to band:L4 --yolo), or set "yolo": true in %s`, settingsPath)
+		}
+		if r.Member != "" {
+			if !slices.Contains(s.settings.Bindings, r.Binding) {
+				return fmt.Errorf("member %s is not enabled on this outpost; enable it with bashy fleet pool bind %s", r.Binding, r.Binding)
+			}
+			for _, x := range s.Sessions {
+				if x.Lease != "" && memberID(x.Agent) == r.Member {
+					return fmt.Errorf("member %s is already leased as %s; wait for its holder to end it (bashy fleet pool release), or message it with bashy mb send %s", r.Binding, x.ID, x.ID)
+				}
+			}
 		}
 		if r.Role == "supervisor" {
 			for _, x := range s.Sessions {
@@ -192,8 +237,11 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 				return errors.New("supervisor needs capacity for an independent manager; retry after handback")
 			}
 		}
-		x.Lease = rand.Text()
+		x.Lease, x.Holder = rand.Text(), leaseCaller()
 		x.LeasedAt = time.Now().UTC()
+		if r.For > 0 {
+			x.Expires = x.LeasedAt.Add(r.For)
+		}
 		x.State = "leased"
 		x.Request = &r
 		result = *x
@@ -203,6 +251,142 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 		return Session{}, err
 	}
 	return result, nil
+}
+
+// DefaultDir is the local outpost's pool directory.
+func DefaultDir() (string, error) {
+	home := os.Getenv("BASHY_HOME")
+	if home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(h, ".bashy")
+	}
+	return filepath.Join(home, "fleet", "pool"), nil
+}
+
+// LeasedMember names the member a session was leased as. A warm session, and
+// one leased by band, works for no member in particular.
+func LeasedMember(dir, session string) (string, bool) {
+	sessions, err := (&Pool{Dir: dir}).Sessions()
+	if err != nil {
+		return "", false
+	}
+	for _, x := range sessions {
+		if x.ID == session && x.Lease != "" && x.Request != nil && x.Request.Member != "" {
+			return x.Agent.Name, true
+		}
+	}
+	return "", false
+}
+
+// holderLive reports whether a session still runs; a var for tests.
+var holderLive = func(id string) bool {
+	c, ok, err := room.Find(id)
+	return err != nil || ok && c.ID == id
+}
+
+// leaseOver says why a bound lease has ended, or "".
+func (x Session) leaseOver(now time.Time) string {
+	switch {
+	case x.Lease == "" || x.Expires.IsZero():
+		return ""
+	case !now.Before(x.Expires):
+		return "the lease reached its time limit"
+	case x.Holder != "" && !holderLive(x.Holder):
+		return "the session that held the lease has ended"
+	}
+	return ""
+}
+
+// SeatRank reports the highest seat a session holds: "host" for the assistant
+// or the steward, "manager" for a sprint's manager. pkg/team installs it.
+var SeatRank = func(names []string) string { return "" }
+
+var proveCaller = bus.ProveCaller
+
+// mayLease refuses a lease that would lift its caller: an agent leases only
+// for a role below its own. The sprint handoff does not come through here.
+func (p *Pool) mayLease(role string) error {
+	c, err := proveCaller()
+	if err != nil {
+		return fmt.Errorf("lease refused: %w; run it in your own terminal or in a session bashy launched", err)
+	}
+	if c.Person {
+		return nil
+	}
+	rank := SeatRank(append([]string{c.Session}, c.Names...))
+	if rank == "" {
+		sessions, err := p.Sessions()
+		if err != nil {
+			return err
+		}
+		for _, x := range sessions {
+			if c.Session != "" && x.ID == c.Session && x.Lease != "" && x.Request != nil {
+				rank = x.Request.Role
+			}
+		}
+	}
+	switch {
+	case rank == "host", rank == "manager" && role == "worker":
+		return nil
+	case rank == "manager":
+		return errors.New("a manager does not lease another manager; pass the sprint on with bashy sprint handoff N --to band:L4")
+	}
+	return errors.New("a worker leases nobody; ask your manager for one with bashy mb send conductor:N TEXT, or bashy mb send steward TEXT")
+}
+
+// LeaseHolder names the session that leased one, or "" for the person, a warm
+// session and an ended lease.
+func LeaseHolder(session string) string {
+	dir, err := DefaultDir()
+	if err != nil {
+		return ""
+	}
+	sessions, err := (&Pool{Dir: dir}).Sessions()
+	if err != nil {
+		return ""
+	}
+	for _, x := range sessions {
+		if x.ID == session && x.Lease != "" && x.leaseOver(time.Now()) == "" {
+			return x.Holder
+		}
+	}
+	return ""
+}
+
+// memberID falls back to the name for a session saved before ids were kept.
+func memberID(a dispatch.Agent) string {
+	if a.MemberID != "" {
+		return a.MemberID
+	}
+	return a.Name
+}
+
+// member resolves an exact name or id first, then a nick in any case.
+func (p *Pool) member(name string) (dispatch.Agent, error) {
+	name = strings.TrimSpace(name)
+	var nicks []dispatch.Agent
+	for _, a := range p.Agents {
+		if a.Name == name || a.MemberID != "" && a.MemberID == name {
+			return a, nil
+		}
+		if a.Nick != "" && strings.EqualFold(a.Nick, name) {
+			nicks = append(nicks, a)
+		}
+	}
+	switch len(nicks) {
+	case 1:
+		return nicks[0], nil
+	case 0:
+		return dispatch.Agent{}, fmt.Errorf("no active steerable member %q; choose one with bashy agent roster", name)
+	}
+	var names []string
+	for _, a := range nicks {
+		names = append(names, a.Name)
+	}
+	return dispatch.Agent{}, fmt.Errorf("%q names several members: %s; repeat with one of these names", name, strings.Join(names, ", "))
 }
 
 func matchesVendor(vendor string, a dispatch.Agent) bool {

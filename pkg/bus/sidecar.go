@@ -59,7 +59,7 @@ func (ctlSockDeliverer) Interrupt(sub Subscription, p Pending) error {
 	if card.CtlSock == "" {
 		return fmt.Errorf("instance %q has no control socket", card.ID)
 	}
-	if err := agentpty.SendFrame(card.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
+	if err := agentpty.SendSystemFrame(card.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
 		return fmt.Errorf("interrupting %s: %w", card.ID, err)
 	}
 	text := fmt.Sprintf("[bus] %s from %s: %s", p.Topic, p.Principal, p.Body)

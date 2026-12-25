@@ -40,6 +40,8 @@ type Session struct {
 	State    string         `json:"state"`
 	LeasedAt time.Time      `json:"leased_at,omitempty"`
 	Lease    string         `json:"lease"`
+	Holder   string         `json:"holder,omitempty"` // the session that leased it
+	Expires  time.Time      `json:"expires,omitzero"` // set on a lease bound to its holder
 	Request  *Request       `json:"request,omitempty"`
 }
 
@@ -378,7 +380,16 @@ func (p *Pool) reconcile(ctx context.Context, s *Status) error {
 		// back; left in place it holds the vendor at its max for good.
 		if gone != nil && gone.Gone(x) {
 			if err := p.Backend.Stop(ctx, x); err == nil {
-				s.Venue[x.ID] = "leased session exited; lease " + x.Lease + " dropped"
+				s.Venue[x.ID] = "leased session exited; its lease was dropped"
+				continue
+			} else {
+				failures = append(failures, err)
+			}
+		}
+		if why := x.leaseOver(time.Now()); why != "" {
+			if err := p.Backend.Stop(ctx, x); err == nil {
+				_ = os.Remove(p.leaseFile(x.ID))
+				s.Venue[x.ID] = why
 				continue
 			} else {
 				failures = append(failures, err)
@@ -462,6 +473,7 @@ func (p *Pool) Release(ctx context.Context, lease string) error {
 				s.Sessions = slices.Insert(s.Sessions, i, x)
 				return err
 			}
+			_ = os.Remove(p.leaseFile(x.ID))
 			if x.Request != nil && x.Request.Workspace != "" {
 				return nil
 			}

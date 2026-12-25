@@ -1,6 +1,7 @@
 package weave
 
 import (
+	"errors"
 	"fmt"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/object"
@@ -13,6 +14,8 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
+
+	"github.com/qiangli/yoke/pkg/agentpty"
 )
 
 // A deterministic worker captures the actual prompt delivered through resume.
@@ -390,5 +393,35 @@ func TestHeadlessExecControlCapability(t *testing.T) {
 				t.Fatalf("capability=%v want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A refused steer leaves nothing to replay into the run when it resumes.
+func TestSayRefusedSavesNothing(t *testing.T) {
+	old := agentpty.Guard
+	t.Cleanup(func() { agentpty.Guard = old })
+	agentpty.Guard = func(string) error { return errors.New("not your worker") }
+	root, dir, it := workerStoryFixture(t)
+	t.Chdir(root)
+	it.WrapperPid = os.Getpid()
+	it.CtlSock = filepath.Join(t.TempDir(), "control")
+	mustWrite(t, it.CtlSock, "")
+	if err := saveWeaveQueue(dir, &weaveQueue{Root: root, Items: []*weaveItem{it}}); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := runWeave(t, "say", "1", "do something else"); code == 0 || !strings.Contains(out, "not your worker") {
+		t.Fatalf("refused say: %d %s", code, out)
+	}
+	q, err := loadWeaveQueue(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range q.Items[0].Comments {
+		if strings.Contains(c.Body, "do something else") {
+			t.Fatal("the refused steer was saved for resume")
+		}
+	}
+	if sent, _ := os.ReadFile(it.CtlSock); len(sent) != 0 {
+		t.Fatalf("reached the terminal: %q", sent)
 	}
 }

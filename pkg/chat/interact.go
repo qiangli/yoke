@@ -191,19 +191,19 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	// re-joining an id this process already holds is an update, by design.
 	card := room.Card{
 		ID:        id,
-		Principal: principalName(),
-		Tool:      l.ToolName,
-		Model:     l.ModelName,
-		Binding:   l.Binding(),
-		Nick:      l.Nick,
-		Band:      bindingBand(name),
-		Mode:      "interactive",
-		CtlSock:   sock,
-		PID:       os.Getpid(),
-		Cwd:       cwd,
-		Native:    native,
-		Caps:      []string{room.CapInboxDelivery, room.CapKeyboardControl, newSteerInboxCap()},
-		Joined:    time.Now().UTC().Format(time.RFC3339),
+		Principal: principalName(), LaunchedBy: launchedBy(),
+		Tool:    l.ToolName,
+		Model:   l.ModelName,
+		Binding: l.Binding(),
+		Nick:    l.Nick,
+		Band:    bindingBand(name),
+		Mode:    "interactive",
+		CtlSock: sock,
+		PID:     os.Getpid(),
+		Cwd:     cwd,
+		Native:  native,
+		Caps:    []string{room.CapInboxDelivery, room.CapKeyboardControl, newSteerInboxCap()},
+		Joined:  time.Now().UTC().Format(time.RFC3339),
 	}
 	// An ad hoc launch (a bare tool or tool:model, no named agent behind it) is
 	// not a lasting identity, so it never claims the bare name. Its id is the
@@ -408,17 +408,23 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	// bench needs it: every run must see the same input, and board traffic is
 	// neither fixed nor part of any task.
 	if os.Getenv("BASHY_CHAT_INBOX") != "off" {
-		mail := newPTYInbox(inboxAddr)
-		go runInboxRelay(ctx, sessionDone, inboxReady,
-			func() bus.PreparedPreamble { return bus.PrepareForAgent(inboxAddr, "") },
-			func(p bus.PreparedPreamble) error {
+		deliver := func(addr string) func(bus.PreparedPreamble) error {
+			mail := newPTYInbox(addr)
+			return func(p bus.PreparedPreamble) error {
 				complete, err := mail.deliver(p.Text, func(text string) error { return dialogs.SendHeld(agentpty.TextFrame(text)) })
 				if err != nil || !complete {
 					return err
 				}
 				recordPreambleAdmission(context.Background(), p)
 				return p.Commit()
-			}, bus.NewInboxPollGate(inboxAddr))
+			}
+		}
+		go runInboxRelay(ctx, sessionDone, inboxReady,
+			func() bus.PreparedPreamble { return bus.PrepareForAgent(inboxAddr, "") },
+			deliver(inboxAddr), bus.NewInboxPollGate(inboxAddr))
+		if strings.HasPrefix(card.ID, "pool-") {
+			go relayMemberInbox(ctx, sessionDone, inboxReady, card.ID, deliver)
+		}
 	}
 
 	// Foreground + parent-is-a-TTY + Capture:false → agentpty gives native raw-mode

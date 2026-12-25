@@ -196,7 +196,7 @@ func (s ctlSteerer) Interrupt() error {
 	if s.ctlSock == "" {
 		return nil
 	}
-	return agentpty.SendFrame(s.ctlSock, agentpty.VerbatimFrame([]byte{0x1b}))
+	return agentpty.SendSystemFrame(s.ctlSock, agentpty.VerbatimFrame([]byte{0x1b}))
 }
 
 func (s ctlSteerer) Say(text string) error {

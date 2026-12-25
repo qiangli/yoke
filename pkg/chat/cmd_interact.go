@@ -443,6 +443,10 @@ func checkSessionPrompt(c room.Card) error {
 
 // SteerSession steers a resolved card without a second prefix or nickname lookup.
 func SteerSession(c room.Card, from, text string) (SteerReceipt, error) {
+	return steerSession(c, from, text, steerSend, guardSteer)
+}
+
+func steerSession(c room.Card, from, text string, send func(string, string) error, guard func(room.Card) error) (SteerReceipt, error) {
 	if err := checkSessionPrompt(c); err != nil {
 		return SteerReceipt{}, err
 	}
@@ -464,7 +468,7 @@ func SteerSession(c room.Card, from, text string) (SteerReceipt, error) {
 			}
 		}
 	}
-	rec, err := steerCard(c, from, text)
+	rec, err := steerCard(c, from, text, send, guard)
 	if err != nil || (tail.path == "" && log == nil) || rec.Headless {
 		return rec, err
 	}
@@ -516,7 +520,9 @@ func SteerableCard(c room.Card) bool {
 	return steerInbox(c) != "" || strings.TrimSpace(c.CtlSock) != ""
 }
 
-func steerCard(c room.Card, from, text string) (SteerReceipt, error) {
+// steerCard queues or types the line. Queueing reaches no socket yet, so guard
+// is asked there; typing is checked by send.
+func steerCard(c room.Card, from, text string, send func(string, string) error, guard func(room.Card) error) (SteerReceipt, error) {
 	rec := SteerReceipt{ID: c.ID}
 	if strings.TrimSpace(text) == "" {
 		return rec, fmt.Errorf("chat: steer needs text, or --enter to press Enter")
@@ -527,6 +533,11 @@ func steerCard(c room.Card, from, text string) (SteerReceipt, error) {
 	}
 	rec.From, rec.Identity = sender.Name, sender.Identity
 	if inbox := steerInbox(c); inbox != "" {
+		if guard != nil {
+			if err := guard(c); err != nil {
+				return rec, err
+			}
+		}
 		if err := bus.PostMessage(bus.Post{To: inbox, From: sender.Name, Identity: sender.Identity, Topic: c.ID, Body: text}); err != nil {
 			return rec, err
 		}
@@ -534,7 +545,7 @@ func steerCard(c room.Card, from, text string) (SteerReceipt, error) {
 		rec.Headless = c.Mode == "weave" && c.CtlSock == ""
 		return rec, nil
 	}
-	if err := deliverSteer(c, sender.SteerLine(text)); err != nil {
+	if err := deliverSteerWith(c, sender.SteerLine(text), func(frame string) error { return send(c.CtlSock, frame) }); err != nil {
 		return rec, err
 	}
 	_ = room.Emit(room.Event{Type: room.EventSteer, Actor: sender.Name, SenderLabel: sender.Label(), Target: c.ID, Body: text})
@@ -560,19 +571,27 @@ var steerInterruptSettle = 2 * time.Second
 // typed input until its turn ends (Muse Code 1.3), a mid-turn STOP would land
 // after the work it was meant to stop — agent-bench l4/t3-stop scored 0/3 that
 // way, and 2 with an ESC first — so such a session is interrupted first.
+//
+// deliverSteer is the session's own queue typing a line that was checked when
+// it was posted.
 func deliverSteer(c room.Card, text string) error {
-	return deliverSteerWith(c, text, func(frame string) error { return steerSend(c.CtlSock, frame) })
+	return deliverSteerWith(c, text, func(frame string) error { return steerSystemSend(c.CtlSock, frame) })
 }
 
 func deliverSteerWith(c room.Card, text string, send func(string) error) error {
+	interrupted := false
 	if steerInterruptFirst(c.Tool) {
 		if err := send(agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
 			return fmt.Errorf("chat: could not interrupt %s before the steer: %w", c.ID, err)
 		}
 		_ = room.Emit(room.Event{Type: room.EventInterrupt, Actor: principalName(), Target: c.ID})
+		interrupted = true
 		time.Sleep(steerInterruptSettle)
 	}
 	if err := send(agentpty.TextFrame(text)); err != nil {
+		if interrupted {
+			return fmt.Errorf("chat: the interrupt was sent to %s but the text was not: %w; its turn is stopped, so send the text again", c.ID, err)
+		}
 		return fmt.Errorf("chat: could not steer %s: %w", c.ID, err)
 	}
 	return nil
@@ -623,6 +642,9 @@ func newChatGrantCmd() *cobra.Command {
 			// permission request) is settled on the record itself: the agent is
 			// blocked on that decision, not on a keystroke.
 			if queued, qerr := ask.PendingForSession(c.ID); qerr == nil && len(queued) > 0 {
+				if err := guardSteer(c); err != nil {
+					return err
+				}
 				if _, err := ask.Grant(c.ID, principalName(), !once, nil); err != nil {
 					return fmt.Errorf("chat: could not grant %s: %w", c.ID, err)
 				}
@@ -634,7 +656,7 @@ func newChatGrantCmd() *cobra.Command {
 			if keys == "" {
 				return fmt.Errorf("chat: don't know how to grant approval for tool %q — approve at its terminal", c.Tool)
 			}
-			if err := agentpty.SendFrame(c.CtlSock, agentpty.VerbatimFrame([]byte(keys))); err != nil {
+			if err := steerSend(c.CtlSock, agentpty.VerbatimFrame([]byte(keys))); err != nil {
 				return fmt.Errorf("chat: could not grant %s: %w", c.ID, err)
 			}
 			// Leave the grant on the books: the keystroke has no record of its own.
@@ -650,10 +672,14 @@ func newChatGrantCmd() *cobra.Command {
 
 // InterruptSession sends ESC through the same control channel as chat interrupt.
 func InterruptSession(c room.Card, from string) error {
+	return interruptSession(c, from, steerSend)
+}
+
+func interruptSession(c room.Card, from string, send func(string, string) error) error {
 	if err := checkSessionPrompt(c); err != nil {
 		return err
 	}
-	if err := steerSend(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
+	if err := send(c.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
 		return fmt.Errorf("chat: could not interrupt %s: %w", c.ID, err)
 	}
 	_ = room.Emit(room.Event{Type: room.EventInterrupt, Actor: from, Target: c.ID})

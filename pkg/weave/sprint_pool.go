@@ -41,8 +41,14 @@ func openSprintPool(cmd *cobra.Command) (*agentpool.Pool, error) {
 	return open(cmd.Context())
 }
 func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool.Session, error) {
-	band, err := sprintPoolBand(to)
-	if err != nil {
+	var member string
+	var band int
+	var err error
+	if name, ok := strings.CutPrefix(to, "member:"); ok {
+		if member = strings.TrimSpace(name); member == "" {
+			return agentpool.Session{}, fmt.Errorf("--to member: needs a name; choose one with bashy agent roster")
+		}
+	} else if band, err = sprintPoolBand(to); err != nil {
 		return agentpool.Session{}, err
 	}
 	repo, err := os.Getwd()
@@ -53,7 +59,7 @@ func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool
 	if err != nil {
 		return agentpool.Session{}, err
 	}
-	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band})
+	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band, Member: member})
 	if !errors.Is(err, agentpool.ErrNoBindings) {
 		return seat, err
 	}
@@ -88,6 +94,11 @@ func releaseSprintSeat(cmd *cobra.Command, lease string) error {
 		return fmt.Errorf("recycling sprint seat: %w; check bashy fleet pool status", err)
 	}
 	return nil
+}
+
+// sprintPoolTarget reports a handoff target the local pool must lease.
+func sprintPoolTarget(to string) bool {
+	return strings.HasPrefix(to, "band:") || strings.HasPrefix(to, "member:")
 }
 
 func sprintPoolBand(to string) (int, error) {

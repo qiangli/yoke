@@ -386,17 +386,39 @@ func EnterFrame(force bool) string {
 	return VerbatimFrame([]byte{'\r'})
 }
 
-// SendFrame writes a pre-built frame to a run's control channel.
+// Guard decides whether this process may steer the session behind a control
+// socket. pkg/chat installs it; a program without it can steer nothing.
+var Guard func(ctlSock string) error
+
+// SendFrame writes a pre-built frame to a run's control channel after Guard
+// allows it. Every command that steers a session uses it.
 func SendFrame(ctlSock, frame string) error {
+	if strings.TrimSpace(ctlSock) == "" {
+		return fmt.Errorf("control socket unavailable")
+	}
+	if Guard == nil {
+		return fmt.Errorf("the steering check is not installed in this program; use bashy chat steer")
+	}
+	if err := Guard(ctlSock); err != nil {
+		return err
+	}
+	return SendSystemFrame(ctlSock, frame)
+}
+
+// SendSystemFrame writes without the check. It is for the process that owns
+// the session and for the system's own senders; TestTerminalWriters in
+// pkg/chat lists each one with its reason.
+func SendSystemFrame(ctlSock, frame string) error {
 	if strings.TrimSpace(ctlSock) == "" {
 		return fmt.Errorf("control socket unavailable")
 	}
 	return sendControlFrame(ctlSock, frame)
 }
 
-// BrokerSay writes a line of prose to a run's control socket as keystrokes.
+// BrokerSay writes a line of prose to a run's control socket as keystrokes,
+// for the same senders as SendSystemFrame.
 func BrokerSay(ctlSock, payload string) error {
-	return SendFrame(ctlSock, TextFrame(payload))
+	return SendSystemFrame(ctlSock, TextFrame(payload))
 }
 
 // sendControlFrame writes a frame to a run's control channel.

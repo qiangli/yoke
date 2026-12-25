@@ -3,7 +3,9 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
@@ -12,11 +14,36 @@ import (
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
+// ownHostName accepts loopback names, plain addresses, which no DNS answer can
+// redirect, and this computer's own name.
+func ownHostName(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
+	if isLoopbackHost(host) || net.ParseIP(host) != nil {
+		return true
+	}
+	self, err := os.Hostname()
+	if err != nil || self == "" {
+		return false
+	}
+	short, _, _ := strings.Cut(self, ".")
+	return strings.EqualFold(host, self) || strings.EqualFold(host, short) || strings.EqualFold(host, short+".local")
+}
+
 func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
 	// Board approvals also accept a signed relay owner. Machine controls
 	// require the local owner, even when a relay connects over loopback.
 	if coopauth.ArrivedViaCloud(r) || (s.stewardWindow && !coopauth.IsLoopbackAddr(r.RemoteAddr)) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Open the Steward window on this host or sign in locally as the host owner."})
+		return false
+	}
+	// A web page can point its own name at this address. Such a request looks
+	// same-origin, so the name itself has to be one of ours.
+	if !ownHostName(r.Host) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This name is not this computer's. Open the console at http://localhost with the port that bashy shows, or by its IP address."})
 		return false
 	}
 	owner, why := s.boardAnswerer(r)

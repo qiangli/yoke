@@ -22,6 +22,7 @@ func fixtureSender(t *testing.T) {
 		return bus.MessageSender{Name: "conductor", Identity: &principal.Identity{StartedBy: []principal.Starter{{Kind: "person", Name: "conductor"}}}}
 	}
 }
+
 func steerAPIEnv(t *testing.T) *[]string {
 	t.Helper()
 	setTestHome(t, t.TempDir())

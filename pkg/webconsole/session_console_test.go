@@ -82,7 +82,7 @@ func TestDashboardSessionConsoleAndControls(t *testing.T) {
 	post := func(path string, want int) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"text":"next"}`))
-		r.RemoteAddr = "127.0.0.1:8989"
+		r.RemoteAddr, r.Host = "127.0.0.1:8989", "localhost:8989"
 		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

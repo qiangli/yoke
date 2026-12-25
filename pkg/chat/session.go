@@ -1036,7 +1036,7 @@ func (s *Session) Interrupt() error {
 	if s.acp != nil {
 		return s.acp.client.Cancel(context.Background(), s.acp.session)
 	}
-	return agentpty.SendFrame(s.CtlSock, agentpty.VerbatimFrame([]byte{0x1b}))
+	return agentpty.SendSystemFrame(s.CtlSock, agentpty.VerbatimFrame([]byte{0x1b}))
 }
 
 func (s *Session) quitSlash() string {

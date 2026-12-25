@@ -51,6 +51,9 @@ handoff --to band:L4 --yolo. Each tool uses its own catalog flags and trust
 settings. Unattended callers are refused a lease without --yolo unless the
 pool setting enables it. An explicit --yolo=false overrides the setting.
 
+Lease a live session with lease, by member or by band, and end it with
+release. A member holds one lease by name; its session is fresh each time.
+
 Use reconcile --watch for periodic idle probes and replenishment.
 Status reads the inventory without launching or probing agents.`}
 	var asJSON, watch bool
@@ -116,11 +119,17 @@ Status reads the inventory without launching or probing agents.`}
 		})
 		return err
 	}}
-	pool.AddCommand(bind, status, reconcile)
+	pool.AddCommand(bind, status, reconcile, newLeaseCommand(open), newReleaseCommand(open))
 	return pool
 }
 
 func render(out io.Writer, s Status, asJSON bool) error {
+	// A lease token releases a session. Only the caller that leased it, and
+	// the private inventory file, hold it.
+	s.Sessions = slices.Clone(s.Sessions)
+	for i := range s.Sessions {
+		s.Sessions[i].Lease = ""
+	}
 	if asJSON {
 		return json.NewEncoder(out).Encode(s)
 	}
@@ -130,7 +139,11 @@ func render(out io.Writer, s Status, asJSON bool) error {
 		fmt.Fprintf(out, "%s %d instances min=%d max=%d\n", v, s.count(v), b.Min, b.Max)
 	}
 	for _, x := range s.Sessions {
-		fmt.Fprintf(out, "%s %s %s:%s L%d %s lease=%s\n", x.ID, x.Agent.Name, x.Agent.Tool, x.Agent.Model, x.Agent.Band, x.State, x.Lease)
+		role := ""
+		if x.State == "leased" && x.Request != nil {
+			role = " " + x.Request.Role
+		}
+		fmt.Fprintf(out, "%s %s %s:%s L%d %s%s\n", x.ID, x.Agent.Name, x.Agent.Tool, x.Agent.Model, x.Agent.Band, x.State, role)
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.Venue)) {
 		fmt.Fprintf(out, "%s venue %s\n", id, s.Venue[id])

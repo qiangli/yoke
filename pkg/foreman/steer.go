@@ -147,7 +147,7 @@ func (s *Session) TrySendKey(name string) (bool, error) {
 	if live == nil || !live.Live() {
 		return false, nil
 	}
-	return true, agentpty.SendFrame(live.CtlSock, agentpty.VerbatimFrame(b))
+	return true, agentpty.SendSystemFrame(live.CtlSock, agentpty.VerbatimFrame(b))
 }
 
 // attach opens the live session, using the first message as its opening prompt.

@@ -192,3 +192,56 @@ func TestSprintPoolHandoffRefusesUnboundVendor(t *testing.T) {
 		t.Fatalf("sprint state mutated on refused vendor handoff: lease=%q err=%v", s.PoolLease, snapErr)
 	}
 }
+
+func TestSprintPoolHandoffToMember(t *testing.T) {
+	mustStoryRoot(t)
+	scorecardEndFixture(t)
+	t.Setenv("BASHY_ASK_DIR", t.TempDir())
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	b := &managerBackend{t: t}
+	p := &agentpool.Pool{Dir: t.TempDir(), Backend: b, Host: agentpool.Host{Measured: true, CPU: 2, MemoryBytes: 4 << 30, DiskBytes: 4 << 30}, Agents: []dispatch.Agent{
+		{Name: "builder", MemberID: "m-1", Nick: "Bea", Tool: "fixture", Band: 4},
+		{Name: "other", MemberID: "m-2", Nick: "Oz", Tool: "fixture", Band: 5},
+	}}
+	if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(`{"bindings":["builder"],"vendors":{"fixture":{"max":1}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handoff := func(args ...string) error {
+		cmd := NewSprintCmd(WithSprintPool(func(context.Context) (*agentpool.Pool, error) { return p, nil }))
+		var buf bytes.Buffer
+		cmd.SetOut(&buf)
+		cmd.SetErr(&buf)
+		cmd.SetArgs(append([]string{"handoff", "1", "-m", "fixture"}, args...))
+		if err := cmd.ExecuteContext(t.Context()); err != nil {
+			return fmt.Errorf("%w %s", err, buf.String())
+		}
+		return nil
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--to", "member:Bea", "--yolo"}, "--reviewer"},
+		{[]string{"--to", "member:", "--reviewer", "Ada", "--yolo"}, "bashy agent roster"},
+		{[]string{"--to", "member:Oz", "--reviewer", "Ada", "--yolo"}, "bashy fleet pool bind other"},
+		{[]string{"--to", "member:Bea", "--reviewer", "Ada", "--vendor", "fixture"}, "--to band:L4"},
+	} {
+		if err := handoff(tc.args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	if b.started != 0 {
+		t.Fatal("a refused handoff started a session")
+	}
+	if err := handoff("--to", "member:bea", "--reviewer", "Ada", "--yolo"); err != nil {
+		t.Fatal(err)
+	}
+	s, err := sprintOwnerSnapshot(1)
+	sessions, serr := p.Sessions()
+	if err != nil || serr != nil || len(sessions) != 1 || s.PoolLease != sessions[0].Lease || !strings.HasPrefix(s.Continuity, "to manager-1:") {
+		t.Fatal(s, sessions, err, serr)
+	}
+	if r := sessions[0].Request; r.Member != "m-1" || r.Role != "manager" || r.Sprint != 1 {
+		t.Fatalf("lease request: %+v", r)
+	}
+}

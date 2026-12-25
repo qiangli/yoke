@@ -23,6 +23,6 @@ func steerAnswer(session, from, line string) error {
 	if err := checkSessionPrompt(c); err != nil {
 		return err
 	}
-	_, err = steerCard(c, from, line)
+	_, err = steerCard(c, from, line, steerSystemSend, nil)
 	return err
 }

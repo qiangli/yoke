@@ -33,6 +33,7 @@ import (
 	"github.com/qiangli/coreutils/pkg/weavecli"
 	yokegit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
@@ -4638,7 +4639,9 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	// other agent instance — the same board `bashy chat sessions` shows and the
 	// same ctlsock `weave attach`/`chat steer` reach (docs/agent-room-mesh-design.md).
 	wtool, wmodel, _ := strings.Cut(guards.coachee, ":")
+	launcher, _ := bus.ProveCaller()
 	weaveCard := room.Card{
+		LaunchedBy: launcher.Session,
 		ID:        fmt.Sprintf("weave-%d-%d", it.ID, os.Getpid()),
 		Principal: weaveSteeringPrincipal(it),
 		Tool:      wtool,
@@ -5225,6 +5228,12 @@ func runWeaveSay(cmd *cobra.Command, id int64, text string, tab, enter bool, raw
 		if it.State == "done" || it.State == "abandoned" {
 			return fmt.Errorf("run #%d is %s and cannot resume", id, it.State)
 		}
+		// Ask before saving: a saved line is replayed when the run resumes.
+		if it.CtlSock != "" && it.State == "working" && pidAlive(it.WrapperPid) {
+			if err := agentpty.Guard(it.CtlSock); err != nil {
+				return err
+			}
+		}
 		delivered, err := weaveSteerRun(dir, it, os.Getenv("WEAVE_AGENT"), text)
 		if err != nil {
 			return err
@@ -5302,6 +5311,11 @@ func runWeaveSay(cmd *cobra.Command, id int64, text string, tab, enter bool, raw
 // built by agentpty (TextFrame / VerbatimFrame); weave no longer encodes its own.
 func weaveWriteControlFrame(path, frame string) error {
 	return agentpty.SendFrame(path, frame)
+}
+
+// weaveQuitFrame asks a run that is being stopped to leave on its own.
+func weaveQuitFrame(path, verb string) error {
+	return agentpty.SendSystemFrame(path, agentpty.VerbatimFrame([]byte(verb+"\n")))
 }
 
 // decodeCescape decodes C-style escape sequences: \t, \r, \n, \xNN, \\.
@@ -7808,7 +7822,7 @@ func weaveKillIn(cmd *cobra.Command, root, dir string, id int64, session *weaveI
 			gracefulState := ""
 		verbs:
 			for _, verb := range []string{"/exit", "/quit"} {
-				_ = weaveWriteControlFrame(it0.CtlSock, agentpty.VerbatimFrame([]byte(verb+"\n")))
+				_ = weaveQuitFrame(it0.CtlSock, verb)
 				deadline := time.Now().Add(6 * time.Second)
 				for time.Now().Before(deadline) {
 					time.Sleep(300 * time.Millisecond)

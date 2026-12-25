@@ -16,6 +16,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+
+	"github.com/qiangli/yoke/pkg/agentpty"
 )
 
 const directiveEventLimit = 100
@@ -184,7 +186,8 @@ func applyDirectiveSay(queueDir string, id int64, text string) error {
 		return fmt.Errorf("run #%d has no control socket", it.ID)
 	}
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
-	return weaveWriteControlFrame(it.CtlSock, text+"\r\n")
+	// The outpost applies a directive its signed-in owner sent.
+	return agentpty.SendSystemFrame(it.CtlSock, text+"\r\n")
 }
 
 func applyDirectiveKill(queueDir string, id int64, reason string) error {

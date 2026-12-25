@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
 )
 
@@ -72,7 +73,9 @@ func fixture(t *testing.T) (*Pool, *fakeBackend) {
 	}
 	original := stdinIsTerminal
 	stdinIsTerminal = func() bool { return true }
-	t.Cleanup(func() { stdinIsTerminal = original })
+	caller := proveCaller
+	proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Person: true}, nil }
+	t.Cleanup(func() { stdinIsTerminal, proveCaller = original, caller })
 	b := &fakeBackend{procs: map[string]*exec.Cmd{}}
 	t.Cleanup(func() {
 		for id := range b.procs {

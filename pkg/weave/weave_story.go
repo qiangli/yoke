@@ -1602,8 +1602,11 @@ Use distinct seats even when one tool runs both. For example:
 			if (reviewer != "" || story != "") && to == "" {
 				return fmt.Errorf("--reviewer and --todo require --to")
 			}
-			if cmd.Flags().Changed("yolo") && (!strings.HasPrefix(to, "band:") || circle != "") {
-				return fmt.Errorf("--yolo requires a pool band lease (--to band:L4 without --circle)")
+			if cmd.Flags().Changed("yolo") && (!sprintPoolTarget(to) || circle != "") {
+				return fmt.Errorf("--yolo requires a pool lease (--to band:L4 or --to member:NAME, without --circle)")
+			}
+			if strings.HasPrefix(to, "member:") && (circle != "" || vendor != "") {
+				return fmt.Errorf("--circle and --vendor go with --to band:L4; a member already has its tool")
 			}
 			if to != "" {
 				// Checked before any seat is leased, so a refusal costs nothing.
@@ -1622,9 +1625,9 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			var acquired string
 			var handoffSeatAgent string
-			if strings.HasPrefix(to, "band:") {
+			if sprintPoolTarget(to) {
 				if reviewer == "" {
-					return fmt.Errorf("band handoff requires --reviewer SEAT")
+					return fmt.Errorf("pool handoff requires --reviewer SEAT")
 				}
 				if err := validateSprintOwner(sprintReviewerHolder(reviewer)); err != nil {
 					return fmt.Errorf("reviewer: %w", err)
@@ -1758,9 +1761,9 @@ Use distinct seats even when one tool runs both. For example:
 		},
 	}
 	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")
-	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for a band lease")
+	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for a pool lease")
 	cmd.Flags().StringVar(&vendor, "vendor", "", "required tool or provider for a band lease")
-	cmd.Flags().StringVar(&to, "to", "", "seat, live session or band:L4 (leases a manager from the local pool)")
+	cmd.Flags().StringVar(&to, "to", "", "seat, live session, or a manager leased from the local pool: band:L4 or member:NAME")
 	cmd.Flags().StringVar(&reviewer, "reviewer", "", "default reviewer notified on submission")
 	cmd.Flags().StringVar(&story, "todo", "", "include this sprint story in the handoff")
 	cmd.Flags().StringVarP(&message, "message", "m", "", "continuity brief for whoever comes next (required)")

@@ -59,7 +59,7 @@ func (c *chatTUISession) Ready(ctx context.Context) error {
 func (c *chatTUISession) Say(text string) error { return c.s.Say(text) }
 
 func (c *chatTUISession) Key(b []byte) error {
-	return agentpty.SendFrame(c.s.CtlSock, agentpty.VerbatimFrame(b))
+	return agentpty.SendSystemFrame(c.s.CtlSock, agentpty.VerbatimFrame(b))
 }
 
 func (c *chatTUISession) WaitIdle(ctx context.Context, quiet time.Duration) error {
@@ -76,7 +76,7 @@ func (c *chatTUISession) QuitLine(line string) error {
 	if line == "" || c.s.CtlSock == "" {
 		return c.s.Quit()
 	}
-	return agentpty.SendFrame(c.s.CtlSock, agentpty.TextFrame(line))
+	return agentpty.SendSystemFrame(c.s.CtlSock, agentpty.TextFrame(line))
 }
 
 func (c *chatTUISession) Close() { c.s.Close() }

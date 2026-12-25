@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/bus"
 )
 
 // isolatedRealHome holds the HOME value before TestMain overrode it, so
@@ -18,6 +20,10 @@ var isolatedRealShimDir string
 // os.Executable() — which under `go test` is a *.test binary under the Go
 // build cache. After that binary is deleted the host's sh is broken.
 func TestMain(m *testing.M) {
+	// Delivery tests steer as the person and watch one sender. The right to
+	// steer, and who may skip the check, have their own tests (steer_guard_test).
+	proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Person: true}, nil }
+	steerSystemSend = func(sock, frame string) error { return steerSend(sock, frame) }
 	// Capture the real home before we clobber it.
 	isolatedRealHome = os.Getenv("HOME")
 	if isolatedRealHome == "" {

@@ -24,7 +24,11 @@ type Item struct {
 	Sprint   int64  `json:"sprint,omitempty"`
 }
 type Agent struct {
-	Name     string  `json:"name"`
+	Name string `json:"name"`
+	// MemberID is the catalog's stable id; it survives a rename or a change
+	// of model. Nick is what people call the member.
+	MemberID string  `json:"member_id,omitempty"`
+	Nick     string  `json:"nick,omitempty"`
 	Tool     string  `json:"tool,omitempty"`
 	Model    string  `json:"model,omitempty"`
 	Provider string  `json:"provider,omitempty"`

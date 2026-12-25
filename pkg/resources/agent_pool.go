@@ -30,22 +30,18 @@ func OpenAgentPool(ctx context.Context) (*agentpool.Pool, error) {
 // AgentPoolOpener lets standalone adapters locate their parent bashy binary.
 func AgentPoolOpener(executable func() (string, error)) func(context.Context) (*agentpool.Pool, error) {
 	return func(ctx context.Context) (*agentpool.Pool, error) {
-		home := os.Getenv("BASHY_HOME")
-		if home == "" {
-			h, err := os.UserHomeDir()
-			if err != nil {
-				return nil, err
-			}
-			home = filepath.Join(h, ".bashy")
+		dir, err := agentpool.DefaultDir()
+		if err != nil {
+			return nil, err
 		}
-		p := &agentpool.Pool{Dir: filepath.Join(home, "fleet", "pool"), Backend: poolBackend{executable: executable}, Limits: weave.DispatchLimits(ctx)}
+		p := &agentpool.Pool{Dir: dir, Backend: poolBackend{executable: executable}, Limits: weave.DispatchLimits(ctx)}
 		if obs, err := ObserveHost(ctx, HostObserveOptions{}); err == nil && obs != nil && obs.System != nil {
 			sys := obs.System
 			p.Host.MemoryBytes = sys.Memory.AvailableBytes
 			p.Host.CPU = float64(sys.CPU.LogicalCores) * (1 - sys.CPU.UsagePercent/100)
 			longest := -1
 			for _, d := range sys.Disks {
-				rel, err := filepath.Rel(d.Mount, home)
+				rel, err := filepath.Rel(d.Mount, dir)
 				if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(d.Mount) > longest {
 					p.Host.DiskBytes = d.FreeBytes
 					longest = len(d.Mount)
@@ -88,7 +84,7 @@ func AgentPoolOpener(executable func() (string, error)) func(context.Context) (*
 			if quota.Lane == "" {
 				quota.Lane, _ = llmbudget.LaneForModel(m.Name)
 			}
-			p.Agents = append(p.Agents, dispatch.Agent{Name: a.Name, Tool: tool.Name, Model: m.Name, Provider: m.Provider, Band: band, Quota: quota})
+			p.Agents = append(p.Agents, dispatch.Agent{Name: a.Name, MemberID: a.ID, Nick: a.NickName(), Tool: tool.Name, Model: m.Name, Provider: m.Provider, Band: band, Quota: quota})
 		}
 		weave.DispatchStandings(now, p.Agents)
 		return p, nil

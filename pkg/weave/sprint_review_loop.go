@@ -71,7 +71,7 @@ func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string) 
 	if c, ok, err := room.Find(to); err != nil {
 		return err
 	} else if ok && (c.ID == to || c.Nick == to) && chat.SteerableCard(c) {
-		rec, err := chat.Steer(c.ID, from, body)
+		rec, err := chat.SteerSystem(c.ID, from, body)
 		if err != nil {
 			return fmt.Errorf("handoff recorded but steer failed: %w", err)
 		}

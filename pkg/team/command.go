@@ -259,7 +259,7 @@ func newTemplatesCmd(jsonOut *bool) *cobra.Command {
 func newShowCmd(jsonOut *bool) *cobra.Command {
 	var filter string
 	cmd := &cobra.Command{
-		Use: "show", Short: "Show roles and point totals by scope", Args: argsExactly(0),
+		Use: "show", Short: "Show roles, point totals and members by scope", Args: argsExactly(0),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			g, err := loadGraph(time.Now())
 			if err != nil {
@@ -272,7 +272,9 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 			out := struct {
 				Roles        []Link           `json:"roles"`
 				BudgetTotals map[string]int64 `json:"budget_totals"`
-			}{Roles: []Link{}, BudgetTotals: map[string]int64{}}
+				Members      []Member         `json:"members"`
+				Unavailable  string           `json:"members_unavailable,omitempty"`
+			}{Roles: []Link{}, BudgetTotals: map[string]int64{}, Members: []Member{}}
 			parents := make(map[string]bool, len(g))
 			for _, entry := range g {
 				parents[entry.ReportsTo] = true
@@ -295,6 +297,15 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 					out.BudgetTotals[entry.Scope] += int64(*entry.Budget)
 				}
 			}
+			rows, err := members(g)
+			if err != nil {
+				out.Unavailable = err.Error()
+			}
+			for _, m := range rows {
+				if m.inScope(scope, out.Roles) {
+					out.Members = append(out.Members, m)
+				}
+			}
 			if *jsonOut {
 				return writeJSON(cmd, out)
 			}
@@ -311,6 +322,12 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 			}
 			for _, scope := range sortedLabels(out.BudgetTotals) {
 				fmt.Fprintf(w, "%s budget total: %d points\n", scope, out.BudgetTotals[scope])
+			}
+			for _, m := range out.Members {
+				fmt.Fprintln(w, m.line())
+			}
+			if out.Unavailable != "" {
+				fmt.Fprintln(w, "members unavailable: "+out.Unavailable)
 			}
 			return nil
 		},

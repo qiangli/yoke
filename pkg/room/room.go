@@ -48,7 +48,8 @@ type Card struct {
 	HarnessPID   int      `json:"harness_pid,omitempty"`
 	HarnessStart string   `json:"harness_start,omitempty"`
 	ID           string   `json:"id"`
-	Principal    string   `json:"principal,omitempty"` // who launched it
+	Principal    string   `json:"principal,omitempty"`   // who launched it
+	LaunchedBy   string   `json:"launched_by,omitempty"` // the proven session that launched it
 	Tool         string   `json:"tool"`
 	Model        string   `json:"model,omitempty"`
 	Binding      string   `json:"binding"` // tool:model
@@ -197,16 +198,19 @@ func (a Activity) Validate() error {
 }
 
 const (
-	EventJoin      = "join"
-	EventLeave     = "leave"
-	EventSteer     = "steer"
-	EventCommand   = "command"
-	EventInterrupt = "interrupt"
-	EventGrant     = "grant"
-	EventStatus    = "status"
-	EventNote      = "note"
-	EventNotify    = "notify"
-	EventAck       = "ack"
+	EventJoin  = "join"
+	EventLeave = "leave"
+	EventSteer = "steer"
+	// EventSteerCheck records who was allowed or refused to steer whom, and by
+	// which right. It never carries the text.
+	EventSteerCheck = "steer_check"
+	EventCommand    = "command"
+	EventInterrupt  = "interrupt"
+	EventGrant      = "grant"
+	EventStatus     = "status"
+	EventNote       = "note"
+	EventNotify     = "notify"
+	EventAck        = "ack"
 
 	// The host event log's domain types (bashy events). They ride the same
 	// timeline as join/leave/notify — there is no second log — and are told apart

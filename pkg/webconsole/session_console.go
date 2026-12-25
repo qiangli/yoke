@@ -43,7 +43,7 @@ func (s *server) handleSessionSteer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send a line of text with bashy chat steer ID TEXT"})
 		return
 	}
-	rec, err := chat.SteerSession(card, currentOSUser(), in.Text)
+	rec, err := chat.SteerAsPerson(card, currentOSUser(), in.Text)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -56,7 +56,7 @@ func (s *server) handleSessionInterrupt(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if err := chat.InterruptSession(card, currentOSUser()); err != nil {
+	if err := chat.InterruptAsPerson(card, currentOSUser()); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}

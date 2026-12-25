@@ -3,6 +3,7 @@ package bus
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,7 +116,7 @@ func PrepareTurnPreamble(ctlSock string) PreparedPreamble {
 	if err != nil {
 		return PreparedPreamble{}
 	}
-	return prepareAdmission(sub, snapshot)
+	return prepareAdmission(sub, snapshot, false)
 }
 
 // subscriberForCtlSock finds the subscription whose instance is the live session
@@ -183,7 +184,21 @@ func PrepareLaunchPreamble(agent string) PreparedPreamble {
 	if err != nil {
 		return PreparedPreamble{}
 	}
-	return prepareAdmission(agent, snapshot)
+	return prepareAdmission(agent, snapshot, false)
+}
+
+// PrepareAddressed prepares only the mail sent to name itself. A session that
+// works for a fleet member already receives broadcasts under its own identity.
+func PrepareAddressed(name string) PreparedPreamble {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return PreparedPreamble{}
+	}
+	snapshot, err := SnapshotInbox(name)
+	if err != nil {
+		return PreparedPreamble{err: err}
+	}
+	return prepareAdmission(name, snapshot, true)
 }
 
 // inboxMaxItems bounds one turn preamble to a small, fixed number of inline
@@ -269,7 +284,7 @@ func countAddressedTo(agent string, items []admission.Item) int {
 	return n
 }
 
-func prepareAdmission(agent string, snapshot InboxSnapshot) PreparedPreamble {
+func prepareAdmission(agent string, snapshot InboxSnapshot, addressedOnly bool) PreparedPreamble {
 	items := make([]admission.Item, 0, len(snapshot.Items)+1)
 	for _, pending := range snapshot.Items {
 		p := pending
@@ -290,6 +305,13 @@ func prepareAdmission(agent string, snapshot InboxSnapshot) PreparedPreamble {
 			return PreparedPreamble{err: err}
 		}
 		items = append(items, host...)
+	}
+	if addressedOnly {
+		other := func(i admission.Item) bool { return !isAddressedTo(agent, i) }
+		items, host = slices.DeleteFunc(items, other), slices.DeleteFunc(slices.Clone(host), other)
+		if len(items) == 0 {
+			return PreparedPreamble{}
+		}
 	}
 	orderInboxFor(agent, items)
 	claimed := make([]bool, len(items))
