@@ -15,7 +15,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/qiangli/yoke/pkg/bus"
+	bus "github.com/qiangli/yoke/pkg/bus/event"
 	"github.com/qiangli/yoke/pkg/prune"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
