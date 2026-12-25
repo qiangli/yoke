@@ -12,7 +12,6 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
@@ -106,7 +105,11 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 		}
 	}
 	blocked := &checkoutConflict{}
+	written := []string{}
 	for _, p := range paths {
+		if p.to != nil {
+			written = append(written, p.name)
+		}
 		if err := checkoutObstacles(root, p, entries, st, removed, blocked); err != nil {
 			return err
 		}
@@ -119,7 +122,7 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 		if err := w.Reset(&gogit.ResetOptions{Mode: gogit.MergeReset, Commit: target}); err != nil {
 			return fmt.Errorf("fast-forward: %w", err)
 		}
-		return nil
+		return convertCheckout(r, root, written)
 	}
 
 	// go-git's MergeReset refuses on any raw unstaged change, including
@@ -212,6 +215,9 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 				entry.CreatedAt = now
 			}
 		}
+	}
+	if _, err := newEOLFilter(r, root).convertEntries(idx, written); err != nil {
+		return err
 	}
 	if err := r.Storer.SetIndex(idx); err != nil {
 		return fmt.Errorf("write index: %w", err)
@@ -309,7 +315,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 	if opts.Ref == "" {
 		return nil, errors.New("merge: a branch, tag, or commit to merge is required")
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -345,7 +351,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 		// anything when paths can't be reconciled, so no separate
 		// --abort step is needed. A real merge always records a merge
 		// commit, so NoFF is implied here.
-		sig, err := commitSignatureWithContext(ctx, r)
+		author, committer, err := commitSignatures(ctx, r)
 		if err != nil {
 			return nil, err
 		}
@@ -353,7 +359,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 		if msg == "" {
 			msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
 		}
-		return threeWayMerge(r, w, headHash, *targetHash, msg, sig)
+		return threeWayMerge(r, w, headHash, *targetHash, msg, author, committer)
 	}
 
 	if !opts.NoFF {
@@ -377,7 +383,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 	if !st.IsClean() {
 		return nil, errors.New("merge --no-ff: working tree is not clean — commit or discard local changes first")
 	}
-	sig, err := commitSignatureWithContext(ctx, r)
+	author, committer, err := commitSignatures(ctx, r)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +395,8 @@ func Merge(opts MergeOptions) (*Result, error) {
 		msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
 	}
 	commit, err := w.Commit(msg, &gogit.CommitOptions{
-		Author:            sig,
+		Author:            author,
+		Committer:         committer,
 		Parents:           []plumbing.Hash{headHash, *targetHash},
 		AllowEmptyCommits: true,
 	})
@@ -402,54 +409,26 @@ func Merge(opts MergeOptions) (*Result, error) {
 	}, nil
 }
 
-// commitSignature resolves the committer identity from git config
-// (repo then global). Errors with a how-to-fix hint when absent —
-// callers use this to fail fast before mutating any ref.
+// commitSignature resolves the committer identity from the environment and
+// git config.
 func commitSignature(r *gogit.Repository) (*object.Signature, error) {
-	return commitSignatureWithContext(context.Background(), r)
+	_, committer, err := commitSignatures(context.Background(), r)
+	return committer, err
 }
 
-func commitSignatureWithContext(ctx context.Context, r *gogit.Repository) (*object.Signature, error) {
-	overrides := ConfigOverridesFromContext(ctx)
-	nameOverride := ""
-	emailOverride := ""
-	hasName := false
-	hasEmail := false
-	if overrides != nil {
-		if v, ok := overrides["author.name"]; ok {
-			nameOverride = v
-			hasName = true
-		} else if v, ok := overrides["user.name"]; ok {
-			nameOverride = v
-			hasName = true
-		}
-		if v, ok := overrides["author.email"]; ok {
-			emailOverride = v
-			hasEmail = true
-		} else if v, ok := overrides["user.email"]; ok {
-			emailOverride = v
-			hasEmail = true
+// commitSignatures resolves the author and the committer of a merge commit,
+// or says how to configure them.
+func commitSignatures(ctx context.Context, r *gogit.Repository) (author, committer *object.Signature, err error) {
+	a, c, err := identities(ctx, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, sig := range []object.Signature{a, c} {
+		if sig.Name == "" || sig.Email == "" {
+			return nil, nil, fmt.Errorf("user identity not configured — run %q and %q first", CLIName+" config user.name <name>", CLIName+" config user.email <email>")
 		}
 	}
-
-	cfg, err := r.ConfigScoped(config.SystemScope)
-	name := ""
-	email := ""
-	if hasName {
-		name = nameOverride
-	} else if err == nil && cfg.User.Name != "" {
-		name = cfg.User.Name
-	}
-	if hasEmail {
-		email = emailOverride
-	} else if err == nil && cfg.User.Email != "" {
-		email = cfg.User.Email
-	}
-
-	if name == "" || email == "" {
-		return nil, fmt.Errorf("user identity not configured — run %q and %q first", CLIName+" config user.name <name>", CLIName+" config user.email <email>")
-	}
-	return &object.Signature{Name: name, Email: email, When: time.Now()}, nil
+	return &a, &c, nil
 }
 
 func shortHash(h plumbing.Hash) string {

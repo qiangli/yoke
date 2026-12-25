@@ -278,7 +278,7 @@ func trackedWorktreeTree(repo *gogit.Repository) (*object.Tree, error) {
 func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState) (*object.Tree, error) {
 	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
 	entries := make([]*index.Entry, 0, len(ps.idx.Entries))
-	autocrlf := coreAutoCRLF(repo)
+	filter := newEOLFilter(repo, wt.Filesystem.Root())
 	fileMode := coreFileMode(repo)
 	for _, e := range ps.idx.Entries {
 		switch ps.tracked[e.Name][1] {
@@ -313,11 +313,7 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 			if err != nil {
 				return nil, ErrUnsupported
 			}
-			if autocrlf == "true" || autocrlf == "input" {
-				if clean, ok := toGit(data, blobHasCR(repo, e.Hash)); ok {
-					data = clean
-				}
-			}
+			data = filter.toGit(e.Name, data, e.Hash)
 			if !fileMode && entryTypeClass(e.Mode) == 1 {
 				mode = e.Mode
 			}
@@ -512,7 +508,7 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		return "", err
 	}
 	root := wt.Filesystem.Root()
-	autocrlf := coreAutoCRLF(repo) == "true" || coreAutoCRLF(repo) == "input"
+	filter := newEOLFilter(repo, root)
 	entries := make([]diffStatEntry, 0, len(kept))
 	for _, path := range kept {
 		idxE, inIdx := idxMap[path]
@@ -537,10 +533,8 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 			}
 			toExists = false
 		} else {
-			if autocrlf && inIdx {
-				if conv, ok := toGit(raw, blobHasCR(repo, fromHash)); ok {
-					raw = conv
-				}
+			if inIdx {
+				raw = filter.toGit(path, raw, fromHash)
 			}
 			toStr = string(raw)
 		}

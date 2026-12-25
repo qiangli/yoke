@@ -346,6 +346,13 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	idx := &index.Index{Version: 2}
 	for _, p := range paths {
 		if p.to.Mode == filemode.Submodule {
+			// An empty folder and its entry, as in git: without the entry the
+			// next commit removes the submodule.
+			if err := os.MkdirAll(filepath.Join(wtPath, filepath.FromSlash(p.name)), 0o755); err != nil {
+				cleanup()
+				return nil, ErrUnsupported
+			}
+			idx.Entries = append(idx.Entries, &index.Entry{Name: p.name, Hash: p.to.Hash, Mode: p.to.Mode})
 			continue
 		}
 		if _, err := writeBlobToWorktree(repo, wtPath, p.name, *p.to); err != nil {
@@ -389,6 +396,14 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if err := os.WriteFile(filepath.Join(wtPath, ".git"), []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
 		cleanup()
 		return nil, ErrUnsupported
+	}
+	linked, err := openLinked(wtPath, false)
+	if err == nil {
+		err = convertCheckout(linked, wtPath, nil)
+	}
+	if err != nil {
+		cleanup()
+		return nil, err
 	}
 	if newBranch != "" {
 		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(newBranch), target.Hash)); err != nil {

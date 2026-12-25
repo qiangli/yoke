@@ -65,102 +65,6 @@ func withAlternates(r *gogit.Repository) *gogit.Repository {
 	return r
 }
 
-// resolveAuthor reads the git user.name/user.email config from context overrides,
-// then repo/global config, or provides a default signature if no config is available.
-func resolveAuthor(ctx context.Context, repo *gogit.Repository) *object.Signature {
-	overrides := ConfigOverridesFromContext(ctx)
-	nameOverride := ""
-	emailOverride := ""
-	hasName := false
-	hasEmail := false
-
-	if overrides != nil {
-		if v, ok := overrides["author.name"]; ok {
-			nameOverride = v
-			hasName = true
-		} else if v, ok := overrides["user.name"]; ok {
-			nameOverride = v
-			hasName = true
-		}
-		if v, ok := overrides["author.email"]; ok {
-			emailOverride = v
-			hasEmail = true
-		} else if v, ok := overrides["user.email"]; ok {
-			emailOverride = v
-			hasEmail = true
-		}
-	}
-
-	if hasName || hasEmail {
-		name := nameOverride
-		email := emailOverride
-		if !hasName || !hasEmail {
-			cfg, _ := repo.ConfigScoped(config.SystemScope)
-			if !hasName {
-				if cfg != nil && cfg.User.Name != "" {
-					name = cfg.User.Name
-				} else {
-					name = "ycode"
-				}
-			}
-			if !hasEmail {
-				if cfg != nil && cfg.User.Email != "" {
-					email = cfg.User.Email
-				} else {
-					email = "ycode@localhost"
-				}
-			}
-		}
-		return &object.Signature{
-			Name:  name,
-			Email: email,
-			When:  time.Now(),
-		}
-	}
-
-	cfg, err := repo.ConfigScoped(config.GlobalScope)
-	if err == nil && cfg.User.Name != "" && cfg.User.Email != "" {
-		return nil // go-git will read from config
-	}
-	// No git config available — provide a default so commits don't fail.
-	return &object.Signature{
-		Name:  "ycode",
-		Email: "ycode@localhost",
-		When:  time.Now(),
-	}
-}
-
-func resolveCommitter(ctx context.Context, repo *gogit.Repository) *object.Signature {
-	overrides := ConfigOverridesFromContext(ctx)
-	if overrides == nil {
-		return nil
-	}
-	cname, hasName := overrides["committer.name"]
-	cemail, hasEmail := overrides["committer.email"]
-	if !hasName && !hasEmail {
-		return nil
-	}
-	if !hasName {
-		if sig := resolveAuthor(ctx, repo); sig != nil {
-			cname = sig.Name
-		} else {
-			cname = "ycode"
-		}
-	}
-	if !hasEmail {
-		if sig := resolveAuthor(ctx, repo); sig != nil {
-			cemail = sig.Email
-		} else {
-			cemail = "ycode@localhost"
-		}
-	}
-	return &object.Signature{
-		Name:  cname,
-		Email: cemail,
-		When:  time.Now(),
-	}
-}
-
 func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
@@ -2066,11 +1970,8 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 		return nil, ErrUnsupported
 	}
 	root := wt.Filesystem.Root()
-	// core.autocrlf: what go-git stages raw is converted afterwards, the
-	// way host git's add stores it; gitattributes eol rules decline.
-	if ps, perr := loadPorcelainState(repo, wt); perr != nil || ps.unsupported == "gitattributes eol rules" {
-		return nil, ErrUnsupported
-	}
+	// What go-git stages raw is converted afterwards, the way host git's add
+	// stores it.
 	before, beforeMode := indexSnapshot(repo), indexModes(repo)
 	staged := func() (*ExecResult, error) {
 		if err := finishAdd(repo, root, before, beforeMode); err != nil {
@@ -2290,12 +2191,13 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 		opts.All = false
 	}
 
-	// Provide an explicit author when git config is not available or overridden via -c.
-	if sig := resolveAuthor(ctx, repo); sig != nil {
-		opts.Author = sig
+	if opts.Author, opts.Committer, err = commitIdentities(ctx, repo); err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
-	if sig := resolveCommitter(ctx, repo); sig != nil {
-		opts.Committer = sig
+	if amend {
+		if err := prepareAmend(repo, opts); err != nil {
+			return nil, ErrUnsupported
+		}
 	}
 
 	var hash plumbing.Hash
@@ -2955,6 +2857,9 @@ func checkoutIndexFile(repo *gogit.Repository, root, dir, arg string) (*ExecResu
 		tree.Remove(tmp)
 		return nil, err
 	}
+	if err := convertCheckout(repo, root, []string{name}); err != nil {
+		return nil, err
+	}
 	return &ExecResult{}, nil
 }
 
@@ -3232,7 +3137,9 @@ func checkoutSide(repo *gogit.Repository, wt *gogit.Worktree, root string, their
 			return nil, ErrUnsupported
 		}
 	}
-	_ = wt
+	if err := convertCheckout(repo, root, paths); err != nil {
+		return nil, err
+	}
 	return &ExecResult{Stdout: ""}, nil
 }
 
@@ -3699,7 +3606,7 @@ func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, e
 	return &ExecResult{Stdout: res.Message + "\n"}, nil
 }
 
-func nativeTag(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeTag(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -3776,14 +3683,11 @@ func nativeTag(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	if annotated || message != "" {
 		// Create annotated tag
-		_, err = repo.CreateTag(tagName, head.Hash(), &gogit.CreateTagOptions{
-			Message: message,
-			Tagger: &object.Signature{
-				Name:  "ycode",
-				Email: "ycode@local",
-				When:  time.Now(),
-			},
-		})
+		_, tagger, ierr := commitIdentities(ctx, repo)
+		if ierr != nil {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", ierr), ExitCode: 128}, nil
+		}
+		_, err = repo.CreateTag(tagName, head.Hash(), &gogit.CreateTagOptions{Message: message, Tagger: tagger})
 	} else {
 		// Create lightweight tag
 		_, err = repo.CreateTag(tagName, head.Hash(), nil)
@@ -4152,10 +4056,6 @@ func nativeLsFiles(_ context.Context, dir string, args []string) (*ExecResult, e
 	switch ps.unsupported {
 	case "unmerged index entries", "intent-to-add index entries", "skip-worktree index entries":
 		return nil, ErrUnsupported
-	case "gitattributes eol rules":
-		if modified {
-			return nil, ErrUnsupported
-		}
 	}
 	worktreeRoot := evalSymlinksPartial(wt.Filesystem.Root())
 	absDir := evalSymlinksPartial(dir)

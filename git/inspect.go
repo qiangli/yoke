@@ -32,7 +32,7 @@ func MergeBase(repoPath, revA, revB string) ([]string, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -66,7 +66,7 @@ func IsAncestor(repoPath, revA, revB string) (bool, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return false, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -125,7 +125,7 @@ func RevListCount(repoPath, spec string) (int, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return 0, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -166,7 +166,7 @@ func LsFiles(repoPath string, mode LsFilesMode) ([]string, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -224,7 +224,7 @@ func Blame(repoPath, file string, start, end int) ([]BlameLine, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -290,7 +290,7 @@ func Grep(opts GrepOptions) ([]GrepMatch, error) {
 	if opts.Pattern == "" {
 		return nil, errors.New("grep: pattern required")
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -339,7 +339,7 @@ func DiffCommits(repoPath, revA, revB string) (string, error) {
 	if revB == "" {
 		revB = "HEAD"
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return "", fmt.Errorf("not a git repository: %w", err)
 	}
@@ -395,7 +395,7 @@ func ResolveCommit(repoPath, rev string) (string, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return "", fmt.Errorf("not a git repository: %w", err)
 	}

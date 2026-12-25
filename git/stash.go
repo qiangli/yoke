@@ -15,6 +15,7 @@ import (
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 )
@@ -295,6 +296,9 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 				return nil, ErrUnsupported
 			}
 		}
+		if err := convertCheckout(repo, root, changed); err != nil {
+			return nil, err
+		}
 	}
 	return &ExecResult{Stdout: fmt.Sprintf("Saved working directory and index state %s\n", message)}, nil
 }
@@ -379,6 +383,7 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 	// Two-phase: check every file for overlap first so a conflict
 	// applies nothing (real git keeps the worktree usable + the entry).
 	var conflicts []string
+	filter := newEOLFilter(repo, root)
 	for _, f := range entry.Files {
 		full := filepath.Join(root, filepath.FromSlash(f.Path))
 		current, rerr := os.ReadFile(full)
@@ -398,7 +403,7 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 			}
 		}
 		pristine := currentMissing && headBytes == nil ||
-			!currentMissing && headBytes != nil && string(current) == string(headBytes)
+			!currentMissing && headBytes != nil && string(filter.toGit(f.Path, current, plumbing.ComputeHash(plumbing.BlobObject, headBytes))) == string(headBytes)
 		already := f.Deleted && currentMissing ||
 			!f.Deleted && !currentMissing && string(current) == string(stashed)
 		if !pristine && !already {
@@ -415,6 +420,7 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 		return &ExecResult{Stderr: b.String(), ExitCode: 1}, nil
 	}
 
+	before, beforeMode := indexSnapshot(repo), indexModes(repo)
 	for _, f := range entry.Files {
 		if f.Deleted {
 			if err := removeTracked(root, f.Path); err != nil {
@@ -432,6 +438,10 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 		if _, err := w.Add(f.Path); err != nil {
 			return nil, ErrUnsupported
 		}
+	}
+
+	if err := finishAdd(repo, root, before, beforeMode); err != nil {
+		return nil, ErrUnsupported
 	}
 
 	stack = append(stack[:len(stack)-1-n], stack[len(stack)-n:]...)

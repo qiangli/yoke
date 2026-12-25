@@ -2,27 +2,24 @@ package git
 
 import (
 	"bytes"
-	"github.com/go-git/go-billy/v5"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
-	"github.com/go-git/go-billy/v5/osfs"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/go-git/go-git/v5/plumbing/format/gitattributes"
 )
 
 // go-git implements no core.autocrlf. Git for Windows ships
 // core.autocrlf=true system-wide, so without this a CRLF checkout reads
 // as modified whenever go-git's stat shortcut misses, and a native add
 // stores CRLF blobs host git would have stored as LF. This file
-// reproduces git's convert_to_git for core.autocrlf=true|input (no
-// gitattributes text/eol rules — those decline, see eolAttributesSet).
+// reads that setting and stages what it asks for; eol.go decides per path,
+// together with the .gitattributes rules.
 
 // coreAutoCRLF resolves core.autocrlf with git's precedence — local,
 // then global ($XDG_CONFIG_HOME/git/config, ~/.gitconfig), then system
@@ -150,20 +147,6 @@ func (s crlfStats) binary() bool {
 	return s.loneCR > 0 || s.nul > 0 || (s.printable>>7) < s.nonprintable
 }
 
-// toGit applies core.autocrlf's CRLF→LF conversion to worktree bytes.
-// indexHasCR is git's has_crlf_in_index guard: a path whose current
-// blob already holds CR is never converted. ok is false when nothing
-// changes.
-func toGit(content []byte, indexHasCR bool) ([]byte, bool) {
-	if indexHasCR || !bytes.Contains(content, []byte("\r\n")) {
-		return nil, false
-	}
-	if gatherCRLFStats(content).binary() {
-		return nil, false
-	}
-	return bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n")), true
-}
-
 func blobHasCR(repo *gogit.Repository, h plumbing.Hash) bool {
 	if h.IsZero() {
 		return false
@@ -181,119 +164,45 @@ func blobHasCR(repo *gogit.Repository, h plumbing.Hash) bool {
 	return err == nil && bytes.IndexByte(data, '\r') >= 0
 }
 
-// eolRules matches gitattributes text/eol/crlf rules against paths;
-// such rules override core.autocrlf and are not reproduced natively. As in
-// git, only the .gitattributes files of a path's ancestor directories
-// (plus $GIT_DIR/info/attributes) apply, and they are read on demand —
-// never by walking the tree.
-type eolRules struct {
-	root string
-	fs   billy.Filesystem
-	dirs map[string][]gitattributes.MatchAttribute
-	info []gitattributes.MatchAttribute
-}
-
-func loadEOLRules(root string) *eolRules {
-	r := &eolRules{root: root, fs: osfs.New(root), dirs: map[string][]gitattributes.MatchAttribute{}}
-	if gitDir, err := resolveGitDir(root); err == nil {
-		if f, err := os.Open(filepath.Join(gitDir, "info", "attributes")); err == nil {
-			r.info, _ = gitattributes.ReadAttributes(f, nil, true)
-			f.Close()
-		}
-	}
-	return r
-}
-
-func (r *eolRules) dir(d string) []gitattributes.MatchAttribute {
-	if ps, ok := r.dirs[d]; ok {
-		return ps
-	}
-	var domain []string
-	if d != "" {
-		domain = strings.Split(d, "/")
-	}
-	ps, _ := gitattributes.ReadAttributesFile(r.fs, domain, ".gitattributes", d == "")
-	r.dirs[d] = ps
-	return ps
-}
-
-// applies reports whether a text/eol/crlf rule is specified for path.
-func (r *eolRules) applies(path string) bool {
-	if r == nil {
-		return false
-	}
-	var chain []string
-	for d := pathDir(path); ; d = pathDir(d) {
-		chain = append([]string{d}, chain...)
-		if d == "" {
-			break
-		}
-	}
-	var stack []gitattributes.MatchAttribute
-	for _, d := range chain { // root first: deeper files take precedence
-		stack = append(stack, r.dir(d)...)
-	}
-	stack = append(stack, r.info...)
-	if len(stack) == 0 {
-		return false
-	}
-	res, _ := gitattributes.NewMatcher(stack).Match(strings.Split(path, "/"), []string{"text", "eol", "crlf"})
-	for _, at := range res {
-		if !at.IsUnspecified() {
-			return true
-		}
-	}
-	return false
-}
-
 // dropConfigClean clears the worktree-modified mark of files host git
-// calls clean: equal to their index blob once converted per
-// core.autocrlf, with an executable-bit difference ignored under
+// calls clean: equal to their index blob once their line ends are converted
+// (see eolFilter), with an executable-bit difference ignored under
 // core.filemode=false.
-func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status, autocrlf, fileMode bool) {
+func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return
 	}
-	entries := map[string]plumbing.Hash{}
-	trustModes := map[string]bool{} // true: the executable bit cannot be why it differs
+	filter, fileMode := newEOLFilter(repo, root), coreFileMode(repo)
 	for _, e := range idx.Entries {
 		cm := canonicalEntryMode(e.Mode)
-		if cm == filemode.Regular || cm == filemode.Executable {
-			entries[e.Name] = e.Hash
-			trustModes[e.Name] = !fileMode || diskModeMatches(filepath.Join(root, filepath.FromSlash(e.Name)), cm)
-		}
-	}
-	for path, fs := range st {
-		if fs.Worktree != gogit.Modified {
+		if cm != filemode.Regular && cm != filemode.Executable {
 			continue
 		}
-		h, ok := entries[path]
-		if !ok {
+		fs, ok := st[e.Name]
+		if !ok || fs.Worktree != gogit.Modified {
 			continue
 		}
-		full := filepath.Join(root, filepath.FromSlash(path))
+		if fileMode && e.Mode != filemode.Deprecated && !filter.action(e.Name).clean {
+			continue
+		}
+		full := filepath.Join(root, filepath.FromSlash(e.Name))
 		if fi, err := os.Lstat(full); err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if fileMode && !diskModeMatches(full, cm) {
 			continue
 		}
 		content, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}
-		if autocrlf {
-			if conv, changed := toGit(content, blobHasCR(repo, h)); changed {
-				content = conv
-			}
-		}
-		if plumbing.ComputeHash(plumbing.BlobObject, content) != h {
+		if plumbing.ComputeHash(plumbing.BlobObject, filter.toGit(e.Name, content, e.Hash)) != e.Hash {
 			continue
-		}
-		if !trustModes[path] {
-			continue // same bytes, different executable bit, and filemode is on
 		}
 		fs.Worktree = gogit.Unmodified
 		if fs.Staging == gogit.Unmodified {
-			delete(st, path)
+			delete(st, e.Name)
 		}
 	}
 }
@@ -309,13 +218,11 @@ func indexSnapshot(repo *gogit.Repository) map[string]plumbing.Hash {
 	return snap
 }
 
-// applyAutoCRLFToAdded rewrites the blobs a go-git add just staged
-// (entries whose hash differs from before) with core.autocrlf's
-// conversion, as host git's add would have stored them.
-func applyAutoCRLFToAdded(repo *gogit.Repository, root string, before map[string]plumbing.Hash) error {
-	if mode := coreAutoCRLF(repo); mode != "true" && mode != "input" {
-		return nil
-	}
+// applyEOLToAdded rewrites the blobs a go-git add just staged (entries whose
+// hash differs from before) with their line ends converted, as host git's add
+// would have stored them.
+func applyEOLToAdded(repo *gogit.Repository, root string, before map[string]plumbing.Hash) error {
+	filter := newEOLFilter(repo, root)
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return err
@@ -326,12 +233,15 @@ func applyAutoCRLFToAdded(repo *gogit.Repository, root string, before map[string
 		if (existed && prev == e.Hash) || (e.Mode != filemode.Regular && e.Mode != filemode.Executable) {
 			continue
 		}
+		if !filter.action(e.Name).clean {
+			continue
+		}
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(e.Name)))
 		if err != nil {
 			continue
 		}
-		conv, ok := toGit(content, existed && blobHasCR(repo, prev))
-		if !ok {
+		conv := filter.toGit(e.Name, content, prev)
+		if len(conv) == len(content) {
 			continue
 		}
 		obj := repo.Storer.NewEncodedObject()
@@ -391,10 +301,10 @@ func coreFileMode(repo *gogit.Repository) bool {
 }
 
 // finishAdd brings what a go-git add just staged to what host git's add
-// stores: core.autocrlf conversion, and under core.filemode=false the
+// stores: line ends converted, and under core.filemode=false the
 // index's existing mode (100644 for a new file) instead of the disk's.
 func finishAdd(repo *gogit.Repository, root string, before map[string]plumbing.Hash, beforeMode map[string]filemode.FileMode) error {
-	if err := applyAutoCRLFToAdded(repo, root, before); err != nil {
+	if err := applyEOLToAdded(repo, root, before); err != nil {
 		return err
 	}
 	if coreFileMode(repo) {

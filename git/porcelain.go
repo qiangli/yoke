@@ -98,25 +98,6 @@ func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainS
 		}
 	}
 
-	// gitattributes text/eol rules normalize line endings in ways not
-	// reproduced here; they only matter for a changed file holding CR.
-	rules := loadEOLRules(root0)
-	check := func(path string) bool {
-		return fileHasCR(filepath.Join(root0, filepath.FromSlash(path))) && rules.applies(path)
-	}
-	for path, xy := range ps.tracked {
-		if xy[1] == 'M' && check(path) {
-			ps.unsupported = "gitattributes eol rules"
-			return ps, nil
-		}
-	}
-	for _, path := range ps.untracked {
-		if check(path) {
-			ps.unsupported = "gitattributes eol rules"
-			return ps, nil
-		}
-	}
-
 	// Submodule content: " m" modified tracked content, " ?" untracked
 	// content only. A moved pin (" M") is already in st.
 	root := wt.Filesystem.Root()
@@ -223,11 +204,6 @@ func worktreeTypeChanged(root string, e *index.Entry) bool {
 
 // unsupportedRenames is the reason a diff given --no-renames may ignore.
 const unsupportedRenames = "staged renames"
-
-func fileHasCR(path string) bool {
-	data, err := os.ReadFile(path)
-	return err == nil && strings.IndexByte(string(data), '\r') >= 0
-}
 
 func statusLetter(c gogit.StatusCode) byte {
 	switch c {

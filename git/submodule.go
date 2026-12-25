@@ -258,7 +258,7 @@ parsed:
 }
 
 func submoduleForeachIn(ctx context.Context, top, prefix, script string, quiet, recursive bool, out, errOut *strings.Builder) (int, error) {
-	repo, err := gogit.PlainOpen(top)
+	repo, err := openLinked(top, false)
 	if err != nil {
 		return 0, fmt.Errorf("git submodule foreach: open %s: %w", top, err)
 	}
@@ -367,7 +367,7 @@ type errSubmodulePathspec struct{ path string }
 func (e *errSubmodulePathspec) Error() string { return "pathspec " + e.path }
 
 func submoduleStatusIn(top, prefix string, paths []string, cached, recursive bool, out *strings.Builder) error {
-	repo, err := gogit.PlainOpen(top)
+	repo, err := openLinked(top, false)
 	if err != nil {
 		return fmt.Errorf("git submodule status: open %s: %w", top, err)
 	}
@@ -407,7 +407,7 @@ func submoduleStatusIn(top, prefix string, paths []string, cached, recursive boo
 			}
 		}
 		subDir := filepath.Join(top, filepath.FromSlash(p))
-		subRepo, err := gogit.PlainOpen(subDir)
+		subRepo, err := openLinked(subDir, false)
 		if err != nil {
 			return fmt.Errorf("git submodule status: open %s: %w", display, err)
 		}

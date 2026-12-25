@@ -25,7 +25,7 @@ func TagList(repoPath, pattern string) ([]string, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -62,7 +62,7 @@ func TagCreate(opts TagOptions) (*Result, error) {
 	if opts.Name == "" {
 		return nil, errors.New("tag: name required")
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -100,7 +100,7 @@ func TagDelete(repoPath, name string) (*Result, error) {
 	if name == "" {
 		return nil, errors.New("tag: name required")
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
