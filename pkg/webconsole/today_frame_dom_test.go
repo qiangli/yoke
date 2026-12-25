@@ -65,12 +65,13 @@ const sampleTodayRecord = `{
 const sampleTodayView = `{"heading":"Today","show_summaries":true,"links":[{"label":"Docs","url":"https://example.org/"}]}`
 
 type fakeTodayFeed struct {
-	server *httptest.Server
-	port   int
-	mu     sync.Mutex
-	html   string
-	record string
-	view   string
+	server    *httptest.Server
+	port      int
+	mu        sync.Mutex
+	html      string
+	record    string
+	view      string
+	viewDelay time.Duration
 }
 
 func newFakeTodayFeed(t *testing.T, html string) *fakeTodayFeed {
@@ -94,6 +95,12 @@ func newFakeTodayFeed(t *testing.T, html string) *fakeTodayFeed {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(bodyRec))
 		case "/view.json":
+			f.mu.Lock()
+			delay := f.viewDelay
+			f.mu.Unlock()
+			if delay > 0 {
+				time.Sleep(delay)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(bodyView))
 		default:
@@ -1093,6 +1100,44 @@ fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').in
 	}
 	if y != y0 {
 		t.Fatalf("scroll moved at takeover: %v -> %v", y0, y)
+	}
+}
+
+
+// Shaped like the shipped page: data and view are read together and the
+// page draws only when both are back, with the view the slow one.
+func TestTodayShippedShapeSlowView(t *testing.T) {
+	oldTick, oldAge := todayStreamTick, todayRecordMaxAge
+	todayStreamTick, todayRecordMaxAge = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { todayStreamTick, todayRecordMaxAge = oldTick, oldAge })
+	feed := newFakeTodayFeed(t, `<!doctype html><html><body><div id="x">loading</div><script>
+Promise.all([fetch('./data.json').then(r=>r.json()), fetch('./view.json').then(r=>r.json())]).then(([d])=>{ document.getElementById('x').innerHTML = d.sections[0].items.map(i=>'<p style="height:300px">'+i.title+'</p>').join(''); });
+</script></body></html>`)
+	feed.viewDelay = 600 * time.Millisecond
+	mk := func(items string) string {
+		return `{"schema":"dhnt.today/v1","stats":"1","sections":[{"id":"work","title":"Work","items":[` + items + `]}]}`
+	}
+	six := `{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"},{"id":"d","title":"D"},{"id":"e","title":"E"},{"id":"f","title":"F"}`
+	feed.record = mk(six)
+	base, ctx, _ := domEnv(t, Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}})
+	var h0, minH, y0, minY float64
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), chromedp.Sleep(2500*time.Millisecond),
+		chromedp.Evaluate(`window.scrollTo(0,1200); window.__f0=document.querySelector('#today-feed-frame'); window.__minH=1e9; window.__minY=1e9;
+(function tick(){const f=document.querySelector('#today-feed-frame'); window.__minH=Math.min(window.__minH,f?f.offsetHeight:0); window.__minY=Math.min(window.__minY,window.scrollY); requestAnimationFrame(tick)})(); window.__f0.offsetHeight`, &h0),
+		chromedp.Evaluate(`window.scrollY`, &y0)); err != nil {
+		t.Fatal(err)
+	}
+	feed.mu.Lock()
+	feed.record = mk(six + `,{"id":"g","title":"G"}`)
+	feed.mu.Unlock()
+	var took bool
+	if err := chromedp.Run(ctx, chromedp.Sleep(3*time.Second),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame')!==window.__f0`, &took),
+		chromedp.Evaluate(`window.__minH`, &minH), chromedp.Evaluate(`window.__minY`, &minY)); err != nil {
+		t.Fatal(err)
+	}
+	if !took || minH < h0 || minY < y0 {
+		t.Fatalf("shipped-shaped page jumped: before=%v lowest=%v scroll %v->%v tookOver=%v", h0, minH, y0, minY, took)
 	}
 }
 
