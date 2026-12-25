@@ -128,7 +128,7 @@
 
     const isStaging = !!(stagingFrame && ev.source === stagingFrame.contentWindow);
     if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
-      finishSwap();
+      finishSwap(Number(msg.height));
       return;
     }
     const senderWin = isStaging ? stagingFrame.contentWindow : (frame && frame.contentWindow);
@@ -247,7 +247,7 @@
     if (pendingDoc) {
       const doc = pendingDoc;
       pendingDoc = null;
-      stageSwap(doc);
+      stageSwap(doc, true);
     }
   });
 
@@ -267,9 +267,9 @@
   // New content is prepared out of sight in a second frame with the same
   // sandbox and only shown once that frame reports itself ready. If it is
   // not ready in 5 seconds the old frame stays.
-  function stageSwap(doc) {
+  function stageSwap(doc, force) {
     if (!frame || !feedHTML) return;
-    if (frameHasFocus()) {
+    if (!force && frameHasFocus()) {
       pendingDoc = doc;
       updateBtn.hidden = false;
       return;
@@ -278,6 +278,8 @@
     const f = document.createElement('iframe');
     f.setAttribute('sandbox', frame.getAttribute('sandbox') || '');
     f.setAttribute('referrerpolicy', 'no-referrer');
+    f.title = frame.title || '';
+    f.className = frame.className || '';
     f.hidden = true;
     f.dataset.staging = '1';
     frame.parentNode.insertBefore(f, frame);
@@ -286,7 +288,7 @@
     f.srcdoc = feedHTML;
   }
 
-  function finishSwap() {
+  function finishSwap(height) {
     if (!stagingFrame || !frame) return;
     clearTimeout(stagingTimer);
     stagingTimer = null;
@@ -295,8 +297,16 @@
     const f = stagingFrame;
     stagingFrame = null;
     f.id = 'today-feed-frame';
+    f.title = old.title || f.title || '';
+    f.className = old.className || '';
+    if (old.getAttribute('aria-label')) f.setAttribute('aria-label', old.getAttribute('aria-label'));
+    f.dataset.loaded = '1';
+    f.dataset.bridgeRefused = old.dataset.bridgeRefused || '0';
     f.hidden = false;
     delete f.dataset.staging;
+    if (Number.isFinite(height) && height > 0) {
+      f.style.height = Math.max(120, Math.min(8000, Math.ceil(height))) + 'px';
+    }
     if (old.parentNode) old.parentNode.removeChild(old);
     frame = f;
     window.scrollTo(0, y);
