@@ -528,6 +528,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 
 	// Today assistant chat (Sprint 976 B1): behind the console sign-in,
 	// exact Origin/Host checks, explicit device scopes and no-relay gate.
+	mux.HandleFunc("GET /api/today/chat/projects", s.handleTodayProjects)
 	mux.HandleFunc("POST /api/today/chat/session", s.handleTodaySession)
 	mux.HandleFunc("GET /api/today/chat/messages", s.handleTodayChatGet)
 	mux.HandleFunc("POST /api/today/chat/messages", s.handleTodayChatPost)

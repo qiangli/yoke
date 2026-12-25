@@ -550,3 +550,24 @@ func TestMemberMailReachesLeasedSession(t *testing.T) {
 		t.Fatalf("member inbox after release: %+v %v", mail, err)
 	}
 }
+
+func TestTodayProjectDirectory(t *testing.T) {
+	b := fakePoolBackend(t)
+	p := fixturePool(b)
+	dir := t.TempDir()
+	if _, err := p.Bind(t.Context(), "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	var launched *exec.Cmd
+	makeCommand := b.command
+	b.command = func(id string) *exec.Cmd { launched = makeCommand(id); return launched }
+	p.Backend = b
+	session, err := p.LeaseForOwner(t.Context(), agentpool.Request{Member: "fixture", Repo: dir, Role: "worker", Task: "prepare the plan"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Release(context.Background(), session.Lease)
+	if launched == nil || launched.Dir != dir || !slices.Contains(launched.Args, "--no-yolo") {
+		t.Fatal("wrong project or consent")
+	}
+}

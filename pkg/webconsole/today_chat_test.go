@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
 )
 
@@ -246,6 +247,15 @@ func TestTodaySeatGate(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if signed && w.Code != 400 || !signed && w.Code != 403 {
 			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestTodayFailure(t *testing.T) {
+	for cause, want := range map[string]string{"deadline exceeded: private": "timed out", "rate limit private": "limit", "private": "stopped"} {
+		text := meet.TodayFailure(cause)
+		if !strings.Contains(text, want) || strings.Contains(text, "private") || !strings.Contains(text, "Try again") {
+			t.Fatal(text)
 		}
 	}
 }

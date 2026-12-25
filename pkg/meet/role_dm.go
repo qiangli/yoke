@@ -207,7 +207,7 @@ func (s roleDMBriefSource) RoomTail(id string, turns, maxBytes int) (string, err
 	var lines []string
 	for i := len(s.events) - 1; i >= 0 && len(lines) < turns && maxBytes > 0; i-- {
 		event := s.events[i]
-		if event.Kind != "human" && event.Kind != "message" || retracted[event.TS.Format(time.RFC3339Nano)] {
+		if event.Kind != "human" && event.Kind != "agent-mail" && event.Kind != "message" || retracted[event.TS.Format(time.RFC3339Nano)] {
 			continue
 		}
 		line := event.Speaker + ": " + normalizeTurnText(event.Text)

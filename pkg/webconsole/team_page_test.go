@@ -341,23 +341,49 @@ func TestTeamPageStopFailureIsNotHidden(t *testing.T) {
 	}
 }
 
+func todayProjectFixture(t *testing.T, h http.Handler, owner *http.Cookie) (string, string) {
+	root := filepath.Join(os.Getenv("BASHY_HOME"), "src", "demo")
+	for _, dir := range []string{".git", "docs/sprint"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := teamReq(h, "GET", "/api/today/chat/projects", "localhost", "http://localhost", "", owner, false)
+	var projects []struct{ ID, Name string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &projects) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, project := range projects {
+		if project.Name == "demo" && project.ID != "" {
+			root, _ = filepath.EvalSymlinks(root)
+			return project.ID, root
+		}
+	}
+	t.Fatal(projects)
+	return "", ""
+}
 func TestTodayStartSession(t *testing.T) {
 	h, _, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
 		t.Fatal(err)
 	}
+	bad := teamReq(h, "POST", "/api/today/chat/session", "localhost", "http://localhost", `{"name":"yara-tm","task":"plan work","project":"../other"}`, owner, false)
+	if bad.Code != 400 || !strings.Contains(bad.Body.String(), "project") {
+		t.Fatal(bad.Code, bad.Body.String())
+	}
+	project, root := todayProjectFixture(t, h, owner)
 	for _, tc := range []struct {
 		cookie *http.Cookie
 		member string
 		want   int
 	}{{nil, "yara-tm", 403}, {owner, "stranger", 400}, {owner, "yara-tm", 201}} {
-		w := teamReq(h, "POST", "/api/today/chat/session", "localhost", "http://localhost", `{"name":"`+tc.member+`","task":"plan work"}`, tc.cookie, false)
+		w := teamReq(h, "POST", "/api/today/chat/session", "localhost", "http://localhost", `{"project":"`+project+`","name":"`+tc.member+`","task":"plan work"}`, tc.cookie, false)
 		if w.Code != tc.want || strings.Contains(w.Body.String(), "lease") {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
 	xs, err := p.Sessions()
-	if err != nil || len(xs) != 1 || xs[0].Yolo || xs[0].Request.Task != "plan work" {
+	if err != nil || len(xs) != 1 || xs[0].Request.Repo != root || xs[0].Yolo || xs[0].Request.Task != "plan work" {
 		t.Fatal(xs, err)
 	}
 	w := teamReq(h, "GET", "/api/today/chat/messages", "localhost", "http://localhost", "", owner, false)
