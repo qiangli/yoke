@@ -302,6 +302,10 @@ var packages = map[string]Package{
 	"hostauth": libPkg("app", "verifies web-console login credentials against the host OS. "+
 		"No verb of its own: authentication is a guard on the apps surface, not an independently "+
 		"invokable capability."),
+	"hostguard": libPkg("app", "checks Host and Origin headers in front of local web servers "+
+		"(webconsole and meet) so only requests to this computer's own names from its own pages "+
+		"are answered. No verb of its own: it is a guard on local web surfaces, not an "+
+		"independently invokable capability."),
 	"policy": libPkg("inspect", "policy/audit is the tamper-evident record behind `bashy inspect audit`; "+
 		"policy/coord is the same-project collision guard behind `bashy claim`. Two capabilities, "+
 		"two existing front doors, no `policy` verb — a verb here would be a settings surface, and "+
