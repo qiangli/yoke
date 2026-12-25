@@ -4,14 +4,16 @@ import "time"
 
 // SprintSeat is the sprint board's current view of a conductor seat.
 type SprintSeat struct {
-	Number         int64
-	Epic           string
-	Owner          string // durable manager name, retained after lease release
-	Ended          bool
-	Successor      string
-	Holder         string
-	HolderInstance string
-	Liveness       Liveness
+	Open                                                      bool
+	Title, Reviewer, ReviewerSession, ReviewerStart, Assigned string
+	Number                                                    int64
+	Epic                                                      string
+	Owner                                                     string // durable manager name, retained after lease release
+	Ended                                                     bool
+	Successor                                                 string
+	Holder                                                    string
+	HolderInstance                                            string
+	Liveness                                                  Liveness
 }
 
 // SprintSeats is provided by weave, which owns the sprint board. It includes
