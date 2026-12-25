@@ -115,3 +115,50 @@ func TestStewardWindowSignInOpensTheDoor(t *testing.T) {
 		t.Error("the sign-in minted no session")
 	}
 }
+
+// Meet reaches the relay as outpost's own service or as an app the owner
+// published; outpost keeps the key in another place for each. The door reads
+// both, and nothing else in the file opens it.
+func TestStewardDoorAcceptsAPublishedMeetApp(t *testing.T) {
+	const serviceKey, appKey = "the-service-key", "the-app-key"
+	app := func(enabled, trust bool) []any {
+		return []any{map[string]any{"name": "meet", "enabled": enabled, "trust_cloud_identity": trust, "sso_secret": appKey}}
+	}
+	service := map[string]any{"meet": serviceKey}
+	for _, tc := range []struct {
+		name string
+		cfg  map[string]any
+		key  string
+		want int
+	}{
+		{"outpost's own service", map[string]any{"service_sso": service}, serviceKey, http.StatusOK},
+		{"an app the owner published", map[string]any{"apps": app(true, true)}, appKey, http.StatusOK},
+		{"an app beside an older service key", map[string]any{"service_sso": service, "apps": app(true, true)}, appKey, http.StatusOK},
+		{"an app that is switched off", map[string]any{"apps": app(false, true)}, appKey, http.StatusForbidden},
+		{"an app that takes no identity from the relay", map[string]any{"apps": app(true, false)}, appKey, http.StatusForbidden},
+		{"another app's key", map[string]any{"service_sso": map[string]any{"other": appKey}, "apps": app(true, true)}, "wrong", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BASHY_HOME", t.TempDir())
+			t.Setenv("BASHY_MEET_DIR", t.TempDir())
+			t.Setenv("BASHY_MEET_SSO_SECRET", "")
+			t.Setenv("BASHY_MEET_KLATCH_SECRET", "")
+			writeOutpostConfig(t, tc.cfg, 0o600)
+			door, handler, err := meet.NewStandaloneServer(t.Context(), meet.MountOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(door.Close)
+			r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/rooms", nil)
+			r.RemoteAddr = loPeer
+			for k, v := range signedCloud(tc.key, currentOSUser(), "", time.Now().Unix()) {
+				r.Header[k] = v
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Errorf("answer %d, want %d: %s", w.Code, tc.want, w.Body)
+			}
+		})
+	}
+}

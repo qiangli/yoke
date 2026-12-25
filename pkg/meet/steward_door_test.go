@@ -591,9 +591,14 @@ func TestStewardDoorRelayReadsOutpostsOwnKey(t *testing.T) {
 	// outpost keeps for its app, which webconsole reads for it.
 	const prefix = "/matrix/h/host/app/meet"
 	key := []byte("the-key-in-outposts-config")
-	old := OutpostAppKey
-	OutpostAppKey = func(app string) ([]byte, bool) { return key, app == "meet" }
-	t.Cleanup(func() { OutpostAppKey = old })
+	old := OutpostAppKeys
+	OutpostAppKeys = func(app string) [][]byte {
+		if app != "meet" {
+			return nil
+		}
+		return [][]byte{key}
+	}
+	t.Cleanup(func() { OutpostAppKeys = old })
 	d := newDoorTest(t)
 	owner, ts := os.Getenv("USER"), time.Now().Unix()
 	signed := []func(*http.Request){relayedBy(owner, prefix), stampedAt(ts), outpostSignature(key, owner, prefix, ts)}

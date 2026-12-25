@@ -69,12 +69,13 @@ const (
 // A variable only so a test can shorten it.
 var stewardLinkTTL = time.Minute
 
-// OutpostAppKey returns the key outpost signs relayed requests with for the
-// app named, when this host's outpost config holds one. The meet unit is given
+// OutpostAppKeys returns the keys outpost signs relayed requests with for the
+// app named, as this host's outpost config holds them: one for outpost's own
+// service, one for an app the owner published under that name. The meet unit is given
 // no secret of its own, so without it a relayed request could not be told from
 // a local one wearing the relay's headers. webconsole supplies the reader; the
 // apps console verifies outpost's stamps with the same file.
-var OutpostAppKey func(app string) ([]byte, bool)
+var OutpostAppKeys func(app string) [][]byte
 
 // stewardHowToOpen names the two ways to open the window: the tray's item for
 // a person, the command for an agent or a script.
@@ -189,10 +190,8 @@ func outpostSigned(r *http.Request) bool {
 		[]byte(strings.TrimSpace(os.Getenv("BASHY_MEET_SSO_SECRET"))),
 		[]byte(strings.TrimSpace(os.Getenv("BASHY_MEET_KLATCH_SECRET"))),
 	}
-	if OutpostAppKey != nil {
-		if key, ok := OutpostAppKey(stewardOutpostApp); ok {
-			keys = append(keys, key)
-		}
+	if OutpostAppKeys != nil {
+		keys = append(keys, OutpostAppKeys(stewardOutpostApp)...)
 	}
 	for _, key := range keys {
 		if len(key) > 0 && coopauth.VerifyOutpost(r, key) {
