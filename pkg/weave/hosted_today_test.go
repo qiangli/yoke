@@ -119,6 +119,7 @@ func TestHostedTodayAttachment(t *testing.T) {
 	ev.Kind = "directive"
 	ev.Detail, _ = json.Marshal(d)
 	var results atomic.Int32
+	var revoked atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture" {
 			t.Error("wrong credential")
@@ -127,6 +128,10 @@ func TestHostedTodayAttachment(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/v1/hosts/self/grants":
+			if revoked.Load() {
+				w.WriteHeader(403)
+				return
+			}
 			fmt.Fprint(w, `{"owner":"paired"}`)
 		case "/api/v1/outpost/requests":
 			if r.URL.Query().Get("today_chat") != "1" {
@@ -151,5 +156,9 @@ func TestHostedTodayAttachment(t *testing.T) {
 	}
 	if err := DrainAttachedToday(t.Context(), srv.URL, "fixture", "attached"); err != nil || results.Load() != 1 {
 		t.Fatal(err, results.Load())
+	}
+	revoked.Store(true)
+	if err := DrainAttachedToday(t.Context(), srv.URL, "fixture", "attached"); err == nil || results.Load() != 1 {
+		t.Fatal("access removed on this computer", err, results.Load())
 	}
 }

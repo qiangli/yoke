@@ -239,32 +239,84 @@
 
   let lastRenderedKey = '';
   const account = slot.dataset.hosted;
-  const storageKey = 'today.pending.' + account;
+  const preference = 'today.computer.' + account;
   let lastFailedSend = null;
   let machine = '';
-  if (account) {
+  let generation = 0;
+  const computer = document.createElement('select');
+  computer.id = 'today-chat-computer';
+  const computerLabel = document.createElement('label');
+  computerLabel.style.padding = '.6rem 1rem';
+  computerLabel.append('Computer ', computer);
+  computerLabel.hidden = true;
+  const drafts = new Map();
+  function storageKey() { return 'today.pending.' + account + '.' + machine; }
+  function restoreDraft() {
+    lastFailedSend = drafts.get(machine) || null;
     try {
-      lastFailedSend = JSON.parse(sessionStorage.getItem(storageKey));
-      if (lastFailedSend) {
-        machine = lastFailedSend.machine;
-        input.value = lastFailedSend.text;
+      lastFailedSend = JSON.parse(sessionStorage.getItem(storageKey())) || lastFailedSend;
+    } catch (_) { /* In-memory drafts remain available. */ }
+    input.value = lastFailedSend ? lastFailedSend.text : '';
+  }
+  function showComputers(res) {
+    let choices;
+    try { choices = JSON.parse(res.headers.get('X-Today-Computers')); } catch (_) { return; }
+    if (!Array.isArray(choices) || !choices.length) return;
+    const selected = res.headers.get('X-Today-Machine');
+    if (selected && !machine) {
+      const pending = lastFailedSend;
+      if (pending) remember(null);
+      machine = selected;
+      try { localStorage.setItem(preference, machine); } catch (_) {}
+      if (pending) remember({...pending, machine});
+    }
+    const key = JSON.stringify(choices);
+    if (key !== computer.dataset.choices) {
+      computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
+      computer.dataset.choices = key;
+    }
+    computer.value = machine;
+    computerLabel.hidden = false;
+    computer.disabled = choices.length === 1 && computer.value !== '';
+  }
+  if (account) {
+    label.before(computerLabel);
+    try { machine = localStorage.getItem(preference) || ''; } catch (_) {}
+    restoreDraft();
+    computer.addEventListener('change', () => {
+      if (sendBtn.disabled || !computer.value || computer.value === machine) return;
+      if (!lastFailedSend) {
+        if (input.value) drafts.set(machine, {text:input.value});
+        else drafts.delete(machine);
       }
-    } catch (_) { lastFailedSend = null; }
+      machine = computer.value;
+      generation++;
+      try { localStorage.setItem(preference, machine); } catch (_) {}
+      restoreDraft();
+      if (lastFailedSend && !lastFailedSend.id) lastFailedSend = null;
+      to.replaceChildren();
+      seatKey = '';
+      title.textContent = 'Assistant';
+      stateEl.textContent = 'Checking…';
+      renderMessages([]);
+      loadMessages();
+    });
   }
 
   function remember(request) {
     lastFailedSend = request;
     if (!account) return;
+    if (request) drafts.set(machine, request); else drafts.delete(machine);
     try {
-      if (request) sessionStorage.setItem(storageKey, JSON.stringify(request));
-      else sessionStorage.removeItem(storageKey);
+      if (request) sessionStorage.setItem(storageKey(), JSON.stringify(request));
+      else sessionStorage.removeItem(storageKey());
     } catch (_) { /* Keep the in-memory draft when browser storage is disabled. */ }
   }
 
   function hostedRequest(body) {
     return fetch('/api/today/chat/messages', {
       method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
-      headers: {'Content-Type':'application/json', 'X-Today-Account':account, 'X-Today-Machine':machine},
+      headers: {'Content-Type':'application/json', 'X-Today-Account':account, 'X-Today-Machine':machine, 'X-Today-Operation':body.op},
       body: JSON.stringify(body)
     });
   }
@@ -430,18 +482,22 @@
       } else {
         schedulePoll(false);
       }
-    }, working ? WORKING_REFRESH_MS : IDLE_REFRESH_MS);
+    }, working ? (account ? 4000 : WORKING_REFRESH_MS) : IDLE_REFRESH_MS);
   }
 
   async function loadMessages() {
+    const current = generation;
     let working = false;
     try {
       const res = await (account ? hostedRequest({op:'read'}) : fetch('api/today/chat/messages', {
         cache: 'no-store',
         credentials: 'same-origin'
       }));
+      if (current !== generation) return;
+      if (account) showComputers(res);
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
+        if (current !== generation) return;
         if (body && body.sign_in_required) {
           stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
           signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
@@ -459,7 +515,7 @@
       }
       signInLink.hidden = true;
       const data = await res.json();
-      if (account) machine = res.headers.get('X-Today-Machine') || machine;
+      if (current !== generation) return;
       updateSeats(data.seats);
       launch.hidden = !!account || !data.can_start;
       title.textContent = data.assistant_name || 'Assistant';
@@ -479,6 +535,7 @@
         return retryPending();
       }
     } catch (e) {
+      if (current !== generation) return;
       signInLink.hidden = true;
       stateEl.textContent = 'Assistant is not ready yet';
       retryBtn.hidden = false;
@@ -489,6 +546,7 @@
   async function sendText(text, seat = to.value || 'assistant', id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')) {
     if (sendBtn.disabled) return;
     sendBtn.disabled = true;
+    if (account) { computerLabel.inert = true; generation++; }
     stateEl.textContent = 'Sending…';
     retryBtn.hidden = true;
     signInLink.hidden = true;
@@ -500,9 +558,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, seat, id })
       }));
+      if (account) showComputers(res);
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
-        if (account) machine = res.headers.get('X-Today-Machine') || machine;
         remember({ text, seat, id, machine, auto:!!body.offline });
         if (account) schedulePoll(false);
         if (body && body.sign_in_required) {
@@ -533,6 +591,7 @@
       retryBtn.hidden = false;
     } finally {
       sendBtn.disabled = false;
+      if (account) computerLabel.inert = false;
     }
   }
 
