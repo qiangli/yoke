@@ -442,7 +442,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/qiangli/bash v0.0.0-20261224190147-709d021bab7f
 	github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27
-	github.com/qiangli/coreutils v0.0.0-20261224192402-a6b90657c72b
+	github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d
 	github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be
 	github.com/qiangli/yoke/pkg/core v0.0.0-00010101000000-000000000000
 	github.com/qiangli/yoke/pkg/llmgw v0.0.0-00010101000000-000000000000

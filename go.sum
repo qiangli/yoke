@@ -840,8 +840,8 @@ github.com/qiangli/bash v0.0.0-20261224190147-709d021bab7f h1:sXJq3MgxUoZJJdT/SP
 github.com/qiangli/bash v0.0.0-20261224190147-709d021bab7f/go.mod h1:wUD3xASzFyV1W23eTu18dZgQv+P8neWbii4zmCvI0hI=
 github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27 h1:4UJW3ptFwsnBqdW3HMLPwlAoufVUeAQafb326olDXt4=
 github.com/qiangli/bonsai v0.0.0-20261123172747-32d78887eb27/go.mod h1:2j+PlaUVQ2sMH7s+RrtS3M/0Sq1nnV0qLk6QuEPgoFg=
-github.com/qiangli/coreutils v0.0.0-20261224192402-a6b90657c72b h1:jBM8W399n3FTL4mgUMwOdkpu+BLPLmgrBd4VikyYoII=
-github.com/qiangli/coreutils v0.0.0-20261224192402-a6b90657c72b/go.mod h1:hMrBJ8JSlv6uEM/xzCTdHOlpJnbf+M11AAfKDS1Sv10=
+github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d h1:9Ve2M54Pi+k0p8iLGRevYnGoankLcl6uAnWWBJs3YDw=
+github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d/go.mod h1:hMrBJ8JSlv6uEM/xzCTdHOlpJnbf+M11AAfKDS1Sv10=
 github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261224192402-a6b90657c72b h1:lvLh4GErYTBRZPWR335dXYf3ENzfxDNhTHdFRt7Axyc=
 github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261224192402-a6b90657c72b/go.mod h1:Le6Thtg9hV79moxaF31tDROc0yQkfq2btRlA/a1l9ys=
 github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261115042727-40f3c84d55a9 h1:r3yAoKYW6qO97U7/lS/z1Q5WSGU8EcdvGsUV7qT8oaA=
