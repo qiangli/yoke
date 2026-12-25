@@ -549,6 +549,9 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		if p.Name == "meet" && mount == "/meet" {
 			meetHost = h
 		}
+		if p.Name == "today" && mount == "/today" {
+			h = s.todayFrameHandler(h)
+		}
 		mux.Handle(mount+"/", coopauth.Mount(mount, h))
 		mux.Handle(mount, coopauth.Mount(mount, h))
 	}

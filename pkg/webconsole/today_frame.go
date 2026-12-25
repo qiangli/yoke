@@ -1,0 +1,252 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
+)
+
+// todayFrameCSP locks down the sandboxed Today feed frame: no network at all,
+// inline scripts and styles only, images/fonts as data URLs only, no forms,
+// no subframes, no base-uri rewrite.
+const todayFrameCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; media-src 'none'"
+
+var todayGroupNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
+
+// configuredTodayDefaultsGroup reads apps/today/defaults-from under the Bashy
+// home. Only a valid group name other than "today" is returned.
+func (s *server) configuredTodayDefaultsGroup() string {
+	home, err := s.opts.Shape.home()
+	if err != nil || home == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "apps", "today", "defaults-from"))
+	if err != nil {
+		return ""
+	}
+	group := strings.TrimSpace(string(raw))
+	if group == "" || group == "today" || !todayGroupNameRe.MatchString(group) {
+		return ""
+	}
+	return group
+}
+
+// todayFrameBridgeScript runs inside the opaque-origin srcdoc frame before any
+// feed script. It adapts legacy ./data.json, ./view.json, ../api/apps, and (when
+// configured) ../<defaults>/view.json fetches plus navigator.clipboard.writeText
+// to the fixed 5-call bridge: today.read, view.read, apps.read, clipboard.copy,
+// size.
+const todayFrameBridgeScriptTemplate = `<script>
+(function () {
+  'use strict';
+  const CONFIGURED_DEFAULTS = __TODAY_DEFAULTS_JSON__;
+  const pending = new Map();
+  let seq = 0;
+  let disallowedFetch = false;
+  let answeredRead = false;
+
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
+    const msg = ev.data;
+    if (!msg || msg.bridge !== 'today' || !pending.has(msg.id)) return;
+    const entry = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) entry.reject(new Error(msg.error));
+    else entry.resolve(msg.result);
+  });
+
+  function callBridge(call, extra) {
+    return new Promise(function (resolve, reject) {
+      const id = ++seq;
+      pending.set(id, { resolve: resolve, reject: reject });
+      const payload = Object.assign({ bridge: 'today', id: id, call: call }, extra || {});
+      window.parent.postMessage(payload, '*');
+    });
+  }
+
+  function jsonResponse(data) {
+    return new Response(JSON.stringify(data), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  function normalizeFetchPath(input) {
+    const raw = typeof input === 'string' ? input : (input && input.url) || '';
+    const clean = raw.split('?')[0].split('#')[0];
+    if (clean === './data.json' || clean === 'data.json') return 'today.read';
+    if (clean === './view.json' || clean === 'view.json') return 'view.read';
+    if (CONFIGURED_DEFAULTS && clean === '../' + encodeURIComponent(CONFIGURED_DEFAULTS) + '/view.json') {
+      return 'view.read';
+    }
+    if (clean === '../api/apps' || clean === '/api/apps') return 'apps.read';
+    return '';
+  }
+
+  window.fetch = function (input) {
+    const bridgeCall = normalizeFetchPath(input);
+    if (!bridgeCall) {
+      disallowedFetch = true;
+      return Promise.reject(new TypeError('network disabled in today frame'));
+    }
+    answeredRead = true;
+    return callBridge(bridgeCall).then(function (data) {
+      if (bridgeCall === 'apps.read' && Array.isArray(data)) {
+        return jsonResponse({
+          apps: data.map(function (name) {
+            return { name: name, available: true, status: 'ready' };
+          })
+        });
+      }
+      return jsonResponse(data);
+    });
+  };
+
+  function writeText(text) {
+    return callBridge('clipboard.copy', { text: String(text == null ? '' : text) });
+  }
+  try {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeText }
+    });
+  } catch (e) {
+    if (navigator.clipboard) {
+      try { navigator.clipboard.writeText = writeText; } catch (_) {}
+    }
+  }
+
+  function reportSize() {
+    const bodyText = document.body ? document.body.innerText.trim() : '';
+    if (disallowedFetch && !bodyText) {
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+      return;
+    }
+    const h = Math.max(
+      document.documentElement ? document.documentElement.scrollHeight : 0,
+      document.body ? document.body.scrollHeight : 0
+    );
+    if (h > 0) {
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: h }, '*');
+    }
+  }
+
+  function checkEmptyFallback() {
+    const bodyText = document.body ? document.body.innerText.trim() : '';
+    if (disallowedFetch && !bodyText) {
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+    } else if (disallowedFetch && !answeredRead && bodyText.length < 16) {
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+    } else {
+      reportSize();
+    }
+  }
+
+  window.addEventListener('load', function () {
+    reportSize();
+    setTimeout(checkEmptyFallback, 200);
+  });
+
+  if (typeof ResizeObserver === 'function') {
+    window.addEventListener('DOMContentLoaded', function () {
+      if (document.body) {
+        new ResizeObserver(reportSize).observe(document.body);
+      }
+    });
+  }
+})();
+</script>`
+
+var headOpenRe = regexp.MustCompile(`(?i)<head[^>]*>`)
+
+// wrapTodayFeedHTML prepends the frame CSP meta tag and the bridge bootstrap
+// script to the shaped feed HTML before it is loaded into the sandboxed iframe.
+func wrapTodayFeedHTML(raw []byte, defaultsGroup string) []byte {
+	dgJSON, _ := json.Marshal(defaultsGroup)
+	script := strings.Replace(todayFrameBridgeScriptTemplate, "__TODAY_DEFAULTS_JSON__", string(dgJSON), 1)
+	inject := `<meta http-equiv="Content-Security-Policy" content="` + todayFrameCSP + `">` + "\n" + script + "\n"
+	if loc := headOpenRe.FindIndex(raw); loc != nil {
+		var out bytes.Buffer
+		out.Grow(len(raw) + len(inject))
+		out.Write(raw[:loc[1]])
+		out.WriteByte('\n')
+		out.WriteString(inject)
+		out.Write(raw[loc[1]:])
+		return out.Bytes()
+	}
+	return append([]byte(inject), raw...)
+}
+
+// isTodayRelayed reports whether r arrived through a hosted relay prefix rather
+// than directly at the local console's /today/ mount. coopauth.Mount always sets
+// X-Forwarded-Prefix to "/today" for local requests, so only a prefix that
+// contains segments before "/today" came through a relay.
+func isTodayRelayed(r *http.Request) bool {
+	pfx := strings.TrimSuffix(r.Header.Get(coopauth.HdrForwardedPrefix), "/")
+	return pfx != "" && pfx != "/today"
+}
+
+// todayFrameHandler serves the core Today console page at /today/ and wraps
+// the shaped feed HTML at /today/feed. Data endpoints (data.json, view.json)
+// and requests arriving via the hosted relay pass straight through unchanged.
+func (s *server) todayFrameHandler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isTodayRelayed(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/", "/index.html":
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				r2 := r.Clone(r.Context())
+				r2.Header = r.Header.Clone()
+				if pfx := strings.TrimSuffix(r2.Header.Get(coopauth.HdrForwardedPrefix), "/"); strings.HasSuffix(pfx, "/today") {
+					r2.Header.Set(coopauth.HdrForwardedPrefix, strings.TrimSuffix(pfx, "/today"))
+				}
+				s.servePageFile(w, r2, "today.html")
+				return
+			}
+		case "/feed", "/feed/":
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				rec := httptest.NewRecorder()
+				r2 := r.Clone(r.Context())
+				u := *r.URL
+				u.Path = "/"
+				r2.URL = &u
+				next.ServeHTTP(rec, r2)
+				res := rec.Result()
+				defer res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					w.WriteHeader(res.StatusCode)
+					_, _ = w.Write(rec.Body.Bytes())
+					return
+				}
+				defaultsGroup := s.configuredTodayDefaultsGroup()
+				wrapped := wrapTodayFeedHTML(rec.Body.Bytes(), defaultsGroup)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Content-Security-Policy", todayFrameCSP)
+				if defaultsGroup != "" {
+					w.Header().Set("X-Today-Defaults", defaultsGroup)
+				}
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(wrapped)
+				}
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}

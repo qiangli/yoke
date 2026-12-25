@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" data-bashy-console="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/">
+<title>Today — bashy</title>
+<link rel="stylesheet" href="app.css">
+<style>
+  #today-page {
+    width: 100%;
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 1.25rem 1.5rem 2rem;
+  }
+  #today-status {
+    color: var(--muted-foreground);
+    font-size: .9rem;
+    margin: 0 0 .75rem;
+    min-height: 1.25rem;
+  }
+  #today-layout {
+    display: grid;
+    gap: 1.25rem;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  #today-feed-pane {
+    min-width: 0;
+  }
+  #today-feed-notice {
+    background: var(--card);
+    border: 1px solid var(--warn);
+    border-radius: 10px;
+    padding: .75rem 1rem;
+    margin: 0 0 .75rem;
+    font-size: .9rem;
+  }
+  #today-feed-notice[hidden] { display: none; }
+  #today-feed-frame {
+    width: 100%;
+    min-height: 420px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    display: block;
+  }
+  #today-feed-frame[hidden] { display: none; }
+  #today-feed-fallback {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 1rem 1.25rem;
+  }
+  #today-feed-fallback[hidden] { display: none; }
+  #today-feed-fallback section { margin: 1rem 0; }
+  #today-feed-fallback h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+  #today-feed-fallback article {
+    padding: .6rem 0;
+    border-top: 1px solid var(--border);
+  }
+  #today-feed-fallback code {
+    display: block;
+    font-size: .85rem;
+    margin: .25rem 0;
+    overflow-wrap: anywhere;
+  }
+  #today-chat-slot {
+    min-width: 0;
+  }
+  #today-nav {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    font-size: .9rem;
+  }
+  #today-nav a {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  #today-nav a:hover { text-decoration: underline; }
+  @media (max-width: 900px) {
+    #today-layout {
+      grid-template-columns: 1fr;
+    }
+    #today-feed-pane { order: 1; }
+    #today-chat-slot { order: 2; }
+  }
+</style>
+</head>
+<body class="standalone">
+<header id="bar">
+  <a id="brand" href="today/" title="bashy today">
+    <span id="wordmark">bashy<b>today</b></span>
+  </a>
+  <nav id="today-nav" aria-label="Pages">
+    <a href="./">Apps</a>
+    <a href="sprint/">Sprints</a>
+    <a href="meet/?dm=steward">Steward</a>
+  </nav>
+  <span class="spacer"></span>
+  <span id="today-who"></span>
+</header>
+
+<main id="today-page">
+  <p id="today-status" role="status"></p>
+  <section id="today-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
+  <div id="today-layout">
+    <div id="today-feed-pane">
+      <p id="today-feed-notice" role="alert" hidden></p>
+      <iframe
+        id="today-feed-frame"
+        title="Today feed"
+        sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+        referrerpolicy="no-referrer"
+        data-bridge-refused="0"
+        data-loaded="0"></iframe>
+      <div id="today-feed-fallback" hidden></div>
+    </div>
+    <section id="today-chat-slot" data-slot="today-chat" aria-label="Assistant chat"></section>
+  </div>
+</main>
+
+<script src="dashboard.js"></script>
+<script src="today.js"></script>
+</body>
+</html>

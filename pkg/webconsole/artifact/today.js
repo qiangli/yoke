@@ -1,0 +1,189 @@
+(function () {
+  'use strict';
+
+  const ALLOWED_CALLS = new Set([
+    'today.read',
+    'view.read',
+    'apps.read',
+    'clipboard.copy',
+    'size'
+  ]);
+
+  const frame = document.getElementById('today-feed-frame');
+  const statusEl = document.getElementById('today-status');
+  const noticeEl = document.getElementById('today-feed-notice');
+  const fallbackEl = document.getElementById('today-feed-fallback');
+  const needsEl = document.getElementById('today-needs');
+
+  let refusedCount = 0;
+  let fallbackShown = false;
+  let defaultsGroup = '';
+
+  function bumpRefused() {
+    refusedCount += 1;
+    if (frame) frame.dataset.bridgeRefused = String(refusedCount);
+    window.todayBridgeRefused = refusedCount;
+  }
+
+  function reply(msg, result, errText) {
+    if (!frame || !frame.contentWindow || msg.id === undefined) return;
+    const out = { bridge: 'today', id: msg.id };
+    if (errText) out.error = errText;
+    else out.result = result;
+    frame.contentWindow.postMessage(out, '*');
+  }
+
+  async function readJSON(url) {
+    const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+
+  function addText(parent, tag, text) {
+    const el = document.createElement(tag);
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    parent.append(el);
+    return el;
+  }
+
+  async function showFallback(reason) {
+    if (fallbackShown) return;
+    fallbackShown = true;
+    if (noticeEl) {
+      noticeEl.textContent = reason || 'Your Today page needs an update. Showing the standard view for now.';
+      noticeEl.dataset.command = 'bashy today install --base';
+      noticeEl.hidden = false;
+    }
+    if (frame) frame.hidden = true;
+    if (!fallbackEl) return;
+    fallbackEl.hidden = false;
+    fallbackEl.replaceChildren();
+    try {
+      const doc = await readJSON('today/data.json');
+      if (doc.stats) addText(fallbackEl, 'p', doc.stats);
+      for (const section of doc.sections || []) {
+        const sec = addText(fallbackEl, 'section');
+        addText(sec, 'h2', section.title);
+        for (const item of section.items || []) {
+          const row = addText(sec, 'article');
+          addText(row, 'strong', item.title);
+          if (item.summary) addText(row, 'p', item.summary);
+        }
+      }
+      if (doc.caught_up) addText(fallbackEl, 'p', doc.caught_up);
+    } catch (e) {
+      addText(fallbackEl, 'p', 'Could not load Today right now. Reload this page to try again.');
+    }
+  }
+
+  window.addEventListener('message', async function (ev) {
+    const msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+
+    // Only accept messages from the sandboxed feed frame's own window.
+    if (!frame || ev.source !== frame.contentWindow) {
+      if (msg.bridge === 'today') bumpRefused();
+      return;
+    }
+
+    if (msg.bridge !== 'today' || typeof msg.call !== 'string' || !ALLOWED_CALLS.has(msg.call)) {
+      bumpRefused();
+      reply(msg, null, 'refused: call not allowed');
+      return;
+    }
+
+    try {
+      switch (msg.call) {
+        case 'today.read': {
+          const doc = await readJSON('today/data.json');
+          if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+          reply(msg, doc);
+          return;
+        }
+        case 'view.read': {
+          const personal = await readJSON('today/view.json');
+          if (!defaultsGroup) {
+            reply(msg, personal);
+            return;
+          }
+          const inherited = await readJSON(encodeURIComponent(defaultsGroup) + '/view.json').catch(function () {
+            return {};
+          });
+          reply(msg, Object.assign({}, inherited, personal));
+          return;
+        }
+        case 'apps.read': {
+          const list = await readJSON('api/apps');
+          const names = (list.apps || [])
+            .filter(function (a) { return a && a.available && a.status === 'ready'; })
+            .map(function (a) { return a.name; });
+          reply(msg, names);
+          return;
+        }
+        case 'clipboard.copy': {
+          const active = !!(navigator.userActivation && navigator.userActivation.isActive);
+          if (!active) {
+            bumpRefused();
+            reply(msg, null, 'refused: clipboard copy requires a click');
+            return;
+          }
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(String(msg.text || ''));
+          }
+          reply(msg, { ok: true });
+          return;
+        }
+        case 'size': {
+          const h = Number(msg.height);
+          if (h === 0) {
+            await showFallback('Your Today page needs an update. Showing the standard view for now.');
+            return;
+          }
+          if (Number.isFinite(h) && h > 0) {
+            frame.style.height = Math.max(120, Math.min(8000, Math.ceil(h))) + 'px';
+          }
+          return;
+        }
+      }
+    } catch (err) {
+      reply(msg, null, String(err && err.message || err));
+    }
+  });
+
+  function loadNeeds() {
+    if (!needsEl || !window.bashyBoard || typeof window.bashyBoard.renderNeeds !== 'function') return;
+    readJSON('api/sprint')
+      .then(function (board) {
+        window.bashyBoard.renderNeeds(board, needsEl, loadNeeds);
+      })
+      .catch(function () {});
+  }
+
+  async function loadFeed() {
+    if (!frame) return;
+    try {
+      const res = await fetch('today/feed', { cache: 'no-store', credentials: 'same-origin' });
+      if (!res.ok) {
+        await showFallback('Could not load your Today page. Showing the standard view for now.');
+        frame.dataset.loaded = '1';
+        return;
+      }
+      defaultsGroup = (res.headers.get('X-Today-Defaults') || '').trim();
+      const html = await res.text();
+      frame.srcdoc = html;
+      frame.dataset.loaded = '1';
+    } catch (e) {
+      await showFallback('Could not load your Today page. Showing the standard view for now.');
+      frame.dataset.loaded = '1';
+    }
+  }
+
+  loadNeeds();
+  readJSON('today/data.json')
+    .then(function (doc) {
+      if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+    })
+    .catch(function () {});
+
+  loadFeed();
+})();
