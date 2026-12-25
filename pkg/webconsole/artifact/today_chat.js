@@ -186,7 +186,7 @@
     const heading = document.createElement('h3');
     heading.textContent = 'Who should be your assistant?';
     const note = document.createElement('p');
-    note.textContent = 'Your assistant can talk with you and coordinate the team. It cannot approve decisions reserved to you.';
+    note.textContent = 'Your assistant answers you here and can do work on this computer for you, such as changing files. It cannot approve decisions that are yours.';
     picker.append(heading, note);
     try {
       const res = await fetch('api/today/chat/assistant/options', {
