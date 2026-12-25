@@ -2055,13 +2055,13 @@ func newDMCmd() *cobra.Command {
 			if sender != "" {
 				return nil
 			}
-			if len(args) >= 1 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
+			if len(args) >= 2 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
 				return nil
 			}
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if sender == "" && len(args) >= 1 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
+			if sender == "" && len(args) >= 2 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
 				return runAssistantDM(cmd, args[1:], jsonOut)
 			}
 			if sender != "" {

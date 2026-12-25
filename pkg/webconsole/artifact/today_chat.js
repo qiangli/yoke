@@ -111,6 +111,8 @@
     }
   }
 
+  let lastFailedSend = '';
+
   async function loadMessages() {
     try {
       const res = await fetch('api/today/chat/messages', {
@@ -132,16 +134,7 @@
     }
   }
 
-  retryBtn.addEventListener('click', function () {
-    retryBtn.hidden = true;
-    stateEl.textContent = 'Checking…';
-    loadMessages();
-  });
-
-  form.addEventListener('submit', async function (ev) {
-    ev.preventDefault();
-    const text = input.value.trim();
-    if (!text) return;
+  async function sendText(text) {
     sendBtn.disabled = true;
     stateEl.textContent = 'Sending…';
     retryBtn.hidden = true;
@@ -153,18 +146,38 @@
         body: JSON.stringify({ text: text })
       });
       if (!res.ok) {
+        lastFailedSend = text;
         stateEl.textContent = 'Could not send right now';
         retryBtn.hidden = false;
         return;
       }
+      lastFailedSend = '';
       input.value = '';
       await loadMessages();
     } catch (e) {
+      lastFailedSend = text;
       stateEl.textContent = 'Could not send right now';
       retryBtn.hidden = false;
     } finally {
       sendBtn.disabled = false;
     }
+  }
+
+  retryBtn.addEventListener('click', function () {
+    if (lastFailedSend) {
+      sendText(lastFailedSend);
+      return;
+    }
+    retryBtn.hidden = true;
+    stateEl.textContent = 'Checking…';
+    loadMessages();
+  });
+
+  form.addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    await sendText(text);
   });
 
   loadMessages();

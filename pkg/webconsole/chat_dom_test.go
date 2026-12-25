@@ -64,12 +64,17 @@ func TestChatTextIsInert(t *testing.T) {
 	}
 }
 
-// Review-1 #7: unique #today-chat-state id, Try again button on failed load,
-// and failed send keeps the typed draft text.
+// Review-1 #7 & review-2 #6: unique #today-chat-state id, Try again button on
+// failed load, failed send keeps the typed draft text, and clicking Try again
+// after a failed send re-sends that kept text.
 func TestChatUIStatesAndDraft(t *testing.T) {
+	var postCount atomic.Int32
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/today/chat/messages" {
+				if r.Method == http.MethodPost {
+					postCount.Add(1)
+				}
 				http.Error(w, "offline", http.StatusServiceUnavailable)
 				return
 			}
@@ -89,6 +94,8 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
 		chromedp.Sleep(250*time.Millisecond),
 		chromedp.Value(`#today-chat-input`, &draftAfterFail, chromedp.ByQuery),
+		chromedp.Click(`#today-chat-retry`, chromedp.ByQuery),
+		chromedp.Sleep(250*time.Millisecond),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -100,5 +107,8 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 	}
 	if draftAfterFail != "keep this draft" {
 		t.Fatalf("failed send must keep typed draft, got %q", draftAfterFail)
+	}
+	if got := postCount.Load(); got != 2 {
+		t.Fatalf("expected Try again after failed send to re-send (2 POSTs), got %d", got)
 	}
 }

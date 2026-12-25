@@ -7,15 +7,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/spf13/cobra"
 )
 
 // AssistantChatOptions configures lazy start and idle stop for the assistant
-// seat's direct chat session.
+// seat's direct chat session. Start and Stop are required; nil Start or Stop is
+// always an error, never a silent success.
 type AssistantChatOptions struct {
 	IdleTimeout time.Duration
 	Start       func(ctx context.Context) error
@@ -62,11 +67,13 @@ func (l *AssistantChatLifecycle) EnsureStarted(ctx context.Context) error {
 			}
 		}
 		if !l.running {
-			if l.opts.Start != nil {
-				if err := l.opts.Start(ctx); err != nil {
-					l.mu.Unlock()
-					return err
-				}
+			if l.opts.Start == nil {
+				l.mu.Unlock()
+				return fmt.Errorf("assistant chat has no Start implementation configured")
+			}
+			if err := l.opts.Start(ctx); err != nil {
+				l.mu.Unlock()
+				return err
 			}
 			l.running = true
 		}
@@ -122,6 +129,10 @@ func (l *AssistantChatLifecycle) stopIfIdle() {
 		l.mu.Unlock()
 		return
 	}
+	if l.opts.Stop == nil {
+		l.mu.Unlock()
+		return
+	}
 	l.stopping = true
 	l.running = false
 	l.timer = nil
@@ -130,9 +141,7 @@ func (l *AssistantChatLifecycle) stopIfIdle() {
 	stop := l.opts.Stop
 	l.mu.Unlock()
 
-	if stop != nil {
-		_ = stop(context.Background())
-	}
+	_ = stop(context.Background())
 
 	l.mu.Lock()
 	l.stopping = false
@@ -166,6 +175,10 @@ func (l *AssistantChatLifecycle) Close() error {
 		l.mu.Unlock()
 		return nil
 	}
+	if l.opts.Stop == nil {
+		l.mu.Unlock()
+		return fmt.Errorf("assistant chat has no Stop implementation configured")
+	}
 	l.stopping = true
 	l.running = false
 	done := make(chan struct{})
@@ -173,10 +186,7 @@ func (l *AssistantChatLifecycle) Close() error {
 	stop := l.opts.Stop
 	l.mu.Unlock()
 
-	var err error
-	if stop != nil {
-		err = stop(context.Background())
-	}
+	err := stop(context.Background())
 
 	l.mu.Lock()
 	l.stopping = false
@@ -206,11 +216,104 @@ func AssistantChatError(cause, nextCommand string) string {
 	return fmt.Sprintf("assistant chat: %s. Next: %s", strings.TrimSpace(cause), strings.TrimSpace(nextCommand))
 }
 
-// assistantChatController is the process-level lifecycle seam for the
-// assistant seat's DM room. Tests may replace it.
-var assistantChatController = NewAssistantChatLifecycle(AssistantChatOptions{
-	IdleTimeout: 10 * time.Minute,
-})
+// assistantSessionState is persisted under <meetdir>/assistant/state.json so
+// start in one CLI process and stop/status in another see the real session.
+type assistantSessionState struct {
+	Running   bool      `json:"running"`
+	Target    string    `json:"target,omitempty"`
+	PID       int       `json:"pid,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func assistantStatePath() (string, error) {
+	base, err := baseDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "assistant", "state.json"), nil
+}
+
+func loadAssistantState() (assistantSessionState, error) {
+	p, err := assistantStatePath()
+	if err != nil {
+		return assistantSessionState{}, err
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return assistantSessionState{}, nil
+		}
+		return assistantSessionState{}, err
+	}
+	var st assistantSessionState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return assistantSessionState{}, err
+	}
+	return st, nil
+}
+
+func saveAssistantState(st assistantSessionState) error {
+	p, err := assistantStatePath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	st.UpdatedAt = nowFn()
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, raw, 0o600)
+}
+
+func stopAssistantPID(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	if err := proc.Signal(syscall.SIGTERM); err != nil && !strings.Contains(err.Error(), "process already finished") {
+		return err
+	}
+	return nil
+}
+
+// assistantStartTarget resolves the assistant seat holder using the existing
+// role-DM start path (roleDMTurnTarget / ensureRoleDMTarget).
+var assistantStartTarget = func(ctx context.Context, human string) (string, error) {
+	st, _, err := openRoleDM("assistant", human)
+	if err != nil {
+		return "", err
+	}
+	if holder := strings.TrimSpace(st.RoleHolders["assistant"]); holder != "" {
+		return canonAgent(holder), nil
+	}
+	return ensureRoleDMTarget(ctx, "assistant")
+}
+
+// assistantFollowPoll controls how often `dm assistant follow` polls the room
+// transcript for newly appended messages.
+var assistantFollowPoll = 50 * time.Millisecond
+
+func formatTranscriptMessages(events []Event) []map[string]any {
+	msgs := make([]map[string]any, 0, len(events))
+	for _, ev := range events {
+		if ev.Kind != "human" && ev.Kind != "message" {
+			continue
+		}
+		msgs = append(msgs, map[string]any{
+			"speaker": ev.Speaker,
+			"role":    ev.Role,
+			"text":    ev.Text,
+			"ts":      ev.TS,
+		})
+	}
+	return msgs
+}
 
 func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 	if len(args) == 0 || !IsAssistantChatSubcommand(args[0]) {
@@ -220,62 +323,159 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		))
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	human := humanName()
 	st, _, err := openRoleDM("assistant", human)
 	if err != nil {
 		return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 	}
-	writeOut := func(v any, plain string) error {
-		if jsonOut {
-			enc := json.NewEncoder(cmd.OutOrStdout())
-			return enc.Encode(v)
-		}
-		_, err := fmt.Fprintln(cmd.OutOrStdout(), plain)
-		return err
+	writeJSONOut := func(v any) error {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(v)
 	}
 
 	switch sub {
 	case "start":
-		if err := assistantChatController.EnsureStarted(cmd.Context()); err != nil {
+		target, err := assistantStartTarget(ctx, human)
+		if err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy team init --json"))
+		}
+		cur, _ := loadAssistantState()
+		cur.Running = true
+		cur.Target = target
+		if err := saveAssistantState(cur); err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
+		}
+		if jsonOut {
+			return writeJSONOut(map[string]any{"ok": true, "room": st.ID, "target": target, "running": true})
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Assistant started (%s).\n", target)
+		return err
+
+	case "stop":
+		cur, err := loadAssistantState()
+		if err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 		}
-		return writeOut(map[string]any{"ok": true, "room": st.ID, "running": assistantChatController.Running()}, "Assistant started.")
-	case "stop":
-		if err := assistantChatController.Close(); err != nil {
+		if cur.PID > 0 {
+			if err := stopAssistantPID(cur.PID); err != nil {
+				return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant stop --json"))
+			}
+		}
+		cur.Running = false
+		cur.PID = 0
+		if err := saveAssistantState(cur); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant stop --json"))
 		}
-		return writeOut(map[string]any{"ok": true, "room": st.ID, "running": false}, "Assistant stopped.")
+		if jsonOut {
+			return writeJSONOut(map[string]any{"ok": true, "room": st.ID, "running": false})
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Assistant stopped.")
+		return err
+
 	case "send":
 		text := strings.TrimSpace(strings.Join(args[1:], " "))
 		if text == "" {
 			return fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
 		}
-		if err := assistantChatController.EnsureStarted(cmd.Context()); err != nil {
+		target, err := assistantStartTarget(ctx, human)
+		if err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 		}
 		ev, err := record(st, "human", human, string(RoleHuman), text)
 		if err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
-		return writeOut(map[string]any{"ok": true, "room": st.ID, "speaker": human, "text": ev.Text, "ts": ev.TS}, "Sent.")
-	case "read", "follow":
+		res, err := invokeRelayDM(ctx, chat.Options{
+			Agent:       target,
+			Instruction: text,
+		}, nil)
+		if err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
+		}
+		replyText := strings.TrimSpace(res.Output)
+		if replyText != "" {
+			if _, rerr := record(st, "message", "assistant", string(RoleParticipant), replyText); rerr != nil {
+				return fmt.Errorf("%s", AssistantChatError(rerr.Error(), "bashy meet dm assistant read --json"))
+			}
+		}
+		cur, _ := loadAssistantState()
+		cur.Running = true
+		cur.Target = target
+		_ = saveAssistantState(cur)
+		if jsonOut {
+			return writeJSONOut(map[string]any{
+				"ok":      true,
+				"room":    st.ID,
+				"target":  target,
+				"speaker": human,
+				"text":    ev.Text,
+				"reply":   replyText,
+				"ts":      ev.TS,
+			})
+		}
+		if replyText != "" {
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Assistant: %s\n", replyText)
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Sent.")
+		return err
+
+	case "read":
 		events, err := readRoomTranscript(st.ID)
 		if err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
-		msgs := make([]map[string]any, 0, len(events))
-		for _, ev := range events {
-			if ev.Kind != "human" && ev.Kind != "message" {
-				continue
-			}
-			msgs = append(msgs, map[string]any{
-				"speaker": ev.Speaker,
-				"role":    ev.Role,
-				"text":    ev.Text,
-				"ts":      ev.TS,
-			})
+		msgs := formatTranscriptMessages(events)
+		if jsonOut {
+			return writeJSONOut(map[string]any{"ok": true, "room": st.ID, "messages": msgs})
 		}
-		return writeOut(map[string]any{"ok": true, "room": st.ID, "messages": msgs}, fmt.Sprintf("%d message(s).", len(msgs)))
+		for _, m := range msgs {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", m["speaker"], m["text"]); err != nil {
+				return err
+			}
+		}
+		return nil
+
+	case "follow":
+		seen := 0
+		emitNew := func() error {
+			events, err := readRoomTranscript(st.ID)
+			if err != nil {
+				return err
+			}
+			msgs := formatTranscriptMessages(events)
+			for i := seen; i < len(msgs); i++ {
+				if jsonOut {
+					if err := writeJSONOut(msgs[i]); err != nil {
+						return err
+					}
+				} else {
+					if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", msgs[i]["speaker"], msgs[i]["text"]); err != nil {
+						return err
+					}
+				}
+			}
+			seen = len(msgs)
+			return nil
+		}
+		if err := emitNew(); err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
+		}
+		ticker := time.NewTicker(assistantFollowPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
+				if err := emitNew(); err != nil {
+					return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
+				}
+			}
+		}
 	}
 	return nil
 }
