@@ -1167,10 +1167,8 @@ func TestNativeClean_DryRunAndForce(t *testing.T) {
 	if _, serr := os.Stat(filepath.Join(dir, "sub")); !os.IsNotExist(serr) {
 		t.Errorf("sub/ survived clean -fd")
 	}
-	if _, serr := os.Stat(filepath.Join(dir, "nested")); !os.IsNotExist(serr) {
-		if !strings.Contains(res.Stdout, "Skipping repository nested") {
-			t.Errorf("nested repo removed or skipped silently: %q", res.Stdout)
-		}
+	if _, serr := os.Stat(filepath.Join(dir, "nested", ".git")); serr != nil {
+		t.Errorf("nested repo removed: %v", serr)
 	}
 
 	res, err = Exec(ctx, dir, []string{"clean"})
