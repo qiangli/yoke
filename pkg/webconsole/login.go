@@ -10,6 +10,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostauth"
+	"github.com/qiangli/yoke/pkg/meet"
 )
 
 // sessionTTLSeconds bounds a login: short enough that a forgotten tab is not a
@@ -215,7 +216,10 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if needsLogin(r) && !s.stewardWindow {
 		dest = needsReturn
 	} else if s.stewardWindow {
+		// The Steward window is behind the standalone server's door: the
+		// sign-in is its second way in, so it opens the door as a link does.
 		dest = "/?app=steward"
+		meet.GrantStewardWindow(w)
 	}
 	http.Redirect(w, r, coopauth.PrefixPath(r, dest), http.StatusSeeOther)
 }

@@ -12,6 +12,15 @@ func init() {
 	meet.StewardDashboard = func(ctx context.Context) http.Handler {
 		return stewardDashboardServer(ctx).stewardHandler()
 	}
+	// The door on the standalone server verifies a relayed request with the key
+	// outpost keeps for its meet app. This is the file the console already
+	// reads to verify outpost's stamps on its own routes.
+	meet.OutpostAppKey = outpostAppKey
+}
+
+func outpostAppKey(app string) ([]byte, bool) {
+	t, ok := loadOutpostTrust(app)
+	return t.ssoSecret, ok && len(t.ssoSecret) > 0
 }
 
 func stewardDashboardServer(ctx context.Context) *server {

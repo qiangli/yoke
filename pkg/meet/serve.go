@@ -87,8 +87,9 @@ func newServeCmd() *cobra.Command {
 			"  GET  /api/agents                            registered roster choices\n" +
 			"  POST /api/rooms/<ref>/post                  say something\n" +
 			"  GET  /healthz                               liveness\n\n" +
-			"Reached directly on loopback it is ungated — that is the local development path.\n" +
-			"Reached through outpost it requires a vouched identity (coopauth).",
+			"Reached directly on loopback it answers only the Steward window's cookie, the server's\n" +
+			"secret in a header (bashy steward window open reads the file and prints the link),\n" +
+			"or the owner's sign-in. Reached through outpost it needs outpost's signature (coopauth).",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			surface := cmd.Root().Name()
 			if surface != "relay" {
@@ -116,9 +117,16 @@ func runMeetServe(ctx context.Context, out io.Writer, surface, bind string, port
 	}
 
 	addr := fmt.Sprintf("%s:%d", bind, port)
+	// The room as this listener serves it: behind the Steward window's door,
+	// which the console's mounted room does not have.
+	door, handler, err := NewStandaloneServer(ctx, MountOptions{Names: []string{bind}})
+	if err != nil {
+		return err
+	}
+	defer door.Close()
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newServeHandler(ctx, MountOptions{Names: []string{bind}}),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	fmt.Fprintf(out, "%s serve → http://%s/  (Bashy Meet; channels + direct messages)\n", surface, addr)
@@ -135,8 +143,23 @@ func runMeetServe(ctx context.Context, out io.Writer, surface, bind string, port
 	go func() { defer close(ownerDone); owner.Run(ownerCtx) }()
 	defer func() { stopOwner(); <-ownerDone }()
 
+	// The port is bound before the secret file is written, so a second server
+	// that cannot bind never replaces the running server's secret. With --port
+	// 0 the file is named after the port the system gave.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+	if tcp, ok := ln.Addr().(*net.TCPAddr); ok {
+		port = tcp.Port
+	}
+	if err := door.Announce(port); err != nil {
+		return err
+	}
+
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case <-ctx.Done():
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -154,6 +177,28 @@ func runMeetServe(ctx context.Context, out io.Writer, surface, bind string, port
 // context from here: a request context is cancelled the moment the 202 is
 // written, which would kill the very work the 202 promised.
 func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
+	served := serveMux(ctx, opts)
+	if opts.Gate != nil {
+		// The embedder has its own names, sign-in and gate.
+		return served
+	}
+	return hostguardStandalone(opts, served)
+}
+
+// hostguardStandalone is in front of every route, sockets, health and the page
+// included: direct loopback callers need no sign-in, so the name they used has
+// to be ours. A server behind the relay also takes the origin the relay
+// published.
+func hostguardStandalone(opts MountOptions, next http.Handler) http.Handler {
+	return hostguard.Wrap(hostguard.Options{
+		Names: opts.Names, AllowOrigin: coopauth.RelayedOrigin,
+		Refuse: func(w http.ResponseWriter, _ *http.Request, err error) {
+			writeErr(w, http.StatusForbidden, fmt.Errorf("meet: %w", err))
+		},
+	}, next)
+}
+
+func serveMux(ctx context.Context, opts MountOptions) http.Handler {
 	if ctx != nil {
 		context.AfterFunc(ctx, func() { dropWarm("", "") })
 	}
@@ -264,19 +309,7 @@ func newServeHandler(ctx context.Context, opts MountOptions) http.Handler {
 	// with no OTLP exporter configured the global provider is a no-op, so this is
 	// span-shaped bookkeeping that never leaves the process. Telemetry is never a
 	// hard dependency of serving a room.
-	served := otelhttp.NewHandler(mux, otelServiceName)
-	if opts.Gate != nil {
-		// The embedder has its own names, sign-in and gate.
-		return served
-	}
-	// In front of every route, sockets, health and the page included: direct
-	// loopback callers need no sign-in, so the name they used has to be ours.
-	return hostguard.Wrap(hostguard.Options{
-		Names: opts.Names, AllowOrigin: coopauth.RelayedOrigin,
-		Refuse: func(w http.ResponseWriter, _ *http.Request, err error) {
-			writeErr(w, http.StatusForbidden, fmt.Errorf("meet: %w", err))
-		},
-	}, served)
+	return otelhttp.NewHandler(mux, otelServiceName)
 }
 
 // serveGuard builds the cooperative-auth policy for the room routes.
@@ -297,13 +330,17 @@ func serveGuard() *coopauth.Guard {
 
 // gate is the two-entrance rule this app is reached by.
 //
-//   - Directly on loopback: no gate. That is the machine owner at their own
-//     keyboard, and it is the whole development path. coopauth.Guard deliberately
-//     will NOT admit this caller (its verify() treats only cloud-arrived requests
-//     as authenticated), so a bare RequireAuth would lock the owner out of their
-//     own room.
+//   - Directly on loopback: no gate here. That is the machine owner at their
+//     own keyboard, and it is the whole development path. coopauth.Guard
+//     deliberately will NOT admit this caller (its verify() treats only
+//     cloud-arrived requests as authenticated), so a bare RequireAuth would
+//     lock the owner out of their own room. Who the loopback caller is, is
+//     decided in front of it: the standalone listener has the Steward window's
+//     door there (steward_door.go), and the console its own sign-in.
 //   - Through outpost: X-Forwarded-Prefix is present, and RequireAuth is what
 //     decides — a vouched identity, HMAC-verified when a secret is configured.
+//     On the standalone listener the door has already verified outpost's
+//     signature, which this gate alone cannot do without a secret.
 //
 // Anything else — a direct hit from off-host with no vouch — is refused. That is
 // the case a naive "skip the gate when there is no prefix header" would wave
