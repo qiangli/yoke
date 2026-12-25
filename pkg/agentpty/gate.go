@@ -7,8 +7,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"unicode"
 	"time"
+	"unicode"
 )
 
 // An agent CLI that stops to ask a question is the quietest way a headless fleet
