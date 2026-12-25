@@ -162,3 +162,61 @@ func TestVerbsKeepLocalWork(t *testing.T) {
 		})
 	}
 }
+
+// stash pop never writes over work done after the stash; the entry stays.
+func TestStashPopKeepsLaterWork(t *testing.T) {
+	needHostGit(t)
+	for name, later := range map[string]func(t *testing.T, dir string){
+		"nothing":          func(*testing.T, string) {},
+		"same file":        func(t *testing.T, dir string) { write(t, dir, "f", "later\n") },
+		"same file staged": func(t *testing.T, dir string) { write(t, dir, "f", "later\n"); hostGit(t, dir, "add", "f") },
+		"removed file":     func(t *testing.T, dir string) { write(t, dir, "later", "later\n") },
+		"untracked where a stashed new file goes": func(t *testing.T, dir string) { write(t, dir, "added", "later\n") },
+		"ignored where a stashed new file goes": func(t *testing.T, dir string) {
+			write(t, dir, ".git/info/exclude", "added\n")
+			write(t, dir, "added", "later\n")
+		},
+		"folder where a stashed new file goes": func(t *testing.T, dir string) { write(t, dir, "added/new", "later\n") },
+		"other file":                           func(t *testing.T, dir string) { write(t, dir, "d/f", "later\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ours, theirs := keepRepo(t), keepRepo(t)
+			for _, dir := range []string{ours, theirs} {
+				write(t, dir, "f", "stashed\n")
+				write(t, dir, "added", "stashed\n")
+				hostGit(t, dir, "add", "added")
+				if err := os.Remove(filepath.Join(dir, "later")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := RunChecked(context.Background(), ours, []string{"stash"}); err != nil {
+				t.Fatal(err)
+			}
+			hostGit(t, theirs, "stash", "-q")
+			later(t, ours)
+			later(t, theirs)
+			before := treeOf(t, ours)
+			res, err := Exec(context.Background(), ours, []string{"stash", "pop"})
+			_, _, code := hostGitCode(t, theirs, "stash", "pop")
+			got, want := treeOf(t, ours), treeOf(t, theirs)
+			if err != nil || res.ExitCode != 0 {
+				// A refusal is right only with nothing changed and the entry kept.
+				if got != before {
+					t.Errorf("refused (%+v, %v), but files changed from:\n%s\nto:\n%s", res, err, before, got)
+				}
+				list, err := RunChecked(context.Background(), ours, []string{"stash", "list"})
+				if err != nil || list == "" {
+					t.Errorf("the entry is gone: %v", err)
+				}
+				if code == 0 {
+					t.Logf("git serves this one")
+				}
+				return
+			}
+			if code != 0 || got != want {
+				t.Errorf("served; git exits %d. files are:\n%s\ngit leaves:\n%s", code, got, want)
+			}
+		})
+	}
+}
