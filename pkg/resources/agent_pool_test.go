@@ -571,3 +571,40 @@ func TestTodayProjectDirectory(t *testing.T) {
 		t.Fatal("wrong project or consent")
 	}
 }
+
+func TestPoolCPUAdmission(t *testing.T) {
+	for _, tc := range []struct{ name, source, limit string }{
+		{"load above core count", "loadavg", ""},
+		{"busy ticks", "ticks", "CPU"},
+		{"memory still limits", "loadavg", "memory"},
+		{"disk still limits", "loadavg", "disk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := fakePoolBackend(t)
+			p := fixturePool(b)
+			p.Host.CPU = poolCPU(CPU{LogicalCores: 18, UsagePercent: 100, LoadAverage: []float64{19.8}, Source: tc.source})
+			if tc.limit == "memory" {
+				p.Host.MemoryBytes = 1
+			}
+			if tc.limit == "disk" {
+				p.Host.DiskBytes = 1
+			}
+			if err := os.WriteFile(filepath.Join(p.Dir, "settings.json"), []byte(`{"bindings":["fixture"],"vendors":{"poolfake":{"min":0,"max":1}}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+			defer cancel()
+			seat, err := p.LeaseForOwner(ctx, agentpool.Request{Member: "fixture", Role: "worker", Task: "review", Repo: p.Dir}, false)
+			if err == nil {
+				defer b.Stop(context.Background(), seat)
+			}
+			if tc.limit == "" {
+				if err != nil || seat.ID == "" {
+					t.Fatalf("expected a live session: %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.limit) {
+				t.Fatalf("expected %s refusal: %v", tc.limit, err)
+			}
+		})
+	}
+}

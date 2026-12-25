@@ -21,6 +21,16 @@ import (
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
+func poolCPU(cpu CPU) float64 {
+	// On hosts without ticks, UsagePercent is a scaled queue length.
+	// Use the hardware ceiling there. Only utilization can subtract busy cores.
+	cores := float64(cpu.LogicalCores)
+	if cpu.Source == "loadavg" {
+		return cores
+	}
+	return cores * (1 - cpu.UsagePercent/100)
+}
+
 // OpenAgentPool refreshes readings only. Starting sessions requires an
 // explicit reconcile or lease request and owner-selected bindings.
 func OpenAgentPool(ctx context.Context) (*agentpool.Pool, error) {
@@ -38,7 +48,7 @@ func AgentPoolOpener(executable func() (string, error)) func(context.Context) (*
 		if obs, err := ObserveHost(ctx, HostObserveOptions{}); err == nil && obs != nil && obs.System != nil {
 			sys := obs.System
 			p.Host.MemoryBytes = sys.Memory.AvailableBytes
-			p.Host.CPU = float64(sys.CPU.LogicalCores) * (1 - sys.CPU.UsagePercent/100)
+			p.Host.CPU = poolCPU(sys.CPU)
 			longest := -1
 			for _, d := range sys.Disks {
 				rel, err := filepath.Rel(d.Mount, dir)
