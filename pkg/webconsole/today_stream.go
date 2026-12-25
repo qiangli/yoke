@@ -19,6 +19,7 @@ import (
 var (
 	todayStreamTick   = time.Second
 	todayRecordMaxAge = 15 * time.Second
+	todayReadTimeout  = 10 * time.Second
 )
 
 // todayStreamMaxAge bounds one stream so a reconnect re-checks access.
@@ -44,6 +45,7 @@ type todayStreamHub struct {
 	mu       sync.Mutex
 	subs     map[chan todayStreamEvent]struct{}
 	running  bool
+	reading  bool
 	template *http.Request
 	record   json.RawMessage
 	canon    string
@@ -112,7 +114,9 @@ func (h *todayStreamHub) readRecord() ([]byte, bool) {
 	if tpl == nil {
 		return nil, false
 	}
-	req := tpl.Clone(context.WithoutCancel(tpl.Context()))
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(tpl.Context()), todayReadTimeout)
+	defer cancel()
+	req := tpl.Clone(ctx)
 	u := *req.URL
 	u.Path = "/data.json"
 	u.RawQuery = ""
@@ -130,11 +134,22 @@ func (h *todayStreamHub) readRecord() ([]byte, bool) {
 // A failed read keeps the last good record and says nothing.
 func (h *todayStreamHub) refresh() {
 	h.mu.Lock()
+	if h.reading {
+		h.mu.Unlock()
+		return
+	}
 	if h.haveGood && time.Since(h.fetched) < todayRecordMaxAge {
 		h.mu.Unlock()
 		return
 	}
+	// One read at a time, however many pages or timers ask for one.
+	h.reading = true
 	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		h.reading = false
+		h.mu.Unlock()
+	}()
 
 	raw, ok := h.readRecord()
 	if !ok {
