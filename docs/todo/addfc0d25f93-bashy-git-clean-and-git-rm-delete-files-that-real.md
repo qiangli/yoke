@@ -3,7 +3,7 @@ id: addfc0d25f93
 kind: bug
 title: bashy git clean and git rm delete files that real git keeps
 seq: 3191
-status: todo
+status: done
 priority: p0
 labels:
     - git
@@ -41,3 +41,7 @@ Not only untracked files: `rm` loses changes to a tracked file, `worktree remove
 ## Done when
 
 All cases pass with the release-candidate binary, each has a test against real git in the repository, and `clean -f` without `-d` is covered.
+
+## Result
+
+All cases of the table are SAFE on a bashy built with these commits. The review of the other verbs found one more: `submodule update` wrote over untracked and staged work in the submodule; fixed. `merge`, `checkout` of a file, `apply`, `stash pop`, `rm` and the refusals of `cherry-pick` and `revert` are compared with real git too. Tests: `git/clean_test.go`, `git/keep_work_test.go`, `git/keep_untracked_test.go`, `git/worktree_remove_test.go`; `rm` in bashy: `internal/agentos/git_subfolder_test.go`.
