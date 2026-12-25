@@ -178,7 +178,8 @@ func ensureRelayDM(agent, human string) (relayDM, error) {
 	var memory *agentmem.Store
 	var err error
 	if agent == "steward" || agent == "assistant" {
-		if strings.TrimSpace(human) == "" {
+		human = roleDMHuman(human)
+		if human == "" {
 			return relayDM{}, fmt.Errorf("meet: a private role chat needs a human identity")
 		}
 		st, memory, err = openRoleDM(agent, human)
@@ -279,7 +280,7 @@ func listRelayDMs(human string) ([]relayDM, error) {
 			continue
 		}
 		agent := st.DMRole
-		if agent != "" && st.Human != human {
+		if agent != "" && st.Human != roleDMHuman(human) {
 			continue
 		}
 		if agent == "" && len(st.Participants) > 0 {

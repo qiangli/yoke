@@ -425,16 +425,24 @@ func TestHelperAssistantSendSubprocess(t *testing.T) {
 	setupAssistantRoleHolder(t, &holder)
 	logFile := os.Getenv("TODAY_ASSISTANT_LOG")
 	msg := os.Getenv("TODAY_ASSISTANT_MSG")
-	fakeScript := os.Getenv("TODAY_ASSISTANT_SCRIPT")
 
 	prevInvoke := invokeRelayDM
-	invokeRelayDM = func(ctx context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
-		c := exec.CommandContext(ctx, fakeScript, msg, logFile)
-		out, err := c.CombinedOutput()
-		if err != nil {
-			return chat.Result{}, fmt.Errorf("fake agent: %w: %s", err, out)
+	invokeRelayDM = func(context.Context, chat.Options, chat.Runner) (chat.Result, error) {
+		// Written here and not by a shell script: Windows has none.
+		note := func(what string) error {
+			f, err := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			_, err = fmt.Fprintf(f, "%s %s %d\n", what, msg, time.Now().UnixNano())
+			return err
 		}
-		return chat.Result{Output: strings.TrimSpace(string(out))}, nil
+		if err := note("start"); err != nil {
+			return chat.Result{}, err
+		}
+		time.Sleep(150 * time.Millisecond)
+		return chat.Result{Output: "reply-to-" + msg}, note("end")
 	}
 	defer func() { invokeRelayDM = prevInvoke }()
 
@@ -451,24 +459,13 @@ func TestHelperAssistantSendSubprocess(t *testing.T) {
 }
 
 // Review-4 #3 & #6 (A-11 cross-process): Two separate OS processes run
-// `dm assistant send` at the same time with a real fake agent script on disk.
-// The file lock serializes them (zero overlap), both are answered, and no
-// process of the fake script remains.
+// `dm assistant send` at the same time. The file lock serializes them
+// (zero overlap) and both are answered.
 func TestAssistantChatCrossProcessLock(t *testing.T) {
 	tmp := t.TempDir()
 	bashyHome := filepath.Join(tmp, ".bashy")
 	memDir := t.TempDir()
 	logFile := filepath.Join(tmp, "events.log")
-	script := filepath.Join(tmp, "fake-agent.sh")
-	body := `#!/bin/sh
-echo "start $1 $(date +%s%N)" >> "$2"
-sleep 0.15
-echo "end $1 $(date +%s%N)" >> "$2"
-echo "reply-to-$1"
-`
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
 
 	spawn := func(msg string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=TestHelperAssistantSendSubprocess")
@@ -476,7 +473,6 @@ echo "reply-to-$1"
 			"TODAY_ASSISTANT_HELPER=1",
 			"TODAY_ASSISTANT_LOG="+logFile,
 			"TODAY_ASSISTANT_MSG="+msg,
-			"TODAY_ASSISTANT_SCRIPT="+script,
 			"HOME="+tmp,
 			"BASHY_HOME="+bashyHome,
 			"BASHY_AGENT_MEMORY_DIR="+memDir,
@@ -554,5 +550,31 @@ func TestAssistantDMNoActionStillOpensConversation(t *testing.T) {
 	// standard `dm <agent>` path (resolveSeatTarget), never runAssistantDM.
 	if err == nil || !strings.Contains(err.Error(), "assistant is a role seat, not a personal one") {
 		t.Fatalf("expected exact rc.60 role-seat error from `meet dm assistant`, got out=%q err=%v", buf.String(), err)
+	}
+}
+
+// The name of the computer's owner is not always one plain word: Windows says
+// PC\name, and account names hold spaces and letters of any language. The chat
+// works for each of them, and stays one chat with and without the PC's name.
+func TestAssistantChatOwnerNames(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("BASHY_HOME", filepath.Join(tmp, ".bashy"))
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	holder := "fake-assistant"
+	setupAssistantRoleHolder(t, &holder)
+	rooms := map[string]string{}
+	for _, name := range []string{"owner", `DESK\owner`, "Ann Lee", `DESK\Ann Lee`, "Jürgen", "李强"} {
+		room, _, _, err := AssistantChatMessages(name)
+		if err != nil || room == "" {
+			t.Errorf("%q: room %q, %v", name, room, err)
+		}
+		rooms[name] = room
+	}
+	if rooms["owner"] != rooms[`DESK\owner`] || rooms["Ann Lee"] != rooms[`DESK\Ann Lee`] {
+		t.Errorf("one person has two chats: %v", rooms)
+	}
+	if rooms["owner"] == rooms["Ann Lee"] || rooms["Jürgen"] == rooms["李强"] {
+		t.Errorf("two people share a chat: %v", rooms)
 	}
 }

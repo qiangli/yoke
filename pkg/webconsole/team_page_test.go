@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,9 @@ func setupTeamTestEnv(t *testing.T) (http.Handler, *server, *http.Cookie, *agent
 		t.Fatal(err)
 	}
 	fakeClaude := filepath.Join(binDir, "claude")
+	if runtime.GOOS == "windows" {
+		fakeClaude += ".exe"
+	}
 	if err := os.WriteFile(fakeClaude, []byte("#!/bin/sh\necho ok\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +286,7 @@ func TestTeamPageOpensTheRealPool(t *testing.T) {
 	h, _, owner, fake := setupTeamTestEnv(t)
 	teamPoolOpen = teamPoolReal
 	cat := fleet.New()
-	if err := cat.SaveTool(fleet.Tool{Name: "mute-tm", CLI: fleet.ToolCLI{Binary: "/bin/sh"}}); err != nil {
+	if err := cat.SaveTool(fleet.Tool{Name: "mute-tm", CLI: fleet.ToolCLI{Binary: os.Args[0]}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, a := range []fleet.Agent{

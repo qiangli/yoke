@@ -64,8 +64,20 @@ func openRoleDM(role, human string) (*State, *agentmem.Store, error) {
 	return st, store, nil
 }
 
+// roleDMHuman is the person a role chat belongs to. Windows names an account
+// PC\name; the PC is always this one, so the chat goes by the name alone.
+func roleDMHuman(human string) string {
+	return strings.TrimSpace(human[strings.LastIndexByte(human, '\\')+1:])
+}
+
 func roleDMMemory(human, role string) (*agentmem.Store, error) {
 	key, err := agentmem.ParseKey("dm:" + human + ":" + role)
+	if err != nil {
+		// A memory key takes plain letters only. A name with a space or
+		// another alphabet gets a key of its own, made from the whole name.
+		hash := sha256.Sum256([]byte(human))
+		key, err = agentmem.ParseKey(fmt.Sprintf("dm:name-%x:%s", hash[:16], role))
+	}
 	if err != nil {
 		return nil, err
 	}
