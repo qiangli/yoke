@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"strings"
@@ -153,7 +154,7 @@ func TestTodayInboxResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	*cards = []room.Card{{ID: "manager", HolderStart: "1", CtlSock: "sock"}}
-	if got := resumeTodayMail("manager"); !strings.Contains(got, "finish work") || !strings.Contains(got, "reply queued") {
+	if got := resumeTodayMail("manager"); !strings.Contains(got, `"finish work"`) || !strings.Contains(got, "reply queued") {
 		t.Fatal(got)
 	}
 	if got := resumeTodayMail("other"); got != "" {
@@ -202,5 +203,30 @@ func TestTodayBoardReader(t *testing.T) {
 		if time.Now().After(end) {
 			t.Fatal("still working")
 		}
+	}
+}
+
+func TestTodayAgentName(t *testing.T) {
+	todayFixture(t)
+	t.Setenv("BASHY_FLEET_DIR", t.TempDir())
+	if err := fleet.New().SaveAgent(fleet.Agent{Name: "seat-opaque", Nick: "Maya", Tool: "claude", Model: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	dm, err := ensureRelayDM("assistant", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"seat-opaque", "expired-session"} {
+		if err = appendRelayDMRoomEvent(dm.room, "assistant", relayDMEvent{Speaker: name, Role: "agent", Text: "question"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := TodayView("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := v["messages"].([]map[string]any)
+	if len(msgs) != 2 || msgs[0]["speaker"] != "Maya" || msgs[1]["speaker"] != "Agent" {
+		t.Fatal(msgs)
 	}
 }

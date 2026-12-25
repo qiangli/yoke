@@ -311,7 +311,13 @@ func TodayView(human string) (map[string]any, error) {
 			item["text"] = m.Text
 		} else {
 			item["speaker"] = team.AssistantDisplayName(m.Speaker)
-			if m.Role == "agent" || m.Today != nil && m.Today.Seat != "assistant" {
+			if m.Role == "agent" {
+				if m.Speaker == "Unverified caller" {
+					item["speaker"] = m.Speaker
+				} else if item["speaker"] == "Assistant" {
+					item["speaker"] = "Agent"
+				}
+			} else if m.Today != nil && m.Today.Seat != "assistant" {
 				item["speaker"] = m.Speaker
 			}
 			if m.Status == "error" {
@@ -400,7 +406,7 @@ func resumeTodayMail(session string) string {
 		}
 		for _, s := range seats {
 			if s.ID == e.Today.Seat && s.card.ID == session && session != "" {
-				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. Message: " + e.Text
+				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. Quoted message: " + strconv.Quote(e.Text)
 			}
 		}
 	}
