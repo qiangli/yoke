@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en" data-bashy-console="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/">
+<title>Team — bashy</title>
+<link rel="stylesheet" href="app.css">
+<style>
+  #team-page {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 1.5rem 1.5rem 2.5rem;
+  }
+  #team-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+  #team-head h1 {
+    margin: 0;
+    font-size: 1.5rem;
+  }
+  #team-nav {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    font-size: .9rem;
+  }
+  #team-nav a {
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  #team-nav a:hover { text-decoration: underline; }
+  #team-status {
+    margin: 0 0 1rem;
+    min-height: 1.25rem;
+    font-size: .92rem;
+    color: var(--muted-foreground);
+  }
+  .tm-btn {
+    font: inherit;
+    font-size: .88rem;
+    padding: .4rem .8rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-block;
+  }
+  .tm-btn.primary {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
+  .tm-btn[hidden] { display: none; }
+  #team-confirm {
+    margin: 0 0 1rem;
+    padding: .85rem 1rem;
+    border: 1px solid var(--warn);
+    border-radius: 10px;
+    background: var(--card);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+  }
+  #team-confirm[hidden] { display: none; }
+  #team-confirm-actions {
+    display: flex;
+    gap: .5rem;
+  }
+  #team-picker {
+    margin: 0 0 1rem;
+    padding: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: .6rem;
+  }
+  #team-picker[hidden] { display: none; }
+  #team-picker h2 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  #team-list {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+  }
+  .tm-card {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: .9rem 1rem;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: .75rem;
+  }
+  .tm-meta {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    min-width: 0;
+  }
+  .tm-name-row {
+    display: flex;
+    align-items: baseline;
+    gap: .5rem;
+  }
+  .tm-name {
+    font-weight: 600;
+    font-size: 1rem;
+  }
+  .tm-app {
+    font-size: .85rem;
+    color: var(--muted-foreground);
+  }
+  .tm-state {
+    font-size: .9rem;
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+  }
+  .tm-actions {
+    display: flex;
+    gap: .5rem;
+  }
+  .tm-empty {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    padding: 1.25rem;
+    color: var(--muted-foreground);
+  }
+</style>
+</head>
+<body class="standalone">
+<header id="bar">
+  <a id="brand" href="team/" title="bashy team">
+    <span id="wordmark">bashy<b>team</b></span>
+  </a>
+  <nav id="team-nav" aria-label="Pages">
+    <a href="./">Apps</a>
+    <a href="today/">Today</a>
+    <a href="sprint/">Sprints</a>
+  </nav>
+  <span class="spacer"></span>
+</header>
+
+<main id="team-page">
+  <div id="team-head">
+    <h1>Team</h1>
+    <div id="team-head-actions">
+      <a id="team-signin" class="tm-btn primary" href="login?next=%2Fteam%2F" hidden>Sign in</a>
+      <button id="team-add-btn" class="tm-btn primary" type="button" hidden>Add a member</button>
+    </div>
+  </div>
+
+  <p id="team-status" role="status"></p>
+
+  <section id="team-confirm" role="alertdialog" aria-live="polite" hidden>
+    <span id="team-confirm-text"></span>
+    <div id="team-confirm-actions">
+      <button id="team-confirm-cancel" class="tm-btn" type="button">Cancel</button>
+      <button id="team-confirm-yes" class="tm-btn primary" type="button">Confirm</button>
+    </div>
+  </section>
+
+  <section id="team-picker" hidden></section>
+  <section id="team-list" aria-live="polite"></section>
+</main>
+
+<script src="team.js"></script>
+</body>
+</html>

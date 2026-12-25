@@ -92,6 +92,58 @@ func AssistantCandidates() ([]AssistantCandidate, error) {
 	return out, nil
 }
 
+// FriendlyToolName maps a raw tool identifier to a plain app name for display.
+func FriendlyToolName(tool string) string {
+	return friendlyToolName(tool)
+}
+
+// TeamMemberList returns the current team members (same shape as `team show
+// --json`) and the active, steerable members with an installed tool that can
+// be added to the team. Friendly names match AssistantCandidates.
+func TeamMemberList() ([]Member, []AssistantCandidate, error) {
+	g, err := loadGraph(time.Now())
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := members(g)
+	if err != nil {
+		return nil, nil, err
+	}
+	already := map[string]bool{}
+	for _, m := range current {
+		if m.Bench {
+			already[m.Name] = true
+		}
+	}
+	cat := fleet.New()
+	agents, _ := cat.Agents()
+	addable := []AssistantCandidate{}
+	for _, a := range agents {
+		if already[a.Name] || a.Retired != nil || a.Tool == "" {
+			continue
+		}
+		if !cat.AgentActive(a) {
+			continue
+		}
+		nick := strings.TrimSpace(a.NickName())
+		if nick == "" {
+			nick = a.Name
+		}
+		app := friendlyToolName(a.Tool)
+		label := nick
+		if app != "" {
+			label = fmt.Sprintf("%s (%s)", nick, app)
+		}
+		addable = append(addable, AssistantCandidate{
+			Name:  a.Name,
+			Nick:  nick,
+			Tool:  a.Tool,
+			Label: label,
+		})
+	}
+	return current, addable, nil
+}
+
 // CurrentAssistant returns the holder currently seated on the fixed assistant
 // seat and its human-friendly display name.
 func CurrentAssistant() (holder, displayName string) {

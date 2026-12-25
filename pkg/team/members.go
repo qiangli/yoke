@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
@@ -16,17 +17,19 @@ import (
 // and the session it works in now. State is leased, warm or live with a
 // session, and idle without one.
 type Member struct {
-	ID      string   `json:"id,omitempty"`
-	Name    string   `json:"name"`
-	Nick    string   `json:"nick,omitempty"`
-	Tool    string   `json:"tool,omitempty"`
-	Model   string   `json:"model,omitempty"`
-	Bench   bool     `json:"bench"` // the person enabled it for leases
-	Seats   []string `json:"seats"`
-	State   string   `json:"state"`
-	Role    string   `json:"role,omitempty"` // the role it is leased in
-	Session string   `json:"session,omitempty"`
-	Sprint  int64    `json:"sprint,omitempty"`
+	ID      string    `json:"id,omitempty"`
+	Name    string    `json:"name"`
+	Nick    string    `json:"nick,omitempty"`
+	Tool    string    `json:"tool,omitempty"`
+	Model   string    `json:"model,omitempty"`
+	Bench   bool      `json:"bench"` // the person enabled it for leases
+	Seats   []string  `json:"seats"`
+	State   string    `json:"state"`
+	Role    string    `json:"role,omitempty"` // the role it is leased in
+	Session string    `json:"session,omitempty"`
+	Sprint  int64     `json:"sprint,omitempty"`
+	Task    string    `json:"task,omitempty"`
+	Since   time.Time `json:"since,omitzero"`
 }
 
 // members joins the enabled bindings, the seat holders and the live sessions.
@@ -60,8 +63,9 @@ func members(g graph) ([]Member, error) {
 		m.Session, m.State = x.ID, "warm"
 		if x.Lease != "" {
 			m.State = "leased"
+			m.Since = x.LeasedAt
 			if x.Request != nil {
-				m.Role, m.Sprint = x.Request.Role, x.Request.Sprint
+				m.Role, m.Sprint, m.Task = x.Request.Role, x.Request.Sprint, x.Request.Task
 			}
 		}
 		rows = append(rows, m)

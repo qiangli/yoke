@@ -104,22 +104,18 @@ Status reads the inventory without launching or probing agents.`}
 		if err != nil {
 			return err
 		}
-		agent, err := p.member(args[0])
+		_, err = p.Bind(cmd.Context(), args[0])
+		return err
+	}}
+	unbind := &cobra.Command{Use: "unbind MEMBER", Short: "Remove a member, by name, nick or id, from the local pool", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		p, err := open(cmd.Context())
 		if err != nil {
 			return err
 		}
-		name := agent.Name
-		_, err = p.update(cmd.Context(), func(s *Status) error {
-			cfg := s.settings
-			if slices.Contains(cfg.Bindings, name) {
-				return nil
-			}
-			cfg.Bindings = append(cfg.Bindings, name)
-			return p.writeJSON("settings.json", cfg)
-		})
+		_, err = p.Unbind(cmd.Context(), args[0])
 		return err
 	}}
-	pool.AddCommand(bind, status, reconcile, newLeaseCommand(open), newReleaseCommand(open))
+	pool.AddCommand(bind, unbind, status, reconcile, newLeaseCommand(open), newReleaseCommand(open))
 	return pool
 }
 

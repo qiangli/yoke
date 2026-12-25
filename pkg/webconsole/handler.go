@@ -533,6 +533,14 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	mux.HandleFunc("GET /api/today/chat/assistant/options", s.handleTodayChatAssistantOptions)
 	mux.HandleFunc("POST /api/today/chat/assistant", s.handleTodayChatAssistantAssign)
 
+	// Team page (Sprint 976 #5238): same owner/origin/host/scope/no-relay gate.
+	mux.HandleFunc("GET /team/", s.handleTeamPage)
+	mux.Handle("GET /team", redirectTo("/team/"))
+	mux.HandleFunc("GET /api/team", s.handleTeamGet)
+	mux.HandleFunc("POST /api/team/add", s.handleTeamAdd)
+	mux.HandleFunc("POST /api/team/stop", s.handleTeamStop)
+	mux.HandleFunc("POST /api/team/remove", s.handleTeamRemove)
+
 	var meetHost http.Handler
 	closers := []func() error{}
 	for _, p := range s.panels {

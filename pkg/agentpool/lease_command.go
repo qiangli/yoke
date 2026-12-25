@@ -17,7 +17,7 @@ import (
 )
 
 func newLeaseCommand(open func(context.Context) (*Pool, error)) *cobra.Command {
-	var member, band, role, repo, vendor string
+	var member, band, role, repo, vendor, task string
 	var limit time.Duration
 	cmd := &cobra.Command{
 		Use:   "lease (--member NAME | --band L1-L5) --role worker|manager",
@@ -43,7 +43,7 @@ bashy fleet pool release --lease-file FILE.`,
 			if limit <= 0 || limit > 24*time.Hour {
 				return errors.New("--for must be more than 0 and at most 24h")
 			}
-			r := Request{For: limit, Member: member, Role: role, Vendor: vendor, Repo: repo}
+			r := Request{For: limit, Member: member, Role: role, Vendor: vendor, Repo: repo, Task: cleanTask(task)}
 			if band != "" {
 				level, err := strconv.Atoi(strings.TrimPrefix(strings.ToUpper(band), "L"))
 				if err != nil || level < 1 || level > 5 {
@@ -98,6 +98,7 @@ bashy fleet pool release --lease-file FILE.`,
 	cmd.Flags().DurationVar(&limit, "for", 8*time.Hour, "time limit; the lease also ends when the session that asked for it ends")
 	cmd.Flags().StringVar(&repo, "repo", "", "repository the work is in (default: current directory)")
 	cmd.Flags().StringVar(&vendor, "vendor", "", "with --band, the required tool or provider")
+	cmd.Flags().StringVar(&task, "task", "", "one short line describing what the member is working on")
 	cmd.Flags().Bool("yolo", false, "trust the launch folder and allow unattended tool approvals for this session")
 	return cmd
 }

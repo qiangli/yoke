@@ -47,6 +47,7 @@ type Request struct {
 	Brief     string `json:"-"` // one-shot input, never written to inventory
 	Binding   string `json:"binding,omitempty"`
 	Member    string `json:"member,omitempty"` // a name, nick or id; recorded as the id
+	Task      string `json:"task,omitempty"`   // one short line describing what the session is working on
 	Workspace string `json:"workspace,omitempty"`
 	Band      int    `json:"band"`
 	Vendor    string `json:"vendor,omitempty"`
@@ -73,9 +74,92 @@ func unattendedCaller() bool {
 	return (strings.TrimSpace(os.Getenv("WEAVE_ISSUE")) != "" && strings.TrimSpace(os.Getenv("WEAVE_AGENT")) != "") || !stdinIsTerminal()
 }
 
+const maxTaskRunes = 140
+
+func cleanTask(raw string) string {
+	s := strings.Join(strings.Fields(raw), " ")
+	r := []rune(s)
+	if len(r) > maxTaskRunes {
+		return string(r[:maxTaskRunes])
+	}
+	return s
+}
+
+// Bind enables a member by name, nick or id in settings.json.
+func (p *Pool) Bind(ctx context.Context, name string) (dispatch.Agent, error) {
+	agent, err := p.member(name)
+	if err != nil {
+		return dispatch.Agent{}, err
+	}
+	canon := agent.Name
+	_, err = p.update(ctx, func(s *Status) error {
+		cfg := s.settings
+		if slices.Contains(cfg.Bindings, canon) {
+			return nil
+		}
+		cfg.Bindings = append(cfg.Bindings, canon)
+		return p.writeJSON("settings.json", cfg)
+	})
+	return agent, err
+}
+
+// Unbind removes a member by name, nick or id from settings.json. It refuses
+// while the member holds a working lease, naming the release command that ends it.
+func (p *Pool) Unbind(ctx context.Context, name string) (dispatch.Agent, error) {
+	agent, err := p.member(name)
+	if err != nil {
+		return dispatch.Agent{}, err
+	}
+	canon := agent.Name
+	id := memberID(agent)
+	_, err = p.update(ctx, func(s *Status) error {
+		for _, x := range s.Sessions {
+			if x.Lease != "" && (x.Agent.Name == canon || memberID(x.Agent) == id) {
+				file := p.leaseFile(x.ID)
+				return fmt.Errorf("member %s is still working on %s; end it first with bashy fleet pool release --lease-file %q", canon, x.ID, file)
+			}
+		}
+		cfg := s.settings
+		next := make([]string, 0, len(cfg.Bindings))
+		for _, b := range cfg.Bindings {
+			if b != canon {
+				next = append(next, b)
+			}
+		}
+		cfg.Bindings = next
+		return p.writeJSON("settings.json", cfg)
+	})
+	return agent, err
+}
+
+// StopMember ends the working session of a member through the pool's own
+// Release path so the inventory record stays consistent. It is intended for
+// the owner's explicit stop action on the Team page.
+func (p *Pool) StopMember(ctx context.Context, name string) (string, error) {
+	agent, err := p.member(name)
+	if err != nil {
+		return "", err
+	}
+	s, err := p.load()
+	if err != nil {
+		return "", err
+	}
+	id := memberID(agent)
+	for _, x := range s.Sessions {
+		if x.Lease != "" && (x.Agent.Name == agent.Name || memberID(x.Agent) == id) {
+			if err := p.Release(ctx, x.Lease); err != nil {
+				return "", err
+			}
+			return x.ID, nil
+		}
+	}
+	return "", fmt.Errorf("member %s is not working right now", agent.Name)
+}
+
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
+	r.Task = cleanTask(r.Task)
 	if r.Member != "" {
 		a, err := p.member(r.Member)
 		if err != nil {

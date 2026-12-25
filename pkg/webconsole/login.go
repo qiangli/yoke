@@ -21,6 +21,7 @@ const sessionTTLSeconds = 12 * 60 * 60
 const (
 	needsReturn = "/sprint/#needs"
 	todayReturn = "/today/"
+	teamReturn  = "/team/"
 )
 
 // loginReturn is the page the sign-in was asked from, or "" when the request
@@ -35,6 +36,8 @@ func loginReturn(r *http.Request) string {
 			return needsReturn
 		case todayReturn:
 			return todayReturn
+		case teamReturn:
+			return teamReturn
 		}
 	}
 	return ""
