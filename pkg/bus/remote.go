@@ -5,19 +5,15 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/social/card"
+	"github.com/qiangli/yoke/pkg/social/hub"
 )
 
 var localAbsPathRe = regexp.MustCompile(`(?:^|[\s"'\x60(\[=:,])((?:/|~/)[A-Za-z0-9._~-][^\s"'\x60)\]]*|[A-Za-z]:[\\/][^\s"'\x60)\]]+)`)
@@ -158,15 +154,11 @@ func LocalSeatAddress(target string) (name string, ok bool) {
 
 // PairedSeatProfile reads the routing identity from the paired account only.
 func PairedSeatProfile(ctx context.Context) (card.Profile, error) {
-	_, base, token := fleet.PairedMaster()
-	_, host := fleet.PairedHostIdentity()
-	if base == "" || token == "" || host == "" {
+	req, _, err := hub.Paired()
+	if err != nil {
 		return card.Profile{}, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	profile, err := getPairedProfile(ctx, base, token)
+	profile, _, err := req.GetSelf(ctx)
 	if err != nil {
 		return card.Profile{}, fmt.Errorf("cannot read the paired account profile (%w); check bashy profile show --json", err)
 	}
@@ -174,61 +166,6 @@ func PairedSeatProfile(ctx context.Context) (card.Profile, error) {
 		return card.Profile{}, fmt.Errorf("paired account profile has no ID; check bashy profile show --json")
 	}
 	return profile, nil
-}
-
-func getPairedProfile(ctx context.Context, base, token string) (card.Profile, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+"/api/v1/profile", nil)
-	if err != nil {
-		return card.Profile{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	client := &http.Client{
-		Timeout: 20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := client.Do(req)
-	for attempt := 0; err == nil && resp.StatusCode == http.StatusTooManyRequests && attempt < 8; attempt++ {
-		wait := time.Second
-		if n, nerr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); nerr == nil && n > 0 {
-			wait = min(time.Duration(n)*time.Second, 10*time.Second)
-		}
-		resp.Body.Close()
-		select {
-		case <-ctx.Done():
-			return card.Profile{}, ctx.Err()
-		case <-time.After(wait):
-		}
-		resp, err = client.Do(req.Clone(ctx))
-	}
-	if err != nil {
-		return card.Profile{}, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return card.Profile{}, err
-	}
-	if resp.StatusCode/100 != 2 {
-		var e struct{ Code, Error string }
-		_ = json.Unmarshal(raw, &e)
-		return card.Profile{}, fmt.Errorf("cloudbox: %s (HTTP %d): %s", e.Code, resp.StatusCode, e.Error)
-	}
-	var w struct {
-		ID         string                  `json:"id"`
-		Visibility string                  `json:"visibility"`
-		Cards      map[string]card.Card    `json:"cards"`
-		Variants   map[string]card.Variant `json:"variants,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &w); err != nil {
-		return card.Profile{}, fmt.Errorf("profile: decode: %w", err)
-	}
-	if w.Cards == nil {
-		w.Cards = map[string]card.Card{}
-	}
-	return card.Profile{ID: w.ID, Visibility: w.Visibility, Cards: w.Cards, Variants: w.Variants}, nil
 }
 
 // AccountSeatRoute resolves an explicit seat of the paired account before relay lookup.

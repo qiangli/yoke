@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/social/card"
+	"github.com/qiangli/yoke/pkg/social/hub"
 )
 
 // ErrVariantStale means the approved card or publication base has changed.
@@ -15,12 +15,11 @@ var ErrVariantStale = errors.New("profile: approved card or current variant chan
 // PairedProfile returns the management client and routing identity of the
 // active pairing. No account or credential overrides are used.
 func PairedProfile() (*Client, string, error) {
-	_, base, token := fleet.PairedMaster()
-	_, host := fleet.PairedHostIdentity()
-	if base == "" || token == "" || host == "" {
-		return nil, "", errors.New("profile: no active owner pairing")
+	req, host, err := hub.Paired()
+	if err != nil {
+		return nil, "", err
 	}
-	return &Client{BaseURL: base, Token: token, paired: true}, host, nil
+	return &Client{BaseURL: req.BaseURL, Token: req.Token, paired: true}, host, nil
 }
 
 // VariantTransition is a previously authorized, immutable publication
