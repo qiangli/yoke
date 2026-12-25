@@ -33,26 +33,14 @@ func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
 	}
 	markMovedSubmodules(root, st)
 	if repo, err := openRepo(root); err == nil {
-		mode := coreAutoCRLF(repo)
-		autocrlf, fileMode := mode == "true" || mode == "input", coreFileMode(repo)
-		if autocrlf || !fileMode || hasDeprecatedIndexMode(repo) {
-			dropConfigClean(repo, root, st, autocrlf, fileMode)
+		for _, fs := range st {
+			if fs.Worktree == gogit.Modified {
+				dropConfigClean(repo, root, st)
+				break
+			}
 		}
 	}
 	return st, nil
-}
-
-func hasDeprecatedIndexMode(repo *gogit.Repository) bool {
-	idx, err := repo.Storer.Index()
-	if err != nil {
-		return false
-	}
-	for _, e := range idx.Entries {
-		if e.Mode == filemode.Deprecated {
-			return true
-		}
-	}
-	return false
 }
 
 // excludePatterns returns core.excludesFile then $GIT_COMMON_DIR/info/exclude

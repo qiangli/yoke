@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 )
@@ -150,7 +149,7 @@ func ConfigGet(repoPath, key string) (value string, found bool, err error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	if r, rerr := gogit.PlainOpen(repoPath); rerr == nil {
+	if r, rerr := openLinked(repoPath, false); rerr == nil {
 		if cfg, cerr := r.Config(); cerr == nil {
 			if v, ok := rawLookup(cfg, section, subsection, name); ok {
 				return v, true, nil
@@ -385,7 +384,7 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/go-git/go-git/v5/plumbing"
 )
 
 // This file implements `apply [--check] <patch>...`: unified-diff
@@ -402,6 +404,25 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		return nil, ErrUnsupported
 	}
 
+	// A patch has the line ends git stores; a file with eol=crlf has others.
+	stored := func(_ string, b []byte) []byte { return b }
+	onDisk := stored
+	if repo != nil {
+		if wt, err := repo.Worktree(); err == nil {
+			root := wt.Filesystem.Root()
+			filter := newEOLFilter(repo, root)
+			stored = func(rel string, b []byte) []byte {
+				if name := filepath.ToSlash(relToRepoRoot(root, dir, rel)); filter.action(name).crlf {
+					return filter.toGit(name, b, plumbing.ZeroHash)
+				}
+				return b
+			}
+			onDisk = func(rel string, b []byte) []byte {
+				return filter.toWorktree(filepath.ToSlash(relToRepoRoot(root, dir, rel)), b)
+			}
+		}
+	}
+
 	for _, f := range files {
 		oldRel, newRel := f.oldPath, f.newPath
 		if oldRel == "" && newRel == "" {
@@ -448,7 +469,7 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 			if !exists {
 				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", target), ExitCode: 1}, nil
 			}
-			cls, _ := splitTextLines(string(cur))
+			cls, _ := splitTextLines(string(stored(target, cur)))
 			if len(f.hunks) == 0 {
 				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
 			}
@@ -473,7 +494,7 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 			if rerr != nil {
 				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", oldRel), ExitCode: 1}, nil
 			}
-			cls, nl := splitTextLines(string(rawCur))
+			cls, nl := splitTextLines(string(stored(oldRel, rawCur)))
 			newLines, newNl, err := applyOneFile(cls, nl, f.hunks)
 			if err != nil {
 				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
@@ -505,7 +526,7 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		if pl.delete {
 			continue
 		}
-		if err := writeFile(dir, pl.rel, []byte(joinTextLines(pl.lines, pl.newline))); err != nil {
+		if err := writeFile(dir, pl.rel, onDisk(pl.rel, []byte(joinTextLines(pl.lines, pl.newline)))); err != nil {
 			return nil, ErrUnsupported
 		}
 		if pl.execBit != nil {

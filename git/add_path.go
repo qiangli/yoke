@@ -121,7 +121,7 @@ func stageGitlinks(repo *gogit.Repository, root string, names []string) error {
 // through worktreeStatus and addPath: go-git's own All stages raw bytes and
 // cannot stage a submodule.
 func stagesAllHere(repo *gogit.Repository, root string) bool {
-	if mode := coreAutoCRLF(repo); mode == "true" || mode == "input" || !coreFileMode(repo) {
+	if !coreFileMode(repo) || newEOLFilter(repo, root).mayConvert() {
 		return true
 	}
 	links, err := checkedOutGitlinks(repo, root)

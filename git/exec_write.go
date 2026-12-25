@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
@@ -180,7 +179,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 
 // nativeCherryPick implements "git cherry-pick <commit>" via go-git.
 // Only supports single commit cherry-pick with no conflicts.
-func nativeCherryPick(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -206,6 +205,11 @@ func nativeCherryPick(_ context.Context, dir string, args []string) (*ExecResult
 	commit, err := repo.CommitObject(*hash)
 	if err != nil {
 		return nil, ErrUnsupported
+	}
+
+	_, committer, err := commitIdentities(ctx, repo)
+	if err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
 
 	// Must have exactly one parent for simple cherry-pick
@@ -252,14 +256,8 @@ func nativeCherryPick(_ context.Context, dir string, args []string) (*ExecResult
 		return nil, ErrUnsupported
 	}
 
-	// Create new commit with original message
-	_, err = wt.Commit(commit.Message, &gogit.CommitOptions{
-		Author: &object.Signature{
-			Name:  commit.Author.Name,
-			Email: commit.Author.Email,
-			When:  time.Now(),
-		},
-	})
+	// The author and the author's date stay; who picks is the committer.
+	_, err = wt.Commit(commit.Message, &gogit.CommitOptions{Author: &commit.Author, Committer: committer})
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -297,6 +295,11 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
+	}
+
+	author, committer, err := commitIdentities(ctx, repo)
+	if err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
 
 	hash, err := repo.ResolveRevision(plumbing.Revision(positionals[0]))
@@ -349,10 +352,7 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 
 	subject, _, _ := strings.Cut(strings.TrimSpace(commit.Message), "\n")
 	msg := fmt.Sprintf("Revert %q\n\nThis reverts commit %s.\n", subject, commit.Hash.String())
-	copts := &gogit.CommitOptions{}
-	if sig := resolveAuthor(ctx, repo); sig != nil {
-		copts.Author = sig
-	}
+	copts := &gogit.CommitOptions{Author: author, Committer: committer}
 	newHash, err := wt.Commit(msg, copts)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -502,6 +502,7 @@ func nativeFormatPatch(_ context.Context, dir string, args []string) (*ExecResul
 // a missing delete target, or a chunk mismatch aborts the whole plan before
 // a byte is written, so callers never leave a half-applied tree.
 func planPatchApplication(repo *gogit.Repository, root string, patch *object.Patch) (map[string]*string, error) {
+	filter := newEOLFilter(repo, root)
 	var names, writes []string
 	for _, fp := range patch.FilePatches() {
 		from, to := fp.Files()
@@ -570,6 +571,9 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", to.Path(), err)
 		}
+		if name := filepath.ToSlash(to.Path()); filter.action(name).crlf {
+			existing = filter.toGit(name, existing, plumbing.ZeroHash)
+		}
 		if len(existing) > 0 && existing[len(existing)-1] != '\n' {
 			return nil, fmt.Errorf("file without trailing newline not supported natively")
 		}
@@ -616,7 +620,11 @@ func writePatchPlans(wt *gogit.Worktree, root string, plans map[string]*string) 
 			return err
 		}
 	}
-	return nil
+	repo, err := openRepo(root)
+	if err != nil {
+		return err
+	}
+	return convertCheckout(repo, root, paths)
 }
 
 // reconstructContent builds file content from added chunks in a file patch.

@@ -75,7 +75,7 @@ func collectChanges(r *gogit.Repository, base, tip plumbing.Hash) (map[string]ch
 // two sides produced an identical result, or a line-level diff3 of the
 // two text edits merges cleanly (no overlapping hunks). Delete/modify
 // disagreements and divergent binary edits always conflict.
-func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, sig *object.Signature) (*Result, error) {
+func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, author, committer *object.Signature) (*Result, error) {
 	st, err := worktreeStatus(w)
 	if err != nil {
 		return nil, fmt.Errorf("status: %w", err)
@@ -164,7 +164,9 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 		}
 		return ops[i].name < ops[j].name
 	})
+	touched := make([]string, 0, len(ops))
 	for _, op := range ops {
+		touched = append(touched, op.name)
 		switch {
 		case op.merged != nil:
 			h, size, err := writeBytesBlob(r, root, op.name, op.merged, op.info.mode)
@@ -190,14 +192,17 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 			upsertIndexEntry(idx, op.name, op.info.hash, op.info.mode, size)
 		}
 	}
+	if _, err := newEOLFilter(r, root).convertEntries(idx, touched); err != nil {
+		return nil, err
+	}
 	if err := r.Storer.SetIndex(idx); err != nil {
 		return nil, fmt.Errorf("write index: %w", err)
 	}
 
 	// Record the merge commit from the merged index, with both parents.
 	commit, err := w.Commit(message, &gogit.CommitOptions{
-		Author:            sig,
-		Committer:         sig,
+		Author:            author,
+		Committer:         committer,
 		Parents:           []plumbing.Hash{ours, theirs},
 		AllowEmptyCommits: true,
 	})

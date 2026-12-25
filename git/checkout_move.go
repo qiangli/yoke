@@ -217,6 +217,7 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 		}
 	}
 	now := time.Now()
+	written := make([]string, 0, len(writes))
 	for _, p := range writes {
 		e := entries[p.name]
 		if e == nil {
@@ -224,6 +225,10 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 			e.CreatedAt = now
 		}
 		e.Hash, e.Mode, e.Size, e.ModifiedAt = p.to.Hash, p.to.Mode, uint32(sizes[p.name]), now
+		written = append(written, p.name)
+	}
+	if _, err := newEOLFilter(repo, root).convertEntries(idx, written); err != nil {
+		return stopped(err)
 	}
 	idxPath := repoIndexPath(repo, wt)
 	old, oldErr := os.ReadFile(idxPath)

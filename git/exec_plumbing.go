@@ -174,6 +174,14 @@ func nativeHashObject(_ context.Context, dir string, args []string) (*ExecResult
 				ExitCode: 128,
 			}, nil
 		}
+		if wt, err := repo.Worktree(); err == nil {
+			root := wt.Filesystem.Root()
+			if rel, err := filepath.Rel(dir, filePath); err == nil {
+				if name := relToRepoRoot(root, dir, rel); filepath.IsLocal(name) {
+					content = newEOLFilter(repo, root).toGit(filepath.ToSlash(name), content, plumbing.ZeroHash)
+				}
+			}
+		}
 	} else {
 		return nil, ErrUnsupported
 	}

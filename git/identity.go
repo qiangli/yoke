@@ -1,0 +1,144 @@
+package git
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing/object"
+)
+
+// identities returns who writes and who commits, each found on its own as
+// git-commit(1) describes: GIT_AUTHOR_* or GIT_COMMITTER_* first, then the
+// author.* or committer.* configuration, then user.*. The dates come from
+// GIT_AUTHOR_DATE and GIT_COMMITTER_DATE, else from the clock.
+//
+// A name or an email that is set nowhere is empty in the result.
+func identities(ctx context.Context, repo *gogit.Repository) (author, committer object.Signature, err error) {
+	overrides := ConfigOverridesFromContext(ctx)
+	cfg, cfgErr := repo.ConfigScoped(config.SystemScope)
+	if cfgErr != nil || cfg == nil {
+		cfg = config.NewConfig()
+	}
+	now := time.Now()
+	find := func(role, roleName, roleEmail string) (object.Signature, error) {
+		pick := func(field, inRole, inUser string) string {
+			if v := os.Getenv("GIT_" + strings.ToUpper(role+"_"+field)); v != "" {
+				return v
+			}
+			if v, ok := overrides[role+"."+field]; ok {
+				return v
+			}
+			if inRole != "" {
+				return inRole
+			}
+			if v, ok := overrides["user."+field]; ok {
+				return v
+			}
+			return inUser
+		}
+		sig := object.Signature{
+			Name:  pick("name", roleName, cfg.User.Name),
+			Email: pick("email", roleEmail, cfg.User.Email),
+			When:  now,
+		}
+		key := "GIT_" + strings.ToUpper(role) + "_DATE"
+		if v := os.Getenv(key); v != "" {
+			when, err := parseIdentDate(v)
+			if err != nil {
+				return sig, fmt.Errorf("%s: %w", key, err)
+			}
+			sig.When = when
+		}
+		return sig, nil
+	}
+	if author, err = find("author", cfg.Author.Name, cfg.Author.Email); err != nil {
+		return
+	}
+	committer, err = find("committer", cfg.Committer.Name, cfg.Committer.Email)
+	return
+}
+
+// orElse fills what s lacks from other.
+func orElse(s, other object.Signature) object.Signature {
+	if s.Name == "" {
+		s.Name = other.Name
+	}
+	if s.Email == "" {
+		s.Email = other.Email
+	}
+	return s
+}
+
+// commitIdentities is identities for the argv engine, where a commit does not
+// fail for want of a configured identity.
+func commitIdentities(ctx context.Context, repo *gogit.Repository) (author, committer *object.Signature, err error) {
+	a, c, err := identities(ctx, repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	a = orElse(a, object.Signature{Name: "ycode", Email: "ycode@localhost"})
+	c = orElse(c, a)
+	return &a, &c, nil
+}
+
+// parseIdentDate reads the date formats of git-commit(1): git's own
+// "SECONDS ZONE" (with or without "@"), RFC 2822 and ISO 8601. A date without
+// a zone is in local time. Any other text is an error, never the current time.
+func parseIdentDate(s string) (time.Time, error) {
+	text := strings.Join(strings.Fields(s), " ")
+	raw, at := strings.CutPrefix(text, "@")
+	secs, zone, zoned := strings.Cut(raw, " ")
+	if n, err := strconv.ParseInt(secs, 10, 64); err == nil && n >= 0 && (at || len(secs) >= 9) {
+		if !zoned {
+			if at {
+				return time.Unix(n, 0).UTC(), nil
+			}
+			return time.Unix(n, 0), nil
+		}
+		if z, err := time.Parse("-0700", zone); err == nil {
+			return time.Unix(n, 0).In(z.Location()), nil
+		}
+	}
+	for _, day := range []string{"2006-01-02", "2006.01.02", "2006/01/02", "01/02/2006", "02.01.2006", "Mon, 2 Jan 2006", "2 Jan 2006", "Mon Jan 2 2006"} {
+		for _, clock := range []string{"T15:04:05", " 15:04:05", "T15:04", " 15:04"} {
+			for _, zone := range []string{"Z07:00", "-0700", " -0700", " -07:00", "-07", ""} {
+				if t, err := time.ParseInLocation(day+clock+zone, text, time.Local); err == nil {
+					return t, nil
+				}
+			}
+		}
+	}
+	for _, zone := range []string{" -0700", ""} {
+		if t, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006"+zone, text, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid date format: %s; write it as 2006-01-02T15:04:05+00:00 or as SECONDS +0000", s)
+}
+
+// prepareAmend sets what an amended commit keeps of the one it replaces: its
+// author, with the author's date, and every parent. go-git's own Amend keeps
+// the first parent only, so amending a merge dropped the merged history.
+func prepareAmend(repo *gogit.Repository, opts *gogit.CommitOptions) error {
+	ref, err := repo.Head()
+	if err != nil {
+		return fmt.Errorf("HEAD: %w", err)
+	}
+	old, err := repo.CommitObject(ref.Hash())
+	if err != nil {
+		return fmt.Errorf("HEAD commit: %w", err)
+	}
+	author := old.Author
+	opts.Author = &author
+	if len(old.ParentHashes) > 1 {
+		// A merge may have the tree of its first parent.
+		opts.Amend, opts.Parents, opts.AllowEmptyCommits = false, old.ParentHashes, true
+	}
+	return nil
+}

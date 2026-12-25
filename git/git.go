@@ -28,6 +28,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,7 +37,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	gogit "github.com/go-git/go-git/v5"
@@ -172,6 +172,10 @@ func Clone(opts CloneOptions) (*Result, error) {
 		cloneOpts.Auth = a
 		r, err = clone()
 	}
+	if opts.Branch == "" && errors.Is(err, plumbing.ErrObjectNotFound) {
+		// HEAD is detached at a commit no branch or tag leads to.
+		r, err = cloneDetached(opts.Path, cloneOpts)
+	}
 	if err != nil {
 		// If the branch lookup failed, retry as a tag — go-git won't
 		// auto-fall-back like upstream git does.
@@ -188,6 +192,9 @@ func Clone(opts CloneOptions) (*Result, error) {
 }
 
 func cloneResult(r *gogit.Repository, path string) (*Result, error) {
+	if err := convertCheckout(r, path, nil); err != nil {
+		return nil, fmt.Errorf("checkout: %w", err)
+	}
 	// Windows filesystems do not preserve Git's executable bit. Native Git
 	// writes this setting on clone; without it a newly cloned tree looks
 	// modified to go-git before its first checkout by commit hash.
@@ -274,7 +281,7 @@ func Add(opts AddOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -302,9 +309,9 @@ func Add(opts AddOptions) (*Result, error) {
 }
 
 // CommitOptions configures a Commit call. AuthorName / AuthorEmail
-// override the repo's configured identity; when both are empty the
-// underlying go-git fallback to repo/global config applies and will
-// surface a "user.name / user.email not configured" error if absent.
+// override the author alone, as `git commit --author` does. What they leave
+// open comes from the environment and the configuration (see identities); a
+// commit without an author is refused.
 type CommitOptions struct {
 	RepoPath    string
 	Message     string
@@ -312,6 +319,9 @@ type CommitOptions struct {
 	All         bool
 	AuthorName  string
 	AuthorEmail string
+	// Config holds configuration for this call only, as `git -c KEY=VALUE`
+	// gives it.
+	Config map[string]string
 	// AllowEmpty permits a commit whose tree matches its parent,
 	// mirroring `git commit --allow-empty`.
 	AllowEmpty bool
@@ -322,7 +332,7 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -330,7 +340,11 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty}
+	author, committer, err := identities(WithConfigOverrides(context.Background(), opts.Config), r)
+	if err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty, Author: &author, Committer: &committer}
 	if opts.All && stagesAllHere(r, w.Filesystem.Root()) {
 		// go-git's All stages raw worktree bytes and no submodules; stage
 		// tracked changes here so core.autocrlf converts them, and moved
@@ -357,16 +371,10 @@ func Commit(opts CommitOptions) (*Result, error) {
 		}
 		commitOpts.All = false
 	}
-	if opts.AuthorName != "" || opts.AuthorEmail != "" {
-		// go-git uses the signature verbatim — without When the commit
-		// is stamped at the Unix epoch.
-		commitOpts.Author = &object.Signature{
-			Name:  opts.AuthorName,
-			Email: opts.AuthorEmail,
-			When:  time.Now(),
-		}
-	}
 	if opts.Amend {
+		if err := prepareAmend(r, commitOpts); err != nil {
+			return nil, err
+		}
 		if opts.Message == "" {
 			headRef, err := r.Head()
 			if err != nil {
@@ -381,6 +389,11 @@ func Commit(opts CommitOptions) (*Result, error) {
 	} else if opts.Message == "" {
 		return nil, errors.New("commit message required")
 	}
+	*commitOpts.Author = orElse(object.Signature{Name: opts.AuthorName, Email: opts.AuthorEmail, When: commitOpts.Author.When}, *commitOpts.Author)
+	if commitOpts.Author.Name == "" || commitOpts.Author.Email == "" {
+		return nil, fmt.Errorf("commit: %w", gogit.ErrMissingAuthor)
+	}
+	*commitOpts.Committer = orElse(*commitOpts.Committer, *commitOpts.Author)
 	commit, err := w.Commit(opts.Message, commitOpts)
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
@@ -529,7 +542,7 @@ func statusEntries(r *gogit.Repository, w *gogit.Worktree) ([]StatusEntry, error
 // files. Git's alternates file is trusted repository metadata, so allowing the
 // object reader to reach those declared paths matches native Git semantics.
 func openStatusRepository(repoPath string) (*gogit.Repository, error) {
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, err
 	}
@@ -714,7 +727,7 @@ func Log(opts LogOptions) (*Result, []LogEntry, error) {
 	if opts.Number <= 0 {
 		opts.Number = 10
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -770,7 +783,7 @@ func Push(opts PushOptions) (*Result, error) {
 	if opts.Remote == "" {
 		opts.Remote = "origin"
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -832,7 +845,7 @@ func Pull(opts PullOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1088,7 +1101,7 @@ func Branch(opts BranchOptions) (*Result, []string, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1172,7 +1185,7 @@ func Checkout(opts CheckoutOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1214,7 +1227,7 @@ func RemoteRemove(repoPath, name string) (*Result, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1254,7 +1267,7 @@ func Remotes(repoPath string) (*Result, []RemoteEntry, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := gogit.PlainOpen(repoPath)
+	r, err := openLinked(repoPath, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1299,7 +1312,7 @@ func Show(opts ShowOptions) (*Result, *ShowResult, error) {
 	if opts.Commit == "" {
 		opts.Commit = "HEAD"
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}

@@ -48,7 +48,7 @@ func Reset(opts ResetOpts) (*Result, error) {
 	default:
 		return nil, fmt.Errorf("reset: unknown mode %q", opts.Mode)
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -127,7 +127,10 @@ func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) er
 			return fmt.Errorf("make room for %s: %w", name, err)
 		}
 	}
-	return w.Reset(opts)
+	if err := w.Reset(opts); err != nil {
+		return err
+	}
+	return convertCheckout(r, root, nil)
 }
 
 // RmOptions configures an Rm call.
@@ -147,7 +150,7 @@ func Rm(opts RmOptions) (*Result, error) {
 	if len(opts.Paths) == 0 {
 		return nil, errors.New("rm: at least one path required")
 	}
-	r, err := gogit.PlainOpen(opts.RepoPath)
+	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
