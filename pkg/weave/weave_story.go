@@ -434,7 +434,7 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 		}
 		rows := make([]boardStoryJSON, 0, len(stories))
 		for i, s := range stories {
-			rows = append(rows, boardStoryJSON{weaveStory: s, Todos: todos[i]})
+			rows = append(rows, boardStoryJSON{weaveStory: s.public(), Todos: todos[i]})
 		}
 		payload := map[string]any{"stories": rows}
 		if len(fromRepo) > 0 {
@@ -536,6 +536,14 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 // the board store. pkg/board's dashboard carries the same stories as a flat
 // todo list with per-sprint counts, but not this per-sprint join with a body
 // brief, so the join is built here from the todo store directly.
+// public is the card as any command may print it. Whoever reads a pool lease
+// can end that session, so the tokens stay in the store.
+func (s *weaveStory) public() *weaveStory {
+	c := *s
+	c.PoolLease, c.RetainedPoolLeases = "", nil
+	return &c
+}
+
 type boardStoryJSON struct {
 	*weaveStory
 	Todos []boardTodoJSON `json:"todos"`
@@ -1142,7 +1150,7 @@ func runWeaveStoryShow(cmd *cobra.Command, s *weaveStory, flags *weaveOutputFlag
 			return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint show", weavecli.ExitGenericFail, nerr))
 		}
 		payload := map[string]any{
-			"sprint": s, "ref": sprintRefOf(s), "goal_progress": progress, "next_story": next,
+			"sprint": s.public(), "ref": sprintRefOf(s), "goal_progress": progress, "next_story": next,
 			"directives": activeSprintDirectives(s),
 			"resources":  sprintResources(cmd, id), "outcome_cost": sprintOutcomeCost(s, time.Now().UTC()),
 		}

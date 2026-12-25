@@ -839,7 +839,8 @@ func saveWeaveQueue(dir string, q *weaveQueue) error {
 	if err != nil {
 		return err
 	}
-	if err := weaveWriteFile(tmp, b, 0o644); err != nil {
+	// Private: it holds pool leases.
+	if err := weaveWriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
