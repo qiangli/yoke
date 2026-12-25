@@ -27,26 +27,26 @@ func OpenEffects(path string, flag int) []string {
 		return []string{atlas.EffPure}
 	}
 	switch path {
-	case "/dev/null", "/dev/tty", "/dev/stdin", "/dev/stdout", "/dev/stderr":
+	case "/dev/null", "/dev/tty", "/dev/stdout", "/dev/stderr", "/dev/fd/1", "/dev/fd/2":
 		return []string{atlas.EffPure}
 	}
-	if fd, ok := strings.CutPrefix(path, "/dev/fd/"); ok && fd != "" && strings.Trim(fd, "0123456789") == "" {
-		return []string{atlas.EffPure}
-	}
+	// Not the other descriptors: opening /dev/fd/5 for writing can open the
+	// file behind it anew, also when descriptor 5 was opened for reading.
+	// Writing to an open descriptor itself is `>&5` and opens nothing.
 	return []string{atlas.EffWrite}
 }
 
 // nativePure are Go packages whose members only compute, or write to a stream
 // the caller hands them. A trailing slash takes in every package below.
 var nativePure = []string{
-	"bufio", "bytes", "cmp", "container/", "context", "crypto/md5", "crypto/sha1", "crypto/sha256", "crypto/sha512",
-	"encoding/", "errors", "fmt", "hash", "hash/", "html", "iter", "log", "maps", "math", "math/", "path", "regexp", "regexp/",
+	"bufio", "bytes", "cmp", "container/", "context", "crypto/hmac", "crypto/md5", "crypto/rand", "crypto/sha1", "crypto/sha256", "crypto/sha512",
+	"encoding/", "errors", "fmt", "hash", "hash/", "html", "iter", "log", "maps", "math", "math/", "net/netip", "net/url", "path", "regexp", "regexp/",
 	"runtime", "slices", "sort", "strconv", "strings", "sync", "sync/atomic", "text/tabwriter", "time", "unicode", "unicode/",
 }
 
 // nativeRead are the members of mixed packages that change nothing.
 var nativeRead = map[string][]string{
-	"os": {"Args", "DirFS", "Exit", "File", "FileInfo", "FileMode", "Getegid", "Geteuid", "Getgid", "Getpid", "Getppid", "Getuid",
+	"os": {"Args", "DirFS", "Environ", "Exit", "ExpandEnv", "Getenv", "LookupEnv", "File", "FileInfo", "FileMode", "Getegid", "Geteuid", "Getgid", "Getpid", "Getppid", "Getuid",
 		"Getwd", "Hostname", "IsExist", "IsNotExist", "IsPermission", "Lstat", "Open", "PathError", "PathSeparator", "ReadDir",
 		"ReadFile", "Readlink", "SameFile", "Stat", "Stderr", "Stdin", "Stdout", "TempDir", "UserHomeDir", "DevNull",
 		"ErrExist", "ErrInvalid", "ErrNotExist", "ErrPermission", "ErrClosed"},

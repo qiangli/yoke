@@ -18,7 +18,7 @@ func TestOpenEffects(t *testing.T) {
 		want string
 	}{
 		{"n", w, "write"}, {"/tmp/n", os.O_WRONLY | os.O_APPEND, "write"}, {"n", os.O_RDWR, "write"},
-		{"/dev/../tmp/n", w, "write"}, {"/dev/null/../x", w, "write"}, {"/dev/fd/x", w, "write"}, {"/dev/fd/", w, "write"}, {"/dev/sda", w, "write"},
+		{"/dev/../tmp/n", w, "write"}, {"/dev/null/../x", w, "write"}, {"/dev/fd/x", w, "write"}, {"/dev/fd/5", w, "write"}, {"/dev/stdin", w, "write"}, {"/dev/fd/", w, "write"}, {"/dev/sda", w, "write"},
 		{"/dev/null", w, "pure"}, {"/dev/stderr", w, "pure"}, {"/dev/fd/2", w, "pure"}, {"n", os.O_RDONLY, "pure"},
 		{"/dev/tcp/h/80", os.O_RDWR, "net"}, {"/dev/udp/h/53", w, "net"},
 	} {
