@@ -21,6 +21,7 @@ import (
 
 	"github.com/creack/pty/v2"
 	"github.com/qiangli/yoke/pkg/procguard"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -60,6 +61,14 @@ func Supported() bool { return true }
 func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	rows, cols := ptySize()
 
+	// masterEnd is set once a kill has run its course (see the escalation
+	// goroutine inside killTree). A PTY master read still parked in the
+	// kernel after that must be cut: Linux keeps the master readable while
+	// the killed-but-unreaped session leader holds the tty reference, and
+	// the reap — cmd.Wait — sits behind the blocked read, so Run would
+	// never return (the rc.60 Linux-lane hang). See masterEndReader.
+	var masterEnd atomic.Bool
+
 	// killTree terminates the subagent and every transitive child.
 	// pty.Start put the subagent in its own session (it must be a
 	// session leader to own the PTY), so the wrapper's process
@@ -98,6 +107,11 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 				_ = syscall.Kill(p, syscall.SIGTERM)
 			}
 			go func() {
+				// However the escalation ends — the leader already
+				// reaped, or the group and tree SIGKILLed — the
+				// session is over from here on: a master read still
+				// parked in the kernel is cut (masterEndReader).
+				defer masterEnd.Store(true)
 				time.Sleep(grace)
 				if syscall.Kill(pid, 0) != nil {
 					return // leader reaped; Wait() unblocks
@@ -415,6 +429,10 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 	}
 	parentTTY := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 
+	// Both copy branches below read the master; the read must be cut when
+	// a kill has run its course, whatever the platform does with the tty.
+	masterRead := io.Reader(&masterEndReader{f: ptmx, dead: masterEnd.Load})
+
 	// Forward SIGWINCH so terminal resizes propagate into the subagent's
 	// PTY. Even in the non-TTY path we install the handler — it costs
 	// nothing and means a manual SIGWINCH (rare) still works.
@@ -500,7 +518,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			dst = io.MultiWriter(os.Stdout, logSink)
 		}
 		go func() { _, _ = copyPersonInputNotify(ptmx, os.Stdin, typing, ctlSrv.localKey) }()
-		_, _ = io.Copy(tap(trustTap(dst)), ptmx)
+		_, _ = io.Copy(tap(trustTap(dst)), masterRead)
 	} else {
 		// Non-TTY parent (orchestrator pipe / backgrounded by `cmd &`).
 		// Subagent gets a PTY but stdin is closed; PTY output is
@@ -515,7 +533,7 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 		// The caller decides what the output IS — weave decodes stream-json into
 		// a worker log, a meeting streams the raw lines to whoever is watching.
 		sink, flush := opts.filter(logSink)
-		_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), ptmx)
+		_, _ = io.Copy(tap(trustTap(newTermQueryTap(sink, ptmx))), masterRead)
 		if flush != nil {
 			_ = flush()
 		}
@@ -544,6 +562,52 @@ func Run(cmd *exec.Cmd, logSink io.Writer, opts Options) (int, string, error) {
 			return 0, reason, nil
 		}
 		return 1, reason, waitErr
+	}
+}
+
+// errSessionKilled ends a master read that is still parked in the kernel
+// after the subagent tree was terminated and the kill escalation ran.
+var errSessionKilled = errors.New("session killed: ending the PTY master read")
+
+// masterEndReader reads the PTY master while the session lives and cuts
+// the read once dead reports the session ended.
+//
+// Neither available lever ends a parked master read by itself: closing the
+// master does not wake a blocking read on any unix (the descriptor is not
+// in the runtime poller; measured on macOS), and on Linux the master stays
+// readable after the kill because the killed-but-unreaped session leader
+// keeps the tty referenced — the reap is cmd.Wait, which Run only reaches
+// after the copy, so a hung read is a deadlock (the rc.60 Linux-lane hang:
+// Run stayed in io.Copy on the master, the tool a zombie, no process
+// holding its pts). Polling between short waits makes the read
+// interruptible without changing the descriptor's mode or I/O semantics:
+// data or a hangup still arrive exactly as before.
+type masterEndReader struct {
+	f    *os.File
+	dead func() bool
+}
+
+// pollWait is the park quantum: short enough that a kill ends the read
+// promptly, long enough that the added poll syscalls stay noise next to
+// the copy's own reads.
+const pollWait = 200 * time.Millisecond
+
+func (r *masterEndReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for {
+		if r.dead() {
+			return 0, errSessionKilled
+		}
+		fds := []unix.PollFd{{Fd: int32(r.f.Fd()), Events: unix.POLLIN}}
+		n, err := unix.Poll(fds, int(pollWait/time.Millisecond))
+		if err != nil && err != unix.EINTR {
+			return 0, err
+		}
+		if n > 0 {
+			return r.f.Read(p)
+		}
 	}
 }
 

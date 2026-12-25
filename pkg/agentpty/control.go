@@ -600,8 +600,18 @@ func (k *KeyboardClient) WatchLost() <-chan string {
 	return ch
 }
 
-// Release gives the keyboard back, waits for the server to acknowledge that
-// control is freed, and closes the connection.
+// releaseAckBound is the safety valve of Release, not its expected wait:
+// the acknowledgement is written the moment the server processes the
+// frame, so waiting for it is synchronization, not a timeout. Under load
+// (the rc.60 comparison run) the server goroutine can need seconds; a
+// bound that fires at 2 s let Release report success while control was
+// still held. Only a wedged session or host outlives this one, and then
+// the error says the release may still be held instead of pretending.
+var releaseAckBound = 30 * time.Second
+
+// Release gives the keyboard back and returns only once the server has
+// confirmed that control is freed (or the connection ended, which frees
+// it by disconnect), so a later acquire cannot be refused.
 func (k *KeyboardClient) Release() error {
 	k.mu.Lock()
 	if k.released {
@@ -615,17 +625,25 @@ func (k *KeyboardClient) Release() error {
 
 	_, err := k.conn.Write([]byte(KeyboardReleaseFrame()))
 	if err == nil {
+		missed := fmt.Errorf("keyboard release was not confirmed within %s; control may still be held", releaseAckBound)
 		if watching && done != nil {
-			t := time.NewTimer(2 * time.Second)
+			t := time.NewTimer(releaseAckBound)
 			select {
 			case <-done:
 			case <-t.C:
+				err = missed
 			}
 			t.Stop()
 		} else {
-			_ = k.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-			_, _ = k.r.ReadString('\n')
+			_ = k.conn.SetReadDeadline(time.Now().Add(releaseAckBound))
+			_, rerr := k.r.ReadString('\n')
 			_ = k.conn.SetReadDeadline(time.Time{})
+			var nerr net.Error
+			if errors.As(rerr, &nerr) && nerr.Timeout() {
+				err = missed
+			}
+			// Any other read error — the server side is gone —
+			// leaves control freed by the disconnect.
 		}
 	}
 	_ = k.conn.Close()

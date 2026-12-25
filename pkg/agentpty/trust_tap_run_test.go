@@ -32,12 +32,25 @@ func TestRunDoesNotAnswerTrustTextAfterFirstInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	sock := filepath.Join(dir, "c.sock")
+	// The delivery loop retries each line until the SESSION ends, not
+	// until a fixed 5 s window closes: under load the control socket can
+	// appear later than that, the first line was lost, the tool consumed
+	// the second as its first and the run ended at the time limit (the
+	// rc.60 hang's entry: "the tool did not get both lines in 20 s").
+	// Run's own MaxRuntime bounds the loop.
+	session := make(chan struct{})
 	go func() {
 		for _, line := range []string{"go", "done"} {
-			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			for {
+				select {
+				case <-session:
+					return
+				default:
+				}
 				if BrokerSay(sock, line) == nil {
 					break
 				}
+				time.Sleep(20 * time.Millisecond)
 			}
 			// Long enough for a stray "1" to be typed ahead of "done".
 			time.Sleep(time.Second)
@@ -46,6 +59,7 @@ func TestRunDoesNotAnswerTrustTextAfterFirstInput(t *testing.T) {
 	exit, reason, err := Run(exec.Command(script, out), io.Discard, Options{
 		CtlSock: sock, Capture: true, MaxRuntime: 20 * time.Second,
 	})
+	close(session)
 	if err != nil || exit != 0 || reason != "" {
 		t.Fatalf("Run: exit=%d reason=%q err=%v", exit, reason, err)
 	}
