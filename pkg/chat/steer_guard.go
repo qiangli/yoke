@@ -8,6 +8,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
@@ -96,6 +97,16 @@ func maySteer(caller bus.ProvenCaller, target room.Card) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read the chain: %w", err)
 	}
+	if !above && caller.Session != "" && role.SprintSeats != nil {
+		seats, e := role.SprintSeats(time.Now())
+		if e == nil {
+			for _, s := range seats {
+				if reviewerMaySteer(s, caller, target) {
+					return "handoff reviewer", nil
+				}
+			}
+		}
+	}
 	if !above {
 		return "", fmt.Errorf("%s holds no seat above it, no lease on it and did not launch it", caller)
 	}
@@ -122,4 +133,14 @@ func SteerAsPerson(c room.Card, from, text string) (SteerReceipt, error) {
 // InterruptAsPerson is InterruptSession for the same caller.
 func InterruptAsPerson(c room.Card, from string) error {
 	return interruptSession(c, from, steerSystemSend)
+}
+
+func reviewerMaySteer(s role.SprintSeat, c bus.ProvenCaller, target room.Card) bool {
+	if !s.Open || s.Ended || s.Reviewer == "" || s.Liveness != role.LivenessLive || s.Holder == "" || s.Assigned != s.Holder || c.Session == "" || c.Start == "" || s.ReviewerSession != c.Session || s.ReviewerStart != c.Start {
+		return false
+	}
+	if s.HolderInstance != "" {
+		return target.Instance == s.HolderInstance
+	}
+	return target.ID == s.Holder
 }
