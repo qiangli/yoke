@@ -30,7 +30,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/issue"
 	"github.com/qiangli/yoke/pkg/scope"
-	"github.com/qiangli/yoke/pkg/todo"
+	bashyhome "github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/watch"
 	// hostsrc registers the mb and sprint-thread sources and the mb-reply join.
 	"github.com/qiangli/yoke/pkg/watch/hostsrc"
@@ -508,20 +508,38 @@ func buildOptions(rc *tool.RunContext, opts watchOptions, apply bool) watch.Buil
 	return watch.BuildOptions{Command: commandRunner(rc, opts), Hooks: hookRunner(),
 		Context: rc.Ctx, Apply: apply, Preview: rc.Err,
 		IntakeStore: func(app string) (*issue.Store, error) {
+			const repoSub, defaultOwner = "docs/todo", "steward"
 			home := rc.Getenv("BASHY_HOME")
 			if home == "" && rc.Getenv("HOME") != "" {
 				home = filepath.Join(rc.Getenv("HOME"), ".bashy")
 			}
 			if app != "" {
-				return todo.AppStore(home, app), nil
+				if home == "" {
+					home = bashyhome.Home()
+				}
+				return &issue.Store{Root: filepath.Join(home, "shape", app), Sub: repoSub}, nil
 			}
 			if root, ok := scope.FindGitRootAt(rc.Dir); ok {
-				return todo.RepoStore(root), nil
+				return &issue.Store{Root: root, Sub: repoSub}, nil
 			}
 			if dir := rc.Getenv("BASHY_TODO_DIR"); dir != "" {
-				return &issue.Store{Root: dir, Sub: todo.OwnerSubdir(todo.DefaultOwner)}, nil
+				return &issue.Store{Root: dir, Sub: defaultOwner}, nil
 			}
-			return todo.UserStoreAt(home, todo.DefaultOwner)
+			if dir := strings.TrimSpace(os.Getenv("BASHY_TODO_DIR")); dir != "" {
+				return &issue.Store{Root: dir, Sub: defaultOwner}, nil
+			}
+			if home == "" {
+				if h := strings.TrimSpace(os.Getenv("BASHY_HOME")); h != "" {
+					home = h
+				} else {
+					u, err := os.UserHomeDir()
+					if err != nil {
+						return nil, err
+					}
+					home = filepath.Join(u, ".bashy")
+				}
+			}
+			return &issue.Store{Root: filepath.Join(home, "todo"), Sub: defaultOwner}, nil
 		},
 	}
 }
