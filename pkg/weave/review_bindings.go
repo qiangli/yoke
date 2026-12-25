@@ -14,7 +14,6 @@ import (
 // authoritative, even when a reader races publication of its new mirror.
 type reviewBinding struct {
 	Reviewer, Owner, Holder string
-	Epoch                   uint64
 	Handoff                 time.Time
 	Session, Start, Manager string
 	Offer                   *reviewOffer
@@ -42,12 +41,16 @@ func (b reviewBinding) matches(s *weaveStory) bool {
 		return false
 	}
 	holder := reviewHolder(s)
-	if b.Epoch == s.LeaseEpoch && b.Owner == s.Owner && b.Holder == holder {
-		return true
+	// The lease epoch fences writes. It also advances when the same
+	// manager resumes, which does not end an existing supervision.
+	if holder == "" {
+		return b.Owner == s.Owner
 	}
-	// A handoff releases the outgoing lease before the named manager
-	// takes it. Allow that exact next acquisition by an older client.
-	return b.Holder == "" && b.Manager != "" && holder == b.Manager && s.Owner == holder && s.LeaseEpoch == b.Epoch+1
+	if b.Holder != "" {
+		return b.Holder == holder
+	}
+	// A handoff releases the outgoing lease before the named manager takes it.
+	return holder == b.Manager && s.Owner == holder
 }
 
 const reviewBindingsFile = "review-bindings.json"
@@ -87,7 +90,7 @@ func saveReviewBindings(dir string, q *weaveQueue) error {
 		if s.UUID == "" {
 			mintSprintHandles(q)
 		}
-		records[s.UUID] = reviewBinding{Reviewer: s.Reviewer, Owner: s.Owner, Holder: reviewHolder(s), Epoch: s.LeaseEpoch, Handoff: lastHandoff(s), Session: s.ReviewerSession, Start: s.ReviewerStart, Manager: s.AssignedManager, Offer: s.Offer}
+		records[s.UUID] = reviewBinding{Reviewer: s.Reviewer, Owner: s.Owner, Holder: reviewHolder(s), Handoff: lastHandoff(s), Session: s.ReviewerSession, Start: s.ReviewerStart, Manager: s.AssignedManager, Offer: s.Offer}
 	}
 	path := filepath.Join(dir, reviewBindingsFile)
 	if len(records) == 0 {
