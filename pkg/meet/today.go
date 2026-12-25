@@ -1,0 +1,249 @@
+package meet
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/team"
+)
+
+type TodaySeat struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Task string `json:"task"`
+	card room.Card
+}
+
+var todayCards = room.PeekMembers
+var todaySteer = chat.SteerAsPerson
+
+func TodaySeats() ([]TodaySeat, error) {
+	_, name := team.CurrentAssistant()
+	out := []TodaySeat{{ID: "assistant", Name: name, Task: "Read the board and pass on instructions"}}
+	if role.SprintSeats == nil {
+		return out, nil
+	}
+	seats, err := role.SprintSeats(time.Now())
+	if err != nil {
+		return nil, err
+	}
+	cards, err := todayCards()
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range seats {
+		if !s.Open || s.Ended {
+			continue
+		}
+		manager, _ := team.SeatSession(s.Holder, s.HolderInstance, cards)
+		reviewer, _ := team.SeatSession(s.Reviewer, "", cards)
+		if s.ReviewerSession != "" {
+			reviewer, _ = team.SeatSession(s.ReviewerSession, "", cards)
+			if reviewer.ID != s.ReviewerSession || reviewer.HolderStart != s.ReviewerStart {
+				reviewer = room.Card{}
+			}
+		}
+		out = append(out, TodaySeat{fmt.Sprintf("manager:%d", s.Number), s.Holder, s.Title, manager}, TodaySeat{fmt.Sprintf("supervisor:%d", s.Number), s.Reviewer, s.Title, reviewer})
+	}
+	return out, nil
+}
+
+// TodayRef belongs to a Meet transcript entry. State changes refer to
+// the original entry, so a restart does not lose pending mail or retry IDs.
+type TodayRef struct {
+	ID     string `json:"id"`
+	Seat   string `json:"seat"`
+	Detail string `json:"detail,omitempty"`
+}
+type TodayReceipt struct {
+	TodayRef
+	Status string `json:"status"`
+}
+
+var ErrTodaySeat = errors.New("choose a current seat with bashy meet dm assistant seats --json")
+var todayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
+var forward = regexp.MustCompile(`(?is)^tell the (manager|supervisor) of sprint #?([1-9][0-9]*) to (.+)$`)
+var progress = regexp.MustCompile(`(?i)^how is sprint #?([1-9][0-9]*) going\??$`)
+
+func todayOwner(p bus.ProvenCaller, err error) error {
+	if err != nil || !p.Person {
+		return errors.New("only the owner can steer here. Use bashy app to sign in")
+	}
+	return nil
+}
+
+func todayLock(dm relayDM) (func(), error) {
+	dir, err := storeDir(dm.room.ID)
+	if err != nil {
+		return nil, err
+	}
+	l, err := lockfile.AcquireWithin(filepath.Join(dir, "today.lock"), 5*time.Second, lockfile.Holder{Intent: "record Today mail"})
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = l.Release() }, nil
+}
+
+// TodaySend receives the authenticated console owner or a proven terminal
+// person. No caller supplies a session, address, sender label or command.
+func TodaySend(ctx context.Context, human, seat, id, text string) (TodayReceipt, error) {
+	var r TodayReceipt
+	if seat == "" {
+		seat = "assistant"
+	}
+	if id == "" {
+		var b [16]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return r, err
+		}
+		id = hex.EncodeToString(b[:])
+	}
+	if !todayID.MatchString(id) || strings.TrimSpace(text) == "" || len(text) > 32768 {
+		return r, ErrTodaySeat
+	}
+	question := false
+	if seat == "assistant" {
+		if m := forward.FindStringSubmatch(text); m != nil {
+			seat = strings.ToLower(m[1]) + ":" + m[2]
+			text = m[3]
+		} else if m := progress.FindStringSubmatch(text); m != nil {
+			seat = "manager:" + m[1]
+			question = true
+		}
+	}
+	seats, err := TodaySeats()
+	if err != nil {
+		return r, err
+	}
+	var dest TodaySeat
+	for _, s := range seats {
+		if s.ID == seat {
+			dest = s
+			break
+		}
+	}
+	if dest.ID == "" {
+		return r, ErrTodaySeat
+	}
+	dm, err := ensureRelayDM("assistant", human)
+	if err != nil {
+		return r, err
+	}
+	unlock, err := todayLock(dm)
+	if err != nil {
+		return r, err
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	events, err := relayDMRoomEvents(dm.room, false)
+	if err != nil {
+		return r, err
+	}
+	for _, e := range events {
+		if e.Today != nil && e.Today.ID == id && e.Role == "user" {
+			if e.Today.Seat != seat || e.Text != text {
+				return r, ErrTodaySeat
+			}
+			return TodayReceipt{*e.Today, e.Status}, nil
+		}
+	}
+	r = TodayReceipt{TodayRef{id, seat, ""}, "sent"}
+	if seat == "assistant" {
+		_, _, err = startAssistantTurn(ctx, human, text, &r.TodayRef)
+		return r, err
+	}
+	if err = AppendEvent(dm.room.ID, Event{Kind: "human", Speaker: dm.Human, To: seat, Text: text, TS: nowFn(), Status: r.Status, Today: &r.TodayRef}); err != nil {
+		return r, err
+	}
+	unlock()
+	unlock = nil
+	if question {
+		r.Status = "answered"
+		answer := fmt.Sprintf("Sprint %s · %s · Manager: %s", strings.TrimPrefix(seat, "manager:"), dest.Task, dest.Name)
+		return r, AppendEvent(dm.room.ID, Event{Kind: "message", Speaker: "Assistant", Text: answer, TS: nowFn(), Status: r.Status, Today: &r.TodayRef})
+	}
+	c := dest.card
+	r.Status = "inbox"
+	r.Detail = "No live session. Kept in the seat inbox. The next holder can read it with bashy meet dm assistant inbox --json"
+	if c.Turn.Active(time.Now()) {
+		r.Detail = "Session stopped or limited. Kept in the seat inbox. Resume and read with bashy meet dm assistant inbox --json"
+	} else if chat.SteerableCard(c) {
+		line := "Owner mail for " + seat + ". This is not approval. Answer with bashy meet dm assistant reply " + id + " --json -- 'your answer'. Message: " + text
+		rec, e := todaySteer(c, "owner", line)
+		switch {
+		case e != nil:
+			r.Detail = "Delivery unconfirmed. Check the session prompt and use bashy meet dm assistant inbox --json"
+		case rec.TurnStarted:
+			r.Status = "delivered"
+			r.Detail = ""
+		case rec.Queued || rec.LineWaiting:
+			r.Status = "waiting"
+			r.Detail = "Waiting for the session's next turn"
+		default:
+			r.Status = "sent"
+			r.Detail = "Waiting for confirmation"
+		}
+	}
+	return r, AppendEvent(dm.room.ID, Event{Kind: "today-status", Speaker: "Today", TS: nowFn(), Status: r.Status, Today: &r.TodayRef})
+}
+
+func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEvent, error) {
+	if p.Session == "" {
+		return nil, ErrTodaySeat
+	}
+	seats, err := TodaySeats()
+	if err != nil {
+		return nil, err
+	}
+	mine := map[string]string{}
+	for _, s := range seats {
+		if s.card.ID == p.Session && s.card.HolderStart == p.Start {
+			mine[s.ID] = s.Name
+		}
+	}
+	dm, err := ensureRelayDM("assistant", human)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := todayLock(dm)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	events, err := relayDMRoomEvents(dm.room, false)
+	if err != nil {
+		return nil, err
+	}
+	out := []relayDMEvent{}
+	for _, e := range events {
+		if e.Today == nil || e.Role != "user" || e.Status == "answered" || mine[e.Today.Seat] == "" {
+			continue
+		}
+		if id == "" {
+			out = append(out, e)
+			continue
+		}
+		if id == e.Today.ID && strings.TrimSpace(text) != "" && len(text) <= 32768 {
+			return nil, AppendEvent(dm.room.ID, Event{Kind: "message", Speaker: mine[e.Today.Seat], Text: text, TS: nowFn(), Today: e.Today, Status: "answered"})
+		}
+	}
+	if id != "" {
+		return nil, ErrTodaySeat
+	}
+	return out, nil
+}

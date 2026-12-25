@@ -54,6 +54,7 @@ const (
 
 // Event is one append-only entry in a meeting transcript.
 type Event struct {
+	Today   *TodayRef `json:"today,omitempty"`
 	Channel string    `json:"channel,omitempty"`
 	Round   int       `json:"round"`
 	Speaker string    `json:"speaker"`

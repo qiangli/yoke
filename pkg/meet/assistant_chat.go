@@ -11,11 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/spf13/cobra"
 )
 
 // AssistantChatMessage is one message in the assistant seat's direct chat.
 type AssistantChatMessage struct {
+	Today   *TodayRef `json:"today,omitempty"`
 	Speaker string    `json:"speaker"`
 	Role    string    `json:"role"`
 	Text    string    `json:"text"`
@@ -61,11 +63,11 @@ func AssistantChatMessages(human string) (string, []AssistantChatMessage, bool, 
 			role = "owner"
 		}
 		out = append(out, AssistantChatMessage{
-			Speaker: ev.Speaker,
-			Role:    role,
-			Text:    ev.Text,
-			Status:  ev.Status,
-			TS:      ev.TS,
+			Speaker: ev.Speaker, Today: ev.Today,
+			Role:   role,
+			Text:   ev.Text,
+			Status: ev.Status,
+			TS:     ev.TS,
 		})
 	}
 	return dm.room.ID, out, assistantIsWorking(dm.room.ID), nil
@@ -76,8 +78,10 @@ func AssistantChatMessages(human string) (string, []AssistantChatMessage, bool, 
 // same turn path as the CLI, and returns immediately so HTTP requests never
 // block on long-running agent turns.
 func AssistantChatStartTurn(ctx context.Context, human, text string) (string, string, error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	return startAssistantTurn(ctx, human, text, nil)
+}
+func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef) (string, string, error) {
+	if strings.TrimSpace(text) == "" {
 		return "", "", fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
 	}
 	dm, err := ensureRelayDM("assistant", human)
@@ -87,7 +91,8 @@ func AssistantChatStartTurn(ctx context.Context, human, text string) (string, st
 	if _, err := dm.prepareTurn(ctx); err != nil {
 		return dm.room.ID, "", err
 	}
-	humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
+	dm.today = ref
+	humanEv := relayDMEvent{Today: ref, Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
 	if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 		return dm.room.ID, dm.target, err
 	}
@@ -100,6 +105,7 @@ func AssistantChatStartTurn(ctx context.Context, human, text string) (string, st
 }
 
 var assistantChatSubcommands = map[string]bool{
+	"seats": true, "steer": true, "inbox": true, "reply": true,
 	"send":   true,
 	"read":   true,
 	"follow": true,
@@ -144,6 +150,41 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 	}
 
 	switch sub {
+	case "seats":
+		seats, err := TodaySeats()
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(seats)
+	case "steer":
+		if err := todayOwner(bus.ProveCaller()); err != nil {
+			return err
+		}
+		if len(args) < 3 {
+			return fmt.Errorf("use bashy meet dm assistant steer manager:N --json -- MESSAGE")
+		}
+		r, err := TodaySend(ctx, human, args[1], "", strings.Join(args[2:], " "))
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(r)
+	case "inbox", "reply":
+		p, err := bus.ProveCaller()
+		if err != nil {
+			return err
+		}
+		var id, text string
+		if sub == "reply" {
+			if len(args) < 3 {
+				return fmt.Errorf("use bashy meet dm assistant reply ID --json -- MESSAGE")
+			}
+			id, text = args[1], strings.Join(args[2:], " ")
+		}
+		mail, err := todayMail(human, p, id, text)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(map[string]any{"ok": true, "messages": mail})
 	case "start":
 		// Private chats run one short agent turn per message via runRelayDMTurn,
 		// so start verifies who will answer without claiming a lasting process.

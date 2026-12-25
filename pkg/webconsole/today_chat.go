@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -123,6 +124,11 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	seats, err := meet.TodaySeats()
+	if err != nil {
+		writeJSON(w, 503, map[string]any{"error": "Cannot load seats. Check bashy team show --json"})
+		return
+	}
 	holder, displayName := team.CurrentAssistant()
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
@@ -131,14 +137,20 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 			"status": m.Status,
 			"ts":     m.TS,
 		}
+		if m.Today != nil {
+			item["seat"] = m.Today.Seat
+			item["delivery"] = m.Today.Detail
+		}
 		if m.Role == "owner" {
 			item["speaker"] = "You"
 			item["text"] = m.Text
 		} else {
 			item["speaker"] = team.AssistantDisplayName(m.Speaker)
+			if m.Today != nil && m.Today.Seat != "assistant" {
+				item["speaker"] = m.Speaker
+			}
 			if m.Status == "error" {
 				item["text"] = "Your assistant could not answer."
-				item["detail"] = m.Text
 			} else {
 				item["text"] = m.Text
 			}
@@ -150,8 +162,8 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		status = "Assistant is answering…"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"room":            roomID,
+		"ok":   true,
+		"room": roomID, "seats": seats,
 		"assistant_name":  displayName,
 		"needs_assistant": holder == "",
 		"working":         working,
@@ -166,46 +178,28 @@ func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	// Always route to the assistant seat; ignore query/fragment/body targets.
-	_ = resolveChatTarget(r)
-
 	var body struct {
 		Text string `json:"text"`
+		Seat string `json:"seat"`
+		ID   string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, todayChatMaxBody)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "Could not read your message.",
-			"next":  `bashy meet dm assistant send "hello" --json`,
-		})
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, todayChatMaxBody))
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter a message of up to 32 KiB and try again."})
 		return
 	}
-	text := strings.TrimSpace(body.Text)
-	if text == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"ok":    false,
-			"error": "Type a message first.",
-			"next":  `bashy meet dm assistant send "hello" --json`,
-		})
+	receipt, err := meet.TodaySend(s.opts.Ctx, human, body.Seat, body.ID, body.Text)
+	if errors.Is(err, meet.ErrTodaySeat) {
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Check the message size and select a current seat.", "next": "bashy meet dm assistant seats --json"})
 		return
 	}
-
-	roomID, _, err := meet.AssistantChatStartTurn(s.opts.Ctx, human, text)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok":              false,
-			"needs_assistant": true,
-			"error":           "Who should be your assistant?",
-			"next":            "bashy team assign assistant --to NAME",
-		})
+		holder, _ := team.CurrentAssistant()
+		missing := holder == "" && (body.Seat == "" || body.Seat == "assistant")
+		writeJSON(w, 503, map[string]any{"ok": false, "needs_assistant": missing, "error": "Could not confirm delivery. Check the chat before retrying.", "next": "bashy meet dm assistant read --json"})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"ok":      true,
-		"status":  "sent",
-		"working": true,
-		"room":    roomID,
-	})
+	writeJSON(w, 202, map[string]any{"ok": true, "id": receipt.ID, "status": receipt.Status, "detail": receipt.Detail, "working": receipt.Status == "sent"})
 }
 
 func (s *server) handleTodayChatAssistantOptions(w http.ResponseWriter, r *http.Request) {
