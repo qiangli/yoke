@@ -128,21 +128,27 @@
 
     const isStaging = !!(stagingFrame && ev.source === stagingFrame.contentWindow);
     if (isStaging && msg.bridge === 'today' && msg.call === 'today.read') stagingReadRequested = true;
+    if (isStaging && msg.bridge === 'today' && msg.call && msg.call !== 'size') stagingLastRead = Date.now();
     if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
       stagingSize = Number(msg.height);
       // Order at the parent is not order in the frame: only a size the
       // frame sent after its read was answered (reads count) counts, or
       // a size the page sent itself after its own work.
-      if ((Number(msg.reads) || 0) >= 1 || !msg.auto) {
+      if (((Number(msg.reads) || 0) >= 1 && (Number(msg.waiting) || 0) === 0) || !msg.auto) {
         finishSwap(stagingSize);
       } else if (!stagingReadRequested && !stagingGrace) {
-        // A page that never reads may swap on its first size, but give a
-        // read that is about to start its chance to arrive first.
-        stagingGrace = setTimeout(function () {
+        // A page that never asks for the data read keeps the 700 ms rule,
+        // counted from its last read of any kind.
+        const check = function () {
           stagingGrace = null;
-          if (stagingFrame && !stagingReadRequested) finishSwap(stagingSize);
-        }, 700);
+          if (!stagingFrame || stagingReadRequested) return;
+          const since = Date.now() - Math.max(stagingFirstSize || 0, stagingLastRead || 0);
+          if (since >= 650) finishSwap(stagingSize);
+          else stagingGrace = setTimeout(check, 700 - since);
+        };
+        stagingGrace = setTimeout(check, 700);
       }
+      if (!stagingFirstSize) stagingFirstSize = Date.now();
       return;
     }
     const senderWin = isStaging ? stagingFrame.contentWindow : (frame && frame.contentWindow);
@@ -166,13 +172,11 @@
           if (streamRecord) {
             if (!isStaging && statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
             replyTo(senderWin, msg, stripCoreOwned(streamRecord));
-            if (isStaging) stagingReadAnswered = true;
             return;
           }
           const doc = await readJSON('today/data.json');
           if (!isStaging && statusEl && doc.stats) statusEl.textContent = doc.stats;
           replyTo(senderWin, msg, stripCoreOwned(doc));
-          if (isStaging) stagingReadAnswered = true;
           return;
         }
         case 'view.read': {
@@ -282,7 +286,8 @@
   let stagingTimer = null;
   let stagingGrace = null;
   let stagingReadRequested = false;
-  let stagingReadAnswered = false;
+  let stagingLastRead = 0;
+  let stagingFirstSize = 0;
   let stagingSize = 0;
   let pendingDoc = null;
 
@@ -309,7 +314,8 @@
     if (stagingTimer) { clearTimeout(stagingTimer); stagingTimer = null; }
     if (stagingGrace) { clearTimeout(stagingGrace); stagingGrace = null; }
     stagingReadRequested = false;
-    stagingReadAnswered = false;
+    stagingLastRead = 0;
+    stagingFirstSize = 0;
     stagingSize = 0;
     if (stagingFrame) {
       const f = stagingFrame;

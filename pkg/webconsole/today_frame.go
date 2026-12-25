@@ -72,7 +72,7 @@ const todayFrameBridgeScriptTemplate = `<script>
     pending.delete(msg.id);
     if (msg.error) entry.reject(new Error(msg.error));
     else entry.resolve(msg.result);
-    if (entry.call && entry.call.endsWith('.read')) answeredReads += 1;
+    if (entry.call === 'today.read') answeredReads += 1;
     // Content usually renders just after an answer: report the size again
     // so a waiting parent never has to act on the loading size.
     setTimeout(reportSize, 30);
@@ -143,7 +143,7 @@ const todayFrameBridgeScriptTemplate = `<script>
   function reportSize() {
     const bodyText = document.body ? document.body.innerText.trim() : '';
     if (disallowedFetch && !bodyText) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads, waiting: pending.size }, '*');
       return;
     }
     const h = Math.max(
@@ -151,16 +151,16 @@ const todayFrameBridgeScriptTemplate = `<script>
       document.body ? document.body.scrollHeight : 0
     );
     if (h > 0) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: h, auto: 1, reads: answeredReads }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: h, auto: 1, reads: answeredReads, waiting: pending.size }, '*');
     }
   }
 
   function checkEmptyFallback() {
     const bodyText = document.body ? document.body.innerText.trim() : '';
     if (disallowedFetch && !bodyText) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads, waiting: pending.size }, '*');
     } else if (disallowedFetch && !answeredRead && bodyText.length < 16) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads, waiting: pending.size }, '*');
     } else {
       reportSize();
     }
