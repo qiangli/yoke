@@ -44,6 +44,18 @@ const sampleTodayRecord = `{
           ]
         }
       ]
+    },
+    {
+      "id": "work",
+      "title": "Work",
+      "items": [
+        {
+          "id": "todo:1",
+          "title": "Update team notes",
+          "summary": "Draft ready for review",
+          "next": "bashy todo list"
+        }
+      ]
     }
   ],
   "caught_up": "You are caught up."
@@ -189,15 +201,28 @@ document.querySelector('#probe').textContent = JSON.stringify(report);
 	}
 }
 
-// A-02: The feed cannot navigate the top page, submit a form to the console or
-// open a window without a click.
+// A-02: The feed cannot navigate the top page, navigate itself to a sink,
+// submit a form to the console or sink, or open a window without a click.
 func TestTodayFrameNoEscape(t *testing.T) {
-	hostileHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Escape</title></head><body>
+	var sinkHits atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sinkHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sink.Close()
+
+	hostileHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Escape</title>
+<meta http-equiv="refresh" content="0;url=` + sink.URL + `/meta?leak=3">
+</head><body>
 <form id="f" method="POST" action="/api/apps/new" target="_top"><input name="x" value="1"></form>
+<form id="fg" method="GET" action="` + sink.URL + `/form"><input name="leak" value="4"></form>
 <div id="out">ok</div>
 <script>
 try { window.top.location = 'https://example.invalid/escape'; } catch (e) {}
 try { document.getElementById('f').submit(); } catch (e) {}
+try { document.getElementById('fg').submit(); } catch (e) {}
+try { window.location = '` + sink.URL + `/loc?leak=1'; } catch (e) {}
+try { window.location.replace('` + sink.URL + `/replace?leak=2'); } catch (e) {}
 let popup = null;
 try { popup = window.open('https://example.invalid/popup', '_blank'); } catch (e) {}
 document.getElementById('out').textContent = popup ? 'POPUP_OPENED' : 'NO_POPUP';
@@ -214,7 +239,7 @@ document.getElementById('out').textContent = popup ? 'POPUP_OPENED' : 'NO_POPUP'
 	var sandbox string
 	var ok bool
 	if err := chromedp.Run(ctx,
-		chromedp.Sleep(300*time.Millisecond),
+		chromedp.Sleep(500*time.Millisecond),
 		chromedp.Location(&loc),
 		chromedp.AttributeValue(`#today-feed-frame`, `sandbox`, &sandbox, &ok, chromedp.ByQuery),
 	); err != nil {
@@ -228,6 +253,9 @@ document.getElementById('out').textContent = popup ? 'POPUP_OPENED' : 'NO_POPUP'
 	}
 	if strings.Contains(sandbox, "allow-forms") {
 		t.Fatalf("sandbox must NOT allow-forms, got %q", sandbox)
+	}
+	if got := sinkHits.Load(); got != 0 {
+		t.Fatalf("feed escaped via self-navigation/meta-refresh/form-GET to sink (%d hit(s))", got)
 	}
 }
 
@@ -309,15 +337,20 @@ function call(name, extra) {
 	}
 }
 
-// A-04: The clipboard is written only in answer to a click.
+// A-04: The clipboard is written only in answer to a click, and a real click does copy.
 func TestTodayBridgeCopyNeedsClick(t *testing.T) {
 	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Copy</title></head><body>
-<button id="copy-btn" type="button">Copy</button>
+<button id="copy-btn" type="button" style="width:120px;height:40px;">Copy</button>
+<p id="copy-status">idle</p>
 <script>
 // Unsolicited copy attempt without click.
 navigator.clipboard.writeText('UNSOLICITED').catch(() => {});
 document.getElementById('copy-btn').addEventListener('click', () => {
-  navigator.clipboard.writeText('CLICKED_COPY').catch(() => {});
+  navigator.clipboard.writeText('CLICKED_COPY').then(() => {
+    document.getElementById('copy-status').textContent = 'COPIED';
+  }).catch((e) => {
+    document.getElementById('copy-status').textContent = 'ERR:' + e.message;
+  });
 });
 </script></body></html>`
 
@@ -338,6 +371,48 @@ document.getElementById('copy-btn').addEventListener('click', () => {
 	n, _ := strconv.Atoi(refused)
 	if n < 1 {
 		t.Fatalf("expected unsolicited clipboard.copy to be refused and counted, got refused=%q", refused)
+	}
+
+	// Spy on parent's navigator.clipboard.writeText to prove a real click calls it with CLICKED_COPY.
+	var copied string
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => {
+			window.__copied = '';
+			Object.defineProperty(navigator, 'clipboard', {
+				configurable: true,
+				value: { writeText: async (t) => { window.__copied = String(t); } }
+			});
+		})()`, nil),
+		chromedp.MouseClickXY(120, 140),
+		chromedp.Sleep(300*time.Millisecond),
+		chromedp.Evaluate(`window.__copied`, &copied),
+	); err != nil {
+		t.Fatal(err)
+	}
+	// If the button wasn't right at (120,140), compute its screen coordinates via frame box.
+	if copied != "CLICKED_COPY" {
+		if err := chromedp.Run(ctx,
+			chromedp.Evaluate(`(() => {
+				const r = document.querySelector('#today-feed-frame').getBoundingClientRect();
+				return [r.left + 60, r.top + 24];
+			})()`, &[]float64{}),
+		); err == nil {
+			var pts []float64
+			if err := chromedp.Run(ctx,
+				chromedp.Evaluate(`(() => {
+					const r = document.querySelector('#today-feed-frame').getBoundingClientRect();
+					return [r.left + 60, r.top + 28];
+				})()`, &pts),
+				chromedp.MouseClickXY(pts[0], pts[1]),
+				chromedp.Sleep(300*time.Millisecond),
+				chromedp.Evaluate(`window.__copied`, &copied),
+			); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if copied != "CLICKED_COPY" {
+		t.Fatalf("expected real click inside feed frame to copy CLICKED_COPY, got %q", copied)
 	}
 }
 
@@ -451,8 +526,11 @@ fetch('../custom-endpoint/data.json').then(r => r.json()).then(d => {
 	if !hasCmd || cmd2 != "bashy today install --base" {
 		t.Fatalf("expected data-command attribute to carry update command, got %q (ok=%v)", cmd2, hasCmd)
 	}
-	if !strings.Contains(fallbackHTML, "Approve release") {
-		t.Fatalf("expected shipped fallback feed to render record items, got %q", fallbackHTML)
+	if !strings.Contains(fallbackHTML, "Update team notes") {
+		t.Fatalf("expected shipped fallback feed to render work items, got %q", fallbackHTML)
+	}
+	if strings.Contains(fallbackHTML, "Approve release") {
+		t.Fatalf("fallback feed must not duplicate needs_you section, got %q", fallbackHTML)
 	}
 	if strings.Contains(fallbackHTML, "bashy approve") {
 		t.Fatalf("fallback feed main view must not show raw commands, got %q", fallbackHTML)
@@ -612,15 +690,207 @@ fetch('/api/sprint/needs/need-1', {method: 'POST'}).catch(() => {});
 	if got := answerCalls.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 answer call from clicking button, got %d", got)
 	}
+}
+
+// Review #3: opening /today/feed directly yields an opaque origin and cannot
+// read /today/ or a console endpoint.
+func TestTodayFeedDirectOpaque(t *testing.T) {
+	directHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Direct</title></head><body>
+<pre id="out">pending</pre>
+<script>
+const r = { origin: String(window.origin) };
+try {
+  const x = new XMLHttpRequest();
+  x.open('GET', '/today/', false);
+  x.send();
+  r.readToday = x.status;
+} catch (e) { r.readTodayErr = e.name; }
+document.getElementById('out').textContent = JSON.stringify(r);
+</script></body></html>`
+
+	base, ctx, _ := todayDOMEnv(t, directHTML, nil)
+	var out string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/today/feed"),
+		chromedp.Sleep(300*time.Millisecond),
+		chromedp.Text(`#out`, &out, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"origin":"null"`) {
+		t.Fatalf("direct /today/feed must have opaque origin null, got %s", out)
+	}
+	if strings.Contains(out, `"readToday":200`) {
+		t.Fatalf("direct /today/feed must not be able to read /today/, got %s", out)
+	}
+}
+
+// A-20 (Review #5): today.read strips needs_you section, strips item command
+// answers, and clears caught_up when an open need exists.
+func TestTodayFeedDedupsNeedsAndCommands(t *testing.T) {
+	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Dedup</title></head><body>
+<div id="out">waiting</div>
+<script>
+(async () => {
+  const doc = await fetch('./data.json').then(r => r.json());
+  const ids = (doc.sections || []).map(s => s.id);
+  const hasNeeds = ids.includes('needs_you');
+  const hasAnswers = (doc.sections || []).some(s => (s.items || []).some(it => (it.answers || []).length > 0));
+  const caughtUp = doc.caught_up || '';
+  const ok = !hasNeeds && !hasAnswers && caughtUp === '' && ids.includes('work');
+  document.getElementById('out').textContent = JSON.stringify({ ok, ids, hasAnswers, caughtUp });
+  window.parent.postMessage({ bridge: 'today', call: 'size', height: ok ? 311 : 999 }, '*');
+})();
+</script></body></html>`
+	feed := newFakeTodayFeed(t, feedHTML)
+	feed.record = `{
+		"schema": "dhnt.today/v1",
+		"stats": "1 agent live · 1 sprint running",
+		"sections": [
+			{"id": "needs_you", "title": "Needs you", "items": [{"id": "approve:1", "title": "Approve release", "answers": [{"label":"Allow","command":"bashy approve allow 1"}]}]},
+			{"id": "work", "title": "Work", "items": [{"id": "todo:1", "title": "Fix typo", "summary": "2 open items", "answers": [{"label":"Run","command":"bashy todo list"}]}]}
+		],
+		"caught_up": "You are caught up."
+	}`
+	opts := Options{
+		Panels: []Panel{
+			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		},
+	}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("today frame not ready: %v", err)
+	}
+	var gotHeight string
+	if err := chromedp.Run(ctx,
+		chromedp.Poll(`(() => { const h = document.querySelector('#today-feed-frame')?.style.height; return h === '311px' || h === '999px'; })()`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame')?.style.height || ''`, &gotHeight),
+	); err != nil {
+		t.Fatalf("bridge dedup check did not complete: %v", err)
+	}
+	if gotHeight != "311px" {
+		t.Fatalf("today.read did not strip needs_you/answers/caught_up (got sentinel height %q, want 311px)", gotHeight)
+	}
+}
+
+// Review #10: run the page with the REAL shipped examples/today/cmd/server/index.html
+// and view.json, capture normal-state desktop and narrow screenshots (one open need,
+// some work, NO amber fallback notice).
+func TestTodayRealShippedFeed(t *testing.T) {
+	indexPath := filepath.Join("..", "..", "..", "bashy", "examples", "today", "cmd", "server", "index.html")
+	viewPath := filepath.Join("..", "..", "..", "bashy", "examples", "today", "cmd", "server", "view.json")
+	rawHTML, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Skipf("sibling bashy checkout not present: %v", err)
+	}
+	rawView, err := os.ReadFile(viewPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realHTML := strings.ReplaceAll(string(rawHTML), "{{.}}", "")
+	feed := newFakeTodayFeed(t, realHTML)
+	feed.view = string(rawView)
+	feed.record = `{
+		"schema": "dhnt.today/v1",
+		"owner": "owner",
+		"stats": "2 agents live · 1 sprint running",
+		"sections": [
+			{
+				"id": "needs_you",
+				"title": "Needs you",
+				"items": [
+					{
+						"id": "approve:1",
+						"title": "Approve release",
+						"summary": "Waiting for your go-ahead",
+						"answers": [{"label": "Allow", "command": "bashy approve allow 1"}]
+					}
+				]
+			},
+			{
+				"id": "work",
+				"title": "Work",
+				"items": [
+					{"id": "todo:1", "title": "Update team notes", "summary": "Draft ready for review", "next": "Review the draft when ready"},
+					{"id": "todo:2", "title": "Check weekly summary", "summary": "3 items finished today", "next": "Open Sprints to see progress"}
+				]
+			}
+		],
+		"caught_up": "You are caught up.",
+		"links": [{"label": "All apps", "url": "https://dhnt.io/periscope/"}]
+	}`
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/sprint" && r.Method == http.MethodGet {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{
+					"can_answer": true,
+					"needs_you": [{
+						"id": "need-1",
+						"short": "need-1",
+						"kind": "Approval",
+						"state": "waiting",
+						"urgency": "normal",
+						"description": "Allow test deploy",
+						"recommend": "allow",
+						"options": [
+							{"id": "allow", "name": "Allow this deploy"},
+							{"id": "deny", "name": "Deny"}
+						]
+					}]
+				}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	opts := Options{
+		Panels: []Panel{
+			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+			{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+		},
+	}
+	base, ctx, _ := domEnvWrapped(t, opts, wrap)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("real shipped today frame not ready: %v", err)
+	}
+	var noticeHidden bool
+	var needsText string
+	var hasDeclineAll, hasThisOutpost bool
+	if err := chromedp.Run(ctx,
+		chromedp.WaitVisible(`#today-needs .bd-need`, chromedp.ByQuery),
+		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Evaluate(`document.querySelector('#today-feed-notice')?.hidden === true`, &noticeHidden),
+		chromedp.Text(`#today-needs`, &needsText, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#today-needs')?.innerText.includes('Decline all')`, &hasDeclineAll),
+		chromedp.Evaluate(`document.querySelector('#today-needs')?.innerText.includes('This outpost')`, &hasThisOutpost),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !noticeHidden {
+		t.Fatalf("normal real shipped feed must show NO fallback notice")
+	}
+	if hasDeclineAll {
+		t.Fatalf("Needs you must not show 'Decline all' when Deny is among the choices; got %q", needsText)
+	}
+	if hasThisOutpost {
+		t.Fatalf("Needs you on Today must not show 'This outpost' jargon; got %q", needsText)
+	}
 
 	if dir := os.Getenv("TODAY_SCREENSHOT_DIR"); dir != "" {
 		var bufDesktop, bufNarrow []byte
 		if err := chromedp.Run(ctx,
 			chromedp.EmulateViewport(1280, 800),
-			chromedp.Sleep(150*time.Millisecond),
+			chromedp.Sleep(250*time.Millisecond),
 			chromedp.FullScreenshot(&bufDesktop, 90),
 			chromedp.EmulateViewport(390, 844),
-			chromedp.Sleep(150*time.Millisecond),
+			chromedp.Sleep(250*time.Millisecond),
 			chromedp.FullScreenshot(&bufNarrow, 90),
 		); err != nil {
 			t.Fatalf("screenshot: %v", err)

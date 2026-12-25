@@ -8,6 +8,7 @@
     'clipboard.copy',
     'size'
   ]);
+  const REFRESH_MS = 15000;
 
   const frame = document.getElementById('today-feed-frame');
   const statusEl = document.getElementById('today-status');
@@ -18,6 +19,8 @@
   let refusedCount = 0;
   let fallbackShown = false;
   let defaultsGroup = '';
+  let lastRecordDigest = '';
+  let feedHTML = '';
 
   function bumpRefused() {
     refusedCount += 1;
@@ -46,6 +49,52 @@
     return el;
   }
 
+  // stripCoreOwned removes what the core page draws itself: the needs_you
+  // section and every item's command answers. If any need is open, caught_up
+  // is cleared so "You are caught up" never appears beside an open need.
+  function stripCoreOwned(doc) {
+    if (!doc || typeof doc !== 'object') return doc;
+    const srcSections = Array.isArray(doc.sections) ? doc.sections : [];
+    let hasOpenNeed = false;
+    const sections = [];
+    for (const sec of srcSections) {
+      if (sec && sec.id === 'needs_you') {
+        if (Array.isArray(sec.items) && sec.items.length > 0) hasOpenNeed = true;
+        continue;
+      }
+      if (!sec || typeof sec !== 'object') continue;
+      const items = Array.isArray(sec.items)
+        ? sec.items.map(function (item) {
+            if (!item || typeof item !== 'object') return item;
+            const copy = Object.assign({}, item);
+            delete copy.answers;
+            return copy;
+          })
+        : [];
+      sections.push(Object.assign({}, sec, { items: items }));
+    }
+    const out = Object.assign({}, doc, { sections: sections });
+    if (hasOpenNeed) out.caught_up = '';
+    return out;
+  }
+
+  function renderFallbackDoc(rawDoc) {
+    if (!fallbackEl) return;
+    const doc = stripCoreOwned(rawDoc);
+    fallbackEl.replaceChildren();
+    if (doc.stats) addText(fallbackEl, 'p', doc.stats);
+    for (const section of doc.sections || []) {
+      const sec = addText(fallbackEl, 'section');
+      addText(sec, 'h2', section.title);
+      for (const item of section.items || []) {
+        const row = addText(sec, 'article');
+        addText(row, 'strong', item.title);
+        if (item.summary) addText(row, 'p', item.summary);
+      }
+    }
+    if (doc.caught_up) addText(fallbackEl, 'p', doc.caught_up);
+  }
+
   async function showFallback(reason) {
     if (fallbackShown) return;
     fallbackShown = true;
@@ -60,17 +109,7 @@
     fallbackEl.replaceChildren();
     try {
       const doc = await readJSON('today/data.json');
-      if (doc.stats) addText(fallbackEl, 'p', doc.stats);
-      for (const section of doc.sections || []) {
-        const sec = addText(fallbackEl, 'section');
-        addText(sec, 'h2', section.title);
-        for (const item of section.items || []) {
-          const row = addText(sec, 'article');
-          addText(row, 'strong', item.title);
-          if (item.summary) addText(row, 'p', item.summary);
-        }
-      }
-      if (doc.caught_up) addText(fallbackEl, 'p', doc.caught_up);
+      renderFallbackDoc(doc);
     } catch (e) {
       addText(fallbackEl, 'p', 'Could not load Today right now. Reload this page to try again.');
     }
@@ -97,7 +136,7 @@
         case 'today.read': {
           const doc = await readJSON('today/data.json');
           if (statusEl && doc.stats) statusEl.textContent = doc.stats;
-          reply(msg, doc);
+          reply(msg, stripCoreOwned(doc));
           return;
         }
         case 'view.read': {
@@ -154,7 +193,24 @@
     if (!needsEl || !window.bashyBoard || typeof window.bashyBoard.renderNeeds !== 'function') return;
     readJSON('api/sprint')
       .then(function (board) {
-        window.bashyBoard.renderNeeds(board, needsEl, loadNeeds);
+        window.bashyBoard.renderNeeds(board, needsEl, loadNeeds, { plain: true });
+      })
+      .catch(function () {});
+  }
+
+  function loadStatus(refreshFrameOnChange) {
+    readJSON('today/data.json')
+      .then(function (doc) {
+        if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+        const digest = JSON.stringify(doc);
+        if (refreshFrameOnChange && lastRecordDigest && digest !== lastRecordDigest) {
+          if (fallbackShown) {
+            renderFallbackDoc(doc);
+          } else if (frame && feedHTML) {
+            frame.srcdoc = feedHTML;
+          }
+        }
+        lastRecordDigest = digest;
       })
       .catch(function () {});
   }
@@ -169,8 +225,8 @@
         return;
       }
       defaultsGroup = (res.headers.get('X-Today-Defaults') || '').trim();
-      const html = await res.text();
-      frame.srcdoc = html;
+      feedHTML = await res.text();
+      frame.srcdoc = feedHTML;
       frame.dataset.loaded = '1';
     } catch (e) {
       await showFallback('Could not load your Today page. Showing the standard view for now.');
@@ -179,11 +235,12 @@
   }
 
   loadNeeds();
-  readJSON('today/data.json')
-    .then(function (doc) {
-      if (statusEl && doc.stats) statusEl.textContent = doc.stats;
-    })
-    .catch(function () {});
-
+  loadStatus(false);
   loadFeed();
+
+  setInterval(function () {
+    if (document.hidden) return;
+    loadNeeds();
+    loadStatus(true);
+  }, REFRESH_MS);
 })();

@@ -21,6 +21,14 @@ import (
 // no subframes, no base-uri rewrite.
 const todayFrameCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; media-src 'none'"
 
+// todayFrameHeaderCSP adds the sandbox directive when /today/feed is opened
+// directly as its own document so it keeps an opaque origin even outside iframe.
+const todayFrameHeaderCSP = "sandbox allow-scripts; " + todayFrameCSP
+
+// todayDirectSubpathCSP sandboxes any other passed-through path served under
+// /today/ (other than data.json, view.json and hosted relay responses).
+const todayDirectSubpathCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; media-src 'none'"
+
 var todayGroupNameRe = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // configuredTodayDefaultsGroup reads apps/today/defaults-from under the Bashy
@@ -41,11 +49,11 @@ func (s *server) configuredTodayDefaultsGroup() string {
 	return group
 }
 
-// todayFrameBridgeScript runs inside the opaque-origin srcdoc frame before any
-// feed script. It adapts legacy ./data.json, ./view.json, ../api/apps, and (when
-// configured) ../<defaults>/view.json fetches plus navigator.clipboard.writeText
-// to the fixed 5-call bridge: today.read, view.read, apps.read, clipboard.copy,
-// size.
+// todayFrameBridgeScriptTemplate runs inside the opaque-origin srcdoc frame
+// before any feed script. It adapts legacy ./data.json, ./view.json,
+// ../api/apps, and (when configured) ../<defaults>/view.json fetches plus
+// navigator.clipboard.writeText to the fixed 5-call bridge: today.read,
+// view.read, apps.read, clipboard.copy, size.
 const todayFrameBridgeScriptTemplate = `<script>
 (function () {
   'use strict';
@@ -167,38 +175,37 @@ const todayFrameBridgeScriptTemplate = `<script>
 })();
 </script>`
 
-var headOpenRe = regexp.MustCompile(`(?i)<head[^>]*>`)
-
-// wrapTodayFeedHTML prepends the frame CSP meta tag and the bridge bootstrap
-// script to the shaped feed HTML before it is loaded into the sandboxed iframe.
+// wrapTodayFeedHTML unconditionally emits our own doctype, CSP meta tag and
+// bridge bootstrap script BEFORE any bytes of the shaped feed. It never parses
+// or searches the feed for <head>, so comments or scripts placed before <head>
+// cannot escape the policy or bridge.
 func wrapTodayFeedHTML(raw []byte, defaultsGroup string) []byte {
 	dgJSON, _ := json.Marshal(defaultsGroup)
 	script := strings.Replace(todayFrameBridgeScriptTemplate, "__TODAY_DEFAULTS_JSON__", string(dgJSON), 1)
-	inject := `<meta http-equiv="Content-Security-Policy" content="` + todayFrameCSP + `">` + "\n" + script + "\n"
-	if loc := headOpenRe.FindIndex(raw); loc != nil {
-		var out bytes.Buffer
-		out.Grow(len(raw) + len(inject))
-		out.Write(raw[:loc[1]])
-		out.WriteByte('\n')
-		out.WriteString(inject)
-		out.Write(raw[loc[1]:])
-		return out.Bytes()
-	}
-	return append([]byte(inject), raw...)
+	prefix := "<!doctype html>\n<meta http-equiv=\"Content-Security-Policy\" content=\"" + todayFrameCSP + "\">\n" + script + "\n"
+	var out bytes.Buffer
+	out.Grow(len(prefix) + len(raw))
+	out.WriteString(prefix)
+	out.Write(raw)
+	return out.Bytes()
 }
 
 // isTodayRelayed reports whether r arrived through a hosted relay prefix rather
-// than directly at the local console's /today/ mount. coopauth.Mount always sets
-// X-Forwarded-Prefix to "/today" for local requests, so only a prefix that
-// contains segments before "/today" came through a relay.
+// than directly at the local console's /today/ mount. Uses the existing
+// coopauth.ArrivedViaCloud helper together with the mount prefix check.
 func isTodayRelayed(r *http.Request) bool {
+	if !coopauth.ArrivedViaCloud(r) {
+		return false
+	}
 	pfx := strings.TrimSuffix(r.Header.Get(coopauth.HdrForwardedPrefix), "/")
-	return pfx != "" && pfx != "/today"
+	return pfx != "/today"
 }
 
 // todayFrameHandler serves the core Today console page at /today/ and wraps
 // the shaped feed HTML at /today/feed. Data endpoints (data.json, view.json)
 // and requests arriving via the hosted relay pass straight through unchanged.
+// Any other sub-path receives a sandbox CSP header so opening it directly
+// keeps an opaque origin.
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
@@ -213,6 +220,8 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				if pfx := strings.TrimSuffix(r2.Header.Get(coopauth.HdrForwardedPrefix), "/"); strings.HasSuffix(pfx, "/today") {
 					r2.Header.Set(coopauth.HdrForwardedPrefix, strings.TrimSuffix(pfx, "/today"))
 				}
+				// Prevent the srcdoc feed frame from navigating itself to any URL.
+				w.Header().Set("Content-Security-Policy", "frame-src 'none'")
 				s.servePageFile(w, r2, "today.html")
 				return
 			}
@@ -227,6 +236,7 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				res := rec.Result()
 				defer res.Body.Close()
 				if res.StatusCode != http.StatusOK {
+					w.Header().Set("Content-Security-Policy", todayFrameHeaderCSP)
 					w.WriteHeader(res.StatusCode)
 					_, _ = w.Write(rec.Body.Bytes())
 					return
@@ -236,7 +246,7 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Cache-Control", "private, no-store")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
-				w.Header().Set("Content-Security-Policy", todayFrameCSP)
+				w.Header().Set("Content-Security-Policy", todayFrameHeaderCSP)
 				if defaultsGroup != "" {
 					w.Header().Set("X-Today-Defaults", defaultsGroup)
 				}
@@ -246,7 +256,11 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				}
 				return
 			}
+		case "/data.json", "/view.json":
+			next.ServeHTTP(w, r)
+			return
 		}
+		w.Header().Set("Content-Security-Policy", todayDirectSubpathCSP)
 		next.ServeHTTP(w, r)
 	})
 }

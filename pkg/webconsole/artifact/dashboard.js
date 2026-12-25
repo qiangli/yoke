@@ -171,7 +171,8 @@
   // is kept exactly as it is across any number of updates, however its payload
   // changed, and a row is rebuilt only when it is not in use, or removed only
   // when its request is gone (answered elsewhere or expired).
-  function renderNeeds(d, host = document.getElementById("bd-needs"), onAnswered) {
+  function renderNeeds(d, host = document.getElementById("bd-needs"), onAnswered, opts = {}) {
+    const plain = !!(opts && opts.plain);
     const ns = d.needs_you || [];
     host.hidden = ns.length === 0;
     if (!ns.length) { host.replaceChildren(); return; }
@@ -201,16 +202,26 @@
         ? new URL(path, base) : null;
       const reachable = mount && mount.origin === base.origin && mount.pathname === path && path.endsWith("/");
       const canAnswer = reachable && (source ? source.can_answer : d.can_answer);
-      const heading = el("h3", "need-host", name === "local" ? "This outpost" : name);
-      if (reachable && !canAnswer) {
-        const login = el("a", "btn", "Sign in as the host owner");
-        const dest = new URL("login", mount);
-        if (host.id === "bd-needs") dest.searchParams.set("next", "/sprint/#needs");
-        login.href = dest;
+      const showHeading = !(plain && name === "local" && groups.size === 1);
+      if (showHeading) {
+        const heading = el("h3", "need-host", name === "local" ? "This outpost" : name);
+        if (reachable && !canAnswer) {
+          const login = el("a", "btn", "Sign in as the host owner");
+          const dest = new URL("login", mount);
+          if (host.id === "bd-needs") dest.searchParams.set("next", "/sprint/#needs");
+          login.href = dest;
+          heading.append(login);
+        }
+        ref.after(heading);
+        ref = heading;
+      } else if (reachable && !canAnswer) {
+        const heading = el("h3", "need-host");
+        const login = el("a", "btn", "Sign in to answer");
+        login.href = new URL("login", mount);
         heading.append(login);
+        ref.after(heading);
+        ref = heading;
       }
-      ref.after(heading);
-      ref = heading;
       for (const n of items) {
         const row = [...existing].find(r => r.dataset.outpost === name &&
           (r.dataset.needId === (n.id || n.short) || (!r.dataset.needId && r.dataset.need === n.short)));
@@ -220,7 +231,7 @@
           ref = row;
           continue;
         }
-        const fresh = needEl(n, canAnswer, onAnswered, false, mount);
+        const fresh = needEl(n, canAnswer, onAnswered, false, mount, plain);
         fresh.dataset.outpost = name;
         if (reachable) fresh.dataset.mount = mount.href;
         if (row?.querySelector("details[open]") && fresh.querySelector("details")) fresh.querySelector("details").open = true;
@@ -312,7 +323,7 @@
     onAnswered?.(); // live feeds already deliver the change as a diff
   }
 
-  function needEl(n, canAnswer, onAnswered, report = false, mount = base) {
+  function needEl(n, canAnswer, onAnswered, report = false, mount = base, plain = false) {
     const box = el("div", "bd-need" + (report ? " report" : ""));
     box.dataset.need = n.short;
     box.dataset.key = "need:" + (n.id || n.short);
@@ -374,7 +385,11 @@
     const mark = (o) => (isDefault(o) ? "Default" : isRecommended(o) ? "Recommended" : "");
     const rank = (o) => (isDefault(o) ? 0 : isRecommended(o) ? 1 : 2);
     const ranked = [...opts].sort((a, b) => rank(a) - rank(b));
-    const optionParts = (o) => [
+    const optionParts = (o) => plain ? [
+      ...(o.name ? [el("span", "name", o.name)] : (o.id ? [el("span", "name", o.id)] : [])),
+      ...(mark(o) ? [el("span", "mark", mark(o))] : []),
+      ...(isDefault(o) && n.deadline ? [el("span", "note", "nothing is chosen until you answer")] : []),
+    ] : [
       ...(mark(o) ? [el("span", "mark", mark(o) + ":")] : []),
       ...(o.id ? [el("span", "key", o.id)] : []),
       // Nothing applies the default by itself: past its deadline the request waits.
@@ -434,19 +449,23 @@
         acts.append(plain);
       }
       // Decline is not a third answer beside the others: it stands apart on
-      // its own line and says what it does.
-      const decline = el("div", "decline");
-      const no = el("button", "btn", opts.length ? "Decline all" : "Deny");
-      no.type = "button";
-      no.addEventListener("click", () => send("deny", "", no));
-      decline.append(no, document.createTextNode(" "),
-        el("span", "meta", opts.length ? "no to all: none of the options is chosen" : "no to: " + n.title));
-      acts.append(decline);
+      // its own line and says what it does. In plain mode, omit "Decline all"
+      // when a plain no/deny option is already among the choices.
+      const hasPlainNo = opts.some((o) => /^(deny|no)$/i.test(o.id || "") || /^(deny|no|decline)\b/i.test(o.name || ""));
+      if (!(plain && hasPlainNo)) {
+        const decline = el("div", "decline");
+        const no = el("button", "btn", opts.length ? "Decline all" : "Deny");
+        no.type = "button";
+        no.addEventListener("click", () => send("deny", "", no));
+        decline.append(no, document.createTextNode(" "),
+          el("span", "meta", opts.length ? "no to all: none of the options is chosen" : "no to: " + n.title));
+        acts.append(decline);
+      }
     } else {
       if (opts.length) acts.append(el("span", "meta", ranked.map(optionLabel).join(" · ")));
     }
     box.append(acts);
-    if (n.answer) {
+    if (n.answer && !plain) {
       const command = el("div", "command");
       command.append(el("code", null, n.answer), copyButton(n.answer));
       box.append(command);

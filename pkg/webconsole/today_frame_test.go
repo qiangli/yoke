@@ -47,10 +47,13 @@ func TestTodayFrameHTTP(t *testing.T) {
 		},
 	})
 
-	// Local GET /today/ serves the core console page.
+	// Local GET /today/ serves the core console page with frame-src 'none'.
 	w := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /today/ = %d body=%q", w.Code, w.Body.String())
+	}
+	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-src 'none'") {
+		t.Fatalf("GET /today/ missing frame-src 'none' in CSP header, got %q", csp)
 	}
 	body := w.Body.String()
 	for _, want := range []string{`<base href="/">`, `id="today-feed-frame"`, `id="today-chat-slot"`, `id="today-needs"`, `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`} {
@@ -58,8 +61,11 @@ func TestTodayFrameHTTP(t *testing.T) {
 			t.Fatalf("GET /today/ missing %q in:\n%s", want, body)
 		}
 	}
+	if strings.Contains(body, `>Steward<`) {
+		t.Fatalf("GET /today/ header must not link Steward")
+	}
 
-	// Local GET /today/feed wraps the shaped feed with CSP and the bridge script.
+	// Local GET /today/feed wraps the shaped feed with CSP (including sandbox) and the bridge script.
 	wf := do(h, http.MethodGet, "/today/feed", "127.0.0.1:1234", nil)
 	if wf.Code != http.StatusOK {
 		t.Fatalf("GET /today/feed = %d body=%q", wf.Code, wf.Body.String())
@@ -67,8 +73,17 @@ func TestTodayFrameHTTP(t *testing.T) {
 	if !strings.Contains(wf.Body.String(), "Content-Security-Policy") {
 		t.Fatalf("GET /today/feed missing CSP meta tag")
 	}
-	if wf.Header().Get("Content-Security-Policy") == "" {
-		t.Fatalf("GET /today/feed missing CSP header")
+	if !strings.HasPrefix(wf.Body.String(), "<!doctype html>\n<meta http-equiv=\"Content-Security-Policy\"") {
+		t.Fatalf("GET /today/feed must emit doctype and CSP meta before feed bytes, got prefix %q", wf.Body.String()[:min(len(wf.Body.String()), 120)])
+	}
+	if fcsp := wf.Header().Get("Content-Security-Policy"); !strings.Contains(fcsp, "sandbox") {
+		t.Fatalf("GET /today/feed missing sandbox directive in CSP header, got %q", fcsp)
+	}
+
+	// Other passed-through answers under /today/ (except data.json/view.json and relay) also carry sandbox CSP.
+	wo := do(h, http.MethodGet, "/today/other.html", "127.0.0.1:1234", nil)
+	if ocsp := wo.Header().Get("Content-Security-Policy"); !strings.Contains(ocsp, "sandbox") {
+		t.Fatalf("GET /today/other.html missing sandbox directive in CSP header, got %q", ocsp)
 	}
 
 	// Data endpoints pass through unchanged.
@@ -76,16 +91,37 @@ func TestTodayFrameHTTP(t *testing.T) {
 	if wd.Code != http.StatusOK || !strings.Contains(wd.Body.String(), `"dhnt.today/v1"`) {
 		t.Fatalf("GET /today/data.json = %d body=%q", wd.Code, wd.Body.String())
 	}
+	if strings.Contains(wd.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("GET /today/data.json should stay as-is without sandbox CSP")
+	}
 	wv := do(h, http.MethodGet, "/today/view.json", "127.0.0.1:1234", nil)
 	if wv.Code != http.StatusOK || !strings.Contains(wv.Body.String(), `"My Today"`) {
 		t.Fatalf("GET /today/view.json = %d body=%q", wv.Code, wv.Body.String())
 	}
+	if strings.Contains(wv.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("GET /today/view.json should stay as-is without sandbox CSP")
+	}
 
-	// Hosted relay request passes straight through (no chat slot in hosted copy).
+	// Hosted relay request passes straight through (no chat slot, no sandbox CSP).
 	hdr := http.Header{}
 	hdr.Set(coopauth.HdrForwardedPrefix, "/matrix/h/host/app/today")
 	wh := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", hdr)
 	if strings.Contains(wh.Body.String(), `today-chat-slot`) {
 		t.Fatalf("hosted relay response must not carry today-chat-slot")
+	}
+	if strings.Contains(wh.Header().Get("Content-Security-Policy"), "sandbox") {
+		t.Fatalf("hosted relay response must not add sandbox CSP")
+	}
+
+	// Review #1: feed starting with <!--<head>--> or script before <head> must still get CSP and bridge FIRST.
+	trick := `<!--<head>--><script>window.pwned=1;</script><html><head><title>Trick</title></head><body>x</body></html>`
+	wrapped := string(wrapTodayFeedHTML([]byte(trick), ""))
+	if !strings.HasPrefix(wrapped, "<!doctype html>\n<meta http-equiv=\"Content-Security-Policy\"") {
+		t.Fatalf("wrapTodayFeedHTML did not emit doctype + CSP before trick feed")
+	}
+	cspIdx := strings.Index(wrapped, "Content-Security-Policy")
+	scriptIdx := strings.Index(wrapped, "window.pwned=1")
+	if cspIdx < 0 || scriptIdx < 0 || cspIdx >= scriptIdx {
+		t.Fatalf("CSP meta must appear before hostile script (cspIdx=%d scriptIdx=%d)", cspIdx, scriptIdx)
 	}
 }
