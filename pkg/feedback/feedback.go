@@ -95,7 +95,11 @@ func Capture(stderr io.Writer, verb string, argv []string, code int, class, caus
 	if class != "" && (class != "exit" || code == 0) {
 		key = class
 	}
-	sum := sha256.Sum256([]byte(verb + "\x00" + key + "\x00" + r.Version))
+	// The flag names are part of the identity: the same tool refused for the
+	// same flag is one report however many times it is tried, while two
+	// different flags are two distinct wishes (todo 8b2f9be8755f). Without the
+	// flags, one tool's every refused flag would collapse into a single report.
+	sum := sha256.Sum256([]byte(verb + "\x00" + key + "\x00" + strings.Join(flags, " ") + "\x00" + r.Version))
 	r.Signature = hex.EncodeToString(sum[:8])
 	first, err := store(dir, r)
 	if err != nil {

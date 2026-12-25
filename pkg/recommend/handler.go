@@ -148,13 +148,15 @@ func Handler() func(interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 					io.WriteString(hc.Stderr, g.Line())
 				}
 			}
-			if g.Kind == KindCorrect && code != 0 {
-				// key contains only the command name, or "bashy" and the verb.
-				operands := args[1:]
-				if strings.HasPrefix(key, "bashy ") {
-					operands = args[2:]
+			if code != 0 {
+				if class, cause, ok := reportableFault(g, code, diagnostic); ok {
+					// key contains only the command name, or "bashy" and the verb.
+					operands := args[1:]
+					if strings.HasPrefix(key, "bashy ") {
+						operands = args[2:]
+					}
+					feedback.Capture(hc.Stderr, key, operands, code, class, cause)
 				}
-				feedback.Capture(hc.Stderr, key, operands, code, "exit", diagnostic)
 			}
 			return err
 		}
@@ -238,6 +240,53 @@ func containsAny(s string, needles ...string) bool {
 		}
 	}
 	return false
+}
+
+// reportableFault decides whether a non-zero command failure is one bashy
+// files as a feedback report: a fault of bashy itself (a panic or internal
+// error reaching the front door), or an unknown command or flag the agent
+// reached for. An ordinary failure — a usage or argument error, a missing
+// prerequisite, a domain "not found" such as "sprint not found", a timeout —
+// is NOT filed: those are the reports that flooded the queue (todo
+// 8b2f9be8755f). When unsure, it does not file; a fault that should have been
+// filed still surfaces its guidance on stderr. The cause carries the command's
+// own error, never bashy's one-time hints.
+func reportableFault(g Guidance, code int, stderr string) (class, cause string, ok bool) {
+	low := strings.ToLower(stderr)
+	cause = causeWithoutHints(stderr)
+	switch {
+	// A fault of bashy. KindShape is the classifier's own verdict, but a panic
+	// that exits 2 is read as a usage error first, so match the text too.
+	case g.Kind == KindShape, strings.Contains(low, "panic:"), strings.Contains(low, "internal error"), strings.Contains(low, "internal-error"):
+		return "bashy-fault", cause, true
+	case code == 127, strings.Contains(low, "command not found"), strings.Contains(low, "unknown command"):
+		return "unknown-command", cause, true
+	case strings.Contains(low, "unknown flag"), strings.Contains(low, "unknown shorthand flag"):
+		return "unknown-flag", cause, true
+	}
+	return "", "", false
+}
+
+// causeWithoutHints keeps the command's own error text and drops bashy's own
+// advisory lines — the one-time agent-config hint, the "defect feedback
+// recorded locally" notice, and the bashy-* JSON hint/advice lines — so a
+// report carries what failed, not a hint (todo 8b2f9be8755f).
+func causeWithoutHints(stderr string) string {
+	lines := strings.Split(stderr, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		t := strings.TrimSpace(ln)
+		switch {
+		case strings.HasPrefix(t, "bashy: ") && strings.Contains(t, "this repo has no agent config"):
+			continue
+		case strings.Contains(t, "defect feedback recorded locally"):
+			continue
+		case strings.HasPrefix(t, "{") && strings.Contains(t, `"schema_version"`) && strings.Contains(t, `"bashy-`):
+			continue
+		}
+		kept = append(kept, ln)
+	}
+	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
 func existingCapability(name string) (Guidance, bool) {

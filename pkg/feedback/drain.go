@@ -341,7 +341,12 @@ func fileLocal(ctx context.Context, record Record) error {
 	if err != nil {
 		return err
 	}
+	// Keep the flag names in the report so the reader sees which flag was
+	// refused, not only the tool and the error (todo 8b2f9be8755f).
 	text := record.Verb
+	if len(record.Flags) > 0 {
+		text += " " + strings.Join(record.Flags, " ")
+	}
 	if record.Cause != "" {
 		text += ": " + record.Cause
 	}

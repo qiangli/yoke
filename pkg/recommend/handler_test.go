@@ -301,38 +301,82 @@ func TestHandlerForeignExit2IsNotUsage(t *testing.T) {
 	}
 }
 
-func TestHandlerFeedbackPreservesCommandResult(t *testing.T) {
-	resetGuidance(t)
-	args := []string{"bashy", "app", "--name=private-value"}
-	diagnostic := "usage: invalid argument for alice@example.com\n"
-	exit := interp.NewExitStatus(2)
-	_, disabled := runGuidance(t, args, diagnostic, exit)
-	resetGuidance(t)
-	t.Setenv("BASHY_FEEDBACK", "on")
-	_, enabled := runGuidance(t, args, diagnostic, exit)
-	hint, notice, ok := strings.Cut(enabled, "\n")
-	if !ok || hint != disabled || !strings.Contains(notice, "bashy feedback off") {
-		t.Fatalf("feedback changed guidance: off %q, on %q", disabled, enabled)
-	}
-	_, repeat := runGuidance(t, args, diagnostic, exit)
-	if repeat != "" {
-		t.Fatalf("repeat stderr = %q", repeat)
-	}
+func outboxRecords(t *testing.T) []feedback.Record {
+	t.Helper()
 	dir := filepath.Join(os.Getenv("BASHY_HOME"), "feedback", "outbox")
-	// Local filing can leave a .local marker beside each record.
-	records, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil || len(records) != 1 {
-		t.Fatalf("outbox records = %v, %v", records, err)
-	}
-	data, err := os.ReadFile(records[0])
+	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var r feedback.Record
-	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatal(err)
+	var recs []feedback.Record
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r feedback.Record
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, r)
 	}
-	if r.Verb != "bashy app" || r.Code != 2 || r.Count != 2 || strings.Contains(r.Cause, "alice") {
-		t.Fatalf("feedback record = %+v", r)
+	return recs
+}
+
+// An ordinary failure — a usage or argument error — is not filed as a report:
+// the guidance still prints, but nothing lands in the feedback outbox (todo
+// 8b2f9be8755f). Those were the reports that flooded the queue.
+func TestHandlerOrdinaryFailureIsNotReported(t *testing.T) {
+	resetGuidance(t)
+	t.Setenv("BASHY_FEEDBACK", "on")
+	args := []string{"bashy", "app", "--name=private-value"}
+	diagnostic := "usage: invalid argument for alice@example.com\n"
+	_, stderr := runGuidance(t, args, diagnostic, interp.NewExitStatus(2))
+	if strings.Contains(stderr, "defect feedback recorded") {
+		t.Fatalf("an ordinary failure filed a report: %q", stderr)
+	}
+	if recs := outboxRecords(t); len(recs) != 0 {
+		t.Fatalf("an ordinary failure wrote %d outbox records: %+v", len(recs), recs)
+	}
+}
+
+// An unknown command keeps its report; the class says what it is and the
+// private operand is redacted.
+func TestHandlerReportsUnknownCommand(t *testing.T) {
+	resetGuidance(t)
+	t.Setenv("BASHY_FEEDBACK", "on")
+	args := []string{"frobnicate", "--mode=alice@example.com"}
+	runGuidance(t, args, "frobnicate: command not found\n", interp.NewExitStatus(127))
+	recs := outboxRecords(t)
+	if len(recs) != 1 {
+		t.Fatalf("want one report, got %d: %+v", len(recs), recs)
+	}
+	if r := recs[0]; r.Class != "unknown-command" || r.Code != 127 || strings.Contains(r.Cause, "alice") {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+// A fault of bashy (a panic reaching the front door, which exits 2 and reads
+// as a usage error) is still filed.
+func TestHandlerReportsBashyFault(t *testing.T) {
+	resetGuidance(t)
+	t.Setenv("BASHY_FEEDBACK", "on")
+	args := []string{"bashy", "app", "serve"}
+	runGuidance(t, args, "panic: runtime error: invalid memory address\n", interp.NewExitStatus(2))
+	recs := outboxRecords(t)
+	if len(recs) != 1 || recs[0].Class != "bashy-fault" {
+		t.Fatalf("want one bashy-fault report, got %+v", recs)
+	}
+}
+
+// The captured cause keeps the command's error and drops bashy's own advisory
+// lines (todo 8b2f9be8755f).
+func TestCauseWithoutHints(t *testing.T) {
+	in := "bashy: claude detected, and this repo has no agent config — run x\n" +
+		`{"schema_version":"bashy-hint-v1","kind":"command-not-found"}` + "\n" +
+		"bashy: defect feedback recorded locally. To disable it, run bashy feedback off.\n" +
+		"tar: unknown option -- transform\n"
+	if got := causeWithoutHints(in); got != "tar: unknown option -- transform" {
+		t.Fatalf("causeWithoutHints = %q", got)
 	}
 }

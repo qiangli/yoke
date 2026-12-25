@@ -12,10 +12,13 @@ const ownerWords = "clear up needs you; it is silly if I could not ask you to do
 
 // The person's own assistant answers a non-risk need on their instruction,
 // and the decision records who decided, for whom, and the person's words.
-func TestInstructedAgentAnswersTriageNeed(t *testing.T) {
+func TestInstructedAgentAnswersUntaggedNeed(t *testing.T) {
 	isolateNeeds(t)
 	seatAssistant(t, "assistant-1")
-	id := raise(t, "--kind", "triage", "--title", "bashy git: unknown flag")
+	// An untagged request that waits on a person (a triage report needs no
+	// decision and is silent now — todo 8b2f9be8755f), so the on-instruction
+	// path has something to answer.
+	id := raise(t, "--kind", "action", "--title", "Restart the importer")
 	human := showNeed(t, id).Need.Human
 	asAgent(t, "assistant-1")
 	out, errOut, err := runApprove(t, "allow", id, "--on-instruction", ownerWords, "--reason", "filed p0")

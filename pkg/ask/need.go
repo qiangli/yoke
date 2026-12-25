@@ -97,6 +97,11 @@ const (
 const (
 	NeedTTL       = 30 * 24 * time.Hour
 	NeedRetention = 30 * 24 * time.Hour
+	// ReportTTL is how long a silent report (a need with nothing for a person
+	// to decide) waits before it reaps itself, so the queue does not fill with
+	// error reports nobody triaged (todo 8b2f9be8755f). A report is normally
+	// retired the moment its backing todo is triaged; this is the backstop.
+	ReportTTL = 7 * 24 * time.Hour
 )
 
 // Need is the typed body of a needs request.
@@ -341,15 +346,25 @@ func raiseNeed(spec NeedSpec, now time.Time) (Request, error) {
 	if existing, ok := findPendingNeed(key); ok {
 		return existing, nil
 	}
-	if route.CurrentLink == "owner" {
+	// A report has nothing for a person to decide: it is raised silently, so
+	// no owner notice is pending even when the chain has no live seat and the
+	// request lands on the owner link. notifyChainHolder and dueForClimb read
+	// the same predicate, so it is never messaged or climbed (todo
+	// 8b2f9be8755f). A real question keeps the owner handoff.
+	report := reportNeedsNoDecision(need, spec.Options)
+	if !report && route.CurrentLink == "owner" {
 		route.Holder = need.Human
 		need.OwnerNoticePending = true
 	}
 	need.RequestRoute = &route
 	need.syncLegacyRoute()
+	ttl := NeedTTL
+	if report {
+		ttl = ReportTTL
+	}
 	return raiseApproval(ApprovalSpec{
 		Source: SourceNeeds, Argv: []string{"needs", spec.Kind, need.Title},
-		Sprint: sprint, Options: spec.Options, TTL: NeedTTL,
+		Sprint: sprint, Options: spec.Options, TTL: ttl,
 		Prompt: need.Title, Token: PlanToken([]string{key}), need: need,
 	}, now)
 }
@@ -450,9 +465,10 @@ func (n *Need) pendingState(heldAt string, now time.Time) string {
 
 // NeedsHuman reports whether an undecided needs request is waiting on the human
 // (open, overdue or escalated), which is what the board alerts on. A report
-// whose text is fully redacted is not listed: it is never put to a person.
+// that needs no decision is never listed, counted or put to a person: it stays
+// a silent item an agent triages from the feedback list (todo 8b2f9be8755f).
 func NeedsHuman(r Request, now time.Time) bool {
-	if !r.IsNeed() || r.FullyRedactedReport() {
+	if !r.IsNeed() || r.ClearableReport() {
 		return false
 	}
 	switch NeedState(r, now) {

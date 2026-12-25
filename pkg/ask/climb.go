@@ -53,7 +53,8 @@ func ForwardNeed(id string) error {
 		return nil
 	}
 	n := r.Approval.Need
-	if n.RequestRoute == nil || n.CurrentLink == "owner" {
+	// A report is silent and never climbs to the owner (todo 8b2f9be8755f).
+	if r.ClearableReport() || n.RequestRoute == nil || n.CurrentLink == "owner" {
 		return nil
 	}
 	now := time.Now()
@@ -75,6 +76,12 @@ func ForwardNeed(id string) error {
 
 func dueForClimb(r Request, now time.Time) bool {
 	if !r.IsNeed() || !r.Pending(now) {
+		return false
+	}
+	// A report is silent: it never climbs the chain to the owner. It is
+	// triaged from the feedback list and reaps itself after ReportTTL (todo
+	// 8b2f9be8755f).
+	if r.ClearableReport() {
 		return false
 	}
 	n := r.Approval.Need
@@ -122,15 +129,6 @@ func climbPendingRequest(id string, now time.Time) error {
 func deliverClimbedRequest(r Request) error {
 	n := r.Approval.Need
 	if n.OwnerNoticePending {
-		if r.FullyRedactedReport() {
-			// Refused at the handoff, as a malformed question is: it never
-			// enters the owner's queue and nobody is told. The record itself
-			// stays in the host intake.
-			_, err := settleApproval(r, Decision{
-				By: "bashy", Via: viaQuestionRefused, Verdict: VerdictDeny, Reason: ErrUnreadableReport.Error(),
-			}, DecideOpts{}, nil)
-			return err
-		}
 		d, err := prepareOwner(r)
 		if err != nil {
 			return err
@@ -193,6 +191,12 @@ func replaceRequest(r Request) (err error) {
 }
 
 func notifyChainHolder(r Request) error {
+	// A report needs no decision: it is never announced to anyone — not the
+	// owner, not the steward, not a delegate. It is found in the feedback list
+	// and triaged there (todo 8b2f9be8755f).
+	if r.ClearableReport() {
+		return nil
+	}
 	n := r.Approval.Need
 	subject := "Approval waiting: bashy approve show " + r.ID
 	if n.CurrentLink != "owner" {

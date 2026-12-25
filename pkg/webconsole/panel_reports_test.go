@@ -52,14 +52,14 @@ func needsByTitle(t *testing.T, h http.Handler, cookie *http.Cookie) map[string]
 	return out
 }
 
-// A report that needs no decision is marked as one on the board: a triage
-// request, or the info notice the automatic intake raises (it carries a tier).
-// An info request an agent raises to ask something is a question, not a
-// report. Nor is a tagged report, an approval or a decision: a clear-all must
-// never answer them. A request also carries what `bashy approve show` names
-// and the card lacked: the default, the precedent behind the recommendation,
-// the declared fields and effects.
-func TestBoardOverviewMarksReportsAndCarriesTheDefault(t *testing.T) {
+// A report needs no decision, so it is left out of the board's needs_you: a
+// triage request and the info notice the automatic intake raises (it carries a
+// tier) are both silent and do not appear (todo 8b2f9be8755f). What stays is
+// what a person must decide — an info question an agent asks, a risk-tagged
+// report, an approval and a decision — and each carries what `bashy approve
+// show` names and the card lacked: the default, the precedent behind the
+// recommendation, the declared fields and effects.
+func TestBoardOverviewLeavesOutReportsAndCarriesTheDefault(t *testing.T) {
 	isolateNeedsStore(t)
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedTriage, Title: "bashy git: unknown flag", Refs: []string{"todo:fb-1"}})
 	raiseNeed(t, ask.NeedSpec{Kind: ask.NeedInfo, Title: "Session server incident", Tier: "p0", Urgency: "urgent"})
@@ -71,16 +71,25 @@ func TestBoardOverviewMarksReportsAndCarriesTheDefault(t *testing.T) {
 		Recommend: "sheet", Default: "sheet", Fields: []ask.FieldValue{{Name: "cost", Value: 5, Unit: "usd"}}})
 
 	byTitle := needsByTitle(t, boardWithNeeds(t), nil)
-	if len(byTitle) != 6 {
+	// The two reports are silent; the four a person must decide remain.
+	if len(byTitle) != 4 {
 		t.Fatalf("needs_you holds %d: %v", len(byTitle), byTitle)
 	}
-	for title, report := range map[string]bool{
-		"bashy git: unknown flag": true, "Session server incident": true,
-		"Which database shall I use for the import?": false, "Report six": false,
-		"Deploy the hotfix": false, "Drive Duet through your browser?": false,
+	for _, silent := range []string{"bashy git: unknown flag", "Session server incident"} {
+		if _, ok := byTitle[silent]; ok {
+			t.Errorf("a report reached the board: %q", silent)
+		}
+	}
+	for _, title := range []string{
+		"Which database shall I use for the import?", "Report six",
+		"Deploy the hotfix", "Drive Duet through your browser?",
 	} {
-		if got := byTitle[title]["report"] == true; got != report {
-			t.Errorf("%q: marked as a report = %v, want %v", title, got, report)
+		if byTitle[title] == nil {
+			t.Errorf("%q is missing from needs_you", title)
+			continue
+		}
+		if byTitle[title]["report"] == true {
+			t.Errorf("%q is marked as a report", title)
 		}
 	}
 	card := byTitle["Drive Duet through your browser?"]
@@ -92,8 +101,10 @@ func TestBoardOverviewMarksReportsAndCarriesTheDefault(t *testing.T) {
 	}
 }
 
-// The board's clear-all answers the signed-in owner's reports and nothing
-// else: with one real approval among five reports, the approval stays open.
+// Reports are silent now, so there is nothing for the board's clear-all to
+// answer: it still guards on a signed-in owner, never touches the real
+// approval, and clears zero (todo 8b2f9be8755f; the button and ask.ClearReports
+// are left in place but inert, to be retired separately).
 func TestBoardClearReportsSignedInOwner(t *testing.T) {
 	isolateNeedsStore(t)
 	t.Setenv("BASHY_HOME", t.TempDir())
@@ -136,16 +147,19 @@ func TestBoardClearReportsSignedInOwner(t *testing.T) {
 			t.Fatalf("an unsigned caller cleared %s", id)
 		}
 	}
-	if code, body := clear(cookie); code != http.StatusOK || body["cleared"] != float64(len(reports)) {
-		t.Fatalf("signed-in clear = %d %v", code, body)
+	if code, body := clear(cookie); code != http.StatusOK || body["cleared"] != float64(0) {
+		t.Fatalf("signed-in clear = %d %v; reports are silent, nothing to clear", code, body)
+	}
+	for _, id := range reports {
+		if _, decided := ask.LoadDecision(id); decided {
+			t.Fatalf("the clear-all answered a silent report %s", id)
+		}
 	}
 	if _, decided := ask.LoadDecision(approval); decided {
 		t.Fatal("the clear-all answered the approval")
 	}
+	// The reports were never in the person's queue; only the approval waits.
 	if left := needsByTitle(t, h, cookie); len(left) != 1 || left["Deploy the hotfix"] == nil {
 		t.Fatalf("after the clear: %v", left)
-	}
-	if code, body := clear(cookie); code != http.StatusOK || body["cleared"] != float64(0) {
-		t.Fatalf("a second clear = %d %v", code, body)
 	}
 }

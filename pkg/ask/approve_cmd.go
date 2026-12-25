@@ -167,11 +167,11 @@ func ResumeFlag(token string, d Decision) string {
 }
 
 func newApproveListCmd() *cobra.Command {
-	var asJSON, all, onBehalf bool
+	var asJSON, all, onBehalf, reports bool
 	cmd := &cobra.Command{
 		Use:     "list",
 		Aliases: []string{"ls"},
-		Short:   "show pending approvals (--all includes recently decided)",
+		Short:   "show pending approvals (--all includes recently decided; --reports includes silent error reports)",
 		Args:    cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			var rs []Request
@@ -186,6 +186,12 @@ func newApproveListCmd() *cobra.Command {
 			}
 			views := make([]approvalView, 0, len(rs))
 			for _, r := range rs {
+				// A report needs no decision: it is left out of the default
+				// list so the queue is the decisions a person has to make.
+				// --reports shows them (todo 8b2f9be8755f).
+				if !reports && r.ClearableReport() {
+					continue
+				}
 				v := viewOf(r)
 				if onBehalf && (v.Decision == nil || v.Decision.OnBehalfOf == "") {
 					continue
@@ -224,6 +230,7 @@ func newApproveListCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON")
 	cmd.Flags().BoolVar(&all, "all", false, "include approvals decided within the retention window")
 	cmd.Flags().BoolVar(&onBehalf, "on-behalf", false, "only decisions a delegate made on the human's behalf (with --all)")
+	cmd.Flags().BoolVar(&reports, "reports", false, "include silent error reports (they need no decision and are triaged from the feedback list)")
 	return cmd
 }
 

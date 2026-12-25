@@ -3,7 +3,6 @@ package ask
 import (
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -20,17 +19,9 @@ import (
 // answers such a request with text), so kind alone does not make a report:
 // the intake's notice carries its tier, as findPrecedent reads it too.
 
-// redactedMark is what pkg/feedback writes in place of a word it does not
-// keep. The mark is copied rather than imported so pkg/ask does not inherit
-// the feedback intake's dependency graph for one word.
-const redactedMark = "<redacted>"
-
 // clearedReason tells the requester what a clear-all means: its verdict is the
 // same allow an approval carries, and it is not one.
 const clearedReason = "seen, not an approval: cleared with the other reports"
-
-// ErrUnreadableReport refuses to put a fully redacted report to a person.
-var ErrUnreadableReport = errors.New("approve: the report's text is fully redacted, so it is not put to a person; the record stays in the host intake")
 
 // IsReport reports whether r is a report that needs no decision: a triage
 // routing request, or an info notice the automatic intake raised.
@@ -58,28 +49,24 @@ func (r Request) ClearableReport() bool {
 	return r.IsReport() && len(r.Approval.Need.Risk) == 0
 }
 
-// FullyRedactedReport reports whether r is a report whose text says nothing
-// a person could act on. A captured failure is titled "command path: cause",
-// and the redaction that protects the host keeps of the cause only a few
-// common words. When, after the command path, more words are redaction marks
-// than are not, the report cannot be read: it stays in the host intake and is
-// not put to a person. A report that says what happened keeps its words.
-func (r Request) FullyRedactedReport() bool {
-	if !r.ClearableReport() {
+// reportNeedsNoDecision mirrors ClearableReport at raise time, before the
+// approval exists: a triage routing request or an info notice (its tier set)
+// with no options, no declared fields and no risk tag has nothing for a person
+// to decide. Such a report is raised silently — no notification to anyone, not
+// counted or listed for a person, self-reaping after ReportTTL (todo
+// 8b2f9be8755f). If any of those are present, or the kind asks a question, it
+// is not a report and reaches the chain as before.
+func reportNeedsNoDecision(n *Need, options []ApprovalOption) bool {
+	if n == nil || len(options) > 0 || len(n.Fields) > 0 || len(n.Risk) > 0 {
 		return false
 	}
-	cause := r.Approval.Need.Title
-	if i := strings.Index(cause, ": "); i >= 0 {
-		cause = cause[i+2:]
+	switch n.Kind {
+	case NeedTriage:
+		return true
+	case NeedInfo:
+		return n.Tier != ""
 	}
-	words := strings.Fields(cause)
-	marks := 0
-	for _, w := range words {
-		if w == redactedMark {
-			marks++
-		}
-	}
-	return marks > 0 && marks*2 > len(words)
+	return false
 }
 
 // ClearReports records that the human has seen every report waiting on them

@@ -429,3 +429,29 @@ func TestDrainInsideARepositoryFilesToTheHostStore(t *testing.T) {
 		t.Fatalf("host store %s = %+v, want the one feedback record", host.Dir(), items)
 	}
 }
+
+// A captured report keeps the flag name in its text, so the reader sees which
+// flag was refused — and never the operand value (todo 8b2f9be8755f).
+func TestCapturedReportKeepsTheFlagName(t *testing.T) {
+	home := t.TempDir()
+	isolatedDrain(t, home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	reporter, err := bus.ResolveAuthoredActor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := todo.ResolveStore(reporter, false, true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedback.Capture(nil, "bashy tool", []string{"--transform", "privatevalue"}, 2, "flag-wish", "unknown flag")
+	items, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || !strings.Contains(items[0].Title, "--transform") ||
+		!strings.Contains(items[0].Title, "unknown flag") || strings.Contains(items[0].Title, "privatevalue") {
+		t.Fatalf("report title = %+v", items)
+	}
+}

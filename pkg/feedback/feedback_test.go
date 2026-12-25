@@ -155,3 +155,24 @@ func TestRequestParent(t *testing.T) {
 		}
 	}
 }
+
+// The flag names are part of a report's identity: the same tool refused for
+// the same flag is one report however many times it is tried, and two
+// different flags are two distinct reports (todo 8b2f9be8755f). Without the
+// flags in the signature, one tool's every refused flag would collapse into a
+// single report.
+func TestSignatureSeparatesFlags(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	Capture(nil, "bashy tool", []string{"--foo", "x"}, 2, "flag-wish", "unknown flag")
+	Capture(nil, "bashy tool", []string{"--foo", "y"}, 2, "flag-wish", "unknown flag")
+	Capture(nil, "bashy tool", []string{"--bar"}, 2, "flag-wish", "unknown flag")
+	var recs []Record
+	if err := json.Unmarshal([]byte(command(t, "ls", "--json")), &recs); err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("want 2 reports (one per flag), got %d: %+v", len(recs), recs)
+	}
+}
