@@ -478,10 +478,12 @@ func TestStewardDoorSecretStaysHidden(t *testing.T) {
 		}
 	}
 
-	// Stopping the server removes the file.
+	// A server that ends by its command removes the file. (One killed by a
+	// signal cannot: the live check on the built server showed SIGTERM ends
+	// it outright, and the next start's file replaces the dead secret.)
 	d.server.Close()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the secret file is still there after the server stopped: %v", err)
+		t.Errorf("the secret file is still there after the server ended: %v", err)
 	}
 }
 

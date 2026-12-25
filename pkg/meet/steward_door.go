@@ -375,7 +375,9 @@ func (d *StewardDoor) secretFileError(path string, err error) error {
 }
 
 // Close removes the secret file when it is still this start's, and ends the
-// links this start issued.
+// links this start issued. It runs when the server ends by its command's end.
+// A server killed by a signal never runs it: the file then holds a dead secret
+// until the next start replaces it, and nothing accepts a dead secret.
 func (d *StewardDoor) Close() {
 	servingDoor.CompareAndSwap(d, nil)
 	d.mu.Lock()
