@@ -10,7 +10,7 @@
   ]);
   const REFRESH_MS = 15000;
 
-  const frame = document.getElementById('today-feed-frame');
+  let frame = document.getElementById('today-feed-frame');
   const statusEl = document.getElementById('today-status');
   const noticeEl = document.getElementById('today-feed-notice');
   const fallbackEl = document.getElementById('today-feed-fallback');
@@ -28,12 +28,16 @@
     window.todayBridgeRefused = refusedCount;
   }
 
-  function reply(msg, result, errText) {
-    if (!frame || !frame.contentWindow || msg.id === undefined) return;
+  function replyTo(win, msg, result, errText) {
+    if (!win || msg.id === undefined) return;
     const out = { bridge: 'today', id: msg.id };
     if (errText) out.error = errText;
     else out.result = result;
-    frame.contentWindow.postMessage(out, '*');
+    win.postMessage(out, '*');
+  }
+
+  function reply(msg, result, errText) {
+    if (frame) replyTo(frame.contentWindow, msg, result, errText);
   }
 
   async function readJSON(url) {
@@ -122,36 +126,44 @@
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
 
+    const isStaging = !!(stagingFrame && ev.source === stagingFrame.contentWindow);
+    if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
+      finishSwap();
+      return;
+    }
+    const senderWin = isStaging ? stagingFrame.contentWindow : (frame && frame.contentWindow);
+
     // Only accept messages from the sandboxed feed frame's own window.
-    if (!frame || ev.source !== frame.contentWindow) {
+    if (!senderWin || ev.source !== senderWin) {
       if (msg.bridge === 'today') bumpRefused();
       return;
     }
 
     if (msg.bridge !== 'today' || typeof msg.call !== 'string' || !ALLOWED_CALLS.has(msg.call)) {
       bumpRefused();
-      reply(msg, null, 'refused: call not allowed');
+      replyTo(senderWin, msg, null, 'refused: call not allowed');
       return;
     }
 
+    if (isStaging && msg.call === 'size') return;
     try {
       switch (msg.call) {
         case 'today.read': {
           const doc = await readJSON('today/data.json');
           if (statusEl && doc.stats) statusEl.textContent = doc.stats;
-          reply(msg, stripCoreOwned(doc));
+          replyTo(senderWin, msg, stripCoreOwned(doc));
           return;
         }
         case 'view.read': {
           const personal = await readJSON('today/view.json');
           if (!defaultsGroup) {
-            reply(msg, personal);
+            replyTo(senderWin, msg, personal);
             return;
           }
           const inherited = await readJSON(encodeURIComponent(defaultsGroup) + '/view.json').catch(function () {
             return {};
           });
-          reply(msg, Object.assign({}, inherited, personal));
+          replyTo(senderWin, msg, Object.assign({}, inherited, personal));
           return;
         }
         case 'apps.read': {
@@ -159,20 +171,20 @@
           const names = (list.apps || [])
             .filter(function (a) { return a && a.available && a.status === 'ready'; })
             .map(function (a) { return a.name; });
-          reply(msg, names);
+          replyTo(senderWin, msg, names);
           return;
         }
         case 'clipboard.copy': {
           const active = !!(navigator.userActivation && navigator.userActivation.isActive);
           if (!active) {
             bumpRefused();
-            reply(msg, null, 'refused: clipboard copy requires a click');
+            replyTo(senderWin, msg, null, 'refused: clipboard copy requires a click');
             return;
           }
           if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
             await navigator.clipboard.writeText(String(msg.text || ''));
           }
-          reply(msg, { ok: true });
+          replyTo(senderWin, msg, { ok: true });
           return;
         }
         case 'size': {
@@ -188,43 +200,170 @@
         }
       }
     } catch (err) {
-      reply(msg, null, String(err && err.message || err));
+      replyTo(senderWin, msg, null, String(err && err.message || err));
     }
   });
+
+  let lastNeedsDigest = '';
 
   function loadNeeds() {
     if (!needsEl || !window.bashyBoard || typeof window.bashyBoard.renderNeeds !== 'function') return;
     readJSON('api/sprint')
       .then(function (board) {
+        const digest = JSON.stringify(board);
+        if (digest === lastNeedsDigest) return;
+        lastNeedsDigest = digest;
         window.bashyBoard.renderNeeds(board, needsEl, loadNeeds, { plain: true });
       })
       .catch(function () {});
   }
 
+  // Counts are not content: the status line moves on its own, so the digest
+  // that decides whether the feed frame changes leaves stats out.
   function recordDigest(doc) {
     if (!doc || typeof doc !== 'object') return JSON.stringify(doc);
     const stable = Object.assign({}, doc);
     delete stable.generated_at;
     delete stable.last_seen;
+    delete stable.stats;
     return JSON.stringify(stable);
+  }
+
+  let streamLive = false;
+  let streamSource = null;
+  let streamRetry = null;
+  let stagingFrame = null;
+  let stagingTimer = null;
+  let pendingDoc = null;
+
+  const updateBtn = document.createElement('button');
+  updateBtn.type = 'button';
+  updateBtn.id = 'today-feed-update';
+  updateBtn.textContent = 'New items, show';
+  updateBtn.hidden = true;
+  if (frame && frame.parentNode) frame.parentNode.insertBefore(updateBtn, frame);
+  updateBtn.addEventListener('click', function () {
+    updateBtn.hidden = true;
+    if (pendingDoc) {
+      const doc = pendingDoc;
+      pendingDoc = null;
+      stageSwap(doc);
+    }
+  });
+
+  function frameHasFocus() {
+    return !!frame && document.activeElement === frame;
+  }
+
+  function clearStaging() {
+    if (stagingTimer) { clearTimeout(stagingTimer); stagingTimer = null; }
+    if (stagingFrame) {
+      const f = stagingFrame;
+      stagingFrame = null;
+      if (f.parentNode) f.parentNode.removeChild(f);
+    }
+  }
+
+  // New content is prepared out of sight in a second frame with the same
+  // sandbox and only shown once that frame reports itself ready. If it is
+  // not ready in 5 seconds the old frame stays.
+  function stageSwap(doc) {
+    if (!frame || !feedHTML) return;
+    if (frameHasFocus()) {
+      pendingDoc = doc;
+      updateBtn.hidden = false;
+      return;
+    }
+    clearStaging();
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', frame.getAttribute('sandbox') || '');
+    f.setAttribute('referrerpolicy', 'no-referrer');
+    f.hidden = true;
+    f.dataset.staging = '1';
+    frame.parentNode.insertBefore(f, frame);
+    stagingFrame = f;
+    stagingTimer = setTimeout(clearStaging, 5000);
+    f.srcdoc = feedHTML;
+  }
+
+  function finishSwap() {
+    if (!stagingFrame || !frame) return;
+    clearTimeout(stagingTimer);
+    stagingTimer = null;
+    const y = window.scrollY;
+    const old = frame;
+    const f = stagingFrame;
+    stagingFrame = null;
+    f.id = 'today-feed-frame';
+    f.hidden = false;
+    delete f.dataset.staging;
+    if (old.parentNode) old.parentNode.removeChild(old);
+    frame = f;
+    window.scrollTo(0, y);
+  }
+
+  function applyRecord(doc) {
+    if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+    const digest = recordDigest(doc);
+    if (lastRecordDigest && digest !== lastRecordDigest) {
+      if (fallbackShown) renderFallbackDoc(doc);
+      else stageSwap(doc);
+    }
+    lastRecordDigest = digest;
   }
 
   function loadStatus(refreshFrameOnChange) {
     readJSON('today/data.json')
       .then(function (doc) {
-        if (statusEl && doc.stats) statusEl.textContent = doc.stats;
-        const digest = recordDigest(doc);
-        if (refreshFrameOnChange && lastRecordDigest && digest !== lastRecordDigest) {
-          if (fallbackShown) {
-            renderFallbackDoc(doc);
-          } else if (frame && feedHTML) {
-            frame.srcdoc = feedHTML;
-          }
+        if (refreshFrameOnChange) applyRecord(doc);
+        else {
+          if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+          lastRecordDigest = recordDigest(doc);
         }
-        lastRecordDigest = digest;
       })
       .catch(function () {});
   }
+
+  function closeStream() {
+    if (streamRetry) { clearTimeout(streamRetry); streamRetry = null; }
+    if (streamSource) {
+      const s = streamSource;
+      streamSource = null;
+      try { s.close(); } catch (e) {}
+    }
+    streamLive = false;
+  }
+
+  function openStream() {
+    if (streamSource || document.hidden) return;
+    let src;
+    try {
+      src = new EventSource('today/stream');
+    } catch (e) {
+      return;
+    }
+    streamSource = src;
+    src.onmessage = function (ev) {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (e) { return; }
+      streamLive = true;
+      if (msg.type === 'status') {
+        if (statusEl && msg.stats) statusEl.textContent = msg.stats;
+      } else if (msg.type === 'record' && msg.record) {
+        applyRecord(msg.record);
+      }
+    };
+    src.onerror = function () {
+      // A dropped or ended stream reconnects; polling covers the gap.
+      closeStream();
+      streamRetry = setTimeout(openStream, 5000);
+    };
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) closeStream();
+    else { openStream(); loadNeeds(); }
+  });
 
   async function loadFeed() {
     if (!frame) return;
@@ -250,10 +389,12 @@
   loadNeeds();
   loadStatus(false);
   loadFeed();
+  openStream();
 
+  // Polling is only the fallback while no stream is live.
   setInterval(function () {
     if (document.hidden) return;
     loadNeeds();
-    loadStatus(true);
+    if (!streamLive) loadStatus(true);
   }, REFRESH_MS);
 })();
