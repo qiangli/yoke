@@ -92,6 +92,28 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 	if err := refuseSymlinkedParents(root, paths); err != nil {
 		return err
 	}
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	entries, removed := map[string]*index.Entry{}, map[string]bool{}
+	for _, e := range idx.Entries {
+		entries[e.Name] = e
+	}
+	for _, p := range paths {
+		if p.to == nil {
+			removed[p.name] = true
+		}
+	}
+	blocked := &checkoutConflict{}
+	for _, p := range paths {
+		if err := checkoutObstacles(root, p, entries, st, removed, blocked); err != nil {
+			return err
+		}
+	}
+	if names := sortedUnique(append(blocked.local, blocked.untracked...)); len(names) > 0 {
+		return fmt.Errorf("your local changes to the following files would be overwritten by merge:\n\t%s\ncommit or discard them first", strings.Join(names, "\n\t"))
+	}
 	if st.IsClean() && raw.IsClean() {
 		// MergeReset moves the branch ref and rebuilds index + worktree.
 		if err := w.Reset(&gogit.ResetOptions{Mode: gogit.MergeReset, Commit: target}); err != nil {
@@ -134,10 +156,6 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 		return fmt.Errorf("your local changes to the following files would be overwritten by merge:\n\t%s\ncommit or discard them first", strings.Join(conflicts, "\n\t"))
 	}
 
-	idx, err := r.Storer.Index()
-	if err != nil {
-		return fmt.Errorf("index: %w", err)
-	}
 	// Removals first: a removed path may make room for a written one.
 	for _, p := range paths {
 		if p.to != nil {

@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // nativeSubmodule serves `submodule update --init [--recursive] [--] [PATH...]`:
@@ -83,7 +87,7 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 		if recursive {
 			opts.RecurseSubmodules = gogit.DefaultSubmoduleRecursionDepth
 		}
-		if err := sub.Update(opts); err != nil {
+		if err := updateSubmodule(ctx, sub, opts); err != nil {
 			return &ExecResult{
 				Stdout:   out.String(),
 				Stderr:   fmt.Sprintf("fatal: submodule '%s': %v\n", p, err),
@@ -105,6 +109,96 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 		}
 	}
 	return &ExecResult{Stdout: out.String()}, nil
+}
+
+// updateSubmodule fetches what the pin of sub needs and checks it out as
+// `git checkout` does: work that is in the way is refused and kept.
+// Submodule.Update of go-git writes over staged and untracked files, and
+// refuses any changed file even when nothing has to move.
+func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.SubmoduleUpdateOptions) error {
+	if o.Init {
+		if err := sub.Init(); err != nil && !errors.Is(err, gogit.ErrSubmoduleAlreadyInitialized) {
+			return err
+		}
+	}
+	st, err := sub.Status()
+	if err != nil {
+		return err
+	}
+	repo, err := sub.Repository()
+	if err != nil {
+		return err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	if err := relinkSubmodule(repo, wt.Filesystem.Root()); err != nil {
+		return err
+	}
+	// Without an index nothing is checked out yet, wherever HEAD points.
+	_, noIndex := os.Stat(repoIndexPath(repo, wt))
+	if st.Current != st.Expected || errors.Is(noIndex, os.ErrNotExist) {
+		if _, err := repo.CommitObject(st.Expected); err != nil {
+			err := repo.FetchContext(ctx, &gogit.FetchOptions{})
+			if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
+				return err
+			}
+		}
+		if _, err := repo.CommitObject(st.Expected); err != nil {
+			// No branch leads to it: ask the server for the commit itself.
+			id := st.Expected.String()
+			err := repo.FetchContext(ctx, &gogit.FetchOptions{RefSpecs: []config.RefSpec{config.RefSpec("+" + id + ":" + id)}})
+			if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
+				return err
+			}
+		}
+		if err := moveCheckout(repo, wt, st.Expected, func() error {
+			return repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, st.Expected))
+		}); err != nil {
+			return err
+		}
+	}
+	if o.RecurseSubmodules == gogit.NoRecurseSubmodules {
+		return nil
+	}
+	nested, err := wt.Submodules()
+	if err != nil {
+		return err
+	}
+	below := *o
+	below.RecurseSubmodules--
+	for _, s := range nested {
+		if err := updateSubmodule(ctx, s, &below); err != nil {
+			return fmt.Errorf("%s: %w", s.Config().Path, err)
+		}
+	}
+	return nil
+}
+
+// relinkSubmodule gives the folder of a submodule that was deinitialized its
+// .git file back. Its old index lists files that are gone, so it goes too.
+func relinkSubmodule(repo *gogit.Repository, dir string) error {
+	dotgit := filepath.Join(dir, ".git")
+	if _, err := os.Lstat(dotgit); !os.IsNotExist(err) {
+		return err
+	}
+	store, ok := repo.Storer.(*filesystem.Storage)
+	if !ok {
+		return errors.New("its repository is not on disk")
+	}
+	gitDir := store.Filesystem().Root()
+	rel, err := filepath.Rel(dir, gitDir)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(gitDir, "index")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dotgit, []byte("gitdir: "+filepath.ToSlash(rel)+"\n"), 0o644)
 }
 
 // SubmoduleShell runs the command of `submodule foreach` in dir with env
