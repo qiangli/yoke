@@ -3240,7 +3240,11 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 	// Bare `remote` lists names; `remote -v` lists name + URL (both via
 	// the typed Remotes helper — weave's template bootstrap uses these).
 	if len(args) == 0 || (len(args) == 1 && args[0] == "-v") {
-		_, entries, err := Remotes(dir)
+		root, _, err := mainGitDir(dir)
+		if err != nil {
+			root = dir // a bare repository
+		}
+		_, entries, err := Remotes(root)
 		if err != nil {
 			return nil, ErrUnsupported
 		}

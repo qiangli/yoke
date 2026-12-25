@@ -190,6 +190,10 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	root := w.Filesystem.Root()
+	for i, p := range pathspecs {
+		pathspecs[i] = filepath.ToSlash(relToRepoRoot(root, dir, p))
+	}
 	headRef, herr := repo.Head()
 	if herr != nil {
 		return nil, ErrUnsupported
@@ -221,7 +225,6 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 		return &ExecResult{Stdout: "No local changes to save\n"}, nil
 	}
 
-	root := w.Filesystem.Root()
 	// A stash entry holds plain files only.
 	if err := checkPatchPaths(repo, root, changed, nil); err != nil {
 		if res, ok := unsafePathResult(err); ok && !errors.Is(err, errPathIsSymlink) {
@@ -267,7 +270,7 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 	// a pathspec push restores just those files (new files leave the
 	// worktree, HEAD-tracked files regain their HEAD bytes).
 	if len(pathspecs) == 0 {
-		if _, rerr := Reset(ResetOpts{RepoPath: dir, Mode: ResetHard}); rerr != nil {
+		if _, rerr := Reset(ResetOpts{RepoPath: root, Mode: ResetHard}); rerr != nil {
 			return nil, ErrUnsupported
 		}
 	} else {

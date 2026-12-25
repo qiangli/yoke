@@ -27,7 +27,8 @@ import (
 // a v2 index written with go-git's encoder so status reads clean. Branch
 // double-checkout is refused without -f by scanning main + admin HEADs.
 
-// mainGitDir resolves dir to its worktree root and main .git dir, following
+// mainGitDir resolves dir to its worktree root (dir or the nearest folder
+// above it that holds .git, as git searches) and main .git dir, following
 // a ".git" gitfile (linked worktree or submodule-style) through commondir.
 // Returns (workRoot, mainGitDir).
 func mainGitDir(dir string) (string, string, error) {
@@ -37,6 +38,11 @@ func mainGitDir(dir string) (string, string, error) {
 	}
 	dotgit := filepath.Join(abs, ".git")
 	fi, err := os.Stat(dotgit)
+	for os.IsNotExist(err) && filepath.Dir(abs) != abs {
+		abs = filepath.Dir(abs)
+		dotgit = filepath.Join(abs, ".git")
+		fi, err = os.Stat(dotgit)
+	}
 	if err != nil {
 		return "", "", err
 	}
