@@ -167,6 +167,27 @@ func TestTodayStreamReadsOnceForAllPagesAndStops(t *testing.T) {
 	}
 }
 
+func TestTodayRecordPartsSplitsCountsFromContent(t *testing.T) {
+	canon1, stats1, ok1 := todayRecordParts([]byte(todayRecordFor("1", "1 agent live", "one")))
+	canon2, stats2, ok2 := todayRecordParts([]byte(todayRecordFor("2", "2 agents live", "one")))
+	canon3, _, ok3 := todayRecordParts([]byte(todayRecordFor("3", "2 agents live", "two")))
+	if !ok1 || !ok2 || !ok3 {
+		t.Fatal("record did not parse")
+	}
+	if canon1 != canon2 {
+		t.Fatal("counts or times changed the content identity")
+	}
+	if stats1 == stats2 {
+		t.Fatal("status line did not move with the counts")
+	}
+	if canon2 == canon3 {
+		t.Fatal("a changed row kept the old content identity")
+	}
+	if _, _, ok := todayRecordParts([]byte("{")); ok {
+		t.Fatal("broken record parsed")
+	}
+}
+
 // The stream keeps the boundary of the page it feeds: a request through the
 // hosted relay is passed on as before and never opens it.
 func TestTodayStreamIsLocalOnly(t *testing.T) {

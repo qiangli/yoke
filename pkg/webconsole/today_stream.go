@@ -5,10 +5,10 @@ package webconsole
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"time"
 )
@@ -33,18 +33,51 @@ type todayStreamEvent struct {
 }
 
 // todayStreamHub shares one read of the feed record across every open page.
-// It exists only while at least one page is listening.
+// It exists only while at least one page is listening. The shared read is
+// made with a copy of a gated subscriber's own request (same mount, same
+// sign-in, same headers), never with a synthesized bare request: every page
+// behind this mount belongs to the one signed-in owner, and a relayed
+// request never reaches the stream at all (see todayFrameHandler).
 type todayStreamHub struct {
 	next http.Handler
 
 	mu       sync.Mutex
 	subs     map[chan todayStreamEvent]struct{}
 	running  bool
+	template *http.Request
 	record   json.RawMessage
 	canon    string
 	stats    string
 	fetched  time.Time
 	haveGood bool
+}
+
+// todayCaptureWriter is a minimal in-memory http.ResponseWriter for the
+// hub's internal read of the feed handler.
+type todayCaptureWriter struct {
+	header http.Header
+	body   bytes.Buffer
+	code   int
+}
+
+func (w *todayCaptureWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+
+func (w *todayCaptureWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+
+func (w *todayCaptureWriter) Write(p []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	return w.body.Write(p)
 }
 
 func newTodayStreamHub(next http.Handler) *todayStreamHub {
@@ -73,13 +106,24 @@ func todayRecordParts(raw []byte) (canon string, stats string, ok bool) {
 }
 
 func (h *todayStreamHub) readRecord() ([]byte, bool) {
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/data.json", nil)
-	h.next.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
+	h.mu.Lock()
+	tpl := h.template
+	h.mu.Unlock()
+	if tpl == nil {
 		return nil, false
 	}
-	return rec.Body.Bytes(), true
+	req := tpl.Clone(context.WithoutCancel(tpl.Context()))
+	u := *req.URL
+	u.Path = "/data.json"
+	u.RawQuery = ""
+	req.URL = &u
+	req.Method = http.MethodGet
+	rec := &todayCaptureWriter{}
+	h.next.ServeHTTP(rec, req)
+	if rec.code != http.StatusOK {
+		return nil, false
+	}
+	return rec.body.Bytes(), true
 }
 
 // refresh reads once when the cache has aged out and broadcasts what changed.
@@ -150,9 +194,16 @@ func (h *todayStreamHub) run() {
 	}
 }
 
-func (h *todayStreamHub) subscribe() chan todayStreamEvent {
+func (h *todayStreamHub) subscribe(r *http.Request) chan todayStreamEvent {
 	ch := make(chan todayStreamEvent, 16)
 	h.mu.Lock()
+	if h.template == nil {
+		// Keep the first gated subscriber's request as the read template;
+		// its context is detached so one page leaving cannot cancel the
+		// read shared by the others.
+		tpl := r.Clone(context.WithoutCancel(r.Context()))
+		h.template = tpl
+	}
 	h.subs[ch] = struct{}{}
 	start := !h.running
 	h.running = true
@@ -187,7 +238,7 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "stream unsupported", http.StatusInternalServerError)
 		return
 	}
-	ch := h.subscribe()
+	ch := h.subscribe(r)
 	defer h.unsubscribe(ch)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -209,9 +260,6 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 		case <-idle.C:
 			return
 		case ev := <-ch:
-			if !idle.Stop() {
-				<-idle.C
-			}
 			idle.Reset(25 * todayRecordMaxAge)
 			b, err := json.Marshal(ev)
 			if err != nil {
