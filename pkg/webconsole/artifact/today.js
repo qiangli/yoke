@@ -127,8 +127,19 @@
     if (!msg || typeof msg !== 'object') return;
 
     const isStaging = !!(stagingFrame && ev.source === stagingFrame.contentWindow);
+    if (isStaging && msg.bridge === 'today' && msg.call === 'today.read') stagingReadRequested = true;
     if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
-      finishSwap(Number(msg.height));
+      stagingSize = Number(msg.height);
+      if (stagingReadAnswered) {
+        finishSwap(stagingSize);
+      } else if (!stagingReadRequested && !stagingGrace) {
+        // A page that never reads may swap on its first size, but give a
+        // read that is about to start its chance to arrive first.
+        stagingGrace = setTimeout(function () {
+          stagingGrace = null;
+          if (stagingFrame && !stagingReadRequested) finishSwap(stagingSize);
+        }, 700);
+      }
       return;
     }
     const senderWin = isStaging ? stagingFrame.contentWindow : (frame && frame.contentWindow);
@@ -150,13 +161,15 @@
       switch (msg.call) {
         case 'today.read': {
           if (streamRecord) {
-            if (statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
+            if (!isStaging && statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
             replyTo(senderWin, msg, stripCoreOwned(streamRecord));
+            if (isStaging) stagingReadAnswered = true;
             return;
           }
           const doc = await readJSON('today/data.json');
-          if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+          if (!isStaging && statusEl && doc.stats) statusEl.textContent = doc.stats;
           replyTo(senderWin, msg, stripCoreOwned(doc));
+          if (isStaging) stagingReadAnswered = true;
           return;
         }
         case 'view.read': {
@@ -218,8 +231,9 @@
       if (Array.isArray(v)) return v.map(strip);
       if (v && typeof v === 'object') {
         const out = {};
+        const CLOCK = { age: 1, age_seconds: 1, elapsed: 1, elapsed_seconds: 1, generated_at: 1, last_seen: 1, updated_at: 1, created_at: 1, started_at: 1, finished_at: 1, expires_at: 1, timestamp: 1, time: 1, gauge: 1 };
         for (const k of Object.keys(v)) {
-          if (/time|at$|elapsed|age|gauge|live/i.test(k)) continue;
+          if (CLOCK[k]) continue;
           out[k] = strip(v[k]);
         }
         return out;
@@ -261,6 +275,10 @@
   let streamRetry = null;
   let stagingFrame = null;
   let stagingTimer = null;
+  let stagingGrace = null;
+  let stagingReadRequested = false;
+  let stagingReadAnswered = false;
+  let stagingSize = 0;
   let pendingDoc = null;
 
   const updateBtn = document.createElement('button');
@@ -284,6 +302,10 @@
 
   function clearStaging() {
     if (stagingTimer) { clearTimeout(stagingTimer); stagingTimer = null; }
+    if (stagingGrace) { clearTimeout(stagingGrace); stagingGrace = null; }
+    stagingReadRequested = false;
+    stagingReadAnswered = false;
+    stagingSize = 0;
     if (stagingFrame) {
       const f = stagingFrame;
       stagingFrame = null;
@@ -353,6 +375,8 @@
     f.removeAttribute('aria-hidden');
     f.removeAttribute('tabindex');
     try { f.inert = false; } catch (e) {}
+    pendingDoc = null;
+    updateBtn.hidden = true;
     f.dataset.loaded = '1';
     f.dataset.bridgeRefused = old.dataset.bridgeRefused || '0';
     f.hidden = false;
@@ -413,6 +437,7 @@
       streamLive = true;
       if (msg.type === 'status') {
         if (statusEl && msg.stats) statusEl.textContent = msg.stats;
+        if (streamRecord && msg.stats) streamRecord = Object.assign({}, streamRecord, { stats: msg.stats });
       } else if (msg.type === 'record' && msg.record) {
         streamRecord = msg.record;
         applyRecord(msg.record);

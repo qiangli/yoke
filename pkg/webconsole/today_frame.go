@@ -71,6 +71,10 @@ const todayFrameBridgeScriptTemplate = `<script>
     pending.delete(msg.id);
     if (msg.error) entry.reject(new Error(msg.error));
     else entry.resolve(msg.result);
+    // Content usually renders just after an answer: report the size again
+    // so a waiting parent never has to act on the loading size.
+    setTimeout(reportSize, 30);
+    setTimeout(reportSize, 250);
   });
 
   function callBridge(call, extra) {
@@ -169,6 +173,19 @@ const todayFrameBridgeScriptTemplate = `<script>
     window.addEventListener('DOMContentLoaded', function () {
       if (document.body) {
         new ResizeObserver(reportSize).observe(document.body);
+      }
+    });
+  }
+
+  if (typeof MutationObserver === 'function') {
+    window.addEventListener('DOMContentLoaded', function () {
+      if (document.body) {
+        let queued = false;
+        new MutationObserver(function () {
+          if (queued) return;
+          queued = true;
+          setTimeout(function () { queued = false; reportSize(); }, 30);
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
       }
     });
   }
