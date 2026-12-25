@@ -17,6 +17,8 @@ import (
 var (
 	ErrStaleEpoch = errors.New("stale lease epoch")
 	ErrLeaseHeld  = errors.New("lease held")
+	// ErrHubConflict: the hub already settled what this write is about.
+	ErrHubConflict = errors.New("cloudbox request conflicts with its settled state")
 )
 
 type SessionClient interface {
@@ -462,6 +464,9 @@ func mapCloudboxError(status string, body []byte) error {
 					"or the cloudbox console's Settings > Access Tokens) and bind it in ~/.config/bashy/secrets.map as CLOUDBOX_TOKEN=@cloudbox-session-HOST; "+
 					"sessions read $CLOUDBOX_TOKEN from the environment, else from that binding", ErrInsufficientScope, sc.RequiredScope)
 			}
+		}
+		if strings.HasPrefix(status, "409") {
+			return fmt.Errorf("%w: %s: %s", ErrHubConflict, status, strings.TrimSpace(string(body)))
 		}
 		return fmt.Errorf("cloudbox request failed: %s: %s", status, strings.TrimSpace(string(body)))
 	}

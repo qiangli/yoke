@@ -88,6 +88,11 @@ type gatewayTaskRecord struct {
 	// delegated worker is one vendor CLI turn with no channel into it, so a
 	// say is kept here and returned with the result, never dropped.
 	Steers []string `json:"steers,omitempty"`
+	// AckOwed is the claimed directive until the hub accepts its
+	// acknowledgement. Nothing runs before that, and every drain or poll tries
+	// again: the hub may have kept an acknowledgement whose answer was lost,
+	// and then offers the request to nobody.
+	AckOwed *Event `json:"ack_owed,omitempty"`
 }
 
 // gatewayApprovalWait bounds how long a gated run waits for its approval
@@ -100,7 +105,15 @@ type gatewayResult struct {
 	Verified bool   `json:"verified"`
 }
 
-type gatewayRun struct{ cancel context.CancelFunc }
+// gatewayActive holds the cancel func of each run in this process by record
+// path. Every drain has its own conductor, and a cancel comes in a later one.
+var gatewayActive sync.Map
+
+func stopGatewayRun(path string) {
+	if cancel, ok := gatewayActive.LoadAndDelete(path); ok {
+		cancel.(context.CancelFunc)()
+	}
+}
 
 type gatewayConductor struct {
 	admission func(context.Context, string, string) (bool, bool)
@@ -109,7 +122,6 @@ type gatewayConductor struct {
 	workdir   string
 	mu        sync.Mutex
 	wg        sync.WaitGroup
-	active    map[string]gatewayRun
 	// execute is replaceable in tests; a successful delegated answer is asserted,
 	// while a deterministic command's exit code is verified by the host.
 	execute func(context.Context, gatewayDirective) (string, int, bool)
@@ -162,7 +174,7 @@ func planGatewayDirective(ctx context.Context, d gatewayDirective, workdir strin
 }
 
 func newGatewayConductor(client SessionClient, dir string) *gatewayConductor {
-	g := &gatewayConductor{admission: meet.GatewayAppAdmission, client: client, dir: dir, active: make(map[string]gatewayRun)}
+	g := &gatewayConductor{admission: meet.GatewayAppAdmission, client: client, dir: dir}
 	g.execute = func(ctx context.Context, d gatewayDirective) (string, int, bool) {
 		return executeGatewayDirective(ctx, d, g.workdir)
 	}
@@ -478,20 +490,20 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		if err := g.cancel(ctx, d); err != nil {
 			return err
 		}
-		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
+		return g.ack(ctx, taskID, map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
 	}
 	if d.Verb == "approve" {
 		if err := g.approve(ctx, ev, d); err != nil {
 			return err
 		}
-		return g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
+		return g.ack(ctx, taskID, map[string]any{"directive_seq": gatewayDirectiveSeq(ev)})
 	}
 	if d.Verb == "say" {
 		ack := g.steer(d)
 		ack["directive_seq"] = gatewayDirectiveSeq(ev)
-		return g.emit(ctx, taskID, "ack", ack)
+		return g.ack(ctx, taskID, ack)
 	}
-	record := gatewayTaskRecord{TaskID: taskID, State: "queued"}
+	record := gatewayTaskRecord{TaskID: taskID, State: "queued", AckOwed: &ev}
 	var unsupported string
 	switch {
 	case gatewayRoomVerb(d.Verb):
@@ -535,28 +547,80 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	if err != nil {
 		return err
 	}
-	_ = g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev), "task_id": r.TaskID})
-	if !fresh {
+	path := gatewayRecordPath(g.dir, d.IdempotencyKey)
+	err = g.emit(ctx, taskID, "ack", map[string]any{"directive_seq": gatewayDirectiveSeq(ev), "task_id": r.TaskID})
+	if !fresh && r.AckOwed == nil {
 		if r.Route == "sync" {
 			return g.adoptSync(ctx, d.IdempotencyKey)
 		}
 		return nil
 	}
-	if record.Result != nil {
+	if errors.Is(err, ErrHubConflict) {
+		return g.dropRefused(path)
+	}
+	if err != nil {
+		return err
+	}
+	// Two processes may both hold the hub's yes; one of them starts the run.
+	f, err := os.OpenFile(gatewayStartedPath(path), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f.Close()
+	g.mu.Lock()
+	if r, err = readGatewayRecord(path); err == nil {
+		r.AckOwed = nil
+		err = writeGatewayRecord(path, r)
+	}
+	g.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if r.Result != nil || r.State == "cancelled" {
 		return g.flushRecord(ctx, d.IdempotencyKey)
 	}
 	_ = g.emit(ctx, taskID, "state", map[string]any{"state": "queued", "reason": ""})
 	runCtx, cancel := context.WithCancel(ctx)
-	g.mu.Lock()
-	g.active[d.IdempotencyKey] = gatewayRun{cancel: cancel}
+	gatewayActive.Store(path, cancel)
 	g.wg.Add(1)
-	g.mu.Unlock()
 	go g.run(runCtx, d)
 	return nil
 }
 
+func gatewayStartedPath(recordPath string) string {
+	return strings.TrimSuffix(recordPath, ".json") + ".started"
+}
+
+// ack acknowledges a directive that acts on a task. On a task the hub already
+// settled there is nothing left to acknowledge.
+func (g *gatewayConductor) ack(ctx context.Context, taskID string, payload map[string]any) error {
+	if err := g.emit(ctx, taskID, "ack", payload); !errors.Is(err, ErrHubConflict) {
+		return err
+	}
+	return nil
+}
+
+// dropRefused ends a claim the hub refused because it settled the request
+// first (cancelled, or waiting too long). The hub has told the sender, so
+// nothing runs and nothing is posted.
+func (g *gatewayConductor) dropRefused(path string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, err := readGatewayRecord(path)
+	if err != nil {
+		return err
+	}
+	r.State, r.Reason = "cancelled", "settled on the hub before this machine collected it"
+	r.Result, r.AckOwed, r.TerminalStateSent = nil, nil, true
+	return writeGatewayRecord(path, r)
+}
+
 func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 	defer g.wg.Done()
+	defer stopGatewayRun(gatewayRecordPath(g.dir, d.IdempotencyKey))
 	var effects, gated []string
 	var gateErr error
 	var refusal string
@@ -625,6 +689,10 @@ func (g *gatewayConductor) run(ctx context.Context, d gatewayDirective) {
 			return
 		}
 	}
+	// A cancel may have come through another conductor since the approval.
+	if r, err := readGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey)); err != nil || r.State == "cancelled" {
+		return
+	}
 	text, exit, verified := g.execute(ctx, d)
 	g.finishResult(context.Background(), d, text, exit, verified, "")
 }
@@ -690,7 +758,6 @@ func (g *gatewayConductor) finishResult(ctx context.Context, d gatewayDirective,
 		g.mu.Unlock()
 		return
 	}
-	delete(g.active, d.IdempotencyKey)
 	state := "done"
 	if exit != 0 {
 		state = "failed"
@@ -716,7 +783,6 @@ func (g *gatewayConductor) cancelRecord(ctx context.Context, d gatewayDirective,
 		g.mu.Unlock()
 		return
 	}
-	delete(g.active, d.IdempotencyKey)
 	r.State = "cancelled"
 	r.Reason = reason
 	if err := writeGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey), r); err != nil {
@@ -907,15 +973,21 @@ func (g *gatewayConductor) cancel(ctx context.Context, d gatewayDirective) error
 	if d.IdempotencyKey == "" {
 		return errors.New("cancel needs idempotency_key")
 	}
-	// A cancellation may arrive while the sync route is failing over, before
-	// the pull run directive. Reserve its key now so that later run is skipped.
-	if _, err := os.Stat(gatewayRecordPath(g.dir, d.IdempotencyKey)); errors.Is(err, os.ErrNotExist) {
+	// The hub gives every directive its own key; the task names the request.
+	path, err := gatewayTaskRecordPath(g.dir, d.TaskID)
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		// A cancellation may arrive while the sync route is failing over, before
+		// the pull run directive. Reserve its key now so that later run is skipped.
+		path = gatewayRecordPath(g.dir, d.IdempotencyKey)
 		if _, _, err := claimGatewayTask(g.dir, d.IdempotencyKey, d.TaskID); err != nil {
 			return err
 		}
 	}
 	g.mu.Lock()
-	r, err := readGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey))
+	r, err := readGatewayRecord(path)
 	if err != nil {
 		g.mu.Unlock()
 		return err
@@ -927,31 +999,55 @@ func (g *gatewayConductor) cancel(ctx context.Context, d gatewayDirective) error
 	if r.Route == "sync" {
 		// The cancel names this task on the pull timeline, so a durable
 		// cancellation of a sync claim is retried by flushOutbox too.
-		_ = os.WriteFile(gatewayAdoptedPath(gatewayRecordPath(g.dir, d.IdempotencyKey)), nil, 0o600)
+		_ = os.WriteFile(gatewayAdoptedPath(path), nil, 0o600)
 	}
 	if r.State == "done" || r.State == "failed" || r.State == "cancelled" {
 		g.mu.Unlock()
 		return nil
 	}
-	if run, ok := g.active[d.IdempotencyKey]; ok {
-		run.cancel()
-		delete(g.active, d.IdempotencyKey)
-	}
 	r.State = "cancelled"
+	r.AckOwed = nil
 	r.Reason = d.Args.Reason
-	err = writeGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey), r)
+	err = writeGatewayRecord(path, r)
 	g.mu.Unlock()
 	if err != nil {
 		return err
 	}
+	stopGatewayRun(path)
 	if err := g.emit(ctx, d.TaskID, "state", map[string]any{"state": "cancelled", "reason": d.Args.Reason}); err != nil {
 		return nil // durable cancellation is retried by flushOutbox
 	}
 	g.mu.Lock()
 	r.TerminalStateSent = true
-	err = writeGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey), r)
+	err = writeGatewayRecord(path, r)
 	g.mu.Unlock()
 	return err
+}
+
+// gatewayTaskRecordPath finds the record of a task's request, "" when this
+// host has none. One that can still run wins over an ended one.
+func gatewayTaskRecordPath(dir, taskID string) (string, error) {
+	dir = filepath.Join(dir, "gateway-tasks")
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	found := ""
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		r, err := readGatewayRecord(path)
+		if err != nil || r.TaskID != taskID {
+			continue
+		}
+		found = path
+		if r.State != "done" && r.State != "failed" && r.State != "cancelled" {
+			break
+		}
+	}
+	return found, nil
 }
 
 func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirective) error {
@@ -998,6 +1094,11 @@ func (g *gatewayConductor) approve(ctx context.Context, ev Event, d gatewayDirec
 		At: time.Now().UTC().Format(time.RFC3339Nano),
 	}, ask.RemotePolicy{GatewayOwner: hostOwner, GatewayTask: d.TaskID, Approvers: []string{by}})
 	if err != nil {
+		// The request waiter and weave conduct both see this directive. The
+		// second one finds the first one's answer: that is no refusal.
+		if dec, ok := ask.LoadDecision(d.Args.ApprovalID); ok && dec.Via == ask.ViaRemote && dec.By == by && dec.Verdict == verdict {
+			return nil
+		}
 		return g.approvalError(ctx, d.TaskID, err.Error())
 	}
 	return nil
@@ -1154,6 +1255,15 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 		r, err := readGatewayRecord(keyPath)
 		if err != nil {
 			return err
+		}
+		if r.AckOwed != nil {
+			if _, err := os.Stat(gatewayStartedPath(keyPath)); err == nil {
+				continue
+			}
+			if err := g.apply(ctx, r.TaskID, *r.AckOwed); err != nil {
+				return err
+			}
+			continue
 		}
 		// A sync-route record is owed to the pull timeline only after a pull
 		// directive adopted it; a sync call that answered needs no event.

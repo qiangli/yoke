@@ -150,12 +150,9 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 		}
 		if len(reqs) == 0 {
 			// A still-failing result post stays pending in the outbox for
-			// the next drain; it is not a drain failure.
-			_ = g.flushOutbox(ctx)
-			if ctx.Err() != nil {
-				return report, ctx.Err()
-			}
-			return report, nil
+			// the next drain; it is not a drain failure. An unanswered
+			// acknowledgement is: its request waits for the next try.
+			return report, g.flushOutbox(ctx)
 		}
 		report.Fetched += len(reqs)
 		startedThisBatch := 0
@@ -210,8 +207,7 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 		if startedThisBatch == 0 {
 			// Every request in this batch was already claimed (or has a
 			// stored outcome): fetching again would spin on the same keys.
-			_ = g.flushOutbox(ctx)
-			return report, ctx.Err()
+			return report, g.flushOutbox(ctx)
 		}
 	}
 }
