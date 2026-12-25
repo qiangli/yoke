@@ -9,6 +9,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
 
 // errInSubmodule refuses a path that belongs to a submodule's own index.
@@ -40,6 +41,13 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 			covered = append(covered, link)
 		}
 	}
+	gone, err := collapseUnmerged(repo, root, name)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(gone, name) {
+		return nil // its removal is staged
+	}
 	if len(covered) == 0 {
 		_, err := wt.Add(path)
 		return err
@@ -60,6 +68,46 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 		}
 	}
 	return stageGitlinks(repo, root, covered)
+}
+
+// collapseUnmerged makes one merged entry of the conflict stages of name, or of
+// everything below it, before go-git stages the file: go-git changes the first
+// entry it finds and leaves the others, so the path stayed unmerged. Adding a
+// path is what resolves it. The entry is our side until the file is staged. A
+// path with no file on disk is dropped and returned in gone.
+func collapseUnmerged(repo *gogit.Repository, root, name string) (gone []string, err error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	picked := map[string]*index.Entry{}
+	kept := idx.Entries[:0:0]
+	for _, e := range idx.Entries {
+		if e.Stage == 0 || name != "." && e.Name != name && !strings.HasPrefix(e.Name, name+"/") {
+			kept = append(kept, e)
+			continue
+		}
+		if have := picked[e.Name]; have != nil {
+			if e.Stage == index.OurMode {
+				have.Hash, have.Mode = e.Hash, e.Mode
+			}
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name))); err != nil || fi.IsDir() && e.Mode != filemode.Submodule {
+			if !slices.Contains(gone, e.Name) {
+				gone = append(gone, e.Name)
+			}
+			continue
+		}
+		merged := &index.Entry{Name: e.Name, Hash: e.Hash, Mode: e.Mode}
+		picked[e.Name] = merged
+		kept = append(kept, merged)
+	}
+	if len(picked) == 0 && len(gone) == 0 {
+		return nil, nil
+	}
+	idx.Entries, idx.Cache = kept, nil
+	return gone, repo.Storer.SetIndex(idx)
 }
 
 // checkedOutGitlinks lists the index's gitlinks that are directories on disk.

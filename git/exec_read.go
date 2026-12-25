@@ -1982,6 +1982,9 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	for _, arg := range args {
 		if arg == "-A" || arg == "--all" || arg == "." {
+			if _, err := collapseUnmerged(repo, root, "."); err != nil {
+				return nil, ErrUnsupported
+			}
 			// Add all: get status and add each file
 			status, err := worktreeStatus(wt)
 			if err != nil {
@@ -2167,6 +2170,17 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	}
 
 	opts := &gogit.CommitOptions{Amend: amend, All: all, AllowEmptyCommits: allowEmpty}
+	if amend || len(paths) > 0 {
+		// Refuse before anything is staged.
+		if _, err := prepareMergeCommit(repo, wt.Filesystem.Root(), opts, amend, len(paths) > 0); err != nil {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
+		}
+	}
+	if all {
+		if _, err := collapseUnmerged(repo, wt.Filesystem.Root(), "."); err != nil {
+			return nil, ErrUnsupported
+		}
+	}
 	if all && stagesAllHere(repo, wt.Filesystem.Root()) {
 		st, err := worktreeStatus(wt)
 		if err != nil {
@@ -2199,6 +2213,15 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			return nil, ErrUnsupported
 		}
 	}
+	if name, email := authorFromContext(ctx); name != "" || email != "" {
+		*opts.Author = orElse(object.Signature{Name: name, Email: email, When: opts.Author.When}, *opts.Author)
+	}
+	mergeDone := func() {}
+	if !amend && len(paths) == 0 {
+		if mergeDone, err = prepareMergeCommit(repo, wt.Filesystem.Root(), opts, false, false); err != nil {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
+		}
+	}
 
 	var hash plumbing.Hash
 	if len(paths) > 0 {
@@ -2210,6 +2233,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	} else if hash, err = wt.Commit(msg, opts); err != nil {
 		return nil, ErrUnsupported
 	}
+	mergeDone()
 
 	if quiet {
 		return &ExecResult{Stdout: ""}, nil
