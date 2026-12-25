@@ -1,8 +1,12 @@
 package weave
 
 import (
+	"encoding/json"
 	"github.com/google/uuid"
 	"github.com/qiangli/yoke/pkg/meet"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -57,5 +61,38 @@ func TestHostedTodayReject(t *testing.T) {
 		if validTodayDirective(ev, d, owner) {
 			t.Fatal(i)
 		}
+	}
+}
+
+func TestHostedTodayDrain(t *testing.T) {
+	isolateGateway(t)
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("BASHY_MEET_DIR", t.TempDir())
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	t.Setenv("BASHY_SPRINT_DIR", t.TempDir())
+	dir := filepath.Join(config, "outpost")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.json"), []byte(`{"cloudbox":{"owner_email":"paired"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ev, d := hostedPair()
+	ev.Kind = "directive"
+	ev.Detail, _ = json.Marshal(d)
+	client := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+	g, count, _ := newDrainTestConductor(client, t.TempDir())
+	stub := &drainFetchStub{batches: [][]outpostGatewayRequest{{{TaskID: d.TaskID, Event: ev}}, {}}}
+	r, err := drainGatewayRequests(t.Context(), DrainOptions{Limit: 5}, g, stub.fetch)
+	if err != nil || *count != 0 || r.Ran != 1 {
+		t.Fatal(r, err)
+	}
+	events := client.snapshot()
+	if len(events) != 1 || events[0].Kind != "result" || !strings.Contains(string(events[0].Detail), "messages") {
+		t.Fatal(events)
+	}
+	if _, err := os.Stat(gatewayRecordPath(g.dir, d.TaskID)); !os.IsNotExist(err) {
+		t.Fatal("durable gateway record")
 	}
 }

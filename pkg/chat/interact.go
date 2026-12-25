@@ -378,6 +378,11 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	inboxReady := func() bool {
 		return promptDelivered.Load() && ready.settled(defaultInteractiveDeliveryTiming.settle)
 	}
+	if TodayInbox != nil && os.Getenv("BASHY_CHAT_INBOX") != "off" {
+		if mail := TodayInbox(card.ID); mail != "" {
+			promptText = strings.TrimSpace(promptText + "\n" + mail)
+		}
+	}
 	if strings.TrimSpace(promptText) == "" {
 		promptDelivered.Store(true)
 	}
@@ -882,3 +887,6 @@ func openInteractiveInstance(card *room.Card, l Launch, cwd, instUUID string) (a
 	}
 	return ctx, sessionClaim, cleanup
 }
+
+// TodayInbox is supplied by Meet to avoid a dependency cycle.
+var TodayInbox func(session string) string

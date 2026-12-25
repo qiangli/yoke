@@ -134,6 +134,9 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 		cmd.Args = append(cmd.Args, "--no-yolo")
 	}
 	// Never pass the requesting manager's lease and instance to a new seat.
+	if project := agentpool.TodayProject(ctx); project != "" {
+		cmd.Dir = project
+	}
 	env := cmd.Environ()
 	cmd.Env = []string{}
 	for _, kv := range env {
