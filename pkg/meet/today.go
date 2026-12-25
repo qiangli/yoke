@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
@@ -124,6 +125,10 @@ func todayLock(dm relayDM) (func(), error) {
 // TodaySend receives the authenticated console owner or a proven terminal
 // person. No caller supplies a session, address, sender label or command.
 func TodaySend(ctx context.Context, human, seat, id, text string) (TodayReceipt, error) {
+	return todaySend(ctx, human, seat, id, text, nil)
+}
+
+func todaySend(ctx context.Context, human, seat, id, text string, turns *sync.WaitGroup) (TodayReceipt, error) {
 	var r TodayReceipt
 	if seat == "" {
 		seat = "assistant"
@@ -189,7 +194,7 @@ func TodaySend(ctx context.Context, human, seat, id, text string) (TodayReceipt,
 	}
 	r = TodayReceipt{TodayRef{id, seat, ""}, "sent"}
 	if seat == "assistant" {
-		_, _, err = startAssistantTurn(ctx, human, text, &r.TodayRef)
+		_, _, err = startAssistantTurn(ctx, human, text, &r.TodayRef, turns)
 		return r, err
 	}
 	if err = AppendEvent(dm.room.ID, Event{Kind: "human", Speaker: dm.Human, To: seat, Text: text, TS: nowFn(), Status: r.Status, Today: &r.TodayRef}); err != nil {
@@ -271,4 +276,91 @@ func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEven
 		return nil, ErrTodaySeat
 	}
 	return out, nil
+}
+
+// TodayView is the shared, display-safe projection. Console capabilities are
+// added by the local handler only after checking the browser session.
+func TodayView(human string) (map[string]any, error) {
+	roomID, msgs, working, err := AssistantChatMessages(human)
+	if err != nil {
+		return nil, err
+	}
+	seats, err := TodaySeats()
+	if err != nil {
+		return nil, err
+	}
+	holder, displayName := team.CurrentAssistant()
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		item := map[string]any{
+			"role":   m.Role,
+			"status": m.Status,
+			"ts":     m.TS,
+		}
+		if m.Today != nil {
+			item["seat"] = m.Today.Seat
+			item["delivery"] = m.Today.Detail
+		}
+		if m.Role == "owner" {
+			item["speaker"] = "You"
+			item["text"] = m.Text
+		} else {
+			item["speaker"] = team.AssistantDisplayName(m.Speaker)
+			if m.Today != nil && m.Today.Seat != "assistant" {
+				item["speaker"] = m.Speaker
+			}
+			if m.Status == "error" {
+				item["text"] = "Your assistant could not answer."
+			} else {
+				item["text"] = m.Text
+			}
+		}
+		out = append(out, item)
+	}
+
+	status := ""
+	if working {
+		status = "Assistant is answering…"
+	}
+	return map[string]any{
+		"ok":   true,
+		"room": roomID, "seats": seats,
+		"assistant_name":  displayName,
+		"needs_assistant": holder == "",
+		"working":         working,
+		"status":          status,
+		"messages":        out,
+	}, nil
+}
+
+// TodayRequest never builds a command line from user input.
+type TodayRequest struct {
+	Op   string `json:"op"`
+	Seat string `json:"seat,omitempty"`
+	ID   string `json:"id,omitempty"`
+	Text string `json:"text,omitempty"`
+}
+
+func (q TodayRequest) Valid() bool {
+	switch q.Op {
+	case "read", "list":
+		return q.Seat == "" && q.ID == "" && q.Text == ""
+	case "send":
+		return q.Seat != "" && len(q.Seat) <= 256 && todayID.MatchString(q.ID) && strings.TrimSpace(q.Text) != "" && len(q.Text) <= 32768
+	}
+	return false
+}
+
+func (q TodayRequest) Run(ctx context.Context, human string, turns *sync.WaitGroup) (any, error) {
+	if !q.Valid() || human == "" {
+		return nil, ErrTodaySeat
+	}
+	switch q.Op {
+	case "list":
+		return TodaySeats()
+	case "read":
+		return TodayView(human)
+	default:
+		return todaySend(ctx, human, q.Seat, q.ID, q.Text, turns)
+	}
 }
