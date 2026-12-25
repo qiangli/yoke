@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -127,130 +128,87 @@ func pinnedExamplesOf(release *object.Commit) (plumbing.Hash, string, bool, erro
 	return entry.Hash, url, true, nil
 }
 
-// carryExamplesAcrossMove carries a person's own commits that touch only
-// the old plain examples/ folder across a release where examples/ became
-// a submodule: the delta between the old release and their tip is applied
-// inside the freshly pinned submodule and committed there, and the
-// checkout pointer follows. It reports false when the move does not apply
-// (no transition, or the commits touch anything outside examples/).
-func carryExamplesAcrossMove(home, dir, repo, oldPristine, localTip, newSHA string, commits []replayCommit) (bool, error) {
-	if len(commits) == 0 {
-		return false, nil
-	}
-	text, err := diffText(dir, oldPristine, localTip)
-	if err != nil {
-		return false, err
-	}
-	for _, f := range parseDiffFiles(text) {
-		if f != examplesSubmodule && !strings.HasPrefix(f, examplesSubmodule+"/") {
-			return false, nil
-		}
-	}
+// examplesMoveRefusal refuses, before anything moves, an upgrade where
+// examples/ becomes a submodule while local (or a version line) carries
+// changes inside it. It returns the refusal text, or "" when the move does
+// not apply.
+func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (string, error) {
 	r, err := gogit.PlainOpen(dir)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	oldCommit, err := r.CommitObject(plumbing.NewHash(oldPristine))
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	oldTree, err := oldCommit.Tree()
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if entry, err := oldTree.FindEntry(examplesSubmodule); err != nil || entry.Mode == filemode.Submodule {
-		return false, nil
+		return "", nil
 	}
 	newCommit, err := r.CommitObject(plumbing.NewHash(newSHA))
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	if _, _, pinned, err := pinnedExamplesOf(newCommit); err != nil || !pinned {
-		return false, err
+	pin, _, pinned, err := pinnedExamplesOf(newCommit)
+	if err != nil || !pinned {
+		return "", err
 	}
-	collect := func(commit *object.Commit) (map[string]string, error) {
-		out := map[string]string{}
-		tree, err := commit.Tree()
+	changedFolders := map[string]bool{}
+	if localTip != oldPristine {
+		text, err := diffText(dir, oldPristine, localTip)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
-		sub, err := tree.Tree(examplesSubmodule)
-		if err != nil {
-			return out, nil
-		}
-		return out, sub.Files().ForEach(func(f *object.File) error {
-			contents, err := f.Contents()
-			if err != nil {
-				return err
+		for _, f := range parseDiffFiles(text) {
+			if rest, ok := strings.CutPrefix(f, examplesSubmodule+"/"); ok {
+				folder, _, _ := strings.Cut(rest, "/")
+				changedFolders[folder] = true
 			}
-			out[f.Name] = contents
-			return nil
-		})
-	}
-	oldFiles, err := collect(oldCommit)
-	if err != nil {
-		return false, err
-	}
-	localCommit, err := r.CommitObject(plumbing.NewHash(localTip))
-	if err != nil {
-		return false, err
-	}
-	localFiles, err := collect(localCommit)
-	if err != nil {
-		return false, err
-	}
-	if err := hydrateFetched(dir, repo, false); err != nil {
-		return false, err
-	}
-	subdir := filepath.Join(dir, examplesSubmodule)
-	changed := false
-	for name, contents := range localFiles {
-		if old, ok := oldFiles[name]; ok && old == contents {
-			continue
 		}
-		target := filepath.Join(subdir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return false, err
+	}
+	if len(changedFolders) == 0 {
+		return "", nil
+	}
+	folders := make([]string, 0, len(changedFolders))
+	for f := range changedFolders {
+		folders = append(folders, examplesSubmodule+"/"+f)
+	}
+	sort.Strings(folders)
+	var lineNotes []string
+	if lines, err := PrincipalLines(dir); err == nil {
+		for _, ln := range lines {
+			if ln.Tip == oldPristine {
+				continue
+			}
+			text, err := diffText(dir, oldPristine, ln.Tip)
+			if err != nil {
+				continue
+			}
+			for _, f := range parseDiffFiles(text) {
+				if strings.HasPrefix(f, examplesSubmodule+"/") {
+					lineNotes = append(lineNotes, fmt.Sprintf("version line %s also touches %s and is kept exactly as it is", ln.Principal, f))
+					break
+				}
+			}
 		}
-		if err := os.WriteFile(target, []byte(contents), 0o644); err != nil {
-			return false, err
-		}
-		changed = true
 	}
-	for name := range oldFiles {
-		if _, ok := localFiles[name]; ok {
-			continue
-		}
-		if err := os.Remove(filepath.Join(subdir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
-			return false, err
-		}
-		changed = true
+	var b strings.Builder
+	fmt.Fprintf(&b, "src: examples/ now lives in its own repository (this release pins it at %s), and local carries changes inside it: %s. Nothing moved.", pin, strings.Join(folders, ", "))
+	for _, note := range lineNotes {
+		b.WriteString(" The ")
+		b.WriteString(note)
+		b.WriteString(".")
 	}
-	if !changed {
-		return true, nil
+	b.WriteString(" Fix: keep each changed folder as your own starter, then take those changes out of local, then upgrade:")
+	for _, folder := range folders {
+		name := "my-" + filepath.Base(folder)
+		fmt.Fprintf(&b, " `bashy app add %s --set type=shaped --source %s`;", name, filepath.Join(dir, filepath.FromSlash(folder)))
 	}
-	last := commits[len(commits)-1]
-	name, email := last.authorName, last.authorEmail
-	if name == "" {
-		name = agentName()
-	}
-	if email == "" {
-		email = "bashy@localhost"
-	}
-	subject, _, _ := strings.Cut(strings.TrimSpace(last.message), "\n")
-	if err := stageAll(subdir); err != nil {
-		return false, err
-	}
-	if err := commitAll(subdir, subject, name, email); err != nil {
-		return false, err
-	}
-	if err := stageAll(dir); err != nil {
-		return false, err
-	}
-	if err := commitAll(dir, subject, name, email); err != nil {
-		return false, err
-	}
-	return true, nil
+	fmt.Fprintf(&b, " then `git -C %s reset --soft pristine`, `git -C %s restore --source pristine --staged --worktree examples`, commit what remains on local, and run `bashy src upgrade %s %s` again.", dir, dir, quoteStarterArg(repo), newSHA)
+	return b.String(), nil
 }
 
 // hydrateExamples checks out examples/ of the bashy checkout dir at the commit

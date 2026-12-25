@@ -2,6 +2,7 @@ package src_test
 
 import (
 	"context"
+	"os/exec"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,9 +221,9 @@ func TestStarterImportFromTheExamplesSubmodule(t *testing.T) {
 	}
 }
 
-// A person's own commit inside the old plain examples/ folder is carried
-// across the move: the upgrade finishes and the change is kept.
-func TestUpgradeCommittedExamplesChangeIsCarriedAcross(t *testing.T) {
+// (a) The refusal: nothing moved, folders and Fix: named, also when the
+// commit touches files inside and outside examples/.
+func TestExamplesMoveRefusalNamesFoldersAndFix(t *testing.T) {
 	home, plain, first, _ := examplesFixture(t)
 	t.Setenv("BASHY_SRC_COMMIT", plain)
 	if _, err := src.Fetch(home, "bashy"); err != nil {
@@ -236,15 +237,91 @@ func TestUpgradeCommittedExamplesChangeIsCarriedAcross(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeWork(t, dir, "examples/club/local.txt", "mine\n")
+	writeWork(t, dir, "main.go", "package main // mine\n")
+	tip := commitWork(t, dir, "my change")
+	_, err = src.Upgrade(home, "bashy", first)
+	if err == nil || !strings.Contains(err.Error(), "examples/club") || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("refusal = %v", err)
+	}
+	if got, err := ygit.ResolveCommit(dir, "HEAD"); err != nil || got != tip {
+		t.Fatalf("refused, yet moved: %s %v", got, err)
+	}
+	if got := readWork(t, dir, "examples/club/upstream.txt"); got != "plain\n" {
+		t.Fatalf("examples after refusal = %q", got)
+	}
+}
+
+// followExamplesMoveFix runs the refusal's commands: save the changed
+// folder as the person's own starter, then take its changes out of local.
+// It returns the starter's directory.
+func followExamplesMoveFix(t *testing.T, home, dir, name string) string {
+	t.Helper()
+	catalog := fleet.New(fleet.WithRoot(filepath.Join(home, "registry")), fleet.WithoutCloudOverlay())
+	if err := catalog.SaveApp(fleet.App{Name: name, Type: fleet.AppTypeShaped, Source: filepath.Join(dir, "examples", "club")}); err != nil {
+		t.Fatal(err)
+	}
+	// The refusal names the person's own git for these steps; run them as written.
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("/usr/bin/git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	git("reset", "--soft", "pristine")
+	git("restore", "--source", "pristine", "--staged", "--worktree", "examples")
+	out, err := exec.Command("/usr/bin/git", "-C", dir, "status", "--porcelain").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git status: %v: %s", err, out)
+	}
+	if len(out) > 0 {
+		git("-c", "user.name="+m2AuthorName, "-c", "user.email="+m2AuthorEmail, "commit", "-m", "take examples out of local")
+	}
+	return filepath.Join(src.SrcDir(home), "local", name)
+}
+
+// (b) The commands work as written: both upgrades succeed, the starter
+// keeps the change and its run permission, and a change outside examples/
+// is still in local.
+func TestExamplesMoveFixCommandsWorkEndToEnd(t *testing.T) {
+	home, plain, first, second := examplesFixture(t)
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: "local", Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "examples/club/local.txt", "mine\n")
+	writeWork(t, dir, "examples/club/run.sh", "#!/bin/sh\n")
+	if err := os.Chmod(filepath.Join(dir, "examples/club/run.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "main.go", "package main // mine\n")
 	commitWork(t, dir, "my change")
+	if _, err := src.Upgrade(home, "bashy", first); err == nil {
+		t.Fatal("upgrade was not refused")
+	}
+	starter := followExamplesMoveFix(t, home, dir, "my-club")
 	if _, err := src.Upgrade(home, "bashy", first); err != nil {
-		t.Fatalf("upgrade with a committed examples change: %v", err)
+		t.Fatalf("upgrade to first after the fix: %v", err)
 	}
-	if got := readWork(t, dir, "examples/club/local.txt"); got != "mine\n" {
-		t.Fatalf("carried change = %q", got)
+	if _, err := src.Upgrade(home, "bashy", second); err != nil {
+		t.Fatalf("upgrade to second after the fix: %v", err)
 	}
-	if got := readWork(t, dir, "examples/club/upstream.txt"); got != "submodule one\n" {
-		t.Fatalf("examples after carry = %q", got)
+	if got := readWork(t, starter, "local.txt"); got != "mine\n" {
+		t.Fatalf("change in own starter = %q", got)
+	}
+	st, err := os.Stat(filepath.Join(starter, "run.sh"))
+	if err != nil || st.Mode()&0o100 == 0 {
+		t.Fatalf("run permission in own starter: %v %v", st, err)
+	}
+	if got := readWork(t, dir, "main.go"); got != "package main // mine\n" {
+		t.Fatalf("change outside examples/ in local = %q", got)
 	}
 	if _, entries, err := ygit.Status(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("status = %v %v", entries, err)
@@ -271,7 +348,9 @@ func TestPrincipalLineExamplesChangeIsKeptAcrossTheMove(t *testing.T) {
 	if res, err := ygit.Exec(context.Background(), dir, []string{"update-ref", "refs/shaping/owner/line", tip}); err != nil || res.ExitCode != 0 {
 		t.Fatalf("create version line: %v %q", err, res.Stderr)
 	}
-	_, _ = src.Upgrade(home, "bashy", first)
+	if _, err := src.Upgrade(home, "bashy", first); err == nil || !strings.Contains(err.Error(), "version line owner") {
+		t.Fatalf("person was told: %v", err)
+	}
 	got, err := ygit.ResolveCommit(dir, "refs/shaping/owner/line")
 	if err != nil {
 		t.Fatal(err)
