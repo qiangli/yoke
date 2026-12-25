@@ -114,7 +114,7 @@ func TestSameOwnerChatAcrossOutposts(t *testing.T) {
 	}
 
 	useHost(t, a, "outpost-a", "alice")
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestContactChatRemainsBetweenProfiles(t *testing.T) {
 		t.Setenv("BASHY_PRINCIPAL", "dhnt:agent/seat-"+profile)
 		t.Setenv(principal.InstanceEnv, "")
 		t.Setenv("BASHY_FLEET_TOKEN", "fixture-"+profile)
-		cache, _, _, err := book.Connection("", "")
+		cache, err := book.Open("", "")
 		if err != nil {
 			t.Fatal(err)
 		}

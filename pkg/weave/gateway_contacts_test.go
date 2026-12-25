@@ -142,7 +142,7 @@ func TestGatewayContactsReachChecksScopeAfterApproval(t *testing.T) {
 	t.Cleanup(func() { agentcard.DefaultResolver = oldResolver })
 	cardURL := server.URL + "/roles/steward"
 	const id = "p-contact"
-	store, _, _, err := book.Connection("", "")
+	store, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}

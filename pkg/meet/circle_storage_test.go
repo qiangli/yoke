@@ -116,7 +116,7 @@ func TestPrivateProfileCannotOpenOrDiscoverMemberStores(t *testing.T) {
 		t.Errorf("private profile skipped its own member mirror: %d, %v", intake.Delivered, err)
 	}
 	peer := book.Recipient{ID: "p-visitor"}
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}

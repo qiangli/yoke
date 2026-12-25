@@ -113,7 +113,7 @@ func TestChatSendAndListNamelessContact(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("BASHY_CLOUDBOX_URL", "https://contacts.example.invalid")
 	t.Setenv("BASHY_FLEET_TOKEN", "fixture")
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}

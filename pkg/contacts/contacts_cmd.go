@@ -7,10 +7,22 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/boundary"
 	"github.com/qiangli/yoke/pkg/contacts/book"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/social"
 	"github.com/spf13/cobra"
 )
+
+func connection(master, token string) (book.Cache, *boundary.Client, *social.Client, error) {
+	base, credential, _ := fleet.ResolveSocialAccount(master, token)
+	store, err := book.NewCache(base, credential)
+	public := &social.Client{BaseURL: base}
+	if credential == "" {
+		return store, nil, public, err
+	}
+	return store, &boundary.Client{BaseURL: base, Token: credential, HTTP: social.AccountHTTPClient()}, public, err
+}
 
 // NewContactsCmd constructs the contacts verb tree.
 func NewContactsCmd() *cobra.Command {
@@ -43,7 +55,7 @@ func NewContactsCmd() *cobra.Command {
 	}, &cobra.Command{
 		Use: "sync", Short: "Refresh cards from active memberships and public follows", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			store, member, public, err := book.Connection(master, token)
+			store, member, public, err := connection(master, token)
 			if err != nil {
 				return err
 			}
@@ -62,7 +74,7 @@ func NewContactsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			store, _, public, err := book.Connection(master, token)
+			store, _, public, err := connection(master, token)
 			if err != nil {
 				return err
 			}

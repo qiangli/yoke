@@ -15,7 +15,7 @@ func TestMeetContactRecipientRefusals(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
 	t.Setenv("BASHY_CLOUDBOX_URL", "https://contacts.example.invalid")
 	t.Setenv("BASHY_FLEET_TOKEN", "fixture")
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}

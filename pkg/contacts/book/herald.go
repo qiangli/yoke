@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/social"
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
 var peerNamePunctuation = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -37,7 +37,7 @@ func AuthorizeHerald(ctx context.Context, name, cardURL string) error {
 	}
 	for id, view := range cached.Cards {
 		for _, entry := range view.Card.Agents {
-			if social.ValidAgentRole(entry.Name) && entry.A2ACardURL != "" && entry.A2ACardURL == cardURL && HeraldPeerName(id, entry.Name) == name {
+			if card.ValidAgentRole(entry.Name) && entry.A2ACardURL != "" && entry.A2ACardURL == cardURL && HeraldPeerName(id, entry.Name) == name {
 				return Authorize(agent, HeraldSend, cached.Target(id), route)
 			}
 		}

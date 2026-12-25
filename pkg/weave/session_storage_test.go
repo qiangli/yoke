@@ -496,7 +496,7 @@ func configureCircleIntake(t *testing.T, incomingStore string, profile social.Pr
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data)), Header: make(http.Header)}, nil
 	})
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +728,7 @@ func TestIntakeOutpostChatReportsProfileReadFailure(t *testing.T) {
 func TestIntakeDoesNotPollContactsOwnerStorageLink(t *testing.T) {
 	store := storageFixture(t)
 	configureCircleIntake(t, store, social.Profile{ID: "p-owner"}, nil)
-	cache, _, _, err := book.Connection("", "")
+	cache, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}

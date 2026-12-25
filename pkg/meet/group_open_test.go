@@ -115,7 +115,7 @@ func TestGroupAdmissionAcrossThreeAccounts(t *testing.T) {
 	// the hub with the connector credential belonging to that home.
 	cache := func(viewer, contact account, owner bool) {
 		useAccount(viewer)
-		cache, _, _, err := book.Connection("", "")
+		cache, err := book.Open("", "")
 		if err != nil {
 			t.Fatal(err)
 		}

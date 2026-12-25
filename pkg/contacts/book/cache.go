@@ -13,13 +13,12 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
-	"github.com/qiangli/yoke/pkg/boundary"
 	"github.com/qiangli/yoke/pkg/fleet"
-	"github.com/qiangli/yoke/pkg/social"
+	"github.com/qiangli/yoke/pkg/social/card"
 )
 
 type Book struct {
-	Cards         map[string]social.View  `json:"cards"`
+	Cards         map[string]card.View    `json:"cards"`
 	Members       map[string]string       `json:"members,omitempty"`
 	CircleOwners  map[string]bool         `json:"circle_owners,omitempty"`
 	Circles       map[string]string       `json:"circles,omitempty"`
@@ -83,7 +82,7 @@ func (c Cache) Update(change func(*Book) error) (Book, error) {
 	}
 	book := books[c.scope]
 	if book.Cards == nil {
-		book.Cards = make(map[string]social.View)
+		book.Cards = make(map[string]card.View)
 	}
 	if book.Following == nil {
 		book.Following = make(map[string]bool)
@@ -109,8 +108,8 @@ func writeJSON(path string, value any) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func (b Book) Views() []social.View {
-	views := make([]social.View, 0, len(b.Cards))
+func (b Book) Views() []card.View {
+	views := make([]card.View, 0, len(b.Cards))
 	for _, view := range b.Cards {
 		views = append(views, view)
 	}
@@ -120,37 +119,32 @@ func (b Book) Views() []social.View {
 	return views
 }
 
-func (b Book) Find(name string) (social.View, error) {
+func (b Book) Find(name string) (card.View, error) {
 	if view, ok := b.Cards[name]; ok {
 		return view, nil
 	}
-	var match social.View
+	var match card.View
 	for _, view := range b.Cards {
 		if strings.EqualFold(view.Card.DisplayName, name) {
 			if match.ID != "" {
-				return social.View{}, fmt.Errorf("contacts: more than one contact named %q; use its profile ID", name)
+				return card.View{}, fmt.Errorf("contacts: more than one contact named %q; use its profile ID", name)
 			}
 			match = view
 		}
 	}
 	if match.ID == "" {
-		return social.View{}, fmt.Errorf("contacts: %q is not in the contact book", name)
+		return card.View{}, fmt.Errorf("contacts: %q is not in the contact book", name)
 	}
 	return match, nil
 }
 
-func Connection(master, token string) (Cache, *boundary.Client, *social.Client, error) {
+func Open(master, token string) (Cache, error) {
 	base, credential, _ := fleet.ResolveSocialAccount(master, token)
-	store, err := NewCache(base, credential)
-	public := &social.Client{BaseURL: base}
-	if credential == "" {
-		return store, nil, public, err
-	}
-	return store, &boundary.Client{BaseURL: base, Token: credential, HTTP: social.AccountHTTPClient()}, public, err
+	return NewCache(base, credential)
 }
 
 func Load(master, token string) (Book, error) {
-	store, _, _, err := Connection(master, token)
+	store, err := Open(master, token)
 	if err != nil {
 		return Book{}, err
 	}

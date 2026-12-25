@@ -473,7 +473,7 @@ func TestContactHeraldSendScopeAndRoleSwitch(t *testing.T) {
 
 	const id, address = "p-research", "agent:research"
 	peer := Peer{Name: book.HeraldPeerName(id, address), URL: card.URL, AgentCardURL: card.URL + "/research"}
-	store, _, _, err := book.Connection("", "")
+	store, err := book.Open("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
