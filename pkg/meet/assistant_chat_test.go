@@ -7,7 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,13 +68,13 @@ func TestAssistantChatStartsAndStops(t *testing.T) {
 	t.Cleanup(func() { invokeRelayDM = prevInvoke })
 
 	runCLI := func(args ...string) (string, error) {
-		var buf bytes.Buffer
+		var outBuf, errBuf bytes.Buffer
 		cmd := newDMCmd()
-		cmd.SetOut(&buf)
-		cmd.SetErr(&buf)
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
 		cmd.SetArgs(args)
 		err := cmd.Execute()
-		return buf.String(), err
+		return outBuf.String(), err
 	}
 
 	var wg sync.WaitGroup
@@ -137,13 +142,13 @@ func TestAssistantChatSurvivesModelChange(t *testing.T) {
 	t.Cleanup(func() { invokeRelayDM = prevInvoke })
 
 	runCLI := func(args ...string) (string, error) {
-		var buf bytes.Buffer
+		var outBuf, errBuf bytes.Buffer
 		cmd := newDMCmd()
-		cmd.SetOut(&buf)
-		cmd.SetErr(&buf)
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
 		cmd.SetArgs(args)
 		err := cmd.Execute()
-		return buf.String(), err
+		return outBuf.String(), err
 	}
 
 	if out, err := runCLI("assistant", "send", "hello first model", "--json"); err != nil {
@@ -273,7 +278,178 @@ func TestAssistantChatCommands(t *testing.T) {
 	}
 }
 
-// Review-3 #6: `bashy meet dm assistant` with NO subcommand keeps rc.60
+// Review-4 #1 & #2: a failed turn exits non-zero with ok:false and names the
+// next command; a successful turn returns THIS turn's own reply, never a stale
+// earlier message from the room.
+func TestAssistantChatSendErrorAndOwnReply(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("BASHY_HOME", filepath.Join(tmp, ".bashy"))
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	t.Setenv("USER", "owner")
+
+	holder := "fake-agent"
+	setupAssistantRoleHolder(t, &holder)
+
+	prevInvoke := invokeRelayDM
+	defer func() { invokeRelayDM = prevInvoke }()
+
+	runCLI := func(args ...string) (string, error) {
+		var outBuf, errBuf bytes.Buffer
+		cmd := newDMCmd()
+		cmd.SetOut(&outBuf)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs(args)
+		err := cmd.Execute()
+		return outBuf.String(), err
+	}
+
+	// Failed turn must fail loudly with ok:false and name the next command.
+	invokeRelayDM = func(_ context.Context, _ chat.Options, _ chat.Runner) (chat.Result, error) {
+		return chat.Result{}, errors.New("agent crashed")
+	}
+	out, err := runCLI("assistant", "send", "will fail", "--json")
+	if err == nil {
+		t.Fatalf("expected non-zero error on failed turn, got nil (out=%s)", out)
+	}
+	if !strings.Contains(err.Error(), "bashy meet dm assistant start --json") {
+		t.Fatalf("error must name next command, got %v", err)
+	}
+	var errRes map[string]any
+	if jerr := json.Unmarshal([]byte(out), &errRes); jerr != nil || errRes["ok"] != false {
+		t.Fatalf("expected JSON with ok:false, got %q (err=%v)", out, jerr)
+	}
+
+	// Successful turn returns its own reply, not a stale message.
+	invokeRelayDM = func(_ context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
+		return chat.Result{Output: "unique-reply-42"}, nil
+	}
+	out, err = runCLI("assistant", "send", "second try", "--json")
+	if err != nil {
+		t.Fatalf("send failed: %v (%s)", err, out)
+	}
+	var okRes map[string]any
+	if jerr := json.Unmarshal([]byte(out), &okRes); jerr != nil || okRes["ok"] != true || okRes["reply"] != "unique-reply-42" {
+		t.Fatalf("expected ok:true with unique-reply-42, got %q (err=%v)", out, jerr)
+	}
+}
+
+// Helper subprocess for TestAssistantChatCrossProcessLock.
+func TestHelperAssistantSendSubprocess(t *testing.T) {
+	if os.Getenv("TODAY_ASSISTANT_HELPER") != "1" {
+		return
+	}
+	holder := "fake-agent"
+	setupAssistantRoleHolder(t, &holder)
+	logFile := os.Getenv("TODAY_ASSISTANT_LOG")
+	msg := os.Getenv("TODAY_ASSISTANT_MSG")
+	fakeScript := os.Getenv("TODAY_ASSISTANT_SCRIPT")
+
+	prevInvoke := invokeRelayDM
+	invokeRelayDM = func(ctx context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
+		c := exec.CommandContext(ctx, fakeScript, msg, logFile)
+		out, err := c.CombinedOutput()
+		if err != nil {
+			return chat.Result{}, fmt.Errorf("fake agent: %w: %s", err, out)
+		}
+		return chat.Result{Output: strings.TrimSpace(string(out))}, nil
+	}
+	defer func() { invokeRelayDM = prevInvoke }()
+
+	var buf bytes.Buffer
+	cmd := newDMCmd()
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	cmd.SetArgs([]string{"assistant", "send", msg, "--json"})
+	if err := cmd.Execute(); err != nil {
+		fmt.Fprintf(os.Stderr, "helper send failed: %v\n%s\n", err, buf.String())
+		os.Exit(1)
+	}
+	fmt.Print(buf.String())
+}
+
+// Review-4 #3 & #6 (A-11 cross-process): Two separate OS processes run
+// `dm assistant send` at the same time with a real fake agent script on disk.
+// The file lock serializes them (zero overlap), both are answered, and no
+// process of the fake script remains.
+func TestAssistantChatCrossProcessLock(t *testing.T) {
+	tmp := t.TempDir()
+	bashyHome := filepath.Join(tmp, ".bashy")
+	memDir := t.TempDir()
+	logFile := filepath.Join(tmp, "events.log")
+	script := filepath.Join(tmp, "fake-agent.sh")
+	body := `#!/bin/sh
+echo "start $1 $(date +%s%N)" >> "$2"
+sleep 0.15
+echo "end $1 $(date +%s%N)" >> "$2"
+echo "reply-to-$1"
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	spawn := func(msg string) *exec.Cmd {
+		cmd := exec.Command(os.Args[0], "-test.run=TestHelperAssistantSendSubprocess")
+		cmd.Env = append(os.Environ(),
+			"TODAY_ASSISTANT_HELPER=1",
+			"TODAY_ASSISTANT_LOG="+logFile,
+			"TODAY_ASSISTANT_MSG="+msg,
+			"TODAY_ASSISTANT_SCRIPT="+script,
+			"HOME="+tmp,
+			"BASHY_HOME="+bashyHome,
+			"BASHY_AGENT_MEMORY_DIR="+memDir,
+			"USER=owner",
+		)
+		return cmd
+	}
+
+	c1 := spawn("proc1")
+	c2 := spawn("proc2")
+	var o1, o2 bytes.Buffer
+	c1.Stdout = &o1
+	c2.Stdout = &o2
+	if err := c1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	e1 := c1.Wait()
+	e2 := c2.Wait()
+	if e1 != nil || e2 != nil {
+		t.Fatalf("subprocesses failed: e1=%v (%s) e2=%v (%s)", e1, o1.String(), e2, o2.String())
+	}
+	if !strings.Contains(o1.String(), "reply-to-proc1") || !strings.Contains(o2.String(), "reply-to-proc2") {
+		t.Fatalf("missing replies: o1=%q o2=%q", o1.String(), o2.String())
+	}
+
+	raw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 log lines (2 start + 2 end), got %d:\n%s", len(lines), raw)
+	}
+	parseTS := func(line string) int64 {
+		fields := strings.Fields(line)
+		n, err := strconv.ParseInt(fields[2], 10, 64)
+		if err != nil {
+			t.Fatalf("bad timestamp in %q: %v", line, err)
+		}
+		return n
+	}
+	// Strictly serialized: first end must be <= second start.
+	if !strings.HasPrefix(lines[0], "start ") || !strings.HasPrefix(lines[1], "end ") ||
+		!strings.HasPrefix(lines[2], "start ") || !strings.HasPrefix(lines[3], "end ") {
+		t.Fatalf("turns overlapped across processes:\n%s", raw)
+	}
+	if parseTS(lines[1]) > parseTS(lines[2]) {
+		t.Fatalf("second turn started before first ended:\n%s", raw)
+	}
+}
+
+// Review-4 #5: `bashy meet dm assistant` with NO subcommand keeps rc.60
 // behavior — opens/reuses the cold Meet DM conversation.
 func TestAssistantDMNoActionStillOpensConversation(t *testing.T) {
 	tmp := t.TempDir()
@@ -292,15 +468,9 @@ func TestAssistantDMNoActionStillOpensConversation(t *testing.T) {
 	cmd.SetErr(&buf)
 	cmd.SetArgs([]string{"assistant"})
 	err := cmd.Execute()
-	if err != nil {
-		// On a sandbox without assistant in the fleet catalog, rc.60's resolveSeatTarget
-		// returns its normal seat error (never "missing or unknown assistant subcommand").
-		if strings.Contains(err.Error(), "missing or unknown assistant subcommand") {
-			t.Fatalf("regression: `meet dm assistant` with no action routed to runAssistantDM: %v", err)
-		}
-		return
-	}
-	if !strings.Contains(buf.String(), "Meet DM with assistant") {
-		t.Fatalf("expected rc.60 DM output, got %q", buf.String())
+	// Exact rc.60 behavior: `meet dm assistant` with no subcommand reaches the
+	// standard `dm <agent>` path (resolveSeatTarget), never runAssistantDM.
+	if err == nil || !strings.Contains(err.Error(), "assistant is a role seat, not a personal one") {
+		t.Fatalf("expected exact rc.60 role-seat error from `meet dm assistant`, got out=%q err=%v", buf.String(), err)
 	}
 }

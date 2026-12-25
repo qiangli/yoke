@@ -265,7 +265,9 @@ func TestTodayBridgeList(t *testing.T) {
 	var badHits atomic.Int32
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/today/chat/messages" && r.URL.Path != "/today_chat.js" &&
+			isOwnChatLoad := r.URL.Path == "/api/today/chat/messages" && r.Method == http.MethodGet
+			isOwnChatScript := r.URL.Path == "/today_chat.js"
+			if !isOwnChatLoad && !isOwnChatScript &&
 				(strings.Contains(r.URL.Path, "chat") || strings.Contains(r.URL.Path, "approve") || strings.Contains(r.URL.Path, "evil")) {
 				badHits.Add(1)
 			}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
@@ -552,9 +554,19 @@ func appendRelayDMWorkEvent(st relayDM, text string) error {
 }
 
 func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
+	_ = runRelayDMTurnResult(ctx, st, prompt)
+}
+
+func runRelayDMTurnResult(ctx context.Context, st relayDM, prompt string) relayDMEvent {
 	lock := relayDMLock(st.turnKey())
 	lock.Lock()
 	defer lock.Unlock()
+	if base, err := baseDir(); err == nil {
+		if fl, ferr := lockfile.AcquireWithin(filepath.Join(base, "dm-turn-"+st.turnKey()+".lock"), 20*time.Minute,
+			lockfile.Holder{Name: "meet-dm-turn", PID: os.Getpid(), Intent: "relay dm turn"}); ferr == nil {
+			defer fl.Release()
+		}
+	}
 	turnCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	// A DM uses the same ephemeral live channel as a meeting turn. The DM
@@ -588,6 +600,7 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	}
 	_ = appendRelayDMRoomEvent(st.room, st.Agent, event)
 	live.close(event.Status)
+	return event
 }
 
 const (

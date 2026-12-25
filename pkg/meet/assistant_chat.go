@@ -50,6 +50,9 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 	if err != nil {
 		return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 	}
+	if jsonOut {
+		cmd.SilenceUsage = true
+	}
 	writeJSONOut := func(v any) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(v)
 	}
@@ -100,18 +103,21 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
-		runRelayDMTurn(ctx, dm, brief+text)
-		events, err := relayDMRoomEvents(dm.room, false)
-		if err != nil {
-			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
-		}
-		var reply string
-		for i := len(events) - 1; i >= 0; i-- {
-			if events[i].Role == "assistant" {
-				reply = events[i].Text
-				break
+		ev := runRelayDMTurnResult(ctx, dm, brief+text)
+		if ev.Status == "error" {
+			const nextCmd = "bashy meet dm assistant start --json"
+			if jsonOut {
+				_ = writeJSONOut(map[string]any{
+					"ok":     false,
+					"room":   dm.room.ID,
+					"target": dm.target,
+					"error":  ev.Text,
+					"next":   nextCmd,
+				})
 			}
+			return fmt.Errorf("%s", AssistantChatError(ev.Text, nextCmd))
 		}
+		reply := ev.Text
 		if jsonOut {
 			return writeJSONOut(map[string]any{
 				"ok":      true,
