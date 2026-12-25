@@ -345,6 +345,11 @@ func Commit(opts CommitOptions) (*Result, error) {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty, Author: &author, Committer: &committer}
+	if opts.All && !opts.Amend {
+		if _, err := collapseUnmerged(r, w.Filesystem.Root(), "."); err != nil {
+			return nil, fmt.Errorf("commit: %w", err)
+		}
+	}
 	if opts.All && stagesAllHere(r, w.Filesystem.Root()) {
 		// go-git's All stages raw worktree bytes and no submodules; stage
 		// tracked changes here so core.autocrlf converts them, and moved
@@ -370,6 +375,10 @@ func Commit(opts CommitOptions) (*Result, error) {
 			return nil, fmt.Errorf("add: %w", err)
 		}
 		commitOpts.All = false
+	}
+	mergeDone, err := prepareMergeCommit(r, w.Filesystem.Root(), commitOpts, opts.Amend, false)
+	if err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
 	}
 	if opts.Amend {
 		if err := prepareAmend(r, commitOpts); err != nil {
@@ -398,6 +407,7 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
+	mergeDone()
 	short := commit.String()
 	if len(short) > 7 {
 		short = short[:7]

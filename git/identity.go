@@ -142,3 +142,17 @@ func prepareAmend(repo *gogit.Repository, opts *gogit.CommitOptions) error {
 	}
 	return nil
 }
+
+type authorKey struct{}
+
+// WithAuthor gives a commit an author of its own, as `git commit --author`
+// does: it wins over the environment and the configuration. A part left empty
+// is found as usual.
+func WithAuthor(ctx context.Context, name, email string) context.Context {
+	return context.WithValue(ctx, authorKey{}, [2]string{name, email})
+}
+
+func authorFromContext(ctx context.Context) (name, email string) {
+	a, _ := ctx.Value(authorKey{}).([2]string)
+	return a[0], a[1]
+}
