@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
@@ -175,6 +176,52 @@ func TestSuccessionStandIn(t *testing.T) {
 	wait("finish")
 }
 
+// Simulate an older inventory or queue writer between handoff steps. Keep
+// all unrelated fields byte-accurate, including large fencing counters.
+func legacyTodayWrite(t *testing.T, dir, file, lock, collection string) {
+	t.Helper()
+	held, err := lockfile.AcquireWithin(filepath.Join(dir, lock), 5*time.Second, lockfile.Holder{Intent: "legacy writer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	path := filepath.Join(dir, file)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row map[string]json.RawMessage
+	var data row
+	var rows []row
+	if json.Unmarshal(b, &data) != nil || json.Unmarshal(data[collection], &rows) != nil {
+		t.Fatal("missing", collection)
+	}
+	for _, entry := range rows {
+		for _, k := range []string{"reviewer_session", "reviewer_start", "assigned_manager", "review_offer"} {
+			delete(entry, k)
+		}
+		if r, ok := entry["request"]; ok {
+			var req row
+			if err := json.Unmarshal(r, &req); err != nil {
+				t.Fatal(err)
+			}
+			delete(req, "today")
+			entry["request"], _ = json.Marshal(req)
+		}
+	}
+	data[collection], _ = json.Marshal(rows)
+	b, err = json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path+".legacy", b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(path+".legacy", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTodaySuccession(t *testing.T) {
 	h, _, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
@@ -255,6 +302,11 @@ func TestTodaySuccession(t *testing.T) {
 	launch("first", root)
 	launch("builder", root)
 	wait("parked")
+	legacy := func() {
+		legacyTodayWrite(t, os.Getenv("BASHY_SPRINT_DIR"), "queue.json", "queue.lock", "stories")
+		legacyTodayWrite(t, p.Dir, "state.json", "pool.lock", "sessions")
+	}
+	legacy()
 	b := p.Backend.(teamFakeBackend)
 	b.start = func(ctx context.Context, a dispatch.Agent) (agentpool.Session, error) {
 		launch("successor", agentpool.TodayProject(ctx))
@@ -275,8 +327,10 @@ func TestTodaySuccession(t *testing.T) {
 		return w.Body.String()
 	}
 	req(http.MethodPost, "session", `{"name":"yara-tm","project":"`+project+`","task":"take supervision"}`, 201)
+	legacy()
 	signal("launched")
 	wait("offered")
+	legacy()
 	check := func(seat, name string) {
 		t.Helper()
 		data := req("GET", "messages", "", 200)
@@ -294,6 +348,7 @@ func TestTodaySuccession(t *testing.T) {
 	check("supervisor:2", "first")
 	signal("read")
 	wait("confirmed")
+	legacy()
 	check("supervisor:1", "successor")
 	check("manager:1", "builder")
 	check("supervisor:2", "successor")
@@ -302,6 +357,7 @@ func TestTodaySuccession(t *testing.T) {
 		t.Fatal(r)
 	}
 	wait("verified")
+	legacy()
 	check("manager:3", "builder")
 	check("supervisor:3", "successor")
 	signal("finish")
