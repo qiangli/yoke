@@ -4,6 +4,7 @@ import "time"
 
 // SprintSeat is the sprint board's current view of a conductor seat.
 type SprintSeat struct {
+	Transfer                                                  string
 	Open                                                      bool
 	Title, Reviewer, ReviewerSession, ReviewerStart, Assigned string
 	Number                                                    int64

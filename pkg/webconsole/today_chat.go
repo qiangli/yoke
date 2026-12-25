@@ -6,9 +6,11 @@ package webconsole
 import (
 	"encoding/json"
 	"errors"
+	"github.com/qiangli/yoke/pkg/agentpool"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -157,13 +159,14 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, item)
 	}
+	owner, _ := s.boardAnswerer(r)
 	status := ""
 	if working {
 		status = "Assistant is answering…"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
-		"room": roomID, "seats": seats,
+		"room": roomID, "seats": seats, "can_start": owner != "",
 		"assistant_name":  displayName,
 		"needs_assistant": holder == "",
 		"working":         working,
@@ -266,4 +269,48 @@ func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.R
 		"name":         chosen.Name,
 		"display_name": chosen.Nick,
 	})
+}
+
+func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
+	if !s.teamGate(w, r, true) {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	var in struct {
+		Name, Task string
+		Unattended bool
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(in.Task) == "" || len([]rune(in.Task)) > 140 {
+		writeJSON(w, 400, map[string]any{"error": "Choose a member and describe the work in up to 140 characters."})
+		return
+	}
+	p, err := teamPoolOpen(r.Context())
+	if err == nil {
+		var enabled []string
+		enabled, _, err = p.Inventory()
+		if err == nil {
+			for _, name := range enabled {
+				if name != in.Name {
+					continue
+				}
+				var repo string
+				repo, err = os.Getwd()
+				if err == nil {
+					_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: name}, in.Unattended)
+				}
+				if err == nil {
+					writeJSON(w, 201, map[string]any{"ok": true, "seat": "member:" + name})
+					return
+				}
+				break
+			}
+		}
+	}
+	if err != nil {
+		writeJSON(w, 503, map[string]any{"error": "Session did not start. Check capacity and prompts with bashy fleet pool status."})
+		return
+	}
+	writeJSON(w, 400, map[string]any{"error": "Choose an available member from Team."})
 }

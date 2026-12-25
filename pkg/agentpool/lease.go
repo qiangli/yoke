@@ -42,6 +42,7 @@ func (p *Pool) Inventory() ([]string, []Session, error) {
 }
 
 type Request struct {
+	Today     bool   `json:"today,omitempty"`
 	Item      string `json:"item,omitempty"`
 	Branch    string `json:"-"`
 	Brief     string `json:"-"` // one-shot input, never written to inventory
@@ -162,6 +163,22 @@ func (p *Pool) StopMember(ctx context.Context, name string) (string, error) {
 // Lease serializes the decision and reservation with every other dispatcher
 // operation. Prefer an already warm instance of the winning binding.
 func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
+	r.Today = false
+	return p.lease(ctx, r)
+}
+
+// LeaseForOwner is called after sign-in by the owner console or after
+// terminal proof. A web server has no tty, but its person is present.
+// Always override the pool default, including when the box is unchecked.
+func (p *Pool) LeaseForOwner(ctx context.Context, r Request, unattended bool) (Session, error) {
+	if r.Member == "" || cleanTask(r.Task) == "" || r.Role != "worker" {
+		return Session{}, errors.New("choose a member and purpose with bashy fleet pool lease --help")
+	}
+	r.Today = true
+	return p.lease(context.WithValue(ctx, yoloKey{}, unattended), r)
+}
+
+func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 	r.Task = cleanTask(r.Task)
 	if r.Member != "" {
 		a, err := p.member(r.Member)
@@ -175,7 +192,7 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 	}
 	var result Session
 	_, err := p.update(ctx, func(s *Status) error {
-		if !s.settings.Yolo && unattendedCaller() {
+		if !r.Today && !s.settings.Yolo && unattendedCaller() {
 			settingsPath := filepath.Join(p.Dir, "settings.json")
 			return fmt.Errorf(`agent pool: refused to start a seat that would wait at an approval prompt: this caller is unattended and approvals are off; rerun the same command with --yolo (for example bashy sprint handoff N --to band:L4 --yolo), or set "yolo": true in %s`, settingsPath)
 		}

@@ -120,7 +120,84 @@
       to.value = chosen;
     }
   }
-  card.append(head, label, picker, list, form);
+  const launch = document.createElement('details');
+  launch.hidden = true;
+  launch.style.padding = '.4rem 1rem';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Start a session';
+  const startForm = document.createElement('form');
+  startForm.style.cssText = 'display:grid;gap:.5rem;padding:.6rem 0';
+  const member = document.createElement('select');
+  member.setAttribute('aria-label', 'Team member');
+  const purpose = document.createElement('input');
+  purpose.placeholder = 'What should this session work on?';
+  purpose.maxLength = 140;
+  purpose.required = true;
+  const unattended = document.createElement('input');
+  unattended.type = 'checkbox';
+  unattended.autocomplete = 'off';
+  const consent = document.createElement('label');
+  consent.append(unattended, ' Allow unattended work for this session');
+  const start = document.createElement('button');
+  start.textContent = 'Start session';
+  start.disabled = true;
+  const notice = document.createElement('span');
+  notice.setAttribute('role', 'status');
+  startForm.append(member, purpose, consent, start, notice);
+  launch.append(summary, startForm);
+  launch.addEventListener('toggle', async function () {
+    if (!launch.open) return;
+    start.disabled = true;
+    member.replaceChildren();
+    notice.textContent = 'Checking team…';
+    try {
+      const res = await fetch('api/team', {cache: 'no-store'});
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      for (const m of data.members || []) {
+        if (!m.working) member.append(new Option(m.nick || m.name, m.name));
+      }
+      for (const m of data.addable || []) {
+        const option = new Option('Add ' + m.label, m.name);
+        option.dataset.add = 'yes';
+        member.append(option);
+      }
+      start.disabled = !member.value;
+      notice.textContent = member.value ? '' : 'No available members. Check Team.';
+    } catch (_) { notice.textContent = 'Could not load members. Reopen to retry.'; }
+  });
+  startForm.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    if (start.disabled || !purpose.value.trim()) return;
+    const option = member.selectedOptions[0];
+    const name = option.value;
+    start.disabled = true;
+    notice.textContent = 'Starting…';
+    async function post(path, body) {
+      const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      return result;
+    }
+    try {
+      if (option.dataset.add) {
+        await post('api/team/add', {name});
+        delete option.dataset.add;
+      }
+      const result = await post('api/today/chat/session', {name, task:purpose.value, unattended:unattended.checked});
+      await loadMessages();
+      to.value = result.seat;
+      purpose.value = '';
+      unattended.checked = false;
+      if (!to.value) { notice.textContent = 'Session started. Refresh to see the new seat.'; return; }
+      launch.open = false;
+      input.focus();
+    } catch (error) {
+      notice.textContent = error.message || 'Check Team before retrying.';
+      start.disabled = false;
+    }
+  });
+  card.append(head, label, launch, picker, list, form);
   slot.replaceChildren(card);
 
   // appendSafeText renders untrusted assistant output strictly as plain text
@@ -337,9 +414,10 @@
       signInLink.hidden = true;
       const data = await res.json();
       updateSeats(data.seats);
+      launch.hidden = !data.can_start;
       title.textContent = data.assistant_name || 'Assistant';
       changeBtn.hidden = false;
-      if (data.needs_assistant && !pickerOpened) {
+      if (data.needs_assistant && !pickerOpened && (!to.value || to.value === 'assistant')) {
         openPicker();
       }
       working = !!data.working;

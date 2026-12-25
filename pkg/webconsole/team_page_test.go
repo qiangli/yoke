@@ -340,3 +340,28 @@ func TestTeamPageStopFailureIsNotHidden(t *testing.T) {
 		t.Fatalf("failed stop = %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestTodayStartSession(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		member string
+		want   int
+	}{{nil, "yara-tm", 403}, {owner, "stranger", 400}, {owner, "yara-tm", 201}} {
+		w := teamReq(h, "POST", "/api/today/chat/session", "localhost", "http://localhost", `{"name":"`+tc.member+`","task":"plan work"}`, tc.cookie, false)
+		if w.Code != tc.want || strings.Contains(w.Body.String(), "lease") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	xs, err := p.Sessions()
+	if err != nil || len(xs) != 1 || xs[0].Yolo || xs[0].Request.Task != "plan work" {
+		t.Fatal(xs, err)
+	}
+	w := teamReq(h, "GET", "/api/today/chat/messages", "localhost", "http://localhost", "", owner, false)
+	if !strings.Contains(w.Body.String(), "member:yara-tm") {
+		t.Fatal(w.Body.String())
+	}
+}
