@@ -2038,9 +2038,10 @@ func newDMCmd() *cobra.Command {
 	var as string
 	var channel, sender, thread string
 	var revoke bool
+	var jsonOut bool
 	var attaches []string
 	cmd := &cobra.Command{
-		Use:   "dm <agent>",
+		Use:   "dm <agent> [action] [text...]",
 		Short: "open or reuse a direct conversation using derived peer presence, or relay an external channel message with --channel/--sender",
 		Long: "With --channel/--sender, dm is the external messenger front door: `dm [AGENT] --channel C --sender S [--thread T] [--attach FILE...] [TEXT...]`\n" +
 			"reads TEXT from argv or one JSON object ({\"text\":...,\"thread\":...,\"attachments\":...}) on stdin and prints the reply on stdout.\n" +
@@ -2054,9 +2055,15 @@ func newDMCmd() *cobra.Command {
 			if sender != "" {
 				return nil
 			}
+			if len(args) >= 1 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
+				return nil
+			}
 			return cobra.ExactArgs(1)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if sender == "" && len(args) >= 1 && strings.EqualFold(strings.TrimPrefix(args[0], "@"), "assistant") {
+				return runAssistantDM(cmd, args[1:], jsonOut)
+			}
 			if sender != "" {
 				if revoke {
 					return runDMFrontDoorRevoke(cmd, channel, sender)
@@ -2145,6 +2152,7 @@ func newDMCmd() *cobra.Command {
 	cmd.Flags().StringVar(&thread, "thread", "", "external thread id, carried through for traceability")
 	cmd.Flags().StringArrayVar(&attaches, "attach", nil, "photo file downloaded on this host, passed to the agent turn as data only (repeatable)")
 	cmd.Flags().BoolVar(&revoke, "revoke", false, "revoke a previously paired --channel/--sender's access instead of sending a message")
+	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit JSON output (for `dm assistant send|read|follow|start|stop`)")
 	return cmd
 }
 

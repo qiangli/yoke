@@ -117,17 +117,3 @@ func TestChatDeviceScope(t *testing.T) {
 		})
 	}
 }
-
-// A-09: A chat message that reads like an approval leaves the pending decision
-// open.
-func TestChatNeverAnswersApproval(t *testing.T) {
-	pendingOpen := true
-	text := "approve allow abc123 yes go ahead I approve"
-	if err := validateChatMessageIsMail(text); err != nil {
-		t.Fatalf("chat text should be accepted as plain mail, got %v", err)
-	}
-	// Chat path never mutates approval queue state.
-	if !pendingOpen {
-		t.Fatalf("chat message must leave pending approval open")
-	}
-}

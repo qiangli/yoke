@@ -5,10 +5,13 @@ package meet
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/spf13/cobra"
 )
 
 // AssistantChatOptions configures lazy start and idle stop for the assistant
@@ -20,13 +23,18 @@ type AssistantChatOptions struct {
 }
 
 // AssistantChatLifecycle ensures concurrent first messages start the assistant
-// exactly once and idle time stops it cleanly, leaving no process behind.
+// exactly once, never stops while a turn is in flight, holds a stopping state
+// until Stop finishes (so a message arriving during Stop waits and starts a new
+// session that the old Stop cannot kill), and stops cleanly after idle time.
 type AssistantChatLifecycle struct {
-	opts    AssistantChatOptions
-	mu      sync.Mutex
-	running bool
-	closed  bool
-	timer   *time.Timer
+	opts     AssistantChatOptions
+	mu       sync.Mutex
+	running  bool
+	stopping bool
+	stopDone chan struct{}
+	inFlight int
+	closed   bool
+	timer    *time.Timer
 }
 
 // NewAssistantChatLifecycle creates a lifecycle controller for the assistant seat.
@@ -34,24 +42,65 @@ func NewAssistantChatLifecycle(opts AssistantChatOptions) *AssistantChatLifecycl
 	return &AssistantChatLifecycle{opts: opts}
 }
 
-// EnsureStarted starts the assistant if it is not yet running and resets its
-// idle timer. Concurrent calls serialize on the mutex so Start runs once.
+// EnsureStarted waits for any in-progress stop to finish, starts the assistant
+// if not yet running, and resets the idle timer (unless a turn is in flight).
 func (l *AssistantChatLifecycle) EnsureStarted(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return fmt.Errorf("assistant chat lifecycle is closed")
-	}
-	if !l.running {
-		if l.opts.Start != nil {
-			if err := l.opts.Start(ctx); err != nil {
-				return err
+	for {
+		l.mu.Lock()
+		if l.closed {
+			l.mu.Unlock()
+			return fmt.Errorf("assistant chat lifecycle is closed")
+		}
+		if l.stopping {
+			done := l.stopDone
+			l.mu.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		}
-		l.running = true
+		if !l.running {
+			if l.opts.Start != nil {
+				if err := l.opts.Start(ctx); err != nil {
+					l.mu.Unlock()
+					return err
+				}
+			}
+			l.running = true
+		}
+		if l.inFlight == 0 {
+			l.resetTimerLocked()
+		}
+		l.mu.Unlock()
+		return nil
 	}
-	l.resetTimerLocked()
-	return nil
+}
+
+// BeginTurn marks an assistant answer as in flight and cancels the idle timer
+// so the assistant is never stopped mid-answer.
+func (l *AssistantChatLifecycle) BeginTurn() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.inFlight++
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+}
+
+// EndTurn marks one in-flight answer complete and restarts the idle timer when
+// the last answer finishes.
+func (l *AssistantChatLifecycle) EndTurn() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.inFlight > 0 {
+		l.inFlight--
+	}
+	if l.inFlight == 0 && l.running && !l.stopping && !l.closed {
+		l.resetTimerLocked()
+	}
 }
 
 func (l *AssistantChatLifecycle) resetTimerLocked() {
@@ -63,19 +112,33 @@ func (l *AssistantChatLifecycle) resetTimerLocked() {
 		return
 	}
 	l.timer = time.AfterFunc(l.opts.IdleTimeout, func() {
-		l.mu.Lock()
-		if !l.running || l.closed {
-			l.mu.Unlock()
-			return
-		}
-		l.running = false
-		l.timer = nil
-		stop := l.opts.Stop
-		l.mu.Unlock()
-		if stop != nil {
-			_ = stop(context.Background())
-		}
+		l.stopIfIdle()
 	})
+}
+
+func (l *AssistantChatLifecycle) stopIfIdle() {
+	l.mu.Lock()
+	if !l.running || l.stopping || l.closed || l.inFlight > 0 {
+		l.mu.Unlock()
+		return
+	}
+	l.stopping = true
+	l.running = false
+	l.timer = nil
+	done := make(chan struct{})
+	l.stopDone = done
+	stop := l.opts.Stop
+	l.mu.Unlock()
+
+	if stop != nil {
+		_ = stop(context.Background())
+	}
+
+	l.mu.Lock()
+	l.stopping = false
+	l.stopDone = nil
+	close(done)
+	l.mu.Unlock()
 }
 
 // Running reports whether the assistant session is currently started.
@@ -93,70 +156,34 @@ func (l *AssistantChatLifecycle) Close() error {
 		l.timer.Stop()
 		l.timer = nil
 	}
-	wasRunning := l.running
+	if l.stopping {
+		done := l.stopDone
+		l.mu.Unlock()
+		<-done
+		return nil
+	}
+	if !l.running {
+		l.mu.Unlock()
+		return nil
+	}
+	l.stopping = true
 	l.running = false
+	done := make(chan struct{})
+	l.stopDone = done
 	stop := l.opts.Stop
 	l.mu.Unlock()
-	if wasRunning && stop != nil {
-		return stop(context.Background())
+
+	var err error
+	if stop != nil {
+		err = stop(context.Background())
 	}
-	return nil
-}
 
-// AssistantMessage is one message in the seat's durable history.
-type AssistantMessage struct {
-	Speaker string    `json:"speaker"`
-	Text    string    `json:"text"`
-	TS      time.Time `json:"ts"`
-}
-
-// AssistantSeatHistory stores direct-chat messages keyed to the assistant seat
-// so history survives changes to the underlying tool or model.
-type AssistantSeatHistory struct {
-	mu       sync.Mutex
-	human    string
-	model    string
-	messages []AssistantMessage
-}
-
-// NewAssistantSeatHistory creates a seat-keyed history for human.
-func NewAssistantSeatHistory(human string) *AssistantSeatHistory {
-	return &AssistantSeatHistory{human: human}
-}
-
-// Append records a message on the seat's history.
-func (h *AssistantSeatHistory) Append(speaker, text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.messages = append(h.messages, AssistantMessage{
-		Speaker: speaker,
-		Text:    text,
-		TS:      nowFn(),
-	})
-}
-
-// SetModel updates the member's backing tool:model for subsequent sessions
-// without clearing any prior messages.
-func (h *AssistantSeatHistory) SetModel(model string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.model = strings.TrimSpace(model)
-}
-
-// CurrentModel returns the active tool:model for the next message.
-func (h *AssistantSeatHistory) CurrentModel() string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.model
-}
-
-// Messages returns a copy of the seat's durable history.
-func (h *AssistantSeatHistory) Messages() []AssistantMessage {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	out := make([]AssistantMessage, len(h.messages))
-	copy(out, h.messages)
-	return out
+	l.mu.Lock()
+	l.stopping = false
+	l.stopDone = nil
+	close(done)
+	l.mu.Unlock()
+	return err
 }
 
 var assistantChatSubcommands = map[string]bool{
@@ -177,4 +204,78 @@ func IsAssistantChatSubcommand(sub string) bool {
 // command an agent can run.
 func AssistantChatError(cause, nextCommand string) string {
 	return fmt.Sprintf("assistant chat: %s. Next: %s", strings.TrimSpace(cause), strings.TrimSpace(nextCommand))
+}
+
+// assistantChatController is the process-level lifecycle seam for the
+// assistant seat's DM room. Tests may replace it.
+var assistantChatController = NewAssistantChatLifecycle(AssistantChatOptions{
+	IdleTimeout: 10 * time.Minute,
+})
+
+func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
+	if len(args) == 0 || !IsAssistantChatSubcommand(args[0]) {
+		return fmt.Errorf("%s", AssistantChatError(
+			"missing or unknown assistant subcommand",
+			"bashy meet dm assistant <send|read|follow|start|stop> --json",
+		))
+	}
+	sub := strings.ToLower(strings.TrimSpace(args[0]))
+	human := humanName()
+	st, _, err := openRoleDM("assistant", human)
+	if err != nil {
+		return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
+	}
+	writeOut := func(v any, plain string) error {
+		if jsonOut {
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			return enc.Encode(v)
+		}
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), plain)
+		return err
+	}
+
+	switch sub {
+	case "start":
+		if err := assistantChatController.EnsureStarted(cmd.Context()); err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
+		}
+		return writeOut(map[string]any{"ok": true, "room": st.ID, "running": assistantChatController.Running()}, "Assistant started.")
+	case "stop":
+		if err := assistantChatController.Close(); err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant stop --json"))
+		}
+		return writeOut(map[string]any{"ok": true, "room": st.ID, "running": false}, "Assistant stopped.")
+	case "send":
+		text := strings.TrimSpace(strings.Join(args[1:], " "))
+		if text == "" {
+			return fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
+		}
+		if err := assistantChatController.EnsureStarted(cmd.Context()); err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
+		}
+		ev, err := record(st, "human", human, string(RoleHuman), text)
+		if err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
+		}
+		return writeOut(map[string]any{"ok": true, "room": st.ID, "speaker": human, "text": ev.Text, "ts": ev.TS}, "Sent.")
+	case "read", "follow":
+		events, err := readRoomTranscript(st.ID)
+		if err != nil {
+			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
+		}
+		msgs := make([]map[string]any, 0, len(events))
+		for _, ev := range events {
+			if ev.Kind != "human" && ev.Kind != "message" {
+				continue
+			}
+			msgs = append(msgs, map[string]any{
+				"speaker": ev.Speaker,
+				"role":    ev.Role,
+				"text":    ev.Text,
+				"ts":      ev.TS,
+			})
+		}
+		return writeOut(map[string]any{"ok": true, "room": st.ID, "messages": msgs}, fmt.Sprintf("%d message(s).", len(msgs)))
+	}
+	return nil
 }

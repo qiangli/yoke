@@ -1,15 +1,19 @@
 (function () {
   'use strict';
 
+  const REFRESH_MS = 15000;
   const slot = document.getElementById('today-chat-slot');
   if (!slot) return;
 
   const style = document.createElement('style');
   style.textContent = [
     '#today-chat-card { border: 1px solid var(--border); border-radius: 12px; background: var(--card); display: flex; flex-direction: column; min-height: 420px; }',
-    '#today-chat-head { padding: .75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; }',
+    '#today-chat-head { padding: .75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: .5rem; }',
     '#today-chat-state { font-size: .8rem; font-weight: 400; color: var(--muted-foreground); }',
+    '#today-chat-retry { font: inherit; font-size: .78rem; padding: .2rem .55rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer; }',
+    '#today-chat-retry[hidden] { display: none; }',
     '#today-chat-list { flex: 1; padding: .75rem 1rem; display: flex; flex-direction: column; gap: .6rem; overflow-y: auto; max-height: 520px; }',
+    '.tc-empty { font-size: .88rem; color: var(--muted-foreground); }',
     '.tc-msg { padding: .55rem .75rem; border-radius: 10px; background: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; font-size: .92rem; }',
     '.tc-msg.tc-owner { align-self: flex-end; background: var(--primary); color: #fff; }',
     '.tc-who { font-size: .75rem; color: var(--muted-foreground); margin-bottom: .15rem; }',
@@ -27,9 +31,16 @@
   head.id = 'today-chat-head';
   const title = document.createElement('span');
   title.textContent = 'Assistant';
+  const stateWrap = document.createElement('span');
   const stateEl = document.createElement('span');
   stateEl.id = 'today-chat-state';
-  head.append(title, stateEl);
+  const retryBtn = document.createElement('button');
+  retryBtn.id = 'today-chat-retry';
+  retryBtn.type = 'button';
+  retryBtn.textContent = 'Try again';
+  retryBtn.hidden = true;
+  stateWrap.append(stateEl, document.createTextNode(' '), retryBtn);
+  head.append(title, stateWrap);
 
   const list = document.createElement('div');
   list.id = 'today-chat-list';
@@ -82,7 +93,7 @@
     list.replaceChildren();
     if (!messages || !messages.length) {
       const empty = document.createElement('div');
-      empty.id = 'today-chat-state';
+      empty.className = 'tc-empty';
       empty.textContent = 'No messages yet. Say hello to start.';
       list.append(empty);
       return;
@@ -108,15 +119,24 @@
       });
       if (!res.ok) {
         stateEl.textContent = 'Assistant is not ready yet';
+        retryBtn.hidden = false;
         return;
       }
       const data = await res.json();
       stateEl.textContent = data.status || '';
+      retryBtn.hidden = true;
       renderMessages(data.messages || []);
     } catch (e) {
       stateEl.textContent = 'Assistant is not ready yet';
+      retryBtn.hidden = false;
     }
   }
+
+  retryBtn.addEventListener('click', function () {
+    retryBtn.hidden = true;
+    stateEl.textContent = 'Checking…';
+    loadMessages();
+  });
 
   form.addEventListener('submit', async function (ev) {
     ev.preventDefault();
@@ -124,6 +144,7 @@
     if (!text) return;
     sendBtn.disabled = true;
     stateEl.textContent = 'Sending…';
+    retryBtn.hidden = true;
     try {
       const res = await fetch('api/today/chat/messages', {
         method: 'POST',
@@ -133,16 +154,23 @@
       });
       if (!res.ok) {
         stateEl.textContent = 'Could not send right now';
+        retryBtn.hidden = false;
         return;
       }
       input.value = '';
       await loadMessages();
     } catch (e) {
       stateEl.textContent = 'Could not send right now';
+      retryBtn.hidden = false;
     } finally {
       sendBtn.disabled = false;
     }
   });
 
   loadMessages();
+
+  setInterval(function () {
+    if (document.hidden) return;
+    loadMessages();
+  }, REFRESH_MS);
 })();

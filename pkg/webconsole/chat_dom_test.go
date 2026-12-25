@@ -63,3 +63,42 @@ func TestChatTextIsInert(t *testing.T) {
 		t.Fatalf("expected safe link to show its address, got %q", slotText)
 	}
 }
+
+// Review-1 #7: unique #today-chat-state id, Try again button on failed load,
+// and failed send keeps the typed draft text.
+func TestChatUIStatesAndDraft(t *testing.T) {
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				http.Error(w, "offline", http.StatusServiceUnavailable)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	base, ctx, _ := todayDOMEnv(t, `<!doctype html><html><body><p>ok</p></body></html>`, wrap)
+	var stateCount int
+	var retryVisible bool
+	var draftAfterFail string
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/today/"),
+		chromedp.WaitVisible(`#today-chat-retry`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelectorAll('#today-chat-state').length`, &stateCount),
+		chromedp.Evaluate(`!document.querySelector('#today-chat-retry').hidden`, &retryVisible),
+		chromedp.SendKeys(`#today-chat-input`, "keep this draft", chromedp.ByQuery),
+		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Value(`#today-chat-input`, &draftAfterFail, chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if stateCount != 1 {
+		t.Fatalf("expected exactly 1 #today-chat-state element, got %d", stateCount)
+	}
+	if !retryVisible {
+		t.Fatalf("expected Try again button visible on failed load")
+	}
+	if draftAfterFail != "keep this draft" {
+		t.Fatalf("failed send must keep typed draft, got %q", draftAfterFail)
+	}
+}

@@ -96,12 +96,3 @@ func checkChatDeviceScope(r *http.Request, scopes []string, write bool) error {
 	}
 	return nil
 }
-
-// validateChatMessageIsMail accepts chat text as plain mail to the assistant
-// seat. Chat text never answers an approval or runs as a command.
-func validateChatMessageIsMail(text string) error {
-	if strings.TrimSpace(text) == "" {
-		return fmt.Errorf("chat message cannot be empty")
-	}
-	return nil
-}
