@@ -284,7 +284,7 @@ func Add(opts AddOptions) (*Result, error) {
 	}
 	before, beforeMode := indexSnapshot(r), indexModes(r)
 	if opts.All {
-		if _, err := w.Add("."); err != nil {
+		if err := addPath(r, w, "."); err != nil {
 			return nil, fmt.Errorf("add: %w", err)
 		}
 		if err := finishAdd(r, w.Filesystem.Root(), before, beforeMode); err != nil {
@@ -292,7 +292,7 @@ func Add(opts AddOptions) (*Result, error) {
 		}
 		return &Result{Success: true, Message: "Added all changes"}, nil
 	}
-	if _, err := w.Add(opts.Path); err != nil {
+	if err := addPath(r, w, opts.Path); err != nil {
 		return nil, fmt.Errorf("add %s: %w", opts.Path, err)
 	}
 	if err := finishAdd(r, w.Filesystem.Root(), before, beforeMode); err != nil {
@@ -331,9 +331,10 @@ func Commit(opts CommitOptions) (*Result, error) {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
 	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty}
-	if mode := coreAutoCRLF(r); opts.All && (mode == "true" || mode == "input" || !coreFileMode(r)) {
-		// go-git's All stages raw worktree bytes; stage tracked changes
-		// here so core.autocrlf converts them as host git's -a would.
+	if opts.All && stagesAllHere(r, w.Filesystem.Root()) {
+		// go-git's All stages raw worktree bytes and no submodules; stage
+		// tracked changes here so core.autocrlf converts them, and moved
+		// submodules are recorded, as host git's -a would.
 		st, err := worktreeStatus(w)
 		if err != nil {
 			return nil, fmt.Errorf("status: %w", err)
@@ -342,7 +343,7 @@ func Commit(opts CommitOptions) (*Result, error) {
 		for path, fs := range st {
 			switch fs.Worktree {
 			case gogit.Modified:
-				if _, err := w.Add(path); err != nil {
+				if err := addPath(r, w, path); err != nil {
 					return nil, fmt.Errorf("add %s: %w", path, err)
 				}
 			case gogit.Deleted:

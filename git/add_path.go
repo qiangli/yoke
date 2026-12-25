@@ -1,0 +1,129 @@
+package git
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+)
+
+// errInSubmodule refuses a path that belongs to a submodule's own index.
+type errInSubmodule struct{ path, sub string }
+
+func (e *errInSubmodule) Error() string {
+	return fmt.Sprintf("Pathspec '%s' is in submodule '%s'. Run git add in '%s' and commit there, then git add %s here", e.path, e.sub, e.sub, e.sub)
+}
+
+// addPath stages path (relative to the repository root, "." for everything) as
+// wt.Add does, and records the checked-out commit of every submodule it
+// covers. go-git has no notion of adding a gitlink: it takes the submodule's
+// directory for a plain one, and stages nothing or fails reading it as a file.
+func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
+	root := wt.Filesystem.Root()
+	name := filepath.ToSlash(filepath.Clean(path))
+	links, err := checkedOutGitlinks(repo, root)
+	if err != nil {
+		return err
+	}
+	covered := links[:0:0]
+	for _, link := range links {
+		switch {
+		case name == link:
+			return stageGitlinks(repo, root, []string{link})
+		case strings.HasPrefix(name, link+"/"):
+			return &errInSubmodule{path: name, sub: link}
+		case name == "." || strings.HasPrefix(link, name+"/"):
+			covered = append(covered, link)
+		}
+	}
+	if len(covered) == 0 {
+		_, err := wt.Add(path)
+		return err
+	}
+	st, err := worktreeStatus(wt)
+	if err != nil {
+		return err
+	}
+	for file, fs := range st {
+		if fs.Worktree == gogit.Unmodified || slices.Contains(covered, file) {
+			continue
+		}
+		if name != "." && !strings.HasPrefix(file, name+"/") {
+			continue
+		}
+		if err := wt.AddWithOptions(&gogit.AddOptions{Path: file, SkipStatus: true}); err != nil {
+			return err
+		}
+	}
+	return stageGitlinks(repo, root, covered)
+}
+
+// checkedOutGitlinks lists the index's gitlinks that are directories on disk.
+// One that is gone or was replaced by a file is staged like any other path.
+func checkedOutGitlinks(repo *gogit.Repository, root string) ([]string, error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, e := range idx.Entries {
+		if e.Mode != filemode.Submodule {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name))); err == nil && fi.IsDir() {
+			links = append(links, e.Name)
+		}
+	}
+	return links, nil
+}
+
+// stageGitlinks points the named gitlinks at the commit checked out in each.
+// Without a checkout (an empty directory) the recorded commit stands, as in
+// host git.
+func stageGitlinks(repo *gogit.Repository, root string, names []string) error {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, e := range idx.Entries {
+		if e.Mode != filemode.Submodule || !slices.Contains(names, e.Name) {
+			continue
+		}
+		dir := filepath.Join(root, filepath.FromSlash(e.Name))
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		sub, err := openCheckout(dir)
+		if err != nil {
+			return fmt.Errorf("open submodule '%s': %w. Restore it with git submodule update --init %s", e.Name, err, e.Name)
+		}
+		head, err := sub.Head()
+		if err != nil {
+			return fmt.Errorf("'%s' does not have a commit checked out: %w. Check one out in '%s', then add it again", e.Name, err, e.Name)
+		}
+		if e.Hash != head.Hash() {
+			e.Hash = head.Hash()
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return repo.Storer.SetIndex(idx)
+}
+
+// stagesAllHere reports whether `commit -a` has to stage tracked changes
+// through worktreeStatus and addPath: go-git's own All stages raw bytes and
+// cannot stage a submodule.
+func stagesAllHere(repo *gogit.Repository, root string) bool {
+	if mode := coreAutoCRLF(repo); mode == "true" || mode == "input" || !coreFileMode(repo) {
+		return true
+	}
+	links, err := checkedOutGitlinks(repo, root)
+	return err != nil || len(links) > 0
+}

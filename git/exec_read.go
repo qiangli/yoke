@@ -1229,6 +1229,15 @@ func diffPathspecs(repo *gogit.Repository, dir string, specs []string) ([]string
 	return out, nil
 }
 
+// diffNameLine is one entry of `diff --name-only`: C-quoted on a line of its
+// own, or raw and NUL-terminated under -z.
+func diffNameLine(name string, nul bool) string {
+	if nul {
+		return name + "\x00"
+	}
+	return quotePath(name, false) + "\n"
+}
+
 func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
@@ -1241,6 +1250,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	stat := false
 	quiet := false
 	nameOnly := false
+	nul := false
 	diffFilter := ""
 	ignoreSubmodules := false
 	var operands, paths []string
@@ -1275,6 +1285,8 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			quiet = true
 		case arg == "--name-only":
 			nameOnly = true
+		case arg == "-z":
+			nul = true
 		case arg == "--diff-filter" && i+1 < len(args):
 			i++
 			diffFilter += args[i]
@@ -1285,6 +1297,10 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		default:
 			operands = append(operands, arg)
 		}
+	}
+
+	if nul && (!nameOnly || stat) {
+		return nil, ErrUnsupported // -z is served for the name list only
 	}
 
 	// Interpret positionals after parsing flags so --stat may follow its revisions.
@@ -1329,7 +1345,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return nil, err
 	}
 	if nameOnly && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
-		out, err := diffNameOnlyRevisions(repo, revs, paths, noRenames, diffFilter)
+		out, err := diffNameOnlyRevisions(repo, revs, paths, noRenames, nul, diffFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -1424,7 +1440,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	if nameOnly {
 		var b strings.Builder
 		for _, p := range changed() {
-			b.WriteString(quotePath(p, false) + "\n")
+			b.WriteString(diffNameLine(p, nul))
 		}
 		return &ExecResult{Stdout: b.String()}, nil
 	}
@@ -2071,7 +2087,7 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 				return nil, ErrUnsupported
 			}
 			for path := range status {
-				if _, err := wt.Add(path); err != nil {
+				if err := addPath(repo, wt, path); err != nil {
 					return nil, ErrUnsupported
 				}
 			}
@@ -2085,7 +2101,11 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 			return nil, ErrUnsupported
 		}
 		relPath := relToRepoRoot(root, dir, arg)
-		if _, err := wt.Add(relPath); err != nil {
+		if err := addPath(repo, wt, relPath); err != nil {
+			var inside *errInSubmodule
+			if errors.As(err, &inside) {
+				return &ExecResult{Stderr: fmt.Sprintf("fatal: Pathspec '%s' is in submodule '%s'\n", arg, inside.sub), ExitCode: 128}, nil
+			}
 			return nil, ErrUnsupported
 		}
 	}
@@ -2246,7 +2266,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	}
 
 	opts := &gogit.CommitOptions{Amend: amend, All: all, AllowEmptyCommits: allowEmpty}
-	if mode := coreAutoCRLF(repo); all && (mode == "true" || mode == "input" || !coreFileMode(repo)) {
+	if all && stagesAllHere(repo, wt.Filesystem.Root()) {
 		st, err := worktreeStatus(wt)
 		if err != nil {
 			return nil, ErrUnsupported
@@ -2255,7 +2275,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 		for path, fs := range st {
 			switch fs.Worktree {
 			case gogit.Modified:
-				if _, err := wt.Add(path); err != nil {
+				if err := addPath(repo, wt, path); err != nil {
 					return nil, ErrUnsupported
 				}
 			case gogit.Deleted:
@@ -4094,10 +4114,6 @@ func nativeLsFiles(_ context.Context, dir string, args []string) (*ExecResult, e
 			return nil, ErrUnsupported
 		}
 	}
-	if z && stage {
-		return nil, ErrUnsupported
-	}
-
 	worktreeRoot := evalSymlinksPartial(wt.Filesystem.Root())
 	absDir := evalSymlinksPartial(dir)
 	relDir, err := filepath.Rel(worktreeRoot, absDir)
