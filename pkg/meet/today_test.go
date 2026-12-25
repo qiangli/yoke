@@ -109,3 +109,25 @@ func TestTodayProof(t *testing.T) {
 		t.Fatal("unmatched reply")
 	}
 }
+
+func TestTodayNewSprint(t *testing.T) {
+	todayFixture(t)
+	previous := role.SprintSeats
+	todaySteer = func(c room.Card, from, line string) (chat.SteerReceipt, error) {
+		if c.ID != "manual" || !strings.HasSuffix(line, "Start a new sprint") {
+			t.Fatal(c.ID, line)
+		}
+		role.SprintSeats = func(now time.Time) ([]role.SprintSeat, error) {
+			s, _ := previous(now)
+			return append(s, role.SprintSeat{Number: 11, Open: true, Title: "new plan", Holder: "new-manager", Reviewer: "judge"}), nil
+		}
+		return chat.SteerReceipt{TurnStarted: true}, nil
+	}
+	if _, err := TodaySend(t.Context(), "owner", "supervisor:9", "new", "Start a new sprint"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := TodaySeats()
+	if err != nil || len(list) != 5 || list[3].Name != "new-manager" || list[4].Name != "judge" {
+		t.Fatal(list, err)
+	}
+}

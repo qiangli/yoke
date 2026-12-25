@@ -318,3 +318,21 @@ func TestLeaseEndsWithHolder(t *testing.T) {
 		}
 	})
 }
+
+func TestTodayLease(t *testing.T) {
+	p, _ := memberFixture(t)
+	t.Setenv("BASHY_UNATTENDED_AGENT", "1")
+	r := Request{Role: "worker", Repo: "app", Member: "alpha-one", Task: "review"}
+	if _, err := p.Lease(t.Context(), r); err == nil {
+		t.Fatal("normal unattended lease allowed")
+	}
+	for _, enabled := range []bool{false, true} {
+		x, err := p.LeaseForOwner(t.Context(), r, enabled)
+		if err != nil || x.Yolo != enabled || !x.Request.Today {
+			t.Fatal(x, err)
+		}
+		if err := p.Release(t.Context(), x.Lease); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

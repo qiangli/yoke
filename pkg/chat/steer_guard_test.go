@@ -416,7 +416,7 @@ func TestRelayTypesOnlySteers(t *testing.T) {
 func TestSystemSteerCallers(t *testing.T) {
 	allowed := map[string]string{
 		"pkg/weave/sprint_review_loop.go:SteerSystem":     "a seat this handoff has just leased",
-		"pkg/meet/today.go:SteerAsPerson":                 "Today signed-in owner or proven terminal person, fixed team seats only",
+		"pkg/meet/today.go:SteerAsPerson":                 "Today owner, write-granted paired phone or proven terminal person, fixed team seats only",
 		"pkg/webconsole/session_console.go:SteerAsPerson": "the signed-in owner at the console",
 	}
 	found := map[string]bool{}
