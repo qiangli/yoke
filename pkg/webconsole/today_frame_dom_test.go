@@ -725,8 +725,9 @@ document.getElementById('out').textContent = JSON.stringify(r);
 	}
 }
 
-// A-20 (Review #5): today.read strips needs_you section, strips item command
-// answers, and clears caught_up when an open need exists.
+// A-20 (Review #5 & review-2 #5): today.read strips needs_you section, strips
+// item command answers, strips command-like `next` (keeping plain sentences),
+// and clears caught_up when an open need exists.
 func TestTodayFeedDedupsNeedsAndCommands(t *testing.T) {
 	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Dedup</title></head><body>
 <div id="out">waiting</div>
@@ -737,7 +738,11 @@ func TestTodayFeedDedupsNeedsAndCommands(t *testing.T) {
   const hasNeeds = ids.includes('needs_you');
   const hasAnswers = (doc.sections || []).some(s => (s.items || []).some(it => (it.answers || []).length > 0));
   const caughtUp = doc.caught_up || '';
-  const ok = !hasNeeds && !hasAnswers && caughtUp === '' && ids.includes('work');
+  const work = (doc.sections || []).find(s => s.id === 'work');
+  const cmdItem = (work?.items || []).find(it => it.id === 'todo:1');
+  const plainItem = (work?.items || []).find(it => it.id === 'todo:2');
+  const ok = !hasNeeds && !hasAnswers && caughtUp === '' && ids.includes('work') &&
+    !cmdItem?.next && plainItem?.next === 'Review the draft when ready';
   document.getElementById('out').textContent = JSON.stringify({ ok, ids, hasAnswers, caughtUp });
   window.parent.postMessage({ bridge: 'today', call: 'size', height: ok ? 311 : 999 }, '*');
 })();
@@ -748,7 +753,10 @@ func TestTodayFeedDedupsNeedsAndCommands(t *testing.T) {
 		"stats": "1 agent live · 1 sprint running",
 		"sections": [
 			{"id": "needs_you", "title": "Needs you", "items": [{"id": "approve:1", "title": "Approve release", "answers": [{"label":"Allow","command":"bashy approve allow 1"}]}]},
-			{"id": "work", "title": "Work", "items": [{"id": "todo:1", "title": "Fix typo", "summary": "2 open items", "answers": [{"label":"Run","command":"bashy todo list"}]}]}
+			{"id": "work", "title": "Work", "items": [
+				{"id": "todo:1", "title": "Fix typo", "summary": "2 open items", "next": "bashy todo list", "answers": [{"label":"Run","command":"bashy todo list"}]},
+				{"id": "todo:2", "title": "Draft notes", "summary": "Ready", "next": "Review the draft when ready"}
+			]}
 		],
 		"caught_up": "You are caught up."
 	}`
@@ -773,6 +781,74 @@ func TestTodayFeedDedupsNeedsAndCommands(t *testing.T) {
 	}
 	if gotHeight != "311px" {
 		t.Fatalf("today.read did not strip needs_you/answers/caught_up (got sentinel height %q, want 311px)", gotHeight)
+	}
+}
+
+// Review-2 #1: two reads with only updated generated_at/last_seen must leave
+// the frame untouched; a new item must refresh it.
+func TestTodayRefreshStableTimes(t *testing.T) {
+	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Refresh</title></head><body>
+<p>loaded</p>
+<script>
+window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
+</script></body></html>`
+	feed := newFakeTodayFeed(t, feedHTML)
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:00:00Z","last_seen":"2026-12-24T11:00:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"}]}]}`
+	opts := Options{
+		Panels: []Panel{
+			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		},
+	}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("today frame not ready: %v", err)
+	}
+	// Count frame reloads by watching the srcdoc attribute mutation on the parent.
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		window.__srcdocWrites = 0;
+		const f = document.querySelector('#today-feed-frame');
+		const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
+		Object.defineProperty(f, 'srcdoc', {
+			configurable: true,
+			get() { return desc.get.call(this); },
+			set(v) { window.__srcdocWrites += 1; return desc.set.call(this, v); }
+		});
+	})()`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// Update only generated_at and last_seen -> must NOT reload frame.
+	feed.mu.Lock()
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:01:00Z","last_seen":"2026-12-24T11:01:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"}]}]}`
+	feed.mu.Unlock()
+	var writesAfterTimeOnly int
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Evaluate(`window.__srcdocWrites`, &writesAfterTimeOnly),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if writesAfterTimeOnly != 0 {
+		t.Fatalf("frame reloaded %d time(s) on timestamp-only change (generated_at/last_seen)", writesAfterTimeOnly)
+	}
+
+	// Add a new item -> MUST reload frame.
+	feed.mu.Lock()
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:02:00Z","last_seen":"2026-12-24T11:02:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"},{"id":"t2","title":"Item 2"}]}]}`
+	feed.mu.Unlock()
+	var writesAfterNewItem int
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
+		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Evaluate(`window.__srcdocWrites`, &writesAfterNewItem),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if writesAfterNewItem != 1 {
+		t.Fatalf("expected frame to reload once after new item, got %d write(s)", writesAfterNewItem)
 	}
 }
 

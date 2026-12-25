@@ -201,11 +201,35 @@ func isTodayRelayed(r *http.Request) bool {
 	return pfx != "/today"
 }
 
+// cspLockResponseWriter enforces our sandbox Content-Security-Policy header on
+// every local answer passed through under /today/, ignoring any CSP header the
+// agent-written shaped server tries to set.
+type cspLockResponseWriter struct {
+	http.ResponseWriter
+	csp         string
+	wroteHeader bool
+}
+
+func (w *cspLockResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.Header().Set("Content-Security-Policy", w.csp)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *cspLockResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
 // todayFrameHandler serves the core Today console page at /today/ and wraps
-// the shaped feed HTML at /today/feed. Data endpoints (data.json, view.json)
-// and requests arriving via the hosted relay pass straight through unchanged.
-// Any other sub-path receives a sandbox CSP header so opening it directly
-// keeps an opaque origin.
+// the shaped feed HTML at /today/feed. Every other local answer under /today/
+// (including data.json and view.json) is locked with our sandbox CSP header so
+// an agent-written shaped server can never replace our policy or serve active
+// HTML in the console's origin. Requests via the hosted relay pass through.
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
@@ -256,11 +280,9 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				}
 				return
 			}
-		case "/data.json", "/view.json":
-			next.ServeHTTP(w, r)
-			return
 		}
-		w.Header().Set("Content-Security-Policy", todayDirectSubpathCSP)
-		next.ServeHTTP(w, r)
+		locked := &cspLockResponseWriter{ResponseWriter: w, csp: todayDirectSubpathCSP}
+		locked.Header().Set("Content-Security-Policy", todayDirectSubpathCSP)
+		next.ServeHTTP(locked, r)
 	})
 }

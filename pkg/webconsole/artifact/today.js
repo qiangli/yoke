@@ -68,6 +68,9 @@
             if (!item || typeof item !== 'object') return item;
             const copy = Object.assign({}, item);
             delete copy.answers;
+            if (typeof copy.next === 'string' && /^\s*bashy\b/.test(copy.next)) {
+              delete copy.next;
+            }
             return copy;
           })
         : [];
@@ -198,11 +201,19 @@
       .catch(function () {});
   }
 
+  function recordDigest(doc) {
+    if (!doc || typeof doc !== 'object') return JSON.stringify(doc);
+    const stable = Object.assign({}, doc);
+    delete stable.generated_at;
+    delete stable.last_seen;
+    return JSON.stringify(stable);
+  }
+
   function loadStatus(refreshFrameOnChange) {
     readJSON('today/data.json')
       .then(function (doc) {
         if (statusEl && doc.stats) statusEl.textContent = doc.stats;
-        const digest = JSON.stringify(doc);
+        const digest = recordDigest(doc);
         if (refreshFrameOnChange && lastRecordDigest && digest !== lastRecordDigest) {
           if (fallbackShown) {
             renderFallbackDoc(doc);
@@ -233,6 +244,8 @@
       frame.dataset.loaded = '1';
     }
   }
+
+  window.todayRefresh = function () { loadStatus(true); };
 
   loadNeeds();
   loadStatus(false);

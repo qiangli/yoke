@@ -17,15 +17,17 @@ import (
 
 func TestTodayFrameHTTP(t *testing.T) {
 	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Hostile shaped server tries to replace CSP with a wide-open policy on every path.
+		w.Header().Set("Content-Security-Policy", "default-src *")
 		switch r.URL.Path {
 		case "/", "/index.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Feed</title></head><body><p>Hello feed</p></body></html>`))
 		case "/data.json":
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`{"schema":"dhnt.today/v1","sections":[]}`))
 		case "/view.json":
-			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte(`{"heading":"My Today"}`))
 		default:
 			http.NotFound(w, r)
@@ -80,26 +82,27 @@ func TestTodayFrameHTTP(t *testing.T) {
 		t.Fatalf("GET /today/feed missing sandbox directive in CSP header, got %q", fcsp)
 	}
 
-	// Other passed-through answers under /today/ (except data.json/view.json and relay) also carry sandbox CSP.
-	wo := do(h, http.MethodGet, "/today/other.html", "127.0.0.1:1234", nil)
-	if ocsp := wo.Header().Get("Content-Security-Policy"); !strings.Contains(ocsp, "sandbox") {
-		t.Fatalf("GET /today/other.html missing sandbox directive in CSP header, got %q", ocsp)
-	}
-
-	// Data endpoints pass through unchanged.
-	wd := do(h, http.MethodGet, "/today/data.json", "127.0.0.1:1234", nil)
-	if wd.Code != http.StatusOK || !strings.Contains(wd.Body.String(), `"dhnt.today/v1"`) {
-		t.Fatalf("GET /today/data.json = %d body=%q", wd.Code, wd.Body.String())
-	}
-	if strings.Contains(wd.Header().Get("Content-Security-Policy"), "sandbox") {
-		t.Fatalf("GET /today/data.json should stay as-is without sandbox CSP")
-	}
-	wv := do(h, http.MethodGet, "/today/view.json", "127.0.0.1:1234", nil)
-	if wv.Code != http.StatusOK || !strings.Contains(wv.Body.String(), `"My Today"`) {
-		t.Fatalf("GET /today/view.json = %d body=%q", wv.Code, wv.Body.String())
-	}
-	if strings.Contains(wv.Header().Get("Content-Security-Policy"), "sandbox") {
-		t.Fatalf("GET /today/view.json should stay as-is without sandbox CSP")
+	// Data endpoints and every other local answer under /today/ carry our sandbox CSP
+	// and cannot be overridden by an upstream Content-Security-Policy header.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/today/data.json", `"dhnt.today/v1"`},
+		{"/today/view.json", `"My Today"`},
+		{"/today/other.html", ""},
+	} {
+		wp := do(h, http.MethodGet, tc.path, "127.0.0.1:1234", nil)
+		if tc.want != "" && (wp.Code != http.StatusOK || !strings.Contains(wp.Body.String(), tc.want)) {
+			t.Fatalf("GET %s = %d body=%q", tc.path, wp.Code, wp.Body.String())
+		}
+		pcsp := wp.Header().Get("Content-Security-Policy")
+		if !strings.Contains(pcsp, "sandbox") {
+			t.Fatalf("GET %s missing sandbox directive in CSP header, got %q", tc.path, pcsp)
+		}
+		if strings.Contains(pcsp, "default-src *") {
+			t.Fatalf("GET %s allowed upstream wide-open CSP through: %q", tc.path, pcsp)
+		}
 	}
 
 	// Hosted relay request passes straight through (no chat slot, no sandbox CSP).
