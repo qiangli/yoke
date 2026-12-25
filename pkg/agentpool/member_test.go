@@ -63,6 +63,19 @@ func TestLeaseMemberByName(t *testing.T) {
 	refused(t, err, "beta-one", "beta-two")
 	_, err = p.Lease(t.Context(), Request{Member: "nobody", Repo: "app", Role: "worker"})
 	refused(t, err, "bashy agent roster")
+
+	// Enabling takes the same names, and saves the canonical one once.
+	for _, name := range []string{"Ada", "m-1", "beta-two"} {
+		if _, err := pool(t, p, "bind", name); err != nil {
+			t.Fatalf("bind %s: %v", name, err)
+		}
+	}
+	_, err = pool(t, p, "bind", "Bob")
+	refused(t, err, "beta-one", "beta-two")
+	s, err := p.load()
+	if got := strings.Join(s.settings.Bindings, " "); err != nil || got != "alpha-one beta-one beta-two" {
+		t.Fatal(got, err)
+	}
 }
 
 func TestLeaseMemberOnce(t *testing.T) {
@@ -183,10 +196,16 @@ func TestStatusHidesLeaseTokens(t *testing.T) {
 }
 
 func TestLeaseRoleBelowCaller(t *testing.T) {
-	oldRank := SeatRank
-	t.Cleanup(func() { SeatRank = oldRank })
+	oldRank, oldLapsed := SeatRank, LapsedSeat
+	t.Cleanup(func() { SeatRank, LapsedSeat = oldRank, oldLapsed })
 	SeatRank = func(names []string) string {
 		return map[string]string{"steward-1": "host", "manager-1": "manager"}[names[0]]
+	}
+	LapsedSeat = func(names []string) (string, string) {
+		if names[0] == "manager-2" {
+			return "conductor:7", "bashy sprint take 7 --owner boss"
+		}
+		return "", ""
 	}
 	for _, tc := range []struct {
 		caller, role, refusal string
@@ -194,6 +213,7 @@ func TestLeaseRoleBelowCaller(t *testing.T) {
 		{"steward-1", "manager", ""},
 		{"manager-1", "worker", ""},
 		{"manager-1", "manager", "bashy sprint handoff"},
+		{"manager-2", "worker", "conductor:7 has lapsed; take it again with bashy sprint take 7 --owner boss"},
 		{"worker-1", "worker", "ask your manager"},
 		{"worker-1", "manager", "ask your manager"},
 		{"", "worker", "refused"},

@@ -7,6 +7,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 // Above reports whether a session known by the caller names holds a seat
@@ -60,7 +61,28 @@ func namedCaller(name string) caller {
 	return caller{name: strings.TrimSpace(name)}
 }
 
-func init() { agentpool.SeatRank = seatRank }
+func init() { agentpool.SeatRank, agentpool.LapsedSeat = seatRank, lapsedSeat }
+
+// lapsedSeat grants nothing: it only words the refusal for a manager whose
+// seat ran out, who would otherwise be told to ask a manager.
+func lapsedSeat(names []string) (label, retake string) {
+	g, err := loadGraph(time.Now())
+	if err != nil {
+		return "", ""
+	}
+	for _, label := range sortedLabels(g) {
+		entry := g[label]
+		number, sprint := strings.CutPrefix(label, "conductor:")
+		if !sprint || entry.Liveness != role.LivenessLapsed {
+			continue
+		}
+		entry.Liveness = role.LivenessLive
+		if slices.ContainsFunc(names, func(n string) bool { return n != "" && entry.heldBy(namedCaller(n)) }) {
+			return label, "bashy sprint take " + number + " --owner " + entry.Holder
+		}
+	}
+	return "", ""
+}
 
 func seatRank(names []string) string {
 	g, err := loadGraph(time.Now())

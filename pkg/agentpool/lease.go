@@ -300,6 +300,10 @@ func (x Session) leaseOver(now time.Time) string {
 // or the steward, "manager" for a sprint's manager. pkg/team installs it.
 var SeatRank = func(names []string) string { return "" }
 
+// LapsedSeat names a seat the session held until it lapsed, and the command
+// that takes it again. pkg/team installs it.
+var LapsedSeat = func(names []string) (label, retake string) { return "", "" }
+
 var proveCaller = bus.ProveCaller
 
 // mayLease refuses a lease that would lift its caller: an agent leases only
@@ -315,6 +319,9 @@ func (p *Pool) mayLease(role string) error {
 		return nil
 	case rank == "manager":
 		return errors.New("a manager does not lease another manager; pass the sprint on with bashy sprint handoff N --to band:L4")
+	}
+	if label, retake := LapsedSeat(callerNames(c)); label != "" {
+		return fmt.Errorf("your seat %s has lapsed; take it again with %s, then repeat the lease", label, retake)
 	}
 	return errors.New("a worker leases nobody; ask your manager for one with bashy mb send conductor:N TEXT, or bashy mb send steward TEXT")
 }
@@ -341,7 +348,7 @@ func (p *Pool) callerRank(c bus.ProvenCaller, proof error) (string, error) {
 	if c.Person {
 		return "person", nil
 	}
-	if rank := SeatRank(append([]string{c.Session}, c.Names...)); rank != "" {
+	if rank := SeatRank(callerNames(c)); rank != "" {
 		return rank, nil
 	}
 	sessions, err := p.Sessions()
@@ -355,6 +362,8 @@ func (p *Pool) callerRank(c bus.ProvenCaller, proof error) (string, error) {
 	}
 	return "", nil
 }
+
+func callerNames(c bus.ProvenCaller) []string { return append([]string{c.Session}, c.Names...) }
 
 // HoldsLease reports whether the holder session, started at start, has a
 // running lease on session.

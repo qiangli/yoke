@@ -38,4 +38,12 @@ func TestAbove(t *testing.T) {
 			t.Errorf("%q above %q = %v %v, want %v", tc.caller, tc.target, got, err, tc.want)
 		}
 	}
+	for caller, want := range map[string]string{"mgr-gone": "bashy sprint take 3 --owner mgr-gone", "mgr-one": "", "stranger": "", "": ""} {
+		if _, retake := lapsedSeat([]string{caller}); retake != want {
+			t.Errorf("lapsed seat of %q: %q, want %q", caller, retake, want)
+		}
+		if caller == "mgr-gone" && seatRank([]string{caller}) != "" {
+			t.Error("a lapsed seat still ranks")
+		}
+	}
 }
