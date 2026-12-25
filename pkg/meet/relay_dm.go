@@ -59,6 +59,30 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 	return agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 }
 
+// promptAt gives the prompt of a message sent at asked, read when its turn
+// starts: a message that waited for the answer before it must see that answer.
+// The message itself, and what the person wrote after it, are left out; each
+// has a turn of its own.
+func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
+	return func() (string, error) {
+		if d.memory == nil {
+			return text, nil
+		}
+		all, err := readRoomTranscript(d.room.ID)
+		if err != nil {
+			return "", err
+		}
+		events := make([]Event, 0, len(all))
+		for _, event := range all {
+			if event.Kind != "human" || event.TS.Before(asked) {
+				events = append(events, event)
+			}
+		}
+		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+		return brief + text, err
+	}
+}
+
 type relayDMEvent struct {
 	ID      string    `json:"id"`
 	Speaker string    `json:"speaker"`
@@ -438,7 +462,7 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 		go func() {
 			defer clearDMTurn(st.turnKey(), turn)
 			defer cancel()
-			runRelayDMTurn(turnCtx, st, brief+body.Text)
+			_ = runRelayDMTurnResult(turnCtx, st, st.promptAt(stamp, body.Text))
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"agent": agent, "status": "working", "ts": at})
 	}
@@ -553,7 +577,7 @@ func appendRelayDMWorkEvent(st relayDM, text string) error {
 }
 
 func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
-	_ = runRelayDMTurnResult(ctx, st, prompt)
+	_ = runRelayDMTurnResult(ctx, st, func() (string, error) { return prompt, nil })
 }
 
 func lockRelayDMTurn(st relayDM) (func(), error) {
@@ -568,19 +592,23 @@ func lockRelayDMTurn(st relayDM) (func(), error) {
 	return func() { _ = l.Release() }, nil
 }
 
-func runRelayDMTurnResult(ctx context.Context, st relayDM, prompt string) relayDMEvent {
+func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (string, error)) relayDMEvent {
 	lock := relayDMLock(st.turnKey())
 	lock.Lock()
 	defer lock.Unlock()
 	// The page and each command are separate processes. Without the file lock
 	// two turns could run at once, so a turn that cannot take it does not run.
+	var prompt string
 	unlock, err := lockRelayDMTurn(st)
+	if err == nil {
+		defer unlock()
+		prompt, err = promptNow()
+	}
 	if err != nil {
 		event := relayDMEvent{Speaker: st.target, Role: "assistant", Text: "this message was not answered: " + err.Error(), Status: "error"}
 		_ = appendRelayDMRoomEvent(st.room, st.Agent, event)
 		return event
 	}
-	defer unlock()
 	turnCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	// A DM uses the same ephemeral live channel as a meeting turn. The DM

@@ -84,18 +84,17 @@ func AssistantChatStartTurn(ctx context.Context, human, text string) (string, st
 	if err != nil {
 		return "", "", err
 	}
-	brief, err := dm.prepareTurn(ctx)
-	if err != nil {
+	if _, err := dm.prepareTurn(ctx); err != nil {
 		return dm.room.ID, "", err
 	}
-	humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok"}
+	humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
 	if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 		return dm.room.ID, dm.target, err
 	}
 	assistantMarkWorking(dm.room.ID, 1)
 	go func() {
 		defer assistantMarkWorking(dm.room.ID, -1)
-		_ = runRelayDMTurnResult(ctx, dm, brief+text)
+		_ = runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.TS, text))
 	}()
 	return dm.room.ID, dm.target, nil
 }
@@ -182,15 +181,14 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if text == "" {
 			return fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
 		}
-		brief, err := dm.prepareTurn(ctx)
-		if err != nil {
+		if _, err := dm.prepareTurn(ctx); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 		}
-		humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok"}
+		humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
 		if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
-		ev := runRelayDMTurnResult(ctx, dm, brief+text)
+		ev := runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.TS, text))
 		if ev.Status == "error" {
 			const nextCmd = "bashy meet dm assistant start --json"
 			if jsonOut {

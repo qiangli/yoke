@@ -32,6 +32,64 @@ func setupAssistantRoleHolder(t *testing.T, holder *string) {
 	t.Cleanup(func() { bus.HostRoles = prev })
 }
 
+// A message sent while the assistant still answers the one before it waits, and
+// then its brief holds that answer. It holds neither the message itself nor the
+// ones sent after it: those have their own turns.
+func TestAssistantChatWaitingMessageSeesTheAnswerBefore(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("BASHY_HOME", filepath.Join(tmp, ".bashy"))
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	holder := "fake-assistant"
+	setupAssistantRoleHolder(t, &holder)
+
+	prompts := make(chan string, 3)
+	firstRuns, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	prevInvoke := invokeRelayDM
+	invokeRelayDM = func(_ context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
+		prompts <- opts.Instruction
+		if calls.Add(1) == 1 {
+			close(firstRuns)
+			<-release
+			return chat.Result{Output: "the shop opens at nine"}, nil
+		}
+		return chat.Result{Output: "answered"}, nil
+	}
+	t.Cleanup(func() { invokeRelayDM = prevInvoke })
+
+	ctx := context.Background()
+	send := func(text string) string {
+		room, _, err := AssistantChatStartTurn(ctx, "owner", text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return room
+	}
+	room := send("when does it open")
+	<-firstRuns
+	send("and on sunday")
+	send("thank you")
+	close(release)
+	deadline := time.Now().Add(20 * time.Second)
+	for assistantIsWorking(room) {
+		if time.Now().After(deadline) {
+			t.Fatal("the waiting messages were never answered")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	<-prompts
+	for range 2 {
+		got := <-prompts
+		if !strings.Contains(got, "the shop opens at nine") {
+			t.Errorf("a waiting message was asked without the answer before it:\n%s", got)
+		}
+		if strings.HasSuffix(got, "and on sunday") && (strings.Contains(got, "thank you") || strings.Count(got, "and on sunday") != 1) {
+			t.Errorf("the brief repeats the message or holds a later one:\n%s", got)
+		}
+	}
+}
+
 // A-11 (review-3): Two concurrent `dm assistant send` calls run through
 // runRelayDMTurn's turn lock one after the other (max concurrent = 1), both are
 // answered, the second sees the first in its brief, and `stop` reports nothing
