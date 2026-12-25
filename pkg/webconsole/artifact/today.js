@@ -127,8 +127,19 @@
     if (!msg || typeof msg !== 'object') return;
 
     const isStaging = !!(stagingFrame && ev.source === stagingFrame.contentWindow);
+    if (isStaging && msg.bridge === 'today' && msg.call === 'today.read') stagingReadRequested = true;
     if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
-      finishSwap(Number(msg.height));
+      stagingSize = Number(msg.height);
+      if (stagingReadAnswered) {
+        finishSwap(stagingSize);
+      } else if (!stagingReadRequested && !stagingGrace) {
+        // A page that never reads may swap on its first size, but give a
+        // read that is about to start its chance to arrive first.
+        stagingGrace = setTimeout(function () {
+          stagingGrace = null;
+          if (stagingFrame && !stagingReadRequested) finishSwap(stagingSize);
+        }, 700);
+      }
       return;
     }
     const senderWin = isStaging ? stagingFrame.contentWindow : (frame && frame.contentWindow);
@@ -149,9 +160,16 @@
     try {
       switch (msg.call) {
         case 'today.read': {
+          if (streamRecord) {
+            if (!isStaging && statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
+            replyTo(senderWin, msg, stripCoreOwned(streamRecord));
+            if (isStaging) stagingReadAnswered = true;
+            return;
+          }
           const doc = await readJSON('today/data.json');
-          if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+          if (!isStaging && statusEl && doc.stats) statusEl.textContent = doc.stats;
           replyTo(senderWin, msg, stripCoreOwned(doc));
+          if (isStaging) stagingReadAnswered = true;
           return;
         }
         case 'view.read': {
@@ -206,11 +224,33 @@
 
   let lastNeedsDigest = '';
 
+  // The needs list is redrawn only when a need itself changes: moving
+  // clocks and gauges in the board payload are not a change.
+  function needsDigest(board) {
+    const strip = function (v) {
+      if (Array.isArray(v)) return v.map(strip);
+      if (v && typeof v === 'object') {
+        const out = {};
+        const CLOCK = { age: 1, age_seconds: 1, elapsed: 1, elapsed_seconds: 1, generated_at: 1, last_seen: 1, updated_at: 1, created_at: 1, started_at: 1, finished_at: 1, expires_at: 1, timestamp: 1, time: 1, gauge: 1 };
+        for (const k of Object.keys(v)) {
+          if (CLOCK[k]) continue;
+          out[k] = strip(v[k]);
+        }
+        return out;
+      }
+      return v;
+    };
+    return JSON.stringify(strip({
+      needs_you: (board && board.needs_you) || [],
+      can_answer: !!(board && board.can_answer),
+    }));
+  }
+
   function loadNeeds() {
     if (!needsEl || !window.bashyBoard || typeof window.bashyBoard.renderNeeds !== 'function') return;
     readJSON('api/sprint')
       .then(function (board) {
-        const digest = JSON.stringify(board);
+        const digest = needsDigest(board);
         if (digest === lastNeedsDigest) return;
         lastNeedsDigest = digest;
         window.bashyBoard.renderNeeds(board, needsEl, loadNeeds, { plain: true });
@@ -230,10 +270,15 @@
   }
 
   let streamLive = false;
+  let streamRecord = null;
   let streamSource = null;
   let streamRetry = null;
   let stagingFrame = null;
   let stagingTimer = null;
+  let stagingGrace = null;
+  let stagingReadRequested = false;
+  let stagingReadAnswered = false;
+  let stagingSize = 0;
   let pendingDoc = null;
 
   const updateBtn = document.createElement('button');
@@ -257,6 +302,10 @@
 
   function clearStaging() {
     if (stagingTimer) { clearTimeout(stagingTimer); stagingTimer = null; }
+    if (stagingGrace) { clearTimeout(stagingGrace); stagingGrace = null; }
+    stagingReadRequested = false;
+    stagingReadAnswered = false;
+    stagingSize = 0;
     if (stagingFrame) {
       const f = stagingFrame;
       stagingFrame = null;
@@ -267,24 +316,46 @@
   // New content is prepared out of sight in a second frame with the same
   // sandbox and only shown once that frame reports itself ready. If it is
   // not ready in 5 seconds the old frame stays.
-  function stageSwap(doc, force) {
-    if (!frame || !feedHTML) return;
+  async function stageSwap(doc, force) {
+    if (!frame) return;
     if (!force && frameHasFocus()) {
       pendingDoc = doc;
       updateBtn.hidden = false;
       return;
     }
+    // Fetch the feed again: a page rendered on the server may itself have
+    // changed, so the first HTML is never reused for new content.
+    try {
+      const res = await fetch('today/feed', { cache: 'no-store', credentials: 'same-origin' });
+      if (res.ok) {
+        feedHTML = await res.text();
+        defaultsGroup = (res.headers.get('X-Today-Defaults') || '').trim() || defaultsGroup;
+      }
+    } catch (e) {}
+    if (!feedHTML) return;
     clearStaging();
     const f = document.createElement('iframe');
     f.setAttribute('sandbox', frame.getAttribute('sandbox') || '');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.title = frame.title || '';
     f.className = frame.className || '';
-    f.hidden = true;
+    // Laid out at the visible frame's width but out of sight and inert, so
+    // the page inside can measure itself and report a real size.
+    const w = frame.clientWidth || frame.offsetWidth || 600;
+    f.style.cssText = 'position:absolute;left:-10000px;top:0;width:' + w + 'px;visibility:hidden;';
+    f.setAttribute('aria-hidden', 'true');
+    f.setAttribute('tabindex', '-1');
+    try { f.inert = true; } catch (e) {}
     f.dataset.staging = '1';
     frame.parentNode.insertBefore(f, frame);
     stagingFrame = f;
-    stagingTimer = setTimeout(clearStaging, 5000);
+    stagingTimer = setTimeout(function () {
+      // Not ready in time: keep the change pending and offer it, never
+      // drop it just because the digest already moved on.
+      clearStaging();
+      pendingDoc = doc;
+      updateBtn.hidden = false;
+    }, Number(window.todayStagingTimeoutMs) || 5000);
     f.srcdoc = feedHTML;
   }
 
@@ -300,6 +371,12 @@
     f.title = old.title || f.title || '';
     f.className = old.className || '';
     if (old.getAttribute('aria-label')) f.setAttribute('aria-label', old.getAttribute('aria-label'));
+    f.style.cssText = '';
+    f.removeAttribute('aria-hidden');
+    f.removeAttribute('tabindex');
+    try { f.inert = false; } catch (e) {}
+    pendingDoc = null;
+    updateBtn.hidden = true;
     f.dataset.loaded = '1';
     f.dataset.bridgeRefused = old.dataset.bridgeRefused || '0';
     f.hidden = false;
@@ -313,6 +390,7 @@
   }
 
   function applyRecord(doc) {
+    streamRecord = doc;
     if (statusEl && doc.stats) statusEl.textContent = doc.stats;
     const digest = recordDigest(doc);
     if (lastRecordDigest && digest !== lastRecordDigest) {
@@ -359,7 +437,9 @@
       streamLive = true;
       if (msg.type === 'status') {
         if (statusEl && msg.stats) statusEl.textContent = msg.stats;
+        if (streamRecord && msg.stats) streamRecord = Object.assign({}, streamRecord, { stats: msg.stats });
       } else if (msg.type === 'record' && msg.record) {
+        streamRecord = msg.record;
         applyRecord(msg.record);
       }
     };
@@ -395,6 +475,7 @@
   }
 
   window.todayRefresh = function () { loadStatus(true); };
+  window.todayLoadNeeds = loadNeeds;
 
   loadNeeds();
   loadStatus(false);

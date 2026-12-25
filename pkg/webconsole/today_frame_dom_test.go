@@ -858,7 +858,7 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	var tookOver bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
-		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Sleep(1100*time.Millisecond),
 		chromedp.Evaluate(`window.__srcdocWrites`, &writesAfterNewItem),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
 	); err != nil {
@@ -922,13 +922,177 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	var tookOver bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`document.querySelector('#today-feed-update').click()`, nil),
-		chromedp.Sleep(700*time.Millisecond),
+		chromedp.Sleep(1300*time.Millisecond),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
 	); err != nil {
 		t.Fatal(err)
 	}
 	if !tookOver {
 		t.Fatal("staged frame did not take over after 'New items, show' was clicked")
+	}
+}
+
+// A staged page that never reports a size keeps the change pending: after
+// the staging wait the page offers "New items, show" instead of dropping it.
+func TestTodayStagingTimeoutOffersUpdate(t *testing.T) {
+	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Slow</title></head><body><p>loaded</p><script>const t0=Date.now(); while(Date.now()-t0<3000){}</script></body></html>`
+	feed := newFakeTodayFeed(t, feedHTML)
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:00:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"}]}]}`
+	opts := Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("today frame not ready: %v", err)
+	}
+	feed.mu.Lock()
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:02:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"},{"id":"t2","title":"Item 2"}]}]}`
+	feed.mu.Unlock()
+	var offered bool
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`window.todayStagingTimeoutMs = 300; window.todayRefresh && window.todayRefresh()`, nil),
+		chromedp.Sleep(7*time.Second),
+		chromedp.Evaluate(`(() => { const b = document.querySelector('#today-feed-update'); return !!b && !b.hidden; })()`, &offered),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !offered {
+		t.Fatal("timed-out staging dropped the change instead of offering it")
+	}
+}
+
+// The needs list redraws only when a need changes, not when clocks or
+// gauges inside the board payload move.
+func TestTodayNeedsRedrawOnlyOnNeedChange(t *testing.T) {
+	feed := newFakeTodayFeed(t, `<!doctype html><html><body><p>loaded</p><script>window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');</script></body></html>`)
+	feed.record = `{"schema":"dhnt.today/v1","sections":[{"id":"work","title":"Work","items":[]}]}`
+	opts := Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("today frame not ready: %v", err)
+	}
+	var count int
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		window.__needsCalls = 0;
+		const orig = window.bashyBoard.renderNeeds.bind(window.bashyBoard);
+		window.bashyBoard.renderNeeds = function (b, h, cb, o) { window.__needsCalls += 1; return orig(b, h, cb, o); };
+		const realFetch = window.fetch.bind(window);
+		window.fetch = function (input) {
+			const url = typeof input === 'string' ? input : (input && input.url) || '';
+			if (url.indexOf('api/sprint') >= 0) {
+				return Promise.resolve({ ok: true, json: () => Promise.resolve(window.__board) });
+			}
+			return realFetch(input);
+		};
+		window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', elapsed_seconds: 1 }], can_answer: true };
+		window.todayLoadNeeds();
+		return true;
+	})()`, nil),
+		chromedp.Sleep(400*time.Millisecond),
+		chromedp.Evaluate(`window.__needsCalls`, &count),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("first board caused %d needs redraws, want 1", count)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', elapsed_seconds: 99 }], can_answer: true, generated_at: 'later' }; window.todayLoadNeeds(); return true; })()`, nil),
+		chromedp.Sleep(400*time.Millisecond),
+		chromedp.Evaluate(`window.__needsCalls`, &count),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("moving clock redrew the needs list (%d calls)", count)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', message: 'changed question' }], can_answer: true }; window.todayLoadNeeds(); return true; })()`, nil),
+		chromedp.Sleep(400*time.Millisecond),
+		chromedp.Evaluate(`window.__needsCalls`, &count),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("a changed message caused %d needs redraws, want 2 total", count)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', message: 'changed question' }, { id: 'n2', short: 'n2', title: 'Decide more' }], can_answer: true }; window.todayLoadNeeds(); return true; })()`, nil),
+		chromedp.Sleep(400*time.Millisecond),
+		chromedp.Evaluate(`window.__needsCalls`, &count),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("a new need caused %d needs redraws, want 3 total", count)
+	}
+}
+
+// The plan's main case: ten count changes and one changed row on a scrolled
+// page. The status line moves, the row takes over, scroll is kept, and the
+// visible frame is never blank.
+func TestTodayStreamMainScenario(t *testing.T) {
+	oldTick, oldAge := todayStreamTick, todayRecordMaxAge
+	todayStreamTick, todayRecordMaxAge = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { todayStreamTick, todayRecordMaxAge = oldTick, oldAge })
+	feedHTML := `<!doctype html><html><body><div id="x">loading</div><script>
+fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').innerHTML = d.sections[0].items.map(i=>'<p style="height:200px">'+i.title+'</p>').join(''); });
+</script></body></html>`
+	feed := newFakeTodayFeed(t, feedHTML)
+	mk := func(stats, items string) string {
+		return `{"schema":"dhnt.today/v1","stats":"` + stats + `","sections":[{"id":"work","title":"Work","items":[` + items + `]}]}`
+	}
+	items1 := `{"id":"a","title":"A"},{"id":"b","title":"B"},{"id":"c","title":"C"}`
+	feed.record = mk("live 0", items1)
+	opts := Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), chromedp.Sleep(2*time.Second),
+		chromedp.Evaluate(`(() => { window.__f0 = document.querySelector('#today-feed-frame'); window.scrollTo(0, 120); window.__y = window.scrollY; return window.__y; })()`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 10; i++ {
+		want := "live " + string(rune('0'+i))
+		feed.mu.Lock()
+		feed.record = mk(want, items1)
+		feed.mu.Unlock()
+		var blank bool
+		if err := chromedp.Run(ctx,
+			chromedp.Poll(`document.querySelector('#today-status').textContent === '`+want+`'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+			chromedp.Evaluate(`document.querySelector('#today-feed-frame').offsetHeight === 0`, &blank),
+		); err != nil {
+			t.Fatalf("status did not reach %q over the stream: %v", want, err)
+		}
+		if blank {
+			t.Fatalf("frame went blank on count change %d", i)
+		}
+	}
+	feed.mu.Lock()
+	feed.record = mk("live final", items1+`,{"id":"d","title":"D"}`)
+	feed.mu.Unlock()
+	var took bool
+	var y float64
+	if err := chromedp.Run(ctx,
+		chromedp.Poll(`document.querySelector('#today-status').textContent === 'live final'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`document.querySelector('#today-feed-frame') !== window.__f0`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__f0`, &took),
+		chromedp.Evaluate(`window.scrollY`, &y),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !took {
+		t.Fatal("changed row never took over")
+	}
+	var y0 float64
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`window.__y`, &y0)); err != nil {
+		t.Fatal(err)
+	}
+	if y != y0 {
+		t.Fatalf("scroll moved at takeover: %v -> %v", y0, y)
 	}
 }
 
