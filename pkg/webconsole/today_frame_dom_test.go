@@ -872,6 +872,66 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	}
 }
 
+// While the person has focus in the feed frame, a changed record must not
+// swap the frame; the page offers "New items, show" and swaps on the click.
+func TestTodayFocusedFrameOffersNewItems(t *testing.T) {
+	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Focus</title></head><body>
+<p>loaded</p>
+<script>
+window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
+</script></body></html>`
+	feed := newFakeTodayFeed(t, feedHTML)
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:00:00Z","last_seen":"2026-12-24T11:00:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"}]}]}`
+	opts := Options{
+		Panels: []Panel{
+			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		},
+	}
+	base, ctx, _ := domEnv(t, opts)
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
+		t.Fatal(err)
+	}
+	if err := waitTodayFrameReady(ctx); err != nil {
+		t.Fatalf("today frame not ready: %v", err)
+	}
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
+		window.__frame0 = document.querySelector('#today-feed-frame');
+		window.__frame0.focus();
+		return document.activeElement === window.__frame0;
+	})()`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	feed.mu.Lock()
+	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:02:00Z","last_seen":"2026-12-24T11:02:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"},{"id":"t2","title":"Item 2"}]}]}`
+	feed.mu.Unlock()
+	var offered, sameFrame bool
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
+		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Evaluate(`(() => { const b = document.querySelector('#today-feed-update'); return !!b && !b.hidden; })()`, &offered),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame') === window.__frame0`, &sameFrame),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !offered {
+		t.Fatal("focused frame was not offered 'New items, show'")
+	}
+	if !sameFrame {
+		t.Fatal("frame swapped while it had focus")
+	}
+	var tookOver bool
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`document.querySelector('#today-feed-update').click()`, nil),
+		chromedp.Sleep(700*time.Millisecond),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !tookOver {
+		t.Fatal("staged frame did not take over after 'New items, show' was clicked")
+	}
+}
+
 // Review #10: run the page with the REAL shipped examples/today/cmd/server/index.html
 // and view.json, capture normal-state desktop and narrow screenshots (one open need,
 // some work, NO amber fallback notice).
