@@ -500,11 +500,21 @@ func (o *owner) handle(conn net.Conn) {
 	o.active++
 	o.last = time.Now()
 	o.mu.Unlock()
-	defer func() { o.mu.Lock(); o.active--; o.last = time.Now(); o.mu.Unlock() }()
+	var finished sync.Once
+	finish := func() {
+		finished.Do(func() {
+			o.mu.Lock()
+			o.active--
+			o.last = time.Now()
+			o.mu.Unlock()
+		})
+	}
+	defer finish()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go func() { _, _ = io.Copy(io.Discard, conn); cancel() }()
 	res := o.executeReplay(ctx, req)
+	finish()
 	_ = json.NewEncoder(conn).Encode(res)
 }
 

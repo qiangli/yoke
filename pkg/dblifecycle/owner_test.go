@@ -3,14 +3,18 @@ package dblifecycle
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 
 	"github.com/qiangli/yoke/pkg/dbstore"
 	"github.com/qiangli/yoke/pkg/policy/coord"
@@ -453,5 +457,154 @@ func TestOwnerCallPreservesNumberLexemes(t *testing.T) {
 	release, err := Call(ctx, id, Request{Op: "release", Target: target, Epoch: epoch})
 	if err != nil || !release.OK || release.Result.(map[string]any)["released"] != true {
 		t.Fatalf("release: %+v %v", release, err)
+	}
+}
+
+type holdAfterWriteConn struct {
+	net.Conn
+	wrote   chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (c *holdAfterWriteConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.once.Do(func() {
+		close(c.wrote)
+		<-c.release
+	})
+	return n, err
+}
+
+func newInProcOwner(t *testing.T) *owner {
+	t.Helper()
+	mem, err := dbstore.NewMemSpace(dbstore.LifetimeOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mem.Close() })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return &owner{
+		mem:          mem,
+		listener:     ln,
+		info:         SessionInfo{SchemaVersion: wireVersion, ID: mem.ID(), Token: "test-token"},
+		replay:       map[string]replay{},
+		holds:        map[string]*Hold{},
+		mutationGate: dbstore.NewGate(),
+		admissions:   map[string]*semaphore.Weighted{},
+		attachments:  map[string]attachment{},
+	}
+}
+
+func callOwnerPipe(t *testing.T, o *owner, req Request) Response {
+	t.Helper()
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		o.handle(srv)
+	}()
+	req.SchemaVersion = wireVersion
+	req.Token = o.info.Token
+	wire, err := encodeRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	var res Response
+	dec := json.NewDecoder(cli)
+	dec.UseNumber()
+	if err := dec.Decode(&res); err != nil {
+		t.Fatal(err)
+	}
+	_ = cli.Close()
+	<-done
+	return res
+}
+
+func TestOwnerStopSucceedsAfterAnswerAndRefusesRunningRequest(t *testing.T) {
+	holder := principal.Ref{Name: "agent", Episode: "ep-stop-window"}
+
+	// 1. A request that is really running must refuse stop as busy.
+	oRun := newInProcOwner(t)
+	targetRun := dbstore.Target{Engine: "sqlite", Mode: dbstore.Memory, Session: oRun.info.ID, Name: "running"}
+	if r := callOwnerPipe(t, oRun, Request{Op: "create", Target: targetRun, Holder: holder}); !r.OK {
+		t.Fatalf("create: %+v", r)
+	}
+	started := make(chan struct{})
+	finishOp := make(chan struct{})
+	RegisterCategoryOp("test.running", CategoryOp{
+		Access: func(json.RawMessage) (Access, error) { return AccessRead, nil },
+		Spec: func(dbstore.Mode, Access) Operation {
+			return Operation{Name: "test.running", MutationClass: "read", Effects: []string{}}
+		},
+		Run: func(_ context.Context, _ dbstore.Handle, _ json.RawMessage, _ Access) (Outcome, error) {
+			close(started)
+			<-finishOp
+			return Outcome{Result: map[string]any{"done": true}}, nil
+		},
+	})
+	t.Cleanup(func() { categoryOps.Delete("test.running") })
+
+	runResult := make(chan Response, 1)
+	go func() {
+		runResult <- callOwnerPipe(t, oRun, Request{Op: "test.running", Target: targetRun, Holder: holder})
+	}()
+	<-started
+	busyStop := callOwnerPipe(t, oRun, Request{Op: "stop", Holder: holder})
+	if busyStop.OK || busyStop.Error == nil || busyStop.Error.Code != "busy" {
+		close(finishOp)
+		t.Fatalf("stop while request is really running = %+v, want busy error", busyStop)
+	}
+	close(finishOp)
+	if r := <-runResult; !r.OK {
+		t.Fatalf("running request failed: %+v", r)
+	}
+
+	// 2. Once a request has sent its answer, holding its handler before return
+	// must NOT make an immediate stop fail as busy.
+	o := newInProcOwner(t)
+	cli, srv := net.Pipe()
+	defer cli.Close()
+	wrote := make(chan struct{})
+	releaseHandler := make(chan struct{})
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		o.handle(&holdAfterWriteConn{Conn: srv, wrote: wrote, release: releaseHandler})
+	}()
+
+	req := Request{SchemaVersion: wireVersion, Token: o.info.Token, Op: "status", Holder: holder}
+	wire, err := encodeRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Write(wire); err != nil {
+		t.Fatal(err)
+	}
+	var firstRes Response
+	if err := json.NewDecoder(cli).Decode(&firstRes); err != nil {
+		t.Fatal(err)
+	}
+	if !firstRes.OK {
+		close(releaseHandler)
+		t.Fatalf("status: %+v", firstRes)
+	}
+	<-wrote
+
+	stopRes := callOwnerPipe(t, o, Request{Op: "stop", Holder: holder})
+	close(releaseHandler)
+	_ = cli.Close()
+	<-handlerDone
+
+	if !stopRes.OK {
+		t.Fatalf("stop right after answer while previous handler had not returned = %+v (err=%+v), want OK", stopRes, stopRes.Error)
 	}
 }
