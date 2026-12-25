@@ -20,6 +20,9 @@ func relayDMAddress(raw string) string {
 	if strings.EqualFold(name, "steward") {
 		return "steward"
 	}
+	if strings.EqualFold(name, "assistant") {
+		return "assistant"
+	}
 	return canonAgent(raw)
 }
 
