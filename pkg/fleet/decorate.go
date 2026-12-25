@@ -128,6 +128,10 @@ func decorateAgents(agents []Agent, models []Model) {
 		taken[alias] = true
 	}
 
+	// Sessions and temporary clones draw last. One that comes and goes must not
+	// take the name a lasting agent draws: people know a member by it.
+	passing := func(a Agent) bool { return a.Ephemeral || a.ClonedFrom != "" || isSessionName(a.Name) }
+	sort.SliceStable(order, func(i, j int) bool { return !passing(agents[order[i]]) && passing(agents[order[j]]) })
 	for _, i := range order {
 		if agents[i].Nick != "" {
 			continue

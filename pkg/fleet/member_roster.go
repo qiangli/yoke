@@ -36,10 +36,15 @@ func DisplayMember(cat *Catalog, name, role string) string {
 		}
 		return MemberLabel(a, role)
 	}
-	if strings.HasPrefix(name, "pool-") || strings.HasPrefix(name, "instance/") {
+	if isSessionName(name) {
 		return firstNonEmpty(role, "member")
 	}
 	return name
+}
+
+// isSessionName tells a running session's entry from a lasting agent's.
+func isSessionName(name string) bool {
+	return strings.HasPrefix(name, "pool-") || strings.HasPrefix(name, "instance/")
 }
 
 type rosterRow struct {
