@@ -228,7 +228,43 @@
   }
 
   let lastRenderedKey = '';
+  const account = slot.dataset.hosted;
+  const storageKey = 'today.pending.' + account;
   let lastFailedSend = null;
+  let machine = '';
+  if (account) {
+    try {
+      lastFailedSend = JSON.parse(sessionStorage.getItem(storageKey));
+      if (lastFailedSend) {
+        machine = lastFailedSend.machine;
+        input.value = lastFailedSend.text;
+      }
+    } catch (_) { lastFailedSend = null; }
+  }
+
+  function remember(request) {
+    lastFailedSend = request;
+    if (!account) return;
+    try {
+      if (request) sessionStorage.setItem(storageKey, JSON.stringify(request));
+      else sessionStorage.removeItem(storageKey);
+    } catch (_) { /* Keep the in-memory draft when browser storage is disabled. */ }
+  }
+
+  function hostedRequest(body) {
+    return fetch('/api/today/chat/messages', {
+      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+      headers: {'Content-Type':'application/json', 'X-Today-Account':account, 'X-Today-Machine':machine},
+      body: JSON.stringify(body)
+    });
+  }
+  function retryPending() {
+    const draft = lastFailedSend;
+    if (draft) return sendText(draft.text, draft.seat, draft.id);
+  }
+  input.addEventListener('input', () => {
+    if (account && lastFailedSend && input.value !== lastFailedSend.text) remember(null);
+  });
   let pollTimer = null;
   let pickerOpened = false;
 
@@ -390,10 +426,10 @@
   async function loadMessages() {
     let working = false;
     try {
-      const res = await fetch('api/today/chat/messages', {
+      const res = await (account ? hostedRequest({op:'read'}) : fetch('api/today/chat/messages', {
         cache: 'no-store',
         credentials: 'same-origin'
-      });
+      }));
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
         if (body && body.sign_in_required) {
@@ -413,17 +449,25 @@
       }
       signInLink.hidden = true;
       const data = await res.json();
+      if (account) machine = res.headers.get('X-Today-Machine') || machine;
       updateSeats(data.seats);
-      launch.hidden = !data.can_start;
+      launch.hidden = !!account || !data.can_start;
       title.textContent = data.assistant_name || 'Assistant';
-      changeBtn.hidden = false;
-      if (data.needs_assistant && !pickerOpened && (!to.value || to.value === 'assistant')) {
+      changeBtn.hidden = !!account;
+      if (!account && data.needs_assistant && !pickerOpened && (!to.value || to.value === 'assistant')) {
         openPicker();
       }
       working = !!data.working;
       stateEl.textContent = working ? 'Assistant is answering…' : (data.status || '');
       retryBtn.hidden = true;
       renderMessages(data.messages || []);
+      if (account && data.needs_assistant) {
+        stateEl.textContent = 'Choose an assistant in Today on your computer.';
+      }
+      if (account && lastFailedSend && lastFailedSend.auto && !sendBtn.disabled &&
+          !(data.needs_assistant && lastFailedSend.seat === 'assistant')) {
+        return retryPending();
+      }
     } catch (e) {
       signInLink.hidden = true;
       stateEl.textContent = 'Assistant is not ready yet';
@@ -439,15 +483,18 @@
     retryBtn.hidden = true;
     signInLink.hidden = true;
     try {
-      const res = await fetch('api/today/chat/messages', {
+      if (account) remember({text, seat, id, machine, auto:true});
+      const res = await (account ? hostedRequest({op:'send', text, seat, id}) : fetch('api/today/chat/messages', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, seat, id })
-      });
+      }));
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
-        lastFailedSend = { text, seat, id };
+        if (account) machine = res.headers.get('X-Today-Machine') || machine;
+        remember({ text, seat, id, machine, auto:!!body.offline });
+        if (account) schedulePoll(false);
         if (body && body.sign_in_required) {
           stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
           signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
@@ -464,13 +511,14 @@
         retryBtn.hidden = false;
         return;
       }
-      lastFailedSend = null;
+      remember(null);
       if (input.value === text) input.value = '';
       stateEl.textContent = 'Assistant is answering…';
       await loadMessages();
       schedulePoll(true);
     } catch (e) {
-      lastFailedSend = { text, seat, id };
+      remember({ text, seat, id, machine, auto:true });
+      if (account) schedulePoll(false);
       stateEl.textContent = 'Could not send right now';
       retryBtn.hidden = false;
     } finally {
@@ -492,6 +540,7 @@
     ev.preventDefault();
     const text = input.value;
     if (!text.trim()) return;
+    if (account && lastFailedSend && lastFailedSend.text === text) return retryPending();
     await sendText(text);
   });
 
