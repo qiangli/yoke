@@ -91,51 +91,7 @@ func stackRelease(r *gogit.Repository, commit plumbing.Hash) string {
 // With missingOnly it leaves an already-populated submodule where it is, so a
 // repeated fetch never moves a sibling someone is working in.
 func hydrateStack(dir string, missingOnly bool) error {
-	r, err := gogit.PlainOpen(dir)
-	if err != nil {
-		return fmt.Errorf("src: open %s: %w", dir, err)
-	}
-	wt, err := r.Worktree()
-	if err != nil {
-		return err
-	}
-	subs, err := wt.Submodules()
-	if err != nil {
-		return fmt.Errorf("src: read %s submodules: %w", dhntBashyCheckout, err)
-	}
-	var paths []string
-	for _, name := range stackSubmodules {
-		for _, sub := range subs {
-			cfg := sub.Config()
-			if cfg.Path != name {
-				continue
-			}
-			st, err := sub.Status()
-			if err != nil {
-				return fmt.Errorf("src: submodule %s: %w", name, err)
-			}
-			if st.Current == st.Expected || missingOnly && !st.Current.IsZero() {
-				continue
-			}
-			if Offline() && remoteURL(cfg.URL) {
-				return fmt.Errorf("src: submodule %s is not cached and BASHY_OFFLINE=1 forbids downloading it from %s. Fix: run `bashy src fetch %s` again while online",
-					name, cfg.URL, dhntBashyCheckout)
-			}
-			paths = append(paths, name)
-		}
-	}
-	if len(paths) == 0 {
-		return nil
-	}
-	res, err := ygit.Exec(context.Background(), dir, append([]string{"submodule", "update", "--init", "--"}, paths...))
-	if err == nil && res.ExitCode != 0 {
-		err = fmt.Errorf("%s", strings.TrimSpace(res.Stderr))
-	}
-	if err != nil {
-		return fmt.Errorf("src: hydrate %s submodules: %w. Fix: run `bashy src fetch %s` again to finish them",
-			dhntBashyCheckout, err, dhntBashyCheckout)
-	}
-	return nil
+	return hydrateSubmodules(dir, dhntBashyCheckout, stackSubmodules, missingOnly)
 }
 
 func remoteURL(u string) bool {
