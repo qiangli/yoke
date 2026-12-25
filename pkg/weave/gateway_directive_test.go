@@ -406,6 +406,17 @@ func TestGatewayRunEffectGate(t *testing.T) {
 				if !found {
 					t.Fatal("gated run emitted no approval event")
 				}
+				// Who reads the state must find what to approve: the
+				// approval is posted before the state that points to it.
+				asked := false
+				for _, emitted := range c.snapshot() {
+					if emitted.Kind == "approval" {
+						asked = true
+					}
+					if emitted.Kind == "state" && strings.Contains(string(emitted.Detail), `"needs-approval"`) && !asked {
+						t.Fatal("the state needs-approval was posted before its approval")
+					}
+				}
 			}
 			if tc.needsSearch {
 				// Release the waiter with a cancellation instead of

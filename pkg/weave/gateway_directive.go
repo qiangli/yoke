@@ -827,7 +827,7 @@ func (g *gatewayConductor) cancelRecord(ctx context.Context, d gatewayDirective,
 }
 
 // awaitApproval raises the digest-bound approval for a gated run, publishes
-// the needs-approval state with its approval event, and waits for the owning
+// its approval event and then the needs-approval state, and waits for the owning
 // host to settle it. It reports whether the run may proceed; a deny or an
 // unanswered wait records the terminal state itself.
 func (g *gatewayConductor) awaitApproval(ctx context.Context, d gatewayDirective, gated []string) bool {
@@ -870,9 +870,8 @@ func (g *gatewayConductor) awaitApproval(ctx context.Context, d gatewayDirective
 		return false
 	}
 	g.mu.Unlock()
-	if g.setState(context.Background(), d.IdempotencyKey, d.TaskID, "needs-approval", "") != nil {
-		return false
-	}
+	// The approval goes out before the state that points to it, so whoever
+	// reads the state also finds what to approve.
 	_ = g.emit(context.Background(), d.TaskID, "approval", map[string]any{
 		"approval_id": req.ID,
 		"digest":      digest,
@@ -885,6 +884,9 @@ func (g *gatewayConductor) awaitApproval(ctx context.Context, d gatewayDirective
 		_ = writeGatewayRecord(gatewayRecordPath(g.dir, d.IdempotencyKey), r)
 	}
 	g.mu.Unlock()
+	if g.setState(context.Background(), d.IdempotencyKey, d.TaskID, "needs-approval", "") != nil {
+		return false
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, gatewayApprovalWait)
 	defer cancel()
 	dec, err := ask.WaitDecision(waitCtx, req.ID)
