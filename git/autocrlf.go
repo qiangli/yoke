@@ -12,6 +12,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
 
 // go-git implements no core.autocrlf. Git for Windows ships
@@ -339,7 +340,10 @@ func indexModes(repo *gogit.Repository) map[string]filemode.FileMode {
 	out := map[string]filemode.FileMode{}
 	if idx, err := repo.Storer.Index(); err == nil {
 		for _, e := range idx.Entries {
-			out[e.Name] = e.Mode
+			// Of a conflicted path our side counts, as in git.
+			if _, ok := out[e.Name]; !ok || e.Stage == 0 || e.Stage == index.OurMode {
+				out[e.Name] = e.Mode
+			}
 		}
 	}
 	return out

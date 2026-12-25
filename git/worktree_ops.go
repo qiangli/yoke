@@ -64,16 +64,36 @@ func Reset(opts ResetOpts) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if mode == gogit.HardReset {
-		err = hardReset(r, w, commit)
-	} else {
-		err = w.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash})
-	}
+	err = resetTo(r, w, commit, mode)
 	if err != nil {
 		return nil, fmt.Errorf("reset: %w", err)
 	}
 	first := strings.SplitN(commit.Message, "\n", 2)[0]
 	return &Result{Success: true, Message: fmt.Sprintf("HEAD is now at %s %s", shortHash(commit.Hash), first)}, nil
+}
+
+// errSoftInMerge refuses a soft reset that would leave half a merge behind.
+var errSoftInMerge = errors.New("Cannot do a soft reset in the middle of a merge.")
+
+// resetTo resets to commit in mode. A mixed or hard reset gives up a merge in
+// progress.
+func resetTo(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit, mode gogit.ResetMode) error {
+	root := w.Filesystem.Root()
+	switch mode {
+	case gogit.HardReset:
+		return hardReset(r, w, commit)
+	case gogit.SoftReset:
+		if mergeInProgress(root) {
+			return errSoftInMerge
+		}
+	}
+	if err := w.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash}); err != nil {
+		return err
+	}
+	if mode != gogit.SoftReset {
+		endOperation(root)
+	}
+	return nil
 }
 
 // hardReset moves HEAD, the index and the tracked files to commit. Every hard
@@ -130,6 +150,7 @@ func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) er
 	if err := w.Reset(opts); err != nil {
 		return err
 	}
+	endOperation(root)
 	return convertCheckout(r, root, nil)
 }
 

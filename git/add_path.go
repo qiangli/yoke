@@ -34,6 +34,9 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 	for _, link := range links {
 		switch {
 		case name == link:
+			if _, err := collapseUnmerged(repo, root, name); err != nil {
+				return err
+			}
 			return stageGitlinks(repo, root, []string{link})
 		case strings.HasPrefix(name, link+"/"):
 			return &errInSubmodule{path: name, sub: link}
@@ -45,8 +48,10 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 	if err != nil {
 		return err
 	}
-	if slices.Contains(gone, name) {
-		return nil // its removal is staged
+	if len(gone) > 0 {
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name))); err != nil && !tracked(repo, name) {
+			return nil // its removal is staged
+		}
 	}
 	if len(covered) == 0 {
 		_, err := wt.Add(path)
@@ -108,6 +113,14 @@ func collapseUnmerged(repo *gogit.Repository, root, name string) (gone []string,
 	}
 	idx.Entries, idx.Cache = kept, nil
 	return gone, repo.Storer.SetIndex(idx)
+}
+
+// tracked reports whether the index has name or something below it.
+func tracked(repo *gogit.Repository, name string) bool {
+	idx, err := repo.Storer.Index()
+	return err != nil || slices.ContainsFunc(idx.Entries, func(e *index.Entry) bool {
+		return e.Name == name || strings.HasPrefix(e.Name, name+"/")
+	})
 }
 
 // checkedOutGitlinks lists the index's gitlinks that are directories on disk.

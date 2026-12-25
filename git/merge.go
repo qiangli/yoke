@@ -299,6 +299,8 @@ type MergeOptions struct {
 	Context  context.Context
 }
 
+var errMergeUnfinished = errors.New("You have not concluded your merge (MERGE_HEAD exists). Conclude it with git commit, or give it up with git reset --hard.")
+
 // Merge integrates opts.Ref into the current branch. Fast-forward
 // merges (the target is a descendant of HEAD) are fully supported,
 // including --no-ff merge commits. Diverged histories perform a real
@@ -333,6 +335,10 @@ func Merge(opts MergeOptions) (*Result, error) {
 	targetHash, err := r.ResolveRevision(plumbing.Revision(opts.Ref))
 	if err != nil {
 		return nil, fmt.Errorf("merge: %q — not something we can merge: %w", opts.Ref, err)
+	}
+
+	if mergeInProgress(w.Filesystem.Root()) {
+		return nil, fmt.Errorf("merge: %w", errMergeUnfinished)
 	}
 
 	headHash := headRef.Hash()

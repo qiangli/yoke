@@ -1955,7 +1955,7 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 	return &ExecResult{Stdout: strings.Join(values, "\n") + "\n"}, nil
 }
 
-func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, err error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -1973,6 +1973,12 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 	// What go-git stages raw is converted afterwards, the way host git's add
 	// stores it.
 	before, beforeMode := indexSnapshot(repo), indexModes(repo)
+	restore := keepIndex(repo, wt)
+	defer func() {
+		if err != nil || res != nil && res.ExitCode != 0 {
+			restore() // a refused add stages nothing
+		}
+	}()
 	staged := func() (*ExecResult, error) {
 		if err := finishAdd(repo, root, before, beforeMode); err != nil {
 			return nil, ErrUnsupported
@@ -1980,31 +1986,59 @@ func nativeAdd(_ context.Context, dir string, args []string) (*ExecResult, error
 		return &ExecResult{Stdout: ""}, nil
 	}
 
+	all, dashDash := false, false
+	var paths []string
 	for _, arg := range args {
-		if arg == "-A" || arg == "--all" || arg == "." {
-			if _, err := collapseUnmerged(repo, root, "."); err != nil {
-				return nil, ErrUnsupported
-			}
-			// Add all: get status and add each file
-			status, err := worktreeStatus(wt)
-			if err != nil {
-				return nil, ErrUnsupported
-			}
-			for path := range status {
-				if err := addPath(repo, wt, path); err != nil {
-					return nil, ErrUnsupported
-				}
-			}
-			return staged()
+		switch {
+		case dashDash || !strings.HasPrefix(arg, "-"):
+			paths = append(paths, arg)
+		case arg == "--":
+			dashDash = true
+		case arg == "-A" || arg == "--all":
+			all = true
+		default:
+			return nil, ErrUnsupported
 		}
+	}
+	// addBelow stages every change in scope, a folder relative to the root.
+	addBelow := func(scope string) error {
+		scope = filepath.ToSlash(filepath.Clean(scope))
+		if _, err := collapseUnmerged(repo, root, scope); err != nil {
+			return err
+		}
+		status, err := worktreeStatus(wt)
+		if err != nil {
+			return err
+		}
+		for path := range status {
+			if scope != "." && path != scope && !strings.HasPrefix(path, scope+"/") {
+				continue
+			}
+			if err := addPath(repo, wt, path); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(paths) == 0 {
+		if !all {
+			return nil, ErrUnsupported
+		}
+		if err := addBelow("."); err != nil { // the whole tree, from any folder
+			return nil, ErrUnsupported
+		}
+		return staged()
 	}
 
 	// Add specific paths
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			return nil, ErrUnsupported
-		}
+	for _, arg := range paths {
 		relPath := relToRepoRoot(root, dir, arg)
+		if arg == "." || filepath.Clean(relPath) == "." {
+			if err := addBelow(relPath); err != nil {
+				return nil, ErrUnsupported
+			}
+			continue
+		}
 		if err := addPath(repo, wt, relPath); err != nil {
 			var inside *errInSubmodule
 			if errors.As(err, &inside) {
@@ -2176,7 +2210,14 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 		}
 	}
+	committed := false
 	if all {
+		restore := keepIndex(repo, wt)
+		defer func() {
+			if !committed {
+				restore() // a refused commit -a stages nothing
+			}
+		}()
 		if _, err := collapseUnmerged(repo, wt.Filesystem.Root(), "."); err != nil {
 			return nil, ErrUnsupported
 		}
@@ -2233,6 +2274,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	} else if hash, err = wt.Commit(msg, opts); err != nil {
 		return nil, ErrUnsupported
 	}
+	committed = true
 	mergeDone()
 
 	if quiet {
@@ -2778,6 +2820,9 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		}
 		return done, nil
 	}
+	if mergeInProgress(wt.Filesystem.Root()) {
+		return switchDuringMerge(), nil
+	}
 	if err := moveCheckout(repo, wt, target, func() error { return repo.Storer.SetReference(newHead) }); err != nil {
 		if res, ok := checkoutRefusal(err); ok {
 			return res, nil
@@ -2785,6 +2830,12 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		return nil, checkoutUnsupported("%v", err)
 	}
 	return done, nil
+}
+
+// switchDuringMerge refuses to leave a merge that is not committed yet: the
+// next commit on the other branch would record the merged side.
+func switchDuringMerge() *ExecResult {
+	return &ExecResult{Stderr: "fatal: cannot switch branch while merging\nConclude the merge with git commit, or give it up with git reset --hard.\n", ExitCode: 128}
 }
 
 // forceCheckout points HEAD at newHead and resets everything tracked to target.
@@ -3041,6 +3092,9 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 			return nil, checkoutUnsupported("%v", err)
 		}
 	default:
+		if mergeInProgress(wt.Filesystem.Root()) {
+			return switchDuringMerge(), nil
+		}
 		if err := moveCheckout(repo, wt, commit.Hash, setRefs); err != nil {
 			if res, ok := checkoutRefusal(err); ok {
 				return res, nil
@@ -3366,10 +3420,9 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 	if err != nil {
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision\n", target), ExitCode: 128}, nil
 	}
-	if mode == gogit.HardReset {
-		err = hardReset(repo, wt, commit)
-	} else {
-		err = wt.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash})
+	err = resetTo(repo, wt, commit, mode)
+	if errors.Is(err, errSoftInMerge) {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
 	if res, ok := unsafePathResult(err); ok {
 		return res, nil
@@ -3602,6 +3655,9 @@ func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, e
 				Stderr:   fmt.Sprintf("merge: '%s' - not something we can merge\n", targetBranch),
 				ExitCode: 1,
 			}, nil
+		}
+		if wt, err := repo.Worktree(); err == nil && mergeInProgress(wt.Filesystem.Root()) {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", errMergeUnfinished), ExitCode: 128}, nil
 		}
 	}
 

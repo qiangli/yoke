@@ -345,6 +345,15 @@ func Commit(opts CommitOptions) (*Result, error) {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty, Author: &author, Committer: &committer}
+	committed := false
+	if opts.All {
+		restore := keepIndex(r, w)
+		defer func() {
+			if !committed {
+				restore() // a refused commit -a stages nothing
+			}
+		}()
+	}
 	if opts.All && !opts.Amend {
 		if _, err := collapseUnmerged(r, w.Filesystem.Root(), "."); err != nil {
 			return nil, fmt.Errorf("commit: %w", err)
@@ -407,6 +416,7 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
+	committed = true
 	mergeDone()
 	short := commit.String()
 	if len(short) > 7 {
@@ -866,6 +876,9 @@ func Pull(opts PullOptions) (*Result, error) {
 	headRef, err := r.Head()
 	if err != nil {
 		return nil, fmt.Errorf("pull: HEAD: %w", err)
+	}
+	if mergeInProgress(w.Filesystem.Root()) {
+		return nil, fmt.Errorf("pull: %w", errMergeUnfinished)
 	}
 	if !headRef.Name().IsBranch() {
 		return nil, errors.New("pull: not on a branch (detached HEAD)")

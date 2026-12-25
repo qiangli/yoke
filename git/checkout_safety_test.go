@@ -329,6 +329,9 @@ func TestCheckoutPartialWriteKeepsHead(t *testing.T) {
 func TestCheckoutSpecialStatesMatchHostGit(t *testing.T) {
 	needHostGit(t)
 	t.Setenv("LC_ALL", "C")
+	// The same commit is made in two clones; its hash must not depend on the second.
+	t.Setenv("GIT_AUTHOR_DATE", "2026-01-02T03:04:05Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2026-01-02T03:04:05Z")
 	seed := checkoutSafetySeed(t)
 	symlink := func(t *testing.T, target, path string) {
 		t.Helper()
