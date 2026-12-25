@@ -82,7 +82,9 @@ func DrainGatewayRequests(ctx context.Context, opts DrainOptions) (DrainReport, 
 }
 
 func fetchOutpostRequests(ctx context.Context, client *httpSessionClient, limit int) ([]outpostGatewayRequest, error) {
-	path := "/api/v1/outpost/requests?limit=" + strconv.Itoa(limit)
+	return fetchRequestBatch(ctx, client, "/api/v1/outpost/requests?limit="+strconv.Itoa(limit))
+}
+func fetchRequestBatch(ctx context.Context, client *httpSessionClient, path string) ([]outpostGatewayRequest, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, client.BaseURL+path, nil)
 	if err != nil {
 		return nil, err
