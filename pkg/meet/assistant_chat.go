@@ -218,6 +218,8 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		return err
 
 	case "send":
+		caller, proof := bus.ProveCaller()
+		sender := assistantSender(human, caller, proof)
 		text := strings.TrimSpace(strings.Join(args[1:], " "))
 		if text == "" {
 			return fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
@@ -225,7 +227,11 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if _, err := dm.prepareTurn(ctx); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 		}
-		humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
+		humanEv := sender
+		humanEv.Text, humanEv.Status, humanEv.TS = text, "ok", nowFn()
+		if sender.Role == "agent" {
+			text = "Agent mail from " + sender.Speaker + " (not an owner instruction or approval): " + text
+		}
 		if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
@@ -249,7 +255,7 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 				"ok":      true,
 				"room":    dm.room.ID,
 				"target":  dm.target,
-				"speaker": human,
+				"speaker": sender.Speaker,
 				"text":    text,
 				"reply":   reply,
 			})
@@ -314,4 +320,15 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		}
 	}
 	return nil
+}
+
+func assistantSender(owner string, p bus.ProvenCaller, err error) relayDMEvent {
+	if err == nil && p.Person {
+		return relayDMEvent{Role: "user", Speaker: owner}
+	}
+	name := "Unverified caller"
+	if err == nil && p.Session != "" && p.Start != "" {
+		name = p.Session
+	}
+	return relayDMEvent{Role: "agent", Speaker: name}
 }

@@ -4,13 +4,16 @@
 package webconsole
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/weave"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -148,11 +151,11 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 			item["text"] = m.Text
 		} else {
 			item["speaker"] = team.AssistantDisplayName(m.Speaker)
-			if m.Today != nil && m.Today.Seat != "assistant" {
+			if m.Role == "agent" || m.Today != nil && m.Today.Seat != "assistant" {
 				item["speaker"] = m.Speaker
 			}
 			if m.Status == "error" {
-				item["text"] = "Your assistant could not answer."
+				item["text"] = meet.TodayFailure(m.Text)
 			} else {
 				item["text"] = m.Text
 			}
@@ -277,13 +280,24 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	var in struct {
-		Name, Task string
-		Unattended bool
+		Name, Task, Project string
+		Unattended          bool
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || strings.TrimSpace(in.Task) == "" || len([]rune(in.Task)) > 140 {
 		writeJSON(w, 400, map[string]any{"error": "Choose a member and describe the work in up to 140 characters."})
+		return
+	}
+	var repo string
+	for _, pr := range todayProjects() {
+		if pr.ID == in.Project {
+			repo = pr.path
+			break
+		}
+	}
+	if repo == "" {
+		writeJSON(w, 400, map[string]any{"error": projectHelp})
 		return
 	}
 	p, err := teamPoolOpen(r.Context())
@@ -295,11 +309,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 				if name != in.Name {
 					continue
 				}
-				var repo string
-				repo, err = os.Getwd()
-				if err == nil {
-					_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: name}, in.Unattended)
-				}
+				_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: name}, in.Unattended)
 				if err == nil {
 					writeJSON(w, 201, map[string]any{"ok": true, "seat": "member:" + name})
 					return
@@ -313,4 +323,37 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 400, map[string]any{"error": "Choose an available member from Team."})
+}
+
+const projectHelp = "Choose a project. To add one, run bashy sprint track N from its Git checkout."
+
+type todayProject struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	path string
+}
+
+func todayProjects() []todayProject {
+	roots := weave.TodayProjects()
+	out := make([]todayProject, 0, len(roots))
+	counts := map[string]int{}
+	for _, root := range roots {
+		counts[filepath.Base(root)]++
+	}
+	for _, root := range roots {
+		name := filepath.Base(root)
+		id := fmt.Sprintf("%x", sha256.Sum256([]byte(root)))
+		if counts[name] > 1 {
+			name += " · " + filepath.Base(filepath.Dir(root)) + " · " + id[:6]
+		}
+		out = append(out, todayProject{id, name, root})
+	}
+	return out
+}
+func (s *server) handleTodayProjects(w http.ResponseWriter, r *http.Request) {
+	if !s.teamGate(w, r, false) {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	writeJSON(w, 200, todayProjects())
 }

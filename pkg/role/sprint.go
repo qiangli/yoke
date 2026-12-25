@@ -20,3 +20,6 @@ type SprintSeat struct {
 // SprintSeats is provided by weave, which owns the sprint board. It includes
 // vacant seats so roles grafted to a sprint survive a conductor handoff.
 var SprintSeats func(time.Time) ([]SprintSeat, error)
+
+// SprintProgress reads one sprint on demand. Listing seats stays inexpensive.
+var SprintProgress func(int64) string

@@ -11,6 +11,9 @@ func transferFixture() (*weaveQueue, bus.ProvenCaller, bus.ProvenCaller) {
 	q := &weaveQueue{}
 	for i := range 3 {
 		s := &weaveStory{ID: int64(i + 1), Column: "doing", Reviewer: "first", ReviewerSession: "old", ReviewerStart: "1", Lease: &weaveStoryLease{Holder: "manager"}, AssignedManager: "manager"}
+		if i == 1 {
+			s.Column = "backlog"
+		}
 		if i == 2 {
 			s.Column = "done"
 		}
