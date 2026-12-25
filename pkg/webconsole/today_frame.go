@@ -59,6 +59,7 @@ const todayFrameBridgeScriptTemplate = `<script>
   'use strict';
   const CONFIGURED_DEFAULTS = __TODAY_DEFAULTS_JSON__;
   const pending = new Map();
+  let answeredReads = 0;
   let seq = 0;
   let disallowedFetch = false;
   let answeredRead = false;
@@ -71,6 +72,7 @@ const todayFrameBridgeScriptTemplate = `<script>
     pending.delete(msg.id);
     if (msg.error) entry.reject(new Error(msg.error));
     else entry.resolve(msg.result);
+    if (entry.call && entry.call.endsWith('.read')) answeredReads += 1;
     // Content usually renders just after an answer: report the size again
     // so a waiting parent never has to act on the loading size.
     setTimeout(reportSize, 30);
@@ -80,7 +82,7 @@ const todayFrameBridgeScriptTemplate = `<script>
   function callBridge(call, extra) {
     return new Promise(function (resolve, reject) {
       const id = ++seq;
-      pending.set(id, { resolve: resolve, reject: reject });
+      pending.set(id, { resolve: resolve, reject: reject, call: call });
       const payload = Object.assign({ bridge: 'today', id: id, call: call }, extra || {});
       window.parent.postMessage(payload, '*');
     });
@@ -141,7 +143,7 @@ const todayFrameBridgeScriptTemplate = `<script>
   function reportSize() {
     const bodyText = document.body ? document.body.innerText.trim() : '';
     if (disallowedFetch && !bodyText) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
       return;
     }
     const h = Math.max(
@@ -149,16 +151,16 @@ const todayFrameBridgeScriptTemplate = `<script>
       document.body ? document.body.scrollHeight : 0
     );
     if (h > 0) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: h }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: h, auto: 1, reads: answeredReads }, '*');
     }
   }
 
   function checkEmptyFallback() {
     const bodyText = document.body ? document.body.innerText.trim() : '';
     if (disallowedFetch && !bodyText) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
     } else if (disallowedFetch && !answeredRead && bodyText.length < 16) {
-      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0 }, '*');
+      window.parent.postMessage({ bridge: 'today', call: 'size', height: 0, auto: 1, reads: answeredReads }, '*');
     } else {
       reportSize();
     }
