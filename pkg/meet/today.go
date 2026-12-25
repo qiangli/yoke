@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/role"
@@ -32,6 +33,28 @@ var todaySteer = chat.SteerAsPerson
 func TodaySeats() ([]TodaySeat, error) {
 	_, name := team.CurrentAssistant()
 	out := []TodaySeat{{ID: "assistant", Name: name, Task: "Read the board and pass on instructions"}}
+	cards, err := todayCards()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := agentpool.DefaultDir()
+	if err != nil {
+		return nil, err
+	}
+	_, sessions, err := (&agentpool.Pool{Dir: dir}).Inventory()
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range sessions {
+		if x.Lease == "" || x.Request == nil || !x.Request.Today {
+			continue
+		}
+		c, _ := team.SeatSession(x.ID, "", cards)
+		if c.ID != x.ID {
+			c = room.Card{}
+		}
+		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, Task: x.Request.Task, card: c})
+	}
 	if role.SprintSeats == nil {
 		return out, nil
 	}
@@ -39,15 +62,16 @@ func TodaySeats() ([]TodaySeat, error) {
 	if err != nil {
 		return nil, err
 	}
-	cards, err := todayCards()
-	if err != nil {
-		return nil, err
-	}
+
 	for _, s := range seats {
 		if !s.Open || s.Ended {
 			continue
 		}
 		manager, _ := team.SeatSession(s.Holder, s.HolderInstance, cards)
+		task := s.Title
+		if s.Transfer != "" {
+			task += " · " + s.Transfer
+		}
 		reviewer, _ := team.SeatSession(s.Reviewer, "", cards)
 		if s.ReviewerSession != "" {
 			reviewer, _ = team.SeatSession(s.ReviewerSession, "", cards)
@@ -55,7 +79,7 @@ func TodaySeats() ([]TodaySeat, error) {
 				reviewer = room.Card{}
 			}
 		}
-		out = append(out, TodaySeat{fmt.Sprintf("manager:%d", s.Number), s.Holder, s.Title, manager}, TodaySeat{fmt.Sprintf("supervisor:%d", s.Number), s.Reviewer, s.Title, reviewer})
+		out = append(out, TodaySeat{fmt.Sprintf("manager:%d", s.Number), s.Holder, s.Title, manager}, TodaySeat{fmt.Sprintf("supervisor:%d", s.Number), s.Reviewer, task, reviewer})
 	}
 	return out, nil
 }

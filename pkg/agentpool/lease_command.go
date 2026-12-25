@@ -13,12 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/spf13/cobra"
 )
 
 func newLeaseCommand(open func(context.Context) (*Pool, error)) *cobra.Command {
 	var member, band, role, repo, vendor, task string
 	var limit time.Duration
+	var today bool
 	cmd := &cobra.Command{
 		Use:   "lease (--member NAME | --band L1-L5) --role worker|manager",
 		Short: "Lease one live agent session, by member or by band",
@@ -66,7 +68,16 @@ bashy fleet pool release --lease-file FILE.`,
 			if err := p.mayLease(role); err != nil {
 				return err
 			}
-			s, err := p.Lease(ctx, r)
+			var s Session
+			if today {
+				caller, proof := bus.ProveCaller()
+				if proof != nil || !caller.Person {
+					return errors.New("Today sessions require the owner. Sign in with bashy app")
+				}
+				s, err = p.LeaseForOwner(ctx, r, Yolo(ctx))
+			} else {
+				s, err = p.Lease(ctx, r)
+			}
 			if err != nil {
 				return err
 			}
@@ -92,6 +103,7 @@ bashy fleet pool release --lease-file FILE.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&today, "today", false, "start for Today chat as the owner, with --member and --task")
 	cmd.Flags().StringVar(&member, "member", "", "member name, nick or id")
 	cmd.Flags().StringVar(&band, "band", "", "lowest acceptable band, L1 to L5")
 	cmd.Flags().StringVar(&role, "role", "worker", "worker or manager")

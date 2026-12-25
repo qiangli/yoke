@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 func newTodayChatTestServer(t *testing.T) (http.Handler, *server, *http.Cookie) {
@@ -134,6 +135,19 @@ func TestTodayChatRealHandlerSecurity(t *testing.T) {
 		t.Fatalf("A-08 relayed POST with both grants = %d, want 403", w.Code)
 	}
 
+	// The phone write grant includes mail to listed sprint seats only.
+	old := role.SprintSeats
+	t.Cleanup(func() { role.SprintSeats = old })
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) { return []role.SprintSeat{{Number: 8, Open: true}}, nil }
+	for _, tc := range []struct {
+		cookie *http.Cookie
+		code   int
+	}{{readDev, 403}, {bothDev, 202}} {
+		w := doReq("POST", "/api/today/chat/messages", "localhost", "http://localhost", `{"seat":"manager:8","text":"status"}`, tc.cookie, false)
+		if w.Code != tc.code {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
 	// A-21: a device that may write in the chat does not choose who answers it.
 	if w := doReq(http.MethodPost, "/api/today/chat/assistant", "127.0.0.1:8080", "http://127.0.0.1:8080", `{"name":"any"}`, bothDev, false); w.Code != http.StatusForbidden {
 		t.Fatalf("A-21 device chooses the assistant = %d body=%s, want 403", w.Code, w.Body.String())
