@@ -117,62 +117,14 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	roomID, msgs, working, err := meet.AssistantChatMessages(human)
+	view, err := meet.TodayView(human)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok":    false,
-			"error": "Assistant is not ready right now.",
-			"next":  "bashy meet dm assistant read --json",
-		})
+		writeJSON(w, 503, map[string]any{"error": "Assistant is not ready right now.", "next": "bashy meet dm assistant read --json"})
 		return
-	}
-	seats, err := meet.TodaySeats()
-	if err != nil {
-		writeJSON(w, 503, map[string]any{"error": "Cannot load seats. Check bashy team show --json"})
-		return
-	}
-	holder, displayName := team.CurrentAssistant()
-	out := make([]map[string]any, 0, len(msgs))
-	for _, m := range msgs {
-		item := map[string]any{
-			"role":   m.Role,
-			"status": m.Status,
-			"ts":     m.TS,
-		}
-		if m.Today != nil {
-			item["seat"] = m.Today.Seat
-			item["delivery"] = m.Today.Detail
-		}
-		if m.Role == "owner" {
-			item["speaker"] = "You"
-			item["text"] = m.Text
-		} else {
-			item["speaker"] = team.AssistantDisplayName(m.Speaker)
-			if m.Today != nil && m.Today.Seat != "assistant" {
-				item["speaker"] = m.Speaker
-			}
-			if m.Status == "error" {
-				item["text"] = "Your assistant could not answer."
-			} else {
-				item["text"] = m.Text
-			}
-		}
-		out = append(out, item)
 	}
 	owner, _ := s.boardAnswerer(r)
-	status := ""
-	if working {
-		status = "Assistant is answering…"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":   true,
-		"room": roomID, "seats": seats, "can_start": owner != "",
-		"assistant_name":  displayName,
-		"needs_assistant": holder == "",
-		"working":         working,
-		"status":          status,
-		"messages":        out,
-	})
+	view["can_start"] = owner != ""
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {

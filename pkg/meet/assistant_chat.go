@@ -78,9 +78,9 @@ func AssistantChatMessages(human string) (string, []AssistantChatMessage, bool, 
 // same turn path as the CLI, and returns immediately so HTTP requests never
 // block on long-running agent turns.
 func AssistantChatStartTurn(ctx context.Context, human, text string) (string, string, error) {
-	return startAssistantTurn(ctx, human, text, nil)
+	return startAssistantTurn(ctx, human, text, nil, nil)
 }
-func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef) (string, string, error) {
+func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef, turns *sync.WaitGroup) (string, string, error) {
 	if strings.TrimSpace(text) == "" {
 		return "", "", fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
 	}
@@ -97,7 +97,13 @@ func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef) 
 		return dm.room.ID, dm.target, err
 	}
 	assistantMarkWorking(dm.room.ID, 1)
+	if turns != nil {
+		turns.Add(1)
+	}
 	go func() {
+		if turns != nil {
+			defer turns.Done()
+		}
 		defer assistantMarkWorking(dm.room.ID, -1)
 		_ = runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.TS, text))
 	}()
@@ -163,7 +169,9 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if len(args) < 3 {
 			return fmt.Errorf("use bashy meet dm assistant steer manager:N --json -- MESSAGE")
 		}
-		r, err := TodaySend(ctx, human, args[1], "", strings.Join(args[2:], " "))
+		var turns sync.WaitGroup
+		defer turns.Wait()
+		r, err := todaySend(ctx, human, args[1], "", strings.Join(args[2:], " "), &turns)
 		if err != nil {
 			return err
 		}

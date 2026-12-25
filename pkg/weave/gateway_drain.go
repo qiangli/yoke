@@ -184,6 +184,10 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 				report.Skipped++
 				continue
 			}
+			if d.Args.Tool == "today_chat" && d.Host == sessionHostName() && d.TaskID == req.TaskID {
+				report.Ran++
+				continue
+			}
 			r, rerr := readGatewayRecord(path)
 			if rerr != nil {
 				// apply ignored it: another host, or a directive that fails
