@@ -429,8 +429,34 @@ func worktreeRemove(dir string, args []string) (*ExecResult, error) {
 	if !filepath.IsAbs(admin) {
 		admin = filepath.Join(wtPath, admin)
 	}
-	if _, serr := os.Stat(filepath.Join(admin, "HEAD")); serr != nil {
+	// A submodule and a worktree of another repository have such a file too.
+	// Removing one of those would delete a whole repository.
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	here, err := repo.Worktree()
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	_, mainGit, err := mainGitDir(here.Filesystem.Root())
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	ours, oursErr := os.Stat(filepath.Join(mainGit, "worktrees"))
+	parent, parentErr := os.Stat(filepath.Dir(admin))
+	_, headErr := os.Stat(filepath.Join(admin, "HEAD"))
+	if oursErr != nil || parentErr != nil || headErr != nil || !os.SameFile(ours, parent) {
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a working tree\n", positionals[0]), ExitCode: 128}, nil
+	}
+	if reason, err := os.ReadFile(filepath.Join(admin, "locked")); err == nil {
+		msg := "fatal: cannot remove a locked working tree"
+		if r := strings.TrimSpace(string(reason)); r != "" {
+			msg += ", lock reason: " + r
+		}
+		return &ExecResult{Stderr: msg + "\nunlock it first: remove " + filepath.Join(admin, "locked") + "\n", ExitCode: 128}, nil
+	} else if !os.IsNotExist(err) {
+		return nil, ErrUnsupported
 	}
 
 	if !force {
