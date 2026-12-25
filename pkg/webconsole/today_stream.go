@@ -212,13 +212,10 @@ func (h *todayStreamHub) run() {
 func (h *todayStreamHub) subscribe(r *http.Request) chan todayStreamEvent {
 	ch := make(chan todayStreamEvent, 16)
 	h.mu.Lock()
-	if h.template == nil {
-		// Keep the first gated subscriber's request as the read template;
-		// its context is detached so one page leaving cannot cancel the
-		// read shared by the others.
-		tpl := r.Clone(context.WithoutCancel(r.Context()))
-		h.template = tpl
-	}
+	// Refresh the read template on each subscribe, so the shared read
+	// always depends on a current gated page rather than the first one.
+	tpl := r.Clone(context.WithoutCancel(r.Context()))
+	h.template = tpl
 	h.subs[ch] = struct{}{}
 	start := !h.running
 	h.running = true
