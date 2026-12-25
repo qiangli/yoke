@@ -17,15 +17,27 @@ import (
 // standing grant, long enough not to interrupt work.
 const sessionTTLSeconds = 12 * 60 * 60
 
-// Allow only the board destination. Never redirect to a supplied URL.
-const needsReturn = "/sprint/#needs"
+// The pages a sign-in may return to. Never redirect to a supplied URL.
+const (
+	needsReturn = "/sprint/#needs"
+	todayReturn = "/today/"
+)
 
-func needsLogin(r *http.Request) bool {
+// loginReturn is the page the sign-in was asked from, or "" when the request
+// names none, more than one, or a page that is not in the list above.
+func loginReturn(r *http.Request) string {
 	if err := r.ParseForm(); err != nil {
-		return false
+		return ""
 	}
-	targets := r.Form["next"]
-	return len(targets) == 1 && targets[0] == needsReturn
+	if targets := r.Form["next"]; len(targets) == 1 {
+		switch targets[0] {
+		case needsReturn:
+			return needsReturn
+		case todayReturn:
+			return todayReturn
+		}
+	}
+	return ""
 }
 
 // handleLoginPage renders the sign-in form.
@@ -46,8 +58,8 @@ func (s *server) renderLogin(w http.ResponseWriter, r *http.Request, errMsg stri
 
 	owner := currentOSUser()
 	next := ""
-	if needsLogin(r) && !s.stewardWindow {
-		next = `<input type="hidden" name="next" value="` + needsReturn + `">`
+	if back := loginReturn(r); back != "" && !s.stewardWindow {
+		next = `<input type="hidden" name="next" value="` + back + `">`
 	}
 	errBlock := ""
 	if errMsg != "" {
@@ -188,7 +200,7 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Preserve the sessionless landing for ordinary loopback visits.
-	if s.sessions == nil || (s.boardLoginOnly && !needsLogin(r)) {
+	if s.sessions == nil || (s.boardLoginOnly && loginReturn(r) == "") {
 		http.Redirect(w, r, coopauth.PrefixPath(r, "/"), http.StatusSeeOther)
 		return
 	}
@@ -213,8 +225,8 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   sessionTTLSeconds,
 	})
 	dest := "/"
-	if needsLogin(r) && !s.stewardWindow {
-		dest = needsReturn
+	if back := loginReturn(r); back != "" && !s.stewardWindow {
+		dest = back
 	} else if s.stewardWindow {
 		// The Steward window is behind the standalone server's door: the
 		// sign-in is its second way in, so it opens the door as a link does.

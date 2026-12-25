@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -98,7 +99,7 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":               false,
 			"sign_in_required": true,
-			"sign_in_url":      "login?next=%2Ftoday%2F",
+			"sign_in_url":      "login?next=" + url.QueryEscape(todayReturn),
 			"error":            "Sign in to chat with your assistant.",
 			"next":             why,
 		})
@@ -231,8 +232,18 @@ func (s *server) handleTodayChatAssistantOptions(w http.ResponseWriter, r *http.
 }
 
 func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.Request) {
-	human, ok := s.todayChatGate(w, r, true)
-	if !ok {
+	if _, ok := s.todayChatGate(w, r, true); !ok {
+		return
+	}
+	// The seat speaks for the person, so only the owner's own sign-in fills
+	// it: a paired device that may write in the chat may not.
+	human, why := s.boardAnswerer(r)
+	if human == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Only you, signed in on this computer, can choose your assistant.",
+			"next":  why,
+		})
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")

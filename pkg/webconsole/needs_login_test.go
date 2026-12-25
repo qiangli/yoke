@@ -144,3 +144,33 @@ func TestNeedsLoginMounted(t *testing.T) {
 		}
 	}
 }
+
+// The chat on the Today page sends a person to sign in; signing in must bring
+// them back to Today, with a session, and to no other page.
+func TestTodayChatLoginReturnsToToday(t *testing.T) {
+	h := needsTestConsole(t)
+	refused := do(h, "GET", "/api/today/chat/messages", "127.0.0.1:1", nil)
+	var v struct {
+		SignInURL string `json:"sign_in_url"`
+	}
+	if err := json.Unmarshal(refused.Body.Bytes(), &v); err != nil || v.SignInURL == "" {
+		t.Fatalf("no sign-in link: %d %s", refused.Code, refused.Body.String())
+	}
+	u, err := url.Parse(v.SignInURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := u.Query().Get("next")
+	page := do(h, "GET", "/"+v.SignInURL, "127.0.0.1:1", nil)
+	if !strings.Contains(page.Body.String(), `name="next" value="`+next+`"`) {
+		t.Fatal("the sign-in page drops the way back to Today")
+	}
+	resp := needsSignIn(t, h, next)
+	if loc := resp.Header.Get("Location"); loc != "/today/" || len(resp.Cookies()) != 1 {
+		t.Fatalf("sign-in went to %q with %d cookies, want /today/ with a session", loc, len(resp.Cookies()))
+	}
+	headers := http.Header{"Cookie": {resp.Cookies()[0].String()}}
+	if w := do(h, "GET", "/api/today/chat/messages", "127.0.0.1:1", headers); w.Code != http.StatusOK {
+		t.Fatalf("chat after sign-in = %d %s", w.Code, w.Body.String())
+	}
+}
