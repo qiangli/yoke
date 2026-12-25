@@ -526,6 +526,11 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// requires exactly one principal.
 	s.shapedRoutes(mux)
 
+	// Today assistant chat (Sprint 976 B1): behind the console sign-in,
+	// exact Origin/Host checks, explicit device scopes and no-relay gate.
+	mux.HandleFunc("GET /api/today/chat/messages", s.handleTodayChatGet)
+	mux.HandleFunc("POST /api/today/chat/messages", s.handleTodayChatPost)
+
 	var meetHost http.Handler
 	closers := []func() error{}
 	for _, p := range s.panels {

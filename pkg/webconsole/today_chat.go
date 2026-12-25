@@ -1,0 +1,180 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/hostguard"
+	"github.com/qiangli/yoke/pkg/meet"
+)
+
+const todayChatMaxBody = 64 * 1024
+
+// todayChatGate enforces every Today chat boundary before any message is read
+// or any session/turn is started:
+//   - relayed requests are refused (even with grants);
+//   - Host must be this computer's name or a configured console Host;
+//   - Origin (when present) must match the console's exact scheme, host and port;
+//   - paired devices require explicit today.chat.read / today.chat.write scope;
+//   - human identity comes from the console's signed-in owner, never the request.
+func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write bool) (string, bool) {
+	if coopauth.ArrivedViaCloud(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Chat is only available on this computer.",
+			"next":  "bashy meet dm assistant read --json",
+		})
+		return "", false
+	}
+
+	hostAllowed := hostguard.OwnName(r.Host)
+	if !hostAllowed {
+		for _, n := range s.opts.Names {
+			if strings.EqualFold(strings.TrimSpace(n), strings.TrimSpace(r.Host)) {
+				hostAllowed = true
+				break
+			}
+		}
+	}
+	if !hostAllowed {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "This address is not this computer's console.",
+			"next":  "bashy app",
+		})
+		return "", false
+	}
+
+	if err := checkChatOriginAndHost(r, []string{r.Host}); err != nil || !isSameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Cross-origin chat request refused.",
+			"next":  "bashy app",
+		})
+		return "", false
+	}
+
+	// Paired device sessions require explicit opt-in scopes; default paired
+	// devices have neither read nor write, and read never implies write.
+	if s.sessions != nil {
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			if subject, ok := s.sessions.Validate(c.Value); ok {
+				if user, deviceID, isDevice := splitDeviceSubject(subject); isDevice {
+					var scopes []string
+					if s.pairing != nil {
+						if st, err := s.pairing.load(); err == nil {
+							if d, live := st.findDevice(deviceID, time.Now()); live && d.Peer == nil {
+								scopes = d.Scope
+							}
+						}
+					}
+					if err := checkChatDeviceScope(r, scopes, write); err != nil {
+						writeJSON(w, http.StatusForbidden, map[string]any{
+							"ok":    false,
+							"error": "This device does not have permission for Today chat.",
+							"next":  "bashy app pair list",
+						})
+						return "", false
+					}
+					if user == "" {
+						user = currentOSUser()
+					}
+					return user, true
+				}
+			}
+		}
+	}
+
+	owner, why := s.boardAnswerer(r)
+	if owner == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":    false,
+			"error": "Sign in on this computer to chat with your assistant.",
+			"next":  why,
+		})
+		return "", false
+	}
+	return owner, true
+}
+
+func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
+	human, ok := s.todayChatGate(w, r, false)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	roomID, msgs, working, err := meet.AssistantChatMessages(human)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":    false,
+			"error": "Assistant is not ready right now.",
+			"next":  "bashy meet dm assistant read --json",
+		})
+		return
+	}
+	status := ""
+	if working {
+		status = "Assistant is answering…"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"room":     roomID,
+		"working":  working,
+		"status":   status,
+		"messages": msgs,
+	})
+}
+
+func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
+	human, ok := s.todayChatGate(w, r, true)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	// Always route to the assistant seat; ignore query/fragment/body targets.
+	_ = resolveChatTarget(r)
+
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, todayChatMaxBody)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "Could not read your message.",
+			"next":  `bashy meet dm assistant send "hello" --json`,
+		})
+		return
+	}
+	text := strings.TrimSpace(body.Text)
+	if text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "Type a message first.",
+			"next":  `bashy meet dm assistant send "hello" --json`,
+		})
+		return
+	}
+
+	roomID, _, err := meet.AssistantChatStartTurn(s.opts.Ctx, human, text)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":    false,
+			"error": "No assistant is set up yet. Ask your assistant app to set it up.",
+			"next":  "bashy team init --json",
+		})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":      true,
+		"status":  "sent",
+		"working": true,
+		"room":    roomID,
+	})
+}

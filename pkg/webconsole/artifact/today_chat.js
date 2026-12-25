@@ -1,7 +1,8 @@
 (function () {
   'use strict';
 
-  const REFRESH_MS = 15000;
+  const IDLE_REFRESH_MS = 15000;
+  const WORKING_REFRESH_MS = 1500;
   const slot = document.getElementById('today-chat-slot');
   if (!slot) return;
 
@@ -112,26 +113,46 @@
   }
 
   let lastFailedSend = '';
+  let pollTimer = null;
+
+  function schedulePoll(working) {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    pollTimer = setTimeout(function () {
+      if (!document.hidden) {
+        loadMessages();
+      } else {
+        schedulePoll(false);
+      }
+    }, working ? WORKING_REFRESH_MS : IDLE_REFRESH_MS);
+  }
 
   async function loadMessages() {
+    let working = false;
     try {
       const res = await fetch('api/today/chat/messages', {
         cache: 'no-store',
         credentials: 'same-origin'
       });
       if (!res.ok) {
-        stateEl.textContent = 'Assistant is not ready yet';
+        const body = await res.json().catch(function () { return {}; });
+        stateEl.textContent = (body && body.error) || 'Assistant is not ready yet';
         retryBtn.hidden = false;
+        schedulePoll(false);
         return;
       }
       const data = await res.json();
-      stateEl.textContent = data.status || '';
+      working = !!data.working;
+      stateEl.textContent = working ? 'Assistant is answering…' : (data.status || '');
       retryBtn.hidden = true;
       renderMessages(data.messages || []);
     } catch (e) {
       stateEl.textContent = 'Assistant is not ready yet';
       retryBtn.hidden = false;
     }
+    schedulePoll(working);
   }
 
   async function sendText(text) {
@@ -146,14 +167,17 @@
         body: JSON.stringify({ text: text })
       });
       if (!res.ok) {
+        const body = await res.json().catch(function () { return {}; });
         lastFailedSend = text;
-        stateEl.textContent = 'Could not send right now';
+        stateEl.textContent = (body && body.error) || 'Could not send right now';
         retryBtn.hidden = false;
         return;
       }
       lastFailedSend = '';
       input.value = '';
+      stateEl.textContent = 'Assistant is answering…';
       await loadMessages();
+      schedulePoll(true);
     } catch (e) {
       lastFailedSend = text;
       stateEl.textContent = 'Could not send right now';
@@ -181,9 +205,4 @@
   });
 
   loadMessages();
-
-  setInterval(function () {
-    if (document.hidden) return;
-    loadMessages();
-  }, REFRESH_MS);
 })();

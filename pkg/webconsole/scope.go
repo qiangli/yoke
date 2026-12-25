@@ -128,6 +128,10 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 	if consoleWidePath(path) {
 		return true
 	}
+	if path == "/api/today/chat/messages" {
+		set := s.newScopeSet(scope)
+		return set[scopeTodayChatRead] || set[scopeTodayChatWrite]
+	}
 	seg := scopeSegment(path)
 	if seg == "" {
 		return true // the launcher root

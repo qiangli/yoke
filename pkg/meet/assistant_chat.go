@@ -8,10 +8,97 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 )
+
+// AssistantChatMessage is one message in the assistant seat's direct chat.
+type AssistantChatMessage struct {
+	Speaker string    `json:"speaker"`
+	Role    string    `json:"role"`
+	Text    string    `json:"text"`
+	Status  string    `json:"status,omitempty"`
+	TS      time.Time `json:"ts"`
+}
+
+var (
+	assistantWorkingMu sync.Mutex
+	assistantWorking   = map[string]int{}
+)
+
+func assistantMarkWorking(roomID string, delta int) {
+	assistantWorkingMu.Lock()
+	assistantWorking[roomID] += delta
+	if assistantWorking[roomID] <= 0 {
+		delete(assistantWorking, roomID)
+	}
+	assistantWorkingMu.Unlock()
+}
+
+func assistantIsWorking(roomID string) bool {
+	assistantWorkingMu.Lock()
+	defer assistantWorkingMu.Unlock()
+	return assistantWorking[roomID] > 0
+}
+
+// AssistantChatMessages returns the assistant seat's durable history for human
+// and whether a turn is currently running in this process.
+func AssistantChatMessages(human string) (string, []AssistantChatMessage, bool, error) {
+	dm, err := ensureRelayDM("assistant", human)
+	if err != nil {
+		return "", nil, false, err
+	}
+	events, err := relayDMRoomEvents(dm.room, false)
+	if err != nil {
+		return dm.room.ID, nil, assistantIsWorking(dm.room.ID), err
+	}
+	out := make([]AssistantChatMessage, 0, len(events))
+	for _, ev := range events {
+		role := ev.Role
+		if role == "user" {
+			role = "owner"
+		}
+		out = append(out, AssistantChatMessage{
+			Speaker: ev.Speaker,
+			Role:    role,
+			Text:    ev.Text,
+			Status:  ev.Status,
+			TS:      ev.TS,
+		})
+	}
+	return dm.room.ID, out, assistantIsWorking(dm.room.ID), nil
+}
+
+// AssistantChatStartTurn appends the human's message to the assistant seat's
+// durable room, starts runRelayDMTurnResult in the background using the exact
+// same turn path as the CLI, and returns immediately so HTTP requests never
+// block on long-running agent turns.
+func AssistantChatStartTurn(ctx context.Context, human, text string) (string, string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", "", fmt.Errorf("%s", AssistantChatError("message text is required", `bashy meet dm assistant send "hello" --json`))
+	}
+	dm, err := ensureRelayDM("assistant", human)
+	if err != nil {
+		return "", "", err
+	}
+	brief, err := dm.prepareTurn(ctx)
+	if err != nil {
+		return dm.room.ID, "", err
+	}
+	humanEv := relayDMEvent{Speaker: human, Role: "user", Text: text, Status: "ok"}
+	if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
+		return dm.room.ID, dm.target, err
+	}
+	assistantMarkWorking(dm.room.ID, 1)
+	go func() {
+		defer assistantMarkWorking(dm.room.ID, -1)
+		_ = runRelayDMTurnResult(ctx, dm, brief+text)
+	}()
+	return dm.room.ID, dm.target, nil
+}
 
 var assistantChatSubcommands = map[string]bool{
 	"send":   true,

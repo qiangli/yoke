@@ -112,3 +112,77 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 		t.Fatalf("expected Try again after failed send to re-send (2 POSTs), got %d", got)
 	}
 }
+
+// B1 phase 2 e2e: open Today, type a message, fake agent answers, answer is on
+// the page; then a failing agent shows plain words and "Try again".
+func TestTodayChatEndToEnd(t *testing.T) {
+	var sent atomic.Bool
+	var answered atomic.Bool
+	var failNext atomic.Bool
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodPost {
+					if failNext.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = w.Write([]byte(`{"ok":false,"error":"No assistant is set up yet. Ask your assistant app to set it up.","next":"bashy team init --json"}`))
+						return
+					}
+					sent.Store(true)
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"ok":true,"status":"sent","working":true}`))
+					go func() {
+						time.Sleep(150 * time.Millisecond)
+						answered.Store(true)
+					}()
+					return
+				}
+				if !sent.Load() {
+					_, _ = w.Write([]byte(`{"ok":true,"working":false,"messages":[]}`))
+					return
+				}
+				if !answered.Load() {
+					_, _ = w.Write([]byte(`{"ok":true,"working":true,"status":"Assistant is answering…","messages":[{"speaker":"You","role":"owner","text":"hello assistant"}]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"working":false,"messages":[{"speaker":"You","role":"owner","text":"hello assistant"},{"speaker":"Assistant","role":"assistant","text":"Hello! How can I help today?"}]}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	base, ctx, _ := todayDOMEnv(t, `<!doctype html><html><body><p>ok</p></body></html>`, wrap)
+	var chatText, errState string
+	var retryVisible bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(base+"/today/"),
+		chromedp.WaitVisible(`#today-chat-input`, chromedp.ByQuery),
+		chromedp.SendKeys(`#today-chat-input`, "hello assistant", chromedp.ByQuery),
+		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Hello! How can I help today?')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(6*time.Second)),
+		chromedp.Text(`#today-chat-list`, &chatText, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("e2e reply did not appear: %v", err)
+	}
+	if !strings.Contains(chatText, "Hello! How can I help today?") {
+		t.Fatalf("expected assistant reply on page, got %q", chatText)
+	}
+
+	failNext.Store(true)
+	if err := chromedp.Run(ctx,
+		chromedp.SendKeys(`#today-chat-input`, "second try", chromedp.ByQuery),
+		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#today-chat-retry`, chromedp.ByQuery),
+		chromedp.Text(`#today-chat-state`, &errState, chromedp.ByQuery),
+		chromedp.Evaluate(`!document.querySelector('#today-chat-retry').hidden`, &retryVisible),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errState, "No assistant is set up yet") || strings.Contains(errState, "bashy ") {
+		t.Fatalf("expected plain setup message without command, got %q", errState)
+	}
+	if !retryVisible {
+		t.Fatalf("expected Try again button visible on failing agent")
+	}
+}
