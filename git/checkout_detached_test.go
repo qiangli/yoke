@@ -166,7 +166,17 @@ func TestNativeCheckoutDetachedFailureRestoresIndexAndHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "sub", "file", "blocker"), 0755); err != nil {
+	// The commit's new file cannot be written: its object is gone.
+	commit, err := repo.CommitObject(target.Hash())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := commit.File("sub/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := file.Hash.String()
+	if err := os.Remove(filepath.Join(dir, ".git", "objects", id[:2], id[2:])); err != nil {
 		t.Fatal(err)
 	}
 	res, err := Exec(context.Background(), dir, []string{"checkout", "-f", target.Hash().String()})

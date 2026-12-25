@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // ResetMode mirrors git's reset flavors.
@@ -27,11 +29,7 @@ type ResetOpts struct {
 }
 
 // Reset implements `git reset [--soft|--mixed|--hard] [commit]`.
-//
-// Caveat vs. real git, inherited from go-git: --hard also deletes
-// untracked files. Reset is the one verb where that's at least
-// adjacent to the operator's intent, but it's still a difference
-// worth knowing — the CLI help calls it out.
+// Untracked and ignored files are kept, as real git keeps them.
 func Reset(opts ResetOpts) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
@@ -66,11 +64,70 @@ func Reset(opts ResetOpts) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := w.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash}); err != nil {
+	if mode == gogit.HardReset {
+		err = hardReset(r, w, commit)
+	} else {
+		err = w.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash})
+	}
+	if err != nil {
 		return nil, fmt.Errorf("reset: %w", err)
 	}
 	first := strings.SplitN(commit.Message, "\n", 2)[0]
 	return &Result{Success: true, Message: fmt.Sprintf("HEAD is now at %s %s", shortHash(commit.Hash), first)}, nil
+}
+
+// hardReset moves HEAD, the index and the tracked files to commit. Every hard
+// reset and forced checkout goes through it: go-git's own hard reset, given no
+// file list, deletes each file that is not in the commit, untracked and
+// ignored ones with it.
+//
+// As in git, an untracked file or folder stays, unless it stands exactly
+// where the commit has a file or a folder.
+func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) error {
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return fmt.Errorf("tree %s: %w", commit.Hash, err)
+	}
+	root := w.Filesystem.Root()
+	// Every path is checked before HEAD moves or anything is removed.
+	paths, err := safePaths(r, root, &object.Tree{}, tree, commit.Hash)
+	if err != nil {
+		return err
+	}
+	files := make([]string, 0, len(idx.Entries)+len(paths))
+	for _, e := range idx.Entries {
+		files = append(files, e.Name)
+	}
+	var inTheWay []string
+	for _, p := range paths {
+		files = append(files, p.name)
+		if symlinkedParent(root, p.name) != "" {
+			continue // the reset replaces the link
+		}
+		for dir, _ := parentOf(p.name); dir != ""; dir, _ = parentOf(dir) {
+			if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(dir))); err == nil && !info.IsDir() {
+				inTheWay = append(inTheWay, dir)
+			}
+		}
+		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p.name))); err == nil && info.IsDir() && p.to.Mode != filemode.Submodule {
+			inTheWay = append(inTheWay, p.name)
+		}
+	}
+	opts := &gogit.ResetOptions{Mode: gogit.HardReset, Commit: commit.Hash, Files: files}
+	if len(files) == 0 {
+		// Nothing is tracked on either side, and an empty list means all.
+		opts.Mode = gogit.MixedReset
+	}
+	for _, name := range inTheWay {
+		if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			return fmt.Errorf("make room for %s: %w", name, err)
+		}
+	}
+	return w.Reset(opts)
 }
 
 // RmOptions configures an Rm call.

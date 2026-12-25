@@ -160,6 +160,11 @@ func TestUnsafePathsAreRefused(t *testing.T) {
 			_, err := Checkout(CheckoutOptions{RepoPath: repo, Branch: "other"})
 			return library(err)
 		}},
+		{name: "reset --hard", run: run("reset", "--hard", "other")},
+		{name: "library reset", run: func(_ *testing.T, repo string) (bool, string) {
+			_, err := Reset(ResetOpts{RepoPath: repo, Mode: ResetHard, Commit: "other"})
+			return library(err)
+		}},
 		{name: "merge", run: run("merge", "other")},
 		{name: "merge --no-ff", clean: true, run: run("merge", "--no-ff", "other")},
 		{name: "merge diverged", clean: true, diverged: true, run: run("merge", "other")},
@@ -183,7 +188,11 @@ func TestUnsafePathsAreRefused(t *testing.T) {
 			write(t, seed, "f", "one\n")
 			hostGit(t, seed, "add", "f")
 			hostGit(t, seed, "commit", "-qm", "c1")
-			tree := writeRawTree(t, seed, append(append([]treeSpec(nil), tc.entries...), treeSpec{mode: "100644", name: "f", data: "one\n"}))
+			entries := append(append([]treeSpec(nil), tc.entries...), treeSpec{mode: "100644", name: "f", data: "one\n"})
+			if tc.safe { // in name order, as git writes a tree
+				entries[0], entries[1] = entries[1], entries[0]
+			}
+			tree := writeRawTree(t, seed, entries)
 			other := hostGitInput(t, seed, "other", "commit-tree", tree, "-p", "main")
 			hostGit(t, seed, "update-ref", "refs/heads/other", other)
 			hostGit(t, seed, "remote", "add", "origin", seed)
@@ -192,9 +201,6 @@ func TestUnsafePathsAreRefused(t *testing.T) {
 				for _, dirty := range []bool{false, true} {
 					if dirty && form.clean {
 						continue
-					}
-					if tc.safe && dirty && strings.HasPrefix(form.name, "checkout -f") {
-						continue // an older fault, refused: umbrella todo de3088ff
 					}
 					t.Run(fmt.Sprintf("%s dirty=%v", form.name, dirty), func(t *testing.T) {
 						top := t.TempDir()

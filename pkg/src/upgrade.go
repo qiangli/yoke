@@ -81,7 +81,7 @@ func replayOnePrincipalLine(home, dir, repo string, ln PrincipalLine, oldPristin
 	stuck := func(format string, args ...any) string {
 		_ = checkoutUnlocked(home, dir, repo, back)
 		if sha, err := ygit.ResolveCommit(dir, back); err == nil {
-			_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: sha})
+			discardReplay(dir, sha)
 		}
 		ref, recErr := recordReviewVersion(dir, ln.Slug, ln.Tip, newSHA)
 		if recErr != nil {
@@ -302,6 +302,15 @@ func moveBranchTo(home, dir, repo, branch, sha string) error {
 		return fmt.Errorf("src: reset %s to %s: %w", branch, shortSHA(sha), err)
 	}
 	return relockRepo(dir, repo)
+}
+
+// discardReplay takes a failed replay back to sha. An upgrade starts from a
+// clean tree, so what is untracked now came from the patch that failed;
+// ignored files stay.
+func discardReplay(dir, sha string) {
+	if _, err := ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: sha}); err == nil {
+		_, _ = ygit.Exec(context.Background(), dir, []string{"clean", "-fd"})
+	}
 }
 
 // overlap returns paths changed on both sides: the replay patch and the
@@ -567,7 +576,7 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	}
 	abort := func(conflicts []string, format string, args ...any) (UpgradeResult, error) {
 		_, _ = ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: local})
-		_, _ = ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: localTip})
+		discardReplay(dir, localTip)
 		restoreBranch()
 		return UpgradeResult{Conflicts: conflicts}, fmt.Errorf("src: upgrade aborted: %s; inspect the edits with `bashy src diff %s --base pristine` and reconcile them before retrying", fmt.Sprintf(format, args...), quoteStarterArg(repo))
 	}

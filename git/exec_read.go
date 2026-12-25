@@ -2814,7 +2814,6 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 	if err != nil {
 		return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
 	}
-	opts := &gogit.CheckoutOptions{Force: true}
 	var target plumbing.Hash
 	var newHead *plumbing.Reference
 	var done *ExecResult
@@ -2827,7 +2826,7 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 				return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is already used by worktree at '%s'\n", name, where), ExitCode: 128}, nil
 			}
 		}
-		target, opts.Branch = ref.Hash(), branchRef
+		target = ref.Hash()
 		newHead = plumbing.NewSymbolicReference(plumbing.HEAD, branchRef)
 		done = &ExecResult{Stdout: fmt.Sprintf("Switched to branch '%s'\n", name)}
 	case errors.Is(err, plumbing.ErrReferenceNotFound):
@@ -2835,7 +2834,7 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		if err != nil {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", name), ExitCode: 128}, nil
 		}
-		target, opts.Hash = commit.Hash, commit.Hash
+		target = commit.Hash
 		newHead = plumbing.NewHashReference(plumbing.HEAD, target)
 		subject := strings.SplitN(commit.Message, "\n", 2)[0]
 		done = &ExecResult{Stderr: fmt.Sprintf("HEAD is now at %s %s\n", target.String()[:7], subject)}
@@ -2846,7 +2845,7 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		if res, ok := unsafeTarget(repo, wt, target); ok {
 			return res, nil
 		}
-		if err := wt.Checkout(opts); err != nil {
+		if err := forceCheckout(repo, wt, target, newHead); err != nil {
 			_ = repo.Storer.SetReference(oldHead)
 			restoreIndex()
 			return nil, checkoutUnsupported("worktree checkout failed: %v", err)
@@ -2860,6 +2859,18 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 		return nil, checkoutUnsupported("%v", err)
 	}
 	return done, nil
+}
+
+// forceCheckout points HEAD at newHead and resets everything tracked to target.
+func forceCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Hash, newHead *plumbing.Reference) error {
+	commit, err := repo.CommitObject(target)
+	if err != nil {
+		return err
+	}
+	if err := repo.Storer.SetReference(newHead); err != nil {
+		return err
+	}
+	return hardReset(repo, wt, commit)
 }
 
 // unsafeTarget refuses a forced checkout of a commit that must not be written
@@ -3084,7 +3095,7 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		if err := setRefs(); err != nil {
 			return nil, checkoutUnsupported("%v", err)
 		}
-		if err := wt.Checkout(&gogit.CheckoutOptions{Branch: branchRef, Force: true}); err != nil {
+		if err := hardReset(repo, wt, commit); err != nil {
 			if oldBranch == nil {
 				_ = repo.Storer.RemoveReference(branchRef)
 			} else {
@@ -3420,10 +3431,14 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 	if err != nil {
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision\n", target), ExitCode: 128}, nil
 	}
-	err = wt.Reset(&gogit.ResetOptions{
-		Mode:   mode,
-		Commit: commit.Hash,
-	})
+	if mode == gogit.HardReset {
+		err = hardReset(repo, wt, commit)
+	} else {
+		err = wt.Reset(&gogit.ResetOptions{Mode: mode, Commit: commit.Hash})
+	}
+	if res, ok := unsafePathResult(err); ok {
+		return res, nil
+	}
 	if err != nil {
 		return nil, ErrUnsupported
 	}

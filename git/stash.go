@@ -124,44 +124,6 @@ func changedTrackedFiles(w *gogit.Worktree) ([]string, error) {
 	return out, nil
 }
 
-// shelterUntracked snapshots untracked regular files so a hard reset
-// (which deletes them — a go-git divergence from host git that real
-// stash must not inherit) can be followed by an exact restore.
-func shelterUntracked(w *gogit.Worktree) (map[string][]byte, error) {
-	st, err := worktreeStatus(w)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string][]byte{}
-	root := w.Filesystem.Root()
-	for path, fs := range st {
-		if fs.Staging != gogit.Untracked || fs.Worktree != gogit.Untracked {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
-		}
-		out[path] = raw
-	}
-	return out, nil
-}
-
-func unshelterUntracked(root string, shelter map[string][]byte) error {
-	for path, raw := range shelter {
-		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); err == nil {
-			continue // reset kept it; never overwrite
-		}
-		if err := writeFile(root, path, raw); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // unindexPath removes path from the index, whether or not it exists on disk.
 func unindexPath(repo *gogit.Repository, path string) error {
 	idx, err := repo.Storer.Index()
@@ -305,16 +267,7 @@ func stashPush(dir string, args []string) (*ExecResult, error) {
 	// a pathspec push restores just those files (new files leave the
 	// worktree, HEAD-tracked files regain their HEAD bytes).
 	if len(pathspecs) == 0 {
-		// The typed hard reset also deletes untracked files (go-git);
-		// real stash keeps them, so shelter them across the reset.
-		shelter, serr := shelterUntracked(w)
-		if serr != nil {
-			return nil, ErrUnsupported
-		}
 		if _, rerr := Reset(ResetOpts{RepoPath: dir, Mode: ResetHard}); rerr != nil {
-			return nil, ErrUnsupported
-		}
-		if serr := unshelterUntracked(root, shelter); serr != nil {
 			return nil, ErrUnsupported
 		}
 	} else {
