@@ -819,6 +819,9 @@ func loadWeaveQueue(dir string) (*weaveQueue, error) {
 	// slug existed get them here, deterministically, and the next write
 	// persists them (D14, sprint_handles.go).
 	mintSprintHandles(&q)
+	if err := restoreReviewBindings(dir, &q); err != nil {
+		return nil, err
+	}
 	return &q, nil
 }
 
@@ -837,6 +840,9 @@ func saveWeaveQueue(dir string, q *weaveQueue) error {
 	}
 	weaveReconcileRunInstances(q)
 	syncSprintRecords(q, os.Stderr)
+	if err := saveReviewBindings(dir, q); err != nil {
+		return err
+	}
 	path := filepath.Join(dir, "queue.json")
 	tmp := path + ".tmp"
 	b, err := json.MarshalIndent(q, "", "  ")
