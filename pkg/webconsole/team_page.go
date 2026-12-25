@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,20 +13,16 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/resources"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
 const teamMaxBody = 16 * 1024
 
-// teamPoolOpen opens the local agent pool. Tests may override it to point at
-// a fake pool backend in a sandbox home.
-var teamPoolOpen = func() (*agentpool.Pool, error) {
-	dir, err := agentpool.DefaultDir()
-	if err != nil {
-		return nil, err
-	}
-	return &agentpool.Pool{Dir: dir}, nil
-}
+// teamPoolOpen opens the local agent pool the same way the command does: with
+// the members it can run and the backend that ends their sessions. Tests may
+// point it at a fake pool in a sandbox home.
+var teamPoolOpen = resources.OpenAgentPool
 
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model name or internal id.
@@ -38,15 +35,23 @@ type teamMemberView struct {
 	Since   time.Time `json:"since,omitzero"`
 }
 
-func (s *server) teamGate(w http.ResponseWriter, r *http.Request, write bool) (string, bool) {
-	// Reuse the exact same owner, Host, exact Origin, no-relay and paired-device
-	// scope checks as Today chat. Paired devices have neither team read nor write
-	// by default.
-	human, ok := s.todayChatGate(w, r, write)
-	if !ok {
-		return "", false
+// teamGate lets only this computer's owner through, signed in here. The Host,
+// Origin and relay checks are the ones of the Today chat; its device scopes are
+// not enough: a phone allowed to chat neither sees nor changes the team.
+func (s *server) teamGate(w http.ResponseWriter, r *http.Request, write bool) bool {
+	owner, why := s.boardAnswerer(r)
+	if owner == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"ok":               false,
+			"sign_in_required": true,
+			"sign_in_url":      "login?next=" + url.QueryEscape(teamReturn),
+			"error":            "Sign in to see and manage your team.",
+			"next":             why,
+		})
+		return false
 	}
-	return human, true
+	_, ok := s.todayChatGate(w, r, write)
+	return ok
 }
 
 func (s *server) handleTeamPage(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +59,7 @@ func (s *server) handleTeamPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.teamGate(w, r, false); !ok {
+	if !s.teamGate(w, r, false) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -116,7 +121,7 @@ func decodeTeamName(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 func (s *server) handleTeamAdd(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.teamGate(w, r, true); !ok {
+	if !s.teamGate(w, r, true) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -140,7 +145,7 @@ func (s *server) handleTeamAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "That member is not available to add."})
 		return
 	}
-	p, err := teamPoolOpen()
+	p, err := teamPoolOpen(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not open your team right now."})
 		return
@@ -158,7 +163,7 @@ func (s *server) handleTeamAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.teamGate(w, r, true); !ok {
+	if !s.teamGate(w, r, true) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -185,13 +190,17 @@ func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "That member is not on your team."})
 		return
 	}
-	p, err := teamPoolOpen()
+	p, err := teamPoolOpen(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not stop right now."})
 		return
 	}
 	if _, err := p.StopMember(r.Context(), name); err != nil {
-		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": nick + " is not working right now."})
+		msg := "Could not stop " + nick + ". Try again in a moment."
+		if errors.Is(err, agentpool.ErrNotWorking) {
+			msg = nick + " is not working right now."
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": msg})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -203,7 +212,7 @@ func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.teamGate(w, r, true); !ok {
+	if !s.teamGate(w, r, true) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -230,7 +239,7 @@ func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "That member is not on your team."})
 		return
 	}
-	p, err := teamPoolOpen()
+	p, err := teamPoolOpen(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not remove right now."})
 		return
@@ -245,9 +254,4 @@ func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
 		"nick":    nick,
 		"message": nick + " was removed from your team.",
 	})
-}
-
-// teamSignInURL returns the console sign-in URL that comes back to /team/.
-func teamSignInURL() string {
-	return "login?next=" + url.QueryEscape(teamReturn)
 }

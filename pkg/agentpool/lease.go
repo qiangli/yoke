@@ -132,6 +132,9 @@ func (p *Pool) Unbind(ctx context.Context, name string) (dispatch.Agent, error) 
 	return agent, err
 }
 
+// ErrNotWorking is the answer of StopMember for a member with no session.
+var ErrNotWorking = errors.New("not working right now")
+
 // StopMember ends the working session of a member through the pool's own
 // Release path so the inventory record stays consistent. It is intended for
 // the owner's explicit stop action on the Team page.
@@ -153,7 +156,7 @@ func (p *Pool) StopMember(ctx context.Context, name string) (string, error) {
 			return x.ID, nil
 		}
 	}
-	return "", fmt.Errorf("member %s is not working right now", agent.Name)
+	return "", fmt.Errorf("member %s: %w", agent.Name, ErrNotWorking)
 }
 
 // Lease serializes the decision and reservation with every other dispatcher

@@ -226,4 +226,8 @@
   }
 
   loadTeam();
+  // Keep the list current, but never under a question or an open choice.
+  setInterval(function () {
+    if (!document.hidden && confirmEl.hidden && pickerEl.hidden && signInEl.hidden) loadTeam();
+  }, 15000);
 })();

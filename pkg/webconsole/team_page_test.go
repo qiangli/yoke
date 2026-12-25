@@ -6,6 +6,7 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,10 @@ import (
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
+
+// teamPoolReal is the console's own way to open the pool, for the test that
+// must not use the fake one.
+var teamPoolReal = teamPoolOpen
 
 func setupTeamTestEnv(t *testing.T) (http.Handler, *server, *http.Cookie, *agentpool.Pool) {
 	t.Helper()
@@ -83,7 +88,8 @@ func setupTeamTestEnv(t *testing.T) (http.Handler, *server, *http.Cookie, *agent
 		Host: agentpool.Host{MemoryBytes: 1 << 32, DiskBytes: 1 << 32, CPU: 4, Measured: true},
 	}
 	prevOpen := teamPoolOpen
-	teamPoolOpen = func() (*agentpool.Pool, error) { return p, nil }
+	teamPoolReal = prevOpen
+	teamPoolOpen = func(context.Context) (*agentpool.Pool, error) { return p, nil }
 	t.Cleanup(func() { teamPoolOpen = prevOpen })
 
 	h, s := newBoardTestServer(t)
@@ -172,6 +178,23 @@ func TestTeamPageAuthAndScope(t *testing.T) {
 	if w := teamReq(h, http.MethodPost, "/api/team/add", "127.0.0.1:8080", "", `{"name":"yara-tm"}`, phone, false); w.Code != http.StatusForbidden {
 		t.Fatalf("default phone POST = %d, want 403", w.Code)
 	}
+	// Rights for the chat are not rights for the team.
+	if err := s.pairing.mutate(func(st *pairState) error {
+		st.Devices[len(st.Devices)-1].Scope = []string{scopeTodayChatRead, scopeTodayChatWrite, "team"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := teamReq(h, http.MethodGet, "/api/team", "127.0.0.1:8080", "", "", phone, false); w.Code != http.StatusForbidden {
+		t.Fatalf("chat phone reads the team = %d, want 403", w.Code)
+	}
+	if w := teamReq(h, http.MethodPost, "/api/team/add", "127.0.0.1:8080", "", `{"name":"yara-tm"}`, phone, false); w.Code != http.StatusForbidden {
+		t.Fatalf("chat phone changes the team = %d, want 403", w.Code)
+	}
+	// Signed out: the link comes back to the Team page, not to Today.
+	if w := teamReq(h, http.MethodGet, "/api/team", "127.0.0.1:8080", "", "", nil, false); !strings.Contains(w.Body.String(), "login?next=%2Fteam%2F") {
+		t.Fatalf("sign-in link = %s", w.Body.String())
+	}
 }
 
 // A-142: /api/team/add accepts only known addable members; no session token or
@@ -249,5 +272,67 @@ func TestLoginReturnAllowsTeam(t *testing.T) {
 	bad := httptest.NewRequest(http.MethodGet, "/login?next=https://evil.example", nil)
 	if got := loginReturn(bad); got != "" {
 		t.Fatalf("loginReturn(evil) = %q, want empty", got)
+	}
+}
+
+// The other tests bring their own pool. This one uses the console's own way to
+// open it: Add and Remove must reach the member list of the real catalog, and
+// only members the pool can run are offered.
+func TestTeamPageOpensTheRealPool(t *testing.T) {
+	h, _, owner, fake := setupTeamTestEnv(t)
+	teamPoolOpen = teamPoolReal
+	cat := fleet.New()
+	if err := cat.SaveTool(fleet.Tool{Name: "mute-tm", CLI: fleet.ToolCLI{Binary: "/bin/sh"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []fleet.Agent{
+		{Name: "mute-member", Nick: "Mute", Tool: "mute-tm", Model: "secret-model-1"},
+		{Name: "pool-copy", Nick: "Copy", Tool: "claude", Model: "secret-model-1", Ephemeral: true, ClonedFrom: "yara-tm"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := teamReq(h, http.MethodGet, "/api/team", "127.0.0.1:8080", "", "", owner, false).Body.String()
+	if !strings.Contains(list, "yara-tm") || strings.Contains(list, "mute-member") || strings.Contains(list, "pool-copy") {
+		t.Fatalf("offered members: %s", list)
+	}
+	const at, origin = "127.0.0.1:8080", "http://127.0.0.1:8080"
+	if w := teamReq(h, http.MethodPost, "/api/team/add", at, origin, `{"name":"yara-tm"}`, owner, false); w.Code != http.StatusOK {
+		t.Fatalf("add = %d %s", w.Code, w.Body.String())
+	}
+	bound := func() bool {
+		b, err := os.ReadFile(filepath.Join(fake.Dir, "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(b), "yara-tm")
+	}
+	if !bound() {
+		t.Fatal("add did not reach the pool's settings")
+	}
+	if w := teamReq(h, http.MethodPost, "/api/team/stop", at, origin, `{"name":"yara-tm"}`, owner, false); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "Yara is not working right now.") {
+		t.Fatalf("stop of a free member = %d %s", w.Code, w.Body.String())
+	}
+	if w := teamReq(h, http.MethodPost, "/api/team/remove", at, origin, `{"name":"yara-tm"}`, owner, false); w.Code != http.StatusOK || bound() {
+		t.Fatalf("remove = %d %s, still bound %v", w.Code, w.Body.String(), bound())
+	}
+}
+
+// A stop that fails says so. "Not working" would tell the person it is over.
+func TestTeamPageStopFailureIsNotHidden(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	b := p.Backend.(teamFakeBackend)
+	b.stop = func(context.Context, agentpool.Session) error { return errors.New("process still there") }
+	p.Backend = b
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Lease(t.Context(), agentpool.Request{Member: "yara-tm", Role: "worker", Repo: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	w := teamReq(h, http.MethodPost, "/api/team/stop", "127.0.0.1:8080", "http://127.0.0.1:8080", `{"name":"yara-tm"}`, owner, false)
+	if w.Code == http.StatusOK || !strings.Contains(w.Body.String(), "Could not stop Yara") {
+		t.Fatalf("failed stop = %d %s", w.Code, w.Body.String())
 	}
 }

@@ -119,10 +119,11 @@ func TeamMemberList() ([]Member, []AssistantCandidate, error) {
 	agents, _ := cat.Agents()
 	addable := []AssistantCandidate{}
 	for _, a := range agents {
-		if already[a.Name] || a.Retired != nil || a.Tool == "" {
+		if already[a.Name] || a.Retired != nil || a.Ephemeral || a.ClonedFrom != "" || !cat.AgentActive(a) {
 			continue
 		}
-		if !cat.AgentActive(a) {
+		// The pool runs only tools it can steer; it refuses any other.
+		if _, tool, _, err := cat.Binding(a.Name); err != nil || tool.CLI.Launch.SteerExec == "" {
 			continue
 		}
 		nick := strings.TrimSpace(a.NickName())
