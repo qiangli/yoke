@@ -3437,6 +3437,27 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 	return &ExecResult{Stdout: ""}, nil
 }
 
+// showStagedPath serves `show :PATH`, the file as it is staged. Only a file
+// named in full from the root is answered; `:N:path`, `:/text`, `:./path`, a
+// submodule and a path that is not in the index stay refusals.
+func showStagedPath(repo *gogit.Repository, name string) (*ExecResult, error) {
+	idx, err := repo.Storer.Index()
+	if err != nil || (len(name) > 1 && name[0] >= '0' && name[0] <= '3' && name[1] == ':') {
+		return nil, ErrUnsupported
+	}
+	for _, e := range idx.Entries {
+		if e.Name != name || e.Stage != 0 || e.IntentToAdd || e.Mode == filemode.Submodule {
+			continue
+		}
+		data, err := blobBytes(repo, e.Hash)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		return &ExecResult{Stdout: string(data)}, nil
+	}
+	return nil, ErrUnsupported
+}
+
 // nativeShow serves `show <commit>` for a commit with at most one parent:
 // git's medium header and the patch from treePatch (renames, binary and
 // C-quoted names decline there). Flags, rev:path, tags and merges decline.
@@ -3459,6 +3480,9 @@ func showRevPath(dir, spec string) (*ExecResult, error) {
 		}
 	}
 	rev, p, _ := SplitRevPath(spec)
+	if rev == "" {
+		return showStagedPath(repo, p)
+	}
 	rp, err := ResolveRevPath(repo, rev, p)
 	switch {
 	case errors.Is(err, ErrPathNotInRev):
