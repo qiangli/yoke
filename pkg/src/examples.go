@@ -8,7 +8,10 @@ import (
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
+	"github.com/go-git/go-git/v5/plumbing/object"
 
 	ygit "github.com/qiangli/yoke/git"
 )
@@ -20,17 +23,247 @@ import (
 // plain files; they name no submodule and nothing happens here.
 const examplesSubmodule = "examples"
 
+// ensureExamplesPinned makes sure the examples commit a release pins can
+// be read in dir's repository, fetching it from the submodule URL the
+// release names when it is not here yet. It runs before anything moves:
+// offline, a failed download, or a pin that does not exist all refuse with
+// the checkout exactly as it was.
+func ensureExamplesPinned(dir, repo, targetSHA string) error {
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return fmt.Errorf("src: open %s: %w", dir, err)
+	}
+	release, err := r.CommitObject(plumbing.NewHash(targetSHA))
+	if err != nil {
+		return fmt.Errorf("src: read release %s: %w", shortSHA(targetSHA), err)
+	}
+	return ensureExamplesObjectsIn(r, dir, repo, release)
+}
+
+// ensureStackExamplesPinned is ensureExamplesPinned through the stack: a
+// stack upgrade is addressed by the bashy release it pins, whose tree pins
+// the examples commit. The objects are fetched into the bashy submodule's
+// own repository.
+func ensureStackExamplesPinned(dir, repo, bashySHA string) error {
+	subdir := filepath.Join(dir, stackReleaseSubmodule)
+	sub, err := gogit.PlainOpen(subdir)
+	if err != nil {
+		return nil
+	}
+	release, err := sub.CommitObject(plumbing.NewHash(bashySHA))
+	if err != nil {
+		if _, ferr := ygit.Exec(context.Background(), subdir, []string{"fetch", "origin", "+refs/heads/*:refs/remotes/origin/*"}); ferr != nil {
+			return nil
+		}
+		if release, err = sub.CommitObject(plumbing.NewHash(bashySHA)); err != nil {
+			return nil
+		}
+	}
+	return ensureExamplesObjectsIn(sub, subdir, repo, release)
+}
+
+func ensureExamplesObjectsIn(r *gogit.Repository, dir, repo string, release *object.Commit) error {
+	pin, url, ok, err := pinnedExamplesOf(release)
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := r.CommitObject(pin); err == nil {
+		return nil
+	}
+	if url == "" {
+		return fmt.Errorf("src: release pins examples at %s but names no submodule URL. Fix: run `bashy src fetch %s` again while online", pin, repo)
+	}
+	if Offline() && remoteURL(url) {
+		return fmt.Errorf("src: submodule examples is not cached and BASHY_OFFLINE=1 forbids downloading it from %s. Fix: run `bashy src fetch %s` again while online", url, repo)
+	}
+	res, err := ygit.Exec(context.Background(), dir, []string{"fetch", url, "+refs/heads/*:refs/remotes/examples-prefetch/*"})
+	if err == nil && res.ExitCode != 0 {
+		err = fmt.Errorf("%s", strings.TrimSpace(res.Stderr))
+	}
+	if err != nil {
+		return fmt.Errorf("src: fetch pinned examples %s from %s: %w. Fix: run `bashy src fetch %s` again while online", pin, url, err, repo)
+	}
+	// The repository object was opened before the external fetch, so ask
+	// the filesystem whether the pin arrived rather than trusting it.
+	if _, err := ygit.ResolveCommit(dir, pin.String()); err != nil {
+		return fmt.Errorf("src: pinned examples commit %s not found in %s after fetching it; a moved branch is not accepted. Fix: run `bashy src fetch %s` again while online", pin, url, repo)
+	}
+	return nil
+}
+
+// pinnedExamplesOf returns the commit a release tree pins for examples/
+// and the URL its .gitmodules names, when examples/ is a submodule there.
+func pinnedExamplesOf(release *object.Commit) (plumbing.Hash, string, bool, error) {
+	tree, err := release.Tree()
+	if err != nil {
+		return plumbing.ZeroHash, "", false, err
+	}
+	entry, err := tree.FindEntry("examples")
+	if err != nil || entry.Mode != filemode.Submodule {
+		return plumbing.ZeroHash, "", false, nil
+	}
+	f, err := tree.File(".gitmodules")
+	if err != nil {
+		return entry.Hash, "", true, nil
+	}
+	contents, err := f.Contents()
+	if err != nil {
+		return plumbing.ZeroHash, "", false, err
+	}
+	var url string
+	inSection := false
+	for _, line := range strings.Split(contents, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inSection = line == `[submodule "examples"]`
+			continue
+		}
+		if inSection {
+			if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == "url" {
+				url = strings.TrimSpace(v)
+			}
+		}
+	}
+	return entry.Hash, url, true, nil
+}
+
+// carryExamplesAcrossMove carries a person's own commits that touch only
+// the old plain examples/ folder across a release where examples/ became
+// a submodule: the delta between the old release and their tip is applied
+// inside the freshly pinned submodule and committed there, and the
+// checkout pointer follows. It reports false when the move does not apply
+// (no transition, or the commits touch anything outside examples/).
+func carryExamplesAcrossMove(home, dir, repo, oldPristine, localTip, newSHA string, commits []replayCommit) (bool, error) {
+	if len(commits) == 0 {
+		return false, nil
+	}
+	text, err := diffText(dir, oldPristine, localTip)
+	if err != nil {
+		return false, err
+	}
+	for _, f := range parseDiffFiles(text) {
+		if f != examplesSubmodule && !strings.HasPrefix(f, examplesSubmodule+"/") {
+			return false, nil
+		}
+	}
+	r, err := gogit.PlainOpen(dir)
+	if err != nil {
+		return false, err
+	}
+	oldCommit, err := r.CommitObject(plumbing.NewHash(oldPristine))
+	if err != nil {
+		return false, err
+	}
+	oldTree, err := oldCommit.Tree()
+	if err != nil {
+		return false, err
+	}
+	if entry, err := oldTree.FindEntry(examplesSubmodule); err != nil || entry.Mode == filemode.Submodule {
+		return false, nil
+	}
+	newCommit, err := r.CommitObject(plumbing.NewHash(newSHA))
+	if err != nil {
+		return false, err
+	}
+	if _, _, pinned, err := pinnedExamplesOf(newCommit); err != nil || !pinned {
+		return false, err
+	}
+	collect := func(commit *object.Commit) (map[string]string, error) {
+		out := map[string]string{}
+		tree, err := commit.Tree()
+		if err != nil {
+			return nil, err
+		}
+		sub, err := tree.Tree(examplesSubmodule)
+		if err != nil {
+			return out, nil
+		}
+		return out, sub.Files().ForEach(func(f *object.File) error {
+			contents, err := f.Contents()
+			if err != nil {
+				return err
+			}
+			out[f.Name] = contents
+			return nil
+		})
+	}
+	oldFiles, err := collect(oldCommit)
+	if err != nil {
+		return false, err
+	}
+	localCommit, err := r.CommitObject(plumbing.NewHash(localTip))
+	if err != nil {
+		return false, err
+	}
+	localFiles, err := collect(localCommit)
+	if err != nil {
+		return false, err
+	}
+	if err := hydrateFetched(dir, repo, false); err != nil {
+		return false, err
+	}
+	subdir := filepath.Join(dir, examplesSubmodule)
+	changed := false
+	for name, contents := range localFiles {
+		if old, ok := oldFiles[name]; ok && old == contents {
+			continue
+		}
+		target := filepath.Join(subdir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return false, err
+		}
+		if err := os.WriteFile(target, []byte(contents), 0o644); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	for name := range oldFiles {
+		if _, ok := localFiles[name]; ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(subdir, filepath.FromSlash(name))); err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return true, nil
+	}
+	last := commits[len(commits)-1]
+	name, email := last.authorName, last.authorEmail
+	if name == "" {
+		name = agentName()
+	}
+	if email == "" {
+		email = "bashy@localhost"
+	}
+	subject, _, _ := strings.Cut(strings.TrimSpace(last.message), "\n")
+	if err := stageAll(subdir); err != nil {
+		return false, err
+	}
+	if err := commitAll(subdir, subject, name, email); err != nil {
+		return false, err
+	}
+	if err := stageAll(dir); err != nil {
+		return false, err
+	}
+	if err := commitAll(dir, subject, name, email); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // hydrateExamples checks out examples/ of the bashy checkout dir at the commit
 // HEAD pins.
 func hydrateExamples(dir string) error {
-	return hydrateSubmodules(dir, "bashy", []string{examplesSubmodule}, false)
+	return hydrateSubmodules(dir, "bashy", []string{examplesSubmodule}, false, true)
 }
 
 // hydrateSubmodules checks out the named submodules of dir at the commits
 // HEAD pins. With missingOnly it leaves an already-populated submodule where
 // it is, so a repeated fetch never moves a sibling someone is working in.
 // repo is the name the person fetches it by.
-func hydrateSubmodules(dir, repo string, names []string, missingOnly bool) error {
+func hydrateSubmodules(dir, repo string, names []string, missingOnly, refuseChanged bool) error {
 	r, err := gogit.PlainOpen(dir)
 	if err != nil {
 		return fmt.Errorf("src: open %s: %w", dir, err)
@@ -59,7 +292,7 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly bool) error
 				// inside the submodule is refused, never silently kept.
 				// With missingOnly a populated sibling is left exactly
 				// where it is, work in progress included.
-				if missingOnly || st.Current.IsZero() {
+				if missingOnly || st.Current.IsZero() || !refuseChanged {
 					continue
 				}
 				sub, err := gogit.PlainOpen(filepath.Join(dir, name))
@@ -133,6 +366,7 @@ func preserveIgnored(dir, name string) error {
 		return nil
 	}
 	subdir := filepath.Join(dir, name)
+	matcher := gitignore.NewMatcher(patterns)
 	var ignored []string
 	err = filepath.WalkDir(subdir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -149,7 +383,7 @@ func preserveIgnored(dir, name string) error {
 			return err
 		}
 		segments := strings.Split(filepath.ToSlash(rel), "/")
-		if gitignore.NewMatcher(patterns).Match(segments, false) {
+		if matcher.Match(segments, false) {
 			ignored = append(ignored, strings.TrimPrefix(filepath.ToSlash(rel), name+"/"))
 		}
 		return nil

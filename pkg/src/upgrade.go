@@ -465,6 +465,16 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	if newSHA == oldPristine {
 		return UpgradeResult{}, nil
 	}
+	// Before anything moves, make sure the examples this release pins can
+	// be had at all: offline, a failed download, or a missing pin refuse
+	// here, with the checkout exactly as it was.
+	if repo == dhntBashyCheckout {
+		if err := ensureStackExamplesPinned(dir, repo, newCommit); err != nil {
+			return UpgradeResult{}, err
+		}
+	} else if err := ensureExamplesPinned(dir, repo, newSHA); err != nil {
+		return UpgradeResult{}, err
+	}
 	anc, err := ygit.IsAncestor(dir, oldPristine, newSHA)
 	if err != nil {
 		return UpgradeResult{}, err
@@ -591,6 +601,29 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	}
 	if _, err := ygit.Reset(ygit.ResetOpts{RepoPath: dir, Mode: ygit.ResetHard, Commit: newSHA}); err != nil {
 		return abort(nil, "reset to %s: %v", shortSHA(newSHA), err)
+	}
+	// A person's own commits inside the old plain examples/ folder cannot
+	// be replayed onto a release where examples/ is a submodule of its
+	// own. Carry them across instead: their examples/ delta is committed
+	// inside the submodule the release pins, and the checkout's examples
+	// pointer follows it, so the upgrade finishes with the change kept.
+	carriedExamples, err := carryExamplesAcrossMove(home, dir, repo, oldPristine, localTip, newSHA, commits)
+	if err != nil {
+		return abort(nil, "carry examples: %v", err)
+	}
+	if carriedExamples {
+		// Pristine only moves its pin here: checking it out would trip
+		// over the freshly populated submodule, which stays in place.
+		if res, err := ygit.Exec(context.Background(), dir, []string{"update-ref", "refs/heads/" + pristineBranch, newSHA}); err != nil || res.ExitCode != 0 {
+			if err == nil {
+				err = fmt.Errorf("%s", strings.TrimSpace(res.Stderr))
+			}
+			return abort(nil, "move pristine: %v", err)
+		}
+		lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, isCarried)
+		restoreBranch()
+		result.Conflicts = lineConflicts
+		return result, lineErr
 	}
 	for _, c := range commits {
 		text, err := diffText(dir, c.parent, c.hash)

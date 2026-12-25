@@ -90,7 +90,7 @@ func stackRelease(r *gogit.Repository, commit plumbing.Hash) string {
 // With missingOnly it leaves an already-populated submodule where it is, so a
 // repeated fetch never moves a sibling someone is working in.
 func hydrateStack(dir string, missingOnly bool) error {
-	return hydrateSubmodules(dir, dhntBashyCheckout, stackSubmodules, missingOnly)
+	return hydrateSubmodules(dir, dhntBashyCheckout, stackSubmodules, missingOnly, false)
 }
 
 func remoteURL(u string) bool {

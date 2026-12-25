@@ -219,3 +219,129 @@ func TestStarterImportFromTheExamplesSubmodule(t *testing.T) {
 		t.Fatalf("upstream file = %q", got)
 	}
 }
+
+// A person's own commit inside the old plain examples/ folder is carried
+// across the move: the upgrade finishes and the change is kept.
+func TestUpgradeCommittedExamplesChangeIsCarriedAcross(t *testing.T) {
+	home, plain, first, _ := examplesFixture(t)
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: "local", Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "examples/club/local.txt", "mine\n")
+	commitWork(t, dir, "my change")
+	if _, err := src.Upgrade(home, "bashy", first); err != nil {
+		t.Fatalf("upgrade with a committed examples change: %v", err)
+	}
+	if got := readWork(t, dir, "examples/club/local.txt"); got != "mine\n" {
+		t.Fatalf("carried change = %q", got)
+	}
+	if got := readWork(t, dir, "examples/club/upstream.txt"); got != "submodule one\n" {
+		t.Fatalf("examples after carry = %q", got)
+	}
+	if _, entries, err := ygit.Status(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("status = %v %v", entries, err)
+	}
+}
+
+// A per-principal version line carrying such a commit is kept across the
+// move: nothing on the line is lost, whatever the upgrade does with it.
+func TestPrincipalLineExamplesChangeIsKeptAcrossTheMove(t *testing.T) {
+	home, plain, first, _ := examplesFixture(t)
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: "local", Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "examples/club/local.txt", "mine\n")
+	tip := commitWork(t, dir, "my change")
+	if res, err := ygit.Exec(context.Background(), dir, []string{"update-ref", "refs/shaping/owner/line", tip}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("create version line: %v %q", err, res.Stderr)
+	}
+	_, _ = src.Upgrade(home, "bashy", first)
+	got, err := ygit.ResolveCommit(dir, "refs/shaping/owner/line")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != tip {
+		t.Fatalf("version line moved from %s to %s; its change must be kept", tip, got)
+	}
+	res, err := ygit.Exec(context.Background(), dir, []string{"show", tip + ":examples/club/local.txt"})
+	if err != nil || res.Stdout != "mine\n" {
+		t.Fatalf("change on the line = %q %v", res.Stdout, err)
+	}
+}
+
+// Online, a failed download of the pinned examples likewise changes
+// nothing: the refusal comes before the move.
+func TestUpgradeFailedDownloadChangesNothing(t *testing.T) {
+	home, plain, _, second := examplesFixture(t)
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := filepath.Join(home, "seed", "bashy")
+	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = https://example.invalid/examples.git\n")
+	remote := pinStack(t, seed, "remote", map[string]string{"examples": "1111111111111111111111111111111111111111"})
+	t.Setenv("BASHY_OFFLINE", "0")
+	_, err = src.Upgrade(home, "bashy", remote)
+	if err == nil || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("failed download error = %v", err)
+	}
+	if got, err := ygit.ResolveCommit(dir, "HEAD"); err != nil || got != plain {
+		t.Fatalf("checkout moved on a failed download: %s %v", got, err)
+	}
+	if got := readWork(t, dir, "examples/club/upstream.txt"); got != "plain\n" {
+		t.Fatalf("examples after failed download = %q", got)
+	}
+	_ = second
+}
+
+// For the stack checkout too, the pinned examples are fetched before
+// anything moves: offline without them, the stack stays where it was.
+func TestStackOfflineUpgradeChangesNothing(t *testing.T) {
+	home, plain, _, _ := examplesFixture(t)
+	bashySeed := filepath.Join(home, "seed", "bashy")
+	writeWork(t, bashySeed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = https://example.invalid/examples.git\n")
+	badBashy := pinStack(t, bashySeed, "bad examples", map[string]string{"examples": "1111111111111111111111111111111111111111"})
+	stackSeed := filepath.Join(home, "seed", filepath.FromSlash(stackSelector))
+	if _, err := ygit.Init(ygit.InitOptions{Path: stackSeed}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, stackSeed, ".gitmodules", "[submodule \"bashy\"]\n\tpath = bashy\n\turl = "+filepath.ToSlash(bashySeed)+"\n")
+	writeWork(t, stackSeed, "README.md", "stack\n")
+	stack1 := pinStack(t, stackSeed, "stack one", map[string]string{"bashy": plain})
+	stack2 := pinStack(t, stackSeed, "stack two", map[string]string{"bashy": badBashy})
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, stackSelector); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(home, "src", filepath.FromSlash(stackSelector))
+	if got := resolve(t, dest, "HEAD"); got != stack1 {
+		t.Fatalf("stack HEAD = %s, want %s", got, stack1)
+	}
+	if _, err := src.Upgrade(home, stackSelector, badBashy); err == nil {
+		t.Fatal("stack upgrade without the examples succeeded")
+	}
+	_ = stack2
+	if got := resolve(t, dest, "HEAD"); got != stack1 {
+		t.Fatalf("stack moved although the examples could not be had: %s", got)
+	}
+}
