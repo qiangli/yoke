@@ -130,7 +130,10 @@
     if (isStaging && msg.bridge === 'today' && msg.call === 'today.read') stagingReadRequested = true;
     if (isStaging && msg.bridge === 'today' && msg.call === 'size' && Number(msg.height) > 0) {
       stagingSize = Number(msg.height);
-      if (stagingReadAnswered) {
+      // Order at the parent is not order in the frame: only a size the
+      // frame sent after its read was answered (reads count) counts, or
+      // a size the page sent itself after its own work.
+      if ((Number(msg.reads) || 0) >= 1 || !msg.auto) {
         finishSwap(stagingSize);
       } else if (!stagingReadRequested && !stagingGrace) {
         // A page that never reads may swap on its first size, but give a
@@ -206,6 +209,8 @@
           return;
         }
         case 'size': {
+          if (msg.auto && frame.dataset.ownSize === '1') return;
+          if (!msg.auto) frame.dataset.ownSize = '1';
           const h = Number(msg.height);
           if (h === 0) {
             await showFallback('Your Today page needs an update. Showing the standard view for now.');

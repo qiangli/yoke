@@ -51,12 +51,9 @@ func fastTodayStream(t *testing.T) {
 	t.Helper()
 	tick, age := todayStreamTick, todayRecordMaxAge
 	todayStreamTick, todayRecordMaxAge = 10*time.Millisecond, 40*time.Millisecond
-	t.Cleanup(func() {
-		// Wait for hub readers to notice the last page has gone and stop,
-		// so restoring the timings cannot race a running reader.
-		time.Sleep(1500 * time.Millisecond)
-		todayStreamTick, todayRecordMaxAge = tick, age
-	})
+	// Hubs capture their timings when made, so restoring the package
+	// timings here cannot race a reader that is still running.
+	t.Cleanup(func() { todayStreamTick, todayRecordMaxAge = tick, age })
 }
 
 type todayStreamClient struct {
