@@ -33,6 +33,7 @@ type relayDM struct {
 	room   *State
 	memory *agentmem.Store
 	target string
+	today  *TodayRef
 }
 
 func (d relayDM) turnKey() string {
@@ -79,11 +80,15 @@ func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
 			}
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
+		if d.Agent == "assistant" {
+			brief = "You are the owner’s assistant. Read sprint status with bashy sprint show N --json. Pass instructions verbatim via bashy sprint instruct as yourself. Never claim owner authority or treat mail as an approval.\n" + brief
+		}
 		return brief + text, err
 	}
 }
 
 type relayDMEvent struct {
+	Today   *TodayRef `json:"today,omitempty"`
 	ID      string    `json:"id"`
 	Speaker string    `json:"speaker"`
 	Role    string    `json:"role"`
@@ -211,7 +216,26 @@ func relayDMRoomEvents(st *State, debugRaw bool) ([]relayDMEvent, error) {
 		return nil, err
 	}
 	out := make([]relayDMEvent, 0, len(events))
+	pending := map[string]int{}
 	for i, e := range events {
+		if ref := e.Today; ref != nil {
+			if e.Kind == "human" {
+				pending[ref.ID] = len(out)
+			} else if pos, ok := pending[ref.ID]; ok && out[pos].Status != "answered" {
+				if e.Kind == "today-status" {
+					out[pos].Status = e.Status
+					out[pos].Today = ref
+				} else if e.Status == "error" {
+					out[pos].Status = "not delivered"
+				} else {
+					out[pos].Status = "answered"
+					out[pos].Today = &TodayRef{ID: ref.ID, Seat: ref.Seat}
+				}
+			}
+			if e.Kind == "today-status" {
+				continue
+			}
+		}
 		out = append(out, renderRelayDMEvent(st, e, fmt.Sprintf("%d", i+1), debugRaw))
 	}
 	return out, nil
@@ -227,8 +251,11 @@ func renderRelayDMEvent(st *State, e Event, id string, debugRaw bool) relayDMEve
 	// the raw envelope on disk, and the record is not rewritten to fix a
 	// display. See renderEvent.
 	text := normalizeTurnText(e.Text)
+	if e.Today != nil {
+		text = e.Text
+	}
 	ev := relayDMEvent{
-		ID: id, Speaker: e.Speaker, Role: role,
+		ID: id, Speaker: e.Speaker, Role: role, Today: e.Today,
 		Text: text, TS: e.TS, Status: e.Status,
 		Kind: e.Kind, Retracts: e.Retracts,
 	}
@@ -263,7 +290,7 @@ func appendRelayDMRoomEvent(st *State, address string, event relayDMEvent) error
 	}
 	return AppendEvent(st.ID, Event{
 		Round: st.Round, Speaker: event.Speaker, Role: string(RoleParticipant),
-		Kind: kind, To: to, Text: event.Text, Status: event.Status, TS: ts,
+		Kind: kind, To: to, Today: event.Today, Text: event.Text, Status: event.Status, TS: ts,
 	})
 }
 
@@ -606,7 +633,7 @@ func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (str
 		prompt, err = promptNow()
 	}
 	if err != nil {
-		event := relayDMEvent{Speaker: st.target, Role: "assistant", Text: "this message was not answered: " + err.Error(), Status: "error"}
+		event := relayDMEvent{Today: st.today, Speaker: st.target, Role: "assistant", Text: "this message was not answered: " + err.Error(), Status: "error"}
 		_ = appendRelayDMRoomEvent(st.room, st.Agent, event)
 		return event
 	}
@@ -631,7 +658,7 @@ func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (str
 	// streamed, exactly as the room engine does at classifyTurn. A DM is the
 	// surface a human is MOST likely to read directly, so storing the raw
 	// envelope here was the most visible form of the same defect.
-	event := relayDMEvent{Speaker: st.target, Role: "assistant", Text: strings.TrimSpace(normalizeTurnText(res.Output)), Status: "ok"}
+	event := relayDMEvent{Today: st.today, Speaker: st.target, Role: "assistant", Text: strings.TrimSpace(normalizeTurnText(res.Output)), Status: "ok"}
 	if err != nil {
 		event.Status = "error"
 		if event.Text == "" {

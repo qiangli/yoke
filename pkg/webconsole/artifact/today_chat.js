@@ -91,7 +91,36 @@
   sendBtn.textContent = 'Send';
   form.append(input, sendBtn);
 
-  card.append(head, picker, list, form);
+  const to = document.createElement('select');
+  to.id = 'today-chat-to';
+  to.style.maxWidth = '85%';
+  const label = document.createElement('label');
+  label.style.padding = '.6rem 1rem';
+  label.append('To ', to);
+  let seatKey = '';
+  function updateSeats(seats) {
+    const key = JSON.stringify(seats);
+    if (!seats || key === seatKey) return;
+    seatKey = key;
+    const chosen = to.value;
+    to.replaceChildren();
+    for (const seat of seats) {
+      const option = document.createElement('option');
+      option.value = seat.id;
+      option.textContent = seat.id.replace(':', ' · sprint #') + ' · ' +
+        (seat.name || 'Vacant') + ' — ' + seat.task;
+      to.append(option);
+    }
+    if (chosen) {
+      if (!seats.some(s => s.id === chosen)) {
+        const missing = new Option('Seat unavailable. Choose another', chosen);
+        missing.disabled = true;
+        to.append(missing);
+      }
+      to.value = chosen;
+    }
+  }
+  card.append(head, label, picker, list, form);
   slot.replaceChildren(card);
 
   // appendSafeText renders untrusted assistant output strictly as plain text
@@ -122,14 +151,14 @@
   }
 
   let lastRenderedKey = '';
-  let lastFailedSend = '';
+  let lastFailedSend = null;
   let pollTimer = null;
   let pickerOpened = false;
 
   function renderMessages(messages) {
     const arr = Array.isArray(messages) ? messages : [];
     const key = JSON.stringify(arr.map(function (m) {
-      return [m.role, m.speaker, m.status, m.text, m.ts];
+      return [m.role, m.speaker, m.status, m.text, m.ts, m.seat, m.delivery];
     }));
     if (key === lastRenderedKey) return;
     const isFirst = lastRenderedKey === '';
@@ -154,6 +183,8 @@
       const who = document.createElement('div');
       who.className = 'tc-who';
       who.textContent = msg.role === 'owner' ? 'You' : (msg.speaker || 'Assistant');
+      if (msg.seat) who.textContent += ' · ' + msg.seat + ' · ' + msg.status +
+        (msg.delivery ? ' · ' + msg.delivery : '');
       const body = document.createElement('div');
       if (msg.status === 'error') {
         body.textContent = 'Your assistant could not answer.';
@@ -168,7 +199,7 @@
         retryMsg.textContent = 'Try again';
         const resendText = lastOwnerText;
         retryMsg.addEventListener('click', function () {
-          sendText(resendText);
+          sendText(resendText, msg.seat || "assistant");
         });
         box.append(retryMsg);
       }
@@ -305,6 +336,7 @@
       }
       signInLink.hidden = true;
       const data = await res.json();
+      updateSeats(data.seats);
       title.textContent = data.assistant_name || 'Assistant';
       changeBtn.hidden = false;
       if (data.needs_assistant && !pickerOpened) {
@@ -322,7 +354,8 @@
     schedulePoll(working);
   }
 
-  async function sendText(text) {
+  async function sendText(text, seat = to.value || 'assistant', id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')) {
+    if (sendBtn.disabled) return;
     sendBtn.disabled = true;
     stateEl.textContent = 'Sending…';
     retryBtn.hidden = true;
@@ -332,11 +365,11 @@
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text })
+        body: JSON.stringify({ text, seat, id })
       });
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
-        lastFailedSend = text;
+        lastFailedSend = { text, seat, id };
         if (body && body.sign_in_required) {
           stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
           signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
@@ -353,13 +386,13 @@
         retryBtn.hidden = false;
         return;
       }
-      lastFailedSend = '';
-      input.value = '';
+      lastFailedSend = null;
+      if (input.value === text) input.value = '';
       stateEl.textContent = 'Assistant is answering…';
       await loadMessages();
       schedulePoll(true);
     } catch (e) {
-      lastFailedSend = text;
+      lastFailedSend = { text, seat, id };
       stateEl.textContent = 'Could not send right now';
       retryBtn.hidden = false;
     } finally {
@@ -369,7 +402,7 @@
 
   retryBtn.addEventListener('click', function () {
     if (lastFailedSend) {
-      sendText(lastFailedSend);
+      sendText(lastFailedSend.text, lastFailedSend.seat, lastFailedSend.id);
       return;
     }
     retryBtn.hidden = true;
@@ -379,8 +412,8 @@
 
   form.addEventListener('submit', async function (ev) {
     ev.preventDefault();
-    const text = input.value.trim();
-    if (!text) return;
+    const text = input.value;
+    if (!text.trim()) return;
     await sendText(text);
   });
 
