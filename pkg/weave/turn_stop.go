@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/room"
@@ -12,17 +13,43 @@ import (
 
 func init() {
 	chat.ResolveTurnBrief = func(c room.Card) chat.TurnBrief {
-		dir, err := sprintStoreDir()
-		if err != nil {
-			return chat.TurnBrief{}
+		var b chat.TurnBrief
+		if dir, err := sprintStoreDir(); err == nil {
+			if q, err := readWeaveQueue(dir); err == nil && q != nil {
+				claims, _ := coord.List(coord.DefaultDir())
+				b = turnBrief(q.Stories, c, claims...)
+			}
 		}
-		q, err := readWeaveQueue(dir)
-		if err != nil || q == nil {
-			return chat.TurnBrief{}
+		if b.Supervisor == "" {
+			if pdir, err := agentpool.DefaultDir(); err == nil {
+				if _, sessions, err := (&agentpool.Pool{Dir: pdir}).Inventory(); err == nil {
+					if pb := poolTurnBrief(sessions, c); pb.Supervisor != "" {
+						b.Supervisor = pb.Supervisor
+						if b.Sprint == 0 {
+							b.Sprint = pb.Sprint
+						}
+					}
+				}
+			}
 		}
-		claims, _ := coord.List(coord.DefaultDir())
-		return turnBrief(q.Stories, c, claims...)
+		return b
 	}
+}
+
+func poolTurnBrief(sessions []agentpool.Session, c room.Card) chat.TurnBrief {
+	for _, x := range sessions {
+		if x.Lease == "" || x.Holder == "" {
+			continue
+		}
+		if x.ID == c.ID || (c.Member != "" && x.Agent.Name == c.Member) {
+			b := chat.TurnBrief{Supervisor: x.Holder}
+			if x.Request != nil {
+				b.Sprint = x.Request.Sprint
+			}
+			return b
+		}
+	}
+	return chat.TurnBrief{}
 }
 
 func holdsSprint(s *weaveStory, c room.Card) bool {

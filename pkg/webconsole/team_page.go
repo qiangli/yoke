@@ -27,12 +27,16 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model name or internal id.
 type teamMemberView struct {
-	Name    string    `json:"name"`
-	Nick    string    `json:"nick"`
-	App     string    `json:"app"`
-	Working bool      `json:"working"`
-	Task    string    `json:"task,omitempty"`
-	Since   time.Time `json:"since,omitzero"`
+	Name         string    `json:"name"`
+	Nick         string    `json:"nick"`
+	App          string    `json:"app"`
+	Working      bool      `json:"working"`
+	Task         string    `json:"task,omitempty"`
+	Since        time.Time `json:"since,omitzero"`
+	StopState    string    `json:"stop_state,omitempty"`
+	StopReason   string    `json:"stop_reason,omitempty"`
+	StopReset    time.Time `json:"stop_reset,omitzero"`
+	StopInferred bool      `json:"stop_inferred,omitempty"`
 }
 
 // teamGate lets only this computer's owner through, signed in here. The Host,
@@ -73,6 +77,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 	}
 	members := make([]teamMemberView, 0, len(current))
 	seen := map[string]bool{}
+	now := time.Now()
 	for _, m := range current {
 		if !m.Bench || seen[m.Name] {
 			continue
@@ -82,14 +87,24 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		if nick == "" {
 			nick = m.Name
 		}
-		members = append(members, teamMemberView{
+		v := teamMemberView{
 			Name:    m.Name,
 			Nick:    nick,
 			App:     team.FriendlyToolName(m.Tool),
 			Working: m.State == "leased",
 			Task:    m.Task,
 			Since:   m.Since,
-		})
+		}
+		if m.Turn.Active(now) {
+			v.StopState = m.Turn.State
+			v.StopReason = m.Turn.Reason
+			v.StopInferred = m.Turn.Inferred
+			v.StopReset = m.Turn.Reset
+			if v.StopReset.IsZero() {
+				v.StopReset = m.Turn.WindowEnd
+			}
+		}
+		members = append(members, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,

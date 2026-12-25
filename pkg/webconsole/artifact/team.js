@@ -155,7 +155,14 @@
 
       const stateText = document.createElement('div');
       stateText.className = 'tm-state';
-      if (m.working) {
+      if (m.stop_state === 'limit') {
+        const until = formatSince(m.stop_reset);
+        stateText.textContent = until
+          ? "Stopped: the plan's limit is used up until " + until
+          : "Stopped: the plan's limit is used up (reset time unknown)";
+      } else if (m.stop_state) {
+        stateText.textContent = 'Stopped: ' + (m.stop_reason || 'it ran into a problem');
+      } else if (m.working) {
         const taskPart = m.task ? m.task : 'a task';
         const sincePart = formatSince(m.since);
         stateText.textContent = sincePart
@@ -169,7 +176,7 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.working) {
+      if (m.working || m.stop_state) {
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';

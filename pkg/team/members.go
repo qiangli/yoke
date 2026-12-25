@@ -28,8 +28,9 @@ type Member struct {
 	Role    string    `json:"role,omitempty"` // the role it is leased in
 	Session string    `json:"session,omitempty"`
 	Sprint  int64     `json:"sprint,omitempty"`
-	Task    string    `json:"task,omitempty"`
-	Since   time.Time `json:"since,omitzero"`
+	Task    string         `json:"task,omitempty"`
+	Since   time.Time      `json:"since,omitzero"`
+	Turn    *room.TurnStop `json:"turn,omitempty"`
 }
 
 // members joins the enabled bindings, the seat holders and the live sessions.
@@ -106,13 +107,25 @@ func members(g graph) ([]Member, error) {
 			rows[i].Sprint, _ = strconv.ParseInt(n, 10, 64)
 		}
 	}
+	now := time.Now()
 	for i := range rows {
 		if rows[i].Session != "" {
+			for _, c := range cards {
+				if c.ID == rows[i].Session || c.Member == rows[i].Name || c.ID == rows[i].Name {
+					if c.Turn.Active(now) {
+						rows[i].Turn = c.Turn
+					}
+					break
+				}
+			}
 			continue
 		}
 		for _, c := range cards {
 			if c.Member == rows[i].Name || c.ID == rows[i].Name {
 				rows[i].Session, rows[i].State = c.ID, "live"
+				if c.Turn.Active(now) {
+					rows[i].Turn = c.Turn
+				}
 				break
 			}
 		}
@@ -146,6 +159,9 @@ func (m Member) line() string {
 	}
 	if m.Sprint > 0 {
 		s += fmt.Sprintf(", sprint %d", m.Sprint)
+	}
+	if m.Turn.Active(time.Now()) {
+		s += ", " + m.Turn.String()
 	}
 	return s
 }
