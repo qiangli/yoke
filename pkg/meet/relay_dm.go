@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -557,16 +556,31 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	_ = runRelayDMTurnResult(ctx, st, prompt)
 }
 
+func lockRelayDMTurn(st relayDM) (func(), error) {
+	dir, err := storeDir(st.room.ID)
+	if err != nil {
+		return nil, err
+	}
+	l, err := lockfile.AcquireWithin(filepath.Join(dir, "turn.lock"), 20*time.Minute, lockfile.Holder{Intent: "answer a private chat message"})
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = l.Release() }, nil
+}
+
 func runRelayDMTurnResult(ctx context.Context, st relayDM, prompt string) relayDMEvent {
 	lock := relayDMLock(st.turnKey())
 	lock.Lock()
 	defer lock.Unlock()
-	if base, err := baseDir(); err == nil {
-		if fl, ferr := lockfile.AcquireWithin(filepath.Join(base, "dm-turn-"+st.turnKey()+".lock"), 20*time.Minute,
-			lockfile.Holder{Name: "meet-dm-turn", PID: os.Getpid(), Intent: "relay dm turn"}); ferr == nil {
-			defer fl.Release()
-		}
+	// The page and each command are separate processes. Without the file lock
+	// two turns could run at once, so a turn that cannot take it does not run.
+	unlock, err := lockRelayDMTurn(st)
+	if err != nil {
+		event := relayDMEvent{Speaker: st.target, Role: "assistant", Text: "this message was not answered: " + err.Error(), Status: "error"}
+		_ = appendRelayDMRoomEvent(st.room, st.Agent, event)
+		return event
 	}
+	defer unlock()
 	turnCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	// A DM uses the same ephemeral live channel as a meeting turn. The DM

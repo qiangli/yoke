@@ -320,6 +320,30 @@ func TestAssistantChatSendErrorAndOwnReply(t *testing.T) {
 		t.Fatalf("expected JSON with ok:false, got %q (err=%v)", out, jerr)
 	}
 
+	// A turn that cannot take the lock is refused, never run beside another.
+	dm, err := ensureRelayDM("assistant", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := storeDir(dm.room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(dir, "turn.lock")
+	if err := errors.Join(os.RemoveAll(lock), os.Mkdir(lock, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	invokeRelayDM = func(context.Context, chat.Options, chat.Runner) (chat.Result, error) {
+		t.Error("answered without the lock")
+		return chat.Result{}, nil
+	}
+	if out, err := runCLI("assistant", "send", "no lock", "--json"); err == nil || !strings.Contains(out, `"ok":false`) {
+		t.Fatalf("a turn without the lock reported success: %q", out)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+
 	// Successful turn returns its own reply, not a stale message.
 	invokeRelayDM = func(_ context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
 		return chat.Result{Output: "unique-reply-42"}, nil
