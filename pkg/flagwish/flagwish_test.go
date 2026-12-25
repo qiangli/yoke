@@ -2,15 +2,15 @@ package flagwish
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/qiangli/coreutils/tool"
-	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -72,7 +72,12 @@ func TestUnknownFlagIsRefusedWithTheFix(t *testing.T) {
 // A flag with no near neighbour names --help, and repeats are counted.
 func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 	t.Setenv("BASHY_HOME", t.TempDir())
-	t.Setenv("BASHY_FEEDBACK", "")
+	var captured [][2]string
+	prev := Capture
+	Capture = func(_ io.Writer, tool, flag string) {
+		captured = append(captured, [2]string{tool, flag})
+	}
+	t.Cleanup(func() { Capture = prev })
 	_, errOut, code := run(t, "--note", "s3cret-text", "--browser=edge", "operand-secret")
 	if code != 2 || !strings.Contains(errOut, "no flag of this command is close to --note; list them with: bashy demo --help") {
 		t.Fatalf("exit %d:\n%s", code, errOut)
@@ -92,21 +97,23 @@ func TestWishIsCountedAndValuesAreNeverRecorded(t *testing.T) {
 	if len(c) != 1 || c[0].Tool != "bashy demo" || c[0].Flag != "--note" || c[0].Count != 2 {
 		t.Fatalf("counts = %+v", c)
 	}
-	var output bytes.Buffer
-	cmd := feedback.NewFeedbackCmd()
-	cmd.SetOut(&output)
-	cmd.SetArgs([]string{"ls", "--json"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatal(err)
+	if want := [][2]string{{"bashy demo", "--note"}, {"bashy demo", "--note"}}; !reflect.DeepEqual(captured, want) {
+		t.Fatalf("captured = %+v, want %+v", captured, want)
 	}
-	var defects []feedback.Record
-	if err := json.Unmarshal(output.Bytes(), &defects); err != nil || len(defects) != 1 {
-		t.Fatalf("defects = %+v, %v", defects, err)
+}
+
+func TestFlagwishStaysStandalone(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list -deps .: %v\n%s", err, out)
 	}
-	d := defects[0]
-	if d.Class != "flag-wish" || d.Count != 2 || d.Code != 2 ||
-		!reflect.DeepEqual(d.Flags, []string{"--note", "--browser"}) {
-		t.Fatalf("flag-wish defect = %+v", d)
+	for _, dep := range strings.Fields(string(out)) {
+		if dep == "github.com/qiangli/yoke/pkg/feedback" ||
+			dep == "github.com/qiangli/yoke/pkg/todo" ||
+			dep == "github.com/qiangli/yoke/pkg/bus" ||
+			strings.HasPrefix(dep, "github.com/qiangli/yoke/external/") {
+			t.Errorf("pkg/flagwish links %s", dep)
+		}
 	}
 }
 

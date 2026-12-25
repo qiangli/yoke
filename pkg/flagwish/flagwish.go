@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/tool"
-	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -174,6 +173,10 @@ type Wish struct {
 	Flags []string `json:"flags,omitempty"`
 }
 
+// Capture is set by the bashy front door and yoke adapters so standalone
+// tools do not link pkg/feedback. Nil records only the wish count.
+var Capture func(stderr io.Writer, tool, flag string)
+
 // File is where wishes are appended, one JSON object a line. It is empty,
 // and nothing is recorded, in a Go test binary that set no BASHY_HOME: a
 // test's made-up flags are not wishes and must not reach the host's log.
@@ -205,6 +208,9 @@ func Record(toolName, flag, nearest string, argv []string) int {
 }
 
 func record(stderr io.Writer, toolName, flag, nearest string, argv []string) int {
+	if i := strings.Index(flag, "="); i >= 0 {
+		flag = flag[:i]
+	}
 	path := File()
 	if path == "" || toolName == "" || flag == "" {
 		return 0
@@ -225,7 +231,9 @@ func record(stderr io.Writer, toolName, flag, nearest string, argv []string) int
 	if cerr := f.Close(); werr != nil || cerr != nil {
 		return 0
 	}
-	feedback.Capture(stderr, toolName, append([]string{flag}, argv...), 2, "flag-wish", "unknown flag")
+	if Capture != nil {
+		Capture(stderr, toolName, flag)
+	}
 	n := 0
 	for _, c := range Counts() {
 		if c.Tool == toolName && c.Flag == flag {
