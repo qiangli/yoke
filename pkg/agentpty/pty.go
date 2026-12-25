@@ -19,7 +19,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 	"github.com/qiangli/yoke/pkg/procguard"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"

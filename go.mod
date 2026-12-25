@@ -75,7 +75,6 @@ require (
 	github.com/coreos/go-systemd v0.0.0-20190719114852-fd7a80b32e1f // indirect
 	github.com/coreos/go-systemd/v22 v22.7.0 // indirect
 	github.com/crc-org/vfkit v0.6.3 // indirect
-	github.com/creack/pty v1.1.24 // indirect
 	github.com/cyberphone/json-canonicalization v0.0.0-20241213102144-19d51d7fe467 // indirect
 	github.com/d4l3k/go-bfloat16 v0.0.0-20211005043715-690c3bdd05f1 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
@@ -416,7 +415,7 @@ require (
 	github.com/chromedp/chromedp v0.15.1
 	github.com/coder/acp-go-sdk v0.13.5
 	github.com/coder/websocket v1.8.14
-	github.com/creack/pty/v2 v2.0.1
+	github.com/creack/pty v1.1.25-0.20260601142114-9246436fffe8
 	github.com/cyphar/filepath-securejoin v0.7.0
 	github.com/dgraph-io/dgo/v250 v250.0.0
 	github.com/dhnt/dhnt v0.2.0-alpha.3.0.20260619230448-ddbed43582c0

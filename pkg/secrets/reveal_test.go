@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // allowRevealForTest simulates the interactive owner terminal for one test:

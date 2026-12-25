@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // scrubbedEnv returns the current environment with every automation marker,

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // REGRESSION (sprint 776 real-agent test): an operator's confirmation was

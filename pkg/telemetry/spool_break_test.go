@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // Commit f6aab1b6 ("avoid chmod on operator-owned directories") keeps the

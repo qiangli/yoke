@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 func TestInfraCredentialRefusesTerminal(t *testing.T) {

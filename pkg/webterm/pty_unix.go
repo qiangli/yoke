@@ -10,7 +10,7 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // Supported reports whether this host can allocate a pseudo-terminal.

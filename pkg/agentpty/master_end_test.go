@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/creack/pty/v2"
+	"github.com/creack/pty"
 )
 
 // TestMasterEndReaderCutsParkedRead pins the mechanism behind the rc.60
