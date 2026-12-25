@@ -58,3 +58,23 @@ func TestTodayTransferTimeout(t *testing.T) {
 		t.Fatal(q.Stories)
 	}
 }
+
+func TestTodayOfferFailure(t *testing.T) {
+	q, old, next := transferFixture()
+	id, err := offerReview(q, old, next, "brief", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelOffer(q, id)
+	if q.Stories[0].Offer != nil || confirmReview(q, next, id, time.Now()) == nil {
+		t.Fatal("failed brief still confirmable")
+	}
+	id, err = offerReview(q, old, next, "second", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelOffer(q, "outdated")
+	if confirmReview(q, next, id, time.Now()) != nil {
+		t.Fatal("discarded newer offer")
+	}
+}
