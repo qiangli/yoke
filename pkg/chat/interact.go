@@ -189,9 +189,10 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 	// session's transcript on its way to telling the operator it could not start.
 	// The card is completed and re-joined below once the log path exists —
 	// re-joining an id this process already holds is an update, by design.
+	launcher, _ := proveCaller()
 	card := room.Card{
 		ID:        id,
-		Principal: principalName(), LaunchedBy: launchedBy(),
+		Principal: principalName(), LaunchedBy: launcher.Session, LaunchStart: launcher.Start,
 		Tool:    l.ToolName,
 		Model:   l.ModelName,
 		Binding: l.Binding(),

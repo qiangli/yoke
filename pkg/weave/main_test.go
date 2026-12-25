@@ -6,13 +6,19 @@ import (
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // TestMain fences every pkg/weave test into a private home. Individual tests
 // may create repositories and invoke real command handlers; none of those
 // handlers may register a temporary repo in the operator's ~/.bashy/weave.
 func TestMain(m *testing.M) {
-	agentpty.Guard = func(string) error { return nil } // rights are tested in pkg/chat
+	// Rights to steer are tested in pkg/chat.
+	agentpty.Guard = func(string) error { return nil }
+	maySteer, steerChecked = func(room.Card) error { return nil }, chat.SteerSystem
+	proveSprintCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Person: true}, nil }
 	home, err := os.MkdirTemp("", "coreutils-weave-test-*")
 	if err != nil {
 		panic(err)

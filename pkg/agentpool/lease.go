@@ -62,12 +62,6 @@ type Request struct {
 	AvoidTools []string `json:"-"`
 }
 
-// leaseCaller is the proven session asking for a lease.
-func leaseCaller() string {
-	c, _ := proveCaller()
-	return c.Session
-}
-
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
 
 func unattendedCaller() bool {
@@ -237,7 +231,8 @@ func (p *Pool) Lease(ctx context.Context, r Request) (Session, error) {
 				return errors.New("supervisor needs capacity for an independent manager; retry after handback")
 			}
 		}
-		x.Lease, x.Holder = rand.Text(), leaseCaller()
+		by, _ := proveCaller()
+		x.Lease, x.Holder, x.HolderStart = rand.Text(), by.Session, by.Start
 		x.LeasedAt = time.Now().UTC()
 		if r.For > 0 {
 			x.Expires = x.LeasedAt.Add(r.For)
@@ -274,17 +269,18 @@ func LeasedMember(dir, session string) (string, bool) {
 		return "", false
 	}
 	for _, x := range sessions {
-		if x.ID == session && x.Lease != "" && x.Request != nil && x.Request.Member != "" {
+		if x.ID == session && x.Lease != "" && x.leaseOver(time.Now()) == "" && x.Request != nil && x.Request.Member != "" {
 			return x.Agent.Name, true
 		}
 	}
 	return "", false
 }
 
-// holderLive reports whether a session still runs; a var for tests.
-var holderLive = func(id string) bool {
+// holderLive reports whether that very session still runs, not a later one of
+// the same name; a var for tests.
+var holderLive = func(id, start string) bool {
 	c, ok, err := room.Find(id)
-	return err != nil || ok && c.ID == id
+	return err != nil || ok && c.ID == id && c.HolderStart == start
 }
 
 // leaseOver says why a bound lease has ended, or "".
@@ -294,7 +290,7 @@ func (x Session) leaseOver(now time.Time) string {
 		return ""
 	case !now.Before(x.Expires):
 		return "the lease reached its time limit"
-	case x.Holder != "" && !holderLive(x.Holder):
+	case x.Holder != "" && !holderLive(x.Holder, x.HolderStart):
 		return "the session that held the lease has ended"
 	}
 	return ""
@@ -307,29 +303,15 @@ var SeatRank = func(names []string) string { return "" }
 var proveCaller = bus.ProveCaller
 
 // mayLease refuses a lease that would lift its caller: an agent leases only
-// for a role below its own. The sprint handoff does not come through here.
+// for a role below its own. A sprint handoff has its own rule in pkg/weave.
 func (p *Pool) mayLease(role string) error {
 	c, err := proveCaller()
+	rank, err := p.callerRank(c, err)
 	if err != nil {
-		return fmt.Errorf("lease refused: %w; run it in your own terminal or in a session bashy launched", err)
-	}
-	if c.Person {
-		return nil
-	}
-	rank := SeatRank(append([]string{c.Session}, c.Names...))
-	if rank == "" {
-		sessions, err := p.Sessions()
-		if err != nil {
-			return err
-		}
-		for _, x := range sessions {
-			if c.Session != "" && x.ID == c.Session && x.Lease != "" && x.Request != nil {
-				rank = x.Request.Role
-			}
-		}
+		return err
 	}
 	switch {
-	case rank == "host", rank == "manager" && role == "worker":
+	case rank == "person", rank == "host", rank == "manager" && role == "worker":
 		return nil
 	case rank == "manager":
 		return errors.New("a manager does not lease another manager; pass the sprint on with bashy sprint handoff N --to band:L4")
@@ -337,23 +319,57 @@ func (p *Pool) mayLease(role string) error {
 	return errors.New("a worker leases nobody; ask your manager for one with bashy mb send conductor:N TEXT, or bashy mb send steward TEXT")
 }
 
-// LeaseHolder names the session that leased one, or "" for the person, a warm
-// session and an ended lease.
-func LeaseHolder(session string) string {
-	dir, err := DefaultDir()
+// MayAppoint decides who may lease a sprint's next manager, besides the
+// sprint's current one: the person, a host seat or a leased supervisor.
+func (p *Pool) MayAppoint(c bus.ProvenCaller, proof error) error {
+	rank, err := p.callerRank(c, proof)
 	if err != nil {
-		return ""
+		return err
+	}
+	if rank == "person" || rank == "host" || rank == "supervisor" {
+		return nil
+	}
+	return errors.New("only the sprint's manager, its supervisor, a host seat or the person leases its next manager; ask one with bashy mb send conductor:N TEXT, or bashy mb send steward TEXT")
+}
+
+// callerRank is "person", the highest seat the session holds, or the role of
+// the lease it runs under.
+func (p *Pool) callerRank(c bus.ProvenCaller, proof error) (string, error) {
+	if proof != nil {
+		return "", fmt.Errorf("lease refused: %w; run it in your own terminal or in a session bashy launched", proof)
+	}
+	if c.Person {
+		return "person", nil
+	}
+	if rank := SeatRank(append([]string{c.Session}, c.Names...)); rank != "" {
+		return rank, nil
+	}
+	sessions, err := p.Sessions()
+	if err != nil {
+		return "", err
+	}
+	for _, x := range sessions {
+		if c.Session != "" && x.ID == c.Session && x.Lease != "" && x.Request != nil {
+			return x.Request.Role, nil
+		}
+	}
+	return "", nil
+}
+
+// HoldsLease reports whether the holder session, started at start, has a
+// running lease on session.
+func HoldsLease(session, holder, start string) bool {
+	dir, err := DefaultDir()
+	if err != nil || holder == "" || start == "" {
+		return false
 	}
 	sessions, err := (&Pool{Dir: dir}).Sessions()
 	if err != nil {
-		return ""
+		return false
 	}
-	for _, x := range sessions {
-		if x.ID == session && x.Lease != "" && x.leaseOver(time.Now()) == "" {
-			return x.Holder
-		}
-	}
-	return ""
+	return slices.ContainsFunc(sessions, func(x Session) bool {
+		return x.ID == session && x.Lease != "" && x.Holder == holder && x.HolderStart == start && x.leaseOver(time.Now()) == ""
+	})
 }
 
 // memberID falls back to the name for a session saved before ids were kept.

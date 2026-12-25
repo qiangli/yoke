@@ -238,7 +238,7 @@ func TestLeaseEndsWithHolder(t *testing.T) {
 	live := map[string]bool{"manager-1": true}
 	old := holderLive
 	t.Cleanup(func() { holderLive = old })
-	holderLive = func(id string) bool { return live[id] }
+	holderLive = func(id, start string) bool { return start == "t1" && live[id] }
 	lease := func(t *testing.T, r Request) (*Pool, *fakeBackend, Session) {
 		p, b := memberFixture(t)
 		home := t.TempDir()
@@ -248,7 +248,7 @@ func TestLeaseEndsWithHolder(t *testing.T) {
 			t.Fatal(err)
 		}
 		settings(t, p, `{"bindings":["alpha-one"],"vendors":{"alpha":{"max":2}}}`)
-		proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: "manager-1"}, nil }
+		proveCaller = func() (bus.ProvenCaller, error) { return bus.ProvenCaller{Session: "manager-1", Start: "t1"}, nil }
 		r.Member, r.Role, r.Repo = "Ada", "worker", "app"
 		s, err := p.Lease(t.Context(), r)
 		if err != nil || s.Holder != "manager-1" {
@@ -258,8 +258,8 @@ func TestLeaseEndsWithHolder(t *testing.T) {
 	}
 	ended := func(t *testing.T, p *Pool, b *fakeBackend, s Session) {
 		t.Helper()
-		if h := LeaseHolder(s.ID); h != "" {
-			t.Fatalf("an ended lease still lets %s steer", h)
+		if HoldsLease(s.ID, "manager-1", "t1") {
+			t.Fatal("an ended lease still lets its holder steer")
 		}
 		st, err := p.Reconcile(t.Context())
 		if err != nil || b.procs[s.ID] != nil || len(st.Sessions) != 0 {
@@ -278,8 +278,8 @@ func TestLeaseEndsWithHolder(t *testing.T) {
 	}
 	t.Run("holder exits", func(t *testing.T) {
 		p, b, s := lease(t, Request{For: time.Hour})
-		if LeaseHolder(s.ID) != "manager-1" {
-			t.Fatal("a live lease has no holder")
+		if !HoldsLease(s.ID, "manager-1", "t1") || HoldsLease(s.ID, "manager-1", "t2") {
+			t.Fatal("a live lease belongs to its holder, and to no later session of that name")
 		}
 		live["manager-1"] = false
 		defer func() { live["manager-1"] = true }()

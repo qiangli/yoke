@@ -94,7 +94,7 @@ func runWeaveComment(cmd *cobra.Command, id int64, author, kind, body string, fl
 	}
 	delivered := false
 	if kind != "progress" && author != target.Owner {
-		delivered = weavePushComment(target, body)
+		delivered = weavePushComment(target, body, weaveWriteControlFrame)
 	}
 	if mode == weavecli.OutputJSON {
 		return ec(emitOK(cmd.OutOrStdout(), mode, "weave comment", map[string]any{

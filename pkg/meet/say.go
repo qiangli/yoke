@@ -8,6 +8,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/yoke/pkg/agentctl"
+	"github.com/qiangli/yoke/pkg/agentpty"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -102,6 +104,9 @@ func newSayCmd() *cobra.Command {
 					seatLabel(floor.Speaker))
 			}
 
+			if err := maySay(id, floor.CtlSock); err != nil {
+				return err
+			}
 			if err := agentctl.Say(floor.CtlSock, text); err != nil {
 				return fmt.Errorf("meet: could not reach %s: %w", seatLabel(floor.Speaker), err)
 			}
@@ -112,6 +117,32 @@ func newSayCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&to, "to", "", "refuse unless this seat is the one currently speaking")
 	return cmd
+}
+
+// proveSayer is a seam for tests.
+var proveSayer = bus.ProveCaller
+
+// maySay lets the meeting's facilitator steer its speaker; anyone else needs
+// the right every steer needs.
+func maySay(id, sock string) error {
+	st, err := loadState(id)
+	if err != nil {
+		return err
+	}
+	if c, err := proveSayer(); err == nil && !c.Person && st.Chair != "" {
+		for _, n := range append([]string{c.Session}, c.Names...) {
+			if n != "" && canonAgent(n) == canonAgent(st.Chair) {
+				return nil
+			}
+		}
+	}
+	if agentpty.Guard == nil {
+		return fmt.Errorf("meet: this program has no steering check; use bashy meet say")
+	}
+	if err := agentpty.Guard(sock); err != nil {
+		return fmt.Errorf("meet: only the facilitator or the person steers a speaker; post to the room instead with bashy meet post: %w", err)
+	}
+	return nil
 }
 
 // currentSpeaker returns the turn that currently holds the floor.

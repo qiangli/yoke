@@ -36,9 +36,9 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
-	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/gate"
 	"github.com/qiangli/yoke/pkg/ladder"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/qiangli/yoke/pkg/telemetry"
@@ -207,7 +207,11 @@ type weaveItem struct {
 	// every per-turn command it spawns inherit it, which is what makes them one
 	// owning session rather than a competing one per turn.
 	SessionClaim string `json:"session_claim,omitempty"`
-	Workspace    string `json:"workspace,omitempty"`
+	// LaunchedBy and LaunchStart name the proven session that launched the run.
+	// It may steer the run, live or waiting to resume.
+	LaunchedBy  string `json:"launched_by,omitempty"`
+	LaunchStart string `json:"launch_start,omitempty"`
+	Workspace   string `json:"workspace,omitempty"`
 	// legacyWorkspace reads the pre-rename queue.json key. The on-disk
 	// isolation dir + this field were called "sandbox" before the dhnt
 	// execution-tier taxonomy reserved "sandbox" for podman/OCI containers
@@ -3604,6 +3608,7 @@ func weaveResultTurns(s string) int64 {
 }
 
 func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs []string, opts weaveStartOptions, flags *weaveOutputFlags) error {
+	var launcher bus.ProvenCaller // the session that started this run
 	mode := flags.mode()
 	retainOwner, retainReason, rerr := validateRetainFlags(opts.retain, opts.retainReason, "")
 	if rerr != nil {
@@ -4374,6 +4379,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		// `weave start --issue N` invocations targeting different
 		// issues don't race on the queue.json write (last-write-
 		// wins would silently strand one of the items).
+		launcher, _ = bus.ProveCaller()
 		lockErr := withWeaveQueueLock(dir, func(freshQ *weaveQueue) error {
 			freshIt := findWeaveItem(freshQ, it.ID)
 			if freshIt == nil {
@@ -4389,6 +4395,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			freshIt.Workspace = workspace
 			freshIt.Branch = branch
 			freshIt.WrapperPid = os.Getpid()
+			freshIt.LaunchedBy, freshIt.LaunchStart = launcher.Session, launcher.Start
 			weaveRecordAdmission(freshIt, admission)
 			freshIt.CtlSock = ctlSock
 			freshIt.StartedAt = time.Now().UTC()
@@ -4640,9 +4647,8 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 	// other agent instance — the same board `bashy chat sessions` shows and the
 	// same ctlsock `weave attach`/`chat steer` reach (docs/agent-room-mesh-design.md).
 	wtool, wmodel, _ := strings.Cut(guards.coachee, ":")
-	launcher, _ := bus.ProveCaller()
 	weaveCard := room.Card{
-		LaunchedBy: launcher.Session,
+		LaunchedBy: launcher.Session, LaunchStart: launcher.Start, Instance: it.Instance,
 		ID:        fmt.Sprintf("weave-%d-%d", it.ID, os.Getpid()),
 		Principal: weaveSteeringPrincipal(it),
 		Tool:      wtool,
@@ -5230,12 +5236,10 @@ func runWeaveSay(cmd *cobra.Command, id int64, text string, tab, enter bool, raw
 			return fmt.Errorf("run #%d is %s and cannot resume", id, it.State)
 		}
 		// Ask before saving: a saved line is replayed when the run resumes.
-		if it.CtlSock != "" && it.State == "working" && pidAlive(it.WrapperPid) {
-			if err := agentpty.Guard(it.CtlSock); err != nil {
-				return err
-			}
+		if err := weaveMaySteer(it); err != nil {
+			return err
 		}
-		delivered, err := weaveSteerRun(dir, it, os.Getenv("WEAVE_AGENT"), text)
+		delivered, err := weaveSteerRun(dir, it, os.Getenv("WEAVE_AGENT"), text, weaveWriteControlFrame)
 		if err != nil {
 			return err
 		}

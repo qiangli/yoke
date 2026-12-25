@@ -50,6 +50,8 @@ type Card struct {
 	ID           string   `json:"id"`
 	Principal    string   `json:"principal,omitempty"`   // who launched it
 	LaunchedBy   string   `json:"launched_by,omitempty"` // the proven session that launched it
+	LaunchStart  string   `json:"launch_start,omitempty"` // HolderStart of that session: a later one of the same name is another
+	Instance     string   `json:"instance,omitempty"`     // this session's own instance, set by its launcher
 	Tool         string   `json:"tool"`
 	Model        string   `json:"model,omitempty"`
 	Binding      string   `json:"binding"` // tool:model

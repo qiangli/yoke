@@ -3,35 +3,15 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
-	"os"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/resources"
 	"github.com/qiangli/yoke/pkg/shape/state"
 	"github.com/qiangli/yoke/pkg/weave"
 )
-
-// ownHostName accepts loopback names, plain addresses, which no DNS answer can
-// redirect, and this computer's own name.
-func ownHostName(hostport string) bool {
-	host := hostport
-	if h, _, err := net.SplitHostPort(hostport); err == nil {
-		host = h
-	}
-	host = strings.TrimSuffix(strings.Trim(host, "[]"), ".")
-	if isLoopbackHost(host) || net.ParseIP(host) != nil {
-		return true
-	}
-	self, err := os.Hostname()
-	if err != nil || self == "" {
-		return false
-	}
-	short, _, _ := strings.Cut(self, ".")
-	return strings.EqualFold(host, self) || strings.EqualFold(host, short) || strings.EqualFold(host, short+".local")
-}
 
 func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
 	// Board approvals also accept a signed relay owner. Machine controls
@@ -42,7 +22,7 @@ func (s *server) dashboardOwner(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// A web page can point its own name at this address. Such a request looks
 	// same-origin, so the name itself has to be one of ours.
-	if !ownHostName(r.Host) {
+	if !hostguard.OwnName(r.Host) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This name is not this computer's. Open the console at http://localhost with the port that bashy shows, or by its IP address."})
 		return false
 	}

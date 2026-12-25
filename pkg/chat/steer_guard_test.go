@@ -40,7 +40,9 @@ func guardEnv(t *testing.T, w *guardWorld) *[]string {
 	seatAbove = func(caller, target []string) (bool, error) {
 		return slices.ContainsFunc(w.seats[caller[0]], func(x string) bool { return slices.Contains(target, x) }), nil
 	}
-	leaseHolder = func(session string) string { return w.lease[session] }
+	leaseHolder = func(session, holder, start string) bool {
+		return holder != "" && start != "" && w.lease[session] == holder
+	}
 	steerSend = func(sock, frame string) error {
 		if err := agentpty.Guard(sock); err != nil {
 			return err
@@ -49,7 +51,7 @@ func guardEnv(t *testing.T, w *guardWorld) *[]string {
 	}
 	for _, c := range []room.Card{
 		{ID: "boss", CtlSock: "s-boss"}, {ID: "peer", CtlSock: "s-peer"}, {ID: "worker", CtlSock: "s-worker"},
-		{ID: "mine", CtlSock: "s-mine", LaunchedBy: "boss"}, {ID: "pool-x", CtlSock: "s-pool"},
+		{ID: "mine", CtlSock: "s-mine", LaunchedBy: "boss", LaunchStart: "t1"}, {ID: "pool-x", CtlSock: "s-pool"},
 		{ID: "queued", CtlSock: "s-queued", Caps: []string{SteerInboxPrefix + "chat-steer-queued"}},
 	} {
 		c.PID, c.Mode, c.Tool = os.Getpid(), "interactive", "claude"
@@ -61,7 +63,7 @@ func guardEnv(t *testing.T, w *guardWorld) *[]string {
 }
 
 func TestSteerFollowsChain(t *testing.T) {
-	boss, worker := bus.ProvenCaller{Session: "boss"}, bus.ProvenCaller{Session: "worker"}
+	boss, worker := bus.ProvenCaller{Session: "boss", Start: "t1"}, bus.ProvenCaller{Session: "worker", Start: "t1"}
 	for _, tc := range []struct {
 		name   string
 		caller bus.ProvenCaller
@@ -78,6 +80,7 @@ func TestSteerFollowsChain(t *testing.T) {
 		{"itself", boss, "boss", false},
 		{"leased by another", worker, "pool-x", false},
 		{"launched by another", worker, "mine", false},
+		{"launched by an earlier session of that name", bus.ProvenCaller{Session: "boss", Start: "t2"}, "mine", false},
 		{"queued, no right", worker, "queued", false},
 		{"attended tool with no seat", bus.ProvenCaller{Tool: "claude"}, "worker", false},
 	} {
@@ -100,8 +103,8 @@ func TestSteerFollowsChain(t *testing.T) {
 					}
 					continue
 				}
-				if err == nil || !strings.Contains(err.Error(), "bashy mb send "+tc.target) || !strings.Contains(err.Error(), "seat") {
-					t.Errorf("%s: want a refusal with both ways out, got %v", name, err)
+				if err == nil || !strings.Contains(err.Error(), "bashy mb send "+tc.target) {
+					t.Errorf("%s: want a refusal that names the mail command, got %v", name, err)
 				}
 				after, _ := bus.Posts()
 				if len(*frames) != 0 || len(after) != len(before) {
@@ -164,7 +167,7 @@ func mustFind(t *testing.T, id string) room.Card {
 }
 
 func TestSteerRecorded(t *testing.T) {
-	w := &guardWorld{caller: bus.ProvenCaller{Session: "boss"}, lease: map[string]string{"pool-x": "boss"}}
+	w := &guardWorld{caller: bus.ProvenCaller{Session: "boss", Start: "t1"}, lease: map[string]string{"pool-x": "boss"}}
 	guardEnv(t, w)
 	_, _ = Steer("pool-x", "", "private words "+secretLease)
 	_, refusal := Steer("peer", "", "private words "+secretLease)
@@ -215,23 +218,24 @@ func unchecked(s *ast.SelectorExpr) bool {
 // or a second way to reach a control socket, turns this red.
 func TestTerminalWriters(t *testing.T) {
 	allowed := map[string]string{
-		"pkg/agentlaunch/launch.go:SendControlFrame":     "session drivers writing to a session they own",
-		"pkg/bus/sidecar.go:Interrupt":                   "bus delivery, governed by the interrupt policy",
-		"pkg/bus/board.go:SteerFrame":                    "mail delivery; mail is free",
-		"pkg/chat/steer_guard.go:steerSystemSend":        "SteerSystem, SteerAsPerson and the session's own steer queue",
-		"pkg/chat/coach.go:Interrupt":                    "the coach of a run it supervises",
-		"pkg/chat/session.go:Interrupt":                  "the process that owns the session",
-		"pkg/chat/coach.go:Say":                          "the coach of a run it supervises",
-		"pkg/chat/session.go:say":                        "the process that owns the session",
-		"pkg/agentctl/agentctl.go:Say":                   "wrapper; its callers are listed here themselves",
-		"pkg/meet/say.go:newSayCmd":                      "a meeting turn to the seat that holds the floor",
-		"pkg/weave/gate_broker.go:gateBrokerSay":         "the run's own wrapper answering by its recorded policy",
-		"pkg/weave/gate_broker.go:newLiveGateRouteDeps":  "the run's own wrapper answering by its recorded policy",
-		"pkg/weave/weave_directive.go:applyDirectiveSay": "a directive the signed-in owner sent",
-		"pkg/foreman/steer.go:TrySendKey":                "the process that owns the session",
-		"pkg/toolcmd/tui_session.go:Key":                 "the process that owns the session",
-		"pkg/toolcmd/tui_session.go:QuitLine":            "the process that owns the session",
-		"pkg/weave/weave_impl.go:weaveQuitFrame":         "the graceful quit of a finished run",
+		"pkg/agentlaunch/launch.go:SendControlFrame":         "session drivers writing to a session they own",
+		"pkg/bus/sidecar.go:Interrupt":                       "bus delivery, governed by the interrupt policy",
+		"pkg/bus/board.go:SteerFrame":                        "mail delivery; mail is free",
+		"pkg/chat/steer_guard.go:steerSystemSend":            "SteerSystem, SteerAsPerson and the session's own steer queue",
+		"pkg/chat/coach.go:Interrupt":                        "the coach of a run it supervises",
+		"pkg/chat/session.go:Interrupt":                      "the process that owns the session",
+		"pkg/chat/coach.go:Say":                              "the coach of a run it supervises",
+		"pkg/chat/session.go:say":                            "the process that owns the session",
+		"pkg/agentctl/agentctl.go:Say":                       "wrapper; its callers are listed here themselves",
+		"pkg/meet/say.go:newSayCmd":                          "checked by maySay: the facilitator, or who may steer the speaker",
+		"pkg/weave/gate_broker.go:gateBrokerSay":             "the run's own wrapper answering by its recorded policy",
+		"pkg/weave/gate_broker.go:newLiveGateRouteDeps":      "the run's own wrapper answering by its recorded policy",
+		"pkg/weave/weave_directive.go:applyDirectiveSay":     "a directive the signed-in owner sent",
+		"pkg/foreman/steer.go:TrySendKey":                    "the process that owns the session",
+		"pkg/toolcmd/tui_session.go:Key":                     "the process that owns the session",
+		"pkg/toolcmd/tui_session.go:QuitLine":                "the process that owns the session",
+		"pkg/weave/sprint_worker_stall.go:checkSprintWorker": "the sprint monitor nudging a stalled run; it holds the lease",
+		"pkg/weave/weave_impl.go:weaveQuitFrame":             "the graceful quit of a finished run",
 	}
 	found := map[string]bool{}
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
@@ -313,19 +317,19 @@ func TestControlSocketFailsClosed(t *testing.T) {
 
 // The token reaches neither argv, nor a refusal, a record, a post or status.
 func TestSteerLeaseTokenHidden(t *testing.T) {
-	guardEnv(t, &guardWorld{caller: bus.ProvenCaller{Session: "boss"}})
+	guardEnv(t, &guardWorld{caller: bus.ProvenCaller{Session: "boss", Start: "t1"}})
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
 	dir := filepath.Join(home, "fleet", "pool")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	state := `{"sessions":[{"id":"pool-x","lease":"` + secretLease + `","holder":"boss","agent":{"name":"a"},"request":{"role":"worker","band":1,"repo":"r"}},` +
+	state := `{"sessions":[{"id":"pool-x","lease":"` + secretLease + `","holder":"boss","holder_start":"t1","agent":{"name":"a"},"request":{"role":"worker","band":1,"repo":"r"}},` +
 		`{"id":"peer","lease":"` + secretLease + `2","holder":"other","agent":{"name":"b"},"request":{"role":"worker","band":1,"repo":"r"}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(state), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	leaseHolder = agentpool.LeaseHolder
+	leaseHolder = agentpool.HoldsLease
 	var seen strings.Builder
 	rec, err := Steer("pool-x", "", "go")
 	if err != nil {
@@ -378,5 +382,42 @@ func TestRelayTypesOnlySteers(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("the checked steer was not typed")
+	}
+}
+
+// Who calls the senders that skip the check, each with its reason.
+func TestSystemSteerCallers(t *testing.T) {
+	allowed := map[string]string{
+		"pkg/weave/sprint_review_loop.go:SteerSystem":     "a seat this handoff has just leased",
+		"pkg/webconsole/session_console.go:SteerAsPerson": "the signed-in owner at the console",
+	}
+	found := map[string]bool{}
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return err
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, name := range []string{"SteerSystem", "SteerAsPerson"} {
+			if strings.Contains(string(src), "chat."+name) {
+				found["pkg/"+strings.TrimPrefix(filepath.ToSlash(path), "../")+":"+name] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f := range found {
+		if allowed[f] == "" {
+			t.Errorf("%s skips the steering check; use chat.Steer, or list it here with the reason", f)
+		}
+	}
+	for a := range allowed {
+		if !found[a] {
+			t.Errorf("%s is listed but gone; remove it", a)
+		}
 	}
 }

@@ -32,17 +32,18 @@ type GoneBackend interface {
 }
 
 type Session struct {
-	Yolo     bool           `json:"yolo,omitempty"`
-	ID       string         `json:"id"`
-	PID      int            `json:"pid"`
-	StartID  string         `json:"start_id,omitempty"`
-	Agent    dispatch.Agent `json:"agent"`
-	State    string         `json:"state"`
-	LeasedAt time.Time      `json:"leased_at,omitempty"`
-	Lease    string         `json:"lease"`
-	Holder   string         `json:"holder,omitempty"` // the session that leased it
-	Expires  time.Time      `json:"expires,omitzero"` // set on a lease bound to its holder
-	Request  *Request       `json:"request,omitempty"`
+	Yolo        bool           `json:"yolo,omitempty"`
+	ID          string         `json:"id"`
+	PID         int            `json:"pid"`
+	StartID     string         `json:"start_id,omitempty"`
+	Agent       dispatch.Agent `json:"agent"`
+	State       string         `json:"state"`
+	LeasedAt    time.Time      `json:"leased_at,omitempty"`
+	Lease       string         `json:"lease"`
+	Holder      string         `json:"holder,omitempty"`       // the session that leased it
+	HolderStart string         `json:"holder_start,omitempty"` // its process start, so a later session of that name is not the holder
+	Expires     time.Time      `json:"expires,omitzero"`       // set on a lease bound to its holder
+	Request     *Request       `json:"request,omitempty"`
 }
 
 // Host describes free resources, with CPU measured in cores.
@@ -380,6 +381,7 @@ func (p *Pool) reconcile(ctx context.Context, s *Status) error {
 		// back; left in place it holds the vendor at its max for good.
 		if gone != nil && gone.Gone(x) {
 			if err := p.Backend.Stop(ctx, x); err == nil {
+				_ = os.Remove(p.leaseFile(x.ID))
 				s.Venue[x.ID] = "leased session exited; its lease was dropped"
 				continue
 			} else {

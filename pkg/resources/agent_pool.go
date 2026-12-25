@@ -138,7 +138,7 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 	cmd.Env = []string{}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "BASHY_INSTANCE") || strings.HasPrefix(k, "BASHY_SPRINT_") || k == "BASHY_AGENT" || k == "BASHY_AGENT_ID" || k == "WEAVE_AGENT" || k == "WEAVE_CONDUCTOR" || k == "BASHY_MODEL_SESSION" {
+		if strings.HasPrefix(k, "BASHY_INSTANCE") || strings.HasPrefix(k, "BASHY_SPRINT_") || k == "BASHY_PRINCIPAL" || k == "BASHY_AGENT" || k == "BASHY_AGENT_ID" || k == "WEAVE_AGENT" || k == "WEAVE_CONDUCTOR" || k == "BASHY_MODEL_SESSION" {
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)

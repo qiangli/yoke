@@ -20,13 +20,16 @@ import (
 var (
 	proveCaller = bus.ProveCaller
 	seatAbove   = func(caller, target []string) (bool, error) { return team.Above(caller, target, time.Now()) }
-	leaseHolder = agentpool.LeaseHolder
+	leaseHolder = agentpool.HoldsLease
 	// steerSystemSend is for the system's own senders, reached only through
 	// SteerSystem, SteerAsPerson and a session's own steer queue.
 	steerSystemSend = agentpty.SendSystemFrame
 )
 
 func init() { agentpty.Guard = guardSocket }
+
+// MaySteer asks for a command that saves its line before typing it.
+func MaySteer(target room.Card) error { return guardSteer(target) }
 
 func guardSocket(sock string) error {
 	cards, err := room.PeekMembers()
@@ -57,7 +60,7 @@ func guardSteer(target room.Card) error {
 	}
 	if err != nil {
 		_ = room.Emit(room.Event{Type: room.EventSteerCheck, Actor: actor, Target: id, Body: "refused: " + err.Error()})
-		return fmt.Errorf("chat: steer of %s refused: %w; send it as mail with bashy mb send %s TEXT, or take a seat above it (bashy team show)", id, err, id)
+		return fmt.Errorf("chat: steer of %s refused: %w; send it as mail with bashy mb send %s TEXT, or ask your manager to steer it", id, err, id)
 	}
 	_ = room.Emit(room.Event{Type: room.EventSteerCheck, Actor: actor, Target: id, Body: "allowed: " + reason})
 	return nil
@@ -82,10 +85,10 @@ func maySteer(caller bus.ProvenCaller, target room.Card) (string, error) {
 				return "", fmt.Errorf("a session does not steer itself")
 			}
 		}
-		if target.LaunchedBy == caller.Session {
+		if target.LaunchedBy == caller.Session && caller.Start != "" && target.LaunchStart == caller.Start {
 			return "launched it", nil
 		}
-		if leaseHolder(target.ID) == caller.Session {
+		if leaseHolder(target.ID, caller.Session, caller.Start) {
 			return "lease", nil
 		}
 	}
@@ -109,8 +112,9 @@ func SteerSystem(id, from, text string) (SteerReceipt, error) {
 	return steerSession(c, from, text, steerSystemSend, nil)
 }
 
-// SteerAsPerson steers for the person signed in at the console, whose session
-// and origin the caller has checked.
+// SteerAsPerson steers for the signed-in person: at the console, whose session
+// and origin the caller has checked, or as the remote owner of a run, whose
+// relation and approval it has checked.
 func SteerAsPerson(c room.Card, from, text string) (SteerReceipt, error) {
 	return steerSession(c, from, text, steerSystemSend, nil)
 }
@@ -118,10 +122,4 @@ func SteerAsPerson(c room.Card, from, text string) (SteerReceipt, error) {
 // InterruptAsPerson is InterruptSession for the same caller.
 func InterruptAsPerson(c room.Card, from string) error {
 	return interruptSession(c, from, steerSystemSend)
-}
-
-// launchedBy names the session this launch runs in, for the new card.
-func launchedBy() string {
-	c, _ := proveCaller()
-	return c.Session
 }

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/ask"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/spf13/cobra"
 )
@@ -40,7 +42,29 @@ func openSprintPool(cmd *cobra.Command) (*agentpool.Pool, error) {
 	}
 	return open(cmd.Context())
 }
-func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool.Session, error) {
+
+// proveSprintCaller is a seam for tests.
+var proveSprintCaller = bus.ProveCaller
+
+// sprintCallerHolds reports whether the proven caller is the sprint's manager.
+func sprintCallerHolds(s *weaveStory, c bus.ProvenCaller) bool {
+	if s.Lease == nil {
+		return false
+	}
+	if sprintLeaseTokenPresented(s) {
+		return true
+	}
+	return slices.ContainsFunc(append([]string{c.Session}, c.Names...), func(n string) bool {
+		if n == "" {
+			return false
+		}
+		id, ok := bus.ExplicitInstanceID(n)
+		return strings.EqualFold(n, s.Lease.Holder) || ok && strings.EqualFold(id, s.Lease.Instance)
+	})
+}
+
+func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor string) (agentpool.Session, error) {
+	id := s.ID
 	var member string
 	var band int
 	var err error
@@ -58,6 +82,12 @@ func leaseSprintSeat(cmd *cobra.Command, id int64, to, vendor string) (agentpool
 	p, err := openSprintPool(cmd)
 	if err != nil {
 		return agentpool.Session{}, err
+	}
+	caller, callerErr := proveSprintCaller()
+	if !sprintCallerHolds(s, caller) {
+		if err := p.MayAppoint(caller, callerErr); err != nil {
+			return agentpool.Session{}, err
+		}
 	}
 	seat, err := p.Lease(agentpool.WithYoloFlag(cmd), agentpool.Request{Sprint: id, Role: "manager", Vendor: vendor, Repo: repo, Band: band, Member: member})
 	if !errors.Is(err, agentpool.ErrNoBindings) {

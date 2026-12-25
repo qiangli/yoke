@@ -1616,9 +1616,10 @@ Use distinct seats even when one tool runs both. For example:
 			if strings.HasPrefix(to, "member:") && (circle != "" || vendor != "") {
 				return fmt.Errorf("--circle and --vendor go with --to band:L4; a member already has its tool")
 			}
+			var before *weaveStory
 			if to != "" {
 				// Checked before any seat is leased, so a refusal costs nothing.
-				before, err := sprintOwnerSnapshot(id)
+				before, err = sprintOwnerSnapshot(id)
 				if err != nil {
 					return err
 				}
@@ -1633,6 +1634,7 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			var acquired string
 			var handoffSeatAgent string
+			caller, _ := proveSprintCaller()
 			if sprintPoolTarget(to) {
 				if reviewer == "" {
 					return fmt.Errorf("pool handoff requires --reviewer SEAT")
@@ -1646,7 +1648,7 @@ Use distinct seats even when one tool runs both. For example:
 						return err
 					}
 				} else {
-					seat, err := leaseSprintSeat(cmd, id, to, vendor)
+					seat, err := leaseSprintSeat(cmd, before, to, vendor)
 					if err != nil {
 						return err
 					}
@@ -1736,6 +1738,13 @@ Use distinct seats even when one tool runs both. For example:
 				// stranger's cold start with no brief. That is why the lease is
 				// a heartbeat; the brief follows the same reasoning.
 				s.Continuity = message + sprintStateAddendum(s)
+				if by := caller.String(); !sprintCallerHolds(s, caller) {
+					if by == "" {
+						by = "an unproven caller"
+					}
+					from = by
+					weaveStoryAppend(s, who, kindStage, "handoff requested by "+by)
+				}
 				if to != "" {
 					s.Continuity = "to " + to + ": " + s.Continuity + sprintWorkspaceHint(s.ID)
 					weaveStoryAppend(s, who, kindStage, "handoff to "+to+": "+message)
@@ -1765,7 +1774,7 @@ Use distinct seats even when one tool runs both. For example:
 			if circle != "" {
 				return nil
 			}
-			return deliverSprintHandoff(cmd, id, from, to, message)
+			return deliverSprintHandoff(cmd, id, from, to, message, acquired != "")
 		},
 	}
 	cmd.Flags().StringVar(&circle, "circle", "", "request a paired circle or group worker")

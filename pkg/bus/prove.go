@@ -7,15 +7,17 @@ import (
 
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/room"
-	"golang.org/x/term"
 )
 
 // ProvenCaller is who runs this command, established from the process tree
-// and the live launch records alone. No environment variable, flag or name
-// can make a caller the person or another session; one can only refuse it.
+// and the live launch records alone. Setting a variable, flag or name never
+// makes a caller the person or another session; it can only refuse one. This
+// keeps agents in their place; it does not stop a hostile process of the same
+// account, which can also open the control sockets itself.
 type ProvenCaller struct {
-	Person  bool     // a plain terminal with no agent above it
+	Person  bool     // at a terminal the person opened, with no agent above it
 	Session string   // the launched session this command runs in
+	Start   string   // start time of that session's process, never empty with Session
 	Names   []string // what that session is known by: id, member, instance
 	Tool    string   // the agent tool, when no launch record names a session
 }
@@ -30,7 +32,11 @@ func (c ProvenCaller) String() string {
 	return c.Tool
 }
 
-var errUnprovenCaller = errors.New("the caller's identity cannot be proven")
+var (
+	errUnprovenCaller = errors.New("the caller's identity cannot be proven")
+	errNoTerminal     = errors.New("no terminal window or login stands above this command (tmux, screen and an editor's terminal hide it); run it in a plain terminal window, or use the console page")
+	pidStart          = room.PIDStart
+)
 
 // ProveCaller answers for the current process.
 func ProveCaller() (ProvenCaller, error) {
@@ -39,38 +45,65 @@ func ProveCaller() (ProvenCaller, error) {
 		return ProvenCaller{}, errors.Join(errUnprovenCaller, err)
 	}
 	marked := principal.ResolveCaller().IsAgent()
-	return proveCaller(cards, NearestAncestor, identifyProcess, marked, term.IsTerminal(int(os.Stdin.Fd())))
+	return proveCaller(cards, NearestAncestor, identifyProcess, marked,
+		harnessAttended(os.Getpid()) && NearestAncestor(isTerminalProgram) != 0)
 }
 
-func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func() (ProcessSpeaker, bool, error), marked, tty bool) (ProvenCaller, error) {
-	owns := func(c room.Card, pid int) bool {
+// terminalPrograms stand between a person and a shell. A process that lost its
+// parents has none of them above it, so it is never taken for the person.
+// Editors are left out: their agents type into the same terminals.
+var terminalPrograms = []string{
+	"login", "sshd", "sshd-session", "agetty", "getty", "sessionleader", // sessionleader: WSL
+	"terminal", "iterm2", "ghostty", "kitty", "alacritty", "wezterm-gui", "warp",
+	"gnome-terminal-server", "ptyxis-agent", "kgx", "konsole", "xterm", "xfce4-terminal", "mate-terminal",
+	"lxterminal", "qterminal", "tilix", "terminator", "foot", "urxvt",
+	"windowsterminal", "openconsole", "conhost", "explorer",
+}
+
+func isTerminalProgram(pid int) bool {
+	name, _ := processName(pid)
+	return terminalProgram(processBaseName(name))
+}
+
+func terminalProgram(name string) bool {
+	for _, t := range terminalPrograms {
+		// Linux keeps 15 characters of a name.
+		if name == t || len(t) > 15 && name == t[:15] {
+			return true
+		}
+	}
+	return false
+}
+
+func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func() (ProcessSpeaker, bool, error), marked, terminal bool) (ProvenCaller, error) {
+	// owns says whether pid is a process of this session, and since when. A
+	// record without a start time proves nothing: its number may be reused.
+	owns := func(c room.Card, pid int) (string, bool) {
 		if strings.HasPrefix(c.ID, "shell:") {
-			return false // a shell's presence says nothing about who types
+			return "", false // a shell's presence says nothing about who types
 		}
-		start := ""
-		switch pid {
-		case c.HarnessPID:
-			start = c.HarnessStart
-		case c.PID:
-			start = c.HolderStart
-		case c.OwnerPID:
-		default:
-			return false
+		holder := c.PID
+		if c.OwnerPID != 0 && c.SessionClaim != "" {
+			holder = c.OwnerPID
 		}
-		if start != "" {
-			now, ok := room.PIDStart(pid)
-			return ok && now == start
+		now, ok := pidStart(pid)
+		if !ok || now == "" {
+			return "", false
 		}
-		return true
+		return c.HolderStart, pid == c.HarnessPID && c.HarnessStart == now || pid == holder && c.HolderStart == now
 	}
 	var caller ProvenCaller
 	walk(func(pid int) bool {
+		peek := true
 		for _, c := range cards {
-			if !owns(c, pid) {
+			start, ok := owns(c, pid)
+			if !ok {
 				continue
 			}
-			if caller.Session == "" {
-				caller.Session, caller.Tool = c.ID, c.Tool
+			// A mail claim may name the same process as the launch record.
+			if caller.Session == "" || peek && c.Mode != "peek" {
+				caller.Session, caller.Start, caller.Tool = c.ID, start, c.Tool
+				peek = c.Mode == "peek"
 			}
 			caller.Names = append(caller.Names, CardNames(c)...)
 		}
@@ -89,19 +122,22 @@ func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func(
 		return ProvenCaller{Tool: s.Channel}, nil
 	case ok:
 		return ProvenCaller{Tool: s.Name, Names: []string{s.Name}}, nil
-	case marked || !tty:
+	case marked:
 		return ProvenCaller{}, errUnprovenCaller
+	case !terminal:
+		return ProvenCaller{}, errors.Join(errUnprovenCaller, errNoTerminal)
 	}
 	return ProvenCaller{Person: true}, nil
 }
 
-// CardNames lists what a live session is known by.
+// CardNames lists what a live session is known by. Principal is not read: it
+// names who launched the session.
 func CardNames(c room.Card) []string {
 	names := []string{c.ID}
 	if c.Member != "" {
 		names = append(names, c.Member)
 	}
-	for _, s := range []string{c.Principal, c.ID} {
+	for _, s := range []string{c.Instance, c.ID} {
 		if id, ok := ExplicitInstanceID(s); ok {
 			names = append(names, id)
 		}

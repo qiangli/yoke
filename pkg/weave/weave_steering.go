@@ -8,6 +8,8 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 // The presence card carrying the socket must name the same immutable instance
@@ -118,19 +120,37 @@ func weaveHeadlessExec(spec *weaveLaunchSpec) bool {
 
 // A socket write is transport delivery, not proof of model incorporation.
 // Always persist the comment before attempting this best-effort live push.
-func weavePushComment(it *weaveItem, body string) bool {
+func weavePushComment(it *weaveItem, body string, send func(string, string) error) bool {
 	if weaveHeadlessExec(it.LaunchSpec) {
 		return false
 	}
 	if it.State != "working" || it.WrapperPid == 0 || !pidAlive(it.WrapperPid) || it.CtlSock == "" {
 		return false
 	}
-	return weaveWriteControlFrame(it.CtlSock, agentpty.TextFrame(body)) == nil
+	return send(it.CtlSock, agentpty.TextFrame(body)) == nil
+}
+
+// Seams for tests; the rule itself is tested in pkg/chat.
+var (
+	maySteer     = chat.MaySteer
+	steerChecked = chat.Steer
+)
+
+// weaveMaySteer asks before a line is saved, for a live run by its session and
+// for a stopped one by its own record: a saved line is replayed on resume.
+func weaveMaySteer(it *weaveItem) error {
+	if it.CtlSock != "" && it.State == "working" && pidAlive(it.WrapperPid) {
+		return agentpty.Guard(it.CtlSock)
+	}
+	return maySteer(room.Card{
+		ID: fmt.Sprintf("weave-%d", it.ID), Instance: it.Instance,
+		LaunchedBy: it.LaunchedBy, LaunchStart: it.LaunchStart,
+	})
 }
 
 // weaveSteerRun saves prose for resume before attempting live delivery.
 // Refuse a recycled slot or a different launch observed since the read.
-func weaveSteerRun(dir string, it *weaveItem, author, text string) (bool, error) {
+func weaveSteerRun(dir string, it *weaveItem, author, text string, send func(string, string) error) (bool, error) {
 	err := withWeaveQueueLock(dir, func(q *weaveQueue) error {
 		fresh := findWeaveItem(q, it.ID)
 		if fresh == nil || !fresh.Created.Equal(it.Created) || !fresh.StartedAt.Equal(it.StartedAt) || fresh.State != it.State {
@@ -143,5 +163,5 @@ func weaveSteerRun(dir string, it *weaveItem, author, text string) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	return weavePushComment(it, text), nil
+	return weavePushComment(it, text, send), nil
 }

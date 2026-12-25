@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/spf13/cobra"
 )
@@ -187,7 +188,7 @@ func checkSprintWorker(cmd *cobra.Command, board string, s *weaveStory, link spr
 		case "":
 			kind = "nudge"
 			body = "Please report progress or the blocker holding this story."
-			delivered, e := weaveSteerRun(dir, run, weaveConductorName(""), body)
+			delivered, e := weaveSteerRun(dir, run, weaveConductorName(""), body, agentpty.SendSystemFrame)
 			if e != nil {
 				return e
 			}

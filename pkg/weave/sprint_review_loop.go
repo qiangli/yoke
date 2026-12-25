@@ -65,18 +65,32 @@ func fileSprintReviewItem(s *weaveStory, storyID, reviewer, verdict string, find
 	return nil
 }
 
-func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string) error {
+// deliverSprintHandoff steers only a seat this command has just leased. Any
+// other session is steered when the caller may, and otherwise gets mail.
+func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string, leased bool) error {
 	body := fmt.Sprintf("sprint #%d handoff: %s", id, brief)
 	var status string
 	if c, ok, err := room.Find(to); err != nil {
 		return err
 	} else if ok && (c.ID == to || c.Nick == to) && chat.SteerableCard(c) {
-		rec, err := chat.SteerSystem(c.ID, from, body)
-		if err != nil {
-			return fmt.Errorf("handoff recorded but steer failed: %w", err)
+		steer := steerChecked
+		if leased {
+			steer = chat.SteerSystem
+		} else if maySteer(c) != nil {
+			steer = nil
 		}
-		status = rec.TurnStatus()
-	} else {
+		if steer != nil {
+			rec, err := steer(c.ID, from, body)
+			if err != nil {
+				return fmt.Errorf("handoff recorded but steer failed: %w", err)
+			}
+			status = rec.TurnStatus()
+		}
+	}
+	if status == "" {
+		if len(body) > bus.MaxCoordinationBodyBytes {
+			body = fmt.Sprintf("sprint #%d handoff: you are the next manager; read the brief with bashy sprint show %d", id, id)
+		}
 		if _, err := bus.Send(bus.SendRequest{From: from, To: to, Topic: sprintTopic(id), Body: body}); err != nil {
 			return fmt.Errorf("handoff recorded but delivery failed: %w", err)
 		}

@@ -51,7 +51,7 @@ func TestVoiceTranscribe(t *testing.T) {
 	request := func(method, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/api/voice/transcribe", strings.NewReader(body))
 		r.Header.Set("Content-Type", "audio/webm;codecs=opus")
-		r.RemoteAddr = "127.0.0.1:1234"
+		r.RemoteAddr, r.Host = "127.0.0.1:1234", "127.0.0.1"
 		r.ContentLength = -1
 		w := httptest.NewRecorder()
 		server.handleVoiceTranscribe(w, r)
