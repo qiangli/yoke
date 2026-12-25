@@ -75,6 +75,8 @@ func weaveVerifyEnv(parentEnv []string, workspace, queueDir string, it *weaveIte
 	// wider toolchain environment no fixed list can enumerate. ScrubControls is
 	// the narrower guarantee that fits — see its doc comment for the difference.
 	env = gate.ScrubControls(env)
+	// Its bash may be bashy, whose background upkeep has no place in a gate.
+	env = append(env, "BASHY_UPKEEP=off")
 	return weaveApplyManagedGOCache(env, parentEnv, queueDir, it)
 }
 
