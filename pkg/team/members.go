@@ -17,17 +17,17 @@ import (
 // and the session it works in now. State is leased, warm or live with a
 // session, and idle without one.
 type Member struct {
-	ID      string    `json:"id,omitempty"`
-	Name    string    `json:"name"`
-	Nick    string    `json:"nick,omitempty"`
-	Tool    string    `json:"tool,omitempty"`
-	Model   string    `json:"model,omitempty"`
-	Bench   bool      `json:"bench"` // the person enabled it for leases
-	Seats   []string  `json:"seats"`
-	State   string    `json:"state"`
-	Role    string    `json:"role,omitempty"` // the role it is leased in
-	Session string    `json:"session,omitempty"`
-	Sprint  int64     `json:"sprint,omitempty"`
+	ID      string         `json:"id,omitempty"`
+	Name    string         `json:"name"`
+	Nick    string         `json:"nick,omitempty"`
+	Tool    string         `json:"tool,omitempty"`
+	Model   string         `json:"model,omitempty"`
+	Bench   bool           `json:"bench"` // the person enabled it for leases
+	Seats   []string       `json:"seats"`
+	State   string         `json:"state"`
+	Role    string         `json:"role,omitempty"` // the role it is leased in
+	Session string         `json:"session,omitempty"`
+	Sprint  int64          `json:"sprint,omitempty"`
 	Task    string         `json:"task,omitempty"`
 	Since   time.Time      `json:"since,omitzero"`
 	Turn    *room.TurnStop `json:"turn,omitempty"`
@@ -111,7 +111,7 @@ func members(g graph) ([]Member, error) {
 	for i := range rows {
 		if rows[i].Session != "" {
 			for _, c := range cards {
-				if c.ID == rows[i].Session || c.Member == rows[i].Name || c.ID == rows[i].Name {
+				if c.ID == rows[i].Session { // not another session of the same name
 					if c.Turn.Active(now) {
 						rows[i].Turn = c.Turn
 					}
