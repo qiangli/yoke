@@ -521,3 +521,21 @@ func (p *Pool) member(name string) (dispatch.Agent, error) {
 func matchesVendor(vendor string, a dispatch.Agent) bool {
 	return vendor == "" || strings.EqualFold(vendor, a.Tool) || strings.EqualFold(vendor, a.Provider)
 }
+
+// TodaySessions rejects an inconsistent inventory instead of selecting a
+// conversation by iteration order. Inventory has already removed lease tokens.
+func TodaySessions(sessions []Session) ([]Session, error) {
+	var out []Session
+	seen := map[string]bool{}
+	for _, x := range sessions {
+		if x.Lease == "" || x.Request == nil || !x.Request.Today {
+			continue
+		}
+		if seen[x.Agent.Name] {
+			return nil, fmt.Errorf("multiple Today sessions for %s. Check bashy fleet pool status", x.Agent.Name)
+		}
+		seen[x.Agent.Name] = true
+		out = append(out, x)
+	}
+	return out, nil
+}

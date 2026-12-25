@@ -45,10 +45,11 @@ func TodaySeats() ([]TodaySeat, error) {
 	if err != nil {
 		return nil, err
 	}
+	sessions, err = agentpool.TodaySessions(sessions)
+	if err != nil {
+		return nil, err
+	}
 	for _, x := range sessions {
-		if x.Lease == "" || x.Request == nil || !x.Request.Today {
-			continue
-		}
 		c, _ := team.SeatSession(x.ID, "", cards)
 		if c.ID != x.ID {
 			c = room.Card{}
