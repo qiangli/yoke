@@ -1,6 +1,7 @@
 package meet
 
 import (
+	"context"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/role"
@@ -129,5 +130,77 @@ func TestTodayNewSprint(t *testing.T) {
 	list, err := TodaySeats()
 	if err != nil || len(list) != 5 || list[3].Name != "new-manager" || list[4].Name != "judge" {
 		t.Fatal(list, err)
+	}
+}
+
+func TestTodaySender(t *testing.T) {
+	todayFixture(t)
+	for _, tc := range []struct {
+		p    bus.ProvenCaller
+		want string
+	}{{bus.ProvenCaller{Person: true}, "owner"}, {bus.ProvenCaller{Session: "manager", Start: "live"}, "manager"}, {bus.ProvenCaller{}, "Unverified caller"}} {
+		e := assistantSender("owner", tc.p, nil)
+		if e.Speaker != tc.want || (e.Role == "user") != tc.p.Person {
+			t.Fatal(e)
+		}
+	}
+}
+func TestTodayInboxResume(t *testing.T) {
+	cards := todayFixture(t)
+	t.Setenv("USER", "owner")
+	*cards = nil
+	if _, err := TodaySend(t.Context(), "owner", "manager:9", "queued", "finish work"); err != nil {
+		t.Fatal(err)
+	}
+	*cards = []room.Card{{ID: "manager", HolderStart: "1", CtlSock: "sock"}}
+	if got := resumeTodayMail("manager"); !strings.Contains(got, "finish work") || !strings.Contains(got, "reply queued") {
+		t.Fatal(got)
+	}
+	if got := resumeTodayMail("other"); got != "" {
+		t.Fatal(got)
+	}
+	if _, err := todayMail("owner", bus.ProvenCaller{Session: "manager", Start: "1"}, "queued", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if got := resumeTodayMail("manager"); got != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestTodayBoardReader(t *testing.T) {
+	todayFixture(t)
+	holder := "helper"
+	setupAssistantRoleHolder(t, &holder)
+	before, run := role.SprintProgress, invokeRelayDM
+	t.Cleanup(func() { role.SprintProgress = before; invokeRelayDM = run })
+	role.SprintProgress = func(n int64) string {
+		if n != 9 {
+			t.Fatal(n)
+		}
+		return "1 done, 2 in work, 3 blocked. Last note: waiting for review"
+	}
+	invokeRelayDM = func(_ context.Context, o chat.Options, _ chat.Runner) (chat.Result, error) {
+		if !strings.Contains(o.Instruction, "bashy sprint show") || !strings.Contains(o.Instruction, "waiting for review") {
+			return chat.Result{Output: "missing board"}, nil
+		}
+		return chat.Result{Output: "ready for review"}, nil
+	}
+	if _, e := TodaySend(t.Context(), "owner", "assistant", "one", "How is sprint 9 going?"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := TodaySend(t.Context(), "owner", "assistant", "two", "What is blocking sprint 9 now?"); e != nil {
+		t.Fatal(e)
+	}
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, msgs, busy, err := AssistantChatMessages("owner")
+		if !busy {
+			if err != nil || len(msgs) != 4 || !strings.Contains(msgs[1].Text, "3 blocked") || msgs[3].Text != "ready for review" {
+				t.Fatal(msgs, err)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("still working")
+		}
 	}
 }

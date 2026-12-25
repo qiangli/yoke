@@ -129,6 +129,8 @@
   startForm.style.cssText = 'display:grid;gap:.5rem;padding:.6rem 0';
   const member = document.createElement('select');
   member.setAttribute('aria-label', 'Team member');
+  const project = document.createElement('select');
+  project.setAttribute('aria-label', 'Project');
   const purpose = document.createElement('input');
   purpose.placeholder = 'What should this session work on?';
   purpose.maxLength = 140;
@@ -143,14 +145,22 @@
   start.disabled = true;
   const notice = document.createElement('span');
   notice.setAttribute('role', 'status');
-  startForm.append(member, purpose, consent, start, notice);
+  startForm.append(member, project, purpose, consent, start, notice);
   launch.append(summary, startForm);
   launch.addEventListener('toggle', async function () {
     if (!launch.open) return;
     start.disabled = true;
     member.replaceChildren();
+    project.replaceChildren();
     notice.textContent = 'Checking team…';
     try {
+      const projects = await fetch('api/today/chat/projects', {cache:'no-store'});
+      if (!projects.ok) throw new Error();
+      for (const item of await projects.json()) project.append(new Option(item.name, item.id));
+      if (!project.value) {
+        notice.textContent = 'No project. Run bashy sprint track N in a Git checkout, then reopen.';
+        return;
+      }
       const res = await fetch('api/team', {cache: 'no-store'});
       if (!res.ok) throw new Error();
       const data = await res.json();
@@ -184,7 +194,7 @@
         await post('api/team/add', {name});
         delete option.dataset.add;
       }
-      const result = await post('api/today/chat/session', {name, task:purpose.value, unattended:unattended.checked});
+      const result = await post('api/today/chat/session', {name, project:project.value, task:purpose.value, unattended:unattended.checked});
       await loadMessages();
       to.value = result.seat;
       purpose.value = '';
@@ -300,7 +310,7 @@
         (msg.delivery ? ' · ' + msg.delivery : '');
       const body = document.createElement('div');
       if (msg.status === 'error') {
-        body.textContent = 'Your assistant could not answer.';
+        body.textContent = msg.text || 'Your assistant could not answer.';
       } else {
         appendSafeText(body, msg.text);
       }

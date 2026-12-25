@@ -10,6 +10,7 @@ package weave
 // derives the address from the sprint id for exactly this reason.
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ func init() {
 	// link order.
 	bus.RegisterHostRoles(conductorRoles)
 	role.SprintSeats = sprintSeats
+	role.SprintProgress = sprintProgress
 }
 
 func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
@@ -43,7 +45,7 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		seat := s.seatAt(now)
 		entry := role.SprintSeat{
 			Transfer: s.transferStatus(now),
-			Open:     sprintColumnOpen(s.Column), Title: s.Title, Reviewer: s.Reviewer,
+			Open:     sprintColumnOpen(s.Column) || s.Column == "backlog" && s.Reviewer != "", Title: s.Title, Reviewer: s.Reviewer,
 			ReviewerSession: s.ReviewerSession, ReviewerStart: s.ReviewerStart, Assigned: s.AssignedManager,
 			Owner: s.Owner, Ended: s.Column == "done", Successor: s.Successor,
 			Number: s.ID, Epic: s.Epic, Holder: seat.Holder, Liveness: seat.Live(now),
@@ -142,4 +144,39 @@ func rolesFromQueue(q *weaveQueue, now time.Time) []bus.HostRole {
 		out = append(out, hr)
 	}
 	return out
+}
+
+func sprintProgress(n int64) string {
+	s, err := sprintOwnerSnapshot(n)
+	if err != nil || s == nil {
+		return "Check bashy sprint board for the sprint number."
+	}
+	stories, err := loadSprintStories(s)
+	if err != nil {
+		return fmt.Sprintf("Cannot read the stories. Check bashy sprint show %d.", n)
+	}
+	var done, active, blocked int
+	for _, it := range stories {
+		switch it.Status {
+		case "done", "closed":
+			done++
+		case "doing", "assigned", "submitted":
+			active++
+		case "blocked":
+			blocked++
+		}
+	}
+	text := fmt.Sprintf("%d done, %d in work, %d blocked", done, active, blocked)
+	for i := len(s.Thread) - 1; i >= 0; i-- {
+		c := s.Thread[i]
+		switch c.Kind {
+		case "note", "progress", "decision", "blocker":
+			body := []rune(c.Body)
+			if len(body) > 500 {
+				body = append(body[:500], '…')
+			}
+			return text + ". Last note from " + c.Author + ": " + string(body)
+		}
+	}
+	return text + ". No notes yet."
 }

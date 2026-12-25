@@ -65,6 +65,9 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 // The message itself, and what the person wrote after it, are left out; each
 // has a turn of its own.
 func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
+	if d.Agent == "assistant" {
+		text = withSprintContext(text)
+	}
 	return func() (string, error) {
 		if d.memory == nil {
 			return text, nil
@@ -75,7 +78,7 @@ func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
 		}
 		events := make([]Event, 0, len(all))
 		for _, event := range all {
-			if event.Kind != "human" || event.TS.Before(asked) {
+			if (event.Kind != "human" && event.Kind != "agent-mail") || event.TS.Before(asked) {
 				events = append(events, event)
 			}
 		}
@@ -246,6 +249,9 @@ func renderRelayDMEvent(st *State, e Event, id string, debugRaw bool) relayDMEve
 	if e.Kind == "human" || strings.EqualFold(e.Speaker, st.Human) {
 		role = "user"
 	}
+	if e.Kind == "agent-mail" {
+		role = "agent"
+	}
 	// Normalize at RENDER as well as at capture: a DM recorded before this
 	// build (or by a build that did not know the tool's transport) still holds
 	// the raw envelope on disk, and the record is not rewritten to fix a
@@ -285,6 +291,9 @@ func appendRelayDMRoomEvent(st *State, address string, event relayDMEvent) error
 		ts = nowFn()
 	}
 	kind, to := "message", ""
+	if event.Role == "agent" {
+		kind, to = "agent-mail", address
+	}
 	if event.Role == "user" || event.Role == "human" {
 		kind, to = "human", address
 	}

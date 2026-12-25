@@ -39,7 +39,7 @@ func (s *weaveStory) transferStatus(now time.Time) string {
 var errTransfer = errors.New("no matching live supervision handoff. Check bashy sprint board and bashy chat sessions")
 
 func supervisedBy(s *weaveStory, p bus.ProvenCaller) bool {
-	return s != nil && sprintColumnOpen(s.Column) && s.Reviewer != "" && p.Session != "" && p.Start != "" && s.ReviewerSession == p.Session && s.ReviewerStart == p.Start
+	return s != nil && (sprintColumnOpen(s.Column) || s.Column == "backlog") && s.Reviewer != "" && p.Session != "" && p.Start != "" && s.ReviewerSession == p.Session && s.ReviewerStart == p.Start
 }
 func offerReview(q *weaveQueue, from, to bus.ProvenCaller, brief string, now time.Time) (string, error) {
 	if from.Session == to.Session || to.Session == "" || to.Start == "" || strings.TrimSpace(brief) == "" {
@@ -137,7 +137,7 @@ func newTransferCmd() *cobra.Command {
 			if err = withWeaveQueueLock(dir, func(q *weaveQueue) error { return confirmReview(q, caller, confirm, time.Now()) }); err != nil {
 				return err
 			}
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"confirmed": true})
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"confirmed": true, "owner_mail": "bashy meet dm assistant inbox --json"})
 		}
 		if confirm != "" || member == "" || strings.TrimSpace(brief) == "" {
 			return fmt.Errorf("use bashy sprint transfer --to MEMBER --brief 'open, decided and waiting'")
