@@ -26,6 +26,7 @@ type fakeEngine struct {
 	maxSeen  atomic.Int32
 	hold     chan struct{} // when non-nil, generations block until closed
 	started  chan string   // receives the model of each generation as it starts
+	served   chan string   // receives the message of each generation as it starts
 	created  []string
 	unloaded []string
 	lastBody map[string]any
@@ -88,6 +89,9 @@ func (f *fakeEngine) serve(w http.ResponseWriter, r *http.Request) {
 			if n <= m || f.maxSeen.CompareAndSwap(m, n) {
 				break
 			}
+		}
+		if f.served != nil {
+			f.served <- body["messages"].([]any)[0].(map[string]any)["content"].(string)
 		}
 		if f.started != nil {
 			f.started <- body["model"].(string)
@@ -335,12 +339,13 @@ func TestPriorityClassesAndQueueFull(t *testing.T) {
 	h := newHarness(t, func(o *Options) { o.QueueLimit = 2 })
 	h.eng.hold = make(chan struct{})
 	h.eng.started = make(chan string, 8)
-	order := make(chan string, 4)
+	h.eng.served = make(chan string, 8)
+	answers := make(chan string, 4)
 	send := func(class, tag string) {
 		body := chat("llama3.2:3b")
 		body["messages"] = []map[string]string{{"role": "user", "content": tag}}
 		resp, _ := h.do("POST", "/api/chat", body, map[string]string{ClassHeader: class})
-		order <- tag + ":" + resp.Status[:3]
+		answers <- resp.Status[:3]
 	}
 	go send("batch", "first")
 	<-h.eng.started // device busy
@@ -356,8 +361,15 @@ func TestPriorityClassesAndQueueFull(t *testing.T) {
 		t.Fatalf("queue full carries no reason: %v", out)
 	}
 	close(h.eng.hold)
-	got := []string{<-order, <-order, <-order}
-	if got[0] != "first:200" || got[1] != "interactive:200" || got[2] != "batch:200" {
+	for range 3 {
+		if status := <-answers; status != "200" {
+			t.Fatalf("a queued request got %s", status)
+		}
+	}
+	// The order the engine got them in: two answers that leave one after the
+	// other can reach their senders in either order.
+	got := []string{<-h.eng.served, <-h.eng.served, <-h.eng.served}
+	if got[0] != "first" || got[1] != "interactive" || got[2] != "batch" {
 		t.Fatalf("served order %v", got)
 	}
 }
