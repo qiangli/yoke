@@ -132,6 +132,8 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 	if ctx.Err() != nil {
 		return report, ctx.Err()
 	}
+	// One request that fails must not keep the others from running.
+	var failed []error
 	seen := map[string]bool{}
 	counted := map[string]bool{}
 	for {
@@ -152,7 +154,7 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 			// A still-failing result post stays pending in the outbox for
 			// the next drain; it is not a drain failure. An unanswered
 			// acknowledgement is: its request waits for the next try.
-			return report, g.flushOutbox(ctx)
+			return report, errors.Join(append(failed, g.flushOutbox(ctx))...)
 		}
 		report.Fetched += len(reqs)
 		startedThisBatch := 0
@@ -179,7 +181,9 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 				if ctx.Err() != nil {
 					return report, ctx.Err()
 				}
-				return report, err
+				failed = append(failed, fmt.Errorf("request %s: %w", req.TaskID, err))
+				report.Skipped++
+				continue
 			}
 			r, rerr := readGatewayRecord(path)
 			if rerr != nil {
@@ -207,7 +211,7 @@ func drainGatewayRequests(ctx context.Context, opts DrainOptions, g *gatewayCond
 		if startedThisBatch == 0 {
 			// Every request in this batch was already claimed (or has a
 			// stored outcome): fetching again would spin on the same keys.
-			return report, g.flushOutbox(ctx)
+			return report, errors.Join(append(failed, g.flushOutbox(ctx))...)
 		}
 	}
 }

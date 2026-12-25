@@ -142,7 +142,7 @@ func TestGatewayRefusedAckRunsNothing(t *testing.T) {
 // request no more, so the machine must finish it: once.
 func TestGatewayLostAckAnswerRunsOnce(t *testing.T) {
 	c, dir := newPickUpClient(func(n int32) error {
-		if n == 1 {
+		if n <= 2 { // the drain tries once more before it ends
 			return errors.New("connection reset")
 		}
 		return nil
@@ -163,8 +163,8 @@ func TestGatewayLostAckAnswerRunsOnce(t *testing.T) {
 		}
 		g.wg.Wait()
 	}
-	if runs.Load() != 1 || c.acks.Load() != 2 {
-		t.Errorf("runs = %d, acknowledgements = %d; want 1 and 2", runs.Load(), c.acks.Load())
+	if runs.Load() != 1 || c.acks.Load() != 3 {
+		t.Errorf("runs = %d, acknowledgements = %d; want 1 and 3", runs.Load(), c.acks.Load())
 	}
 	waitGatewayState(t, g, "run-key", "done")
 }

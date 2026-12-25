@@ -91,7 +91,7 @@ type gatewayTaskRecord struct {
 	// AckOwed is the claimed directive until the hub accepts its
 	// acknowledgement. Nothing runs before that, and every drain or poll tries
 	// again: the hub may have kept an acknowledgement whose answer was lost,
-	// and then offers the request to nobody.
+	// and then offers the request to nobody. Its Created bounds how long.
 	AckOwed *Event `json:"ack_owed,omitempty"`
 }
 
@@ -104,6 +104,11 @@ type gatewayResult struct {
 	Exit     int    `json:"exit"`
 	Verified bool   `json:"verified"`
 }
+
+// gatewayStartLimit bounds how old a request may be when it starts after a
+// repeated acknowledgement. The hub expires what nobody acknowledged after the
+// same time; once it has the acknowledgement, only the machine can.
+const gatewayStartLimit = 24 * time.Hour
 
 // gatewayActive holds the cancel func of each run in this process by record
 // path. Every drain has its own conductor, and a cancel comes in a later one.
@@ -503,6 +508,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		ack["directive_seq"] = gatewayDirectiveSeq(ev)
 		return g.ack(ctx, taskID, ack)
 	}
+	if ev.Created.IsZero() {
+		ev.Created = time.Now().UTC()
+	}
 	record := gatewayTaskRecord{TaskID: taskID, State: "queued", AckOwed: &ev}
 	var unsupported string
 	switch {
@@ -553,10 +561,16 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		if r.Route == "sync" {
 			return g.adoptSync(ctx, d.IdempotencyKey)
 		}
-		return nil
+		if errors.Is(err, ErrHubConflict) {
+			return nil
+		}
+		return err // the hub still offers this request
 	}
 	if errors.Is(err, ErrHubConflict) {
 		return g.dropRefused(path)
+	}
+	if hubRefusedForGood(err) {
+		return errors.Join(err, g.endUnacknowledged(path, "Not run: the hub refused this machine's acknowledgement: "+err.Error()))
 	}
 	if err != nil {
 		return err
@@ -572,6 +586,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 	f.Close()
 	g.mu.Lock()
 	if r, err = readGatewayRecord(path); err == nil {
+		if !fresh && r.Result == nil && time.Since(r.AckOwed.Created) > gatewayStartLimit {
+			r.State, r.Reason = "cancelled", fmt.Sprintf("Expired: %s could not start this request within 24 hours, and it will not run now. Nothing ran. If you still want it, send it again with a new idempotency_key.", d.Host)
+		}
 		r.AckOwed = nil
 		err = writeGatewayRecord(path, r)
 	}
@@ -615,6 +632,21 @@ func (g *gatewayConductor) dropRefused(path string) error {
 	}
 	r.State, r.Reason = "cancelled", "settled on the hub before this machine collected it"
 	r.Result, r.AckOwed, r.TerminalStateSent = nil, nil, true
+	return writeGatewayRecord(path, r)
+}
+
+// endUnacknowledged ends a claim whose acknowledgement will never be accepted.
+// Nothing runs. The outcome stays in the outbox, for when the hub takes it.
+func (g *gatewayConductor) endUnacknowledged(path, reason string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, err := readGatewayRecord(path)
+	if err != nil {
+		return err
+	}
+	r.State, r.Reason = "cancelled", reason
+	r.Result, r.AckOwed = nil, nil
+	fmt.Fprintf(os.Stderr, "weave conduct: request %q ended: %s\n", r.TaskID, reason)
 	return writeGatewayRecord(path, r)
 }
 
@@ -1247,21 +1279,27 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// One record that fails must not hold back the others.
+	var failed []error
 	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
 		keyPath := filepath.Join(dir, entry.Name())
 		r, err := readGatewayRecord(keyPath)
 		if err != nil {
-			return err
+			failed = append(failed, fmt.Errorf("gateway record %s: %w", entry.Name(), err))
+			continue
 		}
 		if r.AckOwed != nil {
 			if _, err := os.Stat(gatewayStartedPath(keyPath)); err == nil {
 				continue
 			}
 			if err := g.apply(ctx, r.TaskID, *r.AckOwed); err != nil {
-				return err
+				failed = append(failed, fmt.Errorf("request %s: %w", r.TaskID, err))
 			}
 			continue
 		}
@@ -1277,10 +1315,10 @@ func (g *gatewayConductor) flushOutbox(ctx context.Context) error {
 			continue
 		}
 		if err := g.flushRecordPath(ctx, keyPath); err != nil {
-			return err
+			failed = append(failed, fmt.Errorf("outcome of %s: %w", r.TaskID, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) error {
@@ -1300,7 +1338,12 @@ func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) err
 		}
 	}
 	if !r.TerminalStateSent && (r.Result != nil || r.State == "cancelled") {
-		if err := g.emit(ctx, r.TaskID, "state", map[string]any{"state": r.State, "reason": r.Reason}); err != nil {
+		err := g.emit(ctx, r.TaskID, "state", map[string]any{"state": r.State, "reason": r.Reason})
+		if hubRefusedForGood(err) {
+			fmt.Fprintf(os.Stderr, "weave conduct: posting state for %q refused: %v\n", r.TaskID, err)
+			return nil // stays pending, like a result the hub does not take
+		}
+		if err != nil && !errors.Is(err, ErrHubConflict) {
 			return err
 		}
 		r.TerminalStateSent = true
@@ -1312,39 +1355,48 @@ func (g *gatewayConductor) flushRecordPath(ctx context.Context, path string) err
 }
 
 func (g *gatewayConductor) poll(ctx context.Context) error {
-	if err := g.flushOutbox(ctx); err != nil {
-		return err
-	}
+	// One bad record or task must not hide the others.
+	failed := []error{g.flushOutbox(ctx)}
 	tasks, err := g.client.ListTasks(ctx)
+	if err != nil {
+		return errors.Join(append(failed, err)...)
+	}
+	for _, task := range tasks {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := g.pollTask(ctx, task); err != nil {
+			failed = append(failed, fmt.Errorf("task %s: %w", task.ID, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (g *gatewayConductor) pollTask(ctx context.Context, task TaskSummary) error {
+	cursorPath := gatewayCursorPath(g.dir, task.ID)
+	cursorBytes, readErr := os.ReadFile(cursorPath)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return readErr
+	}
+	cursor := string(cursorBytes)
+	resp, err := g.client.GetEvents(ctx, task.ID, cursor, directiveEventLimit)
 	if err != nil {
 		return err
 	}
-	for _, task := range tasks {
-		cursorPath := gatewayCursorPath(g.dir, task.ID)
-		cursorBytes, readErr := os.ReadFile(cursorPath)
-		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return readErr
+	for _, ev := range resp.Events {
+		if ev.Kind != "directive" {
+			continue
 		}
-		cursor := string(cursorBytes)
-		resp, err := g.client.GetEvents(ctx, task.ID, cursor, directiveEventLimit)
-		if err != nil {
+		if err := g.apply(ctx, task.ID, ev); err != nil {
 			return err
 		}
-		for _, ev := range resp.Events {
-			if ev.Kind != "directive" {
-				continue
-			}
-			if err := g.apply(ctx, task.ID, ev); err != nil {
-				return err
-			}
+	}
+	if resp.Cursor != "" && resp.Cursor != cursor {
+		if err := os.MkdirAll(filepath.Dir(cursorPath), 0o700); err != nil {
+			return err
 		}
-		if resp.Cursor != "" && resp.Cursor != cursor {
-			if err := os.MkdirAll(filepath.Dir(cursorPath), 0o700); err != nil {
-				return err
-			}
-			if err := os.WriteFile(cursorPath, []byte(resp.Cursor), 0o600); err != nil {
-				return err
-			}
+		if err := os.WriteFile(cursorPath, []byte(resp.Cursor), 0o600); err != nil {
+			return err
 		}
 	}
 	return nil

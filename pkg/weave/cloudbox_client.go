@@ -441,6 +441,19 @@ func (c *httpSessionClient) doJSON(ctx context.Context, method, path string, bod
 }
 
 func mapCloudboxError(status string, body []byte) error {
+	err := cloudboxError(status, body)
+	switch code, _, _ := strings.Cut(status, " "); code {
+	case "401", "408", "409", "429":
+		return err
+	default:
+		if len(code) == 3 && code[0] == '4' {
+			return hubRefusal{err}
+		}
+		return err
+	}
+}
+
+func cloudboxError(status string, body []byte) error {
 	var er struct {
 		Error struct {
 			Code string `json:"code"`
@@ -470,6 +483,16 @@ func mapCloudboxError(status string, body []byte) error {
 		}
 		return fmt.Errorf("cloudbox request failed: %s: %s", status, strings.TrimSpace(string(body)))
 	}
+}
+
+// hubRefusal is an answer that repeating the same write will not change.
+type hubRefusal struct{ error }
+
+func (e hubRefusal) Unwrap() error { return e.error }
+
+func hubRefusedForGood(err error) bool {
+	var refusal hubRefusal
+	return errors.As(err, &refusal)
 }
 
 // ErrInsufficientScope is a 403 naming the scope the token lacks. It is the
