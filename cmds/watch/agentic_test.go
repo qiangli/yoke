@@ -7,6 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangli/coreutils/tool"
+	"github.com/qiangli/yoke/pkg/issue"
+	"github.com/qiangli/yoke/pkg/scope"
+	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/watch"
 )
 
@@ -232,4 +236,102 @@ func TestAgenticWithoutBackfillSaysNothing(t *testing.T) {
 	if code != 1 || strings.Contains(errOut, "backfill") {
 		t.Fatalf("(%q, %d): a baseline-only watcher has no window to announce", errOut, code)
 	}
+}
+
+func TestIntakeStoreMatchesTodoPaths(t *testing.T) {
+	base := t.TempDir()
+	outsideDir := filepath.Join(base, "outside")
+	if err := os.MkdirAll(outsideDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if root, ok := scope.FindGitRootAt(outsideDir); ok {
+		t.Fatalf("temp dir unexpectedly inside git root %s", root)
+	}
+
+	repoRoot := filepath.Join(base, "repo")
+	repoSubdir := filepath.Join(repoRoot, "nested", "work")
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(repoSubdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	homeDir := filepath.Join(base, "home")
+	bashyHome := filepath.Join(base, "bashy-home")
+	todoDir := filepath.Join(base, "todo-override")
+
+	intake := func(dir string, env map[string]string, app string) *issue.Store {
+		t.Helper()
+		var envSlice []string
+		for k, v := range env {
+			t.Setenv(k, v)
+			if v != "" {
+				envSlice = append(envSlice, k+"="+v)
+			}
+		}
+		rc := &tool.RunContext{Dir: dir, Env: envSlice}
+		got, err := buildOptions(rc, watchOptions{}, false).IntakeStore(app)
+		if err != nil {
+			t.Fatalf("IntakeStore(%q): %v", app, err)
+		}
+		return got
+	}
+
+	t.Run("app", func(t *testing.T) {
+		got := intake(repoSubdir, map[string]string{
+			"HOME": homeDir, "USERPROFILE": homeDir, "BASHY_HOME": bashyHome, "BASHY_TODO_DIR": todoDir,
+		}, "demo")
+		want := todo.AppStore(bashyHome, "demo")
+		if *got != *want {
+			t.Fatalf("app store = %+v, want %+v", *got, *want)
+		}
+	})
+
+	t.Run("repository", func(t *testing.T) {
+		got := intake(repoSubdir, map[string]string{
+			"HOME": homeDir, "USERPROFILE": homeDir, "BASHY_HOME": bashyHome, "BASHY_TODO_DIR": todoDir,
+		}, "")
+		want := todo.RepoStore(repoRoot)
+		if *got != *want {
+			t.Fatalf("repo store = %+v, want %+v", *got, *want)
+		}
+	})
+
+	t.Run("BASHY_TODO_DIR", func(t *testing.T) {
+		got := intake(outsideDir, map[string]string{
+			"HOME": homeDir, "USERPROFILE": homeDir, "BASHY_HOME": bashyHome, "BASHY_TODO_DIR": todoDir,
+		}, "")
+		want, err := todo.UserStoreAt(bashyHome, todo.DefaultOwner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *got != *want {
+			t.Fatalf("BASHY_TODO_DIR store = %+v, want %+v", *got, *want)
+		}
+	})
+
+	t.Run("personal", func(t *testing.T) {
+		got := intake(outsideDir, map[string]string{
+			"HOME": homeDir, "USERPROFILE": homeDir, "BASHY_HOME": bashyHome, "BASHY_TODO_DIR": "",
+		}, "")
+		want, err := todo.UserStoreAt(bashyHome, todo.DefaultOwner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *got != *want {
+			t.Fatalf("personal store (BASHY_HOME) = %+v, want %+v", *got, *want)
+		}
+
+		gotHome := intake(outsideDir, map[string]string{
+			"HOME": homeDir, "USERPROFILE": homeDir, "BASHY_HOME": "", "BASHY_TODO_DIR": "",
+		}, "")
+		wantHome, err := todo.UserStoreAt("", todo.DefaultOwner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *gotHome != *wantHome {
+			t.Fatalf("personal store (HOME) = %+v, want %+v", *gotHome, *wantHome)
+		}
+	})
 }
