@@ -898,3 +898,35 @@ func TestJSONListing(t *testing.T) {
 		t.Errorf("expected usage error on -x --json, got code=%d err=%q", code, errb)
 	}
 }
+
+// GNU tar's -h follows symlinks and its -V names the volume. Here they are the
+// short forms of --help and --version, so next to other words they printed that
+// text, wrote no archive and reported success.
+func TestHelpLettersInARealCommandAreRefused(t *testing.T) {
+	for _, args := range [][]string{
+		{"-chf", "o.tar", "f"}, {"-h", "-cf", "o.tar", "f"}, {"-cf", "o.tar", "-h", "f"},
+		{"-V", "label", "-cf", "o.tar", "f"}, {"-cVf", "o.tar", "f"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, errb, code := runTool(t, dir, nil, args...)
+		if code == 0 || out != "" || !strings.Contains(errb, "not supported") {
+			t.Errorf("tar %v: code %d, out %q, err %q", args, code, out, errb)
+		}
+	}
+	// A file called like the letter, a value, and the plain questions stay.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "-h"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errb, code := runTool(t, dir, nil, "-cfh", "--", "-h"); code != 0 {
+		t.Errorf("tar -cfh -- -h: code %d, err %q", code, errb)
+	}
+	for _, arg := range []string{"-h", "-V", "--help", "--version"} {
+		if out, errb, code := runTool(t, dir, nil, arg); code != 0 || out == "" {
+			t.Errorf("tar %s: code %d, err %q", arg, code, errb)
+		}
+	}
+}

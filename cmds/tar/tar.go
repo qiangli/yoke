@@ -272,6 +272,23 @@ func validateTarLongOptions(rc *tool.RunContext, args []string) int {
 		if arg == "--" {
 			return -1
 		}
+		if len(arg) > 1 && arg[0] == '-' && arg[1] != '-' {
+			for j, letter := range arg[1:] {
+				if strings.ContainsRune("fCT", letter) {
+					if j == len(arg)-2 {
+						i++ // the value is the next word
+					}
+					break
+				}
+				if letter == 'h' && len(args)+len(arg) > 3 {
+					return flagwish.NotSupported(rc, cmd, "-h (follow symlinks; copy the files the links point to first, or use --help alone for help)")
+				}
+				if letter == 'V' && len(args)+len(arg) > 3 {
+					return flagwish.NotSupported(rc, cmd, "-V (volume label; leave it out, or use --version alone for the version)")
+				}
+			}
+			continue
+		}
 		if !strings.HasPrefix(arg, "--") || len(arg) == 2 {
 			continue
 		}
