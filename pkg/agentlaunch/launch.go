@@ -957,6 +957,19 @@ func prefsEnv(base []string, nick string) []string {
 	return append(base[:len(base):len(base)], fleet.EnvBashyPrefs+"="+string(data))
 }
 
+// launcherMark reports a variable that says which agent session the launcher
+// runs in. A child that inherits it is taken for its launcher. The person's
+// own settings for a tool (CLAUDE_CONFIG_DIR, CLAUDE_CODE_USE_*) are not marks.
+func launcherMark(kv string) bool {
+	name, _, _ := strings.Cut(kv, "=")
+	for _, p := range []string{"CLAUDE_CODE_SESSION_", "CLAUDE_CODE_CHILD_", "CLAUDE_CODE_MESSAGING_"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return name == "CLAUDE_PID" || name == "CLAUDE_CODE_EXECPATH" || slices.Contains(fleet.MarkerEnvs(), name)
+}
+
 func PrincipalEnv(base []string, l Launch) []string {
 	if !l.Named() {
 		return base
@@ -967,7 +980,8 @@ func PrincipalEnv(base []string, l Launch) []string {
 		switch {
 		case strings.HasPrefix(kv, "BASHY_PRINCIPAL="),
 			strings.HasPrefix(kv, "BASHY_AGENT_ID="),
-			strings.HasPrefix(kv, "BASHY_AGENT_BINDING="):
+			strings.HasPrefix(kv, "BASHY_AGENT_BINDING="),
+			launcherMark(kv):
 		default:
 			out = append(out, kv)
 		}
