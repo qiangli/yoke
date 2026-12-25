@@ -372,9 +372,9 @@ func ArgvEffects(argv []string, base []string) []string {
 	return out
 }
 
-// NamesOutputFile reports whether argv makes a filter that otherwise only
-// writes to standard output write a file it names: sort -o, shuf -o and the
-// second operand of uniq. An argument that cannot be told apart counts as one.
+// NamesOutputFile reports whether argv makes a command that otherwise only
+// reads change something: sort -o, shuf -o, the second operand of uniq,
+// lens --cursor-out, date --set and providers select. An argument that cannot be told apart counts as one.
 func NamesOutputFile(argv []string) bool {
 	if len(argv) < 2 {
 		return false
@@ -384,6 +384,20 @@ func NamesOutputFile(argv []string) bool {
 		name = name[i+1:]
 	}
 	name = strings.TrimSuffix(name, ".exe")
+	switch name {
+	case "lens":
+		return slices.ContainsFunc(argv[1:], func(a string) bool { return strings.HasPrefix(a, "--c") })
+	case "date":
+		return slices.ContainsFunc(argv[1:], func(a string) bool {
+			if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+				return strings.HasPrefix(a, "--s")
+			}
+			i := strings.IndexAny(a, "dfrsI") // the others of these take the rest as their value
+			return i > 0 && a[i] == 's'
+		})
+	case "providers":
+		return slices.Contains(argv[1:], "select")
+	}
 	if name != "sort" && name != "shuf" && name != "uniq" {
 		return false
 	}
