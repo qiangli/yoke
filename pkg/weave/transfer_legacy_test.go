@@ -66,13 +66,40 @@ func TestTodayLegacyQueue(t *testing.T) {
 		},
 		func(c *card) { c.Column = "done" },
 		func(c *card) { c.UUID = "replacement" },
-		func(c *card) { c.LeaseEpoch++ },
+		func(c *card) { c.Lease = nil; c.Owner = "another" },
 	} {
 		disk.Stories[0] = before
 		change(&disk.Stories[0])
 		r := rewrite()
 		if s := r.Stories[0]; s.ReviewerSession != "" || s.AssignedManager != "" || s.Offer != nil || confirmReview(r, next, id, now) == nil {
 			t.Fatal("stale binding", s)
+		}
+	}
+
+	// Transfer has committed. A legacy manager can release and reclaim its
+	// own seat repeatedly without replacing the confirmed supervisor.
+	current := restored.Stories[0]
+	current.Owner = "manager"
+	if err := saveWeaveQueue(dir, restored); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(b, &disk); err != nil {
+		t.Fatal(err)
+	}
+	for _, holder := range []string{"manager", "", "manager"} {
+		c := &disk.Stories[0]
+		c.LeaseEpoch++
+		c.Lease = nil
+		if holder != "" {
+			c.Lease = &weaveStoryLease{Holder: holder}
+		}
+		s := rewrite().Stories[0]
+		if !supervisedBy(s, next) || s.Offer != nil {
+			t.Errorf("lost successor at epoch %d with holder %q", c.LeaseEpoch, holder)
 		}
 	}
 }
