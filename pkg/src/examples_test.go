@@ -2,7 +2,6 @@ package src_test
 
 import (
 	"context"
-	"os/exec"
 	"os"
 	"path/filepath"
 	"strings"
@@ -251,33 +250,113 @@ func TestExamplesMoveRefusalNamesFoldersAndFix(t *testing.T) {
 	}
 }
 
-// followExamplesMoveFix runs the refusal's commands: save the changed
-// folder as the person's own starter, then take its changes out of local.
-// It returns the starter's directory.
-func followExamplesMoveFix(t *testing.T, home, dir, name string) string {
+// followExamplesMoveFix runs the refusal's commands as printed: the
+// app registration through its SaveApp engine, then every git line taken
+// out of the error text and run through yoke's own git.
+func followExamplesMoveFix(t *testing.T, home, dir string, refusal error) string {
 	t.Helper()
+	if refusal == nil {
+		t.Fatal("no refusal to follow")
+	}
+	text := refusal.Error()
+	name := "my-club"
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "bashy app add ") {
+			if f := strings.Fields(line); len(f) > 3 {
+				name = f[3]
+			}
+		}
+	}
 	catalog := fleet.New(fleet.WithRoot(filepath.Join(home, "registry")), fleet.WithoutCloudOverlay())
 	if err := catalog.SaveApp(fleet.App{Name: name, Type: fleet.AppTypeShaped, Source: filepath.Join(dir, "examples", "club")}); err != nil {
 		t.Fatal(err)
 	}
-	// The refusal names the person's own git for these steps; run them as written.
-	git := func(args ...string) {
+	run := func(args []string) string {
 		t.Helper()
-		out, err := exec.Command("/usr/bin/git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		res, err := ygit.Exec(context.Background(), dir, args)
 		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, out)
+			t.Fatalf("git %v: %v", args, err)
 		}
+		if res.ExitCode != 0 {
+			t.Fatalf("git %v: %s", args, res.Stderr)
+		}
+		return res.Stdout
 	}
-	git("reset", "--soft", "pristine")
-	git("restore", "--source", "pristine", "--staged", "--worktree", "examples")
-	out, err := exec.Command("/usr/bin/git", "-C", dir, "status", "--porcelain").CombinedOutput()
-	if err != nil {
-		t.Fatalf("git status: %v: %s", err, out)
-	}
-	if len(out) > 0 {
-		git("-c", "user.name="+m2AuthorName, "-c", "user.email="+m2AuthorEmail, "commit", "-m", "take examples out of local")
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "git -C ") {
+			continue
+		}
+		if i := strings.Index(line, " (only"); i >= 0 {
+			if _, entries, err := ygit.Status(dir); err != nil || len(entries) == 0 {
+				continue
+			} else {
+				line = line[:i]
+			}
+		}
+		fields := splitQuoted(line)
+		// fields: git -C DIR rest...
+		args := fields[3:]
+		if i := indexOf(args, ">"); i >= 0 {
+			// The printed diff is pathspec-limited; yoke's diff of two
+			// commits is not, so keep only the examples/ sections.
+			patch := args[i+1]
+			full, err := ygit.DiffCommits(dir, args[1], args[2])
+			if err != nil {
+				t.Fatalf("diff for the patch: %v", err)
+			}
+			var kept []string
+			keep := false
+			for _, line := range strings.Split(full, "\n") {
+				if strings.HasPrefix(line, "diff --git ") {
+					keep = strings.Contains(line, " examples/") || strings.Contains(line, " b/examples/")
+				}
+				if keep {
+					kept = append(kept, line)
+				}
+			}
+			if err := os.WriteFile(patch, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		run(args)
 	}
 	return filepath.Join(src.SrcDir(home), "local", name)
+}
+
+
+func splitQuoted(line string) []string {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for _, r := range line {
+		switch {
+		case r == '"':
+			inQuote = !inQuote
+		case r == ' ' && !inQuote:
+			flush()
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+func indexOf(xs []string, want string) int {
+	for i, x := range xs {
+		if x == want {
+			return i
+		}
+	}
+	return -1
 }
 
 // (b) The commands work as written: both upgrades succeed, the starter
@@ -303,10 +382,11 @@ func TestExamplesMoveFixCommandsWorkEndToEnd(t *testing.T) {
 	}
 	writeWork(t, dir, "main.go", "package main // mine\n")
 	commitWork(t, dir, "my change")
-	if _, err := src.Upgrade(home, "bashy", first); err == nil {
+	_, refusalErr := src.Upgrade(home, "bashy", first)
+	if refusalErr == nil {
 		t.Fatal("upgrade was not refused")
 	}
-	starter := followExamplesMoveFix(t, home, dir, "my-club")
+	starter := followExamplesMoveFix(t, home, dir, refusalErr)
 	if _, err := src.Upgrade(home, "bashy", first); err != nil {
 		t.Fatalf("upgrade to first after the fix: %v", err)
 	}

@@ -157,6 +157,7 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 		return "", err
 	}
 	changedFolders := map[string]bool{}
+	changedFiles := map[string]bool{}
 	if localTip != oldPristine {
 		text, err := diffText(dir, oldPristine, localTip)
 		if err != nil {
@@ -164,12 +165,15 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 		}
 		for _, f := range parseDiffFiles(text) {
 			if rest, ok := strings.CutPrefix(f, examplesSubmodule+"/"); ok {
-				folder, _, _ := strings.Cut(rest, "/")
-				changedFolders[folder] = true
+				if folder, _, nested := strings.Cut(rest, "/"); nested {
+					changedFolders[folder] = true
+				} else {
+					changedFiles[rest] = true
+				}
 			}
 		}
 	}
-	if len(changedFolders) == 0 {
+	if len(changedFolders) == 0 && len(changedFiles) == 0 {
 		return "", nil
 	}
 	folders := make([]string, 0, len(changedFolders))
@@ -177,6 +181,11 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 		folders = append(folders, examplesSubmodule+"/"+f)
 	}
 	sort.Strings(folders)
+	files := make([]string, 0, len(changedFiles))
+	for f := range changedFiles {
+		files = append(files, examplesSubmodule+"/"+f)
+	}
+	sort.Strings(files)
 	var lineNotes []string
 	if lines, err := PrincipalLines(dir); err == nil {
 		for _, ln := range lines {
@@ -195,19 +204,29 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 			}
 		}
 	}
+	changed := append(append([]string{}, folders...), files...)
 	var b strings.Builder
-	fmt.Fprintf(&b, "src: examples/ now lives in its own repository (this release pins it at %s), and local carries changes inside it: %s. Nothing moved.", pin, strings.Join(folders, ", "))
+	fmt.Fprintf(&b, "src: examples/ now lives in its own repository (this release pins it at %s), and local carries changes inside it: %s. Nothing moved.", pin, strings.Join(changed, ", "))
 	for _, note := range lineNotes {
 		b.WriteString(" The ")
 		b.WriteString(note)
 		b.WriteString(".")
 	}
-	b.WriteString(" Fix: keep each changed folder as your own starter, then take those changes out of local, then upgrade:")
+	patch := filepath.Join(filepath.Dir(dir), "examples-move.patch")
+	b.WriteString(" Fix:\n")
 	for _, folder := range folders {
 		name := "my-" + filepath.Base(folder)
-		fmt.Fprintf(&b, " `bashy app add %s --set type=shaped --source %s`;", name, filepath.Join(dir, filepath.FromSlash(folder)))
+		fmt.Fprintf(&b, "bashy app add %s --set type=shaped --source %q\n", name, filepath.Join(dir, filepath.FromSlash(folder)))
 	}
-	fmt.Fprintf(&b, " then `git -C %s reset --soft pristine`, `git -C %s restore --source pristine --staged --worktree examples`, commit what remains on local, and run `bashy src upgrade %s %s` again.", dir, dir, quoteStarterArg(repo), newSHA)
+	for _, file := range files {
+		fmt.Fprintf(&b, "copy %q somewhere safe; it is a file, not a folder to save as an app\n", filepath.Join(dir, filepath.FromSlash(file)))
+	}
+	fmt.Fprintf(&b, "git -C %q diff HEAD pristine -- examples > %q\n", dir, patch)
+	fmt.Fprintf(&b, "git -C %q apply %q\n", dir, patch)
+	fmt.Fprintf(&b, "git -C %q reset --soft pristine\n", dir)
+	fmt.Fprintf(&b, "git -C %q add -A\n", dir)
+	fmt.Fprintf(&b, "git -C %q commit -m \"my other changes\" (only when something remains)\n", dir)
+	fmt.Fprintf(&b, "then run `bashy src upgrade %s %s` again.", quoteStarterArg(repo), newSHA)
 	return b.String(), nil
 }
 
@@ -265,7 +284,7 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly, refuseChan
 				if err != nil {
 					return fmt.Errorf("src: submodule %s: %w", name, err)
 				}
-				if !status.IsClean() {
+				if !status.IsClean() && !onlyIgnored(filepath.Join(dir, name), status) {
 					return fmt.Errorf("src: submodule %s has local changes at the pinned commit. Fix: review them with `git -C %s status`, then keep or discard them before fetching again", name, filepath.Join(dir, name))
 				}
 				continue
@@ -296,6 +315,47 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly, refuseChan
 		}
 	}
 	return nil
+}
+
+// onlyIgnored reports whether every dirty path in a submodule's status is
+// covered by that submodule's info/exclude or .gitignore, the way the
+// preserved-output recording left them.
+func onlyIgnored(subdir string, status gogit.Status) bool {
+	var patterns []gitignore.Pattern
+	gitdir := subdir
+	if raw, err := os.ReadFile(filepath.Join(subdir, ".git")); err == nil {
+		if target, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: "); ok {
+			gitdir = target
+			if !filepath.IsAbs(gitdir) {
+				gitdir = filepath.Join(subdir, gitdir)
+			}
+		}
+	} else {
+		gitdir = filepath.Join(subdir, ".git")
+	}
+	for _, file := range []string{filepath.Join(gitdir, "info", "exclude"), filepath.Join(subdir, ".gitignore")} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			patterns = append(patterns, gitignore.ParsePattern(line, nil))
+		}
+	}
+	if len(patterns) == 0 {
+		return false
+	}
+	matcher := gitignore.NewMatcher(patterns)
+	for path := range status {
+		if !matcher.Match(strings.Split(filepath.ToSlash(path), "/"), false) {
+			return false
+		}
+	}
+	return true
 }
 
 // preserveIgnored keeps files the superproject ignored (build output and

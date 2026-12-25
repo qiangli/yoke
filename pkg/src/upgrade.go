@@ -565,6 +565,11 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 		}
 		lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, nil)
 		restoreBranch()
+		// The checkout moved even when a line is kept for review: fill
+		// examples/ before reporting the line.
+		if herr := hydrateFetched(dir, repo, false); lineErr == nil {
+			lineErr = herr
+		}
 		if lineErr != nil {
 			return UpgradeResult{Conflicts: lineConflicts}, lineErr
 		}
@@ -678,6 +683,9 @@ func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, e
 	// under its own namespace; the other lines proceed independently.
 	lineConflicts, lineErr := replayPrincipalLines(home, dir, repo, oldPristine, newSHA, cur, isCarried)
 	restoreBranch()
+	if herr := hydrateFetched(dir, repo, false); lineErr == nil {
+		lineErr = herr
+	}
 	result.Conflicts = lineConflicts
 	return result, lineErr
 }

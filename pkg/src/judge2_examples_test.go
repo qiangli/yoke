@@ -27,10 +27,11 @@ func TestJudge2NextUpgradeAfterACarriedChange(t *testing.T) {
 	home, plain, first, second := examplesFixture(t)
 	dir := judgeAt(t, home, plain)
 	judgeOwnCommit(t, dir, map[string]string{"examples/club/local.txt": "mine\n"})
-	if _, err := src.Upgrade(home, "bashy", first); err == nil {
+	_, refusalErr := src.Upgrade(home, "bashy", first)
+	if refusalErr == nil {
 		t.Fatal("first upgrade was not refused")
 	}
-	starter := followExamplesMoveFix(t, home, dir, "my-club")
+	starter := followExamplesMoveFix(t, home, dir, refusalErr)
 	if _, err := src.Upgrade(home, "bashy", first); err != nil {
 		t.Fatalf("first: %v", err)
 	}
@@ -90,10 +91,11 @@ func TestJudge2RunnableFileStaysRunnable(t *testing.T) {
 		t.Fatal(err)
 	}
 	judgeOwnCommit(t, dir, nil)
-	if _, err := src.Upgrade(home, "bashy", first); err == nil {
+	_, refusalErr := src.Upgrade(home, "bashy", first)
+	if refusalErr == nil {
 		t.Fatal("upgrade was not refused")
 	}
-	starter := followExamplesMoveFix(t, home, dir, "my-club")
+	starter := followExamplesMoveFix(t, home, dir, refusalErr)
 	if _, err := src.Upgrade(home, "bashy", first); err != nil {
 		t.Fatal(err)
 	}
