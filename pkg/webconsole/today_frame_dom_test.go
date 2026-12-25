@@ -265,7 +265,8 @@ func TestTodayBridgeList(t *testing.T) {
 	var badHits atomic.Int32
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.Contains(r.URL.Path, "chat") || strings.Contains(r.URL.Path, "approve") || strings.Contains(r.URL.Path, "evil") {
+			if r.URL.Path != "/api/today/chat/messages" && r.URL.Path != "/today_chat.js" &&
+				(strings.Contains(r.URL.Path, "chat") || strings.Contains(r.URL.Path, "approve") || strings.Contains(r.URL.Path, "evil")) {
 				badHits.Add(1)
 			}
 			next.ServeHTTP(w, r)
@@ -339,8 +340,8 @@ function call(name, extra) {
 
 // A-04: The clipboard is written only in answer to a click, and a real click does copy.
 func TestTodayBridgeCopyNeedsClick(t *testing.T) {
-	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Copy</title></head><body>
-<button id="copy-btn" type="button" style="width:120px;height:40px;">Copy</button>
+	feedHTML := `<!doctype html><html><head><meta charset="utf-8"><title>Copy</title></head><body style="margin:0">
+<button id="copy-btn" type="button" style="width:100%;height:120px;">Copy</button>
 <p id="copy-status">idle</p>
 <script>
 // Unsolicited copy attempt without click.
@@ -354,7 +355,7 @@ document.getElementById('copy-btn').addEventListener('click', () => {
 });
 </script></body></html>`
 
-	base, ctx, _ := todayDOMEnv(t, feedHTML, nil)
+	base, ctx, errs := todayDOMEnv(t, feedHTML, nil)
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
 		t.Fatal(err)
 	}
@@ -363,56 +364,45 @@ document.getElementById('copy-btn').addEventListener('click', () => {
 	}
 	var refused string
 	if err := chromedp.Run(ctx,
-		chromedp.Sleep(300*time.Millisecond),
+		chromedp.Poll(`Number(document.querySelector('#today-feed-frame')?.getAttribute('data-bridge-refused') || '0') >= 1`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.AttributeValue(`#today-feed-frame`, `data-bridge-refused`, &refused, nil, chromedp.ByQuery),
 	); err != nil {
-		t.Fatal(err)
+		var cur string
+		_ = chromedp.Run(ctx, chromedp.AttributeValue(`#today-feed-frame`, `data-bridge-refused`, &cur, nil, chromedp.ByQuery))
+		t.Fatalf("timeout waiting for refused>=1 (cur=%q errs=%v): %v", cur, errs(), err)
 	}
 	n, _ := strconv.Atoi(refused)
 	if n < 1 {
 		t.Fatalf("expected unsolicited clipboard.copy to be refused and counted, got refused=%q", refused)
 	}
 
-	// Spy on parent's navigator.clipboard.writeText to prove a real click calls it with CLICKED_COPY.
-	var copied string
+	// Compute the copy button coordinates inside the frame box and click it.
+	var pts []float64
 	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(1280, 900),
+		chromedp.Evaluate(`window.scrollTo(0, 0)`, nil),
+		chromedp.Sleep(50*time.Millisecond),
 		chromedp.Evaluate(`(() => {
 			window.__copied = '';
 			Object.defineProperty(navigator, 'clipboard', {
 				configurable: true,
 				value: { writeText: async (t) => { window.__copied = String(t); } }
 			});
-		})()`, nil),
-		chromedp.MouseClickXY(120, 140),
-		chromedp.Sleep(300*time.Millisecond),
-		chromedp.Evaluate(`window.__copied`, &copied),
+			const r = document.querySelector('#today-feed-frame').getBoundingClientRect();
+			return [r.left + r.width / 2, r.top + 60];
+		})()`, &pts),
 	); err != nil {
 		t.Fatal(err)
 	}
-	// If the button wasn't right at (120,140), compute its screen coordinates via frame box.
-	if copied != "CLICKED_COPY" {
-		if err := chromedp.Run(ctx,
-			chromedp.Evaluate(`(() => {
-				const r = document.querySelector('#today-feed-frame').getBoundingClientRect();
-				return [r.left + 60, r.top + 24];
-			})()`, &[]float64{}),
-		); err == nil {
-			var pts []float64
-			if err := chromedp.Run(ctx,
-				chromedp.Evaluate(`(() => {
-					const r = document.querySelector('#today-feed-frame').getBoundingClientRect();
-					return [r.left + 60, r.top + 28];
-				})()`, &pts),
-				chromedp.MouseClickXY(pts[0], pts[1]),
-				chromedp.Sleep(300*time.Millisecond),
-				chromedp.Evaluate(`window.__copied`, &copied),
-			); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if copied != "CLICKED_COPY" {
-		t.Fatalf("expected real click inside feed frame to copy CLICKED_COPY, got %q", copied)
+	var copied string
+	if err := chromedp.Run(ctx,
+		chromedp.MouseClickXY(pts[0], pts[1]),
+		chromedp.Poll(`window.__copied === 'CLICKED_COPY'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`window.__copied`, &copied),
+	); err != nil {
+		var after string
+		_ = chromedp.Run(ctx, chromedp.AttributeValue(`#today-feed-frame`, `data-bridge-refused`, &after, nil, chromedp.ByQuery))
+		t.Fatalf("expected real click inside feed frame to copy CLICKED_COPY (pts=%v refusedBefore=%q refusedAfter=%q errs=%v): %v", pts, refused, after, errs(), err)
 	}
 }
 

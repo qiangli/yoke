@@ -218,7 +218,7 @@ func (s roleDMBriefSource) RoomTail(id string, turns, maxBytes int) (string, err
 // history or the room transcript.
 func briefRoleDMInbox(id, reader string, events []Event, directed []UnreadRecord) error {
 	if !slices.ContainsFunc(directed, func(r UnreadRecord) bool {
-		return r.Event.Kind == "human" && r.Event.To == "steward"
+		return r.Event.Kind == "human" && (r.Event.To == "steward" || r.Event.To == "assistant")
 	}) {
 		return nil
 	}

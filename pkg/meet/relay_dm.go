@@ -152,7 +152,7 @@ func ensureRelayDM(agent, human string) (relayDM, error) {
 	var st *State
 	var memory *agentmem.Store
 	var err error
-	if agent == "steward" {
+	if agent == "steward" || agent == "assistant" {
 		if strings.TrimSpace(human) == "" {
 			return relayDM{}, fmt.Errorf("meet: a private role chat needs a human identity")
 		}
