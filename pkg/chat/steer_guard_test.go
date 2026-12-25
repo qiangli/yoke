@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,6 +155,32 @@ func TestSteerSystemSenders(t *testing.T) {
 	// The name of a system sender, given by a caller, is only a name.
 	if _, err := Steer("worker", "steward", "x"); err == nil || len(*frames) != 0 {
 		t.Fatal("a claimed system name passed")
+	}
+}
+
+// A caller that takes a system sender's name or variable steers what its
+// own role allows and nothing more.
+func TestSteerSystemSenderNotClaimable(t *testing.T) {
+	w := &guardWorld{caller: bus.ProvenCaller{Session: "boss", Start: "t1"}}
+	frames := guardEnv(t, w)
+	for _, name := range []string{"steward", "owner", "sprint-monitor", "bashy"} {
+		for _, k := range []string{"BASHY_AGENT", "BASHY_PRINCIPAL", "WEAVE_AGENT", "WEAVE_CONDUCTOR", "BASHY_INSTANCE"} {
+			t.Setenv(k, name)
+		}
+		if _, err := Steer("worker", name, "x"); err == nil || len(*frames) != 0 {
+			t.Fatalf("%s: a claimed system name passed: %v %v", name, err, *frames)
+		}
+		cmd := newChatSteerCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"worker", "x"})
+		if err := cmd.Execute(); err == nil || len(*frames) != 0 {
+			t.Fatalf("%s: the command steered: %v %v", name, err, *frames)
+		}
+	}
+	// Control: the same claims take nothing away from its own right.
+	if _, err := Steer("mine", "steward", "x"); err != nil || len(*frames) == 0 {
+		t.Fatalf("the session it launched was refused: %v", err)
 	}
 }
 
