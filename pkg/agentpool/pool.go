@@ -5,6 +5,7 @@ package agentpool
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +115,9 @@ func (p *Pool) load() (Status, error) {
 			return s, fmt.Errorf("pool state: %w", err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return s, err
+	}
+	if err := p.restoreToday(&s); err != nil {
 		return s, err
 	}
 	if s.Venue == nil {
@@ -233,6 +237,21 @@ func sameBinding(a, b dispatch.Agent) bool {
 }
 
 func (p *Pool) save(s *Status) error {
+	// A legacy writer drops Request.Today. Keep a second copy keyed by
+	// session and lease, so a recycled process cannot inherit a seat.
+	seats := map[string]todaySeat{}
+	for _, x := range s.Sessions {
+		if x.Request != nil && x.Request.Today && x.Lease != "" {
+			seats[x.ID] = todaySeatFor(x)
+		}
+	}
+	if len(seats) > 0 {
+		if err := p.writeJSON("today-seats.json", seats); err != nil {
+			return err
+		}
+	} else if err := os.Remove(filepath.Join(p.Dir, "today-seats.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return p.writeJSON("state.json", s)
 }
 
@@ -484,4 +503,36 @@ func (p *Pool) Release(ctx context.Context, lease string) error {
 		return nil
 	})
 	return err
+}
+
+type todaySeat struct {
+	LeaseDigest         [sha256.Size]byte
+	Name, Start, Member string
+}
+
+func todaySeatFor(x Session) todaySeat {
+	return todaySeat{LeaseDigest: sha256.Sum256([]byte(x.Lease)), Name: x.Agent.Name, Start: x.StartID, Member: x.Request.Member}
+}
+
+func (p *Pool) restoreToday(s *Status) error {
+	if len(s.Sessions) == 0 {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(p.Dir, "today-seats.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var seats map[string]todaySeat
+	if err = json.Unmarshal(data, &seats); err != nil {
+		return err
+	}
+	for _, x := range s.Sessions {
+		if x.Request != nil && x.Lease != "" && seats[x.ID] == todaySeatFor(x) {
+			x.Request.Today = true
+		}
+	}
+	return nil
 }
