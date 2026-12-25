@@ -330,3 +330,33 @@ func adoptOpenRepoSprints(dir string, w io.Writer) error {
 	}
 	return err
 }
+
+// TodayProjects offers existing Git worktrees tracked by the host board or
+// discovered by the sprint record reader. Never accept a path from a form.
+func TodayProjects() []string {
+	roots := append(homeSprintRepos(), sprintRecordRoots()...)
+	if dir, err := sprintStoreDir(); err == nil {
+		if q, err := loadWeaveQueue(dir); err == nil {
+			for _, s := range q.Stories {
+				if s != nil {
+					roots = append(roots, s.StoryRoots...)
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, root := range roots {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		root = storyRootIdentity(root)
+		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil || seen[root] {
+			continue
+		}
+		seen[root] = true
+		out = append(out, root)
+	}
+	sort.Strings(out)
+	return out
+}

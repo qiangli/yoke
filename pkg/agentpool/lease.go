@@ -175,6 +175,7 @@ func (p *Pool) LeaseForOwner(ctx context.Context, r Request, unattended bool) (S
 		return Session{}, errors.New("choose a member and purpose with bashy fleet pool lease --help")
 	}
 	r.Today = true
+	ctx = context.WithValue(ctx, projectKey{}, r.Repo)
 	return p.lease(context.WithValue(ctx, yoloKey{}, unattended), r)
 }
 
@@ -213,7 +214,7 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 				}
 			}
 		}
-		if r.Workspace != "" {
+		if r.Workspace != "" || r.Today {
 			// Never steer a reused context into another owner's work. Only the
 			// selected binding may start, in the new private checkout.
 			for i, x := range s.Sessions {
@@ -538,4 +539,13 @@ func TodaySessions(sessions []Session) ([]Session, error) {
 		out = append(out, x)
 	}
 	return out, nil
+}
+
+type projectKey struct{}
+
+// TodayProject is set only for an owner launch. A warm session may be in a
+// different checkout or have a different unattended setting.
+func TodayProject(ctx context.Context) string {
+	root, _ := ctx.Value(projectKey{}).(string)
+	return root
 }
