@@ -36,20 +36,23 @@ type weaveStory struct {
 	// UUID and Slug are the sprint's other two handles (D14): the identity
 	// across hosts and the readable name. Minted on demand when a card lacks
 	// them — see sprint_handles.go.
-	UUID        string      `json:"uuid,omitempty"`
-	Slug        string      `json:"slug,omitempty"`
-	Title       string      `json:"title"`
-	Epic        string      `json:"epic,omitempty"`         // grouping label
-	PrimaryGoal string      `json:"primary_goal,omitempty"` // one-sentence outcome the manager protects
-	SpecRef     string      `json:"spec_ref,omitempty"`     // handoff/spec doc reference
-	Acceptance  string      `json:"acceptance,omitempty"`   // done criteria
-	Column      string      `json:"column"`                 // backlog|doing|done
-	Continuity  string      `json:"continuity,omitempty"`   // the resume brief
-	Owner       string      `json:"owner,omitempty"`        // durable coordination identity across pauses
-	Reviewer    string      `json:"reviewer,omitempty"`
-	Plan        *sprintPlan `json:"supervision,omitempty"`
-	PoolLease   string      `json:"pool_lease,omitempty"`
-	Successor   string      `json:"successor,omitempty"` // retired seat mail and follow-ups
+	UUID            string      `json:"uuid,omitempty"`
+	Slug            string      `json:"slug,omitempty"`
+	Title           string      `json:"title"`
+	Epic            string      `json:"epic,omitempty"`         // grouping label
+	PrimaryGoal     string      `json:"primary_goal,omitempty"` // one-sentence outcome the manager protects
+	SpecRef         string      `json:"spec_ref,omitempty"`     // handoff/spec doc reference
+	Acceptance      string      `json:"acceptance,omitempty"`   // done criteria
+	Column          string      `json:"column"`                 // backlog|doing|done
+	Continuity      string      `json:"continuity,omitempty"`   // the resume brief
+	Owner           string      `json:"owner,omitempty"`        // durable coordination identity across pauses
+	Reviewer        string      `json:"reviewer,omitempty"`
+	ReviewerSession string      `json:"reviewer_session,omitempty"`
+	ReviewerStart   string      `json:"reviewer_start,omitempty"`
+	AssignedManager string      `json:"assigned_manager,omitempty"`
+	Plan            *sprintPlan `json:"supervision,omitempty"`
+	PoolLease       string      `json:"pool_lease,omitempty"`
+	Successor       string      `json:"successor,omitempty"` // retired seat mail and follow-ups
 	// SupersededBy / Supersedes link a superseded sprint and its replacement
 	// both ways (S914 W4, sprint supersede).
 	SupersededBy string           `json:"superseded_by,omitempty"`
@@ -914,6 +917,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 		newSprintWaitCmd(),
 		newSprintReadyCmd(),
 		newSprintSuperviseCmd(),
+		newReviewerSessionCmd(&flags),
 		newSprintBudgetReturnCmd(),
 		newSprintClaimCmd(),
 		newSprintYieldCmd(),
@@ -1708,6 +1712,12 @@ Use distinct seats even when one tool runs both. For example:
 						s.Plan = &plan
 					}
 					s.Reviewer = reviewer
+					// The display name is not proof. Bind only the outgoing reviewer
+					// actually holding the lease to this one handoff.
+					s.ReviewerSession, s.ReviewerStart, s.AssignedManager = "", "", ""
+					if who == sprintReviewerHolder(reviewer) && sprintCallerHolds(s, caller) && caller.Session != "" && caller.Start != "" {
+						s.ReviewerSession, s.ReviewerStart, s.AssignedManager = caller.Session, caller.Start, to
+					}
 				}
 				if story != "" {
 					root, it, err := resolveSprintStoryFor(s, "", story)

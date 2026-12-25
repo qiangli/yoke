@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/room"
 )
 
 type refusal struct{ cause, fix string }
@@ -275,6 +276,7 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 				Members      []Member         `json:"members"`
 				Unavailable  string           `json:"members_unavailable,omitempty"`
 			}{Roles: []Link{}, BudgetTotals: map[string]int64{}, Members: []Member{}}
+			cards, _ := room.PeekMembers()
 			parents := make(map[string]bool, len(g))
 			for _, entry := range g {
 				parents[entry.ReportsTo] = true
@@ -292,7 +294,7 @@ func newShowCmd(jsonOut *bool) *cobra.Command {
 					entry.Liveness == role.LivenessVacant && !parents[key] {
 					continue
 				}
-				out.Roles = append(out.Roles, entry)
+				out.Roles = append(out.Roles, displaySeat(entry, cards))
 				if entry.Budget != nil {
 					out.BudgetTotals[entry.Scope] += int64(*entry.Budget)
 				}
@@ -431,4 +433,40 @@ func newWriteCmd(verb string, jsonOut *bool) *cobra.Command {
 		flags.String("to", "", "agent or person to seat")
 	}
 	return cmd
+}
+
+// SeatSession resolves one live conversation. Never guess between
+// instances of a family or fall back from a pinned instance to its name.
+func SeatSession(holder, instance string, cards []room.Card) (room.Card, bool) {
+	if holder == "" {
+		return room.Card{}, false
+	}
+	var match room.Card
+	for _, c := range cards {
+		if c.CtlSock == "" && c.Mode != "weave" {
+			continue
+		}
+		if instance != "" {
+			if c.Instance != instance {
+				continue
+			}
+		} else if c.ID != holder && c.Member != holder {
+			continue
+		}
+		if match.ID != "" {
+			return room.Card{}, false
+		}
+		match = c
+	}
+	return match, match.ID != ""
+}
+
+// Liveness here is presentation only. A running terminal does not renew a lease.
+func displaySeat(l Link, cards []room.Card) Link {
+	if l.Liveness == role.LivenessLapsed {
+		if _, ok := SeatSession(l.Holder, l.instance, cards); ok {
+			l.Liveness = role.LivenessLive
+		}
+	}
+	return l
 }

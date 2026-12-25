@@ -42,6 +42,8 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		}
 		seat := s.seatAt(now)
 		entry := role.SprintSeat{
+			Open: sprintColumnOpen(s.Column), Title: s.Title, Reviewer: s.Reviewer,
+			ReviewerSession: s.ReviewerSession, ReviewerStart: s.ReviewerStart, Assigned: s.AssignedManager,
 			Owner: s.Owner, Ended: s.Column == "done", Successor: s.Successor,
 			Number: s.ID, Epic: s.Epic, Holder: seat.Holder, Liveness: seat.Live(now),
 		}
