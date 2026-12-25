@@ -185,9 +185,8 @@ func applyDirectiveSay(queueDir string, id int64, text string) error {
 	if it.CtlSock == "" {
 		return fmt.Errorf("run #%d has no control socket", it.ID)
 	}
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
 	// The outpost applies a directive its signed-in owner sent.
-	return agentpty.SendSystemFrame(it.CtlSock, text+"\r\n")
+	return agentpty.SendSystemFrame(it.CtlSock, agentpty.TextFrame(text))
 }
 
 func applyDirectiveKill(queueDir string, id int64, reason string) error {

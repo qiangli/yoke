@@ -61,7 +61,7 @@ func steerEvents(t *testing.T, target string) []room.Event {
 // is typed until the session's own relay drains it.
 func TestSteerQueuesOnTheSessionsInboxAsItsSender(t *testing.T) {
 	frames := steerAPIEnv(t)
-	card := room.Card{ID: "codex", Mode: "interactive", PID: os.Getpid(), CtlSock: "ctl", Caps: []string{SteerInboxPrefix + "steer-codex"}}
+	card := room.Card{ID: "codex", Mode: "interactive", PID: os.Getpid(), CtlSock: "ctl", Caps: []string{SteerInboxPrefix + "chat-steer-codex"}}
 	if err := room.Join(card); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestSteerQueuesOnTheSessionsInboxAsItsSender(t *testing.T) {
 	if rec.ID != "codex" || !rec.Queued || rec.Headless {
 		t.Fatalf("receipt = %+v, want queued for a session with a socket", rec)
 	}
-	posts, _, _, err := bus.Unseen("steer-codex", 10)
+	posts, _, _, err := bus.Unseen("chat-steer-codex", 10)
 	if err != nil || len(posts) != 1 {
 		t.Fatalf("steer inbox = %v, %v; want the one line", posts, err)
 	}
@@ -87,12 +87,12 @@ func TestSteerQueuesOnTheSessionsInboxAsItsSender(t *testing.T) {
 	if _, err := Steer("codex", "", "second"); err != nil {
 		t.Fatal(err)
 	}
-	if posts, _, _, _ := bus.Unseen("steer-codex", 10); len(posts) != 2 || posts[1].From != "conductor" {
+	if posts, _, _, _ := bus.Unseen("chat-steer-codex", 10); len(posts) != 2 || posts[1].From != "conductor" {
 		t.Fatalf("steer inbox after a default-sender steer = %+v", posts)
 	}
 
 	// A weave worker with no socket keeps the line for its resume.
-	if err := room.Join(room.Card{ID: "weave-1", Mode: "weave", PID: os.Getpid(), Caps: []string{SteerInboxPrefix + "steer-w"}}); err != nil {
+	if err := room.Join(room.Card{ID: "weave-1", Mode: "weave", PID: os.Getpid(), Caps: []string{SteerInboxPrefix + "weave-steer-w"}}); err != nil {
 		t.Fatal(err)
 	}
 	if rec, err := Steer("weave-1", "alice", "later"); err != nil || !rec.Queued || !rec.Headless {

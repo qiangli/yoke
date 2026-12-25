@@ -34,7 +34,10 @@ func PostMessageOnce(ctx context.Context, key string, p Post) (int64, error) {
 	if strings.TrimSpace(key) == "" || len(key) > 256 || strings.TrimSpace(p.From) == "" || strings.TrimSpace(p.To) == "" {
 		return 0, fmt.Errorf("idempotent board notice requires bounded key, sender and recipient")
 	}
-	p.Seq = 0
+	if err := refuseSteerAddress(p.To); err != nil {
+		return 0, err
+	}
+	p.Seq, p.Steer = 0, false
 	p.At = ""
 	p.SchemaVersion = BoardSchema
 	p.IdempotencyKey = key

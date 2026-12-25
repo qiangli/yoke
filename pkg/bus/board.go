@@ -49,6 +49,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -120,6 +122,8 @@ type Post struct {
 	// started it. Attribution only; From remains the speaker. Records
 	// written before this field existed have none and print as before.
 	Identity *principal.Identity `json:"identity,omitempty"`
+	// Steer marks a line the checked steering path queued. PostSteer alone sets it.
+	Steer bool `json:"steer,omitempty"`
 }
 
 // Broadcast reports a post for everyone: no named recipient and no selector.
@@ -483,6 +487,14 @@ func PostMessage(p Post) error {
 // see rotateBoardOpportunistic — so a hygiene sweep never sits on the
 // critical path of delivering a message.
 func PostMessageSeq(p Post) (int64, error) {
+	if err := refuseSteerAddress(p.To); err != nil {
+		return 0, err
+	}
+	p.Steer = false
+	return appendPost(p)
+}
+
+func appendPost(p Post) (int64, error) {
 	dir := BoardDir()
 	if dir == "" {
 		return 0, fmt.Errorf("mb: no board directory")
@@ -1209,7 +1221,18 @@ func steerLive(agent, from, text string) Delivery {
 // not depend on the pty layer's transport details, and so a test can observe a
 // steer without a live agent on the other end.
 var SteerFrame = func(sock, text string) error {
-	return agentpty.SendSystemFrame(sock, agentpty.TextFrame(text))
+	return agentpty.SendSystemFrame(sock, agentpty.TextFrame(mailLine(text)))
+}
+
+// mailLine keeps mail from being a command of the terminal it is typed into:
+// a line that would start with / ! # or the like gets a label in front.
+func mailLine(text string) string {
+	text = strings.TrimSpace(text)
+	r, _ := utf8.DecodeRuneInString(text)
+	if text == "" || r == '[' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return text
+	}
+	return "[message] " + text
 }
 
 // --- delivery modes: who, of a group, is expected to act --------------------

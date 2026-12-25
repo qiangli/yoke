@@ -136,7 +136,7 @@ func TestInboxPollGateTracksQueuedSteers(t *testing.T) {
 		if read, _, _ := gate.Due(now); read {
 			t.Fatal("idle relay should not rescan")
 		}
-		if err := PostMessage(Post{From: "sender", To: inbox, Body: text}); err != nil {
+		if err := PostSteer(Post{From: "sender", To: inbox, Body: text}); err != nil {
 			t.Fatal(err)
 		}
 		if read, _, _ := gate.Due(now); !read {

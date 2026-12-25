@@ -109,6 +109,9 @@ var SendOwnerRoom func(context.Context, string, RemoteRoute, string) (string, er
 // A body-admission refusal comes back as a *BodyError so each caller can prefix
 // it with its own verb; use verbError.
 func Send(req SendRequest) (SendResult, error) {
+	if err := refuseSteerAddress(req.To); err != nil {
+		return SendResult{}, err
+	}
 	var notice string
 	if target := strings.TrimSpace(req.To); target != "" && (req.Audience == nil || req.Audience.Empty()) {
 		var err error

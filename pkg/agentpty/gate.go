@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
 	"time"
 )
 
@@ -310,14 +311,19 @@ func RouteGate(verdict GateVerdict, deps RouteDeps) (action string, err error) {
 //
 // Newlines are flattened to spaces, because a newline in the middle of a payload
 // would submit half a sentence and leave the rest sitting in the agent's input
-// box. A payload containing a NUL cannot survive the line protocol at all, so it
-// falls back to the verbatim encoding.
+// box. Every other control character is dropped: prose never presses a key, so
+// a message cannot stop a turn (ESC, Ctrl-C) or start a wire escape (NUL). A
+// caller that means a key sends VerbatimFrame.
 func TextFrame(text string) string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
-	if strings.ContainsRune(text, '\x00') {
-		return VerbatimFrame([]byte(text))
-	}
-	return text + "\r\n"
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\r' || r == '\n' || r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, text) + "\r\n"
 }
 
 var approvalGateSignatures = []string{

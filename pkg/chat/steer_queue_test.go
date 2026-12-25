@@ -22,7 +22,7 @@ func TestChatSteerQueuesUntilReadyOrTimeout(t *testing.T) {
 			t.Setenv("BASHY_MB_DIR", t.TempDir())
 			t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 			t.Setenv("BASHY_PRINCIPAL", "conductor")
-			card := room.Card{ID: "weave-1", Mode: "weave", PID: os.Getpid(), CtlSock: "ctl", Caps: []string{SteerInboxPrefix + "test-run"}}
+			card := room.Card{ID: "weave-1", Mode: "weave", PID: os.Getpid(), CtlSock: "ctl", Caps: []string{SteerInboxPrefix + "weave-steer-test-run"}}
 			if err := room.Join(card); err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestChatSteerQueuesUntilReadyOrTimeout(t *testing.T) {
 					t.Fatal(err)
 				}
 				time.Sleep(40 * time.Millisecond)
-				if posts, _, _, err := bus.Unseen("test-run", 1); err != nil || len(posts) != 2 {
+				if posts, _, _, err := bus.Unseen("weave-steer-test-run", 1); err != nil || len(posts) != 2 {
 					t.Fatalf("startup queue = %v, %v", posts, err)
 				}
 				if signal == "prompt" {
@@ -75,10 +75,10 @@ func TestChatSteerQueuesUntilReadyOrTimeout(t *testing.T) {
 				}
 			}
 			deadline := time.Now().Add(3 * time.Second)
-			for bus.SeenSeq("test-run") < 2 && time.Now().Before(deadline) {
+			for bus.SeenSeq("weave-steer-test-run") < 2 && time.Now().Before(deadline) {
 				time.Sleep(5 * time.Millisecond)
 			}
-			if bus.SeenSeq("test-run") != 2 {
+			if bus.SeenSeq("weave-steer-test-run") != 2 {
 				t.Fatal("queued lines not acknowledged")
 			}
 			// Join the writer before inspecting its in-memory trace.
@@ -115,7 +115,7 @@ func TestNewSteerInboxStartsAtBoardHead(t *testing.T) {
 	if seq, ok := bus.CursorSeq(addr); !ok || seq < 3 {
 		t.Fatalf("cursor = %d, %v; want at the board head", seq, ok)
 	}
-	if err := bus.PostMessage(bus.Post{To: addr, From: "conductor", Body: "steer"}); err != nil {
+	if err := bus.PostSteer(bus.Post{To: addr, From: "conductor", Body: "steer"}); err != nil {
 		t.Fatal(err)
 	}
 	posts, _, _, err := bus.Unseen(addr, 1)

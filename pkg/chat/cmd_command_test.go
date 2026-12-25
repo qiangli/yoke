@@ -171,7 +171,7 @@ func TestChatCommandSendsVerbatimWithoutPrependingQueuedInboxOrSteer(t *testing.
 	_ = os.Chtimes(logPath, past, past)
 
 	const id = "claude-live-worker"
-	const steerAddr = "steer-claude-live-worker"
+	const steerAddr = "chat-steer-claude-live-worker"
 	card := room.Card{
 		ID:      id,
 		Nick:    id,

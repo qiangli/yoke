@@ -538,7 +538,7 @@ func steerCard(c room.Card, from, text string, send func(string, string) error, 
 				return rec, err
 			}
 		}
-		if err := bus.PostMessage(bus.Post{To: inbox, From: sender.Name, Identity: sender.Identity, Topic: c.ID, Body: text}); err != nil {
+		if err := bus.PostSteer(bus.Post{To: inbox, From: sender.Name, Identity: sender.Identity, Topic: c.ID, Body: text}); err != nil {
 			return rec, err
 		}
 		rec.Queued = true

@@ -65,7 +65,7 @@ func weaveResumePrompt(it *weaveItem) (string, int64, error) {
 			continue
 		}
 		for _, reader := range readers {
-			if p.Directed(reader) {
+			if p.Directed(reader) && (reader != runInbox || p.Steer) {
 				if reader == runInbox {
 					replayedThrough = p.Seq
 				}

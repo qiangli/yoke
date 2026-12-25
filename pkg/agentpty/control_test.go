@@ -41,20 +41,11 @@ func TestTextFrameFlattensNewlines(t *testing.T) {
 	}
 }
 
-func TestTextFrameEscapesNUL(t *testing.T) {
-	// A NUL cannot survive the line protocol — it is the verbatim frame's own
-	// marker byte. It must escape, not corrupt the stream.
-	got := TextFrame("a\x00b")
-	if !strings.HasPrefix(got, "\x00R") {
-		t.Fatalf("a NUL payload must fall back to the verbatim frame, got %q", got)
-	}
-	payload := strings.TrimSuffix(strings.TrimPrefix(got, "\x00R"), "\n")
-	dec, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		t.Fatalf("verbatim frame is not valid base64: %v", err)
-	}
-	if string(dec) != "a\x00b" {
-		t.Errorf("round-trip lost the payload: %q", dec)
+// Prose presses no key: ESC and Ctrl-C would stop the reader's turn, and a NUL
+// is the verbatim frame's own marker.
+func TestTextFrameDropsControlKeys(t *testing.T) {
+	if got := TextFrame("a\x00b\x1b[A c\x03\x7f\u009bd\te"); got != "ab[A cd e\r\n" {
+		t.Errorf("control characters went through: %q", got)
 	}
 }
 

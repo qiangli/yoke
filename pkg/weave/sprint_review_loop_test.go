@@ -50,7 +50,7 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 	t.Setenv("WEAVE_CONDUCTOR", "planner")
 	seedLiveAgent(t, "planner")
 	seedLiveAgent(t, "builder")
-	if err := room.Join(room.Card{ID: "session-b", Nick: "session-b", PID: os.Getpid(), Mode: "interactive", Caps: []string{"steer-inbox:fake-inbox"}}); err != nil {
+	if err := room.Join(room.Card{ID: "session-b", Nick: "session-b", PID: os.Getpid(), Mode: "interactive", Caps: []string{"steer-inbox:chat-steer-fake"}}); err != nil {
 		t.Fatal(err)
 	}
 	root := mustStoryRoot(t)
@@ -133,7 +133,7 @@ func sprintReviewLoop(t *testing.T, instance bool) {
 		}
 		t.Errorf("missing %s for %s: %+v", body, to, posts)
 	}
-	check("fake-inbox", "implement the plan")
+	check("chat-steer-fake", "implement the plan")
 	t.Setenv("WEAVE_CONDUCTOR", "builder")
 	run("take", "1", "--owner", "builder")
 	run("claim", "1", it.ID, "--owner", "builder")

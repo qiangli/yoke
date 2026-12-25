@@ -117,7 +117,7 @@ func TestResumeSteeringReceipt(t *testing.T) {
 					t.Fatalf("comment: %d %s", code, out)
 				}
 			} else if channel == "chat-steer" {
-				if err := bus.PostMessage(bus.Post{To: weaveSteerInbox(it), From: "conductor", Topic: "old-session", Body: marker}); err != nil {
+				if err := bus.PostSteer(bus.Post{To: weaveSteerInbox(it), From: "conductor", Topic: "old-session", Body: marker}); err != nil {
 					t.Fatal(err)
 				}
 			} else if channel == "say" {

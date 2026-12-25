@@ -121,8 +121,8 @@ printf 'OPENING:%s\n' "$line" >> "$FAKE_TRUST_TRACE"
 						}
 					}
 					card, _, _ := room.Find("claude")
-					for _, target := range []string{steerInbox(card), "claude"} {
-						if err := bus.PostMessage(bus.Post{From: "test-operator", To: target, Body: "pending"}); err != nil {
+					for target, post := range map[string]func(bus.Post) error{steerInbox(card): bus.PostSteer, "claude": bus.PostMessage} {
+						if err := post(bus.Post{From: "test-operator", To: target, Body: "pending"}); err != nil {
 							queued <- err
 							return
 						}

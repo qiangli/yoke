@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/agentpty"
@@ -49,7 +50,7 @@ func guardEnv(t *testing.T, w *guardWorld) *[]string {
 	for _, c := range []room.Card{
 		{ID: "boss", CtlSock: "s-boss"}, {ID: "peer", CtlSock: "s-peer"}, {ID: "worker", CtlSock: "s-worker"},
 		{ID: "mine", CtlSock: "s-mine", LaunchedBy: "boss"}, {ID: "pool-x", CtlSock: "s-pool"},
-		{ID: "queued", CtlSock: "s-queued", Caps: []string{SteerInboxPrefix + "steer-queued"}},
+		{ID: "queued", CtlSock: "s-queued", Caps: []string{SteerInboxPrefix + "chat-steer-queued"}},
 	} {
 		c.PID, c.Mode, c.Tool = os.Getpid(), "interactive", "claude"
 		if err := room.Join(c); err != nil {
@@ -346,5 +347,36 @@ func TestSteerLeaseTokenHidden(t *testing.T) {
 	}
 	if strings.Contains(seen.String(), secretLease) {
 		t.Fatalf("the token shows in: %s", seen.String())
+	}
+}
+
+// The relay types what a checked steer queued, and nothing else.
+func TestRelayTypesOnlySteers(t *testing.T) {
+	guardEnv(t, &guardWorld{caller: bus.ProvenCaller{Person: true}})
+	const addr = "chat-steer-relay"
+	_ = bus.InitializeReaderAtHead(addr)
+	c := room.Card{ID: "relayed", CtlSock: "s-relayed", Mode: "interactive", Tool: "claude", PID: os.Getpid(), Caps: []string{SteerInboxPrefix + addr}}
+	if err := room.Join(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bus.Send(bus.SendRequest{From: "worker", To: addr, Body: "/exit"}); err == nil {
+		t.Fatal("mail entered the steer inbox")
+	}
+	if _, err := Steer("relayed", "owner", "go on"); err != nil {
+		t.Fatal(err)
+	}
+	typed := make(chan string, 8)
+	old := steerSystemSend
+	t.Cleanup(func() { steerSystemSend = old })
+	steerSystemSend = func(_, frame string) error { typed <- frame; return nil }
+	r := startSteerRelay(c, 0, nil, 10*time.Millisecond, 20*time.Millisecond, new(strings.Builder), nil)
+	defer r.Close()
+	select {
+	case got := <-typed:
+		if !strings.Contains(got, "go on") {
+			t.Fatalf("typed %q", got)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the checked steer was not typed")
 	}
 }
