@@ -218,3 +218,20 @@ func TestTodayChatSignInAndAssistantPicker(t *testing.T) {
 		t.Fatalf("expected 403 on cross-origin assistant assign, got %d body=%s", wc.Code, wc.Body.String())
 	}
 }
+
+func TestTodaySeatGate(t *testing.T) {
+	isolateNeedsStore(t)
+	h, _, cookie := newTodayChatTestServer(t)
+	for _, signed := range []bool{false, true} {
+		r := httptest.NewRequest("POST", "http://localhost/api/today/chat/messages", strings.NewReader(`{"seat":"socket","text":"yes"}`))
+		r.Header.Set("Origin", "http://localhost")
+		if signed {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if signed && w.Code != 400 || !signed && w.Code != 403 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+}
