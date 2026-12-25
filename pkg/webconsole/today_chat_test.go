@@ -149,3 +149,56 @@ func TestTodayChatRealHandlerSecurity(t *testing.T) {
 		t.Fatalf("A-09 chat message answered approval %s!", openNeed.ID)
 	}
 }
+
+// Review-5 #1 & #2: unauthenticated requests return sign_in_required; assistant
+// picker lists enabled team members and rejects unlisted names or bad origin.
+func TestTodayChatSignInAndAssistantPicker(t *testing.T) {
+	h, s, ownerCookie := newTodayChatTestServer(t)
+	s.requireLogin = true
+
+	// Not signed in -> sign_in_required JSON field with login?next=%2Ftoday%2F.
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/today/chat/messages", nil)
+	r.RemoteAddr = "127.0.0.1:5555"
+	r.Host = "127.0.0.1:8080"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized && w.Code != http.StatusForbidden {
+		t.Fatalf("expected 401/403 when not signed in, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Owner calling assistant/options succeeds and rejects unlisted name on POST.
+	ro := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/today/chat/assistant/options", nil)
+	ro.RemoteAddr = "127.0.0.1:5555"
+	ro.Host = "127.0.0.1:8080"
+	ro.AddCookie(ownerCookie)
+	wo := httptest.NewRecorder()
+	h.ServeHTTP(wo, ro)
+	if wo.Code != http.StatusOK {
+		t.Fatalf("GET assistant/options = %d body=%s", wo.Code, wo.Body.String())
+	}
+
+	ra := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/today/chat/assistant", strings.NewReader(`{"name":"stranger-not-in-team"}`))
+	ra.RemoteAddr = "127.0.0.1:5555"
+	ra.Host = "127.0.0.1:8080"
+	ra.Header.Set("Origin", "http://127.0.0.1:8080")
+	ra.Header.Set("Content-Type", "application/json")
+	ra.AddCookie(ownerCookie)
+	wa := httptest.NewRecorder()
+	h.ServeHTTP(wa, ra)
+	if wa.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting unlisted team member, got %d body=%s", wa.Code, wa.Body.String())
+	}
+
+	// Cross-origin POST to assistant picker is refused.
+	rc := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/today/chat/assistant", strings.NewReader(`{"name":"any"}`))
+	rc.RemoteAddr = "127.0.0.1:5555"
+	rc.Host = "127.0.0.1:8080"
+	rc.Header.Set("Origin", "https://evil.example")
+	rc.Header.Set("Content-Type", "application/json")
+	rc.AddCookie(ownerCookie)
+	wc := httptest.NewRecorder()
+	h.ServeHTTP(wc, rc)
+	if wc.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-origin assistant assign, got %d body=%s", wc.Code, wc.Body.String())
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 const todayChatMaxBody = 64 * 1024
@@ -95,9 +96,11 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 	owner, why := s.boardAnswerer(r)
 	if owner == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{
-			"ok":    false,
-			"error": "Sign in on this computer to chat with your assistant.",
-			"next":  why,
+			"ok":               false,
+			"sign_in_required": true,
+			"sign_in_url":      "login?next=%2Ftoday%2F",
+			"error":            "Sign in to chat with your assistant.",
+			"next":             why,
 		})
 		return "", false
 	}
@@ -119,16 +122,40 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	holder, displayName := team.CurrentAssistant()
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		item := map[string]any{
+			"role":   m.Role,
+			"status": m.Status,
+			"ts":     m.TS,
+		}
+		if m.Role == "owner" {
+			item["speaker"] = "You"
+			item["text"] = m.Text
+		} else {
+			item["speaker"] = team.AssistantDisplayName(m.Speaker)
+			if m.Status == "error" {
+				item["text"] = "Your assistant could not answer."
+				item["detail"] = m.Text
+			} else {
+				item["text"] = m.Text
+			}
+		}
+		out = append(out, item)
+	}
 	status := ""
 	if working {
 		status = "Assistant is answering…"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"room":     roomID,
-		"working":  working,
-		"status":   status,
-		"messages": msgs,
+		"ok":              true,
+		"room":            roomID,
+		"assistant_name":  displayName,
+		"needs_assistant": holder == "",
+		"working":         working,
+		"status":          status,
+		"messages":        out,
 	})
 }
 
@@ -165,9 +192,10 @@ func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
 	roomID, _, err := meet.AssistantChatStartTurn(s.opts.Ctx, human, text)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok":    false,
-			"error": "No assistant is set up yet. Ask your assistant app to set it up.",
-			"next":  "bashy team init --json",
+			"ok":              false,
+			"needs_assistant": true,
+			"error":           "Who should be your assistant?",
+			"next":            "bashy team assign assistant --to NAME",
 		})
 		return
 	}
@@ -176,5 +204,61 @@ func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
 		"status":  "sent",
 		"working": true,
 		"room":    roomID,
+	})
+}
+
+func (s *server) handleTodayChatAssistantOptions(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.todayChatGate(w, r, false); !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	current, displayName := team.CurrentAssistant()
+	candidates, err := team.AssistantCandidates()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok":    false,
+			"error": "Could not read your team right now.",
+			"next":  "bashy team show --json",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"current":      current,
+		"current_name": displayName,
+		"candidates":   candidates,
+	})
+}
+
+func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.Request) {
+	human, ok := s.todayChatGate(w, r, true)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, todayChatMaxBody)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "Could not read your choice.",
+			"next":  "bashy team assign assistant --to NAME",
+		})
+		return
+	}
+	chosen, err := team.AssignAssistant(human, body.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+			"next":  "bashy team assign assistant --to NAME",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"name":         chosen.Name,
+		"display_name": chosen.Nick,
 	})
 }

@@ -530,6 +530,8 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// exact Origin/Host checks, explicit device scopes and no-relay gate.
 	mux.HandleFunc("GET /api/today/chat/messages", s.handleTodayChatGet)
 	mux.HandleFunc("POST /api/today/chat/messages", s.handleTodayChatPost)
+	mux.HandleFunc("GET /api/today/chat/assistant/options", s.handleTodayChatAssistantOptions)
+	mux.HandleFunc("POST /api/today/chat/assistant", s.handleTodayChatAssistantAssign)
 
 	var meetHost http.Handler
 	closers := []func() error{}

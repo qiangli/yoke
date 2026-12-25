@@ -128,7 +128,7 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 	if consoleWidePath(path) {
 		return true
 	}
-	if path == "/api/today/chat/messages" {
+	if path == "/api/today/chat/messages" || path == "/api/today/chat/assistant" || path == "/api/today/chat/assistant/options" {
 		set := s.newScopeSet(scope)
 		return set[scopeTodayChatRead] || set[scopeTodayChatWrite]
 	}

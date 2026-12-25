@@ -10,13 +10,23 @@
   style.textContent = [
     '#today-chat-card { border: 1px solid var(--border); border-radius: 12px; background: var(--card); display: flex; flex-direction: column; min-height: 420px; }',
     '#today-chat-head { padding: .75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: .5rem; }',
+    '#today-chat-title-wrap { display: flex; align-items: center; gap: .5rem; }',
+    '#today-chat-change { font: inherit; font-size: .75rem; font-weight: 400; padding: .15rem .45rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--muted-foreground); cursor: pointer; }',
+    '#today-chat-change[hidden] { display: none; }',
+    '#today-chat-state-wrap { display: flex; align-items: center; gap: .4rem; }',
     '#today-chat-state { font-size: .8rem; font-weight: 400; color: var(--muted-foreground); }',
-    '#today-chat-retry { font: inherit; font-size: .78rem; padding: .2rem .55rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer; }',
-    '#today-chat-retry[hidden] { display: none; }',
+    '.tc-action-btn, #today-chat-retry { font: inherit; font-size: .78rem; padding: .22rem .6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer; text-decoration: none; display: inline-block; }',
+    '#today-chat-retry[hidden], #today-chat-signin[hidden], #today-chat-picker[hidden] { display: none; }',
+    '#today-chat-picker { padding: .85rem 1rem; border-bottom: 1px solid var(--border); background: var(--background); display: flex; flex-direction: column; gap: .55rem; font-size: .9rem; }',
+    '#today-chat-picker h3 { margin: 0; font-size: .95rem; }',
+    '#today-chat-picker p { margin: 0; font-size: .82rem; color: var(--muted-foreground); }',
+    '.tc-pick-row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }',
     '#today-chat-list { flex: 1; padding: .75rem 1rem; display: flex; flex-direction: column; gap: .6rem; overflow-y: auto; max-height: 520px; }',
     '.tc-empty { font-size: .88rem; color: var(--muted-foreground); }',
     '.tc-msg { padding: .55rem .75rem; border-radius: 10px; background: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; font-size: .92rem; }',
     '.tc-msg.tc-owner { align-self: flex-end; background: var(--primary); color: #fff; }',
+    '.tc-msg.tc-error { border: 1px solid var(--warn); background: var(--background); }',
+    '.tc-msg-retry { margin-top: .4rem; }',
     '.tc-who { font-size: .75rem; color: var(--muted-foreground); margin-bottom: .15rem; }',
     '.tc-msg.tc-owner .tc-who { color: rgba(255,255,255,.85); }',
     '#today-chat-form { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid var(--border); }',
@@ -30,18 +40,39 @@
 
   const head = document.createElement('div');
   head.id = 'today-chat-head';
+  const titleWrap = document.createElement('span');
+  titleWrap.id = 'today-chat-title-wrap';
   const title = document.createElement('span');
+  title.id = 'today-chat-title';
   title.textContent = 'Assistant';
+  const changeBtn = document.createElement('button');
+  changeBtn.id = 'today-chat-change';
+  changeBtn.type = 'button';
+  changeBtn.textContent = 'Change';
+  changeBtn.hidden = true;
+  titleWrap.append(title, changeBtn);
+
   const stateWrap = document.createElement('span');
+  stateWrap.id = 'today-chat-state-wrap';
   const stateEl = document.createElement('span');
   stateEl.id = 'today-chat-state';
+  const signInLink = document.createElement('a');
+  signInLink.id = 'today-chat-signin';
+  signInLink.className = 'tc-action-btn';
+  signInLink.textContent = 'Sign in';
+  signInLink.href = 'login?next=%2Ftoday%2F';
+  signInLink.hidden = true;
   const retryBtn = document.createElement('button');
   retryBtn.id = 'today-chat-retry';
   retryBtn.type = 'button';
   retryBtn.textContent = 'Try again';
   retryBtn.hidden = true;
-  stateWrap.append(stateEl, document.createTextNode(' '), retryBtn);
-  head.append(title, stateWrap);
+  stateWrap.append(stateEl, signInLink, retryBtn);
+  head.append(titleWrap, stateWrap);
+
+  const picker = document.createElement('div');
+  picker.id = 'today-chat-picker';
+  picker.hidden = true;
 
   const list = document.createElement('div');
   list.id = 'today-chat-list';
@@ -60,7 +91,7 @@
   sendBtn.textContent = 'Send';
   form.append(input, sendBtn);
 
-  card.append(head, list, form);
+  card.append(head, picker, list, form);
   slot.replaceChildren(card);
 
   // appendSafeText renders untrusted assistant output strictly as plain text
@@ -90,30 +121,149 @@
     }
   }
 
+  let lastRenderedKey = '';
+  let lastFailedSend = '';
+  let pollTimer = null;
+  let pickerOpened = false;
+
   function renderMessages(messages) {
+    const arr = Array.isArray(messages) ? messages : [];
+    const key = JSON.stringify(arr.map(function (m) {
+      return [m.role, m.speaker, m.status, m.text, m.ts];
+    }));
+    if (key === lastRenderedKey) return;
+    const isFirst = lastRenderedKey === '';
+    const nearBottom = isFirst || (list.scrollHeight - list.scrollTop - list.clientHeight < 80);
+    lastRenderedKey = key;
+
     list.replaceChildren();
-    if (!messages || !messages.length) {
+    if (!arr.length) {
       const empty = document.createElement('div');
       empty.className = 'tc-empty';
       empty.textContent = 'No messages yet. Say hello to start.';
       list.append(empty);
       return;
     }
-    for (const msg of messages) {
+    let lastOwnerText = '';
+    for (const msg of arr) {
+      if (msg.role === 'owner') lastOwnerText = msg.text || '';
       const box = document.createElement('div');
-      box.className = 'tc-msg' + (msg.role === 'owner' ? ' tc-owner' : '');
+      box.className = 'tc-msg' +
+        (msg.role === 'owner' ? ' tc-owner' : '') +
+        (msg.status === 'error' ? ' tc-error' : '');
       const who = document.createElement('div');
       who.className = 'tc-who';
       who.textContent = msg.role === 'owner' ? 'You' : (msg.speaker || 'Assistant');
       const body = document.createElement('div');
-      appendSafeText(body, msg.text);
+      if (msg.status === 'error') {
+        body.textContent = 'Your assistant could not answer.';
+      } else {
+        appendSafeText(body, msg.text);
+      }
       box.append(who, body);
+      if (msg.status === 'error' && lastOwnerText) {
+        const retryMsg = document.createElement('button');
+        retryMsg.type = 'button';
+        retryMsg.className = 'tc-action-btn tc-msg-retry';
+        retryMsg.textContent = 'Try again';
+        const resendText = lastOwnerText;
+        retryMsg.addEventListener('click', function () {
+          sendText(resendText);
+        });
+        box.append(retryMsg);
+      }
       list.append(box);
+    }
+    if (nearBottom) {
+      list.scrollTop = list.scrollHeight;
     }
   }
 
-  let lastFailedSend = '';
-  let pollTimer = null;
+  async function openPicker() {
+    pickerOpened = true;
+    picker.hidden = false;
+    picker.replaceChildren();
+    const heading = document.createElement('h3');
+    heading.textContent = 'Who should be your assistant?';
+    const note = document.createElement('p');
+    note.textContent = 'Your assistant can talk with you and coordinate the team. It cannot approve decisions reserved to you.';
+    picker.append(heading, note);
+    try {
+      const res = await fetch('api/today/chat/assistant/options', {
+        cache: 'no-store',
+        credentials: 'same-origin'
+      });
+      if (!res.ok) {
+        const p = document.createElement('p');
+        p.textContent = 'Could not load your team right now.';
+        picker.append(p);
+        return;
+      }
+      const data = await res.json();
+      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+      if (!candidates.length) {
+        const row = document.createElement('div');
+        row.className = 'tc-pick-row';
+        const txt = document.createElement('span');
+        txt.textContent = 'Add someone to your team first';
+        const link = document.createElement('a');
+        link.className = 'tc-action-btn';
+        link.href = 'team/';
+        link.textContent = 'Open Team';
+        row.append(txt, link);
+        picker.append(row);
+        return;
+      }
+      for (const c of candidates) {
+        const row = document.createElement('div');
+        row.className = 'tc-pick-row';
+        const name = document.createElement('span');
+        name.textContent = c.label || c.nick || c.name;
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.className = 'tc-action-btn';
+        choose.textContent = 'Choose';
+        choose.addEventListener('click', async function () {
+          choose.disabled = true;
+          try {
+            const resp = await fetch('api/today/chat/assistant', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: c.name })
+            });
+            if (resp.ok) {
+              picker.hidden = true;
+              pickerOpened = false;
+              await loadMessages();
+            } else {
+              const errBody = await resp.json().catch(function () { return {}; });
+              stateEl.textContent = (errBody && errBody.error) || 'Could not choose this member right now.';
+              choose.disabled = false;
+            }
+          } catch (e) {
+            stateEl.textContent = 'Could not choose this member right now.';
+            choose.disabled = false;
+          }
+        });
+        row.append(name, choose);
+        picker.append(row);
+      }
+    } catch (e) {
+      const p = document.createElement('p');
+      p.textContent = 'Could not load your team right now.';
+      picker.append(p);
+    }
+  }
+
+  changeBtn.addEventListener('click', function () {
+    if (!picker.hidden) {
+      picker.hidden = true;
+      pickerOpened = false;
+      return;
+    }
+    openPicker();
+  });
 
   function schedulePoll(working) {
     if (pollTimer) {
@@ -138,17 +288,34 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
+        if (body && body.sign_in_required) {
+          stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
+          signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
+          signInLink.hidden = false;
+          retryBtn.hidden = true;
+          changeBtn.hidden = true;
+          schedulePoll(false);
+          return;
+        }
+        signInLink.hidden = true;
         stateEl.textContent = (body && body.error) || 'Assistant is not ready yet';
         retryBtn.hidden = false;
         schedulePoll(false);
         return;
       }
+      signInLink.hidden = true;
       const data = await res.json();
+      title.textContent = data.assistant_name || 'Assistant';
+      changeBtn.hidden = false;
+      if (data.needs_assistant && !pickerOpened) {
+        openPicker();
+      }
       working = !!data.working;
       stateEl.textContent = working ? 'Assistant is answering…' : (data.status || '');
       retryBtn.hidden = true;
       renderMessages(data.messages || []);
     } catch (e) {
+      signInLink.hidden = true;
       stateEl.textContent = 'Assistant is not ready yet';
       retryBtn.hidden = false;
     }
@@ -159,6 +326,7 @@
     sendBtn.disabled = true;
     stateEl.textContent = 'Sending…';
     retryBtn.hidden = true;
+    signInLink.hidden = true;
     try {
       const res = await fetch('api/today/chat/messages', {
         method: 'POST',
@@ -169,6 +337,18 @@
       if (!res.ok) {
         const body = await res.json().catch(function () { return {}; });
         lastFailedSend = text;
+        if (body && body.sign_in_required) {
+          stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
+          signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
+          signInLink.hidden = false;
+          retryBtn.hidden = true;
+          return;
+        }
+        if (body && body.needs_assistant) {
+          stateEl.textContent = '';
+          openPicker();
+          return;
+        }
         stateEl.textContent = (body && body.error) || 'Could not send right now';
         retryBtn.hidden = false;
         return;

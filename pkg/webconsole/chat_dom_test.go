@@ -6,14 +6,22 @@
 package webconsole
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/qiangli/yoke/pkg/atlas"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/meet"
 )
 
 // A-16: A message with a script tag, an event attribute, an image address or a
@@ -113,76 +121,206 @@ func TestChatUIStatesAndDraft(t *testing.T) {
 	}
 }
 
-// B1 phase 2 e2e: open Today, type a message, fake agent answers, answer is on
-// the page; then a failing agent shows plain words and "Try again".
+// Review-5 #6: Real end-to-end browser test with NO wrapped /api/today/chat
+// route and NO replaced Go function. Uses a real console handler, real
+// team store (two enabled members), real meet DM room, and a real fake agent
+// program on PATH.
 func TestTodayChatEndToEnd(t *testing.T) {
-	var sent atomic.Bool
-	var answered atomic.Bool
-	var failNext atomic.Bool
-	wrap := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/today/chat/messages" {
-				w.Header().Set("Content-Type", "application/json")
-				if r.Method == http.MethodPost {
-					if failNext.Load() {
-						w.WriteHeader(http.StatusServiceUnavailable)
-						_, _ = w.Write([]byte(`{"ok":false,"error":"No assistant is set up yet. Ask your assistant app to set it up.","next":"bashy team init --json"}`))
-						return
-					}
-					sent.Store(true)
-					w.WriteHeader(http.StatusAccepted)
-					_, _ = w.Write([]byte(`{"ok":true,"status":"sent","working":true}`))
-					go func() {
-						time.Sleep(150 * time.Millisecond)
-						answered.Store(true)
-					}()
-					return
-				}
-				if !sent.Load() {
-					_, _ = w.Write([]byte(`{"ok":true,"working":false,"messages":[]}`))
-					return
-				}
-				if !answered.Load() {
-					_, _ = w.Write([]byte(`{"ok":true,"working":true,"status":"Assistant is answering…","messages":[{"speaker":"You","role":"owner","text":"hello assistant"}]}`))
-					return
-				}
-				_, _ = w.Write([]byte(`{"ok":true,"working":false,"messages":[{"speaker":"You","role":"owner","text":"hello assistant"},{"speaker":"Assistant","role":"assistant","text":"Hello! How can I help today?"}]}`))
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-	base, ctx, _ := todayDOMEnv(t, `<!doctype html><html><body><p>ok</p></body></html>`, wrap)
-	var chatText, errState string
-	var retryVisible bool
-	if err := chromedp.Run(ctx,
-		chromedp.Navigate(base+"/today/"),
-		chromedp.WaitVisible(`#today-chat-input`, chromedp.ByQuery),
-		chromedp.SendKeys(`#today-chat-input`, "hello assistant", chromedp.ByQuery),
-		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Hello! How can I help today?')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(6*time.Second)),
-		chromedp.Text(`#today-chat-list`, &chatText, chromedp.ByQuery),
-	); err != nil {
-		t.Fatalf("e2e reply did not appear: %v", err)
-	}
-	if !strings.Contains(chatText, "Hello! How can I help today?") {
-		t.Fatalf("expected assistant reply on page, got %q", chatText)
-	}
-
-	failNext.Store(true)
-	if err := chromedp.Run(ctx,
-		chromedp.SendKeys(`#today-chat-input`, "second try", chromedp.ByQuery),
-		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
-		chromedp.WaitVisible(`#today-chat-retry`, chromedp.ByQuery),
-		chromedp.Text(`#today-chat-state`, &errState, chromedp.ByQuery),
-		chromedp.Evaluate(`!document.querySelector('#today-chat-retry').hidden`, &retryVisible),
-	); err != nil {
+	tmp := t.TempDir()
+	bashyHome := filepath.Join(tmp, ".bashy")
+	binDir := filepath.Join(tmp, "bin")
+	flagFile := filepath.Join(tmp, "fail-once")
+	if err := os.MkdirAll(filepath.Join(bashyHome, "fleet", "pool"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(errState, "No assistant is set up yet") || strings.Contains(errState, "bashy ") {
-		t.Fatalf("expected plain setup message without command, got %q", errState)
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if !retryVisible {
-		t.Fatalf("expected Try again button visible on failing agent")
+	t.Setenv("HOME", tmp)
+	t.Setenv("BASHY_HOME", bashyHome)
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	t.Setenv("USER", currentOSUser())
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Real fake agent program on PATH named `claude`: sleeps briefly, fails when
+	// flagFile exists, otherwise replies with a friendly message.
+	fakeProg := filepath.Join(binDir, "claude")
+	script := "#!/bin/sh\n" +
+		"sleep 0.2\n" +
+		"if [ -f '" + flagFile + "' ]; then\n" +
+		"  rm -f '" + flagFile + "'\n" +
+		"  echo 'boom internal stderr detail' >&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"echo 'Hello from your assistant!'\n"
+	if err := os.WriteFile(fakeProg, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := fleet.New()
+	if tool, ok := cat.Tool("claude"); ok {
+		tool.CLI.Binary = fakeProg
+		_ = cat.SaveTool(tool)
+	}
+	for _, a := range []fleet.Agent{
+		{Name: "yara-fake", Nick: "Yara", Tool: "claude", Model: "m1"},
+		{Name: "silas-fake", Nick: "Silas", Tool: "claude", Model: "m2"},
+	} {
+		if err := cat.SaveAgent(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(bashyHome, "fleet", "pool", "settings.json"),
+		[]byte(`{"bindings":["yara-fake","silas-fake"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	feed := newFakeTodayFeed(t, `<!doctype html><html><head><title>Today</title></head><body><h2>Work</h2><p>All steady.</p></body></html>`)
+	s, h, closer, err := newHandler(Options{
+		Ctx:   context.Background(),
+		Names: []string{"127.0.0.1"},
+		Panels: []Panel{
+			{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer() })
+	s.initLoginSessions()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	alloc, acancel := chromedp.NewExecAllocator(context.Background(), browserOpts()...)
+	t.Cleanup(acancel)
+	ctx, cancel := chromedp.NewContext(alloc)
+	t.Cleanup(cancel)
+	ctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
+	t.Cleanup(tcancel)
+
+	// 1. Not signed in: page shows a "Sign in" link pointing to login?next=%2Ftoday%2F.
+	var signInHref string
+	var signInOK bool
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(srv.URL+"/today/"),
+		chromedp.WaitVisible(`#today-chat-signin`, chromedp.ByQuery),
+		chromedp.AttributeValue(`#today-chat-signin`, `href`, &signInHref, &signInOK, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("step 1 (not signed in): %v", err)
+	}
+	if !strings.Contains(signInHref, "login?next=") {
+		t.Fatalf("expected Sign in link returning to Today, got %q", signInHref)
+	}
+
+	// Mint owner session cookie just as today_chat_test.go does.
+	tok, err := s.sessions.Mint(currentOSUser())
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(srv.URL)
+	if err := chromedp.Run(ctx,
+		network.SetCookie(sessionCookie, tok).WithDomain(u.Hostname()).WithPath("/"),
+		chromedp.Navigate(srv.URL+"/today/"),
+		// 2. No assistant chosen: picker shows both members with friendly labels.
+		chromedp.WaitVisible(`#today-chat-picker .tc-pick-row`, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("step 2 (picker): %v", err)
+	}
+	if dir := os.Getenv("TODAY_SCREENSHOT_DIR"); dir != "" {
+		var buf []byte
+		if err := chromedp.Run(ctx,
+			chromedp.EmulateViewport(1280, 800),
+			chromedp.Sleep(150*time.Millisecond),
+			chromedp.FullScreenshot(&buf, 90),
+		); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "chat-choose.png"), buf, 0o644)
+		}
+	}
+
+	// Choose Silas (first alphabetically).
+	var headerTitle string
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`#today-chat-picker .tc-pick-row button`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent === 'Silas'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Text(`#today-chat-title`, &headerTitle, chromedp.ByQuery),
+	); err != nil {
+		var curTitle, curState, pickerHTML string
+		_ = chromedp.Run(ctx,
+			chromedp.Text(`#today-chat-title`, &curTitle, chromedp.ByQuery),
+			chromedp.Text(`#today-chat-state`, &curState, chromedp.ByQuery),
+			chromedp.InnerHTML(`#today-chat-picker`, &pickerHTML, chromedp.ByQuery),
+		)
+		t.Fatalf("step 2b (choose Silas) title=%q state=%q picker=%q: %v", curTitle, curState, pickerHTML, err)
+	}
+	if headerTitle != "Silas" {
+		t.Fatalf("expected header title Silas, got %q", headerTitle)
+	}
+
+	// 3. Send a message; fake agent program answers; friendly name shown (not raw id).
+	var listText string
+	if err := chromedp.Run(ctx,
+		chromedp.SendKeys(`#today-chat-input`, "hello silas", chromedp.ByQuery),
+		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Hello from your assistant!')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Text(`#today-chat-list`, &listText, chromedp.ByQuery),
+	); err != nil {
+		var curList, curState string
+		_ = chromedp.Run(ctx,
+			chromedp.Text(`#today-chat-list`, &curList, chromedp.ByQuery),
+			chromedp.Text(`#today-chat-state`, &curState, chromedp.ByQuery),
+		)
+		_, rawMsgs, _, _ := meet.AssistantChatMessages(currentOSUser())
+		t.Fatalf("step 3 (reply from fakechat) state=%q list=%q msgs=%+v: %v", curState, curList, rawMsgs, err)
+	}
+	if strings.Contains(listText, "silas-fake") {
+		t.Fatalf("raw agent id leaked into chat list: %q", listText)
+	}
+	if dir := os.Getenv("TODAY_SCREENSHOT_DIR"); dir != "" {
+		var buf []byte
+		if err := chromedp.Run(ctx,
+			chromedp.EmulateViewport(1280, 800),
+			chromedp.Sleep(150*time.Millisecond),
+			chromedp.FullScreenshot(&buf, 90),
+		); err == nil {
+			_ = os.WriteFile(filepath.Join(dir, "chat-answered.png"), buf, 0o644)
+		}
+	}
+
+	// 4. Failing agent shows plain words ("Your assistant could not answer.") + Try again.
+	if err := os.WriteFile(flagFile, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var errText string
+	if err := chromedp.Run(ctx,
+		chromedp.SendKeys(`#today-chat-input`, "retry me", chromedp.ByQuery),
+		chromedp.Click(`#today-chat-send`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-list')?.innerText.includes('Your assistant could not answer.')`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Text(`#today-chat-list`, &errText, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("step 4 (failing agent): %v", err)
+	}
+	if strings.Contains(errText, "boom internal stderr detail") {
+		t.Fatalf("raw error detail leaked onto page: %q", errText)
+	}
+	// Click Try again -> succeeds!
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`.tc-msg-retry`, chromedp.ByQuery),
+		chromedp.Poll(`(document.querySelector('#today-chat-list')?.innerText.match(/Hello from your assistant!/g) || []).length >= 2`, nil, chromedp.WithPollingInterval(100*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
+	); err != nil {
+		t.Fatalf("step 4b (retry): %v", err)
+	}
+
+	// 5. Change assistant to Yara -> history stays!
+	if err := chromedp.Run(ctx,
+		chromedp.Click(`#today-chat-change`, chromedp.ByQuery),
+		chromedp.WaitVisible(`#today-chat-picker .tc-pick-row`, chromedp.ByQuery),
+		chromedp.Click(`#today-chat-picker .tc-pick-row:nth-of-type(2) button`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent === 'Yara'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Text(`#today-chat-list`, &listText, chromedp.ByQuery),
+	); err != nil {
+		t.Fatalf("step 5 (change assistant): %v", err)
+	}
+	if !strings.Contains(listText, "hello silas") {
+		t.Fatalf("history disappeared after changing assistant: %q", listText)
 	}
 }
