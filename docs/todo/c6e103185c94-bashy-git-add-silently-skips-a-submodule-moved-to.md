@@ -3,12 +3,13 @@ id: c6e103185c94
 kind: bug
 title: bashy git add silently skips a submodule moved to a new commit
 seq: 3187
-status: todo
+status: done
 priority: p0
 labels:
     - git
 reporter: claude-44adbcd5
 created: 2026-12-24T23:37:59.952125Z
+closed: 2026-12-25T00:11:59.732975Z
 ---
 
 bashy git add PATH, where PATH is a submodule whose checked-out commit differs from the pinned one, prints nothing, exits 0 and stages nothing. Seen with rc.60, 2026-12-24, in a superproject pin bump.
