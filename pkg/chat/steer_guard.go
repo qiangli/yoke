@@ -99,11 +99,12 @@ func maySteer(caller bus.ProvenCaller, target room.Card) (string, error) {
 	}
 	if !above && caller.Session != "" && role.SprintSeats != nil {
 		seats, e := role.SprintSeats(time.Now())
-		if e == nil {
-			for _, s := range seats {
-				if reviewerMaySteer(s, caller, target) {
-					return "handoff reviewer", nil
-				}
+		if e != nil {
+			return "", fmt.Errorf("cannot read sprint seats: %w. Check bashy sprint board", e)
+		}
+		for _, s := range seats {
+			if reviewerMaySteer(s, caller, target) {
+				return "handoff reviewer", nil
 			}
 		}
 	}

@@ -35,7 +35,7 @@ func newReviewerSessionCmd(flags *weaveOutputFlags) *cobra.Command {
 
 func bindReviewer(s *weaveStory, p bus.ProvenCaller, actor string) error {
 	to, _ := supervisorDispatch(s, actor)
-	if !sprintColumnOpen(s.Column) || actor == "" || actor != s.Reviewer || p.Session == "" || p.Start == "" || s.Lease == nil || to == "" || to != s.Lease.Holder || s.ReviewerSession != "" && (s.ReviewerSession != p.Session || s.ReviewerStart != p.Start) {
+	if !sprintColumnOpen(s.Column) || actor == "" || actor != sprintReviewerHolder(s.Reviewer) || p.Session == "" || p.Start == "" || s.Lease == nil || to == "" || to != s.Lease.Holder || s.ReviewerSession != "" && (s.ReviewerSession != p.Session || s.ReviewerStart != p.Start) {
 		return fmt.Errorf("no matching open handoff for this session. Check bashy sprint show %d", s.ID)
 	}
 	s.ReviewerSession, s.ReviewerStart, s.AssignedManager = p.Session, p.Start, to
