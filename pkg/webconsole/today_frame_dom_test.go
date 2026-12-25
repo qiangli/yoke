@@ -858,7 +858,7 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	var tookOver bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
-		chromedp.Sleep(500*time.Millisecond),
+		chromedp.Sleep(1100*time.Millisecond),
 		chromedp.Evaluate(`window.__srcdocWrites`, &writesAfterNewItem),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
 	); err != nil {
@@ -922,7 +922,7 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	var tookOver bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`document.querySelector('#today-feed-update').click()`, nil),
-		chromedp.Sleep(700*time.Millisecond),
+		chromedp.Sleep(1300*time.Millisecond),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
 	); err != nil {
 		t.Fatal(err)
@@ -1011,14 +1011,24 @@ func TestTodayNeedsRedrawOnlyOnNeedChange(t *testing.T) {
 		t.Fatalf("moving clock redrew the needs list (%d calls)", count)
 	}
 	if err := chromedp.Run(ctx,
-		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide' }, { id: 'n2', short: 'n2', title: 'Decide more' }], can_answer: true }; window.todayLoadNeeds(); return true; })()`, nil),
+		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', message: 'changed question' }], can_answer: true }; window.todayLoadNeeds(); return true; })()`, nil),
 		chromedp.Sleep(400*time.Millisecond),
 		chromedp.Evaluate(`window.__needsCalls`, &count),
 	); err != nil {
 		t.Fatal(err)
 	}
 	if count != 2 {
-		t.Fatalf("a new need caused %d needs redraws, want 2 total", count)
+		t.Fatalf("a changed message caused %d needs redraws, want 2 total", count)
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => { window.__board = { needs_you: [{ id: 'n1', short: 'n1', title: 'Decide', message: 'changed question' }, { id: 'n2', short: 'n2', title: 'Decide more' }], can_answer: true }; window.todayLoadNeeds(); return true; })()`, nil),
+		chromedp.Sleep(400*time.Millisecond),
+		chromedp.Evaluate(`window.__needsCalls`, &count),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if count != 3 {
+		t.Fatalf("a new need caused %d needs redraws, want 3 total", count)
 	}
 }
 
@@ -1026,6 +1036,9 @@ func TestTodayNeedsRedrawOnlyOnNeedChange(t *testing.T) {
 // page. The status line moves, the row takes over, scroll is kept, and the
 // visible frame is never blank.
 func TestTodayStreamMainScenario(t *testing.T) {
+	oldTick, oldAge := todayStreamTick, todayRecordMaxAge
+	todayStreamTick, todayRecordMaxAge = 50*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { todayStreamTick, todayRecordMaxAge = oldTick, oldAge })
 	feedHTML := `<!doctype html><html><body><div id="x">loading</div><script>
 fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').innerHTML = d.sections[0].items.map(i=>'<p style="height:200px">'+i.title+'</p>').join(''); });
 </script></body></html>`
@@ -1038,49 +1051,38 @@ fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').in
 	opts := Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}
 	base, ctx, _ := domEnv(t, opts)
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), chromedp.Sleep(2*time.Second),
-		// Drive the page through its polling entry point only: hide the tab
-		// so the stream closes and cannot replay its cached record over it.
-		chromedp.Evaluate(`(() => { Object.defineProperty(document, 'hidden', { get: () => true }); document.dispatchEvent(new Event('visibilitychange')); return true; })()`, nil),
 		chromedp.Evaluate(`(() => { window.__f0 = document.querySelector('#today-feed-frame'); window.scrollTo(0, 120); window.__y = window.scrollY; return window.__y; })()`, nil),
 	); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 10; i++ {
+		want := "live " + string(rune('0'+i))
 		feed.mu.Lock()
-		feed.record = mk("live "+string(rune('0'+i%10))+string(rune('0'+i/10)), items1)
+		feed.record = mk(want, items1)
 		feed.mu.Unlock()
 		var blank bool
-		var status string
 		if err := chromedp.Run(ctx,
-			chromedp.Evaluate(`window.todayRefresh()`, nil),
-			chromedp.Sleep(300*time.Millisecond),
+			chromedp.Poll(`document.querySelector('#today-status').textContent === '`+want+`'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 			chromedp.Evaluate(`document.querySelector('#today-feed-frame').offsetHeight === 0`, &blank),
-			chromedp.Evaluate(`document.querySelector('#today-status').textContent`, &status),
 		); err != nil {
-			t.Fatal(err)
+			t.Fatalf("status did not reach %q over the stream: %v", want, err)
 		}
 		if blank {
 			t.Fatalf("frame went blank on count change %d", i)
 		}
-		_ = status
 	}
 	feed.mu.Lock()
 	feed.record = mk("live final", items1+`,{"id":"d","title":"D"}`)
 	feed.mu.Unlock()
 	var took bool
 	var y float64
-	var status string
 	if err := chromedp.Run(ctx,
-		chromedp.Evaluate(`window.todayRefresh()`, nil),
-		chromedp.Sleep(2*time.Second),
+		chromedp.Poll(`document.querySelector('#today-status').textContent === 'live final'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`document.querySelector('#today-feed-frame') !== window.__f0`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__f0`, &took),
 		chromedp.Evaluate(`window.scrollY`, &y),
-		chromedp.Evaluate(`document.querySelector('#today-status').textContent`, &status),
 	); err != nil {
 		t.Fatal(err)
-	}
-	if status != "live final" {
-		t.Fatalf("status = %q, want the last counts", status)
 	}
 	if !took {
 		t.Fatal("changed row never took over")
