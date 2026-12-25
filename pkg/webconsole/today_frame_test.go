@@ -13,6 +13,10 @@ import (
 
 	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/shape/contain"
+	"os"
+	"path/filepath"
 )
 
 func TestTodayFrameHTTP(t *testing.T) {
@@ -126,5 +130,44 @@ func TestTodayFrameHTTP(t *testing.T) {
 	scriptIdx := strings.Index(wrapped, "window.pwned=1")
 	if cspIdx < 0 || scriptIdx < 0 || cspIdx >= scriptIdx {
 		t.Fatalf("CSP meta must appear before hostile script (cspIdx=%d scriptIdx=%d)", cspIdx, scriptIdx)
+	}
+}
+
+// On a real computer Today is an app in the registry, not one of the console's
+// own panels. It must get the same page: chat beside the feed, feed in its
+// frame. A shaped Today, a static one and one behind a port all go this way.
+func TestTodayRegisteredGetsFrameAndChat(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Feed</title></head><body>port feed</body></html>`))
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	port, _ := strconv.Atoi(u.Port())
+	site := t.TempDir()
+	if err := os.WriteFile(filepath.Join(site, "index.html"), []byte(`<!doctype html><html><head><title>Feed</title></head><body>site feed</body></html>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, app := range map[string]fleet.App{
+		"shaped": {Name: "today", Label: "Today", Type: fleet.AppTypeShaped, Source: newNotesSource(t)},
+		"site":   {Name: "today", Label: "Today", Type: fleet.AppTypeSite, Source: site},
+		"port":   {Name: "today", Label: "Today", Port: port},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("BASHY_HOME", home)
+			t.Setenv("BASHY_APPS_DIR", t.TempDir())
+			if err := fleet.New(fleet.WithAppValidate(ValidateRegisteredApp)).SaveApp(app); err != nil {
+				t.Fatal(err)
+			}
+			h := newTestHandler(t, Options{Shape: ShapeOptions{Home: home, WorkRoot: filepath.Join(t.TempDir(), "w"), Runner: []string{"/bin/sh"}, Level: contain.LevelProcess}})
+			page := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", nil)
+			if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), `id="today-chat-slot"`) {
+				t.Fatalf("/today/ = %d without the chat", page.Code)
+			}
+			feed := do(h, http.MethodGet, "/today/feed", "127.0.0.1:1234", nil)
+			if feed.Code != http.StatusOK || !strings.Contains(feed.Header().Get("Content-Security-Policy"), "sandbox") {
+				t.Fatalf("/today/feed = %d csp=%q", feed.Code, feed.Header().Get("Content-Security-Policy"))
+			}
+		})
 	}
 }

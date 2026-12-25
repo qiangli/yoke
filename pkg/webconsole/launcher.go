@@ -33,15 +33,21 @@ func (s *server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	for _, p := range s.requestPanels(r) {
 		if s.liveRegistered && p.Source == "registered" && firstSegment(r.URL.Path) == strings.Trim(p.Path, "/") {
 			mount := strings.TrimSuffix(p.Path, "/")
-			if p.ShapedSource != "" {
-				coopauth.Mount(mount, s.shapedAppHandler(p)).ServeHTTP(w, r)
-				return
+			var h http.Handler
+			switch {
+			case p.ShapedSource != "":
+				h = s.shapedAppHandler(p)
+			case p.SiteSource != "":
+				h = siteHandler(p.SiteSource)
+			default:
+				h = s.proxyTo(p)
 			}
-			if p.SiteSource != "" {
-				coopauth.Mount(mount, siteHandler(p.SiteSource)).ServeHTTP(w, r)
-				return
+			// The usual way Today is served: it is a registered app, so
+			// the frame and the chat belong here as well as on the panels.
+			if mount == "/today" {
+				h = s.todayFrameHandler(h)
 			}
-			coopauth.Mount(mount, s.proxyTo(p)).ServeHTTP(w, r)
+			coopauth.Mount(mount, h).ServeHTTP(w, r)
 			return
 		}
 	}
