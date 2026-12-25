@@ -1,10 +1,10 @@
 ---
 id: c4fcc949185f
-kind: bug
+kind: feature
 title: git clone --shared, bundle create, and checkout -b in a shared clone are refused
 seq: 3190
 status: todo
-priority: p0
+priority: p2
 labels:
     - git
 reporter: claude-b8cad51d
