@@ -8,6 +8,7 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,6 +130,26 @@ func waitTodayFrameReady(ctx context.Context) error {
 		chromedp.WaitVisible(`#today-feed-frame`, chromedp.ByQuery),
 		chromedp.Poll(`(() => { const f = document.querySelector('#today-feed-frame'); return !!(f && f.getAttribute('sandbox') && f.getAttribute('data-loaded') === '1'); })()`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(10*time.Second)),
 	)
+}
+
+// waitNoGesture waits for a page condition without chromedp.Poll, which runs
+// its script as a user gesture: to the page that is a click, so a test about
+// "only on a click" would grant the click itself.
+func waitNoGesture(expr string, within time.Duration) chromedp.ActionFunc {
+	return func(ctx context.Context) error {
+		for end := time.Now().Add(within); ; time.Sleep(50 * time.Millisecond) {
+			var ok bool
+			if err := chromedp.Evaluate(expr, &ok).Do(ctx); err != nil {
+				return err
+			}
+			if ok {
+				return nil
+			}
+			if time.Now().After(end) {
+				return fmt.Errorf("not true within %s: %s", within, expr)
+			}
+		}
+	}
 }
 
 // A-01: A hostile feed fails to read the parent page, cookies, storage and chat
@@ -361,12 +382,9 @@ document.getElementById('copy-btn').addEventListener('click', () => {
 	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/")); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitTodayFrameReady(ctx); err != nil {
-		t.Fatalf("today frame not ready: %v", err)
-	}
 	var refused string
 	if err := chromedp.Run(ctx,
-		chromedp.Poll(`Number(document.querySelector('#today-feed-frame')?.getAttribute('data-bridge-refused') || '0') >= 1`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		waitNoGesture(`Number(document.querySelector('#today-feed-frame')?.getAttribute('data-bridge-refused') || '0') >= 1`, 10*time.Second),
 		chromedp.AttributeValue(`#today-feed-frame`, `data-bridge-refused`, &refused, nil, chromedp.ByQuery),
 	); err != nil {
 		var cur string
