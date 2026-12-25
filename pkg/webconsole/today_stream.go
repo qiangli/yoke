@@ -42,6 +42,13 @@ type todayStreamEvent struct {
 type todayStreamHub struct {
 	next http.Handler
 
+	// Timings are captured when the hub is made, so a test that shortens
+	// the package timings and later restores them never races a reader
+	// that is still running.
+	tick        time.Duration
+	maxAge      time.Duration
+	readTimeout time.Duration
+
 	mu       sync.Mutex
 	subs     map[chan todayStreamEvent]struct{}
 	running  bool
@@ -83,7 +90,13 @@ func (w *todayCaptureWriter) Write(p []byte) (int, error) {
 }
 
 func newTodayStreamHub(next http.Handler) *todayStreamHub {
-	return &todayStreamHub{next: next, subs: map[chan todayStreamEvent]struct{}{}}
+	return &todayStreamHub{
+		next:        next,
+		subs:        map[chan todayStreamEvent]struct{}{},
+		tick:        todayStreamTick,
+		maxAge:      todayRecordMaxAge,
+		readTimeout: todayReadTimeout,
+	}
 }
 
 // todayRecordParts splits a feed record into the part that is content
@@ -114,7 +127,7 @@ func (h *todayStreamHub) readRecord() ([]byte, bool) {
 	if tpl == nil {
 		return nil, false
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(tpl.Context()), todayReadTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(tpl.Context()), h.readTimeout)
 	defer cancel()
 	req := tpl.Clone(ctx)
 	u := *req.URL
@@ -138,7 +151,7 @@ func (h *todayStreamHub) refresh() {
 		h.mu.Unlock()
 		return
 	}
-	if h.haveGood && time.Since(h.fetched) < todayRecordMaxAge {
+	if h.haveGood && time.Since(h.fetched) < h.maxAge {
 		h.mu.Unlock()
 		return
 	}
@@ -193,7 +206,7 @@ func (h *todayStreamHub) refresh() {
 }
 
 func (h *todayStreamHub) run() {
-	t := time.NewTicker(todayStreamTick)
+	t := time.NewTicker(h.tick)
 	defer t.Stop()
 	for range t.C {
 		h.mu.Lock()
@@ -261,7 +274,7 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 	defer end.Stop()
 	// A stream with nothing to say for a long while ends and the page
 	// reconnects, so no connection is held open forever.
-	idle := time.NewTimer(25 * todayRecordMaxAge)
+	idle := time.NewTimer(25 * h.maxAge)
 	defer idle.Stop()
 	for {
 		select {
@@ -272,7 +285,7 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 		case <-idle.C:
 			return
 		case ev := <-ch:
-			idle.Reset(25 * todayRecordMaxAge)
+			idle.Reset(25 * h.maxAge)
 			b, err := json.Marshal(ev)
 			if err != nil {
 				continue
