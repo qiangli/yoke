@@ -3,10 +3,12 @@ package src
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 
 	ygit "github.com/qiangli/yoke/git"
 )
@@ -52,7 +54,32 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly bool) error
 			if err != nil {
 				return fmt.Errorf("src: submodule %s: %w", name, err)
 			}
-			if st.Current == st.Expected || missingOnly && !st.Current.IsZero() {
+			if st.Current == st.Expected {
+				// At the pinned commit is not enough: changed content
+				// inside the submodule is refused, never silently kept.
+				// With missingOnly a populated sibling is left exactly
+				// where it is, work in progress included.
+				if missingOnly || st.Current.IsZero() {
+					continue
+				}
+				sub, err := gogit.PlainOpen(filepath.Join(dir, name))
+				if err != nil {
+					return fmt.Errorf("src: submodule %s: %w", name, err)
+				}
+				wt, err := sub.Worktree()
+				if err != nil {
+					return err
+				}
+				status, err := wt.Status()
+				if err != nil {
+					return fmt.Errorf("src: submodule %s: %w", name, err)
+				}
+				if !status.IsClean() {
+					return fmt.Errorf("src: submodule %s has local changes at the pinned commit. Fix: review them with `git -C %s status`, then keep or discard them before fetching again", name, filepath.Join(dir, name))
+				}
+				continue
+			}
+			if missingOnly && !st.Current.IsZero() {
 				continue
 			}
 			if Offline() && remoteURL(cfg.URL) {
@@ -72,7 +99,97 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly bool) error
 	if err != nil {
 		return fmt.Errorf("src: hydrate %s submodules: %w. Fix: run `bashy src fetch %s` again to finish them", repo, err, repo)
 	}
+	for _, name := range paths {
+		if err := preserveIgnored(dir, name); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// preserveIgnored keeps files the superproject ignored (build output and
+// the like) ignored inside a submodule that replaced the plain folder:
+// the folder's own repository does not inherit the superproject's
+// .gitignore, so without this the preserved output would make the
+// submodule, and with it the checkout, read as modified. The patterns are
+// recorded in the submodule's info/exclude, which changes no tracked file.
+func preserveIgnored(dir, name string) error {
+	raw, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var patterns []gitignore.Pattern
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		patterns = append(patterns, gitignore.ParsePattern(line, nil))
+	}
+	if len(patterns) == 0 {
+		return nil
+	}
+	subdir := filepath.Join(dir, name)
+	var ignored []string
+	err = filepath.WalkDir(subdir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		segments := strings.Split(filepath.ToSlash(rel), "/")
+		if gitignore.NewMatcher(patterns).Match(segments, false) {
+			ignored = append(ignored, strings.TrimPrefix(filepath.ToSlash(rel), name+"/"))
+		}
+		return nil
+	})
+	if err != nil || len(ignored) == 0 {
+		return err
+	}
+	gitdir := subdir
+	if raw, err := os.ReadFile(filepath.Join(subdir, ".git")); err == nil {
+		if target, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: "); ok {
+			gitdir = target
+			if !filepath.IsAbs(gitdir) {
+				gitdir = filepath.Join(subdir, gitdir)
+			}
+		}
+	} else {
+		gitdir = filepath.Join(subdir, ".git")
+	}
+	exclude := filepath.Join(gitdir, "info", "exclude")
+	existing, _ := os.ReadFile(exclude)
+	var add []string
+	for _, rel := range ignored {
+		line := "/" + rel
+		if !strings.Contains(string(existing), line+"\n") {
+			add = append(add, line)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(exclude, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(strings.Join(add, "\n") + "\n")
+	return err
 }
 
 // hydrateFetched completes a checkout that a fetch or an upgrade left at dir:
@@ -84,7 +201,13 @@ func hydrateFetched(dir, repo string, missingOnly bool) error {
 		if err := hydrateStack(dir, missingOnly); err != nil {
 			return err
 		}
-		return hydrateExamples(filepath.Join(dir, stackReleaseSubmodule))
+		// A stack whose bashy submodule is not there has no examples to
+		// fill; only follow into it when it was actually checked out.
+		releaseDir := filepath.Join(dir, stackReleaseSubmodule)
+		if _, err := os.Stat(releaseDir); err != nil {
+			return nil
+		}
+		return hydrateExamples(releaseDir)
 	case repo == "bashy" || alias == "bashy":
 		return hydrateExamples(dir)
 	}

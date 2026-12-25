@@ -378,7 +378,11 @@ func upgradeWithReport(home, repo, newCommit, adopt string) (UpgradeResult, erro
 		if err != nil {
 			return UpgradeResult{}, err
 		}
-		return upgradeCheckout(home, dir, repo, newCommit, adopt)
+		result, err := upgradeCheckout(home, dir, repo, newCommit, adopt)
+		if err != nil {
+			return result, err
+		}
+		return result, hydrateFetched(dir, repo, false)
 	}
 	// The stack is addressed by its checkout path and moves its submodules
 	// with it.
@@ -390,7 +394,7 @@ func upgradeWithReport(home, repo, newCommit, adopt string) (UpgradeResult, erro
 	if err != nil {
 		return result, err
 	}
-	return result, hydrateStack(dir, false)
+	return result, hydrateFetched(dir, repo, false)
 }
 
 func upgradeCheckout(home, dir, repo, newCommit, adopt string) (UpgradeResult, error) {

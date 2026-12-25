@@ -1,8 +1,10 @@
 package src_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	ygit "github.com/qiangli/yoke/git"
@@ -135,6 +137,64 @@ func TestStarterUpgradeAcrossTheExamplesMove(t *testing.T) {
 		if got := readWork(t, dir, "local.txt"); got != "my club\n" {
 			t.Fatalf("my change = %q", got)
 		}
+	}
+}
+
+// Case 5: offline with no cached copy, the error names the fix and no
+// examples land in the checkout.
+func TestFetchExamplesOfflineWithoutCacheNamesTheFix(t *testing.T) {
+	home, _, first, _ := examplesFixture(t)
+	seed := filepath.Join(home, "seed", "bashy")
+	res, err := ygit.Exec(context.Background(), seed, []string{"ls-tree", first, "examples"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(res.Stdout)
+	if len(fields) < 3 {
+		t.Fatalf("ls-tree examples = %q", res.Stdout)
+	}
+	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = https://example.invalid/examples.git\n")
+	remote := pinStack(t, seed, "examples at a remote URL", map[string]string{"examples": fields[2]})
+	home2 := t.TempDir()
+	t.Setenv("BASHY_HOME", home2)
+	if err := os.MkdirAll(filepath.Join(home2, "seed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ygit.Clone(ygit.CloneOptions{URL: seed, Path: filepath.Join(home2, "seed", "bashy")}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_SRC_COMMIT", remote)
+	_, err = src.Fetch(home2, "bashy")
+	if err == nil || !strings.Contains(err.Error(), "Fix: run `bashy src fetch bashy` again while online") {
+		t.Fatalf("offline fetch error = %v", err)
+	}
+	dir, err := src.ResolveCheckout(home2, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "examples", "club", "upstream.txt")); !os.IsNotExist(err) {
+		t.Fatalf("examples landed despite the refusal: %v", err)
+	}
+}
+
+// Case 6: changed content in the submodule is refused, never silently kept.
+func TestFetchExamplesChangedContentIsRefused(t *testing.T) {
+	home, _, first, _ := examplesFixture(t)
+	t.Setenv("BASHY_SRC_COMMIT", first)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "examples/club/upstream.txt", "tampered\n")
+	_, err = src.Fetch(home, "bashy")
+	if err == nil || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("changed content fetch error = %v", err)
+	}
+	if got := readWork(t, dir, "examples/club/upstream.txt"); got != "tampered\n" {
+		t.Fatalf("changed content = %q, want it left as it was", got)
 	}
 }
 

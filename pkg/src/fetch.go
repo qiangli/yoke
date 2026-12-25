@@ -121,12 +121,10 @@ func fetch(home, repo string, notices io.Writer) (string, error) {
 		}
 		return "", fmt.Errorf("src: install checkout at %s: %w", target, err)
 	}
-	if stack {
-		// Hydrate in place: submodule checkouts record where they live, and
-		// a failure here is finished by fetching again.
-		if err := hydrateStack(target, false); err != nil {
-			return "", err
-		}
+	// Hydrate in place: submodule checkouts record where they live, and
+	// a failure here is finished by fetching again.
+	if err := hydrateFetched(target, repo, false); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("fetched %s at %s from %s", repo, shortSHA(commit), origin), nil
 }
@@ -152,6 +150,9 @@ func fetchExisting(home, dest, repo, commit string) (string, error) {
 			return fmt.Sprintf("%s kept at %s while it is in use; it moves to %s once nothing runs from it (%s)",
 				dest, shortSHA(rev.Hash), shortSHA(commit), inUseFix(repo)), nil
 		}
+		if err := hydrateFetched(dest, repo, false); err != nil {
+			return "", err
+		}
 		if conflicts := result.Conflicts; len(conflicts) > 0 {
 			return fmt.Sprintf("%s moved to %s; review versions wait for: %s", dest, shortSHA(commit), strings.Join(conflicts, ", ")), nil
 		}
@@ -162,6 +163,9 @@ func fetchExisting(home, dest, repo, commit string) (string, error) {
 			dest, shortSHA(rev.Hash), shortSHA(commit), quoteStarterArg(repo), commit)
 	}
 	if err := ensurePristine(dest, repo); err != nil {
+		return "", err
+	}
+	if err := hydrateFetched(dest, repo, false); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("%s already at %s (no-op)", dest, shortSHA(commit)), nil
