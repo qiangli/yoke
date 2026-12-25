@@ -231,9 +231,16 @@ func (w *cspLockResponseWriter) Write(p []byte) (int, error) {
 // an agent-written shaped server can never replace our policy or serve active
 // HTML in the console's origin. Requests via the hosted relay pass through.
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
+	hub := newTodayStreamHub(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
 			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == "/stream" {
+			// The stream only ever carries what the gated polled read
+			// already serves, to the same signed-in page.
+			hub.serveStream(w, r)
 			return
 		}
 		switch r.URL.Path {

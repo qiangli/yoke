@@ -816,10 +816,14 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 	if err := waitTodayFrameReady(ctx); err != nil {
 		t.Fatalf("today frame not ready: %v", err)
 	}
-	// Count frame reloads by watching the srcdoc attribute mutation on the parent.
+	// Since the stream story the visible frame is never rewritten in place:
+	// new content is staged in a second frame and that frame takes over.
+	// Count srcdoc writes on the visible frame (must stay zero) and remember
+	// the node so a takeover is observable as a node change.
 	if err := chromedp.Run(ctx, chromedp.Evaluate(`(() => {
 		window.__srcdocWrites = 0;
 		const f = document.querySelector('#today-feed-frame');
+		window.__frame0 = f;
 		const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'srcdoc');
 		Object.defineProperty(f, 'srcdoc', {
 			configurable: true,
@@ -845,20 +849,26 @@ window.parent.postMessage({ bridge: 'today', call: 'size', height: 222 }, '*');
 		t.Fatalf("frame reloaded %d time(s) on timestamp-only change (generated_at/last_seen)", writesAfterTimeOnly)
 	}
 
-	// Add a new item -> MUST reload frame.
+	// Add a new item -> the staged frame must take over exactly once, with
+	// no srcdoc rewrite of the frame that was visible.
 	feed.mu.Lock()
 	feed.record = `{"schema":"dhnt.today/v1","generated_at":"2026-12-24T12:02:00Z","last_seen":"2026-12-24T11:02:00Z","sections":[{"id":"work","title":"Work","items":[{"id":"t1","title":"Item 1"},{"id":"t2","title":"Item 2"}]}]}`
 	feed.mu.Unlock()
 	var writesAfterNewItem int
+	var tookOver bool
 	if err := chromedp.Run(ctx,
 		chromedp.Evaluate(`window.todayRefresh && window.todayRefresh()`, nil),
-		chromedp.Sleep(250*time.Millisecond),
+		chromedp.Sleep(500*time.Millisecond),
 		chromedp.Evaluate(`window.__srcdocWrites`, &writesAfterNewItem),
+		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__frame0`, &tookOver),
 	); err != nil {
 		t.Fatal(err)
 	}
-	if writesAfterNewItem != 1 {
-		t.Fatalf("expected frame to reload once after new item, got %d write(s)", writesAfterNewItem)
+	if writesAfterNewItem != 0 {
+		t.Fatalf("visible frame was rewritten %d time(s) after new item, want staged takeover only", writesAfterNewItem)
+	}
+	if !tookOver {
+		t.Fatal("staged frame did not take over after new item")
 	}
 }
 
