@@ -18,7 +18,6 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -34,7 +33,7 @@ import (
 	"github.com/qiangli/coreutils/tool"
 
 	"github.com/qiangli/yoke/pkg/flagwish"
-	"github.com/qiangli/yoke/pkg/lens"
+	"github.com/qiangli/yoke/pkg/lens/tartv"
 	"github.com/ulikunitz/xz"
 )
 
@@ -893,16 +892,12 @@ func doRead(rc *tool.RunContext, archive, base string, operands []string, compre
 		return 1
 	}
 	if !extract && asJSON {
-		res, err := lens.Convert(context.Background(), lens.Request{
-			From: "cmd:tar-tv",
-			To:   "json",
-			Data: jsonBuf.Bytes(),
-		})
+		out, err := tartv.Parse(jsonBuf.Bytes())
 		if err != nil {
 			fmt.Fprintf(rc.Err, "tar: %v\n", err)
 			return 1
 		}
-		rc.Out.Write(res.Data)
+		rc.Out.Write(out)
 		return 0
 	}
 	return 0

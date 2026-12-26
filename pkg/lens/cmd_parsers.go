@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/qiangli/yoke/pkg/lens/tartv"
 )
 
 func parseCmdToJSON(cmd string, data []byte, l *losses) ([]byte, error) {
@@ -772,85 +774,11 @@ func parseUname(data []byte, l *losses) ([]byte, error) {
 // ------------------------------------------------------------- cmd:tar-tv
 
 func parseTarTV(data []byte, l *losses) ([]byte, error) {
-	text := strings.TrimSpace(string(data))
-	if text == "" {
-		return []byte("[]\n"), nil
+	out, err := tartv.Parse(data)
+	if err != nil {
+		return nil, errorf(ExitInvalid, "%s", err)
 	}
-	lines := strings.Split(text, "\n")
-	var results []map[string]any
-
-	for lineIdx, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
-			return nil, errorf(ExitInvalid, "malformed tar -tv output on line %d: insufficient columns (%d < 6)", lineIdx+1, len(fields))
-		}
-
-		mode := fields[0]
-		if len(mode) < 9 || !strings.ContainsAny(string(mode[0]), "-dclhbp") {
-			return nil, errorf(ExitInvalid, "malformed tar -tv output on line %d: invalid permissions %q", lineIdx+1, mode)
-		}
-
-		userGroup := fields[1]
-		owner, group := userGroup, ""
-		if idx := strings.Index(userGroup, "/"); idx != -1 {
-			owner = userGroup[:idx]
-			group = userGroup[idx+1:]
-		}
-
-		var size int64
-		if !strings.Contains(fields[2], ",") {
-			s, err := strconv.ParseInt(fields[2], 10, 64)
-			if err != nil {
-				return nil, errorf(ExitInvalid, "malformed tar -tv output on line %d: invalid size %q", lineIdx+1, fields[2])
-			}
-			size = s
-		}
-
-		date := fields[3] + " " + fields[4]
-		nameStartIdx := 5
-		if len(fields[3]) != 10 && len(fields) >= 7 {
-			// Month Day Time/Year format: e.g. Oct 17 12:00
-			date = fields[3] + " " + fields[4] + " " + fields[5]
-			nameStartIdx = 6
-		}
-
-		if nameStartIdx >= len(fields) {
-			return nil, errorf(ExitInvalid, "malformed tar -tv output on line %d: missing name", lineIdx+1)
-		}
-
-		nameRaw := strings.Join(fields[nameStartIdx:], " ")
-		filename := nameRaw
-		linkTo := ""
-		if idx := strings.Index(nameRaw, " -> "); idx != -1 {
-			filename = nameRaw[:idx]
-			linkTo = nameRaw[idx+4:]
-		} else if idx := strings.Index(nameRaw, " link to "); idx != -1 {
-			filename = nameRaw[:idx]
-			linkTo = nameRaw[idx+9:]
-		}
-
-		record := map[string]any{
-			"filename": filename,
-			"flags":    mode,
-			"owner":    owner,
-			"group":    group,
-			"size":     size,
-			"date":     date,
-		}
-		if linkTo != "" {
-			record["link_to"] = linkTo
-		}
-		results = append(results, record)
-	}
-
-	if results == nil {
-		results = []map[string]any{}
-	}
-	return marshalIndent(results)
+	return out, nil
 }
 
 // ------------------------------------------------------------- cmd:ip-route

@@ -17,9 +17,9 @@ import (
 	"github.com/qiangli/coreutils/pkg/ignore"
 	"github.com/qiangli/coreutils/tool"
 	"github.com/qiangli/yoke/pkg/flagwish"
-	"github.com/qiangli/yoke/pkg/lens"
-	"github.com/qiangli/yoke/pkg/lens/provider"
+	"github.com/qiangli/yoke/pkg/lens/provider/core"
 	"github.com/qiangli/yoke/pkg/lens/stream"
+	"github.com/qiangli/yoke/pkg/lens/view"
 	"github.com/qiangli/yoke/pkg/ref"
 )
 
@@ -83,7 +83,7 @@ func run(rc *tool.RunContext, args []string) int {
 			if filepath.IsAbs(loc.Target) {
 				base = string(filepath.Separator)
 			}
-			p := provider.NewDir(base, *agentic)
+			p := core.NewDir(base, *agentic)
 			limit := *depth
 			if limit < 0 {
 				limit = *level
@@ -95,7 +95,7 @@ func run(rc *tool.RunContext, args []string) int {
 				}
 				continue
 			}
-			if err := lens.Render(rc.Ctx, rc.Out, p, loc, "tree", limit, false); err != nil {
+			if err := view.Render(rc.Ctx, rc.Out, p, loc, "tree", limit, false); err != nil {
 				fmt.Fprintf(rc.Err, "tree: %s: %v\n", root, err)
 				status = 1
 			}
@@ -134,12 +134,12 @@ func run(rc *tool.RunContext, args []string) int {
 // call `lens -t graph dir:LOC` pulls through (Sprint 446 S19: pull and push
 // are the same bytes); --agentic filters the walk, so it is part of the
 // query the cursor is bound to.
-func writeStream(rc *tool.RunContext, p provider.Provider, loc ref.Locator, limit int, agentic bool) error {
-	g, err := lens.PullGraph(rc.Ctx, p, loc, limit)
+func writeStream(rc *tool.RunContext, p core.Provider, loc ref.Locator, limit int, agentic bool) error {
+	g, err := view.PullGraph(rc.Ctx, p, loc, limit)
 	if err != nil {
 		return err
 	}
-	query := lens.PullQuery(limit)
+	query := view.PullQuery(limit)
 	if agentic {
 		query += "&agentic=true"
 	}

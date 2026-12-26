@@ -1,5 +1,5 @@
 // Package lens walks providers and renders bounded tree and graph views.
-package lens
+package view
 
 import (
 	"context"
@@ -8,13 +8,13 @@ import (
 	"io"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/lens/provider"
+	"github.com/qiangli/yoke/pkg/lens/provider/core"
 	"github.com/qiangli/yoke/pkg/ref"
 )
 
 // TreeEntry is a nested node view. Entry remains S3's archive listing row.
 type TreeEntry struct {
-	Node     provider.Node `json:"node"`
+	Node     core.Node `json:"node"`
 	Children []TreeEntry   `json:"children,omitempty"`
 }
 
@@ -23,7 +23,7 @@ func isContainer(kind string) bool {
 }
 
 // Walk includes root at depth zero; depth < 0 means no limit.
-func Walk(ctx context.Context, p provider.Provider, loc ref.Locator, depth int) (TreeEntry, error) {
+func Walk(ctx context.Context, p core.Provider, loc ref.Locator, depth int) (TreeEntry, error) {
 	n, err := p.Stat(ctx, loc)
 	if err != nil {
 		return TreeEntry{}, err
@@ -31,7 +31,7 @@ func Walk(ctx context.Context, p provider.Provider, loc ref.Locator, depth int) 
 	return walk(ctx, p, loc, n, depth, 0)
 }
 
-func walk(ctx context.Context, p provider.Provider, loc ref.Locator, n provider.Node, limit, level int) (TreeEntry, error) {
+func walk(ctx context.Context, p core.Provider, loc ref.Locator, n core.Node, limit, level int) (TreeEntry, error) {
 	e := TreeEntry{Node: n}
 	if !isContainer(n.Kind) && n.Children == nil || limit >= 0 && level >= limit {
 		return e, nil
@@ -55,7 +55,7 @@ func walk(ctx context.Context, p provider.Provider, loc ref.Locator, n provider.
 }
 
 // Render emits a declared view. Edges is requested only for graph views.
-func Render(ctx context.Context, out io.Writer, p provider.Provider, loc ref.Locator, view string, depth int, nul bool) error {
+func Render(ctx context.Context, out io.Writer, p core.Provider, loc ref.Locator, view string, depth int, nul bool) error {
 	if view == "edges" || view == "dot" || view == "mermaid" {
 		edges, err := collectEdges(ctx, p, loc, depth)
 		if err != nil {
@@ -91,7 +91,7 @@ func Render(ctx context.Context, out io.Writer, p provider.Provider, loc ref.Loc
 	}
 	switch view {
 	case "listing":
-		return each(e, func(n provider.Node, _ int) error { return json.NewEncoder(out).Encode(n) })
+		return each(e, func(n core.Node, _ int) error { return json.NewEncoder(out).Encode(n) })
 	case "json":
 		return json.NewEncoder(out).Encode(e)
 	case "paths":
@@ -99,9 +99,9 @@ func Render(ctx context.Context, out io.Writer, p provider.Provider, loc ref.Loc
 		if nul {
 			sep = "\x00"
 		}
-		return each(e, func(n provider.Node, _ int) error { _, err := io.WriteString(out, n.Ref+sep); return err })
+		return each(e, func(n core.Node, _ int) error { _, err := io.WriteString(out, n.Ref+sep); return err })
 	case "outline":
-		return each(e, func(n provider.Node, level int) error {
+		return each(e, func(n core.Node, level int) error {
 			_, err := fmt.Fprintf(out, "%s %s\n", strings.Repeat("#", min(level+1, 6)), n.Name)
 			return err
 		})
@@ -116,12 +116,12 @@ func Render(ctx context.Context, out io.Writer, p provider.Provider, loc ref.Loc
 	}
 }
 
-func collectEdges(ctx context.Context, p provider.Provider, loc ref.Locator, depth int) ([]provider.Edge, error) {
+func collectEdges(ctx context.Context, p core.Provider, loc ref.Locator, depth int) ([]core.Edge, error) {
 	root, err := Walk(ctx, p, loc, depth)
 	if err != nil {
 		return nil, err
 	}
-	var edges []provider.Edge
+	var edges []core.Edge
 	var visit func(TreeEntry, int) error
 	visit = func(e TreeEntry, level int) error {
 		if (isContainer(e.Node.Kind) || e.Node.Children != nil) && depth >= 0 && level >= depth {
@@ -151,7 +151,7 @@ func collectEdges(ctx context.Context, p provider.Provider, loc ref.Locator, dep
 	return edges, nil
 }
 
-func each(e TreeEntry, fn func(provider.Node, int) error) error {
+func each(e TreeEntry, fn func(core.Node, int) error) error {
 	var visit func(TreeEntry, int) error
 	visit = func(e TreeEntry, depth int) error {
 		if err := fn(e.Node, depth); err != nil {

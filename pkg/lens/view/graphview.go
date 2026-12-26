@@ -1,4 +1,4 @@
-package lens
+package view
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/qiangli/yoke/pkg/lens/provider"
+	"github.com/qiangli/yoke/pkg/lens/provider/core"
 	"github.com/qiangli/yoke/pkg/lens/stream"
 	"github.com/qiangli/yoke/pkg/ref"
 )
@@ -26,7 +26,7 @@ type ViewOptions struct {
 	Null  bool // paths: NUL-terminated
 }
 
-func graphRow(view string) func([]byte, ViewOptions, bool) ([]byte, error) {
+func GraphRow(view string) func([]byte, ViewOptions, bool) ([]byte, error) {
 	return func(data []byte, o ViewOptions, declared bool) ([]byte, error) {
 		g, err := stream.Decode(bytes.NewReader(data), stream.DecodeOptions{Declared: declared})
 		if err != nil {
@@ -41,7 +41,7 @@ func graphRow(view string) func([]byte, ViewOptions, bool) ([]byte, error) {
 // PullGraph walks loc through p and returns the stream a producer of the same
 // snapshot and options emits. Containers are Walk's directories; edges come
 // from every container the bounded walk expanded.
-func PullGraph(ctx context.Context, p provider.Provider, loc ref.Locator, depth int) (*stream.Graph, error) {
+func PullGraph(ctx context.Context, p core.Provider, loc ref.Locator, depth int) (*stream.Graph, error) {
 	root, err := Walk(ctx, p, loc, depth)
 	if err != nil {
 		return nil, err
@@ -56,7 +56,7 @@ func PullGraph(ctx context.Context, p provider.Provider, loc ref.Locator, depth 
 				return err
 			}
 			rows, err := p.Edges(ctx, l)
-			if err != nil && !errors.Is(err, provider.ErrUnsupported) {
+			if err != nil && !errors.Is(err, core.ErrUnsupported) {
 				return err
 			}
 			g.Edges = append(g.Edges, rows...)
@@ -115,15 +115,15 @@ func RenderGraph(out io.Writer, g *stream.Graph, view string, o ViewOptions) err
 	roots := containment(g, limit)
 	switch view {
 	case "listing":
-		return eachRoot(roots, func(n provider.Node, _ int) error { return enc.Encode(n) })
+		return eachRoot(roots, func(n core.Node, _ int) error { return enc.Encode(n) })
 	case "paths":
 		sep := "\n"
 		if o.Null {
 			sep = "\x00"
 		}
-		return eachRoot(roots, func(n provider.Node, _ int) error { _, err := io.WriteString(out, n.Ref+sep); return err })
+		return eachRoot(roots, func(n core.Node, _ int) error { _, err := io.WriteString(out, n.Ref+sep); return err })
 	case "outline":
-		return eachRoot(roots, func(n provider.Node, level int) error {
+		return eachRoot(roots, func(n core.Node, level int) error {
 			_, err := fmt.Fprintf(out, "%s %s\n", strings.Repeat("#", min(level+1, 6)), n.Name)
 			return err
 		})
@@ -147,7 +147,7 @@ func RenderGraph(out io.Writer, g *stream.Graph, view string, o ViewOptions) err
 }
 
 func containment(g *stream.Graph, limit int) []TreeEntry {
-	byRef := make(map[string]provider.Node, len(g.Nodes))
+	byRef := make(map[string]core.Node, len(g.Nodes))
 	for _, n := range g.Nodes {
 		byRef[n.Ref] = n
 	}
@@ -201,7 +201,7 @@ func containment(g *stream.Graph, limit int) []TreeEntry {
 	return roots
 }
 
-func eachRoot(roots []TreeEntry, fn func(provider.Node, int) error) error {
+func eachRoot(roots []TreeEntry, fn func(core.Node, int) error) error {
 	for _, r := range roots {
 		if err := each(r, fn); err != nil {
 			return err

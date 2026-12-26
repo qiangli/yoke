@@ -34,7 +34,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangli/yoke/pkg/lens/provider"
+	"github.com/qiangli/yoke/pkg/lens/provider/core"
 )
 
 const (
@@ -163,8 +163,8 @@ func SnapshotCursor(provider, target, query, rev string) Cursor {
 type Graph struct {
 	Source string
 	Rev    string
-	Nodes  []provider.Node
-	Edges  []provider.Edge
+	Nodes  []core.Node
+	Edges  []core.Edge
 	Cursor *Cursor
 	// Framed reports that the input began with a header (Decode only).
 	Framed bool
@@ -172,12 +172,12 @@ type Graph struct {
 
 type nodeRec struct {
 	T string `json:"t"`
-	provider.Node
+	core.Node
 }
 
 type edgeRec struct {
 	T string `json:"t"`
-	provider.Edge
+	core.Edge
 }
 
 type cursorRec struct {
@@ -195,7 +195,7 @@ func (g *Graph) Canonicalize() error {
 			return fmt.Errorf("stream: duplicate node ref %q", n.Ref)
 		}
 		if n.SchemaVersion == "" {
-			n.SchemaVersion = provider.NodeSchema
+			n.SchemaVersion = core.NodeSchema
 		}
 		if n.Attrs == nil {
 			n.Attrs = map[string]any{}
@@ -214,7 +214,7 @@ func (g *Graph) Canonicalize() error {
 	for i := range g.Edges {
 		e := &g.Edges[i]
 		if e.SchemaVersion == "" {
-			e.SchemaVersion = provider.EdgeSchema
+			e.SchemaVersion = core.EdgeSchema
 		}
 		if e.Attrs == nil {
 			e.Attrs = map[string]any{}
@@ -344,7 +344,7 @@ func IsRecords(data []byte) bool {
 	}
 	switch h.T {
 	case "node", "edge":
-		return h.SchemaVersion == provider.NodeSchema || h.SchemaVersion == provider.EdgeSchema
+		return h.SchemaVersion == core.NodeSchema || h.SchemaVersion == core.EdgeSchema
 	case "cursor":
 		return true
 	}
@@ -461,16 +461,16 @@ func validRev(rev string) bool {
 	return err == nil
 }
 
-func validNode(n provider.Node) error {
-	if n.SchemaVersion != provider.NodeSchema || n.Ref == "" || n.Kind == "" || n.Type == "" || n.Attrs == nil {
-		return fmt.Errorf("stream: invalid %s record", provider.NodeSchema)
+func validNode(n core.Node) error {
+	if n.SchemaVersion != core.NodeSchema || n.Ref == "" || n.Kind == "" || n.Type == "" || n.Attrs == nil {
+		return fmt.Errorf("stream: invalid %s record", core.NodeSchema)
 	}
 	return nil
 }
 
-func validEdge(e provider.Edge) error {
-	if e.SchemaVersion != provider.EdgeSchema || e.Src == "" || e.Rel == "" || e.Dst == "" || e.Attrs == nil {
-		return fmt.Errorf("stream: invalid %s record", provider.EdgeSchema)
+func validEdge(e core.Edge) error {
+	if e.SchemaVersion != core.EdgeSchema || e.Src == "" || e.Rel == "" || e.Dst == "" || e.Attrs == nil {
+		return fmt.Errorf("stream: invalid %s record", core.EdgeSchema)
 	}
 	return nil
 }
@@ -531,13 +531,13 @@ func NewBuilder(source string) *Builder {
 
 // Node adds n unless a node with its ref is already present. Empty schema
 // version and attrs are filled.
-func (b *Builder) Node(n provider.Node) {
+func (b *Builder) Node(n core.Node) {
 	if b.nodes[n.Ref] {
 		return
 	}
 	b.nodes[n.Ref] = true
 	if n.SchemaVersion == "" {
-		n.SchemaVersion = provider.NodeSchema
+		n.SchemaVersion = core.NodeSchema
 	}
 	if n.Attrs == nil {
 		n.Attrs = map[string]any{}
@@ -558,7 +558,7 @@ func (b *Builder) Edge(src, rel, dst string, attrs map[string]any) {
 	if attrs == nil {
 		attrs = map[string]any{}
 	}
-	b.Graph.Edges = append(b.Graph.Edges, provider.Edge{SchemaVersion: provider.EdgeSchema, Src: src, Rel: rel, Dst: dst, Attrs: attrs})
+	b.Graph.Edges = append(b.Graph.Edges, core.Edge{SchemaVersion: core.EdgeSchema, Src: src, Rel: rel, Dst: dst, Attrs: attrs})
 }
 
 // Encode writes the framed stream with a snapshot cursor bound to
