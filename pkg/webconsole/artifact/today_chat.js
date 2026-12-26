@@ -1,220 +1,133 @@
 (function () {
   'use strict';
-
-  const IDLE_REFRESH_MS = 15000;
-  const WORKING_REFRESH_MS = 1500;
   const slot = document.getElementById('today-chat-slot');
   if (!slot) return;
 
-  const style = document.createElement('style');
-  style.textContent = [
-    '#today-chat-card { border: 1px solid var(--border); border-radius: 12px; background: var(--card); display: flex; flex-direction: column; min-height: 420px; }',
-    '#today-chat-head { padding: .75rem 1rem; border-bottom: 1px solid var(--border); font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: .5rem; }',
-    '#today-chat-title-wrap { display: flex; align-items: center; gap: .5rem; }',
-    '#today-chat-change { font: inherit; font-size: .75rem; font-weight: 400; padding: .15rem .45rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--muted-foreground); cursor: pointer; }',
-    '#today-chat-change[hidden] { display: none; }',
-    '#today-chat-state-wrap { display: flex; align-items: center; gap: .4rem; }',
-    '#today-chat-state { font-size: .8rem; font-weight: 400; color: var(--muted-foreground); }',
-    '.tc-action-btn, #today-chat-retry { font: inherit; font-size: .78rem; padding: .22rem .6rem; border-radius: 6px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); cursor: pointer; text-decoration: none; display: inline-block; }',
-    '#today-chat-retry[hidden], #today-chat-signin[hidden], #today-chat-picker[hidden] { display: none; }',
-    '#today-chat-picker { padding: .85rem 1rem; border-bottom: 1px solid var(--border); background: var(--background); display: flex; flex-direction: column; gap: .55rem; font-size: .9rem; }',
-    '#today-chat-picker h3 { margin: 0; font-size: .95rem; }',
-    '#today-chat-picker p { margin: 0; font-size: .82rem; color: var(--muted-foreground); }',
-    '.tc-pick-row { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .45rem .6rem; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }',
-    '#today-chat-list { flex: 1; padding: .75rem 1rem; display: flex; flex-direction: column; gap: .6rem; overflow-y: auto; max-height: 520px; }',
-    '.tc-empty { font-size: .88rem; color: var(--muted-foreground); }',
-    '.tc-msg { padding: .55rem .75rem; border-radius: 10px; background: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; font-size: .92rem; }',
-    '.tc-msg.tc-owner { align-self: flex-end; background: var(--primary); color: #fff; }',
-    '.tc-msg.tc-error { border: 1px solid var(--warn); background: var(--background); }',
-    '.tc-msg-retry { margin-top: .4rem; }',
-    '.tc-who { font-size: .75rem; color: var(--muted-foreground); margin-bottom: .15rem; }',
-    '.tc-msg.tc-owner .tc-who { color: rgba(255,255,255,.85); }',
-    '#today-chat-form { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid var(--border); }',
-    '#today-chat-input { flex: 1; min-width: 0; font: inherit; padding: .45rem .65rem; border-radius: 8px; border: 1px solid var(--border); background: var(--background); color: var(--foreground); }',
-    '#today-chat-send { font: inherit; padding: .45rem .85rem; border-radius: 8px; border: 0; background: var(--primary); color: #fff; cursor: pointer; }'
-  ].join('\n');
-  document.head.append(style);
-
-  const card = document.createElement('div');
-  card.id = 'today-chat-card';
-
-  const head = document.createElement('div');
-  head.id = 'today-chat-head';
-  const titleWrap = document.createElement('span');
-  titleWrap.id = 'today-chat-title-wrap';
-  const title = document.createElement('span');
-  title.id = 'today-chat-title';
-  title.textContent = 'Assistant';
-  const changeBtn = document.createElement('button');
-  changeBtn.id = 'today-chat-change';
-  changeBtn.type = 'button';
-  changeBtn.textContent = 'Change';
-  changeBtn.hidden = true;
-  titleWrap.append(title, changeBtn);
-
-  const stateWrap = document.createElement('span');
-  stateWrap.id = 'today-chat-state-wrap';
-  const stateEl = document.createElement('span');
-  stateEl.id = 'today-chat-state';
-  const signInLink = document.createElement('a');
-  signInLink.id = 'today-chat-signin';
-  signInLink.className = 'tc-action-btn';
-  signInLink.textContent = 'Sign in';
-  signInLink.href = 'login?next=%2Ftoday%2F';
-  signInLink.hidden = true;
-  const retryBtn = document.createElement('button');
-  retryBtn.id = 'today-chat-retry';
-  retryBtn.type = 'button';
-  retryBtn.textContent = 'Try again';
-  retryBtn.hidden = true;
-  stateWrap.append(stateEl, signInLink, retryBtn);
-  head.append(titleWrap, stateWrap);
-
-  const picker = document.createElement('div');
-  picker.id = 'today-chat-picker';
-  picker.hidden = true;
-
-  const list = document.createElement('div');
-  list.id = 'today-chat-list';
-  list.setAttribute('aria-live', 'polite');
-
-  const form = document.createElement('form');
-  form.id = 'today-chat-form';
-  const input = document.createElement('input');
-  input.id = 'today-chat-input';
-  input.type = 'text';
-  input.placeholder = 'Write a message…';
-  input.autocomplete = 'off';
-  const sendBtn = document.createElement('button');
-  sendBtn.id = 'today-chat-send';
-  sendBtn.type = 'submit';
-  sendBtn.textContent = 'Send';
-  form.append(input, sendBtn);
-
-  const to = document.createElement('select');
-  to.id = 'today-chat-to';
-  to.style.maxWidth = '85%';
-  const label = document.createElement('label');
-  label.style.padding = '.6rem 1rem';
-  label.append('To ', to);
-  let seatKey = '';
-  function updateSeats(seats) {
-    const key = JSON.stringify(seats);
-    if (!seats || key === seatKey) return;
-    seatKey = key;
-    const chosen = to.value;
-    to.replaceChildren();
-    for (const seat of seats) {
-      const option = document.createElement('option');
-      option.value = seat.id;
-      option.textContent = seat.id.replace(':', ' · sprint #') + ' · ' +
-        (seat.name || 'Vacant') + ' — ' + seat.task;
-      to.append(option);
-    }
-    if (chosen) {
-      if (!seats.some(s => s.id === chosen)) {
-        const missing = new Option('Seat unavailable. Choose another', chosen);
-        missing.disabled = true;
-        to.append(missing);
-      }
-      to.value = chosen;
-    }
+  function el(tag, attrs = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
   }
-  const launch = document.createElement('details');
-  launch.hidden = true;
-  launch.style.padding = '.4rem 1rem';
-  const summary = document.createElement('summary');
-  summary.textContent = 'Start a session';
-  const startForm = document.createElement('form');
-  startForm.style.cssText = 'display:grid;gap:.5rem;padding:.6rem 0';
-  const member = document.createElement('select');
-  member.setAttribute('aria-label', 'Team member');
-  const project = document.createElement('select');
-  project.setAttribute('aria-label', 'Project');
-  const purpose = document.createElement('input');
-  purpose.placeholder = 'What should this session work on?';
-  purpose.maxLength = 140;
-  purpose.required = true;
-  const unattended = document.createElement('input');
-  unattended.type = 'checkbox';
-  unattended.autocomplete = 'off';
-  const consent = document.createElement('label');
-  consent.append(unattended, ' Allow unattended work for this session');
-  const start = document.createElement('button');
-  start.textContent = 'Start session';
-  start.disabled = true;
-  const notice = document.createElement('span');
-  notice.setAttribute('role', 'status');
-  startForm.append(member, project, purpose, consent, start, notice);
-  launch.append(summary, startForm);
-  launch.addEventListener('toggle', async function () {
-    if (!launch.open) return;
-    start.disabled = true;
-    member.replaceChildren();
-    project.replaceChildren();
-    notice.textContent = 'Checking team…';
-    try {
-      const projects = await fetch('api/today/chat/projects', {cache:'no-store'});
-      if (!projects.ok) throw new Error();
-      for (const item of await projects.json()) project.append(new Option(item.name, item.id));
-      if (!project.value) {
-        notice.textContent = 'No project. Run bashy sprint track N in a Git checkout, then reopen.';
-        return;
-      }
-      const res = await fetch('api/team', {cache: 'no-store'});
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      for (const m of data.members || []) {
-        if (!m.working) member.append(new Option(m.nick || m.name, m.name));
-      }
-      for (const m of data.addable || []) {
-        const option = new Option('Add ' + m.label, m.name);
-        option.dataset.add = 'yes';
-        member.append(option);
-      }
-      start.disabled = !member.value;
-      notice.textContent = member.value ? '' : 'No available members. Check Team.';
-    } catch (_) { notice.textContent = 'Could not load members. Reopen to retry.'; }
+  const button = (id, text) => el('button', {
+    type: 'button',
+    id: 'today-chat-' + id
+  }, text);
+  document.head.append(el('style', {}, `
+  #today-chat-card {position:relative;display:flex;flex-direction:column;height:clamp(400px,calc(100dvh - 10rem),850px);background:var(--card);border:1px solid var(--border);border-radius:14px;font-size:15px;line-height:1.45;color:var(--foreground)}
+  #today-chat-card [hidden]{display:none}
+  #today-chat-card button,#today-chat-card select,#today-chat-input{font:inherit;color:inherit;background:transparent;border:none}
+  #today-chat-card button {cursor:pointer;padding:7px;border-radius:8px}
+  #today-chat-card button:hover {background:var(--muted)}
+  #today-chat-card button:disabled{opacity:.6;cursor:wait}
+  #today-chat-head {display:flex;align-items:center;padding:10px 14px;gap:6px;border-bottom:1px solid var(--border)}
+  #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1}
+  #today-chat-card #today-chat-more {font-weight:700;letter-spacing:2px}
+  .tc-dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;background:var(--off,#aaa)}
+  .tc-dot.live{background:var(--ok,#179557)}
+  .tc-label{overflow-wrap:anywhere;min-width:0;font-size:14px}
+  .tc-label strong{font-size:16px;font-weight:600}
+  .tc-label span,.tc-state,.tc-empty,.tc-agent small,.tc-who,#today-chat-state {color:var(--muted-foreground)}
+  .tc-pop {position:absolute;top:55px;left:12px;right:12px;padding:6px;z-index:3;max-height:65%;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002}
+  #today-chat-card .tc-agent {display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
+  .tc-agent small {display:block;white-space:normal}
+  .tc-state{font-size:12px;margin-left:6px;white-space:nowrap}
+  .tc-empty {font-size:14px}
+  #today-chat-agent .tc-label {flex:1}
+  #today-chat-slot {container-type:inline-size}
+  @container (max-width:410px){.tc-label span{display:block}.tc-state{margin:0}}
+  #today-chat-card #today-chat-agent:hover{background:var(--muted)}
+  #today-chat-card #today-chat-send {white-space:normal;max-width:42%}
+  #today-chat-menu {left:auto;min-width:145px}
+  #today-chat-menu a,#today-chat-menu label{display:block;padding:8px 12px;color:inherit;text-decoration:none}
+  #today-chat-menu a:hover{background:var(--muted)}
+  #today-chat-list{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+  .tc-msg{flex:none;align-self:flex-start;max-width:88%;border-radius:14px 14px 14px 4px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--muted)}
+  .tc-owner{align-self:flex-end;border-radius:14px 14px 4px 14px;background:var(--primary);color:white}
+  .tc-owner a {color:inherit}
+  .tc-who{font-size:12px;margin-top:3px}
+  .tc-owner .tc-who{color:inherit}
+  #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px;padding:9px;border-radius:12px}
+  #today-chat-form:focus-within{border-color:var(--primary)}
+  #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
+  #today-chat-card #today-chat-send{background:var(--primary);color:white;font-weight:600;padding:7px 15px}
+  #today-chat-launch,#today-chat-notice:not(:empty){padding:8px 16px 0;font-size:14px}
+  #today-chat-launch{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  #today-chat-card #today-chat-project{border:1px solid var(--border);border-radius:6px;padding:4px;max-width:100%;background:var(--card)}
+  #today-chat-launch label{margin-right:auto}
+  `));
+  const agent = button('agent', '');
+  const more = button('more', '•••');
+  more.setAttribute('aria-label', 'More');
+  const people = el('div', {
+    class: 'tc-pop',
+    id: 'today-chat-people'
   });
-  startForm.addEventListener('submit', async function (event) {
-    event.preventDefault();
-    if (start.disabled || !purpose.value.trim()) return;
-    const option = member.selectedOptions[0];
-    const name = option.value;
-    start.disabled = true;
-    notice.textContent = 'Starting…';
-    async function post(path, body) {
-      const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      return result;
-    }
-    try {
-      if (option.dataset.add) {
-        await post('api/team/add', {name});
-        delete option.dataset.add;
-      }
-      const result = await post('api/today/chat/session', {name, project:project.value, task:purpose.value, unattended:unattended.checked});
-      await loadMessages();
-      to.value = result.seat;
-      purpose.value = '';
-      unattended.checked = false;
-      if (!to.value) { notice.textContent = 'Session started. Refresh to see the new seat.'; return; }
-      launch.open = false;
-      input.focus();
-    } catch (error) {
-      notice.textContent = error.message || 'Check Team before retrying.';
-      start.disabled = false;
-    }
+  const menu = el('div', {
+    class: 'tc-pop',
+    id: 'today-chat-menu'
   });
-  card.append(head, label, launch, picker, list, form);
+  const list = el('div', {
+    id: 'today-chat-list',
+    'aria-live': 'polite'
+  });
+  const notice = el('div', {
+    id: 'today-chat-notice',
+    role: 'status'
+  });
+  const launch = el('div', {
+    id: 'today-chat-launch'
+  });
+  const input = el('textarea', {
+    id: 'today-chat-input',
+    rows: 3,
+    'aria-label': 'Message'
+  });
+  const send = button('send', 'Send');
+  send.type = 'submit';
+  const form = el('form', {
+    id: 'today-chat-form'
+  }, input, send);
+  const card = el('div', {
+    id: 'today-chat-card'
+  }, el('div', {
+    id: 'today-chat-head'
+  }, agent, more), people, menu, list, notice, launch, form);
   slot.replaceChildren(card);
+  launch.hidden = true;
 
+  function closeMenus() {
+    menu.hidden = people.hidden = true;
+    agent.setAttribute('aria-expanded', 'false');
+    more.setAttribute('aria-expanded', 'false');
+  }
+  closeMenus();
+  for (const [trigger, pop] of [
+      [agent, people],
+      [more, menu]
+    ]) {
+    trigger.setAttribute('aria-controls', pop.id);
+    trigger.onclick = () => {
+      const open = pop.hidden;
+      closeMenus();
+      if (open) {
+        pop.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true')
+      }
+    };
+  }
+  document.addEventListener('click', e => {
+    if (!card.firstChild.contains(e.target) && !menu.contains(e.target)) closeMenus()
+  });
+  card.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeMenus()
+  });
   // appendSafeText renders untrusted assistant output strictly as plain text
   // plus safe http/https markdown links that show their destination address.
   // No HTML is parsed, no images or external resources are loaded, and
   // javascript: or other schemes remain inert text.
   const linkRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g;
+
   function appendSafeText(parent, text) {
     const src = String(text == null ? '' : text);
     let last = 0;
@@ -237,381 +150,568 @@
     }
   }
 
-  let lastRenderedKey = '';
   const account = slot.dataset.hosted;
   const preference = 'today.computer.' + account;
-  let lastFailedSend = null;
-  let machine = '';
-  let generation = 0;
-  const computer = document.createElement('select');
-  computer.id = 'today-chat-computer';
-  const computerLabel = document.createElement('label');
-  computerLabel.style.padding = '.6rem 1rem';
-  computerLabel.append('Computer ', computer);
+  const computer = el('select', {
+    id: 'today-chat-computer'
+  });
+  const computerLabel = el('label', {}, 'Computer ', computer);
   computerLabel.hidden = true;
+  menu.append(computerLabel);
+  for (const [label, url] of [
+      ['Sprints', 'sprint'],
+      ['Rooms', 'meet'],
+      ['Team', 'team']
+    ])
+    menu.append(el('a', {
+      href: '/' + url + '/'
+    }, label));
+  let machine = '',
+    active = '',
+    view = {},
+    members = [],
+    agents = [],
+    timer, epoch = 0,
+    rendered = '',
+    pending = null;
   const drafts = new Map();
-  function storageKey() { return 'today.pending.' + account + '.' + machine; }
-  function restoreDraft() {
-    lastFailedSend = drafts.get(machine) || null;
-    try {
-      lastFailedSend = JSON.parse(sessionStorage.getItem(storageKey())) || lastFailedSend;
-    } catch (_) { /* In-memory drafts remain available. */ }
-    input.value = lastFailedSend ? lastFailedSend.text : '';
+  const failures = new Map();
+  const key = () => JSON.stringify([machine, active]);
+  const storageKey = () => 'today.pending.' + account + '.' + machine;
+
+  function remember(req) {
+    pending = req;
+    if (account) try {
+      if (req) sessionStorage.setItem(storageKey(), JSON.stringify(req));
+      else sessionStorage.removeItem(storageKey())
+    } catch {}
   }
-  function showComputers(res) {
-    let choices;
-    try { choices = JSON.parse(res.headers.get('X-Today-Computers')); } catch (_) { return; }
-    if (!Array.isArray(choices) || !choices.length) return;
-    const selected = res.headers.get('X-Today-Machine');
-    if (selected && !machine) {
-      const pending = lastFailedSend;
-      if (pending) remember(null);
-      machine = selected;
-      try { localStorage.setItem(preference, machine); } catch (_) {}
-      if (pending) remember({...pending, machine});
-    }
-    const key = JSON.stringify(choices);
-    if (key !== computer.dataset.choices) {
-      computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
-      computer.dataset.choices = key;
-    }
-    computer.value = machine;
-    computerLabel.hidden = false;
-    computer.disabled = choices.length === 1 && computer.value !== '';
+
+  function restore() {
+    pending = null;
+    if (account) try {
+      pending = JSON.parse(sessionStorage.getItem(storageKey()))
+    } catch {}
   }
   if (account) {
-    label.before(computerLabel);
-    try { machine = localStorage.getItem(preference) || ''; } catch (_) {}
-    restoreDraft();
-    computer.addEventListener('change', () => {
-      if (sendBtn.disabled || !computer.value || computer.value === machine) return;
-      if (!lastFailedSend) {
-        if (input.value) drafts.set(machine, {text:input.value});
-        else drafts.delete(machine);
-      }
-      machine = computer.value;
-      generation++;
-      try { localStorage.setItem(preference, machine); } catch (_) {}
-      restoreDraft();
-      if (lastFailedSend && !lastFailedSend.id) lastFailedSend = null;
-      to.replaceChildren();
-      seatKey = '';
-      title.textContent = 'Assistant';
-      stateEl.textContent = 'Checking…';
-      renderMessages([]);
-      loadMessages();
-    });
-  }
-
-  function remember(request) {
-    lastFailedSend = request;
-    if (!account) return;
-    if (request) drafts.set(machine, request); else drafts.delete(machine);
     try {
-      if (request) sessionStorage.setItem(storageKey(), JSON.stringify(request));
-      else sessionStorage.removeItem(storageKey());
-    } catch (_) { /* Keep the in-memory draft when browser storage is disabled. */ }
+      machine = localStorage.getItem(preference) || ''
+    } catch {}
+    restore()
   }
 
-  function hostedRequest(body) {
+  function computers(res) {
+    let choices;
+    try {
+      choices = JSON.parse(res.headers.get('X-Today-Computers'))
+    } catch {}
+    if (!choices?.length) return;
+    if (!machine) {
+      machine = res.headers.get('X-Today-Machine') || '';
+      try {
+        localStorage.setItem(preference, machine)
+      } catch {}
+      restore();
+    }
+    computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
+    computer.value = machine;
+    computerLabel.hidden = choices.length === 1 && !!computer.value;
+  }
+  computer.onchange = () => {
+    if (!computer.value || machine === computer.value || send.disabled) return;
+    drafts.set(key(), input.value);
+    machine = computer.value;
+    try {
+      localStorage.setItem(preference, machine)
+    } catch {}
+    active = '';
+    agents = [];
+    view = {};
+    input.value = '';
+    rendered = '';
+    people.replaceChildren();
+    notice.replaceChildren();
+    agent.textContent = 'Assistant';
+    list.replaceChildren();
+    closeMenus();
+    restore();
+    load();
+  };
+
+  function request(body) {
+    const post = account || body.op === 'send';
+    const headers = {
+      'Content-Type': 'application/json'
+    };
+    if (account) Object.assign(headers, {
+      'X-Today-Account': account,
+      'X-Today-Machine': machine,
+      'X-Today-Operation': body.op
+    });
+    if (!account) delete body.op;
     return fetch('/api/today/chat/messages', {
-      method: 'POST', cache: 'no-store', credentials: 'same-origin', redirect: 'error',
-      headers: {'Content-Type':'application/json', 'X-Today-Account':account, 'X-Today-Machine':machine, 'X-Today-Operation':body.op},
-      body: JSON.stringify(body)
+      method: post ? 'POST' : 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers,
+      body: post ? JSON.stringify(body) : undefined
     });
   }
-  function retryPending() {
-    const draft = lastFailedSend;
-    if (draft) return sendText(draft.text, draft.seat, draft.id);
+  const current = () => agents.find(a => a.id === active);
+
+  function label(a, details) {
+    const meta = [a.tool, a.model, a.level].filter(Boolean);
+    const line = el('span', {
+      class: 'tc-label'
+    }, el('strong', {}, a.nick), el('span', {}, meta.length ? ' · ' + meta.join(' · ') : ''));
+    if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
+    const last = historyFor(a).at(-1);
+    const waiting = last && last.role !== 'owner' && /\?\s*$/.test(last.text);
+    const state = !a.running ? 'not running' : working(a) ? 'working' : waiting ? 'Waiting for you' : a
+      .work ? 'working' : 'ready';
+    line.append(el('small', {
+      class: 'tc-state'
+    }, state));
+    return [el('span', {
+      class: 'tc-dot' + (a.running ? ' live' : ''),
+      title: state,
+      'aria-label': state
+    }), line];
   }
-  input.addEventListener('input', () => {
-    if (account && lastFailedSend && input.value !== lastFailedSend.text) remember(null);
-  });
-  let pollTimer = null;
-  let pickerOpened = false;
 
-  function renderMessages(messages) {
-    const arr = Array.isArray(messages) ? messages : [];
-    const key = JSON.stringify(arr.map(function (m) {
-      return [m.role, m.speaker, m.status, m.text, m.ts, m.seat, m.delivery];
-    }));
-    if (key === lastRenderedKey) return;
-    const isFirst = lastRenderedKey === '';
-    const nearBottom = isFirst || (list.scrollHeight - list.scrollTop - list.clientHeight < 80);
-    lastRenderedKey = key;
+  function historyFor(a) {
+    return (view.messages || []).filter(m => m.agent_key && a.agent_key ? m.agent_key === a.agent_key : a
+      .seats.includes(m.seat || 'assistant'));
+  }
 
-    list.replaceChildren();
-    if (!arr.length) {
-      const empty = document.createElement('div');
-      empty.className = 'tc-empty';
-      empty.textContent = 'No messages yet. Say hello to start.';
-      list.append(empty);
-      return;
+  function working(a) {
+    const m = historyFor(a).at(-1);
+    return a.seats.includes('assistant') && view.working || m?.role === 'owner' && ['sent', 'delivered',
+      'waiting'
+    ].includes(m.status);
+  }
+
+  function roster() {
+    const map = new Map();
+    const seats = view.seats?.length ? view.seats : [{
+      id: 'assistant',
+      name: view.assistant_name
+    }];
+    for (const seat of seats) {
+      if (!seat.name && seat.id !== 'assistant') continue;
+      const member = members.find(m => seat.agent_key ? m.agent_key === seat.agent_key : m.name === seat
+        .name || m.nick === seat.name);
+      if (view.needs_assistant && !account && seat.id === 'assistant') continue;
+      const id = member?.name || seat.agent_key || seat.name || 'assistant';
+      const a = map.get(id) || {
+        ...member,
+        ...seat,
+        id,
+        assign: false,
+        nick: member?.nick || seat.nick || seat.name || 'Assistant',
+        running: true,
+        seat: seat.id,
+        seats: []
+      };
+      a.seats.push(seat.id);
+      if (seat.id.startsWith('manager:')) a.work = seat.task;
+      map.set(id, a);
     }
-    let lastOwnerText = '';
-    for (const msg of arr) {
-      if (msg.role === 'owner') lastOwnerText = msg.text || '';
-      const box = document.createElement('div');
-      box.className = 'tc-msg' +
-        (msg.role === 'owner' ? ' tc-owner' : '') +
-        (msg.status === 'error' ? ' tc-error' : '');
-      const who = document.createElement('div');
-      who.className = 'tc-who';
-      who.textContent = msg.role === 'owner' ? 'You' : (msg.speaker || 'Assistant');
-      if (msg.seat) who.textContent += ' · ' + msg.seat + ' · ' + msg.status +
-        (msg.delivery ? ' · ' + msg.delivery : '');
-      const body = document.createElement('div');
-      if (msg.status === 'error') {
-        body.textContent = msg.text || 'Your assistant could not answer.';
-      } else {
-        appendSafeText(body, msg.text);
+    for (const m of members)
+      if (!map.has(m.name)) map.set(m.name, {
+        ...m,
+        id: m.name,
+        nick: m.nick || m.name,
+        seats: [],
+        running: m.working
+      });
+    agents = Array.from(map.values()).sort((a, b) => Number(!!b.running) - Number(!!a.running));
+    people.replaceChildren();
+    for (const a of agents) {
+      const row = el('button', {
+        type: 'button',
+        class: 'tc-agent'
+      }, ...label(a, true));
+      row.onclick = () => a.assign ? assign(a) : choose(a);
+      people.append(row);
+    }
+    if (!active && view.needs_assistant && !account) {
+      agent.textContent = 'Choose an agent ⌄';
+      if (!agents.length) unavailable('No team members are available.');
+      else if (!people.dataset.opened) {
+        people.dataset.opened = 'yes';
+        agent.click()
       }
-      box.append(who, body);
-      if (msg.status === 'error' && lastOwnerText) {
-        const retryMsg = document.createElement('button');
-        retryMsg.type = 'button';
-        retryMsg.className = 'tc-action-btn tc-msg-retry';
-        retryMsg.textContent = 'Try again';
-        const resendText = lastOwnerText;
-        retryMsg.addEventListener('click', function () {
-          sendText(resendText, msg.seat || "assistant");
-        });
-        box.append(retryMsg);
+    } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || agents[0], false);
+    else if (current()) {
+      if (current().seat) {
+        launch.hidden = true;
+        send.disabled = false;
+      } else if (launch.hidden && send.textContent === 'Send') {
+        prepareStart(current()).catch(() => unavailable('Could not load projects.'));
       }
+      draw();
+    } else {
+      send.disabled = true;
+      unavailable('This agent is no longer available.');
+    }
+  }
+  async function assign(a) {
+    closeMenus();
+    try {
+      const res = await fetch('/api/today/chat/assistant', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          name: a.name
+        })
+      });
+      if (!res.ok) return unavailable('Could not assign the assistant.');
+      active = '';
+      await load();
+    } catch {
+      unavailable('Could not assign the assistant.')
+    }
+  }
+
+  function choose(a, focus = true) {
+    if (!a || send.disabled && agent.disabled) return;
+    if (active) drafts.set(key(), input.value);
+    active = a.id;
+    rendered = '';
+    closeMenus();
+    launch.hidden = true;
+    notice.replaceChildren();
+    if (focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
+      .text : '');
+    send.disabled = false;
+    if (!a.seat) prepareStart(a).catch(() => {
+      if (active === a.id) unavailable('Could not load projects.')
+    });
+    draw();
+    if (failures.has(key())) showFailed();
+    if (focus) input.focus({
+      preventScroll: true
+    });
+  }
+
+  function draw() {
+    const a = current();
+    if (!a) return;
+    agent.replaceChildren(...label(a, false), el('span', {
+      'aria-hidden': 'true'
+    }, '⌄'));
+    agent.querySelector('strong').id = 'today-chat-title';
+    send.textContent = a.seat ? 'Send' : 'Start and send';
+    input.placeholder = 'Message ' + a.nick;
+    const messages = historyFor(a);
+    const hash = JSON.stringify([messages, working(a)]);
+    if (rendered === hash) return;
+    const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
+    rendered = hash;
+    list.replaceChildren();
+    let last = '';
+    for (const m of messages) {
+      const own = m.role === 'owner';
+      if (own) last = m.text;
+      const box = el('div', {
+        class: 'tc-msg' + (own ? ' tc-owner' : '')
+      });
+      appendSafeText(box, m.text || '');
+      if (m.status === 'error' && last) {
+        const text = last,
+          retry = el('button', {
+            type: 'button',
+            class: 'tc-msg-retry'
+          }, 'Try again');
+        retry.onclick = () => deliver(text, a.seat);
+        box.append(retry);
+      }
+      if (m.status === 'error') box.append(el('div', {
+        class: 'tc-who'
+      }, 'Failed'));
+      else if (m.delivery || ['pending', 'queued', 'failed'].includes(m.status)) box.append(el('div', {
+        class: 'tc-who'
+      }, m.delivery || m.status));
       list.append(box);
     }
-    if (nearBottom) {
-      list.scrollTop = list.scrollHeight;
-    }
+    if (working(a)) list.append(el('div', {
+      class: 'tc-empty'
+    }, a.nick + ' is working…'));
+    else if (!messages.length) list.append(el('div', {
+      class: 'tc-empty'
+    }, 'Write to ' + a.nick + ' below.'));
+    if (failures.has(key())) showFailed();
+    if (bottom) list.scrollTop = list.scrollHeight;
   }
 
-  async function openPicker() {
-    pickerOpened = true;
-    picker.hidden = false;
-    picker.replaceChildren();
-    const heading = document.createElement('h3');
-    heading.textContent = 'Who should be your assistant?';
-    const note = document.createElement('p');
-    note.textContent = 'Your assistant answers you here and can do work on this computer for you, such as changing files. It cannot approve decisions that are yours.';
-    picker.append(heading, note);
+  function status(text, action) {
+    notice.replaceChildren(el('span', {
+      id: 'today-chat-state'
+    }, text));
+    if (action) notice.append(' ', action);
+  }
+
+  function failure(body, again) {
+    if (body.sign_in_required) return status(body.error || 'Sign in to chat.', el('a', {
+      id: 'today-chat-signin',
+      href: 'login?next=%2Ftoday%2F'
+    }, 'Sign in'));
+    const retry = button('retry', 'Try again');
+    retry.onclick = again;
+    status(body.error || 'Could not connect.', retry);
+  }
+  const schedule = working => {
+    clearTimeout(timer);
+    timer = setTimeout(() => document.hidden ? schedule(false) : load(), working ? (account ? 4000 :
+      1500) : 15000)
+  };
+  async function load() {
+    const n = ++epoch;
     try {
-      const res = await fetch('api/today/chat/assistant/options', {
-        cache: 'no-store',
-        credentials: 'same-origin'
-      });
+      const res = await request({
+          op: 'read'
+        }),
+        data = await res.json();
+      if (n !== epoch) return;
+      if (account) computers(res);
       if (!res.ok) {
-        const p = document.createElement('p');
-        p.textContent = 'Could not load your team right now.';
-        picker.append(p);
-        return;
+        failure(data, load);
+        schedule(false);
+        return
       }
-      const data = await res.json();
-      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
-      if (!candidates.length) {
-        const row = document.createElement('div');
-        row.className = 'tc-pick-row';
-        const txt = document.createElement('span');
-        txt.textContent = 'Add someone to your team first';
-        const link = document.createElement('a');
-        link.className = 'tc-action-btn';
-        link.href = 'team/';
-        link.textContent = 'Open Team';
-        row.append(txt, link);
-        picker.append(row);
-        return;
-      }
-      for (const c of candidates) {
-        const row = document.createElement('div');
-        row.className = 'tc-pick-row';
-        const name = document.createElement('span');
-        name.textContent = c.label || c.nick || c.name;
-        const choose = document.createElement('button');
-        choose.type = 'button';
-        choose.className = 'tc-action-btn';
-        choose.textContent = 'Choose';
-        choose.addEventListener('click', async function () {
-          choose.disabled = true;
-          try {
-            const resp = await fetch('api/today/chat/assistant', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: c.name })
-            });
-            if (resp.ok) {
-              picker.hidden = true;
-              pickerOpened = false;
-              await loadMessages();
-            } else {
-              const errBody = await resp.json().catch(function () { return {}; });
-              stateEl.textContent = (errBody && errBody.error) || 'Could not choose this member right now.';
-              choose.disabled = false;
-            }
-          } catch (e) {
-            stateEl.textContent = 'Could not choose this member right now.';
-            choose.disabled = false;
-          }
+      if (notice.querySelector('#today-chat-retry,#today-chat-signin') && !pending) notice
+        .replaceChildren();
+      view = data;
+      if (!account && data.needs_assistant) {
+        const options = await fetch('/api/today/chat/assistant/options', {
+          cache: 'no-store'
         });
-        row.append(name, choose);
-        picker.append(row);
+        members = options.ok ? ((await options.json()).candidates || []).map(m => ({
+          ...m,
+          assign: true
+        })) : [];
+      } else if (!account && data.can_start) {
+        try {
+          const team = await fetch('/api/team', {
+            cache: 'no-store'
+          });
+          if (team.ok) members = (await team.json()).members || []
+        } catch {}
       }
-    } catch (e) {
-      const p = document.createElement('p');
-      p.textContent = 'Could not load your team right now.';
-      picker.append(p);
+      if (n !== epoch) return;
+      roster();
+      if (data.needs_assistant && account && current()?.seat === 'assistant') status(
+        'Choose an assistant on your computer.');
+      else if (account && pending?.auto && !send.disabled && current()?.seats.includes(pending.seat))
+        return deliver(pending.text, pending.seat, pending.id);
+      schedule(data.working || agents.some(working));
+    } catch {
+      if (n === epoch) {
+        failure({}, load);
+        schedule(false)
+      }
     }
   }
 
-  changeBtn.addEventListener('click', function () {
-    if (!picker.hidden) {
-      picker.hidden = true;
-      pickerOpened = false;
-      return;
-    }
-    openPicker();
-  });
-
-  function schedulePoll(working) {
-    if (pollTimer) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-    pollTimer = setTimeout(function () {
-      if (!document.hidden) {
-        loadMessages();
-      } else {
-        schedulePoll(false);
-      }
-    }, working ? (account ? 4000 : WORKING_REFRESH_MS) : IDLE_REFRESH_MS);
+  function unavailable(text) {
+    launch.hidden = true;
+    status(text, el('a', {
+      href: '/team/'
+    }, 'Team'))
   }
-
-  async function loadMessages() {
-    const current = generation;
-    let working = false;
+  let start = null;
+  async function prepareStart(a) {
+    start = null;
+    send.disabled = true;
+    if (!view.can_start || account || a.running) return unavailable('This agent is unavailable.');
+    const res = await fetch('/api/today/chat/projects', {
+      cache: 'no-store'
+    });
+    const projects = res.ok ? await res.json() : [];
+    if (current()?.id !== a.id || current().seat) return;
+    if (!projects.length) return unavailable('No project is available.');
+    if (!launch.hidden) return;
+    const project = el('select', {
+      id: 'today-chat-project',
+      'aria-label': 'Project'
+    }, ...projects.map(p => new Option(p.name, p.id)));
+    let last;
     try {
-      const res = await (account ? hostedRequest({op:'read'}) : fetch('api/today/chat/messages', {
-        cache: 'no-store',
-        credentials: 'same-origin'
-      }));
-      if (current !== generation) return;
-      if (account) showComputers(res);
-      if (!res.ok) {
-        const body = await res.json().catch(function () { return {}; });
-        if (current !== generation) return;
-        if (body && body.sign_in_required) {
-          stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
-          signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
-          signInLink.hidden = false;
-          retryBtn.hidden = true;
-          changeBtn.hidden = true;
-          schedulePoll(false);
-          return;
-        }
-        signInLink.hidden = true;
-        stateEl.textContent = (body && body.error) || 'Assistant is not ready yet';
-        retryBtn.hidden = false;
-        schedulePoll(false);
-        return;
-      }
-      signInLink.hidden = true;
-      const data = await res.json();
-      if (current !== generation) return;
-      updateSeats(data.seats);
-      launch.hidden = !!account || !data.can_start;
-      title.textContent = data.assistant_name || 'Assistant';
-      changeBtn.hidden = !!account;
-      if (!account && data.needs_assistant && !pickerOpened && (!to.value || to.value === 'assistant')) {
-        openPicker();
-      }
-      working = !!data.working;
-      stateEl.textContent = working ? 'Assistant is answering…' : (data.status || '');
-      retryBtn.hidden = true;
-      renderMessages(data.messages || []);
-      if (account && data.needs_assistant) {
-        stateEl.textContent = 'Choose an assistant in Today on your computer.';
-      }
-      if (account && lastFailedSend && lastFailedSend.auto && !sendBtn.disabled &&
-          !(data.needs_assistant && lastFailedSend.seat === 'assistant')) {
-        return retryPending();
-      }
-    } catch (e) {
-      if (current !== generation) return;
-      signInLink.hidden = true;
-      stateEl.textContent = 'Assistant is not ready yet';
-      retryBtn.hidden = false;
+      last = localStorage.getItem('today.project.' + a.id)
+    } catch {}
+    if (projects.some(p => p.id === last)) project.value = last;
+    if (projects.length > 1 && !projects.some(p => p.id === last)) {
+      project.prepend(new Option('Choose a project', '', true, true));
     }
-    schedulePoll(working);
+    const consent = el('input', {
+      type: 'checkbox',
+      autocomplete: 'off'
+    });
+
+    launch.replaceChildren(a.nick + ' is not running. Start in ', project, el('label', {}, consent,
+      ' May work without asking me first'));
+    launch.hidden = false;
+    send.disabled = false;
+    start = async () => {
+      const text = input.value;
+      if (!text.trim() || send.disabled) return;
+      if (!project.value) {
+        status('Choose a project.');
+        project.focus();
+        return
+      }
+      status('Starting ' + a.nick + '…');
+      send.disabled = agent.disabled = true;
+      epoch++;
+      clearTimeout(timer);
+      try {
+        const response = await fetch('/api/today/chat/session', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            name: a.id,
+            project: project.value,
+            task: Array.from(text.trim()).slice(0, 140).join(''),
+            unattended: consent.checked
+          })
+        });
+        const body = await response.json();
+        if (!response.ok) return status(body.error || 'Could not start this agent.', el('a', {
+          href: '/team/'
+        }, 'Team'));
+        try {
+          localStorage.setItem('today.project.' + a.id, project.value)
+        } catch {}
+        launch.hidden = true;
+        Object.assign(current(), {
+          seat: body.seat,
+          seats: [body.seat],
+          running: true
+        });
+        send.disabled = false;
+        await deliver(text, body.seat);
+      } catch {
+        status('Could not confirm the start.', el('a', {
+          href: '/team/'
+        }, 'Team'))
+      } finally {
+        send.disabled = agent.disabled = false;
+        schedule(true)
+      }
+    };
   }
 
-  async function sendText(text, seat = to.value || 'assistant', id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')) {
-    if (sendBtn.disabled) return;
-    sendBtn.disabled = true;
-    if (account) { computerLabel.inert = true; generation++; }
-    stateEl.textContent = 'Sending…';
-    retryBtn.hidden = true;
-    signInLink.hidden = true;
+  function showFailed() {
+    const failed = failures.get(key());
+    if (!failed) return;
+    const retry = button('retry', 'Try again');
+    retry.onclick = () => deliver(failed.text, failed.seat, failed.id);
+    const box = el('div', {
+        class: 'tc-msg tc-owner tc-failed'
+      }, failed.text,
+      el('div', {
+        class: 'tc-who'
+      }, failed.reason || 'Could not send.', ' ', retry));
+    list.querySelector('.tc-failed')?.remove();
+    list.append(box);
+    list.scrollTop = list.scrollHeight;
+  }
+  async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
+  '-')) {
+    if (send.disabled || !seat) return;
+    send.disabled = agent.disabled = computer.disabled = true;
+    epoch++;
+    clearTimeout(timer);
+    const contact = key();
+    failures.delete(contact);
+    list.querySelector('.tc-failed')?.remove();
+
+    function failed(body) {
+      remember({
+        text,
+        seat,
+        id,
+        auto: !!body.offline
+      });
+      if (body.sign_in_required) failure(body);
+      else {
+        failures.set(contact, {
+          text,
+          seat,
+          id,
+          reason: body.error
+        });
+        showFailed();
+      }
+      schedule(false);
+    }
+    const sending = el('div', {
+      class: 'tc-msg tc-owner'
+    }, text, el('div', {
+      class: 'tc-who'
+    }, 'Sending…'));
+    list.append(sending);
+    list.scrollTop = list.scrollHeight;
+    notice.replaceChildren();
     try {
-      if (account) remember({text, seat, id, machine, auto:true});
-      const res = await (account ? hostedRequest({op:'send', text, seat, id}) : fetch('api/today/chat/messages', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, seat, id })
-      }));
-      if (account) showComputers(res);
+      if (account) remember({
+        text,
+        seat,
+        id,
+        auto: true
+      });
+      const res = await request({
+        op: 'send',
+        text,
+        seat,
+        id
+      });
+      if (account) computers(res);
       if (!res.ok) {
-        const body = await res.json().catch(function () { return {}; });
-        remember({ text, seat, id, machine, auto:!!body.offline });
-        if (account) schedulePoll(false);
-        if (body && body.sign_in_required) {
-          stateEl.textContent = body.error || 'Sign in to chat with your assistant.';
-          signInLink.href = body.sign_in_url || 'login?next=%2Ftoday%2F';
-          signInLink.hidden = false;
-          retryBtn.hidden = true;
-          return;
-        }
-        if (body && body.needs_assistant) {
-          stateEl.textContent = '';
-          openPicker();
-          return;
-        }
-        stateEl.textContent = (body && body.error) || 'Could not send right now';
-        retryBtn.hidden = false;
+        failed(await res.json());
         return;
       }
       remember(null);
       if (input.value === text) input.value = '';
-      stateEl.textContent = 'Assistant is answering…';
-      await loadMessages();
-      schedulePoll(true);
-    } catch (e) {
-      remember({ text, seat, id, machine, auto:true });
-      if (account) schedulePoll(false);
-      stateEl.textContent = 'Could not send right now';
-      retryBtn.hidden = false;
+      drafts.set(key(), input.value);
+      await load();
+      schedule(true);
+    } catch {
+      failed({
+        offline: true
+      })
     } finally {
-      sendBtn.disabled = false;
-      if (account) computerLabel.inert = false;
+      sending.remove();
+      send.disabled = agent.disabled = computer.disabled = false
     }
   }
-
-  retryBtn.addEventListener('click', function () {
-    if (lastFailedSend) {
-      sendText(lastFailedSend.text, lastFailedSend.seat, lastFailedSend.id);
-      return;
+  input.oninput = () => {
+    if (pending && input.value !== pending.text) remember(null)
+  };
+  input.onkeydown = e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit()
     }
-    retryBtn.hidden = true;
-    stateEl.textContent = 'Checking…';
-    loadMessages();
-  });
-
-  form.addEventListener('submit', async function (ev) {
-    ev.preventDefault();
-    const text = input.value;
-    if (!text.trim()) return;
-    if (account && lastFailedSend && lastFailedSend.text === text) return retryPending();
-    await sendText(text);
-  });
-
-  loadMessages();
+  };
+  form.onsubmit = e => {
+    e.preventDefault();
+    const a = current(),
+      text = input.value;
+    if (!text.trim() || send.disabled) return;
+    if (!a) {
+      if (view.needs_assistant) return agent.click();
+      return deliver(text, 'assistant', pending?.text === text ? pending.id : undefined)
+    }
+    if (!a.seat) return start?.();
+    const previous = failures.get(key()) || pending;
+    deliver(text, a.seat, previous?.seat === a.seat && previous.text === text ? previous.id : undefined);
+  };
+  load();
 })();

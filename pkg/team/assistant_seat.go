@@ -4,6 +4,7 @@
 package team
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"time"
@@ -199,4 +200,14 @@ func AssignAssistant(owner, name string) (AssistantCandidate, error) {
 		return AssistantCandidate{}, err
 	}
 	return *chosen, nil
+}
+
+// ConversationKey lets the console join a person's seats to one contact
+// without using a nickname as an address. It grants no delivery authority.
+func ConversationKey(name string) string {
+	if name == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("%x", sum[:16])
 }

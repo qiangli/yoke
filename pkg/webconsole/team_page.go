@@ -27,6 +27,7 @@ var teamPoolOpen = resources.OpenAgentPool
 // teamMemberView is the public Team page record for one member. It carries no
 // session token, lease token, model name or internal id.
 type teamMemberView struct {
+	AgentKey     string    `json:"agent_key"`
 	Name         string    `json:"name"`
 	Nick         string    `json:"nick"`
 	App          string    `json:"app"`
@@ -88,12 +89,13 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			nick = m.Name
 		}
 		v := teamMemberView{
-			Name:    m.Name,
-			Nick:    nick,
-			App:     team.FriendlyToolName(m.Tool),
-			Working: m.State == "leased",
-			Task:    m.Task,
-			Since:   m.Since,
+			AgentKey: team.ConversationKey(m.Name),
+			Name:     m.Name,
+			Nick:     nick,
+			App:      team.FriendlyToolName(m.Tool),
+			Working:  m.State == "leased",
+			Task:     m.Task,
+			Since:    m.Since,
 		}
 		if m.Turn.Active(now) {
 			v.StopState = m.Turn.State

@@ -23,18 +23,19 @@ import (
 )
 
 type TodaySeat struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Task string `json:"task"`
-	card room.Card
+	AgentKey string `json:"agent_key,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Task     string `json:"task"`
+	card     room.Card
 }
 
 var todayCards = room.PeekMembers
 var todaySteer = chat.SteerAsPerson
 
 func TodaySeats() ([]TodaySeat, error) {
-	_, name := team.CurrentAssistant()
-	out := []TodaySeat{{ID: "assistant", Name: name, Task: "Read the board and pass on instructions"}}
+	holder, name := team.CurrentAssistant()
+	out := []TodaySeat{{ID: "assistant", AgentKey: team.ConversationKey(holder), Name: name, Task: "Read the board and pass on instructions"}}
 	cards, err := todayCards()
 	if err != nil {
 		return nil, err
@@ -56,7 +57,7 @@ func TodaySeats() ([]TodaySeat, error) {
 		if c.ID != x.ID {
 			c = room.Card{}
 		}
-		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, Task: x.Request.Task, card: c})
+		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, AgentKey: team.ConversationKey(x.Agent.Name), Task: x.Request.Task, card: c})
 	}
 	if role.SprintSeats == nil {
 		return out, nil
@@ -82,7 +83,8 @@ func TodaySeats() ([]TodaySeat, error) {
 				reviewer = room.Card{}
 			}
 		}
-		out = append(out, TodaySeat{fmt.Sprintf("manager:%d", s.Number), s.Holder, s.Title, manager}, TodaySeat{fmt.Sprintf("supervisor:%d", s.Number), s.Reviewer, task, reviewer})
+		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, card: manager},
+			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, card: reviewer})
 	}
 	return out, nil
 }
@@ -90,9 +92,10 @@ func TodaySeats() ([]TodaySeat, error) {
 // TodayRef belongs to a Meet transcript entry. State changes refer to
 // the original entry, so a restart does not lose pending mail or retry IDs.
 type TodayRef struct {
-	ID     string `json:"id"`
-	Seat   string `json:"seat"`
-	Detail string `json:"detail,omitempty"`
+	AgentKey string `json:"agent_key,omitempty"`
+	ID       string `json:"id"`
+	Seat     string `json:"seat"`
+	Detail   string `json:"detail,omitempty"`
 }
 type TodayReceipt struct {
 	TodayRef
@@ -193,7 +196,7 @@ func todaySend(ctx context.Context, human, seat, id, text string, turns *sync.Wa
 			return TodayReceipt{*e.Today, e.Status}, nil
 		}
 	}
-	r = TodayReceipt{TodayRef{id, seat, ""}, "sent"}
+	r = TodayReceipt{TodayRef{ID: id, Seat: seat, AgentKey: dest.AgentKey}, "sent"}
 	if seat == "assistant" {
 		_, _, err = startAssistantTurn(ctx, human, text, &r.TodayRef, turns)
 		return r, err
@@ -304,6 +307,7 @@ func TodayView(human string) (map[string]any, error) {
 		}
 		if m.Today != nil {
 			item["seat"] = m.Today.Seat
+			item["agent_key"] = m.Today.AgentKey
 			item["delivery"] = m.Today.Detail
 		}
 		if m.Role == "owner" {

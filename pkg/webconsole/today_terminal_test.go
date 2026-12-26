@@ -85,7 +85,7 @@ func TestTodayTerminalRoundTrip(t *testing.T) {
 	defer closeBrowser()
 	ctx, cancel := context.WithTimeout(browser, 40*time.Second)
 	defer cancel()
-	if err := chromedp.Run(ctx, network.SetCookie(sessionCookie, token).WithDomain(u.Hostname()).WithPath("/"), chromedp.Navigate(srv.URL+"/today/"), chromedp.WaitReady("#today-chat-to option", chromedp.ByQuery)); err != nil {
+	if err := chromedp.Run(ctx, network.SetCookie(sessionCookie, token).WithDomain(u.Hostname()).WithPath("/"), chromedp.Navigate(srv.URL+"/today/"), chromedp.WaitReady("#today-chat-people .tc-agent", chromedp.ByQuery)); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"manager", "supervisor"} {
@@ -121,7 +121,12 @@ func TestTodayTerminalRoundTrip(t *testing.T) {
 				t.Fatal("terminal did not join")
 			}
 		}
-		if err := chromedp.Run(ctx, chromedp.SetValue("#today-chat-to", name+":17", chromedp.ByQuery), chromedp.SendKeys("#today-chat-input", "exact  words!", chromedp.ByQuery), chromedp.Click("#today-chat-send", chromedp.ByQuery)); err != nil {
+		if name == "supervisor" {
+			if err := chromedp.Run(ctx, chromedp.Click("#today-chat-agent", chromedp.ByQuery)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := chromedp.Run(ctx, chromedp.Click(`//button[.//strong[text()="`+name+`"]]`, chromedp.BySearch), chromedp.SendKeys("#today-chat-input", "exact  words!", chromedp.ByQuery), chromedp.Click("#today-chat-send", chromedp.ByQuery)); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-done; err != nil {
