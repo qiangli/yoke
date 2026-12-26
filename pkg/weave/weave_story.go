@@ -567,6 +567,20 @@ type briefBoardStoryJSON struct {
 // The queue stores history inline. Decode just the summary, todo roots, and
 // legacy handle metadata so large threads are never materialized.
 func loadBriefBoard(dir string) (*weaveQueue, error) {
+	q, err := loadStoredBriefBoard(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range q.Stories {
+		if s.Column == "review" {
+			s.Column = "doing"
+		}
+	}
+	return q, nil
+}
+
+// Today distinguishes review from doing even on legacy boards.
+func loadStoredBriefBoard(dir string) (*weaveQueue, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "queue.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return &weaveQueue{}, nil
@@ -587,9 +601,6 @@ func loadBriefBoard(dir string) (*weaveQueue, error) {
 	}
 	q := &weaveQueue{Stories: make([]*weaveStory, 0, len(stored.Stories))}
 	for _, s := range stored.Stories {
-		if s.Column == "review" {
-			s.Column = "doing"
-		}
 		q.Stories = append(q.Stories, &weaveStory{
 			ID: s.ID, UUID: s.UUID, Title: s.Title, Epic: s.Epic, Column: s.Column,
 			Owner: s.Owner, PrimaryGoal: s.PrimaryGoal, Slug: s.Slug, Created: s.Created, StoryRoots: s.StoryRoots,
