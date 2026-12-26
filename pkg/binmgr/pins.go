@@ -391,12 +391,14 @@ var pinnedDigests = map[string]string{
 	"cmake@4.3.3/windows/arm64": "db6e902b5ba6a08d0abed136763c4bd95adda17e882d659c0f5d14fe158f7395",
 
 	// uv@0.13.0 — official astral-sh/uv per-asset .sha256 sidecars (S990.2).
-	"uv@0.13.0/darwin/amd64":  "5f44dcbde809b632f47c36fadb241cb4d6f9af71d0c8f172b5d2026d3dde742c",
-	"uv@0.13.0/darwin/arm64":  "a9c1b29002cf3c83f07fa9cd8a887a3be0107d90e23189721221e7257db8e3d6",
-	"uv@0.13.0/linux/amd64":   "1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154",
-	"uv@0.13.0/linux/arm64":   "3ccfb6af6e242433eb552f7d9676abd5412c6595c497e990d9c8cb7b5bd4d2c3",
-	"uv@0.13.0/windows/amd64": "088962f9e7b7bd9ea740c04c550b2a21c8928c345bd99ac24350dc924dba656c",
-	"uv@0.13.0/windows/arm64": "cb54028b59aa87f11cf6dec293ce000420043a49a8aea522e822a671321f8932",
+	"uv@0.13.0/darwin/amd64":       "5f44dcbde809b632f47c36fadb241cb4d6f9af71d0c8f172b5d2026d3dde742c",
+	"uv@0.13.0/darwin/arm64":       "a9c1b29002cf3c83f07fa9cd8a887a3be0107d90e23189721221e7257db8e3d6",
+	"uv@0.13.0/linux/amd64":        "1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154",
+	"uv@0.13.0/linux/arm64":        "3ccfb6af6e242433eb552f7d9676abd5412c6595c497e990d9c8cb7b5bd4d2c3",
+	"uv@0.13.0/windows/amd64":      "088962f9e7b7bd9ea740c04c650b2a21c8928c345bd99ac24350dc924dba656c",
+	"uv@0.13.0/windows/arm64":      "cb54028b59aa87f11cf6dec293ce000420043a49a8aea522e822a671321f8932",
+	"uv-musl@0.13.0/linux/amd64":   "b0828fc4cdc47d65951e94b5f0a15a5364420e8dcd88723f3b21e7a2eb30bbc3",
+	"uv-musl@0.13.0/linux/arm64":   "281ca6cf43f4e26e35474839ad4861be86de42af2682f74134460f5b2071b96d",
 
 	// No ollama pins, by design: per docs/bashy-service-supply-chain-policy.md
 	// (Sprint 436, story 8d1e72e5dff6) bashy never downloads or execs a

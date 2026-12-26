@@ -72,14 +72,16 @@ func EnsureUv(ctx context.Context, version string) (string, error) {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
 	explicit := version != ""
 	pinned := DefaultVersion
+	toolName := "uv"
 	if needsMusl() {
 		pinned = MuslUvVersion
+		toolName = "uv-musl"
 	}
 	if version == "" {
 		version = pinned
 	}
 	if explicit && version != pinned {
-		binmgr.WarnUnpinnedVersion("uv", version)
+		binmgr.WarnUnpinnedVersion(toolName, version)
 	}
 	triple, ext, err := uvTriple()
 	if err != nil {
@@ -92,7 +94,7 @@ func EnsureUv(ctx context.Context, version string) (string, error) {
 		entry = "uv.exe"
 	}
 	probe := binmgr.Tool{
-		Name: "uv", Version: version,
+		Name: toolName, Version: version,
 		Assets: map[string]binmgr.Asset{
 			binmgr.Platform(): {URL: "cached", Tree: true, Entrypoint: entry},
 		},
@@ -102,7 +104,7 @@ func EnsureUv(ctx context.Context, version string) (string, error) {
 	}
 	filename := "uv-" + triple + ext
 	url := "https://github.com/astral-sh/uv/releases/download/" + version + "/" + filename
-	sha, hasPin := binmgr.PinnedSHA256("uv", version, binmgr.Platform())
+	sha, hasPin := binmgr.PinnedSHA256(toolName, version, binmgr.Platform())
 	if !hasPin {
 		sha, err = resolveSHA(ctx, url)
 		if err != nil {
@@ -110,9 +112,9 @@ func EnsureUv(ctx context.Context, version string) (string, error) {
 		}
 	}
 	tool := binmgr.Tool{
-		Name:                   "uv",
+		Name:                   toolName,
 		Version:                version,
-		RequireCommittedSHA256: !explicit && version == DefaultVersion && !needsMusl(),
+		RequireCommittedSHA256: !explicit && version == pinned,
 		Assets: map[string]binmgr.Asset{
 			binmgr.Platform(): {URL: url, SHA256: sha, Tree: true, Entrypoint: entry},
 		},

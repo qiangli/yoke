@@ -83,6 +83,13 @@ func TestAllDefaultVersionsHaveCommittedPins(t *testing.T) {
 		}
 	}
 
+	for _, plat := range []string{"linux/amd64", "linux/arm64"} {
+		sha, ok := binmgr.PinnedSHA256("uv-musl", python.MuslUvVersion, plat)
+		if !ok || len(sha) != 64 {
+			t.Errorf("missing or invalid committed sha256 pin for uv-musl@%s/%s: %q (ok=%v)", python.MuslUvVersion, plat, sha, ok)
+		}
+	}
+
 	for _, name := range registry.Names() {
 		e, ok := registry.Lookup(name)
 		if !ok || e.PreferHost {
