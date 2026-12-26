@@ -1145,8 +1145,8 @@ Promise.all([fetch('./data.json').then(r=>r.json()), fetch('./view.json').then(r
 // and view.json, capture normal-state desktop and narrow screenshots (one open need,
 // some work, NO amber fallback notice).
 func TestTodayRealShippedFeed(t *testing.T) {
-	indexPath := filepath.Join("..", "..", "..", "bashy", "examples", "today", "cmd", "server", "index.html")
-	viewPath := filepath.Join("..", "..", "..", "bashy", "examples", "today", "cmd", "server", "view.json")
+	indexPath := filepath.Join("..", "..", "..", "bashy", "bundled", "today", "cmd", "server", "index.html")
+	viewPath := filepath.Join("..", "..", "..", "bashy", "bundled", "today", "cmd", "server", "view.json")
 	rawHTML, err := os.ReadFile(indexPath)
 	if err != nil {
 		t.Skipf("sibling bashy checkout not present: %v", err)

@@ -20,7 +20,16 @@
     color: var(--muted-foreground);
     font-size: .9rem;
     margin: 0 0 .75rem;
-    min-height: 1.25rem;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: .65rem 1rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  #today-status:empty {
+    display: none;
   }
   #today-layout {
     display: grid;
@@ -99,7 +108,7 @@
 <!--phone-dialog-->
 
 <main id="today-page">
-  <p id="today-status" role="status"></p>
+  <p id="today-status" role="status" aria-label="Machine statistics"></p>
   <section id="today-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
   <div id="today-layout">
     <div id="today-feed-pane">

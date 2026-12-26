@@ -114,6 +114,8 @@
       sections.push(Object.assign({}, sec, { items: items }));
     }
     const out = Object.assign({}, doc, { sections: sections });
+    // The shell keeps readings visible even when the feed is closed.
+    delete out.stats;
     if(Array.isArray(doc.links))out.links=doc.links.flatMap(link=>{
       const url=localLink(link?.url);
       return url?[{label:link.label,url}]:[];
@@ -126,7 +128,7 @@
     if (!fallbackEl) return;
     const doc = stripCoreOwned(rawDoc);
     fallbackEl.replaceChildren();
-    if (doc.stats) addText(fallbackEl, 'p', doc.stats);
+    if (statusEl) statusEl.textContent = rawDoc.stats || '';
     for (const section of doc.sections || []) {
       const sec = addText(fallbackEl, 'section');
       addText(sec, 'h2', section.title);
@@ -442,7 +444,7 @@
 
   function applyRecord(doc) {
     streamRecord = doc;
-    if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+    if (statusEl) statusEl.textContent = doc.stats || '';
     const digest = recordDigest(doc);
     if (lastRecordDigest && digest !== lastRecordDigest) {
       if (fallbackShown) renderFallbackDoc(doc);
@@ -456,7 +458,7 @@
       .then(function (doc) {
         if (refreshFrameOnChange) applyRecord(doc);
         else {
-          if (statusEl && doc.stats) statusEl.textContent = doc.stats;
+          if (statusEl) statusEl.textContent = doc.stats || '';
           lastRecordDigest = recordDigest(doc);
         }
       })
@@ -487,8 +489,8 @@
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       streamLive = true;
       if (msg.type === 'status') {
-        if (statusEl && msg.stats) statusEl.textContent = msg.stats;
-        if (streamRecord && msg.stats) streamRecord = Object.assign({}, streamRecord, { stats: msg.stats });
+        if (statusEl) statusEl.textContent = msg.stats || '';
+        if (streamRecord) streamRecord = Object.assign({}, streamRecord, { stats: msg.stats });
       } else if (msg.type === 'record' && msg.record) {
         streamRecord = msg.record;
         applyRecord(msg.record);

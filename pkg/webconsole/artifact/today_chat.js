@@ -181,7 +181,7 @@
       .tc-layout[data-only] > #today-chat-slot {grid-area:2/1;margin-top:0}
       .tc-layout[data-only=chat] .tc-edge{justify-content:flex-start}
       .tc-layout[data-only=chat] > #today-feed-pane,.tc-layout[data-only=page] > #today-chat-slot,
-      .tc-layout > [hidden],.tc-layout .tc-edge [hidden],body.tc-chat-only #today-needs,body.tc-chat-only #today-status {display:none!important}
+      .tc-layout > [hidden],.tc-layout .tc-edge [hidden],body.tc-chat-only #today-needs {display:none!important}
       .tc-layout[data-only] > main#today-feed-pane {max-width:none}
       .tc-layout.tc-stack > iframe#today-feed-pane {min-height:60vh}
       .tc-layout.tc-stack{grid-template-rows:auto auto auto}

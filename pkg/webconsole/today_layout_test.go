@@ -188,3 +188,39 @@ func testTodayNavigation(t *testing.T) {
 		}
 	})
 }
+
+func TestTodayStatsPanel(t *testing.T) {
+	base, ctx, _ := todayDOMEnv(t, `<script>
+	fetch('./data.json').then(r=>r.json()).then(d=>parent.postMessage({probeStats:'stats' in d},'*'))
+	</script>`, nil)
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	useChat(t, ctx, chromedp.EmulateViewport(1250, 840), chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := page.AddScriptToEvaluateOnNewDocument(`addEventListener('message',e=>{if(typeof e.data?.probeStats==='boolean')window.feedStats=e.data.probeStats})`).Do(ctx)
+		return err
+	}), chromedp.Navigate(base+"/today/"), chromedp.Poll(`typeof window.feedStats==='boolean'&&document.querySelector('#today-status').textContent.includes('1 agent live')`, nil))
+	check := func(label string) {
+		t.Helper()
+		var problem string
+		useChat(t, ctx, chromedp.Evaluate(`(()=>{
+			const stats=document.querySelector('#today-status'),box=stats.getBoundingClientRect();
+			const layout=document.querySelector('#today-layout');
+			return [window.feedStats?'duplicate in frame':'',!box.width||!box.height?'hidden':'',
+			box.bottom>layout.getBoundingClientRect().top?'below panes':'',
+			box.right>innerWidth+1||stats.scrollWidth>stats.clientWidth+1?'overflow':''].filter(Boolean).join(', ')
+		})()`, &problem))
+		if problem != "" {
+			t.Errorf("%s: %s", label, problem)
+		}
+	}
+	for _, width := range []int64{1250, 390} {
+		useChat(t, ctx, chromedp.EmulateViewport(width, 844), layoutWait("chat.offsetWidth&&page.offsetWidth"))
+		check(fmt.Sprint(width, " both"))
+		useChat(t, ctx, chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
+		check(fmt.Sprint(width, " chat"))
+		useChat(t, ctx, clickChat("Show page"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
+		check(fmt.Sprint(width, " page"))
+		useChat(t, ctx, clickChat("Show chat"))
+	}
+}
