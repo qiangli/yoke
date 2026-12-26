@@ -150,10 +150,10 @@ func TestTodayTerminalQueries(t *testing.T) {
 	if len(sent) > 0 {
 		t.Fatalf("watch, query or focus generated keys %v", sent)
 	}
-	useChat(t, ctx, chromedp.KeyEvent("x"), input.ImeSetComposition("文", 1, 1), input.InsertText("文"),
-		chromedp.Poll("keys.length>=4", nil), chromedp.Evaluate("keys", &sent))
-	if fmt.Sprint(sent) != fmt.Sprint([]byte("x文")) {
-		t.Fatalf("want one key and one composition, got %v", sent)
+	useChat(t, ctx, chromedp.KeyEvent("x"), chromedp.KeyEvent("é"), input.ImeSetComposition("文", 1, 1), input.InsertText("文"),
+		chromedp.Poll("keys.length>=6", nil), chromedp.Evaluate("keys", &sent))
+	if fmt.Sprint(sent) != fmt.Sprint([]byte("xé文")) {
+		t.Fatalf("want one printable key, one accented key and one composition, got %v", sent)
 	}
 	// Mouse tracking is opt-in from the program, and only real clicks and
 	// wheel events may contribute reports while the viewer has control.
