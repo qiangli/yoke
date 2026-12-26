@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -77,5 +78,43 @@ func TestTerminalProgram(t *testing.T) {
 		if terminalProgram(name) != want {
 			t.Errorf("%q: %v", name, !want)
 		}
+	}
+}
+
+func TestProveCallerLaunch(t *testing.T) {
+	old := pidStart
+	t.Cleanup(func() { pidStart = old })
+	pidStart = func(pid int) (string, bool) { return "now", pid == 21 }
+	claim := room.Card{ID: "instance:fixture", PID: 21, OwnerPID: 21, SessionClaim: "claim", Mode: "interactive", HolderStart: "now"}
+	launch := room.Card{ID: "pool-fixture", PID: 21, Mode: "interactive", HolderStart: "now", CtlSock: "control"}
+	prove := func(cards ...room.Card) (ProvenCaller, error) {
+		return proveCaller(cards, func(match func(int) bool) int {
+			if match(21) {
+				return 21
+			}
+			return 0
+		}, func() (ProcessSpeaker, bool, error) { return ProcessSpeaker{}, false, nil }, true, false)
+	}
+	for _, id := range []string{"pool-fixture", "claude-fixture", "codex-fixture", "agy-fixture"} {
+		launch.ID = id
+		for _, cards := range [][]room.Card{{claim, launch}, {launch, claim}} {
+			p, err := prove(cards...)
+			if err != nil || p.Session != id || p.Start != "now" || !slices.Contains(p.Names, id) || !slices.Contains(p.Names, claim.ID) {
+				t.Errorf("%s: got %+v, %v", id, p, err)
+			}
+		}
+	}
+	if p, err := prove(claim); err != nil || p.Session != claim.ID {
+		t.Fatal(p, err)
+	}
+	stale := claim
+	stale.HolderStart = "old"
+	if p, err := prove(stale, launch); err != nil || p.Session != launch.ID || slices.Contains(p.Names, claim.ID) {
+		t.Fatal(p, err)
+	}
+	other := launch
+	other.ID = "pool-other"
+	if p, err := prove(claim, launch, other); err == nil || p.Session != "" {
+		t.Fatal("ambiguous launches", p, err)
 	}
 }
