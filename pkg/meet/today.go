@@ -134,6 +134,8 @@ type TodayRef struct {
 	ID       string `json:"id"`
 	Seat     string `json:"seat"`
 	Detail   string `json:"detail,omitempty"`
+	// Only for unprompted agent messages. Stable across role changes.
+	UpdateFrom string `json:"update_from,omitempty"`
 }
 type TodayReceipt struct {
 	TodayRef
@@ -294,7 +296,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 	if c.Turn.Blocks(time.Now()) || c.PID == 0 && c.Turn.Active(time.Now()) {
 		r.Detail = "Session stopped or limited. Kept in the seat inbox. Resume and read with bashy meet dm assistant inbox --json"
 	} else if chat.SteerableCard(c) {
-		line := "Owner mail for " + seat + ". This is not approval. Answer with bashy meet dm assistant reply " + id + " --json -- 'your answer'. Message: " + text
+		line := "Owner mail for " + seat + ". This is not approval. Answer with bashy meet dm assistant reply " + id + " --json -- 'your answer'. For updates use bashy meet dm assistant say --json -- 'TEXT'. Message: " + text
 		rec, e := todaySteer(c, "owner", line)
 		switch {
 		case e != nil:
@@ -317,26 +319,16 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 }
 
 func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEvent, error) {
-	if p.Session == "" {
-		return nil, ErrTodaySeat
+	if p.Session == "" || p.Start == "" || strings.HasPrefix(p.Session, "shell:") {
+		return nil, fmt.Errorf("run this from the agent session shown in bashy chat sessions")
 	}
-	seats, err := TodaySeats()
-	if err != nil {
-		return nil, err
-	}
-	mine := map[string]string{}
-	var key string
-	for _, s := range seats {
-		if (s.card.ID == p.Session || s.instance == p.Session) && s.card.HolderStart == p.Start {
-			if s.ID != "assistant" {
-				mine[s.ID] = s.Name
-			}
-			// A window can take a sprint seat before answering.
-			if s.SessionKey != "" {
-				key = s.SessionKey
-				mine["session:"+s.card.ID] = s.Name
-			}
+	say := id == "" && text != ""
+	if (say || id != "") && (strings.TrimSpace(text) == "" || len(text) > 32768) {
+		verb := "say"
+		if id != "" {
+			verb = "reply ID"
 		}
+		return nil, fmt.Errorf("use 1 to 32768 bytes of nonblank text with bashy meet dm assistant %s --json -- MESSAGE", verb)
 	}
 	dm, err := ensureRelayDM("assistant", human)
 	if err != nil {
@@ -347,30 +339,107 @@ func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEven
 		return nil, err
 	}
 	defer unlock()
+	// Check the current launch after waiting for other writers. One
+	// launch may hold several seats.
+	seats, err := TodaySeats()
+	if err != nil {
+		return nil, err
+	}
+	mine := map[string]TodaySeat{}
+	var dest TodaySeat
+	for _, s := range seats {
+		if s.card.ID == "" || s.card.HolderStart != p.Start || (s.card.ID != p.Session && s.instance != p.Session) {
+			continue
+		}
+		if s.ID != "assistant" {
+			mine[s.ID] = s
+		}
+		if s.SessionKey != "" {
+			mine["session:"+s.card.ID] = s
+		}
+		if dest.ID == "" || dest.ID == "assistant" {
+			dest = s
+		}
+	}
+	if dest.ID == "" {
+		if id == "" && !say {
+			return []relayDMEvent{}, nil
+		}
+		return nil, fmt.Errorf("this session no longer holds the conversation. Check bashy meet dm assistant seats --json")
+	}
 	events, err := relayDMRoomEvents(dm.room, false)
 	if err != nil {
 		return nil, err
 	}
+	if say {
+		return nil, appendTodayUpdate(dm, dest, events, text)
+	}
 	out := []relayDMEvent{}
 	for _, e := range events {
-		if e.Today == nil || e.Role != "user" || e.Status == "answered" || mine[e.Today.Seat] == "" {
+		if e.Today == nil || e.Role != "user" {
 			continue
 		}
-		if strings.HasPrefix(e.Today.Seat, "session:") && e.Today.AgentKey != key {
+		s, ok := mine[e.Today.Seat]
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(e.Today.Seat, "session:") && e.Today.AgentKey != s.SessionKey {
 			continue
 		}
 		if id == "" {
-			out = append(out, e)
+			if e.Status != "answered" {
+				out = append(out, e)
+			}
 			continue
 		}
-		if id == e.Today.ID && strings.TrimSpace(text) != "" && len(text) <= 32768 {
-			return nil, AppendEvent(dm.room.ID, Event{Kind: "message", Speaker: mine[e.Today.Seat], Text: text, TS: nowFn(), Today: e.Today, Status: "answered"})
+		if id == e.Today.ID {
+			ref := *e.Today
+			ref.Detail = ""
+			return nil, AppendEvent(dm.room.ID, Event{Kind: "agent-mail", Speaker: s.Name, Text: text, TS: nowFn(), Today: &ref, Status: "answered"})
 		}
 	}
 	if id != "" {
-		return nil, ErrTodaySeat
+		return nil, fmt.Errorf("message not found for this session. Check bashy meet dm assistant inbox --json")
 	}
 	return out, nil
+}
+
+// Called with todayLock held. Count durable events so parallel commands
+// and fresh CLI processes share the same rolling allowance.
+func appendTodayUpdate(dm relayDM, s TodaySeat, events []relayDMEvent, text string) error {
+	now := nowFn()
+	key := windowKey(s.card)
+	contacted := !strings.HasPrefix(s.ID, "session:")
+	count := 0
+	var retry time.Time
+	for _, e := range events {
+		if e.Today == nil {
+			continue
+		}
+		if e.Role == "user" && e.Today.Seat == s.ID && e.Today.AgentKey == key {
+			contacted = true
+		}
+		if e.Today.UpdateFrom != key || e.Kind != "agent-mail" {
+			continue
+		}
+		until := e.TS.Add(10 * time.Minute)
+		if until.After(now) {
+			count++
+			if retry.IsZero() || until.Before(retry) {
+				retry = until
+			}
+		}
+	}
+	if !contacted {
+		return fmt.Errorf("the owner has not written to this window. Check bashy meet dm assistant inbox --json")
+	}
+	if count >= 10 {
+		return fmt.Errorf("limit of 10 updates in 10 minutes. Retry bashy meet dm assistant say --json -- MESSAGE at %s", retry.UTC().Format(time.RFC3339Nano))
+	}
+	// The owner ID alphabet excludes dots. An update cannot mark a
+	// pending owner message as answered.
+	ref := &TodayRef{ID: "update." + rand.Text(), Seat: s.ID, AgentKey: s.AgentKey, UpdateFrom: key}
+	return AppendEvent(dm.room.ID, Event{Kind: "agent-mail", Speaker: s.Name, Text: text, TS: now, Today: ref})
 }
 
 // TodayView is the shared, display-safe projection. Console capabilities are
@@ -430,7 +499,7 @@ func TodayView(human string) (map[string]any, error) {
 			item["text"] = m.Text
 		} else {
 			item["speaker"] = team.AssistantDisplayName(m.Speaker)
-			if m.Role == "agent" {
+			if m.Role == "agent" && m.Today == nil {
 				if m.Speaker == "Unverified caller" {
 					item["speaker"] = m.Speaker
 				} else if item["speaker"] == "Assistant" {
@@ -528,7 +597,7 @@ func resumeTodayMail(session string) string {
 				continue
 			}
 			if s.ID == e.Today.Seat && s.card.ID == session && session != "" {
-				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. Quoted message: " + strconv.Quote(e.Text)
+				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. For updates use bashy meet dm assistant say --json -- 'TEXT'. Quoted message: " + strconv.Quote(e.Text)
 			}
 		}
 	}

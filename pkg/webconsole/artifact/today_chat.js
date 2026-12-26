@@ -432,6 +432,8 @@
     rendered = '',
     pending = null;
   const drafts = new Map();
+  const seen = new Map();
+  const replies = a => historyFor(a).filter(m => m.role !== 'owner').length;
   const failures = new Map();
   const key = () => JSON.stringify([machine, active]);
   const storageKey = () => 'today.pending.' + account + '.' + machine;
@@ -483,6 +485,7 @@
       localStorage.setItem(preference, machine)
     } catch {}
     active = '';
+    seen.clear();
     agents = [];
     view = {};
     input.value = '';
@@ -620,6 +623,10 @@
     ended = previous && (view.phone || previous.seat?.startsWith('session:')) && !map.has(active) ?
       {...previous, running:false, stopped:''} : null;
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
+    for (const a of agents) {
+      const count = replies(a);
+      if (!seen.has(a.id) || a.id === active) seen.set(a.id, count);
+    }
     if (!sprintPicker) renderAgents();
     if (view.phone && !current()) {
       if (agents.length) return choose(agents[0], false);
@@ -691,6 +698,9 @@
     if (active) drafts.set(key(), input.value);
     ended = null;
     active = a.id;
+    seen.set(a.id, replies(a));
+    for (const row of people.querySelectorAll('[data-agent]'))
+      if (row.dataset.agent === active) row.querySelector('.tc-unread')?.remove();
     for (const row of people.querySelectorAll('button')) row.setAttribute('aria-current', String(row.dataset.agent ===
       active));
     rendered = '';
@@ -800,7 +810,7 @@
   const schedule = working => {
     clearTimeout(timer);
     timer = setTimeout(() => document.hidden ? schedule(false) : load(), working ? (account ? 4000 :
-      1500) : 15000)
+      1500) : (agents.some(a => a.running) ? 4000 : 15000))
   };
   async function load() {
     const n = ++epoch;
@@ -859,6 +869,8 @@
     for (const a of agents) {
       const row = choiceRow(...label(a, true));
       row.dataset.agent = a.id;
+      if (replies(a) > seen.get(a.id))
+        row.append(el('strong', {class:'tc-unread'}, 'Unread'));
       row.setAttribute('aria-current', String(a.id === active));
       row.onclick = () => choose(a);
       people.append(row);

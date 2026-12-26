@@ -91,8 +91,8 @@ func TestTodayInbox(t *testing.T) {
 		}
 		*cards = nil
 	}
-	*cards = []room.Card{{ID: "new", Member: "manager", CtlSock: "c"}}
-	m, err := todayMail("owner", bus.ProvenCaller{Session: "new"}, "", "")
+	*cards = []room.Card{{ID: "new", Member: "manager", CtlSock: "c", HolderStart: "2"}}
+	m, err := todayMail("owner", bus.ProvenCaller{Session: "new", Start: "2"}, "", "")
 	if err != nil || len(m) != 2 {
 		t.Fatal(m, err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/weave"
@@ -159,7 +160,23 @@ func TestSuccessionStandIn(t *testing.T) {
 		}
 		wait("read")
 		run("transfer", "--confirm", id)
+		tell := func(args ...string) {
+			t.Helper()
+			cmd := meet.NewMeetCmd()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs(append([]string{"dm", "assistant"}, args...))
+			var result struct{ OK bool }
+			if err := cmd.Execute(); err != nil || json.Unmarshal(out.Bytes(), &result) != nil || !result.OK {
+				t.Fatalf("assistant %v: %v %.400s", args, err, out.String())
+			}
+		}
 		if dual {
+			if !strings.Contains(brief, "assistant say --json") {
+				t.Fatal("missing say in brief")
+			}
+			tell("say", "--json", "--", "Ready for a new wave")
 			if _, err := chat.Steer("builder", "", "verify handover"); err != nil {
 				t.Fatal(err)
 			}
@@ -171,6 +188,10 @@ func TestSuccessionStandIn(t *testing.T) {
 		}
 		if err != nil || !strings.Contains(line, "Owner mail for supervisor:1.") || !strings.Contains(line, "Start another sprint") {
 			t.Fatal(line, err)
+		}
+		if dual {
+			tell("reply", "wave", "--json", "--", "Starting the next wave")
+			tell("reply", "wave", "--json", "--", "Preparing assignments")
 		}
 		signal("three", create("3"))
 		wait("working")
@@ -406,6 +427,21 @@ func testTodaySuccession(t *testing.T, retry, dual bool) {
 		t.Fatal(r)
 	}
 	wait("verified")
+	if dual {
+		data := req("GET", "messages", "", 200)
+		var view struct {
+			Messages []struct{ Role, Text, Status string }
+		}
+		if json.Unmarshal([]byte(data), &view) != nil || len(view.Messages) != 4 {
+			t.Fatal(data)
+		}
+		for i, want := range []string{"Ready for a new wave", "Start another sprint", "Starting the next wave", "Preparing assignments"} {
+			m := view.Messages[i]
+			if m.Text != want || i == 1 && (m.Role != "owner" || m.Status != "answered") || i != 1 && m.Role != "agent" {
+				t.Fatal(view.Messages)
+			}
+		}
+	}
 	legacy()
 	check("manager:3", "builder")
 	check("supervisor:3", "successor")
