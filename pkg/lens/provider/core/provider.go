@@ -1,4 +1,4 @@
-// Package provider defines the read-only seam for addressable trees and graphs.
+// Package core defines the read-only seam for addressable trees and graphs.
 package core
 
 import (
