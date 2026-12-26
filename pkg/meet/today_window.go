@@ -92,7 +92,10 @@ func todayWindows(out []TodaySeat, cards []room.Card, sprints []role.SprintSeat,
 		s.SessionKey = windowKey(c)
 		s.instance = claims[c.ID]
 		s.Context = windowContext(*s, sprints)
-		if c.Turn.Active(now) {
+		if c.Turn != nil && c.Turn.State == "limit" && !c.Turn.Blocks(now) {
+			s.Notice = "plan limit reached earlier, may work again"
+		}
+		if c.Turn.Blocks(now) {
 			s.Live = false
 			s.Stopped = "stopped"
 			if c.Turn.State == "limit" {

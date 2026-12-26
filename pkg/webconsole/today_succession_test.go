@@ -222,7 +222,10 @@ func legacyTodayWrite(t *testing.T, dir, file, lock, collection string) {
 	}
 }
 
-func TestTodaySuccession(t *testing.T) {
+func TestTodaySuccession(t *testing.T)      { testTodaySuccession(t, false) }
+func TestTodayRetrySuccession(t *testing.T) { testTodaySuccession(t, true) }
+
+func testTodaySuccession(t *testing.T, retry bool) {
 	h, _, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
 		t.Fatal(err)
@@ -352,6 +355,15 @@ func TestTodaySuccession(t *testing.T) {
 	check("supervisor:1", "successor")
 	check("manager:1", "builder")
 	check("supervisor:2", "successor")
+	if retry {
+		c, ok, err := room.Find("successor")
+		if err != nil || !ok {
+			t.Fatal("missing successor", err)
+		}
+		if err := room.SetTurn(c, &room.TurnStop{State: "limit", Inferred: true, WindowEnd: time.Now().Add(-22 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r := req("POST", "messages", `{"seat":"supervisor:1","text":"Start another sprint","id":"wave"}`, 202)
 	if !strings.Contains(r, "delivered") && !strings.Contains(r, "sent") {
 		t.Fatal(r)
