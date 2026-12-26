@@ -817,7 +817,7 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 	if !callerTerminal(in, out) {
 		return fmt.Errorf("chat: attach --control needs a person at a real terminal — from an agent session or a pipe use `bashy chat steer %s \"...\"`", c.ID)
 	}
-	capture, err := OpenCapture(c.LogPath)
+	capture, err := OpenCapture(c.LogPath, cliCaptureLimit)
 	if err != nil {
 		return fmt.Errorf("chat: capture missing on disk: %s", c.LogPath)
 	}
@@ -905,7 +905,7 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 			return nil
 		case <-ticker.C:
 			if room.PidAlive(c.PID) {
-				if err := follow(); err != nil && !os.IsNotExist(err) {
+				if err := follow(); err != nil && !os.IsNotExist(err) && err != ErrCaptureChanged {
 					return err
 				}
 				continue
