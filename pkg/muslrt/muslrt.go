@@ -50,11 +50,11 @@ func apk(repo, arch, name, sum, license string) Package {
 	return Package{Name: name, URL: alpine + repo + "/" + arch + "/" + name + ".apk", SHA256: sum, License: license}
 }
 
-// musl is Alpine v3.24's musl-1.2.6-r2 per GOARCH: the loader, which is also
+// musl is Alpine v3.24's musl-1.2.6-r3 per GOARCH: the loader, which is also
 // musl's libc.
 var musl = map[string]Package{
-	"arm64": apk("main", "aarch64", "musl-1.2.6-r2", "5e9674b7f41152fe2119093b5cb4c13eaaadb19c2d5422b2d7267913e663ee6e", "MIT"),
-	"amd64": apk("main", "x86_64", "musl-1.2.6-r2", "573712e2f49c15bfc20a2699f204acdfc74c772722b15e7353d768057fae0e71", "MIT"),
+	"arm64": apk("main", "aarch64", "musl-1.2.6-r3", "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5", "MIT"),
+	"amd64": apk("main", "x86_64", "musl-1.2.6-r3", "e142255d0fa397f14318996bc10378093dcc069dc3dd1b6818c8f28a789c21da", "MIT"),
 }
 
 // Library pins per GOARCH. The GCC runtime is GPL-3.0-or-later WITH
@@ -70,12 +70,12 @@ var (
 		"amd64": apk("main", "x86_64", "libgcc-15.2.0-r5", "393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637", "GPL-3.0-or-later WITH GCC-exception-3.1"),
 	}
 	LibSSL = map[string]Package{
-		"arm64": apk("main", "aarch64", "libssl3-3.5.9-r0", "20ac252b276d73f2c69c1d25f84537c7fba81caefc026c6be1094b394af2082e", "Apache-2.0"),
-		"amd64": apk("main", "x86_64", "libssl3-3.5.9-r0", "05e3393fb95aa5751ca2f9d242f659f6cff82c1cc7767cc2df4a086f7ad01877", "Apache-2.0"),
+		"arm64": apk("main", "aarch64", "libssl3-3.5.10-r0", "48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4", "Apache-2.0"),
+		"amd64": apk("main", "x86_64", "libssl3-3.5.10-r0", "f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4", "Apache-2.0"),
 	}
 	LibCrypto = map[string]Package{
-		"arm64": apk("main", "aarch64", "libcrypto3-3.5.9-r0", "2676a2b0b6e23ea2edccf3ee982b9842a665d52603d047de3d0a185dc316d983", "Apache-2.0"),
-		"amd64": apk("main", "x86_64", "libcrypto3-3.5.9-r0", "6632d758d8f5e9ea3b650fe966f23bbf9a202f8b8dceecac93da135dec5e3689", "Apache-2.0"),
+		"arm64": apk("main", "aarch64", "libcrypto3-3.5.10-r0", "98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2", "Apache-2.0"),
+		"amd64": apk("main", "x86_64", "libcrypto3-3.5.10-r0", "4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817", "Apache-2.0"),
 	}
 	// LibPslNative is PowerShell's native shim, built from PowerShell-Native
 	// source against musl by Alpine. Microsoft publishes no musl arm64 build.

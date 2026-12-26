@@ -88,3 +88,42 @@ func TestPinsAreWellFormed(t *testing.T) {
 		}
 	}
 }
+
+// TestPinsArePublishedLive downloads every pin of every architecture. Alpine
+// deletes a package from its mirrors when a newer revision is out, so a pin
+// that was right can stop existing. Opt-in because it needs the network; the
+// release checks run it.
+func TestPinsArePublishedLive(t *testing.T) {
+	if os.Getenv("BASHY_LIVE_PINS") != "1" {
+		t.Skip("set BASHY_LIVE_PINS=1 to download every pinned Alpine package")
+	}
+	members := map[string]map[string]string{
+		"musl":         {"arm64": "lib/ld-musl-aarch64.so.1", "amd64": "lib/ld-musl-x86_64.so.1"},
+		"LibStdCxx":    {"arm64": "usr/lib/libstdc++.so.6", "amd64": "usr/lib/libstdc++.so.6"},
+		"LibGcc":       {"arm64": "usr/lib/libgcc_s.so.1", "amd64": "usr/lib/libgcc_s.so.1"},
+		"LibSSL":       {"arm64": "usr/lib/libssl.so.3", "amd64": "usr/lib/libssl.so.3"},
+		"LibCrypto":    {"arm64": "usr/lib/libcrypto.so.3", "amd64": "usr/lib/libcrypto.so.3"},
+		"LibPslNative": {"arm64": "usr/lib/libpsl-native.so", "amd64": "usr/lib/libpsl-native.so"},
+	}
+	for name, pins := range map[string]map[string]Package{
+		"musl": musl, "LibStdCxx": LibStdCxx, "LibGcc": LibGcc,
+		"LibSSL": LibSSL, "LibCrypto": LibCrypto, "LibPslNative": LibPslNative,
+	} {
+		for _, arch := range []string{"arm64", "amd64"} {
+			t.Run(name+"/"+arch, func(t *testing.T) {
+				t.Parallel()
+				pin, ok := pins[arch]
+				if !ok {
+					t.Fatalf("%s has no pin for %s", name, arch)
+				}
+				apk, err := Fetch(t.Context(), pin)
+				if err != nil {
+					t.Fatalf("%v\nPin the revision Alpine publishes now in pkg/muslrt/muslrt.go; take its sha256 only after checking the package against Alpine's signed APKINDEX.", err)
+				}
+				if body, _, err := File(apk, members[name][arch]); err != nil || len(body) == 0 {
+					t.Fatalf("%s: %d bytes, %v", members[name][arch], len(body), err)
+				}
+			})
+		}
+	}
+}
