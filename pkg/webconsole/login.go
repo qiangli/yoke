@@ -32,6 +32,8 @@ func loginReturn(r *http.Request) string {
 	}
 	if targets := r.Form["next"]; len(targets) == 1 {
 		switch targets[0] {
+		case "/#phone", "/today/#phone":
+			return targets[0]
 		case needsReturn:
 			return needsReturn
 		case todayReturn:

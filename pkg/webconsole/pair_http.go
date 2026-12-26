@@ -27,6 +27,12 @@ const pairRedeemPath = "/pair/redeem"
 // single-use, short-lived, hashed at rest, rate-limited by peer address, and
 // confers a SCOPE rather than the operator's full authority.
 func (s *server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
+	s.redeemTicket(w, r, strings.TrimSpace(r.URL.Query().Get("t")))
+}
+
+func (s *server) redeemTicket(w http.ResponseWriter, r *http.Request, secret string) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	// Rate limit on the PEER address, not X-Forwarded-For: that header is
 	// attacker-supplied on exactly the path this protects.
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -49,7 +55,6 @@ func (s *server) handlePairRedeem(w http.ResponseWriter, r *http.Request) {
 			http.StatusBadRequest)
 		return
 	}
-	secret := strings.TrimSpace(q.Get("t"))
 	if secret == "" {
 		s.pairFailure(w, r, host, "pairing request carried no ticket",
 			"That link is missing its pairing ticket. Scan the code again from `bashy app pair`.",

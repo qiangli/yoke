@@ -105,12 +105,70 @@ function resetPairing() {
   const r = pairRefresh(); if (r) r.hidden = true;
 }
 
-// Phone pairing reads like Appearance or Background: the section is always
-// there, stating what it does. What it does NOT have is an on/off switch — a
-// switch implies a persistent setting, and pairing is not one. Each pass is a
-// single-use, time-boxed credential, so asking for one is an ACTION (the
-// Favorites idiom), and it stays an explicit click rather than something that
-// happens merely because Settings was opened.
+let updateID = 0;
+async function managePhones(change) {
+  const actions = document.getElementById("phone-actions");
+  const token = ++updateID;
+  const note = pairNote("Checking phone access…");
+  actions.replaceChildren(note);
+  pairButton().disabled = true;
+  resetPairing();
+  function action(id, text, change) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn";
+    if (id) btn.id = id;
+    btn.textContent = text;
+    btn.onclick = () => managePhones(change);
+    return btn;
+  }
+  try {
+    const res = await fetch(url("api/phone"), change ? {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(change)
+    } : {cache:"no-store"});
+    const state = await res.json();
+    if (token !== updateID) return;
+    if (state.sign_in_required) {
+      const sign = document.createElement("a");
+      sign.id = "phone-login";
+      sign.href = url("login?next=" + encodeURIComponent(today ? "/today/#phone" : "/#phone"));
+      sign.textContent = "Sign in to manage phone access";
+      actions.replaceChildren(sign);
+      return;
+    }
+    if (!Array.isArray(state.devices)) throw Error();
+    actions.replaceChildren();
+    if (state.error) actions.append(pairNote(state.error));
+    if (state.devices.length) {
+      actions.append(pairNote(state.enabled ? "Paired phones" : "Allowing phones restores access for these devices."));
+      for (const device of state.devices) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const expires = new Date(device.expires);
+        const until = expires.getFullYear() > new Date().getFullYear()+50 ? "until removed" : "until "+expires.toLocaleString();
+        const label = document.createElement("span");
+        label.textContent = device.name + " · " + device.apps.join(", ") + " · " + until;
+        const remove = action("", "Remove", {remove:device.id});
+        remove.setAttribute("aria-label","Remove "+device.name);
+        row.append(label,remove);
+        actions.append(row);
+      }
+      actions.append(action("phone-clear", "Remove all", {all:true}));
+    }
+    if (state.enabled) {
+      actions.append(pairNote(state.active ? "Phone access is on for this network." : "Ready. Show a code to connect your phone."));
+      actions.append(action("phone-off", "Turn off phone access", {enabled:false}));
+      pairButton().disabled = false;
+    } else {
+      actions.append(pairNote("Use only on your trusted home network. This connection uses HTTP without encryption."));
+      if (state.review) actions.append(action("phone-allow","Allow phones on my home network",{enabled:true,review:state.review}));
+    }
+    actions.append(action("phone-check", "Refresh phones", null));
+  } catch {
+    note.textContent = "Could not check phone access. Reopen this panel to try again.";
+  }
+}
+
 function buildPairing(list, session) {
   apps = list || [];
   const serverPairing = !!session?.pairing;
@@ -121,20 +179,10 @@ function buildPairing(list, session) {
   restorePairTTL();
   const instructions = document.getElementById("pair-instructions-host");
   if (instructions) instructions.replaceChildren(pairInstructions());
-  const hint = document.getElementById("pair-armed-hint");
-  if (hint) hint.remove();
-  if (!serverPairing) {
-    // Not armed: say so up front rather than after a wasted mint. Asking will
-    // still explain how to restart with LAN pairing on.
-    const note = pairNote("This console is not armed for LAN pairing yet — asking for a code shows the command to restart with it on.");
-    note.id = "pair-armed-hint";
-    // Insert before the ACTIONS ROW, not the button: the button lives inside
-    // .pair-actions, so it is not a child of <section> and insertBefore would
-    // throw NotFoundError — taking the whole Settings dialog down with it,
-    // since buildSettings calls this before opening.
-    const anchor = b.closest(".pair-actions") || b;
-    anchor.parentNode.insertBefore(note, anchor);
-  }
+  const managed = document.getElementById("pair-section").hasAttribute("data-managed");
+  b.disabled = managed || !serverPairing;
+  if (managed) managePhones();
+  else if (!serverPairing) document.getElementById("phone-actions").replaceChildren(pairNote("Phone access is unavailable on this console."));
   b.onclick = () => mintPairing();
   // Refresh is the RE-pairing path. A pass is single-use by design, so the code
   // on screen is spent the moment a phone redeems it — and the second device,
@@ -146,6 +194,7 @@ function buildPairing(list, session) {
 }
 
 async function mintPairing() {
+  const token = ++updateID;
   const p = pairPanel();
   p.hidden = false;
   p.replaceChildren(pairNote("Minting a one-time code…"));
@@ -157,12 +206,11 @@ async function mintPairing() {
       body: JSON.stringify({ scope: selectedPairScope(), ttl_hours: selectedPairTTL() }),
     });
     data = await res.json();
+    if (token !== updateID) return;
   } catch (e) {
     p.replaceChildren(pairNote("Could not reach the console: " + e));
     return;
   }
-  // enabled:false means LAN access was NOT opened — show the exact restart
-  // command rather than an empty panel.
   if (data && data.enabled === false) {
     p.replaceChildren(pairFailClosed(data));
     return;
@@ -189,15 +237,6 @@ function pairFailClosed(data) {
     d.textContent = data.detail;
     box.append(d);
   }
-  if (data.restart) {
-    const lbl = document.createElement("p");
-    lbl.className = "hint";
-    lbl.textContent = "Restart the console with LAN pairing on:";
-    const code = document.createElement("code");
-    code.className = "pair-restart";
-    code.textContent = data.restart;
-    box.append(lbl, code);
-  }
   return box;
 }
 
@@ -205,7 +244,7 @@ function pairCodes(data) {
   const addrs = data.addresses || [];
   if (!addrs.length) {
     return pairNote("The console could not work out an address a phone could reach. " +
-      "Check this host is on a network, or run `bashy apps pair --host <ip>`.");
+      "Check the home network connection and try again.");
   }
   const box = document.createElement("div");
   box.className = "pair-codes-wrap";
@@ -321,11 +360,18 @@ function pairNote(text) {
   return p;
 }
 
+window.addEventListener("load", () => {
+  if (location.hash !== "#phone") return;
+  history.replaceState(null, "", location.pathname);
+  (today || document.getElementById("settings-btn"))?.click();
+  if (!today) document.getElementById("pair-section")?.scrollIntoView({block:"start"});
+});
 window.phoneAccess = {open:buildPairing, reset:resetPairing, selectedPairScope};
 if (today) {
   const dialog = document.getElementById("settings");
   dialog.addEventListener("close", resetPairing);
   today.onclick = async () => {
+    pairButton().disabled = true;
     dialog.showModal();
     const read = path => fetch(url(path), {cache:"no-store"}).then(r => r.ok ? r.json() : null).catch(() => null);
     const [catalog, session] = await Promise.all([read("api/apps?catalog=1"),read("api/session")]);
