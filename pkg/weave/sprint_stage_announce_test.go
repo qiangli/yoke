@@ -198,3 +198,22 @@ func TestStageAnnouncementIsAddressedToTheConductors(t *testing.T) {
 		t.Fatalf("zero-manager stage post = %+v; an empty roster is honest history, not a send failure", posts)
 	}
 }
+
+func TestSprintAnnouncementFlagIsScoped(t *testing.T) {
+	t.Chdir(setupIsolationFixture(t))
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_SPRINT_DIR", home+"/sprint")
+	t.Setenv("BASHY_ROOM_DIR", home+"/room")
+	sent := captureAnnounce(t)
+	if out, code := runSprint(t, "add", "silent fixture", "--announce=false"); code != 0 {
+		t.Fatal(out)
+	}
+	if len(*sent) != 0 {
+		t.Fatal("muted command posted")
+	}
+	weaveStoryAppend(&weaveStory{ID: 42, Title: "Other sprint"}, "pm", kindStage, "started")
+	if len(*sent) != 1 {
+		t.Fatal("muted command affected a later stage")
+	}
+}

@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
+
+	"github.com/spf13/cobra"
 
 	"github.com/qiangli/yoke/pkg/bus"
 )
@@ -77,7 +80,7 @@ var lastAnnounceErr error
 
 // announceStage projects one stage entry onto the message board.
 func announceStage(s *weaveStory, who, body string) {
-	if !announceEnabled || s == nil {
+	if !announceEnabled || mutedSprintRuns.Load() != 0 || s == nil {
 		return
 	}
 	if v := strings.TrimSpace(os.Getenv("BASHY_SPRINT_ANNOUNCE")); v == "0" || strings.EqualFold(v, "off") {
@@ -131,4 +134,24 @@ func reportAnnounceFailure(w interface{ Write([]byte) (int, error) }, op string)
 	fmt.Fprintf(w, "%s: the state change was recorded, but announcing it on the board failed: %v\n",
 		op, lastAnnounceErr)
 	lastAnnounceErr = nil
+}
+
+// Cobra initializers are process-wide. Registering one per board refresh
+// leaked the command tree and made every parallel reader write the same
+// flag. Only an explicit mute needs to touch the process announcement sink.
+var mutedSprintRuns atomic.Int32
+
+func scopeSprintAnnouncements(cmd *cobra.Command, enabled *bool) {
+	if run := cmd.RunE; run != nil {
+		cmd.RunE = func(c *cobra.Command, args []string) error {
+			if !*enabled {
+				mutedSprintRuns.Add(1)
+				defer mutedSprintRuns.Add(-1)
+			}
+			return run(c, args)
+		}
+	}
+	for _, child := range cmd.Commands() {
+		scopeSprintAnnouncements(child, enabled)
+	}
 }
