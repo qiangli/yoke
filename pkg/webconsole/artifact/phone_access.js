@@ -16,7 +16,7 @@ let apps = [];
 // granting them is a decision, and a decision made by ticking a box you can
 // see is a different thing from one made by a default you never read.
 const PAIR_SCOPE_DEFAULT = ["meet", "mb", "sprint"];
-const PAIR_SCOPE_SENSITIVE = { terminal: "a full shell as your OS user", files: "read your files" };
+const PAIR_SCOPE_SENSITIVE = { terminal: "run commands as you", files: "read your files" };
 
 function pairScopeNames() {
   // Offer what this console actually serves, in launcher order, so the list
@@ -53,7 +53,7 @@ function buildPairScope() {
   });
   const head = document.createElement("p");
   head.className = "hint";
-  head.textContent = "What this phone may reach:";
+  head.textContent = "Apps on this phone";
   host.replaceChildren(head, ...rows);
 }
 
@@ -96,51 +96,74 @@ function selectedPairScope() {
   return on.length ? on : PAIR_SCOPE_DEFAULT.slice();
 }
 
-const pairButton = () => document.getElementById("pair-btn");
-const pairRefresh = () => document.getElementById("pair-refresh");
-const pairPanel = () => document.getElementById("pair-panel");
-
+const byID = id => document.getElementById(id);
+// Keep only the identifier across closes. Reopening can then replace
+// this tab's prior code without affecting a code issued in another tab.
+let activePanel, lastTicket;
 function resetPairing() {
-  const p = pairPanel(); if (p) { p.hidden = true; p.replaceChildren(); }
-  const r = pairRefresh(); if (r) r.hidden = true;
+  if (!activePanel) return;
+  activePanel.abort();
+  activePanel = null;
+  byID("pair-panel").replaceChildren();
+  byID("pair-panel").hidden = true;
+  for (const id of ["phone-actions","phone-devices","phone-stop"]) byID(id).replaceChildren();
 }
 
-let updateID = 0;
-async function managePhones(change) {
-  const actions = document.getElementById("phone-actions");
-  const token = ++updateID;
-  const note = pairNote("Checking phone access…");
-  actions.replaceChildren(note);
-  pairButton().disabled = true;
-  resetPairing();
-  function action(id, text, change) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "btn";
-    if (id) btn.id = id;
-    btn.textContent = text;
-    btn.onclick = () => managePhones(change);
-    return btn;
+function action(id, text, click, style = "btn") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = style;
+  button.textContent = text;
+  if (id) button.id = id;
+  button.onclick = click;
+  return button;
+}
+
+function buildPairing(list, session) {
+  const section = byID("pair-section");
+  // Settings also rebuilds on theme and background changes.
+  if (!section || activePanel) return;
+  apps = list || [];
+  buildPairScope();
+  restorePairTTL();
+  byID("pair-instructions-host").replaceChildren(pairInstructions());
+  const managed = section.hasAttribute("data-managed");
+  const actions = byID("phone-actions"), devices = byID("phone-devices"), stop = byID("phone-stop");
+  const panel = byID("pair-panel"), choices = byID("phone-choices");
+  const show = byID("pair-btn"), renew = byID("pair-refresh");
+  choices.open = false;
+  show.hidden = renew.hidden = true;
+  activePanel = new AbortController();
+  const {signal} = activePanel;
+  let state, code, timer, lockedUntil, version = 0, busy = false, changed = false;
+  signal.onabort = () => clearInterval(timer);
+
+  async function request(path, body) {
+    const response = await fetch(url(path), {
+      signal, cache:"no-store",
+      ...(body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {})
+    });
+    const data = await response.json();
+    if (signal.aborted) throw new Error();
+    return data;
   }
-  try {
-    const res = await fetch(url("api/phone"), change ? {
-      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(change)
-    } : {cache:"no-store"});
-    const state = await res.json();
-    if (token !== updateID) return;
-    if (state.sign_in_required) {
-      const sign = document.createElement("a");
-      sign.id = "phone-login";
-      sign.href = url("login?next=" + encodeURIComponent(today ? "/today/#phone" : "/#phone"));
-      sign.textContent = "Sign in to manage phone access";
-      actions.replaceChildren(sign);
-      return;
-    }
-    if (!Array.isArray(state.devices)) throw Error();
+
+  function transition() {
+    clearInterval(timer);
+    version++;
+    lockedUntil = performance.now() + 1000;
+    panel.replaceChildren();
+    panel.hidden = true;
+    show.hidden = renew.hidden = true;
     actions.replaceChildren();
-    if (state.error) actions.append(pairNote(state.error));
+  }
+
+  function renderDevices() {
+    devices.replaceChildren();
+    stop.replaceChildren();
     if (state.devices.length) {
-      actions.append(pairNote(state.enabled ? "Paired phones" : "Allowing phones restores access for these devices."));
+      const host = state.enabled ? devices : actions;
+      host.append(pairNote(state.enabled ? "Paired phones" : "These phones will have access again."));
       for (const device of state.devices) {
         const row = document.createElement("div");
         row.className = "row";
@@ -148,156 +171,197 @@ async function managePhones(change) {
         const until = expires.getFullYear() > new Date().getFullYear()+50 ? "until removed" : "until "+expires.toLocaleString();
         const label = document.createElement("span");
         label.textContent = device.name + " · " + device.apps.join(", ") + " · " + until;
-        const remove = action("", "Remove", {remove:device.id});
+        const remove = action("", "Remove", () => manage({remove:device.id}));
         remove.setAttribute("aria-label","Remove "+device.name);
         row.append(label,remove);
-        actions.append(row);
+        host.append(row);
       }
-      actions.append(action("phone-clear", "Remove all", {all:true}));
+      host.append(action("phone-clear", "Remove all", () => manage({all:true})));
     }
-    if (state.enabled) {
-      actions.append(pairNote(state.active ? "Phone access is on for this network." : "Ready. Show a code to connect your phone."));
+    if (state.remembered) stop.append(action("phone-off", "Turn off phone access", () => {
+      if (performance.now() >= lockedUntil) manage({enabled:false});
+    }, "phone-link"));
+  }
 
-      pairButton().disabled = false;
-    } else {
-      actions.append(pairNote("Use only on your trusted home network. This connection uses HTTP without encryption."));
-      if (state.review) actions.append(action("phone-allow","Allow phones on my home network",{enabled:true,review:state.review}));
+  function connected(device) {
+    transition();
+    code = null;
+    if (lastTicket === device.ticket_id) lastTicket = null;
+    actions.append(pairNote(device.name + " is connected"),
+      action("phone-add", "Add another phone", mint, "btn primary"));
+    renderDevices();
+  }
+
+  function displayStatus(status, change) {
+    transition();
+    state = status;
+    choices.hidden = false;
+    if (state.sign_in_required) {
+      choices.hidden = true;
+      devices.replaceChildren();
+      stop.replaceChildren();
+      const sign = document.createElement("a");
+      sign.id = "phone-login";
+      sign.href = url("login?next=" + encodeURIComponent(today ? "/today/#phone" : "/#phone"));
+      sign.textContent = "Sign in to manage phone access";
+      actions.append(sign);
+      return;
     }
-    if (state.remembered) actions.append(action("phone-off", "Turn off phone access", {enabled:false}));
-    actions.append(action("phone-check", "Refresh phones", null));
-  } catch {
-    note.textContent = "Could not check phone access. Reopen this panel to try again.";
-  }
-}
-
-function buildPairing(list, session) {
-  apps = list || [];
-  const serverPairing = !!session?.pairing;
-  const b = pairButton();
-  if (!b) return;
-  resetPairing();
-  buildPairScope();
-  restorePairTTL();
-  const instructions = document.getElementById("pair-instructions-host");
-  if (instructions) instructions.replaceChildren(pairInstructions());
-  const managed = document.getElementById("pair-section").hasAttribute("data-managed");
-  b.disabled = managed || !serverPairing;
-  if (managed) managePhones();
-  else if (!serverPairing) document.getElementById("phone-actions").replaceChildren(pairNote("Phone access is unavailable on this console."));
-  b.onclick = () => mintPairing();
-  // Refresh is the RE-pairing path. A pass is single-use by design, so the code
-  // on screen is spent the moment a phone redeems it — and the second device,
-  // or a retry after "that code has already been used", needs a fresh one. It
-  // stays hidden until there is a code to replace, so it never offers to
-  // refresh nothing.
-  const r = pairRefresh();
-  if (r) r.onclick = () => mintPairing();
-}
-
-async function mintPairing() {
-  const token = ++updateID;
-  const p = pairPanel();
-  p.hidden = false;
-  p.replaceChildren(pairNote("Minting a one-time code…"));
-  let data;
-  try {
-    const res = await fetch(url("api/pair"), {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      body: JSON.stringify({ scope: selectedPairScope(), ttl_hours: selectedPairTTL() }),
-    });
-    data = await res.json();
-    if (token !== updateID) return;
-  } catch (e) {
-    p.replaceChildren(pairNote("Could not reach the console: " + e));
-    return;
-  }
-  if (data && data.enabled === false) {
-    p.replaceChildren(pairFailClosed(data));
-    return;
-  }
-  if (!data || data.error) {
-    p.replaceChildren(pairNote((data && data.error) || "Pairing failed."));
-    return;
-  }
-  p.replaceChildren(pairCodes(data));
-  const r = pairRefresh();
-  if (r) r.hidden = false;
-}
-
-function pairFailClosed(data) {
-  const box = document.createElement("div");
-  box.className = "pair-closed";
-  const h = document.createElement("p");
-  h.className = "pair-closed-title";
-  h.textContent = data.reason || "Phone access is not available on this console.";
-  box.append(h);
-  if (data.detail) {
-    const d = document.createElement("p");
-    d.className = "hint";
-    d.textContent = data.detail;
-    box.append(d);
-  }
-  return box;
-}
-
-function pairCodes(data) {
-  const addrs = data.addresses || [];
-  if (!addrs.length) {
-    return pairNote("The console could not work out an address a phone could reach. " +
-      "Check the home network connection and try again.");
-  }
-  const box = document.createElement("div");
-  box.className = "pair-codes-wrap";
-
-  // Two labelled codes: whichever the phone's network can resolve. The mDNS
-  // name survives a DHCP lease change; the raw LAN IP is the always-works
-  // fallback. Both carry the SAME single-use ticket.
-  const codes = document.createElement("div");
-  codes.className = "pair-codes";
-  for (const a of addrs) {
-    const c = document.createElement("div");
-    c.className = "pair-code";
-    if (a.qr) {
-      const img = document.createElement("img");
-      img.src = a.qr;
-      img.alt = "Pairing QR code for " + a.host;
-      img.className = "pair-qr";
-      c.append(img);
+    if (!Array.isArray(state.devices)) throw new Error();
+    if (!state.enabled) {
+      code = lastTicket = null;
+      actions.append(pairNote("Open " + (today ? "Today" : "bashy") +
+        " on your phone, on your home Wi-Fi. The connection is not encrypted, so do not use it on public Wi-Fi."));
+      renderDevices();
+      if (state.error) actions.append(pairNote(state.error));
+      if (state.review) actions.append(action("phone-allow", "Allow and show the code",
+        () => manage({enabled:true,review:state.review}), "btn primary"));
+      else actions.append(action("phone-check","Check again",() => manage()));
+      return;
     }
-    const lab = document.createElement("div");
-    lab.className = "pair-code-label"; lab.textContent = a.label;
-    const host = document.createElement("div");
-    host.className = "pair-code-host";
-    host.textContent = a.access_url || a.host;
-    c.append(lab, host);
-    codes.append(c);
-  }
-  box.append(codes);
-
-  const meta = document.createElement("p");
-  meta.className = "hint";
-  // Two clocks, and they are not the same thing: the CODE is single-use and
-  // stale in about two minutes, while the DEVICE keeps access for as long as
-  // the operator chose. Saying "never expires" in words matters — the server
-  // stores that as a date a century out, and a reader should not have to
-  // decode a year to learn there is nothing to renew.
-  meta.textContent = `Scope: ${(data.scope || []).join(", ")} · code is single-use and expires in ~2 min` +
-    (data.never_expires
-      ? " · the phone stays paired until you revoke it"
-      : data.device_ttl
-        ? ` · device access lasts ${data.device_ttl}`
-        : "") + ".";
-  box.append(meta);
-
-  if (data.note) {
-    const n = document.createElement("p");
-    n.className = "pair-warn";
-    n.textContent = data.note;
-    box.append(n);
+    renderDevices();
+    if (state.error) {
+      actions.append(pairNote(state.error),action("phone-check","Check again",() => manage()));
+      return;
+    }
+    if (!change?.enabled && state.devices.length) return connected(state.devices.at(-1));
+    if (change?.remove || change?.all) {
+      code = null;
+      actions.append(pairNote("No phones connected."), action("phone-add", "Add another phone", mint, "btn primary"));
+      return;
+    }
+    mint();
   }
 
-  return box;
+  async function manage(change) {
+    if (signal.aborted || busy) return;
+    busy = true;
+    transition();
+    stop.replaceChildren();
+    devices.replaceChildren();
+    actions.append(pairNote(change ? "Updating phone access…" : "Checking phone access…"));
+    try {
+      const status = await request("api/phone",change);
+      busy = false;
+      displayStatus(status,change);
+    } catch {
+      busy = false;
+      if (!signal.aborted) actions.replaceChildren(pairNote("Could not check phone access."),
+        action("phone-check","Try again",() => manage()));
+    }
+  }
+
+  function displayCode(data) {
+    transition();
+    code = data;
+    const addresses = data.addresses?.filter(a => a.qr) || [];
+    if (!addresses.length) throw new Error();
+    const image = document.createElement("img");
+    image.className = "pair-qr";
+    const title = document.createElement("strong");
+    title.textContent = "Scan with your phone's camera";
+    const time = document.createElement("div");
+    time.id = "phone-time";
+    const alternate = action("phone-alternate", "", () => select(1-index), "phone-link");
+    function select(i) {
+      index = i;
+      image.src = addresses[i].qr;
+      image.alt = "Pairing QR code for " + addresses[i].host;
+      alternate.textContent = i === 0 ? "Does not open? Use the other code" : "Use the first code";
+    }
+    let index = 0;
+    select(0);
+    panel.hidden = false;
+    panel.replaceChildren(title,image,time);
+    if (addresses.length > 1) panel.append(alternate);
+    if (!managed) renew.hidden = false;
+    const end = Date.parse(data.expires), current = version;
+    let checking = false, pollAt = 0;
+    async function tick() {
+      const left = Math.max(0, Math.ceil((end-Date.now())/1000));
+      time.textContent = "Time left " + Math.floor(left/60) + ":" + String(left%60).padStart(2,"0");
+      if (!left) {
+        // A phone may have scanned between the last poll and expiry.
+        // Hide the code immediately, then check once before offering another.
+        panel.hidden = true;
+      }
+      if (checking || (left && (!managed || Date.now() < pollAt || document.hidden))) return;
+      checking = true;
+      pollAt = Date.now()+2000;
+      try {
+        if (!managed) return;
+        const status = await request("api/phone?watch=1");
+        if (current !== version) return;
+        if (!status.enabled) return displayStatus(status);
+        const phone = status.devices.find(d => d.ticket_id === data.ticket_id);
+        if (phone) {
+          state = status;
+          connected(phone);
+        }
+      } catch {
+        // Keep the countdown running through a transient read failure.
+      } finally {
+        checking = false;
+        if (!left && current === version && !signal.aborted) {
+          transition();
+          code = null;
+          actions.append(pairNote("This code has expired."));
+          renew.hidden = false;
+        }
+      }
+    }
+    timer = setInterval(tick, 500);
+    tick();
+  }
+
+  async function mint() {
+    if (busy || signal.aborted) return;
+    busy = true;
+    transition();
+    actions.append(pairNote("Preparing the code…"));
+    try {
+      // Serialize changes so a slow reply cannot put an earlier choice back.
+      do {
+        changed = false;
+        const previous = lastTicket;
+        const body = {scope:selectedPairScope(), ttl_hours:selectedPairTTL()};
+        if (managed && previous) body.replace_ticket_id = previous;
+        const data = await request("api/pair",body);
+        if (data.error || !data.ticket_id) {
+          actions.replaceChildren(pairNote(data.error || "Could not make a code."));
+          renew.hidden = false;
+          return;
+        }
+        code = data;
+        lastTicket = data.ticket_id;
+        if (managed && previous) {
+          const status = await request("api/phone?watch=1");
+          if (!status.enabled) return displayStatus(status);
+          const phone = status.devices.find(d => d.ticket_id === previous);
+          state = status;
+          if (phone) return connected(phone);
+        }
+      } while (changed);
+      displayCode(code);
+    } catch {
+      if (!signal.aborted) {
+        actions.replaceChildren(pairNote("Could not make a code. Check the home network and try again."));
+        renew.hidden = false;
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  choices.onchange = () => {
+    if (!managed || !state?.enabled) return;
+    if (busy) changed = true;
+    else if (code || !renew.hidden) mint();
+  };
+  show.onclick = renew.onclick = mint;
+  if (managed) manage();
+  else if (session?.pairing) show.hidden = false;
+  else actions.append(pairNote("Phone access is unavailable here."));
 }
 
 // pairInstructions is always present in Settings, but collapsed until someone
@@ -370,9 +434,10 @@ window.addEventListener("load", () => {
 window.phoneAccess = {open:buildPairing, reset:resetPairing, selectedPairScope};
 if (today) {
   const dialog = document.getElementById("settings");
-  dialog.addEventListener("close", resetPairing);
+  dialog.addEventListener("close", () => { if (!dialog.open) resetPairing(); });
   today.onclick = async () => {
-    pairButton().disabled = true;
+    resetPairing();
+    byID("phone-actions").textContent = "Checking phone access…";
     dialog.showModal();
     const read = path => fetch(url(path), {cache:"no-store"}).then(r => r.ok ? r.json() : null).catch(() => null);
     const [catalog, session] = await Promise.all([read("api/apps?catalog=1"),read("api/session")]);

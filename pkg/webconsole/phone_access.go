@@ -219,10 +219,11 @@ func (p *phoneAccess) reconcile(n phoneNetwork) {
 }
 
 type browserGrant struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	Apps    []string  `json:"apps"`
-	Expires time.Time `json:"expires"`
+	TicketID string    `json:"ticket_id,omitempty"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Apps     []string  `json:"apps"`
+	Expires  time.Time `json:"expires"`
 }
 type phoneStatus struct {
 	Remembered bool           `json:"remembered"`
@@ -234,16 +235,27 @@ type phoneStatus struct {
 }
 
 func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
-	n := p.refresh()
+	return p.statusOn(p.refresh())
+}
+
+// A panel watching for a scan only needs the grant list. Network changes
+// are already handled by the watcher, without a route lookup per poll.
+func (p *phoneAccess) statusOn(n phoneNetwork) (phoneStatus, phoneNetwork) {
 	result := phoneStatus{Remembered: p.allowed != "", Enabled: p.allowed != "" && p.reason == "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
 	st, readErr := p.s.pairing.load()
 	if readErr != nil {
 		result.Error = "Cannot read the paired phone list."
 		return result, n
 	}
+	redeemed := make(map[string]string)
+	for _, t := range st.Tickets {
+		if t.Peer == nil && t.Redeemed != nil {
+			redeemed[t.DeviceID] = t.ID
+		}
+	}
 	for _, d := range st.liveDevices(time.Now()) {
 		if d.Peer == nil {
-			result.Devices = append(result.Devices, browserGrant{d.ID, d.Name, d.Scope, d.Expires})
+			result.Devices = append(result.Devices, browserGrant{ID: d.ID, Name: d.Name, Apps: d.Scope, Expires: d.Expires, TicketID: redeemed[d.ID]})
 		}
 	}
 	if n.id == "" {
@@ -308,7 +320,11 @@ func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		result, _ := p.status()
+		network := p.observed
+		if r.URL.Query().Get("watch") != "1" || p.allowed == "" {
+			network = p.refresh()
+		}
+		result, _ := p.statusOn(network)
 		writeJSON(w, 200, result)
 		return
 	}

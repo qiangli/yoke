@@ -284,18 +284,31 @@ dialog#settings::backdrop { background: rgba(0,0,0,.45); backdrop-filter: blur(2
 .sheet-foot { display: flex; justify-content: flex-end; margin-top: 1.25rem; }
 
 /* ---- phone access / QR pairing ---- */
-#pair-panel { margin-top: .6rem; }
-.pair-codes { display: flex; flex-wrap: wrap; gap: 1rem; justify-content: center; }
-.pair-code { text-align: center; }
-.pair-qr { width: 168px; height: 168px; image-rendering: pixelated;
-  background: #fff; border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; }
-.pair-code-label { margin-top: .35rem; font-size: .78rem; font-weight: 600; }
-.pair-code-host { font-size: .74rem; color: var(--muted-foreground); word-break: break-all; }
-.pair-warn { margin: .6rem 0 0; font-size: .76rem; color: var(--muted-foreground);
-  border-left: 3px solid var(--primary); padding-left: .5rem; }
-.pair-restart { display: block; margin-top: .25rem; padding: .4rem .55rem; font-size: .78rem;
-  background: var(--card); border: 1px solid var(--border); border-radius: .4rem; word-break: break-all; }
-.pair-closed-title { margin: 0 0 .3rem; font-weight: 600; font-size: .84rem; }
+dialog[aria-label="Phone access"] .sheet { padding: 1.5rem; }
+dialog[aria-label="Phone access"] h2 { margin: 0; font-size: 1.25rem; letter-spacing: -.02em; }
+dialog[aria-label="Phone access"] #pair-section h3 { display: none; }
+#pair-section { font-size: .94rem; line-height: 1.5; }
+#pair-section [hidden] { display: none; }
+#pair-section p { font-size: .93rem; color: var(--foreground); margin: .5rem 0; }
+#pair-section .btn { padding: .55rem .85rem; font-size: .875rem; font-weight: 550; }
+#pair-section .primary:not([hidden]) { display: block; background: #2563eb; width: 100%; margin: 1rem 0; padding: .75rem; font-size: .96rem; }
+#pair-section .phone-link { font: inherit; font-size: .875rem; padding: .55rem 0; background: none; border: none;
+  color: var(--primary); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+#pair-panel { text-align: center; }
+#pair-panel .pair-qr { display: block; width: min(272px, 100%, 36svh); height: auto; aspect-ratio: 1;
+  margin: .6rem auto; image-rendering: pixelated; background: white; border: 1px solid var(--border); border-radius: .8rem; }
+#phone-time { color: var(--muted-foreground); font-size: .9rem; font-variant-numeric: tabular-nums; }
+#phone-choices, #phone-devices:not(:empty), #phone-stop:not(:empty) { border-top: 1px solid var(--border); margin-top: .9rem; padding-top: .7rem; }
+#phone-choices > summary { font-size: .91rem; font-weight: 550; cursor: pointer; padding: .25rem 0; }
+#phone-choices > summary::marker { color: var(--muted-foreground); }
+#phone-stop { text-align: right; }
+#phone-stop .phone-link { color: var(--foreground); }
+#phone-devices .row span, #phone-actions .row span { min-width: 0; overflow-wrap: anywhere; }
+#phone-actions .primary { text-align: center; text-decoration: none; }
+#phone-choices input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+@media (max-width: 480px) {
+  dialog[aria-label="Phone access"] .sheet { padding: 1.1rem; }
+}
 .pair-instructions { margin-top: .8rem; border-top: 1px solid var(--border); padding-top: .55rem; }
 .pair-instructions summary { cursor: pointer; font-size: .78rem; font-weight: 600; color: var(--foreground); }
 .pair-instructions-body { margin-top: .65rem; display: grid; gap: .55rem; }

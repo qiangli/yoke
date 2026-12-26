@@ -60,7 +60,6 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 403, map[string]any{"error": "Sign in on this computer to pair a phone."})
 			return
 		}
-
 	}
 	// Rate-limit on the PEER address, exactly like /login and /pair/redeem: not
 	// X-Forwarded-For, which is attacker-supplied.
@@ -119,7 +118,8 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		// negative means the default; ZERO MEANS NEVER — the operator asking
 		// for a phone that stays paired until they revoke it, which is the
 		// ordinary case for the machine on their own desk.
-		TTLHours *float64 `json:"ttl_hours"`
+		TTLHours  *float64 `json:"ttl_hours"`
+		ReplaceID string   `json:"replace_ticket_id"`
 	}
 	if p != nil {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
@@ -133,6 +133,10 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		// means "default scope". A malformed body cannot widen anything,
 		// because Scope stays nil and ValidateScope passes it through.
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
+	}
+	if req.ReplaceID != "" && p == nil {
+		writeJSON(w, 403, map[string]string{"error": "Only the owner on this computer can replace a code."})
+		return
 	}
 	if err := ValidateScope(req.Scope, s.currentPanels()); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -160,7 +164,7 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 	// window 0: the two-minute scan window a bare `bashy app pair` confers —
 	// it only has to survive the walk from the screen to the phone, and it is
 	// not the clock anyone was fighting.
-	t, secret, err := s.pairing.issueTicketForPrincipal(req.Scope, deviceTTLFrom(req.TTLHours), 0, req.Principal)
+	t, secret, err := s.pairing.issueBrowserTicket(req.Scope, deviceTTLFrom(req.TTLHours), 0, req.Principal, req.ReplaceID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{
 			"enabled": true,
