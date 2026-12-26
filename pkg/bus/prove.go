@@ -87,7 +87,7 @@ func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func(
 			holder = c.OwnerPID
 		}
 		now, ok := pidStart(pid)
-		if !ok || now == "" {
+		if !ok || now == "" || c.HolderStart == "" {
 			return "", false
 		}
 		return c.HolderStart, pid == c.HarnessPID && c.HarnessStart == now || pid == holder && c.HolderStart == now
@@ -101,17 +101,22 @@ func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func(
 			if !ok {
 				continue
 			}
-			// A launch and its interactive instance claim can both prove
-			// the same process. Use the terminal's address for authority,
-			// retaining the claim only as a name. Never pick between launches.
-			rank := 2
+			// owns checked this PID's start against the matching field.
+			// A dispatched harness and its mail claim match the same PID,
+			// but the launch returns its runner's start for seat checks.
+			const (
+				peek = iota + 1
+				ordinary
+				launch
+			)
+			rank := ordinary
 			switch {
 			case c.Mode == "peek":
-				rank = 1
-			case c.CtlSock != "" && !strings.HasPrefix(c.ID, "instance:"):
-				rank = 3
+				rank = peek
+			case (c.CtlSock != "" || c.HarnessPID != 0) && !strings.HasPrefix(c.ID, "instance:"):
+				rank = launch
 			}
-			if best != 0 && caller.Start != start || rank == 3 && best == 3 && caller.Session != c.ID {
+			if rank == launch && best == launch && caller.Session != c.ID {
 				ambiguous = true
 				return true
 			}
