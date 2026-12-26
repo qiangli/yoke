@@ -216,12 +216,24 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 			return
 		}
 	}
-	if d, paired := pairedDevice(r); paired && (name == "team.html" || name == "today.html") {
-		for path, label := range map[string]string{"sprint/": "Sprints", "team/": "Team", "today/": "Today"} {
-			if !s.deviceAllows(d, "/"+path) {
-				doc = bytes.ReplaceAll(doc, []byte(`<a href="`+path+`">`+label+`</a>`), nil)
+	if name == "today.html" || name == "team.html" || name == "board.html" {
+		d, paired := pairedDevice(r)
+		var links strings.Builder
+		for _, tab := range []struct{ file, path, label string }{
+			{"today.html", "today/", "Today"},
+			{"board.html", "sprint/", "Sprint"},
+			{"team.html", "team/", "Team"},
+		} {
+			if paired && !s.deviceAllows(d, "/"+tab.path) {
+				continue
 			}
+			current := ""
+			if name == tab.file {
+				current = ` aria-current="page"`
+			}
+			links.WriteString(`<a href="` + tab.path + `"` + current + `>` + tab.label + `</a>`)
 		}
+		doc = bytes.Replace(doc, []byte("<!--page-links-->"), []byte(links.String()), 1)
 	}
 	if name == "index.html" || name == "today.html" {
 		user, via := s.userOf(r)
@@ -232,7 +244,7 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 			if s.opts.phone != nil {
 				panel = bytes.Replace(panel, []byte(`id="pair-section"`), []byte(`id="pair-section" data-managed`), 1)
 			}
-			button = []byte(`<button type="button" id="today-phone" class="btn" aria-label="Open on your phone" title="Open on your phone" aria-haspopup="dialog"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></button>`)
+			button = []byte(`<button type="button" id="today-phone" class="iconbtn" aria-label="Open on your phone" title="Open on your phone" aria-haspopup="dialog"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></button>`)
 			dialog = []byte(`<dialog id="settings" aria-label="Phone access"><form method="dialog" class="sheet"><button class="btn" style="float:right">Close</button><h2>Phone access</h2><!--phone-panel--></form></dialog><script src="phone_access.js"></script>`)
 		}
 		doc = bytes.Replace(doc, []byte("<!--phone-button-->"), button, 1)

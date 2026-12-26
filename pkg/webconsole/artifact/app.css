@@ -86,6 +86,16 @@ body {
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
+#bar:has(.page-links) { flex-wrap: wrap; }
+.page-links { display: flex; gap: .75rem; font-size: .9rem; }
+.page-links a { color: var(--foreground); padding: .5rem 0; text-decoration: none; }
+.page-links a:hover, .page-links a[aria-current] {
+  text-decoration: underline; text-underline-offset: .35em;
+}
+.page-links a[aria-current] { color: var(--primary); text-decoration-thickness: 2px; }
+@media (max-width: 600px) {
+  .page-links { order: 1; width: 100%; justify-content: space-around; }
+}
 body.has-bg #bar {
   background: color-mix(in srgb, var(--card) 70%, transparent);
   border-bottom-color: color-mix(in srgb, var(--border) 40%, transparent);

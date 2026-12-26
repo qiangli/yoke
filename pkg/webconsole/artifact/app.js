@@ -309,7 +309,9 @@ function tile(a, opts = {}) {
   btn.dataset.app = a.name;
   btn.dataset.focusKey = "tile:" + (opts.section || "") + ":" + a.name;
   if (open) {
-    btn.href = url((a.launch_path || a.path).replace(/^\//, ""));
+    // Today has a console wrapper as well as an explicit Shape editor.
+    const target = a.name === "today" && a.path === "/today/" ? a.path : a.launch_path || a.path;
+    btn.href = url(target.replace(/^\//, ""));
     if (openApps === "new-tab") {
       btn.target = "_blank";
       btn.rel = "noopener";

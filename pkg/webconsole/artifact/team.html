@@ -24,17 +24,6 @@
     margin: 0;
     font-size: 1.5rem;
   }
-  #team-nav {
-    display: flex;
-    align-items: center;
-    gap: .75rem;
-    font-size: .9rem;
-  }
-  #team-nav a {
-    color: var(--foreground);
-    text-decoration: none;
-  }
-  #team-nav a:hover { text-decoration: underline; }
   #team-status {
     margin: 0 0 1rem;
     min-height: 1.25rem;
@@ -149,11 +138,7 @@
   <a id="brand" href="team/" title="bashy team">
     <span id="wordmark">bashy<b>team</b></span>
   </a>
-  <nav id="team-nav" aria-label="Pages">
-    <a href="./">Apps</a>
-    <a href="today/">Today</a>
-    <a href="sprint/">Sprints</a>
-  </nav>
+  <nav class="page-links" id="team-nav" aria-label="Pages"><!--page-links--></nav>
   <span class="spacer"></span>
 </header>
 

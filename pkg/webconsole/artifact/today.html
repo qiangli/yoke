@@ -76,17 +76,6 @@
     #bar { flex-wrap: wrap; }
     #today-who { overflow-wrap: anywhere; }
   }
-  #today-nav {
-    display: flex;
-    align-items: center;
-    gap: .75rem;
-    font-size: .9rem;
-  }
-  #today-nav a {
-    color: var(--foreground);
-    text-decoration: none;
-  }
-  #today-nav a:hover { text-decoration: underline; }
   @media (max-width: 900px) {
     #today-layout {
       grid-template-columns: 1fr;
@@ -102,11 +91,7 @@
     <img src="assets/today-house-180.png" width="28" height="28" alt="">
     <span id="wordmark">bashy<b>today</b></span>
   </a>
-  <nav id="today-nav" aria-label="Pages">
-    <a href="./">Apps</a>
-    <a href="sprint/">Sprints</a>
-    <a href="team/">Team</a>
-  </nav>
+  <nav class="page-links" id="today-nav" aria-label="Pages"><!--page-links--></nav>
   <span class="spacer"></span>
   <span id="today-who"></span>
 <!--phone-button-->

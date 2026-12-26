@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,6 +74,7 @@ func TestTodayClosePanels(t *testing.T) {
 }
 
 func TestTodayLocalLinks(t *testing.T) {
+	t.Run("navigation", testTodayNavigation)
 	// A sandboxed shaped page draws exactly the links it receives.
 	feed := newFakeTodayFeed(t, `<style>body{margin:0}a{display:block;height:36px}</style><body><script>
  fetch('./data.json').then(r=>r.json()).then(doc=>{
@@ -126,13 +128,16 @@ func TestTodayLocalLinks(t *testing.T) {
 		selector     string
 		destinations []string
 	}{
-		{"#today-nav", []string{"/", "/sprint/", "/team/"}},
+		{"#today-nav", []string{"/today/", "/sprint/", "/team/"}},
 		{"#today-chat-menu", []string{"/sprint/", "/meet/", "/team/"}},
 	} {
 		for i, want := range section.destinations {
 			useChat(t, ctx, page.BringToFront(), chromedp.Navigate(base+"/today/"), layoutWait("document.querySelector('iframe').style.height==='604px'"))
 			if section.selector == "#today-chat-menu" {
 				useChat(t, ctx, chromedp.Click("[aria-label=More]", chromedp.ByQuery))
+			}
+			if want == "/today/" {
+				continue // Already on Today. The navigation case checks its current link.
 			}
 			useChat(t, ctx, chromedp.Click(fmt.Sprintf("%s a:nth-of-type(%d)", section.selector, i+1), chromedp.ByQuery), chromedp.WaitVisible("body", chromedp.ByQuery))
 			select {
@@ -145,4 +150,41 @@ func TestTodayLocalLinks(t *testing.T) {
 			}
 		}
 	}
+}
+
+func testTodayNavigation(t *testing.T) {
+	feed := newFakeTodayFeed(t, "<p>Today</p>")
+	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", LaunchPath: "/shape/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Mode: atlas.WebInProcess},
+	}}, nil)
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("launcher", func(t *testing.T) {
+		var path string
+		useChat(t, ctx, chromedp.Navigate(base+"/"), chromedp.WaitVisible(".tile[data-app=today]", chromedp.ByQuery), chromedp.Evaluate("document.querySelector('.tile[data-app=today]').pathname", &path))
+		if path != "/today/" {
+			t.Fatalf("Today tile opens %q", path)
+		}
+		useChat(t, ctx, chromedp.Click(".tile[data-app=today]", chromedp.ByQuery), chromedp.WaitVisible("#today-page", chromedp.ByQuery))
+	})
+	t.Run("alignment", func(t *testing.T) {
+		var delta float64
+		useChat(t, ctx, chromedp.Navigate(base+"/today/"), chromedp.WaitVisible("#today-phone svg", chromedp.ByQuery), chromedp.Evaluate(`(()=>{const mid=id=>{const r=document.querySelector(id+" svg").getBoundingClientRect();return r.top+r.height/2};return Math.abs(mid("#today-phone")-mid("#all-apps-btn"))})()`, &delta))
+		if delta > 0.5 {
+			t.Fatalf("phone and apps centers differ by %g px", delta)
+		}
+	})
+	t.Run("pages", func(t *testing.T) {
+		for _, name := range []string{"today", "sprint", "team"} {
+			var links string
+			useChat(t, ctx, chromedp.Navigate(base+"/"+name+"/"), chromedp.WaitReady("#bar", chromedp.ByQuery), chromedp.Evaluate(`Array.from(document.querySelectorAll('#bar nav a'),a=>a.textContent+":"+a.pathname+(a.getAttribute('aria-current')==='page'?'*':'')).join(' ')`, &links))
+			want := strings.Replace("Today:/today/ Sprint:/sprint/ Team:/team/", "/"+name+"/", "/"+name+"/*", 1)
+			if links != want {
+				t.Errorf("%s links %q want %q", name, links, want)
+			}
+		}
+	})
 }
