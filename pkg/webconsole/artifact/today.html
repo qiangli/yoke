@@ -4,7 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <base href="/">
-<title>Today — bashy</title>
+<title>Today · this computer</title>
+<link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
 <link rel="stylesheet" href="app.css">
 <style>
   #today-page {
@@ -68,6 +70,11 @@
   #today-chat-slot {
     min-width: 0;
   }
+  #brand img { border-radius: 6px; }
+  @media (max-width: 560px) {
+    #bar { flex-wrap: wrap; }
+    #today-who { overflow-wrap: anywhere; }
+  }
   #today-nav {
     display: flex;
     align-items: center;
@@ -91,6 +98,7 @@
 <body class="standalone">
 <header id="bar">
   <a id="brand" href="today/" title="bashy today">
+    <img src="assets/today-house-180.png" width="28" height="28" alt="">
     <span id="wordmark">bashy<b>today</b></span>
   </a>
   <nav id="today-nav" aria-label="Pages">

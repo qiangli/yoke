@@ -109,15 +109,29 @@ func TestTodayFrameHTTP(t *testing.T) {
 		}
 	}
 
-	// Hosted relay request passes straight through (no chat slot, no sandbox CSP).
+	// The relay keeps the computer mark without adding a chat slot or sandbox CSP.
 	hdr := http.Header{}
-	hdr.Set(coopauth.HdrForwardedPrefix, "/matrix/h/host/app/today")
+	hdr.Set(coopauth.HdrForwardedPrefix, "/matrix/h/host/app/apps")
+	if code := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", hdr).Code; code != http.StatusForbidden {
+		t.Fatalf("relay without identity: %d", code)
+	}
+	hdr.Set(coopauth.HdrRemoteUser, "owner@example.test")
 	wh := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", hdr)
 	if strings.Contains(wh.Body.String(), `today-chat-slot`) {
 		t.Fatalf("hosted relay response must not carry today-chat-slot")
 	}
 	if strings.Contains(wh.Header().Get("Content-Security-Policy"), "sandbox") {
 		t.Fatalf("hosted relay response must not add sandbox CSP")
+	}
+
+	if wh.Code != http.StatusOK || !strings.Contains(wh.Body.String(), "<title>Today · this computer</title>") {
+		t.Fatalf("computer page lost its title through the relay (status %d)", wh.Code)
+	}
+	for _, name := range []string{"today-house-16.png", "today-house-180.png"} {
+		icon := do(h, http.MethodGet, "/today/assets/"+name, "127.0.0.1:1234", hdr)
+		if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("relayed %s: %d %s", name, icon.Code, icon.Header().Get("Content-Type"))
+		}
 	}
 
 	// Review #1: feed starting with <!--<head>--> or script before <head> must still get CSP and bridge FIRST.
