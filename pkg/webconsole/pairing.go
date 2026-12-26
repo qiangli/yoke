@@ -412,6 +412,12 @@ func (s *pairStore) issueTicket(scope []string, ttl, window time.Duration) (tick
 // issueTicketForPrincipal mints a browser ticket for an operator-chosen web
 // principal. An empty principal intentionally produces a base-only session.
 func (s *pairStore) issueTicketForPrincipal(scope []string, ttl, window time.Duration, principal string) (ticket, string, error) {
+	return s.issueBrowserTicket(scope, ttl, window, principal, "")
+}
+
+// issueBrowserTicket changes the displayed code in one store transaction.
+// A scan that committed first keeps its device. Never cancel other codes.
+func (s *pairStore) issueBrowserTicket(scope []string, ttl, window time.Duration, principal, replaceID string) (ticket, string, error) {
 	principal = strings.TrimSpace(principal)
 	if principal != "" {
 		if err := validatePrincipalName(principal); err != nil {
@@ -428,9 +434,18 @@ func (s *pairStore) issueTicketForPrincipal(scope []string, ttl, window time.Dur
 	if err != nil {
 		return ticket{}, "", err
 	}
-	now := s.now().UTC()
 	var out ticket
 	err = s.mutate(func(st *pairState) error {
+		now := s.now().UTC()
+		if replaceID != "" {
+			for i := range st.Tickets {
+				previous := &st.Tickets[i]
+				if previous.ID == replaceID && previous.Peer == nil && previous.open(now) {
+					previous.Expires = now
+					break
+				}
+			}
+		}
 		if !st.Grant.live(now) {
 			id, err := randToken(9)
 			if err != nil {
@@ -484,10 +499,12 @@ func (s *pairStore) issueTicketForPrincipal(scope []string, ttl, window time.Dur
 // redeem turns a secret into a device. Single-use in both directions: the
 // ticket closes and the window closes, whichever the caller hits first.
 func (s *pairStore) redeem(secret, name, userAgent string) (device, error) {
-	now := s.now().UTC()
+
 	want := hashSecret(secret)
 	var out device
 	err := s.mutate(func(st *pairState) error {
+		// Check expiry after acquiring the same lock as a replacement.
+		now := s.now().UTC()
 		for i := range st.Tickets {
 			t := &st.Tickets[i]
 			if t.Hash != want {
