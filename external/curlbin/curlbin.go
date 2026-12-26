@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -46,6 +47,25 @@ func Ensure(ctx context.Context) (string, error) {
 	return binmgr.Ensure(ctx, tool)
 }
 
+// MapNullDevice maps POSIX /dev/null arguments to Windows NUL so curl calls
+// written for Unix work unchanged on Windows.
+func MapNullDevice(goos string, args []string) []string {
+	if goos != "windows" {
+		return args
+	}
+	out := make([]string, len(args))
+	for i, a := range args {
+		switch {
+		case a == "/dev/null":
+			a = "NUL"
+		case strings.HasPrefix(a, "--") && strings.HasSuffix(a, "=/dev/null"):
+			a = strings.TrimSuffix(a, "/dev/null") + "NUL"
+		}
+		out[i] = a
+	}
+	return out
+}
+
 // NewCurlCmd is the `bashy curl` front-door: resolve curl, then exec it.
 func NewCurlCmd() *cobra.Command {
 	return &cobra.Command{
@@ -58,7 +78,7 @@ func NewCurlCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			p := binmgr.Command(cmd.Context(), c, args...)
+			p := binmgr.Command(cmd.Context(), c, MapNullDevice(runtime.GOOS, args)...)
 			p.Stdin, p.Stdout, p.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 			return p.Run()
 		},
