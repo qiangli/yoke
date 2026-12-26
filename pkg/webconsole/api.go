@@ -54,15 +54,19 @@ func (s *server) handleApps(w http.ResponseWriter, r *http.Request) {
 // without guessing from the presence of a cookie.
 func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 	user, via := s.userOf(r)
+	pairing := s.pairing != nil
+	if p := s.opts.phone; p != nil {
+		p.mu.Lock()
+		pairing = p.allowed != ""
+		p.mu.Unlock()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":          user,
 		"via":           via,
 		"require_login": s.requireLogin,
-		// Whether this console is armed for phone pairing. The Settings page
-		// reads it to tell "enabling will mint a code" from "enabling will show
-		// you the restart command" — without minting anything to find out.
-		"pairing": s.pairing != nil,
-		"build":   BuildOf(),
+		"pairing":       pairing,
+
+		"build": BuildOf(),
 	})
 }
 

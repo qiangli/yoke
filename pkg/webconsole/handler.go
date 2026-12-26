@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,6 +110,7 @@ type Options struct {
 	// sense on a LAN-bound console, and turning it on silently would open a
 	// redemption route nobody requested.
 	Pairing bool
+	phone   *phoneAccess
 	// PairStorePath overrides the pairing document's location. Tests set it;
 	// production leaves it empty and gets the console's own state directory.
 	PairStorePath string
@@ -287,6 +289,11 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	if s.requireLogin {
 		s.initLoginSessions()
 	}
+	if opts.phone != nil {
+		s.pairing = newPairStore(filepath.Join(filepath.Dir(opts.phone.path), "pairing.json"))
+		s.boardLoginOnly = !s.requireLogin
+		s.initLoginSessions()
+	}
 	if opts.Pairing {
 		path := opts.PairStorePath
 		if path == "" {
@@ -417,7 +424,10 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// restart command — rather than falling through to the SPA and returning
 	// HTML to a fetch() that expected JSON. handlePairMint checks s.pairing.
 	mux.HandleFunc("POST /api/pair", s.handlePairMint)
-	if s.pairing != nil {
+	if opts.phone != nil {
+		mux.HandleFunc("GET /api/phone", s.handlePhones)
+		mux.HandleFunc("POST /api/phone", s.handlePhones)
+	} else if s.pairing != nil {
 		mux.HandleFunc("GET "+pairRedeemPath, s.handlePairRedeem)
 	}
 

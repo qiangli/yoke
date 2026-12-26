@@ -1,0 +1,420 @@
+// Copyright (c) 2026 qiangli
+// See LICENSE for licensing information
+
+package webconsole
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/hostauth"
+)
+
+// phoneAccess owns only the optional second listener of a loopback console.
+// Its mutex orders preference changes, ticket creation and network changes.
+type phoneAccess struct {
+	mu       sync.Mutex
+	port     int
+	path     string
+	network  func() (phoneNetwork, error)
+	canLogin func() bool
+	s        *server
+	handler  http.Handler
+	allowed  string
+	current  phoneNetwork
+	lan      *http.Server
+	sockets  *phoneListener
+	done     chan struct{}
+	stopped  bool
+	reason   string
+}
+
+func newPhoneAccess(path string, port int) *phoneAccess {
+	return &phoneAccess{port: port, path: filepath.Join(filepath.Dir(path), fmt.Sprintf("phones-%d.json", port)),
+		network: currentPhoneNetwork, canLogin: func() bool {
+			return errors.Is(hostauth.DefaultAuthenticator().Authenticate("", ""), hostauth.ErrInvalidCredentials)
+		}, done: make(chan struct{})}
+}
+
+func (p *phoneAccess) start(s *server, h http.Handler) {
+	p.mu.Lock()
+	p.s, p.handler = s, h
+	var id string
+	b, err := os.ReadFile(p.path)
+	if err != nil && !os.IsNotExist(err) || err == nil && json.Unmarshal(b, &id) != nil {
+		p.reason = "Cannot read the saved network. Phone access is off."
+	} else if id != "" {
+		if p.canLogin() {
+			p.allowed = id
+			p.refresh()
+		} else {
+			p.disarm("System sign-in is unavailable. Phone access is off.")
+		}
+	}
+	p.mu.Unlock()
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-p.done:
+				return
+			case <-t.C:
+				p.mu.Lock()
+				if p.allowed != "" && !p.stopped {
+					p.refresh()
+				}
+				p.mu.Unlock()
+			}
+		}
+	}()
+}
+func (p *phoneAccess) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.stopped {
+		p.stopped = true
+		close(p.done)
+		p.closeLAN()
+	}
+}
+
+func (p *phoneAccess) save(id string) error {
+	dir := filepath.Dir(p.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".phones-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(id)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p.path)
+}
+
+func (p *phoneAccess) closeLAN() {
+	if p.lan != nil {
+		_ = p.lan.Close()
+		p.sockets.closeRevoked(nil)
+		p.sockets = nil
+		p.lan = nil
+	}
+	p.current = phoneNetwork{}
+}
+
+func (p *phoneAccess) disarm(reason string) {
+	p.closeLAN()
+	p.allowed = ""
+	p.reason = reason
+	if err := p.save(""); err != nil {
+		if e := os.Remove(p.path); e != nil && !os.IsNotExist(e) {
+			p.reason = "Closed for now. Cannot save the change. Check folder permissions before restarting."
+		}
+	}
+}
+
+// refresh is called under mu. Never keep a listener on an old address if
+// replacing it fails or the network can no longer be identified.
+func (p *phoneAccess) refresh() {
+	if p.allowed == "" || p.stopped {
+		p.closeLAN()
+		return
+	}
+	n, err := p.network()
+	if err != nil || n.id != p.allowed {
+		p.disarm("The network changed or cannot be identified. Allow phones again on your home network.")
+		return
+	}
+	p.reconcile(n)
+}
+
+func (p *phoneAccess) reconcile(n phoneNetwork) {
+	st, err := p.s.pairing.load()
+	if err != nil {
+		p.disarm("Cannot read paired phones. Phone access is off.")
+		return
+	}
+	now := time.Now()
+	if st.browserDevices(now) == 0 && st.openTickets(now) == 0 {
+		p.closeLAN()
+		return
+	}
+	if p.current == n && p.lan != nil {
+		p.sockets.closeRevoked(st)
+		return
+	}
+	p.closeLAN()
+	target := net.JoinHostPort(n.ip, strconv.Itoa(p.port))
+	l, err := net.Listen("tcp4", target)
+	if err != nil {
+		p.disarm("Cannot open the phone port. Check whether another app is using it.")
+		return
+	}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
+	p.sockets = &phoneListener{Listener: l}
+	srv.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		return context.WithValue(ctx, phoneConnKey{}, c)
+	}
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.servePhone(srv, n, w, r) })
+	p.lan, p.current = srv, n
+	go func(l net.Listener) {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.lan == srv {
+				p.disarm("The phone connection stopped. Allow phones again.")
+			}
+		}
+	}(p.sockets)
+}
+
+type browserGrant struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Apps    []string  `json:"apps"`
+	Expires time.Time `json:"expires"`
+}
+type phoneStatus struct {
+	Enabled bool           `json:"enabled"`
+	Active  bool           `json:"active"`
+	Review  string         `json:"review"`
+	Devices []browserGrant `json:"devices"`
+	Error   string         `json:"error,omitempty"`
+}
+
+func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
+	n, err := p.network()
+	if p.allowed != "" {
+		if err != nil || p.allowed != n.id {
+			p.disarm("The network changed. Allow phones again on your home network.")
+		} else {
+			p.reconcile(n)
+		}
+	}
+	result := phoneStatus{Enabled: p.allowed != "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
+	st, readErr := p.s.pairing.load()
+	if readErr != nil {
+		result.Error = "Cannot read the paired phone list."
+		return result, n
+	}
+	for _, d := range st.liveDevices(time.Now()) {
+		if d.Peer == nil {
+			result.Devices = append(result.Devices, browserGrant{d.ID, d.Name, d.Scope, d.Expires})
+		}
+	}
+	if err != nil || n.id == "" {
+		result.Error = errHomeNetwork.Error()
+		return result, n
+	}
+	// Bind consent to the displayed phones and current network.
+	b, _ := json.Marshal(result.Devices)
+	result.Review = fmt.Sprintf("%x", sha256.Sum256(append(b, n.id...)))
+	return result, n
+}
+
+func phoneForwarded(r *http.Request) bool {
+	if coopauth.ArrivedViaCloud(r) {
+		return true
+	}
+	for key := range r.Header {
+		k := strings.ToLower(key)
+		if k == "forwarded" || strings.HasPrefix(k, "x-forwarded-") {
+			return true
+		}
+	}
+	return false
+}
+func phoneOrigin(r *http.Request) bool {
+	return len(r.Header.Values("Origin")) == 1 && strings.EqualFold(r.Header.Get("Origin"), "http://"+r.Host) && isSameOrigin(r)
+}
+
+func (s *server) phoneOwner(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil || !coopauth.IsLoopbackAddr(r.RemoteAddr) || phoneForwarded(r) || (!coopauth.IsLoopbackAddr(host) && !strings.EqualFold(host, "localhost")) {
+		return false
+	}
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		_, actual, _ := net.SplitHostPort(addr.String())
+		if port != actual {
+			return false
+		}
+	}
+	if r.Method != http.MethodGet && !phoneOrigin(r) {
+		return false
+	}
+	user, via := s.userOf(r)
+	_, _, paired := splitDeviceSubject(user)
+	return via == "session" && !paired && hostauth.SameUser(user, currentOSUser())
+}
+
+func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	p := s.opts.phone
+	if !s.phoneOwner(r) {
+		writeJSON(w, 403, map[string]any{"sign_in_required": true, "error": "Sign in on this computer to manage phones."})
+		return
+	}
+	if r.Method == "GET" {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.stopped {
+			http.Error(w, "Console closing", 503)
+			return
+		}
+
+		result, _ := p.status()
+		writeJSON(w, 200, result)
+		return
+	}
+	var cmd struct {
+		Enabled        *bool
+		Review, Remove string
+		All            bool
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&cmd) != nil || dec.Decode(new(any)) != io.EOF || (cmd.Enabled != nil) == (cmd.Remove != "" || cmd.All) || cmd.All && cmd.Remove != "" {
+		writeJSON(w, 400, map[string]string{"error": "Choose one phone action."})
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		http.Error(w, "Console closing", 503)
+		return
+	}
+	status := 200
+	var problem string
+	switch {
+	case cmd.Enabled == nil:
+		if err := s.removePhones(cmd.Remove, cmd.All, false); err != nil {
+			problem = "Could not remove that phone."
+		}
+	case !*cmd.Enabled:
+		p.disarm("")
+		if p.reason != "" {
+			problem = p.reason
+		}
+		if err := s.removePhones("", false, true); err != nil {
+			problem = "Phone access is off. Could not cancel unused passes."
+		}
+	default:
+		state, n := p.status()
+		switch {
+		case state.Review == "":
+			problem = state.Error
+		case state.Review != cmd.Review:
+			problem = "The network or list changed. Review the phones and try again."
+		case !p.canLogin():
+			problem = "System sign-in is unavailable. Phone access is off."
+		case p.save(n.id) != nil:
+			problem = "Cannot save phone access. Check folder permissions."
+		default:
+			p.allowed = n.id
+			p.reason = ""
+			p.reconcile(n)
+			if p.allowed == "" {
+				problem = p.reason
+			}
+		}
+	}
+	state, _ := p.status()
+	if problem != "" {
+		status = 409
+		state.Error = problem
+	}
+	auditPairEvent("pair.access", map[string]string{"enabled": strconv.FormatBool(state.Enabled), "result": strconv.Itoa(status), "removed": strconv.FormatBool(cmd.Enabled == nil)})
+	writeJSON(w, status, state)
+}
+
+// Removing phones must not revoke the messenger peers sharing the grant.
+func (s *server) removePhones(id string, all, codes bool) error {
+	now := time.Now().UTC()
+	return s.pairing.mutate(func(st *pairState) error {
+		found := false
+		for i := range st.Devices {
+			d := &st.Devices[i]
+			if d.Peer == nil && !codes && (all || d.ID == id) {
+				d.Revoked = true
+				d.RevokedAt = now
+				found = true
+			}
+		}
+		if !all && !codes && !found {
+			return errors.New("phone not found")
+		}
+		if all || codes {
+			for i := range st.Tickets {
+				t := &st.Tickets[i]
+				if t.Peer == nil && t.open(now) {
+					t.Expires = now
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// net/http stops tracking upgraded sockets. Keep them until the actual
+// connection closes so expiry and removal also end a live terminal.
+type phoneListener struct {
+	net.Listener
+	sockets sync.Map
+}
+type phoneConnKey struct{}
+type phoneConn struct {
+	net.Conn
+	listener *phoneListener
+	device   string // under phoneAccess.mu
+}
+
+func (l *phoneListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	pc := &phoneConn{Conn: c, listener: l}
+	l.sockets.Store(pc, true)
+	return pc, nil
+}
+func (c *phoneConn) Close() error {
+	c.listener.sockets.Delete(c)
+	return c.Conn.Close()
+}
+func (l *phoneListener) closeRevoked(st *pairState) {
+	now := time.Now()
+	l.sockets.Range(func(key, _ any) bool {
+		c := key.(*phoneConn)
+		if st == nil {
+			c.Close()
+		} else if c.device != "" {
+			if d, ok := st.findDevice(c.device, now); !ok || d.Peer != nil {
+				c.Close()
+			}
+		}
+		return true
+	})
+}

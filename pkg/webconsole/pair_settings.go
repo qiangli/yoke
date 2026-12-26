@@ -26,15 +26,8 @@ import (
 // hand is a worse flow than a toggle. This moves the MINT behind a click while
 // leaving everything that makes pairing safe exactly where it was.
 //
-// WHAT IT DOES NOT DO. It does not invent a second, weaker pairing path. The
-// ticket is minted by the same pairStore, is single-use and time-boxed the same
-// way, confers the same default scope (sprint/mb/meet — not the terminal, not
-// files), and writes the same audit event. It does not broaden the listener:
-// on a console that was not started with --pair it FAILS CLOSED and hands back
-// the exact restart command, because a Settings toggle must never pretend it
-// opened a LAN port that only `apps serve --bind … --pair` can open. No
-// firewall or router change is ever made, and nothing here reaches the public
-// internet.
+// The loopback console uses the network permission checked by phoneAccess.
+// Explicit --pair listeners retain their original ticket format.
 
 // lanAddrFn and mdnsHostFn are the address probes, indirected so a test can pin
 // them and assert deterministic dual-labelled output without depending on the
@@ -60,6 +53,15 @@ type pairAddress struct {
 // handlePairMint mints a pairing ticket for the Settings page and returns
 // scan-ready QR presentation for every address a phone could dial.
 func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	p := s.opts.phone
+	if p != nil {
+		if !s.phoneOwner(r) {
+			writeJSON(w, 403, map[string]any{"error": "Sign in on this computer to pair a phone."})
+			return
+		}
+
+	}
 	// Rate-limit on the PEER address, exactly like /login and /pair/redeem: not
 	// X-Forwarded-For, which is attacker-supplied.
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -119,7 +121,14 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		// ordinary case for the machine on their own desk.
 		TTLHours *float64 `json:"ttl_hours"`
 	}
-	if r.Body != nil {
+	if p != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF {
+			writeJSON(w, 400, map[string]string{"error": "Choose apps and duration again."})
+			return
+		}
+	} else if r.Body != nil {
 		// Ignore a decode error deliberately: no body is the normal case and
 		// means "default scope". A malformed body cannot widen anything,
 		// because Scope stays nil and ValidateScope passes it through.
@@ -139,6 +148,15 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.refresh()
+		if p.allowed == "" || p.stopped {
+			writeJSON(w, 409, map[string]any{"error": "Allow phones on your home network first."})
+			return
+		}
+	}
 	// window 0: the two-minute scan window a bare `bashy app pair` confers —
 	// it only has to survive the walk from the screen to the phone, and it is
 	// not the clock anyone was fighting.
@@ -151,7 +169,25 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addrs := s.pairAddresses(secret)
+	var addrs []pairAddress
+	if p != nil {
+		p.refresh()
+		if p.lan == nil {
+			_ = s.pairing.mutate(func(st *pairState) error {
+				for i := range st.Tickets {
+					if st.Tickets[i].ID == t.ID {
+						st.Tickets[i].Expires = time.Now()
+					}
+				}
+				return nil
+			})
+			writeJSON(w, 409, map[string]string{"error": p.reason})
+			return
+		}
+		addrs = p.addresses(secret)
+	} else {
+		addrs = s.pairAddresses(secret)
+	}
 	auditPairEvent("pair.issued", map[string]string{
 		"ticket": t.ID, "scope": strings.Join(t.Scope, ","),
 		"device_ttl": t.TTL, "expires": t.Expires.Format(time.RFC3339),
