@@ -211,7 +211,13 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 				continue
 			}
 			for _, f := range parseDiffFiles(text) {
-				if strings.HasPrefix(f, examplesSubmodule+"/") {
+				if rest, ok := strings.CutPrefix(f, examplesSubmodule+"/"); ok {
+					if folder, _, nested := strings.Cut(rest, "/"); nested {
+						if _, err := newTree.FindEntry("bundled/" + folder); err == nil {
+							lineNotes = append(lineNotes, fmt.Sprintf("version line %s also touches %s (moved to bundled/%s in this repository) and is kept exactly as it is", ln.Principal, f, folder))
+							break
+						}
+					}
 					lineNotes = append(lineNotes, fmt.Sprintf("version line %s also touches %s and is kept exactly as it is", ln.Principal, f))
 					break
 				}
@@ -246,6 +252,10 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 	for _, folder := range folders {
 		name := "my-" + filepath.Base(folder)
 		fmt.Fprintf(&b, "bashy app add %s --set type=shaped --source %q\n", name, filepath.Join(dir, filepath.FromSlash(folder)))
+	}
+	for _, name := range bundled {
+		folder := examplesSubmodule + "/" + name
+		fmt.Fprintf(&b, "bashy app add my-%s --set type=shaped --source %q\n", name, filepath.Join(dir, filepath.FromSlash(folder)))
 	}
 	for _, file := range files {
 		fmt.Fprintf(&b, "copy %q somewhere safe; it is a file, not a folder to save as an app\n", filepath.Join(dir, filepath.FromSlash(file)))
