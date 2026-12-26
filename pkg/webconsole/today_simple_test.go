@@ -5,6 +5,7 @@ package webconsole
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type firstVisit struct {
 }
 
 func visitChat(t *testing.T) (context.Context, *firstVisit) {
+	return visitRoster(t, true, true, false)
+}
+func visitRoster(t *testing.T, manager, supervisor, busy bool) (context.Context, *firstVisit) {
 	f := &firstVisit{}
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +51,14 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 			}
 			switch r.URL.Path {
 			case "/api/team":
-				encode(map[string]any{"members": []any{map[string]string{"agent_key": "key-yara", "name": "yara", "nick": "Yara"}, map[string]string{"agent_key": "key-maya", "name": "maya", "nick": "Maya"}}})
+				members := []any{map[string]any{"agent_key": "key-yara", "name": "yara", "nick": "Yara", "working": busy, "task": "Check inventory"}, map[string]string{"agent_key": "key-maya", "name": "maya", "nick": "Maya"}}
+				if busy {
+					for i := 0; i < 18; i++ {
+						name := fmt.Sprintf("Worker %02d", i)
+						members = append(members, map[string]string{"name": name, "nick": name})
+					}
+				}
+				encode(map[string]any{"members": members})
 			case "/api/today/chat/projects":
 				encode([]any{map[string]string{"id": "alpha", "name": "Garden"}, map[string]string{"id": "beta", "name": "Orchard"}})
 			case "/api/today/chat/session":
@@ -65,9 +76,9 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 					encode(map[string]bool{"ok": true})
 					return
 				}
-				seats := []map[string]string{{"id": "assistant", "name": "Silas"}, {"id": "manager:11", "agent_key": "key-maya", "name": "maya", "task": "Garden plan"}, {"id": "supervisor:12", "agent_key": "key-maya", "name": "maya", "task": "Seeds"}}
+				seats := []map[string]any{{"id": "assistant", "live": true, "name": "Silas"}, {"id": "manager:11", "live": manager, "agent_key": "key-maya", "name": "maya", "task": "Garden plan"}, {"id": "supervisor:12", "live": supervisor, "agent_key": "key-maya", "name": "maya", "task": "Seeds"}}
 				if len(f.starts) > 0 && !f.failed {
-					seats = append(seats, map[string]string{"id": "member:yara", "name": "yara"})
+					seats = append(seats, map[string]any{"id": "member:yara", "live": true, "name": "yara"})
 				}
 				messages := []map[string]string{{"role": "assistant", "text": "Good morning"}, {"role": "agent", "seat": "supervisor:12", "text": "Seeds ready"}}
 				for _, a := range f.posts {
@@ -158,4 +169,35 @@ func TestTodayStartFailure(t *testing.T) {
 	if len(f.posts) != 1 || len(f.starts) != 2 {
 		t.Error(f.posts, f.starts)
 	}
+}
+
+func TestTodaySeatAvailability(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		t.Run(fmt.Sprint(live), func(t *testing.T) {
+			ctx, f := visitRoster(t, false, live, false)
+			useChat(t, ctx, clickChat("Silas"), clickChat("Garden plan"))
+			seat := "manager:11"
+			if live {
+				seat = "supervisor:12"
+				useChat(t, ctx, seeChat("ready"))
+			} else {
+				useChat(t, ctx, seeChat("not running"), seeChat("Maya's session has ended. Your message waits for the next one."))
+			}
+			useChat(t, ctx, typeChat("When ready"), clickChat("Send"), seeChat("Received When ready"))
+			f.Lock()
+			defer f.Unlock()
+			if len(f.posts) != 1 || f.posts[0].Seat != seat || len(f.starts) != 0 {
+				t.Fatal(f.posts, f.starts)
+			}
+		})
+	}
+}
+func TestTodayBusyMember(t *testing.T) {
+	ctx, _ := visitRoster(t, true, true, true)
+	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Yara is busy with other work: Check inventory."), chromedp.Poll("!document.querySelector('#today-chat-send').offsetWidth", nil))
+}
+func TestTodayLargeList(t *testing.T) {
+	ctx, _ := visitRoster(t, true, true, true)
+	useChat(t, ctx, clickChat("Silas"), seeChat("your assistant"), chromedp.Poll(`document.querySelectorAll('.tc-agent').length===21&&document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Silas')`, nil),
+		chromedp.KeyEvent("w"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("Write to Worker 01 below."), clickChat("Worker 01"), chromedp.Poll(`document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Worker 01')`, nil))
 }
