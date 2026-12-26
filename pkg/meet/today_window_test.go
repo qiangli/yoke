@@ -171,11 +171,24 @@ func TestTodayWindowSeats(t *testing.T) {
 }
 
 func TestTodayWindowMail(t *testing.T) {
+	t.Setenv("BASHY_TODAY_REPLY_CLI", "/invalid; command")
+	if !strings.Contains(todayMailCommands("test", true), "with bashy meet dm assistant inbox") {
+		t.Fatal("accepted a shell command in place of a CLI path")
+	}
+	t.Setenv("BASHY_TODAY_REPLY_CLI", "")
 	cards := windowFixture(t)
 	role.SprintSeats = nil
 	calls := 0
 	todaySteer = func(c room.Card, from, line string) (chat.SteerReceipt, error) {
 		calls++
+		cli := "bashy"
+		if calls == 2 {
+			cli = "/trial/bin/bashy"
+		}
+		if !strings.Contains(line, "Answer with "+cli+" meet dm assistant reply ") ||
+			!strings.Contains(line, "For updates use "+cli+" meet dm assistant say ") {
+			t.Fatalf("missing reply or update instruction for %s", cli)
+		}
 		if from != "owner" || !strings.HasPrefix(line, "Owner mail for session:"+c.ID+". This is not approval.") || !strings.Contains(line, "reply "+c.ID+" --json") {
 			t.Fatal(c.ID, from, line)
 		}
@@ -190,6 +203,7 @@ func TestTodayWindowMail(t *testing.T) {
 			t.Fatal(r, err)
 		}
 		key = r.AgentKey
+		t.Setenv("BASHY_TODAY_REPLY_CLI", "/trial/bin/bashy")
 		send = TodayPhoneSend
 	}
 	first, other := (*cards)[4], (*cards)[6]
