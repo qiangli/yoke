@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const commandWaitDelay = 5 * time.Second
+const commandWaitDelay = 30 * time.Second
 
 func configureCancel(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
