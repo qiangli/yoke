@@ -333,6 +333,7 @@ func adoptOpenRepoSprints(dir string, w io.Writer) error {
 
 // TodaySprint is a read-only choice. A missing checkout leaves Root empty.
 type TodaySprint struct {
+	roots             []string
 	Number            int64
 	UUID, Title, Goal string
 	Root              string `json:"-"`
@@ -364,35 +365,85 @@ func TodaySprints() ([]TodaySprint, error) {
 	var out []TodaySprint
 	for _, s := range cards {
 		choice := TodaySprint{Number: s.ID, UUID: s.UUID, Title: s.Title, Goal: s.PrimaryGoal}
-		if len(s.StoryRoots) > 0 && filepath.IsAbs(s.StoryRoots[0]) {
-			root := storyRootIdentity(s.StoryRoots[0])
-			if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+		for _, path := range s.StoryRoots {
+			if !filepath.IsAbs(path) {
+				continue
+			}
+			root := storyRootIdentity(path)
+			if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+				continue
+			}
+			if choice.Root == "" {
 				choice.Root = root
 			}
+			choice.roots = append(choice.roots, root)
 		}
 		out = append(out, choice)
 	}
 	return out, nil
 }
 
-// TodayProjects offers the current checkout first, then managed repositories.
-// Historical card roots and linked worktrees are not new-work destinations.
+// TodayProjects resolves new-work destinations against the current board.
 func TodayProjects() []string {
+	cards, _ := TodaySprints()
+	return TodayProjectFolders(cards)
+}
+
+// TodayProjectFolders prefers the server checkout, then the folder shared by
+// the most open cards. Each card gets one vote per full checkout.
+func TodayProjectFolders(cards []TodaySprint) []string {
 	main, _ := normalizeStoryRoot("")
-	roots := homeSprintRepos()
-	sort.Strings(roots)
-	seen := map[string]bool{}
-	var out []string
-	for _, root := range append([]string{main}, roots...) {
-		if !filepath.IsAbs(root) {
-			continue
-		}
-		root = storyRootIdentity(root)
-		if st, err := os.Stat(filepath.Join(root, ".git")); err != nil || !st.IsDir() || seen[root] {
-			continue
-		}
-		seen[root] = true
-		out = append(out, root)
+	main = storyRootIdentity(main)
+	excluded := []string{storyRootIdentity(os.TempDir())}
+	if src := bashyHomeSrc(); src != "" {
+		excluded = append(excluded, storyRootIdentity(filepath.Dir(src)))
 	}
+	home, _ := os.UserHomeDir()
+	within := func(base, root string) bool {
+		rel, err := filepath.Rel(base, root)
+		return err == nil && filepath.IsLocal(rel)
+	}
+	for _, dir := range []string{"/tmp", "/var/tmp"} {
+		if filepath.IsAbs(dir) && !within(storyRootIdentity(dir), storyRootIdentity(home)) {
+			excluded = append(excluded, storyRootIdentity(dir))
+		}
+	}
+	votes := map[string]int{}
+	for _, path := range append(homeSprintRepos(), main) {
+		if filepath.IsAbs(path) {
+			votes[storyRootIdentity(path)] = 0
+		}
+	}
+	for _, card := range cards {
+		seen := map[string]bool{}
+		for _, root := range card.roots {
+			if !seen[root] {
+				votes[root]++
+				seen[root] = true
+			}
+		}
+	}
+	var out []string
+roots:
+	for root := range votes {
+		for _, base := range excluded {
+			if within(base, root) {
+				continue roots
+			}
+		}
+		if st, err := os.Stat(filepath.Join(root, ".git")); err == nil && st.IsDir() {
+			out = append(out, root)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a == main || b == main {
+			return a == main && b != main
+		}
+		if votes[a] != votes[b] {
+			return votes[a] > votes[b]
+		}
+		return a < b
+	})
 	return out
 }
