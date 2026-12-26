@@ -192,7 +192,7 @@ func TestDOMSettingsDialogOpens(t *testing.T) {
 			// and innerText returns RENDERED text, so "Appearance" arrives as
 			// "APPEARANCE".
 			lower := strings.ToLower(text)
-			for _, want := range []string{"appearance", "open apps", "background", "sections", "phone pairing", "favorites"} {
+			for _, want := range []string{"appearance", "open apps", "background", "sections", "phone access", "favorites"} {
 				if !strings.Contains(lower, want) {
 					t.Errorf("Settings is missing the %q section", want)
 				}
