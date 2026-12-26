@@ -513,7 +513,8 @@
       body: post ? JSON.stringify(body) : undefined
     });
   }
-  const current = () => agents.find(a => a.id === active);
+  let ended;
+  const current = () => agents.find(a => a.id === active) || (ended?.id === active ? ended : null);
 
   function label(a, details) {
     const meta = [a.tool, a.model, a.level].filter(Boolean);
@@ -593,6 +594,10 @@
         running: false
       });
     const rank = a => a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 2;
+    // Keep the chosen conversation visible even after the server drops
+    // its seat from the list of live recipients.
+    const previous = current();
+    ended = view.phone && previous && !map.has(active) ? {...previous, running:false} : null;
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
     if (!sprintPicker) renderAgents();
     if (view.phone && !current()) {
@@ -663,6 +668,7 @@
   function choose(a, focus = true) {
     if (!a || agent.disabled) return;
     if (active) drafts.set(key(), input.value);
+    ended = null;
     active = a.id;
     for (const row of people.children) row.setAttribute('aria-current', String(row.dataset.agent ===
       active));
@@ -680,7 +686,7 @@
       if (active === a.id) unavailable('Could not load sprints.')
     });
     draw();
-    if (failures.has(key())) showFailed();
+    if (!ended && failures.has(key())) showFailed();
     if (focus) (a.busy ? agent : input).focus({
       preventScroll: true
     });
@@ -689,10 +695,14 @@
   function draw() {
     const a = current();
     if (!a) return;
-    form.hidden = !!a.busy;
+    form.hidden = !!a.busy || !!ended;
+    if (ended) {
+      send.disabled = true;
+      notice.replaceChildren();
+    }
     assistantAction(a);
     const task = (a.task || '').trim().replace(/[.]+$/, '');
-    availability.textContent = a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
+    availability.textContent = ended ? a.nick + "'s session has ended." : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
       '.' :
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
@@ -704,7 +714,7 @@
     send.textContent = a.seat ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
     const messages = historyFor(a);
-    const hash = JSON.stringify([messages, working(a)]);
+    const hash = JSON.stringify([messages, working(a), !!ended]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -717,7 +727,7 @@
         class: 'tc-msg' + (own ? ' tc-owner' : '')
       });
       appendSafeText(box, m.text || '');
-      if (m.status === 'error' && last) {
+      if (m.status === 'error' && last && !ended) {
         const text = last,
           retry = el('button', {
             type: 'button',
@@ -737,10 +747,10 @@
     if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
-    else if (!messages.length) list.append(el('div', {
+    else if (!messages.length && !ended) list.append(el('div', {
       class: 'tc-empty'
     }, 'Write to ' + a.nick + ' below.'));
-    if (failures.has(key())) showFailed();
+    if (!ended && failures.has(key())) showFailed();
     if (bottom) list.scrollTop = list.scrollHeight;
   }
 
