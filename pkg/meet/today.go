@@ -24,6 +24,7 @@ import (
 )
 
 type TodaySeat struct {
+	Live     bool   `json:"live"`
 	Nick     string `json:"nick,omitempty"`
 	Label    string `json:"label,omitempty"`
 	AgentKey string `json:"agent_key,omitempty"`
@@ -38,7 +39,8 @@ var todaySteer = chat.SteerAsPerson
 
 func TodaySeats() ([]TodaySeat, error) {
 	holder, name := team.CurrentAssistant()
-	out := []TodaySeat{{ID: "assistant", AgentKey: team.ConversationKey(holder), Name: name, Task: "Read the board and pass on instructions"}}
+	// The assigned assistant can start a turn directly without a terminal.
+	out := []TodaySeat{{ID: "assistant", Live: holder != "", AgentKey: team.ConversationKey(holder), Name: name, Task: "Read the board and pass on instructions"}}
 	cards, err := todayCards()
 	if err != nil {
 		return nil, err
@@ -60,7 +62,7 @@ func TodaySeats() ([]TodaySeat, error) {
 		if c.ID != x.ID {
 			c = room.Card{}
 		}
-		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, AgentKey: team.ConversationKey(x.Agent.Name), Task: x.Request.Task, card: c})
+		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, AgentKey: team.ConversationKey(x.Agent.Name), Task: x.Request.Task, Live: c.ID != "", card: c})
 	}
 	if role.SprintSeats == nil {
 		return out, nil
@@ -86,8 +88,8 @@ func TodaySeats() ([]TodaySeat, error) {
 				reviewer = room.Card{}
 			}
 		}
-		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, card: manager},
-			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, card: reviewer})
+		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, Live: manager.ID != "", card: manager},
+			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, Live: reviewer.ID != "", card: reviewer})
 	}
 	return out, nil
 }

@@ -30,7 +30,14 @@
   .tc-label span,.tc-state,.tc-empty,.tc-agent small,.tc-who,#today-chat-state {color:var(--muted-foreground)}
   .tc-pop {position:absolute;top:55px;left:12px;right:12px;padding:6px;z-index:3;max-height:65%;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002}
   #today-chat-card .tc-agent {display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
-  .tc-agent small {display:block;white-space:normal}
+  #today-chat-card .tc-agent[aria-current=true] {background:var(--muted)}
+  .tc-agent[aria-current=true]::after {content:'✓';margin-left:auto}
+  #today-chat-card .tc-agent:focus-visible {outline:2px solid var(--primary);outline-offset:-2px}
+  #today-chat-card.tc-locked #today-chat-head {justify-content:flex-end;border:0}
+  #today-chat-card.tc-locked #today-chat-head > :not(#today-chat-hide),
+  #today-chat-card.tc-locked > :not(#today-chat-head,#today-chat-notice) {display:none}
+  #today-chat-card.tc-locked #today-chat-notice {text-align:center}
+  .tc-agent small:not(.tc-state) {display:block;white-space:normal}
   .tc-state{font-size:12px;margin-left:6px;white-space:nowrap}
   .tc-empty {font-size:14px}
   #today-chat-agent .tc-label {flex:1}
@@ -71,6 +78,12 @@
     id: 'today-chat-list',
     'aria-live': 'polite'
   });
+  const availability = el('div', {
+    class: 'tc-empty',
+    role: 'status'
+  });
+  availability.style.padding = '8px 16px';
+  availability.hidden = true;
   const notice = el('div', {
     id: 'today-chat-notice',
     role: 'status'
@@ -92,7 +105,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, agent, more), people, menu, list, notice, launch, form);
+  }, agent, more), people, menu, list, availability, notice, launch, form);
   slot.replaceChildren(card);
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -279,15 +292,49 @@
       closeMenus();
       if (open) {
         pop.hidden = false;
-        trigger.setAttribute('aria-expanded', 'true')
+        trigger.setAttribute('aria-expanded', 'true');
+        if (pop === people) focusRow(people.querySelector('[aria-current=true]') || people
+          .firstElementChild);
       }
     };
   }
+
+  function focusRow(row) {
+    if (!row) return;
+    row.focus({
+      preventScroll: true
+    });
+    row.scrollIntoView({
+      block: 'nearest'
+    });
+  }
+  people.onkeydown = e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const rows = Array.from(people.children);
+    const i = rows.indexOf(document.activeElement);
+    let row;
+    if (e.key === 'ArrowDown') row = rows[(i + 1) % rows.length];
+    else if (e.key === 'ArrowUp') row = rows[(i + rows.length - 1) % rows.length];
+    else if (e.key === 'Home') row = rows[0];
+    else if (e.key === 'End') row = rows.at(-1);
+    else if (e.key.length === 1 && e.key.trim()) {
+      row = rows.slice(i + 1).concat(rows.slice(0, i + 1)).find(r => r.querySelector('strong').textContent
+        .toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()));
+    }
+    if (row) {
+      e.preventDefault();
+      focusRow(row)
+    }
+  };
   document.addEventListener('click', e => {
     if (!card.firstChild.contains(e.target) && !menu.contains(e.target)) closeMenus()
   });
   card.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeMenus()
+    if (e.key === 'Escape') {
+      const trigger = people.hidden ? more : agent;
+      if (!people.hidden || !menu.hidden) trigger.focus();
+      closeMenus()
+    }
   });
   // appendSafeText renders untrusted assistant output strictly as plain text
   // plus safe http/https markdown links that show their destination address.
@@ -444,14 +491,17 @@
       class: 'tc-label'
     }, el('strong', {}, a.nick), el('span', {}, a.label?.startsWith(a.nick) ? a.label.slice(a.nick
       .length) : meta.length ? ' · ' + meta.join(' · ') : ''));
-    if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
+
     const last = historyFor(a).at(-1);
     const waiting = last && last.role !== 'owner' && /\?\s*$/.test(last.text);
-    const state = !a.running ? 'not running' : working(a) ? 'working' : waiting ? 'Waiting for you' : a
-      .work ? 'working' : 'ready';
+    const state = a.busy ? 'busy' : !a.running ? 'not running' : working(a) ? 'working' : waiting ?
+      'Waiting for you' : 'ready';
     line.append(el('small', {
       class: 'tc-state'
     }, state));
+    if (details) line.querySelector('strong').after(line.querySelector('.tc-state'));
+    if (details && a.seats.includes('assistant')) line.append(el('small', {}, 'your assistant'));
+    if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
     return [el('span', {
       class: 'tc-dot' + (a.running ? ' live' : ''),
       title: state,
@@ -465,6 +515,7 @@
   }
 
   function working(a) {
+    if (!a.running || a.busy) return false;
     const m = historyFor(a).at(-1);
     return a.seats.includes('assistant') && view.working || m?.role === 'owner' && ['sent', 'delivered',
       'waiting'
@@ -489,10 +540,14 @@
         id,
         assign: false,
         nick: member?.nick || seat.nick || seat.name || 'Assistant',
-        running: true,
+        running: false,
         seat: seat.id,
         seats: []
       };
+      // Keep a single destination. A title alone is no evidence of a session.
+      const live = seat.live ?? (seat.id === 'assistant');
+      if (live && !a.running) a.seat = seat.id;
+      a.running ||= live;
       a.seats.push(seat.id);
       if (seat.id.startsWith('manager:')) a.work = seat.task;
       map.set(id, a);
@@ -503,17 +558,28 @@
         id: m.agent_key || m.name,
         nick: m.nick || m.name,
         seats: [],
-        running: m.working
+        busy: !!m.working,
+        running: false
       });
-    agents = Array.from(map.values()).sort((a, b) => Number(!!b.running) - Number(!!a.running));
+    const rank = a => a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 2;
+    agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
+    const focused = people.contains(document.activeElement) ? document.activeElement.dataset.agent : null;
+    const scroll = people.scrollTop;
     people.replaceChildren();
     for (const a of agents) {
       const row = el('button', {
         type: 'button',
         class: 'tc-agent'
       }, ...label(a, true));
+      row.dataset.agent = a.id;
+      row.setAttribute('aria-current', String(a.id === active));
       row.onclick = () => a.assign ? assign(a) : choose(a);
       people.append(row);
+    }
+    if (focused) {
+      people.scrollTop = scroll;
+      focusRow(Array.from(people.children).find(r => r.dataset.agent === focused) || people
+        .firstElementChild);
     }
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent ⌄';
@@ -524,10 +590,14 @@
       }
     } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || agents[0], false);
     else if (current()) {
-      if (current().seat) {
+      if (current().busy) {
+        launch.hidden = true;
+        send.disabled = true;
+        start = null;
+      } else if (current().seat) {
         launch.hidden = true;
         send.disabled = false;
-      } else if (launch.hidden && send.textContent === 'Send') {
+      } else if (launch.hidden && (form.hidden || send.textContent === 'Send')) {
         prepareStart(current()).catch(() => unavailable('Could not load projects.'));
       }
       draw();
@@ -557,9 +627,11 @@
   }
 
   function choose(a, focus = true) {
-    if (!a || send.disabled && agent.disabled) return;
+    if (!a || agent.disabled) return;
     if (active) drafts.set(key(), input.value);
     active = a.id;
+    for (const row of people.children) row.setAttribute('aria-current', String(row.dataset.agent ===
+      active));
     rendered = '';
     closeMenus();
     launch.hidden = true;
@@ -567,12 +639,15 @@
     if (focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
       .text : '');
     send.disabled = false;
-    if (!a.seat) prepareStart(a).catch(() => {
+    if (a.busy) {
+      send.disabled = true;
+      start = null
+    } else if (!a.seat) prepareStart(a).catch(() => {
       if (active === a.id) unavailable('Could not load projects.')
     });
     draw();
     if (failures.has(key())) showFailed();
-    if (focus) input.focus({
+    if (focus) (a.busy ? agent : input).focus({
       preventScroll: true
     });
   }
@@ -580,6 +655,13 @@
   function draw() {
     const a = current();
     if (!a) return;
+    form.hidden = !!a.busy;
+    const task = (a.task || '').trim().replace(/[.]+$/, '');
+    availability.textContent = a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
+      '.' :
+      a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
+      "'s session has ended. Your message waits for the next one." : '';
+    availability.hidden = !availability.textContent;
     agent.replaceChildren(...label(a, false), el('span', {
       'aria-hidden': 'true'
     }, '⌄'));
@@ -635,10 +717,15 @@
   }
 
   function failure(body, again) {
-    if (body.sign_in_required) return status(body.error || 'Sign in to chat.', el('a', {
-      id: 'today-chat-signin',
-      href: 'login?next=%2Ftoday%2F'
-    }, 'Sign in'));
+    if (body.sign_in_required) {
+      closeMenus();
+      card.classList.add('tc-locked');
+      notice.replaceChildren(el('a', {
+        id: 'today-chat-signin',
+        href: 'login?next=%2Ftoday%2F'
+      }, 'Sign in to chat with your assistant'));
+      return;
+    }
     const retry = button('retry', 'Try again');
     retry.onclick = again;
     status(body.error || 'Could not connect.', retry);
@@ -664,6 +751,7 @@
       }
       if (notice.querySelector('#today-chat-retry,#today-chat-signin') && !pending) notice
         .replaceChildren();
+      card.classList.remove('tc-locked');
       view = data;
       noteReplies(data.messages);
       if (!account && data.needs_assistant) {
@@ -713,7 +801,7 @@
       cache: 'no-store'
     });
     const projects = res.ok ? await res.json() : [];
-    if (current()?.id !== a.id || current().seat) return;
+    if (current()?.id !== a.id || current().seat || current().busy) return;
     if (!projects.length) return unavailable('No project is available.');
     if (!launch.hidden) return;
     const project = el('select', {
