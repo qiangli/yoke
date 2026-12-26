@@ -343,12 +343,18 @@ func TestTeamPageStopFailureIsNotHidden(t *testing.T) {
 }
 
 func todayProjectFixture(t *testing.T, h http.Handler, owner *http.Cookie) (string, string) {
-	root := filepath.Join(os.Getenv("BASHY_HOME"), "src", "demo")
+	root := filepath.Join(os.Getenv("HOME"), "src", "demo")
+	t.Setenv("TMPDIR", filepath.Join(os.Getenv("HOME"), "tmp"))
+	if err := os.MkdirAll(os.TempDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{".git", "docs/sprint"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
+	root, _ = filepath.EvalSymlinks(root)
+	t.Chdir(root)
 	w := teamReq(h, "GET", "/api/today/chat/projects", "localhost", "http://localhost", "", owner, false)
 	var projects []struct{ ID, Name string }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &projects) != nil {
@@ -356,7 +362,6 @@ func todayProjectFixture(t *testing.T, h http.Handler, owner *http.Cookie) (stri
 	}
 	for _, project := range projects {
 		if project.Name == "demo" && project.ID != "" {
-			root, _ = filepath.EvalSymlinks(root)
 			return project.ID, root
 		}
 	}

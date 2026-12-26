@@ -95,6 +95,8 @@ func TestAssistantChatWaitingMessageSeesTheAnswerBefore(t *testing.T) {
 // answered, the second sees the first in its brief, and `stop` reports nothing
 // is running (no lasting assistant process).
 func TestAssistantChatStartsAndStops(t *testing.T) {
+	t.Run("clock rollback", testAssistantClock)
+
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("BASHY_HOME", filepath.Join(tmp, ".bashy"))
@@ -104,12 +106,15 @@ func TestAssistantChatStartsAndStops(t *testing.T) {
 	holder := "fake-assistant"
 	setupAssistantRoleHolder(t, &holder)
 
+	firstStarted := make(chan struct{})
+	var once sync.Once
 	var inFlight, maxInFlight atomic.Int32
 	var mu sync.Mutex
 	var prompts []string
 	prevInvoke := invokeRelayDM
 	invokeRelayDM = func(_ context.Context, opts chat.Options, _ chat.Runner) (chat.Result, error) {
 		cur := inFlight.Add(1)
+		once.Do(func() { close(firstStarted) })
 		for {
 			m := maxInFlight.Load()
 			if cur <= m || maxInFlight.CompareAndSwap(m, cur) {
@@ -143,7 +148,11 @@ func TestAssistantChatStartsAndStops(t *testing.T) {
 			t.Errorf("send 1 failed: %v (%s)", err, out)
 		}
 	}()
-	time.Sleep(10 * time.Millisecond)
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first turn did not start")
+	}
 	go func() {
 		defer wg.Done()
 		if out, err := runCLI("assistant", "send", "second question", "--json"); err != nil {
@@ -576,5 +585,48 @@ func TestAssistantChatOwnerNames(t *testing.T) {
 	}
 	if rooms["owner"] == rooms["Ann Lee"] || rooms["Jürgen"] == rooms["李强"] {
 		t.Errorf("two people share a chat: %v", rooms)
+	}
+}
+
+func testAssistantClock(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("BASHY_HOME", filepath.Join(tmp, ".bashy"))
+	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
+	room, memory, err := openRoleDM("assistant", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dm := relayDM{Agent: "assistant", room: room, memory: memory}
+	now := time.Now()
+	var prompts []func() (string, error)
+	for i, text := range []string{"first request", "second request", "third request"} {
+		stamp := now
+		if i > 0 {
+			stamp = stamp.Add(-time.Millisecond)
+		}
+		ev := relayDMEvent{request: newDMRequest(), Role: "user", Speaker: "owner", Text: text, TS: stamp}
+		if err := appendRelayDMRoomEvent(room, "assistant", ev); err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, dm.promptAt(ev.request, text))
+	}
+	if err := appendRelayDMRoomEvent(room, "assistant", relayDMEvent{Speaker: "helper", Text: "first answer", TS: now}); err != nil {
+		t.Fatal(err)
+	}
+	for i, get := range prompts {
+		prompt, err := get()
+		if err != nil || !strings.Contains(prompt, "first answer") {
+			t.Fatal(prompt, err)
+		}
+		for j, text := range []string{"first request", "second request", "third request"} {
+			want := 0
+			if j <= i {
+				want = 1
+			}
+			if strings.Count(prompt, text) != want {
+				t.Fatalf("turn %d got %q", i, prompt)
+			}
+		}
 	}
 }
