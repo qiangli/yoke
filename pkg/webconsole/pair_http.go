@@ -115,18 +115,13 @@ func (s *server) pairFailure(w http.ResponseWriter, r *http.Request, peer, reaso
 </form></main></body></html>`), s.protectedGenieTag(r, pairRedeemPath)))
 }
 
-// landingFor picks the page a freshly paired device opens: the LAUNCHER.
-//
-// It used to open the first panel in scope (sprint, then mb, meet, files,
-// terminal), which dropped a phone straight into the board with no sense of
-// where it was or what else it could reach. The launcher is the console's one
-// nav with everything deep-linked beneath it, it lists exactly the panels this
-// device is scoped to, and it is a consoleWidePath — reachable by ANY admitted
-// session regardless of scope, so this can never land on a refusal.
-//
-// The scope argument stays: the panels a device may reach still come from it,
-// and a future landing rule would need it again.
-func landingFor(_ []string) string {
+// A Today pass opens Today. All other passes open the launcher.
+func landingFor(scope []string) string {
+	for _, app := range scope {
+		if app == "today" {
+			return "/today/"
+		}
+	}
 	return "/"
 }
 

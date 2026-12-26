@@ -83,6 +83,13 @@ func (s *server) panelTier(r *http.Request) (string, bool) {
 	return tier, ok
 }
 
+type todayDeviceKey struct{}
+
+func todayDevice(r *http.Request) string {
+	id, _ := r.Context().Value(todayDeviceKey{}).(string)
+	return id
+}
+
 // consoleGate decides who may reach the console, first match wins:
 //
 //  0. an open path                          -> admit
@@ -169,6 +176,12 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 						// operator grant and that this path is in the device's scope.
 						r = markHostBridge(r, bridgeDevice)
 						r = withPrincipal(r, devicePrincipal(d.Principal))
+						for _, app := range d.Scope {
+							if app == "today" {
+								r = r.WithContext(context.WithValue(r.Context(), todayDeviceKey{}, deviceID))
+								break
+							}
+						}
 						next.ServeHTTP(w, r)
 						return
 					}
@@ -233,6 +246,11 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 	if !live || d.Peer != nil {
 		s.clearSession(w, r)
 		http.Error(w, "this device pairing has ended (revoked or expired); scan a fresh code from `bashy app pair`", http.StatusForbidden)
+		return device{}, false
+	}
+	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js") && !(r.Method == http.MethodPost && r.URL.Path == "/api/today/chat/messages") {
+		http.Error(w, "Today on a phone only accepts chat messages", http.StatusForbidden)
 		return device{}, false
 	}
 	if !s.scopeAllows(d.Scope, r.URL.Path) {

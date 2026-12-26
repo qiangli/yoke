@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
@@ -269,7 +270,23 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 		if r.URL.Path == "/stream" {
 			// The stream only ever carries what the gated polled read
 			// already serves, to the same signed-in page.
-			hub.serveStream(w, r)
+			var allowed func() bool
+			if id := todayDevice(r); id != "" {
+				allowed = func() bool {
+					user, via := s.userOf(r)
+					_, sessionID, ok := splitDeviceSubject(user)
+					if !ok || via != "session" || sessionID != id {
+						return false
+					}
+					state, err := s.pairing.load()
+					if err != nil {
+						return false
+					}
+					d, live := state.findDevice(id, time.Now())
+					return live && d.Peer == nil && s.scopeAllows(d.Scope, "/today/stream")
+				}
+			}
+			hub.serveStream(w, r, allowed)
 			return
 		}
 		switch r.URL.Path {

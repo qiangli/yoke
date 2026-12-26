@@ -34,6 +34,10 @@ type TodaySeat struct {
 	card     room.Card
 }
 
+func (s TodaySeat) CanReceiveNow() bool {
+	return s.ID != "assistant" && s.Live && chat.SteerableCard(s.card) && !s.card.Turn.Active(time.Now())
+}
+
 var todayCards = room.PeekMembers
 var todaySteer = chat.SteerAsPerson
 
@@ -141,6 +145,18 @@ func TodaySend(ctx context.Context, human, seat, id, text string) (TodayReceipt,
 }
 
 func todaySend(ctx context.Context, human, seat, id, text string, turns *sync.WaitGroup) (TodayReceipt, error) {
+	return sendTodayMail(ctx, human, seat, id, text, turns, false)
+}
+
+// TodayPhoneSend delivers only to a session that can take mail now.
+func TodayPhoneSend(ctx context.Context, human, seat, id, text string) (TodayReceipt, error) {
+	if seat == "" || seat == "assistant" {
+		return TodayReceipt{}, ErrTodaySeat
+	}
+	return sendTodayMail(ctx, human, seat, id, text, nil, true)
+}
+
+func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *sync.WaitGroup, liveOnly bool) (TodayReceipt, error) {
 	var r TodayReceipt
 	if seat == "" {
 		seat = "assistant"
@@ -176,7 +192,7 @@ func todaySend(ctx context.Context, human, seat, id, text string, turns *sync.Wa
 			break
 		}
 	}
-	if dest.ID == "" {
+	if dest.ID == "" || liveOnly && !dest.CanReceiveNow() {
 		return r, ErrTodaySeat
 	}
 	dm, err := ensureRelayDM("assistant", human)
@@ -202,6 +218,25 @@ func todaySend(ctx context.Context, human, seat, id, text string, turns *sync.Wa
 				return r, ErrTodaySeat
 			}
 			return TodayReceipt{*e.Today, e.Status}, nil
+		}
+	}
+	if liveOnly {
+		// The room lock can block. Do not redirect mail to a replacement
+		// session or put it into an ended seat's inbox after waiting.
+		current, err := TodaySeats()
+		if err != nil {
+			return r, err
+		}
+		valid := false
+		for _, c := range current {
+			if c.ID == seat && c.CanReceiveNow() && c.card.ID == dest.card.ID && c.card.HolderStart == dest.card.HolderStart {
+				dest = c
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return r, ErrTodaySeat
 		}
 	}
 	r = TodayReceipt{TodayRef{ID: id, Seat: seat, AgentKey: dest.AgentKey}, "sent"}

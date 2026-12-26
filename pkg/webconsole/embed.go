@@ -216,6 +216,19 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 			return
 		}
 	}
+	if name == "index.html" || name == "today.html" {
+		user, via := s.userOf(r)
+		_, _, device := splitDeviceSubject(user)
+		var panel, button, dialog []byte
+		if !device && via != "cloud" {
+			panel, _ = spaEmbed.ReadFile("artifact/phone_access.html")
+			button = []byte(`<button type="button" id="today-phone" class="btn" aria-label="Open on your phone" title="Open on your phone" aria-haspopup="dialog"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></button>`)
+			dialog = []byte(`<dialog id="settings" aria-label="Phone access"><form method="dialog" class="sheet"><button class="btn" style="float:right">Close</button><h2>Phone access</h2><!--phone-panel--></form></dialog><script src="phone_access.js"></script>`)
+		}
+		doc = bytes.Replace(doc, []byte("<!--phone-button-->"), button, 1)
+		doc = bytes.Replace(doc, []byte("<!--phone-dialog-->"), dialog, 1)
+		doc = bytes.Replace(doc, []byte("<!--phone-panel-->"), panel, 1)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	out := versionAssets(injectChrome(injectBase(doc, coopauth.BaseHref(r)), name, s.openAppsMode()), revision)

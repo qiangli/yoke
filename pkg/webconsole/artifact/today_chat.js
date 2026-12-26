@@ -554,7 +554,7 @@
 
   function roster() {
     const map = new Map();
-    const seats = view.seats?.length ? view.seats : [{
+    const seats = view.phone ? view.seats || [] : view.seats?.length ? view.seats : [{
       id: 'assistant',
       name: view.assistant_name
     }];
@@ -595,6 +595,14 @@
     const rank = a => a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 2;
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
     if (!sprintPicker) renderAgents();
+    if (view.phone && !current()) {
+      if (agents.length) return choose(agents[0], false);
+      active = null;
+      form.hidden = true;
+      agent.textContent = 'No running agents';
+      list.replaceChildren(el('div', {class:'tc-empty'}, 'Start an agent on your computer to chat here.'));
+      return;
+    }
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent ⌄';
       form.hidden = true;
@@ -1066,6 +1074,7 @@
       text = input.value;
     if (!text.trim() || send.disabled || agent.disabled) return;
     if (!a) {
+      if (view.phone) return;
       if (view.needs_assistant) return agent.click();
       return deliver(text, 'assistant', pending?.text === text ? pending.id : undefined)
     }

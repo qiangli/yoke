@@ -253,7 +253,7 @@ func (h *todayStreamHub) unsubscribe(ch chan todayStreamEvent) {
 
 // serveStream answers one /stream request with server-sent events until the
 // page goes away or the stream reaches its age limit.
-func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
+func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request, allowed func() bool) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -262,6 +262,16 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		http.Error(w, "stream unsupported", http.StatusInternalServerError)
 		return
+	}
+	var check <-chan time.Time
+	if allowed != nil {
+		if !allowed() {
+			http.Error(w, "phone access ended", 403)
+			return
+		}
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		check = tick.C
 	}
 	ch := h.subscribe(r)
 	defer h.unsubscribe(ch)
@@ -284,7 +294,14 @@ func (h *todayStreamHub) serveStream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-idle.C:
 			return
+		case <-check:
+			if !allowed() {
+				return
+			}
 		case ev := <-ch:
+			if allowed != nil && !allowed() {
+				return
+			}
 			idle.Reset(25 * h.maxAge)
 			b, err := json.Marshal(ev)
 			if err != nil {

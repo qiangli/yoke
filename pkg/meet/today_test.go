@@ -283,3 +283,28 @@ func TestTodayAssistantFinishesFirst(t *testing.T) {
 		t.Fatalf("during a turn: %v", err)
 	}
 }
+
+func TestTodayPhoneDelivery(t *testing.T) {
+	cards := todayFixture(t)
+	calls := 0
+	todaySteer = func(c room.Card, from, line string) (chat.SteerReceipt, error) {
+		calls++
+		if c.ID != "manager" || !strings.HasSuffix(line, "hello") {
+			t.Fatal(c.ID, line)
+		}
+		return chat.SteerReceipt{TurnStarted: true}, nil
+	}
+	if rec, err := TodayPhoneSend(t.Context(), "owner", "manager:9", "phone1", "hello"); err != nil || rec.Status != "delivered" {
+		t.Fatal(rec, err)
+	}
+	*cards = nil
+	for _, seat := range []string{"manager:9", "assistant", "", "unknown"} {
+		if _, err := TodayPhoneSend(t.Context(), "owner", seat, "phone2", "tell manager 9 to work"); err == nil {
+			t.Fatal(seat)
+		}
+	}
+	_, msgs, _, err := AssistantChatMessages("owner")
+	if err != nil || calls != 1 || len(msgs) != 1 {
+		t.Fatal(err, calls, len(msgs))
+	}
+}

@@ -128,6 +128,16 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, _ := s.boardAnswerer(r)
 	view["can_start"] = owner != ""
+	if todayDevice(r) != "" {
+		var live []meet.TodaySeat
+		seats, _ := view["seats"].([]meet.TodaySeat)
+		for _, seat := range seats {
+			if seat.CanReceiveNow() {
+				live = append(live, seat)
+			}
+		}
+		view["seats"], view["phone"], view["needs_assistant"] = live, true, false
+	}
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -147,8 +157,25 @@ func (s *server) handleTodayChatPost(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter a message of up to 32 KiB and try again."})
 		return
 	}
-	receipt, err := meet.TodaySend(s.opts.Ctx, human, body.Seat, body.ID, body.Text)
+	send := meet.TodaySend
+	user, _ := s.userOf(r)
+	if _, _, device := splitDeviceSubject(user); device && (body.Seat == "" || body.Seat == "assistant") {
+		writeJSON(w, 403, map[string]any{"error": "Choose a running agent."})
+		return
+	}
+	if todayDevice(r) != "" {
+		if r.Header.Get("Origin") == "" {
+			writeJSON(w, 403, map[string]any{"error": "Choose a running agent."})
+			return
+		}
+		send = meet.TodayPhoneSend
+	}
+	receipt, err := send(s.opts.Ctx, human, body.Seat, body.ID, body.Text)
 	if errors.Is(err, meet.ErrTodaySeat) {
+		if todayDevice(r) != "" {
+			writeJSON(w, 403, map[string]any{"error": "Choose a running agent."})
+			return
+		}
 		writeJSON(w, 400, map[string]any{"ok": false, "error": "Check the message size and select a current seat.", "next": "bashy meet dm assistant seats --json"})
 		return
 	}
