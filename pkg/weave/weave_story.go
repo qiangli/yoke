@@ -1540,7 +1540,7 @@ you still gate, converge and report.`,
 					recordUnpreparedOverride(s, who, "sprint take", "conductor "+who, unprepared)
 					emitSprintEvent(cmd.Context(), id, "", sprintActionLeaseTaken,
 						sprintEventSeats{conductor: who}, "")
-					return fmt.Sprintf("sprint #%d: %s is now conductor — use this exact name for mb/Meet/chat/ping; %s\n%s\ncontinuity: %s\nOwner mail for this seat: bashy meet dm assistant inbox --json", id, who, sprintReadyLine(id, who), sprintOrientationLine(s), brief), nil
+					return fmt.Sprintf("sprint #%d: %s is now conductor — use this exact name for mb/Meet/chat/ping; %s\n%s\ncontinuity: %s\nOwner mail for this seat: bashy meet dm assistant inbox --json. For updates use bashy meet dm assistant say --json -- 'TEXT'", id, who, sprintReadyLine(id, who), sprintOrientationLine(s), brief), nil
 				})
 				if err == nil && minted {
 					fmt.Fprintf(cmd.ErrOrStderr(), "Sprint %d lease token (save privately; shown once): %s\n", id, rawToken)

@@ -111,7 +111,7 @@ func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef, 
 }
 
 var assistantChatSubcommands = map[string]bool{
-	"seats": true, "steer": true, "inbox": true, "reply": true,
+	"seats": true, "steer": true, "inbox": true, "reply": true, "say": true,
 	"send":   true,
 	"read":   true,
 	"follow": true,
@@ -135,7 +135,7 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 	if len(args) == 0 || !IsAssistantChatSubcommand(args[0]) {
 		return fmt.Errorf("%s", AssistantChatError(
 			"missing or unknown assistant subcommand",
-			"bashy meet dm assistant <send|read|follow|start|stop> --json",
+			"bashy meet dm assistant <send|read|follow|start|stop|seats|steer|inbox|reply|say> --json",
 		))
 	}
 	sub := strings.ToLower(strings.TrimSpace(args[0]))
@@ -176,14 +176,19 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 			return err
 		}
 		return writeJSONOut(r)
-	case "inbox", "reply":
+	case "inbox", "reply", "say":
 		p, err := bus.ProveCaller()
 		if err != nil {
-			return err
+			return fmt.Errorf("%w. Check bashy chat sessions", err)
 		}
 		var id, text string
-		if sub == "reply" {
-			if len(args) < 3 {
+		if sub == "say" {
+			text = strings.Join(args[1:], " ")
+			if text == "" {
+				return fmt.Errorf("use bashy meet dm assistant say --json -- MESSAGE")
+			}
+		} else if sub == "reply" {
+			if len(args) < 3 || !todayID.MatchString(args[1]) {
 				return fmt.Errorf("use bashy meet dm assistant reply ID --json -- MESSAGE")
 			}
 			id, text = args[1], strings.Join(args[2:], " ")
