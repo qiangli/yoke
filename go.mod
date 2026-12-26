@@ -385,7 +385,7 @@ replace github.com/cyphar/filepath-securejoin => ./external/securejoin
 
 replace github.com/mattn/go-runewidth => ./external/runewidth
 
-replace github.com/gtsteffaniak/filebrowser/backend => github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226111746-b9692f3f4995
+replace github.com/gtsteffaniak/filebrowser/backend => github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226194652-6837a024c804
 
 require (
 	github.com/BurntSushi/toml v1.6.0

@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"bytes"
+	"context"
 	"html"
 	"log/slog"
 	"net/http"
@@ -91,7 +92,16 @@ func (p *lazyFilesPanel) handler() (http.Handler, error) {
 		return nil, http.ErrServerClosed
 	}
 	if p.h == nil && p.err == nil {
-		p.h, p.closer, p.err = fbembed.New(p.opts)
+		opts := p.opts
+		if !fbembed.EmbeddedAssets {
+			assets, err := loadFilesAssets(context.Background())
+			if err != nil {
+				slog.Error("files panel assets", "err", err)
+				return nil, err
+			}
+			opts.Assets = assets
+		}
+		p.h, p.closer, p.err = fbembed.New(opts)
 		if p.err != nil {
 			slog.Error("files panel", "err", p.err)
 		}
