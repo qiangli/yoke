@@ -121,3 +121,33 @@ func TestPanelRootServesAPageNotAnUpgradeError(t *testing.T) {
 		t.Errorf("terminal panel root did not serve its page: %q", string(body)[:min(120, len(body))])
 	}
 }
+
+// A browser can disappear before Wait reports the child's status. Exercise
+// both shutdown orders with the race detector.
+func TestSocketCloseDuringExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell exit status")
+	}
+	for i := range 6 {
+		c, done := dial(t, Options{Shell: testShell()})
+		if err := c.WriteMessage(websocket.BinaryMessage, []byte("exit 7\n")); err != nil {
+			done()
+			t.Fatal(err)
+		}
+		if i%2 == 0 {
+			c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for {
+				_, _, err := c.ReadMessage()
+				if err == nil {
+					continue
+				}
+				if !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+					done()
+					t.Fatal(err)
+				}
+				break
+			}
+		}
+		done()
+	}
+}
