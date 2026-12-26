@@ -118,3 +118,22 @@ func TestProveCallerLaunch(t *testing.T) {
 		t.Fatal("ambiguous launches", p, err)
 	}
 }
+
+func TestProveCallerDispatch(t *testing.T) {
+	old := pidStart
+	t.Cleanup(func() { pidStart = old })
+	pidStart = func(pid int) (string, bool) { return "agent", pid == 21 }
+	launch := room.Card{ID: "weave-x", PID: 20, HolderStart: "runner", HarnessPID: 21, HarnessStart: "agent"}
+	claim := room.Card{ID: "instance:x", PID: 21, OwnerPID: 21, SessionClaim: "claim", HolderStart: "agent", Mode: "interactive"}
+	for _, cards := range [][]room.Card{{launch, claim}, {claim, launch}} {
+		p, err := proveCaller(cards, func(match func(int) bool) int {
+			if match(21) {
+				return 21
+			}
+			return 0
+		}, func() (ProcessSpeaker, bool, error) { return ProcessSpeaker{}, false, nil }, true, false)
+		if err != nil || p.Session != launch.ID || p.Start != "runner" || !slices.Contains(p.Names, claim.ID) {
+			t.Errorf("first %s: %+v %v", cards[0].ID, p, err)
+		}
+	}
+}
