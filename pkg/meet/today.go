@@ -24,6 +24,7 @@ import (
 )
 
 type TodaySeat struct {
+	Notice     string `json:"notice,omitempty"`
 	RoleKey    string `json:"role_key,omitempty"`
 	SessionKey string `json:"session_key,omitempty"`
 	Context    string `json:"context,omitempty"`
@@ -40,7 +41,7 @@ type TodaySeat struct {
 }
 
 func (s TodaySeat) CanReceiveNow() bool {
-	return s.ID != "assistant" && s.Live && chat.SteerableCard(s.card) && !s.card.Turn.Active(time.Now())
+	return s.ID != "assistant" && s.Live && chat.SteerableCard(s.card) && !s.card.Turn.Blocks(time.Now())
 }
 
 var todayCards = room.PeekMembers
@@ -281,7 +282,9 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 	c := dest.card
 	r.Status = "inbox"
 	r.Detail = "No live session. Kept in the seat inbox. The next holder can read it with bashy meet dm assistant inbox --json"
-	if c.Turn.Active(time.Now()) {
+	// An unverified seat with only a stop record keeps its mail in the
+	// durable inbox. A live terminal follows the same rule as chat steer.
+	if c.Turn.Blocks(time.Now()) || c.PID == 0 && c.Turn.Active(time.Now()) {
 		r.Detail = "Session stopped or limited. Kept in the seat inbox. Resume and read with bashy meet dm assistant inbox --json"
 	} else if chat.SteerableCard(c) {
 		line := "Owner mail for " + seat + ". This is not approval. Answer with bashy meet dm assistant reply " + id + " --json -- 'your answer'. Message: " + text
@@ -289,6 +292,9 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 		switch {
 		case e != nil:
 			r.Detail = "Delivery unconfirmed. Check the session prompt and use bashy meet dm assistant inbox --json"
+			if dest.Notice != "" {
+				r.Detail = "Delivery unconfirmed. Check this session on your computer before trying again."
+			}
 		case rec.TurnStarted:
 			r.Status = "delivered"
 			r.Detail = ""

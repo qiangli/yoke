@@ -535,6 +535,7 @@
     }, state));
     if (details) line.querySelector('strong').after(line.querySelector('.tc-state'));
     if (details && a.seats.includes('assistant')) line.append(el('small', {}, 'your assistant'));
+    if (a.notice) line.append(el('small', {}, a.notice));
     if (a.context) line.append(el('small', {class:'tc-context', title:a.context}, a.context));
     else if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
     return [el('span', {
@@ -589,6 +590,7 @@
         a.context = seat.context;
         a.session_key = seat.session_key;
         a.stopped = seat.stopped;
+        a.notice = seat.notice;
         a.nick = member?.nick || seat.nick || a.nick;
         a.label = seat.label || a.label;
       }
