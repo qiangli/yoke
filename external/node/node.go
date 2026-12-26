@@ -134,7 +134,7 @@ func Ensure(ctx context.Context, version string) (nodeBin, binDir string, err er
 	}
 
 	if binmgr.Offline() {
-		return "", "", fmt.Errorf("node %s not cached; BASHY_OFFLINE=1 refuses checksum and runtime download", version)
+		return "", "", fmt.Errorf("node %s not cached; BASHY_OFFLINE=1 refuses checksum and runtime download (install a seed archive with 'bashy self install --seed ARCHIVE', created online by 'bashy self seed export ARCHIVE')", version)
 	}
 	filename := base + ext
 	url := fmt.Sprintf("https://nodejs.org/dist/v%s/%s", version, filename)

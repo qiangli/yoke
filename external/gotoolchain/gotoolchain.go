@@ -408,6 +408,7 @@ func NewGoCmd() *cobra.Command {
 		DisableFlagParsing: true,
 		SilenceUsage:       true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			binmgr.ApplyAllProxyFallback()
 			ctx := cmd.Context()
 			if ctx == nil {
 				ctx = context.Background()

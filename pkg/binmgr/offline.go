@@ -20,7 +20,7 @@ func offlineMissing(name, version string) error {
 	if version == "" {
 		version = "latest"
 	}
-	return fmt.Errorf("%w: binmgr: %s %s is not cached; BASHY_OFFLINE=1 forbids downloading it (install a matching seed cache)", artifact.ErrSealedNetworkDenied, name, version)
+	return fmt.Errorf("%w: binmgr: %s %s is not cached; BASHY_OFFLINE=1 forbids downloading it (install a seed archive with 'bashy self install --seed ARCHIVE', created online by 'bashy self seed export ARCHIVE')", artifact.ErrSealedNetworkDenied, name, version)
 }
 
 type cachedResolution struct {
