@@ -59,7 +59,10 @@
       }
     }
   }).catch(()=>{}).then(()=>{
-    for(const link of document.querySelectorAll('#today-nav a[href="sprint/"]')) link.hidden=!destinations.has('sprint');
+    for (const name of ['sprint', 'team']) {
+      const link = document.querySelector('#today-nav a[href="' + name + '/"]');
+      if (link) link.hidden = !destinations.has(name);
+    }
     return destinations;
   });
 
