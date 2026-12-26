@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -131,6 +132,8 @@ func (g *grant) live(now time.Time) bool {
 // ticket is one outstanding QR. Single-use: Redeemed closes it, and so does
 // Expires — whichever comes first.
 type ticket struct {
+	// Old records may name a formerly unknown panel. Never widen them.
+	TeamRead  bool       `json:"team_read,omitempty"`
 	ID        string     `json:"id"`
 	Hash      string     `json:"hash"` // sha256(secret); the secret is never stored
 	Grant     string     `json:"grant"`
@@ -154,6 +157,8 @@ func (t ticket) open(now time.Time) bool {
 
 // device is a redeemed pairing: one phone, one scope, one deadline.
 type device struct {
+	// Old records may name a formerly unknown panel. Never widen them.
+	TeamRead  bool      `json:"team_read,omitempty"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name,omitempty"`
 	Grant     string    `json:"grant"`
@@ -487,6 +492,7 @@ func (s *pairStore) issueBrowserTicket(scope []string, ttl, window time.Duration
 			Issued:  now,
 			Expires: now.Add(window), Principal: principal,
 		}
+		out.TeamRead = slices.Contains(out.Scope, "team")
 		st.Tickets = append(st.Tickets, out)
 		return nil
 	})
@@ -542,7 +548,7 @@ func (s *pairStore) redeem(secret, name, userAgent string) (device, error) {
 			}
 			out = device{
 				ID: id, Name: name, Grant: t.Grant,
-				Scope:  append([]string(nil), t.Scope...),
+				Scope: append([]string(nil), t.Scope...), TeamRead: t.TeamRead,
 				Issued: now, Expires: exp, LastSeen: now,
 				UserAgent: userAgent, Principal: t.Principal,
 			}

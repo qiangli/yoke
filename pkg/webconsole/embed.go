@@ -216,6 +216,13 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 			return
 		}
 	}
+	if d, paired := pairedDevice(r); paired && (name == "team.html" || name == "today.html") {
+		for path, label := range map[string]string{"sprint/": "Sprints", "team/": "Team", "today/": "Today"} {
+			if !s.deviceAllows(d, "/"+path) {
+				doc = bytes.ReplaceAll(doc, []byte(`<a href="`+path+`">`+label+`</a>`), nil)
+			}
+		}
+	}
 	if name == "index.html" || name == "today.html" {
 		user, via := s.userOf(r)
 		_, _, device := splitDeviceSubject(user)

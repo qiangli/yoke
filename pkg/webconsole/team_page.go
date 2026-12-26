@@ -41,10 +41,18 @@ type teamMemberView struct {
 	StopInferred bool      `json:"stop_inferred,omitempty"`
 }
 
-// teamGate lets only this computer's owner through, signed in here. The Host,
-// Origin and relay checks are the ones of the Today chat; its device scopes are
-// not enough: a phone allowed to chat neither sees nor changes the team.
+// Device reads reach this gate only after a live Team grant was verified.
+// The managed listener has checked its exact network address and port.
 func (s *server) teamGate(w http.ResponseWriter, r *http.Request, write bool) bool {
+	if _, paired := pairedDevice(r); paired {
+		_, managed := r.Context().Value(phoneConnKey{}).(*phoneConn)
+		if !write && r.URL.Path == "/api/team" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(managed || s.consoleHostAllowed(r)) && !phoneForwarded(r) && isSameOrigin(r) && checkChatOriginAndHost(r, []string{r.Host}) == nil {
+			return true
+		}
+		http.Error(w, "Team request refused", http.StatusForbidden)
+		return false
+	}
 	owner, why := s.boardAnswerer(r)
 	if owner == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{
@@ -109,6 +117,10 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		members = append(members, v)
+	}
+	if _, paired := pairedDevice(r); paired {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "read_only": true})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
