@@ -4,11 +4,13 @@
 package webconsole
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -393,10 +395,36 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: in.Name, Sprint: sprint}, in.Unattended)
+		// A phone may sleep while the agent starts. Only detach after authorization.
+		ctx := r.Context()
+		if isPhone {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+			defer cancel()
+		}
+		var session agentpool.Session
+		session, err = p.LeaseForOwner(ctx, agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: in.Name, Sprint: sprint}, in.Unattended)
+		if isPhone && err == nil {
+			if _, ok := s.livePhoneDevice(r, true, true); !ok {
+				// Release by lease, never by name. A replacement belongs to a different request.
+				cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				defer cancel()
+				if p.Release(cleanup, session.Lease) != nil {
+					log.Print("webconsole: could not release a revoked phone start")
+					reply(503, "release_failed", map[string]any{"error": "Phone access ended. Check the agent on your computer."})
+					return
+				}
+				reply(403, "refused_revoked", map[string]any{"error": "Phone access ended during startup."})
+				return
+			}
+		}
 	}
 	if err != nil {
-		reply(503, "error", map[string]any{"error": "Session did not start. Check capacity and prompts with bashy fleet pool status."})
+		msg := "Session did not start. Check capacity and prompts with bashy fleet pool status."
+		if isPhone {
+			msg = "The agent could not start. Check for prompts or busy agents on your computer, then try again."
+		}
+		reply(503, "error", map[string]any{"error": msg})
 		return
 	}
 	body := map[string]any{"ok": true, "seat": "member:" + in.Name, "intro": intro}
