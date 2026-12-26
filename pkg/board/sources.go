@@ -297,6 +297,7 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	if err = json.Unmarshal(env.Result, &result); err != nil {
 		return err
 	}
+	labels := fleet.Labels()
 	var cards []weave.ReadyCard
 	for _, x := range result.Stories {
 		if o.Gauges && x.Column == "done" {
@@ -326,6 +327,13 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 			// consider live. That constant is exported for exactly this reason.
 			beat := weave.SprintLeaseEffectiveHeartbeat(x.Lease.Holder, x.Lease.At, x.Lease.AttachedPID, o.Now)
 			s.LeaseStale = beat.IsZero() || o.Now.Sub(beat) > weave.SprintLeaseTTL
+		}
+		manager := s.Manager
+		if manager == "" {
+			manager = s.Conductor
+		}
+		if manager != "" {
+			s.ManagerLabel = labels(manager).Text()
 		}
 		b.Sprints = append(b.Sprints, s)
 	}

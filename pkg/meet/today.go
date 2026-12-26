@@ -17,12 +17,15 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/qiangli/yoke/pkg/team"
 )
 
 type TodaySeat struct {
+	Nick     string `json:"nick,omitempty"`
+	Label    string `json:"label,omitempty"`
 	AgentKey string `json:"agent_key,omitempty"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -298,6 +301,21 @@ func TodayView(human string) (map[string]any, error) {
 		return nil, err
 	}
 	holder, displayName := team.CurrentAssistant()
+	labels := fleet.Labels()
+	for i := range seats {
+		seat := &seats[i]
+		name := seat.Name
+		if seat.ID == "assistant" {
+			if holder == "" || displayName == "Assistant" {
+				continue
+			}
+			name = holder
+		}
+		if name != "" {
+			label := labels(name)
+			seat.Nick, seat.Label = label.Nick, label.Text()
+		}
+	}
 	out := make([]map[string]any, 0, len(msgs))
 	for _, m := range msgs {
 		item := map[string]any{

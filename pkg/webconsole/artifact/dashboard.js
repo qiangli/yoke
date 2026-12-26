@@ -145,7 +145,7 @@
   // askBack offers to ask the requester what happens: the same 1:1 chat the
   // card links to beside the asker's name, as a control with words on it.
   function askBack(n) {
-    const a = el("a", "btn ask-back", "Ask " + n.from + " for details");
+    const a = el("a", "btn ask-back", "Ask " + (n.from_label || n.from) + " for details");
     a.href = conversationLink("dm", n.from, "").href;
     return a;
   }
@@ -347,11 +347,11 @@
     if (n.deadline) addBit("due " + new Date(n.deadline).toLocaleString());
     if (!n.description && n.sprint) addBit("sprint " + n.sprint);
     if (n.from) {
-      if (!n.description) addBit("from " + n.from);
+      if (!n.description) addBit("from " + (n.from_label || n.from));
       // The same 1:1 chat link the sprint card puts beside its manager's name,
       // here beside the asker: 'from AGENT' is who to talk to about this request.
       // An unknown asker (no from) gets no link — there is nobody to address.
-      meta.append(conversationLink("dm", n.from, "Chat 1:1 with " + n.from));
+      meta.append(conversationLink("dm", n.from, "Chat 1:1 with " + (n.from_label || n.from)));
     }
     if (n.risk && n.risk.length) addBit("risk " + n.risk.join(", "));
     if (n.precedent) addBit("recommended by " + n.precedent);

@@ -1032,9 +1032,9 @@ function sprintEl(sp, stories) {
   const meta = el("div", "meta manager" + (manager ? "" : " unassigned"));
   if (manager) {
     meta.append(document.createTextNode(
-      (sp.lease_stale ? "lease STALE — " : "project manager ") + manager,
+      (sp.lease_stale ? "lease STALE — " : "project manager ") + (sp.manager_label || manager),
     ));
-    meta.append(conversationLink("dm", manager, "Chat 1:1 with " + manager));
+    meta.append(conversationLink("dm", manager, "Chat 1:1 with " + (sp.manager_label || manager)));
   } else {
     meta.append(document.createTextNode("project manager — unassigned"));
     // The same control as New sprint, for the same reason: staffing a sprint
