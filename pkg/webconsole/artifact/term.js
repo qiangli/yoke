@@ -127,7 +127,7 @@ function userInput(term, host, send, explain, signal) {
     const text = e.clipboardData?.getData("text/plain")?.replace(/\r?\n/g, "\r");
     if (!text || term.options.disableStdin) return;
     const bracket = term.modes.bracketedPasteMode;
-    const data = enc.encode(bracket ? "\x1b[200~" + text.replaceAll("\x1b", "") + "\x1b[201~" : text);
+    const data = enc.encode(bracket ? "\x1b[200~" + text.replace(/[\x1b\u009b]/g, "") + "\x1b[201~" : text);
     if (data.length > 65536) return explain("Paste up to 64 KiB at a time.");
     if (!bracket && text.includes("\r") && !confirm("Paste multiple lines into this session?")) return;
     send(data);

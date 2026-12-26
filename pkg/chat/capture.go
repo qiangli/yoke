@@ -16,14 +16,28 @@ type Capture struct {
 	path    string
 	file    *os.File
 	offset  int64
+	limit   int64
 	started bool
 }
 
-const captureLimit = 1600 << 10
+// A physical terminal answers queries in a replay. Keep its original
+// window. Today suppresses terminal answers and can replay more history.
+const (
+	cliCaptureLimit    = 256 << 10
+	ViewerCaptureLimit = 1600 << 10
+)
 
-func OpenCapture(path string) (*Capture, error) {
-	c := &Capture{path: path}
+var ErrCaptureChanged = errors.New("capture changed during open")
+
+func OpenCapture(path string, limit int64) (*Capture, error) {
+	if limit <= 0 || limit > ViewerCaptureLimit {
+		return nil, errors.New("invalid capture limit")
+	}
+	c := &Capture{path: path, limit: limit}
 	_, err := c.refresh()
+	if errors.Is(err, ErrCaptureChanged) {
+		_, err = c.refresh()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +70,7 @@ func (c *Capture) refresh() (int64, error) {
 	actual, e := f.Stat()
 	if e != nil || !os.SameFile(actual, st) {
 		f.Close()
-		return 0, errors.New("capture changed during open")
+		return 0, ErrCaptureChanged
 	}
 	if c.file != nil {
 		c.file.Close()
@@ -70,7 +84,7 @@ func (c *Capture) refresh() (int64, error) {
 // reopen a reused name, rewind a truncated file or replay a new launch.
 func (c *Capture) Drain() []byte {
 	st, err := c.file.Stat()
-	if err != nil || !c.started || st.Size() <= c.offset || st.Size()-c.offset > captureLimit {
+	if err != nil || !c.started || st.Size() <= c.offset || st.Size()-c.offset > c.limit {
 		return nil
 	}
 	b := make([]byte, st.Size()-c.offset)
@@ -91,9 +105,9 @@ func (c *Capture) ReadUpdate(resized bool) (data []byte, reset, partial bool, er
 		c.offset = end
 		return nil, true, true, nil
 	}
-	reset = !c.started || end < c.offset || end-c.offset > captureLimit
+	reset = !c.started || end < c.offset || end-c.offset > c.limit
 	if reset {
-		c.offset = max(int64(0), end-captureLimit)
+		c.offset = max(int64(0), end-c.limit)
 		partial = c.offset > 0
 	}
 	c.started = true
