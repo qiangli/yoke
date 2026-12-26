@@ -258,7 +258,10 @@ func GenieGate(ctx context.Context, dir string, runner verify.Runner, templates 
 	if templates == nil {
 		return errors.New("no trusted starter lint; update with bashy update")
 	}
-	lint, err := fs.ReadFile(templates, "examples/shape-lint/shape-lint.bsh")
+	lint, err := fs.ReadFile(templates, "bundled/shape-lint/shape-lint.bsh")
+	if err != nil {
+		lint, err = fs.ReadFile(templates, "examples/shape-lint/shape-lint.bsh")
+	}
 	if err != nil {
 		return err
 	}
