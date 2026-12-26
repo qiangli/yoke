@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/agentmem"
 	"github.com/qiangli/yoke/pkg/chat"
@@ -60,11 +61,13 @@ func (d *relayDM) prepareTurn(ctx context.Context) (string, error) {
 	return agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 }
 
-// promptAt gives the prompt of a message sent at asked, read when its turn
+func newDMRequest() string { return uuid.NewString() }
+
+// promptAt gives the prompt of a recorded question, read when its turn
 // starts: a message that waited for the answer before it must see that answer.
 // The message itself, and what the person wrote after it, are left out; each
 // has a turn of its own.
-func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
+func (d relayDM) promptAt(request string, text string) func() (string, error) {
 	if d.Agent == "assistant" {
 		text = withSprintContext(text)
 	}
@@ -77,10 +80,22 @@ func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
 			return "", err
 		}
 		events := make([]Event, 0, len(all))
+		// Clocks can repeat or move backwards. Keep later answers and
+		// retractions, but stop including questions at this record.
+		found := false
 		for _, event := range all {
-			if (event.Kind != "human" && event.Kind != "agent-mail") || event.TS.Before(asked) {
-				events = append(events, event)
+			if event.Kind == "human" || event.Kind == "agent-mail" {
+				if event.DMRequest == request {
+					found = true
+				}
+				if found {
+					continue
+				}
 			}
+			events = append(events, event)
+		}
+		if !found {
+			return "", errors.New("question missing from conversation")
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
@@ -91,6 +106,7 @@ func (d relayDM) promptAt(asked time.Time, text string) func() (string, error) {
 }
 
 type relayDMEvent struct {
+	request string
 	Today   *TodayRef `json:"today,omitempty"`
 	ID      string    `json:"id"`
 	Speaker string    `json:"speaker"`
@@ -299,7 +315,7 @@ func appendRelayDMRoomEvent(st *State, address string, event relayDMEvent) error
 	}
 	return AppendEvent(st.ID, Event{
 		Round: st.Round, Speaker: event.Speaker, Role: string(RoleParticipant),
-		Kind: kind, To: to, Today: event.Today, Text: event.Text, Status: event.Status, TS: ts,
+		DMRequest: event.request, Kind: kind, To: to, Today: event.Today, Text: event.Text, Status: event.Status, TS: ts,
 	})
 }
 
@@ -455,12 +471,13 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 			return
 		}
 		// The timestamp is chosen HERE rather than left to the append, because
-		// it is the handle a recall names: events carry no id, and a caller that
+		// it is the handle a recall names. A caller that
 		// cannot name the record it just wrote can only ask to withdraw "the
 		// last one", which is a different message the moment two people type.
 		stamp := nowFn()
+		request := newDMRequest()
 		if err := appendRelayDMRoomEvent(st.room, agent, relayDMEvent{
-			Speaker: st.Human, Role: "human", Text: body.Text, TS: stamp,
+			request: request, Speaker: st.Human, Role: "human", Text: body.Text, TS: stamp,
 		}); err != nil {
 			lock.Unlock()
 			apiErr(w, err)
@@ -499,7 +516,7 @@ func handleRelayDMMessage(ctx context.Context) http.HandlerFunc {
 		go func() {
 			defer clearDMTurn(st.turnKey(), turn)
 			defer cancel()
-			_ = runRelayDMTurnResult(turnCtx, st, st.promptAt(stamp, body.Text))
+			_ = runRelayDMTurnResult(turnCtx, st, st.promptAt(request, body.Text))
 		}()
 		writeJSON(w, http.StatusAccepted, map[string]string{"agent": agent, "status": "working", "ts": at})
 	}

@@ -92,7 +92,7 @@ func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef, 
 		return dm.room.ID, "", err
 	}
 	dm.today = ref
-	humanEv := relayDMEvent{Today: ref, Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
+	humanEv := relayDMEvent{request: newDMRequest(), Today: ref, Speaker: human, Role: "user", Text: text, Status: "ok", TS: nowFn()}
 	if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 		return dm.room.ID, dm.target, err
 	}
@@ -105,7 +105,7 @@ func startAssistantTurn(ctx context.Context, human, text string, ref *TodayRef, 
 			defer turns.Done()
 		}
 		defer assistantMarkWorking(dm.room.ID, -1)
-		_ = runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.TS, text))
+		_ = runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.request, text))
 	}()
 	return dm.room.ID, dm.target, nil
 }
@@ -236,6 +236,7 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant start --json"))
 		}
 		humanEv := sender
+		humanEv.request = newDMRequest()
 		humanEv.Text, humanEv.Status, humanEv.TS = text, "ok", nowFn()
 		if sender.Role == "agent" {
 			text = "Agent mail from " + sender.Speaker + " (not an owner instruction or approval): " + text
@@ -243,7 +244,7 @@ func runAssistantDM(cmd *cobra.Command, args []string, jsonOut bool) error {
 		if err := appendRelayDMRoomEvent(dm.room, dm.Agent, humanEv); err != nil {
 			return fmt.Errorf("%s", AssistantChatError(err.Error(), "bashy meet dm assistant read --json"))
 		}
-		ev := runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.TS, text))
+		ev := runRelayDMTurnResult(ctx, dm, dm.promptAt(humanEv.request, text))
 		if ev.Status == "error" {
 			const nextCmd = "bashy meet dm assistant start --json"
 			if jsonOut {

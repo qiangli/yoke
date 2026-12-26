@@ -54,6 +54,9 @@ const (
 
 // Event is one append-only entry in a meeting transcript.
 type Event struct {
+	// DMRequest identifies a question in append order, independent of wall time.
+	DMRequest string `json:"dm_request,omitempty"`
+
 	Today   *TodayRef `json:"today,omitempty"`
 	Channel string    `json:"channel,omitempty"`
 	Round   int       `json:"round"`

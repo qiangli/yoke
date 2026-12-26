@@ -266,7 +266,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		for _, pr := range todayProjects() {
+		for _, pr := range todayProjects(weave.TodayProjects()) {
 			if pr.ID == in.Project {
 				repo = pr.path
 				break
@@ -322,8 +322,7 @@ type todayProject struct {
 
 func folderID(root string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(root))) }
 
-func todayProjects() []todayProject {
-	roots := weave.TodayProjects()
+func todayProjects(roots []string) []todayProject {
 	out := make([]todayProject, 0, len(roots))
 	counts := map[string]int{}
 	for _, root := range roots {
@@ -333,7 +332,7 @@ func todayProjects() []todayProject {
 		name := filepath.Base(root)
 		id := folderID(root)
 		if counts[name] > 1 {
-			name += " · " + id[:6]
+			name += " · " + filepath.Base(filepath.Dir(root))
 		}
 		out = append(out, todayProject{ID: id, Name: name, Main: i == 0, path: root})
 	}
@@ -354,5 +353,5 @@ func (s *server) handleTodayProjects(w http.ResponseWriter, r *http.Request) {
 	for _, card := range cards {
 		out = append(out, todayProject{ID: card.UUID, Name: cardText(card.Title), Number: card.Number, Goal: cardText(card.Goal)})
 	}
-	writeJSON(w, 200, append(out, todayProjects()...))
+	writeJSON(w, 200, append(out, todayProjects(weave.TodayProjectFolders(cards))...))
 }
