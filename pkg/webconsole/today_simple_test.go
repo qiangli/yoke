@@ -24,8 +24,8 @@ type chatAction struct {
 }
 type firstVisit struct {
 	sync.Mutex
-	starts, posts []chatAction
-	failed        bool
+	starts, posts, assignments []chatAction
+	failed                     bool
 }
 
 func visitChat(t *testing.T) (context.Context, *firstVisit) {
@@ -50,6 +50,10 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 				return a
 			}
 			switch r.URL.Path {
+			case "/api/today/chat/assistant":
+				f.assignments = append(f.assignments, read())
+				unassigned = false
+				encode(map[string]bool{"ok": true})
 			case "/api/today/chat/assistant/options":
 				encode(map[string]any{"candidates": []any{map[string]string{"agent_key": "key-yara", "name": "yara", "nick": "Yara"}}})
 			case "/api/team":
@@ -79,6 +83,10 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 					return
 				}
 				seats := []map[string]any{{"id": "assistant", "live": true, "name": "Silas"}, {"id": "manager:11", "live": manager, "agent_key": "key-maya", "name": "maya", "task": "Garden plan"}, {"id": "supervisor:12", "live": supervisor, "agent_key": "key-maya", "name": "maya", "task": "Seeds"}}
+				if len(f.assignments) > 0 {
+					a := f.assignments[len(f.assignments)-1]
+					seats[0] = map[string]any{"id": "assistant", "name": a.Name, "agent_key": "key-" + a.Name, "live": true}
+				}
 				if len(f.starts) > 0 && !f.failed {
 					seats = append(seats, map[string]any{"id": "member:yara", "live": true, "name": "yara"})
 				}
@@ -209,4 +217,41 @@ func TestTodayLargeList(t *testing.T) {
 	ctx, _ := visitRoster(t, true, true, true, false)
 	useChat(t, ctx, clickChat("Silas"), seeChat("your assistant"), chromedp.Poll(`document.querySelectorAll('.tc-agent').length===21&&document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Silas')`, nil),
 		chromedp.KeyEvent("w"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("Write to Worker 01 below."), clickChat("Worker 01"), chromedp.Poll(`document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Worker 01')`, nil))
+}
+
+func TestTodayNoAssistantStart(t *testing.T) {
+	ctx, f := visitRoster(t, true, true, false, true)
+	useChat(t, ctx, clickChat("Yara"), seeChat("Start and send"), chromedp.Focus("select[aria-label=Project]", chromedp.ByQuery), chromedp.KeyEvent("G"), chromedp.KeyEvent(kb.Tab), typeChat("Check soil"), clickChat("Start and send"), seeChat("Received Check soil"))
+	f.Lock()
+	defer f.Unlock()
+	if len(f.assignments) != 0 || len(f.starts) != 1 || f.starts[0].Name != "yara" || len(f.posts) != 1 || f.posts[0].Seat != "member:yara" || f.posts[0].Text != "Check soil" {
+		t.Fatal(f.assignments, f.starts, f.posts)
+	}
+}
+
+func TestTodayAssistantMenu(t *testing.T) {
+	ctx, f := visitRoster(t, true, true, false, true)
+	useChat(t, ctx, seeChat("Choose an agent to talk to."), chromedp.Poll(`!document.body.innerText.includes('your assistant')`, nil), clickChat("Yara"), seeChat("Start and send"),
+		chromedp.Click("[aria-label=More]", chromedp.ByQuery), clickChat("Make Yara my assistant"),
+		chromedp.Poll(`document.querySelector('#today-chat-send').innerText==='Send'`, nil), clickChat("Yara"), seeChat("your assistant"),
+		chromedp.Poll(`document.querySelector('.tc-agent').innerText.includes('Yara')`, nil),
+		chromedp.KeyEvent(kb.Escape), chromedp.Click("[aria-label=More]", chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('#today-chat-menu').innerText.includes('my assistant')`, nil))
+	f.Lock()
+	defer f.Unlock()
+	if len(f.assignments) != 1 || f.assignments[0].Name != "yara" || len(f.starts)+len(f.posts) != 0 {
+		t.Fatal(f.assignments)
+	}
+}
+
+func TestTodayAssistantChange(t *testing.T) {
+	ctx, f := visitChat(t)
+	useChat(t, ctx, chromedp.Click("[aria-label=More]", chromedp.ByQuery), chromedp.Poll(`!document.body.innerText.includes('my assistant')`, nil),
+		clickChat("Silas"), clickChat("Garden plan"), chromedp.Click("[aria-label=More]", chromedp.ByQuery), clickChat("Make Maya my assistant"),
+		chromedp.Poll(`document.querySelector('.tc-agent')?.textContent.includes('your assistant')&&document.querySelector('.tc-agent strong').textContent==='Maya'`, nil))
+	f.Lock()
+	defer f.Unlock()
+	if len(f.assignments) != 1 || f.assignments[0].Name != "maya" {
+		t.Fatal(f.assignments)
+	}
 }

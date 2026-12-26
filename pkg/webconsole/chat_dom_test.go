@@ -242,6 +242,9 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	var headerTitle string
 	if err := chromedp.Run(ctx,
 		chromedp.Click(`#today-chat-people .tc-agent`, chromedp.ByQuery),
+		chromedp.Click(`#today-chat-more`, chromedp.ByQuery),
+		chromedp.Click(`#today-chat-assign`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#today-chat-people .tc-agent')?.textContent.includes('your assistant')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent === 'Silas'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Text(`#today-chat-title`, &headerTitle, chromedp.ByQuery),
 	); err != nil {

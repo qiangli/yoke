@@ -270,3 +270,16 @@ func TestTodayPinnedManager(t *testing.T) {
 		t.Fatal(receipt.Status, err, calls)
 	}
 }
+
+func TestTodayAssistantFinishesFirst(t *testing.T) {
+	todayFixture(t)
+	dm, err := ensureRelayDM("assistant", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistantMarkWorking(dm.room.ID, 1)
+	defer assistantMarkWorking(dm.room.ID, -1)
+	if _, err := AssignTodayAssistant("owner", "other"); err != ErrAssistantAnswering {
+		t.Fatalf("during a turn: %v", err)
+	}
+}
