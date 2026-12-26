@@ -46,6 +46,7 @@
   #today-chat-card #today-chat-agent:hover{background:var(--muted)}
   #today-chat-card #today-chat-send {white-space:normal;max-width:42%}
   #today-chat-menu {left:auto;min-width:145px}
+  #today-chat-card #today-chat-assign {display:block;text-align:left;width:100%;padding:8px 12px}
   #today-chat-menu a,#today-chat-menu label{display:block;padding:8px 12px;color:inherit;text-decoration:none}
   #today-chat-menu a:hover{background:var(--muted)}
   #today-chat-list{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
@@ -372,6 +373,21 @@
   const computerLabel = el('label', {}, 'Computer ', computer);
   computerLabel.hidden = true;
   menu.append(computerLabel);
+  const appoint = button('assign', '');
+  function updateMenu() {
+    more.hidden = !Array.from(menu.children).some(item => !item.hidden);
+  }
+  function assistantAction(a) {
+    appoint.remove();
+    if (!account && view.can_start && a?.memberName && !a.busy && !a.seats.includes('assistant')) {
+      appoint.textContent = 'Make ' + a.nick + ' my assistant';
+      appoint.disabled = !!view.working;
+      appoint.title = view.working ? 'Wait for your assistant to finish answering.' : '';
+      appoint.onclick = () => assign(a);
+      menu.prepend(appoint);
+    }
+    updateMenu();
+  }
   // Hosted destinations are supplied by the signed-in page, never by a
   // feed frame, reply, URL parameter or computer choice.
   async function menuLinks() {
@@ -387,7 +403,7 @@
         href
       }, label));
     }
-    more.hidden = menu.children.length === 1 && computerLabel.hidden;
+    updateMenu();
   }
   menuLinks();
   let machine = '',
@@ -440,7 +456,7 @@
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
     computerLabel.hidden = choices.length === 1 && !!computer.value;
-    more.hidden = menu.children.length === 1 && computerLabel.hidden;
+    updateMenu();
   }
   computer.onchange = () => {
     if (!computer.value || machine === computer.value || send.disabled) return;
@@ -538,7 +554,7 @@
         ...member,
         ...seat,
         id,
-        assign: false,
+        memberName: member?.name,
         nick: member?.nick || seat.nick || seat.name || 'Assistant',
         running: false,
         seat: seat.id,
@@ -556,6 +572,7 @@
       if (!map.has(m.agent_key || m.name)) map.set(m.agent_key || m.name, {
         ...m,
         id: m.agent_key || m.name,
+        memberName: m.name,
         nick: m.nick || m.name,
         seats: [],
         busy: !!m.working,
@@ -573,7 +590,7 @@
       }, ...label(a, true));
       row.dataset.agent = a.id;
       row.setAttribute('aria-current', String(a.id === active));
-      row.onclick = () => a.assign ? assign(a) : choose(a);
+      row.onclick = () => choose(a);
       people.append(row);
     }
     if (focused) {
@@ -583,6 +600,9 @@
     }
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent ⌄';
+      form.hidden = true;
+      assistantAction(null);
+      list.replaceChildren(el('div', {class:'tc-empty'}, 'Choose an agent to talk to.'));
       if (!agents.length) unavailable('No team members are available.');
       else if (!people.dataset.opened) {
         people.dataset.opened = 'yes';
@@ -603,26 +623,35 @@
       draw();
     } else {
       send.disabled = true;
+      assistantAction(null);
       unavailable('This agent is no longer available.');
     }
   }
   async function assign(a) {
+    if (view.working || agent.disabled || a.id !== active) return;
     closeMenus();
+    epoch++;
+    clearTimeout(timer);
+    agent.disabled = more.disabled = send.disabled = true;
     try {
       const res = await fetch('/api/today/chat/assistant', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          name: a.name
-        })
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({name: a.memberName})
       });
-      if (!res.ok) return unavailable('Could not assign the assistant.');
-      active = '';
+      if (!res.ok) {
+        const body = await res.json();
+        status(body.error || 'Could not assign the assistant.');
+        return;
+      }
+      notice.replaceChildren();
       await load();
     } catch {
-      unavailable('Could not assign the assistant.')
+      status('Could not confirm the assistant change.');
+    } finally {
+      agent.disabled = more.disabled = false;
+      send.disabled = !current()?.seat && launch.hidden;
+      schedule(!!view.working);
     }
   }
 
@@ -656,6 +685,7 @@
     const a = current();
     if (!a) return;
     form.hidden = !!a.busy;
+    assistantAction(a);
     const task = (a.task || '').trim().replace(/[.]+$/, '');
     availability.textContent = a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
       '.' :
@@ -755,22 +785,10 @@
       view = data;
       noteReplies(data.messages);
       if (!account && data.can_start) {
-        // The owner needs lease state even before choosing an assistant.
-        // Team returns the same bench and the assignment handler checks it again.
+        // Assignment and starting a session are separate owner actions.
         const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
-        members = team?.ok ? ((await team.json()).members || []).map(m => ({
-          ...m,
-          assign: !!data.needs_assistant && !m.working
-        })) : [];
-      } else if (!account && data.needs_assistant) {
-        const options = await fetch('/api/today/chat/assistant/options', {
-          cache: 'no-store'
-        });
-        members = options.ok ? ((await options.json()).candidates || []).map(m => ({
-          ...m,
-          assign: true
-        })) : [];
-      }
+        members = team?.ok ? (await team.json()).members || [] : [];
+      } else members = [];
       if (n !== epoch) return;
       roster();
       if (data.needs_assistant && account && current()?.seat === 'assistant') status(
@@ -828,7 +846,7 @@
     send.disabled = false;
     start = async () => {
       const text = input.value;
-      if (!text.trim() || send.disabled) return;
+      if (!text.trim() || send.disabled || agent.disabled) return;
       if (!project.value) {
         status('Choose a project.');
         project.focus();
@@ -974,7 +992,7 @@
     e.preventDefault();
     const a = current(),
       text = input.value;
-    if (!text.trim() || send.disabled) return;
+    if (!text.trim() || send.disabled || agent.disabled) return;
     if (!a) {
       if (view.needs_assistant) return agent.click();
       return deliver(text, 'assistant', pending?.text === text ? pending.id : undefined)

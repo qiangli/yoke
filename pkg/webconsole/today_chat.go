@@ -210,7 +210,7 @@ func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.R
 		})
 		return
 	}
-	chosen, err := team.AssignAssistant(human, body.Name)
+	chosen, err := meet.AssignTodayAssistant(human, body.Name)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,
