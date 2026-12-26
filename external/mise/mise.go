@@ -18,8 +18,9 @@ import (
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
-// DefaultVersion resolves the newest release; pin via $MISE_VERSION.
-const DefaultVersion = "latest"
+// DefaultVersion is the committed default jdx/mise release (pinned in
+// pkg/binmgr/pins.go for all 6 release platforms). Override via $MISE_VERSION.
+const DefaultVersion = "v2026.12.19"
 
 // Spec is the binmgr GitHub spec. jdx/mise ships per-platform archives
 // (mise-v<ver>-<os>-<arch>.tar.gz for unix, .zip for windows) whose binary lives
@@ -64,9 +65,16 @@ func assetMatch(name, goos, goarch string) bool {
 
 // Ensure fetches (if needed) the mise binary and returns its cached path.
 func Ensure(ctx context.Context, version string) (string, error) {
-	tool, err := binmgr.ResolveGitHub(ctx, Spec(version))
+	explicit := version != ""
+	spec := Spec(version)
+	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("mise: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else {
+		binmgr.WarnUnpinnedVersion("mise", spec.Version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

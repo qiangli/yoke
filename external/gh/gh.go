@@ -61,12 +61,17 @@ func assetMatch(name, goos, goarch string) bool {
 func Ensure(ctx context.Context, version string) (string, error) {
 	spec := Spec(version)
 	if _, ok := binmgr.PinnedSHA256(spec.Name, spec.Version, binmgr.Platform()); !ok {
-		return "", fmt.Errorf("gh: %s has no committed sha256 pin for %s — refusing unverified download (reviewed: %s)", spec.Version, binmgr.Platform(), DefaultVersion)
+		fix := "run 'bashy self update' to update bashy"
+		if strings.TrimSpace(os.Getenv("GH_VERSION")) != "" {
+			fix = "unset GH_VERSION to use the tested version"
+		}
+		return "", fmt.Errorf("gh: %s has no committed sha256 pin for %s — refusing unverified download (%s)", spec.Version, binmgr.Platform(), fix)
 	}
 	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("gh: resolve: %w", err)
 	}
+	tool.RequireCommittedSHA256 = true
 	return binmgr.Ensure(ctx, tool)
 }
 

@@ -68,9 +68,16 @@ func assetMatch(name, goos, goarch string) bool {
 
 // Ensure fetches (if needed) the grype binary and returns its cached path.
 func Ensure(ctx context.Context, version string) (string, error) {
-	tool, err := binmgr.ResolveGitHub(ctx, Spec(version))
+	explicit := version != ""
+	spec := Spec(version)
+	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("grype: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else {
+		binmgr.WarnUnpinnedVersion("grype", spec.Version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

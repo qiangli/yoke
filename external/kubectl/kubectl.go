@@ -83,8 +83,8 @@ func Ensure(ctx context.Context, version string) (string, error) {
 	}
 	if !explicit {
 		tool.RequireCommittedSHA256 = true
-	} else if _, ok := binmgr.PinnedSHA256("kubectl", version, binmgr.Platform()); !ok {
-		fmt.Fprintf(os.Stderr, "kubectl: using unpinned version %s (verified against publisher checksum only)\n", version)
+	} else {
+		binmgr.WarnUnpinnedVersion("kubectl", version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

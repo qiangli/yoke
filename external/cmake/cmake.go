@@ -60,6 +60,7 @@ func asset(plat, version string) (archive, entrypoint string, err error) {
 // number like "4.3.3" (a leading "v" is tolerated); empty means DefaultVersion.
 func Ensure(ctx context.Context, version string) (string, error) {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
+	explicit := version != ""
 	if version == "" {
 		version = DefaultVersion
 	}
@@ -78,12 +79,20 @@ func Ensure(ctx context.Context, version string) (string, error) {
 	if p, perr := binmgr.Ensure(ctx, probe); perr == nil {
 		return p, nil
 	}
-	sha, err := resolveSHA(ctx, version, archive)
-	if err != nil {
-		return "", err
+	sha, pinned := binmgr.PinnedSHA256("cmake", version, binmgr.Platform())
+	if !pinned {
+		if explicit {
+			binmgr.WarnUnpinnedVersion("cmake", version)
+		}
+		sha, err = resolveSHA(ctx, version, archive)
+		if err != nil {
+			return "", err
+		}
 	}
 	tool := binmgr.Tool{
-		Name: "cmake", Version: version,
+		Name:                   "cmake",
+		Version:                version,
+		RequireCommittedSHA256: !explicit,
 		Assets: map[string]binmgr.Asset{
 			binmgr.Platform(): {
 				URL:        releaseBase + "/v" + version + "/" + archive,

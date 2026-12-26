@@ -96,8 +96,8 @@ func Ensure(ctx context.Context, version string) (string, error) {
 	}
 	if !explicit {
 		tool.RequireCommittedSHA256 = true
-	} else if _, ok := binmgr.PinnedSHA256("helm", version, binmgr.Platform()); !ok {
-		fmt.Fprintf(os.Stderr, "helm: using unpinned version %s (verified against publisher checksum only)\n", version)
+	} else {
+		binmgr.WarnUnpinnedVersion("helm", version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

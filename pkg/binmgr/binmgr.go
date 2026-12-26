@@ -229,7 +229,7 @@ func installLayout(t Tool) (dir, dest string, err error) {
 	}
 	if t.RequireCommittedPin {
 		if _, ok := pinnedSHA256(t.Name, t.Version, t.platform()); !ok {
-			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (add it to pkg/binmgr/pins.go)", t.Name, t.Version, t.platform())
+			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (run 'bashy self update' to update bashy)", t.Name, t.Version, t.platform())
 		}
 		if t.Sigstore == nil {
 			return "", "", fmt.Errorf("binmgr: %s %s requires Sigstore verification", t.Name, t.Version)
@@ -237,7 +237,7 @@ func installLayout(t Tool) (dir, dest string, err error) {
 	}
 	if t.RequireCommittedSHA256 {
 		if _, ok := pinnedSHA256(t.Name, t.Version, t.platform()); !ok {
-			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (add it to pkg/binmgr/pins.go or use the pinned default version)", t.Name, t.Version, t.platform())
+			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (run 'bashy self update' to update bashy)", t.Name, t.Version, t.platform())
 		}
 	}
 	if t.SignedSums != nil && (t.Sigstore == nil || !t.RequireCommittedPin) {
@@ -482,6 +482,14 @@ func install(ctx context.Context, t Tool, fresh bool) (string, error) {
 		}
 	}
 	return dest, nil
+}
+
+// WarnUnpinnedVersion prints one stderr notice when a caller explicitly asks
+// for a tool version that has no committed SHA-256 pin for the current platform.
+func WarnUnpinnedVersion(name, version string) {
+	if _, ok := pinnedSHA256(name, version, Platform()); !ok {
+		fmt.Fprintf(os.Stderr, "%s: using unpinned version %s (verified against publisher checksum only)\n", name, version)
+	}
 }
 
 // DefaultMaxDownloadBytes caps any single HTTP artifact download (512 MiB).

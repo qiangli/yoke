@@ -88,7 +88,11 @@ func (e Entry) Ensure(ctx context.Context) (string, error) {
 	// must have a committed sha256 pin for the current platform.
 	if !e.PreferHost {
 		if _, ok := binmgr.PinnedSHA256(tool.Name, tool.Version, binmgr.Platform()); !ok {
-			return "", fmt.Errorf("registry: %s %s has no committed sha256 pin for %s — refusing unverified download (fail-closed)", tool.Name, tool.Version, binmgr.Platform())
+			fix := "run 'bashy self update' to update bashy"
+			if e.EnvVersion != "" && strings.TrimSpace(os.Getenv(e.EnvVersion)) != "" {
+				fix = fmt.Sprintf("unset %s to use the tested version", e.EnvVersion)
+			}
+			return "", fmt.Errorf("registry: %s %s has no committed sha256 pin for %s — refusing unverified download (%s)", tool.Name, tool.Version, binmgr.Platform(), fix)
 		}
 	}
 	return binmgr.Ensure(ctx, tool)

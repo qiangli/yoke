@@ -54,9 +54,16 @@ func assetMatch(name, goos, goarch string) bool {
 // Ensure fetches (if needed) the bun binary and returns its cached path.
 // Idempotent: a cache hit does no network I/O.
 func Ensure(ctx context.Context, version string) (string, error) {
-	tool, err := binmgr.ResolveGitHub(ctx, Spec(version))
+	explicit := version != ""
+	spec := Spec(version)
+	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("bun: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else {
+		binmgr.WarnUnpinnedVersion("bun", spec.Version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

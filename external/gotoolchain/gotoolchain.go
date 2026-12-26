@@ -145,6 +145,7 @@ func Ensure(ctx context.Context, version string) (goBin, goroot string, err erro
 	if version == "" {
 		version = strings.TrimPrefix(strings.TrimSpace(os.Getenv("BASHY_GO_VERSION")), "go")
 	}
+	explicit := version != ""
 	if version == "" {
 		version = DefaultVersion
 	}
@@ -178,8 +179,13 @@ func Ensure(ctx context.Context, version string) (goBin, goroot string, err erro
 	if err != nil {
 		return "", "", err
 	}
+	if explicit {
+		binmgr.WarnUnpinnedVersion("go", version)
+	}
 	tool := binmgr.Tool{
-		Name: "go", Version: version,
+		Name:                   "go",
+		Version:                version,
+		RequireCommittedSHA256: !explicit,
 		Assets: map[string]binmgr.Asset{
 			binmgr.Platform(): {
 				URL:        "https://go.dev/dl/" + file.Filename,

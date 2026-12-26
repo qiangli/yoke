@@ -52,12 +52,13 @@ func assetMatch(name, goos, goarch string) bool {
 func Path(ctx context.Context, version string) (string, error) {
 	spec := Spec(version)
 	if _, ok := binmgr.PinnedSHA256(spec.Name, spec.Version, binmgr.Platform()); !ok {
-		return "", fmt.Errorf("rclone: %s has no committed sha256 pin for %s — refusing unverified download (reviewed: %s)", spec.Version, binmgr.Platform(), DefaultVersion)
+		return "", fmt.Errorf("rclone: %s has no committed sha256 pin for %s — refusing unverified download (run 'bashy self update' to update bashy)", spec.Version, binmgr.Platform())
 	}
 	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("rclone: resolve: %w", err)
 	}
+	tool.RequireCommittedSHA256 = true
 	p, err := binmgr.Ensure(ctx, tool)
 	if err != nil {
 		return "", fmt.Errorf("rclone: fetch: %w", err)

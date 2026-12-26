@@ -22,6 +22,11 @@ func TestPart4CommittedPinsPresent(t *testing.T) {
 		{"helm", "v4.3.3"},
 		{"go", "1.27.5"},
 		{"osv-scanner", "v2.7.0"},
+		{"act", "v0.2.99"},
+		{"mise", "v2026.12.19"},
+		{"bun", "bun-v1.4.2"},
+		{"cmake", "4.3.3"},
+		{"uv", "0.13.0"},
 	} {
 		for _, plat := range sixPlatforms {
 			sha, ok := PinnedSHA256(tc.name, tc.version, plat)
@@ -48,8 +53,11 @@ func TestPart4RequireCommittedSHA256RefusesMissing(t *testing.T) {
 		},
 	}
 	_, _, err := installLayout(tool)
-	if err == nil || !strings.Contains(err.Error(), "pkg/binmgr/pins.go") {
-		t.Fatalf("err = %v; want error naming pkg/binmgr/pins.go", err)
+	if err == nil || !strings.Contains(err.Error(), "bashy self update") {
+		t.Fatalf("err = %v; want error naming 'bashy self update'", err)
+	}
+	if strings.Contains(err.Error(), "pins.go") {
+		t.Fatalf("err = %v; must not name source file pins.go", err)
 	}
 }
 

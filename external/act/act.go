@@ -20,9 +20,9 @@ import (
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
-// DefaultVersion resolves the newest release; pin via $ACT_VERSION / --version
-// for reproducibility.
-const DefaultVersion = "latest"
+// DefaultVersion is the committed default nektos/act release (pinned in
+// pkg/binmgr/pins.go for all 6 release platforms). Override via $ACT_VERSION.
+const DefaultVersion = "v0.2.99"
 
 // Spec is the binmgr GitHub spec. nektos/act ships per-platform archives
 // (act_Linux_x86_64.tar.gz, act_Darwin_arm64.tar.gz, …) with the `act` binary at
@@ -53,9 +53,16 @@ func assetMatch(name, goos, goarch string) bool {
 
 // Ensure fetches (if needed) the act binary and returns its cached path.
 func Ensure(ctx context.Context, version string) (string, error) {
-	tool, err := binmgr.ResolveGitHub(ctx, Spec(version))
+	explicit := version != ""
+	spec := Spec(version)
+	tool, err := binmgr.ResolveGitHub(ctx, spec)
 	if err != nil {
 		return "", fmt.Errorf("act: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else {
+		binmgr.WarnUnpinnedVersion("act", spec.Version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

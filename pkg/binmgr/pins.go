@@ -357,6 +357,47 @@ var pinnedDigests = map[string]string{
 	"helm@v4.3.3/windows/amd64": "b2cba65f8ec3de4f35ce499a1ea09774568cf8bca1b61569ef52bc67c5b8f011",
 	"helm@v4.3.3/windows/arm64": "3b01de277bf3bfe2452f28ba6b95609cb5cd7f1cec4e551f33e24ff7b564c5f9",
 
+	// act@v0.2.99 — official nektos/act checksums.txt (S990.2).
+	"act@v0.2.99/darwin/amd64":  "67129cc527906cad2cbfe90fbae73d0fc9c077d481c8fea2da874c94e0500203",
+	"act@v0.2.99/darwin/arm64":  "53e650238211e6af86458c252e896dac30497eb16fecf08dd7fef4d9ce6eec5b",
+	"act@v0.2.99/linux/amd64":   "244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd",
+	"act@v0.2.99/linux/arm64":   "e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950",
+	"act@v0.2.99/windows/amd64": "f65de87205f8a45bf73d8fc63819cab65f60195f1e815a4c472e944af723d6a6",
+	"act@v0.2.99/windows/arm64": "61da54b51aa3bbb4597665d3b42b814ee3b7dce2b3c5462e261a8f62592d709c",
+
+	// mise@v2026.12.19 — official jdx/mise SHASUMS256.txt (S990.2).
+	"mise@v2026.12.19/darwin/amd64":  "177958f2fdb405c0172e7d89eea77be0645f3bf88ee7652815fe4d7e98127f39",
+	"mise@v2026.12.19/darwin/arm64":  "ada2d1804276f4c4b7cd0cd289b54929f385ae2a2a55ac413ca79037da155bcd",
+	"mise@v2026.12.19/linux/amd64":   "7fee46c8757c9f54917b913f79658f9861b0f9fe02034c415277c94a6958fcf9",
+	"mise@v2026.12.19/linux/arm64":   "7f2ecbb43caa10644b2ecc0f8e8b31a51005632582f93a74d1cbcce374e4c954",
+	"mise@v2026.12.19/windows/amd64": "c381eb0de2044dac9c2eb7e42702ff00987e7d14dc8e65d282098d7e51f61309",
+	"mise@v2026.12.19/windows/arm64": "0d1ed9c424d445db8fd963148013c3ba1278afc54150e5c8a8a83e7faacafb0e",
+
+	// bun@bun-v1.4.2 — official oven-sh/bun SHASUMS256.txt (S990.2).
+	"bun@bun-v1.4.2/darwin/amd64":  "80520d7e17526308c9185d261679ac6d27798d3803a0e9f7ff9121ab8affb012",
+	"bun@bun-v1.4.2/darwin/arm64":  "90987a3a16d7db556d886ac3d551e7b6d3edf0a1cf43acaed622e8676be1d12f",
+	"bun@bun-v1.4.2/linux/amd64":   "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913",
+	"bun@bun-v1.4.2/linux/arm64":   "54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7",
+	"bun@bun-v1.4.2/windows/amd64": "ce4c17497b2f29712a99d3d53f028de28cd42e3bacb8589599e7f000e49b6405",
+	"bun@bun-v1.4.2/windows/arm64": "a7a16b876a305fd1029c66dbd27007b4f6112ae896532f675878731a21e50cfd",
+
+	// cmake@4.3.3 — official Kitware/CMake cmake-4.3.3-SHA-256.txt (S990.2).
+	// darwin/amd64 and darwin/arm64 share macos-universal.tar.gz.
+	"cmake@4.3.3/darwin/amd64":  "5221a13450c7a0219a2a0d1b6c9085eb06489721fafd8488ccebc1584175d2fb",
+	"cmake@4.3.3/darwin/arm64":  "5221a13450c7a0219a2a0d1b6c9085eb06489721fafd8488ccebc1584175d2fb",
+	"cmake@4.3.3/linux/amd64":   "927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802",
+	"cmake@4.3.3/linux/arm64":   "9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4",
+	"cmake@4.3.3/windows/amd64": "935ade9e5e8723583c07f44c5592cea2a1c8f65c56ca7e07b34c025c880e0bd6",
+	"cmake@4.3.3/windows/arm64": "db6e902b5ba6a08d0abed136763c4bd95adda17e882d659c0f5d14fe158f7395",
+
+	// uv@0.13.0 — official astral-sh/uv per-asset .sha256 sidecars (S990.2).
+	"uv@0.13.0/darwin/amd64":  "5f44dcbde809b632f47c36fadb241cb4d6f9af71d0c8f172b5d2026d3dde742c",
+	"uv@0.13.0/darwin/arm64":  "a9c1b29002cf3c83f07fa9cd8a887a3be0107d90e23189721221e7257db8e3d6",
+	"uv@0.13.0/linux/amd64":   "1468ebd5a5541121837c5a2817b9972ba6090fa6caa3d142620850a47fb75154",
+	"uv@0.13.0/linux/arm64":   "3ccfb6af6e242433eb552f7d9676abd5412c6595c497e990d9c8cb7b5bd4d2c3",
+	"uv@0.13.0/windows/amd64": "088962f9e7b7bd9ea740c04c550b2a21c8928c345bd99ac24350dc924dba656c",
+	"uv@0.13.0/windows/arm64": "cb54028b59aa87f11cf6dec293ce000420043a49a8aea522e822a671321f8932",
+
 	// No ollama pins, by design: per docs/bashy-service-supply-chain-policy.md
 	// (Sprint 436, story 8d1e72e5dff6) bashy never downloads or execs a
 	// third-party ollama release archive — the bashy-signed embedded runner
