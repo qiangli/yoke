@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
 )
@@ -44,10 +45,19 @@ func newTodayChatTestServer(t *testing.T) (http.Handler, *server, *http.Cookie) 
 	return h, s, cookie
 }
 
+func isolateAssistantMeter(t *testing.T, bashyHome string) {
+	t.Helper()
+	// The default meter captures HOME at package init, before this fixture.
+	// Keep the fake agent on a real meter private to this test.
+	t.Setenv("BASHY_LLM_BUDGET_STATE", filepath.Join(bashyHome, "llm-budget.json"))
+	t.Cleanup(llmbudget.SetDefault(llmbudget.DefaultFromEnv()))
+}
+
 // A-05..A-08 exercised through the console's REAL http.Handler.
 func TestTodayChatRealHandlerSecurity(t *testing.T) {
 	isolateNeedsStore(t)
 	h, s, ownerCookie := newTodayChatTestServer(t)
+	isolateAssistantMeter(t, t.TempDir())
 
 	doReq := func(method, path, host, origin, body string, cookie *http.Cookie, relayed bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://"+host+path, strings.NewReader(body))
@@ -89,6 +99,22 @@ func TestTodayChatRealHandlerSecurity(t *testing.T) {
 	// A-07: query/fragment target/token/agent/human ignored; still posts to assistant seat.
 	if w := doReq(http.MethodPost, "/api/today/chat/messages?target=http://evil&token=bad&agent=steward&human=root", "127.0.0.1:8080", "http://127.0.0.1:8080", `{"text":"hello assistant"}`, ownerCookie, false); w.Code != http.StatusAccepted {
 		t.Fatalf("A-07 POST = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// The accepted POST starts a background turn. Let it finish before
+	// the fixture restores the meter and the test process can exit.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		_, _, working, err := meet.AssistantChatMessages(currentOSUser())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !working {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("assistant turn still running")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 
 	// A-08: paired device scope enforcement through real pairing store.

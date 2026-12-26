@@ -138,6 +138,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	}
 	t.Setenv("HOME", tmp)
 	t.Setenv("BASHY_HOME", bashyHome)
+	isolateAssistantMeter(t, bashyHome)
 	t.Setenv("BASHY_AGENT_MEMORY_DIR", t.TempDir())
 	t.Setenv("USER", currentOSUser())
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
