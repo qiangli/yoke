@@ -258,12 +258,12 @@ func (w *cspLockResponseWriter) Write(p []byte) (int, error) {
 // the shaped feed HTML at /today/feed. Every other local answer under /today/
 // (including data.json and view.json) is locked with our sandbox CSP header so
 // an agent-written shaped server can never replace our policy or serve active
-// HTML in the console's origin. Requests via the hosted relay pass through.
+// HTML in the console's origin. The relay keeps its own document with the local mark.
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 	hub := newTodayStreamHub(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
-			next.ServeHTTP(w, r)
+			serveRelayedToday(w, r, next)
 			return
 		}
 		if r.URL.Path == "/stream" {
