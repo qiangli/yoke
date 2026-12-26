@@ -38,6 +38,7 @@ type TodaySeat struct {
 	Task       string `json:"task"`
 	card       room.Card
 	instance   string
+	sprint     int64
 }
 
 func (s TodaySeat) CanReceiveNow() bool {
@@ -74,9 +75,15 @@ func TodaySeats() ([]TodaySeat, error) {
 	// Only local room cards are read. Even a privileged console must not
 	// list another account's processes or attach a role to one.
 	local := make([]room.Card, 0, len(cards))
+	var shells []room.Card
 	for _, c := range cards {
-		if c.Mode == "shell" || strings.HasPrefix(c.ID, "shell:") ||
-			(c.PID != 0 || c.OwnerPID != 0) && !todayLocalOwner(c) {
+		if (c.PID != 0 || c.OwnerPID != 0) && !todayLocalOwner(c) {
+			continue
+		}
+		if c.Mode == "shell" || strings.HasPrefix(c.ID, "shell:") {
+			if c.PID > 1 && c.HolderStart != "" {
+				shells = append(shells, c)
+			}
 			continue
 		}
 		local = append(local, c)
@@ -114,10 +121,10 @@ func TodaySeats() ([]TodaySeat, error) {
 				reviewer = room.Card{}
 			}
 		}
-		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, Live: manager.ID != "", card: manager},
-			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, Live: reviewer.ID != "", card: reviewer})
+		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), sprint: s.Number, Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, Live: manager.ID != "", card: manager},
+			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), sprint: s.Number, Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, Live: reviewer.ID != "", card: reviewer})
 	}
-	return todayWindows(out, cards, seats, holder, now), nil
+	return todayWindows(out, cards, shells, seats, holder, now), nil
 }
 
 // TodayRef belongs to a Meet transcript entry. State changes refer to

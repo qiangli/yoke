@@ -6,6 +6,8 @@ import "time"
 type SprintSeat struct {
 	// LastWrite is keyed by stamped session, never an unverified author label.
 	LastWrite map[string]time.Time `json:"-"`
+	// Activity orders sprints by thread activity, independent of authorship.
+	Activity time.Time `json:"-"`
 
 	Transfer                                                  string
 	Open                                                      bool
