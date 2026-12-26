@@ -177,6 +177,7 @@ func (o Options) disabled(p Panel) bool {
 }
 
 type server struct {
+	viewers        viewerSlots
 	stewardWindow  bool // standalone Meet mux, where loopback alone never authorizes answers
 	profileReads   profilepage.Reads
 	pageNamespaces pageNamespaces
@@ -540,6 +541,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	// exact Origin/Host checks, explicit device scopes and no-relay gate.
 	mux.HandleFunc("GET /api/today/chat/projects", s.handleTodayProjects)
 	mux.HandleFunc("POST /api/today/chat/session", s.handleTodaySession)
+	mux.HandleFunc("GET /api/today/terminal", s.todayTerminal)
 	mux.HandleFunc("GET /api/today/chat/messages", s.handleTodayChatGet)
 	mux.HandleFunc("POST /api/today/chat/messages", s.handleTodayChatPost)
 	mux.HandleFunc("GET /api/today/chat/assistant/options", s.handleTodayChatAssistantOptions)

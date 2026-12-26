@@ -1,5 +1,26 @@
+// The standalone shell and the read-only-by-default Today viewer share
+// the renderer. Only the shell starts a process or sends resize messages.
+(function () {
+"use strict";
+const isDark = () => {
+  const t = document.documentElement.getAttribute("data-theme");
+  if (t) return t === "dark";
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+};
+
+function terminal(options) {
+  return new Terminal({
+    cursorBlink: true,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", monospace',
+    fontSize: 13,
+    theme: isDark()
+      ? { background: "#0b0b0d", foreground: "#fafafa", cursor: "#fafafa" }
+      : { background: "#1b1b1f", foreground: "#f4f4f5", cursor: "#f4f4f5" },
+    ...options,
+  });
+}
+
 // The standalone terminal page.
-//
 // A full browser page, not a pane inside the launcher: the shell gets the whole
 // viewport, browser history and zoom behave normally, and the tab can be kept
 // open on its own.
@@ -9,31 +30,12 @@
 const url = (p) => new URL(p, document.baseURI);
 const statusEl = document.getElementById("status");
 
-// Theme follows the launcher's saved preference so the two pages match.
-try {
-  const cfg = JSON.parse(localStorage.getItem("bashy.apps.config") || "{}");
-  if (cfg.theme && cfg.theme !== "system") document.documentElement.setAttribute("data-theme", cfg.theme);
-} catch (_) {}
-
-const isDark = () => {
-  const t = document.documentElement.getAttribute("data-theme");
-  if (t) return t === "dark";
-  return matchMedia("(prefers-color-scheme: dark)").matches;
-};
-
 function start() {
   const host = document.getElementById("term");
   host.replaceChildren();
   statusEl.textContent = "";
 
-  const term = new Terminal({
-    cursorBlink: true,
-    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", monospace',
-    fontSize: 13,
-    theme: isDark()
-      ? { background: "#0b0b0d", foreground: "#fafafa", cursor: "#fafafa" }
-      : { background: "#1b1b1f", foreground: "#f4f4f5", cursor: "#f4f4f5" },
-  });
+  const term = terminal();
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(host);
@@ -84,8 +86,203 @@ function start() {
 // A terminal is rarely wanted one at a time, and going back to the launcher to
 // get a second one is a detour through a page that exists to be left. The +
 // opens another in its own tab, which is what every app here does.
-document.getElementById("new-term").addEventListener("click", () => {
-  window.open(url("term/"), "_blank", "noopener");
-});
+if (document.getElementById("term-page")) {
+  document.getElementById("new-term").addEventListener("click", () => {
+    window.open(url("term/"), "_blank", "noopener");
+  });
+  try {
+    const cfg = JSON.parse(localStorage.getItem("bashy.apps.config") || "{}");
+    if (cfg.theme && cfg.theme !== "system") document.documentElement.setAttribute("data-theme", cfg.theme);
+  } catch (_) {}
+  start();
+  return;
+}
 
-start();
+// Output may ask xterm for arbitrary replies. Never send the general onData
+// stream to a live session. Take translated keys from onKey, committed text
+// from the input method, and mouse reports only in their originating event.
+function userInput(term, host, send, explain, signal) {
+  // The pane survives a switch back to chat. Dispose all event listeners
+  // with the selected launch so an old screen or lease cannot linger.
+  const capture = {capture: true, signal};
+  const enc = new TextEncoder();
+  let translated = false, composing = false;
+  host.addEventListener("keydown", () => { translated = false; }, capture);
+  term.onKey(({key, domEvent}) => {
+    if (!domEvent.isTrusted || domEvent.isComposing || translated) return;
+    // Some clients dispatch keypress even after a handled keydown.
+    translated = true;
+    send(enc.encode(key));
+  });
+  host.addEventListener("compositionstart", e => {
+    composing = e.isTrusted && !term.options.disableStdin;
+  }, capture);
+  host.addEventListener("compositionend", e => {
+    if (composing && e.data) send(enc.encode(e.data));
+    composing = false;
+  }, capture);
+  host.addEventListener("paste", e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const text = e.clipboardData?.getData("text/plain")?.replace(/\r?\n/g, "\r");
+    if (!text || term.options.disableStdin) return;
+    const bracket = term.modes.bracketedPasteMode;
+    const data = enc.encode(bracket ? "\x1b[200~" + text.replaceAll("\x1b", "") + "\x1b[201~" : text);
+    if (data.length > 65536) return explain("Paste up to 64 KiB at a time.");
+    if (!bracket && text.includes("\r") && !confirm("Paste multiple lines into this session?")) return;
+    send(data);
+  }, capture);
+
+  let source;
+  for (const type of ["input", "mousedown", "mouseup", "wheel"]) {
+    host.addEventListener(type, e => { source = e; }, capture);
+  }
+  // eventPhase returns to NONE after dispatch. A later response, including
+  // a response to a query split across multiple writes, cannot use this event.
+  const fromUser = () => source?.isTrusted && source.eventPhase !== Event.NONE &&
+    (!window.event || window.event === source);
+  term.onData(text => {
+    if (!fromUser()) return;
+    if (source.type === "input" && (source.inputType !== "insertText" || source.isComposing)) return;
+    send(enc.encode(text));
+  });
+  term.onBinary(text => {
+    if (fromUser() && source.type !== "input") send(Uint8Array.from(text, ch => ch.charCodeAt(0)));
+  });
+}
+
+window.watchAgentTerminal = function (panel, key) {
+  const host = panel.querySelector(".tc-screen");
+  const action = panel.querySelector("button");
+  const status = panel.querySelector("[role=status]");
+  const partial = panel.querySelector(".tc-partial");
+  const explain = text => { status.textContent = text; };
+  let held = false, closed = false, control = false, reason = "";
+  const term = terminal({
+    disableStdin: true,
+    logLevel: "off",
+    linkHandler: {
+      activate(event, uri) {
+        let target;
+        try { target = new URL(uri); } catch { return; }
+        if (target.protocol !== "http:" && target.protocol !== "https:") return;
+        if (confirm("Open this address?\n" + target.href)) window.open(target.href, "_blank", "noopener,noreferrer");
+      }
+    }
+  });
+  // Do not let screen output change the clipboard or the page title.
+  for (const code of [0, 1, 2, 52]) term.parser.registerOscHandler(code, () => true);
+  term.parser.registerCsiHandler({final:"J"}, params => {
+    if (params[0] === 2) partial.hidden = true;
+    return false;
+  });
+  host.replaceChildren();
+  term.open(host);
+  function fit() {
+    if (!host.clientWidth) return;
+    const size = Math.max(9, Math.min(16, Math.floor(Math.min(
+      (host.clientWidth - 16) / (.62 * term.cols), host.clientHeight / (1.25 * term.rows)))));
+    if (size !== term.options.fontSize) term.options.fontSize = size;
+  }
+  const observer = new ResizeObserver(fit);
+  observer.observe(host);
+  const url = new URL("/api/today/terminal", location.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("key", key);
+  const socket = new WebSocket(url);
+  socket.binaryType = "arraybuffer";
+  function request(type) {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({type}));
+  }
+  function keyboard(owned, message) {
+    held = owned;
+    term.options.disableStdin = !held;
+    action.textContent = held ? "Give it back" : "Take the keyboard";
+    action.disabled = closed || !control;
+    action.hidden = closed;
+    explain(message || (held ? "You hold the keyboard. Chat waits for an unfinished line." : reason || "Watching"));
+  }
+  keyboard(false, "Connecting…");
+  partial.hidden = true;
+  action.onclick = () => {
+    if (closed || !control) return;
+    action.disabled = true;
+    request(held ? "release" : "take");
+  };
+  const input = new AbortController();
+  userInput(term, host, bytes => {
+    if (held && !action.disabled && socket.readyState === WebSocket.OPEN) socket.send(bytes);
+  }, explain, input.signal);
+  function visibility() { request(document.hidden ? "hidden" : "visible"); }
+  document.addEventListener("visibilitychange", visibility);
+  function end(message) {
+    if (closed) return;
+    closed = true;
+    input.abort();
+    action.onclick = null;
+    partial.hidden = true;
+    document.removeEventListener("visibilitychange", visibility);
+    keyboard(false, message || "Session ended.");
+    socket.close();
+  }
+  socket.onmessage = e => {
+    if (closed) return;
+    if (e.data instanceof ArrayBuffer) {
+      term.write(new Uint8Array(e.data));
+      return;
+    }
+    const m = JSON.parse(e.data);
+    switch (m.type) {
+      case "screen":
+      case "geometry":
+        // xterm parses writes asynchronously. Queue the width change
+        // between the old and new frames so pending bytes cannot reflow
+        // at the next width. A reset does not change keyboard ownership.
+        term.write("", () => {
+          term.reset();
+          term.resize(m.cols, m.rows);
+          partial.hidden = closed || !m.partial;
+          fit();
+        });
+        if (m.type === "screen") {
+          control = !!m.control;
+          reason = m.reason;
+          keyboard(held);
+          if (document.hidden) visibility();
+        }
+        break;
+      case "held":
+        if (!panel.offsetWidth) {
+          request("release");
+          break;
+        }
+        keyboard(true);
+        term.focus();
+        break;
+      case "watch":
+      case "lost":
+      case "refused":
+        keyboard(false, m.message);
+        break;
+      case "ended":
+        end(m.message);
+        break;
+    }
+  };
+  socket.onclose = e => end(e.code === 1000 ? "Session ended." : "Connection closed. Open Terminal again to watch.");
+  return {
+    hide() {
+      if (held) {
+        action.disabled = true;
+        request("release");
+      }
+    },
+    close() {
+      end();
+      observer.disconnect();
+      term.dispose();
+      host.replaceChildren();
+    }
+  };
+};
+})();
