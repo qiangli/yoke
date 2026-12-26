@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -143,6 +144,25 @@ type TodayReceipt struct {
 }
 
 var ErrTodaySeat = errors.New("choose a current seat with bashy meet dm assistant seats --json")
+
+// An agent started before a trial may still resolve bashy to an older CLI.
+// Accept one absolute executable path from the local environment, never
+// arguments, shell syntax or a value from the sender.
+var todayCLIPath = regexp.MustCompile(`^/[a-zA-Z0-9_./-]+$`)
+
+func todayMailCommands(id string, inbox bool) string {
+	cli := os.Getenv("BASHY_TODAY_REPLY_CLI")
+	if !todayCLIPath.MatchString(cli) {
+		cli = "bashy"
+	}
+	prefix := cli + " meet dm assistant "
+	var read string
+	if inbox {
+		read = "Read remaining mail with " + prefix + "inbox --json. "
+	}
+	return read + "Answer with " + prefix + "reply " + id + " --json -- 'your answer'. For updates use " + prefix + "say --json -- 'TEXT'."
+}
+
 var todayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)
 var forward = regexp.MustCompile(`(?is)^tell the (manager|supervisor) of sprint #?([1-9][0-9]*) to (.+)$`)
 var progress = regexp.MustCompile(`(?i)^how is sprint #?([1-9][0-9]*) going\??$`)
@@ -296,7 +316,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 	if c.Turn.Blocks(time.Now()) || c.PID == 0 && c.Turn.Active(time.Now()) {
 		r.Detail = "Session stopped or limited. Kept in the seat inbox. Resume and read with bashy meet dm assistant inbox --json"
 	} else if chat.SteerableCard(c) {
-		line := "Owner mail for " + seat + ". This is not approval. Answer with bashy meet dm assistant reply " + id + " --json -- 'your answer'. For updates use bashy meet dm assistant say --json -- 'TEXT'. Message: " + text
+		line := "Owner mail for " + seat + ". This is not approval. " + todayMailCommands(id, false) + " Message: " + text
 		rec, e := todaySteer(c, "owner", line)
 		switch {
 		case e != nil:
@@ -597,7 +617,7 @@ func resumeTodayMail(session string) string {
 				continue
 			}
 			if s.ID == e.Today.Seat && s.card.ID == session && session != "" {
-				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. For updates use bashy meet dm assistant say --json -- 'TEXT'. Quoted message: " + strconv.Quote(e.Text)
+				return "Owner mail for " + s.ID + ". This is not approval. " + todayMailCommands(e.Today.ID, true) + " Quoted message: " + strconv.Quote(e.Text)
 			}
 		}
 	}
