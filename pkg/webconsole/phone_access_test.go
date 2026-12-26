@@ -2,6 +2,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -433,4 +434,98 @@ func TestPhoneUpgrades(t *testing.T) {
 	f.post("/api/phone", `{"enabled":false}`, 200)
 	closed(c)
 	f.check(false)
+}
+
+func TestPhoneReplacement(t *testing.T) {
+	for _, kind := range []string{"open", "unknown", "used", "messenger", "race"} {
+		t.Run(kind, func(t *testing.T) {
+			f := phoneTest(t)
+			f.allow(200)
+			store := f.s.pairing
+			old, secret, err := store.issueTicket([]string{"meet"}, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, other, err := store.issueTicket([]string{"meet"}, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := old.ID
+			type scan struct {
+				phone device
+				err   error
+			}
+			result := make(chan scan, 1)
+			redeem := func() {
+				d, e := store.redeem(secret, "test phone", "browser")
+				result <- scan{d, e}
+			}
+			switch kind {
+			case "unknown":
+				id = "unknown"
+			case "used":
+				redeem()
+			case "race":
+				go redeem()
+			case "messenger":
+				peer, err := store.requestPeer("test", "sender")
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = peer.Ticket
+			}
+			payload := fmt.Sprintf(`{"scope":["meet"],"replace_ticket_id":%q}`, id)
+			f.request("POST", f.local.URL+"/api/pair", payload, f.local.URL, "", nil, 403)
+			var reply struct{ Addresses []pairAddress }
+			if err := json.Unmarshal([]byte(f.post("/api/pair", payload, 200)), &reply); err != nil || len(reply.Addresses) != 2 {
+				t.Fatal("missing new code", err)
+			}
+			if kind != "used" && kind != "race" {
+				redeem()
+			}
+			got := <-result
+			if got.err == nil {
+				if kind == "open" {
+					t.Fatal("old ticket still works")
+				}
+				var state struct {
+					Devices []struct {
+						ID     string
+						Ticket string `json:"ticket_id"`
+					}
+				}
+				if err := json.Unmarshal([]byte(f.status()), &state); err != nil || len(state.Devices) != 1 || state.Devices[0].ID != got.phone.ID || state.Devices[0].Ticket != old.ID {
+					t.Fatal("owner cannot identify scan")
+				}
+				c := f.cookie(deviceSubject(currentOSUser(), got.phone.ID))
+				host := net.JoinHostPort("desk.local", strconv.Itoa(f.p.port))
+				for _, path := range []string{"/api/session", "/api/phone"} {
+					want := 200
+					if path == "/api/phone" {
+						want = 403
+					}
+					if strings.Contains(f.request("GET", f.lan+path, "", "", host, c, want), old.ID) {
+						t.Fatal("phone saw redeemed ticket id")
+					}
+				}
+			} else if (kind != "race" && kind != "open") || !errors.Is(got.err, errTicketStale) {
+				t.Fatalf("unexpected refusal %v", got.err)
+			}
+			if kind == "messenger" {
+				peer, err := store.requestPeer("test", "sender")
+				if err != nil || peer.Ticket != id || !peer.Pending {
+					t.Fatal("messenger code changed")
+				}
+			}
+			u, err := url.Parse(reply.Addresses[1].URL)
+			if err != nil {
+				t.Fatal("invalid code")
+			}
+			for _, value := range []string{other, u.Fragment} {
+				if _, err := store.redeem(value, "another", "browser"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 }
