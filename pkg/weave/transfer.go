@@ -158,7 +158,7 @@ func newTransferCmd() *cobra.Command {
 					numbers = append(numbers, fmt.Sprintf("#%d", s.ID))
 				}
 			}
-			message = "Supervision of " + strings.Join(numbers, ", ") + ". After reading this brief confirm with bashy sprint transfer --confirm " + id + ". Brief: " + brief
+			message = "Supervision of " + strings.Join(numbers, ", ") + ". After reading this brief confirm with bashy sprint transfer --confirm " + id + ". For owner updates use bashy meet dm assistant say --json -- 'TEXT'. Brief: " + brief
 			if len(message) > bus.MaxCoordinationBodyBytes {
 				return fmt.Errorf("shorten the brief and retry bashy sprint transfer --to %s --brief TEXT", member)
 			}
