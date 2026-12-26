@@ -48,13 +48,26 @@ function buildPairScope() {
     cb.value = name;
     cb.checked = PAIR_SCOPE_DEFAULT.includes(name) || (today && (name === "today" || name === "team"));
     if (today && name === "today") cb.disabled = true;
+    if (name === "team") cb.addEventListener("change", updateTeamGrantNotice);
     row.append(span, cb);
     return row;
   });
   const head = document.createElement("p");
   head.className = "hint";
   head.textContent = "Apps on this phone";
-  host.replaceChildren(head, ...rows);
+  const teamNote = document.createElement("p");
+  teamNote.className = "hint";
+  teamNote.id = "pair-team-notice";
+  teamNote.textContent = "This phone can read, write to, add, start and stop your agents.";
+  host.replaceChildren(head, ...rows, teamNote);
+  updateTeamGrantNotice();
+}
+
+function updateTeamGrantNotice() {
+  const note = document.getElementById("pair-team-notice");
+  if (!note) return;
+  const box = [...document.querySelectorAll(".pair-scope-box")].find((b) => b.value === "team");
+  note.hidden = !(box && box.checked);
 }
 
 // PAIR_TTL_KEY remembers the operator's last choice, per browser. It is a

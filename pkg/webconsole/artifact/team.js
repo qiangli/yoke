@@ -187,7 +187,12 @@
         stopBtn.className = 'tm-btn';
         stopBtn.textContent = 'Stop';
         stopBtn.addEventListener('click', function () {
-          askConfirm('Stop ' + who + ' from working on this right now?', 'Yes, stop', function () {
+          // Addition G: name the sprint only when the member has one.
+          const sprintMatch = m.task && String(m.task).match(/Sprint\s+(\d+)/i);
+          const q = sprintMatch
+            ? 'Stop ' + who + ' on Sprint ' + sprintMatch[1] + '?'
+            : 'Stop ' + who + '?';
+          askConfirm(q, 'Yes, stop', function () {
             return postAction('api/team/stop', m.name);
           });
         });
@@ -230,7 +235,11 @@
       const data = await res.json();
       signInEl.hidden = true;
       addBtn.hidden = !!data.read_only;
-      if (data.read_only) setStatus('Add or stop members on your computer');
+      if (data.read_only) {
+        setStatus('This phone can only view your team. Make a new code with Team checked to add, start, stop or remove members.');
+      } else if (data.can_manage) {
+        setStatus('Other settings (terminal, passes, approvals, folders) stay on your computer.');
+      }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
       renderMembers(data.members || [], data.read_only);
     } catch (e) {

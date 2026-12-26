@@ -245,6 +245,8 @@ func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.R
 	})
 }
 
+var weaveTodaySprints = weave.TodaySprints
+
 func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 	if !s.teamGate(w, r, true) {
 		return
@@ -252,6 +254,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	var in struct {
 		Name, Task, Project, Sprint string
+		RequestID                   string `json:"request_id"`
 		Unattended                  bool
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
@@ -260,9 +263,27 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "Choose a member and describe the work in up to 140 characters."})
 		return
 	}
+	phone, isPhone := pairedDevice(r)
+	if isPhone {
+		if in.Unattended {
+			auditPhoneTeam("start", phone, "refused_unattended", in.Name)
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone cannot start an agent that works without asking you first."})
+			return
+		}
+		if strings.TrimSpace(in.Project) != "" {
+			auditPhoneTeam("start", phone, "refused_folder", in.Name)
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone chooses a sprint, not a folder. Pick an open sprint."})
+			return
+		}
+		if !phoneRequestIDPattern.MatchString(in.RequestID) {
+			auditPhoneTeam("start", phone, "refused_request_id", in.Name)
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "Missing or invalid request id. Reload and try again."})
+			return
+		}
+	}
 	var repo, intro string
 	if in.Sprint != "" {
-		cards, err := weave.TodaySprints()
+		cards, err := weaveTodaySprints()
 		if err != nil || in.Project != "" {
 			writeJSON(w, 400, map[string]any{"error": "Choose one open sprint."})
 			return
@@ -284,6 +305,11 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if isPhone {
+			auditPhoneTeam("start", phone, "refused_no_sprint", in.Name)
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone chooses a sprint, not a folder. Pick an open sprint."})
+			return
+		}
 		for _, pr := range todayProjects(weave.TodayProjects()) {
 			if pr.ID == in.Project {
 				repo = pr.path
@@ -295,6 +321,74 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	var flight *phoneStartFlight
+	if isPhone {
+		_, fl, owner := s.phoneStarts.claim(phone.ID, in.RequestID)
+		if !owner {
+			<-fl.done
+			if fl.ok {
+				writeJSON(w, fl.res.status, fl.res.body)
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "The earlier start did not finish. Try again."})
+			return
+		}
+		flight = fl
+		released := false
+		defer func() {
+			if !released {
+				s.phoneStarts.release(phone.ID, in.RequestID, flight, false, phoneStartOutcome{})
+			}
+		}()
+		if msg, ok := s.phoneStarts.checkGlobalLimit(); !ok {
+			auditPhoneTeam("start", phone, "refused_rate_limit", in.Name)
+			writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": msg})
+			return
+		}
+		if phoneBeforeActionHook != nil {
+			phoneBeforeActionHook("start")
+		}
+		live, ok := s.livePhoneDevice(r, true, true)
+		if !ok {
+			auditPhoneTeam("start", phone, "refused_revoked", in.Name)
+			http.Error(w, "Team request refused", http.StatusForbidden)
+			return
+		}
+		phone = live
+		p, err := teamPoolOpen(r.Context())
+		if err == nil {
+			var enabled []string
+			enabled, _, err = p.Inventory()
+			if err == nil {
+				for _, name := range enabled {
+					if name != in.Name {
+						continue
+					}
+					_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: name}, false)
+					if err == nil {
+						s.phoneStarts.recordGlobalStart()
+						res := phoneStartOutcome{status: http.StatusCreated, body: map[string]any{"ok": true, "seat": "member:" + name, "intro": intro, "folder": folderID(repo)}}
+						released = true
+						s.phoneStarts.release(phone.ID, in.RequestID, flight, true, res)
+						auditPhoneTeam("start", phone, "ok", name)
+						writeJSON(w, res.status, res.body)
+						return
+					}
+					break
+				}
+			}
+		}
+		if err != nil {
+			auditPhoneTeam("start", phone, "error", in.Name)
+			writeJSON(w, 503, map[string]any{"error": "Session did not start. Check capacity and prompts with bashy fleet pool status."})
+			return
+		}
+		auditPhoneTeam("start", phone, "refused_unknown_member", in.Name)
+		writeJSON(w, 400, map[string]any{"error": "Choose an available member from Team."})
+		return
+	}
+
 	p, err := teamPoolOpen(r.Context())
 	if err == nil {
 		var enabled []string
@@ -362,9 +456,22 @@ func (s *server) handleTodayProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	cards, err := weave.TodaySprints()
+	cards, err := weaveTodaySprints()
 	if err != nil {
 		writeJSON(w, 503, map[string]any{"error": "Could not read the sprint board."})
+		return
+	}
+	if _, paired := pairedDevice(r); paired {
+		// Addition A: strip to open sprint number, title and id ONLY (no folders/paths/goals).
+		out := make([]map[string]any, 0, len(cards))
+		for _, card := range cards {
+			out = append(out, map[string]any{
+				"id":     card.UUID,
+				"name":   cardText(card.Title),
+				"number": card.Number,
+			})
+		}
+		writeJSON(w, 200, out)
 		return
 	}
 	out := make([]todayProject, 0, len(cards))

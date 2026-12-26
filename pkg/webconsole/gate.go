@@ -92,8 +92,16 @@ func pairedDevice(r *http.Request) (device, bool) {
 }
 
 func (s *server) deviceAllows(d device, path string) bool {
-	if (scopeSegment(path) == "team" || path == "/team.js") && !d.TeamRead {
-		return false
+	if scopeSegment(path) == "team" || path == "/team.js" {
+		if !d.TeamRead {
+			return false
+		}
+		if path == "/api/team/add" || path == "/api/team/stop" || path == "/api/team/remove" {
+			return d.TeamWrite
+		}
+	}
+	if path == "/api/today/chat/session" {
+		return d.TeamRead && d.TeamWrite && s.scopeAllows(d.Scope, path)
 	}
 	return s.scopeAllows(d.Scope, path)
 }
@@ -265,11 +273,13 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 		return device{}, false
 	}
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js") && !(r.Method == http.MethodPost && r.URL.Path == "/api/today/chat/messages") {
+	todayAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/today/chat/messages" || r.URL.Path == "/api/today/chat/session")
+	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js") && !todayAllowedPost {
 		http.Error(w, "Today on a phone only accepts chat messages", http.StatusForbidden)
 		return device{}, false
 	}
-	teamWrite := !read && (scopeSegment(r.URL.Path) == "team" || r.URL.Path == "/team.js")
+	teamAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/team/add" || r.URL.Path == "/api/team/stop" || r.URL.Path == "/api/team/remove")
+	teamWrite := !read && (scopeSegment(r.URL.Path) == "team" || r.URL.Path == "/team.js") && !teamAllowedPost
 	if teamWrite || !s.deviceAllows(d, r.URL.Path) {
 		seg := scopeSegment(r.URL.Path)
 		// Name the panel the way the operator types it in --allow. The gate

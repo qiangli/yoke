@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -132,7 +133,10 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 	if err := ValidateScope(opt.Allow, panels); err != nil {
 		return fmt.Errorf("apps pair: %w", err)
 	}
-	scope := normalizeScope(opt.Allow)
+	scope := expandNewTeamScope(opt.Allow)
+	if slices.Contains(scope, "team") {
+		fmt.Fprintln(out, "This phone can read, write to, add, start and stop your agents.")
+	}
 
 	lanIP := opt.Host
 	if lanIP == "" {

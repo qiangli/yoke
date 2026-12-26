@@ -211,7 +211,8 @@ type server struct {
 	consoleSeedErr error
 	// root is the complete gated handler, for the console preview to route a
 	// candidate page's API calls back through (console_shaped.go).
-	root http.Handler
+	root        http.Handler
+	phoneStarts phoneStartTracker
 }
 
 // consoleGuard mirrors meet's: an SSO secret, when configured, makes the vouch
