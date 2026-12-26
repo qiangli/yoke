@@ -583,6 +583,16 @@ func (k *KeyboardClient) WriteKeys(p []byte) error {
 	return err
 }
 
+// WriteKeysUntil bounds a write for clients that must also service
+// revocation and disconnect events. A timed-out client must close the lease.
+func (k *KeyboardClient) WriteKeysUntil(p []byte, deadline time.Time) error {
+	if err := k.conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer k.conn.SetWriteDeadline(time.Time{})
+	return k.WriteKeys(p)
+}
+
 // WatchLost delivers the server's loss notice (local reclaim) or the
 // close of the connection, whichever comes first.
 func (k *KeyboardClient) WatchLost() <-chan string {

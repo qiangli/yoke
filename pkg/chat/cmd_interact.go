@@ -782,6 +782,19 @@ var controlTermSize = func() (w, h int) {
 
 var dialKeyboard = agentpty.DialKeyboard
 
+// TakeKeyboard opens the same exclusive PTY lease for the terminal and
+// the signed-in local viewer. Callers authorize the person first. Older
+// CLI sessions may have no holder stamp. Today requires it on every read.
+func TakeKeyboard(c room.Card, holder string) (*agentpty.KeyboardClient, error) {
+	if runtime.GOOS == "windows" || !room.HasCapability(c, room.CapKeyboardControl) || c.CtlSock == "" {
+		return nil, fmt.Errorf("keyboard control unavailable")
+	}
+	if !room.PidAlive(c.PID) || c.HolderStart != "" && !room.LocalOwner(c) {
+		return nil, fmt.Errorf("session no longer available")
+	}
+	return dialKeyboard(c.CtlSock, holder)
+}
+
 // AttachControlTo takes the keyboard of a live session from this
 // terminal: the program's current screen is shown (capture tail, then
 // the control server sends Ctrl-L only when the session PTY is not in line mode), every key is forwarded raw,
@@ -804,13 +817,13 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 	if !callerTerminal(in, out) {
 		return fmt.Errorf("chat: attach --control needs a person at a real terminal — from an agent session or a pipe use `bashy chat steer %s \"...\"`", c.ID)
 	}
-	f, err := os.Open(c.LogPath)
+	capture, err := OpenCapture(c.LogPath)
 	if err != nil {
 		return fmt.Errorf("chat: capture missing on disk: %s", c.LogPath)
 	}
-	defer f.Close()
+	defer capture.Close()
 
-	kb, err := dialKeyboard(c.CtlSock, principalName())
+	kb, err := TakeKeyboard(c, principalName())
 	if err != nil {
 		return fmt.Errorf("chat: could not take the keyboard of %s: %w", c.ID, err)
 	}
@@ -840,37 +853,18 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 		}
 	}()
 
-	// Show the current screen: replay the capture tail and follow growth.
-	// The control server sends Ctrl-L on keyboard acquire only when the
-	// session PTY is in raw mode, so canonical shells (e.g. dash) never see it.
-	if st, err := f.Stat(); err == nil && st.Size() > (256<<10) {
-		_, _ = f.Seek(st.Size()-(256<<10), io.SeekStart)
-	}
-	_, _ = io.Copy(out, f)
-	ended := make(chan struct{})
-	go func() {
-		buf := make([]byte, 4096)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(150 * time.Millisecond):
-			}
-			if !room.PidAlive(c.PID) {
-				close(ended)
-				return
-			}
-			for {
-				nr, rerr := f.Read(buf)
-				if nr > 0 {
-					_, _ = out.Write(buf[:nr])
-				}
-				if rerr != nil || nr == 0 {
-					break
-				}
-			}
+	follow := func() error {
+		data, _, _, err := capture.ReadUpdate(false)
+		if err == nil && len(data) > 0 {
+			_, err = out.Write(data)
 		}
-	}()
+		return err
+	}
+	if err := follow(); err != nil {
+		return err
+	}
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	lost := kb.WatchLost()
 
 	inputDone := make(chan struct{})
@@ -897,22 +891,30 @@ func AttachControlTo(parent context.Context, in io.Reader, out, errOut io.Writer
 		}
 	}()
 
-	select {
-	case <-inputDone:
-		fmt.Fprintln(errOut, "detached (the session keeps running)")
-		return nil
-	case msg := <-lost:
-		if strings.TrimSpace(msg) != "" {
-			fmt.Fprintf(errOut, "\nchat: %s\n", strings.TrimSpace(msg))
-		} else {
-			fmt.Fprintln(errOut, "\nchat: keyboard control ended (the session closed the control channel)")
+	for {
+		select {
+		case <-inputDone:
+			fmt.Fprintln(errOut, "detached (the session keeps running)")
+			return nil
+		case msg := <-lost:
+			if strings.TrimSpace(msg) != "" {
+				fmt.Fprintf(errOut, "\nchat: %s\n", strings.TrimSpace(msg))
+			} else {
+				fmt.Fprintln(errOut, "\nchat: keyboard control ended (the session closed the control channel)")
+			}
+			return nil
+		case <-ticker.C:
+			if room.PidAlive(c.PID) {
+				if err := follow(); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				continue
+			}
+			fmt.Fprintln(errOut, "\nchat: session ended")
+			return nil
+		case <-ctx.Done():
+			return nil
 		}
-		return nil
-	case <-ended:
-		fmt.Fprintln(errOut, "\nchat: session ended")
-		return nil
-	case <-ctx.Done():
-		return nil
 	}
 }
 

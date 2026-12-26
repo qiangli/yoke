@@ -19,6 +19,22 @@ func windowKey(c room.Card) string {
 	return team.ConversationKey(fmt.Sprintf("session:%s:%d:%s", c.ID, c.PID, c.HolderStart))
 }
 
+// TodayWindow resolves a local launch key independently of a seat or role.
+func TodayWindow(key string) (room.Card, bool) {
+	seats, err := TodaySeats()
+	if err == nil && key != "" {
+		for _, seat := range seats {
+			if key == seat.SessionKey && room.LocalOwner(seat.card) {
+				return seat.card, true
+			}
+		}
+	}
+	return room.Card{}, false
+}
+
+// Window returns the launch used to render this seat, without publishing its paths.
+func (s TodaySeat) Window() room.Card { return s.card }
+
 // Reuse the same terminal selected by SeatSession for an existing role. The
 // instance claim is an alias for attribution, never a second delivery target.
 func todayWindows(out []TodaySeat, cards, shells []room.Card, sprints []role.SprintSeat, assistant string, now time.Time) []TodaySeat {
