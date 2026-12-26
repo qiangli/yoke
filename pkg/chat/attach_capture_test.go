@@ -18,11 +18,11 @@ func TestAttachCaptureTail(t *testing.T) {
 	t.Run("read boundaries", func(t *testing.T) {
 		for _, broken := range []string{"\x92\xa1", "33;41m"} {
 			path := t.TempDir() + "/tail"
-			tail := broken + "\x1b[0m" + strings.Repeat("z", captureLimit-len(broken)-4)
+			tail := broken + "\x1b[0m" + strings.Repeat("z", ViewerCaptureLimit-len(broken)-4)
 			if err := os.WriteFile(path, []byte("prefix"+tail), 0600); err != nil {
 				t.Fatal(err)
 			}
-			c, err := OpenCapture(path)
+			c, err := OpenCapture(path, ViewerCaptureLimit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -80,7 +80,7 @@ func TestAttachCaptureTail(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- AttachControlTo(ctx, r, out, io.Discard, c) }()
 	waitContains(t, out, "LATEST")
-	if s := out.String(); !strings.Contains(s, "EARLY") || len(s) > 1600<<10 {
+	if s := out.String(); strings.Contains(s, "EARLY") || len(s) > cliCaptureLimit {
 		t.Fatal("capture did not replay the bounded tail")
 	}
 	if err := os.Rename(c.LogPath, c.LogPath+".old"); err != nil {

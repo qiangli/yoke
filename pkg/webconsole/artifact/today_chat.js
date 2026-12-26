@@ -88,7 +88,7 @@
   terminal.hidden = true;
   const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
     el('div', {class:'tc-controls'}, el('span', {role:'status'}), button('keyboard', 'Take the keyboard')),
-    el('p', {class:'tc-partial'}, 'The picture completes at the next update'),
+    el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
     el('div', {class:'tc-screen'}));
   viewer.hidden = true;
   const more = button('more', '•••');

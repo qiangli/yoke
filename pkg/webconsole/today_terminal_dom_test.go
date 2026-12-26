@@ -181,12 +181,12 @@ func TestTodayTerminalPaste(t *testing.T) {
  testPaste("文".repeat(22000));
  })()`, nil), seeChat("64 KiB"), chromedp.Poll("keys.length===0", nil),
 		chromedp.Evaluate(`testPaste('one\ntwo');wire.output('\x1b[?2004h')`, nil),
-		chromedp.Poll("viewer.modes.bracketedPasteMode", nil), chromedp.Evaluate(`testPaste("a\nb")`, nil),
+		chromedp.Poll("viewer.modes.bracketedPasteMode", nil), chromedp.Evaluate(`testPaste("a\x1b\n\u009bb")`, nil),
 		chromedp.Poll(`prompts===1&&new TextDecoder().decode(new Uint8Array(keys))==="one\rtwo\x1b[200~a\rb\x1b[201~"`, nil),
 		chromedp.Evaluate(`wire.status({type:"screen",cols:80,rows:24,partial:true,control:true})`, nil),
-		seeChat("Give it back"), seeChat("The picture completes at the next update"),
+		seeChat("Give it back"), seeChat("Showing recent output. Parts of the picture may be missing."),
 		chromedp.Evaluate(`wire.output('\x1b[2J\x1b[HUPDATED')`, nil),
-		chromedp.Poll(`termText().includes("UPDATED")&&!document.body.innerText.includes("The picture completes")`, nil),
+		chromedp.Poll(`termText().includes("UPDATED")&&!document.body.innerText.includes("Showing recent output")`, nil),
 		clickChat("Give it back"), seeChat("Take the keyboard"))
 }
 

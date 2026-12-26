@@ -131,7 +131,7 @@ func (s *server) todayTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	capture, err := chat.OpenCapture(c.LogPath)
+	capture, err := chat.OpenCapture(c.LogPath, chat.ViewerCaptureLimit)
 	if err != nil {
 		http.Error(w, "Screen unavailable.", 404)
 		return
@@ -377,7 +377,11 @@ func (v *viewer) run(authorized func() bool) {
 		case <-drained:
 			v.awaitingScreen = false
 		case <-ping.C:
-			if ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)) != nil {
+			var pingData []byte
+			if v.awaitingScreen {
+				pingData = []byte("screen")
+			}
+			if ws.WriteControl(websocket.PingMessage, pingData, time.Now().Add(time.Second)) != nil {
 				return
 			}
 		case <-v.lost:
@@ -418,7 +422,7 @@ func (v *viewer) run(authorized func() bool) {
 			if v.awaitingScreen {
 				continue
 			}
-			if err := v.screen(c); err != nil && !os.IsNotExist(err) {
+			if err := v.screen(c); err != nil && !os.IsNotExist(err) && !errors.Is(err, chat.ErrCaptureChanged) {
 				return
 			}
 		}
