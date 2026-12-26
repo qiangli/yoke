@@ -37,3 +37,8 @@ func pidStart(pid int) (string, bool) {
 	tv := kp.Proc.P_starttime
 	return fmt.Sprintf("%d.%06d", tv.Sec, tv.Usec), true
 }
+
+func processOwned(pid int) bool {
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	return err == nil && kp.Eproc.Ucred.Uid == uint32(unix.Geteuid())
+}

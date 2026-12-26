@@ -53,6 +53,20 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		if s.Lease != nil {
 			entry.HolderInstance = s.Lease.Instance
 		}
+		// Project attribution during the existing board read. Neither comment
+		// bodies nor unverified author labels leave the board here.
+		for _, post := range s.Thread {
+			if post.Identity == nil || post.Identity.Session == "" {
+				continue
+			}
+			id := post.Identity.Session
+			if post.At.After(entry.LastWrite[id]) {
+				if entry.LastWrite == nil {
+					entry.LastWrite = make(map[string]time.Time)
+				}
+				entry.LastWrite[id] = post.At
+			}
+		}
 		seats = append(seats, entry)
 	}
 	return seats, nil

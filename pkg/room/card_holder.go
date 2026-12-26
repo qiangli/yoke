@@ -69,3 +69,14 @@ func heldByOtherThan(c Card, pid int) bool {
 // HolderStart records. A caller that keys something on a process pairs it with
 // the pid, so a recycled pid is never mistaken for the process it replaced.
 func PIDStart(pid int) (string, bool) { return pidStart(pid) }
+
+// LocalOwner reports whether the recorded holder is a live process of
+// this OS account. A card's Principal can instead be an agent instance.
+func LocalOwner(c Card) bool {
+	pid := holderPID(c)
+	if c.HolderStart == "" || !PidAlive(pid) || !processOwned(pid) {
+		return false
+	}
+	start, ok := pidStart(pid)
+	return ok && start == c.HolderStart
+}

@@ -11,3 +11,5 @@ func processZombie(pid int) bool { return false }
 // carry no start time and cardAlive skips the identity proof rather than
 // fencing on nothing.
 func pidStart(pid int) (string, bool) { return "", false }
+
+func processOwned(pid int) bool { return false }
