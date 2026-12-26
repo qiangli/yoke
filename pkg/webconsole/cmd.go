@@ -24,6 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/hostauth"
+	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/websession"
 )
 
@@ -75,7 +76,9 @@ func sessionKey() ([]byte, error) {
 		}
 		dir = filepath.Join(home, ".bashy")
 	}
-	dir = filepath.Join(dir, "console")
+	return sessionKeyAt(filepath.Join(dir, "console"))
+}
+func sessionKeyAt(dir string) ([]byte, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -276,12 +279,33 @@ func runServe(ctx context.Context, out io.Writer, opts Options, bind string, por
 	// Collect the sprint board now, not on the first visitor's request.
 	opts.WarmBoard = true
 
-	h, closer, err := Handler(opts)
+	if !offLoopback && opts.Launcher == "" {
+		dir, err := serviceDir()
+		if custom := os.Getenv("BASHY_PHONE_DIR"); custom != "" {
+			if !filepath.IsAbs(custom) {
+				return errors.New("phone access needs an absolute state directory")
+			}
+			dir, err = custom, nil
+		}
+		// Failing to persist phone sessions must not disable the local console.
+		var key []byte
+		if err == nil {
+			key, err = sessionKeyAt(dir)
+		}
+		if err != nil {
+			fmt.Fprintln(out, "Phone access is off. Check permissions on the console state folder.")
+		} else {
+			opts.Sessions = websession.NewStore(12*time.Hour, key)
+			opts.phone = newPhoneAccess(filepath.Join(dir, "pairing.json"), port)
+		}
+	}
+	console, raw, closer, err := newHandler(opts)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = closer() }()
 
+	h := hostguard.Wrap(guardOptions(opts.Names), raw)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 
 	// A LAN-bound console ALSO listens on loopback.
@@ -335,6 +359,10 @@ func runServe(ctx context.Context, out io.Writer, opts Options, bind string, por
 		addr = target
 	}
 
+	if opts.phone != nil {
+		opts.phone.start(console, raw)
+		defer opts.phone.stop()
+	}
 	url := "http://" + addr + "/"
 	fmt.Fprintf(out, "bashy app: %s\n", url)
 	for _, st := range (&probeCache{}).Probe(ctx, Discover()) {
