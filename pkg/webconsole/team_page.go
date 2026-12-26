@@ -32,6 +32,7 @@ type teamMemberView struct {
 	Name         string    `json:"name"`
 	Nick         string    `json:"nick"`
 	App          string    `json:"app"`
+	Sprint       int64     `json:"sprint,omitempty"`
 	Working      bool      `json:"working"`
 	Task         string    `json:"task,omitempty"`
 	Since        time.Time `json:"since,omitzero"`
@@ -44,12 +45,36 @@ type teamMemberView struct {
 // Device reads reach this gate only after a live Team grant was verified.
 // The managed listener has checked its exact network address and port.
 func (s *server) teamGate(w http.ResponseWriter, r *http.Request, write bool) bool {
-	if _, paired := pairedDevice(r); paired {
-		_, managed := r.Context().Value(phoneConnKey{}).(*phoneConn)
-		if !write && r.URL.Path == "/api/team" && (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-			(managed || s.consoleHostAllowed(r)) && !phoneForwarded(r) && isSameOrigin(r) && checkChatOriginAndHost(r, []string{r.Host}) == nil {
-			return true
+	if d, paired := pairedDevice(r); paired {
+		if !write && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if r.URL.Path == "/api/team" {
+				if _, ok := s.livePhoneDevice(r, false, false); ok {
+					return true
+				}
+			}
+			if r.URL.Path == "/api/today/chat/projects" {
+				if _, ok := s.livePhoneDevice(r, false, true); ok {
+					return true
+				}
+			}
 		}
+		if write {
+			if action, allowed := phoneTeamActionFor(r); allowed {
+				requireToday := action == "start"
+				if live, ok := s.livePhoneDevice(r, true, requireToday); ok {
+					if !isJSONContentType(r) {
+						auditPhoneTeam(action, live, "refused_content_type", "")
+						writeJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "error": "Send a JSON request."})
+						return false
+					}
+					return true
+				}
+				auditPhoneTeam(action, d, "refused_grant_or_origin", "")
+				http.Error(w, "Team request refused", http.StatusForbidden)
+				return false
+			}
+		}
+		auditPhoneTeam("denied", d, "refused_route", "")
 		http.Error(w, "Team request refused", http.StatusForbidden)
 		return false
 	}
@@ -104,8 +129,8 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			Nick:     nick,
 			App:      team.FriendlyToolName(m.Tool),
 			Working:  m.State == "leased",
-			Task:     m.Task,
-			Since:    m.Since,
+			Task:     m.Task, Sprint: m.Sprint,
+			Since: m.Since,
 		}
 		if m.Turn.Active(now) {
 			v.StopState = m.Turn.State
@@ -119,7 +144,20 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		members = append(members, v)
 	}
 	if _, paired := pairedDevice(r); paired {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "read_only": true})
+		live, ok := s.livePhoneDevice(r, false, false)
+		if !ok {
+			http.Error(w, "Team request refused", http.StatusForbidden)
+			return
+		}
+		for i := range members {
+			members[i].Task = ""
+			members[i].StopReason = ""
+		}
+		if r.Context().Value(phoneConnKey{}) == nil || !live.TeamWrite || !s.scopeAllows(live.Scope, "/api/team/add") {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "read_only": true})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "addable": addable, "read_only": false, "can_manage": true})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -133,7 +171,9 @@ func decodeTeamName(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var body struct {
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, teamMaxBody)).Decode(&body); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || dec.Decode(new(any)) != io.EOF {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"ok":    false,
 			"error": "Could not read your choice.",
@@ -155,6 +195,8 @@ func (s *server) handleTeamAdd(w http.ResponseWriter, r *http.Request) {
 	if !s.teamGate(w, r, true) {
 		return
 	}
+	audit := beginPhoneAction(r, "add")
+	defer audit.record()
 	w.Header().Set("Cache-Control", "private, no-store")
 	name, ok := decodeTeamName(w, r)
 	if !ok {
@@ -181,10 +223,15 @@ func (s *server) handleTeamAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not open your team right now."})
 		return
 	}
+	audit.member = name
+	if !s.authorizePhoneAction(w, r, audit) {
+		return
+	}
 	if _, err := p.Bind(r.Context(), match.Name); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Could not add " + match.Nick + " right now."})
 		return
 	}
+	audit.outcome = "ok"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"name":    match.Name,
@@ -197,6 +244,8 @@ func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
 	if !s.teamGate(w, r, true) {
 		return
 	}
+	audit := beginPhoneAction(r, "stop")
+	defer audit.record()
 	w.Header().Set("Cache-Control", "private, no-store")
 	name, ok := decodeTeamName(w, r)
 	if !ok {
@@ -226,6 +275,10 @@ func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not stop right now."})
 		return
 	}
+	audit.member = name
+	if !s.authorizePhoneAction(w, r, audit) {
+		return
+	}
 	if _, err := p.StopMember(r.Context(), name); err != nil {
 		msg := "Could not stop " + nick + ". Try again in a moment."
 		if errors.Is(err, agentpool.ErrNotWorking) {
@@ -234,6 +287,7 @@ func (s *server) handleTeamStop(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": msg})
 		return
 	}
+	audit.outcome = "ok"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"name":    name,
@@ -246,6 +300,8 @@ func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
 	if !s.teamGate(w, r, true) {
 		return
 	}
+	audit := beginPhoneAction(r, "remove")
+	defer audit.record()
 	w.Header().Set("Cache-Control", "private, no-store")
 	name, ok := decodeTeamName(w, r)
 	if !ok {
@@ -275,10 +331,15 @@ func (s *server) handleTeamRemove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "Could not remove right now."})
 		return
 	}
+	audit.member = name
+	if !s.authorizePhoneAction(w, r, audit) {
+		return
+	}
 	if _, err := p.Unbind(r.Context(), name); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "Stop " + nick + " before removing them."})
 		return
 	}
+	audit.outcome = "ok"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"name":    name,

@@ -92,8 +92,16 @@ func pairedDevice(r *http.Request) (device, bool) {
 }
 
 func (s *server) deviceAllows(d device, path string) bool {
-	if (scopeSegment(path) == "team" || path == "/team.js") && !d.TeamRead {
-		return false
+	if scopeSegment(path) == "team" || path == "/team.js" {
+		if !d.TeamRead {
+			return false
+		}
+		if path == "/api/team/add" || path == "/api/team/stop" || path == "/api/team/remove" {
+			return d.TeamWrite && s.scopeAllows(d.Scope, path)
+		}
+	}
+	if path == "/api/today/chat/session" {
+		return d.TeamRead && d.TeamWrite && s.scopeAllows(d.Scope, path)
 	}
 	return s.scopeAllows(d.Scope, path)
 }
@@ -265,12 +273,17 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 		return device{}, false
 	}
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead
-	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js") && !(r.Method == http.MethodPost && r.URL.Path == "/api/today/chat/messages") {
-		http.Error(w, "Today on a phone only accepts chat messages", http.StatusForbidden)
+	todayAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/today/chat/messages" || r.URL.Path == "/api/today/chat/session")
+	if !read && (scopeSegment(r.URL.Path) == "today" || r.URL.Path == "/today.js" || r.URL.Path == "/today_chat.js") && !todayAllowedPost {
+		http.Error(w, "This action is available only on the computer.", http.StatusForbidden)
 		return device{}, false
 	}
-	teamWrite := !read && (scopeSegment(r.URL.Path) == "team" || r.URL.Path == "/team.js")
+	teamAllowedPost := r.Method == http.MethodPost && (r.URL.Path == "/api/team/add" || r.URL.Path == "/api/team/stop" || r.URL.Path == "/api/team/remove")
+	teamWrite := !read && (scopeSegment(r.URL.Path) == "team" || r.URL.Path == "/team.js") && !teamAllowedPost
 	if teamWrite || !s.deviceAllows(d, r.URL.Path) {
+		if action, ok := phoneTeamActionFor(r); ok {
+			auditPhoneTeam(action, d, "refused_scope", "")
+		}
 		seg := scopeSegment(r.URL.Path)
 		// Name the panel the way the operator types it in --allow. The gate
 		// sees the MOUNT segment ("term"); the flag takes the panel NAME
@@ -286,7 +299,7 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 			return device{}, false
 		}
 		if name == "team" {
-			http.Error(w, "Team is available only for reading with a Team pass.", http.StatusForbidden)
+			http.Error(w, "Pair again with Team selected to manage members.", http.StatusForbidden)
 			return device{}, false
 		}
 		http.Error(w, fmt.Sprintf(
