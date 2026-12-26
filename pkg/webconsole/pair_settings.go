@@ -152,7 +152,7 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.refresh()
-		if p.allowed == "" || p.stopped {
+		if p.allowed == "" || p.stopped || p.reason != "" {
 			writeJSON(w, 409, map[string]any{"error": "Allow phones on your home network first."})
 			return
 		}

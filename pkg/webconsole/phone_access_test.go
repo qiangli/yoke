@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +47,7 @@ func phoneTest(t *testing.T) *phoneFixture {
 func (f *phoneFixture) start(port int) {
 	path := filepath.Join(os.Getenv("BASHY_HOME"), "pairing.json")
 	f.p = newPhoneAccess(path, port)
+	f.p.address = func() string { return net.IPv4(127, 0, 0, 1).String() }
 	f.p.network = func() (phoneNetwork, error) {
 		if f.netID == "" {
 			return phoneNetwork{}, fmt.Errorf("network unknown")
@@ -153,22 +155,69 @@ func TestPhoneHomeNetwork(t *testing.T) {
 	f.device("older")
 	f.allow(200)
 	f.check(true)
-	f.p.mu.Lock()
-	f.netID = "network-b"
-	f.p.mu.Unlock()
-	f.status()
-	f.check(false)
+	change := func(id string, open bool) {
+		t.Helper()
+		f.p.mu.Lock()
+		f.netID = id
+		f.p.mu.Unlock()
+		f.status()
+		f.check(open)
+	}
+	change("", false)
+	change("network-a", true)
+	change("network-b", false)
+	change("network-a", true)
+	change("", false)
 	port := f.p.port
 	f.stop()
 	f.start(port)
 	f.check(false)
+	change("network-a", true)
+	change("network-b", false)
 	f.allow(200)
 	f.check(true)
-	f.p.mu.Lock()
-	f.netID = ""
-	f.p.mu.Unlock()
-	f.status()
+	change("network-a", false)
+	change("network-b", true)
+	f.stop()
+	f.auth = false
+	f.start(port)
 	f.check(false)
+	f.p.mu.Lock()
+	f.auth = true
+	f.p.mu.Unlock()
+	change("network-b", true)
+}
+
+func TestPhoneProbeRate(t *testing.T) {
+	f := phoneTest(t)
+	f.device("phone")
+	f.allow(200)
+	f.p.mu.Lock()
+	original := f.p.network
+	var checks atomic.Int32
+	f.p.network = func() (phoneNetwork, error) { checks.Add(1); return original() }
+	f.p.mu.Unlock()
+	host := net.JoinHostPort("desk.local", strconv.Itoa(f.p.port))
+	for i := 0; i < 24; i++ {
+		f.request("GET", f.lan+"/api/session", "", "", host, nil, 403)
+	}
+	if checks.Load() != 0 {
+		t.Fatal("anonymous requests triggered probes", checks.Load())
+	}
+	f.p.mu.Lock()
+	f.p.tick(f.p.checked.Add(29 * time.Second))
+	early := checks.Load()
+	f.p.tick(f.p.checked.Add(30 * time.Second))
+	due := checks.Load()
+	f.p.address = func() string { return "" }
+	f.netID = ""
+	f.p.tick(time.Now())
+	f.p.mu.Unlock()
+	if early != 0 || due != 1 || checks.Load() != 2 {
+		t.Fatalf("unexpected probe cadence %d %d %d", early, due, checks.Load())
+	}
+	f.check(false)
+
 }
 func TestPhoneHost(t *testing.T) {
 	f := phoneTest(t)
@@ -326,8 +375,7 @@ func TestPhoneFailure(t *testing.T) {
 	f.device("existing")
 	f.allow(409)
 	ln.Close()
-	f.check(false)
-	f.allow(200)
+	f.status()
 	f.check(true)
 	if err := os.WriteFile(f.s.pairing.path, []byte("broken"), 0600); err != nil {
 		t.Fatal(err)
