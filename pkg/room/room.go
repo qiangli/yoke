@@ -518,6 +518,13 @@ func writeCardFile(path string, c Card) error {
 	return os.Rename(tmp, path)
 }
 
+// PeekMember reads one current card without scanning or pruning the room.
+// Callers following a launch must also check its original process and start.
+func PeekMember(id string) (Card, bool) {
+	c, ok := readCard(memberPath(filepath.Join(Dir(), "members"), id))
+	return c, ok && c.ID == id && cardAlive(c)
+}
+
 // readCard loads one card file. A missing or unreadable card is "no card" —
 // membership is advisory and a garbled file must never wedge a claim.
 func readCard(path string) (Card, bool) {

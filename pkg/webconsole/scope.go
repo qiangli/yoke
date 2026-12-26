@@ -119,6 +119,9 @@ func (s *server) newScopeSet(names []string) scopeSet {
 
 // allows reports whether a scoped session may reach this path.
 func (s *server) scopeAllows(scope []string, path string) bool {
+	if path == "/api/today/terminal" {
+		return false
+	}
 	if len(scope) == 0 {
 		// An empty scope is not "everything" — a device whose scope was lost
 		// must fall closed. Only a nil scope (an operator session) skips this

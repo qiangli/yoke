@@ -119,6 +119,18 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, _ := s.boardAnswerer(r)
 	view["can_start"] = owner != ""
+	if s.localViewer(r, false) {
+		view["can_terminal"] = true
+		seats, _ := view["seats"].([]meet.TodaySeat)
+		rows := make([]terminalSeat, len(seats))
+		for i, seat := range seats {
+			rows[i].TodaySeat = seat
+			if seat.SessionKey != "" {
+				rows[i].Terminal = terminalAccess(seat.Window())
+			}
+		}
+		view["seats"] = rows
+	}
 	if todayDevice(r) != "" {
 		var live []meet.TodaySeat
 		seats, _ := view["seats"].([]meet.TodaySeat)

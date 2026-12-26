@@ -22,6 +22,17 @@
   #today-chat-card button:disabled{opacity:.6;cursor:wait}
   #today-chat-head {display:flex;align-items:center;padding:10px 14px;gap:6px;border-bottom:1px solid var(--border)}
   #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1}
+  #today-chat-card .tc-switch {border:1px solid var(--border);padding:5px 9px;font-size:14px}
+  #today-chat-card .tc-switch:disabled {cursor:help}
+  #today-chat-card.tc-watching > :not(#today-chat-head,.tc-pop,.tc-viewer){display:none}
+  .tc-viewer {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;border-radius:0 0 13px 13px}
+  .tc-screen {flex:1;overflow:auto;min-height:0;background:#1b1b1f;padding:6px}
+  .tc-screen > .xterm {width:max-content;height:fit-content}
+  .tc-controls {display:flex;align-items:center;padding:8px 12px;gap:8px;font-size:14px}
+  .tc-controls [role=status] {flex:1;overflow-wrap:anywhere}
+  .tc-partial {margin:0;padding:0 12px 8px;color:var(--muted-foreground);font-size:13px}
+  #today-chat-card #today-chat-keyboard {border:1px solid var(--border);font-weight:600}
+  #today-chat-card #today-chat-keyboard:disabled {cursor:default}
   #today-chat-card #today-chat-more {font-weight:700;letter-spacing:2px}
   .tc-dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;background:var(--off,#aaa)}
   .tc-dot.live{background:var(--ok,#179557)}
@@ -72,6 +83,14 @@
   #today-chat-launch label{margin-right:auto}
   `));
   const agent = button('agent', '');
+  const terminal = button('terminal', 'Terminal');
+  terminal.className = 'tc-switch';
+  terminal.hidden = true;
+  const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
+    el('div', {class:'tc-controls'}, el('span', {role:'status'}), button('keyboard', 'Take the keyboard')),
+    el('p', {class:'tc-partial'}, 'The picture completes at the next update'),
+    el('div', {class:'tc-screen'}));
+  viewer.hidden = true;
   const more = button('more', '•••');
   more.setAttribute('aria-label', 'More');
   const people = el('div', {
@@ -113,7 +132,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, agent, more), people, menu, list, availability, notice, launch, form);
+  }, agent, terminal, more), people, menu, list, availability, notice, launch, form, viewer);
   slot.replaceChildren(card);
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -233,7 +252,10 @@
       (closed ? reopen : prior === 'chat' ? closeChat : closePage).focus();
     }
     closePage.onclick = () => toggle('page');
-    closeChat.onclick = () => toggle('chat');
+    closeChat.onclick = () => {
+      terminalView?.hide();
+      toggle('chat');
+    };
     reopen.onclick = () => toggle('');
 
     function adjust(v) {
@@ -592,6 +614,7 @@
         a.seat = seat.id;
         a.context = seat.context;
         a.session_key = seat.session_key;
+        a.terminal = seat.terminal;
         a.stopped = seat.stopped;
         a.notice = seat.notice;
         a.nick = member?.nick || seat.nick || a.nick;
@@ -660,6 +683,8 @@
       }
       draw();
     } else {
+      closeViewer();
+      terminal.hidden = true;
       send.disabled = true;
       assistantAction(null);
       unavailable('This agent is no longer available.');
@@ -723,9 +748,47 @@
     });
   }
 
+  let terminalView, watchingKey, watchingAgent;
+  function closeViewer() {
+    if (!terminalView) return;
+    terminalView.close();
+    terminalView = watchingKey = watchingAgent = null;
+    viewer.hidden = true;
+    card.classList.remove('tc-watching');
+    terminal.textContent = 'Terminal';
+  }
+  function terminalButton(a) {
+    const local = !account && !view.phone && view.can_terminal && window.watchAgentTerminal;
+    // A member can remain on the team after its launch disappears. Keep
+    // that last screen until an explicit switch or another launch.
+    const same = a.session_key ? a.session_key === watchingKey : a.id === watchingAgent && !a.running;
+    if (terminalView && (!local || !same)) closeViewer();
+    terminal.hidden = !local || (!terminalView && (!a.session_key || !a.terminal || !a.running));
+    terminal.disabled = !terminalView && !a.terminal?.watch;
+    terminal.title = terminal.disabled ? a.terminal?.reason || 'No capture available' : '';
+  }
+  terminal.onclick = () => {
+    const a = current();
+    if (terminalView) {
+      closeViewer();
+      terminalButton(a);
+      return;
+    }
+    if (terminal.disabled || terminal.hidden || !a?.session_key) return;
+    closeMenus();
+    watchingKey = a.session_key;
+    watchingAgent = a.id;
+    viewer.hidden = false;
+    card.classList.add('tc-watching');
+    terminal.textContent = 'Chat';
+    terminalView = window.watchAgentTerminal(viewer, watchingKey);
+  };
+  window.addEventListener('pagehide', closeViewer);
+
   function draw() {
     const a = current();
     if (!a) return;
+    terminalButton(a);
     form.hidden = !!a.busy || !!ended || !!a.stopped;
     if (ended || a.stopped) {
       send.disabled = true;
@@ -795,6 +858,7 @@
 
   function failure(body, again) {
     if (body.sign_in_required) {
+      closeViewer();
       closeMenus();
       card.classList.add('tc-locked');
       notice.replaceChildren(el('a', {
