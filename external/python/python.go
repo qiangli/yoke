@@ -67,15 +67,22 @@ func uvTriple() (triple, ext string, err error) {
 	return arch + "-" + osPart, ext, nil
 }
 
+func uvToolName(musl bool) string {
+	if musl {
+		return "uv-musl"
+	}
+	return "uv"
+}
+
 // EnsureUv fetches (if needed) the uv binary and returns its cached path.
 func EnsureUv(ctx context.Context, version string) (string, error) {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
 	explicit := version != ""
 	pinned := DefaultVersion
-	toolName := "uv"
-	if needsMusl() {
+	musl := needsMusl()
+	toolName := uvToolName(musl)
+	if musl {
 		pinned = MuslUvVersion
-		toolName = "uv-musl"
 	}
 	if version == "" {
 		version = pinned
