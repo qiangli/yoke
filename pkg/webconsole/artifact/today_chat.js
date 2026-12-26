@@ -306,14 +306,18 @@
 
   launch.hidden = true;
 
-  let sprintPicker = null;
+  let sprintPicker = null, refreshPeople = false;
   function closeMenus() {
     if (sprintPicker) {
       sprintPicker.setAttribute('aria-expanded', 'false');
       sprintPicker = null;
-      renderAgents();
+      refreshPeople = true;
     }
     menu.hidden = people.hidden = true;
+    if (refreshPeople) {
+      refreshPeople = false;
+      renderAgents();
+    }
     agent.setAttribute('aria-expanded', 'false');
     more.setAttribute('aria-expanded', 'false');
   }
@@ -650,7 +654,9 @@
       const count = replies(a);
       if (!seen.has(a.id) || a.id === active) seen.set(a.id, count);
     }
-    if (!sprintPicker) renderAgents();
+    // Keep the open list fixed under the pointer. Chat can still refresh.
+    if (people.hidden) renderAgents();
+    else refreshPeople = true;
     if (view.phone && !current()) {
       if (agents.length) return choose(agents[0], false);
       active = null;
@@ -927,8 +933,6 @@
   }
 
   function renderAgents() {
-    const focused = people.contains(document.activeElement) ? document.activeElement.dataset.agent : null;
-    const scroll = people.scrollTop;
     people.replaceChildren();
     for (const a of agents) {
       const row = choiceRow(...label(a, true));
@@ -936,18 +940,21 @@
       if (replies(a) > seen.get(a.id))
         row.append(el('strong', {class:'tc-unread'}, 'Unread'));
       row.setAttribute('aria-current', String(a.id === active));
-      row.onclick = () => choose(a);
+      row.onclick = () => {
+        const latest = agents.find(item => item.id === a.id);
+        if (!latest || latest.session_key !== a.session_key) {
+          closeMenus();
+          agent.focus();
+          return status('This session has changed. Choose an agent again.');
+        }
+        choose(latest);
+      };
       people.append(row);
     }
     const running = agents.filter(a => a.running && (a.session_key || a.seat?.startsWith('session:'))).length;
     if (agents.length) people.append(el('small', {class:'tc-count'},
       running + (running === 1 ? ' running session. ' : ' running sessions. ') +
       'The feed also counts stopped agents and agents without a chat terminal.'));
-    if (focused) {
-      people.scrollTop = scroll;
-      focusRow(Array.from(people.children).find(r => r.dataset.agent === focused) || people
-        .firstElementChild);
-    }
   }
 
   function workPicker(a, projects) {
