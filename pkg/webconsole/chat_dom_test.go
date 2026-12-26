@@ -221,10 +221,10 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		network.SetCookie(sessionCookie, tok).WithDomain(u.Hostname()).WithPath("/"),
 		chromedp.Navigate(srv.URL+"/today/"),
-		// 2. No assistant chosen: picker shows both members with friendly labels.
-		chromedp.WaitVisible(`#today-chat-picker .tc-pick-row`, chromedp.ByQuery),
+		// 2. No assistant chosen: agent list shows both members with friendly labels.
+		chromedp.WaitVisible(`#today-chat-people .tc-agent`, chromedp.ByQuery),
 	); err != nil {
-		t.Fatalf("step 2 (picker): %v", err)
+		t.Fatalf("step 2 (agent list): %v", err)
 	}
 	if dir := os.Getenv("TODAY_SCREENSHOT_DIR"); dir != "" {
 		var buf []byte
@@ -240,17 +240,17 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	// Choose Silas (first alphabetically).
 	var headerTitle string
 	if err := chromedp.Run(ctx,
-		chromedp.Click(`#today-chat-picker .tc-pick-row button`, chromedp.ByQuery),
+		chromedp.Click(`#today-chat-people .tc-agent`, chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent === 'Silas'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Text(`#today-chat-title`, &headerTitle, chromedp.ByQuery),
 	); err != nil {
-		var curTitle, curState, pickerHTML string
+		var curTitle, curState, agentsHTML string
 		_ = chromedp.Run(ctx,
 			chromedp.Text(`#today-chat-title`, &curTitle, chromedp.ByQuery),
 			chromedp.Text(`#today-chat-state`, &curState, chromedp.ByQuery),
-			chromedp.InnerHTML(`#today-chat-picker`, &pickerHTML, chromedp.ByQuery),
+			chromedp.InnerHTML(`#today-chat-people`, &agentsHTML, chromedp.ByQuery),
 		)
-		t.Fatalf("step 2b (choose Silas) title=%q state=%q picker=%q: %v", curTitle, curState, pickerHTML, err)
+		t.Fatalf("step 2b (choose Silas) title=%q state=%q agent list=%q: %v", curTitle, curState, agentsHTML, err)
 	}
 	if headerTitle != "Silas" {
 		t.Fatalf("expected header title Silas, got %q", headerTitle)
@@ -310,17 +310,13 @@ func TestTodayChatEndToEnd(t *testing.T) {
 		t.Fatalf("step 4b (retry): %v", err)
 	}
 
-	// 5. Change assistant to Yara -> history stays!
-	if err := chromedp.Run(ctx,
-		chromedp.Click(`#today-chat-change`, chromedp.ByQuery),
-		chromedp.WaitVisible(`#today-chat-picker .tc-pick-row`, chromedp.ByQuery),
-		chromedp.Click(`#today-chat-picker .tc-pick-row:nth-of-type(2) button`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('#today-chat-title')?.textContent === 'Yara'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
-		chromedp.Text(`#today-chat-list`, &listText, chromedp.ByQuery),
-	); err != nil {
-		t.Fatalf("step 5 (change assistant): %v", err)
+	// Switching contacts keeps this conversation separate.
+	if err := chromedp.Run(ctx, chromedp.Click("#today-chat-agent", chromedp.ByQuery),
+		chromedp.Click("#today-chat-people .tc-agent:nth-child(2)", chromedp.ByQuery),
+		chromedp.Text("#today-chat-list", &listText, chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(listText, "hello silas") {
-		t.Fatalf("history disappeared after changing assistant: %q", listText)
+	if strings.Contains(listText, "hello silas") {
+		t.Fatalf("assistant history appeared in another conversation: %s", listText)
 	}
 }

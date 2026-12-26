@@ -232,7 +232,7 @@ func relayDMRoomEvents(st *State, debugRaw bool) ([]relayDMEvent, error) {
 					out[pos].Status = "not delivered"
 				} else {
 					out[pos].Status = "answered"
-					out[pos].Today = &TodayRef{ID: ref.ID, Seat: ref.Seat}
+					out[pos].Today = &TodayRef{ID: ref.ID, Seat: ref.Seat, AgentKey: ref.AgentKey}
 				}
 			}
 			if e.Kind == "today-status" {
