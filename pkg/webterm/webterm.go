@@ -141,8 +141,15 @@ func SocketHandler(opts Options) http.Handler {
 		// which is indistinguishable from a network failure, so a shell that
 		// quits during startup looks like a broken console instead of a shell
 		// that quit.
-		closeReason := "session ended"
+		// Client disconnect and PTY EOF can both precede Wait. Publish
+		// at most one reason without blocking either shutdown path.
+		reason := make(chan string, 1)
 		defer func() {
+			closeReason := "session ended"
+			select {
+			case closeReason = <-reason:
+			default:
+			}
 			_ = ws.WriteControl(websocket.CloseMessage,
 				websocket.FormatCloseMessage(websocket.CloseNormalClosure, closeReason),
 				time.Now().Add(time.Second))
@@ -185,7 +192,7 @@ func SocketHandler(opts Options) http.Handler {
 			defer cancel()
 			werr := sess.wait()
 			if werr != nil {
-				closeReason = "shell exited: " + werr.Error()
+				reason <- "shell exited: " + werr.Error()
 				slog.Warn("webterm child exit", "err", werr)
 				return
 			}
@@ -194,7 +201,7 @@ func SocketHandler(opts Options) http.Handler {
 			// ended the session. Say so, because the alternative is a blank pane
 			// and no way to tell it from a bug in the console.
 			if time.Since(started) < 2*time.Second {
-				closeReason = "the shell exited immediately — check its startup files (~/.bashrc, ~/.bash_profile)"
+				reason <- "the shell exited immediately — check its startup files (~/.bashrc, ~/.bash_profile)"
 				slog.Warn("webterm shell exited during startup",
 					"shell", opts.argv()[0], "note", "runs the same under a plain `bash -i`")
 			}
