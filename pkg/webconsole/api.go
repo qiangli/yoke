@@ -36,7 +36,21 @@ func (s *server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 // (an in-process panel is ready, an absent one unavailable) is stated; a
 // proxied service is "pending" until the probed list replaces it.
 func (s *server) handleApps(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	panels := s.requestPanels(r)
+	if d, ok := pairedDevice(r); ok {
+		allowed := make([]Panel, 0, len(panels))
+		for _, p := range panels {
+			if !s.deviceAllows(d, p.Path) {
+				continue
+			}
+			if p.LaunchPath != "" && !s.deviceAllows(d, p.LaunchPath) {
+				p.LaunchPath = ""
+			}
+			allowed = append(allowed, p)
+		}
+		panels = allowed
+	}
 	var apps []Status
 	if r.URL.Query().Get("catalog") == "1" {
 		apps = catalogStatus(panels)

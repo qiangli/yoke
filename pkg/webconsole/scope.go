@@ -130,13 +130,15 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 	}
 	set := s.newScopeSet(scope)
 	switch path {
+	case "/team", "/team/", "/team.js", "/api/team":
+		return set["team"]
 	case "/today", "/today/", "/today/index.html", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js":
 		return set["today"]
 	case "/api/today/chat/messages":
 		return set["today"] || set[scopeTodayChatRead] || set[scopeTodayChatWrite]
 	}
 	seg := scopeSegment(path)
-	if seg == "today" {
+	if seg == "today" || seg == "team" {
 		return false
 	}
 	if seg == "" {

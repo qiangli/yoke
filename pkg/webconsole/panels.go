@@ -142,7 +142,13 @@ func builtinPanels() []Panel {
 		Icon: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z",
 		Tip:  "Configured and observed service accounts, resources and usage",
 	}
-	return []Panel{term, files, loomPanel, hostBuiltinPanel(), accounts}
+	team := Panel{
+		Name: "team", Label: "Team", Path: "/team/",
+		Mode: atlas.WebInProcess, Source: "builtin", Available: true, Auth: AuthSystem,
+		Icon: "M15 8a4 4 0 11-8 0 4 4 0 018 0zM3 21a8 8 0 0116 0M17 4a4 4 0 010 8M19 14a7 7 0 014 6",
+		Tip:  "Team members, tools, current work and limits",
+	}
+	return []Panel{term, files, loomPanel, hostBuiltinPanel(), accounts, team}
 }
 
 var (

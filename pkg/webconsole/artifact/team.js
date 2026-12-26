@@ -123,12 +123,12 @@
     pickerEl.hidden = false;
   });
 
-  function renderMembers(members) {
+  function renderMembers(members, readOnly) {
     listEl.replaceChildren();
     if (!members || !members.length) {
       const empty = document.createElement('div');
       empty.className = 'tm-empty';
-      empty.textContent = 'No one is on your team yet. Click Add a member to get started.';
+      empty.textContent = readOnly ? 'No one is on your team yet.' : 'No one is on your team yet. Click Add a member to get started.';
       listEl.append(empty);
       return;
     }
@@ -172,6 +172,11 @@
         stateText.textContent = 'Free';
       }
       meta.append(stateText);
+      if (readOnly) {
+        card.append(meta);
+        listEl.append(card);
+        continue;
+      }
 
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
@@ -224,9 +229,10 @@
       }
       const data = await res.json();
       signInEl.hidden = true;
-      addBtn.hidden = false;
+      addBtn.hidden = !!data.read_only;
+      if (data.read_only) setStatus('Add or stop members on your computer');
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
-      renderMembers(data.members || []);
+      renderMembers(data.members || [], data.read_only);
     } catch (e) {
       setStatus('Could not load your team right now.');
     }

@@ -43,16 +43,7 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 		return "", false
 	}
 
-	hostAllowed := hostguard.OwnName(r.Host)
-	if !hostAllowed {
-		for _, n := range s.opts.Names {
-			if strings.EqualFold(strings.TrimSpace(n), strings.TrimSpace(r.Host)) {
-				hostAllowed = true
-				break
-			}
-		}
-	}
-	if !hostAllowed {
+	if !s.consoleHostAllowed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": "This address is not this computer's console.",
@@ -381,4 +372,16 @@ func (s *server) handleTodayProjects(w http.ResponseWriter, r *http.Request) {
 		out = append(out, todayProject{ID: card.UUID, Name: cardText(card.Title), Number: card.Number, Goal: cardText(card.Goal)})
 	}
 	writeJSON(w, 200, append(out, todayProjects(weave.TodayProjectFolders(cards))...))
+}
+
+func (s *server) consoleHostAllowed(r *http.Request) bool {
+	if hostguard.OwnName(r.Host) {
+		return true
+	}
+	for _, n := range s.opts.Names {
+		if strings.EqualFold(strings.TrimSpace(n), strings.TrimSpace(r.Host)) {
+			return true
+		}
+	}
+	return false
 }

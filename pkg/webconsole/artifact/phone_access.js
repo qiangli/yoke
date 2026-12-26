@@ -34,7 +34,7 @@ function buildPairScope() {
     const row = document.createElement("label");
     row.className = "row pair-scope-row";
     const span = document.createElement("span");
-    span.textContent = name;
+    span.textContent = name === "team" ? "Team" : name;
     const warn = PAIR_SCOPE_SENSITIVE[name];
     if (warn) {
       const note = document.createElement("small");
@@ -46,7 +46,7 @@ function buildPairScope() {
     cb.type = "checkbox";
     cb.className = "pair-scope-box";
     cb.value = name;
-    cb.checked = PAIR_SCOPE_DEFAULT.includes(name) || (today && name === "today");
+    cb.checked = PAIR_SCOPE_DEFAULT.includes(name) || (today && (name === "today" || name === "team"));
     if (today && name === "today") cb.disabled = true;
     row.append(span, cb);
     return row;
