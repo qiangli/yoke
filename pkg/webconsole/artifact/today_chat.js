@@ -754,7 +754,15 @@
       card.classList.remove('tc-locked');
       view = data;
       noteReplies(data.messages);
-      if (!account && data.needs_assistant) {
+      if (!account && data.can_start) {
+        // The owner needs lease state even before choosing an assistant.
+        // Team returns the same bench and the assignment handler checks it again.
+        const team = await fetch('/api/team', {cache: 'no-store'}).catch(() => null);
+        members = team?.ok ? ((await team.json()).members || []).map(m => ({
+          ...m,
+          assign: !!data.needs_assistant && !m.working
+        })) : [];
+      } else if (!account && data.needs_assistant) {
         const options = await fetch('/api/today/chat/assistant/options', {
           cache: 'no-store'
         });
@@ -762,13 +770,6 @@
           ...m,
           assign: true
         })) : [];
-      } else if (!account && data.can_start) {
-        try {
-          const team = await fetch('/api/team', {
-            cache: 'no-store'
-          });
-          if (team.ok) members = (await team.json()).members || []
-        } catch {}
       }
       if (n !== epoch) return;
       roster();

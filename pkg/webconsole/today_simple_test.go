@@ -29,9 +29,9 @@ type firstVisit struct {
 }
 
 func visitChat(t *testing.T) (context.Context, *firstVisit) {
-	return visitRoster(t, true, true, false)
+	return visitRoster(t, true, true, false, false)
 }
-func visitRoster(t *testing.T, manager, supervisor, busy bool) (context.Context, *firstVisit) {
+func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (context.Context, *firstVisit) {
 	f := &firstVisit{}
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +50,8 @@ func visitRoster(t *testing.T, manager, supervisor, busy bool) (context.Context,
 				return a
 			}
 			switch r.URL.Path {
+			case "/api/today/chat/assistant/options":
+				encode(map[string]any{"candidates": []any{map[string]string{"agent_key": "key-yara", "name": "yara", "nick": "Yara"}}})
 			case "/api/team":
 				members := []any{map[string]any{"agent_key": "key-yara", "name": "yara", "nick": "Yara", "working": busy, "task": "Check inventory"}, map[string]string{"agent_key": "key-maya", "name": "maya", "nick": "Maya"}}
 				if busy {
@@ -84,14 +86,18 @@ func visitRoster(t *testing.T, manager, supervisor, busy bool) (context.Context,
 				for _, a := range f.posts {
 					messages = append(messages, map[string]string{"role": "owner", "text": a.Text, "seat": a.Seat}, map[string]string{"role": "agent", "text": "Received " + a.Text, "seat": a.Seat})
 				}
-				encode(map[string]any{"can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
+				encode(map[string]any{"needs_assistant": unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
 			default:
 				http.NotFound(w, r)
 			}
 		})
 	}
 	base, ctx, _ := todayDOMEnv(t, "<p>Today</p>", wrap)
-	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), seeChat("Good morning")); err != nil {
+	ready := "Good morning"
+	if unassigned {
+		ready = "Choose an agent"
+	}
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), seeChat(ready)); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, f
@@ -174,7 +180,7 @@ func TestTodayStartFailure(t *testing.T) {
 func TestTodaySeatAvailability(t *testing.T) {
 	for _, live := range []bool{false, true} {
 		t.Run(fmt.Sprint(live), func(t *testing.T) {
-			ctx, f := visitRoster(t, false, live, false)
+			ctx, f := visitRoster(t, false, live, false, false)
 			useChat(t, ctx, clickChat("Silas"), clickChat("Garden plan"))
 			seat := "manager:11"
 			if live {
@@ -193,11 +199,14 @@ func TestTodaySeatAvailability(t *testing.T) {
 	}
 }
 func TestTodayBusyMember(t *testing.T) {
-	ctx, _ := visitRoster(t, true, true, true)
+	ctx, _ := visitRoster(t, true, true, true, false)
 	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Yara is busy with other work: Check inventory."), chromedp.Poll("!document.querySelector('#today-chat-send').offsetWidth", nil))
+	// A team without an assistant must use the same busy state.
+	ctx, _ = visitRoster(t, true, true, true, true)
+	useChat(t, ctx, seeChat("busy"), clickChat("Yara"), seeChat("Yara is busy with other work: Check inventory."), chromedp.Poll("!document.querySelector('#today-chat-send').offsetWidth", nil))
 }
 func TestTodayLargeList(t *testing.T) {
-	ctx, _ := visitRoster(t, true, true, true)
+	ctx, _ := visitRoster(t, true, true, true, false)
 	useChat(t, ctx, clickChat("Silas"), seeChat("your assistant"), chromedp.Poll(`document.querySelectorAll('.tc-agent').length===21&&document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Silas')`, nil),
 		chromedp.KeyEvent("w"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("Write to Worker 01 below."), clickChat("Worker 01"), chromedp.Poll(`document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Worker 01')`, nil))
 }

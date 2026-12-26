@@ -9,6 +9,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -241,5 +242,31 @@ func TestTodayAgentName(t *testing.T) {
 	msgs := v["messages"].([]map[string]any)
 	if len(msgs) != 2 || msgs[0]["speaker"] != "Maya" || msgs[1]["speaker"] != "Agent" {
 		t.Fatal(msgs)
+	}
+}
+
+func TestTodayPinnedManager(t *testing.T) {
+	cards := todayFixture(t)
+	pid := os.Getpid()
+	start, ok := room.PIDStart(pid)
+	if !ok || start == "" {
+		t.Skip("no process start time")
+	}
+	const pin = "1b48ac73-a409-4eea-8251-b250bb6472ad"
+	role.SprintSeats = func(time.Time) ([]role.SprintSeat, error) {
+		return []role.SprintSeat{{Number: 9, Open: true, Holder: "manager", HolderInstance: pin}}, nil
+	}
+	*cards = []room.Card{{ID: "instance:" + pin, Nick: "manager", PID: pid, HolderStart: start}, {ID: "manager", PID: pid, HolderStart: start, CtlSock: "control"}}
+	calls := 0
+	todaySteer = func(c room.Card, from, text string) (chat.SteerReceipt, error) {
+		calls++
+		if c.ID != "manager" || c.CtlSock != "control" {
+			t.Fatal("wrong session")
+		}
+		return chat.SteerReceipt{TurnStarted: true}, nil
+	}
+	receipt, err := TodaySend(t.Context(), "owner", "manager:9", "hello", "Check progress")
+	if err != nil || receipt.Status != "delivered" || calls != 1 {
+		t.Fatal(receipt.Status, err, calls)
 	}
 }

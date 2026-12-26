@@ -441,13 +441,41 @@ func SeatSession(holder, instance string, cards []room.Card) (room.Card, bool) {
 	if holder == "" {
 		return room.Card{}, false
 	}
+	// The instance claim and the terminal are usually separate cards.
+	// Only a process with the recorded birth time can connect the two.
+	var claim room.Card
+	if instance != "" {
+		for _, c := range cards {
+			if c.ID != "instance:"+instance {
+				continue
+			}
+			if claim.ID != "" || c.PID <= 0 || c.HolderStart == "" || (c.Instance != "" && c.Instance != instance) {
+				return room.Card{}, false
+			}
+			claim = c
+		}
+		if claim.ID != "" {
+			start, ok := room.PIDStart(claim.PID)
+			if !ok || start != claim.HolderStart || !room.PidAlive(claim.PID) {
+				return room.Card{}, false
+			}
+		}
+	}
 	var match room.Card
 	for _, c := range cards {
 		if c.CtlSock == "" && c.Mode != "weave" {
 			continue
 		}
-		if instance != "" {
-			if c.Instance != instance {
+		if claim.ID != "" {
+			if c.CtlSock == "" || c.PID != claim.PID || c.HolderStart != claim.HolderStart || (c.Instance != "" && c.Instance != instance) {
+				continue
+			}
+		} else if instance != "" {
+			// Some launchers put the exact instance on the terminal itself.
+			if c.Instance != instance || c.CtlSock == "" || c.PID <= 0 || c.HolderStart == "" {
+				continue
+			}
+			if start, ok := room.PIDStart(c.PID); !ok || start != c.HolderStart || !room.PidAlive(c.PID) {
 				continue
 			}
 		} else if c.ID != holder && c.Member != holder {
