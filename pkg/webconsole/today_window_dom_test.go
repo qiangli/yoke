@@ -38,3 +38,18 @@ func TestTodayWindowChooser(t *testing.T) {
 		clickChat("Garden"), seeChat("First conversation"), seeChat("stopped: plan limit until 19:15"), chromedp.Poll("document.querySelector('#today-chat-form').hidden && !document.body.innerText.includes('Second conversation')", nil),
 		clickChat("Claude"), clickChat("Sprint 8"), seeChat("Second conversation"), chromedp.Poll("!document.querySelector('#today-chat-form').hidden && !document.body.innerText.includes('First conversation')", nil))
 }
+
+func TestTodayLimitRetryBrowser(t *testing.T) {
+	base, ctx, _ := todayDOMEnv(t, "<p>Feed</p>", func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				json.NewEncoder(w).Encode(map[string]any{"phone": true, "seats": []any{
+					map[string]any{"id": "session:retry", "name": "Ada", "live": true, "notice": "plan limit reached earlier, may work again"},
+				}, "messages": []any{map[string]any{"role": "owner", "seat": "session:retry", "text": "again", "delivery": "Delivery unconfirmed"}}})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	useChat(t, ctx, chromedp.Navigate(base+"/today/"), seeChat("Delivery unconfirmed"), chromedp.WaitVisible("#today-chat-input", chromedp.ByQuery), seeChat("plan limit reached earlier, may work again"), clickChat("Ada"), chromedp.Poll("document.querySelector('#today-chat-people').innerText.includes('plan limit reached earlier, may work again')", nil))
+}
