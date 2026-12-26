@@ -223,8 +223,27 @@ func TestTodayBusyMember(t *testing.T) {
 	useChat(t, ctx, seeChat("busy"), clickChat("Yara"), seeChat("Yara is busy with other work: Check inventory."), chromedp.Poll("!document.querySelector('#today-chat-send').offsetWidth", nil))
 }
 func TestTodayLargeList(t *testing.T) {
-	ctx, _ := visitRoster(t, true, true, true, false)
+	ctx, f := visitRoster(t, true, true, true, false)
 	useChat(t, ctx, clickChat("Silas"), seeChat("your assistant"), chromedp.Poll(`document.querySelectorAll('.tc-agent').length===21&&document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Silas')`, nil),
+		chromedp.Evaluate(`(() => {
+          const p = document.querySelector('#today-chat-people');
+          p.scrollTop = p.scrollHeight;
+          window.picker = {row: document.activeElement, top: p.scrollTop, last: p.querySelectorAll("button")[20]};
+        })()`, nil))
+	// A real poll should refresh the conversation without moving the pointer
+	// target or scrolling back to the focused row at the top of the list.
+	f.Lock()
+	f.posts = append(f.posts, chatAction{Seat: "manager:11", Text: "other agent"}, chatAction{Seat: "assistant", Text: "poll complete"})
+	f.Unlock()
+	var steady bool
+	useChat(t, ctx, seeChat("Received poll complete"), chromedp.Evaluate(`
+        picker.top > 0 && picker.row === document.activeElement && picker.last.isConnected &&
+        picker.row.parentElement.scrollTop === picker.top`, &steady))
+	if !steady {
+		t.Fatal("a chat poll replaced the open picker or moved its scroll position")
+	}
+	useChat(t, ctx, chromedp.KeyEvent(kb.Escape), clickChat("Silas"),
+		chromedp.Poll(`!!document.querySelector('#today-chat-people .tc-unread')`, nil),
 		chromedp.KeyEvent("w"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("Write to Worker 01 below."), clickChat("Worker 01"), chromedp.Poll(`document.querySelector('.tc-agent[aria-current=true]').innerText.includes('Worker 01')`, nil))
 }
 
