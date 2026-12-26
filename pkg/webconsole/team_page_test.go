@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 // teamPoolReal is the console's own way to open the pool, for the test that
@@ -389,5 +390,42 @@ func TestTodayStartSession(t *testing.T) {
 	w := teamReq(h, "GET", "/api/today/chat/messages", "localhost", "http://localhost", "", owner, false)
 	if !strings.Contains(w.Body.String(), "member:yara-tm") {
 		t.Fatal(w.Body.String())
+	}
+}
+
+func TestTodayAgentLabel(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	cat := fleet.New()
+	if err := cat.SaveModel(fleet.Model{Name: "secret-model-1", Kind: fleet.ModelKindLocal, Display: "Carbon", Band: 4}); err != nil {
+		t.Fatal(err)
+	}
+	tool, _ := cat.Tool("claude")
+	tool.Display = "Claude"
+	if err := cat.SaveTool(tool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	members, _, err := team.TeamMemberList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "Yara · Claude · Carbon · L4"
+	ok := false
+	for _, m := range members {
+		if m.Name == "yara-tm" && m.Level == 4 && m.Label == want {
+			ok = true
+		}
+	}
+	if !ok {
+		t.Fatal(members)
+	}
+	w := teamReq(h, "GET", "/api/team", "localhost", "http://localhost", "", owner, false)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "secret-model-1") {
+		t.Fatal(w.Body.String())
+	}
+	if label := fleet.Labels()("unknown"); label.Text() != "unknown" {
+		t.Fatal(label)
 	}
 }

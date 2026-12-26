@@ -46,6 +46,33 @@
     return res.json();
   }
 
+  // A pushed record can contain hub links. Resolve app destinations at
+  // the console that displays it, using only its available, ready mounts.
+  const destinations = new Map([['team',new URL('team/',document.baseURI).href]]);
+  window.todayPages = readJSON('api/apps').then(data => {
+    for (const app of data.apps || []) {
+      if (!app.available || app.status !== 'ready' || !/^[a-z][a-z0-9-]*$/.test(app.name)) continue;
+      destinations.set(app.name, new URL(app.name + '/', document.baseURI).href);
+      // Shape is a per-app panel. The bare /shape/ serves the launcher.
+      if (app.name === 'today' && app.launch_path === '/shape/today/') {
+        destinations.set('shape', new URL('shape/today/', document.baseURI).href);
+      }
+    }
+  }).catch(()=>{}).then(()=>{
+    for(const link of document.querySelectorAll('#today-nav a[href="sprint/"]')) link.hidden=!destinations.has('sprint');
+    return destinations;
+  });
+
+  function localLink(raw) {
+    if(!raw)return '';
+    try {
+      const path=new URL(raw,document.baseURI).pathname;
+      if(path==='/periscope/')return new URL('./',document.baseURI).href;
+      const key=/^\/(?:view\/)?([a-z][a-z0-9-]*)\/?$/.exec(path)?.[1];
+      return destinations.get(key)||'';
+    } catch {return ''}
+  }
+
   function addText(parent, tag, text) {
     const el = document.createElement(tag);
     if (text !== undefined && text !== null) el.textContent = String(text);
@@ -72,6 +99,9 @@
             if (!item || typeof item !== 'object') return item;
             const copy = Object.assign({}, item);
             delete copy.answers;
+            const url=localLink(copy.link);
+            if(url)copy.link=url;
+            else delete copy.link;
             if (typeof copy.next === 'string' && /^\s*bashy\b/.test(copy.next)) {
               delete copy.next;
             }
@@ -81,6 +111,10 @@
       sections.push(Object.assign({}, sec, { items: items }));
     }
     const out = Object.assign({}, doc, { sections: sections });
+    if(Array.isArray(doc.links))out.links=doc.links.flatMap(link=>{
+      const url=localLink(link?.url);
+      return url?[{label:link.label,url}]:[];
+    });
     if (hasOpenNeed) out.caught_up = '';
     return out;
   }
@@ -97,6 +131,7 @@
         const row = addText(sec, 'article');
         addText(row, 'strong', item.title);
         if (item.summary) addText(row, 'p', item.summary);
+        if (item.link) addText(row, 'a', 'Open ' + item.title).href = item.link;
       }
     }
     if (doc.caught_up) addText(fallbackEl, 'p', doc.caught_up);
@@ -116,6 +151,7 @@
     fallbackEl.replaceChildren();
     try {
       const doc = await readJSON('today/data.json');
+      await window.todayPages;
       renderFallbackDoc(doc);
     } catch (e) {
       addText(fallbackEl, 'p', 'Could not load Today right now. Reload this page to try again.');
@@ -169,6 +205,7 @@
     try {
       switch (msg.call) {
         case 'today.read': {
+          await window.todayPages;
           if (streamRecord) {
             if (!isStaging && statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
             replyTo(senderWin, msg, stripCoreOwned(streamRecord));

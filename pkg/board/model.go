@@ -228,13 +228,14 @@ type LinkRef struct {
 }
 
 type Sprint struct {
-	UUID       string `json:"uuid,omitempty"`
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	Epic       string `json:"epic,omitempty"`
-	Column     string `json:"column"`
-	Continuity string `json:"continuity,omitempty"`
-	Conductor  string `json:"conductor,omitempty"`
+	ManagerLabel string `json:"manager_label,omitempty"`
+	UUID         string `json:"uuid,omitempty"`
+	ID           int64  `json:"id"`
+	Title        string `json:"title"`
+	Epic         string `json:"epic,omitempty"`
+	Column       string `json:"column"`
+	Continuity   string `json:"continuity,omitempty"`
+	Conductor    string `json:"conductor,omitempty"`
 	// Manager is the durable project-manager identity. Conductor is the live
 	// lease holder; during a pause the manager remains the right 1:1 chat even
 	// though no process currently holds the lease.

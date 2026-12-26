@@ -25,8 +25,9 @@ const teamMaxBody = 16 * 1024
 var teamPoolOpen = resources.OpenAgentPool
 
 // teamMemberView is the public Team page record for one member. It carries no
-// session token, lease token, model name or internal id.
+// session token, lease token, model identifier or internal id.
 type teamMemberView struct {
+	Label        string    `json:"label,omitempty"`
 	AgentKey     string    `json:"agent_key"`
 	Name         string    `json:"name"`
 	Nick         string    `json:"nick"`
@@ -89,6 +90,7 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			nick = m.Name
 		}
 		v := teamMemberView{
+			Label:    m.Label,
 			AgentKey: team.ConversationKey(m.Name),
 			Name:     m.Name,
 			Nick:     nick,

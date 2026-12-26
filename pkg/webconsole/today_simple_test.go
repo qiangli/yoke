@@ -47,7 +47,7 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 			}
 			switch r.URL.Path {
 			case "/api/team":
-				encode(map[string]any{"members": []any{map[string]string{"name": "yara", "nick": "Yara"}, map[string]string{"name": "maya", "nick": "Maya"}}})
+				encode(map[string]any{"members": []any{map[string]string{"agent_key": "key-yara", "name": "yara", "nick": "Yara"}, map[string]string{"agent_key": "key-maya", "name": "maya", "nick": "Maya"}}})
 			case "/api/today/chat/projects":
 				encode([]any{map[string]string{"id": "alpha", "name": "Garden"}, map[string]string{"id": "beta", "name": "Orchard"}})
 			case "/api/today/chat/session":
@@ -65,7 +65,7 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 					encode(map[string]bool{"ok": true})
 					return
 				}
-				seats := []map[string]string{{"id": "assistant", "name": "Silas"}, {"id": "manager:11", "name": "maya", "task": "Garden plan"}, {"id": "supervisor:12", "name": "maya", "task": "Seeds"}}
+				seats := []map[string]string{{"id": "assistant", "name": "Silas"}, {"id": "manager:11", "agent_key": "key-maya", "name": "maya", "task": "Garden plan"}, {"id": "supervisor:12", "agent_key": "key-maya", "name": "maya", "task": "Seeds"}}
 				if len(f.starts) > 0 && !f.failed {
 					seats = append(seats, map[string]string{"id": "member:yara", "name": "yara"})
 				}
