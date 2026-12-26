@@ -204,6 +204,7 @@ func TestTodayChatEndToEnd(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(srv.URL+"/today/"),
 		chromedp.WaitVisible(`#today-chat-signin`, chromedp.ByQuery),
+		chromedp.Poll(`['agent','send','input'].every(id=>!document.getElementById('today-chat-'+id).offsetWidth)`, nil, chromedp.WithPollingTimeout(time.Second)),
 		chromedp.AttributeValue(`#today-chat-signin`, `href`, &signInHref, &signInOK, chromedp.ByQuery),
 	); err != nil {
 		t.Fatalf("step 1 (not signed in): %v", err)

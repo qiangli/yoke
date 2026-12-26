@@ -2,6 +2,8 @@ package meet
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -27,10 +29,21 @@ func todayFixture(t *testing.T) *[]room.Card {
 	return &cards
 }
 func TestTodaySeats(t *testing.T) {
-	todayFixture(t)
+	cards := todayFixture(t)
 	seats, err := TodaySeats()
 	if err != nil || len(seats) != 3 || seats[0].ID != "assistant" || seats[1].Task != "delivery" {
 		t.Fatal(seats, err)
+	}
+	for _, live := range []bool{true, false} {
+		raw, _ := json.Marshal(seats[1])
+		if !strings.Contains(string(raw), fmt.Sprintf(`"live":%t`, live)) {
+			t.Fatalf("live=%t expected in %s", live, raw)
+		}
+		*cards = nil
+		seats, err = TodaySeats()
+		if err != nil || len(seats) != 3 {
+			t.Fatal(seats, err)
+		}
 	}
 	if _, err := TodaySend(t.Context(), "owner", "manual", "id", "hello"); err == nil {
 		t.Fatal("raw address accepted")

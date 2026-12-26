@@ -87,6 +87,9 @@ func TestTodayLocalLinks(t *testing.T) {
 	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true}}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
+			case "/api/today/chat/messages":
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"assistant_name":"Ana","messages":[]}`))
 			case "/api/apps":
 				w.Header().Set("Content-Type", "application/json")
 				w.Write([]byte(`{"apps":[{"name":"meet","available":true,"status":"ready"},{"name":"sprint","available":true,"status":"ready"},{"name":"today","launch_path":"/shape/today/","available":true,"status":"ready"},{"name":"missing","available":true,"status":"stopped"}]}`))
