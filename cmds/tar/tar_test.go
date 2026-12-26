@@ -643,7 +643,7 @@ func TestUsageErrors(t *testing.T) {
 	}{
 		{[]string{"-f", "a.tar"}, "You must specify one of"},
 		{[]string{"-ctf", "a.tar"}, "may not specify more than one"},
-		{[]string{"-c", "x"}, "no archive file specified"},
+		{[]string{"-r", "x"}, "no archive file specified"},
 		{[]string{"-cf", "a.tar"}, "Cowardly refusing to create an empty archive"},
 	}
 	for _, c := range cases {
@@ -927,6 +927,48 @@ func TestHelpLettersInARealCommandAreRefused(t *testing.T) {
 	for _, arg := range []string{"-h", "-V", "--help", "--version"} {
 		if out, errb, code := runTool(t, dir, nil, arg); code != 0 || out == "" {
 			t.Errorf("tar %s: code %d, err %q", arg, code, errb)
+		}
+	}
+}
+
+// Without -f, GNU tar as shipped uses standard input and output:
+// git archive REV | tar -x -C DIR.
+func TestNoArchiveFileUsesStdio(t *testing.T) {
+	dir := t.TempDir()
+	makeTree(t, dir)
+	for _, z := range []string{"", "z"} {
+		archive, errb, code := runTool(t, dir, nil, "-c"+z, "src")
+		if code != 0 || archive == "" {
+			t.Fatalf("tar -c%s: code=%d err=%q", z, code, errb)
+		}
+		names, errb, code := runTool(t, dir, strings.NewReader(archive), "-t"+z)
+		if code != 0 || !strings.Contains(names, "src/a.txt") {
+			t.Fatalf("tar -t%s: code=%d out=%q err=%q", z, code, names, errb)
+		}
+		dest := t.TempDir()
+		if _, errb, code := runTool(t, dir, strings.NewReader(archive), "-x"+z, "-C", dest); code != 0 {
+			t.Fatalf("tar -x%s: code=%d err=%q", z, code, errb)
+		}
+		want, err := os.ReadFile(filepath.Join(dir, "src", "a.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest, "src", "a.txt")); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("tar -x%s: got %q, %v", z, got, err)
+		}
+	}
+}
+
+func TestNoArchiveFileRefusesTerminal(t *testing.T) {
+	old := isTerminal
+	isTerminal = func(any) bool { return true }
+	t.Cleanup(func() { isTerminal = old })
+	dir := t.TempDir()
+	makeTree(t, dir)
+	for _, args := range [][]string{{"-c", "src"}, {"-t"}, {"-x"}} {
+		out, errb, code := runTool(t, dir, nil, args...)
+		if code != 2 || out != "" || !strings.Contains(errb, "terminal; use -f FILE") {
+			t.Errorf("tar %v: code=%d out=%d bytes err=%q", args, code, len(out), errb)
 		}
 	}
 }
