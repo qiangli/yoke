@@ -260,6 +260,7 @@ var pinnedDigests = map[string]string{
 	"osv-scanner@v2.7.0/linux/amd64":   "160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b",
 	"osv-scanner@v2.7.0/linux/arm64":   "4061ef4c021ed3c47f203b818f337e351336cc5cd67c0274fc36bd1dfc728dd7",
 	"osv-scanner@v2.7.0/windows/amd64": "9964ed64ec9a387391eb4cc006ad5c531154821aef29b793e02c448de4686438",
+	"osv-scanner@v2.7.0/windows/arm64": "3e630381c1f1fd3c9c4d447e6ff2ef6c737083371722773db8337eead0f97962",
 
 	"osvscanner@v2.7.0/darwin/amd64":  "e82c5df7ab0a42dff29a1cd0660711447b56b4c0483ff66ad8634df10fd81a45",
 	"osvscanner@v2.7.0/darwin/arm64":  "d4926ef8da134332543be276dff157e4c170f99ad91fc48e89448a8816bdf70b",
@@ -335,6 +336,24 @@ var pinnedDigests = map[string]string{
 	"karmadactl@v1.19.0/darwin/arm64": "f987edc33597f6266edb70ee0626dfce4ff050123c463955c7222cef0b874624",
 	"karmadactl@v1.19.0/linux/amd64":  "cf690eacc25ed13b6a27366c1b0b33e0e6edd2833e379922d420a5355550ef3d",
 	"karmadactl@v1.19.0/linux/arm64":  "bbda64036fb2e5f2f94eb00a5b58febcb3d6f77a175df81627baed1a65cd954a",
+
+	// kubectl@v1.38.0 — official dl.k8s.io release sidecars (.sha256).
+	// darwin/arm64 cross-checked against a separate binary download (S990.2).
+	"kubectl@v1.38.0/darwin/amd64":  "6794699814a5bb1f461b8ce06b6c4edde128273810d683032be8a2a752496f68",
+	"kubectl@v1.38.0/darwin/arm64":  "6a684d35df8804a63611144380b918cbcc0874a316f0c41917fbb1c167b2b978",
+	"kubectl@v1.38.0/linux/amd64":   "1926169e7cc6b4db41157ea544fb523ef2bf610602d2685839e5628fea9c6cdd",
+	"kubectl@v1.38.0/linux/arm64":   "221b7e17e75568a6b65f8c73e8c2db5392784c0083328b83e9c80e603817eee0",
+	"kubectl@v1.38.0/windows/amd64": "c3e0e4e867cb37aa0e84cb40d7a371701381d9d456798d5fa723dc3b440fbd63",
+	"kubectl@v1.38.0/windows/arm64": "506ecf235394f623acaa617ca7fdde68c1b51ae6030fcbd61b149ec1ea57524f",
+
+	// helm@v3.17.3 — official get.helm.sh release sidecars (.sha256sum).
+	// darwin/arm64 cross-checked against a separate tarball download (S990.2).
+	"helm@v3.17.3/darwin/amd64":  "20ef8df4671349a6fc556a621be1170dd709c6c0cf5f7e83a2d9fb0515fd97fc",
+	"helm@v3.17.3/darwin/arm64":  "89aec43ce07b06239f1bba4a6507236bb48ae487bc5065a8e254d3ce58a16997",
+	"helm@v3.17.3/linux/amd64":   "ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd",
+	"helm@v3.17.3/linux/arm64":   "7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e",
+	"helm@v3.17.3/windows/amd64": "2230bf0044fa73f564b9fdb96df76e1736531de873993cc1941e9882a34c85b1",
+	"helm@v3.17.3/windows/arm64": "0d8c1d20bf4ca0b553eb0b3b4c21db503a934610d3428b1c9f924f42b2a43b45",
 
 	// No ollama pins, by design: per docs/bashy-service-supply-chain-policy.md
 	// (Sprint 436, story 8d1e72e5dff6) bashy never downloads or execs a

@@ -22,8 +22,11 @@ import (
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
-// EnvVersion pins the helm release (e.g. v3.16.3); unset resolves the latest from
-// GitHub.
+// DefaultVersion is the committed default helm release (pinned in
+// pkg/binmgr/pins.go for all 6 release platforms).
+const DefaultVersion = "v3.17.3"
+
+// EnvVersion pins the helm release (e.g. v3.16.3); unset uses DefaultVersion.
 const EnvVersion = "HELM_VERSION"
 
 const latestURL = "https://api.github.com/repos/helm/helm/releases/latest"
@@ -80,19 +83,21 @@ func latestVersion(ctx context.Context) (string, error) {
 // Cache-first: an already-downloaded helm (any version) is used with no network,
 // unless a version is pinned via $HELM_VERSION.
 func Ensure(ctx context.Context, version string) (string, error) {
+	explicit := version != ""
 	if version == "" {
 		if p := kube.CachedBinary("helm"); p != "" {
 			return p, nil
 		}
-		v, err := latestVersion(ctx)
-		if err != nil {
-			return "", fmt.Errorf("helm: resolve latest version: %w", err)
-		}
-		version = v
+		version = DefaultVersion
 	}
 	tool, err := binmgr.ResolveURL(ctx, Spec(version))
 	if err != nil {
 		return "", fmt.Errorf("helm: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else if _, ok := binmgr.PinnedSHA256("helm", version, binmgr.Platform()); !ok {
+		fmt.Fprintf(os.Stderr, "helm: using unpinned version %s (verified against publisher checksum only)\n", version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }

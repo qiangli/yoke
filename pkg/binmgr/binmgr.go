@@ -85,6 +85,9 @@ type Tool struct {
 	SignedSums *SignedSums `json:"signed_sums,omitempty"`
 	// RequireCommittedPin refuses release-supplied checksums, including on cache hits.
 	RequireCommittedPin bool `json:"require_committed_pin,omitempty"`
+	// RequireCommittedSHA256 enforces a committed sha256 pin without requiring
+	// a Sigstore bundle (for upstream vendor binaries verified against pins.go).
+	RequireCommittedSHA256 bool `json:"require_committed_sha256,omitempty"`
 }
 
 // Platform returns the current "goos/goarch" key.
@@ -226,10 +229,15 @@ func installLayout(t Tool) (dir, dest string, err error) {
 	}
 	if t.RequireCommittedPin {
 		if _, ok := pinnedSHA256(t.Name, t.Version, t.platform()); !ok {
-			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s", t.Name, t.Version, t.platform())
+			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (add it to pkg/binmgr/pins.go)", t.Name, t.Version, t.platform())
 		}
 		if t.Sigstore == nil {
 			return "", "", fmt.Errorf("binmgr: %s %s requires Sigstore verification", t.Name, t.Version)
+		}
+	}
+	if t.RequireCommittedSHA256 {
+		if _, ok := pinnedSHA256(t.Name, t.Version, t.platform()); !ok {
+			return "", "", fmt.Errorf("binmgr: %s %s has no committed sha256 for %s (add it to pkg/binmgr/pins.go or use the pinned default version)", t.Name, t.Version, t.platform())
 		}
 	}
 	if t.SignedSums != nil && (t.Sigstore == nil || !t.RequireCommittedPin) {
@@ -476,6 +484,11 @@ func install(ctx context.Context, t Tool, fresh bool) (string, error) {
 	return dest, nil
 }
 
+// DefaultMaxDownloadBytes caps any single HTTP artifact download (512 MiB).
+const DefaultMaxDownloadBytes int64 = 512 << 20
+
+var maxDownloadBytes = DefaultMaxDownloadBytes
+
 func download(ctx context.Context, url string, w io.Writer) (sha, sha512sum, md5sum string, err error) {
 	if Offline() {
 		return "", "", "", fmt.Errorf("%w: binmgr: BASHY_OFFLINE=1 refuses download %s", artifact.ErrSealedNetworkDenied, url)
@@ -495,8 +508,13 @@ func download(ctx context.Context, url string, w io.Writer) (sha, sha512sum, md5
 	sh := sha256.New()
 	s5 := sha512.New()
 	mh := md5.New()
-	if _, err := io.Copy(io.MultiWriter(w, sh, s5, mh), resp.Body); err != nil {
+	limit := maxDownloadBytes
+	n, err := io.Copy(io.MultiWriter(w, sh, s5, mh), io.LimitReader(resp.Body, limit+1))
+	if err != nil {
 		return "", "", "", err
+	}
+	if n > limit {
+		return "", "", "", fmt.Errorf("binmgr: download %s exceeds size limit (%d bytes)", url, limit)
 	}
 	return hex.EncodeToString(sh.Sum(nil)), hex.EncodeToString(s5.Sum(nil)), hex.EncodeToString(mh.Sum(nil)), nil
 }

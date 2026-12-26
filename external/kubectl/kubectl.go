@@ -19,9 +19,13 @@ import (
 	"github.com/qiangli/yoke/pkg/binmgr"
 )
 
+// DefaultVersion is the committed default kubectl release (pinned in
+// pkg/binmgr/pins.go for all 6 release platforms).
+const DefaultVersion = "v1.38.0"
+
 // EnvVersion pins the kubectl release (e.g. v1.31.0) for reproducibility; unset
-// resolves the current stable from dl.k8s.io. (kubectl's version-skew policy is
-// ±1 minor from the cluster, so pinning to match DKS is sometimes wanted.)
+// uses DefaultVersion. (kubectl's version-skew policy is ±1 minor from the
+// cluster, so pinning to match DKS is sometimes wanted.)
 const EnvVersion = "KUBECTL_VERSION"
 
 const stableURL = "https://dl.k8s.io/release/stable.txt"
@@ -66,19 +70,21 @@ func stableVersion(ctx context.Context) (string, error) {
 // Cache-first: an already-downloaded kubectl (any version) is used with no
 // network, unless a version is pinned via $KUBECTL_VERSION.
 func Ensure(ctx context.Context, version string) (string, error) {
+	explicit := version != ""
 	if version == "" {
 		if p := kube.CachedBinary("kubectl"); p != "" {
 			return p, nil
 		}
-		v, err := stableVersion(ctx)
-		if err != nil {
-			return "", fmt.Errorf("kubectl: resolve stable version: %w", err)
-		}
-		version = v
+		version = DefaultVersion
 	}
 	tool, err := binmgr.ResolveURL(ctx, Spec(version))
 	if err != nil {
 		return "", fmt.Errorf("kubectl: resolve: %w", err)
+	}
+	if !explicit {
+		tool.RequireCommittedSHA256 = true
+	} else if _, ok := binmgr.PinnedSHA256("kubectl", version, binmgr.Platform()); !ok {
+		fmt.Fprintf(os.Stderr, "kubectl: using unpinned version %s (verified against publisher checksum only)\n", version)
 	}
 	return binmgr.Ensure(ctx, tool)
 }
