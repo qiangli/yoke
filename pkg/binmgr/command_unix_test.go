@@ -57,3 +57,14 @@ func TestCommandCancelSendsSIGTERM(t *testing.T) {
 		t.Fatalf("stub did not receive SIGTERM: data=%q err=%v", string(data), err)
 	}
 }
+
+func TestWithCommandStarted(t *testing.T) {
+	ctx, started := WithCommandStarted(context.Background())
+	if started() {
+		t.Fatal("expected started=false before Command")
+	}
+	_ = Command(ctx, "true")
+	if !started() {
+		t.Fatal("expected started=true after Command")
+	}
+}
