@@ -2,7 +2,6 @@ package meet
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -22,7 +21,7 @@ func windowKey(c room.Card) string {
 
 // Reuse the same terminal selected by SeatSession for an existing role. The
 // instance claim is an alias for attribution, never a second delivery target.
-func todayWindows(out []TodaySeat, cards []room.Card, sprints []role.SprintSeat, assistant string, now time.Time) []TodaySeat {
+func todayWindows(out []TodaySeat, cards, shells []room.Card, sprints []role.SprintSeat, assistant string, now time.Time) []TodaySeat {
 	represented := map[string]string{}
 
 	out[0].card, _ = team.SeatSession(assistant, "", cards)
@@ -91,7 +90,6 @@ func todayWindows(out []TodaySeat, cards []room.Card, sprints []role.SprintSeat,
 		}
 		s.SessionKey = windowKey(c)
 		s.instance = claims[c.ID]
-		s.Context = windowContext(*s, sprints)
 		if c.Turn != nil && c.Turn.State == "limit" && !c.Turn.Blocks(now) {
 			s.Notice = "plan limit reached earlier, may work again"
 		}
@@ -109,46 +107,8 @@ func todayWindows(out []TodaySeat, cards []room.Card, sprints []role.SprintSeat,
 			s.Name = windowNick(c)
 		}
 	}
+	setWindowContexts(out, sprints, shells, now)
 	return out
-}
-
-func windowContext(s TodaySeat, sprints []role.SprintSeat) string {
-	c := s.card
-	joined, _ := time.Parse(time.RFC3339, c.Joined)
-	var context string
-	if _, number, ok := strings.Cut(s.ID, ":"); ok && (strings.HasPrefix(s.ID, "manager:") || strings.HasPrefix(s.ID, "supervisor:")) {
-		context = "Sprint " + number
-		if s.Task != "" {
-			context += " · " + s.Task
-		}
-	} else {
-		ids := []string{c.ID}
-		if s.instance != "" {
-			ids = append(ids, s.instance)
-		}
-		var latest time.Time
-		for _, sprint := range sprints {
-			for _, id := range ids {
-				if at := sprint.LastWrite[id]; at.After(latest) && !at.Before(joined) {
-					latest = at
-					context = fmt.Sprintf("Sprint %d", sprint.Number)
-					if sprint.Title != "" {
-						context += " · " + sprint.Title
-					}
-				}
-			}
-		}
-		if context == "" && c.Cwd != "" {
-			context = filepath.Base(c.Cwd)
-		}
-	}
-	if !joined.IsZero() {
-		if context != "" {
-			context += " · "
-		}
-		context += "started " + joined.Local().Format("15:04")
-	}
-	return context
 }
 
 var opaqueWindow = regexp.MustCompile(`(?i)(?:-[a-f0-9]{8}$|^instance[:/]|^dhnt:agent/|^pool-|^[0-9a-f]{8}-[0-9a-f-]{27}$)`)
