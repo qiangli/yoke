@@ -128,15 +128,21 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 	if consoleWidePath(path) {
 		return true
 	}
-	if path == "/api/today/chat/messages" || path == "/api/today/chat/assistant" || path == "/api/today/chat/assistant/options" {
-		set := s.newScopeSet(scope)
-		return set[scopeTodayChatRead] || set[scopeTodayChatWrite]
+	set := s.newScopeSet(scope)
+	switch path {
+	case "/today", "/today/", "/today/index.html", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js":
+		return set["today"]
+	case "/api/today/chat/messages":
+		return set["today"] || set[scopeTodayChatRead] || set[scopeTodayChatWrite]
 	}
 	seg := scopeSegment(path)
+	if seg == "today" {
+		return false
+	}
 	if seg == "" {
 		return true // the launcher root
 	}
-	return s.newScopeSet(scope)[seg]
+	return set[seg]
 }
 
 // normalizeScope lower-cases, de-duplicates and sorts a scope list, falling

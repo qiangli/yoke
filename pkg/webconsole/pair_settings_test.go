@@ -3,6 +3,7 @@ package webconsole
 import (
 	"encoding/json"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -41,6 +42,10 @@ func operatorCookie(t *testing.T, sessions *websession.Store) *http.Cookie {
 	return &http.Cookie{Name: sessionCookie, Value: v}
 }
 
+// Documentation-only network for the simulated phone and console.
+var testPairHost = net.IPv4(192, 0, 2, 20).String()
+var testPairPeer = net.IPv4(192, 0, 2, 44).String()
+
 // stubPairAddresses pins the address probes so the dual-label assertions are
 // deterministic regardless of the test host's interfaces or hostname.
 func stubPairAddresses(t *testing.T, mdns, lan string) {
@@ -59,7 +64,7 @@ func TestPairSettingsDefaultOffMintsNothing(t *testing.T) {
 	c := operatorCookie(t, sessions)
 
 	// Loading the page and the session probe must touch no ticket.
-	do(h, "GET", "/api/session", "192.168.1.44:5555", withCookie(c))
+	do(h, "GET", "/api/session", testPairPeer+":5555", withCookie(c))
 	st, err := store.load()
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +73,7 @@ func TestPairSettingsDefaultOffMintsNothing(t *testing.T) {
 		t.Fatalf("open tickets after a plain load = %d, want 0 (default off must mint nothing)", n)
 	}
 
-	w := do(h, "GET", "/api/session", "192.168.1.44:5555", withCookie(c))
+	w := do(h, "GET", "/api/session", testPairPeer+":5555", withCookie(c))
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
@@ -82,11 +87,11 @@ func TestPairSettingsDefaultOffMintsNothing(t *testing.T) {
 // scan-ready codes; the payloads carry the versioned single-use ticket and no
 // credential.
 func TestPairMintOperatorSuccess(t *testing.T) {
-	stubPairAddresses(t, "workshop.local", "192.168.1.20")
+	stubPairAddresses(t, "workshop.local", testPairHost)
 	h, store, sessions := pairSettingsEnv(t)
 	c := operatorCookie(t, sessions)
 
-	w := do(h, "POST", "/api/pair", "192.168.1.44:5555", withCookie(c))
+	w := do(h, "POST", "/api/pair", testPairPeer+":5555", withCookie(c))
 	if w.Code != http.StatusOK {
 		t.Fatalf("mint = %d, want 200 (body %q)", w.Code, strings.TrimSpace(w.Body.String()))
 	}
@@ -174,7 +179,7 @@ func TestPairMintOperatorSuccess(t *testing.T) {
 // one-time redirect flow. This catches routing/cookie behavior that direct
 // handler calls cannot.
 func TestPairSettingsE2EHTTPRoundTrip(t *testing.T) {
-	stubPairAddresses(t, "workshop.local", "192.168.1.20")
+	stubPairAddresses(t, "workshop.local", testPairHost)
 	dir := t.TempDir()
 	storePath := filepath.Join(dir, "pairing.json")
 	sessions := websession.NewStore(12*time.Hour, []byte("test-key-test-key-test-key-32byt"))
@@ -232,7 +237,7 @@ func TestPairSettingsE2EHTTPRoundTrip(t *testing.T) {
 // 3. A console NOT armed for pairing fails closed: no ticket, and the exact
 // restart command instead of a pretend "enabled".
 func TestPairMintFailsClosedWhenNotArmed(t *testing.T) {
-	stubPairAddresses(t, "workshop.local", "192.168.1.20")
+	stubPairAddresses(t, "workshop.local", testPairHost)
 	// A plain loopback dev console: no --pair, no requireLogin.
 	h := newTestHandler(t, Options{})
 	w := do(h, "POST", "/api/pair", "127.0.0.1:5555", nil)
@@ -264,7 +269,7 @@ func TestPairMintRejectsDeviceSession(t *testing.T) {
 	deviceCookie := redeemScan(t, h, store, nil, time.Hour)
 
 	before, _ := store.load()
-	w := do(h, "POST", "/api/pair", "192.168.1.44:5555", withCookie(deviceCookie))
+	w := do(h, "POST", "/api/pair", testPairPeer+":5555", withCookie(deviceCookie))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("device mint = %d, want 403", w.Code)
 	}
@@ -277,7 +282,7 @@ func TestPairMintRejectsDeviceSession(t *testing.T) {
 // 5. An anonymous LAN visitor cannot mint: the gate refuses before the handler.
 func TestPairMintRejectsAnonymousLAN(t *testing.T) {
 	h, store, _ := pairSettingsEnv(t)
-	w := do(h, "POST", "/api/pair", "192.168.1.44:5555", nil)
+	w := do(h, "POST", "/api/pair", testPairPeer+":5555", nil)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("anonymous LAN mint = %d, want 403", w.Code)
 	}
@@ -293,7 +298,7 @@ func TestPairHostLoginEnforcedOffLoopback(t *testing.T) {
 	h, _, _ := pairSettingsEnv(t)
 	hdr := http.Header{}
 	hdr.Set("Accept", "text/html")
-	w := do(h, "GET", "/", "192.168.1.44:5555", hdr)
+	w := do(h, "GET", "/", testPairPeer+":5555", hdr)
 	if w.Code != http.StatusFound {
 		t.Fatalf("unpaired LAN visit = %d, want 302 to /login", w.Code)
 	}
@@ -304,11 +309,11 @@ func TestPairHostLoginEnforcedOffLoopback(t *testing.T) {
 
 // 7. Lifecycle: a ticket minted from Settings redeems exactly once.
 func TestPairSettingsLifecycle(t *testing.T) {
-	stubPairAddresses(t, "workshop.local", "192.168.1.20")
+	stubPairAddresses(t, "workshop.local", testPairHost)
 	h, store, sessions := pairSettingsEnv(t)
 	c := operatorCookie(t, sessions)
 
-	w := do(h, "POST", "/api/pair", "192.168.1.44:5555", withCookie(c))
+	w := do(h, "POST", "/api/pair", testPairPeer+":5555", withCookie(c))
 	if w.Code != http.StatusOK {
 		t.Fatalf("mint = %d, want 200", w.Code)
 	}
@@ -321,7 +326,7 @@ func TestPairSettingsLifecycle(t *testing.T) {
 	u, _ := url.Parse(resp.Addresses[0].URL)
 	redeem := pairRedeemPath + "?" + u.RawQuery
 
-	first := do(h, "GET", redeem, "192.168.1.44:6666", nil)
+	first := do(h, "GET", redeem, testPairPeer+":6666", nil)
 	if first.Code != http.StatusSeeOther {
 		t.Fatalf("first redemption = %d, want 303 (body %q)", first.Code, strings.TrimSpace(first.Body.String()))
 	}
@@ -329,7 +334,7 @@ func TestPairSettingsLifecycle(t *testing.T) {
 		t.Fatalf("live devices after redeem = %d, want 1", n)
 	}
 	// Single use: the same ticket is refused the second time.
-	second := do(h, "GET", redeem, "192.168.1.44:6666", nil)
+	second := do(h, "GET", redeem, testPairPeer+":6666", nil)
 	if second.Code == http.StatusSeeOther {
 		t.Fatal("a Settings-minted ticket redeemed twice — not single-use")
 	}
@@ -360,7 +365,7 @@ func TestPairSettingsRenderContent(t *testing.T) {
 		t.Fatal("phone pairing still has an on/off switch; it must be an action button")
 	}
 
-	js := readArtifact(t, "app.js")
+	js := readArtifact(t, "phone_access.js")
 	for _, want := range []string{
 		"Add to Home Screen", // iOS Safari step
 		"Add to Home screen", // Android Chrome step
@@ -370,7 +375,7 @@ func TestPairSettingsRenderContent(t *testing.T) {
 		"Pairing QR code for ", // the QR <img alt> — accessibility
 	} {
 		if !strings.Contains(js, want) {
-			t.Fatalf("app.js is missing instruction/accessibility content: %q", want)
+			t.Fatalf("phone_access.js is missing instruction/accessibility content: %q", want)
 		}
 	}
 }

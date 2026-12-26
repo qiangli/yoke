@@ -33,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"io"
 	"net"
 	"net/http"
@@ -40,6 +41,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -511,7 +513,7 @@ func TestDOMPairingScopeIsChosenByTheOperator(t *testing.T) {
 			if(!t) return "NO TERMINAL BOX"; t.checked=true; return "ticked";})()`, new(string)),
 		chromedp.Evaluate(`fetch("api/pair",{method:"POST",
 			headers:{Accept:"application/json","Content-Type":"application/json"},
-			body:JSON.stringify({scope:selectedPairScope()})})
+			body:JSON.stringify({scope:window.phoneAccess.selectedPairScope()})})
 			.then(r=>r.json()).then(d=>JSON.stringify((d.scope||[]).sort()))`, &scopeAfter,
 			func(p *runtime.EvaluateParams) *runtime.EvaluateParams {
 				return p.WithAwaitPromise(true)
@@ -2275,4 +2277,44 @@ func TestDOMRegisteredAppTile(t *testing.T) {
 	if landed != "upstream /" {
 		t.Errorf("clicking the tile landed on %q", landed)
 	}
+}
+
+func TestTodayPhonePanel(t *testing.T) {
+	stubPairAddresses(t, "desk.local", testPairHost)
+	site := t.TempDir()
+	t.Setenv("BASHY_APPS_DIR", t.TempDir())
+	if err := os.WriteFile(filepath.Join(site, "index.html"), []byte("<!doctype html><title>Today</title>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fleet.New(fleet.WithAppValidate(ValidateRegisteredApp)).SaveApp(fleet.App{Name: "today", Label: "Today", Type: fleet.AppTypeSite, Source: site}); err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/pair.json"
+	base, ctx, errs := domEnv(t, Options{Pairing: true, PairStorePath: path, Sessions: websession.NewStore(time.Hour, nil)})
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	for _, page := range []string{"/", "/today/"} {
+		btn := "#settings-btn"
+		if page != "/" {
+			btn = "#today-phone"
+		}
+		if err := chromedp.Run(ctx, chromedp.Navigate(base+page), chromedp.Poll(`!!document.querySelector("`+btn+`")`, nil), chromedp.Poll(`location.pathname!=="/"||apps.some(a=>a.name==="today")`, nil), chromedp.Click(btn, chromedp.ByQuery), chromedp.Poll(`document.querySelectorAll('#pair-section').length===1&&document.querySelector('.pair-scope-box[value=today]')?.checked===(location.pathname!='/')&&!document.querySelector('.pair-scope-box[value=terminal]:checked,.pair-scope-box[value=files]:checked')`, nil)); err != nil {
+			t.Fatal(page, err)
+		}
+	}
+	if st, err := newPairStore(path).load(); err != nil || len(st.Tickets) != 0 {
+		t.Fatal("opened a pass")
+	}
+	var reason string
+	if err := chromedp.Run(ctx, chromedp.Click("#pair-btn", chromedp.ByQuery), chromedp.Poll(`document.querySelector(".pair-qr")!==null||document.querySelector("#pair-panel").innerText.length>0&&!document.querySelector("#pair-panel").innerText.includes("Minting")`, nil), chromedp.Evaluate(`document.querySelector(".pair-qr")?"":document.querySelector("#pair-panel").innerText`, &reason)); err != nil || reason != "" {
+		t.Fatal(err, reason, errs())
+	}
+	if err := chromedp.Run(ctx, chromedp.WaitVisible(".pair-qr", chromedp.ByQuery)); err != nil {
+		t.Fatal(err)
+	}
+	st := newPairStore(path).mustLoad(t)
+	if len(st.Tickets) != 1 || !slices.Contains(st.Tickets[0].Scope, "today") {
+		t.Fatal("Today missing from pass")
+	}
+	assertNoJSErrors(t, "Phone access", errs())
 }

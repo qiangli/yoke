@@ -91,7 +91,7 @@ func checkChatDeviceScope(r *http.Request, scopes []string, write bool) error {
 	if write {
 		need = scopeTodayChatWrite
 	}
-	if !slices.Contains(scopes, need) {
+	if !slices.Contains(scopes, need) && !(r.URL.Path == "/api/today/chat/messages" && slices.Contains(scopes, "today")) {
 		return fmt.Errorf("chat refused: missing required scope %q", need)
 	}
 	return nil

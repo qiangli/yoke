@@ -125,7 +125,7 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		// because Scope stays nil and ValidateScope passes it through.
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
 	}
-	if err := ValidateScope(req.Scope, s.panels); err != nil {
+	if err := ValidateScope(req.Scope, s.currentPanels()); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"enabled": true,
 			"error":   err.Error(),
