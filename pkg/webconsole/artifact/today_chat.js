@@ -39,6 +39,10 @@
   #today-chat-card.tc-locked #today-chat-notice {text-align:center}
   .tc-agent small:not(.tc-state) {display:block;white-space:normal}
   .tc-state{font-size:12px;margin-left:6px;white-space:nowrap}
+  .tc-agent .tc-label small.tc-goal {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tc-pop input[type=search]{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;position:sticky;top:0}
+  #today-chat-card #today-chat-sprint{border:1px solid var(--border);max-width:100%;overflow-wrap:anywhere;text-align:left}
+  #today-chat-sprint::after{content:' ⌄'}
   .tc-empty {font-size:14px}
   #today-chat-agent .tc-label {flex:1}
   #today-chat-slot {container-type:inline-size}
@@ -277,7 +281,13 @@
 
   launch.hidden = true;
 
+  let sprintPicker = null;
   function closeMenus() {
+    if (sprintPicker) {
+      sprintPicker.setAttribute('aria-expanded', 'false');
+      sprintPicker = null;
+      renderAgents();
+    }
     menu.hidden = people.hidden = true;
     agent.setAttribute('aria-expanded', 'false');
     more.setAttribute('aria-expanded', 'false');
@@ -289,7 +299,7 @@
     ]) {
     trigger.setAttribute('aria-controls', pop.id);
     trigger.onclick = () => {
-      const open = pop.hidden;
+      const open = pop.hidden || sprintPicker;
       closeMenus();
       if (open) {
         pop.hidden = false;
@@ -311,14 +321,18 @@
   }
   people.onkeydown = e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const rows = Array.from(people.children);
+    const rows = Array.from(people.querySelectorAll('button'));
+    if (sprintPicker && e.target.matches('input')) {
+      if (e.key === 'Enter' && !e.isComposing) rows[0]?.click();
+      if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    }
     const i = rows.indexOf(document.activeElement);
     let row;
     if (e.key === 'ArrowDown') row = rows[(i + 1) % rows.length];
-    else if (e.key === 'ArrowUp') row = rows[(i + rows.length - 1) % rows.length];
+    else if (e.key === 'ArrowUp') row = rows.at(i <= 0 ? -1 : i - 1);
     else if (e.key === 'Home') row = rows[0];
     else if (e.key === 'End') row = rows.at(-1);
-    else if (e.key.length === 1 && e.key.trim()) {
+    else if (!sprintPicker && e.key.length === 1 && e.key.trim()) {
       row = rows.slice(i + 1).concat(rows.slice(0, i + 1)).find(r => r.querySelector('strong').textContent
         .toLocaleLowerCase().startsWith(e.key.toLocaleLowerCase()));
     }
@@ -328,11 +342,11 @@
     }
   };
   document.addEventListener('click', e => {
-    if (!card.firstChild.contains(e.target) && !menu.contains(e.target)) closeMenus()
+    if (!card.firstChild.contains(e.target) && !menu.contains(e.target) && !people.contains(e.target) && e.target !== sprintPicker) closeMenus()
   });
   card.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
-      const trigger = people.hidden ? more : agent;
+      const trigger = sprintPicker || (people.hidden ? more : agent);
       if (!people.hidden || !menu.hidden) trigger.focus();
       closeMenus()
     }
@@ -580,24 +594,7 @@
       });
     const rank = a => a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 2;
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
-    const focused = people.contains(document.activeElement) ? document.activeElement.dataset.agent : null;
-    const scroll = people.scrollTop;
-    people.replaceChildren();
-    for (const a of agents) {
-      const row = el('button', {
-        type: 'button',
-        class: 'tc-agent'
-      }, ...label(a, true));
-      row.dataset.agent = a.id;
-      row.setAttribute('aria-current', String(a.id === active));
-      row.onclick = () => choose(a);
-      people.append(row);
-    }
-    if (focused) {
-      people.scrollTop = scroll;
-      focusRow(Array.from(people.children).find(r => r.dataset.agent === focused) || people
-        .firstElementChild);
-    }
+    if (!sprintPicker) renderAgents();
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent ⌄';
       form.hidden = true;
@@ -618,7 +615,7 @@
         launch.hidden = true;
         send.disabled = false;
       } else if (launch.hidden && (form.hidden || send.textContent === 'Send')) {
-        prepareStart(current()).catch(() => unavailable('Could not load projects.'));
+        prepareStart(current()).catch(() => unavailable('Could not load sprints.'));
       }
       draw();
     } else {
@@ -672,7 +669,7 @@
       send.disabled = true;
       start = null
     } else if (!a.seat) prepareStart(a).catch(() => {
-      if (active === a.id) unavailable('Could not load projects.')
+      if (active === a.id) unavailable('Could not load sprints.')
     });
     draw();
     if (failures.has(key())) showFailed();
@@ -811,6 +808,94 @@
       href: account ? '/view/team' : '/team/'
     }, 'Team'))
   }
+  function choiceRow(...children) {
+    return el('button', {type:'button', class:'tc-agent'}, ...children);
+  }
+
+  function renderAgents() {
+    const focused = people.contains(document.activeElement) ? document.activeElement.dataset.agent : null;
+    const scroll = people.scrollTop;
+    people.replaceChildren();
+    for (const a of agents) {
+      const row = choiceRow(...label(a, true));
+      row.dataset.agent = a.id;
+      row.setAttribute('aria-current', String(a.id === active));
+      row.onclick = () => choose(a);
+      people.append(row);
+    }
+    if (focused) {
+      people.scrollTop = scroll;
+      focusRow(Array.from(people.children).find(r => r.dataset.agent === focused) || people
+        .firstElementChild);
+    }
+  }
+
+  function workPicker(a, projects) {
+    const folders = projects.filter(p => !p.number);
+    const cards = projects.filter(p => p.number);
+    const fresh = {id: 'new', name: 'Something new, no sprint yet'};
+    const choices = [...cards, fresh];
+    const title = p => p.number ? p.number + ' · ' + p.name : p.name;
+    const key = 'today.sprint.' + a.id;
+    const toggle = button('sprint', 'Choose a sprint');
+    toggle.setAttribute('aria-controls', people.id);
+    toggle.setAttribute('aria-expanded', 'false');
+    const project = el('select', {id:'today-chat-project', 'aria-label':'Folder'},
+      ...folders.map(p => new Option(p.name, p.id)));
+    const folder = el('label', {}, 'Folder ', project);
+    let selected, last;
+    try {
+      selected = choices.find(p => p.id === localStorage.getItem(key));
+      last = localStorage.getItem('today.lastFolder');
+    } catch {}
+    project.value = (folders.find(p => p.id === last) || folders.find(p => p.main) || folders[0])?.id || '';
+    function update() {
+      toggle.textContent = selected ? title(selected) : 'Choose a sprint';
+      folder.hidden = selected !== fresh;
+    }
+    update();
+    toggle.onclick = () => {
+      const open = sprintPicker !== toggle;
+      closeMenus();
+      if (!open) return;
+      sprintPicker = toggle;
+      toggle.setAttribute('aria-expanded', 'true');
+      const filter = el('input', {type:'search', 'aria-label':'Filter sprints',
+        placeholder:'Sprint number or words', autocomplete:'off'});
+      people.replaceChildren(filter);
+      filter.oninput = () => {
+        people.querySelectorAll('button').forEach(row => row.remove());
+        const words = filter.value.toLocaleLowerCase().trim().split(/\s+/);
+        for (const p of choices) {
+          const haystack = (title(p) + ' ' + (p.goal || '')).toLocaleLowerCase();
+          if (p !== fresh && !words.every(word => haystack.includes(word))) continue;
+          const label = el('span', {class:'tc-label'}, el('strong', {}, title(p)));
+          if (p.goal) label.append(el('small', {class:'tc-goal', title:p.goal}, p.goal));
+          const row = choiceRow(label);
+          row.setAttribute('aria-current', String(p === selected));
+          row.onclick = () => {
+            selected = p;
+            try { localStorage.setItem(key, p.id) } catch {}
+            update();
+            closeMenus();
+            toggle.focus();
+          };
+          people.append(row);
+        }
+        people.scrollTop = 0;
+      };
+      filter.oninput();
+      people.hidden = false;
+      filter.focus();
+    };
+    return {toggle, folder, destination() {
+      if (selected?.number) return {sprint:selected.id};
+      if (selected === fresh && project.value) return {project:project.value};
+      status(selected ? 'No project folder is available.' : 'Choose a sprint or something new.');
+      toggle.focus();
+    }};
+  }
+
   let start = null;
   async function prepareStart(a) {
     start = null;
@@ -819,39 +904,25 @@
     const res = await fetch('/api/today/chat/projects', {
       cache: 'no-store'
     });
-    const projects = res.ok ? await res.json() : [];
-    if (current()?.id !== a.id || current().seat || current().busy) return;
-    if (!projects.length) return unavailable('No project is available.');
-    if (!launch.hidden) return;
-    const project = el('select', {
-      id: 'today-chat-project',
-      'aria-label': 'Project'
-    }, ...projects.map(p => new Option(p.name, p.id)));
-    let last;
-    try {
-      last = localStorage.getItem('today.project.' + a.id)
-    } catch {}
-    if (projects.some(p => p.id === last)) project.value = last;
-    if (projects.length > 1 && !projects.some(p => p.id === last)) {
-      project.prepend(new Option('Choose a project', '', true, true));
-    }
+    const projects = res.ok ? await res.json() : null;
+    if (current()?.id !== a.id || current().seat || current().busy || !launch.hidden) return;
+    if (!projects) return unavailable('Could not load sprints.');
+    const picker = workPicker(a, projects);
     const consent = el('input', {
       type: 'checkbox',
       autocomplete: 'off'
     });
 
-    launch.replaceChildren(a.nick + ' is not running. Start in ', project, el('label', {}, consent,
+    launch.replaceChildren(a.nick + ' is not running. Work on ', picker.toggle, picker.folder, el('label', {}, consent,
       ' May work without asking me first'));
     launch.hidden = false;
     send.disabled = false;
     start = async () => {
       const text = input.value;
       if (!text.trim() || send.disabled || agent.disabled) return;
-      if (!project.value) {
-        status('Choose a project.');
-        project.focus();
-        return
-      }
+      const destination = picker.destination();
+      if (!destination) return;
+      closeMenus();
       status('Starting ' + a.nick + '…');
       send.disabled = agent.disabled = true;
       epoch++;
@@ -864,7 +935,7 @@
           },
           body: JSON.stringify({
             name: a.name,
-            project: project.value,
+            ...destination,
             task: Array.from(text.trim()).slice(0, 140).join(''),
             unattended: consent.checked
           })
@@ -874,7 +945,7 @@
           href: '/team/'
         }, 'Team'));
         try {
-          localStorage.setItem('today.project.' + a.id, project.value)
+          localStorage.setItem('today.lastFolder', body.folder || destination.project || '')
         } catch {}
         launch.hidden = true;
         Object.assign(current(), {
@@ -883,7 +954,7 @@
           running: true
         });
         send.disabled = false;
-        await deliver(text, body.seat);
+        await deliver((body.intro || '') + text, body.seat, undefined, text);
       } catch {
         status('Could not confirm the start.', el('a', {
           href: '/team/'
@@ -899,7 +970,7 @@
     const failed = failures.get(key());
     if (!failed) return;
     const retry = button('retry', 'Try again');
-    retry.onclick = () => deliver(failed.text, failed.seat, failed.id);
+    retry.onclick = () => deliver(failed.text, failed.seat, failed.id, failed.draft);
     const box = el('div', {
         class: 'tc-msg tc-owner tc-failed'
       }, failed.text,
@@ -911,7 +982,7 @@
     list.scrollTop = list.scrollHeight;
   }
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
-    '-')) {
+    '-'), draft = text) {
     if (send.disabled || !seat) return;
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;
@@ -930,6 +1001,7 @@
       if (body.sign_in_required) failure(body);
       else {
         failures.set(contact, {
+          draft,
           text,
           seat,
           id,
@@ -966,7 +1038,7 @@
         return;
       }
       remember(null);
-      if (input.value === text) input.value = '';
+      if (input.value === draft) input.value = '';
       drafts.set(key(), input.value);
       await load();
       schedule(true);
@@ -999,6 +1071,8 @@
     }
     if (!a.seat) return start?.();
     const previous = failures.get(key()) || pending;
+    if (previous?.seat === a.seat && previous.draft === text)
+      return deliver(previous.text, a.seat, previous.id, text);
     deliver(text, a.seat, previous?.seat === a.seat && previous.text === text ? previous.id : undefined);
   };
   load();

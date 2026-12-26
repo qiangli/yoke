@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -232,8 +233,8 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	var in struct {
-		Name, Task, Project string
-		Unattended          bool
+		Name, Task, Project, Sprint string
+		Unattended                  bool
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, teamMaxBody))
 	dec.DisallowUnknownFields()
@@ -241,16 +242,40 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "Choose a member and describe the work in up to 140 characters."})
 		return
 	}
-	var repo string
-	for _, pr := range todayProjects() {
-		if pr.ID == in.Project {
-			repo = pr.path
+	var repo, intro string
+	if in.Sprint != "" {
+		cards, err := weave.TodaySprints()
+		if err != nil || in.Project != "" {
+			writeJSON(w, 400, map[string]any{"error": "Choose one open sprint."})
+			return
+		}
+		for _, card := range cards {
+			if card.UUID != in.Sprint {
+				continue
+			}
+			if card.Root == "" {
+				writeJSON(w, 400, map[string]any{"error": "This sprint’s folder is missing. Check the folder or choose another sprint."})
+				return
+			}
+			repo = card.Root
+			intro = fmt.Sprintf("Sprint %d · %s\nRead the card with bashy sprint show %d.\n\n", card.Number, cardText(card.Title), card.Number)
 			break
 		}
-	}
-	if repo == "" {
-		writeJSON(w, 400, map[string]any{"error": projectHelp})
-		return
+		if repo == "" {
+			writeJSON(w, 400, map[string]any{"error": "That sprint is no longer open. Choose another sprint."})
+			return
+		}
+	} else {
+		for _, pr := range todayProjects() {
+			if pr.ID == in.Project {
+				repo = pr.path
+				break
+			}
+		}
+		if repo == "" {
+			writeJSON(w, 400, map[string]any{"error": projectHelp})
+			return
+		}
 	}
 	p, err := teamPoolOpen(r.Context())
 	if err == nil {
@@ -263,7 +288,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 				}
 				_, err = p.LeaseForOwner(r.Context(), agentpool.Request{Repo: repo, Role: "worker", Task: in.Task, Member: name}, in.Unattended)
 				if err == nil {
-					writeJSON(w, 201, map[string]any{"ok": true, "seat": "member:" + name})
+					writeJSON(w, 201, map[string]any{"ok": true, "seat": "member:" + name, "intro": intro, "folder": folderID(repo)})
 					return
 				}
 				break
@@ -277,13 +302,25 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 400, map[string]any{"error": "Choose an available member from Team."})
 }
 
-const projectHelp = "Choose a project. To add one, run bashy sprint track N from its Git checkout."
+// Card prose can itself mention private checkout paths.
+var cardPath = regexp.MustCompile(`(^|[[:space:](="'\[])([A-Za-z]:[\\/]|/)[^[:space:]]+`)
+
+func cardText(s string) string {
+	return cardPath.ReplaceAllString(s, "${1}[folder]")
+}
+
+const projectHelp = "Choose an available project folder."
 
 type todayProject struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	path string
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Number int64  `json:"number,omitempty"`
+	Goal   string `json:"goal,omitempty"`
+	Main   bool   `json:"main,omitempty"`
+	path   string
 }
+
+func folderID(root string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(root))) }
 
 func todayProjects() []todayProject {
 	roots := weave.TodayProjects()
@@ -292,20 +329,30 @@ func todayProjects() []todayProject {
 	for _, root := range roots {
 		counts[filepath.Base(root)]++
 	}
-	for _, root := range roots {
+	for i, root := range roots {
 		name := filepath.Base(root)
-		id := fmt.Sprintf("%x", sha256.Sum256([]byte(root)))
+		id := folderID(root)
 		if counts[name] > 1 {
-			name += " · " + filepath.Base(filepath.Dir(root)) + " · " + id[:6]
+			name += " · " + id[:6]
 		}
-		out = append(out, todayProject{id, name, root})
+		out = append(out, todayProject{ID: id, Name: name, Main: i == 0, path: root})
 	}
 	return out
 }
+
 func (s *server) handleTodayProjects(w http.ResponseWriter, r *http.Request) {
 	if !s.teamGate(w, r, false) {
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, 200, todayProjects())
+	cards, err := weave.TodaySprints()
+	if err != nil {
+		writeJSON(w, 503, map[string]any{"error": "Could not read the sprint board."})
+		return
+	}
+	out := make([]todayProject, 0, len(cards))
+	for _, card := range cards {
+		out = append(out, todayProject{ID: card.UUID, Name: cardText(card.Title), Number: card.Number, Goal: cardText(card.Goal)})
+	}
+	writeJSON(w, 200, append(out, todayProjects()...))
 }

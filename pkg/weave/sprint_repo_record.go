@@ -331,32 +331,68 @@ func adoptOpenRepoSprints(dir string, w io.Writer) error {
 	return err
 }
 
-// TodayProjects offers existing Git worktrees tracked by the host board or
-// discovered by the sprint record reader. Never accept a path from a form.
-func TodayProjects() []string {
-	roots := append(homeSprintRepos(), sprintRecordRoots()...)
-	if dir, err := sprintStoreDir(); err == nil {
-		if q, err := loadWeaveQueue(dir); err == nil {
-			for _, s := range q.Stories {
-				if s != nil {
-					roots = append(roots, s.StoryRoots...)
-				}
-			}
+// TodaySprint is a read-only choice. A missing checkout leaves Root empty.
+type TodaySprint struct {
+	Number            int64
+	UUID, Title, Goal string
+	Root              string `json:"-"`
+}
+
+func TodaySprints() ([]TodaySprint, error) {
+	dir, err := sprintStoreDir()
+	if err != nil {
+		return nil, err
+	}
+	q, err := loadStoredBriefBoard(dir)
+	if err != nil {
+		return nil, err
+	}
+	rank := map[string]int{"doing": 0, "review": 1, "backlog": 2}
+	var cards []*weaveStory
+	for _, s := range q.Stories {
+		if _, ok := rank[s.Column]; ok {
+			cards = append(cards, s)
 		}
 	}
+	sort.Slice(cards, func(i, j int) bool {
+		a, b := cards[i], cards[j]
+		if a.Column != b.Column {
+			return rank[a.Column] < rank[b.Column]
+		}
+		return a.ID > b.ID
+	})
+	var out []TodaySprint
+	for _, s := range cards {
+		choice := TodaySprint{Number: s.ID, UUID: s.UUID, Title: s.Title, Goal: s.PrimaryGoal}
+		if len(s.StoryRoots) > 0 && filepath.IsAbs(s.StoryRoots[0]) {
+			root := storyRootIdentity(s.StoryRoots[0])
+			if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
+				choice.Root = root
+			}
+		}
+		out = append(out, choice)
+	}
+	return out, nil
+}
+
+// TodayProjects offers the current checkout first, then managed repositories.
+// Historical card roots and linked worktrees are not new-work destinations.
+func TodayProjects() []string {
+	main, _ := normalizeStoryRoot("")
+	roots := homeSprintRepos()
+	sort.Strings(roots)
 	seen := map[string]bool{}
 	var out []string
-	for _, root := range roots {
+	for _, root := range append([]string{main}, roots...) {
 		if !filepath.IsAbs(root) {
 			continue
 		}
 		root = storyRootIdentity(root)
-		if _, err := os.Stat(filepath.Join(root, ".git")); err != nil || seen[root] {
+		if st, err := os.Stat(filepath.Join(root, ".git")); err != nil || !st.IsDir() || seen[root] {
 			continue
 		}
 		seen[root] = true
 		out = append(out, root)
 	}
-	sort.Strings(out)
 	return out
 }
