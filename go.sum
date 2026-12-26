@@ -813,8 +813,8 @@ github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d h1:9Ve2M54Pi+k0p
 github.com/qiangli/coreutils v0.0.0-20261225064100-1df64ee8fb6d/go.mod h1:hMrBJ8JSlv6uEM/xzCTdHOlpJnbf+M11AAfKDS1Sv10=
 github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261225064100-1df64ee8fb6d h1:H3jrSW512K0qlb5BJy4bXE6nN+oODPuGfbya1JHBIog=
 github.com/qiangli/coreutils/third_party/goawk v0.0.0-20261225064100-1df64ee8fb6d/go.mod h1:Le6Thtg9hV79moxaF31tDROc0yQkfq2btRlA/a1l9ys=
-github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226111746-b9692f3f4995 h1:/cO55mSoSAbXYx5Fe2oQSg5ZCpWlMJ9vLAJFWgXgNuQ=
-github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226111746-b9692f3f4995/go.mod h1:8TiJpZObKmdEea1A19YeJ05xVY/TouAwdh8mBZ2pBsI=
+github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226194652-6837a024c804 h1:tmKhGER8Jv+9UcVvDTZfPNbj+OJXF8nqZSGDelRmuXk=
+github.com/qiangli/filebrowser-quantum/backend v0.0.0-20261226194652-6837a024c804/go.mod h1:8TiJpZObKmdEea1A19YeJ05xVY/TouAwdh8mBZ2pBsI=
 github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be h1:Xv6MbE4Ru3aN638bTQVkrSyp1/g5M7wozvA0rPTmoC8=
 github.com/qiangli/gfy v0.0.0-20261121101804-aab4f6fad5be/go.mod h1:bvO9bEum6k8qJAZBqp8PVO4p3fqcvaK+54PUSMlz2yg=
 github.com/qiangli/gotreesitter v0.0.0-20261121101804-5522e72a297d h1:J+o7c0QM7xBipxo831hhkpEFUbUnpgcj5OxFxToViGE=
