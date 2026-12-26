@@ -97,19 +97,20 @@ func TestTeamPhoneRead(t *testing.T) {
 	if err := room.SetTurn(card, &room.TurnStop{State: "limit", Reason: "Usage limit reached", Since: time.Now().UTC().Add(-time.Minute), Reset: time.Now().UTC().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	c := teamPhoneCookie(t, s, "team")
+	_, c := phoneTeamWriteCookie(t, s, "team")
+
 	for _, path := range []string{"/team/", "/team.js", "/api/team"} {
 		w := teamReq(h, "GET", path, "localhost", "", "", c, false)
 		if w.Code != 200 {
 			t.Errorf("%s returned %d", path, w.Code)
 		}
 		if path == "/api/team" {
-			for _, key := range []string{"Yara", "Claude", "limit", "stop_reset", "Draft update"} {
+			for _, key := range []string{"Yara", "Claude", "limit", "stop_reset"} {
 				if !strings.Contains(w.Body.String(), key) {
 					t.Errorf("missing %s", key)
 				}
 			}
-			if strings.Contains(w.Body.String(), "silas-tm") {
+			if strings.Contains(w.Body.String(), "silas-tm") || strings.Contains(w.Body.String(), "Draft update") {
 				t.Error("phone exposed addable members")
 			}
 		}
@@ -142,7 +143,7 @@ func TestTeamPhoneRead(t *testing.T) {
 		var ok bool
 		expr := `!!document.querySelector("#team-add-btn").offsetWidth && !!document.querySelector(".tm-actions button")`
 		if who == c {
-			expr = `document.body.innerText.includes("Add or stop members on your computer") && document.body.innerText.includes("limit") && !document.querySelector("#team-add-btn")?.offsetWidth && !document.querySelector(".tm-actions button,#team-nav a[href='today/'],#team-nav a[href='sprint/']")`
+			expr = `document.body.innerText.includes("Make a new code with Team checked") && document.body.innerText.includes("limit") && !document.querySelector("#team-add-btn")?.offsetWidth && !document.querySelector(".tm-actions button,#team-nav a[href='today/'],#team-nav a[href='sprint/']")`
 		}
 		if err := chromedp.Run(ctx, network.SetCookie(sessionCookie, who.Value).WithURL(srv.URL+"/"), chromedp.Navigate(srv.URL+"/team/"), chromedp.WaitVisible(".tm-card", chromedp.ByQuery), chromedp.Evaluate(expr, &ok)); err != nil || !ok {
 			t.Fatalf("wrong Team controls (owner %v): %v", who == owner, err)
