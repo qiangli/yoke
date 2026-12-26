@@ -5,6 +5,8 @@ package room
 import (
 	"strconv"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 // Windows access rights / exit-code sentinels not exported by the std syscall
@@ -58,4 +60,23 @@ func pidStart(pid int) (string, bool) {
 		return "", false
 	}
 	return strconv.FormatUint(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime), 10), true
+}
+
+func processOwned(pid int) bool {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	var token windows.Token
+	if windows.OpenProcessToken(h, windows.TOKEN_QUERY, &token) != nil {
+		return false
+	}
+	defer token.Close()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return false
+	}
+	self, err := windows.GetCurrentProcessToken().GetTokenUser()
+	return err == nil && user.User.Sid.Equals(self.User.Sid)
 }

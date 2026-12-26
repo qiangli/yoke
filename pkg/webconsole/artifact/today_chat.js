@@ -40,6 +40,9 @@
   .tc-agent small:not(.tc-state) {display:block;white-space:normal}
   .tc-state{font-size:12px;margin-left:6px;white-space:nowrap}
   .tc-agent .tc-label small.tc-goal {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tc-state.tc-stopped {white-space:normal}
+  #today-chat-agent .tc-context {display:block;color:var(--muted-foreground);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tc-pop .tc-count {display:block;padding:8px 10px;color:var(--muted-foreground)}
   .tc-pop input[type=search]{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;position:sticky;top:0}
   #today-chat-card #today-chat-sprint{border:1px solid var(--border);max-width:100%;overflow-wrap:anywhere;text-align:left}
   #today-chat-sprint::after{content:' ⌄'}
@@ -525,14 +528,15 @@
 
     const last = historyFor(a).at(-1);
     const waiting = last && last.role !== 'owner' && /\?\s*$/.test(last.text);
-    const state = a.busy ? 'busy' : !a.running ? 'not running' : working(a) ? 'working' : waiting ?
-      'Waiting for you' : 'ready';
+    const state = a.stopped || (a.busy ? 'busy' : !a.running ? 'not running' : working(a) ? 'working' : waiting ?
+      'Waiting for you' : 'ready');
     line.append(el('small', {
-      class: 'tc-state'
+      class: 'tc-state' + (a.stopped ? ' tc-stopped' : '')
     }, state));
     if (details) line.querySelector('strong').after(line.querySelector('.tc-state'));
     if (details && a.seats.includes('assistant')) line.append(el('small', {}, 'your assistant'));
-    if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
+    if (a.context) line.append(el('small', {class:'tc-context', title:a.context}, a.context));
+    else if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
     return [el('span', {
       class: 'tc-dot' + (a.running ? ' live' : ''),
       title: state,
@@ -541,8 +545,8 @@
   }
 
   function historyFor(a) {
-    return (view.messages || []).filter(m => m.agent_key && a.agent_key ? m.agent_key === a.agent_key : a
-      .seats.includes(m.seat || 'assistant'));
+    return (view.messages || []).filter(m => m.agent_key && a.agent_key ?
+      m.agent_key === a.agent_key || m.agent_key === a.session_key : a.seats.includes(m.seat || 'assistant'));
   }
 
   function working(a) {
@@ -555,15 +559,18 @@
 
   function roster() {
     const map = new Map();
+    const assigned = new Set();
     const seats = view.phone ? view.seats || [] : view.seats?.length ? view.seats : [{
       id: 'assistant',
       name: view.assistant_name
     }];
     for (const seat of seats) {
       if (!seat.name && seat.id !== 'assistant') continue;
-      const member = members.find(m => seat.agent_key ? m.agent_key === seat.agent_key : m.name === seat
-        .name || m.nick === seat.name);
+      const member = members.find(m => seat.agent_key ?
+        m.agent_key === seat.agent_key || seat.role_key && m.agent_key === seat.role_key :
+        m.name === seat.name || m.nick === seat.name);
       if (view.needs_assistant && !account && seat.id === 'assistant') continue;
+      if (member) assigned.add(member);
       const id = seat.agent_key || member?.agent_key || member?.name || seat.name || 'assistant';
       const a = map.get(id) || {
         ...member,
@@ -577,14 +584,21 @@
       };
       // Keep a single destination. A title alone is no evidence of a session.
       const live = seat.live ?? (seat.id === 'assistant');
-      if (live && !a.running) a.seat = seat.id;
+      if (!a.running && (live || seat.stopped)) {
+        a.seat = seat.id;
+        a.context = seat.context;
+        a.session_key = seat.session_key;
+        a.stopped = seat.stopped;
+        a.nick = member?.nick || seat.nick || a.nick;
+        a.label = seat.label || a.label;
+      }
       a.running ||= live;
       a.seats.push(seat.id);
       if (seat.id.startsWith('manager:')) a.work = seat.task;
       map.set(id, a);
     }
     for (const m of members)
-      if (!map.has(m.agent_key || m.name)) map.set(m.agent_key || m.name, {
+      if (!assigned.has(m) && !map.has(m.agent_key || m.name)) map.set(m.agent_key || m.name, {
         ...m,
         id: m.agent_key || m.name,
         memberName: m.name,
@@ -593,11 +607,16 @@
         busy: !!m.working,
         running: false
       });
-    const rank = a => a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 2;
+    const rank = a => a.stopped ? 2 : a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 3;
     // Keep the chosen conversation visible even after the server drops
     // its seat from the list of live recipients.
     const previous = current();
-    ended = view.phone && previous && !map.has(active) ? {...previous, running:false} : null;
+    if (previous?.session_key && !map.has(active)) {
+      const same = Array.from(map.values()).find(a => a.session_key === previous.session_key);
+      if (same) active = same.id;
+    }
+    ended = previous && (view.phone || previous.seat?.startsWith('session:')) && !map.has(active) ?
+      {...previous, running:false, stopped:''} : null;
     agents = Array.from(map.values()).sort((a, b) => rank(a) - rank(b));
     if (!sprintPicker) renderAgents();
     if (view.phone && !current()) {
@@ -620,7 +639,7 @@
       }
     } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || agents[0], false);
     else if (current()) {
-      if (current().busy) {
+      if (current().busy || current().stopped) {
         launch.hidden = true;
         send.disabled = true;
         start = null;
@@ -670,7 +689,7 @@
     if (active) drafts.set(key(), input.value);
     ended = null;
     active = a.id;
-    for (const row of people.children) row.setAttribute('aria-current', String(row.dataset.agent ===
+    for (const row of people.querySelectorAll('button')) row.setAttribute('aria-current', String(row.dataset.agent ===
       active));
     rendered = '';
     closeMenus();
@@ -679,15 +698,15 @@
     if (focus || !input.value) input.value = drafts.get(key()) ?? (a.seats.includes(pending?.seat) ? pending
       .text : '');
     send.disabled = false;
-    if (a.busy) {
+    if (a.busy || a.stopped) {
       send.disabled = true;
       start = null
     } else if (!a.seat) prepareStart(a).catch(() => {
       if (active === a.id) unavailable('Could not load sprints.')
     });
     draw();
-    if (!ended && failures.has(key())) showFailed();
-    if (focus) (a.busy ? agent : input).focus({
+    if (!ended && !a.stopped && failures.has(key())) showFailed();
+    if (focus) (a.busy || a.stopped ? agent : input).focus({
       preventScroll: true
     });
   }
@@ -695,14 +714,15 @@
   function draw() {
     const a = current();
     if (!a) return;
-    form.hidden = !!a.busy || !!ended;
-    if (ended) {
+    form.hidden = !!a.busy || !!ended || !!a.stopped;
+    if (ended || a.stopped) {
       send.disabled = true;
       notice.replaceChildren();
     }
     assistantAction(a);
     const task = (a.task || '').trim().replace(/[.]+$/, '');
-    availability.textContent = ended ? a.nick + "'s session has ended." : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
+    availability.textContent = ended ? a.nick + "'s session has ended." : a.stopped ?
+      'This session cannot take messages while stopped.' : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
       '.' :
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
@@ -714,7 +734,7 @@
     send.textContent = a.seat ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
     const messages = historyFor(a);
-    const hash = JSON.stringify([messages, working(a), !!ended]);
+    const hash = JSON.stringify([messages, working(a), !!ended, a.stopped]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -727,7 +747,7 @@
         class: 'tc-msg' + (own ? ' tc-owner' : '')
       });
       appendSafeText(box, m.text || '');
-      if (m.status === 'error' && last && !ended) {
+      if (m.status === 'error' && last && !ended && !a.stopped) {
         const text = last,
           retry = el('button', {
             type: 'button',
@@ -747,10 +767,10 @@
     if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
-    else if (!messages.length && !ended) list.append(el('div', {
+    else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
       class: 'tc-empty'
     }, 'Write to ' + a.nick + ' below.'));
-    if (!ended && failures.has(key())) showFailed();
+    if (!ended && !a.stopped && failures.has(key())) showFailed();
     if (bottom) list.scrollTop = list.scrollHeight;
   }
 
@@ -841,6 +861,10 @@
       row.onclick = () => choose(a);
       people.append(row);
     }
+    const running = agents.filter(a => a.running && (a.session_key || a.seat?.startsWith('session:'))).length;
+    if (agents.length) people.append(el('small', {class:'tc-count'},
+      running + (running === 1 ? ' running session. ' : ' running sessions. ') +
+      'The feed also counts stopped agents and agents without a chat terminal.'));
     if (focused) {
       people.scrollTop = scroll;
       focusRow(Array.from(people.children).find(r => r.dataset.agent === focused) || people
@@ -1001,7 +1025,7 @@
   }
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
     '-'), draft = text) {
-    if (send.disabled || !seat) return;
+    if (send.disabled || !seat || current()?.stopped || ended) return;
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;
     clearTimeout(timer);
@@ -1082,7 +1106,7 @@
     e.preventDefault();
     const a = current(),
       text = input.value;
-    if (!text.trim() || send.disabled || agent.disabled) return;
+    if (a?.stopped || ended || !text.trim() || send.disabled || agent.disabled) return;
     if (!a) {
       if (view.phone) return;
       if (view.needs_assistant) return agent.click();

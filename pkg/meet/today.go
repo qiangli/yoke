@@ -24,14 +24,19 @@ import (
 )
 
 type TodaySeat struct {
-	Live     bool   `json:"live"`
-	Nick     string `json:"nick,omitempty"`
-	Label    string `json:"label,omitempty"`
-	AgentKey string `json:"agent_key,omitempty"`
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Task     string `json:"task"`
-	card     room.Card
+	RoleKey    string `json:"role_key,omitempty"`
+	SessionKey string `json:"session_key,omitempty"`
+	Context    string `json:"context,omitempty"`
+	Stopped    string `json:"stopped,omitempty"`
+	Live       bool   `json:"live"`
+	Nick       string `json:"nick,omitempty"`
+	Label      string `json:"label,omitempty"`
+	AgentKey   string `json:"agent_key,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Task       string `json:"task"`
+	card       room.Card
+	instance   string
 }
 
 func (s TodaySeat) CanReceiveNow() bool {
@@ -39,6 +44,7 @@ func (s TodaySeat) CanReceiveNow() bool {
 }
 
 var todayCards = room.PeekMembers
+var todayLocalOwner = room.LocalOwner
 var todaySteer = chat.SteerAsPerson
 
 func TodaySeats() ([]TodaySeat, error) {
@@ -64,6 +70,17 @@ func TodaySeats() ([]TodaySeat, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only local room cards are read. Even a privileged console must not
+	// list another account's processes or attach a role to one.
+	local := make([]room.Card, 0, len(cards))
+	for _, c := range cards {
+		if c.Mode == "shell" || strings.HasPrefix(c.ID, "shell:") ||
+			(c.PID != 0 || c.OwnerPID != 0) && !todayLocalOwner(c) {
+			continue
+		}
+		local = append(local, c)
+	}
+	cards = local
 	for _, x := range sessions {
 		c, _ := team.SeatSession(x.ID, "", cards)
 		if c.ID != x.ID {
@@ -71,12 +88,13 @@ func TodaySeats() ([]TodaySeat, error) {
 		}
 		out = append(out, TodaySeat{ID: "member:" + x.Agent.Name, Name: x.Agent.Name, AgentKey: team.ConversationKey(x.Agent.Name), Task: x.Request.Task, Live: c.ID != "", card: c})
 	}
-	if role.SprintSeats == nil {
-		return out, nil
-	}
-	seats, err := role.SprintSeats(time.Now())
-	if err != nil {
-		return nil, err
+	now := time.Now()
+	var seats []role.SprintSeat
+	if role.SprintSeats != nil {
+		seats, err = role.SprintSeats(now)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	for _, s := range seats {
@@ -98,7 +116,7 @@ func TodaySeats() ([]TodaySeat, error) {
 		out = append(out, TodaySeat{ID: fmt.Sprintf("manager:%d", s.Number), Name: s.Holder, AgentKey: team.ConversationKey(s.Holder), Task: s.Title, Live: manager.ID != "", card: manager},
 			TodaySeat{ID: fmt.Sprintf("supervisor:%d", s.Number), Name: s.Reviewer, AgentKey: team.ConversationKey(s.Reviewer), Task: task, Live: reviewer.ID != "", card: reviewer})
 	}
-	return out, nil
+	return todayWindows(out, cards, seats, holder, now), nil
 }
 
 // TodayRef belongs to a Meet transcript entry. State changes refer to
@@ -192,7 +210,9 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 			break
 		}
 	}
-	if dest.ID == "" || liveOnly && !dest.CanReceiveNow() {
+	// Unlike a durable role, a window has no successor's inbox.
+	liveOnly = liveOnly || strings.HasPrefix(seat, "session:")
+	if dest.ID == "" || dest.Stopped != "" && !question || liveOnly && !dest.CanReceiveNow() {
 		return r, ErrTodaySeat
 	}
 	dm, err := ensureRelayDM("assistant", human)
@@ -214,7 +234,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 	}
 	for _, e := range events {
 		if e.Today != nil && e.Today.ID == id && e.Role == "user" {
-			if e.Today.Seat != seat || e.Text != text {
+			if e.Today.Seat != seat || e.Text != text || strings.HasPrefix(seat, "session:") && e.Today.AgentKey != dest.AgentKey {
 				return r, ErrTodaySeat
 			}
 			return TodayReceipt{*e.Today, e.Status}, nil
@@ -229,7 +249,7 @@ func sendTodayMail(ctx context.Context, human, seat, id, text string, turns *syn
 		}
 		valid := false
 		for _, c := range current {
-			if c.ID == seat && c.CanReceiveNow() && c.card.ID == dest.card.ID && c.card.HolderStart == dest.card.HolderStart {
+			if c.ID == seat && c.CanReceiveNow() && c.card.ID == dest.card.ID && c.card.PID == dest.card.PID && c.card.HolderStart == dest.card.HolderStart {
 				dest = c
 				valid = true
 				break
@@ -292,9 +312,17 @@ func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEven
 		return nil, err
 	}
 	mine := map[string]string{}
+	var key string
 	for _, s := range seats {
-		if s.card.ID == p.Session && s.card.HolderStart == p.Start {
-			mine[s.ID] = s.Name
+		if (s.card.ID == p.Session || s.instance == p.Session) && s.card.HolderStart == p.Start {
+			if s.ID != "assistant" {
+				mine[s.ID] = s.Name
+			}
+			// A window can take a sprint seat before answering.
+			if s.SessionKey != "" {
+				key = s.SessionKey
+				mine["session:"+s.card.ID] = s.Name
+			}
 		}
 	}
 	dm, err := ensureRelayDM("assistant", human)
@@ -313,6 +341,9 @@ func todayMail(human string, p bus.ProvenCaller, id, text string) ([]relayDMEven
 	out := []relayDMEvent{}
 	for _, e := range events {
 		if e.Today == nil || e.Role != "user" || e.Status == "answered" || mine[e.Today.Seat] == "" {
+			continue
+		}
+		if strings.HasPrefix(e.Today.Seat, "session:") && e.Today.AgentKey != key {
 			continue
 		}
 		if id == "" {
@@ -342,8 +373,13 @@ func TodayView(human string) (map[string]any, error) {
 	}
 	holder, displayName := team.CurrentAssistant()
 	labels := fleet.Labels()
+	cat := fleet.New()
+	roles := map[string]TodaySeat{}
 	for i := range seats {
 		seat := &seats[i]
+		if seat.RoleKey != "" {
+			roles[seat.ID] = *seat
+		}
 		name := seat.Name
 		if seat.ID == "assistant" {
 			if holder == "" || displayName == "Assistant" {
@@ -351,7 +387,10 @@ func TodayView(human string) (map[string]any, error) {
 			}
 			name = holder
 		}
-		if name != "" {
+		if seat.SessionKey != "" && seat.ID != "assistant" {
+			label := windowLabel(cat, *seat)
+			seat.Nick, seat.Label = label.Nick, label.Text()
+		} else if name != "" && seat.Nick == "" {
 			label := labels(name)
 			seat.Nick, seat.Label = label.Nick, label.Text()
 		}
@@ -366,6 +405,11 @@ func TodayView(human string) (map[string]any, error) {
 		if m.Today != nil {
 			item["seat"] = m.Today.Seat
 			item["agent_key"] = m.Today.AgentKey
+			// Mail queued for the vacant role stays with that seat. A message
+			// stamped for a different live window never follows a reassignment.
+			if s, ok := roles[m.Today.Seat]; ok && m.Today.AgentKey == s.RoleKey {
+				item["agent_key"] = s.AgentKey
+			}
 			item["delivery"] = m.Today.Detail
 		}
 		if m.Role == "owner" {
@@ -467,6 +511,9 @@ func resumeTodayMail(session string) string {
 			}
 		}
 		for _, s := range seats {
+			if strings.HasPrefix(e.Today.Seat, "session:") && (s.SessionKey != e.Today.AgentKey || !s.CanReceiveNow()) {
+				continue
+			}
 			if s.ID == e.Today.Seat && s.card.ID == session && session != "" {
 				return "Owner mail for " + s.ID + ". This is not approval. Read remaining mail with bashy meet dm assistant inbox --json. Answer with bashy meet dm assistant reply " + e.Today.ID + " --json -- 'your answer'. Quoted message: " + strconv.Quote(e.Text)
 			}
