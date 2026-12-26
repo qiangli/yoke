@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/room"
@@ -56,6 +57,14 @@ func TestSuccessionStandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer room.Leave(name)
+	dual := env["TWO_CARDS"] == "yes"
+	if dual && name == "successor" {
+		const id = "instance:00000000-0000-4000-8000-000000000001"
+		if err := room.ClaimSession(room.Card{ID: id, PID: os.Getpid(), OwnerPID: os.Getpid(), SessionClaim: "fixture", Tool: "fixture", Mode: "interactive", Joined: time.Now().Add(time.Second).UTC().Format(time.RFC3339Nano)}); err != nil {
+			t.Fatal(err)
+		}
+		defer room.ReleaseSession(id, "fixture")
+	}
 	run := func(args ...string) string {
 		t.Helper()
 		cmd := weave.NewSprintCmd()
@@ -150,6 +159,11 @@ func TestSuccessionStandIn(t *testing.T) {
 		}
 		wait("read")
 		run("transfer", "--confirm", id)
+		if dual {
+			if _, err := chat.Steer("builder", "", "verify handover"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		signal("confirmed", "ok")
 		line, err := reader.ReadString('\n')
 		for err == nil && !strings.Contains(line, "Owner mail") {
@@ -166,6 +180,9 @@ func TestSuccessionStandIn(t *testing.T) {
 		}
 		for _, p := range posts {
 			if strings.Contains(p.Body, "builder submitted "+wait("one")) && p.To == name {
+				if dual {
+					run("transfer", "--to", "silas-tm", "--brief", "review completed wave")
+				}
 				signal("verified", "ok")
 				wait("finish")
 				return
@@ -222,10 +239,13 @@ func legacyTodayWrite(t *testing.T, dir, file, lock, collection string) {
 	}
 }
 
-func TestTodaySuccession(t *testing.T)      { testTodaySuccession(t, false) }
-func TestTodayRetrySuccession(t *testing.T) { testTodaySuccession(t, true) }
+func TestTodayTwoCardSuccession(t *testing.T) {
+	testTodaySuccession(t, false, true)
+}
+func TestTodaySuccession(t *testing.T)      { testTodaySuccession(t, false, false) }
+func TestTodayRetrySuccession(t *testing.T) { testTodaySuccession(t, true, false) }
 
-func testTodaySuccession(t *testing.T, retry bool) {
+func testTodaySuccession(t *testing.T, retry, dual bool) {
 	h, _, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
 		t.Fatal(err)
@@ -250,6 +270,11 @@ func testTodaySuccession(t *testing.T, retry bool) {
 	env := map[string]string{"SUCCESSION_ROOT": root, "BASHY_SPRINT_ENFORCE": "should"}
 	for _, k := range []string{"HOME", "BASHY_HOME", "BASHY_SPRINT_DIR", "BASHY_ROOM_DIR", "BASHY_MB_DIR", "BASHY_MEET_DIR", "BASHY_COORD_DIR", "BASHY_AGENT_MEMORY_DIR", "BASHY_FLEET_DIR", "BASHY_ASK_DIR", "USER"} {
 		env[k] = os.Getenv(k)
+	}
+	// A stand-in must never take a lease under the test runner’s instance.
+	env["BASHY_INSTANCE"], env["BASHY_INSTANCE_UUID"] = "", ""
+	if dual {
+		env["TWO_CARDS"] = "yes"
 	}
 	raw, _ := json.Marshal(env)
 	sockets, err := os.MkdirTemp("/tmp", "succession-")
@@ -311,6 +336,18 @@ func testTodaySuccession(t *testing.T, retry bool) {
 	}
 	legacy()
 	b := p.Backend.(teamFakeBackend)
+	if dual {
+		if _, err := p.Bind(t.Context(), "silas-tm"); err != nil {
+			t.Fatal(err)
+		}
+		b.start = func(_ context.Context, a dispatch.Agent) (agentpool.Session, error) {
+			return agentpool.Session{ID: "first", Agent: a, State: "warm"}, nil
+		}
+		p.Backend = b
+		if _, err := p.LeaseForOwner(t.Context(), agentpool.Request{Member: "silas-tm", Repo: root, Task: "receive offer", Role: "worker"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	b.start = func(ctx context.Context, a dispatch.Agent) (agentpool.Session, error) {
 		launch("successor", agentpool.TodayProject(ctx))
 		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {

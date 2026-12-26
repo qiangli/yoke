@@ -93,22 +93,39 @@ func proveCaller(cards []room.Card, walk func(func(int) bool) int, speaker func(
 		return c.HolderStart, pid == c.HarnessPID && c.HarnessStart == now || pid == holder && c.HolderStart == now
 	}
 	var caller ProvenCaller
+	ambiguous := false
 	walk(func(pid int) bool {
-		peek := true
+		best := 0
 		for _, c := range cards {
 			start, ok := owns(c, pid)
 			if !ok {
 				continue
 			}
-			// A mail claim may name the same process as the launch record.
-			if caller.Session == "" || peek && c.Mode != "peek" {
+			// A launch and its interactive instance claim can both prove
+			// the same process. Use the terminal's address for authority,
+			// retaining the claim only as a name. Never pick between launches.
+			rank := 2
+			switch {
+			case c.Mode == "peek":
+				rank = 1
+			case c.CtlSock != "" && !strings.HasPrefix(c.ID, "instance:"):
+				rank = 3
+			}
+			if best != 0 && caller.Start != start || rank == 3 && best == 3 && caller.Session != c.ID {
+				ambiguous = true
+				return true
+			}
+			if rank > best {
 				caller.Session, caller.Start, caller.Tool = c.ID, start, c.Tool
-				peek = c.Mode == "peek"
+				best = rank
 			}
 			caller.Names = append(caller.Names, CardNames(c)...)
 		}
 		return caller.Session != ""
 	})
+	if ambiguous {
+		return ProvenCaller{}, errUnprovenCaller
+	}
 	if caller.Session != "" {
 		return caller, nil
 	}
