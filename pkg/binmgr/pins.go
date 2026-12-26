@@ -105,12 +105,14 @@ var pinnedDigests = map[string]string{
 
 	// gotoolchain.DefaultVersion — official go.dev archives, digest confirmed
 	// by an independent download + sha256 of the artifact itself.
-	"go@1.27.2/darwin/amd64":  "587b59182488b23aa6e5fc25110405a3e0e5b38ed2f5b2f46ed13c32aee356fe",
-	"go@1.27.2/darwin/arm64":  "76812b213b1b2302c978d28fa52fa92d541704b9e7d9d5db8002c50e4018c4c5",
-	"go@1.27.2/linux/amd64":   "ecbadb99091a3f46e31f5f934b068b1864eafa7995211b39eaddf76996045fe5",
-	"go@1.27.2/linux/arm64":   "94f3e30b8e374bc285e7dadc11e0865726b9bc6e85b841ccceaabc0214c6b7c8",
-	"go@1.27.2/windows/amd64": "1314008898bd40df77af4b014f777f08873dbdfbcd3d92308728ee03304fe04f",
-	"go@1.27.2/windows/arm64": "5c4b294f23b558619ae8a4aa94d023e3bca03f52c8398bb41b9026002b0013de",
+	// go@1.27.5 — official go.dev/dl/?mode=json&include=all checksums.
+	// darwin/arm64 cross-checked against a separate archive download (S990.2).
+	"go@1.27.5/darwin/amd64":  "830cfc7aa9cac957f03908131bee2a0e0e5d5b22f1596e2b5dcdd8740e1ee597",
+	"go@1.27.5/darwin/arm64":  "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0",
+	"go@1.27.5/linux/amd64":   "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+	"go@1.27.5/linux/arm64":   "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb",
+	"go@1.27.5/windows/amd64": "d32fac0b088b92c35df5c230fd5e8a71f3b68c5196c5c53dd349cbcb989e1847",
+	"go@1.27.5/windows/arm64": "b7e41817ec8dac63a69df507c489b0ea4d958e7fd14fd16e2cf3656b14abf2ef",
 
 	"witr@v0.3.3/darwin/amd64":  "39934f6a8d6a0413c52324ccdbd3a0867371785b6c066005ea063a78279487ef",
 	"witr@v0.3.3/darwin/arm64":  "d05b51825604d608da8757e549a1f5322549a350f8336c593429f3f2cd507927",
@@ -346,14 +348,14 @@ var pinnedDigests = map[string]string{
 	"kubectl@v1.38.0/windows/amd64": "c3e0e4e867cb37aa0e84cb40d7a371701381d9d456798d5fa723dc3b440fbd63",
 	"kubectl@v1.38.0/windows/arm64": "506ecf235394f623acaa617ca7fdde68c1b51ae6030fcbd61b149ec1ea57524f",
 
-	// helm@v3.17.3 — official get.helm.sh release sidecars (.sha256sum).
+	// helm@v4.3.3 — official get.helm.sh release sidecars (.sha256sum).
 	// darwin/arm64 cross-checked against a separate tarball download (S990.2).
-	"helm@v3.17.3/darwin/amd64":  "20ef8df4671349a6fc556a621be1170dd709c6c0cf5f7e83a2d9fb0515fd97fc",
-	"helm@v3.17.3/darwin/arm64":  "89aec43ce07b06239f1bba4a6507236bb48ae487bc5065a8e254d3ce58a16997",
-	"helm@v3.17.3/linux/amd64":   "ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd",
-	"helm@v3.17.3/linux/arm64":   "7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e",
-	"helm@v3.17.3/windows/amd64": "2230bf0044fa73f564b9fdb96df76e1736531de873993cc1941e9882a34c85b1",
-	"helm@v3.17.3/windows/arm64": "0d8c1d20bf4ca0b553eb0b3b4c21db503a934610d3428b1c9f924f42b2a43b45",
+	"helm@v4.3.3/darwin/amd64":  "5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe",
+	"helm@v4.3.3/darwin/arm64":  "f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462",
+	"helm@v4.3.3/linux/amd64":   "6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656",
+	"helm@v4.3.3/linux/arm64":   "4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637",
+	"helm@v4.3.3/windows/amd64": "b2cba65f8ec3de4f35ce499a1ea09774568cf8bca1b61569ef52bc67c5b8f011",
+	"helm@v4.3.3/windows/arm64": "3b01de277bf3bfe2452f28ba6b95609cb5cd7f1cec4e551f33e24ff7b564c5f9",
 
 	// No ollama pins, by design: per docs/bashy-service-supply-chain-policy.md
 	// (Sprint 436, story 8d1e72e5dff6) bashy never downloads or execs a

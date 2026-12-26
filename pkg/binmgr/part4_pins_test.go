@@ -19,7 +19,8 @@ func TestPart4CommittedPinsPresent(t *testing.T) {
 		name, version string
 	}{
 		{"kubectl", "v1.38.0"},
-		{"helm", "v3.17.3"},
+		{"helm", "v4.3.3"},
+		{"go", "1.27.5"},
 		{"osv-scanner", "v2.7.0"},
 	} {
 		for _, plat := range sixPlatforms {

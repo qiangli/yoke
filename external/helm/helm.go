@@ -24,7 +24,7 @@ import (
 
 // DefaultVersion is the committed default helm release (pinned in
 // pkg/binmgr/pins.go for all 6 release platforms).
-const DefaultVersion = "v3.17.3"
+const DefaultVersion = "v4.3.3"
 
 // EnvVersion pins the helm release (e.g. v3.16.3); unset uses DefaultVersion.
 const EnvVersion = "HELM_VERSION"
