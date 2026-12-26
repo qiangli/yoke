@@ -484,7 +484,7 @@ func (s *pairStore) issueBrowserTicket(scope []string, ttl, window time.Duration
 			ID:    id,
 			Hash:  hashSecret(secret),
 			Grant: st.Grant.ID,
-			Scope: expandNewTeamScope(scope),
+			Scope: expandBrowserScope(scope),
 			// Exact, NOT rounded. Rounding to the second turned a sub-second
 			// TTL into "0s", which redeem then read as unparseable and
 			// replaced with the four-hour default — silently WIDENING a grant

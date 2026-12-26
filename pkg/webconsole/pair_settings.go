@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,6 +134,10 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		// means "default scope". A malformed body cannot widen anything,
 		// because Scope stays nil and ValidateScope passes it through.
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
+	}
+	if slices.Contains(normalizeScope(req.Scope), "today") && !s.localViewer(r, true) {
+		writeJSON(w, 403, map[string]string{"error": "Sign in on this computer to allow Today Terminal."})
+		return
 	}
 	if req.ReplaceID != "" && p == nil {
 		writeJSON(w, 403, map[string]string{"error": "Only the owner on this computer can replace a code."})

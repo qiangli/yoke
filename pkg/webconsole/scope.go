@@ -120,10 +120,14 @@ func (s *server) newScopeSet(names []string) scopeSet {
 
 const scopeTeamWrite = "team:write"
 
-// expandNewTeamScope adds team:write whenever a NEW ticket is issued with team.
+// expandBrowserScope adds capabilities only at browser ticket creation.
 // Existing devices are never widened through this helper.
-func expandNewTeamScope(names []string) []string {
+func expandBrowserScope(names []string) []string {
 	out := normalizeScope(names)
+	if slices.Contains(out, "today") && !slices.Contains(out, scopePhoneTerminal) {
+		out = append(out, scopePhoneTerminal)
+		sort.Strings(out)
+	}
 	if slices.Contains(out, "team") && !slices.Contains(out, scopeTeamWrite) {
 		out = append(out, scopeTeamWrite)
 		sort.Strings(out)
@@ -138,7 +142,7 @@ func hasTodayReadScope(set scopeSet) bool {
 // allows reports whether a scoped session may reach this path.
 func (s *server) scopeAllows(scope []string, path string) bool {
 	if path == "/api/today/terminal" {
-		return false
+		return slices.Contains(scope, "today") && slices.Contains(scope, scopePhoneTerminal)
 	}
 	if len(scope) == 0 {
 		// An empty scope is not "everything" — a device whose scope was lost

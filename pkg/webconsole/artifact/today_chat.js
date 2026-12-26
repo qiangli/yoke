@@ -86,6 +86,8 @@
   const terminal = button('terminal', 'Terminal');
   terminal.className = 'tc-switch';
   terminal.hidden = true;
+  const phoneHint = el('small', {}, 'Allow Terminal for this phone in Phone access on your computer.');
+  phoneHint.hidden = true;
   const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
     el('div', {class:'tc-controls'}, el('span', {role:'status'}), button('keyboard', 'Take the keyboard')),
     el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
@@ -132,7 +134,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, agent, terminal, more), people, menu, list, availability, notice, launch, form, viewer);
+  }, agent, terminal, more), people, menu, list, phoneHint, availability, notice, launch, form, viewer);
   slot.replaceChildren(card);
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -764,7 +766,8 @@
     terminal.textContent = 'Terminal';
   }
   function terminalButton(a) {
-    const local = !account && !view.phone && view.can_terminal && window.watchAgentTerminal;
+    phoneHint.hidden = !(view.phone && view.terminal_needs_permission && a?.running);
+    const local = !account && view.can_terminal && window.watchAgentTerminal;
     // A member can remain on the team after its launch disappears. Keep
     // that last screen until an explicit switch or another launch.
     const same = a.session_key ? a.session_key === watchingKey : a.id === watchingAgent && !a.running;
@@ -1058,7 +1061,7 @@
     });
 
     launch.replaceChildren(a.nick + ' is not running. Work on ', picker.toggle);
-    if (view.phone) launch.append(el('small', {}, 'Unattended work and terminal access stay on your computer.'));
+    if (view.phone) launch.append(el('small', {}, 'Unattended work stays on your computer.'));
     else launch.append(picker.folder, el('label', {}, consent, ' May work without asking me first'));
     let previous, requestID;
     launch.hidden = false;

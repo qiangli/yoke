@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/qiangli/yoke/pkg/board"
@@ -2290,7 +2291,16 @@ func TestTodayPhonePanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := t.TempDir() + "/pair.json"
-	base, ctx, errs := domEnv(t, Options{Pairing: true, PairStorePath: path, Sessions: websession.NewStore(time.Hour, nil)})
+	sessions := websession.NewStore(time.Hour, nil)
+	base, ctx, errs := domEnv(t, Options{Pairing: true, PairStorePath: path, Sessions: sessions})
+	// A Today code includes keyboard access and requires an owner session.
+	token, err := sessions.Mint(currentOSUser())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(ctx, network.SetCookie(sessionCookie, token).WithURL(base+"/")); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	for _, page := range []string{"/", "/today/"} {
@@ -2313,7 +2323,7 @@ func TestTodayPhonePanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := newPairStore(path).mustLoad(t)
-	if len(st.Tickets) != 1 || !slices.Contains(st.Tickets[0].Scope, "today") {
+	if len(st.Tickets) != 1 || !slices.Contains(st.Tickets[0].Scope, "today") || !slices.Contains(st.Tickets[0].Scope, scopePhoneTerminal) {
 		t.Fatal("Today missing from pass")
 	}
 	assertNoJSErrors(t, "Phone access", errs())

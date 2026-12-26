@@ -85,8 +85,9 @@ func (s *server) localViewer(r *http.Request, upgrade bool) bool {
 }
 
 type viewerSlots struct {
-	mu    sync.Mutex
-	count map[string]int
+	mu     sync.Mutex
+	count  map[string]int
+	phones sync.Map // session key -> phone keyboard holder
 }
 
 func (v *viewerSlots) reserve(key string) func() {
@@ -111,7 +112,15 @@ func (v *viewerSlots) reserve(key string) func() {
 
 func (s *server) todayTerminal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !s.localViewer(r, true) {
+	d, phone := s.phoneViewer(r, true)
+	authorized := func() bool {
+		if !phone {
+			return s.localViewer(r, true)
+		}
+		live, ok := s.phoneViewer(r, true)
+		return ok && live.ID == d.ID
+	}
+	if !authorized() {
 		http.Error(w, "Local owner sign-in required.", 403)
 		return
 	}
@@ -137,17 +146,33 @@ func (s *server) todayTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer capture.Close()
-	up := websocket.Upgrader{CheckOrigin: func(req *http.Request) bool { return s.localViewer(req, true) }}
+	up := websocket.Upgrader{CheckOrigin: func(req *http.Request) bool { return authorized() }}
 	ws, err := up.Upgrade(w, r, http.Header{"Cache-Control": {"no-store"}})
 	if err != nil {
 		return
 	}
 	defer ws.Close()
 	v := viewer{ws: ws, card: c, actor: currentOSUser(), capture: capture}
-	v.run(func() bool { return s.localViewer(r, true) })
+	v.authorized = authorized
+	v.holders = &s.viewers.phones
+	v.key = key
+	if phone {
+		v.actor = d.ID
+		v.phoneName = d.Name
+		if v.phoneName == "" {
+			v.phoneName = "Paired phone"
+		}
+		v.reclaim = make(chan chan struct{})
+	}
+	v.run(authorized)
 }
 
 type viewer struct {
+	key, phoneName string
+	holders        *sync.Map
+	reclaim        chan chan struct{}
+	authorized     func() bool
+
 	ws             *websocket.Conn
 	card           room.Card
 	actor          string
@@ -165,6 +190,9 @@ func (v *viewer) audit(action string) {
 func (v *viewer) drop(action string) {
 	if v.keyboard != nil {
 		v.keyboard.Close()
+		if v.reclaim != nil {
+			v.holders.CompareAndDelete(v.key, v)
+		}
 		v.keyboard = nil
 		v.lost = nil
 		v.audit(action)
@@ -271,6 +299,21 @@ func (v *viewer) handle(c room.Card, in viewerInput) error {
 			v.audit("refuse")
 			return v.message("refused", "Keyboard control is unavailable.")
 		}
+		if v.holders != nil && v.reclaim == nil {
+			if entry, ok := v.holders.Load(v.key); ok {
+				holder := entry.(*viewer)
+				ack := make(chan struct{})
+				select {
+				case holder.reclaim <- ack:
+					<-ack
+				case <-time.After(time.Second):
+					return v.message("refused", "Waiting for "+holder.phoneName+" to return the keyboard.")
+				}
+			}
+		}
+		if v.authorized != nil && !v.authorized() {
+			return io.EOF
+		}
 		kb, err := chat.TakeKeyboard(c, viewerHolder)
 		if err != nil {
 			v.audit("refuse")
@@ -285,12 +328,15 @@ func (v *viewer) handle(c room.Card, in viewerInput) error {
 			}
 			return v.message("refused", msg)
 		}
-		if _, ok := v.live(); !ok {
+		if _, ok := v.live(); !ok || v.authorized != nil && !v.authorized() {
 			kb.Close()
 			v.audit("refuse")
 			return io.EOF
 		}
 		v.keyboard = kb
+		if v.reclaim != nil {
+			v.holders.Store(v.key, v)
+		}
 		v.lost = kb.WatchLost()
 		v.audit("take")
 		return v.message("held", "You have the keyboard. Chat waits for an unfinished line.")
@@ -336,7 +382,16 @@ func (v *viewer) idle(now time.Time) bool {
 func (v *viewer) run(authorized func() bool) {
 	ws := v.ws
 	ws.SetReadLimit(viewerFrame)
-	ws.SetReadDeadline(viewerDeadline(time.Now()))
+	deadline := viewerDeadline
+	pingInterval := 10 * time.Second
+	if v.reclaim != nil {
+		deadline = func(now time.Time) time.Time { return now.Add(15 * time.Second) }
+		pingInterval = 5 * time.Second
+	}
+	if !authorized() {
+		return
+	}
+	ws.SetReadDeadline(deadline(time.Now()))
 	drained := make(chan struct{}, 1)
 	ws.SetPongHandler(func(data string) error {
 		if data == "screen" {
@@ -345,7 +400,7 @@ func (v *viewer) run(authorized func() bool) {
 			default:
 			}
 		}
-		return ws.SetReadDeadline(viewerDeadline(time.Now()))
+		return ws.SetReadDeadline(deadline(time.Now()))
 	})
 	done := make(chan struct{})
 	defer close(done)
@@ -366,14 +421,21 @@ func (v *viewer) run(authorized func() bool) {
 		}
 	}()
 	tick := time.NewTicker(100 * time.Millisecond)
-	ping := time.NewTicker(10 * time.Second)
+	ping := time.NewTicker(pingInterval)
 	defer tick.Stop()
 	defer ping.Stop()
 	if c, ok := v.live(); !ok || v.screen(c) != nil {
 		return
 	}
+	lastHolder := ""
 	for {
 		select {
+		case ack := <-v.reclaim:
+			v.drop("return")
+			close(ack)
+			if v.message("watch", "The owner took the keyboard back on the computer.") != nil {
+				return
+			}
 		case <-drained:
 			v.awaitingScreen = false
 		case <-ping.C:
@@ -399,6 +461,9 @@ func (v *viewer) run(authorized func() bool) {
 			if v.handle(c, in) != nil {
 				return
 			}
+			if v.keyboard != nil {
+				lastHolder = ""
+			}
 		case now := <-tick.C:
 			if !authorized() {
 				return
@@ -417,6 +482,22 @@ func (v *viewer) run(authorized func() bool) {
 			if v.keyboard != nil && (!room.HasCapability(c, room.CapKeyboardControl) || v.idle(now)) {
 				if v.lose() != nil {
 					return
+				}
+			}
+			if v.reclaim == nil && v.holders != nil && v.keyboard == nil {
+				name := ""
+				if item, ok := v.holders.Load(v.key); ok {
+					name = item.(*viewer).phoneName
+				}
+				if name != lastHolder {
+					lastHolder = name
+					msg := "Watching"
+					if name != "" {
+						msg = name + " has the keyboard. Take it back on this computer."
+					}
+					if v.message("watch", msg) != nil {
+						return
+					}
 				}
 			}
 			if v.awaitingScreen {

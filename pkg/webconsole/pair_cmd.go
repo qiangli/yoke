@@ -133,7 +133,10 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 	if err := ValidateScope(opt.Allow, panels); err != nil {
 		return fmt.Errorf("apps pair: %w", err)
 	}
-	scope := expandNewTeamScope(opt.Allow)
+	scope := expandBrowserScope(opt.Allow)
+	if !opt.JSON && slices.Contains(scope, scopePhoneTerminal) {
+		fmt.Fprintln(out, "This phone can watch Terminal and type commands and answers to permission questions. Use HTTP only on a trusted network.")
+	}
 	if !opt.JSON && slices.Contains(scope, "team") {
 		fmt.Fprintln(out, "This phone can read, write to, add, start and stop your agents.")
 	}

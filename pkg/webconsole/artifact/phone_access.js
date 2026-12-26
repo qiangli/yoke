@@ -159,9 +159,19 @@ function buildPairing(list, session) {
     actions.replaceChildren();
   }
 
+  const warning = "This phone can watch Terminal, type commands and answer permission questions. Use HTTP only on a trusted network.";
   function renderDevices() {
     devices.replaceChildren();
     stop.replaceChildren();
+    if (typeof state.terminal === "boolean") {
+      const toggle = action("phone-terminal", "Terminal on phones", () => manage({terminal:!state.terminal}));
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", String(state.terminal));
+      toggle.textContent += state.terminal ? " · On" : " · Off";
+      devices.append(toggle);
+      if (!state.enabled) devices.append(pairNote(warning));
+      if (state.terminal_error) devices.append(pairNote(state.terminal_error));
+    }
     if (state.devices.length) {
       const host = state.enabled ? devices : actions;
       host.append(pairNote(state.enabled ? "Paired phones" : "These phones will have access again."));
@@ -174,7 +184,17 @@ function buildPairing(list, session) {
         label.textContent = device.name + " · " + device.apps.join(", ") + " · " + until;
         const remove = action("", "Remove", () => manage({remove:device.id}));
         remove.setAttribute("aria-label","Remove "+device.name);
-        row.append(label,remove);
+        row.append(label);
+        if (device.apps.includes("today") && typeof state.terminal === "boolean") {
+          const grant = !device.apps.includes("today:terminal");
+          row.append(action("", grant ? "Allow Terminal" : "Remove Terminal", () => {
+            const last = new Date(device.last_seen);
+            const when = last.getFullYear() > 1 ? last.toLocaleString() : "never";
+            if (grant && !confirm("Allow Terminal for " + device.name + "? Last used " + when + ". " + warning)) return;
+            manage({device:device.id, terminal:grant});
+          }));
+        }
+        row.append(remove);
         host.append(row);
       }
       host.append(action("phone-clear", "Remove all", () => manage({all:true})));
@@ -223,6 +243,10 @@ function buildPairing(list, session) {
     renderDevices();
     if (state.error) {
       actions.append(pairNote(state.error),action("phone-check","Check again",() => manage()));
+      return;
+    }
+    if (change?.terminal !== undefined) {
+      actions.append(action("phone-add", "Show a code", mint, "btn primary"));
       return;
     }
     if (!change?.enabled && state.devices.length) return connected(state.devices.at(-1));
@@ -274,6 +298,7 @@ function buildPairing(list, session) {
     select(0);
     panel.hidden = false;
     panel.replaceChildren(title,image,time);
+    if (data.scope?.includes("today:terminal")) panel.insertBefore(pairNote(warning), image);
     if (data.scope?.includes("team:write")) {
       const notice = pairNote("This phone can read, write to, add, start and stop your agents.");
       panel.insertBefore(notice, image);

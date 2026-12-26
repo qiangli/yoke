@@ -224,6 +224,13 @@ func TestTodayTerminalLocalOnly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Recreate a ticket issued before Today Terminal existed.
+		if err := f.s.pairing.mutate(func(st *pairState) error {
+			st.Tickets[len(st.Tickets)-1].Scope = scope
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		d, err := f.s.pairing.redeem(secret, "phone", "test")
 		if err != nil {
 			t.Fatal(err)
@@ -235,7 +242,7 @@ func TestTodayTerminalLocalOnly(t *testing.T) {
 		h := f.headers.Clone()
 		h.Set("Cookie", sessionCookie+"="+token)
 		f.reject(f.url, h)
-		if f.s.scopeAllows(scope, "/api/today/terminal") {
+		if f.s.scopeAllows(d.Scope, "/api/today/terminal") {
 			t.Fatal("granted terminal to phone")
 		}
 	}

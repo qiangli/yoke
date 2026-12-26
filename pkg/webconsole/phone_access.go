@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,23 +27,25 @@ import (
 // phoneAccess owns only the optional second listener of a loopback console.
 // Its mutex orders preference changes, ticket creation and network changes.
 type phoneAccess struct {
-	mu       sync.Mutex
-	port     int
-	path     string
-	address  func() string
-	checked  time.Time
-	observed phoneNetwork
-	network  func() (phoneNetwork, error)
-	canLogin func() bool
-	s        *server
-	handler  http.Handler
-	allowed  string
-	current  phoneNetwork
-	lan      *http.Server
-	sockets  *phoneListener
-	done     chan struct{}
-	stopped  bool
-	reason   string
+	mu            sync.Mutex
+	port          int
+	path          string
+	address       func() string
+	checked       time.Time
+	observed      phoneNetwork
+	network       func() (phoneNetwork, error)
+	canLogin      func() bool
+	s             *server
+	handler       http.Handler
+	allowed       string
+	current       phoneNetwork
+	lan           *http.Server
+	sockets       *phoneListener
+	done          chan struct{}
+	stopped       bool
+	terminal      bool
+	terminalError string
+	reason        string
 }
 
 func newPhoneAccess(path string, port int) *phoneAccess {
@@ -55,6 +58,7 @@ func newPhoneAccess(path string, port int) *phoneAccess {
 func (p *phoneAccess) start(s *server, h http.Handler) {
 	p.mu.Lock()
 	p.s, p.handler = s, h
+	p.readTerminal()
 	var id string
 	b, err := os.ReadFile(p.path)
 	if err != nil && !os.IsNotExist(err) || err == nil && json.Unmarshal(b, &id) != nil {
@@ -92,7 +96,10 @@ func (p *phoneAccess) stop() {
 }
 
 func (p *phoneAccess) save(id string) error {
-	dir := filepath.Dir(p.path)
+	return savePhoneSetting(p.path, id)
+}
+func savePhoneSetting(path string, id any) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -111,7 +118,7 @@ func (p *phoneAccess) save(id string) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), p.path)
+	return os.Rename(f.Name(), path)
 }
 
 func (p *phoneAccess) closeLAN() {
@@ -219,6 +226,7 @@ func (p *phoneAccess) reconcile(n phoneNetwork) {
 }
 
 type browserGrant struct {
+	LastSeen time.Time `json:"last_seen"`
 	TicketID string    `json:"ticket_id,omitempty"`
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
@@ -226,12 +234,14 @@ type browserGrant struct {
 	Expires  time.Time `json:"expires"`
 }
 type phoneStatus struct {
-	Remembered bool           `json:"remembered"`
-	Enabled    bool           `json:"enabled"`
-	Active     bool           `json:"active"`
-	Review     string         `json:"review"`
-	Devices    []browserGrant `json:"devices"`
-	Error      string         `json:"error,omitempty"`
+	Terminal      bool           `json:"terminal"`
+	TerminalError string         `json:"terminal_error,omitempty"`
+	Remembered    bool           `json:"remembered"`
+	Enabled       bool           `json:"enabled"`
+	Active        bool           `json:"active"`
+	Review        string         `json:"review"`
+	Devices       []browserGrant `json:"devices"`
+	Error         string         `json:"error,omitempty"`
 }
 
 func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
@@ -241,7 +251,7 @@ func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
 // A panel watching for a scan only needs the grant list. Network changes
 // are already handled by the watcher, without a route lookup per poll.
 func (p *phoneAccess) statusOn(n phoneNetwork) (phoneStatus, phoneNetwork) {
-	result := phoneStatus{Remembered: p.allowed != "", Enabled: p.allowed != "" && p.reason == "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
+	result := phoneStatus{Terminal: p.terminal, TerminalError: p.terminalError, Remembered: p.allowed != "", Enabled: p.allowed != "" && p.reason == "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
 	st, readErr := p.s.pairing.load()
 	if readErr != nil {
 		result.Error = "Cannot read the paired phone list."
@@ -255,7 +265,7 @@ func (p *phoneAccess) statusOn(n phoneNetwork) (phoneStatus, phoneNetwork) {
 	}
 	for _, d := range st.liveDevices(time.Now()) {
 		if d.Peer == nil {
-			result.Devices = append(result.Devices, browserGrant{ID: d.ID, Name: d.Name, Apps: d.Scope, Expires: d.Expires, TicketID: redeemed[d.ID]})
+			result.Devices = append(result.Devices, browserGrant{LastSeen: d.LastSeen, ID: d.ID, Name: d.Name, Apps: d.Scope, Expires: d.Expires, TicketID: redeemed[d.ID]})
 		}
 	}
 	if n.id == "" {
@@ -265,7 +275,12 @@ func (p *phoneAccess) statusOn(n phoneNetwork) (phoneStatus, phoneNetwork) {
 		return result, n
 	}
 	// Bind consent to the displayed phones and current network.
-	b, _ := json.Marshal(result.Devices)
+	// Polling a paired phone updates LastSeen without changing its rights.
+	rows := slices.Clone(result.Devices)
+	for i := range rows {
+		rows[i].LastSeen = time.Time{}
+	}
+	b, _ := json.Marshal(rows)
 	result.Review = fmt.Sprintf("%x", sha256.Sum256(append(b, n.id...)))
 	return result, n
 }
@@ -305,6 +320,26 @@ func (s *server) phoneOwner(r *http.Request) bool {
 	return via == "session" && !paired && hostauth.SameUser(user, currentOSUser())
 }
 
+type phoneAccessAction struct {
+	Terminal       *bool
+	Device         string
+	Enabled        *bool
+	Review, Remove string
+	All            bool
+}
+
+func (cmd phoneAccessAction) valid() bool {
+	if cmd.Terminal != nil {
+		return cmd.Enabled == nil && cmd.Remove == "" && !cmd.All && cmd.Review == ""
+	}
+	if cmd.Device != "" {
+		return false
+	}
+	if cmd.Enabled != nil {
+		return !cmd.All && cmd.Remove == ""
+	}
+	return cmd.All != (cmd.Remove != "")
+}
 func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	p := s.opts.phone
@@ -328,14 +363,10 @@ func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, result)
 		return
 	}
-	var cmd struct {
-		Enabled        *bool
-		Review, Remove string
-		All            bool
-	}
+	var cmd phoneAccessAction
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&cmd) != nil || dec.Decode(new(any)) != io.EOF || (cmd.Enabled != nil) == (cmd.Remove != "" || cmd.All) || cmd.All && cmd.Remove != "" {
+	if dec.Decode(&cmd) != nil || dec.Decode(new(any)) != io.EOF || !cmd.valid() {
 		writeJSON(w, 400, map[string]string{"error": "Choose one phone action."})
 		return
 	}
@@ -343,6 +374,20 @@ func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 	defer p.mu.Unlock()
 	if p.stopped {
 		http.Error(w, "Console closing", 503)
+		return
+	}
+	if cmd.Terminal != nil {
+		if !s.localViewer(r, true) {
+			http.Error(w, "Local owner required", 403)
+			return
+		}
+		if err := p.setTerminal(cmd.Device, *cmd.Terminal); err != nil {
+			http.Error(w, "Cannot update Terminal permission", 409)
+			return
+		}
+		auditPairEvent("pair.terminal", map[string]string{"device": cmd.Device, "enabled": strconv.FormatBool(*cmd.Terminal)})
+		state, _ := p.status()
+		writeJSON(w, 200, state)
 		return
 	}
 	status := 200
@@ -427,6 +472,7 @@ type phoneConnKey struct{}
 type phoneConn struct {
 	net.Conn
 	listener *phoneListener
+	terminal bool   // under phoneAccess.mu
 	device   string // under phoneAccess.mu
 }
 

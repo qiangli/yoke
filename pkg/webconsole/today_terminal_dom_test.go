@@ -448,7 +448,7 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 }
 
 func todayUnansweredMail(t *testing.T) {
-	for _, mode := range []string{"local", "phone", "unsigned", "no capture", "answered"} {
+	for _, mode := range []string{"local", "phone", "authorized phone", "unsigned", "no capture", "answered"} {
 		t.Run(mode, func(t *testing.T) {
 			sent := time.Now().UTC().Add(-2 * time.Minute)
 			if mode == "local" {
@@ -466,7 +466,7 @@ func todayUnansweredMail(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "application/json")
 					json.NewEncoder(w).Encode(map[string]any{
-						"can_terminal": mode != "unsigned", "phone": mode == "phone",
+						"can_terminal": mode != "unsigned" && mode != "phone", "phone": mode == "phone" || mode == "authorized phone",
 						"seats":    []any{map[string]any{"id": "session:one", "session_key": "opaque-launch", "name": "Sam", "live": true, "terminal": map[string]bool{"watch": mode != "no capture"}}},
 						"messages": []any{map[string]any{"seat": "session:one", "role": "owner", "ts": sent, "text": "Check progress", "status": status}},
 					})
@@ -486,7 +486,7 @@ func todayUnansweredMail(t *testing.T) {
 			}
 			var note, link bool
 			useChat(t, ctx, chromedp.Evaluate(`document.body.innerText.includes('No reply yet')`, &note), chromedp.Evaluate(`document.body.innerText.includes('View terminal')`, &link))
-			if note != (mode != "answered") || link != (mode == "local") {
+			if note != (mode != "answered") || link != (mode == "local" || mode == "authorized phone") {
 				t.Fatalf("notice=%t link=%t", note, link)
 			}
 			if link {

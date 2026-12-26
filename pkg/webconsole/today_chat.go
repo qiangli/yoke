@@ -122,18 +122,6 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, _ := s.boardAnswerer(r)
 	view["can_start"] = owner != ""
-	if s.localViewer(r, false) {
-		view["can_terminal"] = true
-		seats, _ := view["seats"].([]meet.TodaySeat)
-		rows := make([]terminalSeat, len(seats))
-		for i, seat := range seats {
-			rows[i].TodaySeat = seat
-			if seat.SessionKey != "" {
-				rows[i].Terminal = terminalAccess(seat.Window())
-			}
-		}
-		view["seats"] = rows
-	}
 	if todayDevice(r) != "" {
 		_, canStart := s.livePhoneDevice(r, true, true)
 		view["can_start"] = canStart
@@ -145,6 +133,22 @@ func (s *server) handleTodayChatGet(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		view["seats"], view["phone"], view["needs_assistant"] = live, true, false
+	}
+	_, phoneWatch := s.phoneViewer(r, false)
+	if d, ok := pairedDevice(r); ok && !s.scopeAllows(d.Scope, "/api/today/terminal") {
+		view["terminal_needs_permission"] = true
+	}
+	if phoneWatch || s.localViewer(r, false) {
+		view["can_terminal"] = true
+		seats, _ := view["seats"].([]meet.TodaySeat)
+		rows := make([]terminalSeat, len(seats))
+		for i, seat := range seats {
+			rows[i].TodaySeat = seat
+			if seat.SessionKey != "" {
+				rows[i].Terminal = terminalAccess(seat.Window())
+			}
+		}
+		view["seats"] = rows
 	}
 	writeJSON(w, http.StatusOK, view)
 }
