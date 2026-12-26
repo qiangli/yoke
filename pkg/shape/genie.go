@@ -361,7 +361,10 @@ func genieEffects(app, work string, effects []string, templates fs.FS) error {
 		if !ok {
 			return refusal
 		}
-		want, err := fs.ReadFile(templates, "examples/today/"+file)
+		want, err := fs.ReadFile(templates, "bundled/today/"+file)
+		if err != nil {
+			want, err = fs.ReadFile(templates, "examples/today/"+file)
+		}
 		if err != nil {
 			return err
 		}
