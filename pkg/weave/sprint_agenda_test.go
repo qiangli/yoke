@@ -333,3 +333,57 @@ func TestAgendaCountsARecordAndItsRequestOnce(t *testing.T) {
 		t.Fatalf("by_severity = %+v, want the runtime record's request red", got)
 	}
 }
+
+func TestAgendaScansEachStoreOnce(t *testing.T) {
+	root, repo, home := agendaEnv(t)
+	shared := filepath.Join(root, "shared")
+	local := agendaAdd(t, todopkg.RepoStore(repo), "in the checkout", func(it *issue.Issue) { it.Sprint = 1 })
+	host, err := todopkg.UserStore("steward")
+	if err != nil {
+		t.Fatal(err)
+	}
+	personal := agendaAdd(t, host, "on this host", func(it *issue.Issue) { it.Sprint = 1 })
+	first := agendaAdd(t, todopkg.RepoStore(shared), "first sprint", func(it *issue.Issue) { it.Sprint = 1 })
+	last := agendaAdd(t, todopkg.RepoStore(shared), "last sprint", func(it *issue.Issue) { it.Sprint = 27 })
+	agendaAdd(t, todopkg.RepoStore(shared), "not attached", nil)
+	q := &weaveQueue{}
+	for i := int64(1); i <= 27; i++ {
+		q.Stories = append(q.Stories, &weaveStory{ID: i, Title: fmt.Sprint(i), Column: "backlog", StoryRoots: []string{shared}})
+	}
+	if err := saveWeaveQueue(filepath.Join(home, "sprint"), q); err != nil {
+		t.Fatal(err)
+	}
+	scans := map[string]int{}
+	in, err := collectAgendaWithList(time.Now().UTC(), func(st *issue.Store, status string) ([]*issue.Issue, error) {
+		scans[st.Dir()]++
+		return todopkg.List(st, status)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(got []*issue.Issue, want ...*issue.Issue) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("got %d issues, want %d", len(got), len(want))
+		}
+		for i, it := range want {
+			if got[i].ID != it.ID {
+				t.Fatalf("issue %d = %q, want %q", i, got[i].Title, it.Title)
+			}
+		}
+	}
+	check(in.Todos, local, personal)
+	if len(in.Sprints) != 27 {
+		t.Fatalf("got %d sprints", len(in.Sprints))
+	}
+	check(in.Sprints[0].Stories, local, personal, first)
+	for _, sp := range in.Sprints[1:26] {
+		check(sp.Stories)
+	}
+	check(in.Sprints[26].Stories, last)
+	for _, st := range []*issue.Store{todopkg.RepoStore(repo), host, todopkg.RepoStore(shared)} {
+		if n := scans[st.Dir()]; n != 1 {
+			t.Errorf("%s scanned %d times, want 1", st.Dir(), n)
+		}
+	}
+}
