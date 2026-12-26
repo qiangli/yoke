@@ -324,3 +324,30 @@ func TestTodayChatEndToEnd(t *testing.T) {
 		t.Fatalf("assistant history appeared in another conversation: %s", listText)
 	}
 }
+
+func TestTodayPhoneEnded(t *testing.T) {
+	var ended atomic.Bool
+	wrap := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/today/chat/messages" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			seats := []map[string]any{{"id": "manager:2", "name": "Robin", "live": true}}
+			if !ended.Load() {
+				seats = append([]map[string]any{{"id": "manager:1", "name": "River", "live": true}}, seats...)
+			}
+			writeJSON(w, 200, map[string]any{"phone": true, "working": true, "seats": seats, "messages": []map[string]string{{"role": "agent", "text": "Last answer", "seat": "manager:1"}}})
+		})
+	}
+	base, ctx, _ := todayDOMEnv(t, "<p>Feed</p>", wrap)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), chromedp.Poll(`document.body.innerText.includes("Last answer")`, nil)); err != nil {
+		t.Fatal(err)
+	}
+	ended.Store(true)
+	if err := chromedp.Run(ctx, chromedp.Poll(`document.body.innerText.includes("River's session has ended.") && document.body.innerText.includes("Last answer") && !document.querySelector("#today-chat-form").offsetHeight`, nil), chromedp.Click("#today-chat-agent", chromedp.ByQuery), chromedp.Click(".tc-agent[data-agent=Robin]", chromedp.ByQuery), chromedp.Poll(`document.querySelector("#today-chat-form").offsetHeight>0 && !document.body.innerText.includes("Last answer")`, nil)); err != nil {
+		t.Fatal(err)
+	}
+}
