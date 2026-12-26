@@ -29,6 +29,9 @@ type phoneAccess struct {
 	mu       sync.Mutex
 	port     int
 	path     string
+	address  func() string
+	checked  time.Time
+	observed phoneNetwork
 	network  func() (phoneNetwork, error)
 	canLogin func() bool
 	s        *server
@@ -44,7 +47,7 @@ type phoneAccess struct {
 
 func newPhoneAccess(path string, port int) *phoneAccess {
 	return &phoneAccess{port: port, path: filepath.Join(filepath.Dir(path), fmt.Sprintf("phones-%d.json", port)),
-		network: currentPhoneNetwork, canLogin: func() bool {
+		address: primaryLANAddr, network: currentPhoneNetwork, canLogin: func() bool {
 			return errors.Is(hostauth.DefaultAuthenticator().Authenticate("", ""), hostauth.ErrInvalidCredentials)
 		}, done: make(chan struct{})}
 }
@@ -57,12 +60,8 @@ func (p *phoneAccess) start(s *server, h http.Handler) {
 	if err != nil && !os.IsNotExist(err) || err == nil && json.Unmarshal(b, &id) != nil {
 		p.reason = "Cannot read the saved network. Phone access is off."
 	} else if id != "" {
-		if p.canLogin() {
-			p.allowed = id
-			p.refresh()
-		} else {
-			p.disarm("System sign-in is unavailable. Phone access is off.")
-		}
+		p.allowed = id
+		p.refresh()
 	}
 	p.mu.Unlock()
 	go func() {
@@ -75,7 +74,7 @@ func (p *phoneAccess) start(s *server, h http.Handler) {
 			case <-t.C:
 				p.mu.Lock()
 				if p.allowed != "" && !p.stopped {
-					p.refresh()
+					p.tick(time.Now())
 				}
 				p.mu.Unlock()
 			}
@@ -136,25 +135,53 @@ func (p *phoneAccess) disarm(reason string) {
 	}
 }
 
-// refresh is called under mu. Never keep a listener on an old address if
-// replacing it fails or the network can no longer be identified.
-func (p *phoneAccess) refresh() {
-	if p.allowed == "" || p.stopped {
-		p.closeLAN()
+// suspend closes the listener without changing the owner's preference.
+func (p *phoneAccess) suspend(reason string) {
+	p.closeLAN()
+	p.reason = reason
+}
+
+// tick runs under mu. Recheck grants every tick, even when the network
+// has not changed. Only the cheap local address probe runs every two seconds.
+func (p *phoneAccess) tick(now time.Time) {
+	if now.Sub(p.checked) >= 30*time.Second || p.address() != p.observed.ip {
+		p.refresh()
 		return
 	}
+	p.applyNetwork(p.observed)
+}
+
+// Only startup, the watcher and authenticated local controls may probe.
+func (p *phoneAccess) refresh() phoneNetwork {
 	n, err := p.network()
-	if err != nil || n.id != p.allowed {
-		p.disarm("The network changed or cannot be identified. Allow phones again on your home network.")
-		return
+	if err != nil {
+		n = phoneNetwork{ip: p.address()}
 	}
-	p.reconcile(n)
+	p.checked, p.observed = time.Now(), n
+	p.applyNetwork(n)
+	return n
+}
+
+func (p *phoneAccess) applyNetwork(n phoneNetwork) {
+	switch {
+	case p.allowed == "" || p.stopped:
+		p.closeLAN()
+	case n.id == "":
+		p.suspend("Waiting for the network")
+	case n.id != p.allowed:
+		p.suspend("Closed: you are not on the network you allowed")
+	case !p.canLogin():
+		p.suspend("Waiting for system sign-in to become available.")
+	default:
+		p.reason = ""
+		p.reconcile(n)
+	}
 }
 
 func (p *phoneAccess) reconcile(n phoneNetwork) {
 	st, err := p.s.pairing.load()
 	if err != nil {
-		p.disarm("Cannot read paired phones. Phone access is off.")
+		p.suspend("Cannot read paired phones. Phone access is off.")
 		return
 	}
 	now := time.Now()
@@ -170,7 +197,7 @@ func (p *phoneAccess) reconcile(n phoneNetwork) {
 	target := net.JoinHostPort(n.ip, strconv.Itoa(p.port))
 	l, err := net.Listen("tcp4", target)
 	if err != nil {
-		p.disarm("Cannot open the phone port. Check whether another app is using it.")
+		p.suspend("Cannot open the phone port. Check whether another app is using it.")
 		return
 	}
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute}
@@ -185,7 +212,7 @@ func (p *phoneAccess) reconcile(n phoneNetwork) {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			if p.lan == srv {
-				p.disarm("The phone connection stopped. Allow phones again.")
+				p.suspend("The phone connection stopped. Retrying.")
 			}
 		}
 	}(p.sockets)
@@ -198,23 +225,17 @@ type browserGrant struct {
 	Expires time.Time `json:"expires"`
 }
 type phoneStatus struct {
-	Enabled bool           `json:"enabled"`
-	Active  bool           `json:"active"`
-	Review  string         `json:"review"`
-	Devices []browserGrant `json:"devices"`
-	Error   string         `json:"error,omitempty"`
+	Remembered bool           `json:"remembered"`
+	Enabled    bool           `json:"enabled"`
+	Active     bool           `json:"active"`
+	Review     string         `json:"review"`
+	Devices    []browserGrant `json:"devices"`
+	Error      string         `json:"error,omitempty"`
 }
 
 func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
-	n, err := p.network()
-	if p.allowed != "" {
-		if err != nil || p.allowed != n.id {
-			p.disarm("The network changed. Allow phones again on your home network.")
-		} else {
-			p.reconcile(n)
-		}
-	}
-	result := phoneStatus{Enabled: p.allowed != "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
+	n := p.refresh()
+	result := phoneStatus{Remembered: p.allowed != "", Enabled: p.allowed != "" && p.reason == "", Active: p.lan != nil, Error: p.reason, Devices: []browserGrant{}}
 	st, readErr := p.s.pairing.load()
 	if readErr != nil {
 		result.Error = "Cannot read the paired phone list."
@@ -225,8 +246,10 @@ func (p *phoneAccess) status() (phoneStatus, phoneNetwork) {
 			result.Devices = append(result.Devices, browserGrant{d.ID, d.Name, d.Scope, d.Expires})
 		}
 	}
-	if err != nil || n.id == "" {
-		result.Error = errHomeNetwork.Error()
+	if n.id == "" {
+		if result.Error == "" {
+			result.Error = errHomeNetwork.Error()
+		}
 		return result, n
 	}
 	// Bind consent to the displayed phones and current network.
@@ -335,8 +358,8 @@ func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 		default:
 			p.allowed = n.id
 			p.reason = ""
-			p.reconcile(n)
-			if p.allowed == "" {
+			p.applyNetwork(n)
+			if p.reason != "" {
 				problem = p.reason
 			}
 		}
