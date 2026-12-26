@@ -224,6 +224,7 @@ func TestTodayTerminalUntrustedOutput(t *testing.T) {
 }
 
 func TestTodayTerminalAvailability(t *testing.T) {
+	t.Run("unanswered", todayUnansweredMail)
 	ctx := mockTerminalPage(t, false, false, "No capture is available")
 	useChat(t, ctx, chromedp.Poll(`[...document.querySelectorAll('button')].some(b=>b.innerText==='Terminal'&&b.disabled&&(b.title||document.body.innerText).includes('No capture'))&&!opens.length`, nil))
 	for _, why := range []string{"This agent has no keyboard control", "Keyboard control is not yet available on Windows"} {
@@ -444,4 +445,53 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 		}
 	}
 	useChat(t, ctx, chromedp.KeyEvent("q"), chromedp.Poll(`termText().includes("FINISHED")&&/ended/i.test(document.body.innerText)&&document.querySelector('#today-chat-head').innerText.includes('not running')&&viewer.element.offsetWidth>0`, nil))
+}
+
+func todayUnansweredMail(t *testing.T) {
+	for _, mode := range []string{"local", "phone", "unsigned", "no capture", "answered"} {
+		t.Run(mode, func(t *testing.T) {
+			sent := time.Now().UTC().Add(-2 * time.Minute)
+			if mode == "local" {
+				sent = time.Now().UTC()
+			}
+			status := "waiting"
+			if mode == "answered" {
+				status = "answered"
+			}
+			base, ctx, _ := todayDOMEnv(t, "<p>feed</p>", func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/api/today/chat/messages" {
+						next.ServeHTTP(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(map[string]any{
+						"can_terminal": mode != "unsigned", "phone": mode == "phone",
+						"seats":    []any{map[string]any{"id": "session:one", "session_key": "opaque-launch", "name": "Sam", "live": true, "terminal": map[string]bool{"watch": mode != "no capture"}}},
+						"messages": []any{map[string]any{"seat": "session:one", "role": "owner", "ts": sent, "text": "Check progress", "status": status}},
+					})
+				})
+			})
+			if err := chromedp.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			useChat(t, ctx, terminalProbe(fakeTerminalWire+"window.screenCaps={control:true}"), chromedp.EmulateViewport(1300, 820), chromedp.Navigate(base+"/today/"), seeChat("Check progress"))
+			if mode == "local" {
+				var early bool
+				useChat(t, ctx, chromedp.Evaluate(`document.body.innerText.includes("No reply yet")`, &early))
+				if early {
+					t.Fatal("premature wait notice")
+				}
+				useChat(t, ctx, chromedp.Evaluate(`(()=>{const now=Date.now; Date.now=()=>now()+61000})()`, nil), seeChat("No reply yet"))
+			}
+			var note, link bool
+			useChat(t, ctx, chromedp.Evaluate(`document.body.innerText.includes('No reply yet')`, &note), chromedp.Evaluate(`document.body.innerText.includes('View terminal')`, &link))
+			if note != (mode != "answered") || link != (mode == "local") {
+				t.Fatalf("notice=%t link=%t", note, link)
+			}
+			if link {
+				useChat(t, ctx, clickChat("View terminal"), chromedp.Poll(`opens.length===1&&termText().includes("READY")&&document.body.innerText.includes("Take the keyboard")`, nil))
+			}
+		})
+	}
 }

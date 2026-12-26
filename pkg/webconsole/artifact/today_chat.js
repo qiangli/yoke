@@ -815,7 +815,14 @@
     send.textContent = a.seat ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
     const messages = historyFor(a);
-    const hash = JSON.stringify([messages, working(a), !!ended, a.stopped]);
+    // The delivery receipt is not a reply. Reconsider its age on each poll
+    // even if the transcript has not changed since the previous render.
+    const sent = messages.findLast(m => m.role === 'owner');
+    const overdue = !!sent?.seat && sent.seat !== 'assistant' &&
+      ['waiting', 'delivered', 'sent'].includes(sent.status) &&
+      Date.now() - Date.parse(sent.ts) >= 60000;
+    const canWatch = overdue && !terminal.hidden && !terminal.disabled;
+    const hash = JSON.stringify([messages, working(a), !!ended, a.stopped, overdue, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
     rendered = hash;
@@ -840,12 +847,22 @@
       if (m.status === 'error') box.append(el('div', {
         class: 'tc-who'
       }, 'Failed'));
-      else if (m.delivery || ['pending', 'queued', 'failed'].includes(m.status)) box.append(el('div', {
+      else if (!(overdue && m === sent) && (m.delivery || ['pending', 'queued', 'failed'].includes(m.status))) box.append(el('div', {
         class: 'tc-who'
       }, m.delivery || m.status));
       list.append(box);
     }
-    if (working(a)) list.append(el('div', {
+    if (overdue) {
+      const wait = el('div', {class:'tc-empty', role:'status'},
+        'No reply yet. The agent may still be working or may have answered only in the terminal.');
+      if (canWatch) {
+        const watch = button('view-terminal', 'View terminal');
+        watch.className = 'tc-switch';
+        watch.onclick = () => terminal.click();
+        wait.append(' ', watch);
+      }
+      list.append(wait);
+    } else if (working(a)) list.append(el('div', {
       class: 'tc-empty'
     }, a.nick + ' is working…'));
     else if (!messages.length && !ended && !a.stopped) list.append(el('div', {
