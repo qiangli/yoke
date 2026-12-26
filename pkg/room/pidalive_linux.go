@@ -46,3 +46,19 @@ func pidStart(pid int) (string, bool) {
 	}
 	return f[19], true
 }
+
+func processOwned(pid int) bool {
+	// /proc/<pid> ownership can be reset to root for non-dumpable processes.
+	// Use the effective uid from the kernel's process status instead.
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if strings.HasPrefix(line, "Uid:") {
+			fields := strings.Fields(line)
+			return len(fields) >= 3 && fields[2] == strconv.Itoa(os.Geteuid())
+		}
+	}
+	return false
+}

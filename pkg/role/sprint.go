@@ -4,6 +4,9 @@ import "time"
 
 // SprintSeat is the sprint board's current view of a conductor seat.
 type SprintSeat struct {
+	// LastWrite is keyed by stamped session, never an unverified author label.
+	LastWrite map[string]time.Time `json:"-"`
+
 	Transfer                                                  string
 	Open                                                      bool
 	Title, Reviewer, ReviewerSession, ReviewerStart, Assigned string
