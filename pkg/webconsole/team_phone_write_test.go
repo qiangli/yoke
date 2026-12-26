@@ -21,8 +21,17 @@ import (
 	"github.com/qiangli/yoke/pkg/weave"
 )
 
+func allowTestPhone(t *testing.T, s *server) {
+	t.Helper()
+	if s.opts.phone == nil {
+		s.opts.phone = newPhoneAccess(filepath.Join(t.TempDir(), "test"), 0)
+		s.opts.phone.allowed = "test-network"
+	}
+}
+
 func phoneTeamWriteCookie(t *testing.T, s *server, scope ...string) (string, *http.Cookie) {
 	t.Helper()
+	allowTestPhone(t, s)
 	if s.pairing == nil {
 		s.pairing = newPairStore(filepath.Join(t.TempDir(), "pairing.json"))
 	}

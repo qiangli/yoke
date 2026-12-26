@@ -16,7 +16,7 @@ func TestPhoneStartConnection(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
 		want int
-	}{{"disconnect", 201}, {"revoked", 403}, {"failure", 503}} {
+	}{{"disconnect", 201}, {"suspend", 201}, {"off", 403}, {"stopped", 403}, {"revoked", 403}, {"failure", 503}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			h, s, owner, _, _ := phoneWorkBoard(t)
 			choice := readWorkChoices(t, h, owner)[0]
@@ -36,7 +36,22 @@ func TestPhoneStartConnection(t *testing.T) {
 				launches++
 				if launches == 1 {
 					switch tc.mode {
-					case "disconnect":
+					case "off", "stopped":
+						s.opts.phone.mu.Lock()
+						if tc.mode == "off" {
+							s.opts.phone.disarm("")
+						} else {
+							s.opts.phone.stopped = true
+						}
+						s.opts.phone.mu.Unlock()
+						cancel()
+					case "disconnect", "suspend":
+						if tc.mode == "suspend" {
+							s.opts.phone.mu.Lock()
+							s.opts.phone.suspend("network lost")
+							s.opts.phone.mu.Unlock()
+						}
+
 						cancel()
 						if deadline, ok := lease.Deadline(); !ok || time.Until(deadline) > time.Minute {
 							t.Error("missing independent start deadline")
@@ -63,7 +78,7 @@ func TestPhoneStartConnection(t *testing.T) {
 			if tc.mode == "failure" && (!strings.Contains(w.Body.String(), "computer") || strings.Contains(w.Body.String(), "bashy") || strings.Contains(w.Body.String(), "private")) {
 				t.Error(w.Body.String())
 			}
-			if tc.mode == "disconnect" {
+			if tc.want == 201 {
 				w = httptest.NewRecorder()
 				h.ServeHTTP(w, managedPhoneReq("POST", "/api/today/chat/session", body, c))
 				if w.Code != 201 || launches != 1 {
