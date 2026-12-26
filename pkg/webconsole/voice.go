@@ -19,7 +19,7 @@ import (
 )
 
 const voiceLimit = 8 << 20
-const voiceFix = `Install uv and ffmpeg, then run bashy src fetch bashy && bashy --bashsharp "$(bashy src path bashy)/examples/defaults/bashy-defaults.bsh" apply`
+const voiceFix = `Install uv and ffmpeg, then run bashy src fetch bashy && bashy --bashsharp "$(bashy src path bashy)/bundled/defaults/bashy-defaults.bsh" apply`
 
 // Only local command records participate. Never fall through to vendor tools,
 // API providers, downloads or the cloud overlay.
