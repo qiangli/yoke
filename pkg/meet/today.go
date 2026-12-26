@@ -41,10 +41,6 @@ func TodaySeats() ([]TodaySeat, error) {
 	holder, name := team.CurrentAssistant()
 	// The assigned assistant can start a turn directly without a terminal.
 	out := []TodaySeat{{ID: "assistant", Live: holder != "", AgentKey: team.ConversationKey(holder), Name: name, Task: "Read the board and pass on instructions"}}
-	cards, err := todayCards()
-	if err != nil {
-		return nil, err
-	}
 	dir, err := agentpool.DefaultDir()
 	if err != nil {
 		return nil, err
@@ -54,6 +50,13 @@ func TodaySeats() ([]TodaySeat, error) {
 		return nil, err
 	}
 	sessions, err = agentpool.TodaySessions(sessions)
+	if err != nil {
+		return nil, err
+	}
+	// A Today lease is published after the terminal is ready. Read cards
+	// after inventory so a concurrent launch cannot pair a new lease with
+	// a snapshot taken before its terminal joined.
+	cards, err := todayCards()
 	if err != nil {
 		return nil, err
 	}
