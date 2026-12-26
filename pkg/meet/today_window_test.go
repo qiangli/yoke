@@ -132,7 +132,11 @@ func TestTodayWindowSeats(t *testing.T) {
 			t.Fatal(string(b))
 		}
 		joined, _ := time.Parse(time.RFC3339, s.card.Joined)
-		if !strings.Contains(data.Context, "started "+joined.Local().Format("15:04")) {
+		prefix := "started "
+		if joined.Local().YearDay() != time.Now().YearDay() {
+			prefix += "yesterday "
+		}
+		if !strings.HasSuffix(data.Context, prefix+joined.Local().Format("15:04")) {
 			t.Fatal(string(b))
 		}
 		switch s.ID {

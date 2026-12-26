@@ -56,6 +56,9 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 		// Project attribution during the existing board read. Neither comment
 		// bodies nor unverified author labels leave the board here.
 		for _, post := range s.Thread {
+			if post.At.After(entry.Activity) {
+				entry.Activity = post.At
+			}
 			if post.Identity == nil || post.Identity.Session == "" {
 				continue
 			}
@@ -66,6 +69,14 @@ func sprintSeats(now time.Time) ([]role.SprintSeat, error) {
 				}
 				entry.LastWrite[id] = post.At
 			}
+		}
+		// An inbox read advances UpdatedAt even when nobody wrote to this
+		// sprint. Use it only until a thread entry supplies the activity time.
+		if entry.Activity.IsZero() {
+			entry.Activity = s.UpdatedAt
+		}
+		if entry.Activity.IsZero() {
+			entry.Activity = s.Created
 		}
 		seats = append(seats, entry)
 	}
