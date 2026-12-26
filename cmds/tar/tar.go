@@ -1,5 +1,6 @@
 // Package tarcmd implements tar(1) — the GNU tar common surface:
-// -c create, -r append, -x extract, -t list, -f FILE ('-' = stdin/stdout),
+// -c create, -r append, -x extract, -t list, -f FILE ('-' = stdin/stdout,
+// also the default for -c, -t and -x),
 // -z gzip, -J xz, -v verbose, -C DIR, --exclude=PATTERN (create), and
 // --strip-components=N (extract), -O/--to-stdout (extract), and
 // -T/--files-from FILE (names one per line, '-' = stdin).
@@ -35,15 +36,16 @@ import (
 	"github.com/qiangli/yoke/pkg/flagwish"
 	"github.com/qiangli/yoke/pkg/lens/tartv"
 	"github.com/ulikunitz/xz"
+	"golang.org/x/term"
 )
 
 var cmd = &tool.Tool{
 	Name:     "tar",
 	Synopsis: "Create, append to, list, or extract tar archives (append requires uncompressed tar).",
-	Usage: "tar -c [-zJv] -f ARCHIVE [-C DIR] [--exclude=PATTERN] [-T FILE] FILE...\n" +
+	Usage: "tar -c [-zJv] [-f ARCHIVE] [-C DIR] [--exclude=PATTERN] [-T FILE] FILE...\n" +
 		"   or: tar -r [-v] -f ARCHIVE [-C DIR] [-T FILE] FILE...\n" +
-		"   or: tar -t [-zJv] [--json] -f ARCHIVE [-T FILE] [MEMBER...]\n" +
-		"   or: tar -x [-zJv] -f ARCHIVE [-C DIR] [--strip-components=N] [-T FILE] [MEMBER...]",
+		"   or: tar -t [-zJv] [--json] [-f ARCHIVE] [-T FILE] [MEMBER...]\n" +
+		"   or: tar -x [-zJv] [-f ARCHIVE] [-C DIR] [--strip-components=N] [-T FILE] [MEMBER...]",
 }
 
 // Run is wired in init: a literal would create an initialization
@@ -62,7 +64,7 @@ func run(rc *tool.RunContext, args []string) int {
 	appendMode := fs.BoolP("append", "r", false, "append files to the end of an uncompressed archive")
 	extract := fs.BoolP("extract", "x", false, "extract files from an archive")
 	list := fs.BoolP("list", "t", false, "list the contents of an archive")
-	file := fs.StringP("file", "f", "", "use archive FILE ('-' means stdin/stdout)")
+	file := fs.StringP("file", "f", "", "use archive FILE ('-', the default, means stdin/stdout)")
 	gz := fs.BoolP("gzip", "z", false, "filter the archive through gzip")
 	xzf := fs.BoolP("xz", "J", false, "filter the archive through xz")
 	verbose := fs.BoolP("verbose", "v", false, "verbosely list files processed")
@@ -91,7 +93,17 @@ func run(rc *tool.RunContext, args []string) int {
 		return tool.UsageError(rc, cmd, "You may not specify more than one '-crtx' option")
 	}
 	if *file == "" {
-		return tool.UsageError(rc, cmd, "no archive file specified; use -f FILE ('-' means stdin/stdout)")
+		// Like GNU tar as shipped: without -f the archive is standard input
+		// or output, but never a terminal.
+		switch {
+		case *appendMode:
+			return tool.UsageError(rc, cmd, "no archive file specified; -r needs -f FILE")
+		case *create && isTerminal(rc.Out):
+			return tool.UsageError(rc, cmd, "refusing to write archive contents to terminal; use -f FILE, or redirect standard output")
+		case !*create && isTerminal(rc.In):
+			return tool.UsageError(rc, cmd, "refusing to read archive contents from terminal; use -f FILE, or redirect standard input")
+		}
+		*file = "-"
 	}
 	if *asJSON && !*list {
 		return tool.UsageError(rc, cmd, "--json is only supported with -t")
@@ -169,6 +181,12 @@ func run(rc *tool.RunContext, args []string) int {
 		operands = append(operands, names...)
 	}
 	return doRead(rc, *file, base, operands, compression, *verbose, *extract, *toStdout, int(*strip), *asJSON)
+}
+
+// isTerminal reports whether stream is a terminal; tests replace it.
+var isTerminal = func(stream any) bool {
+	f, ok := stream.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 // expandOldStyle handles GNU tar's "old option style": a first operand
