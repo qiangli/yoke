@@ -893,7 +893,6 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 	cmd.Flags().BoolVar(&sprintRootAll, "all", false, "in --json, also list the stories of done sprints")
 	cmd.PersistentFlags().BoolVar(&announce, "announce", true,
 		"post this sprint's stage changes to the message board (also $BASHY_SPRINT_ANNOUNCE=0)")
-	cobra.OnInitialize(func() { announceEnabled = announce })
 	flags.attach(cmd)
 
 	// SELF-REPORTING STRUCTURAL ERRORS — the same two installs NewWeaveCmd
@@ -998,6 +997,7 @@ branches, worktrees, and weave workspaces owned by this sprint.`,
 	}
 	installDefaultSprintArgs(cmd)
 	installRunErrorReporting(cmd)
+	scopeSprintAnnouncements(cmd, &announce)
 	return cmd
 }
 
