@@ -164,8 +164,19 @@ func (s *server) livePhoneDevice(r *http.Request, requireWrite, requireToday boo
 	if !slices.Contains(live.Scope, "team") || !live.TeamRead {
 		return device{}, false
 	}
-	if requireWrite && (!slices.Contains(live.Scope, scopeTeamWrite) || !live.TeamWrite) {
-		return device{}, false
+	if requireWrite {
+		p := s.opts.phone
+		if p == nil || !slices.Contains(live.Scope, scopeTeamWrite) || !live.TeamWrite {
+			return device{}, false
+		}
+		// Suspension preserves the owner's permission. Turning access off withdraws
+		// it even if the paired device record remains valid for a later visit.
+		p.mu.Lock()
+		allowed := p.allowed != "" && !p.stopped
+		p.mu.Unlock()
+		if !allowed {
+			return device{}, false
+		}
 	}
 	if requireToday {
 		set := s.newScopeSet(live.Scope)

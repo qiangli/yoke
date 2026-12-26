@@ -28,6 +28,7 @@ func TestPhoneTeamLifecycle(t *testing.T) {
 	h, s, owner, _, _ := phoneWorkBoard(t)
 	choices := readWorkChoices(t, h, owner)
 	phone := managedTestPhone(h)
+	allowTestPhone(t, s)
 	fresh := teamPhoneCookie(t, s, "team", "today")
 	restricted := teamPhoneCookie(t, s, "today")
 	oldRead := teamPhoneCookie(t, s, "team", "today.chat.read")
@@ -79,6 +80,7 @@ func TestPhoneTeamBrowser(t *testing.T) {
 	t.Cleanup(func() { closer() })
 	s.requireLogin = false
 	s.initLoginSessions()
+	allowTestPhone(t, s)
 	c := teamPhoneCookie(t, s, "today", "team")
 	server := httptest.NewServer(managedTestPhone(h))
 	defer server.Close()
