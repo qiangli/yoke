@@ -92,7 +92,7 @@ func TestTodayLocalLinks(t *testing.T) {
 				w.Write([]byte(`{"assistant_name":"Ana","messages":[]}`))
 			case "/api/apps":
 				w.Header().Set("Content-Type", "application/json")
-				w.Write([]byte(`{"apps":[{"name":"meet","available":true,"status":"ready"},{"name":"sprint","available":true,"status":"ready"},{"name":"today","launch_path":"/shape/today/","available":true,"status":"ready"},{"name":"missing","available":true,"status":"stopped"}]}`))
+				w.Write([]byte(`{"apps":[{"name":"team","available":true,"status":"ready"},{"name":"meet","available":true,"status":"ready"},{"name":"sprint","available":true,"status":"ready"},{"name":"today","launch_path":"/shape/today/","available":true,"status":"ready"},{"name":"missing","available":true,"status":"stopped"}]}`))
 			case "/team/", "/meet/", "/sprint/", "/shape/today/", "/":
 				hits <- r.URL.Path
 				w.Write([]byte("Local page"))

@@ -6,6 +6,7 @@ package webconsole
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -81,6 +82,20 @@ func (s *server) panelTier(r *http.Request) (string, bool) {
 		}
 	}
 	return tier, ok
+}
+
+type pairedDeviceKey struct{}
+
+func pairedDevice(r *http.Request) (device, bool) {
+	d, ok := r.Context().Value(pairedDeviceKey{}).(device)
+	return d, ok
+}
+
+func (s *server) deviceAllows(d device, path string) bool {
+	if (scopeSegment(path) == "team" || path == "/team.js") && !d.TeamRead {
+		return false
+	}
+	return s.scopeAllows(d.Scope, path)
 }
 
 type todayDeviceKey struct{}
@@ -174,6 +189,7 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 						}
 						// deviceAdmits has just re-checked liveness, expiry, the
 						// operator grant and that this path is in the device's scope.
+						r = r.WithContext(context.WithValue(r.Context(), pairedDeviceKey{}, d))
 						r = markHostBridge(r, bridgeDevice)
 						r = withPrincipal(r, devicePrincipal(d.Principal))
 						for _, app := range d.Scope {
@@ -253,7 +269,8 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 		http.Error(w, "Today on a phone only accepts chat messages", http.StatusForbidden)
 		return device{}, false
 	}
-	if !s.scopeAllows(d.Scope, r.URL.Path) {
+	teamWrite := !read && (scopeSegment(r.URL.Path) == "team" || r.URL.Path == "/team.js")
+	if teamWrite || !s.deviceAllows(d, r.URL.Path) {
 		seg := scopeSegment(r.URL.Path)
 		// Name the panel the way the operator types it in --allow. The gate
 		// sees the MOUNT segment ("term"); the flag takes the panel NAME
@@ -263,6 +280,15 @@ func (s *server) deviceAdmits(w http.ResponseWriter, r *http.Request, deviceID s
 		auditPairEvent("pair.scope_denied", map[string]string{
 			"device": deviceID, "panel": name, "path": r.URL.Path,
 		})
+		_, managed := r.Context().Value(phoneConnKey{}).(*phoneConn)
+		if read && (r.URL.Path == "/"+seg || r.URL.Path == "/"+seg+"/") && (name == "team" || managed || strings.Contains(r.Header.Get("Accept"), "text/html")) {
+			s.refusePhonePage(w, d, name)
+			return device{}, false
+		}
+		if name == "team" {
+			http.Error(w, "Team is available only for reading with a Team pass.", http.StatusForbidden)
+			return device{}, false
+		}
 		http.Error(w, fmt.Sprintf(
 			"this device is paired for %s and %q is not in that scope; re-pair with: bashy app pair --allow %s",
 			strings.Join(d.Scope, ", "), name, name), http.StatusForbidden)
@@ -290,4 +316,20 @@ func (s *server) panelNameFor(seg string) string {
 		}
 	}
 	return seg
+}
+
+func (s *server) refusePhonePage(w http.ResponseWriter, d device, name string) {
+	back := `<a href="/">Back to Apps</a>`
+	if s.deviceAllows(d, "/today/") {
+		back = `<a href="/today/">Back to Today</a>`
+	}
+	label := name
+	if name == "team" {
+		label = "Team"
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	fmt.Fprintf(w, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phone access</title><p>This phone may not open %[1]s. Make a new code on your computer and tick %[1]s under More choices.</p>%[2]s`, html.EscapeString(label), back)
 }

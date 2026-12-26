@@ -48,7 +48,7 @@
 
   // A pushed record can contain hub links. Resolve app destinations at
   // the console that displays it, using only its available, ready mounts.
-  const destinations = new Map([['team',new URL('team/',document.baseURI).href]]);
+  const destinations = new Map();
   window.todayPages = readJSON('api/apps').then(data => {
     for (const app of data.apps || []) {
       if (!app.available || app.status !== 'ready' || !/^[a-z][a-z0-9-]*$/.test(app.name)) continue;
