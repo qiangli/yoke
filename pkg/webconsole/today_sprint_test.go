@@ -17,7 +17,12 @@ type workChoice struct {
 
 func workBoard(t *testing.T) (http.Handler, *http.Cookie, string, string) {
 	t.Helper()
-	h, _, owner, p := setupTeamTestEnv(t)
+	h, _, owner, path, root := phoneWorkBoard(t)
+	return h, owner, path, root
+}
+func phoneWorkBoard(t *testing.T) (http.Handler, *server, *http.Cookie, string, string) {
+	t.Helper()
+	h, s, owner, p := setupTeamTestEnv(t)
 	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +55,7 @@ func workBoard(t *testing.T) (http.Handler, *http.Cookie, string, string) {
 	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return h, owner, path, root
+	return h, s, owner, path, root
 }
 func readWorkChoices(t *testing.T, h http.Handler, owner *http.Cookie) []workChoice {
 	t.Helper()

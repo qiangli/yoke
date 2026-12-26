@@ -134,6 +134,7 @@ func (g *grant) live(now time.Time) bool {
 type ticket struct {
 	// Old records may name a formerly unknown panel. Never widen them.
 	TeamRead  bool       `json:"team_read,omitempty"`
+	TeamWrite bool       `json:"team_write,omitempty"`
 	ID        string     `json:"id"`
 	Hash      string     `json:"hash"` // sha256(secret); the secret is never stored
 	Grant     string     `json:"grant"`
@@ -159,6 +160,7 @@ func (t ticket) open(now time.Time) bool {
 type device struct {
 	// Old records may name a formerly unknown panel. Never widen them.
 	TeamRead  bool      `json:"team_read,omitempty"`
+	TeamWrite bool      `json:"team_write,omitempty"`
 	ID        string    `json:"id"`
 	Name      string    `json:"name,omitempty"`
 	Grant     string    `json:"grant"`
@@ -482,7 +484,7 @@ func (s *pairStore) issueBrowserTicket(scope []string, ttl, window time.Duration
 			ID:    id,
 			Hash:  hashSecret(secret),
 			Grant: st.Grant.ID,
-			Scope: normalizeScope(scope),
+			Scope: expandNewTeamScope(scope),
 			// Exact, NOT rounded. Rounding to the second turned a sub-second
 			// TTL into "0s", which redeem then read as unparseable and
 			// replaced with the four-hour default — silently WIDENING a grant
@@ -493,6 +495,7 @@ func (s *pairStore) issueBrowserTicket(scope []string, ttl, window time.Duration
 			Expires: now.Add(window), Principal: principal,
 		}
 		out.TeamRead = slices.Contains(out.Scope, "team")
+		out.TeamWrite = slices.Contains(out.Scope, scopeTeamWrite)
 		st.Tickets = append(st.Tickets, out)
 		return nil
 	})
@@ -548,7 +551,7 @@ func (s *pairStore) redeem(secret, name, userAgent string) (device, error) {
 			}
 			out = device{
 				ID: id, Name: name, Grant: t.Grant,
-				Scope: append([]string(nil), t.Scope...), TeamRead: t.TeamRead,
+				Scope: append([]string(nil), t.Scope...), TeamRead: t.TeamRead, TeamWrite: t.TeamWrite,
 				Issued: now, Expires: exp, LastSeen: now,
 				UserAgent: userAgent, Principal: t.Principal,
 			}

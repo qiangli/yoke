@@ -418,7 +418,7 @@
   }
   function assistantAction(a) {
     appoint.remove();
-    if (!account && view.can_start && a?.memberName && !a.busy && !a.seats.includes('assistant')) {
+    if (!account && !view.phone && view.can_start && a?.memberName && !a.busy && !a.seats.includes('assistant')) {
       appoint.textContent = 'Make ' + a.nick + ' my assistant';
       appoint.disabled = !!view.working;
       appoint.title = view.working ? 'Wait for your assistant to finish answering.' : '';
@@ -954,7 +954,7 @@
     const folders = projects.filter(p => !p.number);
     const cards = projects.filter(p => p.number);
     const fresh = {id: 'new', name: 'Something new, no sprint yet'};
-    const choices = [...cards, fresh];
+    const choices = view.phone ? cards : [...cards, fresh];
     const title = p => p.number ? p.number + ' · ' + p.name : p.name;
     const key = 'today.sprint.' + a.id;
     const toggle = button('sprint', 'Choose a sprint');
@@ -1011,7 +1011,7 @@
     return {toggle, folder, destination() {
       if (selected?.number) return {sprint:selected.id};
       if (selected === fresh && project.value) return {project:project.value};
-      status(selected ? 'No project folder is available.' : 'Choose a sprint or something new.');
+      status(view.phone ? 'Choose an open sprint.' : selected ? 'No project folder is available.' : 'Choose a sprint or something new.');
       toggle.focus();
     }};
   }
@@ -1033,8 +1033,10 @@
       autocomplete: 'off'
     });
 
-    launch.replaceChildren(a.nick + ' is not running. Work on ', picker.toggle, picker.folder, el('label', {}, consent,
-      ' May work without asking me first'));
+    launch.replaceChildren(a.nick + ' is not running. Work on ', picker.toggle);
+    if (view.phone) launch.append(el('small', {}, 'Unattended work and terminal access stay on your computer.'));
+    else launch.append(picker.folder, el('label', {}, consent, ' May work without asking me first'));
+    let previous, requestID;
     launch.hidden = false;
     send.disabled = false;
     start = async () => {
@@ -1048,6 +1050,11 @@
       epoch++;
       clearTimeout(timer);
       try {
+        const attempt = JSON.stringify([a.name, destination, text]);
+        if (view.phone && previous !== attempt) {
+          requestID = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+          previous = attempt;
+        }
         const response = await fetch('/api/today/chat/session', {
           method: 'POST',
           headers: {
@@ -1057,7 +1064,7 @@
             name: a.name,
             ...destination,
             task: Array.from(text.trim()).slice(0, 140).join(''),
-            unattended: consent.checked
+            ...(view.phone ? {request_id: requestID} : {unattended: consent.checked})
           })
         });
         const body = await response.json();
@@ -1065,7 +1072,7 @@
           href: '/team/'
         }, 'Team'));
         try {
-          localStorage.setItem('today.lastFolder', body.folder || destination.project || '')
+          if (!view.phone) localStorage.setItem('today.lastFolder', body.folder || destination.project || '')
         } catch {}
         launch.hidden = true;
         Object.assign(current(), {

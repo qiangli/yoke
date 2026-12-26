@@ -6,6 +6,7 @@ package webconsole
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -170,16 +171,21 @@ func truncate(s string, n int) string {
 // recorded, because the alternative is an operator unable to pair a phone
 // because a log directory is read-only.
 func auditPairEvent(action string, fields map[string]string) {
+	if err := appendPairEvent(action, fields); err != nil {
+		log.Printf("webconsole: audit write failed for %s", action)
+	}
+}
+func appendPairEvent(action string, fields map[string]string) error {
 	path := pairAuditPath()
 	if path == "" {
-		return
+		return errors.New("audit unavailable")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
+		return err
 	}
 	w, err := audit.Open(path)
 	if err != nil {
-		return
+		return err
 	}
 
 	argv := []string{action}
@@ -187,7 +193,7 @@ func auditPairEvent(action string, fields map[string]string) {
 		argv = append(argv, k+"="+fields[k])
 	}
 	host, _ := os.Hostname()
-	_, _ = w.Append(audit.Record{
+	_, err = w.Append(audit.Record{
 		// Append fills Seq/PrevHash/Hash but NOT Time; an audit record whose
 		// timestamp is the empty string cannot answer "when was this device
 		// let in?", which is most of the point.
@@ -201,6 +207,7 @@ func auditPairEvent(action string, fields map[string]string) {
 		// shell and files.
 		Effects: []string{"net:listen", "auth:grant"},
 	})
+	return err
 }
 
 // pairAuditPath mirrors bashy's own ladder ($BASHY_AUDIT as a path, then

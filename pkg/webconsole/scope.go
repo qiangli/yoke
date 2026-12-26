@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -117,6 +118,23 @@ func (s *server) newScopeSet(names []string) scopeSet {
 	return set
 }
 
+const scopeTeamWrite = "team:write"
+
+// expandNewTeamScope adds team:write whenever a NEW ticket is issued with team.
+// Existing devices are never widened through this helper.
+func expandNewTeamScope(names []string) []string {
+	out := normalizeScope(names)
+	if slices.Contains(out, "team") && !slices.Contains(out, scopeTeamWrite) {
+		out = append(out, scopeTeamWrite)
+		sort.Strings(out)
+	}
+	return out
+}
+
+func hasTodayReadScope(set scopeSet) bool {
+	return set["today"] || set[scopeTodayChatRead] || set[scopeTodayChatWrite]
+}
+
 // allows reports whether a scoped session may reach this path.
 func (s *server) scopeAllows(scope []string, path string) bool {
 	if path == "/api/today/terminal" {
@@ -135,10 +153,16 @@ func (s *server) scopeAllows(scope []string, path string) bool {
 	switch path {
 	case "/team", "/team/", "/team.js", "/api/team":
 		return set["team"]
+	case "/api/team/add", "/api/team/stop", "/api/team/remove":
+		return set["team"] && set[scopeTeamWrite]
 	case "/today", "/today/", "/today/index.html", "/today/data.json", "/today/view.json", "/today/feed", "/today/stream", "/today.js", "/today_chat.js":
 		return set["today"]
 	case "/api/today/chat/messages":
-		return set["today"] || set[scopeTodayChatRead] || set[scopeTodayChatWrite]
+		return hasTodayReadScope(set)
+	case "/api/today/chat/projects":
+		return set["today"] && set["team"]
+	case "/api/today/chat/session":
+		return set["today"] && set["team"] && set[scopeTeamWrite]
 	}
 	seg := scopeSegment(path)
 	if seg == "today" || seg == "team" {
@@ -194,15 +218,27 @@ func ValidateScope(names []string, panels []Panel) error {
 		}
 	}
 	sort.Strings(list)
+	hasTeam := false
+	hasTeamWrite := false
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSpace(n))
 		if n == "" {
+			continue
+		}
+		if n == "team" {
+			hasTeam = true
+		}
+		if n == scopeTeamWrite {
+			hasTeamWrite = true
 			continue
 		}
 		if !known[n] {
 			return fmt.Errorf("unknown panel %q; this console serves: %s",
 				n, strings.Join(list, ", "))
 		}
+	}
+	if hasTeamWrite && !hasTeam {
+		return fmt.Errorf("%s requires team in the same grant", scopeTeamWrite)
 	}
 	return nil
 }

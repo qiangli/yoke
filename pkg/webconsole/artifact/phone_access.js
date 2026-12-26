@@ -48,6 +48,7 @@ function buildPairScope() {
     cb.value = name;
     cb.checked = PAIR_SCOPE_DEFAULT.includes(name) || (today && (name === "today" || name === "team"));
     if (today && name === "today") cb.disabled = true;
+
     row.append(span, cb);
     return row;
   });
@@ -273,6 +274,10 @@ function buildPairing(list, session) {
     select(0);
     panel.hidden = false;
     panel.replaceChildren(title,image,time);
+    if (data.scope?.includes("team:write")) {
+      const notice = pairNote("This phone can read, write to, add, start and stop your agents.");
+      panel.insertBefore(notice, image);
+    }
     if (addresses.length > 1) panel.append(alternate);
     if (!managed) renew.hidden = false;
     const end = Date.parse(data.expires), current = version;
