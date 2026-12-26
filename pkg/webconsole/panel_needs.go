@@ -12,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/hostauth"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -110,6 +111,7 @@ type needView struct {
 	Risk       []string             `json:"risk,omitempty"`
 	Sprint     string               `json:"sprint,omitempty"`
 	From       string               `json:"from,omitempty"`
+	FromLabel  string               `json:"from_label,omitempty"`
 	Human      string               `json:"human"`
 	Report     bool                 `json:"report,omitempty"`
 	Created    time.Time            `json:"created"`
@@ -128,6 +130,7 @@ func needsForBoard(now time.Time) []needView {
 	if err != nil {
 		return nil
 	}
+	labels := fleet.Labels()
 	out := []needView{}
 	for _, r := range pending {
 		if !ask.NeedsHuman(r, now) {
@@ -138,17 +141,26 @@ func needsForBoard(now time.Time) []needView {
 		if len(short) > 8 {
 			short = short[:8]
 		}
+		// Format a copy so actions still address the registered agent.
+		view, approval, need := r, *r.Approval, *n
+		view.Approval, approval.Need = &approval, &need
+		need.From = labels(n.From).Text()
+		need.Delegate = labels(n.Delegate).Text()
+		need.Occupants = make(map[string]string, len(n.Occupants))
+		for seat, name := range n.Occupants {
+			need.Occupants[seat] = labels(name).Text()
+		}
 		out = append(out, needView{
 			ID: r.ID, Short: short, Kind: n.Kind, Title: n.Title,
 			State: ask.NeedState(r, now), Urgency: n.Urgency,
 			Options: r.Approval.Options, Recommend: n.Recommend, Default: n.Default, Precedent: n.Precedent, Fields: n.Fields,
 			Effects: r.Approval.Effects,
 			Refs:    n.Refs, Risk: n.Risk,
-			Sprint: r.Approval.Sprint, From: n.From, Human: n.Human,
+			Sprint: r.Approval.Sprint, From: n.From, FromLabel: need.From, Human: n.Human,
 			Report:  r.ClearableReport(),
 			Created: r.Created, Deadline: n.Deadline,
 			AgeSeconds:  int(now.Sub(r.Created).Seconds()),
-			NeedContext: ask.DescribeNeed(r),
+			NeedContext: ask.DescribeNeed(view),
 		})
 	}
 	return out

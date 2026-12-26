@@ -16,10 +16,11 @@ import (
 // AssistantCandidate is one enabled team member that may be seated as the
 // person's assistant from the Today page.
 type AssistantCandidate struct {
-	Name  string `json:"name"`
-	Nick  string `json:"nick"`
-	Tool  string `json:"tool,omitempty"`
-	Label string `json:"label"`
+	AgentKey string `json:"agent_key,omitempty"`
+	Name     string `json:"name"`
+	Nick     string `json:"nick"`
+	Tool     string `json:"tool,omitempty"`
+	Label    string `json:"label"`
 }
 
 func friendlyToolName(tool string) string {
@@ -78,16 +79,16 @@ func AssistantCandidates() ([]AssistantCandidate, error) {
 		if nick == "" {
 			nick = m.Name
 		}
-		app := friendlyToolName(m.Tool)
-		label := nick
-		if app != "" {
-			label = fmt.Sprintf("%s (%s)", nick, app)
+		label := m.Label
+		if label == "" {
+			label = nick
 		}
 		out = append(out, AssistantCandidate{
-			Name:  m.Name,
-			Nick:  nick,
-			Tool:  m.Tool,
-			Label: label,
+			AgentKey: ConversationKey(m.Name),
+			Name:     m.Name,
+			Nick:     nick,
+			Tool:     m.Tool,
+			Label:    label,
 		})
 	}
 	return out, nil
@@ -118,6 +119,7 @@ func TeamMemberList() ([]Member, []AssistantCandidate, error) {
 	}
 	cat := fleet.New()
 	agents, _ := cat.Agents()
+	labels := fleet.Labels()
 	addable := []AssistantCandidate{}
 	for _, a := range agents {
 		if already[a.Name] || a.Retired != nil || a.Ephemeral || a.ClonedFrom != "" || !cat.AgentActive(a) {
@@ -131,11 +133,7 @@ func TeamMemberList() ([]Member, []AssistantCandidate, error) {
 		if nick == "" {
 			nick = a.Name
 		}
-		app := friendlyToolName(a.Tool)
-		label := nick
-		if app != "" {
-			label = fmt.Sprintf("%s (%s)", nick, app)
-		}
+		label := labels(a.Name).Text()
 		addable = append(addable, AssistantCandidate{
 			Name:  a.Name,
 			Nick:  nick,

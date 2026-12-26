@@ -143,9 +143,9 @@
       nameRow.className = 'tm-name-row';
       const nameEl = document.createElement('span');
       nameEl.className = 'tm-name';
-      nameEl.textContent = m.nick || m.name;
+      nameEl.textContent = m.label || m.nick || m.name;
       nameRow.append(nameEl);
-      if (m.app) {
+      if (m.app && !m.label) {
         const appEl = document.createElement('span');
         appEl.className = 'tm-app';
         appEl.textContent = m.app;

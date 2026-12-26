@@ -94,6 +94,173 @@
     id: 'today-chat-head'
   }, agent, more), people, menu, list, notice, launch, form);
   slot.replaceChildren(card);
+  // Use the same controls around the local feed, the hosted frame and the
+  // hosted text view. Neither pane is remounted when the layout changes.
+  function installLayout() {
+    const layout = slot.closest('#today-layout,.today-panes');
+    if (!layout) return () => {};
+    const page = layout.firstElementChild;
+    if (!page || page === slot) return () => {};
+    const hosted = !!slot.dataset.hosted;
+    const prefs = 'today.layout.' + (slot.dataset.hosted || 'local');
+    const initial = hosted ? 68 : 57;
+    let percent = initial,
+      closed = '';
+    try {
+      const value = JSON.parse(localStorage.getItem(prefs));
+      if (Number.isFinite(value?.percent)) percent = value.percent;
+      if (['chat', 'page'].includes(value?.closed)) closed = value.closed;
+    } catch {}
+
+    function save() {
+      try {
+        localStorage.setItem(prefs, JSON.stringify({
+          percent,
+          closed
+        }));
+      } catch {}
+    }
+    page.id ||= 'today-feed-pane';
+    layout.classList.add('tc-layout');
+    document.head.append(el('style', {}, `
+      .tc-layout.tc-layout {display:grid;position:relative;gap:0!important;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;align-items:start;min-width:0}
+      .tc-layout > #today-feed-pane {grid-column:1;grid-row:2;min-width:0;box-sizing:border-box;width:100%;order:0}
+      .tc-layout > #today-chat-slot {grid-column:3;grid-row:1/3;min-width:0;order:0}
+      .tc-layout .tc-edge {display:flex;align-items:center;justify-content:flex-end;grid-area:1/1;gap:8px;padding-bottom:4px}
+      .tc-layout .tc-edge button {font:inherit;font-size:14px;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--border,var(--line));border-radius:8px;min-width:32px;min-height:30px;padding:3px 9px}
+      .tc-layout .tc-edge button:hover {background:var(--card)}
+      .tc-layout .tc-edge button:focus-visible,.tc-divider:focus-visible {outline:2px solid var(--primary,var(--accent));outline-offset:1px}
+      .tc-layout .tc-edge button[data-unread]::before{content:'● ';color:var(--primary,var(--accent))}
+      .tc-divider {cursor:col-resize;touch-action:none;user-select:none;grid-column:2;grid-row:1/3;align-self:stretch;position:relative;z-index:1}
+      .tc-divider:before{content:'';display:block;width:2px;background:var(--border,var(--line));height:100%;margin:auto}
+      .tc-divider:after{content:'';width:5px;height:36px;border-radius:6px;position:absolute;top:min(35vh,45%);left:calc(50% - 2.5px);background:var(--muted-foreground,var(--ink))}
+      .tc-divider:hover:after,.tc-divider:focus:after,.tc-layout.dragging .tc-divider:after {background:var(--primary,var(--accent))}
+      .tc-layout.dragging iframe {pointer-events:none}
+      .tc-layout.dragging {cursor:col-resize;user-select:none}
+      .tc-layout.tc-stack > #today-chat-slot {grid-area:3/1;margin-top:16px}
+      .tc-layout[data-only] > #today-chat-slot {grid-area:2/1;margin-top:0}
+      .tc-layout[data-only=chat] .tc-edge{justify-content:flex-start}
+      .tc-layout[data-only=chat] > #today-feed-pane,.tc-layout[data-only=page] > #today-chat-slot,
+      .tc-layout > [hidden],.tc-layout .tc-edge [hidden],body.tc-chat-only #today-needs,body.tc-chat-only #today-status {display:none!important}
+      .tc-layout[data-only] > main#today-feed-pane {max-width:none}
+      .tc-layout.tc-stack > iframe#today-feed-pane {min-height:60vh}
+      .tc-layout.tc-stack{grid-template-rows:auto auto auto}
+    `));
+    const closePage = button('hide-page', '×'),
+      closeChat = button('hide', '×');
+    for (const [b, label] of [
+        [closePage, 'Close page'],
+        [closeChat, 'Close chat']
+      ]) {
+      b.title = label;
+      b.setAttribute('aria-label', label);
+    }
+    const reopen = button('reopen', '');
+    const edge = el('div', {
+      class: 'tc-edge'
+    }, closePage, reopen);
+    const bar = el('div', {
+      role: 'separator',
+      'aria-orientation': 'vertical',
+      'aria-label': 'Page width',
+      'aria-controls': page.id,
+      tabindex: 0,
+      class: 'tc-divider'
+    });
+    layout.append(edge, bar);
+    more.after(closeChat);
+    let width = 0,
+      min = 0,
+      max = 0;
+
+    function size() {
+      width = layout.clientWidth - 22;
+      const stack = window.innerWidth <= 900 || width < 650;
+      layout.classList.toggle('tc-stack', stack);
+      bar.hidden = stack || !!closed;
+      if (bar.hidden) {
+        layout.style.gridTemplateColumns = 'minmax(0,1fr)';
+        return;
+      }
+      min = Math.ceil(32000 / width);
+      max = 100 - min;
+      const value = Math.min(max, Math.max(min, percent));
+      layout.style.gridTemplateColumns = (width * value / 100) + 'px 22px minmax(0,1fr)';
+      bar.setAttribute('aria-valuemin', min);
+      bar.setAttribute('aria-valuemax', max);
+      bar.setAttribute('aria-valuenow', Math.round(value));
+      bar.setAttribute('aria-valuetext', Math.round(value) + '% page');
+    }
+
+    function display() {
+      if (closed) layout.dataset.only = closed === 'chat' ? 'page' : 'chat';
+      else delete layout.dataset.only;
+      document.body.classList.toggle('tc-chat-only', closed === 'page');
+      closeChat.hidden = closePage.hidden = !!closed;
+      reopen.hidden = !closed;
+      reopen.textContent = 'Show ' + closed;
+      delete reopen.dataset.unread;
+      reopen.removeAttribute('aria-label');
+      size();
+    }
+
+    function toggle(which) {
+      const prior = closed;
+      closed = which;
+      display();
+      save();
+      (closed ? reopen : prior === 'chat' ? closeChat : closePage).focus();
+    }
+    closePage.onclick = () => toggle('page');
+    closeChat.onclick = () => toggle('chat');
+    reopen.onclick = () => toggle('');
+
+    function adjust(v) {
+      percent = Math.max(min, Math.min(max, v));
+      size();
+      save()
+    }
+    bar.onkeydown = e => {
+      const now = Number(bar.getAttribute('aria-valuenow'));
+      const next = {
+        ArrowLeft: now - 2,
+        ArrowRight: now + 2,
+        Home: min,
+        End: max
+      } [e.key];
+      if (next !== undefined) {
+        e.preventDefault();
+        adjust(next)
+      }
+    };
+    bar.ondblclick = () => adjust(initial);
+    bar.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      layout.classList.add('dragging');
+    };
+    bar.onpointermove = e => {
+      if (!bar.hasPointerCapture(e.pointerId)) return;
+      adjust(100 * (e.clientX - layout.getBoundingClientRect().left - 11) / width);
+    };
+    bar.onlostpointercapture = () => layout.classList.remove('dragging');
+    new ResizeObserver(size).observe(layout);
+    window.addEventListener('resize', size);
+    display();
+    let lastReply;
+    return messages => {
+      const latest = (messages || []).findLast(m => m.role !== 'owner');
+      const stamp = JSON.stringify(latest || null);
+      if (latest && lastReply !== undefined && lastReply !== stamp && closed === 'chat') {
+        reopen.dataset.unread = 'true';
+        reopen.setAttribute('aria-label', 'Show chat, new reply');
+      }
+      lastReply = stamp;
+    };
+  }
+  const noteReplies = installLayout();
+
   launch.hidden = true;
 
   function closeMenus() {
@@ -158,14 +325,24 @@
   const computerLabel = el('label', {}, 'Computer ', computer);
   computerLabel.hidden = true;
   menu.append(computerLabel);
-  for (const [label, url] of [
-      ['Sprints', 'sprint'],
-      ['Rooms', 'meet'],
-      ['Team', 'team']
-    ])
-    menu.append(el('a', {
-      href: '/' + url + '/'
-    }, label));
+  // Hosted destinations are supplied by the signed-in page, never by a
+  // feed frame, reply, URL parameter or computer choice.
+  async function menuLinks() {
+    const pages = account ? null : await window.todayPages;
+    const views = (slot.dataset.views || '').split(' ');
+    for (const [label, key] of [
+        ['Sprints', 'sprint'],
+        ['Rooms', 'meet'],
+        ['Team', 'team']
+      ]) {
+      const href = account ? (views.includes(key) ? '/view/' + key : '') : pages?.get(key);
+      if (href) menu.append(el('a', {
+        href
+      }, label));
+    }
+    more.hidden = menu.children.length === 1 && computerLabel.hidden;
+  }
+  menuLinks();
   let machine = '',
     active = '',
     view = {},
@@ -216,6 +393,7 @@
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
     computerLabel.hidden = choices.length === 1 && !!computer.value;
+    more.hidden = menu.children.length === 1 && computerLabel.hidden;
   }
   computer.onchange = () => {
     if (!computer.value || machine === computer.value || send.disabled) return;
@@ -264,7 +442,8 @@
     const meta = [a.tool, a.model, a.level].filter(Boolean);
     const line = el('span', {
       class: 'tc-label'
-    }, el('strong', {}, a.nick), el('span', {}, meta.length ? ' · ' + meta.join(' · ') : ''));
+    }, el('strong', {}, a.nick), el('span', {}, a.label?.startsWith(a.nick) ? a.label.slice(a.nick
+      .length) : meta.length ? ' · ' + meta.join(' · ') : ''));
     if (details && a.work) line.append(el('small', {}, 'runs: ' + a.work));
     const last = historyFor(a).at(-1);
     const waiting = last && last.role !== 'owner' && /\?\s*$/.test(last.text);
@@ -303,7 +482,7 @@
       const member = members.find(m => seat.agent_key ? m.agent_key === seat.agent_key : m.name === seat
         .name || m.nick === seat.name);
       if (view.needs_assistant && !account && seat.id === 'assistant') continue;
-      const id = member?.name || seat.agent_key || seat.name || 'assistant';
+      const id = seat.agent_key || member?.agent_key || member?.name || seat.name || 'assistant';
       const a = map.get(id) || {
         ...member,
         ...seat,
@@ -319,9 +498,9 @@
       map.set(id, a);
     }
     for (const m of members)
-      if (!map.has(m.name)) map.set(m.name, {
+      if (!map.has(m.agent_key || m.name)) map.set(m.agent_key || m.name, {
         ...m,
-        id: m.name,
+        id: m.agent_key || m.name,
         nick: m.nick || m.name,
         seats: [],
         running: m.working
@@ -486,6 +665,7 @@
       if (notice.querySelector('#today-chat-retry,#today-chat-signin') && !pending) notice
         .replaceChildren();
       view = data;
+      noteReplies(data.messages);
       if (!account && data.needs_assistant) {
         const options = await fetch('/api/today/chat/assistant/options', {
           cache: 'no-store'
@@ -519,8 +699,9 @@
 
   function unavailable(text) {
     launch.hidden = true;
+    if (account && !(slot.dataset.views || '').split(' ').includes('team')) return status(text);
     status(text, el('a', {
-      href: '/team/'
+      href: account ? '/view/team' : '/team/'
     }, 'Team'))
   }
   let start = null;
@@ -575,7 +756,7 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
-            name: a.id,
+            name: a.name,
             project: project.value,
             task: Array.from(text.trim()).slice(0, 140).join(''),
             unattended: consent.checked
@@ -623,7 +804,7 @@
     list.scrollTop = list.scrollHeight;
   }
   async function deliver(text, seat, id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
-  '-')) {
+    '-')) {
     if (send.disabled || !seat) return;
     send.disabled = agent.disabled = computer.disabled = true;
     epoch++;

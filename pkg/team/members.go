@@ -17,6 +17,8 @@ import (
 // and the session it works in now. State is leased, warm or live with a
 // session, and idle without one.
 type Member struct {
+	Level   int            `json:"level,omitempty"`
+	Label   string         `json:"label,omitempty"`
 	ID      string         `json:"id,omitempty"`
 	Name    string         `json:"name"`
 	Nick    string         `json:"nick,omitempty"`
@@ -50,11 +52,14 @@ func members(g graph) ([]Member, error) {
 		return nil, fmt.Errorf("read the live sessions: %w; check them with bashy chat sessions", err)
 	}
 	cat := fleet.New()
+	label := fleet.Labels()
 	rows := []Member{}
 	row := func(name string) Member {
 		m := Member{Name: name, State: "idle", Bench: slices.Contains(bench, name), Seats: []string{}}
 		if a, ok := cat.Agent(name); ok {
 			m.ID, m.Name, m.Nick, m.Tool, m.Model = a.ID, a.Name, a.NickName(), a.Tool, a.Model
+			display := label(a.Name)
+			m.Level, m.Label = display.Level, display.Text()
 			m.Bench = m.Bench || slices.Contains(bench, a.Name)
 		}
 		return m

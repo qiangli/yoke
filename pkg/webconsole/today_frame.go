@@ -58,6 +58,16 @@ const todayFrameBridgeScriptTemplate = `<script>
 (function () {
   'use strict';
   const CONFIGURED_DEFAULTS = __TODAY_DEFAULTS_JSON__;
+
+  // Navigation inside srcdoc would replace the feed with a sandboxed
+  // console. A genuine click opens a separate page without an opener.
+  document.addEventListener('click', function (ev) {
+    const a = ev.target.closest && ev.target.closest('a[href]');
+    if (a && ev.isTrusted) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+  }, true);
   const pending = new Map();
   let answeredReads = 0;
   let seq = 0;
