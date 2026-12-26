@@ -19,5 +19,7 @@ func Command(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return exec.CommandContext(ctx, bin, PrepareArgs(args)...)
+	cmd := exec.CommandContext(ctx, bin, PrepareArgs(args)...)
+	configureCancel(cmd)
+	return cmd
 }
