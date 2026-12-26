@@ -156,7 +156,12 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 	if err != nil || !pinned {
 		return "", err
 	}
+	newTree, err := newCommit.Tree()
+	if err != nil {
+		return "", err
+	}
 	changedFolders := map[string]bool{}
+	changedBundled := map[string]bool{}
 	changedFiles := map[string]bool{}
 	if localTip != oldPristine {
 		text, err := diffText(dir, oldPristine, localTip)
@@ -166,14 +171,18 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 		for _, f := range parseDiffFiles(text) {
 			if rest, ok := strings.CutPrefix(f, examplesSubmodule+"/"); ok {
 				if folder, _, nested := strings.Cut(rest, "/"); nested {
-					changedFolders[folder] = true
+					if _, err := newTree.FindEntry("bundled/" + folder); err == nil {
+						changedBundled[folder] = true
+					} else {
+						changedFolders[folder] = true
+					}
 				} else {
 					changedFiles[rest] = true
 				}
 			}
 		}
 	}
-	if len(changedFolders) == 0 && len(changedFiles) == 0 {
+	if len(changedFolders) == 0 && len(changedBundled) == 0 && len(changedFiles) == 0 {
 		return "", nil
 	}
 	folders := make([]string, 0, len(changedFolders))
@@ -181,6 +190,11 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 		folders = append(folders, examplesSubmodule+"/"+f)
 	}
 	sort.Strings(folders)
+	bundled := make([]string, 0, len(changedBundled))
+	for f := range changedBundled {
+		bundled = append(bundled, f)
+	}
+	sort.Strings(bundled)
 	files := make([]string, 0, len(changedFiles))
 	for f := range changedFiles {
 		files = append(files, examplesSubmodule+"/"+f)
@@ -206,7 +220,22 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 	}
 	changed := append(append([]string{}, folders...), files...)
 	var b strings.Builder
-	fmt.Fprintf(&b, "src: examples/ now lives in its own repository (this release pins it at %s), and local carries changes inside it: %s. Nothing moved.", pin, strings.Join(changed, ", "))
+	if len(bundled) > 0 && len(changed) == 0 {
+		var pairs []string
+		for _, name := range bundled {
+			pairs = append(pairs, fmt.Sprintf("%s/%s -> bundled/%s", examplesSubmodule, name, name))
+		}
+		fmt.Fprintf(&b, "src: these folders moved inside this repository (not to another repository): %s. Nothing moved.", strings.Join(pairs, ", "))
+	} else {
+		fmt.Fprintf(&b, "src: examples/ now lives in its own repository (this release pins it at %s), and local carries changes inside it: %s. Nothing moved.", pin, strings.Join(changed, ", "))
+		if len(bundled) > 0 {
+			var pairs []string
+			for _, name := range bundled {
+				pairs = append(pairs, fmt.Sprintf("%s/%s -> bundled/%s", examplesSubmodule, name, name))
+			}
+			fmt.Fprintf(&b, " Moved inside this repository (not to another repository): %s.", strings.Join(pairs, ", "))
+		}
+	}
 	for _, note := range lineNotes {
 		b.WriteString(" The ")
 		b.WriteString(note)

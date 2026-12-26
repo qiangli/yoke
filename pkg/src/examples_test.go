@@ -504,3 +504,41 @@ func TestStackOfflineUpgradeChangesNothing(t *testing.T) {
 		t.Fatalf("stack moved although the examples could not be had: %s", got)
 	}
 }
+
+// Point 4 of ANSWER-972cc34b: a person's own change in examples/today when
+// the new release moved it to bundled/today must NOT be told it lives in
+// another repository.
+func TestExamplesMoveBundledFolderNotReportedAsExternal(t *testing.T) {
+	home, plain, first, _ := examplesFixture(t)
+	bashySeed := filepath.Join(home, "seed", "bashy")
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: bashySeed, Branch: first}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, bashySeed, "bundled/today/today.bsh", "bundled today\n")
+	withBundled := commitWork(t, bashySeed, "today moved to bundled")
+
+	t.Setenv("BASHY_SRC_COMMIT", plain)
+	if _, err := src.Fetch(home, "bashy"); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := src.ResolveCheckout(home, "bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ygit.Checkout(ygit.CheckoutOptions{RepoPath: dir, Branch: "local", Create: true}); err != nil {
+		t.Fatal(err)
+	}
+	writeWork(t, dir, "examples/today/local.txt", "my today edit\n")
+	commitWork(t, dir, "edit today")
+	_, uerr := src.Upgrade(home, "bashy", withBundled)
+	if uerr == nil {
+		t.Fatal("expected refusal naming bundled/today")
+	}
+	msg := uerr.Error()
+	if strings.Contains(msg, "now lives in its own repository") {
+		t.Fatalf("bundled/today was falsely reported as living in another repo: %s", msg)
+	}
+	if !strings.Contains(msg, "examples/today -> bundled/today") {
+		t.Fatalf("expected examples/today -> bundled/today in refusal, got: %s", msg)
+	}
+}
