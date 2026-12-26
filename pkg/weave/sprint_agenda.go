@@ -190,6 +190,10 @@ func newSprintAgendaCmd() *cobra.Command {
 
 // collectAgenda reads every store the agenda draws. Read-only throughout.
 func collectAgenda(now time.Time) (agendaInput, error) {
+	return collectAgendaWithList(now, todopkg.List)
+}
+
+func collectAgendaWithList(now time.Time, list func(*issue.Store, string) ([]*issue.Issue, error)) (agendaInput, error) {
 	var in agendaInput
 
 	pending, err := ask.PendingNeeds()
@@ -205,13 +209,25 @@ func collectAgenda(now time.Time) (agendaInput, error) {
 			Urgency: n.Urgency, State: ask.NeedState(r, now), Created: r.Created, Refs: n.Refs, Report: r.ClearableReport()})
 	}
 
+	// A checkout can belong to many sprints. Read each store once for this
+	// agenda, but apply the sprint filter separately for each reference.
+	byDir := make(map[string][]*issue.Issue)
 	seen := map[string]bool{}
 	add := func(dst *[]*issue.Issue, st *issue.Store, keep func(*issue.Issue) bool) error {
-		items, err := todopkg.List(st, "")
-		if err != nil {
-			return err
+		dir := st.Dir()
+		items, loaded := byDir[dir]
+		if !loaded {
+			var err error
+			items, err = list(st, "")
+			if err != nil {
+				return err
+			}
+			byDir[dir] = items
 		}
-		dir := filepath.Join(st.Root, st.Sub)
+		if keep == nil {
+			// All stories from this store will be selected from in.Todos.
+			byDir[dir] = nil
+		}
 		for _, it := range items {
 			key := dir + "\x00" + it.ID
 			if seen[key] || (keep != nil && !keep(it)) {
