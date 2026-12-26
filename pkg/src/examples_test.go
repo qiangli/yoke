@@ -287,7 +287,7 @@ func followExamplesMoveFix(t *testing.T, home, dir string, refusal error) string
 		if !strings.HasPrefix(line, "git -C ") {
 			continue
 		}
-		if i := strings.Index(line, " (only"); i >= 0 {
+		if i := strings.Index(line, " # only"); i >= 0 {
 			if _, entries, err := ygit.Status(dir); err != nil || len(entries) == 0 {
 				continue
 			} else {

@@ -225,7 +225,7 @@ func examplesMoveRefusal(dir, repo, oldPristine, localTip, newSHA string) (strin
 	fmt.Fprintf(&b, "git -C %q apply %q\n", dir, patch)
 	fmt.Fprintf(&b, "git -C %q reset --soft pristine\n", dir)
 	fmt.Fprintf(&b, "git -C %q add -A\n", dir)
-	fmt.Fprintf(&b, "git -C %q commit -m \"my other changes\" (only when something remains)\n", dir)
+	fmt.Fprintf(&b, "git -C %q commit -m \"my other changes\" # only when something remains\n", dir)
 	fmt.Fprintf(&b, "then run `bashy src upgrade %s %s` again.", quoteStarterArg(repo), newSHA)
 	return b.String(), nil
 }
