@@ -157,12 +157,13 @@ async function managePhones(change) {
     }
     if (state.enabled) {
       actions.append(pairNote(state.active ? "Phone access is on for this network." : "Ready. Show a code to connect your phone."));
-      actions.append(action("phone-off", "Turn off phone access", {enabled:false}));
+
       pairButton().disabled = false;
     } else {
       actions.append(pairNote("Use only on your trusted home network. This connection uses HTTP without encryption."));
       if (state.review) actions.append(action("phone-allow","Allow phones on my home network",{enabled:true,review:state.review}));
     }
+    if (state.remembered) actions.append(action("phone-off", "Turn off phone access", {enabled:false}));
     actions.append(action("phone-check", "Refresh phones", null));
   } catch {
     note.textContent = "Could not check phone access. Reopen this panel to try again.";

@@ -34,9 +34,6 @@ func (p *phoneAccess) servePhone(srv *http.Server, n phoneNetwork, w http.Respon
 		return
 	}
 	p.mu.Lock()
-	if p.lan == srv && (conn.device == "" || r.URL.Path == pairRedeemPath) {
-		p.refresh()
-	}
 	active := p.lan == srv && !p.stopped
 	p.mu.Unlock()
 	if !active {
