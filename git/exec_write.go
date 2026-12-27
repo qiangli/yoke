@@ -35,6 +35,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "--no-verify":
 		case args[i] == "-u" || args[i] == "--set-upstream":
 			setUpstream = true
 		case args[i] == "--force-with-lease":
@@ -118,13 +119,14 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 			branchName := head.Name().Short()
 			upstreamBranch = branchName
 			spec = config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", branchName, branchName))
-		case strings.Contains(refSpec, ":"):
-			spec = config.RefSpec(refSpec)
-		case strings.Contains(refSpec, "refs/"):
-			spec = config.RefSpec(refSpec + ":" + refSpec)
 		default:
-			upstreamBranch = refSpec
-			spec = config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", refSpec, refSpec))
+			spec, err = branchPushSpec(repo, refSpec)
+			if err != nil {
+				return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
+			}
+			if !strings.Contains(refSpec, ":") && !strings.HasPrefix(refSpec, "refs/") {
+				upstreamBranch = refSpec
+			}
 		}
 		opts.RefSpecs = []config.RefSpec{spec}
 	} else {
@@ -146,7 +148,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 		if err == gogit.NoErrAlreadyUpToDate {
 			return &ExecResult{Stdout: "Everything up-to-date\n"}, nil
 		}
-		return nil, ErrUnsupported
+		return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
 	}
 
 	if len(deletes) > 0 {
@@ -180,7 +182,7 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 
 // nativeCherryPick implements "git cherry-pick <commit>" via go-git.
 // Only supports single commit cherry-pick with no conflicts.
-func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeCherryPick(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	for key := range ConfigOverridesFromContext(ctx) {
 		switch key {
 		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
@@ -241,7 +243,7 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 
 	if err := preflightReplay(repo, wt, parent, commit); err != nil {
 		return nil, err
@@ -267,7 +269,7 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 	if err != nil {
 		return nil, err
 	}
-	if err := writePatchPlans(wt, wt.Filesystem.Root(), plans); err != nil {
+	if err := writePatchPlans(repo, wt, wt.Filesystem.Root(), plans); err != nil {
 		return nil, err
 	}
 
@@ -282,7 +284,7 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 // all-or-nothing contract shared with cherry-pick. Sequencer flags
 // (--continue/--abort/--skip), -m (merges), and multi-commit reverts stay
 // loud ErrUnsupported.
-func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRevert(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	for key := range ConfigOverridesFromContext(ctx) {
 		switch key {
 		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
@@ -345,7 +347,7 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 
 	root := wt.Filesystem.Root()
 	if err := preflightReplay(repo, wt, commit, parent); err != nil {
@@ -366,7 +368,7 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 				return nil, err
 			}
 		}
-		if err := writePatchPlans(wt, root, plans); err != nil {
+		if err := writePatchPlans(repo, wt, root, plans); err != nil {
 			return nil, err
 		}
 	}
@@ -491,7 +493,7 @@ func stageReplay(repo *gogit.Repository, wt *gogit.Worktree, patch *object.Patch
 		}
 		files = append(files, name)
 	}
-	if err := writePatchPlans(wt, root, plans); err != nil {
+	if err := writePatchPlans(repo, wt, root, plans); err != nil {
 		return err
 	}
 	for _, name := range files {
@@ -779,7 +781,7 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 
 // writePatchPlans carries out a plan from planPatchApplication: deletes,
 // directory creation, file writes, then staging of every touched path.
-func writePatchPlans(wt *gogit.Worktree, root string, plans map[string]*string) error {
+func writePatchPlans(repo *gogit.Repository, wt *gogit.Worktree, root string, plans map[string]*string) error {
 	var paths []string
 	for p := range plans {
 		paths = append(paths, p)
@@ -806,10 +808,6 @@ func writePatchPlans(wt *gogit.Worktree, root string, plans map[string]*string) 
 		if _, err := wt.Add(path); err != nil {
 			return err
 		}
-	}
-	repo, err := openRepo(root)
-	if err != nil {
-		return err
 	}
 	return convertCheckout(repo, root, paths)
 }

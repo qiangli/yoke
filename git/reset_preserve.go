@@ -148,7 +148,7 @@ func resetPreserving(repo *gogit.Repository, wt *gogit.Worktree, target *object.
 
 // abortMerge restores paths recorded by the merge while preserving unrelated
 // edits. Autostash requires replay after the reset, so refuse it up front.
-func abortMerge(dir string) (*ExecResult, error) {
+func abortMerge(dir string) (outcome *ExecResult, returnErr error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, err
@@ -172,7 +172,7 @@ func abortMerge(dir string) (*ExecResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err

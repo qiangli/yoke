@@ -532,7 +532,7 @@ func checkIfCleanupIsNeeded(path string) (cleanup bool, cleanParent bool, err er
 		return true, false, nil
 	}
 
-	return false, false, nil
+	return false, false, fmt.Errorf("destination path '%s' already exists and is not an empty directory", path)
 }
 
 func cleanUpDir(path string, all bool) error {
@@ -965,6 +965,11 @@ func (r *Repository) clone(ctx context.Context, o *CloneOptions) error {
 			return err
 		}
 
+		if o.BeforeCheckout != nil {
+			if err := o.BeforeCheckout(r, w, head.Hash()); err != nil {
+				return err
+			}
+		}
 		if err := w.Reset(&ResetOptions{
 			Mode:   MergeReset,
 			Commit: head.Hash(),

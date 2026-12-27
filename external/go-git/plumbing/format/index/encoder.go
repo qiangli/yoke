@@ -120,6 +120,9 @@ func (e *Encoder) encodeEntry(idx *Index, entry *Entry) error {
 		entry.Hash[:],
 	}
 
+	if entry.AssumeValid {
+		flags |= 1 << 15
+	}
 	flagsFlow := []interface{}{flags}
 
 	if entry.IntentToAdd || entry.SkipWorktree {

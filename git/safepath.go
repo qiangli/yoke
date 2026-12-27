@@ -153,6 +153,9 @@ func safePaths(r *gogit.Repository, root string, from, to *object.Tree, commit p
 	if name, file := fileAndDirectory(root, writes); name != "" {
 		return nil, &unsafePathError{name: name, cause: fmt.Errorf("%q is also a file", file), commit: commit}
 	}
+	if err := newEOLFilter(r, root).checkoutAttributes(to, writes); err != nil {
+		return nil, err
+	}
 	return paths, nil
 }
 

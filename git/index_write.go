@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -17,7 +18,7 @@ import (
 )
 
 func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	if len(args) != 0 || os.Getenv("GIT_INDEX_FILE") != "" {
+	if len(args) != 0 {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -102,16 +103,18 @@ func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, er
 	return plumbing.ZeroHash, ErrUnsupported
 }
 
-func nativeRefreshIndex(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var quiet, refresh, quietRefresh, add, remove, end bool
 	var paths []string
-	var chmod string
+	var chmod, assume string
 	for _, arg := range args {
 		switch {
 		case end:
 			paths = append(paths, arg)
 		case arg == "--":
 			end = true
+		case arg == "--assume-unchanged" || arg == "--no-assume-unchanged":
+			assume = arg
 		case arg == "--chmod=+x" || arg == "--chmod=-x":
 			if len(paths) != 0 || chmod != "" {
 				return nil, ErrUnsupported
@@ -140,7 +143,10 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (*ExecResu
 	if refresh && (len(paths) != 0 || add || remove || chmod != "") {
 		return nil, ErrUnsupported
 	}
-	if !refresh && !add && !remove && chmod == "" {
+	if assume != "" && (refresh || add || remove || chmod != "" || len(paths) == 0) {
+		return nil, ErrUnsupported
+	}
+	if assume == "" && !refresh && !add && !remove && chmod == "" {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -155,10 +161,24 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (*ExecResu
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err
+	}
+	if assume != "" {
+		for _, arg := range paths {
+			name, err := writePath(wt.Filesystem.Root(), dir, arg)
+			if err != nil {
+				return writePathFailure(err)
+			}
+			e, err := idx.Entry(name)
+			if err != nil || e.Stage != 0 {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Unable to mark file %s\n", arg)}, nil
+			}
+			e.AssumeValid = assume == "--assume-unchanged"
+		}
+		return &ExecResult{}, repo.Storer.SetIndex(idx)
 	}
 	if !refresh {
 		return updateIndexPaths(repo, wt, dir, idx, paths, add, remove, chmod)
@@ -205,10 +225,7 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (*ExecResu
 	return result, nil
 }
 
-func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(), error) {
-	if os.Getenv("GIT_INDEX_FILE") != "" {
-		return nil, fmt.Errorf("%w: alternate index", ErrUnsupported)
-	}
+func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(bool, *error), error) {
 	name := repoIndexPath(repo, wt)
 	if name == "" {
 		return nil, ErrUnsupported
@@ -218,12 +235,27 @@ func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(), error) 
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	f, err := os.OpenFile(name+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	storage, ok := repo.Storer.(interface {
+		BeginIndexLock() (func(), error)
+		IndexWriteError() error
+		PublishIndex() error
+	})
+	if !ok {
+		return nil, fmt.Errorf("repository storage cannot lock index")
+	}
+	release, err := storage.BeginIndexLock()
 	if err != nil {
 		return nil, fmt.Errorf("cannot lock index: %w", err)
 	}
-	f.Close()
-	return func() { _ = os.Remove(f.Name()) }, nil
+	return func(success bool, cmdErr *error) {
+		if cause := storage.IndexWriteError(); cause != nil && !errors.Is(*cmdErr, cause) {
+			*cmdErr = cause
+		}
+		if success && *cmdErr == nil {
+			*cmdErr = storage.PublishIndex()
+		}
+		release()
+	}, nil
 }
 
 func unmergedNames(repo *gogit.Repository) ([]string, error) {
@@ -278,13 +310,13 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 			stage = append(stage, name)
 		}
 	}
-	restore := keepIndex(repo, wt)
-	done := false
-	defer func() {
-		if !done {
-			restore()
+
+	filter := newEOLFilter(repo, root)
+	for _, name := range stage {
+		if err := filter.refuseConversion(name); err != nil {
+			return nil, err
 		}
-	}()
+	}
 	before, modes := indexSnapshot(repo), indexModes(repo)
 	for _, name := range stage {
 		if err := addPath(repo, wt, name); err != nil {
@@ -325,6 +357,6 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 			return nil, err
 		}
 	}
-	done = true
+
 	return &ExecResult{}, nil
 }

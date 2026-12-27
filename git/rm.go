@@ -45,7 +45,7 @@ type rmPathspec struct {
 // index or worktree is touched. Shapes it does not reproduce exactly —
 // pathspec magic, --sparse, stdin pathspecs, submodules, unmerged,
 // intent-to-add or skip-worktree entries — decline with ErrUnsupported.
-func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var (
 		cached, force, dryRun, quiet, recursive, ignoreUnmatch, fileNul bool
 		fromFile                                                        string
@@ -232,7 +232,7 @@ func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, erro
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	idx, err := repo.Storer.Index()
 	if err != nil || idx.Version > index.EncodeVersionSupported {
 		return nil, ErrUnsupported

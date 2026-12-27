@@ -419,6 +419,11 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		if wt, err := repo.Worktree(); err == nil {
 			root := wt.Filesystem.Root()
 			filter := newEOLFilter(repo, root)
+			for _, name := range writes {
+				if err := filter.refuseConversion(filepath.ToSlash(relToRepoRoot(root, dir, name))); err != nil {
+					return &ExecResult{ExitCode: 128, Stderr: err.Error() + "\n"}, nil
+				}
+			}
 			stored = func(rel string, b []byte) []byte {
 				if name := filepath.ToSlash(relToRepoRoot(root, dir, rel)); filter.action(name).crlf {
 					return filter.toGit(name, b, plumbing.ZeroHash)

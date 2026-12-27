@@ -179,32 +179,20 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if noAdvice && args[0] == "status" {
 		ctx = WithConfigOverrides(ctx, map[string]string{"advice.statusHints": "false"})
 	}
+	if err := repositoryEnvironment(dir, args[0]); err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
+	warn, err := commandHooks(ctx, dir, args[0], args[1:])
+	if err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
 	h, ok := execHandlers[args[0]]
 	if !ok {
 		return nil, ErrUnsupported
 	}
 	res, err := h(ctx, dir, args[1:])
-	if errors.Is(err, ErrUnsupported) {
-		switch args[0] {
-		case "ls-remote":
-			return nil, errCompatibilityFallback
-		case "diff":
-			var cached, nameOnly bool
-			for _, arg := range args[1:] {
-				if arg == "--" {
-					break
-				}
-				if arg == "--cached" || arg == "--staged" {
-					cached = true
-				}
-				if arg == "--name-only" {
-					nameOnly = true
-				}
-			}
-			if cached && nameOnly {
-				return nil, errCompatibilityFallback
-			}
-		}
+	if err == nil && res != nil && res.ExitCode == 0 {
+		res.Stderr += warn
 	}
 	return res, err
 }
@@ -291,13 +279,12 @@ func nativePull(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return refused, nil
 	}
 	if err != nil {
-		return nil, ErrUnsupported
+		return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
 	}
-	return &ExecResult{Stdout: res.Message + "\n"}, nil
+	return &ExecResult{Stdout: res.Message + "\n", Stderr: res.Warnings}, nil
 }
 
-// nativeClone delegates to the typed Clone. Same fallback contract as
-// nativePull: any failure yields ErrUnsupported.
+// nativeClone delegates to the typed Clone and preserves its refusal message.
 func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	opts := CloneOptions{}
 	quiet := false
@@ -381,7 +368,7 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 	}
 	res, err := Clone(opts)
 	if err != nil {
-		return nil, ErrUnsupported
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	// The clone above is a full one: every object is copied into the new
 	// repository, so it is complete without the reference. Without
@@ -392,7 +379,7 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 			return nil, fmt.Errorf("fatal: cannot record reference: %w", err)
 		}
 	}
-	out := &ExecResult{Stderr: warn.String()}
+	out := &ExecResult{Stderr: warn.String() + res.Warnings}
 	if !quiet {
 		out.Stdout = res.Message + "\n"
 	}

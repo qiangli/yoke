@@ -38,8 +38,7 @@ var currentExecutable = os.Executable
 //     the day those verbs route, with no call-site change.
 //
 // Both preserve exit codes in ExecResult. A missing host binary with an
-// unrouted verb fails loud (128), never silently. Only credential fill supplies
-// stdin, to consult a configured helper after an HTTPS challenge.
+// unrouted verb fails loud (128), never silently.
 
 // RunExternal runs a git argv through the native tier, falling back to
 // the host git binary with the verbatim argv on ErrUnsupported.
@@ -55,10 +54,6 @@ func RunExternal(ctx context.Context, dir string, args []string) (*ExecResult, e
 	return runHost(ctx, dir, args)
 }
 
-// errCompatibilityFallback marks documented forms whose native handler
-// cannot reproduce host Git behavior for this invocation.
-var errCompatibilityFallback = fmt.Errorf("git: host compatibility required: %w", ErrUnsupported)
-
 // ErrNeedsExternal wraps ErrUnsupported with the actionable hint that
 // the verb or flag combination is outside the native engine and a host
 // git is reachable only via --external=true.
@@ -68,16 +63,12 @@ func ErrNeedsExternal(args []string) error {
 }
 
 // ExecOrExternal is the door contract in one call: the native engine
-// first. The verbatim argv goes to host Git for compatibility fallbacks,
-// or for any unsupported form when external is true.
+// first. Unsupported forms require the caller to explicitly enable host Git.
 func ExecOrExternal(ctx context.Context, dir string, args []string, external bool) (*ExecResult, error) {
 	if external {
 		return RunExternal(ctx, dir, args)
 	}
 	res, err := Exec(ctx, dir, args)
-	if errors.Is(err, errCompatibilityFallback) {
-		return runHost(ctx, dir, args)
-	}
 	if errors.Is(err, ErrUnsupported) {
 		return nil, ErrNeedsExternal(args)
 	}
@@ -85,10 +76,7 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 }
 
 func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error) {
-	return runHostInput(ctx, dir, args, nil)
-}
 
-func runHostInput(ctx context.Context, dir string, args []string, input io.Reader) (*ExecResult, error) {
 	self, _ := currentExecutable()
 	if marker := activeHostFallback(); marker != "" {
 		return &ExecResult{
@@ -120,12 +108,6 @@ func runHostInput(ctx context.Context, dir string, args []string, input io.Reade
 		cmd.Dir = dir
 	}
 	cmd.Env = withEnv(os.Environ(), HostFallbackEnv, path)
-	if input != nil {
-		cmd.Stdin = input
-		cmd.Env = withEnv(cmd.Env, "GIT_TERMINAL_PROMPT", "0")
-		cmd.Env = withEnv(cmd.Env, "GIT_ASKPASS", "")
-		cmd.Env = withEnv(cmd.Env, "SSH_ASKPASS", "")
-	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -244,11 +226,11 @@ func ForwardResult(stdout, stderr io.Writer, args []string, res *ExecResult, run
 	return nil
 }
 
-// RunChecked runs argv through RunExternal and maps a non-zero exit to
+// RunChecked runs native argv and maps a non-zero exit to
 // a Go error carrying the verb, code and stderr tail, so migrated call
 // sites keep their `if err != nil` shapes. Stdout comes back on success.
 func RunChecked(ctx context.Context, dir string, args []string) (string, error) {
-	res, err := RunExternal(ctx, dir, args)
+	res, err := ExecOrExternal(ctx, dir, args, false)
 	if err != nil {
 		return "", err
 	}

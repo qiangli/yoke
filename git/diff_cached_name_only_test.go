@@ -33,16 +33,17 @@ func TestDiffCachedNameOnlyRenameACMR(t *testing.T) {
 
 	// Filter that distinguishes A from R must still delegate to host git.
 	_, err = Exec(ctx, dir, []string{"diff", "--cached", "--name-only", "--diff-filter=A"})
-	if !errors.Is(err, errCompatibilityFallback) {
-		t.Fatalf("diff --cached --name-only --diff-filter=A: want errCompatibilityFallback, got %v", err)
-	}
 	if !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("diff --cached --name-only --diff-filter=A: want ErrUnsupported wrap, got %v", err)
 	}
 
-	// ExecOrExternal must serve the fallback transparently without --external=true.
+	if _, err := ExecOrExternal(ctx, dir, []string{"diff", "--cached", "--name-only", "--diff-filter=A"}, false); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("implicit diff fallback: %v", err)
+	}
+
+	// ExecOrExternal must serve the fallback transparently with --external=true.
 	wantA := hostGit(t, dir, "diff", "--cached", "--name-only", "--diff-filter=A")
-	gotA, err := ExecOrExternal(ctx, dir, []string{"diff", "--cached", "--name-only", "--diff-filter=A"}, false)
+	gotA, err := ExecOrExternal(ctx, dir, []string{"diff", "--cached", "--name-only", "--diff-filter=A"}, true)
 	if err != nil {
 		t.Fatalf("ExecOrExternal diff --cached --name-only --diff-filter=A: %v", err)
 	}

@@ -62,6 +62,9 @@ func mainGitDir(dir string) (string, string, error) {
 		admin = filepath.Join(abs, admin)
 	}
 	commRaw, err := os.ReadFile(filepath.Join(admin, "commondir"))
+	if os.IsNotExist(err) {
+		return abs, admin, nil
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("worktree: cannot read commondir: %w", err)
 	}

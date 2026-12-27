@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -12,11 +13,12 @@ import (
 
 // TagOptions configures a TagCreate call.
 type TagOptions struct {
-	RepoPath string
-	Name     string
-	Commit   string // revision to tag; empty = HEAD
-	Message  string // non-empty (or Annotate) creates an annotated tag
-	Annotate bool
+	NoGPGSign bool
+	RepoPath  string
+	Name      string
+	Commit    string // revision to tag; empty = HEAD
+	Message   string // non-empty (or Annotate) creates an annotated tag
+	Annotate  bool
 }
 
 // TagList returns tag names, optionally filtered by a filepath.Match
@@ -65,6 +67,13 @@ func TagCreate(opts TagOptions) (*Result, error) {
 	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	sign := "tag.gpgsign"
+	if opts.NoGPGSign {
+		sign = ""
+	}
+	if _, err := checkCommandConfig(context.Background(), opts.RepoPath, "tag", nil, false, sign); err != nil {
+		return nil, err
 	}
 	target := opts.Commit
 	if target == "" {

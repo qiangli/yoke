@@ -20,9 +20,10 @@ import (
 // checkoutConflict refuses a checkout that would overwrite local work.
 // Nothing has been written when it is returned.
 type checkoutConflict struct {
-	unmerged  []string
-	local     []string
-	untracked []string
+	unmerged         []string
+	local            []string
+	untracked        []string
+	removedUntracked []string
 }
 
 func (e *checkoutConflict) Error() string {
@@ -35,6 +36,9 @@ func (e *checkoutConflict) Error() string {
 	}
 	if len(e.untracked) > 0 {
 		fmt.Fprintf(&b, "error: The following untracked working tree files would be overwritten by checkout:\n\t%s\nPlease move or remove them before you switch branches.\n", strings.Join(e.untracked, "\n\t"))
+	}
+	if len(e.removedUntracked) > 0 {
+		fmt.Fprintf(&b, "error: The following untracked working tree files would be removed by checkout:\n\t%s\nPlease move or remove them before you switch branches.\n", strings.Join(e.removedUntracked, "\n\t"))
 	}
 	b.WriteString("Aborting")
 	return b.String()
@@ -124,6 +128,11 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 	for _, p := range paths {
 		e := entries[p.name]
 		if entryIs(e, p.to) {
+			if e == nil {
+				if s := status[p.name]; s != nil && s.Worktree == gogit.Untracked {
+					conflict.removedUntracked = append(conflict.removedUntracked, p.name)
+				}
+			}
 			continue // the index already holds the target's version
 		}
 		if !entryIs(e, p.from) {
@@ -150,7 +159,7 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 			return err
 		}
 	}
-	if len(conflict.local)+len(conflict.untracked) > 0 {
+	if len(conflict.local)+len(conflict.untracked)+len(conflict.removedUntracked) > 0 {
 		conflict.local, conflict.untracked = sortedUnique(conflict.local), sortedUnique(conflict.untracked)
 		return conflict
 	}
@@ -230,22 +239,11 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 	if _, err := newEOLFilter(repo, root).convertEntries(idx, written); err != nil {
 		return stopped(err)
 	}
-	idxPath := repoIndexPath(repo, wt)
-	old, oldErr := os.ReadFile(idxPath)
-	restoreIndex := func() {
-		if oldErr == nil {
-			_ = os.WriteFile(idxPath, old, 0o644)
-		} else if errors.Is(oldErr, fs.ErrNotExist) {
-			_ = os.Remove(idxPath)
-		}
-	}
 	if err := repo.Storer.SetIndex(idx); err != nil {
-		restoreIndex()
 		return stopped(fmt.Errorf("write index: %w", err))
 	}
 	if err := setRefs(); err != nil {
-		restoreIndex()
-		return stopped(err)
+		return stopped(fmt.Errorf("publish checkout refs after writing index: %w", err))
 	}
 	return nil
 }
@@ -298,6 +296,9 @@ func entryIs(e *index.Entry, te *object.TreeEntry) bool {
 // is not itself removed by this checkout. As in git, an ignored file at exactly that
 // path is replaced; ignored files are otherwise kept, by refusing.
 func checkoutObstacles(root string, p checkoutPath, entries map[string]*index.Entry, status gogit.Status, removed map[string]bool, conflict *checkoutConflict) error {
+	if e := entries[p.name]; e != nil && e.AssumeValid {
+		return fmt.Errorf("cannot update assume-unchanged path %q", p.name)
+	}
 	block := func(name string) {
 		if entries[name] != nil {
 			conflict.local = append(conflict.local, name)

@@ -19,6 +19,15 @@ import (
 // on Windows the open handle makes `worktree remove` fail to delete the
 // admin directory.
 func openLinked(dir string, detect bool) (*gogit.Repository, error) {
+	if err := repositoryEnvironment(dir, "repository access"); err != nil {
+		return nil, err
+	}
+	return openLinkedAt(dir, detect)
+}
+
+// openLinkedAt is for internal lookups after checking the command's working
+// directory. Relative GIT_DIR values are relative to that original directory.
+func openLinkedAt(dir string, detect bool) (*gogit.Repository, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err

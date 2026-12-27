@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -31,6 +31,7 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 			heads = true
 		case "--tags", "-t":
 			tags = true
+		case "-q", "--quiet":
 		case "--symref":
 			symref = true
 		case "--exit-code":
@@ -43,47 +44,60 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		return nil, ErrUnsupported
 	}
 	raw := positional[0]
-	if symref && !strings.Contains(raw, ":") {
-		repo, err := openRepo(dir)
-		if err != nil {
-			return nil, ErrUnsupported
+	if repo, err := openRepo(dir); err == nil {
+		if wt, err := repo.Worktree(); err == nil {
+			dir = wt.Filesystem.Root()
 		}
-		r, err := repo.Remote(raw)
-		if err != nil || len(r.Config().URLs) == 0 {
-			return nil, ErrUnsupported
+		if r, err := repo.Remote(raw); err == nil && len(r.Config().URLs) != 0 {
+			raw = r.Config().URLs[0]
 		}
-		raw = r.Config().URLs[0]
 	}
 	ep, err := transport.NewEndpoint(raw)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	// The default-branch query needs only the advertised HEAD and its
-	// target. No tag peeling or host credential helper is needed on
-	// a public HTTPS origin. Preserve fallback for other transports.
-	headOnly := symref && len(positional) == 2 && positional[1] == "HEAD"
-	switch {
-	case ep.Protocol == "https" && headOnly && ep.User == "" && ep.Password == "":
-	case ep.Protocol == "file" && ep.Host == "" && strings.HasPrefix(raw, "file://"):
+	opts := &gogit.ListOptions{PeelingOption: gogit.AppendPeeled}
+	switch ep.Protocol {
+	case "https":
+		// Ask for native credentials only when anonymous access is denied.
+	case "ssh":
+		if os.Getenv("GIT_SSH_COMMAND") != "" || os.Getenv("GIT_SSH") != "" {
+			return nil, ErrUnsupported
+		}
+	case "file":
+		if ep.Host != "" {
+			return nil, ErrUnsupported
+		}
+		if strings.HasPrefix(raw, "file://") && !filepath.IsAbs(ep.Path) {
+			return nil, ErrUnsupported
+		}
+		if !strings.HasPrefix(raw, "file://") && !filepath.IsAbs(raw) {
+			ep.Path, err = filepath.Abs(filepath.Join(dir, raw))
+			if err != nil {
+				return nil, err
+			}
+		}
 		if strings.HasPrefix(ep.Path, "/") && filepath.VolumeName(ep.Path[1:]) != "" {
 			ep.Path = ep.Path[1:]
 		}
-		if !filepath.IsAbs(ep.Path) {
-			return nil, ErrUnsupported
-		}
 		raw = ep.Path
+		opts.PeelingOption = gogit.IgnorePeeled
 	default:
 		return nil, ErrUnsupported
 	}
 	patterns := positional[1:]
 	for _, pattern := range patterns {
-		if strings.ContainsAny(pattern, "[\\") {
+		if strings.Contains(pattern, "[[:") {
 			return nil, ErrUnsupported
 		}
 	}
 
 	remote := gogit.NewRemote(memory.NewStorage(), &config.RemoteConfig{URLs: []string{raw}})
-	refs, err := remote.ListContext(ctx, &gogit.ListOptions{PeelingOption: gogit.IgnorePeeled})
+	refs, err := remote.ListContext(ctx, opts)
+	if auth := challengeAuth(err, opts.Auth, dir, raw); auth != nil {
+		opts.Auth = auth
+		refs, err = remote.ListContext(ctx, opts)
+	}
 	if err != nil && !errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return nil, ErrUnsupported
 	}
@@ -91,7 +105,7 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 	// The file transport's go-git server does not advertise peeled tags.
 	var repo *gogit.Repository
 	for _, ref := range refs {
-		if headOnly || !ref.Name().IsTag() {
+		if ep.Protocol != "file" || !ref.Name().IsTag() {
 			continue
 		}
 		if repo == nil {
@@ -148,15 +162,14 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 	return result, nil
 }
 
-// Git's glob matches at the start of a ref or after any slash. Wildcards
-// may match slashes, so mask them before using path.Match.
+// Git matches the pattern at the start of the ref or after any slash.
 func matchesRemoteRef(name string, patterns []string) bool {
 	if len(patterns) == 0 {
 		return true
 	}
 	for {
 		for _, pattern := range patterns {
-			if match, _ := path.Match(strings.ReplaceAll(pattern, "/", "\x00"), strings.ReplaceAll(name, "/", "\x00")); match {
+			if wildmatchFlat(pattern, name) {
 				return true
 			}
 		}

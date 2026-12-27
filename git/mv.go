@@ -10,7 +10,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
 
-func nativeMv(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var force, skip, end, dry, verbose bool
 	var operands []string
 	for _, arg := range args {
@@ -59,7 +59,7 @@ func nativeMv(_ context.Context, dir string, args []string) (*ExecResult, error)
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	root := wt.Filesystem.Root()
 	idx, err := repo.Storer.Index()
 	if err != nil {

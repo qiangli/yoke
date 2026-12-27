@@ -123,3 +123,32 @@ printf 'username=%s\npassword=%s\n' "$FAKE_USER" "$FAKE_PASS"
 		t.Fatal("unexpected retry")
 	}
 }
+
+func TestLsRemoteHTTPSNativeAuth(t *testing.T) {
+	dir := safetyRepo(t)
+	token := rand.Text()
+	t.Setenv("GITHUB_TOKEN", token)
+	remote := &privateRemote{source: &transport.Endpoint{Protocol: "file", Path: dir}, want: githttp.BasicAuth{Username: "oauth2", Password: token}}
+	defer client.InstallProtocol("https", client.Protocols["https"])
+	client.InstallProtocol("https", remote)
+	got := safetyExec(t, dir, "ls-remote", "-q", "--heads", "https://example.invalid/repository")
+	want := mustRealGit(t, dir, "ls-remote", "--heads", dir)
+	if got.ExitCode != 0 || got.Stdout != want || remote.challenges != 1 {
+		t.Fatalf("list: %+v, challenges %d, want %q", got, remote.challenges, want)
+	}
+}
+
+func TestLsRemoteSSHAdvertisement(t *testing.T) {
+	dir := safetyRepo(t)
+	t.Setenv("GIT_SSH_COMMAND", "")
+	t.Setenv("GIT_SSH", "")
+	// Substitute only the transport session. The SSH URL still passes through
+	// native dispatch, pattern selection, and symbolic reference formatting.
+	defer client.InstallProtocol("ssh", client.Protocols["ssh"])
+	client.InstallProtocol("ssh", client.Protocols["file"])
+	got := safetyExec(t, dir, "ls-remote", "--symref", "git@example.invalid:"+filepath.ToSlash(dir), "HEAD")
+	want := mustRealGit(t, dir, "ls-remote", "--symref", dir, "HEAD")
+	if got.ExitCode != 0 || got.Stdout != want {
+		t.Fatalf("list: %+v, want %q", got, want)
+	}
+}

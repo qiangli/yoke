@@ -166,10 +166,19 @@ func TestRunHost_ShimReenteringBashyGitFailsFast(t *testing.T) {
 			t.Setenv("YOKE_TEST_SHIM_COUNT", countFile)
 			t.Setenv("YOKE_TEST_HELPER_MODE", tc.mode)
 
+			if tc.mode == "compat" {
+				t.Setenv("GIT_SSH_COMMAND", "ssh")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 
 			res, err := tc.call(ctx, dir, tc.args)
+			if tc.mode == "compat" {
+				if err == nil || !strings.Contains(err.Error(), "--external") || countLines(t, countFile) != 0 {
+					t.Fatalf("implicit host invocation: result=%v err=%v", res, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

@@ -2,8 +2,6 @@ package git
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -15,7 +13,7 @@ import (
 // preflightDivergentMerge preflights a divergent merge's incoming changes. The
 // library merge can reconcile some overlapping edits, but CLI merge needs
 // Git's strategy-specific rename, attribute and directory conflict rules.
-func preflightDivergentMerge(repo *gogit.Repository, root string, ours, theirs plumbing.Hash) (plumbing.Hash, error) {
+func preflightDivergentMerge(repo *gogit.Repository, ours, theirs plumbing.Hash) (plumbing.Hash, error) {
 	base, err := mergeBaseHash(repo, ours, theirs)
 	if err != nil {
 		return base, err
@@ -38,23 +36,30 @@ func preflightDivergentMerge(repo *gogit.Repository, root string, ours, theirs p
 		}
 	}
 	for name, ch := range right {
-		if _, touched := left[name]; touched || ch.mode == filemode.Submodule {
-			return base, fmt.Errorf("%w: overlapping or submodule merge path %s", ErrUnsupported, name)
+		if ch.mode == filemode.Submodule {
+			return base, fmt.Errorf("%w: submodule merge path %s", ErrUnsupported, name)
+		}
+		if other, touched := left[name]; touched {
+			// A delete/modify or content conflict can be reported by the
+			// engine after it checks the index and local edits.
+			switch {
+			case other.deleted != ch.deleted:
+			case !ch.deleted && other.mode == ch.mode && other.hash != ch.hash:
+				_, clean, err := tryDiff3(repo, base, name, other, ch)
+				if err != nil {
+					return base, err
+				}
+				if !clean {
+					break
+				}
+				fallthrough
+			default:
+				return base, fmt.Errorf("%w: overlapping merge path %s", ErrUnsupported, name)
+			}
 		}
 		for other := range left {
 			if strings.HasPrefix(other, name+"/") || strings.HasPrefix(name, other+"/") {
 				return base, fmt.Errorf("%w: file/directory merge conflict", ErrUnsupported)
-			}
-		}
-	}
-	paths, err := safePathsBetween(repo, root, base, theirs)
-	if err != nil {
-		return base, err
-	}
-	for _, p := range paths {
-		if p.from == nil {
-			if _, err := os.Lstat(filepath.Join(root, p.name)); !os.IsNotExist(err) {
-				return base, fmt.Errorf("%w: merge path %s already exists", ErrUnsupported, p.name)
 			}
 		}
 	}

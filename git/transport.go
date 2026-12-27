@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"fmt"
+	gogit "github.com/go-git/go-git/v5"
 	"io"
 	"path/filepath"
 	"strings"
@@ -118,7 +120,39 @@ func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth trans
 }
 
 func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
-	return t.inner.NewReceivePackSession(ep, auth)
+	repo, err := gogit.PlainOpen(ep.Path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		return nil, err
+	}
+	session, err := t.inner.NewReceivePackSession(ep, auth)
+	if err != nil || cfg.Core.IsBare {
+		return session, err
+	}
+	return &worktreeReceiveSession{session, repo}, nil
+}
+
+type worktreeReceiveSession struct {
+	transport.ReceivePackSession
+	repo *gogit.Repository
+}
+
+func (s *worktreeReceiveSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateRequest) (*packp.ReportStatus, error) {
+	head, err := s.repo.Reference(plumbing.HEAD, false)
+	if err != nil {
+		return nil, err
+	}
+	wt, _ := s.repo.Worktree()
+	for _, cmd := range req.Commands {
+		_, other := branchUsedByOtherWorktree(wt, cmd.Name)
+		if cmd.Name == head.Target() || other {
+			return nil, fmt.Errorf("refusing to update checked out branch: %s", cmd.Name)
+		}
+	}
+	return s.ReceivePackSession.ReceivePack(ctx, req)
 }
 
 type havesFilterSession struct {

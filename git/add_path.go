@@ -9,7 +9,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
-	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
+
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
 
@@ -27,6 +27,11 @@ func (e *errInSubmodule) Error() string {
 func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 	root := wt.Filesystem.Root()
 	name := filepath.ToSlash(filepath.Clean(path))
+	restore, err := useIgnoreLookup(wt)
+	if err != nil {
+		return err
+	}
+	defer restore()
 	links, err := checkedOutGitlinks(repo, root)
 	if err != nil {
 		return err
@@ -179,6 +184,40 @@ func stageGitlinks(repo *gogit.Repository, root string, names []string) error {
 	return repo.Storer.SetIndex(idx)
 }
 
+// checkAddAttributes covers explicit files (including a forced ignored file)
+// and changed files selected by a directory, wildcard, or an implicit -A.
+func checkAddAttributes(repo *gogit.Repository, wt *gogit.Worktree, scopes []string, trackedOnly bool) error {
+	root := wt.Filesystem.Root()
+	filter := newEOLFilter(repo, root)
+	status, err := worktreeStatus(wt)
+	if err != nil {
+		return err
+	}
+	for _, name := range scopes {
+		if err := filter.refuseConversion(name); err != nil {
+			return err
+		}
+	}
+	for name, state := range status {
+		if state.Worktree == gogit.Unmodified || trackedOnly && state.Worktree == gogit.Untracked {
+			continue
+		}
+		selected := len(scopes) == 0
+		for _, scope := range scopes {
+			if scope == "." || pathspecItemMatch(scope, name) != psMatchNone {
+				selected = true
+				break
+			}
+		}
+		if selected {
+			if err := filter.refuseConversion(name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // stagesAllHere reports whether `commit -a` has to stage tracked changes
 // through worktreeStatus and addPath: go-git's own All stages raw bytes and
 // cannot stage a submodule.
@@ -191,16 +230,9 @@ func stagesAllHere(repo *gogit.Repository, root string) bool {
 }
 
 func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, error) {
-	patterns, err := gitignore.ReadPatterns(wt.Filesystem, nil)
+	lookup, err := newIgnoreLookup(wt.Filesystem.Root())
 	if err != nil {
 		return false, err
 	}
-	matcher := gitignore.NewMatcher(append(excludePatterns(wt.Filesystem.Root()), patterns...))
-	parts := strings.Split(name, "/")
-	for i := 1; i < len(parts); i++ {
-		if matcher.Match(parts[:i], true) {
-			return true, nil
-		}
-	}
-	return matcher.Match(parts, directory), nil
+	return lookup.ignored(name, directory)
 }

@@ -78,29 +78,16 @@ func autocrlfValue(v string) string {
 // precedence first.
 func gitConfigFiles() []string {
 	var out []string
-	if home, err := os.UserHomeDir(); err == nil {
-		out = append(out, filepath.Join(home, ".gitconfig"))
-		xdg := os.Getenv("XDG_CONFIG_HOME")
-		if xdg == "" {
-			xdg = filepath.Join(home, ".config")
+	for _, scope := range []config.Scope{config.GlobalScope, config.SystemScope} {
+		paths, err := config.ReadPaths(scope)
+		if err != nil {
+			continue
 		}
-		out = append(out, filepath.Join(xdg, "git", "config"))
-	}
-	if os.Getenv("GIT_CONFIG_NOSYSTEM") != "" {
-		return out
-	}
-	if runtime.GOOS == "windows" {
-		for _, env := range []string{"ProgramFiles", "ProgramW6432"} {
-			if d := os.Getenv(env); d != "" {
-				out = append(out, filepath.Join(d, "Git", "etc", "gitconfig"))
-			}
+		for i := len(paths) - 1; i >= 0; i-- {
+			out = append(out, paths[i])
 		}
-		if d := os.Getenv("ProgramData"); d != "" {
-			out = append(out, filepath.Join(d, "Git", "config"))
-		}
-		return out
 	}
-	return append(out, "/etc/gitconfig")
+	return out
 }
 
 // crlfStats mirrors git's gather_stats / convert_is_binary.

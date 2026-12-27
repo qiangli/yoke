@@ -71,6 +71,12 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	if res != nil || err != nil {
 		return plumbing.ZeroHash, res, err
 	}
+	filter := newEOLFilter(repo, root)
+	for _, name := range names {
+		if err := filter.refuseConversion(name); err != nil {
+			return plumbing.ZeroHash, nil, err
+		}
+	}
 	selected := map[string]bool{}
 	for _, name := range names {
 		selected[name] = true
@@ -85,13 +91,6 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 			return plumbing.ZeroHash, nil, ErrUnsupported
 		}
 	}
-	done := false
-	restore := keepIndex(repo, wt)
-	defer func() {
-		if !done {
-			restore()
-		}
-	}()
 
 	// Stage the listed paths from the worktree. The index that results is
 	// the one the repository keeps after the commit.
@@ -121,7 +120,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 		}
 		if fi, serr := os.Lstat(full); serr == nil && !fi.IsDir() {
 			if _, aerr := wt.Add(name); aerr != nil {
-				return plumbing.ZeroHash, nil, ErrUnsupported
+				return plumbing.ZeroHash, nil, aerr
 			}
 		} else if e != nil {
 			// A directory can replace the tracked file on disk. Only its
@@ -132,7 +131,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 		}
 	}
 	if err := finishAdd(repo, root, before, beforeMode); err != nil {
-		return plumbing.ZeroHash, nil, ErrUnsupported
+		return plumbing.ZeroHash, nil, err
 	}
 	after, err := repo.Storer.Index()
 	if err != nil {
@@ -177,10 +176,10 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 			return plumbing.ZeroHash, nil, err
 		}
 	}
-	if err := repo.Storer.SetIndex(only); err != nil {
-		return plumbing.ZeroHash, nil, ErrUnsupported
+	if err := repo.Storer.SetIndex(after); err != nil {
+		return plumbing.ZeroHash, nil, err
 	}
-	hash, cerr := wt.Commit(msg, opts)
+	hash, cerr := wt.CommitIndex(msg, opts, only)
 	var empty *ExecResult
 	if errors.Is(cerr, gogit.ErrEmptyCommit) {
 		var err error
@@ -190,17 +189,13 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 		}
 		empty.ExitCode = 1
 	}
-	// Whatever the commit did, the repository gets its own index back.
-	if err := repo.Storer.SetIndex(after); err != nil {
-		return plumbing.ZeroHash, nil, fmt.Errorf("git commit: the index could not be restored after the commit: %w; run `git reset` to rebuild it from HEAD", err)
-	}
 	if empty != nil {
 		return plumbing.ZeroHash, empty, nil
 	}
 	if cerr != nil {
-		return plumbing.ZeroHash, nil, ErrUnsupported
+		return plumbing.ZeroHash, nil, cerr
 	}
-	done = true
+
 	return hash, nil, nil
 }
 

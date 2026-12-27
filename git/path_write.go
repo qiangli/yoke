@@ -135,7 +135,7 @@ func writeSource(repo *gogit.Repository, rev string) (map[string]object.TreeEntr
 	}
 }
 
-func nativeRestore(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRestore(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var staged, worktree, end bool
 	var source string
 	var hasSource bool
@@ -210,7 +210,7 @@ func nativeRestore(_ context.Context, dir string, args []string) (*ExecResult, e
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	if side != "" {
 		if hasSource || staged {
 			return nil, ErrUnsupported
@@ -267,11 +267,17 @@ func applyPathSelection(repo *gogit.Repository, wt *gogit.Worktree, idx *index.I
 	if err != nil {
 		return nil, err
 	}
+	filter := newEOLFilter(repo, root)
 	selected := map[string]bool{}
 	var writes []string
 	for _, name := range names {
 		selected[name] = true
 		e, exists := source[name]
+		if exists && worktree {
+			if err := filter.refuseConversion(name); err != nil {
+				return nil, err
+			}
+		}
 		if err := rules.check(name, e.Mode); err != nil {
 			return nil, err
 		}
@@ -491,7 +497,7 @@ func writeCommitTarget(repo *gogit.Repository, rev string) (*object.Commit, erro
 	return repo.CommitObject(h)
 }
 
-func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeReset(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	mode := gogit.MixedReset
 	var before, paths []string
 	var quiet, dash, explicitMixed bool
@@ -533,7 +539,7 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	target := "HEAD"
 	revision := false
 	if len(before) > 0 {
@@ -630,22 +636,13 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 		if err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision\n", target)}, nil
 		}
-		var origHead string
+		var finishOrig func(bool) error
 		if headErr == nil {
-			gitDir, err := resolveGitDir(wt.Filesystem.Root())
+			finishOrig, err = prepareOrigHead(repo, old.Hash())
 			if err != nil {
 				return nil, err
 			}
-			origHead = filepath.Join(gitDir, "ORIG_HEAD")
-			lock, err := os.OpenFile(origHead+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
-			if err != nil {
-				return nil, err
-			}
-			defer os.Remove(lock.Name())
-			_, err = fmt.Fprintln(lock, old.Hash())
-			if err := errors.Join(err, lock.Close()); err != nil {
-				return nil, err
-			}
+			defer finishOrig(false)
 		}
 		if preserve != "" {
 			res, err := resetPreserving(repo, wt, commit, preserve == "--keep")
@@ -664,8 +661,8 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 		if err != nil {
 			return nil, err
 		}
-		if origHead != "" {
-			if err := os.Rename(origHead+".lock", origHead); err != nil {
+		if finishOrig != nil {
+			if err := finishOrig(true); err != nil {
 				return nil, err
 			}
 		}
@@ -684,4 +681,14 @@ func nativeReset(_ context.Context, dir string, args []string) (*ExecResult, err
 		}
 	}
 	return result, nil
+}
+
+func prepareOrigHead(repo *gogit.Repository, hash plumbing.Hash) (func(bool) error, error) {
+	store, ok := repo.Storer.(interface {
+		PrepareOrigHead(plumbing.Hash) (func(bool) error, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("repository cannot lock ORIG_HEAD")
+	}
+	return store.PrepareOrigHead(hash)
 }

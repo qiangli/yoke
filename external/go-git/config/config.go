@@ -8,10 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 
-	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5/internal/url"
 	"github.com/go-git/go-git/v5/plumbing"
 	format "github.com/go-git/go-git/v5/plumbing/format/config"
@@ -175,26 +176,67 @@ func LoadConfig(scope Scope) (*Config, error) {
 		return nil, fmt.Errorf("LocalScope should be read from the a ConfigStorer")
 	}
 
-	files, err := Paths(scope)
+	files, err := ReadPaths(scope)
 	if err != nil {
 		return nil, err
 	}
-
+	var data bytes.Buffer
 	for _, file := range files {
-		f, err := osfs.Default.Open(file)
+		raw, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			continue
+		}
 		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-
 			return nil, err
 		}
-
-		defer f.Close()
-		return ReadConfig(f)
+		data.Write(raw)
+		data.WriteByte('\n')
 	}
+	return ReadConfig(&data)
+}
 
-	return NewConfig(), nil
+// ReadPaths lists configurations in ascending precedence for the environment.
+func ReadPaths(scope Scope) ([]string, error) {
+	if scope == SystemScope {
+		if v := os.Getenv("GIT_CONFIG_NOSYSTEM"); v != "" && v != "0" && v != "false" {
+			return nil, nil
+		}
+		if p, ok := os.LookupEnv("GIT_CONFIG_SYSTEM"); ok {
+			return []string{p}, nil
+		}
+		if runtime.GOOS == "windows" {
+			var paths []string
+			for _, k := range []string{"ProgramData", "ProgramW6432", "ProgramFiles"} {
+				d := os.Getenv(k)
+				if d != "" {
+					p := filepath.Join(d, "Git", "etc", "gitconfig")
+					if k == "ProgramData" {
+						p = filepath.Join(d, "Git", "config")
+					}
+					if !slices.Contains(paths, p) {
+						paths = append(paths, p)
+					}
+				}
+			}
+			return paths, nil
+		}
+		return Paths(scope)
+	}
+	if scope != GlobalScope {
+		return nil, fmt.Errorf("invalid configuration scope %v", scope)
+	}
+	if p, ok := os.LookupEnv("GIT_CONFIG_GLOBAL"); ok {
+		return []string{p}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	if xdg == "" {
+		xdg = filepath.Join(home, ".config")
+	}
+	return []string{filepath.Join(xdg, "git", "config"), filepath.Join(home, ".gitconfig")}, nil
 }
 
 // Paths returns the config file location for a given scope.

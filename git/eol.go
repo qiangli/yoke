@@ -3,7 +3,9 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,7 +34,7 @@ type eolFilter struct {
 	autocrlf     bool
 	checkoutCRLF bool
 	dirs         map[string][]attrRule
-	info         []attrRule
+	global, info []attrRule
 	macros       map[string][]gitattributes.Attribute
 }
 
@@ -61,6 +63,21 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 	}
 	binary, _ := gitattributes.ParseAttributesLine("[attr]binary -diff -merge -text", nil, true)
 	f.macros["binary"] = binary.Attributes
+	home, _ := os.UserHomeDir()
+	xdg := os.Getenv("XDG_CONFIG_HOME")
+	if xdg == "" {
+		xdg = filepath.Join(home, ".config")
+	}
+	attrPath := filepath.Join(xdg, "git", "attributes")
+	if v, ok, err := ConfigGet(root, "core.attributesfile"); err == nil && ok {
+		attrPath = v
+		if strings.HasPrefix(v, "~/") {
+			attrPath = filepath.Join(home, v[2:])
+		} else if !filepath.IsAbs(v) {
+			attrPath = filepath.Join(root, v)
+		}
+	}
+	f.global = f.read(attrPath, true)
 	f.dir("") // the macros of the top file serve every other one
 	if gitDir, err := resolveGitDir(root); err == nil {
 		if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
@@ -111,6 +128,10 @@ func (f *eolFilter) read(file string, macros bool) []attrRule {
 	if err != nil {
 		return nil
 	}
+	return f.parse(data, macros)
+}
+
+func (f *eolFilter) parse(data []byte, macros bool) []attrRule {
 	var rules []attrRule
 	sc := bufio.NewScanner(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	for sc.Scan() {
@@ -195,6 +216,7 @@ func (f *eolFilter) visitAttrs(name string, visit func(gitattributes.Attribute))
 			}
 		}
 	}
+	apply(f.global, name)
 	apply(f.dir(""), name)
 	for i := range len(name) {
 		if name[i] == '/' {
@@ -253,6 +275,67 @@ func valueOf(a gitattributes.Attribute) string {
 		return ""
 	}
 	return a.Value()
+}
+
+// refuseConversion checks the final attribute value after directory rules,
+// macros and info/attributes have been resolved.
+func (f *eolFilter) refuseConversion(name string) error {
+	var active [3]bool
+	attrs := [...]string{"filter", "ident", "working-tree-encoding"}
+	f.visitAttrs(name, func(a gitattributes.Attribute) {
+		for i, key := range attrs {
+			if a.Name() == key {
+				active[i] = !a.IsUnset() && !a.IsUnspecified()
+			}
+		}
+	})
+	for i, on := range active {
+		if on {
+			return fmt.Errorf("native git cannot convert %q with attribute %s", name, attrs[i])
+		}
+	}
+	return nil
+}
+
+// Check each incoming directory's attributes before the first checkout write.
+func (f *eolFilter) checkoutAttributes(tree *object.Tree, names []string) error {
+	for _, name := range names {
+		if err := f.refuseConversion(name); err != nil {
+			return err
+		}
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		for dir := path.Dir(name); ; dir = path.Dir(dir) {
+			if seen[dir] {
+				break
+			}
+			seen[dir] = true
+			key := dir
+			if key == "." {
+				key = ""
+			}
+			file, err := tree.File(path.Join(dir, ".gitattributes"))
+			if err == nil && file.Mode.IsFile() && file.Mode != filemode.Symlink {
+				data, err := file.Contents()
+				if err != nil {
+					return err
+				}
+				f.dirs[key] = f.parse([]byte(data), key == "")
+			} else if err != nil && !errors.Is(err, object.ErrFileNotFound) {
+				return err
+			}
+			if dir == "." {
+				break
+			}
+		}
+	}
+	for _, name := range names {
+		if err := f.refuseConversion(name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // toGit returns the content of a working-tree file as git stores it. inIndex

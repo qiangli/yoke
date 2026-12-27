@@ -61,8 +61,9 @@ var CLIName = "git"
 // human-readable; library callers that need machine-readable status
 // should branch on the per-operation return type (e.g. []LogEntry).
 type Result struct {
-	Success bool
-	Message string
+	Warnings string // Diagnostics to relay on stderr after success.
+	Success  bool
+	Message  string
 }
 
 // StatusEntry is one file's status in the working tree.
@@ -136,11 +137,18 @@ type CloneOptions struct {
 
 // Clone clones URL into Path, defaulting to a directory named after the source.
 func Clone(opts CloneOptions) (*Result, error) {
+	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
+		return nil, err
+	}
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
 
-	cloneOpts := &gogit.CloneOptions{
+	if entries, err := os.ReadDir(opts.Path); err == nil && len(entries) != 0 || err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("destination path '%s' already exists and is not an empty directory", opts.Path)
+	}
+
+	cloneOpts := &gogit.CloneOptions{BeforeCheckout: checkCloneTree,
 		URL:      opts.URL,
 		Shared:   opts.Shared,
 		Progress: opts.Progress,
@@ -191,6 +199,22 @@ func Clone(opts CloneOptions) (*Result, error) {
 	return cloneResult(r, opts.Path)
 }
 
+func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Hash) error {
+	if _, err := commandHooks(context.Background(), wt.Filesystem.Root(), "checkout", nil); err != nil {
+		return err
+	}
+	commit, err := repo.CommitObject(hash)
+	if err != nil {
+		return err
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return err
+	}
+	_, err = safePaths(repo, wt.Filesystem.Root(), &object.Tree{}, tree, hash)
+	return err
+}
+
 func cloneResult(r *gogit.Repository, path string) (*Result, error) {
 	if err := convertCheckout(r, path, nil); err != nil {
 		return nil, fmt.Errorf("checkout: %w", err)
@@ -198,7 +222,11 @@ func cloneResult(r *gogit.Repository, path string) (*Result, error) {
 	if err := configureCheckoutMode(r); err != nil {
 		return nil, err
 	}
-	return &Result{Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}, nil
+	warn, err := commandHooks(context.Background(), path, "checkout", nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Result{Warnings: warn, Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}, nil
 }
 
 // configureCheckoutMode follows Git for Windows. Native Windows filesystems
@@ -230,6 +258,9 @@ type InitOptions struct {
 
 // Init creates an empty repository at Path (or cwd when Path is empty).
 func Init(opts InitOptions) (*Result, error) {
+	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
+		return nil, err
+	}
 	if opts.Path == "" {
 		opts.Path = "."
 	}
@@ -286,7 +317,7 @@ type AddOptions struct {
 }
 
 // Add stages Path (or everything when All is set).
-func Add(opts AddOptions) (*Result, error) {
+func Add(opts AddOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -297,6 +328,18 @@ func Add(opts AddOptions) (*Result, error) {
 	w, err := r.Worktree()
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
+	}
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
+	scopes := []string{opts.Path}
+	if opts.All {
+		scopes = nil
+	}
+	if err := checkAddAttributes(r, w, scopes, false); err != nil {
+		return nil, err
 	}
 	before, beforeMode := indexSnapshot(r), indexModes(r)
 	if opts.All {
@@ -322,12 +365,13 @@ func Add(opts AddOptions) (*Result, error) {
 // open comes from the environment and the configuration (see identities); a
 // commit without an author is refused.
 type CommitOptions struct {
-	RepoPath    string
-	Message     string
-	Amend       bool
-	All         bool
-	AuthorName  string
-	AuthorEmail string
+	NoVerify, NoGPGSign bool
+	RepoPath            string
+	Message             string
+	Amend               bool
+	All                 bool
+	AuthorName          string
+	AuthorEmail         string
 	// Config holds configuration for this call only, as `git -c KEY=VALUE`
 	// gives it.
 	Config map[string]string
@@ -337,7 +381,7 @@ type CommitOptions struct {
 }
 
 // Commit records a new commit (or amends HEAD when Amend is set).
-func Commit(opts CommitOptions) (*Result, error) {
+func Commit(opts CommitOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -349,19 +393,35 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	author, committer, err := identities(WithConfigOverrides(context.Background(), opts.Config), r)
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
+	ctx := WithConfigOverrides(context.Background(), opts.Config)
+	sign := "commit.gpgsign"
+	if opts.NoGPGSign {
+		sign = ""
+	}
+	warn, err := checkCommandConfig(ctx, opts.RepoPath, "commit", commitHooks, opts.NoVerify, sign)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if outcome != nil && returnErr == nil {
+			outcome.Warnings += warn
+		}
+	}()
+	author, committer, err := identities(ctx, r)
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
 	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty, Author: &author, Committer: &committer}
-	committed := false
+
 	if opts.All {
-		restore := keepIndex(r, w)
-		defer func() {
-			if !committed {
-				restore() // a refused commit -a stages nothing
-			}
-		}()
+		if err := checkAddAttributes(r, w, nil, true); err != nil {
+			return nil, err
+		}
 	}
 	if opts.All && !opts.Amend {
 		if _, err := collapseUnmerged(r, w.Filesystem.Root(), "."); err != nil {
@@ -425,7 +485,7 @@ func Commit(opts CommitOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
-	committed = true
+
 	mergeDone()
 	short := commit.String()
 	if len(short) > 7 {
@@ -446,6 +506,9 @@ func Commit(opts CommitOptions) (*Result, error) {
 // has one row per changed file. Callers use entries == nil as the
 // clean signal.
 func Status(repoPath string) (*Result, []StatusEntry, error) {
+	if err := repositoryEnvironment(repoPath, "status"); err != nil {
+		return nil, nil, err
+	}
 	if repoPath == "" {
 		repoPath = "."
 	}
@@ -571,7 +634,7 @@ func statusEntries(r *gogit.Repository, w *gogit.Worktree) ([]StatusEntry, error
 // files. Git's alternates file is trusted repository metadata, so allowing the
 // object reader to reach those declared paths matches native Git semantics.
 func openStatusRepository(repoPath string) (*gogit.Repository, error) {
-	r, err := openLinked(repoPath, false)
+	r, err := openLinkedAt(repoPath, false)
 	if err != nil {
 		return nil, err
 	}
@@ -797,6 +860,7 @@ func Log(opts LogOptions) (*Result, []LogEntry, error) {
 
 // PushOptions configures a Push call.
 type PushOptions struct {
+	NoVerify bool
 	RepoPath string
 	Remote   string
 	Branch   string
@@ -816,11 +880,11 @@ func Push(opts PushOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	ref, err := r.Head()
-	if err != nil {
-		return nil, fmt.Errorf("HEAD: %w", err)
-	}
 	if opts.Branch == "" || opts.Branch == "HEAD" {
+		ref, err := r.Head()
+		if err != nil {
+			return nil, fmt.Errorf("HEAD: %w", err)
+		}
 		if !ref.Name().IsBranch() {
 			return nil, fmt.Errorf("git push: HEAD is detached; push to an explicit branch with: bashy git push --external=true %s HEAD:refs/heads/<branch> (or create a branch first with: bashy git switch -c <branch>)", opts.Remote)
 		}
@@ -830,9 +894,16 @@ func Push(opts PushOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build auth: %w", err)
 	}
+	if _, err := checkCommandConfig(context.Background(), opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
+		return nil, err
+	}
+	spec, err := branchPushSpec(r, opts.Branch)
+	if err != nil {
+		return nil, err
+	}
 	pushOpts := &gogit.PushOptions{
 		RemoteName: opts.Remote,
-		RefSpecs:   []config.RefSpec{config.RefSpec(string(ref.Name()) + ":refs/heads/" + opts.Branch)},
+		RefSpecs:   []config.RefSpec{spec},
 		Force:      opts.Force,
 		Auth:       auth,
 	}
@@ -844,6 +915,42 @@ func Push(opts PushOptions) (*Result, error) {
 		return nil, fmt.Errorf("push: %w", err)
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Pushed to %s", opts.Remote)}, nil
+}
+
+func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) {
+	raw, force := strings.CutPrefix(arg, "+")
+	src, dst, pair := strings.Cut(raw, ":")
+	sourceOperand := src
+	if pair && strings.HasPrefix(src, "refs/") && strings.HasPrefix(dst, "refs/") && strings.Contains(src, "*") {
+		spec := config.RefSpec(arg)
+		return spec, spec.Validate()
+	}
+	if !pair {
+		dst = src
+	}
+	if src == "HEAD" {
+		head, err := repo.Head()
+		if err != nil {
+			return "", err
+		}
+		src = head.Name().String()
+	} else if !strings.HasPrefix(src, "refs/") {
+		src = "refs/heads/" + src
+	}
+	if _, err := repo.Reference(plumbing.ReferenceName(src), true); err != nil {
+		return "", fmt.Errorf("src refspec %s does not match any", sourceOperand)
+	}
+	if !strings.HasPrefix(dst, "refs/") {
+		dst = "refs/heads/" + dst
+	}
+	if err := plumbing.ReferenceName(dst).Validate(); err != nil {
+		return "", fmt.Errorf("invalid destination %s: %w", dst, err)
+	}
+	if force {
+		src = "+" + src
+	}
+	spec := config.RefSpec(src + ":" + dst)
+	return spec, spec.Validate()
 }
 
 // PullOptions configures a Pull call.
@@ -870,7 +977,7 @@ type PullOptions struct {
 // branch.<name>.merge from config (set by clone) > current branch
 // name on the remote. Diverged histories are an error — merging with
 // conflict resolution is out of scope.
-func Pull(opts PullOptions) (*Result, error) {
+func Pull(opts PullOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -882,6 +989,11 @@ func Pull(opts PullOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
 	headRef, err := r.Head()
 	if err != nil {
 		return nil, fmt.Errorf("pull: HEAD: %w", err)
@@ -894,6 +1006,10 @@ func Pull(opts PullOptions) (*Result, error) {
 	}
 	branchName := headRef.Name().Short()
 
+	warn, err := checkCommandConfig(context.Background(), opts.RepoPath, "pull", []string{"post-merge"}, false, "")
+	if err != nil {
+		return nil, err
+	}
 	var branchCfg *config.Branch
 	if cfg, err := r.Config(); err == nil {
 		branchCfg = cfg.Branches[branchName]
@@ -960,8 +1076,9 @@ func Pull(opts PullOptions) (*Result, error) {
 		return nil, fmt.Errorf("pull: %w", err)
 	}
 	return &Result{
-		Success: true,
-		Message: fmt.Sprintf("Updating %s..%s\nFast-forward", shortHash(headHash), shortHash(targetHash)),
+		Success:  true,
+		Warnings: warn,
+		Message:  fmt.Sprintf("Updating %s..%s\nFast-forward", shortHash(headHash), shortHash(targetHash)),
 	}, nil
 }
 
@@ -1213,7 +1330,7 @@ type CheckoutOptions struct {
 // creating it first when Create is set, or creating-or-resetting it to
 // HEAD when Force is set (the -B form). Local work is kept; a checkout that
 // would overwrite some is refused and changes nothing.
-func Checkout(opts CheckoutOptions) (*Result, error) {
+func Checkout(opts CheckoutOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1225,16 +1342,30 @@ func Checkout(opts CheckoutOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
+	warn, err := commandHooks(context.Background(), opts.RepoPath, "checkout", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if outcome != nil && returnErr == nil {
+			outcome.Warnings += warn
+		}
+	}()
 	var res *ExecResult
 	message := fmt.Sprintf("Switched to branch '%s'", opts.Branch)
 	switch {
 	case opts.Force:
 		message = fmt.Sprintf("Reset branch '%s'", opts.Branch)
-		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false, func() {})
+		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false)
 	case opts.Create:
-		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false, func() {})
+		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false)
 	default:
-		res, err = checkoutExisting(r, w, opts.Branch, false, false, func() {})
+		res, err = checkoutExisting(r, w, opts.Branch, false, false)
 		if err == nil && res.ExitCode == 0 && res.Stdout == "" {
 			head, herr := r.Head()
 			if herr != nil {

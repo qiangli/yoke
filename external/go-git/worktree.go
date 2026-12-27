@@ -39,6 +39,8 @@ type Worktree struct {
 	Filesystem billy.Filesystem
 	// External excludes not found in the repository .gitignore
 	Excludes []gitignore.Pattern
+	// IsIgnored provides repository-aware ignore resolution for untracked paths.
+	IsIgnored func(string, bool) (bool, error)
 
 	r *Repository
 }
@@ -167,7 +169,7 @@ func (w *Worktree) Checkout(opts *CheckoutOptions) error {
 	}
 
 	if opts.Create {
-		if err := w.createBranch(opts); err != nil {
+		if err := w.prepareBranch(opts); err != nil {
 			return err
 		}
 	}
@@ -184,24 +186,25 @@ func (w *Worktree) Checkout(opts *CheckoutOptions) error {
 		ro.Mode = SoftReset
 	}
 
-	if !opts.Hash.IsZero() && !opts.Create {
-		err = w.setHEADToCommit(opts.Hash)
-	} else {
-		err = w.setHEADToBranch(opts.Branch, c)
-	}
-
-	if err != nil {
+	if err := w.resetFiles(ro, opts.SparseCheckoutDirectories); err != nil {
 		return err
 	}
-
-	if len(opts.SparseCheckoutDirectories) > 0 {
-		return w.ResetSparsely(ro, opts.SparseCheckoutDirectories)
+	if !opts.Hash.IsZero() && !opts.Create {
+		return w.setHEADToCommit(opts.Hash)
 	}
-
-	return w.Reset(ro)
+	if opts.Create {
+		if err := w.r.Storer.SetReference(plumbing.NewHashReference(opts.Branch, opts.Hash)); err != nil {
+			return err
+		}
+	}
+	err = w.setHEADToBranch(opts.Branch, c)
+	if err != nil && opts.Create {
+		_ = w.r.Storer.RemoveReference(opts.Branch)
+	}
+	return err
 }
 
-func (w *Worktree) createBranch(opts *CheckoutOptions) error {
+func (w *Worktree) prepareBranch(opts *CheckoutOptions) error {
 	if err := opts.Branch.Validate(); err != nil {
 		return err
 	}
@@ -224,9 +227,7 @@ func (w *Worktree) createBranch(opts *CheckoutOptions) error {
 		opts.Hash = ref.Hash()
 	}
 
-	return w.r.Storer.SetReference(
-		plumbing.NewHashReference(opts.Branch, opts.Hash),
-	)
+	return nil
 }
 
 func (w *Worktree) getCommitFromCheckoutOptions(opts *CheckoutOptions) (plumbing.Hash, error) {
@@ -285,6 +286,21 @@ func (w *Worktree) ResetSparsely(opts *ResetOptions, dirs []string) error {
 		return err
 	}
 
+	if err := w.resetFiles(opts, dirs); err != nil {
+		return err
+	}
+	return w.setHEADCommit(opts.Commit)
+}
+
+// ResetFiles updates the index and worktree without moving HEAD.
+func (w *Worktree) ResetFiles(opts *ResetOptions) error {
+	if err := opts.Validate(w.r); err != nil {
+		return err
+	}
+	return w.resetFiles(opts, nil)
+}
+
+func (w *Worktree) resetFiles(opts *ResetOptions, dirs []string) error {
 	if opts.Mode == MergeReset {
 		unstaged, err := w.containsUnstagedChanges()
 		if err != nil {
@@ -294,10 +310,6 @@ func (w *Worktree) ResetSparsely(opts *ResetOptions, dirs []string) error {
 		if unstaged {
 			return ErrUnstagedChanges
 		}
-	}
-
-	if err := w.setHEADCommit(opts.Commit); err != nil {
-		return err
 	}
 
 	if opts.Mode == SoftReset {

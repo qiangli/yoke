@@ -235,7 +235,7 @@ func (d *DotGit) Config() (billy.File, error) {
 
 // IndexWriter returns a file pointer for write to the index file
 func (d *DotGit) IndexWriter() (billy.File, error) {
-	return d.fs.Create(indexPath)
+	return d.fs.OpenFile(indexPath+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 }
 
 // Index returns a file pointer for read to the index file

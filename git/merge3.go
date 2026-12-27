@@ -75,13 +75,13 @@ func collectChanges(r *gogit.Repository, base, tip plumbing.Hash) (map[string]ch
 // two sides produced an identical result, or a line-level diff3 of the
 // two text edits merges cleanly (no overlapping hunks). Delete/modify
 // disagreements and divergent binary edits always conflict.
-func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, author, committer *object.Signature) (*Result, error) {
+func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, author, committer *object.Signature) (result *Result, retErr error) {
 	st, err := worktreeStatus(w)
 	if err != nil {
 		return nil, fmt.Errorf("status: %w", err)
 	}
-	if !st.IsClean() {
-		return nil, errors.New("merge: working tree is not clean — commit or discard local changes first")
+	if err := checkMergeIndex(r); err != nil {
+		return nil, err
 	}
 
 	base, err := mergeBaseHash(r, ours, theirs)
@@ -146,17 +146,43 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 		}
 	}
 
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	entries := make(map[string]*index.Entry, len(idx.Entries))
+	for _, e := range idx.Entries {
+		entries[e.Name] = e
+	}
+	removed := map[string]bool{}
+	planned := map[string]bool{}
+	for _, op := range ops {
+		planned[op.name] = true
+		removed[op.name] = op.info.deleted
+	}
+	for _, name := range conflicts {
+		planned[name] = true
+	}
+	blocked := &checkoutConflict{}
+	for _, p := range incoming {
+		if !planned[p.name] {
+			continue
+		}
+		if s := st[p.name]; s != nil && s.Worktree != gogit.Unmodified && s.Worktree != gogit.Deleted {
+			return nil, fmt.Errorf("%w: %s", errMergeOverwrite, p.name)
+		}
+		if err := checkoutObstacles(root, p, entries, st, removed, blocked); err != nil {
+			return nil, err
+		}
+	}
+	if err := mergeObstructionError(w, blocked); err != nil {
+		return nil, err
+	}
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
 		return nil, &ConflictError{Files: conflicts}
 	}
 
-	// No conflicts — apply theirs-only and diff3-merged changes onto the
-	// (clean, at-ours) worktree and index.
-	idx, err := r.Storer.Index()
-	if err != nil {
-		return nil, fmt.Errorf("index: %w", err)
-	}
 	// Removals first: a removed path may make room for a written one.
 	sort.Slice(ops, func(i, j int) bool {
 		if ops[i].info.deleted != ops[j].info.deleted {
@@ -165,6 +191,21 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 		return ops[i].name < ops[j].name
 	})
 	touched := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if op.info.mode == filemode.Submodule {
+			return nil, fmt.Errorf("merge touches submodule %q, which is not supported", op.name)
+		}
+		if !op.info.deleted && op.merged == nil {
+			if err := r.Storer.HasEncodedObject(op.info.hash); err != nil {
+				return nil, fmt.Errorf("object for %s: %w", op.name, err)
+			}
+		}
+	}
+	defer func() {
+		if retErr != nil && len(touched) > 0 {
+			retErr = fmt.Errorf("%w (worktree paths possibly changed: %v)", retErr, touched)
+		}
+	}()
 	for _, op := range ops {
 		touched = append(touched, op.name)
 		switch {

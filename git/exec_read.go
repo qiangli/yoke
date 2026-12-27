@@ -31,7 +31,7 @@ import (
 // store; without it every read in a linked worktree fails with
 // "object not found". Plain directories are unaffected.
 func openRepo(dir string) (*gogit.Repository, error) {
-	r, err := openLinked(dir, true)
+	r, err := openLinkedAt(dir, true)
 	if err != nil {
 		return nil, err
 	}
@@ -2325,14 +2325,14 @@ func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, e
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(res != nil && res.ExitCode == 0, &err) }()
 	return addToIndex(repo, wt, dir, args)
 }
 
 func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
 	root := wt.Filesystem.Root()
 
-	var all, update, dashDash, force, dry bool
+	var all, update, dashDash, force, dry, intent bool
 	var paths []string
 	for _, arg := range args {
 		switch {
@@ -2340,6 +2340,8 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 			paths = append(paths, arg)
 		case arg == "--":
 			dashDash = true
+		case arg == "-N" || arg == "--intent-to-add":
+			intent = true
 		case arg == "-f" || arg == "--force":
 			force = true
 		case arg == "-n" || arg == "--dry-run":
@@ -2439,6 +2441,43 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 		}
 		scopes = append(scopes, name)
 	}
+	if intent {
+		if len(scopes) == 0 || all || update || dry {
+			return nil, ErrUnsupported
+		}
+		for _, name := range scopes {
+			if known[name] {
+				continue
+			}
+			info, err := wt.Filesystem.Lstat(name)
+			if err != nil {
+				return nil, err
+			}
+			mode, err := filemode.NewFromOSFileMode(info.Mode())
+			if err != nil || !mode.IsFile() {
+				return nil, ErrUnsupported
+			}
+			entry := idx.Add(name)
+			entry.Mode = mode
+			entry.IntentToAdd = true
+		}
+		empty, err := stashBlob(repo, nil)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range idx.Entries {
+			if e.IntentToAdd {
+				e.Hash = empty
+			}
+		}
+		if idx.Version < 3 {
+			idx.Version = 3
+		}
+		return &ExecResult{}, repo.Storer.SetIndex(idx)
+	}
+	if err := checkAddAttributes(repo, wt, scopes, update); err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
 	if force && len(paths) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -2486,15 +2525,10 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 	// What go-git stages raw is converted afterwards, the way host git's add
 	// stores it.
 	before, beforeMode := indexSnapshot(repo), indexModes(repo)
-	restore := keepIndex(repo, wt)
-	defer func() {
-		if err != nil || res != nil && res.ExitCode != 0 {
-			restore() // a refused add stages nothing
-		}
-	}()
+
 	staged := func() (*ExecResult, error) {
 		if err := finishAdd(repo, root, before, beforeMode); err != nil {
-			return nil, ErrUnsupported
+			return nil, err
 		}
 		return &ExecResult{Stdout: ""}, nil
 	}
@@ -2528,7 +2562,7 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 			return nil, fmt.Errorf("%w: add needs a path, -A, or -u", ErrUnsupported)
 		}
 		if err := addBelow("."); err != nil { // the whole tree, from any folder
-			return nil, ErrUnsupported
+			return nil, err
 		}
 		return staged()
 	}
@@ -2539,7 +2573,7 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 		info, statErr := os.Lstat(filepath.Join(root, relPath))
 		if relPath == "." || update || strings.ContainsAny(relPath, "*?[\\") || statErr == nil && info.IsDir() && !known[relPath] || statErr != nil && !known[relPath] {
 			if err := addBelow(relPath); err != nil {
-				return nil, ErrUnsupported
+				return nil, err
 			}
 			continue
 		}
@@ -2548,19 +2582,19 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 			if errors.As(err, &inside) {
 				return &ExecResult{Stderr: fmt.Sprintf("fatal: Pathspec '%s' is in submodule '%s'\n", arg, inside.sub), ExitCode: 128}, nil
 			}
-			return nil, ErrUnsupported
+			return nil, err
 		}
 	}
 	return staged()
 }
 
-func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeCommit(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	// Each -m/--message is its own paragraph, joined by a blank line, as git does.
 	var msgs []string
 	var messageFile string
 	fromFile := false
 	amend := false
-	var resetAuthor, shortStatus, dryRun bool
+	var resetAuthor, shortStatus, dryRun, noVerify, noSign bool
 	var explicitAuthor string
 	var hasAuthor bool
 	quiet := false
@@ -2628,8 +2662,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			amend = true
 		case arg == "--allow-empty":
 			allowEmpty = true
-		case arg == "--no-verify" || arg == "--no-edit":
-			// Accepted: go-git never runs hooks, so skipping them is exact.
+		case arg == "--no-verify" || arg == "-n":
+			noVerify = true
+		case arg == "--no-gpg-sign":
+			noSign = true
+		case arg == "--no-edit":
 		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 1:
 			// Clustered short flags, e.g. -qm, -am, -qam, -qa, etc.
 			matched := true
@@ -2728,6 +2765,19 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	if all && len(paths) > 0 {
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: paths '%s ...' with -a does not make sense\n", paths[0]), ExitCode: 128}, nil
 	}
+	sign := "commit.gpgsign"
+	if noSign {
+		sign = ""
+	}
+	warn, err := checkCommandConfig(ctx, dir, "commit", commitHooks, noVerify, sign)
+	if err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
+	defer func() {
+		if returnErr == nil && outcome != nil && outcome.ExitCode == 0 {
+			outcome.Stderr += warn
+		}
+	}()
 	msg := strings.Join(msgs, "\n\n")
 
 	repo, err := openRepo(dir)
@@ -2782,8 +2832,13 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	committed := false
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
+
+	if all {
+		if err := checkAddAttributes(repo, wt, nil, true); err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		}
+	}
 	if include {
 		idx, err := repo.Storer.Index()
 		if err != nil {
@@ -2800,12 +2855,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			}
 			return invalid, err
 		}
-		restore := keepIndex(repo, wt)
-		defer func() {
-			if !committed {
-				restore()
-			}
-		}()
+
 		res, err := addToIndex(repo, wt, dir, append([]string{"-u", "--"}, paths...))
 		if err != nil || res.ExitCode != 0 {
 			return res, err
@@ -2821,36 +2871,31 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 		}
 	}
 	if all {
-		restore := keepIndex(repo, wt)
-		defer func() {
-			if !committed {
-				restore() // a refused commit -a stages nothing
-			}
-		}()
+
 		if _, err := collapseUnmerged(repo, wt.Filesystem.Root(), "."); err != nil {
-			return nil, ErrUnsupported
+			return nil, err
 		}
 	}
 	if all {
 		st, err := worktreeStatus(wt)
 		if err != nil {
-			return nil, ErrUnsupported
+			return nil, err
 		}
 		before, beforeMode := indexSnapshot(repo), indexModes(repo)
 		for path, fs := range st {
 			switch fs.Worktree {
 			case gogit.Modified:
 				if err := addPath(repo, wt, path); err != nil {
-					return nil, ErrUnsupported
+					return nil, err
 				}
 			case gogit.Deleted:
 				if err := unindexPath(repo, path); err != nil {
-					return nil, ErrUnsupported
+					return nil, err
 				}
 			}
 		}
 		if err := finishAdd(repo, wt.Filesystem.Root(), before, beforeMode); err != nil {
-			return nil, ErrUnsupported
+			return nil, err
 		}
 		opts.All = false
 	}
@@ -2941,7 +2986,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (*ExecResult, 
 			return nil, err
 		}
 	}
-	committed = true
+
 	mergeDone()
 
 	if quiet {
@@ -3508,7 +3553,15 @@ func nativeSwitch(_ context.Context, dir string, args []string) (*ExecResult, er
 // CheckoutArgs runs `git checkout ARGS` as Exec does, and also populates a
 // clone that has no index yet, which Exec leaves to a host git.
 func CheckoutArgs(dir string, args []string) (*ExecResult, error) {
-	return checkout(dir, args, false, true)
+	warn, err := commandHooks(context.Background(), dir, "checkout", args)
+	if err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
+	res, err := checkout(dir, args, false, true)
+	if err == nil && res != nil && res.ExitCode == 0 {
+		res.Stderr += warn
+	}
+	return res, err
 }
 
 func checkout(dir string, args []string, switching, populate bool) (result *ExecResult, retErr error) {
@@ -3537,31 +3590,10 @@ func checkout(dir string, args []string, switching, populate bool) (result *Exec
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(result != nil && result.ExitCode == 0, &retErr) }()
 	idxPath := repoIndexPath(repo, wt)
-	var origIndex []byte
-	var origMode os.FileMode = 0o644
-	var hadIndex bool
-	if idxPath != "" {
-		if fi, err := os.Stat(idxPath); err == nil {
-			origMode = fi.Mode()
-			if data, err := os.ReadFile(idxPath); err == nil {
-				origIndex = data
-				hadIndex = true
-			}
-		} else if errors.Is(err, os.ErrNotExist) && !populate {
-			return nil, checkoutUnsupported("unborn index requires initial checkout by host git")
-		}
-	}
-	restoreIndex := func() {
-		if idxPath == "" {
-			return
-		}
-		if hadIndex {
-			_ = os.WriteFile(idxPath, origIndex, origMode)
-		} else {
-			_ = os.Remove(idxPath)
-		}
+	if _, err := os.Stat(idxPath); errors.Is(err, os.ErrNotExist) && !populate {
+		return nil, checkoutUnsupported("unborn index requires initial checkout by host git")
 	}
 
 	// -f/--force discards local changes on branch switches (host parity
@@ -3591,7 +3623,7 @@ flags:
 		if len(args) != 1 || strings.HasPrefix(args[0], "-") {
 			return nil, ErrUnsupported
 		}
-		return checkoutExisting(repo, wt, args[0], force, true, restoreIndex)
+		return checkoutExisting(repo, wt, args[0], force, true)
 	}
 	if len(args) == 0 {
 		return nil, ErrUnsupported
@@ -3601,7 +3633,7 @@ flags:
 		if err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: no previous branch\n"}, nil
 		}
-		return checkoutExisting(repo, wt, name, force, false, restoreIndex)
+		return checkoutExisting(repo, wt, name, force, false)
 	}
 
 	if switching {
@@ -3610,11 +3642,11 @@ flags:
 		}
 		switch args[0] {
 		case "-c", "--create", "-C", "--force-create":
-			return checkoutNewBranch(repo, wt, args, false, restoreIndex)
+			return checkoutNewBranch(repo, wt, args, false)
 		}
 		if len(args) == 1 && !strings.HasPrefix(args[0], "-") {
 			if _, err := repo.Reference(plumbing.NewBranchReferenceName(args[0]), true); err == nil {
-				return checkoutExisting(repo, wt, args[0], false, false, restoreIndex)
+				return checkoutExisting(repo, wt, args[0], false, false)
 			} else if errors.Is(err, plumbing.ErrReferenceNotFound) {
 				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", args[0])}, nil
 			}
@@ -3639,17 +3671,17 @@ flags:
 	// <start-point> (default HEAD) and switch to it. -B resets the branch
 	// to <start-point> when it already exists instead of failing.
 	if args[0] == "-b" || args[0] == "-B" {
-		return checkoutNewBranch(repo, wt, args, force, restoreIndex)
+		return checkoutNewBranch(repo, wt, args, force)
 	}
 
 	if !strings.HasPrefix(args[0], "-") {
 		_, branchErr := repo.Reference(plumbing.NewBranchReferenceName(args[0]), true)
 		if len(args) == 1 {
 			if branchErr == nil {
-				return checkoutExisting(repo, wt, args[0], force, false, restoreIndex)
+				return checkoutExisting(repo, wt, args[0], force, false)
 			}
 			if _, err := writeCommitTarget(repo, args[0]); err == nil {
-				return checkoutExisting(repo, wt, args[0], force, false, restoreIndex)
+				return checkoutExisting(repo, wt, args[0], force, false)
 			}
 		}
 		hash, treeErr := resolveReadObject(repo, dir, args[0])
@@ -3683,11 +3715,7 @@ flags:
 	// Our own merges are all-or-nothing and never leave U state, so in
 	// practice this serves host-created conflicts in shared repos.
 	if len(args) > 0 && (args[0] == "--theirs" || args[0] == "--ours") {
-		res, err := checkoutSide(repo, wt, dir, args[0] == "--theirs", args[1:])
-		if err != nil {
-			restoreIndex()
-		}
-		return res, err
+		return checkoutSide(repo, wt, dir, args[0] == "--theirs", args[1:])
 	}
 
 	return nil, ErrUnsupported
@@ -3695,7 +3723,7 @@ flags:
 
 // checkoutExisting switches to an existing branch, or detaches HEAD at any
 // other revision.
-func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, force, detach bool, restoreIndex func()) (*ExecResult, error) {
+func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, force, detach bool) (*ExecResult, error) {
 	oldHead, err := repo.Storer.Reference(plumbing.HEAD)
 	if err != nil {
 		return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
@@ -3759,8 +3787,6 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 			return res, nil
 		}
 		if err := forceCheckout(repo, wt, target, newHead); err != nil {
-			_ = repo.Storer.SetReference(oldHead)
-			restoreIndex()
 			return nil, checkoutUnsupported("worktree checkout failed: %v", err)
 		}
 		if err := record(); err != nil {
@@ -3822,10 +3848,7 @@ func forceCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.H
 	if err != nil {
 		return err
 	}
-	if err := repo.Storer.SetReference(newHead); err != nil {
-		return err
-	}
-	return hardReset(repo, wt, commit)
+	return hardResetThen(repo, wt, commit, func() error { return repo.Storer.SetReference(newHead) })
 }
 
 // unsafeTarget refuses a forced checkout of a commit that must not be written
@@ -3939,7 +3962,7 @@ func checkoutUnsupported(format string, args ...any) error {
 // <branch>"). args[0] is the creation flag. Messages and exit codes
 // follow host git; forms not modelled here (--track, --orphan, pathspecs
 // after --) return ErrUnsupported before any write.
-func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force bool, restoreIndex func()) (*ExecResult, error) {
+func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force bool) (*ExecResult, error) {
 	switching := args[0] != "-b" && args[0] != "-B"
 	reset := args[0] == "-B" || args[0] == "-C" || args[0] == "--force-create"
 	if len(args) < 2 {
@@ -4040,18 +4063,8 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		if res, ok := unsafeTarget(repo, wt, commit.Hash); ok {
 			return res, nil
 		}
-		if err := setRefs(); err != nil {
-			return nil, checkoutUnsupported("%v", err)
-		}
-		if err := hardReset(repo, wt, commit); err != nil {
-			if oldBranch == nil {
-				_ = repo.Storer.RemoveReference(branchRef)
-			} else {
-				_ = repo.Storer.SetReference(oldBranch)
-			}
-			_ = repo.Storer.SetReference(oldHead)
-			restoreIndex()
-			return nil, checkoutUnsupported("worktree checkout failed: %v", err)
+		if err := hardResetThen(repo, wt, commit, setRefs); err != nil {
+			return nil, fmt.Errorf("worktree checkout failed: %w", err)
 		}
 	case len(args) == 2 && (switching || !reset) && !errors.Is(statErr, os.ErrNotExist):
 		// At HEAD only references change: the index and the working tree
@@ -4520,20 +4533,24 @@ flags:
 	return &ExecResult{Stdout: b.String()}, nil
 }
 
-func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	for key := range ConfigOverridesFromContext(ctx) {
-		if !slices.Contains([]string{"user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email"}, key) {
+		if !slices.Contains([]string{"user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email", "commit.gpgsign", "core.hookspath"}, key) {
 			return nil, ErrUnsupported
 		}
 	}
 	if slices.Equal(args, []string{"--abort"}) {
 		return abortMerge(dir)
 	}
-	var noFF, ffOnly, quiet, noAutostash bool
+	var noFF, ffOnly, quiet, noAutostash, noVerify, noSign bool
 	var message, target string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--no-verify":
+			noVerify = true
+		case arg == "--no-gpg-sign":
+			noSign = true
 		case arg == "--no-ff":
 			noFF, ffOnly = true, false
 		case arg == "--ff-only":
@@ -4643,7 +4660,7 @@ func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, e
 		}
 	}
 	if !ffDenied && !behind && !ff {
-		base, err = preflightDivergentMerge(repo, root, head.Hash(), commit.Hash)
+		base, err = preflightDivergentMerge(repo, head.Hash(), commit.Hash)
 		if res, ok := unsafePathResult(err); ok {
 			return res, nil
 		}
@@ -4682,42 +4699,47 @@ func nativeMerge(ctx context.Context, dir string, args []string) (*ExecResult, e
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	admin, err := resolveGitDir(root)
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
+	finishOrig, err := prepareOrigHead(repo, head.Hash())
 	if err != nil {
 		return nil, err
 	}
-	orig := filepath.Join(admin, "ORIG_HEAD")
-	lock, err := os.OpenFile(orig+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if lock != nil {
-			_ = os.Remove(lock.Name())
-		}
-	}()
-	_, err = fmt.Fprintln(lock, head.Hash())
-	if err := errors.Join(err, lock.Close()); err != nil {
-		return nil, err
-	}
+	defer finishOrig(false)
 	if !ffDenied && !behind {
+		var merged *Result
 		if head.Name() == plumbing.HEAD {
 			err = ffUpdate(repo, wt, plumbing.HEAD, head.Hash(), commit.Hash)
 		} else {
-			_, err = Merge(MergeOptions{RepoPath: root, Ref: commit.Hash.String(), NoFF: noFF, FFOnly: ffOnly, Message: message, Context: ctx})
+			merged, err = mergeLocked(repo, wt, MergeOptions{NoVerify: noVerify, NoGPGSign: noSign, RepoPath: root, Ref: commit.Hash.String(), NoFF: noFF, FFOnly: ffOnly, Message: message, Context: ctx})
 		}
 		if err != nil {
 			if res, ok := unsafePathResult(err); ok {
 				return res, nil
 			}
-			return nil, fmt.Errorf("%w: merge: %v", ErrUnsupported, err)
+			var conflict *ConflictError
+			switch {
+			case errors.As(err, &conflict):
+				return &ExecResult{Stderr: err.Error() + " (conflict state not supported)\n", ExitCode: 1}, nil
+			case errors.Is(err, errMergeOverwrite):
+				code := 2
+				if ff && !noFF {
+					code = 1
+				}
+				return &ExecResult{Stderr: err.Error() + "\n", ExitCode: code}, nil
+			}
+			return nil, fmt.Errorf("merge: %w", err)
+		}
+		if merged != nil {
+			defer func() {
+				if outcome != nil && returnErr == nil {
+					outcome.Stderr += merged.Warnings
+				}
+			}()
 		}
 	}
-	if err := os.Rename(lock.Name(), orig); err != nil {
+	if err := finishOrig(true); err != nil {
 		return nil, err
 	}
-	lock = nil
 	if ffDenied {
 		return &ExecResult{Stderr: "fatal: " + errMergeNotFF.Error() + "\n", ExitCode: 128}, nil
 	}
@@ -4730,11 +4752,13 @@ func nativeTag(ctx context.Context, dir string, args []string) (*ExecResult, err
 		return nil, err
 	}
 	var operands, messages []string
-	var annotated, deleteMode, list bool
+	var annotated, deleteMode, list, noSign bool
 	var notes int
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--no-gpg-sign":
+			noSign = true
 		case arg == "-a" || arg == "--annotate":
 			annotated = true
 		case arg == "-d" || arg == "--delete":
@@ -4776,6 +4800,13 @@ func nativeTag(ctx context.Context, dir string, args []string) (*ExecResult, err
 	}
 	if len(operands) == 0 || len(operands) > 2 || (deleteMode && (len(operands) != 1 || annotated || len(messages) > 0)) {
 		return nil, ErrUnsupported
+	}
+	sign := "tag.gpgsign"
+	if noSign || deleteMode {
+		sign = ""
+	}
+	if _, err := checkCommandConfig(ctx, dir, "tag", nil, false, sign); err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	tagName := operands[0]
 	refName := plumbing.NewTagReferenceName(tagName)

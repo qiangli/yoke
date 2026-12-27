@@ -56,8 +56,12 @@ func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree,
 			unmerged[e.Name] |= 1 << (e.Stage - 1)
 			continue
 		case e.IntentToAdd:
-			ps.unsupported = "intent-to-add index entries"
-			return ps, nil
+			// The entry has no staged content. Its worktree side is a new path.
+			ps.tracked[e.Name] = [2]byte{' ', 'A'}
+			if _, err := wt.Filesystem.Lstat(e.Name); os.IsNotExist(err) {
+				ps.tracked[e.Name] = [2]byte{' ', 'D'}
+			}
+			continue
 		case e.SkipWorktree:
 			ps.unsupported = "skip-worktree index entries"
 			return ps, nil

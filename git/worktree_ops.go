@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -30,7 +31,7 @@ type ResetOpts struct {
 
 // Reset implements `git reset [--soft|--mixed|--hard] [commit]`.
 // Untracked and ignored files are kept, as real git keeps them.
-func Reset(opts ResetOpts) (*Result, error) {
+func Reset(opts ResetOpts) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -64,6 +65,11 @@ func Reset(opts ResetOpts) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
 	err = resetTo(r, w, commit, mode)
 	if err != nil {
 		return nil, fmt.Errorf("reset: %w", err)
@@ -104,6 +110,18 @@ func resetTo(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit, mode
 // As in git, an untracked file or folder stays, unless it stands exactly
 // where the commit has a file or a folder.
 func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) error {
+	ref, err := r.Reference(plumbing.HEAD, false)
+	if err != nil {
+		return err
+	}
+	name := ref.Name()
+	if ref.Type() == plumbing.SymbolicReference {
+		name = ref.Target()
+	}
+	return hardResetThen(r, w, commit, func() error { return r.Storer.SetReference(plumbing.NewHashReference(name, commit.Hash)) })
+}
+
+func hardResetThen(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit, move func() error) (retErr error) {
 	idx, err := r.Storer.Index()
 	if err != nil {
 		return fmt.Errorf("index: %w", err)
@@ -124,6 +142,11 @@ func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) er
 	}
 	var inTheWay []string
 	for _, p := range paths {
+		if p.to.Mode != filemode.Submodule {
+			if err := r.Storer.HasEncodedObject(p.to.Hash); err != nil {
+				return fmt.Errorf("object for %s: %w", p.name, err)
+			}
+		}
 		files = append(files, p.name)
 		if symlinkedParent(root, p.name) != "" {
 			continue // the reset replaces the link
@@ -142,16 +165,27 @@ func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) er
 		// Nothing is tracked on either side, and an empty list means all.
 		opts.Mode = gogit.MixedReset
 	}
+	defer func() {
+		if retErr != nil {
+			retErr = fmt.Errorf("%w (index and worktree paths possibly changed: %v)", retErr, files)
+		}
+	}()
 	for _, name := range inTheWay {
 		if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("make room for %s: %w", name, err)
 		}
 	}
-	if err := w.Reset(opts); err != nil {
+	if err := w.ResetFiles(opts); err != nil {
+		return err
+	}
+	if err := convertCheckout(r, root, nil); err != nil {
+		return err
+	}
+	if err := move(); err != nil {
 		return err
 	}
 	endOperation(root)
-	return convertCheckout(r, root, nil)
+	return nil
 }
 
 // RmOptions configures an Rm call.

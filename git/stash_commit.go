@@ -19,7 +19,7 @@ import (
 
 const stashRef = plumbing.ReferenceName("refs/stash")
 
-func stashPush(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var message string
 	var quiet, end, keepIndex, includeUntracked, includeIgnored, stagedOnly bool
 	var specs []string
@@ -69,7 +69,7 @@ func stashPush(ctx context.Context, dir string, args []string) (*ExecResult, err
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	root := wt.Filesystem.Root()
 	_, common, err := mainGitDir(root)
 	if err != nil {
@@ -132,6 +132,14 @@ func stashPush(ctx context.Context, dir string, args []string) (*ExecResult, err
 		}
 	}
 	filter := newEOLFilter(repo, root)
+	for name, state := range status {
+		selected := len(specs) == 0 || slices.Contains(names, name)
+		if selected && (includeUntracked || indexed[name]) && state.Worktree != gogit.Unmodified {
+			if err := filter.refuseConversion(name); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var changed []string
 	snapshot := &index.Index{Entries: append([]*index.Entry(nil), idx.Entries...)}
 	updates := map[string]object.TreeEntry{}
@@ -223,6 +231,11 @@ func stashPush(ctx context.Context, dir string, args []string) (*ExecResult, err
 			ignored, err := ignoredFiles(root, &porcelainState{idx: idx, untracked: paths})
 			if err != nil {
 				return nil, err
+			}
+			for _, name := range ignored {
+				if err := filter.refuseConversion(name); err != nil {
+					return nil, err
+				}
 			}
 			paths = append(paths, ignored...)
 		}
@@ -442,7 +455,7 @@ func writeStashLog(repo *gogit.Repository, common string, prior, records []stash
 
 // Pop the conflict-free cases of the ordinary stash format. Keep the stash
 // when the current checkout needs a merge or would overwrite local work.
-func applyStashCommit(repo *gogit.Repository, dir, common string, records []stashRecord, n int, label string, pop, quiet bool) (*ExecResult, error) {
+func applyStashCommit(repo *gogit.Repository, dir, common string, records []stashRecord, n int, label string, pop, quiet bool) (outcome *ExecResult, returnErr error) {
 	pos := len(records) - 1 - n
 	record := records[pos]
 	c, err := repo.CommitObject(record.hash)
@@ -461,7 +474,7 @@ func applyStashCommit(repo *gogit.Repository, dir, common string, records []stas
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err

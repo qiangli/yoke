@@ -402,6 +402,9 @@ func (b *bundleSession) cloneWithoutBranch(path string, opts *gogit.CloneOptions
 		if err != nil {
 			return nil, err
 		}
+		if err := checkCloneTree(repo, worktree, head); err != nil {
+			return nil, err
+		}
 		if err := worktree.Checkout(&gogit.CheckoutOptions{Hash: head}); err != nil {
 			return nil, err
 		}

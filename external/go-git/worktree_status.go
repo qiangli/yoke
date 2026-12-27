@@ -118,6 +118,24 @@ func (w *Worktree) status(ss StatusStrategy, commit plumbing.Hash) (Status, erro
 		}
 	}
 
+	idx, err := w.r.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range idx.Entries {
+		if e.IntentToAdd && !e.AssumeValid {
+			fs := s.File(e.Name)
+			if fs.Worktree != Deleted {
+				fs.Worktree = Modified
+			}
+		}
+		if e.AssumeValid && s[e.Name] != nil {
+			s[e.Name].Worktree = Unmodified
+			if s[e.Name].Staging == Unmodified && ss == Empty {
+				delete(s, e.Name)
+			}
+		}
+	}
 	return s, nil
 }
 
@@ -156,6 +174,22 @@ func (w *Worktree) diffStagingWithWorktree(reverse, excludeIgnoredChanges bool) 
 	}
 
 	if excludeIgnoredChanges {
+		if w.IsIgnored != nil {
+			out := c[:0]
+			for _, ch := range c {
+				if len(ch.From) == 0 && len(ch.To) > 0 {
+					ignored, err := w.IsIgnored(ch.To.String(), ch.To.IsDir())
+					if err != nil {
+						return nil, err
+					}
+					if ignored {
+						continue
+					}
+				}
+				out = append(out, ch)
+			}
+			return out, nil
+		}
 		return w.excludeIgnoredChanges(c), nil
 	}
 	return c, nil
@@ -563,6 +597,7 @@ func (w *Worktree) doUpdateFileToIndex(e *index.Entry, filename string, h plumbi
 		return err
 	}
 
+	e.IntentToAdd = false
 	e.Hash = h
 	e.ModifiedAt = info.ModTime()
 	e.Mode, err = filemode.NewFromOSFileMode(info.Mode())

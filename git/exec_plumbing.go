@@ -170,7 +170,12 @@ func nativeHashObject(_ context.Context, dir string, args []string) (*ExecResult
 			root := wt.Filesystem.Root()
 			if rel, err := filepath.Rel(dir, filePath); err == nil {
 				if name := relToRepoRoot(root, dir, rel); filepath.IsLocal(name) {
-					content = newEOLFilter(repo, root).toGit(filepath.ToSlash(name), content, plumbing.ZeroHash)
+					filter := newEOLFilter(repo, root)
+					name = filepath.ToSlash(name)
+					if err := filter.refuseConversion(name); err != nil {
+						return &ExecResult{ExitCode: 128, Stderr: err.Error() + "\n"}, nil
+					}
+					content = filter.toGit(name, content, plumbing.ZeroHash)
 				}
 			}
 		}

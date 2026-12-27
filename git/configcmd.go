@@ -121,20 +121,19 @@ func rawLookup(cfg *config.Config, section, subsection, name string) (string, bo
 // globalConfigPath returns the file global writes go to: the first
 // existing global-scope config path, else ~/.gitconfig.
 func globalConfigPath() (string, error) {
-	paths, err := config.Paths(config.GlobalScope)
-	if err != nil || len(paths) == 0 {
-		home, herr := os.UserHomeDir()
-		if herr != nil {
-			return "", fmt.Errorf("config: no global config path: %v", herr)
-		}
-		return filepath.Join(home, ".gitconfig"), nil
+	if p, ok := os.LookupEnv("GIT_CONFIG_GLOBAL"); ok {
+		return p, nil
 	}
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
+	paths, err := config.ReadPaths(config.GlobalScope)
+	if err != nil {
+		return "", err
+	}
+	for i := len(paths) - 1; i >= 0; i-- {
+		if _, err := os.Stat(paths[i]); err == nil {
+			return paths[i], nil
 		}
 	}
-	return paths[0], nil
+	return paths[len(paths)-1], nil
 }
 
 // ConfigGet reads a config key with git's precedence: repo-local value
@@ -142,26 +141,11 @@ func globalConfigPath() (string, error) {
 // set anywhere — `git config <key>` exits 1 for that case and the CLI
 // mirrors it.
 func ConfigGet(repoPath, key string) (value string, found bool, err error) {
-	section, subsection, name, err := splitConfigKey(key)
-	if err != nil {
+	values, err := configValues(repoPath, key, "")
+	if err != nil || len(values) == 0 {
 		return "", false, err
 	}
-	if repoPath == "" {
-		repoPath = "."
-	}
-	if r, rerr := openLinked(repoPath, false); rerr == nil {
-		if cfg, cerr := r.Config(); cerr == nil {
-			if v, ok := rawLookup(cfg, section, subsection, name); ok {
-				return v, true, nil
-			}
-		}
-	}
-	if cfg, cerr := config.LoadConfig(config.GlobalScope); cerr == nil {
-		if v, ok := rawLookup(cfg, section, subsection, name); ok {
-			return v, true, nil
-		}
-	}
-	return "", false, nil
+	return values[len(values)-1], true, nil
 }
 
 // rawLookupAll returns every value of a multi-valued key in file order.
@@ -197,7 +181,20 @@ func configValues(repoPath, key, scope string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfgs, err := configSources(repoPath, scope)
+	if err != nil {
+		return nil, err
+	}
 	var values []string
+	for _, cfg := range cfgs {
+		values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+	}
+	return values, nil
+}
+
+func configSources(repoPath, scope string) ([]*config.Config, error) {
+	var configs []*config.Config
+	var err error
 	for _, source := range []string{"--system", "--global", "--local"} {
 		if scope != "" && source != scope {
 			continue
@@ -217,25 +214,18 @@ func configValues(repoPath, key, scope string) ([]string, error) {
 			}
 			cfg, err = repo.Storer.Config()
 		case "--system", "--global":
-			system := source == "--system"
-			if system && scope == "" && os.Getenv("GIT_CONFIG_NOSYSTEM") != "" {
-				continue
+			layer := config.GlobalScope
+			if source == "--system" {
+				layer = config.SystemScope
 			}
-			path, explicit := os.LookupEnv("GIT_CONFIG_GLOBAL")
-			if system {
-				path, explicit = os.LookupEnv("GIT_CONFIG_SYSTEM")
-			}
-			if explicit {
-				var data []byte
-				data, err = os.ReadFile(path)
-				if err == nil {
+			if path, explicit := os.LookupEnv("GIT_CONFIG_SYSTEM"); explicit && scope == "--system" {
+				var data []byte // asked for by name, GIT_CONFIG_NOSYSTEM does not hide it
+				if data, err = os.ReadFile(path); err == nil {
 					cfg = config.NewConfig()
 					err = cfg.Unmarshal(data)
 				}
-			} else if system {
-				cfg, err = config.LoadConfig(config.SystemScope)
 			} else {
-				cfg, err = config.LoadConfig(config.GlobalScope)
+				cfg, err = config.LoadConfig(layer)
 			}
 		}
 		if os.IsNotExist(err) {
@@ -244,9 +234,9 @@ func configValues(repoPath, key, scope string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		values = append(values, rawLookupAll(cfg, section, subsection, name)...)
+		configs = append(configs, cfg)
 	}
-	return values, nil
+	return configs, nil
 }
 
 // applyBranchOption mutates the typed Branches map (go-git regenerates
@@ -292,6 +282,9 @@ var ErrConfigUnset = errors.New("config: expected exactly one value to unset")
 // global config file (~/.gitconfig or the XDG equivalent), created if
 // missing.
 func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error) {
+	if err := repositoryEnvironment(repoPath, "config"); err != nil {
+		return nil, err
+	}
 	section, subsection, name, err := splitConfigKey(key)
 	if err != nil {
 		return nil, err

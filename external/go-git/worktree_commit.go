@@ -33,6 +33,11 @@ var (
 // Commit stores the current contents of the index in a new commit along with
 // a log message from the user describing the changes.
 func (w *Worktree) Commit(msg string, opts *CommitOptions) (plumbing.Hash, error) {
+	return w.CommitIndex(msg, opts, nil)
+}
+
+// CommitIndex records a tree from the supplied temporary index. A nil index uses the repository index.
+func (w *Worktree) CommitIndex(msg string, opts *CommitOptions, idx *index.Index) (plumbing.Hash, error) {
 	if err := opts.Validate(w.r); err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -59,14 +64,26 @@ func (w *Worktree) Commit(msg string, opts *CommitOptions) (plumbing.Hash, error
 		}
 	}
 
-	idx, err := w.r.Storer.Index()
+	var err error
+	if idx == nil {
+		idx, err = w.r.Storer.Index()
+	}
 	if err != nil {
 		return plumbing.ZeroHash, err
 	}
 
 	// First handle the case of the first commit in the repository being empty.
-	if len(opts.Parents) == 0 && len(idx.Entries) == 0 && !opts.AllowEmptyCommits {
-		return plumbing.ZeroHash, ErrEmptyCommit
+	if len(opts.Parents) == 0 && !opts.AllowEmptyCommits {
+		hasEntry := false
+		for _, entry := range idx.Entries {
+			if !entry.IntentToAdd {
+				hasEntry = true
+				break
+			}
+		}
+		if !hasEntry {
+			return plumbing.ZeroHash, ErrEmptyCommit
+		}
 	}
 
 	h := &buildTreeHelper{
@@ -209,6 +226,9 @@ func (h *buildTreeHelper) BuildTree(idx *index.Index, opts *CommitOptions) (plum
 	h.entries = map[string]*object.TreeEntry{}
 
 	for _, e := range idx.Entries {
+		if e.IntentToAdd {
+			continue
+		}
 		if err := h.commitIndexEntry(e); err != nil {
 			return plumbing.ZeroHash, err
 		}

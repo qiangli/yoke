@@ -129,6 +129,7 @@ func (d *Decoder) readEntry(idx *Index) (*Entry, error) {
 		e.ModifiedAt = time.Unix(int64(msec), int64(mnsec))
 	}
 
+	e.AssumeValid = flags&(1<<15) != 0
 	e.Stage = Stage(flags>>12) & 0x3
 
 	if flags&entryExtended != 0 {

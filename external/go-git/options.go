@@ -37,6 +37,8 @@ var (
 
 // CloneOptions describes how a clone should be performed.
 type CloneOptions struct {
+	// BeforeCheckout validates an incoming tree before any worktree file is written.
+	BeforeCheckout func(*Repository, *Worktree, plumbing.Hash) error
 	// The (possibly remote) repository URL to clone from.
 	URL string
 	// Auth credentials, if required, to use with the remote repository.

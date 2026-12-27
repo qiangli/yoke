@@ -2,6 +2,7 @@
 package filesystem
 
 import (
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
 
@@ -12,8 +13,9 @@ import (
 // standard git format (this is, the .git directory). Zero values of this type
 // are not safe to use, see the NewStorage function below.
 type Storage struct {
-	fs  billy.Filesystem
-	dir *dotgit.DotGit
+	origHeadPending bool
+	fs              billy.Filesystem
+	dir             *dotgit.DotGit
 
 	ObjectStorage
 	ReferenceStorage
@@ -82,4 +84,17 @@ func (s *Storage) Init() error {
 
 func (s *Storage) AddAlternate(remote string) error {
 	return s.dir.AddAlternate(remote)
+}
+
+// SetReference publishes an outstanding worktree index before moving a branch.
+func (s *Storage) SetReference(ref *plumbing.Reference) error {
+	if ref.Name() == plumbing.HEAD || ref.Name().IsBranch() {
+		if err := s.finishOrigHead(true); err != nil {
+			return err
+		}
+		if err := s.PublishIndex(); err != nil {
+			return err
+		}
+	}
+	return s.ReferenceStorage.SetReference(ref)
 }

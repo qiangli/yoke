@@ -1,12 +1,9 @@
 package git
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/go-git/go-billy/v5/osfs"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
@@ -32,16 +29,18 @@ func CheckoutStatus(r *gogit.Repository) (gogit.Status, error) {
 //   - Exclude files: go-git's worktree filesystem cannot open
 //     .git/info/exclude (and never reads core.excludesFile), so excluded
 //     files surfaced as untracked — and native `git clean -f` deleted them.
-//     Those patterns are fed in through Worktree.Excludes.
+//     The same ignore lookup serves status and check-ignore.
 //   - Submodules: go-git compares a gitlink only for submodules registered
 //     in .git/config; an unregistered checkout gets its expected hash, so a
 //     moved pin was invisible. Host git inspects any checkout at the path.
 func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
 	root := w.Filesystem.Root()
-	saved := w.Excludes
-	w.Excludes = append(append([]gitignore.Pattern(nil), saved...), excludePatterns(root)...)
+	restore, err := useIgnoreLookup(w)
+	if err != nil {
+		return nil, err
+	}
+	defer restore()
 	st, err := w.Status()
-	w.Excludes = saved
 	if err != nil {
 		return nil, err
 	}
@@ -57,39 +56,19 @@ func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
 	return st, nil
 }
 
-// excludePatterns returns core.excludesFile then $GIT_COMMON_DIR/info/exclude
-// patterns (ascending priority, like host git).
-func excludePatterns(root string) []gitignore.Pattern {
-	var ps []gitignore.Pattern
-	if global, err := gitignore.LoadGlobalPatterns(osfs.New(string(filepath.Separator))); err == nil {
-		ps = append(ps, global...)
-	}
-	gitDir, err := resolveGitDir(root)
+func useIgnoreLookup(w *gogit.Worktree) (func(), error) {
+	lookup, err := newIgnoreLookup(w.Filesystem.Root())
 	if err != nil {
-		return ps
+		return nil, err
 	}
-	common := gitDir
-	if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
-		if c := strings.TrimSpace(string(data)); filepath.IsAbs(c) {
-			common = c
-		} else {
-			common = filepath.Join(gitDir, c)
-		}
-	}
-	f, err := os.Open(filepath.Join(common, "info", "exclude"))
-	if err != nil {
-		return ps
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "#") || strings.TrimSpace(line) == "" {
-			continue
-		}
-		ps = append(ps, gitignore.ParsePattern(line, nil))
-	}
-	return ps
+	saved := w.IsIgnored
+	w.IsIgnored = lookup.ignored
+	return func() { w.IsIgnored = saved }, nil
+}
+
+func (l *ignoreLookup) ignored(name string, dir bool) (bool, error) {
+	_, result, err := l.match(name, dir)
+	return result == gitignore.Exclude, err
 }
 
 // markMovedSubmodules flags every gitlink whose checked-out HEAD differs

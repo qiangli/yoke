@@ -1,0 +1,207 @@
+package git
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+func repositoryEnvironment(dir, verb string) error {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"} {
+		v := os.Getenv(key)
+		if v == "" {
+			continue
+		}
+		root, common, err := mainGitDir(dir)
+		if err == nil && verb != "clone" && verb != "init" {
+			admin, e := resolveGitDir(root)
+			if e == nil {
+				var expected string
+				switch key {
+				case "GIT_DIR":
+					expected = admin
+				case "GIT_WORK_TREE":
+					expected = root
+				case "GIT_INDEX_FILE":
+					expected = filepath.Join(admin, "index")
+				case "GIT_ALTERNATE_OBJECT_DIRECTORIES":
+					if redundantAlternates(dir, filepath.Join(common, "objects"), v) {
+						continue
+					}
+				case "GIT_OBJECT_DIRECTORY":
+					expected = filepath.Join(common, "objects")
+				}
+				if expected != "" {
+					if !filepath.IsAbs(v) {
+						v = filepath.Join(dir, v)
+					}
+					v, _ = filepath.Abs(v)
+					if sameGitPath(v, expected) {
+						continue
+					}
+				}
+			}
+		}
+		return fmt.Errorf("native git cannot use %s for %s", key, verb)
+	}
+	return nil
+}
+
+var commitHooks = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"}
+
+// Extra object directories already recorded by the repository add no search roots.
+func redundantAlternates(dir, objects, value string) bool {
+	raw, err := os.ReadFile(filepath.Join(objects, "info", "alternates"))
+	if err != nil {
+		return false
+	}
+	known := []string{objects}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		if !filepath.IsAbs(line) {
+			line = filepath.Join(objects, line)
+		}
+		known = append(known, line)
+	}
+	for _, p := range filepath.SplitList(value) {
+		if p == "" {
+			return false
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(dir, p)
+		}
+		if !slices.ContainsFunc(known, func(k string) bool { return sameGitPath(k, p) }) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameGitPath(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
+}
+
+func commandHooks(ctx context.Context, dir, verb string, args []string) (string, error) {
+	switch verb {
+	case "push":
+		return checkCommandConfig(ctx, dir, verb, []string{"pre-push"}, slices.Contains(args, "--no-verify"), "")
+	case "rebase":
+		return checkCommandConfig(ctx, dir, verb, []string{"pre-rebase"}, slices.Contains(args, "--no-verify"), "")
+	case "checkout", "switch":
+		return checkCommandConfig(ctx, dir, verb, []string{"post-checkout"}, false, "")
+	case "stash", "merge", "pull", "add", "clean":
+		return checkCommandConfig(ctx, dir, verb, nil, false, "")
+	}
+	return "", nil
+}
+
+func checkCommandConfig(ctx context.Context, dir, verb string, names []string, noVerify bool, sign string) (string, error) {
+	root, common, err := mainGitDir(dir)
+	if err != nil {
+		repo, e := openLinked(dir, false)
+		if e != nil {
+			return "", nil
+		}
+		cfg, e := repo.Config()
+		if e != nil {
+			return "", e
+		}
+		if !cfg.Core.IsBare {
+			return "", err
+		}
+		root, e = filepath.Abs(dir)
+		if e != nil {
+			return "", e
+		}
+		common = root
+	}
+	for _, key := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+		if v := os.Getenv(key); v != "" && !(key == "GIT_CONFIG_COUNT" && v == "0") {
+			return "", fmt.Errorf("native %s cannot apply %s", verb, key)
+		}
+	}
+	cfgs, err := configSources(root, "")
+	if err != nil {
+		return "", err
+	}
+	lookup := func(key string) (string, bool) {
+		if v, ok := ConfigOverridesFromContext(ctx)[normalizeConfigKey(key)]; ok {
+			return v, true
+		}
+		section, sub, k, _ := splitConfigKey(key)
+		for i := len(cfgs) - 1; i >= 0; i-- {
+			if v, ok := rawLookup(cfgs[i], section, sub, k); ok {
+				return v, true
+			}
+		}
+		return "", false
+	}
+	for k := range ConfigOverridesFromContext(ctx) {
+		if strings.HasPrefix(k, "include.") || strings.HasPrefix(k, "includeif.") {
+			return "", fmt.Errorf("native %s cannot apply %s", verb, k)
+		}
+	}
+	for _, cfg := range cfgs {
+		if cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf") {
+			return "", fmt.Errorf("native %s cannot apply config includes", verb)
+		}
+	}
+	if sign != "" {
+		if v, ok := lookup(sign); ok {
+			switch strings.ToLower(v) {
+			case "false", "no", "off", "0":
+			default:
+				return "", fmt.Errorf("native %s cannot sign (%s)", verb, sign)
+			}
+		}
+	}
+	path := filepath.Join(common, "hooks")
+	if v, ok := lookup("core.hookspath"); ok {
+		path = v
+		if strings.HasPrefix(path, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			path = filepath.Join(home, path[2:])
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(root, path)
+		}
+	}
+	var warn string
+	for _, name := range names {
+		info, err := os.Stat(filepath.Join(path, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			continue
+		}
+		if strings.HasPrefix(name, "post-") {
+			warn += "warning: native git skipped " + name + " hook\n"
+			continue
+		}
+		if noVerify && name != "prepare-commit-msg" {
+			continue
+		}
+		return "", fmt.Errorf("native git cannot run %s hook", name)
+	}
+	return warn, nil
+}

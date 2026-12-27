@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/utils/merkletrie"
 )
 
 // isAncestor reports whether commit a is an ancestor of (or equal to)
@@ -73,16 +71,12 @@ func treeChanges(r *gogit.Repository, a, b plumbing.Hash) (object.Changes, error
 // fast-forward changes — the same rule real `git merge --ff-only`
 // applies. A conflicting local change aborts with a git-style error
 // before anything is mutated.
-func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceName, oldHash, target plumbing.Hash) error {
+func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceName, oldHash, target plumbing.Hash) (retErr error) {
 	st, err := worktreeStatus(w)
 	if err != nil {
 		return fmt.Errorf("status: %w", err)
 	}
-	raw, err := w.Status()
-	if err != nil {
-		return fmt.Errorf("status: %w", err)
-	}
-	// Before anything moves: both ways below would leave a mark.
+	// Check the index and worktree before the first write.
 	root := w.Filesystem.Root()
 	paths, err := safePathsBetween(r, root, oldHash, target)
 	if err != nil {
@@ -97,73 +91,60 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 	}
 	entries, removed := map[string]*index.Entry{}, map[string]bool{}
 	for _, e := range idx.Entries {
+		if e.Stage != 0 {
+			return fmt.Errorf("%w: unmerged index entry %s", errMergeOverwrite, e.Name)
+		}
 		entries[e.Name] = e
 	}
+	var pending []checkoutPath
 	for _, p := range paths {
+		e := entries[p.name]
+		status := st[p.name]
+		if entryIs(e, p.to) {
+			if e == nil && status != nil && status.Worktree == gogit.Untracked {
+				return fmt.Errorf("%w: %s", errMergeOverwrite, p.name)
+			}
+			continue
+		}
+		dirty := status != nil && status.Worktree != gogit.Unmodified && status.Worktree != gogit.Deleted
+		if !entryIs(e, p.from) || e != nil && e.Mode != filemode.Submodule && dirty {
+			return fmt.Errorf("%w: %s", errMergeOverwrite, p.name)
+		}
+		pending = append(pending, p)
 		if p.to == nil {
 			removed[p.name] = true
 		}
 	}
 	blocked := &checkoutConflict{}
 	written := []string{}
-	for _, p := range paths {
+	for _, p := range pending {
 		if p.to != nil {
+			if p.to.Mode != filemode.Submodule {
+				if err := r.Storer.HasEncodedObject(p.to.Hash); err != nil {
+					return fmt.Errorf("object %s for %s: %w", p.to.Hash, p.name, err)
+				}
+			}
 			written = append(written, p.name)
 		}
 		if err := checkoutObstacles(root, p, entries, st, removed, blocked); err != nil {
 			return err
 		}
 	}
-	if names := sortedUnique(append(blocked.local, blocked.untracked...)); len(names) > 0 {
-		return fmt.Errorf("your local changes to the following files would be overwritten by merge:\n\t%s\ncommit or discard them first", strings.Join(names, "\n\t"))
-	}
-	if st.IsClean() && raw.IsClean() {
-		// MergeReset moves the branch ref and rebuilds index + worktree.
-		if err := w.Reset(&gogit.ResetOptions{Mode: gogit.MergeReset, Commit: target}); err != nil {
-			return fmt.Errorf("fast-forward: %w", err)
-		}
-		return convertCheckout(r, root, written)
-	}
-
-	// go-git's MergeReset refuses on any raw unstaged change, including
-	// file-mode changes ignored by core.filemode=false. Apply the tree diff
-	// by hand instead; this also preserves unrelated local and ignored files.
-	changes, err := treeChanges(r, oldHash, target)
-	if err != nil {
+	if err := mergeObstructionError(w, blocked); err != nil {
 		return err
 	}
-
-	dirty := map[string]bool{}
-	for path, fs := range st {
-		if fs.Staging == gogit.Unmodified && fs.Worktree == gogit.Unmodified {
-			continue
+	var affected []string
+	defer func() {
+		if retErr != nil && len(affected) > 0 {
+			retErr = fmt.Errorf("%w (worktree paths possibly changed: %s)", retErr, strings.Join(affected, ", "))
 		}
-		dirty[path] = true
-	}
-
-	var conflicts []string
-	seen := map[string]bool{}
-	for _, ch := range changes {
-		for _, name := range []string{ch.From.Name, ch.To.Name} {
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			if dirty[name] {
-				conflicts = append(conflicts, name)
-			}
-		}
-	}
-	if len(conflicts) > 0 {
-		sort.Strings(conflicts)
-		return fmt.Errorf("your local changes to the following files would be overwritten by merge:\n\t%s\ncommit or discard them first", strings.Join(conflicts, "\n\t"))
-	}
-
+	}()
 	// Removals first: a removed path may make room for a written one.
-	for _, p := range paths {
+	for _, p := range pending {
 		if p.to != nil {
 			continue
 		}
+		affected = append(affected, p.name)
 		if err := removeTracked(root, p.name); err != nil {
 			return err
 		}
@@ -171,49 +152,44 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 			return fmt.Errorf("index remove %s: %w", p.name, err)
 		}
 	}
-	for _, ch := range changes {
-		action, err := ch.Action()
-		if err != nil {
-			return fmt.Errorf("change action: %w", err)
+	for _, p := range pending {
+		if p.to == nil {
+			continue
 		}
-		switch action {
-		case merkletrie.Insert, merkletrie.Modify:
-			// A rename surfaces as Delete+Insert, so the removals above
-			// plus this branch cover it.
-			if ch.To.TreeEntry.Mode == filemode.Submodule {
-				// A moved pin changes the gitlink in the index and nothing
-				// else, as git does: the submodule's own checkout stays where
-				// it is until `submodule update`. This path used to refuse,
-				// so one unrelated untracked file in the superproject blocked
-				// every pull that moved a pin (umbrella todo b0f81504).
-				if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(ch.To.Name)), 0o755); err != nil {
-					return fmt.Errorf("mkdir for submodule %s: %w", ch.To.Name, err)
-				}
-				entry, err := idx.Entry(ch.To.Name)
-				if err != nil {
-					entry = idx.Add(ch.To.Name)
-				}
-				entry.Hash = ch.To.TreeEntry.Hash
-				entry.Mode = filemode.Submodule
-				entry.Size = 0
-				continue
+		affected = append(affected, p.name)
+		if p.to.Mode == filemode.Submodule {
+			// A moved pin changes the gitlink in the index and nothing
+			// else, as git does: the submodule's own checkout stays where
+			// it is until `submodule update`. This path used to refuse,
+			// so one unrelated untracked file in the superproject blocked
+			// every pull that moved a pin (umbrella todo b0f81504).
+			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(p.name)), 0o755); err != nil {
+				return fmt.Errorf("mkdir for submodule %s: %w", p.name, err)
 			}
-			size, err := writeBlobToWorktree(r, root, ch.To.Name, ch.To.TreeEntry)
+			entry, err := idx.Entry(p.name)
 			if err != nil {
-				return err
+				entry = idx.Add(p.name)
 			}
-			entry, err := idx.Entry(ch.To.Name)
-			if err != nil {
-				entry = idx.Add(ch.To.Name)
-			}
-			entry.Hash = ch.To.TreeEntry.Hash
-			entry.Mode = ch.To.TreeEntry.Mode
-			entry.Size = uint32(size)
-			now := time.Now()
-			entry.ModifiedAt = now
-			if entry.CreatedAt.IsZero() {
-				entry.CreatedAt = now
-			}
+			entry.Hash = p.to.Hash
+			entry.Mode = filemode.Submodule
+			entry.Size = 0
+			continue
+		}
+		size, err := writeBlobToWorktree(r, root, p.name, *p.to)
+		if err != nil {
+			return err
+		}
+		entry, err := idx.Entry(p.name)
+		if err != nil {
+			entry = idx.Add(p.name)
+		}
+		entry.Hash = p.to.Hash
+		entry.Mode = p.to.Mode
+		entry.Size = uint32(size)
+		now := time.Now()
+		entry.ModifiedAt = now
+		if entry.CreatedAt.IsZero() {
+			entry.CreatedAt = now
 		}
 	}
 	if _, err := newEOLFilter(r, root).convertEntries(idx, written); err != nil {
@@ -221,6 +197,9 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 	}
 	if err := r.Storer.SetIndex(idx); err != nil {
 		return fmt.Errorf("write index: %w", err)
+	}
+	if branch == "" {
+		return nil
 	}
 	if err := r.Storer.SetReference(plumbing.NewHashReference(branch, target)); err != nil {
 		return fmt.Errorf("update %s: %w", branch, err)
@@ -292,12 +271,55 @@ func removeEmptyParents(root, name string) {
 
 // MergeOptions configures a Merge call.
 type MergeOptions struct {
-	RepoPath string
-	Ref      string // branch, tag, or commit to merge into HEAD
-	FFOnly   bool   // refuse a merge that needs a merge commit
-	NoFF     bool   // record a merge commit even when fast-forward is possible
-	Message  string // merge-commit message override (NoFF only)
-	Context  context.Context
+	NoVerify, NoGPGSign bool
+	RepoPath            string
+	Ref                 string // branch, tag, or commit to merge into HEAD
+	FFOnly              bool   // refuse a merge that needs a merge commit
+	NoFF                bool   // record a merge commit even when fast-forward is possible
+	Message             string // merge-commit message override (NoFF only)
+	Context             context.Context
+}
+
+var errMergeOverwrite = errors.New("local changes would be overwritten by merge")
+
+func mergeObstructionError(w *gogit.Worktree, blocked *checkoutConflict) error {
+	for _, name := range blocked.untracked {
+		ignored, err := ignoredAddPath(w, name, false)
+		if err != nil {
+			return err
+		}
+		if ignored {
+			return fmt.Errorf("%w: replacing a directory containing ignored path %s", ErrUnsupported, name)
+		}
+	}
+	if names := sortedUnique(append(blocked.local, blocked.untracked...)); len(names) != 0 {
+		return fmt.Errorf("%w: %s", errMergeOverwrite, strings.Join(names, ", "))
+	}
+	return nil
+}
+
+// A merge commit records the entire index. Check staged changes against
+// HEAD even when a staged deletion has an untracked replacement.
+func checkMergeIndex(r *gogit.Repository) error {
+	head, err := headEntries(r)
+	if err != nil {
+		return err
+	}
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return err
+	}
+	for _, e := range idx.Entries {
+		h, ok := head[e.Name]
+		if !ok || e.Stage != 0 || !entryIs(e, &h) {
+			return fmt.Errorf("%w: %s", errMergeOverwrite, e.Name)
+		}
+		delete(head, e.Name)
+	}
+	for name := range head {
+		return fmt.Errorf("%w: %s", errMergeOverwrite, name)
+	}
+	return nil
 }
 
 var errMergeNotFF = errors.New("Not possible to fast-forward, aborting.")
@@ -309,11 +331,7 @@ var errMergeUnfinished = errors.New("You have not concluded your merge (MERGE_HE
 // including --no-ff merge commits. Diverged histories perform a real
 // 3-way merge via threeWayMerge; unreconcilable paths come back as a
 // *ConflictError with the repository left untouched.
-func Merge(opts MergeOptions) (*Result, error) {
-	ctx := opts.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
+func Merge(opts MergeOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -327,6 +345,19 @@ func Merge(opts MergeOptions) (*Result, error) {
 	w, err := r.Worktree()
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
+	}
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(outcome != nil, &returnErr) }()
+	return mergeLocked(r, w, opts)
+}
+
+func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions) (result *Result, returnErr error) {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	headRef, err := r.Head()
 	if err != nil {
@@ -354,6 +385,23 @@ func Merge(opts MergeOptions) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	hooks := []string{"post-merge"}
+	sign := ""
+	if !ff || opts.NoFF {
+		hooks = append([]string{"pre-merge-commit", "prepare-commit-msg", "commit-msg"}, hooks...)
+		if !opts.NoGPGSign {
+			sign = "commit.gpgsign"
+		}
+	}
+	warn, err := checkCommandConfig(ctx, opts.RepoPath, "merge", hooks, opts.NoVerify, sign)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if result != nil && returnErr == nil {
+			result.Warnings += warn
+		}
+	}()
 	if !ff {
 		if opts.FFOnly {
 			return nil, errMergeNotFF
@@ -385,21 +433,17 @@ func Merge(opts MergeOptions) (*Result, error) {
 	}
 
 	// --no-ff: advance the tree to target, then record a merge commit
-	// with both parents. Requires a clean tree (the commit captures the
+	// with both parents. Requires a clean index (the commit captures the
 	// index verbatim) and a configured identity (checked up front so we
 	// don't move the branch and then fail to commit).
-	st, err := worktreeStatus(w)
-	if err != nil {
-		return nil, fmt.Errorf("status: %w", err)
-	}
-	if !st.IsClean() {
-		return nil, errors.New("merge --no-ff: working tree is not clean — commit or discard local changes first")
+	if err := checkMergeIndex(r); err != nil {
+		return nil, err
 	}
 	author, committer, err := commitSignatures(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	if err := ffUpdate(r, w, headRef.Name(), headHash, target.Hash); err != nil {
+	if err := ffUpdate(r, w, "", headHash, target.Hash); err != nil {
 		return nil, fmt.Errorf("merge --no-ff: %w", err)
 	}
 	msg := opts.Message

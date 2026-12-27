@@ -90,17 +90,3 @@ func endOperation(root string) {
 		removeState(gitDir, "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "AUTO_MERGE", "MERGE_RR", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 	}
 }
-
-// keepIndex returns a function that puts the index file back as it is now, for
-// a command that stages first and is refused later.
-func keepIndex(repo *gogit.Repository, wt *gogit.Worktree) (restore func()) {
-	path := repoIndexPath(repo, wt)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return func() { _ = os.Remove(path) }
-	}
-	if err != nil {
-		return func() {}
-	}
-	return func() { _ = os.WriteFile(path, data, 0o644) }
-}

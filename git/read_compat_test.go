@@ -110,10 +110,13 @@ func TestNativeLsRemoteParity(t *testing.T) {
 		code int
 	}{
 		{"all", []string{remote}, 0},
+		{"relative path", []string{"-q", "remote.git"}, 0},
+		{"named tags", []string{"--tags", "origin"}, 0},
 		{"symref HEAD", []string{"--symref", remote, "HEAD"}, 0},
 		{"symref origin HEAD", []string{"--symref", "origin", "HEAD"}, 0},
 		{"symref heads", []string{"--symref", "--heads", remote}, 0},
 		{"exact", []string{remote, "refs/heads/main"}, 0},
+		{"character class", []string{remote, "ma[!x]n"}, 0},
 		{"tail glob", []string{remote, "topic/*"}, 0},
 		{"multiple patterns", []string{remote, "main", "v1*"}, 0},
 		{"heads", []string{"--heads", remote}, 0},
@@ -147,7 +150,7 @@ func TestLsRemoteHonorsSSHCommand(t *testing.T) {
 	t.Setenv("GIT_SSH_VARIANT", "ssh")
 	t.Setenv("YOKE_TEST_BARE_REMOTE", bare)
 	args := []string{"-C", dir, "ls-remote", "git@example.invalid:repo.git", "refs/heads/main"}
-	got, err := ExecOrExternal(context.Background(), dir, args, false)
+	got, err := ExecOrExternal(context.Background(), dir, args, true)
 	if err != nil || got.ExitCode != 0 || got.Stdout != want || got.Stderr != "" {
 		t.Fatalf("git %v = %+v, %v, want stdout %q", args, got, err, want)
 	}
