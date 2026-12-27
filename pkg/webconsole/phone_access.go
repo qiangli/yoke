@@ -45,6 +45,7 @@ type phoneAccess struct {
 	stopped       bool
 	terminal      bool
 	terminalError string
+	terminalOff   map[string]bool // phones switched off whose change is not stored
 	reason        string
 }
 

@@ -49,6 +49,15 @@ func (p *phoneAccess) setTerminal(id string, on bool) error {
 		p.terminalError = ""
 		return nil
 	}
+	if !on {
+		// As above: this phone is off at once, and stays off until its right
+		// is stored, one way or the other.
+		if p.terminalOff == nil {
+			p.terminalOff = map[string]bool{}
+		}
+		p.terminalOff[id] = true
+		p.closeTerminals(id)
+	}
 	err := p.s.pairing.mutate(func(st *pairState) error {
 		for i := range st.Devices {
 			d := &st.Devices[i]
@@ -65,12 +74,12 @@ func (p *phoneAccess) setTerminal(id string, on bool) error {
 		return errors.New("no live Today browser")
 	})
 	if err != nil {
-		// The store decides for one phone, so its right is unchanged.
-		return errors.New("Could not change this phone. Turn off Terminal on phones, or try again.")
+		if on {
+			return errors.New("Could not turn Terminal on for this phone. Check free space and folder permissions, then try again.")
+		}
+		return errors.New("Terminal is off for this phone now, but the change could not be saved. It may be on again after a restart. Check free space and folder permissions, then switch it off again.")
 	}
-	if !on {
-		p.closeTerminals(id)
-	}
+	delete(p.terminalOff, id)
 	return nil
 }
 
@@ -113,7 +122,7 @@ func (s *server) phoneViewer(r *http.Request, upgrade bool) (device, bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.stopped || !p.terminal || p.lan == nil || p.sockets == nil || p.sockets != c.listener || p.allowed == "" || p.current.id != p.allowed || c.device != d.ID {
+	if p.stopped || !p.terminal || p.lan == nil || p.sockets == nil || p.sockets != c.listener || p.allowed == "" || p.current.id != p.allowed || c.device != d.ID || p.terminalOff[d.ID] {
 		return device{}, false
 	}
 	if _, ok := p.sockets.sockets.Load(c); !ok {
