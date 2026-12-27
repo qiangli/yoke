@@ -761,6 +761,10 @@ func worktreeRemove(dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 
+	// Inspect existing checkouts before go-git status opens submodules.
+	if err := guardNestedRepositories(wtPath, "worktree remove"); err != nil {
+		return nil, err
+	}
 	if !force {
 		wr, oerr := openRepo(wtPath)
 		if oerr != nil {
@@ -777,9 +781,6 @@ func worktreeRemove(dir string, args []string) (*ExecResult, error) {
 		if !st.IsClean() {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' contains modified or untracked files, use --force to delete it\n", positionals[0]), ExitCode: 128}, nil
 		}
-	}
-	if err := guardNestedRepositories(wtPath, "worktree remove"); err != nil {
-		return nil, err
 	}
 	if err := os.RemoveAll(wtPath); err != nil {
 		return nil, ErrUnsupported

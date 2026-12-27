@@ -86,3 +86,18 @@ func TestNestedRepositoryShieldsTheOuterOne(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeRemoveKeepsEmbeddedClone(t *testing.T) {
+	root := initSimpleRepo(t, map[string]string{"a": "outer"})
+	linked := filepath.Join(root, "linked")
+	hostGit(t, root, "worktree", "add", "--detach", linked)
+	hostGit(t, linked, "clone", "-q", ".", "nested")
+	write(t, linked, "nested/work", "unsaved")
+	res, err := Exec(t.Context(), root, []string{"worktree", "remove", "--force", linked})
+	if err == nil && res.ExitCode == 0 {
+		t.Fatal("removed worktree containing a clone")
+	}
+	if data, err := os.ReadFile(filepath.Join(linked, "nested/work")); err != nil || string(data) != "unsaved" {
+		t.Fatalf("lost nested work: %q %v", data, err)
+	}
+}
