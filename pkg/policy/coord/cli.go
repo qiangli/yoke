@@ -384,6 +384,7 @@ default) means your current claim. Both forms honour it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			epoch, _ := cmd.Flags().GetUint64("epoch")
 			var err error
+			var found bool
 			what := "project claim"
 			if len(args) == 1 {
 				ref := mapBare(normRef(targetRef(cmd, args[0])))
@@ -395,17 +396,22 @@ default) means your current claim. Both forms honour it.`,
 				if err != nil {
 					return refuse(cmd, err)
 				}
-				if ref.Kind == "path" && len(claims) > 0 {
+				found = len(claims) > 0
+				if ref.Kind == "path" && found {
 					for _, c := range claims {
 						fmt.Fprintf(cmd.OutOrStdout(), "claim: released %s\n", shown(c))
 					}
 					return nil
 				}
 			} else {
-				err = ReleaseEpoch(DefaultDir(), Self(), epoch)
+				found, err = releaseProject(DefaultDir(), Self(), epoch)
 			}
 			if err != nil {
 				return refuse(cmd, err)
+			}
+			if !found {
+				fmt.Fprintf(cmd.OutOrStdout(), "claim: nothing held under this name (%s)\n", what)
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "claim: released %s\n", what)
 			return nil

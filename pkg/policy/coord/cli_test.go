@@ -847,3 +847,42 @@ func TestClaimPathFileAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseNothingHeld(t *testing.T) {
+	ledger(t)
+	for _, args := range [][]string{{"release"}, {"release", "unused"}, {"release", "path:unused"}} {
+		cmd := NewClaimCmd(nil)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), "nothing held under this name") || strings.Contains(out.String(), "released") {
+			t.Errorf("%v: %q, %v", args, out.String(), err)
+		}
+	}
+}
+
+func TestOlderRelativeClaimUpdate(t *testing.T) {
+	dir := ledger(t)
+	ref := Ref{"path", "sub"}
+	c := &Claim{SchemaVersion: SchemaVersion, Kind: "path", Resource: "sub", Members: []string{"sub"}, Holder: Self(), Mode: ModeLease, Heartbeat: time.Now(), AcquiredAt: time.Now(), Epoch: 1}
+	if err := writeClaim(keyedClaimPath(dir, ref), c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireRef(t.Context(), req("path:sub", agentB())); !isConflict(err) {
+		t.Fatalf("legacy exclusion: %v", err)
+	}
+	for _, tt := range []struct{ verb, message string }{{"refresh", "refreshed path:sub"}, {"release", "released path:sub"}} {
+		verb := tt.verb
+		if _, err := (store{dir}).update(ref, agentB(), 0, verb == "release"); !isConflict(err) {
+			t.Fatalf("foreign %s: %v", verb, err)
+		}
+		cmd := NewClaimCmd(nil)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetErr(&out)
+		cmd.SetArgs([]string{verb, "path:sub"})
+		if err := cmd.Execute(); err != nil || !strings.Contains(out.String(), tt.message) {
+			t.Errorf("%s: %v %s", verb, err, out.String())
+		}
+	}
+}

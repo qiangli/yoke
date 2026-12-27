@@ -747,3 +747,55 @@ func TestPathLookupFallback(t *testing.T) {
 		t.Fatalf("expired foreign claim: %v", err)
 	}
 }
+
+func TestRelativeHoldInDifferentFolders(t *testing.T) {
+	for _, name := range []string{".", "sub"} {
+		t.Run(name, func(t *testing.T) {
+			dir := ledger(t)
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "sub"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(root)
+			outer := req("path:"+name, agentA()).Prepare()
+			g, l, err := AcquireAttachedRef(t.Context(), outer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ReleaseAttached(dir, g.Claim, l)
+			t.Chdir("sub")
+			inner := req("path:"+name, agentA()).Prepare()
+			if outer.SameTarget(inner) {
+				t.Error("distinct paths share a target")
+			}
+			if _, err := AcquireRef(t.Context(), inner); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRelativeClaimsAndQueueAcrossFolders(t *testing.T) {
+	dir := ledger(t)
+	t.Chdir(t.TempDir())
+	a := req("path:sub", agentA()).Prepare()
+	if _, err := AcquireRef(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	b := req("path:sub", agentB()).Prepare()
+	if a.SameTarget(b) {
+		t.Error("different folders share a target")
+	}
+	if _, err := AcquireRef(t.Context(), b); err != nil {
+		t.Error(err)
+	}
+	w := Waiter{ID: "first", Ref: a.Ref, Members: a.Members, Kind: effectiveKind(a.Ref), ExpiresAt: time.Now().Add(time.Minute)}
+	if err := writeQueue(dir, []Waiter{w}); err != nil {
+		t.Fatal(err)
+	}
+	w.Ref, w.Members = b.Ref, b.Members
+	if err := (store{dir}).queueTurn("", w.party(), time.Now()); err != nil {
+		t.Error(err)
+	}
+}

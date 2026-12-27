@@ -106,7 +106,7 @@ type Claim struct {
 	// Members is what the claim covers, compared under the kind's MatchRule.
 	Members []string `json:"members,omitempty"`
 	// RelativePaths pairs each relative spelling with its working directories.
-	// Conflict checks still use Members, including the original text.
+	// Kept for compatibility with readers that track the original folder.
 	RelativePaths map[string][]string `json:"relative_paths,omitempty"`
 	// Epoch is the fencing token: monotonic per key, bumped on every new
 	// acquisition and never on a refresh by the same holder.
@@ -232,21 +232,7 @@ func sameHolder(a, b principal.Ref) bool {
 // other. Containment, not string equality: an agent editing <repo>/internal is
 // working in <repo>, and a claim on the repo must find it.
 func Intersects(a, b []string) bool {
-	// Compare snapshots only. A stored path can be remote or no longer exist.
-	for _, x := range a {
-		if x == "" {
-			continue
-		}
-		for _, y := range b {
-			if y == "" {
-				continue
-			}
-			if under(x, y) || under(y, x) {
-				return true
-			}
-		}
-	}
-	return false
+	return matchPaths(a, b, true)
 }
 
 func under(parent, p string) bool {
@@ -521,8 +507,14 @@ func Release(dir string, holder principal.Ref) error {
 // delayed `claim release --epoch 1` arriving afterwards must fail with
 // ErrFenced rather than delete the newer claim it never held.
 func ReleaseEpoch(dir string, holder principal.Ref, epoch uint64) error {
+	_, err := releaseProject(dir, holder, epoch)
+	return err
+}
+
+func releaseProject(dir string, holder principal.Ref, epoch uint64) (bool, error) {
 	b := fileBackend{dir: dir}
-	return withDirLock(dir, func() error {
+	found := false
+	err := withDirLock(dir, func() error {
 		cur, err := b.Load(holderKey(holder))
 		if err != nil || cur == nil {
 			return err
@@ -530,8 +522,10 @@ func ReleaseEpoch(dir string, holder principal.Ref, epoch uint64) error {
 		if epoch != 0 && epoch != cur.Epoch {
 			return ErrFenced
 		}
+		found = true
 		return b.commitLocked(holderKey(holder), cur.Rev, nil)
 	})
+	return found, err
 }
 
 func writeClaim(path string, c *Claim) error {

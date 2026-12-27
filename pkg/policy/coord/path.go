@@ -146,19 +146,36 @@ func (r Request) SameTarget(other Request) bool {
 	if r.originalPath == "" || other.originalPath == "" {
 		return false
 	}
-	return r.originalPath == other.originalPath || r.originalPath == other.Ref.Name || r.Ref.Name == other.originalPath
+	return matchPaths(r.Members, other.Members, false)
+}
+
+// matchPaths compares snapshots without touching the filesystem. A resolved
+// record includes its absolute target and may include absolute link aliases.
+// Relative spellings are meaningful across records only for legacy snapshots
+// that have no absolute path. Only conflict checks include descendants.
+func matchPaths(a, b []string, containment bool) bool {
+	absoluteOnly := slices.ContainsFunc(a, filepath.IsAbs) && slices.ContainsFunc(b, filepath.IsAbs)
+	for _, x := range a {
+		if x == "" || (absoluteOnly && !filepath.IsAbs(x)) {
+			continue
+		}
+		for _, y := range b {
+			if y == "" || (absoluteOnly && !filepath.IsAbs(y)) {
+				continue
+			}
+			if x == y || (containment && (under(x, y) || under(y, x))) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r Request) matchesPath(c *Claim) bool {
 	if r.originalPath == "" || c.Address().Kind != "path" {
 		return false
 	}
-	for _, name := range c.Members {
-		if name == r.originalPath || name == r.Ref.Name {
-			return true
-		}
-	}
-	return c.Resource == r.originalPath || c.Resource == r.Ref.Name
+	return matchPaths(r.Members, claimParty(c).names(), false)
 }
 
 // lookup runs under the ledger lock. A moved link can name several keys.
@@ -180,7 +197,7 @@ func (r Request) lookup(b Backend) ([]*Claim, error) {
 	var live []*Claim
 	var ownExpired, other, elsewhere *Claim
 	for _, c := range all {
-		if !r.matchesPath(c) {
+		if c.Address().Kind != "path" {
 			continue
 		}
 		own := sameHolder(c.Holder, r.Holder)
@@ -188,9 +205,11 @@ func (r Request) lookup(b Backend) ([]*Claim, error) {
 		if stale && !own {
 			continue
 		}
-		// Legacy records lack directory metadata. Only trust their resolved
-		// name, never a bare relative spelling from an unknown directory.
-		if !filepath.IsAbs(r.originalPath) && c.Resource != r.Ref.Name && !slices.Contains(c.Members, r.Ref.Name) && !slices.Contains(c.RelativePaths[r.originalPath], r.pathDir) {
+		if !r.matchesPath(c) {
+			// Keep the other-folder diagnostic separate from identity.
+			if filepath.IsAbs(r.originalPath) || !slices.Contains(c.Members, r.originalPath) {
+				continue
+			}
 			if elsewhere == nil || c.Resource < elsewhere.Resource {
 				elsewhere = c
 			}
