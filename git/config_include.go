@@ -138,7 +138,20 @@ func includeCondition(condition, file, admin string) (bool, error) {
 	}
 	if strings.HasPrefix(strings.ToLower(kind), "gitdir") {
 		if real, e := filepath.EvalSymlinks(admin); e == nil {
-			return match(filepath.ToSlash(real)), nil
+			if match(filepath.ToSlash(real)) {
+				return true, nil
+			}
+			// Canonicalize the literal prefix without resolving wildcards.
+			prefix := pattern
+			if i := strings.IndexAny(prefix, "*?["); i >= 0 {
+				prefix = prefix[:i]
+			}
+			if i := strings.LastIndexByte(prefix, '/'); i > 0 {
+				if physical, e := filepath.EvalSymlinks(prefix[:i]); e == nil {
+					pattern = filepath.ToSlash(physical) + pattern[i:]
+					return match(filepath.ToSlash(real)), nil
+				}
+			}
 		}
 	}
 	return false, nil

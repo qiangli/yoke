@@ -13,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // This file implements `worktree add/remove/list` over real gitfile linked
@@ -453,10 +454,11 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if err := os.MkdirAll(adminParent, 0o755); err != nil {
 		return nil, err
 	}
-	admin, err := os.MkdirTemp(mainGit, "worktree-add-")
+	admin, release, err := filesystem.TemporaryDirectory(mainGit, "worktree-add-")
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	// Reserve this destination before populating it. Concurrent adds may
 	// both have seen an empty directory.
 	marker, err := os.OpenFile(filepath.Join(wtPath, ".git"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)

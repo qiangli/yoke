@@ -83,16 +83,19 @@ func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceN
 			defer release()
 		}
 	}
-	st, err := worktreeStatus(w)
-	if err != nil {
-		return fmt.Errorf("status: %w", err)
-	}
-	// Check the index and worktree before the first write.
-	root := w.Filesystem.Root()
-	paths, err := safePathsBetween(r, root, oldHash, target)
+	paths, err := safePathsBetween(r, w.Filesystem.Root(), oldHash, target)
 	if err != nil {
 		return err
 	}
+	return applyFastForwardPaths(r, w, branch, target, paths)
+}
+
+func applyFastForwardPaths(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceName, target plumbing.Hash, paths []checkoutPath) (retErr error) {
+	st, err := worktreeStatus(w)
+	if err != nil {
+		return err
+	}
+	root := w.Filesystem.Root()
 	if err := refuseSymlinkedParents(root, paths); err != nil {
 		return err
 	}

@@ -6,7 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"io"
+	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/format/packfile"
@@ -264,8 +267,73 @@ func (s *rpSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateR
 	return s.reportStatus(), s.firstErr
 }
 
+func (s *rpSession) checkReceivePolicy(cmd *packp.Command) error {
+	store, ok := s.storer.(interface {
+		Config() (*config.Config, error)
+	})
+	if !ok || !cmd.Name.IsBranch() || cmd.Action() == packp.Create {
+		return nil
+	}
+	cfg, err := store.Config()
+	if err != nil {
+		return err
+	}
+	key := "denyNonFastForwards"
+	if cmd.Action() == packp.Delete {
+		key = "denyDeletes"
+	}
+	section := cfg.Raw.Section("receive")
+	if !section.HasOption(key) {
+		return nil
+	}
+	switch strings.ToLower(section.Option(key)) {
+	case "no", "off", "false", "0":
+		return nil
+	case "yes", "on", "true", "1", "":
+	default:
+		return fmt.Errorf("invalid boolean receive.%s", key)
+	}
+	if cmd.Action() != packp.Delete {
+		old, err := object.GetCommit(s.storer, cmd.Old)
+		if err != nil {
+			return err
+		}
+		next, err := object.GetCommit(s.storer, cmd.New)
+		if err != nil {
+			return err
+		}
+		ok, err := old.IsAncestor(next)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("receive.%s rejects update of %s", key, cmd.Name)
+}
+
 func (s *rpSession) updateReferences(req *packp.ReferenceUpdateRequest) {
 	for _, cmd := range req.Commands {
+		if err := s.checkReceivePolicy(cmd); err != nil {
+			s.setStatus(cmd.Name, err)
+			continue
+		}
+		if storage, ok := s.storer.(interface {
+			LockReference(plumbing.ReferenceName, plumbing.Hash) (func(), error)
+		}); ok {
+			release, err := storage.LockReference(cmd.Name, cmd.Old)
+			if err == nil {
+				if cmd.Action() == packp.Delete {
+					err = s.storer.RemoveReference(cmd.Name)
+				} else {
+					err = s.storer.SetReference(plumbing.NewHashReference(cmd.Name, cmd.New))
+				}
+				release()
+			}
+			s.setStatus(cmd.Name, err)
+			continue
+		}
 		exists, err := referenceExists(s.storer, cmd.Name)
 		if err != nil {
 			s.setStatus(cmd.Name, err)

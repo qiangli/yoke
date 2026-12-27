@@ -283,6 +283,8 @@ func applyBranchOption(cfg *config.Config, branch, name, value string, unset boo
 }
 
 // ErrConfigUnset means --unset matched zero or multiple values.
+var ErrConfigLock = errors.New("could not lock config file")
+
 var ErrConfigUnset = errors.New("config: expected exactly one value to unset")
 
 // ConfigSet writes (or with unset, removes) a config key. global=false
@@ -361,49 +363,69 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 		verb = "Unset"
 	}
 
+	path := ""
 	if global {
-		path, err := globalConfigPath()
-		if err != nil {
-			return nil, err
+		path, err = globalConfigPath()
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(path), 0755)
 		}
-		cfg := config.NewConfig()
-		if data, err := os.ReadFile(path); err == nil {
-			if cfg, err = config.ReadConfig(strings.NewReader(string(data))); err != nil {
-				return nil, fmt.Errorf("config: parse %s: %w", path, err)
-			}
-		}
-		if err := apply(cfg); err != nil {
-			return nil, err
-		}
-		out, err := cfg.Marshal()
-		if err != nil {
-			return nil, fmt.Errorf("config: marshal: %w", err)
-		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, fmt.Errorf("config: %w", err)
-		}
-		if err := os.WriteFile(path, out, 0o644); err != nil {
-			return nil, fmt.Errorf("config: write %s: %w", path, err)
-		}
-		return &Result{Success: true, Message: fmt.Sprintf("%s %s (global: %s)", verb, key, path)}, nil
+	} else if bareGitDir(repoPath) {
+		path = filepath.Join(repoPath, "config")
+	} else {
+		var common string
+		_, common, err = mainGitDir(repoPath)
+		path = filepath.Join(common, "config")
 	}
-
-	if repoPath == "" {
-		repoPath = "."
-	}
-	r, err := openLinkedAt(repoPath, false)
 	if err != nil {
-		return nil, fmt.Errorf("not a git repository: %w", err)
+		return nil, err
 	}
-	cfg, err := r.Config()
+	if resolved, e := filepath.EvalSymlinks(path); e == nil {
+		path = resolved
+	}
+	mode := os.FileMode(0666)
+	if info, e := os.Stat(path); e == nil {
+		mode = info.Mode().Perm()
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+		return nil, fmt.Errorf("%w: %v", ErrConfigLock, err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			lock.Close()
+			os.Remove(lock.Name())
+		}
+	}()
+	cfg := config.NewConfig()
+	data, err := os.ReadFile(path)
+	if err == nil {
+		cfg, err = config.ReadConfig(strings.NewReader(string(data)))
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
 	}
 	if err := apply(cfg); err != nil {
 		return nil, err
 	}
-	if err := r.SetConfig(cfg); err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+	if !global {
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
 	}
+	out, err := cfg.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := lock.Write(out); err != nil {
+		return nil, err
+	}
+	if err := lock.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(lock.Name(), path); err != nil {
+		return nil, err
+	}
+	published = true
 	return &Result{Success: true, Message: fmt.Sprintf("%s %s", verb, key)}, nil
 }

@@ -237,20 +237,24 @@ func nativeHashObject(ctx context.Context, dir string, args []string) (*ExecResu
 
 // nativeReadTree implements "git read-tree <tree-ish>".
 func nativeReadTree(_ context.Context, dir string, args []string) (result *ExecResult, returnErr error) {
-	merge, update := false, false
-	for len(args) > 0 && (args[0] == "-m" || args[0] == "--merge" || args[0] == "-u") {
+	merge, update, reset := false, false, false
+	for len(args) > 0 && (args[0] == "--reset" || args[0] == "-m" || args[0] == "--merge" || args[0] == "-u") {
 		if args[0] == "-u" {
 			update = true
 		} else {
+			if merge {
+				return nil, ErrUnsupported
+			}
 			merge = true
+			reset = args[0] == "--reset"
 		}
 		args = args[1:]
 	}
 	if update && !merge {
 		return nil, ErrUnsupported
 	}
-	base := "HEAD"
-	if merge && len(args) == 2 && !strings.HasPrefix(args[0], "-") {
+	base := ""
+	if merge && !reset && len(args) == 2 && !strings.HasPrefix(args[0], "-") {
 		base, args = args[0], args[1:]
 	}
 	if merge && (len(args) != 1 || strings.HasPrefix(args[0], "-")) {
@@ -285,38 +289,52 @@ func nativeReadTree(_ context.Context, dir string, args []string) (result *ExecR
 		return nil, err
 	}
 	if merge {
-		// Only take the simple case where the starting index matches the
-		// first tree. Carrying independently staged changes needs unpack-trees.
-		from, err := writeCommitTarget(repo, base)
-		if err != nil {
+		hash, e := resolveReadObject(repo, dir, args[0])
+		if e != nil {
+			return nil, e
+		}
+		to, notTree, e := peelTreeObject(repo, hash)
+		if e != nil || notTree {
 			return nil, ErrUnsupported
 		}
-		to, err := writeCommitTarget(repo, args[0])
-		if err != nil {
-			return nil, ErrUnsupported
+		if reset && update {
+			return &ExecResult{}, hardResetTree(repo, wt, to)
 		}
-		current, err := indexTree(repo)
-		if err != nil || current.Hash != from.TreeHash {
-			return nil, ErrUnsupported
+		current, e := indexTree(repo)
+		if e != nil {
+			return nil, e
 		}
-		for _, e := range idx.Entries {
-			if e.Stage != 0 || e.SkipWorktree || e.AssumeValid || e.IntentToAdd {
+		if base != "" {
+			hash, e := resolveReadObject(repo, dir, base)
+			if e != nil {
+				return nil, e
+			}
+			from, notTree, e := peelTreeObject(repo, hash)
+			if e != nil || notTree || current.Hash != from.Hash {
 				return nil, ErrUnsupported
 			}
+		}
+		for _, entry := range idx.Entries {
+			if entry.Stage != 0 || entry.SkipWorktree || entry.AssumeValid || entry.IntentToAdd {
+				return nil, ErrUnsupported
+			}
+		}
+		paths, e := safePaths(repo, wt.Filesystem.Root(), current, to, to.Hash)
+		if e != nil {
+			return nil, e
 		}
 		if update {
-			if err := ffUpdate(repo, wt, "", from.Hash, to.Hash); err != nil {
-				return nil, err
+			return &ExecResult{}, applyFastForwardPaths(repo, wt, "", to.Hash, paths)
+		}
+		if !reset {
+			status, e := worktreeStatus(wt)
+			if e != nil {
+				return nil, e
 			}
-			return &ExecResult{}, nil
-		}
-		status, err := worktreeStatus(wt)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range status {
-			if entry.Worktree != gogit.Unmodified && entry.Worktree != gogit.Untracked {
-				return nil, ErrUnsupported
+			for _, path := range paths {
+				if entry := status[path.name]; path.from != nil && entry != nil && entry.Worktree != gogit.Unmodified && entry.Worktree != gogit.Deleted {
+					return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: Entry '%s' not uptodate. Cannot merge.\n", path.name)}, nil
+				}
 			}
 		}
 	}

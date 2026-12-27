@@ -14,6 +14,18 @@ import (
 )
 
 func repositoryEnvironment(dir, verb string, args ...string) error {
+	if verb == "commit" || verb == "merge" || verb == "reset" {
+		if root, _, e := mainGitDir(dir); e == nil {
+			if admin, e := resolveGitDir(root); e == nil {
+				lock := filepath.Join(admin, "HEAD.lock")
+				if _, e := os.Lstat(lock); e == nil {
+					return fmt.Errorf("cannot lock HEAD: %s exists", lock)
+				} else if !os.IsNotExist(e) {
+					return e
+				}
+			}
+		}
+	}
 	if verb != "config" {
 		if err := checkConfiguredWorktree(dir, verb); err != nil {
 			return err

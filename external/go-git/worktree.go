@@ -321,6 +321,16 @@ func (w *Worktree) resetFiles(opts *ResetOptions, dirs []string) error {
 		return err
 	}
 
+	return w.resetTreeFiles(t, opts, dirs)
+}
+
+// ResetTreeFiles updates the index and selected worktree paths from a tree without moving HEAD.
+func (w *Worktree) ResetTreeFiles(t *object.Tree, opts *ResetOptions) error {
+	return w.resetTreeFiles(t, opts, nil)
+}
+
+func (w *Worktree) resetTreeFiles(t *object.Tree, opts *ResetOptions, dirs []string) error {
+	var err error
 	var removedFiles []string
 	if opts.Mode == MixedReset || opts.Mode == MergeReset || opts.Mode == HardReset {
 		if removedFiles, err = w.resetIndex(t, dirs, opts.Files); err != nil {

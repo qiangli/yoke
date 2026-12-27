@@ -235,12 +235,15 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths, 
 		}
 		trees = append(trees, tree)
 	}
-	changes, err := object.DiffTree(trees[0], trees[1])
+	return diffTreeNames(trees[0], trees[1], paths, excludes, noRenames, nul, nameStatus, diffFilter)
+}
+func diffTreeNames(base, target *object.Tree, paths, excludes []string, noRenames, nul, nameStatus bool, diffFilter string) (string, error) {
+	changes, err := object.DiffTree(base, target)
 	if err != nil {
 		return "", ErrUnsupported
 	}
 	if !noRenames {
-		if renamed, err := treeRenames(trees[0], trees[1]); err != nil || renamed {
+		if renamed, err := treeRenames(base, target); err != nil || renamed {
 			return "", ErrUnsupported
 		}
 	}

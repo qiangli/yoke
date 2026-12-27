@@ -122,17 +122,27 @@ func hardReset(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit) er
 }
 
 func hardResetThen(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit, move func() error) (retErr error) {
-	idx, err := r.Storer.Index()
-	if err != nil {
-		return fmt.Errorf("index: %w", err)
-	}
 	tree, err := commit.Tree()
 	if err != nil {
 		return fmt.Errorf("tree %s: %w", commit.Hash, err)
 	}
+	if err := hardResetTree(r, w, tree); err != nil {
+		return err
+	}
+	if err := move(); err != nil {
+		return err
+	}
+	endOperation(w.Filesystem.Root())
+	return nil
+}
+func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (retErr error) {
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return fmt.Errorf("index: %w", err)
+	}
 	root := w.Filesystem.Root()
 	// Every path is checked before HEAD moves or anything is removed.
-	paths, err := safePaths(r, root, &object.Tree{}, tree, commit.Hash)
+	paths, err := safePaths(r, root, &object.Tree{}, tree, tree.Hash)
 	if err != nil {
 		return err
 	}
@@ -160,7 +170,7 @@ func hardResetThen(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit
 			inTheWay = append(inTheWay, p.name)
 		}
 	}
-	opts := &gogit.ResetOptions{Mode: gogit.HardReset, Commit: commit.Hash, Files: files}
+	opts := &gogit.ResetOptions{Mode: gogit.HardReset, Commit: tree.Hash, Files: files}
 	if len(files) == 0 {
 		// Nothing is tracked on either side, and an empty list means all.
 		opts.Mode = gogit.MixedReset
@@ -175,16 +185,13 @@ func hardResetThen(r *gogit.Repository, w *gogit.Worktree, commit *object.Commit
 			return fmt.Errorf("make room for %s: %w", name, err)
 		}
 	}
-	if err := w.ResetFiles(opts); err != nil {
+	if err := w.ResetTreeFiles(tree, opts); err != nil {
 		return err
 	}
 	if err := convertCheckout(r, root, nil); err != nil {
 		return err
 	}
-	if err := move(); err != nil {
-		return err
-	}
-	endOperation(root)
+
 	return nil
 }
 

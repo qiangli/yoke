@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,14 @@ import (
 
 func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	var heads, tags, exitCode, endOptions, symref, quiet bool
+	var refsOnly, getURL, reverse, version bool
 	var positional []string
-	for _, arg := range args {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--sort" && !endOptions && i+1 < len(args) {
+			i++
+			arg = "--sort=" + args[i]
+		}
 		if endOptions || !strings.HasPrefix(arg, "-") {
 			positional = append(positional, arg)
 			continue
@@ -33,6 +40,16 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 			tags = true
 		case "-q", "--quiet":
 			quiet = true
+		case "--refs":
+			refsOnly = true
+		case "--get-url":
+			getURL = true
+		case "--sort=refname", "--sort=-refname":
+			reverse = arg == "--sort=-refname"
+			version = false
+		case "--sort=v:refname", "--sort=-v:refname", "--sort=version:refname", "--sort=-version:refname":
+			reverse = strings.HasPrefix(arg, "--sort=-")
+			version = true
 		case "--symref":
 			symref = true
 		case "--exit-code":
@@ -49,6 +66,7 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		positional = []string{"origin"}
 	}
 	raw := positional[0]
+	resolvedRemote := false
 	if repo, err := openRepo(dir); err == nil {
 		if implicit {
 			if remotes, e := repo.Remotes(); e == nil && len(remotes) == 1 {
@@ -63,6 +81,7 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		}
 		if r, e := repo.Remote(raw); e == nil && len(r.Config().URLs) > 0 {
 			raw = r.Config().URLs[0]
+			resolvedRemote = true
 			if wt, e := repo.Worktree(); e == nil {
 				dir = wt.Filesystem.Root()
 			}
@@ -71,6 +90,28 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		}
 	} else if implicit {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: No remote configured to list refs from.\n"}, nil
+	}
+	if !resolvedRemote {
+		configs, e := configSources(dir, "")
+		if e != nil {
+			return nil, e
+		}
+		longest, replacement := "", ""
+		for _, cfg := range configs {
+			for _, sub := range cfg.Raw.Section("url").Subsections {
+				for _, prefix := range sub.OptionAll("insteadOf") {
+					if len(prefix) > len(longest) && strings.HasPrefix(raw, prefix) {
+						longest, replacement = prefix, sub.Name
+					}
+				}
+			}
+		}
+		if longest != "" {
+			raw = replacement + raw[len(longest):]
+		}
+	}
+	if getURL {
+		return &ExecResult{Stdout: raw + "\n"}, nil
 	}
 	displayURL := raw
 	ep, err := transport.NewEndpoint(raw)
@@ -182,9 +223,21 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		}
 	}
 
-	sort.Slice(refs, func(i, j int) bool { return refs[i].Name() < refs[j].Name() })
+	sort.Slice(refs, func(i, j int) bool {
+		a, b := refs[i].Name().String(), refs[j].Name().String()
+		if reverse {
+			a, b = b, a
+		}
+		if version {
+			return CompareRefVersions(a, b) < 0
+		}
+		return a < b
+	})
 	var out strings.Builder
 	for _, ref := range refs {
+		if refsOnly && (!strings.HasPrefix(ref.Name().String(), "refs/") || strings.HasSuffix(ref.Name().String(), "^{}")) {
+			continue
+		}
 		if (heads || tags) && !(heads && ref.Name().IsBranch()) && !(tags && ref.Name().IsTag()) {
 			continue
 		}
@@ -237,4 +290,42 @@ func matchesRemoteRef(name string, patterns []string) bool {
 		}
 		name = tail
 	}
+}
+
+// CompareRefVersions orders ref names using Git version sorting.
+func CompareRefVersions(a, b string) int {
+	isDigit := func(c byte) bool { return '0' <= c && c <= '9' }
+	// Find the first differing byte and track the start of its digit run.
+	i, runStart := 0, 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		if !isDigit(a[i]) {
+			runStart = i + 1
+		}
+		i++
+	}
+	aDigit := i < len(a) && isDigit(a[i])
+	bDigit := i < len(b) && isDigit(b[i])
+	if runStart < i && a[runStart] == '0' {
+		// Git compares zero-prefixed runs lexically, with additional
+		// leading zeros sorting first (including runs made only of zeros).
+		if strings.Trim(a[runStart:i], "0") == "" && aDigit != bDigit {
+			if aDigit {
+				return -1
+			}
+			return 1
+		}
+	} else if aDigit && bDigit && a[runStart] != '0' && b[runStart] != '0' {
+		// Compare lengths before digits to avoid integer overflow.
+		aEnd, bEnd := i, i
+		for aEnd < len(a) && isDigit(a[aEnd]) {
+			aEnd++
+		}
+		for bEnd < len(b) && isDigit(b[bEnd]) {
+			bEnd++
+		}
+		if result := cmp.Compare(aEnd, bEnd); result != 0 {
+			return result
+		}
+	}
+	return strings.Compare(a[i:], b[i:])
 }

@@ -10,6 +10,19 @@ import (
 	"os"
 )
 
+// TemporaryDirectory removes the owned staging directory on release or interruption.
+func TemporaryDirectory(parent, prefix string) (path string, release func(), err error) {
+	release, err = registerIndexLock(func() (func(), error) {
+		tmp, e := os.MkdirTemp(parent, prefix)
+		if e != nil {
+			return nil, e
+		}
+		path = tmp
+		return func() { os.RemoveAll(tmp) }, nil
+	})
+	return
+}
+
 type ReferenceStorage struct {
 	dir *dotgit.DotGit
 }
