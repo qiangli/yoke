@@ -28,44 +28,65 @@ func (p *phoneAccess) readTerminal() {
 	}
 }
 
+const terminalOffUnsaved = "Terminal on phones is off now, but the setting could not be saved. It may be on again after a restart. Check free space and folder permissions, then switch it off again."
+
 // Caller holds p.mu. The store mutation serializes changes with CLI removal.
 func (p *phoneAccess) setTerminal(id string, on bool) error {
 	if id == "" {
+		if !on {
+			// Off never waits for the disk: close first, then store.
+			p.terminal = false
+			p.closeTerminals("")
+		}
 		if err := savePhoneSetting(p.path+".terminal", on); err != nil {
-			return err
+			if on {
+				return errors.New("Could not save the setting, so Terminal on phones was not turned on. Check free space and folder permissions, then try again.")
+			}
+			p.terminalError = terminalOffUnsaved
+			return nil
 		}
 		p.terminal = on
 		p.terminalError = ""
-	} else {
-		err := p.s.pairing.mutate(func(st *pairState) error {
-			for i := range st.Devices {
-				d := &st.Devices[i]
-				if d.ID != id || d.Peer != nil || !st.deviceLive(*d, time.Now()) || !slices.Contains(d.Scope, "today") {
-					continue
-				}
-				d.Scope = slices.DeleteFunc(slices.Clone(d.Scope), func(a string) bool { return a == scopePhoneTerminal })
-				if on {
-					d.Scope = append(d.Scope, scopePhoneTerminal)
-					slices.Sort(d.Scope)
-				}
-				return nil
-			}
-			return errors.New("no live Today browser")
-		})
-		if err != nil {
-			return err
-		}
+		return nil
 	}
-	if !on && p.sockets != nil {
-		p.sockets.sockets.Range(func(key, _ any) bool {
-			c := key.(*phoneConn)
-			if c.terminal && (id == "" || c.device == id) {
-				c.Close()
+	err := p.s.pairing.mutate(func(st *pairState) error {
+		for i := range st.Devices {
+			d := &st.Devices[i]
+			if d.ID != id || d.Peer != nil || !st.deviceLive(*d, time.Now()) || !slices.Contains(d.Scope, "today") {
+				continue
 			}
-			return true
-		})
+			d.Scope = slices.DeleteFunc(slices.Clone(d.Scope), func(a string) bool { return a == scopePhoneTerminal })
+			if on {
+				d.Scope = append(d.Scope, scopePhoneTerminal)
+				slices.Sort(d.Scope)
+			}
+			return nil
+		}
+		return errors.New("no live Today browser")
+	})
+	if err != nil {
+		// The store decides for one phone, so its right is unchanged.
+		return errors.New("Could not change this phone. Turn off Terminal on phones, or try again.")
+	}
+	if !on {
+		p.closeTerminals(id)
 	}
 	return nil
+}
+
+// closeTerminals ends the live viewers of one phone, or of all when id is
+// empty. A viewer releases its keyboard as it ends. Caller holds p.mu.
+func (p *phoneAccess) closeTerminals(id string) {
+	if p.sockets == nil {
+		return
+	}
+	p.sockets.sockets.Range(func(key, _ any) bool {
+		c := key.(*phoneConn)
+		if c.terminal && (id == "" || c.device == id) {
+			c.Close()
+		}
+		return true
+	})
 }
 
 // Check the accepted socket, live session and live grant together. Register

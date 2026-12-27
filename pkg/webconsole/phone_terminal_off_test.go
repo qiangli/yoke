@@ -1,0 +1,83 @@
+//go:build !windows
+
+package webconsole
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Off must hold even when the setting cannot be stored: a full disk may not
+// leave a phone typing after the owner said off.
+func TestPhoneTerminalOffUnsaved(t *testing.T) {
+	pt := newPTYSuite(t)
+	f := phoneTest(t)
+	_, cookie := terminalPhone(t, f)
+	base := fmt.Sprintf("http://127.0.0.1:%d", f.p.port)
+	phone := *pt
+	phone.url = "ws" + strings.TrimPrefix(base, "http") + "/api/today/terminal?key=" + pt.key
+	phone.headers = http.Header{"Cookie": {cookie.String()}, "Origin": {base}}
+	ws := phone.dial()
+	phone.control(ws, "take", "held")
+
+	// A directory in the setting's place makes the final rename fail for
+	// every user, root included.
+	blocked := f.p.path + ".terminal"
+	if err := os.MkdirAll(blocked+"/x", 0700); err != nil {
+		t.Fatal(err)
+	}
+	reply := f.post("/api/phone", `{"terminal":false}`, 200)
+	if !strings.Contains(reply, `"terminal":false`) || !strings.Contains(reply, "off now, but the setting could not be saved") {
+		t.Fatalf("unsaved off reported as %s", reply)
+	}
+	phone.expect(ws, "closed")
+	viewerWait(t, "keyboard retained", func() bool { _, held := f.s.viewers.phones.Load(pt.key); return !held })
+	phone.reject(phone.url, phone.headers)
+	if state := f.status(); !strings.Contains(state, "could not be saved") {
+		t.Fatalf("warning lost on the next read: %s", state)
+	}
+
+	// On is only on once it is stored.
+	if reply := f.post("/api/phone", `{"terminal":true}`, 409); !strings.Contains(reply, "was not turned on") || !strings.Contains(reply, `"terminal":false`) {
+		t.Fatalf("unsaved on reported as %s", reply)
+	}
+	phone.reject(phone.url, phone.headers)
+
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if reply := f.post("/api/phone", `{"terminal":false}`, 200); strings.Contains(reply, "terminal_error") {
+		t.Fatalf("saved off still warns: %s", reply)
+	}
+}
+
+func TestPairJSONNotice(t *testing.T) {
+	t.Setenv("BASHY_HOME", t.TempDir())
+	notice := func(allow string) string {
+		var out bytes.Buffer
+		if err := runPair(context.Background(), &out, pairOptions{TTL: time.Hour, Window: time.Minute, Allow: []string{allow}, Host: "127.0.0.1", Port: 1, JSON: true, NoWait: true}); err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ Notice string }
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Notice
+	}
+	if got := notice("team"); !strings.Contains(got, "add, start and stop your agents") {
+		t.Errorf("notice for Team: %q", got)
+	}
+	if got := notice("sprint"); got != "" {
+		t.Errorf("notice for a narrow pass: %q", got)
+	}
+	if got := pairNotice([]string{"team", "today", scopePhoneTerminal}); !strings.Contains(got, "answers to permission questions") || !strings.Contains(got, "stop your agents") {
+		t.Errorf("notice for Today and Team: %q", got)
+	}
+}

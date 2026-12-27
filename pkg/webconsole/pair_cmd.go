@@ -122,6 +122,21 @@ type pairEnvelope struct {
 	PayloadVer string    `json:"payload_version"`
 	Encrypted  bool      `json:"encrypted"`
 	Note       string    `json:"note"`
+	// Notice is what the person must read before scanning. An agent that
+	// shows the code shows this with it.
+	Notice string `json:"notice,omitempty"`
+}
+
+// pairNotice says in plain words what the wider permissions allow.
+func pairNotice(scope []string) string {
+	var lines []string
+	if slices.Contains(scope, scopePhoneTerminal) {
+		lines = append(lines, "This phone can watch Terminal and type commands and answers to permission questions. Use HTTP only on a trusted network.")
+	}
+	if slices.Contains(scope, "team") {
+		lines = append(lines, "This phone can read, write to, add, start and stop your agents.")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
@@ -134,11 +149,9 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 		return fmt.Errorf("apps pair: %w", err)
 	}
 	scope := expandBrowserScope(opt.Allow)
-	if !opt.JSON && slices.Contains(scope, scopePhoneTerminal) {
-		fmt.Fprintln(out, "This phone can watch Terminal and type commands and answers to permission questions. Use HTTP only on a trusted network.")
-	}
-	if !opt.JSON && slices.Contains(scope, "team") {
-		fmt.Fprintln(out, "This phone can read, write to, add, start and stop your agents.")
+	notice := pairNotice(scope)
+	if !opt.JSON && notice != "" {
+		fmt.Fprintln(out, notice)
 	}
 
 	lanIP := opt.Host
@@ -183,7 +196,8 @@ func runPair(ctx context.Context, out io.Writer, opt pairOptions) error {
 			URL: primary, LANURL: lanURL, MDNSURL: mdnsURL,
 			Scope: scope, Principal: t.Principal, DeviceTTL: t.TTL, Expires: t.Expires,
 			PayloadVer: pairQRVersion, Encrypted: false,
-			Note: "plaintext HTTP: the pairing stops the OS password from crossing the wire, it does not encrypt the link",
+			Note:   "plaintext HTTP: the pairing stops the OS password from crossing the wire, it does not encrypt the link",
+			Notice: notice,
 		}); err != nil {
 			return err
 		}

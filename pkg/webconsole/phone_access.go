@@ -381,12 +381,14 @@ func (s *server) handlePhones(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Local owner required", 403)
 			return
 		}
-		if err := p.setTerminal(cmd.Device, *cmd.Terminal); err != nil {
-			http.Error(w, "Cannot update Terminal permission", 409)
+		err := p.setTerminal(cmd.Device, *cmd.Terminal)
+		state, _ := p.status()
+		if err != nil {
+			state.Error = err.Error()
+			writeJSON(w, 409, state)
 			return
 		}
-		auditPairEvent("pair.terminal", map[string]string{"device": cmd.Device, "enabled": strconv.FormatBool(*cmd.Terminal)})
-		state, _ := p.status()
+		auditPairEvent("pair.terminal", map[string]string{"device": cmd.Device, "enabled": strconv.FormatBool(*cmd.Terminal), "saved": strconv.FormatBool(cmd.Device != "" || state.TerminalError == "")})
 		writeJSON(w, 200, state)
 		return
 	}
