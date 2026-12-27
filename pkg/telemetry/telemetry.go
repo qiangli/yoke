@@ -44,6 +44,8 @@ package telemetry
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +66,13 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/term"
 )
+
+// sandboxForbids reports that an agent's own sandbox, not a fault on this host,
+// keeps the spool closed. It does so on every command, and the agent that reads
+// the warning can do nothing about it.
+func sandboxForbids(err error) bool {
+	return errors.Is(err, fs.ErrPermission) && os.Getenv("CODEX_SANDBOX") != ""
+}
 
 // ServiceName is bashy's identity on the OTel plane. It joins the umbrella's existing
 // service.name set (ycode, cloudbox-hub, outpost, loom, act_runner) — which it was
@@ -121,7 +130,9 @@ func Init(ctx context.Context) (shutdown func(context.Context) error) {
 			spoolPath := SpoolPath()
 			sexp, serr := newSpoolExporter(spoolPath)
 			if serr != nil {
-				os.Stderr.WriteString("bashy: telemetry disabled — spool: " + serr.Error() + "\n")
+				if !sandboxForbids(serr) {
+					os.Stderr.WriteString("bashy: telemetry disabled — spool: " + serr.Error() + "\n")
+				}
 				return
 			}
 			svc := os.Getenv("OTEL_SERVICE_NAME")
