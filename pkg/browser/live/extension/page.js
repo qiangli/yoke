@@ -520,10 +520,38 @@
   // slices so a navigation — which unloads this world mid-watch — is
   // reported as soon as the URL moves instead of at the bound.
   const CLICK_OBSERVE_MS = 350;
+  // A client-side route often changes the URL only after its data came, so
+  // a click that showed nothing yet is watched longer, for the URL and a
+  // dialog alone: those are not things a page does on its own.
+  const CLICK_ROUTE_MS = 1000;
+
+  // openRoots lists root and every open shadow root below it: a mutation
+  // observer and a control query both stop at a shadow boundary.
+  function openRoots(root) {
+    const out = [root];
+    for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...openRoots(el.shadowRoot));
+    return out;
+  }
+
+  // controlState is every form control's live state. A toggled checkbox or a
+  // value set by script is a property, which no mutation observer sees. The
+  // values are only compared here; none is returned.
+  function controlState(roots) {
+    return new Map(roots.flatMap((r) => Array.from(r.querySelectorAll("input, textarea, select")))
+      .map((c) => [c, `${!!c.checked} ${!!c.indeterminate} ${c.value}`]));
+  }
+
+  // routes: can a click on el lead to another page or view? Not on a field
+  // or a checkbox, which would only be held up by the longer watch.
+  function routes(el) {
+    if (el.isContentEditable || /^(TEXTAREA|SELECT|LABEL)$/.test(el.tagName)) return false;
+    return el.tagName !== "INPUT" || /^(submit|button|image)$/.test(el.type);
+  }
 
   // click reports the OBSERVED effect, not the dispatch: navigated (the
   // URL moved), dialog (a DOM dialog opened), dom-changed (the observer
-  // saw a mutation), or no-effect (nothing observable within the bound).
+  // saw a mutation, or a form control's state changed and stayed changed),
+  // or no-effect (nothing observable within the bound).
   // A click that resolved nothing is still an error, never a success.
   async function click(params) {
     const el = resolveTarget(params, { visibleOnly: true, write: true });
@@ -531,31 +559,41 @@
     const matched = describe(el);
     const beforeURL = location.href;
     const hadDialog = !!topmostDialog();
+    const roots = openRoots(document);
     let changed = false;
     let observer = null;
     try {
       observer = new MutationObserver(() => { changed = true; });
-      observer.observe(document, { childList: true, attributes: true, characterData: true, subtree: true });
+      for (const r of roots) observer.observe(r, { childList: true, attributes: true, characterData: true, subtree: true });
     } catch (_) { observer = null; }
     try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) { /* detached */ }
     // HTMLElement.click() never moves focus; a real click on a field
     // does. Without this a following `type --selector input:focus`
     // (or a keyboard_press) lands on the previous element.
     if (focusable(el) && el.focus) el.focus();
+    const before = controlState(roots);
     el.click();
     let effect = "no-effect";
     const slice = 70;
-    for (let waited = 0; waited < CLICK_OBSERVE_MS; waited += slice) {
+    const bound = routes(el) ? CLICK_ROUTE_MS : CLICK_OBSERVE_MS;
+    for (let waited = 0; waited < bound; waited += slice) {
       await wait(slice);
       try {
         if (location.href !== beforeURL) { effect = "navigated"; break; }
       } catch (_) { effect = "navigated"; break; } // the world went away with the page
       if (!hadDialog && topmostDialog()) { effect = "dialog"; break; }
+      if (waited >= CLICK_OBSERVE_MS) continue;
       if (changed) { effect = "dom-changed"; break; }
+      // Read at the end of the watch: a control the page snaps back to its
+      // old state did not change.
+      if (waited + slice >= CLICK_OBSERVE_MS) {
+        const now = controlState(roots);
+        for (const [c, state] of before) if (now.has(c) && now.get(c) !== state) changed = true;
+        if (changed) { effect = "dom-changed"; break; }
+        if (observer) observer.disconnect();
+      }
     }
     try { if (observer) observer.disconnect(); } catch (_) { /* unloaded */ }
-    // One last read: a mutation that landed on the final slice.
-    if (effect === "no-effect" && changed) effect = "dom-changed";
     return { content: `clicked: ${effect}`, data: JSON.stringify({ matched, effect }) };
   }
 

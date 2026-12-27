@@ -164,7 +164,8 @@ Three things that session depends on, each of which was once broken:
   something did.** A click that matches no element is `success:false` with a
   reason, and both the index and selector forms return the same envelope.
   A click that resolved reports its OBSERVED effect within a bounded watch:
-  `clicked: navigated`, `clicked: dialog`, `clicked: dom-changed`, or
+  `clicked: navigated`, `clicked: dialog`, `clicked: dom-changed`
+  (a mutation, or a control's new state such as a ticked box), or
   `clicked: no-effect` (the click landed; the page did not react).
   (`click 36` used to be sent as the CSS selector `"36"`, which is invalid
   CSS; the injected `querySelector` threw, the extension returned an empty
