@@ -86,7 +86,7 @@ func TestJudge2RunnableFileStaysRunnable(t *testing.T) {
 	home, plain, first, _ := examplesFixture(t)
 	dir := judgeAt(t, home, plain)
 	p := filepath.Join(dir, "examples/club/run.sh")
-	writeWork(t, dir, "examples/club/run.sh", "#!/bin/sh\n")
+	writeWork(t, dir, "examples/club/run.sh", "#!/bin/sh\necho starter-ok\n")
 	if err := os.Chmod(p, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +99,5 @@ func TestJudge2RunnableFileStaysRunnable(t *testing.T) {
 	if _, err := src.Upgrade(home, "bashy", first); err != nil {
 		t.Fatal(err)
 	}
-	st, err := os.Stat(filepath.Join(starter, "run.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.Mode()&0o100 == 0 {
-		t.Errorf("mode in own starter = %v", st.Mode())
-	}
+	assertStarterRunnable(t, starter)
 }

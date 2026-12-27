@@ -9,11 +9,14 @@ import (
 	"github.com/qiangli/yoke/pkg/src"
 )
 
-type countUndo struct{ n int }
+type countUndo struct {
+	n     int
+	shell string
+}
 
 func (r *countUndo) RunCheck(ctx context.Context, c verify.CheckRun) (verify.Outcome, error) {
 	r.n++
-	return (verify.TrustedRunner{Bin: "/bin/sh", Effects: []string{"read"}}).RunCheck(ctx, c)
+	return (verify.TrustedRunner{Bin: r.shell, Effects: []string{"read"}}).RunCheck(ctx, c)
 }
 
 func TestVerifiedFastUndo(t *testing.T) {
@@ -38,7 +41,7 @@ func TestVerifiedFastUndo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r := new(countUndo)
+			r := &countUndo{shell: nativeFixtureShell(t)}
 			got, err := src.UndoSealed(context.Background(), home, app, p, src.RestoreSealedOptions{Runner: r})
 			log, e := state.ReadAutoLog(home)
 			if e != nil || len(log) == 0 || got.RevertNS <= 0 || log[len(log)-1].RevertNS != got.RevertNS {

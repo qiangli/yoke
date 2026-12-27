@@ -106,7 +106,10 @@ func TestCherryPickAndRevertSafety(t *testing.T) {
 			dir := initSimpleRepo(t, map[string]string{"a.txt": "base\n"})
 			hostGitCmd(t, dir, "checkout", "-q", "-b", "topic")
 			_ = os.WriteFile(filepath.Join(dir, "run.sh"), []byte("#!/bin/sh\necho hi\n"), 0o755)
-			hostGitCmd(t, dir, "add", "run.sh")
+			// Windows cannot express the executable bit through WriteFile.
+			if _, stderr, code := hostGitCmd(t, dir, "add", "--chmod=+x", "run.sh"); code != 0 {
+				t.Fatalf("stage executable: %s", stderr)
+			}
 			hostGitCmd(t, dir, "-c", "user.name=T", "-c", "user.email=t@e.invalid", "commit", "-q", "-m", "add exec")
 			sha, _, _ := hostGitCmd(t, dir, "rev-parse", "HEAD")
 			if op == "cherry-pick" {

@@ -46,7 +46,7 @@ func s525a10gSeal(t *testing.T, home, dest, candidate, base, principal string) {
 	rep, err := verify.Run(context.Background(), verify.Options{
 		Home: home, RepoDir: dest, BaseSHA: base, CandidateSHA: candidate,
 		Principal: principal,
-		Runner:    verify.TrustedRunner{Bin: "/bin/sh", Effects: []string{"read"}},
+		Runner:    verify.TrustedRunner{Bin: nativeFixtureShell(t), Effects: []string{"read"}},
 	})
 	if err != nil {
 		t.Fatalf("verify %s: %v", candidate, err)

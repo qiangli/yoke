@@ -83,7 +83,7 @@ func stackFixture(t *testing.T) (home, seed, release, next, wantPin, tip string)
 	}
 	modules := ""
 	for name, url := range map[string]string{"bashy": bashy, "yoke": yoke, "extra": filepath.Join(home, "no-such-repo")} {
-		modules += "[submodule \"" + name + "\"]\n\tpath = " + name + "\n\turl = " + filepath.ToSlash(url) + "\n"
+		modules += "[submodule \"" + name + "\"]\n\tpath = " + name + "\n\turl = " + submoduleFixtureURL(url) + "\n"
 	}
 	writeWork(t, seed, ".gitmodules", modules)
 	writeWork(t, seed, "README.md", "stack\n")

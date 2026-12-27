@@ -41,7 +41,7 @@ func examplesFixture(t *testing.T) (home string, plain, first, second string) {
 	if err := os.RemoveAll(filepath.Join(seed, "examples")); err != nil {
 		t.Fatal(err)
 	}
-	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = "+filepath.ToSlash(examples)+"\n")
+	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = "+submoduleFixtureURL(examples)+"\n")
 	first = pinStack(t, seed, "examples as a submodule", map[string]string{"examples": ex1})
 	second = pinStack(t, seed, "move examples", map[string]string{"examples": ex2})
 	return
@@ -325,7 +325,6 @@ func followExamplesMoveFix(t *testing.T, home, dir string, refusal error) string
 	return filepath.Join(src.SrcDir(home), "local", name)
 }
 
-
 func splitQuoted(line string) []string {
 	var out []string
 	var cur strings.Builder
@@ -376,7 +375,7 @@ func TestExamplesMoveFixCommandsWorkEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeWork(t, dir, "examples/club/local.txt", "mine\n")
-	writeWork(t, dir, "examples/club/run.sh", "#!/bin/sh\n")
+	writeWork(t, dir, "examples/club/run.sh", "#!/bin/sh\necho starter-ok\n")
 	if err := os.Chmod(filepath.Join(dir, "examples/club/run.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -396,10 +395,7 @@ func TestExamplesMoveFixCommandsWorkEndToEnd(t *testing.T) {
 	if got := readWork(t, starter, "local.txt"); got != "mine\n" {
 		t.Fatalf("change in own starter = %q", got)
 	}
-	st, err := os.Stat(filepath.Join(starter, "run.sh"))
-	if err != nil || st.Mode()&0o100 == 0 {
-		t.Fatalf("run permission in own starter: %v %v", st, err)
-	}
+	assertStarterRunnable(t, starter)
 	if got := readWork(t, dir, "main.go"); got != "package main // mine\n" {
 		t.Fatalf("change outside examples/ in local = %q", got)
 	}
@@ -484,7 +480,7 @@ func TestStackOfflineUpgradeChangesNothing(t *testing.T) {
 	if _, err := ygit.Init(ygit.InitOptions{Path: stackSeed}); err != nil {
 		t.Fatal(err)
 	}
-	writeWork(t, stackSeed, ".gitmodules", "[submodule \"bashy\"]\n\tpath = bashy\n\turl = "+filepath.ToSlash(bashySeed)+"\n")
+	writeWork(t, stackSeed, ".gitmodules", "[submodule \"bashy\"]\n\tpath = bashy\n\turl = "+submoduleFixtureURL(bashySeed)+"\n")
 	writeWork(t, stackSeed, "README.md", "stack\n")
 	stack1 := pinStack(t, stackSeed, "stack one", map[string]string{"bashy": plain})
 	stack2 := pinStack(t, stackSeed, "stack two", map[string]string{"bashy": badBashy})

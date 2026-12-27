@@ -1,6 +1,7 @@
 package src_test
 
 import (
+	"encoding/json"
 	"github.com/qiangli/yoke/pkg/src"
 	"os"
 	"path/filepath"
@@ -14,7 +15,11 @@ func TestUpstreamTierCompatibility(t *testing.T) {
 	if err := os.MkdirAll(src.SrcDir(home), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(src.SrcDir(home), "upstreams.json"), []byte(`{"yoke":"`+legacy+`"}`), 0600); err != nil {
+	quoted, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src.SrcDir(home), "upstreams.json"), []byte(`{"yoke":`+string(quoted)+`}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	u, err := src.ConfiguredTier(home, "yoke", "upstream")
@@ -28,7 +33,7 @@ func TestUpstreamTierCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"yoke": "`+legacy+`"`) {
+	if !strings.Contains(string(raw), `"yoke": `+string(quoted)) {
 		t.Fatalf("legacy form: %s", raw)
 	}
 	org := filepath.Join(home, "org.git")

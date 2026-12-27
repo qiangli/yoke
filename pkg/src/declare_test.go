@@ -164,7 +164,7 @@ func TestFetchFromSeedBranchPRUpgrade(t *testing.T) {
 	}
 	writeWork(t, dir, "app.txt", "v1\nlocal change\n")
 	commitWork(t, dir, "local change")
-	pr, err := src.OpenPR(home, "myapp", "topic", "Local change", "true")
+	pr, err := src.OpenPR(home, "myapp", "topic", "Local change", "exit 0")
 	if err != nil {
 		t.Fatalf("OpenPR: %v", err)
 	}

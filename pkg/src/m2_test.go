@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -197,7 +198,7 @@ func TestM2MergeRefusesFailingTest(t *testing.T) {
 	fetchAt(t, home, newSHA)
 
 	reviewWaiver(t, home)
-	pr := openSkillPR(t, home, "feature-bad", "Breaking change", "false")
+	pr := openSkillPR(t, home, "feature-bad", "Breaking change", "exit 1")
 	if pr.TestResult != "fail" {
 		t.Fatalf("TestResult = %q, want fail", pr.TestResult)
 	}
@@ -205,7 +206,7 @@ func TestM2MergeRefusesFailingTest(t *testing.T) {
 		t.Fatalf("MergePR err = %v, want a test refusal", err)
 	}
 
-	pr2 := openSkillPR(t, home, "feature-good", "Good change", "true")
+	pr2 := openSkillPR(t, home, "feature-good", "Good change", "exit 0")
 	if pr2.TestResult != "pass" {
 		t.Fatalf("TestResult = %q, want pass", pr2.TestResult)
 	}
@@ -614,6 +615,10 @@ func TestPRTestRunsGoGate(t *testing.T) {
 	commitWork(t, dir, "go module")
 	test := "export PATH=" + filepath.Dir(goBin) + ":$PATH\n" +
 		`[ "$TMPDIR" != "$PWD" ] && go list -m`
+	if runtime.GOOS == "windows" {
+		// The Windows PR runner uses cmd.exe and inherits PATH.
+		test = `if not defined TEMP (exit /b 1) else if /I "%TEMP%"=="%CD%" (exit /b 1) else (go list -m)`
+	}
 	pr, err := src.OpenPR(home, "yoke", "go-gate", "Go gate", test)
 	if err != nil {
 		t.Fatalf("OpenPR: %v", err)

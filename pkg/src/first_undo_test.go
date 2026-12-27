@@ -18,9 +18,8 @@ import (
 	"github.com/qiangli/yoke/pkg/src"
 )
 
-func TestFirstActivationSealedUndoRetainsReleasePerPrincipal(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("BASHY_HOME", home)
+func nativeFixtureShell(t *testing.T) string {
+	t.Helper()
 	bin := "/bin/sh"
 	if runtime.GOOS == "windows" {
 		bin = os.Getenv("BASHY_BIN")
@@ -33,6 +32,13 @@ func TestFirstActivationSealedUndoRetainsReleasePerPrincipal(t *testing.T) {
 			t.Fatalf("native fixture shell: %v", err)
 		}
 	}
+	return bin
+}
+
+func TestFirstActivationSealedUndoRetainsReleasePerPrincipal(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	bin := nativeFixtureShell(t)
 	runner := verify.TrustedRunner{Bin: bin, Effects: []string{"read"}}
 	cat := fleet.New(fleet.WithRoot(filepath.Join(home, "registry")), fleet.WithoutCloudOverlay())
 	app, err := fleet.NewBlankShapedApp(cat, fleet.App{Name: "first-undo", Label: "First undo"})

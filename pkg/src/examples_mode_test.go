@@ -2,6 +2,7 @@ package src_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -13,6 +14,15 @@ import (
 	ygit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/src"
 )
+
+// submoduleFixtureURL keeps local seeds on the test drive. A drive
+// letter in a submodule URL is parsed as a host and port on Windows (see c623bb2d).
+func submoduleFixtureURL(dir string) string {
+	if runtime.GOOS == "windows" {
+		return "file://" + filepath.ToSlash(strings.TrimPrefix(dir, filepath.VolumeName(dir)))
+	}
+	return filepath.ToSlash(dir)
+}
 
 // Seed the index directly: Windows cannot create an executable Unix mode on disk.
 func executableExamples(t *testing.T) (home, dir, next string, sub *gogit.Repository) {
@@ -53,11 +63,7 @@ func executableExamples(t *testing.T) (home, dir, next string, sub *gogit.Reposi
 	if _, err := gogit.PlainInit(seed, false); err != nil {
 		t.Fatal(err)
 	}
-	url := filepath.ToSlash(ex)
-	if runtime.GOOS == "windows" {
-		url = "file://" + strings.TrimPrefix(url, filepath.VolumeName(ex))
-	}
-	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = "+url+"\n")
+	writeWork(t, seed, ".gitmodules", "[submodule \"examples\"]\n\tpath = examples\n\turl = "+submoduleFixtureURL(ex)+"\n")
 	first := pinStack(t, seed, "one", map[string]string{"examples": a})
 	next = pinStack(t, seed, "two", map[string]string{"examples": b})
 	t.Setenv("BASHY_SRC_COMMIT", first)
@@ -155,5 +161,24 @@ func TestExamplesExecutableMode(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Windows does not expose a Unix executable bit. Exercise the copied
+// script with the native shell there, and keep the mode check on Unix.
+func assertStarterRunnable(t *testing.T, starter string) {
+	t.Helper()
+	script := filepath.Join(starter, "run.sh")
+	st, err := os.Stat(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command(nativeFixtureShell(t), script).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "starter-ok" {
+			t.Fatalf("run copied starter: %v %s", err, out)
+		}
+	} else if st.Mode()&0100 == 0 {
+		t.Fatalf("run permission in own starter: %v", st.Mode())
 	}
 }
