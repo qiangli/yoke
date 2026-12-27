@@ -46,6 +46,7 @@ func TestClaimInsideItself(t *testing.T) {
 	}
 	for _, c := range []struct{ name, inner, want string }{
 		{"the same name", "holding path:/w/x --wait 3s -- /bin/sh -c 'echo ran; exit 4'; echo status $?", "ran\nstatus 4\n"},
+		{"the outer status", "exit 37", ""},
 		{"deeper", "holding path:/w/y -- /bin/sh -c 'holding path:/w/x -- holding path:/w/y -- echo ran'; echo status $?", "ran\nstatus 0\n"},
 		{"the outer hold stays", "holding path:/w/x -- true; unset BASHY_CLAIMS_AROUND; holding path:/w/x -- echo ran 2>/dev/null; echo status $?", "status 9\n"},
 		{"a mark of another hold", "BASHY_CLAIMS_AROUND='1 1 path:/w/x' holding path:/w/x -- echo ran 2>/dev/null; echo status $?", "status 9\n"},
@@ -67,7 +68,11 @@ func TestClaimInsideItself(t *testing.T) {
 				outer = exec.Command(sh, "-c", "holding path:/w/x -- /bin/sh '"+script+"'; BASHY_EPISODE=other holding path:/w/x -- sleep 1.2; sleep 0.2; cat '"+note+"'")
 			}
 			outer.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "BASHY_COORD_DIR="+ledger, "BASHY_AGENT_ID=claim-a", EpisodeEnv+"=ep-a", claimsAroundEnv+"=")
-			out, _ := outer.CombinedOutput()
+			out, err := outer.CombinedOutput()
+			var exit *exec.ExitError
+			if c.name == "the outer status" && (!errors.As(err, &exit) || exit.ExitCode() != 37) {
+				t.Errorf("the claim ended with %v", err)
+			}
 			if c.name == "after the hold" {
 				if !strings.HasPrefix(string(out), "started\n") || strings.Contains(string(out), "ran\n") || !strings.Contains(string(out), "path:/w/x") {
 					t.Errorf("a command that outlived the hold ran beside another holder:\n%s", out)

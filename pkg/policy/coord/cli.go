@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -57,6 +58,24 @@ func refuse(cmd *cobra.Command, err error) error {
 		fmt.Fprint(cmd.ErrOrStderr(), conflict.Error())
 	}
 	return &exitError{code: ExitConflict, err: conflict}
+}
+
+// childEnd passes on how the command under a claim ended: its status is that of
+// the claim, and what it had to say it has said itself.
+func childEnd(cmd *cobra.Command, err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	code := exit.ExitCode()
+	if s, ok := exit.Sys().(interface {
+		Signaled() bool
+		Signal() syscall.Signal
+	}); ok && s.Signaled() {
+		code = 128 + int(s.Signal())
+	}
+	return &exitError{code: code, err: err}
 }
 
 // targetRef reads a claim target. --kind K NAME claims NAME ad hoc under K
@@ -201,7 +220,7 @@ bashy-claim-conflict-v1 document instead).`,
 				if evidence == "" {
 					if done, held := HeldAround(targetRef(cmd, args[0]), Self()); held {
 						defer done()
-						return child.Run() // the claim stays with the command around this one
+						return childEnd(cmd, child.Run()) // the claim stays with the command around this one
 					}
 				}
 				g, l, err := AcquireAttachedRef(ctx, Request{
@@ -220,7 +239,7 @@ bashy-claim-conflict-v1 document instead).`,
 				closeErr := within.close(ctx, cmd.ErrOrStderr(), shown(g.Claim))
 				releaseErr := errors.Join(closeErr, ReleaseAttached(DefaultDir(), g.Claim, l))
 				if runErr != nil {
-					return runErr
+					return childEnd(cmd, runErr)
 				}
 				return releaseErr
 			}
