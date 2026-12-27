@@ -55,6 +55,15 @@ func TestBashSharpBodyNestedAndUnterminated(t *testing.T) {
 	}
 }
 
+// Above a command and at the end of a body a check is one of the unit too; a
+// limit on one command says nothing of the others.
+func TestReadContractAboveACommand(t *testing.T) {
+	c, err := unit.ReadContract("@guard(effects: \"read\")\n@require(\"test -d .\")\nls\nif true; then\n@ensure(\"test -s out\")\necho x > out\nfi\n@ensure(\"test -f end\")\n")
+	if want := (unit.Contract{Require: []string{"test -d ."}, Ensure: []string{"test -s out", "test -f end"}}); err != nil || !reflect.DeepEqual(c, want) {
+		t.Fatalf("contract = %+v, %v\nwant       %+v", c, err, want)
+	}
+}
+
 func TestReadContractSandboxIsRunPolicy(t *testing.T) {
 	plain := "@ensure(\"test -f out\")\nwork() { touch out; }\n"
 	for _, dec := range []string{"@sandbox()", "@sandbox(\"oci\")"} {

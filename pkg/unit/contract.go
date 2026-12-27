@@ -117,10 +117,16 @@ func normalise(in []string) []string {
 	return slices.Compact(out)
 }
 
+// inPlaceClauses are the decorators that say something of the whole unit also
+// where they stand above a single command.
+var inPlaceClauses = []string{"require", "ensure", "confirm", "sandbox"}
+
 // ReadContract is the one contract reader for a Bash# body. The body is
 // parsed by sh/syntax (the normative Bash# grammar), so a decorator counts
-// only where the shell would apply it — on a function declaration — and a
-// decorator-looking line inside a string or heredoc is not a contract.
+// only where the shell would apply it — on a function declaration, or in place
+// above a command — and a decorator-looking line inside a string or heredoc is
+// not a contract. Above one command, @guard, @effects and the like speak of that
+// command only, so nothing about the unit follows from them there.
 //
 // Both argument forms are read: positional (`@guard("read,write")`) and
 // keyword (`@guard(effects: "read,write")`). @require/@ensure contribute one
@@ -145,16 +151,19 @@ func ReadContract(body string) (Contract, error) {
 			return true
 		}
 		var decs []*syntax.BashPPDecorator
+		inPlace := false // above a command, not a function
 		switch decl := node.(type) {
 		case *syntax.FuncDecl:
 			decs = decl.Decorators
 		case *syntax.BashPPFuncDecl:
 			decs = decl.Decorators
+		case *syntax.BashPPDecorated:
+			decs, inPlace = decl.Decorators, true
 		default:
 			return true
 		}
 		for _, d := range decs {
-			if d == nil || d.Name == nil {
+			if d == nil || d.Name == nil || inPlace && !slices.Contains(inPlaceClauses, d.Name.Value) {
 				continue
 			}
 			args := decoratorValues(body, d)
