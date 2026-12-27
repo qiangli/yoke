@@ -110,6 +110,19 @@ func projectMembers(roots []string) []string {
 	return slices.Concat(projectPaths(roots)...)
 }
 
+// PathName preserves the caller's spelling before any symlinks are followed.
+type PathName struct {
+	Typed    string `json:"typed"`
+	Absolute string `json:"absolute"`
+}
+
+func (p party) display(ref Ref) Ref {
+	if len(p.paths) > 0 {
+		ref.Name = p.paths[0].Typed
+	}
+	return ref
+}
+
 // Prepare snapshots the caller's path before looking for an enclosing hold,
 // joining a queue or trying a lock. Older readers already compare Members,
 // so they also see the spelling that survives a symlink replacement.
@@ -121,11 +134,16 @@ func (r Request) Prepare() Request {
 	if r.Ref.Kind == "path" && r.Ref.Name != "" {
 		r.originalPath = r.Ref.Name
 		if !filepath.IsAbs(r.originalPath) {
-			r.pathDir, _ = os.Getwd()
-			if r.pathDir != "" {
-				r.Ref.Name = r.pathDir + string(filepath.Separator) + r.originalPath
+			// Getwd honors PWD only when it names the current directory.
+			dir, _ := os.Getwd()
+			if dir != "" {
+				r.Ref.Name = dir + string(filepath.Separator) + r.originalPath
 			}
 		}
+		if filepath.IsAbs(r.Ref.Name) {
+			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: filepath.Clean(r.Ref.Name)}}
+		}
+		// Resolve the uncleaned path so link/.. follows the link first.
 		r.Ref = r.Ref.Canonical()
 		if len(r.Members) == 0 {
 			r.Members = []string{r.Ref.Name}
@@ -146,14 +164,35 @@ func (r Request) SameTarget(other Request) bool {
 	if r.originalPath == "" || other.originalPath == "" {
 		return false
 	}
-	return matchPaths(r.Members, other.Members, false)
+	return matchPaths(r.pathParty(), other.pathParty(), false)
 }
 
-// matchPaths compares snapshots without touching the filesystem. A resolved
-// record includes its absolute target and may include absolute link aliases.
-// Relative spellings are meaningful across records only for legacy snapshots
-// that have no absolute path. Only conflict checks include descendants.
-func matchPaths(a, b []string, containment bool) bool {
+func (r Request) pathParty() party {
+	return party{name: r.Ref.Name, members: r.Members, paths: r.pathNames}
+}
+
+// matchPaths compares snapshots only. Containment applies to resolved
+// targets. A moved link retains its exact absolute name, not a subtree.
+// Older records have only members, including the literal spelling.
+func matchPaths(left, right party, containment bool) bool {
+	if len(left.paths) > 0 && len(right.paths) > 0 {
+		for _, x := range left.paths {
+			for _, y := range right.paths {
+				if x.Absolute == y.Absolute {
+					return true
+				}
+			}
+		}
+		x, y := left.name, right.name
+		return x == y || (containment && (under(x, y) || under(y, x)))
+	}
+	a, b := left.members, right.members
+	if len(a) == 0 && left.kind.Name == "path" {
+		a = []string{left.name}
+	}
+	if len(b) == 0 && right.kind.Name == "path" {
+		b = []string{right.name}
+	}
 	absoluteOnly := slices.ContainsFunc(a, filepath.IsAbs) && slices.ContainsFunc(b, filepath.IsAbs)
 	for _, x := range a {
 		if x == "" || (absoluteOnly && !filepath.IsAbs(x)) {
@@ -175,7 +214,7 @@ func (r Request) matchesPath(c *Claim) bool {
 	if r.originalPath == "" || c.Address().Kind != "path" {
 		return false
 	}
-	return matchPaths(r.Members, claimParty(c).names(), false)
+	return matchPaths(r.pathParty(), claimParty(c), false)
 }
 
 // lookup runs under the ledger lock. A moved link can name several keys.

@@ -18,6 +18,7 @@ import (
 // Waiter is a bounded request in the host-local claim ledger. Order in the
 // ledger is FIFO, including overlapping path/member sets. It grants no authority.
 type Waiter struct {
+	PathNames  []PathName    `json:"path_names,omitempty"`
 	ID         string        `json:"id"`
 	Ref        Ref           `json:"ref"`
 	Kind       Kind          `json:"kind"`
@@ -52,7 +53,7 @@ func (e *QueueBlocked) Error() string { return "claim: waiting behind ticket " +
 // conflict, not a storage outage; keep that contract without inventing a hold.
 func (e *QueueBlocked) Unwrap() error {
 	w := e.Waiter
-	return &Conflict{Queue: &w, Claim: &Claim{Kind: w.Kind.Name, Resource: w.Ref.Name, Members: w.Members, Holder: w.Holder, Intent: w.Intent, AcquiredAt: w.EnqueuedAt}}
+	return &Conflict{Queue: &w, Claim: &Claim{Kind: w.Kind.Name, Resource: w.Ref.Name, Members: w.Members, PathNames: w.PathNames, Holder: w.Holder, Intent: w.Intent, AcquiredAt: w.EnqueuedAt}}
 }
 
 // queue files share claims.lock; the non-json suffix prevents legacy claim
@@ -98,7 +99,7 @@ func writeQueue(dir string, rows []Waiter) error {
 	return os.Rename(p+".tmp", p)
 }
 func (w Waiter) party() party {
-	return party{kind: w.Kind, name: w.Ref.Name, members: w.Members, set: w.Ref.Kind != w.Kind.Name}
+	return party{paths: w.PathNames, kind: w.Kind, name: w.Ref.Name, members: w.Members, set: w.Ref.Kind != w.Kind.Name}
 }
 
 // enqueue adds a ticket to the queue. It is good until the deadline, or until
@@ -150,7 +151,7 @@ func (s store) enqueue(sp acquireSpec, deadline time.Time) (id string, leave fun
 				live = append(live, w)
 			}
 		}
-		live = append(live, Waiter{ID: id, Ref: ref, Kind: k, Members: members, Holder: sp.req.Holder, Intent: sp.req.Intent, EnqueuedAt: now, ExpiresAt: deadline, Locked: true})
+		live = append(live, Waiter{ID: id, Ref: ref, Kind: k, Members: members, PathNames: sp.req.pathNames, Holder: sp.req.Holder, Intent: sp.req.Intent, EnqueuedAt: now, ExpiresAt: deadline, Locked: true})
 		return writeQueue(s.dir, live)
 	})
 	if err != nil {

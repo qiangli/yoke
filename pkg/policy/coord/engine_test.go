@@ -589,19 +589,20 @@ func TestPathSnapshotSurvivesBrokenLink(t *testing.T) {
 	}
 	check := func() {
 		t.Helper()
-		for _, path := range []string{target, link, link + "/child"} {
+		for _, path := range []string{target, link, target + "/child"} {
 			if _, err := AcquireRef(t.Context(), req("path:"+path, agentB())); !isConflict(err) {
 				t.Errorf("missed %s: %v", path, err)
 			}
 		}
-		// Following the other holder's broken link would incorrectly reserve
-		// its new destination, even though no one asked for that path.
-		other := req("path:"+missing, agentB())
-		if _, err := AcquireRef(t.Context(), other); err != nil {
-			t.Fatal(err)
-		}
-		if err := ReleaseRef(t.Context(), other.Ref, other.Holder, 0); err != nil {
-			t.Fatal(err)
+		// Only the exact link name survives. Its new subtree is unrelated.
+		for _, path := range []string{missing, link + "/child"} {
+			other := req("path:"+path, agentB())
+			if _, err := AcquireRef(t.Context(), other); err != nil {
+				t.Fatal(err)
+			}
+			if err := ReleaseRef(t.Context(), other.Ref, other.Holder, 0); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	check()
@@ -790,12 +791,73 @@ func TestRelativeClaimsAndQueueAcrossFolders(t *testing.T) {
 	if _, err := AcquireRef(t.Context(), b); err != nil {
 		t.Error(err)
 	}
-	w := Waiter{ID: "first", Ref: a.Ref, Members: a.Members, Kind: effectiveKind(a.Ref), ExpiresAt: time.Now().Add(time.Minute)}
+	w := Waiter{ID: "first", Ref: a.Ref, Members: a.Members, PathNames: a.pathNames, Kind: effectiveKind(a.Ref), ExpiresAt: time.Now().Add(time.Minute)}
 	if err := writeQueue(dir, []Waiter{w}); err != nil {
 		t.Fatal(err)
 	}
-	w.Ref, w.Members = b.Ref, b.Members
+	w.Ref, w.Members, w.PathNames = b.Ref, b.Members, b.pathNames
 	if err := (store{dir}).queueTurn("", w.party(), time.Now()); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestRelativeLinkAfterMove(t *testing.T) {
+	for _, name := range []string{"cur", "absolute", "first"} {
+		t.Run(name, func(t *testing.T) {
+			ledger(t)
+			root := t.TempDir()
+			logical := filepath.Join(root, "alias")
+			if err := os.Symlink(root, logical); err != nil {
+				t.Skip(err)
+			}
+			t.Chdir(root)
+			t.Setenv("PWD", logical)
+			if err := os.Symlink("first", "cur"); err != nil {
+				t.Fatal(err)
+			}
+			r := req("path:./cur", agentA()).Prepare()
+			if _, err := AcquireRef(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove("cur"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("second", "cur"); err != nil {
+				t.Fatal(err)
+			}
+			if name == "absolute" {
+				name = filepath.Join(logical, "cur")
+			}
+			other := req("path:"+name, agentB()).Prepare()
+			if !r.SameTarget(other) {
+				t.Error("nested request lost original target")
+			}
+			if _, err := AcquireRef(t.Context(), other); !isConflict(err) {
+				t.Fatalf("expected conflict, got %v", err)
+			}
+			if _, err := Refresh(t.Context(), Ref{"path", name}, agentA(), 0); err != nil {
+				t.Error(err)
+			}
+			if err := ReleaseRef(t.Context(), Ref{"path", name}, agentA(), 0); err != nil {
+				t.Error(err)
+			}
+			if _, err := AcquireRef(t.Context(), other); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestPathSnapshotIgnoresStalePWD(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("PWD", t.TempDir())
+	physical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := req("path:./cur", agentA()).Prepare()
+	if len(r.pathNames) != 1 || r.pathNames[0] != (PathName{Typed: "./cur", Absolute: filepath.Join(physical, "cur")}) {
+		t.Fatalf("snapshot = %+v", r.pathNames)
 	}
 }

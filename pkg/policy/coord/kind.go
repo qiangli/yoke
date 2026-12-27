@@ -303,6 +303,7 @@ func customBackend(kind string) Backend {
 // party is one side of a conflict check: the kind it is matched under, what
 // it is called, and what it covers.
 type party struct {
+	paths   []PathName
 	kind    Kind
 	name    string
 	members []string
@@ -360,7 +361,7 @@ func kindsConflict(a, b party) bool {
 	case MatchName:
 		return shareName(a.names(), b.names())
 	case MatchPath:
-		return Intersects(a.members, b.members)
+		return matchPaths(a, b, true)
 	default:
 		return shareName(a.members, b.members)
 	}
@@ -369,5 +370,5 @@ func kindsConflict(a, b party) bool {
 // claimParty is a stored claim as one side of a conflict check. A claim
 // reached through another kind (Via) is a set: see party.set.
 func claimParty(c *Claim) party {
-	return party{kind: kindOrDefault(c.Kind), name: c.name(), members: c.Members, set: c.Via != ""}
+	return party{paths: c.PathNames, kind: kindOrDefault(c.Kind), name: c.name(), members: c.Members, set: c.Via != ""}
 }

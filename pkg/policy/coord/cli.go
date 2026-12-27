@@ -101,6 +101,14 @@ func ctxOf(cmd *cobra.Command) context.Context {
 // shown is a claim's address as a user types it: a bare name for the default
 // kind, kind:name otherwise, the project label for a project claim.
 func shown(c *Claim) string {
+	if len(c.PathNames) > 0 {
+		return claimParty(c).display(c.Address()).String()
+	}
+	return shownTarget(c)
+}
+
+// A single spelling may refresh or release multiple resolved targets.
+func shownTarget(c *Claim) string {
 	if c.Resource == "" {
 		return c.Project
 	}
@@ -399,7 +407,7 @@ default) means your current claim. Both forms honour it.`,
 				found = len(claims) > 0
 				if ref.Kind == "path" && found {
 					for _, c := range claims {
-						fmt.Fprintf(cmd.OutOrStdout(), "claim: released %s\n", shown(c))
+						fmt.Fprintf(cmd.OutOrStdout(), "claim: released %s\n", shownTarget(c))
 					}
 					return nil
 				}
@@ -437,7 +445,7 @@ taken over since --epoch N, is refused.`,
 				return refuse(cmd, err)
 			}
 			for _, c := range claims {
-				fmt.Fprintf(cmd.OutOrStdout(), "claim: refreshed %s (epoch %d)\n", shown(c), c.Epoch)
+				fmt.Fprintf(cmd.OutOrStdout(), "claim: refreshed %s (epoch %d)\n", shownTarget(c), c.Epoch)
 			}
 			return nil
 		},

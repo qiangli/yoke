@@ -21,7 +21,7 @@ func NewQueueCommand() *cobra.Command {
 		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "TICKET\tTARGET\tWAITER\tPOSITION\tREASON\tINTENT")
 		for _, r := range rows {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", r.ID, r.Ref, r.Holder.Name, r.Position, r.Reason, r.Intent)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", r.ID, r.party().display(r.Ref), r.Holder.Name, r.Position, r.Reason, r.Intent)
 		}
 		return w.Flush()
 	}}

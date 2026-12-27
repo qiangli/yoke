@@ -105,9 +105,8 @@ type Claim struct {
 	Via string `json:"via,omitempty"`
 	// Members is what the claim covers, compared under the kind's MatchRule.
 	Members []string `json:"members,omitempty"`
-	// RelativePaths pairs each relative spelling with its working directories.
-	// Kept for compatibility with readers that track the original folder.
-	RelativePaths map[string][]string `json:"relative_paths,omitempty"`
+	// PathNames records the spellings used to acquire this resolved resource.
+	PathNames []PathName `json:"path_names,omitempty"`
 	// Epoch is the fencing token: monotonic per key, bumped on every new
 	// acquisition and never on a refresh by the same holder.
 	Epoch uint64 `json:"epoch,omitempty"`
@@ -232,7 +231,7 @@ func sameHolder(a, b principal.Ref) bool {
 // other. Containment, not string equality: an agent editing <repo>/internal is
 // working in <repo>, and a claim on the repo must find it.
 func Intersects(a, b []string) bool {
-	return matchPaths(a, b, true)
+	return matchPaths(party{members: a}, party{members: b}, true)
 }
 
 func under(parent, p string) bool {

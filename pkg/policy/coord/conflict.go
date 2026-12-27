@@ -170,13 +170,13 @@ func (c *Conflict) JSON() ([]byte, error) {
 
 func (c *Conflict) Error() string {
 	if c.Queue != nil {
-		return fmt.Sprintf("claim: %s is waiting ahead for %s (ticket %s, intent %q); inspect with bashy claim queue or join with --wait.\n", c.Queue.Holder.Name, c.Queue.Ref, c.Queue.ID, c.Queue.Intent)
+		return fmt.Sprintf("claim: %s is waiting ahead for %s (ticket %s, intent %q); inspect with bashy claim queue or join with --wait.\n", c.Queue.Holder.Name, c.Queue.party().display(c.Queue.Ref), c.Queue.ID, c.Queue.Intent)
 	}
 	who := c.holder()
 	if who == "" {
 		who = "another agent"
 	}
-	ref := c.Claim.Address().String()
+	ref := claimParty(c.Claim).display(c.Claim.Address()).String()
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s already holds %s", who, ref)
 	host := c.Claim.Holder.Host

@@ -39,7 +39,7 @@ var (
 // Request asks the ledger for a claim on one ref.
 type Request struct {
 	originalPath string
-	pathDir      string
+	pathNames    []PathName
 	Ref          Ref
 	// Members are what the claim covers; empty resolves through the kind's
 	// provider, then defaults to the ref's own name.
@@ -345,18 +345,18 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		}
 	}
 
+	// The request as one side of the check — a set when the ref claims
+	// under a kind other than its own (a resource under its declared
+	// kind), exactly as Guard sees it.
 	// Cross-key matching needs the whole ledger, which only the file store
 	// can enumerate.
+	want := party{paths: r.pathNames, kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
 	fb, isFile := b.(fileBackend)
 	if isFile {
 		all, err := listFiles(s.dir)
 		if err != nil {
 			return Grant{}, err
 		}
-		// The request as one side of the check — a set when the ref claims
-		// under a kind other than its own (a resource under its declared
-		// kind), exactly as Guard sees it.
-		want := party{kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
 		for _, o := range all {
 			if o.key() == key {
 				continue
@@ -392,7 +392,6 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		reuse = false
 	}
 	if isFile && !reuse && !r.Force {
-		want := party{kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
 		if err := s.queueTurn(sp.ticket, want, now); err != nil {
 			return Grant{}, err
 		}
@@ -404,6 +403,7 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		// override this is the ref's own kind, unchanged.
 		Kind:       kind.Name,
 		Members:    members,
+		PathNames:  r.pathNames,
 		Mode:       mode,
 		Holder:     r.Holder,
 		Intent:     r.Intent,
@@ -430,15 +430,10 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		}
 	}
 	if reuse {
-		c.RelativePaths = prev.RelativePaths
-	}
-	if r.pathDir != "" {
-		if c.RelativePaths == nil {
-			c.RelativePaths = make(map[string][]string)
-		}
-		dirs := c.RelativePaths[r.originalPath]
-		if !slices.Contains(dirs, r.pathDir) {
-			c.RelativePaths[r.originalPath] = append(dirs, r.pathDir)
+		for _, name := range prev.PathNames {
+			if !slices.Contains(c.PathNames, name) {
+				c.PathNames = append(c.PathNames, name)
+			}
 		}
 	}
 	if !queued.IsZero() {

@@ -95,6 +95,9 @@ func (s store) scan(ctx context.Context, holder principal.Ref, uses []Use, annou
 			// The use as one side of the check — a set when the ref claims
 			// under a kind other than its own, exactly as an acquisition is.
 			use := party{kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
+			if u.Member == "" {
+				use.paths = requests[i].pathNames
+			}
 			// Every live claim of another holder counts, so two overlapping live
 			// claims (the state a crash mid-displacement leaves) refuse everyone
 			// but their own holders.
