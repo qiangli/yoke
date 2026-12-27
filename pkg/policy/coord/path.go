@@ -167,6 +167,11 @@ func (r Request) Prepare() Request {
 			if !filepath.IsAbs(r.originalPath) && callerDir != "" {
 				cleaned = filepath.Clean(filepath.Join(resolvedPath(callerDir), r.originalPath))
 			}
+			// Text cleaning is wrong for link/.. (it stays beside the link); the
+			// resolved path is enough there.
+			if slices.Contains(strings.Split(filepath.ToSlash(r.originalPath), "/"), "..") {
+				cleaned = ""
+			}
 			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: absolutePathName(r.Ref.Name), Cleaned: cleaned}}
 		}
 		// Resolve the uncleaned path so link/.. follows the link first.

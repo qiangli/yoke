@@ -149,6 +149,25 @@ func TestMovedLinkKeepsCleanedTypedPath(t *testing.T) {
 	}
 }
 
+func TestParentOfLinkIsNotCleanedAsText(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "else/dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "here"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../else/dir", filepath.Join(root, "here/l")); err != nil {
+		t.Fatal(err)
+	}
+	here := filepath.Join(root, "here")
+	far := Request{Ref: ParseRef("path:l/../f"), Directory: here, Holder: agentA()}.Prepare()
+	near := Request{Ref: ParseRef("path:f"), Directory: here, Holder: agentB()}.Prepare()
+	if matchPaths(far.pathParty(), near.pathParty(), true) {
+		t.Error("l/../f, a file beside the link's target, meets f in this folder")
+	}
+}
+
 func TestPathNameTmpParent(t *testing.T) {
 	root, err := os.MkdirTemp("/tmp", "claim-parent-")
 	if err != nil {
