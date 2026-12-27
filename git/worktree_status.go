@@ -12,6 +12,20 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
+// CheckoutStatus applies the same file mode, line ending and exclusion rules
+// to a managed checkout as native status. Older Windows submodules may still
+// lack the checkout setting written by clone and submodule update.
+func CheckoutStatus(r *gogit.Repository) (gogit.Status, error) {
+	if err := configureCheckoutMode(r); err != nil {
+		return nil, err
+	}
+	w, err := r.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	return worktreeStatus(w)
+}
+
 // worktreeStatus is Worktree.Status with two divergences from host git
 // closed; every native verb that reads status goes through it.
 //

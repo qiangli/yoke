@@ -276,9 +276,15 @@ func applyEOLToAdded(repo *gogit.Repository, root string, before map[string]plum
 // init writes core.filemode=false: the executable bit is then never read
 // from disk — an existing index entry keeps its mode, a new file is 100644.
 func coreFileMode(repo *gogit.Repository) bool {
+	// Before submodule update wrote core.filemode, Windows modules had
+	// core.worktree but no mode setting. Parent status runs before update
+	// (including self refresh-src), so use the checkout default on reads
+	// too, without rewriting config or overriding an explicit setting.
+	defaultMode := true
 	v := ""
 	if cfg, err := repo.Config(); err == nil {
 		v = cfg.Raw.Section("core").Option("filemode")
+		defaultMode = runtime.GOOS != "windows" || cfg.Core.Worktree == ""
 	}
 	if v == "" {
 		for _, p := range gitConfigFiles() {
@@ -295,6 +301,8 @@ func coreFileMode(repo *gogit.Repository) bool {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "":
+		return defaultMode
 	case "false", "no", "off", "0":
 		return false
 	}

@@ -195,20 +195,29 @@ func cloneResult(r *gogit.Repository, path string) (*Result, error) {
 	if err := convertCheckout(r, path, nil); err != nil {
 		return nil, fmt.Errorf("checkout: %w", err)
 	}
-	// Windows filesystems do not preserve Git's executable bit. Native Git
-	// writes this setting on clone; without it a newly cloned tree looks
-	// modified to go-git before its first checkout by commit hash.
-	if runtime.GOOS == "windows" {
-		cfg, err := r.Config()
-		if err != nil {
-			return nil, err
-		}
-		cfg.Raw.Section("core").SetOption("filemode", "false")
-		if err := r.SetConfig(cfg); err != nil {
-			return nil, err
-		}
+	if err := configureCheckoutMode(r); err != nil {
+		return nil, err
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}, nil
+}
+
+// configureCheckoutMode follows Git for Windows. Native Windows filesystems
+// cannot represent the executable bit, so keep it in the index alone.
+// Preserve explicit settings in an existing checkout.
+func configureCheckoutMode(r *gogit.Repository) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	cfg, err := r.Config()
+	if err != nil {
+		return err
+	}
+	core := cfg.Raw.Section("core")
+	if core.Option("filemode") != "" {
+		return nil
+	}
+	core.SetOption("filemode", "false")
+	return r.SetConfig(cfg)
 }
 
 // InitOptions configures an Init call.

@@ -311,15 +311,11 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly, refuseChan
 				if missingOnly || st.Current.IsZero() || !refuseChanged {
 					continue
 				}
-				sub, err := gogit.PlainOpen(filepath.Join(dir, name))
+				checkout, err := sub.Repository()
 				if err != nil {
 					return fmt.Errorf("src: submodule %s: %w", name, err)
 				}
-				wt, err := sub.Worktree()
-				if err != nil {
-					return err
-				}
-				status, err := wt.Status()
+				status, err := ygit.CheckoutStatus(checkout)
 				if err != nil {
 					return fmt.Errorf("src: submodule %s: %w", name, err)
 				}

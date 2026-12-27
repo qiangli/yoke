@@ -129,6 +129,9 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 	if err != nil {
 		return err
 	}
+	if err := configureCheckoutMode(repo); err != nil {
+		return err
+	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return err
