@@ -292,7 +292,7 @@ func TestTodayAssistantChange(t *testing.T) {
 
 func TestTodaySprintPicker(t *testing.T) {
 	ctx, f := visitChat(t)
-	useChat(t, ctx, chromedp.EmulateViewport(390, 844), clickChat("Silas"), clickChat("Yara"), seeChat("Work on"),
+	useChat(t, ctx, chromedp.EmulateViewport(390, 844), clickChat("Silas"), clickChat("Yara"), seeChat("Your message starts a session"),
 		clickChat("No sprint"), seeChat("986 · Garden"), seeChat("984 · Orchard"),
 		chromedp.Poll(`(()=>{
  const rows=Array.from(document.querySelectorAll('#today-chat-people button')),goal=rows[1]?.querySelector('small');
@@ -311,7 +311,7 @@ func TestTodaySprintPicker(t *testing.T) {
 
 func TestTodayNewWork(t *testing.T) {
 	ctx, f := visitChat(t)
-	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Work on"), clickChat("No sprint"),
+	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Your message starts a session"), clickChat("No sprint"),
 		chromedp.KeyEvent("no matches"), chromedp.KeyEvent(kb.Enter),
 		chromedp.Poll(`document.querySelector('select[aria-label=Folder]').value==='alpha'`, nil),
 		chromedp.Focus("select[aria-label=Folder]", chromedp.ByQuery), chromedp.KeyEvent("O"), chromedp.KeyEvent(kb.Tab),

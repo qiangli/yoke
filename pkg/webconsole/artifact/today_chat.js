@@ -80,9 +80,9 @@
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
   #today-chat-card #today-chat-send{background:var(--primary);color:var(--on-accent,white);font-weight:600;padding:7px 15px}
   #today-chat-launch,#today-chat-notice:not(:empty){padding:8px 16px 0;font-size:14px}
-  #today-chat-launch{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  #today-chat-launch{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+  .tc-start{flex:1 0 100%}
   #today-chat-card #today-chat-project{border:1px solid var(--border);border-radius:6px;padding:4px;max-width:100%;background:var(--card)}
-  #today-chat-launch label{margin-right:auto}
   `));
   const agent = button('agent', '');
   const terminal = button('terminal', 'Terminal');
@@ -1043,7 +1043,8 @@
       autocomplete: 'off'
     });
 
-    launch.replaceChildren(a.nick + ' is not running. Your message starts a session. Work on ', picker.toggle);
+    launch.replaceChildren(el('span', {class:'tc-start'}, a.nick + ' is not running. Your message starts a session.'),
+      el('span', {}, 'Sprint ', picker.toggle));
     if (view.phone) launch.append(el('small', {}, 'Unattended work stays on your computer.'));
     else launch.append(picker.folder, el('label', {}, consent, ' May work without asking me first'));
     let previous, requestID;
