@@ -159,6 +159,26 @@ class Round14(unittest.TestCase):
                 self.assertEqual(result.returncode,0)
                 self.assertEqual(result.stdout.strip(),self.git('diff',*args))
 
+    def test_whitespace_context_and_raw_bytes(self):
+        for old,new in [(b'old\xff\n',b'old\xfe\n'),(b'a\t 1\nbb\n',b'a1\nbbb\n')]:
+            (self.root/'f').write_bytes(old)
+            self.git('commit','-qam','old')
+            (self.root/'f').write_bytes(new)
+            args=['diff','-w','--exit-code','HEAD']
+            got=self.bashy(*args)
+            want=subprocess.run(['/usr/bin/git',*args],cwd=self.root,env=self.env,capture_output=True)
+            self.assertEqual((got.returncode,got.stdout),(want.returncode,want.stdout))
+
+    def test_whitespace_only_rename(self):
+        (self.root/'f').write_text('one\ntwo\nthree\nfour\n')
+        self.git('commit','-qam','before')
+        self.git('mv','f','g')
+        (self.root/'g').write_text('one  \ntwo\nthree\nfour\n')
+        self.git('commit','-qam','after')
+        args=['diff','-w','HEAD^...HEAD']
+        want=subprocess.check_output(['/usr/bin/git',*args],cwd=self.root,env=self.env)
+        self.assertEqual(self.bashy(*args).stdout,want)
+
     def test_diff_matrix(self):
         (self.root/'a').write_text('a\nb\nc\n')
         (self.root/'z').write_bytes(b'base\0x')

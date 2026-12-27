@@ -219,6 +219,8 @@ func renderTreePatch(repo *gogit.Repository, base, target *object.Tree, paths []
 	return renderTreePatchConfigured(repo, base, target, paths, noRenames, patchOptions{contextLines: 3})
 }
 
+var diffWhitespace = strings.NewReplacer(" ", "", "\t", "", "\v", "", "\r", "", "\f", "", "\n", "")
+
 type patchOptions struct {
 	contextLines int
 	ignoreSpace  bool
@@ -400,13 +402,7 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 			normalize := func(lines []string) []string {
 				keys := make([]string, len(lines))
 				for i, line := range lines {
-					keys[i] = strings.Map(func(r rune) rune {
-						switch r {
-						case ' ', '\t', '\v', '\r', '\f', '\n':
-							return -1
-						}
-						return r
-					}, line)
+					keys[i] = diffWhitespace.Replace(line)
 				}
 				return keys
 			}
@@ -421,7 +417,7 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 		if hunks != "" {
 			b.WriteString(block[:at+1])
 			b.WriteString(hunks)
-		} else if c.From.TreeEntry.Mode != c.To.TreeEntry.Mode {
+		} else if isRename(c) || c.From.TreeEntry.Mode != c.To.TreeEntry.Mode {
 			start, _, _ := strings.Cut(block, "\n--- ")
 			b.WriteString(start + "\n")
 		}

@@ -334,7 +334,7 @@ func (d *lineDiff) unified(ctx int, funcs func(hunkStart int) string) string {
 		for c := k; c <= last; c++ {
 			ch := changes[c]
 			for ai < ch.i0 {
-				writeDiffLine(&b, ' ', d.la[ai])
+				writeDiffLine(&b, ' ', d.lb[bj])
 				ai++
 				bj++
 			}
@@ -345,9 +345,9 @@ func (d *lineDiff) unified(ctx int, funcs func(hunkStart int) string) string {
 				writeDiffLine(&b, '+', d.lb[bj])
 			}
 		}
-		for ai < e1 {
-			writeDiffLine(&b, ' ', d.la[ai])
-			ai++
+		for bj < e2 {
+			writeDiffLine(&b, ' ', d.lb[bj])
+			bj++
 		}
 		k = last + 1
 	}
