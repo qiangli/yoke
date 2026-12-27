@@ -120,7 +120,7 @@ func NewClaimCmd(roots func() []string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "claim [kind:]NAME [-- command...]",
 		Short: "hold a project or named shared resource while you work",
-		Long: `claim stops two agents from writing the same project at the same time.
+		Long: `claim lets agents take turns on a project or shared resource.
 
 It exists because that is not hypothetical. Two agent sessions worked these repos
 with no coordinator: one swept the other's STAGED submodule pins into its own commit,
@@ -162,8 +162,17 @@ reclaims the story claim and any linked lease holds. Every claim carries an EPOC
 a fencing token that rises each time the claim changes hands; release and refresh
 accept --epoch to act only on the claim you meant.
 
-It refuses on CONFLICT, never on absence: the claim is taken silently on your first
-write, and you are stopped only when someone else already holds one. A refusal
+A path: claim covers a file or folder. Other claims on the same path, its
+parents or its contents conflict, including project claims. Links and alternate
+spellings of an existing path reach the same claim. For a future file, bashy
+resolves the existing part of its path. A path: claim does not restrict what
+commands may write or prevent ordinary file edits. Use # Writes only: in a
+script to limit its writes.
+
+Only sessions that bashy recognizes as agent sessions get automatic git
+checks. On the first guarded git write, bashy takes a project claim silently.
+If another holder has an overlapping claim, bashy stops the write. Explicit
+claims check for conflicts in any session. A refusal
 prints who holds it and how to reach them on stderr and exits 9 (--json prints the
 bashy-claim-conflict-v1 document instead).`,
 		Example: `  bashy claim                     # take/refresh the claim on this project
@@ -531,13 +540,15 @@ the claim keeps refusing.`,
 			if err != nil {
 				return err
 			}
+			want := targetRef(cmd, args[0]).Canonical()
 			for _, c := range claims {
 				c.normalize()
 				key := c.Resource
 				if key == "" {
 					key = c.Project
 				}
-				if shown(c) != args[0] && c.Kind+":"+key != args[0] {
+				if shown(c) != args[0] && c.Kind+":"+key != args[0] &&
+					(want.Kind != "path" || c.Address().Canonical() != want) {
 					continue
 				}
 				asJSON, _ := cmd.Flags().GetBool("json")
@@ -625,7 +636,7 @@ func underOwnHold(dir string, roots []string, self principal.Ref) (bool, error) 
 				continue
 			}
 			for _, m := range c.Members {
-				held = held || m != "" && under(m, root)
+				held = held || m != "" && under(resolvedPath(m), resolvedPath(root))
 			}
 		}
 		return held

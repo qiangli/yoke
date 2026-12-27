@@ -198,10 +198,7 @@ func (s store) acquire(sp acquireSpec) (Grant, error) {
 		}
 		key = holderKey(holder)
 	} else {
-		ref = Ref{Kind: strings.TrimSpace(r.Ref.Kind), Name: strings.TrimSpace(r.Ref.Name)}
-		if ref.Kind == "" {
-			ref.Kind = KindName
-		}
+		ref = normRef(r.Ref)
 		if ref.Name == "" {
 			return Grant{}, fmt.Errorf("claim: resource name is required")
 		}
@@ -510,10 +507,7 @@ func (s store) acquireAttached(r Request) (Grant, *lockfile.Lock, error) {
 	return s.attachedWait(context.Background(), r)
 }
 func (s store) acquireAttachedTicket(r Request, ticket string) (Grant, *lockfile.Lock, error) {
-	ref := Ref{Kind: strings.TrimSpace(r.Ref.Kind), Name: strings.TrimSpace(r.Ref.Name)}
-	if ref.Kind == "" {
-		ref.Kind = KindName
-	}
+	ref := normRef(r.Ref)
 	if ref.Name == "" {
 		return Grant{}, nil, fmt.Errorf("claim: resource name is required")
 	}
@@ -630,7 +624,7 @@ func normRef(ref Ref) Ref {
 	if ref.Kind == "" {
 		ref.Kind = KindName
 	}
-	return ref
+	return ref.Canonical()
 }
 
 func resolveMembers(kind Kind, ref Ref, given []string) ([]string, error) {

@@ -229,11 +229,17 @@ func sameHolder(a, b principal.Ref) bool {
 // other. Containment, not string equality: an agent editing <repo>/internal is
 // working in <repo>, and a claim on the repo must find it.
 func Intersects(a, b []string) bool {
+	// A ledger or queue written by an older binary may still contain aliases.
 	for _, x := range a {
+		if x == "" {
+			continue
+		}
+		x = resolvedPath(x)
 		for _, y := range b {
-			if x == "" || y == "" {
+			if y == "" {
 				continue
 			}
+			y = resolvedPath(y)
 			if under(x, y) || under(y, x) {
 				return true
 			}

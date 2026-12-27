@@ -831,3 +831,19 @@ func TestStoppedTurnClaimList(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimPathFileAliases(t *testing.T) {
+	cliEnv(t)
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("File", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("File", "link"); err != nil {
+		t.Skip(err)
+	}
+	for _, args := range [][]string{{"path:link"}, {"show", "path:File"}, {"refresh", "path:./File"}, {"release", "path:File"}} {
+		if _, _, err := runClaim(t.Context(), args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}

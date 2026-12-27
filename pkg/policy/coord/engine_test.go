@@ -534,3 +534,26 @@ func TestAttachedRefRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLegacyPathClaim(t *testing.T) {
+	dir := ledger(t)
+	root := t.TempDir()
+	link := root + "/alias"
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip(err)
+	}
+	old := Ref{"path", link + "/future"}
+	c := &Claim{SchemaVersion: SchemaVersion, Kind: old.Kind, Resource: old.Name, Members: []string{old.Name},
+		Mode: ModeLease, Holder: agentA(), AcquiredAt: time.Now(), Heartbeat: time.Now(), Epoch: 1}
+	if err := writeClaim(keyedClaimPath(dir, old), c); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{root, root + "/future", root + "/future/file"} {
+		if _, err := AcquireRef(t.Context(), req("path:"+name, agentB())); !isConflict(err) {
+			t.Errorf("old claim missed %s: %v", name, err)
+		}
+	}
+	if _, err := AcquireRef(t.Context(), req("path:"+root+"/future-other", agentB())); err != nil {
+		t.Fatal(err)
+	}
+}
