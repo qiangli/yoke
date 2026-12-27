@@ -2,8 +2,11 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 
 	"strings"
 
@@ -89,7 +92,46 @@ func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth tran
 	if err != nil {
 		return nil, err
 	}
-	session, err := t.inner.NewReceivePackSession(ep, auth)
+	store, ok := repo.Storer.(*filesystem.Storage)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	for _, key := range []string{"receive.denyNonFastForwards", "receive.denyDeletes", "core.logAllRefUpdates"} {
+		section, name, _ := strings.Cut(key, ".")
+		if cfg.Raw.Section(section).HasOption(name) {
+			continue
+		}
+		value, found, e := ConfigGet(ep.Path, key)
+		if e != nil {
+			return nil, e
+		}
+		if found {
+			cfg.Raw.SetOption(section, "", name, value)
+		}
+	}
+	store.ReadExpandedConfig = func() (*config.Config, error) { return cfg, nil }
+	base := store.Filesystem().Root()
+	store.BeforeTipUpdate = func(ref *plumbing.Reference) error {
+		prior, err := repo.Reference(ref.Name(), false)
+		var old plumbing.Hash
+		if err == nil {
+			old = prior.Hash()
+		} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return err
+		}
+		if old == ref.Hash() {
+			return nil
+		}
+		if err := appendLogEntry(repo, base, ref.Name(), old, ref.Hash(), "push"); err != nil {
+			return err
+		}
+		if head, err := repo.Reference(plumbing.HEAD, false); err == nil && head.Target() == ref.Name() {
+			return appendLogEntry(repo, base, plumbing.HEAD, old, ref.Hash(), "push")
+		}
+		return nil
+	}
+	receiver := server.NewClient(server.MapLoader{ep.String(): store})
+	session, err := receiver.NewReceivePackSession(ep, auth)
 	if err != nil {
 		return session, err
 	}

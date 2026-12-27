@@ -53,6 +53,9 @@ func Reset(opts ResetOpts) (outcome *Result, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
+	if err := rememberCommandTip(r); err != nil {
+		return nil, err
+	}
 	w, err := r.Worktree()
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
@@ -148,6 +151,9 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 	}
 	files := make([]string, 0, len(idx.Entries)+len(paths))
 	for _, e := range idx.Entries {
+		if e.Mode != filemode.Submodule && nestedWorktreePath(root, e.Name) {
+			return fmt.Errorf("path %s belongs to a nested repository", e.Name)
+		}
 		files = append(files, e.Name)
 	}
 	var inTheWay []string
@@ -167,6 +173,9 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 			}
 		}
 		if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p.name))); err == nil && info.IsDir() && p.to.Mode != filemode.Submodule {
+			if e := guardNestedRepositories(filepath.Join(root, p.name), "reset"); e != nil {
+				return e
+			}
 			inTheWay = append(inTheWay, p.name)
 		}
 	}
@@ -251,6 +260,11 @@ func Rm(opts RmOptions) (*Result, error) {
 		files = append(files, matched...)
 	}
 
+	for _, name := range files {
+		if nestedWorktreePath(root, name) {
+			return nil, fmt.Errorf("path %q belongs to a nested repository", name)
+		}
+	}
 	removed := 0
 	for _, name := range files {
 		var keep []byte

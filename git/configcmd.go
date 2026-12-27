@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
+	"bytes"
+	"github.com/go-git/gcfg"
 	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
 )
 
 type configOverridesKey struct{}
@@ -86,6 +89,9 @@ func canonicalConfigKey(key string) (string, error) {
 // (subsection may itself contain dots, e.g. branch.feat.x.merge —
 // everything between the first and last dot is the subsection, same
 // rule git uses).
+var validConfigSection = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+var validConfigName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
 func splitConfigKey(key string) (section, subsection, name string, err error) {
 	first := strings.Index(key, ".")
 	last := strings.LastIndex(key, ".")
@@ -94,6 +100,9 @@ func splitConfigKey(key string) (section, subsection, name string, err error) {
 	}
 	section = key[:first]
 	name = key[last+1:]
+	if !validConfigSection.MatchString(section) || !validConfigName.MatchString(name) || strings.ContainsAny(key, "\n\x00") {
+		return "", "", "", fmt.Errorf("invalid config key %q", key)
+	}
 	if first != last {
 		subsection = key[first+1 : last]
 	}
@@ -216,6 +225,7 @@ func readConfigSources(repoPath, scope, guardVerb string) ([]*config.Config, err
 				continue
 			}
 			cfg, err = repo.Storer.Config()
+
 		case "--system", "--global":
 			layer := config.GlobalScope
 			if source == "--system" {
@@ -239,47 +249,12 @@ func readConfigSources(repoPath, scope, guardVerb string) ([]*config.Config, err
 		if err != nil {
 			return nil, err
 		}
-		if guardVerb != "" && source != "--global" && (cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf")) {
+		if guardVerb != "" && source == "--system" && (cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf")) {
 			return nil, fmt.Errorf("native %s cannot apply %s config includes", guardVerb, source)
 		}
 		configs = append(configs, cfg)
 	}
 	return configs, nil
-}
-
-// applyBranchOption mutates the typed Branches map (go-git regenerates
-// the raw branch section from it on Marshal).
-func applyBranchOption(cfg *config.Config, branch, name, value string, unset bool) error {
-	b := cfg.Branches[branch]
-	if b == nil {
-		if unset {
-			return nil
-		}
-		b = &config.Branch{Name: branch}
-		if cfg.Branches == nil {
-			cfg.Branches = map[string]*config.Branch{}
-		}
-		cfg.Branches[branch] = b
-	}
-	if unset {
-		value = ""
-	}
-	switch name {
-	case "remote":
-		b.Remote = value
-	case "merge":
-		b.Merge = plumbing.ReferenceName(value)
-	case "rebase":
-		b.Rebase = value
-	case "description":
-		b.Description = value
-	default:
-		return fmt.Errorf("config: branch option %q not supported (remote, merge, rebase, description)", name)
-	}
-	if b.Remote == "" && b.Merge == "" && b.Rebase == "" && b.Description == "" {
-		delete(cfg.Branches, branch)
-	}
-	return nil
 }
 
 // ErrConfigUnset means --unset matched zero or multiple values.
@@ -299,65 +274,6 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if err != nil {
 		return nil, err
 	}
-	if !unset && value == "" {
-		return nil, errors.New("config: value required (or pass --unset)")
-	}
-
-	apply := func(cfg *config.Config) error {
-		if unset && len(rawLookupAll(cfg, section, subsection, name)) != 1 {
-			return ErrConfigUnset
-		}
-		// Sections go-git mirrors into typed maps get regenerated from
-		// those maps on Marshal — a raw-only write would be silently
-		// dropped. branch.* is useful enough (setting an upstream for
-		// pull) to route through the typed map; the others have richer
-		// invariants and no compelling config-verb use case.
-		switch section {
-		case "branch":
-			if subsection == "" {
-				return fmt.Errorf("config: %q — branch keys are branch.<name>.<option>", key)
-			}
-			return applyBranchOption(cfg, subsection, name, value, unset)
-		case "remote", "submodule", "url":
-			return fmt.Errorf("config: %s.* keys are not supported by this git config", section)
-		}
-		s := cfg.Raw.Section(section)
-		if subsection != "" {
-			ss := s.Subsection(subsection)
-			if unset {
-				ss.RemoveOption(name)
-			} else {
-				ss.SetOption(name, value)
-			}
-		} else {
-			if unset {
-				s.RemoveOption(name)
-			} else {
-				s.SetOption(name, value)
-			}
-		}
-		// Mirror into the typed fields go-git itself consults (commit
-		// signatures read cfg.User, and Marshal re-derives the raw user
-		// section from the typed struct).
-		if section == "user" && subsection == "" {
-			switch name {
-			case "name":
-				if unset {
-					cfg.User.Name = ""
-				} else {
-					cfg.User.Name = value
-				}
-			case "email":
-				if unset {
-					cfg.User.Email = ""
-				} else {
-					cfg.User.Email = value
-				}
-			}
-		}
-		return nil
-	}
-
 	verb := "Set"
 	if unset {
 		verb = "Unset"
@@ -386,35 +302,21 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if info, e := os.Stat(path); e == nil {
 		mode = info.Mode().Perm()
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	lock, releaseFile, err := filesystem.CreateOwnedFile(path+".lock", mode)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfigLock, err)
 	}
-	published := false
-	defer func() {
-		if !published {
-			lock.Close()
-			os.Remove(lock.Name())
-		}
-	}()
-	cfg := config.NewConfig()
+	defer releaseFile()
+
 	data, err := os.ReadFile(path)
-	if err == nil {
-		cfg, err = config.ReadConfig(strings.NewReader(string(data)))
-	}
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if err := apply(cfg); err != nil {
+	out, err := editConfig(data, section, subsection, name, value, unset)
+	if err != nil {
 		return nil, err
 	}
-	if !global {
-		if err := cfg.Validate(); err != nil {
-			return nil, err
-		}
-	}
-	out, err := cfg.Marshal()
-	if err != nil {
+	if err := gcfg.ReadWithCallback(bytes.NewReader(out), func(string, string, string, string, bool) error { return nil }); err != nil {
 		return nil, err
 	}
 	if _, err := lock.Write(out); err != nil {
@@ -426,6 +328,5 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if err := os.Rename(lock.Name(), path); err != nil {
 		return nil, err
 	}
-	published = true
 	return &Result{Success: true, Message: fmt.Sprintf("%s %s", verb, key)}, nil
 }

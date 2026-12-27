@@ -146,6 +146,9 @@ func safePaths(r *gogit.Repository, root string, from, to *object.Tree, commit p
 			mode = p.to.Mode
 			writes = append(writes, p.name)
 		}
+		if mode != filemode.Submodule && nestedWorktreePath(root, p.name) {
+			return nil, &unsafePathError{name: p.name, cause: fmt.Errorf("path belongs to a nested repository"), commit: commit}
+		}
 		if err := rules.check(p.name, mode); err != nil {
 			return nil, &unsafePathError{name: p.name, cause: err, commit: commit}
 		}

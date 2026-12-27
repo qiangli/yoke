@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"io"
 	"os"
 	"path/filepath"
@@ -754,16 +755,12 @@ func nativeUpdateRef(ctx context.Context, dir string, args []string) (*ExecResul
 	if err := os.MkdirAll(filepath.Dir(refPath), 0o777); err != nil {
 		return fail(err.Error())
 	}
-	lock, err := os.OpenFile(refPath+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	lock, releaseFile, err := filesystem.CreateOwnedFile(refPath+".lock", 0o666)
 	if err != nil {
 		return fail(err.Error())
 	}
-	published := false
-	defer func() {
-		if !published {
-			_ = os.Remove(lock.Name())
-		}
-	}()
+	defer releaseFile()
+
 	defer lock.Close()
 	lockedDest, current, err := refDestination(repo, name, "")
 	if err != nil || lockedDest != dest {
@@ -826,7 +823,6 @@ func nativeUpdateRef(ctx context.Context, dir string, args []string) (*ExecResul
 	if err := os.Rename(lock.Name(), refPath); err != nil {
 		return fail(err.Error())
 	}
-	published = true
 	for _, write := range logs {
 		if err := write(); err != nil {
 			return nil, err

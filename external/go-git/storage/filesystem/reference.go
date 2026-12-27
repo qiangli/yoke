@@ -3,6 +3,7 @@ package filesystem
 import (
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem/internal/lockcleanup"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/storer"
@@ -12,7 +13,7 @@ import (
 
 // TemporaryDirectory removes the owned staging directory on release or interruption.
 func TemporaryDirectory(parent, prefix string) (path string, release func(), err error) {
-	release, err = registerIndexLock(func() (func(), error) {
+	release, err = lockcleanup.Register(func() (func(), error) {
 		tmp, e := os.MkdirTemp(parent, prefix)
 		if e != nil {
 			return nil, e
@@ -102,6 +103,9 @@ func (s *Storage) finishOrigHead(publish bool) error {
 // LockReference reserves a tip before changing its worktree or index. A zero
 // expected hash requires an unborn tip. SetReference publishes the new value.
 func (s *Storage) LockReference(name plumbing.ReferenceName, expected plumbing.Hash) (func(), error) {
+	if s.ExpectedTip != nil && (s.ExpectedTip.Name() != name || s.ExpectedTip.Hash() != expected) {
+		return nil, fmt.Errorf("reference %s changed concurrently", name)
+	}
 	if s.refLock != nil {
 		return nil, fmt.Errorf("reference transaction already active")
 	}
@@ -118,8 +122,28 @@ func (s *Storage) LockReference(name plumbing.ReferenceName, expected plumbing.H
 		lock.release()
 		return nil, fmt.Errorf("reference %s changed concurrently", name)
 	}
+	var headLock *lockFile
+	if s.ExpectedTip != nil && name != plumbing.HEAD {
+		headLock, err = s.referenceLock(plumbing.HEAD)
+		if err != nil {
+			lock.release()
+			return nil, err
+		}
+		head, e := s.Reference(plumbing.HEAD)
+		if e != nil || head.Type() != plumbing.SymbolicReference || head.Target() != name {
+			headLock.release()
+			lock.release()
+			return nil, fmt.Errorf("HEAD changed during reference update")
+		}
+	}
 	s.refLock = lock
-	return func() { s.refLock = nil; lock.release() }, nil
+	return func() {
+		s.refLock = nil
+		lock.release()
+		if headLock != nil {
+			headLock.release()
+		}
+	}, nil
 }
 
 func (s *Storage) referenceLock(name plumbing.ReferenceName) (*lockFile, error) {
@@ -146,6 +170,15 @@ func (s *Storage) CheckAndSetReference(ref, old *plumbing.Reference) error {
 			return err
 		}
 		defer lock.release()
+	}
+	if expected := s.ExpectedTip; expected != nil && expected.Name() == ref.Name() {
+		prior, e := s.Reference(ref.Name())
+		if e != nil && !errors.Is(e, plumbing.ErrReferenceNotFound) {
+			return e
+		}
+		if prior == nil && !expected.Hash().IsZero() || prior != nil && (prior.Type() != plumbing.HashReference || prior.Hash() != expected.Hash()) {
+			return fmt.Errorf("reference %s changed concurrently", ref.Name())
+		}
 	}
 	if old != nil {
 		prior, err := s.Reference(ref.Name())
@@ -177,4 +210,13 @@ func (s *Storage) CheckAndSetReference(ref, old *plumbing.Reference) error {
 		}
 	}
 	return lock.publish()
+}
+
+// LockCommitReference also accepts the transaction this worktree operation
+// reserved before applying a merge or replay to its files.
+func (s *Storage) LockCommitReference(name plumbing.ReferenceName, expected plumbing.Hash) (func(), error) {
+	if s.refLock != nil && s.ExpectedTip != nil && s.refLock.target == name.String() && s.ExpectedTip.Name() == name && s.ExpectedTip.Hash() == expected {
+		return func() {}, nil
+	}
+	return s.LockReference(name, expected)
 }

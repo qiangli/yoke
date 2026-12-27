@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"io"
 	"os"
 	"path/filepath"
@@ -271,6 +272,9 @@ func applyPathSelection(repo *gogit.Repository, wt *gogit.Worktree, idx *index.I
 	selected := map[string]bool{}
 	var writes []string
 	for _, name := range names {
+		if worktree && nestedWorktreePath(root, name) {
+			return nil, fmt.Errorf("path %s belongs to a nested repository", name)
+		}
 		selected[name] = true
 		e, exists := source[name]
 		if exists && worktree {
@@ -531,6 +535,9 @@ func nativeReset(ctx context.Context, dir string, args []string) (outcome *ExecR
 	if err != nil {
 		return nil, err
 	}
+	if err := rememberCommandTip(repo); err != nil {
+		return nil, err
+	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return nil, err
@@ -635,6 +642,17 @@ func nativeReset(ctx context.Context, dir string, args []string) (outcome *ExecR
 		commit, err := writeCommitTarget(repo, target)
 		if err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision\n", target)}, nil
+		}
+		if headErr == nil {
+			st, ok := repo.Storer.(*filesystem.Storage)
+			if !ok {
+				return nil, ErrUnsupported
+			}
+			release, e := st.LockReference(old.Name(), old.Hash())
+			if e != nil {
+				return nil, e
+			}
+			defer release()
 		}
 		releaseLogs, err := prepareHeadLogs(ctx, repo, dir, "reset: moving to "+target)
 		if err != nil {

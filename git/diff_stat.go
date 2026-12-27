@@ -238,15 +238,12 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths, 
 	return diffTreeNames(trees[0], trees[1], nil, paths, excludes, noRenames, nul, nameStatus, diffFilter)
 }
 func diffTreeNames(base, target *object.Tree, unmerged map[string]bool, paths, excludes []string, noRenames, nul, nameStatus bool, diffFilter string) (string, error) {
-	changes, err := object.DiffTree(base, target)
+	changes, err := comparisonChanges(base, target, noRenames, paths)
 	if err != nil {
-		return "", ErrUnsupported
+		return "", err
 	}
-	if !noRenames {
-		if renamed, err := treeRenames(base, target); err != nil || renamed {
-			return "", ErrUnsupported
-		}
-	}
+	renamed := map[string]string{}
+	scores := map[string]int{}
 	letters := map[string]byte{}
 	var names []string
 	for _, c := range changes {
@@ -255,6 +252,15 @@ func diffTreeNames(base, target *object.Tree, unmerged map[string]bool, paths, e
 			name = c.From.Name
 		}
 		letters[name] = diffChangeLetter(*c)
+		if isRename(c) {
+			letters[name] = 'R'
+			renamed[name] = c.From.Name
+			score, e := similarity(c)
+			if e != nil {
+				return "", e
+			}
+			scores[name] = score
+		}
 	}
 	for name := range unmerged {
 		letters[name] = 'U'
@@ -278,6 +284,16 @@ func diffTreeNames(base, target *object.Tree, unmerged map[string]bool, paths, e
 	for _, n := range names {
 		if nameStatus {
 			b.WriteByte(letters[n])
+			if old, ok := renamed[n]; ok {
+				fmt.Fprintf(&b, "%03d", scores[n])
+				if nul {
+					b.WriteByte(0)
+					b.WriteString(old)
+				} else {
+					b.WriteByte('\t')
+					b.WriteString(quotePath(old, false))
+				}
+			}
 			if nul {
 				b.WriteByte(0)
 			} else {
@@ -371,14 +387,9 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 }
 
 func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool, diffFilter string) ([]diffStatEntry, error) {
-	changes, err := object.DiffTree(base, target)
+	changes, err := comparisonChanges(base, target, noRenames, paths)
 	if err != nil {
-		return nil, ErrUnsupported
-	}
-	if !noRenames {
-		if renamed, err := treeRenames(base, target); err != nil || renamed {
-			return nil, ErrUnsupported
-		}
+		return nil, err
 	}
 	if len(paths) > 0 {
 		kept := changes[:0:0]
@@ -430,6 +441,13 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 		name := c.To.Name
 		if name == "" {
 			name = c.From.Name
+		}
+		if isRename(c) {
+			name = renameDisplay(c.From.Name, c.To.Name)
+			if c.From.TreeEntry.Hash == c.To.TreeEntry.Hash {
+				entries = append(entries, diffStatEntry{path: name})
+				continue
+			}
 		}
 		fromStr, err := changeSideContent(c.From)
 		if err != nil {
@@ -483,6 +501,8 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 
 func diffChangeLetter(c object.Change) byte {
 	switch {
+	case isRename(&c):
+		return 'R'
 	case c.From.Name == "" && c.To.Name != "":
 		return 'A'
 	case c.To.Name == "" && c.From.Name != "":
@@ -639,4 +659,21 @@ func blobString(repo *gogit.Repository, h plumbing.Hash) (string, error) {
 		}
 	}
 	return sb.String(), nil
+}
+
+func renameDisplay(from, to string) string {
+	a, b := strings.Split(from, "/"), strings.Split(to, "/")
+	i := 0
+	for i < len(a)-1 && i < len(b)-1 && a[i] == b[i] {
+		i++
+	}
+	j := 0
+	for j < len(a)-i-1 && j < len(b)-i-1 && a[len(a)-1-j] == b[len(b)-1-j] {
+		j++
+	}
+	if i == 0 && j == 0 {
+		return from + " => " + to
+	}
+	middle := "{" + strings.Join(a[i:len(a)-j], "/") + " => " + strings.Join(b[i:len(b)-j], "/") + "}"
+	return strings.Join(append(append(slices.Clone(a[:i]), middle), a[len(a)-j:]...), "/")
 }

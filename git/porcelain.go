@@ -82,6 +82,9 @@ func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree,
 			continue
 		}
 		if fs.Staging == gogit.Untracked && fs.Worktree == gogit.Untracked {
+			if nestedWorktreePath(wt.Filesystem.Root(), path) {
+				path = strings.TrimSuffix(path, "/") + "/"
+			}
 			ps.untracked = append(ps.untracked, path)
 			continue
 		}
@@ -456,8 +459,8 @@ func ignoredFiles(root string, ps *porcelainState) ([]string, error) {
 			if gitlinks[rel] {
 				return filepath.SkipDir
 			}
-			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil {
-				return ErrUnsupported // an untracked or ignored nested repository
+			if nestedWorktreePath(root, rel) {
+				return filepath.SkipDir
 			}
 			return nil
 		}

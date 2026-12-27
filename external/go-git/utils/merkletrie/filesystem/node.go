@@ -174,6 +174,15 @@ func (n *node) calculateChildren() error {
 	return nil
 }
 
+// NestedRepository reports whether a directory owns a Git administrative marker.
+func NestedRepository(lstat func(string) (os.FileInfo, error), dir string) (bool, error) {
+	_, err := lstat(path.Join(dir, ".git"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (n *node) newChildNode(file os.FileInfo) (*node, error) {
 	path := path.Join(n.path, file.Name())
 
@@ -190,7 +199,18 @@ func (n *node) newChildNode(file os.FileInfo) (*node, error) {
 		modTime: file.ModTime(),
 	}
 
-	if _, isSubmodule := n.submodules[path]; isSubmodule {
+	if file.IsDir() {
+		nested, err := NestedRepository(n.fs.Lstat, path)
+		if err != nil {
+			return nil, err
+		}
+		if nested {
+			node.isDir = false
+			node.hash = append(plumbing.ZeroHash[:], filemode.Submodule.Bytes()...)
+		}
+	}
+	if hash, isSubmodule := n.submodules[path]; isSubmodule {
+		node.hash = append(hash[:], filemode.Submodule.Bytes()...)
 		node.isDir = false
 	}
 

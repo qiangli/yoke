@@ -347,16 +347,15 @@ func TestConfigEnvironmentAndIncludes(t *testing.T) {
 			}
 		})
 	}
+	if got := mustRealGit(t, dir, "rev-parse", "HEAD"); got != before {
+		t.Fatal("refusal moved HEAD")
+	}
 	for _, key := range []string{"include.path", "includeIf.gitdir:*/.path"} {
-		mustRealGit(t, dir, "config", key, filepath.Join(t.TempDir(), "cfg"))
-		r := safetyExec(t, dir, "commit", "--allow-empty", "-m", "x")
-		if r.ExitCode == 0 || !strings.Contains(r.Stderr, "include") {
+		mustRealGit(t, dir, "config", key, filepath.Join(t.TempDir(), "absent"))
+		if r := safetyExec(t, dir, "commit", "--allow-empty", "-m", "x"); r.ExitCode != 0 {
 			t.Fatal(key, r)
 		}
 		mustRealGit(t, dir, "config", "--unset", key)
-	}
-	if got := mustRealGit(t, dir, "rev-parse", "HEAD"); got != before {
-		t.Fatal("refusal moved HEAD")
 	}
 }
 

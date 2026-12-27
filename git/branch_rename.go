@@ -3,6 +3,7 @@ package git
 import (
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
 
@@ -95,11 +96,12 @@ func renameBranch(repo *gogit.Repository, dir string, args []string) (*ExecResul
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			return nil, err
 		}
-		lock, err := os.OpenFile(name+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+		lock, releaseFile, err := filesystem.CreateOwnedFile(name+".lock", 0o666)
 		if err != nil {
 			return nil, err
 		}
-		defer os.Remove(lock.Name())
+		defer releaseFile()
+
 		defer lock.Close()
 	}
 	if latest, err := repo.Reference(old, false); err != nil || latest.Hash() != ref.Hash() {

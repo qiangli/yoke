@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"github.com/go-git/go-git/v5/plumbing"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +122,30 @@ func TestGlobalReflogSetting(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(dir, ".git/logs/HEAD")); !os.IsNotExist(e) {
 		t.Error("unexpected HEAD log", e)
+	}
+}
+
+func TestPublishPreservesConcurrentLogAppend(t *testing.T) {
+	dir := safetyRepo(t)
+	repo, err := openRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, ".git")
+	publish, release, err := prepareRefLog(context.Background(), repo, base, plumbing.HEAD, head.Hash(), "ours")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	mustRealGit(t, dir, "-c", "user.name=peer", "-c", "user.email=p@e", "commit", "--allow-empty", "-qm", "peer")
+	if err := publish(head.Hash()); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRealGit(t, dir, "reflog", "--format=%gs"); !strings.Contains(got, "commit: peer") {
+		t.Fatal(got)
 	}
 }

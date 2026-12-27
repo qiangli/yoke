@@ -1,6 +1,6 @@
 //go:build unix
 
-package filesystem
+package lockcleanup
 
 import (
 	"os"
@@ -17,7 +17,7 @@ var indexSignals struct {
 	ch    chan os.Signal
 }
 
-func registerIndexLock(create func() (func(), error)) (func(), error) {
+func Register(create func() (func(), error)) (func(), error) {
 	indexSignals.Lock()
 	defer indexSignals.Unlock()
 	if indexSignals.ch == nil {

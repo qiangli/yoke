@@ -1,0 +1,83 @@
+package git
+
+import (
+	"fmt"
+	"github.com/go-git/gcfg"
+	"strings"
+)
+
+// editConfig keeps all bytes outside the selected logical line. Parse section
+// headers with the same reader used by include expansion, including quoted names.
+func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byte, error) {
+	lines := strings.SplitAfter(string(data), "\n")
+	var active, foundSection bool
+	start, end, insert := -1, 0, 0
+	for i := 0; i < len(lines); {
+		begin := i
+		for {
+			line := strings.TrimSuffix(strings.TrimSuffix(lines[i], "\n"), "\r")
+			i++
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") || i == len(lines) || (len(line)-len(strings.TrimRight(line, "\\")))%2 == 0 {
+				break
+			}
+		}
+		line := strings.TrimSpace(lines[begin])
+		if strings.HasPrefix(line, "[") {
+			err := gcfg.ReadWithCallback(strings.NewReader(strings.Join(lines[begin:i], "")), func(s, u, n, v string, implicit bool) error {
+				if n != "" {
+					return fmt.Errorf("cannot edit combined config section and option")
+				}
+				active = strings.EqualFold(section, s) && sub == u
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+			if active {
+				foundSection = true
+				insert = i
+			}
+			continue
+		}
+		if !active || line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		insert = i
+		name, _, _ := strings.Cut(line, "=")
+		if j := strings.IndexAny(name, " \t#;"); j >= 0 {
+			name = name[:j]
+		}
+		if !strings.EqualFold(name, key) {
+			continue
+		}
+		if start >= 0 {
+			return nil, ErrConfigUnset
+		}
+		start, end = begin, i
+	}
+	escape := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\t", "\\t", "\b", "\\b")
+	replacement := "\t" + key + " = \"" + escape.Replace(value) + "\"\n"
+	if unset {
+		if start < 0 {
+			return nil, ErrConfigUnset
+		}
+		replacement = ""
+	}
+	if start < 0 {
+		if !foundSection {
+			insert = len(lines)
+			header := "[" + section
+			if sub != "" {
+				header += " \"" + escape.Replace(sub) + "\""
+			}
+			replacement = header + "]\n" + replacement
+		}
+		start, end = insert, insert
+	}
+	before := strings.Join(lines[:start], "")
+	if before != "" && !strings.HasSuffix(before, "\n") {
+		before += "\n"
+	}
+	return []byte(before + replacement + strings.Join(lines[end:], "")), nil
+}

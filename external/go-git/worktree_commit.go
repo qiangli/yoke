@@ -38,8 +38,9 @@ func (w *Worktree) Commit(msg string, opts *CommitOptions) (plumbing.Hash, error
 
 // CommitIndex records a tree from the supplied temporary index. A nil index uses the repository index.
 func (w *Worktree) CommitIndex(msg string, opts *CommitOptions, idx *index.Index) (plumbing.Hash, error) {
+	var lockTip func() (func(), error)
 	if storage, ok := w.r.Storer.(interface {
-		LockReference(plumbing.ReferenceName, plumbing.Hash) (func(), error)
+		LockCommitReference(plumbing.ReferenceName, plumbing.Hash) (func(), error)
 	}); ok {
 		head, err := w.r.Storer.Reference(plumbing.HEAD)
 		if err != nil {
@@ -55,11 +56,7 @@ func (w *Worktree) CommitIndex(msg string, opts *CommitOptions, idx *index.Index
 				return plumbing.ZeroHash, err
 			}
 		}
-		release, err := storage.LockReference(name, expected)
-		if err != nil {
-			return plumbing.ZeroHash, err
-		}
-		defer release()
+		lockTip = func() (func(), error) { return storage.LockCommitReference(name, expected) }
 	}
 	if err := opts.Validate(w.r); err != nil {
 		return plumbing.ZeroHash, err
@@ -137,6 +134,13 @@ func (w *Worktree) CommitIndex(msg string, opts *CommitOptions, idx *index.Index
 		return plumbing.ZeroHash, err
 	}
 
+	if lockTip != nil {
+		release, err := lockTip()
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		defer release()
+	}
 	return commit, w.updateHEAD(commit)
 }
 

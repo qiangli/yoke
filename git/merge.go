@@ -352,6 +352,9 @@ func Merge(opts MergeOptions) (outcome *Result, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
+	if err := rememberCommandTip(r); err != nil {
+		return nil, err
+	}
 	w, err := r.Worktree()
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
@@ -412,6 +415,13 @@ func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions) (res
 			result.Warnings += warn
 		}
 	}()
+	if !ff || opts.NoFF {
+		release, e := reserveCommandTip(r)
+		if e != nil {
+			return nil, e
+		}
+		defer release()
+	}
 	if !ff {
 		if opts.FFOnly {
 			return nil, errMergeNotFF

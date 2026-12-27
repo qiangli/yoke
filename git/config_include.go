@@ -19,13 +19,17 @@ func globalConfigForRepo(dir string) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return configFromPaths(dir, paths)
+}
+
+func configFromPaths(dir string, paths []string) (*config.Config, error) {
 	adminDir := func() string {
 		if root, _, e := mainGitDir(dir); e == nil {
 			if admin, e := resolveGitDir(root); e == nil {
 				return admin
 			}
 		}
-		if repo, e := openLinkedAt(dir, true); e == nil {
+		if repo, e := openLinkedStorage(dir, true); e == nil {
 			if st, ok := repo.Storer.(interface{ Filesystem() billy.Filesystem }); ok {
 				return st.Filesystem().Root()
 			}

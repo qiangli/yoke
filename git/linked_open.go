@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-git/go-billy/v5/osfs"
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
@@ -29,6 +30,33 @@ func openLinked(dir string, detect bool) (*gogit.Repository, error) {
 // openLinkedAt is for internal lookups after checking the command's working
 // directory. Relative GIT_DIR values are relative to that original directory.
 func openLinkedAt(dir string, detect bool) (*gogit.Repository, error) {
+	repo, err := openLinkedStorage(dir, detect)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := repo.Storer.(*filesystem.Storage)
+	if !ok {
+		return repo, nil
+	}
+	cfg, err := st.Config()
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf") || cfg.Raw.Section("extensions").HasOption("worktreeconfig") {
+		root, common, e := mainGitDir(dir)
+		if e != nil {
+			common = st.Filesystem().Root()
+			st.ReadExpandedConfig = func() (*config.Config, error) {
+				return configFromPaths(common, []string{filepath.Join(common, "config")})
+			}
+		} else {
+			st.ReadExpandedConfig = func() (*config.Config, error) { return localConfigForWorktree(root, common) }
+		}
+	}
+	return repo, nil
+}
+
+func openLinkedStorage(dir string, detect bool) (*gogit.Repository, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err

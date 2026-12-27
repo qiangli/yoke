@@ -14,6 +14,7 @@ import (
 // are not safe to use, see the NewStorage function below.
 type Storage struct {
 	// BeforeTipUpdate publishes a prepared reflog while the reference lock is held.
+	ExpectedTip     *plumbing.Reference
 	BeforeTipUpdate func(*plumbing.Reference) error
 	origHead        *lockFile
 	refLock         *lockFile

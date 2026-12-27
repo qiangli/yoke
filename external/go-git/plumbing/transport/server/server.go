@@ -284,7 +284,19 @@ func (s *rpSession) checkReceivePolicy(cmd *packp.Command) error {
 	}
 	section := cfg.Raw.Section("receive")
 	if !section.HasOption(key) {
-		return nil
+		for _, scope := range []config.Scope{config.GlobalScope, config.SystemScope} {
+			shared, e := config.LoadConfig(scope)
+			if e != nil {
+				return e
+			}
+			section = shared.Raw.Section("receive")
+			if section.HasOption(key) {
+				break
+			}
+		}
+		if !section.HasOption(key) {
+			return nil
+		}
 	}
 	switch strings.ToLower(section.Option(key)) {
 	case "no", "off", "false", "0":

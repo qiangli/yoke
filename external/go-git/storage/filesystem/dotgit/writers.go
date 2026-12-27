@@ -2,6 +2,7 @@ package dotgit
 
 import (
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem/internal/lockcleanup"
 	"io"
 	"os"
 	"sync/atomic"
@@ -22,7 +23,8 @@ import (
 // is renamed/moved (depends on the Filesystem implementation) to the final
 // location, if the PackWriter is not used, nothing is written
 type PackWriter struct {
-	Notify func(plumbing.Hash, *idxfile.Writer)
+	release func()
+	Notify  func(plumbing.Hash, *idxfile.Writer)
 
 	fs       billy.Filesystem
 	fr, fw   billy.File
@@ -34,17 +36,18 @@ type PackWriter struct {
 }
 
 func newPackWrite(fs billy.Filesystem) (*PackWriter, error) {
-	fw, err := fs.TempFile(fs.Join(objectsPath, packPath), "tmp_pack_")
+	fw, release, err := temporaryFile(fs, fs.Join(objectsPath, packPath), "tmp_pack_")
 	if err != nil {
 		return nil, err
 	}
 
 	fr, err := fs.Open(fw.Name())
 	if err != nil {
+		release()
 		return nil, err
 	}
 
-	writer := &PackWriter{
+	writer := &PackWriter{release: release,
 		fs:     fs,
 		fw:     fw,
 		fr:     fr,
@@ -95,6 +98,7 @@ func (w *PackWriter) Write(p []byte) (int, error) {
 // Close closes all the file descriptors and save the final packfile, if nothing
 // was written, the tempfiles are deleted without writing a packfile.
 func (w *PackWriter) Close() error {
+	defer w.release()
 	defer func() {
 		if w.Notify != nil && w.writer != nil && w.writer.Finished() {
 			w.Notify(w.checksum, w.writer)
@@ -141,17 +145,21 @@ func (w *PackWriter) save() error {
 		return err
 	}
 	if !exists {
-		idx, err := w.fs.Create(idxPath)
+		idx, release, err := temporaryFile(w.fs, w.fs.Join(objectsPath, packPath), "tmp_idx_")
 		if err != nil {
 			return err
 		}
 
+		defer release()
 		if err := w.encodeIdx(idx); err != nil {
 			_ = idx.Close()
 			return err
 		}
 
 		if err := idx.Close(); err != nil {
+			return err
+		}
+		if err := w.fs.Rename(idx.Name(), idxPath); err != nil {
 			return err
 		}
 		fixPermissions(w.fs, idxPath)
@@ -289,18 +297,19 @@ func (s *syncedReader) Close() error {
 }
 
 type ObjectWriter struct {
+	release func()
 	objfile.Writer
 	fs billy.Filesystem
 	f  billy.File
 }
 
 func newObjectWriter(fs billy.Filesystem) (*ObjectWriter, error) {
-	f, err := fs.TempFile(fs.Join(objectsPath, packPath), "tmp_obj_")
+	f, release, err := temporaryFile(fs, fs.Join(objectsPath, packPath), "tmp_obj_")
 	if err != nil {
 		return nil, err
 	}
 
-	return &ObjectWriter{
+	return &ObjectWriter{release: release,
 		Writer: (*objfile.NewWriter(f)),
 		fs:     fs,
 		f:      f,
@@ -308,6 +317,7 @@ func newObjectWriter(fs billy.Filesystem) (*ObjectWriter, error) {
 }
 
 func (w *ObjectWriter) Close() error {
+	defer w.release()
 	if err := w.Writer.Close(); err != nil {
 		return err
 	}
@@ -336,4 +346,27 @@ func (w *ObjectWriter) save() error {
 	fixPermissions(w.fs, file)
 
 	return nil
+}
+
+func temporaryFile(fs billy.Filesystem, dir, prefix string) (file billy.File, release func(), err error) {
+	release, err = lockcleanup.Register(func() (func(), error) {
+		f, e := fs.TempFile(dir, prefix)
+		if e != nil {
+			return nil, e
+		}
+		info, e := fs.Lstat(f.Name())
+		if e != nil {
+			f.Close()
+			fs.Remove(f.Name())
+			return nil, e
+		}
+		file = f
+		return func() {
+			f.Close()
+			if current, e := fs.Lstat(f.Name()); e == nil && (info.Sys() == nil || os.SameFile(current, info)) {
+				fs.Remove(f.Name())
+			}
+		}, nil
+	})
+	return
 }

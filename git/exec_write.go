@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
 	"sort"
@@ -210,6 +211,9 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (outcome *
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	if err := rememberCommandTip(repo); err != nil {
+		return nil, err
+	}
 
 	// Resolve commit hash
 	commit, err := writeCommitTarget(repo, target)
@@ -245,6 +249,11 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (outcome *
 	}
 	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 
+	releaseTip, e := reserveCommandTip(repo)
+	if e != nil {
+		return nil, e
+	}
+	defer releaseTip()
 	if err := preflightReplay(repo, wt, parent, commit); err != nil {
 		return nil, err
 	}
@@ -321,6 +330,9 @@ func nativeRevert(ctx context.Context, dir string, args []string) (outcome *Exec
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	if err := rememberCommandTip(repo); err != nil {
+		return nil, err
+	}
 
 	author, committer, err := commitIdentities(ctx, repo)
 	if err != nil {
@@ -356,6 +368,11 @@ func nativeRevert(ctx context.Context, dir string, args []string) (outcome *Exec
 	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 
 	root := wt.Filesystem.Root()
+	releaseTip, e := reserveCommandTip(repo)
+	if e != nil {
+		return nil, e
+	}
+	defer releaseTip()
 	if err := preflightReplay(repo, wt, commit, parent); err != nil {
 		return nil, err
 	}
@@ -369,6 +386,12 @@ func nativeRevert(ctx context.Context, dir string, args []string) (outcome *Exec
 			return nil, ErrUnsupported
 		}
 		if !noCommit {
+			subject, _ := commitSubjectBody(commit.Message)
+			release, e := prepareHeadLogs(ctx, repo, dir, "revert: Revert \""+subject+"\"")
+			if e != nil {
+				return nil, e
+			}
+			defer release()
 			summary, err = replaySummary(repo, commit, parent)
 			if err != nil {
 				return nil, err
@@ -488,11 +511,12 @@ func stageReplay(repo *gogit.Repository, wt *gogit.Worktree, patch *object.Patch
 		} else if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		lock, err := os.OpenFile(name+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		lock, releaseFile, err := filesystem.CreateOwnedFile(name+".lock", 0o666)
 		if err != nil {
 			return err
 		}
-		defer os.Remove(lock.Name())
+		defer releaseFile()
+
 		_, err = lock.WriteString(state.content)
 		if err := errors.Join(err, lock.Close()); err != nil {
 			return err

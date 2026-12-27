@@ -39,7 +39,8 @@ var (
 
 		// noop-v1 does not change git’s behavior at all.
 		// It is useful only for testing format-1 compatibility.
-		"noop-v1": {},
+		"noop-v1":        {},
+		"worktreeconfig": {},
 	}
 
 	// Some Git extensions were supported upstream before the introduction
@@ -49,7 +50,7 @@ var (
 		"noop":            {},
 		"partialClone":    {},
 		"preciousObjects": {},
-		"worktreeConfig":  {},
+		"worktreeconfig":  {},
 	}
 )
 

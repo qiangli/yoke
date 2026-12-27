@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,7 +41,8 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 			stagedOnly = true
 		case arg == "-u" || arg == "--include-untracked":
 			includeUntracked = true
-		case arg == "-m" || arg == "--message":
+		case arg == "-qm" || arg == "-m" || arg == "--message":
+			quiet = quiet || arg == "-qm"
 			if i+1 == len(args) {
 				return nil, ErrUnsupported
 			}
@@ -79,6 +81,23 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 	if err != nil {
 		return &ExecResult{ExitCode: 1, Stderr: "You do not have the initial commit yet\n"}, nil
 	}
+	// Keep the source checkout stable until its changes have been saved and reset.
+	guardRepo, e := openRepo(dir)
+	if e != nil {
+		return nil, e
+	}
+	guard, ok := guardRepo.Storer.(*filesystem.Storage)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	if e := rememberCommandTip(guardRepo); e != nil {
+		return nil, e
+	}
+	releaseTip, e := guard.LockReference(headRef.Name(), headRef.Hash())
+	if e != nil {
+		return nil, e
+	}
+	defer releaseTip()
 	head, err := repo.CommitObject(headRef.Hash())
 	if err != nil {
 		return nil, err
@@ -144,6 +163,9 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 	snapshot := &index.Index{Entries: append([]*index.Entry(nil), idx.Entries...)}
 	updates := map[string]object.TreeEntry{}
 	for _, name := range names {
+		if nestedWorktreePath(root, name) && (inIndex[name] == nil || inIndex[name].Mode != filemode.Submodule) {
+			return nil, ErrUnsupported
+		}
 		e := inIndex[name]
 		b, ok := base[name]
 		x := indexVsHeadLetter(b, ok, e, e != nil)
@@ -230,7 +252,9 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 		var paths []string
 		for name, state := range status {
 			if state.Worktree == gogit.Untracked && state.Staging == gogit.Untracked {
-				paths = append(paths, name)
+				if !nestedWorktreePath(root, name) {
+					paths = append(paths, name)
+				}
 			}
 		}
 		if includeIgnored {
@@ -443,11 +467,12 @@ func writeStashLog(repo *gogit.Repository, common string, prior, records []stash
 		return err
 	}
 	lock := file + ".lock"
-	f, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, releaseFile, err := filesystem.CreateOwnedFile(lock, 0o644)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(lock)
+	defer releaseFile()
+
 	current, err := readStashLog(repo, common)
 	if err != nil || !slices.Equal(prior, current) {
 		f.Close()

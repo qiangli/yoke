@@ -259,6 +259,9 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 		if !matched {
 			continue
 		}
+		if nestedWorktreePath(root, e.Name) {
+			return fatal("path %q belongs to a nested repository", e.Name)
+		}
 		if e.IntentToAdd || e.Mode == filemode.Submodule {
 			return nil, ErrUnsupported
 		}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -63,7 +65,13 @@ func saveStashStack(mainGit string, stack []stashEntry) error {
 		return err
 	}
 	tmp := stashStackPath(mainGit) + ".tmp"
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o644); err != nil {
+	f, release, err := filesystem.CreateOwnedFile(tmp, 0644)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = f.Write(append(raw, '\n'))
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	return os.Rename(tmp, stashStackPath(mainGit))
@@ -242,6 +250,9 @@ func stashAction(dir, sub string, args []string) (*ExecResult, error) {
 	root := w.Filesystem.Root()
 	var names, writes []string
 	for _, f := range entry.Files {
+		if nestedWorktreePath(root, f.Path) {
+			return nil, ErrUnsupported
+		}
 		names = append(names, f.Path)
 		if !f.Deleted {
 			writes = append(writes, f.Path)

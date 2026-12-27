@@ -27,6 +27,32 @@ func (e *errInSubmodule) Error() string {
 func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 	root := wt.Filesystem.Root()
 	name := filepath.ToSlash(filepath.Clean(path))
+	if name != "." && nestedWorktreePath(root, name) {
+		if nestedWorktreePath(root, filepath.ToSlash(filepath.Dir(name))) {
+			return &errInSubmodule{path: name, sub: nestedParent(root, name)}
+		}
+		sub, e := openLinkedAt(filepath.Join(root, name), false)
+		if e != nil {
+			return e
+		}
+		head, e := sub.Head()
+		if e != nil {
+			return fmt.Errorf("nested repository %q has no checked out commit: %w", name, e)
+		}
+		idx, e := repo.Storer.Index()
+		if e != nil {
+			return e
+		}
+		for _, entry := range idx.Entries {
+			if strings.HasPrefix(entry.Name, name+"/") {
+				return fmt.Errorf("nested repository contains indexed path %q", entry.Name)
+			}
+		}
+		idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == name && e.Stage != 0 })
+		upsertIndexEntry(idx, name, head.Hash(), filemode.Submodule, 0)
+		idx.Cache = nil
+		return repo.Storer.SetIndex(idx)
+	}
 	restore, err := useIgnoreLookup(wt)
 	if err != nil {
 		return err
@@ -283,7 +309,7 @@ func addExplicitWorktree(dir, tree string, args []string) (result *ExecResult, r
 	var files []stagedFile
 	removed := map[string]bool{}
 	for _, name := range names {
-		if symlinkedParent(tree, name) != "" {
+		if nestedWorktreePath(tree, name) || symlinkedParent(tree, name) != "" {
 			return nil, ErrUnsupported
 		}
 		entry, err := idx.Entry(name)
@@ -348,7 +374,7 @@ func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]stri
 			return nil, ErrUnsupported
 		}
 		name := filepath.ToSlash(filepath.Join(prefix, arg))
-		if symlinkedParent(tree, name) != "" {
+		if nestedWorktreePath(tree, name) || symlinkedParent(tree, name) != "" {
 			return nil, ErrUnsupported
 		}
 		full := filepath.Join(tree, name)
@@ -362,6 +388,10 @@ func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]stri
 					return err
 				}
 				if e.IsDir() {
+					rel, _ := filepath.Rel(tree, path)
+					if nestedWorktreePath(tree, rel) {
+						return ErrUnsupported
+					}
 					if strings.EqualFold(e.Name(), ".git") {
 						return ErrUnsupported
 					}

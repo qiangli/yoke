@@ -216,6 +216,15 @@ func stagedPatch(repo *gogit.Repository, rev string, paths []string, noRenames b
 }
 
 func renderTreePatch(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool) (string, error) {
+	return renderTreePatchConfigured(repo, base, target, paths, noRenames, patchOptions{contextLines: 3})
+}
+
+type patchOptions struct {
+	contextLines int
+	ignoreSpace  bool
+}
+
+func renderTreePatchConfigured(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool, opts patchOptions) (string, error) {
 	abbr, err := newAbbreviator(repo)
 	if err != nil {
 		return "", ErrUnsupported
@@ -228,7 +237,7 @@ func renderTreePatch(repo *gogit.Repository, base, target *object.Tree, paths []
 	if err != nil {
 		return "", err
 	}
-	return treePatch(wt.Filesystem.Root(), base, target, paths, noRenames, indent, abbr)
+	return treePatchConfigured(wt.Filesystem.Root(), base, target, paths, noRenames, indent, abbr, opts)
 }
 
 // diffIndentHeuristic reads the configuration that shapes hunks:
@@ -262,14 +271,12 @@ func diffIndentHeuristic(repo *gogit.Repository) (bool, error) {
 // hunks, C-quoted names, and — unless noRenames — any pair host git's
 // rename detection would join.
 func treePatch(root string, base, target *object.Tree, paths []string, noRenames, indent bool, abbr *abbreviator) (string, error) {
-	changes, err := object.DiffTree(base, target)
+	return treePatchConfigured(root, base, target, paths, noRenames, indent, abbr, patchOptions{contextLines: 3})
+}
+func treePatchConfigured(root string, base, target *object.Tree, paths []string, noRenames, indent bool, abbr *abbreviator, opts patchOptions) (string, error) {
+	changes, err := comparisonChanges(base, target, noRenames, paths)
 	if err != nil {
-		return "", ErrUnsupported
-	}
-	if !noRenames {
-		if renamed, err := treeRenames(base, target); err != nil || renamed {
-			return "", ErrUnsupported
-		}
+		return "", err
 	}
 	if len(paths) > 0 {
 		kept := changes[:0:0]
@@ -324,7 +331,7 @@ func treePatch(root string, base, target *object.Tree, paths []string, noRenames
 		case to == nil && from != nil && from.Hash() == emptyBlobHash:
 			stubs = append(stubs, "Binary files a/"+from.Path()+" and /dev/null differ\n")
 		default:
-			return "", ErrUnsupported
+			// The ordinary patch renderer emits Git's binary-files diagnostic.
 		}
 	}
 	out := patch.String()
@@ -367,6 +374,13 @@ func treePatch(root string, base, target *object.Tree, paths []string, noRenames
 	var b strings.Builder
 	for i, c := range changes {
 		block := blocks[i]
+		if isRename(c) {
+			score, e := similarity(c)
+			if e != nil {
+				return "", e
+			}
+			block = strings.Replace(block, "\nrename from ", fmt.Sprintf("\nsimilarity index %d%%\nrename from ", score), 1)
+		}
 		at := strings.Index(block, "\n@@ ")
 		if at < 0 {
 			b.WriteString(block) // header-only entry (mode change, empty file)
@@ -381,12 +395,36 @@ func treePatch(root string, base, target *object.Tree, paths []string, noRenames
 			return "", ErrUnsupported
 		}
 		la, lb := diffSplitLines(from), diffSplitLines(to)
-		b.WriteString(block[:at+1])
-		ld := newLineDiff(la, lb, indent)
+		aKeys, bKeys := la, lb
+		if opts.ignoreSpace {
+			normalize := func(lines []string) []string {
+				keys := make([]string, len(lines))
+				for i, line := range lines {
+					keys[i] = strings.Map(func(r rune) rune {
+						switch r {
+						case ' ', '\t', '\v', '\r', '\f', '\n':
+							return -1
+						}
+						return r
+					}, line)
+				}
+				return keys
+			}
+			aKeys, bKeys = normalize(la), normalize(lb)
+		}
+		ld := newLineDiff(aKeys, bKeys, indent)
+		ld.la, ld.lb = la, lb
 		if ld.declined {
 			return "", ErrUnsupported // an expensive diff too large for the verified search model
 		}
-		b.WriteString(ld.unified(3, funcNamer(la)))
+		hunks := ld.unified(opts.contextLines, funcNamer(la))
+		if hunks != "" {
+			b.WriteString(block[:at+1])
+			b.WriteString(hunks)
+		} else if c.From.TreeEntry.Mode != c.To.TreeEntry.Mode {
+			start, _, _ := strings.Cut(block, "\n--- ")
+			b.WriteString(start + "\n")
+		}
 	}
 	return b.String(), nil
 }
@@ -510,4 +548,129 @@ func attributesNameDiff(data string, bases []string) bool {
 		}
 	}
 	return false
+}
+
+func isRename(c *object.Change) bool {
+	return c.From.Name != "" && c.To.Name != "" && c.From.Name != c.To.Name
+}
+
+// Compare copied bytes in spans ending at a newline or 64 bytes. A partial
+// final span contributes to file size but cannot match a complete span.
+func similarity(c *object.Change) (int, error) {
+	if c.From.TreeEntry.Hash == c.To.TreeEntry.Hash {
+		return 100, nil
+	}
+	a, e := changeSideContent(c.From)
+	if e != nil {
+		return 0, e
+	}
+	b, e := changeSideContent(c.To)
+	if e != nil {
+		return 0, e
+	}
+	counts := func(s string) map[string]int {
+		m := map[string]int{}
+		if !strings.Contains(s[:min(len(s), 8000)], "\x00") {
+			s = strings.ReplaceAll(s, "\r\n", "\n")
+		}
+		for len(s) > 0 {
+			n := min(64, len(s))
+			if j := strings.IndexByte(s[:n], '\n'); j >= 0 {
+				n = j + 1
+			} else if n < 64 {
+				break
+			}
+			m[s[:n]] += n
+			s = s[n:]
+		}
+		return m
+	}
+	left, right := counts(a), counts(b)
+	var copied int64
+	for span, n := range left {
+		copied += int64(min(n, right[span]))
+	}
+	return int(copied * 100 / int64(max(len(a), len(b)))), nil
+}
+
+func comparisonChanges(base, target *object.Tree, noRenames bool, paths []string) (object.Changes, error) {
+	changes, err := object.DiffTree(base, target)
+	if err != nil {
+		return nil, err
+	}
+	var added, deleted object.Changes
+	kept := changes[:0]
+	for _, c := range changes {
+		name := c.To.Name
+		if name == "" {
+			name = c.From.Name
+		}
+		if len(paths) > 0 && !statusMatches(paths, name) {
+			continue
+		}
+		if !noRenames && c.From.Name == "" {
+			added = append(added, c)
+		} else if !noRenames && c.To.Name == "" {
+			deleted = append(deleted, c)
+		} else {
+			kept = append(kept, c)
+		}
+	}
+	if len(added) > 0 && len(deleted) > 4096/len(added) {
+		return nil, ErrUnsupported
+	}
+	type pair struct {
+		a, d  int
+		score int
+	}
+	var pairs []pair
+	for a, to := range added {
+		for d, from := range deleted {
+			if entryTypeClass(from.From.TreeEntry.Mode) != entryTypeClass(to.To.TreeEntry.Mode) {
+				continue
+			}
+			c := &object.Change{From: from.From, To: to.To}
+			if c.From.TreeEntry.Hash != c.To.TreeEntry.Hash && (c.From.TreeEntry.Mode == filemode.Submodule || c.From.TreeEntry.Mode == filemode.Symlink) {
+				continue
+			}
+			score, e := similarity(c)
+			if e != nil {
+				return nil, e
+			}
+			if score >= 50 {
+				pairs = append(pairs, pair{a, d, score})
+			}
+		}
+	}
+	sort.SliceStable(pairs, func(i, j int) bool { return pairs[i].score > pairs[j].score })
+	for i, p := range pairs {
+		if added[p.a] == nil || deleted[p.d] == nil {
+			continue
+		}
+		for _, q := range pairs[i+1:] {
+			if p.score != q.score {
+				break
+			}
+			if (p.a == q.a || p.d == q.d) && added[q.a] != nil && deleted[q.d] != nil {
+				return nil, ErrUnsupported
+			}
+		}
+		kept = append(kept, &object.Change{From: deleted[p.d].From, To: added[p.a].To})
+		added[p.a], deleted[p.d] = nil, nil
+	}
+	for _, rest := range []object.Changes{added, deleted} {
+		for _, c := range rest {
+			if c != nil {
+				kept = append(kept, c)
+			}
+		}
+	}
+	key := func(c *object.Change) string {
+		if c.To.Name != "" {
+			return c.To.Name
+		}
+		return c.From.Name
+	}
+	sort.SliceStable(kept, func(i, j int) bool { return key(kept[i]) < key(kept[j]) })
+	return kept, nil
 }

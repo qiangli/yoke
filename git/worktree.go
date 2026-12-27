@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -378,11 +379,14 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		}
 	}
 
+	if e := checkTargetCheckoutHook(repo, root, wtPath, target.Hash); e != nil {
+		return nil, e
+	}
 	tree, err := target.Tree()
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	paths, err := safePaths(repo, filepath.Dir(mainGit), &object.Tree{}, tree, target.Hash)
+	paths, err := safePaths(repo, wtPath, &object.Tree{}, tree, target.Hash)
 	if res, ok := unsafePathResult(err); ok {
 		return res, nil
 	} else if err != nil {
@@ -461,16 +465,34 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	defer release()
 	// Reserve this destination before populating it. Concurrent adds may
 	// both have seen an empty directory.
-	marker, err := os.OpenFile(filepath.Join(wtPath, ".git"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	var published atomic.Bool
+	markerPath := filepath.Join(wtPath, ".git")
+	releaseMarker, err := filesystem.OwnTemporary(func() (func(), error) {
+		f, err := os.OpenFile(markerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			return nil, err
+		}
+		info, err := f.Stat()
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			os.Remove(markerPath)
+			return nil, err
+		}
+		return func() {
+			if !published.Load() {
+				if now, err := os.Lstat(markerPath); err == nil && os.SameFile(info, now) {
+					os.Remove(markerPath)
+				}
+			}
+		}, nil
+	})
 	if err != nil {
-		os.Remove(admin)
 		return nil, err
 	}
-	if err := marker.Close(); err != nil {
-		os.Remove(marker.Name())
-		os.Remove(admin)
-		return nil, err
-	}
+	defer releaseMarker()
 	cleanup := func() {
 		os.RemoveAll(admin)
 		os.RemoveAll(wtPath)
@@ -525,6 +547,15 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return nil, ErrUnsupported
 		}
 	}
+	for _, item := range []struct {
+		old plumbing.Hash
+		msg string
+	}{{plumbing.ZeroHash, ""}, {target.Hash, "reset: moving to HEAD"}} {
+		if e := appendLogEntry(repo, admin, plumbing.HEAD, item.old, target.Hash, item.msg); e != nil {
+			cleanup()
+			return nil, e
+		}
+	}
 	if err := os.WriteFile(filepath.Join(admin, "locked"), []byte("initializing\n"), 0644); err != nil {
 		cleanup()
 		return nil, err
@@ -558,7 +589,23 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		return nil, err
 	}
 	if newBranch != "" {
-		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(newBranch), target.Hash)); err != nil {
+		ref := plumbing.NewBranchReferenceName(newBranch)
+		st, ok := repo.Storer.(*filesystem.Storage)
+		if !ok {
+			cleanup()
+			return nil, ErrUnsupported
+		}
+		release, e := st.LockReference(ref, plumbing.ZeroHash)
+		if e != nil {
+			cleanup()
+			return nil, e
+		}
+		defer release()
+		st.BeforeTipUpdate = func(*plumbing.Reference) error {
+			return appendLogEntry(repo, mainGit, ref, plumbing.ZeroHash, target.Hash, "branch: Created from "+commitRev)
+		}
+		defer func() { st.BeforeTipUpdate = nil }()
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(ref, target.Hash)); err != nil {
 			cleanup()
 			return nil, err
 		}
@@ -566,6 +613,7 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if err := os.Remove(filepath.Join(admin, "locked")); err != nil {
 		return nil, err
 	}
+	published.Store(true)
 	return result, nil
 }
 

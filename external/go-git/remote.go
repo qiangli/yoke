@@ -1283,6 +1283,9 @@ func (r *Remote) updateLocalReferenceStorage(
 	}
 
 	if tagMode == NoTags {
+		if forceNeeded {
+			return updated, ErrForceNeeded
+		}
 		return updated, nil
 	}
 

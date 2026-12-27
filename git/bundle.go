@@ -200,18 +200,19 @@ func bundleFetchContext(dst storer.EncodedObjectStorer) context.Context {
 
 type expandedBundlePack struct {
 	*os.File
-	dir string
+	release func()
 }
 
 func (p *expandedBundlePack) Close() error {
 	err := p.File.Close()
-	return errors.Join(err, os.RemoveAll(p.dir))
+	p.release()
+	return err
 }
 
 // Decode the thin pack against the destination's bases. Feed a self-contained
 // pack back to the normal fetch pipeline after the entire bundle verifies.
 func (b *bundleSession) expandThinPack(dst storer.EncodedObjectStorer) (_ *expandedBundlePack, err error) {
-	dir, err := os.MkdirTemp("", "yoke-bundle-")
+	dir, release, err := filesystem.TemporaryDirectory("", "yoke-bundle-")
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +222,7 @@ func (b *bundleSession) expandThinPack(dst storer.EncodedObjectStorer) (_ *expan
 			if file != nil {
 				_ = file.Close()
 			}
-			_ = os.RemoveAll(dir)
+			release()
 		}
 	}()
 
@@ -250,7 +251,7 @@ func (b *bundleSession) expandThinPack(dst storer.EncodedObjectStorer) (_ *expan
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	return &expandedBundlePack{File: file, dir: dir}, nil
+	return &expandedBundlePack{File: file, release: release}, nil
 }
 
 func (b *bundleSession) importPack(dst storer.EncodedObjectStorer) error {

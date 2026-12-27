@@ -1,6 +1,7 @@
 package filesystem
 
 import (
+	"errors"
 	"os"
 
 	"github.com/go-git/go-git/v5/config"
@@ -9,10 +10,14 @@ import (
 )
 
 type ConfigStorage struct {
-	dir *dotgit.DotGit
+	dir                *dotgit.DotGit
+	ReadExpandedConfig func() (*config.Config, error)
 }
 
 func (c *ConfigStorage) Config() (conf *config.Config, err error) {
+	if c.ReadExpandedConfig != nil {
+		return c.ReadExpandedConfig()
+	}
 	f, err := c.dir.Config()
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -27,6 +32,9 @@ func (c *ConfigStorage) Config() (conf *config.Config, err error) {
 }
 
 func (c *ConfigStorage) SetConfig(cfg *config.Config) (err error) {
+	if c.ReadExpandedConfig != nil {
+		return errors.New("cannot rewrite a repository configuration with includes or worktree settings")
+	}
 	if err = cfg.Validate(); err != nil {
 		return err
 	}

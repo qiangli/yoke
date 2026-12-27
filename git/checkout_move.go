@@ -95,6 +95,9 @@ type checkoutPath struct {
 // looks at unstaged changes only, so it overwrites staged ones, and it moves
 // HEAD before it looks (umbrella todo 676ed25e).
 func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Hash, setRefs func() error) error {
+	if e := checkTargetCheckoutHook(repo, wt.Filesystem.Root(), wt.Filesystem.Root(), target); e != nil {
+		return e
+	}
 	root := wt.Filesystem.Root()
 	idx, err := repo.Storer.Index()
 	if err != nil {

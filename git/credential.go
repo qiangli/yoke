@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -51,6 +53,28 @@ func pushWithHelper(repo *gogit.Repository, dir string, opts *gogit.PushOptions)
 			if !strings.HasPrefix(raw, "file://") && !filepath.IsAbs(raw) {
 				opts.RemoteURL = filepath.Join(dir, raw)
 			}
+		}
+	}
+	if st, ok := repo.Storer.(*filesystem.Storage); ok {
+		_, base, e := mainGitDir(dir)
+		if e == nil {
+			st.BeforeTipUpdate = func(ref *plumbing.Reference) error {
+				if !ref.Name().IsRemote() {
+					return nil
+				}
+				var old plumbing.Hash
+				prior, e := repo.Reference(ref.Name(), false)
+				if e == nil {
+					old = prior.Hash()
+				} else if !errors.Is(e, plumbing.ErrReferenceNotFound) {
+					return e
+				}
+				if old == ref.Hash() {
+					return nil
+				}
+				return appendLogEntry(repo, base, ref.Name(), old, ref.Hash(), "update by push")
+			}
+			defer func() { st.BeforeTipUpdate = nil }()
 		}
 	}
 	err = remote.Push(opts)

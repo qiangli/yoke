@@ -211,8 +211,7 @@ func (c *cleaner) untracked(name string) bool {
 }
 
 func (c *cleaner) nested(dir string) bool {
-	_, err := os.Lstat(filepath.Join(c.full(dir), ".git"))
-	return err == nil
+	return nestedWorktreePath(c.root, dir)
 }
 
 // wanted reports whether name is asked for, and whether something below it is.

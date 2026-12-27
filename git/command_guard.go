@@ -10,11 +10,16 @@ import (
 	"strings"
 	"syscall"
 
-	raw "github.com/go-git/go-git/v5/plumbing/format/config"
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	treefs "github.com/go-git/go-git/v5/utils/merkletrie/filesystem"
 )
 
 func repositoryEnvironment(dir, verb string, args ...string) error {
-	if verb == "commit" || verb == "merge" || verb == "reset" {
+	if verb == "commit" || verb == "merge" || verb == "reset" || verb == "cherry-pick" || verb == "revert" || (verb == "stash" && (len(args) == 0 || !slices.Contains([]string{"list", "show"}, args[0]))) {
 		if root, _, e := mainGitDir(dir); e == nil {
 			if admin, e := resolveGitDir(root); e == nil {
 				lock := filepath.Join(admin, "HEAD.lock")
@@ -90,33 +95,43 @@ func checkConfiguredWorktree(dir, verb string) error {
 	if err != nil {
 		return nil
 	}
-	file, err := os.Open(filepath.Join(common, "config"))
-	if err == nil {
-		cfg := raw.New()
-		err = raw.NewDecoder(file).Decode(cfg)
-		file.Close()
+	local, err := localConfigForWorktree(root, common)
+	if err != nil {
+		return err
+	}
+	path, ok := rawLookup(local, "core", "", "worktree")
+	if !ok {
+		global, err := globalConfigForRepo(root)
 		if err != nil {
 			return err
 		}
-		if cfg.HasSection("include") || cfg.HasSection("includeIf") {
-			return fmt.Errorf("native %s cannot verify worktree settings in repository config includes", verb)
+		path, ok = rawLookup(global, "core", "", "worktree")
+	}
+	if ok {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(common, path)
 		}
-		if ext := cfg.Section("extensions"); ext.HasOption("worktreeconfig") && !disabledStatusBool(strings.ToLower(ext.Option("worktreeconfig"))) {
-			return fmt.Errorf("native %s cannot apply extensions.worktreeConfig", verb)
+		if !sameGitPath(root, path) {
+			return fmt.Errorf("native %s cannot apply core.worktree", verb)
 		}
-		if core := cfg.Section("core"); core.HasOption("worktree") {
-			path := core.Option("worktree")
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(common, path)
-			}
-			if !sameGitPath(root, path) {
-				return fmt.Errorf("native %s cannot apply core.worktree", verb)
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return err
 	}
 	return nil
+}
+
+func localConfigForWorktree(root, common string) (*config.Config, error) {
+	paths := []string{filepath.Join(common, "config")}
+	cfg, err := configFromPaths(root, paths)
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := rawLookup(cfg, "extensions", "", "worktreeconfig"); ok && !disabledStatusBool(strings.ToLower(v)) {
+		admin, e := resolveGitDir(root)
+		if e != nil {
+			return nil, e
+		}
+		return configFromPaths(root, append(paths, filepath.Join(admin, "config.worktree")))
+	}
+	return cfg, nil
 }
 
 var commitHooks = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"}
@@ -165,6 +180,10 @@ func sameGitPath(a, b string) bool {
 
 func commandHooks(ctx context.Context, dir, verb string, args []string) (string, error) {
 	switch verb {
+	case "worktree":
+		if len(args) > 0 && args[0] == "add" {
+			return checkCommandConfig(ctx, dir, verb, []string{"post-checkout"}, false, "")
+		}
 	case "push":
 		return checkCommandConfig(ctx, dir, verb, []string{"pre-push"}, slices.Contains(args, "--no-verify"), "")
 	case "rebase":
@@ -265,7 +284,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
 			continue
 		}
-		if verb != "receive-pack" && strings.HasPrefix(name, "post-") {
+		if name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
 			warn += "warning: native git skipped " + name + " hook\n"
 			continue
 		}
@@ -275,4 +294,128 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		return "", fmt.Errorf("native git cannot run %s hook", name)
 	}
 	return warn, nil
+}
+
+// Keep unregistered worktrees out of recursive native worktree operations.
+func guardNestedRepositories(root, verb string) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() || path == root {
+			return nil
+		}
+		if strings.EqualFold(d.Name(), ".git") {
+			return filepath.SkipDir
+		}
+		nested, err := treefs.NestedRepository(os.Lstat, path)
+		if err != nil {
+			return err
+		}
+		if !nested {
+			return nil
+		}
+		return fmt.Errorf("native %s cannot traverse nested repository %s", verb, path)
+	})
+}
+
+// Check both an indexed path and the parents through which it would be written.
+func nestedWorktreePath(root, name string) bool {
+	return nestedParent(root, name) != ""
+}
+func nestedParent(root, name string) string {
+	current := ""
+	for _, part := range strings.Split(filepath.ToSlash(name), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		dir := filepath.Join(root, current)
+		fi, e := os.Lstat(dir)
+		if e != nil || !fi.IsDir() {
+			break
+		}
+		nested, e := treefs.NestedRepository(os.Lstat, dir)
+		if nested || e != nil {
+			return filepath.ToSlash(current)
+		}
+	}
+	return ""
+}
+
+// The checked-out tree itself may install a hook in a configured hooks directory.
+func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string, hash plumbing.Hash) error {
+	dir, ok, err := ConfigGet(source, "core.hookspath")
+	if err != nil || !ok {
+		return err
+	}
+	if strings.HasPrefix(dir, "~/") {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return e
+		}
+		dir = filepath.Join(home, dir[2:])
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(destination, dir)
+	}
+	name := filepath.Join(dir, "post-checkout")
+	if info, e := os.Stat(name); e == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+		return fmt.Errorf("native git cannot run post-checkout hook")
+	}
+	rel, e := filepath.Rel(destination, name)
+	if e != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	c, e := repo.CommitObject(hash)
+	if e != nil {
+		return e
+	}
+	tree, e := c.Tree()
+	if e != nil {
+		return e
+	}
+	for rel != "." {
+		entry, e := tree.FindEntry(filepath.ToSlash(rel))
+		if e == nil && (entry.Mode == filemode.Symlink || (entry.Mode == filemode.Executable && filepath.Base(rel) == "post-checkout")) {
+			return fmt.Errorf("native git cannot run post-checkout hook in target tree")
+		}
+		if e != nil && !errors.Is(e, object.ErrEntryNotFound) && !errors.Is(e, object.ErrDirectoryNotFound) {
+			return e
+		}
+		rel = filepath.Dir(rel)
+	}
+	return nil
+}
+
+func checkCloneTemplate(path string) error {
+	directory, ok := os.LookupEnv("GIT_TEMPLATE_DIR")
+	if !ok {
+		cfg, e := globalConfigForRepo(path)
+		if e != nil {
+			return e
+		}
+		directory, _ = rawLookup(cfg, "init", "", "templatedir")
+	}
+	if directory == "" {
+		return nil
+	}
+	if strings.HasPrefix(directory, "~/") {
+		home, e := os.UserHomeDir()
+		if e != nil {
+			return e
+		}
+		directory = filepath.Join(home, directory[2:])
+	}
+	info, e := os.Stat(filepath.Join(directory, "hooks", "post-checkout"))
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	if info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+		return fmt.Errorf("native clone cannot run template post-checkout hook")
+	}
+	return nil
 }

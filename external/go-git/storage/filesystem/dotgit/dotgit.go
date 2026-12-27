@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/storage/filesystem/internal/lockcleanup"
 	"io"
 	"os"
 	"path"
@@ -943,17 +944,30 @@ func (d *DotGit) openAndLockPackedRefs(doCreate bool) (
 
 func (d *DotGit) rewritePackedRefsWithoutRef(name plumbing.ReferenceName) (err error) {
 	const lockPath = packedRefsPath + ".lock"
-	tmp, err := d.fs.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+	var tmp billy.File
+	release, err := lockcleanup.Register(func() (func(), error) {
+		var e error
+		tmp, e = d.fs.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+		if e != nil {
+			return nil, e
+		}
+		info, e := d.fs.Lstat(lockPath)
+		if e != nil {
+			tmp.Close()
+			return nil, e
+		}
+		return func() {
+			tmp.Close()
+			current, e := d.fs.Lstat(lockPath)
+			if e == nil && (info.Sys() == nil || os.SameFile(info, current)) {
+				d.fs.Remove(lockPath)
+			}
+		}, nil
+	})
 	if err != nil {
 		return err
 	}
-	published := false
-	defer func() {
-		if !published {
-			tmp.Close()
-			d.fs.Remove(lockPath)
-		}
-	}()
+	defer release()
 	removeLoose := func() error {
 		err := d.fs.Remove(name.String())
 		if os.IsNotExist(err) {
@@ -1012,7 +1026,6 @@ func (d *DotGit) rewritePackedRefsWithoutRef(name plumbing.ReferenceName) (err e
 	if err := d.fs.Rename(lockPath, packedRefsPath); err != nil {
 		return err
 	}
-	published = true
 	return nil
 }
 
@@ -1165,16 +1178,11 @@ func (d *DotGit) PackRefs() (err error) {
 	}
 
 	// Write them all to a new temp packed-refs file.
-	tmp, err := d.fs.TempFile("", tmpPackedRefsPrefix)
+	tmp, release, err := temporaryFile(d.fs, "", tmpPackedRefsPrefix)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer func() {
-		ioutil.CheckClose(tmp, &err)
-		_ = d.fs.Remove(tmpName) // don't check err, we might have renamed it
-	}()
-
+	defer release()
 	w := bufio.NewWriter(tmp)
 	for _, ref := range refs {
 		_, err = w.WriteString(ref.String() + "\n")

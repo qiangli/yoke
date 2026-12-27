@@ -65,11 +65,30 @@ func resolveObjectName(repo *gogit.Repository, spec string) (plumbing.Hash, erro
 	if base == "@" {
 		base = "HEAD"
 	}
-	if base == "" || strings.ContainsAny(base, "@{}") {
+	isHeadLog := strings.HasPrefix(base, "HEAD@{") && strings.HasSuffix(base, "}")
+	if base == "" || !isHeadLog && strings.ContainsAny(base, "@{}") {
 		return plumbing.ZeroHash, ErrUnsupported
 	}
 	var h plumbing.Hash
 	switch {
+	case isHeadLog:
+		n, e := strconv.Atoi(base[6 : len(base)-1])
+		if e != nil || n < 0 {
+			return h, ErrUnsupported
+		}
+		wt, e := repo.Worktree()
+		if e != nil {
+			return h, e
+		}
+		res, e := showReflog(wt.Filesystem.Root(), []string{"--format=%H"}, false)
+		if e != nil {
+			return h, e
+		}
+		lines := strings.Fields(res.Stdout)
+		if n >= len(lines) {
+			return h, plumbing.ErrReferenceNotFound
+		}
+		h = plumbing.NewHash(lines[n])
 	case len(base) == 40 && plumbing.IsHash(base):
 		h = plumbing.NewHash(base)
 	default:

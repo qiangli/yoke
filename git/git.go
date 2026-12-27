@@ -140,6 +140,9 @@ func Clone(opts CloneOptions) (*Result, error) {
 	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
 		return nil, err
 	}
+	if err := checkCloneTemplate(opts.Path); err != nil {
+		return nil, err
+	}
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
@@ -200,6 +203,9 @@ func Clone(opts CloneOptions) (*Result, error) {
 }
 
 func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Hash) error {
+	if err := checkTargetCheckoutHook(repo, wt.Filesystem.Root(), wt.Filesystem.Root(), hash); err != nil {
+		return err
+	}
 	if _, err := commandHooks(context.Background(), wt.Filesystem.Root(), "checkout", nil); err != nil {
 		return err
 	}
@@ -341,28 +347,19 @@ func Add(opts AddOptions) (outcome *Result, returnErr error) {
 		return nil, err
 	}
 	defer func() { unlock(outcome != nil, &returnErr) }()
-	scopes := []string{opts.Path}
+	args := []string{"--", opts.Path}
 	if opts.All {
-		scopes = nil
+		args = []string{"-A"}
 	}
-	if err := checkAddAttributes(r, w, scopes, false); err != nil {
+	result, err := addToIndex(r, w, w.Filesystem.Root(), args)
+	if err != nil {
 		return nil, err
 	}
-	before, beforeMode := indexSnapshot(r), indexModes(r)
+	if result.ExitCode != 0 {
+		return nil, errors.New(strings.TrimSpace(result.Stderr))
+	}
 	if opts.All {
-		if err := addPath(r, w, "."); err != nil {
-			return nil, fmt.Errorf("add: %w", err)
-		}
-		if err := finishAdd(r, w.Filesystem.Root(), before, beforeMode); err != nil {
-			return nil, fmt.Errorf("add: %w", err)
-		}
 		return &Result{Success: true, Message: "Added all changes"}, nil
-	}
-	if err := addPath(r, w, opts.Path); err != nil {
-		return nil, fmt.Errorf("add %s: %w", opts.Path, err)
-	}
-	if err := finishAdd(r, w.Filesystem.Root(), before, beforeMode); err != nil {
-		return nil, fmt.Errorf("add %s: %w", opts.Path, err)
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Added %s", opts.Path)}, nil
 }
@@ -395,6 +392,9 @@ func Commit(opts CommitOptions) (outcome *Result, returnErr error) {
 	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	if err := rememberCommandTip(r); err != nil {
+		return nil, err
 	}
 	w, err := r.Worktree()
 	if err != nil {
@@ -995,6 +995,9 @@ func Pull(opts PullOptions) (outcome *Result, returnErr error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
+	if err := rememberCommandTip(r); err != nil {
+		return nil, err
+	}
 	w, err := r.Worktree()
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
@@ -1116,6 +1119,8 @@ type FetchOptions struct {
 // never writes a local branch. When opts.Remote is not a configured remote it is treated as a
 // URL/path and fetched through an anonymous remote, so a local workspace
 // clone can be fetched by path with an explicit refspec.
+var ErrFetchCheckedOut = errors.New("refusing to fetch into checked out branch")
+
 func Fetch(opts FetchOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
@@ -1172,6 +1177,30 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	plan, err := planFetch(r, opts.Remote, cfgRemote, adv, opts.RefSpecs)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
+	}
+
+	if wt, e := r.Worktree(); e == nil {
+		head, e := r.Reference(plumbing.HEAD, false)
+		if e != nil {
+			return nil, e
+		}
+		for _, spec := range plan.specs {
+			for _, src := range adv {
+				if !spec.Match(src.Name()) {
+					continue
+				}
+				dest := spec.Dst(src.Name())
+				if !dest.IsBranch() {
+					continue
+				}
+				if dest == head.Target() {
+					return nil, fmt.Errorf("%w %s", ErrFetchCheckedOut, dest)
+				}
+				if _, used := branchUsedByOtherWorktree(wt, dest); used {
+					return nil, fmt.Errorf("%w %s", ErrFetchCheckedOut, dest)
+				}
+			}
+		}
 	}
 
 	if storage, ok := r.Storer.(*filesystem.Storage); ok {
