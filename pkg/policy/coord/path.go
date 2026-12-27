@@ -114,6 +114,7 @@ func projectMembers(roots []string) []string {
 type PathName struct {
 	Typed    string `json:"typed"`
 	Absolute string `json:"absolute"`
+	Cleaned  string `json:"cleaned,omitempty"`
 }
 
 // Keep only the final ordinary component as spelled. Resolve the parent in
@@ -148,19 +149,25 @@ func (r Request) Prepare() Request {
 	r.Ref = mapBare(normRef(r.Ref))
 	if r.Ref.Kind == "path" && r.Ref.Name != "" {
 		r.originalPath = r.Ref.Name
+		callerDir := r.Directory
 		if !filepath.IsAbs(r.originalPath) {
 			// Commands and script-wide turns use the process directory;
 			// decorators supply their shell's current directory.
-			dir := r.Directory
-			if dir == "" {
-				dir, _ = os.Getwd()
+			if callerDir == "" {
+				callerDir, _ = os.Getwd()
 			}
-			if dir != "" {
-				r.Ref.Name = dir + string(filepath.Separator) + r.originalPath
+			if callerDir != "" {
+				r.Ref.Name = callerDir + string(filepath.Separator) + r.originalPath
 			}
 		}
 		if filepath.IsAbs(r.Ref.Name) {
-			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: absolutePathName(r.Ref.Name)}}
+			// Preserve the caller's resolved folder and the cleaned text as typed.
+			// Resolving the final link loses identity when that link moves.
+			cleaned := filepath.Clean(r.Ref.Name)
+			if !filepath.IsAbs(r.originalPath) && callerDir != "" {
+				cleaned = filepath.Clean(filepath.Join(resolvedPath(callerDir), r.originalPath))
+			}
+			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: absolutePathName(r.Ref.Name), Cleaned: cleaned}}
 		}
 		// Resolve the uncleaned path so link/.. follows the link first.
 		r.Ref = r.Ref.Canonical()
@@ -197,7 +204,7 @@ func matchPaths(left, right party, containment bool) bool {
 	if len(left.paths) > 0 && len(right.paths) > 0 {
 		for _, x := range left.paths {
 			for _, y := range right.paths {
-				if x.Absolute == y.Absolute {
+				if x.Absolute == y.Absolute || (x.Cleaned != "" && x.Cleaned == y.Cleaned) {
 					return true
 				}
 			}

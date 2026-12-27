@@ -99,6 +99,56 @@ func TestPathNameResolvedParent(t *testing.T) {
 	}
 }
 
+func TestMovedLinkKeepsCleanedTypedPath(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"r1/s", "r2/s"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "cur")
+	t.Chdir(root)
+	if err := os.Symlink("r1", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cur/", "cur/s", "cur/."} {
+		ledger(t)
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("r1", link); err != nil {
+			t.Fatal(err)
+		}
+		first := Request{Ref: ParseRef("path:" + name), Directory: root, Holder: agentA()}.Prepare()
+		if _, err := AcquireRef(t.Context(), first); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("r2", link); err != nil {
+			t.Fatal(err)
+		}
+		second := Request{Ref: ParseRef("path:" + name), Directory: root, Holder: agentB()}.Prepare()
+		if !first.SameTarget(second) {
+			t.Errorf("%q changed holder identity after link moved", name)
+		}
+		if !matchPaths(first.pathParty(), second.pathParty(), true) {
+			t.Errorf("%q allowed overlapping holders", name)
+		}
+		if _, err := AcquireRef(t.Context(), second); !isConflict(err) {
+			t.Errorf("%q second holder admitted: %v", name, err)
+		}
+		if err := ReleaseRef(t.Context(), ParseRef("path:"+name), agentA(), 0); err != nil {
+			t.Errorf("%q holder could not release: %v", name, err)
+		}
+		other := Request{Ref: ParseRef("path:" + name), Directory: filepath.Join(root, "r1"), Holder: agentB()}.Prepare()
+		if first.SameTarget(other) {
+			t.Errorf("%q conflated different folders", name)
+		}
+	}
+}
+
 func TestPathNameTmpParent(t *testing.T) {
 	root, err := os.MkdirTemp("/tmp", "claim-parent-")
 	if err != nil {
@@ -920,7 +970,7 @@ func TestPathSnapshotIgnoresStalePWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := req("path:./cur", agentA()).Prepare()
-	if len(r.pathNames) != 1 || r.pathNames[0] != (PathName{Typed: "./cur", Absolute: filepath.Join(physical, "cur")}) {
+	if len(r.pathNames) != 1 || r.pathNames[0] != (PathName{Typed: "./cur", Absolute: filepath.Join(physical, "cur"), Cleaned: filepath.Join(physical, "cur")}) {
 		t.Fatalf("snapshot = %+v", r.pathNames)
 	}
 }
