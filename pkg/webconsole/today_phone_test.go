@@ -35,7 +35,7 @@ func TestTodayPhonePass(t *testing.T) {
 	if landingFor([]string{"today", "meet"}) != "/today/" || landingFor(defaultDeviceScope) != "/" {
 		t.Error("wrong landing")
 	}
-	for _, path := range []string{"/today/", "/today/feed", "/today/data.json", "/today/view.json", "/today/stream", "/today.js", "/today_chat.js", "/api/today/chat/messages"} {
+	for _, path := range []string{"/today/", "/today/feed", "/today/data.json", "/today/view.json", "/today/stream", "/today.js", "/today_chat.js", "/pulse.js", "/api/today/chat/messages"} {
 		if !s.scopeAllows([]string{"today"}, path) {
 			t.Error("not admitted", path)
 		}

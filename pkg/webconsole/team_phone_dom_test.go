@@ -206,10 +206,10 @@ func TestTeamPhoneLinks(t *testing.T) {
 			t.Errorf("launcher links %v want %v", tiles, expected)
 		}
 		var links []string
-		run(chromedp.Navigate(f.local.URL+"/today/"), chromedp.WaitReady("#today-chat-menu", chromedp.ByQuery), chromedp.Poll(`!!window.todayPages`, nil), chromedp.Evaluate(`window.todayPages.then(()=>{window.linksReady=true});void 0`, nil), chromedp.Poll("!!window.linksReady", nil), chromedp.Evaluate(`Array.from(document.querySelectorAll("#today-nav a,#today-chat-menu a"),a=>a.pathname)`, &links))
+		run(chromedp.Navigate(f.local.URL+"/today/"), chromedp.WaitReady("#today-chat-card", chromedp.ByQuery), chromedp.Poll(`!!window.todayPages`, nil), chromedp.Evaluate(`window.todayPages.then(()=>{window.linksReady=true});void 0`, nil), chromedp.Poll("!!window.linksReady", nil), chromedp.Evaluate(`Array.from(document.querySelectorAll("#today-nav a,#today-chat-card a"),a=>a.pathname)`, &links))
 		want := []string{"/today/"}
 		if team {
-			want = append(want, "/team/", "/team/")
+			want = append(want, "/team/")
 		}
 		if !slices.Equal(links, want) {
 			t.Errorf("phone links %v want %v", links, want)

@@ -205,6 +205,11 @@ const todayFrameBridgeScriptTemplate = `<script>
 })();
 </script>`
 
+// todayFrameBaseStyle gives a feed with no font of its own the console's, so
+// it matches the chat beside it. Any rule in the feed wins over it.
+const todayFrameBaseStyle = `<style>:where(html){font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}</style>
+`
+
 // wrapTodayFeedHTML unconditionally emits our own doctype, CSP meta tag and
 // bridge bootstrap script BEFORE any bytes of the shaped feed. It never parses
 // or searches the feed for <head>, so comments or scripts placed before <head>
@@ -212,7 +217,7 @@ const todayFrameBridgeScriptTemplate = `<script>
 func wrapTodayFeedHTML(raw []byte, defaultsGroup string) []byte {
 	dgJSON, _ := json.Marshal(defaultsGroup)
 	script := strings.Replace(todayFrameBridgeScriptTemplate, "__TODAY_DEFAULTS_JSON__", string(dgJSON), 1)
-	prefix := "<!doctype html>\n<meta http-equiv=\"Content-Security-Policy\" content=\"" + todayFrameCSP + "\">\n" + script + "\n"
+	prefix := "<!doctype html>\n<meta http-equiv=\"Content-Security-Policy\" content=\"" + todayFrameCSP + "\">\n" + todayFrameBaseStyle + script + "\n"
 	var out bytes.Buffer
 	out.Grow(len(prefix) + len(raw))
 	out.WriteString(prefix)

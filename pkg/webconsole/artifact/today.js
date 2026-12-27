@@ -28,6 +28,10 @@
     window.todayBridgeRefused = refusedCount;
   }
 
+  function showStats(text) {
+    if (statusEl) statusEl.show(text);
+  }
+
   function replyTo(win, msg, result, errText) {
     if (!win || msg.id === undefined) return;
     const out = { bridge: 'today', id: msg.id };
@@ -63,6 +67,9 @@
       const link = document.querySelector('#today-nav a[href="' + name + '/"]');
       if (link) link.hidden = !destinations.has(name);
     }
+    // Only pages this console serves now get a link.
+    const sprint = destinations.get('sprint');
+    if (statusEl && sprint) statusEl.links = { agent: sprint, sprint: sprint, todo: sprint };
     return destinations;
   });
 
@@ -128,7 +135,7 @@
     if (!fallbackEl) return;
     const doc = stripCoreOwned(rawDoc);
     fallbackEl.replaceChildren();
-    if (statusEl) statusEl.textContent = rawDoc.stats || '';
+    showStats(rawDoc.stats);
     for (const section of doc.sections || []) {
       const sec = addText(fallbackEl, 'section');
       addText(sec, 'h2', section.title);
@@ -212,12 +219,12 @@
         case 'today.read': {
           await window.todayPages;
           if (streamRecord) {
-            if (!isStaging && statusEl && streamRecord.stats) statusEl.textContent = streamRecord.stats;
+            if (!isStaging && streamRecord.stats) showStats(streamRecord.stats);
             replyTo(senderWin, msg, stripCoreOwned(streamRecord));
             return;
           }
           const doc = await readJSON('today/data.json');
-          if (!isStaging && statusEl && doc.stats) statusEl.textContent = doc.stats;
+          if (!isStaging && doc.stats) showStats(doc.stats);
           replyTo(senderWin, msg, stripCoreOwned(doc));
           return;
         }
@@ -417,6 +424,8 @@
     clearTimeout(stagingTimer);
     stagingTimer = null;
     const y = window.scrollY;
+    const pane = frame.parentNode;
+    const top = pane ? pane.scrollTop : 0;
     const old = frame;
     const f = stagingFrame;
     stagingFrame = null;
@@ -440,11 +449,12 @@
     if (old.parentNode) old.parentNode.removeChild(old);
     frame = f;
     window.scrollTo(0, y);
+    if (pane) pane.scrollTop = top;
   }
 
   function applyRecord(doc) {
     streamRecord = doc;
-    if (statusEl) statusEl.textContent = doc.stats || '';
+    showStats(doc.stats);
     const digest = recordDigest(doc);
     if (lastRecordDigest && digest !== lastRecordDigest) {
       if (fallbackShown) renderFallbackDoc(doc);
@@ -458,11 +468,13 @@
       .then(function (doc) {
         if (refreshFrameOnChange) applyRecord(doc);
         else {
-          if (statusEl) statusEl.textContent = doc.stats || '';
+          showStats(doc.stats);
           lastRecordDigest = recordDigest(doc);
         }
       })
-      .catch(function () {});
+      .catch(function () {
+        if (statusEl && !statusEl.children.length) showStats('');
+      });
   }
 
   function closeStream() {
@@ -489,7 +501,7 @@
       try { msg = JSON.parse(ev.data); } catch (e) { return; }
       streamLive = true;
       if (msg.type === 'status') {
-        if (statusEl) statusEl.textContent = msg.stats || '';
+        showStats(msg.stats);
         if (streamRecord) streamRecord = Object.assign({}, streamRecord, { stats: msg.stats });
       } else if (msg.type === 'record' && msg.record) {
         streamRecord = msg.record;

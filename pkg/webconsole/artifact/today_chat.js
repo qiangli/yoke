@@ -14,17 +14,23 @@
     id: 'today-chat-' + id
   }, text);
   document.head.append(el('style', {}, `
-  #today-chat-card {position:relative;display:flex;flex-direction:column;height:clamp(400px,calc(100dvh - 10rem),850px);background:var(--card);border:1px solid var(--border);border-radius:14px;font-size:15px;line-height:1.45;color:var(--foreground)}
+  #today-chat-card {position:relative;display:flex;flex-direction:column;height:var(--tc-height,clamp(440px,calc(100dvh - 14rem),1100px));min-height:0;background:var(--card);border:1px solid var(--border);border-radius:14px;font-size:15px;line-height:1.45;color:var(--foreground)}
   #today-chat-card [hidden]{display:none}
   #today-chat-card button,#today-chat-card select,#today-chat-input{font:inherit;color:inherit;background:transparent;border:none}
   #today-chat-card button {cursor:pointer;padding:7px;border-radius:8px}
   #today-chat-card button:hover {background:var(--muted)}
   #today-chat-card button:disabled{opacity:.6;cursor:wait}
-  #today-chat-head {display:flex;align-items:center;padding:10px 14px;gap:6px;border-bottom:1px solid var(--border)}
-  #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1}
+  #today-chat-head {display:flex;align-items:center;flex:none;box-sizing:border-box;height:45px;padding:0 8px 0 16px;gap:8px;border-bottom:1px solid var(--border)}
+  #today-chat-head > .tc-title {margin:0 auto 0 0}
+  .tc-title {font-size:15px;font-weight:650;line-height:1.3}
+  #today-chat-to {display:flex;flex-wrap:wrap;flex:none;gap:8px;padding:12px 16px 0}
+  #today-chat-to label {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted-foreground);max-width:100%}
+  #today-chat-card #today-chat-computer {border:1px solid var(--border);border-radius:8px;padding:6px;min-width:0;color:var(--foreground);background:var(--card)}
+  #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1 1 14rem;border:1px solid var(--border);border-radius:10px;padding:7px 12px}
+  #today-chat-card #today-chat-agent[aria-expanded=true] {border-color:var(--primary)}
   #today-chat-card .tc-switch {border:1px solid var(--border);padding:5px 9px;font-size:14px}
   #today-chat-card .tc-switch:disabled {cursor:help}
-  #today-chat-card.tc-watching > :not(#today-chat-head,.tc-pop,.tc-viewer){display:none}
+  #today-chat-card.tc-watching > :not(#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
   .tc-viewer {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;border-radius:0 0 13px 13px}
   .tc-screen {flex:1;overflow:auto;min-height:0;background:#1b1b1f;padding:6px}
   .tc-screen > .xterm {width:max-content;height:fit-content}
@@ -33,19 +39,17 @@
   .tc-partial {margin:0;padding:0 12px 8px;color:var(--muted-foreground);font-size:13px}
   #today-chat-card #today-chat-keyboard {border:1px solid var(--border);font-weight:600}
   #today-chat-card #today-chat-keyboard:disabled {cursor:default}
-  #today-chat-card #today-chat-more {font-weight:700;letter-spacing:2px}
   .tc-dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;background:var(--off,#aaa)}
   .tc-dot.live{background:var(--ok,#179557)}
   .tc-label{overflow-wrap:anywhere;min-width:0;font-size:14px}
-  .tc-label strong{font-size:16px;font-weight:600}
+  .tc-label strong{font-size:15px;font-weight:600}
   .tc-label span,.tc-state,.tc-empty,.tc-agent small,.tc-who,#today-chat-state {color:var(--muted-foreground)}
-  .tc-pop {position:absolute;top:55px;left:12px;right:12px;padding:6px;z-index:3;max-height:65%;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002}
+  .tc-pop {position:absolute;top:var(--tc-pop,104px);left:16px;right:16px;padding:6px;z-index:3;max-height:65%;overflow:auto;background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002}
   #today-chat-card .tc-agent {display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px}
   #today-chat-card .tc-agent[aria-current=true] {background:var(--muted)}
   .tc-agent[aria-current=true]::after {content:'✓';margin-left:auto}
   #today-chat-card .tc-agent:focus-visible {outline:2px solid var(--primary);outline-offset:-2px}
-  #today-chat-card.tc-locked #today-chat-head {justify-content:flex-end;border:0}
-  #today-chat-card.tc-locked #today-chat-head > :not(#today-chat-hide),
+  #today-chat-card.tc-locked #today-chat-terminal,
   #today-chat-card.tc-locked > :not(#today-chat-head,#today-chat-notice) {display:none}
   #today-chat-card.tc-locked #today-chat-notice {text-align:center}
   .tc-agent small:not(.tc-state) {display:block;white-space:normal}
@@ -56,24 +60,22 @@
   .tc-pop .tc-count {display:block;padding:8px 10px;color:var(--muted-foreground)}
   .tc-pop input[type=search]{width:100%;box-sizing:border-box;font:inherit;color:inherit;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px;position:sticky;top:0}
   #today-chat-card #today-chat-sprint{border:1px solid var(--border);max-width:100%;overflow-wrap:anywhere;text-align:left}
-  #today-chat-sprint::after{content:' ⌄'}
+  #today-chat-agent::after,#today-chat-sprint::after{content:'';display:inline-block;flex:none;width:7px;height:7px;margin:-4px 3px 0 auto;border:solid var(--muted-foreground);border-width:0 2px 2px 0;transform:rotate(45deg)}
+  #today-chat-sprint::after{margin:0 3px 3px 9px}
   .tc-empty {font-size:14px}
   #today-chat-agent .tc-label {flex:1}
   #today-chat-slot {container-type:inline-size}
   @container (max-width:410px){.tc-label span{display:block}.tc-state{margin:0}}
   #today-chat-card #today-chat-agent:hover{background:var(--muted)}
   #today-chat-card #today-chat-send {white-space:normal;max-width:42%}
-  #today-chat-menu {left:auto;min-width:145px}
-  #today-chat-card #today-chat-assign {display:block;text-align:left;width:100%;padding:8px 12px}
-  #today-chat-menu a,#today-chat-menu label{display:block;padding:8px 12px;color:inherit;text-decoration:none}
-  #today-chat-menu a:hover{background:var(--muted)}
-  #today-chat-list{flex:1;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+  .tc-pop #today-chat-assign {display:block;text-align:left;width:100%;padding:10px;border-top:1px solid var(--border);border-radius:0;color:var(--primary);font-weight:600}
+  #today-chat-list{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
   .tc-msg{flex:none;align-self:flex-start;max-width:88%;border-radius:14px 14px 14px 4px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--muted)}
   .tc-owner{align-self:flex-end;border-radius:14px 14px 4px 14px;background:var(--primary);color:white}
   .tc-owner a {color:inherit}
   .tc-who{font-size:12px;margin-top:3px}
   .tc-owner .tc-who{color:inherit}
-  #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px;padding:9px;border-radius:12px}
+  #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px 16px 16px;padding:9px;border-radius:12px}
   #today-chat-form:focus-within{border-color:var(--primary)}
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
   #today-chat-card #today-chat-send{background:var(--primary);color:white;font-weight:600;padding:7px 15px}
@@ -93,16 +95,13 @@
     el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
     el('div', {class:'tc-screen'}));
   viewer.hidden = true;
-  const more = button('more', '•••');
-  more.setAttribute('aria-label', 'More');
   const people = el('div', {
     class: 'tc-pop',
     id: 'today-chat-people'
   });
-  const menu = el('div', {
-    class: 'tc-pop',
-    id: 'today-chat-menu'
-  });
+  const to = el('div', {
+    id: 'today-chat-to'
+  }, agent);
   const list = el('div', {
     id: 'today-chat-list',
     'aria-live': 'polite'
@@ -134,7 +133,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, agent, terminal, more), people, menu, list, phoneHint, availability, notice, launch, form, viewer);
+  }, el('h2', {class:'tc-title'}, 'Chat'), terminal), to, people, list, phoneHint, availability, notice, launch, form, viewer);
   slot.replaceChildren(card);
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -164,29 +163,35 @@
     }
     page.id ||= 'today-feed-pane';
     layout.classList.add('tc-layout');
+    if (hosted) layout.classList.add('tc-hosted');
     document.head.append(el('style', {}, `
-      .tc-layout.tc-layout {display:grid;position:relative;gap:0!important;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;align-items:start;min-width:0}
-      .tc-layout > #today-feed-pane {grid-column:1;grid-row:2;min-width:0;box-sizing:border-box;width:100%;order:0}
+      .tc-layout.tc-layout {--tc-height:clamp(440px,calc(100dvh - 14rem),1100px);display:grid;position:relative;gap:0!important;grid-template-columns:minmax(0,1fr);grid-template-rows:46px calc(var(--tc-height) - 46px);align-items:stretch;min-width:0}
+      .tc-layout.tc-hosted {--tc-height:clamp(440px,calc(100dvh - 12rem),1600px);box-sizing:border-box;padding:0 16px 16px;flex:none}
+      .tc-layout > #today-feed-pane {grid-column:1;grid-row:2;min-width:0;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;order:0;overflow:auto;background:var(--card);border:1px solid var(--border,var(--line));border-top:0;border-radius:0 0 14px 14px}
       .tc-layout > #today-chat-slot {grid-column:3;grid-row:1/3;min-width:0;order:0}
-      .tc-layout .tc-edge {display:flex;align-items:center;justify-content:flex-end;grid-area:1/1;gap:8px;padding-bottom:4px}
-      .tc-layout .tc-edge button {font:inherit;font-size:14px;color:inherit;cursor:pointer;background:transparent;border:1px solid var(--border,var(--line));border-radius:8px;min-width:32px;min-height:30px;padding:3px 9px}
-      .tc-layout .tc-edge button:hover {background:var(--card)}
-      .tc-layout .tc-edge button:focus-visible,.tc-divider:focus-visible {outline:2px solid var(--primary,var(--accent));outline-offset:1px}
-      .tc-layout .tc-edge button[data-unread]::before{content:'● ';color:var(--primary,var(--accent))}
+      .tc-layout .tc-edge {display:flex;align-items:center;grid-area:1/1;box-sizing:border-box;height:46px;gap:8px;padding:0 8px 0 16px;background:var(--card);border:1px solid var(--border,var(--line));border-radius:14px 14px 0 0}
+      .tc-layout .tc-edge .tc-title {margin:0 auto 0 0;color:var(--foreground,var(--ink))}
+      .tc-layout .tc-bar-button.tc-bar-button.tc-bar-button,#today-chat-card .tc-bar-button.tc-bar-button {font:inherit;font-size:14px;line-height:1;color:var(--muted-foreground,inherit);cursor:pointer;background:transparent;border:0;border-radius:8px;min-width:32px;min-height:32px;padding:0 9px}
+      .tc-layout .tc-bar-button.tc-reopen.tc-reopen.tc-reopen,#today-chat-card .tc-bar-button.tc-reopen.tc-reopen {border:1px solid var(--border,var(--line));color:inherit}
+      .tc-layout .tc-bar-button:hover {background:var(--background,var(--paper));color:inherit}
+      .tc-layout .tc-bar-button:focus-visible,.tc-divider:focus-visible {outline:2px solid var(--primary,var(--accent));outline-offset:1px}
+      .tc-layout .tc-reopen[data-unread]::before{content:'● ';color:var(--primary,var(--accent))}
       .tc-divider {cursor:col-resize;touch-action:none;user-select:none;grid-column:2;grid-row:1/3;align-self:stretch;position:relative;z-index:1}
-      .tc-divider:before{content:'';display:block;width:2px;background:var(--border,var(--line));height:100%;margin:auto}
+      .tc-divider:before{content:'';display:block;width:1px;background:transparent;height:100%;margin:auto}
+      .tc-divider:hover:before,.tc-layout.dragging .tc-divider:before{background:var(--border,var(--line))}
       .tc-divider:after{content:'';width:5px;height:36px;border-radius:6px;position:absolute;top:min(35vh,45%);left:calc(50% - 2.5px);background:var(--muted-foreground,var(--ink))}
       .tc-divider:hover:after,.tc-divider:focus:after,.tc-layout.dragging .tc-divider:after {background:var(--primary,var(--accent))}
       .tc-layout.dragging iframe {pointer-events:none}
       .tc-layout.dragging {cursor:col-resize;user-select:none}
       .tc-layout.tc-stack > #today-chat-slot {grid-area:3/1;margin-top:16px}
-      .tc-layout[data-only] > #today-chat-slot {grid-area:2/1;margin-top:0}
-      .tc-layout[data-only=chat] .tc-edge{justify-content:flex-start}
-      .tc-layout[data-only=chat] > #today-feed-pane,.tc-layout[data-only=page] > #today-chat-slot,
-      .tc-layout > [hidden],.tc-layout .tc-edge [hidden],body.tc-chat-only #today-needs {display:none!important}
-      .tc-layout[data-only] > main#today-feed-pane {max-width:none}
-      .tc-layout.tc-stack > iframe#today-feed-pane {min-height:60vh}
-      .tc-layout.tc-stack{grid-template-rows:auto auto auto}
+      .tc-layout[data-only=chat] > #today-chat-slot {grid-area:1/1/3/2;margin-top:0}
+      .tc-layout[data-only=chat] > #today-feed-pane,.tc-layout[data-only=chat] > .tc-edge,.tc-layout[data-only=page] > #today-chat-slot,
+      .tc-layout > [hidden],.tc-layout .tc-bar-button[hidden],body.tc-chat-only #today-needs {display:none!important}
+      .tc-layout.tc-stack {grid-template-rows:46px auto auto}
+      .tc-layout.tc-stack[data-only=chat] {grid-template-rows:auto}
+      .tc-layout.tc-stack[data-only=chat] > #today-chat-slot {grid-area:1/1}
+      .tc-layout.tc-stack > #today-feed-pane {height:auto;min-height:320px}
+      .tc-layout.tc-stack > iframe#today-feed-pane {height:60vh}
     `));
     const closePage = button('hide-page', '×'),
       closeChat = button('hide', '×');
@@ -196,11 +201,14 @@
       ]) {
       b.title = label;
       b.setAttribute('aria-label', label);
+      b.className = 'tc-bar-button';
     }
     const reopen = button('reopen', '');
+    reopen.className = 'tc-bar-button tc-reopen';
+    // The page's top bar is a sibling, so a hosted frame never reloads.
     const edge = el('div', {
       class: 'tc-edge'
-    }, closePage, reopen);
+    }, el('h2', {class:'tc-title'}, 'Today'), closePage);
     const bar = el('div', {
       role: 'separator',
       'aria-orientation': 'vertical',
@@ -210,7 +218,7 @@
       class: 'tc-divider'
     });
     layout.append(edge, bar);
-    more.after(closeChat);
+    card.firstChild.append(closeChat);
     let width = 0,
       min = 0,
       max = 0;
@@ -240,7 +248,9 @@
       document.body.classList.toggle('tc-chat-only', closed === 'page');
       closeChat.hidden = closePage.hidden = !!closed;
       reopen.hidden = !closed;
-      reopen.textContent = 'Show ' + closed;
+      // The way back is in the top bar of the pane that is still open.
+      (closed === 'page' ? card.firstChild : edge).append(reopen);
+      reopen.textContent = closed === 'page' ? 'Show today' : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
       size();
@@ -315,31 +325,28 @@
       sprintPicker = null;
       refreshPeople = true;
     }
-    menu.hidden = people.hidden = true;
+    people.hidden = true;
     if (refreshPeople) {
       refreshPeople = false;
       renderAgents();
     }
     agent.setAttribute('aria-expanded', 'false');
-    more.setAttribute('aria-expanded', 'false');
   }
   closeMenus();
-  for (const [trigger, pop] of [
-      [agent, people],
-      [more, menu]
-    ]) {
-    trigger.setAttribute('aria-controls', pop.id);
-    trigger.onclick = () => {
-      const open = pop.hidden || sprintPicker;
-      closeMenus();
-      if (open) {
-        pop.hidden = false;
-        trigger.setAttribute('aria-expanded', 'true');
-        if (pop === people) focusRow(people.querySelector('[aria-current=true]') || people
-          .firstElementChild);
-      }
-    };
+  // The list opens right below the row that names the agent.
+  function openPeople() {
+    card.style.setProperty('--tc-pop', (to.offsetTop + to.offsetHeight + 6) + 'px');
+    people.hidden = false;
   }
+  agent.setAttribute('aria-controls', people.id);
+  agent.onclick = () => {
+    const open = people.hidden || sprintPicker;
+    closeMenus();
+    if (!open) return;
+    openPeople();
+    agent.setAttribute('aria-expanded', 'true');
+    focusRow(people.querySelector('[aria-current=true]') || people.firstElementChild);
+  };
 
   function focusRow(row) {
     if (!row) return;
@@ -373,12 +380,11 @@
     }
   };
   document.addEventListener('click', e => {
-    if (!card.firstChild.contains(e.target) && !menu.contains(e.target) && !people.contains(e.target) && e.target !== sprintPicker) closeMenus()
+    if (!to.contains(e.target) && !people.contains(e.target) && e.target !== sprintPicker) closeMenus()
   });
   card.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
-      const trigger = sprintPicker || (people.hidden ? more : agent);
-      if (!people.hidden || !menu.hidden) trigger.focus();
+      if (!people.hidden) (sprintPicker || agent).focus();
       closeMenus()
     }
   });
@@ -417,40 +423,18 @@
   });
   const computerLabel = el('label', {}, 'Computer ', computer);
   computerLabel.hidden = true;
-  menu.append(computerLabel);
+  to.append(computerLabel);
   const appoint = button('assign', '');
-  function updateMenu() {
-    more.hidden = !Array.from(menu.children).some(item => !item.hidden);
-  }
+  // The open list keeps its rows, so this is set whenever it is drawn.
   function assistantAction(a) {
     appoint.remove();
-    if (!account && !view.phone && view.can_start && a?.memberName && !a.busy && !a.seats.includes('assistant')) {
-      appoint.textContent = 'Make ' + a.nick + ' my assistant';
-      appoint.disabled = !!view.working;
-      appoint.title = view.working ? 'Wait for your assistant to finish answering.' : '';
-      appoint.onclick = () => assign(a);
-      menu.prepend(appoint);
-    }
-    updateMenu();
+    if (sprintPicker || account || view.phone || !view.can_start || !a?.memberName || a.busy || a.seats.includes('assistant')) return;
+    appoint.textContent = 'Make ' + a.nick + ' my assistant';
+    appoint.disabled = !!view.working;
+    appoint.title = view.working ? 'Wait for your assistant to finish answering.' : '';
+    appoint.onclick = () => assign(a);
+    people.append(appoint);
   }
-  // Hosted destinations are supplied by the signed-in page, never by a
-  // feed frame, reply, URL parameter or computer choice.
-  async function menuLinks() {
-    const pages = account ? null : await window.todayPages;
-    const views = (slot.dataset.views || '').split(' ');
-    for (const [label, key] of [
-        ['Sprints', 'sprint'],
-        ['Rooms', 'meet'],
-        ['Team', 'team']
-      ]) {
-      const href = account ? (views.includes(key) ? '/view/' + key : '') : pages?.get(key);
-      if (href) menu.append(el('a', {
-        href
-      }, label));
-    }
-    updateMenu();
-  }
-  menuLinks();
   let machine = '',
     active = '',
     view = {},
@@ -503,7 +487,6 @@
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
     computerLabel.hidden = choices.length === 1 && !!computer.value;
-    updateMenu();
   }
   computer.onchange = () => {
     if (!computer.value || machine === computer.value || send.disabled) return;
@@ -668,7 +651,7 @@
       return;
     }
     if (!active && view.needs_assistant && !account) {
-      agent.textContent = 'Choose an agent ⌄';
+      agent.textContent = 'Choose an agent';
       form.hidden = true;
       assistantAction(null);
       list.replaceChildren(el('div', {class:'tc-empty'}, 'Choose an agent to talk to.'));
@@ -703,7 +686,7 @@
     closeMenus();
     epoch++;
     clearTimeout(timer);
-    agent.disabled = more.disabled = send.disabled = true;
+    agent.disabled = send.disabled = true;
     try {
       const res = await fetch('/api/today/chat/assistant', {
         method: 'POST',
@@ -720,7 +703,7 @@
     } catch {
       status('Could not confirm the assistant change.');
     } finally {
-      agent.disabled = more.disabled = false;
+      agent.disabled = false;
       send.disabled = !current()?.seat && launch.hidden;
       schedule(!!view.working);
     }
@@ -811,9 +794,7 @@
       a.seat && !a.running && a.seat !== 'assistant' ? a.nick +
       "'s session has ended. Your message waits for the next one." : '';
     availability.hidden = !availability.textContent;
-    agent.replaceChildren(...label(a, false), el('span', {
-      'aria-hidden': 'true'
-    }, '⌄'));
+    agent.replaceChildren(...label(a, false));
     agent.querySelector('strong').id = 'today-chat-title';
     send.textContent = a.seat ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
@@ -975,6 +956,7 @@
     if (agents.length) people.append(el('small', {class:'tc-count'},
       running + (running === 1 ? ' running session. ' : ' running sessions. ') +
       'The feed also counts stopped agents and agents without a chat terminal.'));
+    assistantAction(current());
   }
 
   function workPicker(a, projects) {
@@ -1032,7 +1014,7 @@
         people.scrollTop = 0;
       };
       filter.oninput();
-      people.hidden = false;
+      openPeople();
       filter.focus();
     };
     return {toggle, folder, destination() {

@@ -7,3 +7,8 @@ import _ "embed"
 
 //go:embed today_chat.js
 var TodayChat string
+
+// Pulse draws the dashboard strip above both Today pages.
+//
+//go:embed pulse.js
+var Pulse string

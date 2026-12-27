@@ -260,11 +260,10 @@ func TestTodayNoAssistantStart(t *testing.T) {
 func TestTodayAssistantMenu(t *testing.T) {
 	ctx, f := visitRoster(t, true, true, false, true)
 	useChat(t, ctx, seeChat("Choose an agent to talk to."), chromedp.Poll(`!document.body.innerText.includes('your assistant')`, nil), clickChat("Yara"), seeChat("Start and send"),
-		chromedp.Click("[aria-label=More]", chromedp.ByQuery), clickChat("Make Yara my assistant"),
+		clickChat("Yara"), clickChat("Make Yara my assistant"),
 		chromedp.Poll(`document.querySelector('#today-chat-send').innerText==='Send'`, nil), clickChat("Yara"), seeChat("your assistant"),
 		chromedp.Poll(`document.querySelector('.tc-agent').innerText.includes('Yara')`, nil),
-		chromedp.KeyEvent(kb.Escape), chromedp.Click("[aria-label=More]", chromedp.ByQuery),
-		chromedp.Poll(`!document.querySelector('#today-chat-menu').innerText.includes('my assistant')`, nil))
+		chromedp.Poll(`!document.querySelector('#today-chat-people').innerText.includes('my assistant')`, nil))
 	f.Lock()
 	defer f.Unlock()
 	if len(f.assignments) != 1 || f.assignments[0].Name != "yara" || len(f.starts)+len(f.posts) != 0 {
@@ -274,8 +273,8 @@ func TestTodayAssistantMenu(t *testing.T) {
 
 func TestTodayAssistantChange(t *testing.T) {
 	ctx, f := visitChat(t)
-	useChat(t, ctx, chromedp.Click("[aria-label=More]", chromedp.ByQuery), chromedp.Poll(`!document.body.innerText.includes('my assistant')`, nil),
-		clickChat("Silas"), clickChat("Garden plan"), chromedp.Click("[aria-label=More]", chromedp.ByQuery), clickChat("Make Maya my assistant"),
+	useChat(t, ctx, clickChat("Silas"), chromedp.Poll(`!document.body.innerText.includes('my assistant')`, nil),
+		clickChat("Garden plan"), clickChat("Maya"), clickChat("Make Maya my assistant"),
 		chromedp.Poll(`document.querySelector('.tc-agent')?.textContent.includes('your assistant')&&document.querySelector('.tc-agent strong').textContent==='Maya'`, nil))
 	f.Lock()
 	defer f.Unlock()

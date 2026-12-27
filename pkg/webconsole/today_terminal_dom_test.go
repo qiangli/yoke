@@ -414,7 +414,7 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 		t.Fatalf("initial capture %q, viewer %q: %v", b, received, err)
 	}
 	useChat(t, ctx, chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
-		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), clickChat("Show page"),
+		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), clickChat("Show today"),
 		chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), clickChat("Show chat"),
 		chromedp.Click(`//button[normalize-space(.)="Chat"]`, chromedp.BySearch), chromedp.Reload(), clickChat("Orchid"))
 	open()
@@ -444,7 +444,7 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 			t.Fatalf("wrong input on original process %d: %q %v", card.PID, b, err)
 		}
 	}
-	useChat(t, ctx, chromedp.KeyEvent("q"), chromedp.Poll(`termText().includes("FINISHED")&&/ended/i.test(document.body.innerText)&&document.querySelector('#today-chat-head').innerText.includes('not running')&&viewer.element.offsetWidth>0`, nil))
+	useChat(t, ctx, chromedp.KeyEvent("q"), chromedp.Poll(`termText().includes("FINISHED")&&/ended/i.test(document.body.innerText)&&document.querySelector('#today-chat-to').innerText.includes('not running')&&viewer.element.offsetWidth>0`, nil))
 }
 
 func todayUnansweredMail(t *testing.T) {

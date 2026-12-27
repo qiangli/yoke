@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -68,8 +69,8 @@ func TestTodayClosePanels(t *testing.T) {
 	useChat(t, ctx, typeChat("unsent"), chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), chromedp.Focus("[aria-label='Close chat']", chromedp.ByQuery), chromedp.KeyEvent(kb.Enter), layoutWait(`!bar.offsetWidth&&!chat.offsetWidth&&page.offsetWidth>1000&&document.activeElement.innerText==='Show chat'`))
 	answer.Store(true)
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
-		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show page'`),
-		chromedp.Reload(), seeChat("Show page"), clickChat("Show page"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
+		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),
+		chromedp.Reload(), seeChat("Show today"), clickChat("Show today"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
 		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), clickChat("Show chat"), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
 }
 
@@ -123,31 +124,20 @@ func TestTodayLocalLinks(t *testing.T) {
 		}
 	}
 
-	// The header and the chat menu navigate in the original tab.
-	for _, section := range []struct {
-		selector     string
-		destinations []string
-	}{
-		{"#today-nav", []string{"/today/", "/sprint/", "/team/"}},
-		{"#today-chat-menu", []string{"/sprint/", "/meet/", "/team/"}},
-	} {
-		for i, want := range section.destinations {
-			useChat(t, ctx, page.BringToFront(), chromedp.Navigate(base+"/today/"), layoutWait("document.querySelector('iframe').style.height==='604px'"))
-			if section.selector == "#today-chat-menu" {
-				useChat(t, ctx, chromedp.Click("[aria-label=More]", chromedp.ByQuery))
+	// The header navigates in the original tab.
+	for i, want := range []string{"/today/", "/sprint/", "/team/"} {
+		if want == "/today/" {
+			continue // Already on Today. The navigation case checks its current link.
+		}
+		useChat(t, ctx, page.BringToFront(), chromedp.Navigate(base+"/today/"), layoutWait("document.querySelector('iframe').style.height==='604px'"),
+			chromedp.Click(fmt.Sprintf("#today-nav a:nth-of-type(%d)", i+1), chromedp.ByQuery), chromedp.WaitVisible("body", chromedp.ByQuery))
+		select {
+		case path := <-hits:
+			if path != want {
+				t.Fatalf("header got %s, want %s", path, want)
 			}
-			if want == "/today/" {
-				continue // Already on Today. The navigation case checks its current link.
-			}
-			useChat(t, ctx, chromedp.Click(fmt.Sprintf("%s a:nth-of-type(%d)", section.selector, i+1), chromedp.ByQuery), chromedp.WaitVisible("body", chromedp.ByQuery))
-			select {
-			case path := <-hits:
-				if path != want {
-					t.Fatalf("%s got %s, want %s", section.selector, path, want)
-				}
-			case <-time.After(4 * time.Second):
-				t.Fatalf("%s did not reach %s", section.selector, want)
-			}
+		case <-time.After(4 * time.Second):
+			t.Fatalf("header did not reach %s", want)
 		}
 	}
 }
@@ -206,7 +196,7 @@ func TestTodayStatsPanel(t *testing.T) {
 		useChat(t, ctx, chromedp.Evaluate(`(()=>{
 			const stats=document.querySelector('#today-status'),box=stats.getBoundingClientRect();
 			const layout=document.querySelector('#today-layout');
-			return [window.feedStats?'duplicate in frame':'',!box.width||!box.height?'hidden':'',
+			return [window.feedStats?'duplicate in frame':'',!stats.querySelector('.pulse-tile')?'plain text':'',!box.width||!box.height?'hidden':'',
 			box.bottom>layout.getBoundingClientRect().top?'below panes':'',
 			box.right>innerWidth+1||stats.scrollWidth>stats.clientWidth+1?'overflow':''].filter(Boolean).join(', ')
 		})()`, &problem))
@@ -219,8 +209,112 @@ func TestTodayStatsPanel(t *testing.T) {
 		check(fmt.Sprint(width, " both"))
 		useChat(t, ctx, chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
 		check(fmt.Sprint(width, " chat"))
-		useChat(t, ctx, clickChat("Show page"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
+		useChat(t, ctx, clickChat("Show today"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
 		check(fmt.Sprint(width, " page"))
 		useChat(t, ctx, clickChat("Show chat"))
+	}
+}
+
+// The strip draws any entry of the status text: a count, a share, a
+// percentage, or plain words. Text from another computer stays text.
+func TestTodayDashboardStrip(t *testing.T) {
+	base, ctx, _ := todayDOMEnv(t, "<p>Feed</p>", nil)
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const line = "1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem 95% · 3 orders to ship · all quiet · <img src=x> 7%"
+	var got string
+	useChat(t, ctx, chromedp.EmulateViewport(1250, 840), chromedp.Navigate(base+"/today/"), seeChat("agent live"),
+		chromedp.Evaluate("window.todayPages.then(()=>{const p=document.querySelector('#today-status');p.show("+strconv.Quote(line)+");window.stripReady=true});void 0", nil),
+		chromedp.Poll("!!window.stripReady", nil),
+		chromedp.Evaluate(`(()=>{
+			const p=document.querySelector('#today-status'),t=[...p.children],text=n=>n.textContent.replace(/\s+/g,' ').trim();
+			const bad=[];
+			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
+			if(p.querySelector('img'))bad.push('markup drawn');
+			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/      ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
+			if(t[4].querySelector('.pulse-meter i').style.width!=='42%'||t[4].dataset.level||t[5].dataset.level!=='high')bad.push('meters');
+			if(p.closest('#today-layout'))bad.push('inside a pane');
+			t[0].focus();p.show("2 agents live");
+			if(document.activeElement!==p.children[0]||text(p)!=='2 agents live')bad.push('update');
+			p.show('');if(p.offsetHeight)bad.push('empty strip shown');
+			return bad.join(', ')})()`, &got))
+	if got != "" {
+		t.Fatal(got)
+	}
+}
+
+// The readings arrive after the page. The panes must not move under the
+// pointer when they do.
+func TestTodayStripHoldsItsPlace(t *testing.T) {
+	ctx, _ := layoutVisit(t)
+	for _, width := range []int64{1250, 390} {
+		var shift float64
+		useChat(t, ctx, chromedp.EmulateViewport(width, 844), chromedp.Evaluate(`(()=>{
+			const p=document.querySelector('#today-status'),top=()=>document.querySelector('#today-layout').getBoundingClientRect().top;
+			p.show('1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem 21% · disk 21%');
+			const full=top();p.replaceChildren();delete p.dataset.shown;
+			return Math.abs(full-top())})()`, &shift))
+		if shift > 2 {
+			t.Errorf("at %d px the panes move by %.1f px when the readings arrive", width, shift)
+		}
+	}
+}
+
+// Both panes are one pair of cards: the same top, bar, bottom, font and title
+// size, their controls in the bar and the agent choice below it.
+func TestTodayPanesAligned(t *testing.T) {
+	ctx, _ := layoutVisit(t)
+	check := func(label string, wide bool) {
+		t.Helper()
+		var got string
+		useChat(t, ctx, chromedp.Evaluate(fmt.Sprintf(`(()=>{
+			const q=s=>document.querySelector(s),box=s=>q(s).getBoundingClientRect(),near=(a,b)=>Math.abs(a-b)<1,bad=[];
+			const edge=box('.tc-edge'),page=box('#today-feed-pane'),card=box('#today-chat-card'),head=box('#today-chat-head');
+			if(%v){
+				if(!near(edge.top,card.top))bad.push('tops '+edge.top+' '+card.top);
+				if(!near(page.bottom,card.bottom))bad.push('bottoms '+page.bottom+' '+card.bottom);
+				if(!near(box('#today-status').left,page.left)||!near(box('#today-status').right,card.right))bad.push('strip width');
+			}
+			if(!near(edge.height,head.height+1)&&!near(edge.height,head.height+2)&&!near(edge.height,head.height))bad.push('bars '+edge.height+' '+head.height);
+			const titles=[...document.querySelectorAll('.tc-title')],style=n=>{const s=getComputedStyle(n);return [s.fontFamily,s.fontSize,s.fontWeight].join()};
+			if(titles.map(n=>n.textContent).join()!=='Today,Chat'&&titles.map(n=>n.textContent).join()!=='Chat,Today')bad.push('titles');
+			if(style(titles[0])!==style(titles[1]))bad.push('title fonts');
+			const body=n=>{const s=getComputedStyle(n);return s.fontFamily+s.fontSize};
+			if(body(q('#today-feed-pane'))!==body(q('#today-chat-card')))bad.push('body fonts');
+			if(!q('#today-chat-head [aria-label="Close chat"]')||!q('.tc-edge [aria-label="Close page"]'))bad.push('close buttons');
+			if(q('#today-chat-head').contains(q('#today-chat-agent'))||box('#today-chat-agent').top<head.bottom-1)bad.push('agent choice in the bar');
+			if(q('[aria-label=More]')||document.body.innerText.includes('•••'))bad.push('menu');
+			if(document.documentElement.scrollWidth>innerWidth)bad.push('overflow');
+			return bad.join(', ')})()`, wide), &got))
+		if got != "" {
+			t.Errorf("%s: %s", label, got)
+		}
+	}
+	check("wide", true)
+	useChat(t, ctx, chromedp.EmulateViewport(1920, 1200), layoutWait("page.offsetWidth>600"))
+	check("large", true)
+	useChat(t, ctx, chromedp.EmulateViewport(390, 844), layoutWait("!bar.offsetWidth"))
+	check("phone", false)
+}
+
+// A feed with no font of its own gets the chat's; its own font still wins.
+func TestTodayFeedFont(t *testing.T) {
+	const report = `<script>addEventListener('load',()=>{const s=getComputedStyle(document.body);parent.postMessage({font:s.fontSize+' '+s.fontFamily},'*')})</script>`
+	for name, tc := range map[string]struct{ feed, want string }{
+		"plain": {"<p>Feed</p>" + report, "15px ui-sans-serif"},
+		"own":   {"<style>html{font:19px serif}</style><p>Feed</p>" + report, "19px serif"},
+	} {
+		base, ctx, _ := todayDOMEnv(t, tc.feed, nil)
+		var got string
+		if err := chromedp.Run(ctx, chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := page.AddScriptToEvaluateOnNewDocument("addEventListener('message',e=>{if(e.data?.font)window.feedFont=e.data.font})").Do(ctx)
+			return err
+		}), chromedp.Navigate(base+"/today/"), chromedp.Poll("window.feedFont", &got)); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s feed font %q, want %q", name, got, tc.want)
+		}
 	}
 }

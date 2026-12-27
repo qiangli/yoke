@@ -12,24 +12,15 @@
 <style>
   #today-page {
     width: 100%;
-    max-width: 1200px;
+    max-width: 1440px;
     margin: 0 auto;
-    padding: 1.25rem 1.5rem 2rem;
+    padding: 1.25rem 1.5rem 1.5rem;
   }
-  #today-status {
-    color: var(--muted-foreground);
-    font-size: .9rem;
-    margin: 0 0 .75rem;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: .65rem 1rem;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    font-variant-numeric: tabular-nums;
-  }
-  #today-status:empty {
-    display: none;
+  #today-status { margin: 0 0 1rem; }
+  /* Its place is kept until the readings arrive, so nothing moves then. */
+  #today-status:empty:not([data-shown]) { display: block; height: 81px; background: var(--card); }
+  @media (max-width: 600px) {
+    #today-status:empty:not([data-shown]) { height: 145px; }
   }
   #today-layout {
     display: grid;
@@ -45,23 +36,18 @@
     border: 1px solid var(--warn);
     border-radius: 10px;
     padding: .75rem 1rem;
-    margin: 0 0 .75rem;
+    margin: .75rem;
     font-size: .9rem;
   }
   #today-feed-notice[hidden] { display: none; }
   #today-feed-frame {
     width: 100%;
-    min-height: 420px;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--card);
+    min-height: 100%;
+    border: 0;
     display: block;
   }
   #today-feed-frame[hidden] { display: none; }
   #today-feed-fallback {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--card);
     padding: 1rem 1.25rem;
   }
   #today-feed-fallback[hidden] { display: none; }
@@ -81,6 +67,9 @@
     min-width: 0;
   }
   #brand img { border-radius: 6px; }
+  @media (max-width: 600px) {
+    #today-page { padding: .75rem .75rem 1rem; }
+  }
   @media (max-width: 560px) {
     #bar { flex-wrap: wrap; }
     #today-who { overflow-wrap: anywhere; }
@@ -108,7 +97,7 @@
 <!--phone-dialog-->
 
 <main id="today-page">
-  <p id="today-status" role="status" aria-label="Machine statistics"></p>
+  <bashy-pulse id="today-status" role="group" aria-label="Your day at a glance"></bashy-pulse>
   <section id="today-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
   <div id="today-layout">
     <div id="today-feed-pane">
@@ -127,6 +116,7 @@
 </main>
 
 <script src="dashboard.js"></script>
+<script src="pulse.js"></script>
 <script src="today.js"></script>
 <script src="vendor/xterm.js"></script>
 <script src="term.js"></script>
