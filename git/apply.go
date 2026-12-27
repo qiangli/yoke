@@ -1,25 +1,11 @@
 package git
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"github.com/go-git/go-git/v5/plumbing"
 )
-
-// This file parses unified diffs and applies plain worktree patches.
-// apply_extended.go adds index, reverse, stdin, and binary modes.
-// Hunks apply at their @@ positions with exact context matching.
-//
-// The plain path retains support outside repositories. The extended path
-// uses the repository index and the command input attached to the context.
 
 type applyOp struct {
 	kind byte // ' ', '-', '+'
@@ -29,6 +15,7 @@ type applyOp struct {
 type applyHunk struct {
 	oldStart int
 	oldCount int
+	newCount int
 	newStart int
 	ops      []applyOp
 	// noNewlineNew records a "\ No newline" marker after a '+' line:
@@ -38,18 +25,19 @@ type applyHunk struct {
 }
 
 type applyFile struct {
-	oldPath    string // "" = create
-	newPath    string // "" = delete
-	rawOldPath string
-	rawNewPath string
-	oldHash    string
-	newHash    string
-	hunks      []applyHunk
-	execBit    *bool // non-nil = chmod to 0755 (true) / 0644 (false)
-	special    bool  // a symlink or submodule, not a plain file
-	oldMode    string
-	newMode    string
-	binary     bool
+	oldPath               string // "" = create
+	newPath               string // "" = delete
+	rawOldPath            string
+	rawNewPath            string
+	oldHash               string
+	newHash               string
+	hunks                 []applyHunk
+	special               bool // a symlink or submodule, not a plain file
+	oldMode               string
+	newMode               string
+	binary                bool
+	blocks                []applyBinaryBlock
+	copyFile, traditional bool
 }
 
 var specialMode = regexp.MustCompile(`^(?:(?:new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+) 1[26]0000$`)
@@ -64,43 +52,21 @@ func stripP1(p string) string {
 func parseApplyPatch(text string) ([]applyFile, error) {
 	var files []applyFile
 	var cur *applyFile
-	var hunk *applyHunk
-	var renameFrom, renameTo string
-	var oldMode, newMode string
+	var renameFrom, renameTo, oldMode, newMode string
 	var isNew, isDel, binary bool
-	flushHunk := func() {
-		if cur != nil && hunk != nil {
-			// Drop terminator empties: strings.Split leaves a final
-			// "" that is not a hunk line. Only trim while the
-			// old-side op count still exceeds the @@ declaration,
-			// so genuine empty context lines survive.
-			for len(hunk.ops) > 0 {
-				last := hunk.ops[len(hunk.ops)-1]
-				if last.kind != ' ' || last.line != "" {
-					break
-				}
-				n := 0
-				for _, op := range hunk.ops {
-					if op.kind != '+' {
-						n++
-					}
-				}
-				if n <= hunk.oldCount {
-					break
-				}
-				hunk.ops = hunk.ops[:len(hunk.ops)-1]
-			}
-			cur.hunks = append(cur.hunks, *hunk)
-			hunk = nil
-		}
-	}
-	// flushFile closes the current file section. A non-nil return is
-	// ErrUnsupported (a mode change beyond the exec bit); anything else
-	// is a parse failure.
-	flushFile := func() error {
-		flushHunk()
+	// A section must describe a content change or a complete metadata change.
+	flushFile := func(line int) error {
 		if cur == nil {
 			return nil
+		}
+		if (renameFrom == "") != (renameTo == "") {
+			return fmt.Errorf("error: git diff header lacks filename information (line %d)", line)
+		}
+		if len(cur.hunks) == 0 && !binary && renameFrom == "" && oldMode == "" && newMode == "" {
+			return corruptPatch(line)
+		}
+		if !isNew && !isDel && (oldMode == "") != (newMode == "") {
+			return corruptPatch(line)
 		}
 		cur.binary = binary
 		// Rename lines precede ---/+++ in git output; they win.
@@ -119,12 +85,8 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 		if oldMode != "" || newMode != "" {
 			cur.oldMode, cur.newMode = oldMode, newMode
 			if oldMode != "" && newMode != "" {
-				bit, ok := execBitFlip(oldMode, newMode)
-				if !ok && !cur.special {
+				if parseApplyMode(oldMode) == 0 || parseApplyMode(newMode) == 0 {
 					return ErrUnsupported
-				}
-				if ok && oldMode != newMode {
-					cur.execBit = &bit
 				}
 			}
 		}
@@ -141,45 +103,64 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
+		if i == len(lines)-1 && line != "" {
+			if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "diff --git") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
+				return nil, corruptPatch(i + 1)
+			}
+			break
+		}
+		if cur == nil && !strings.HasPrefix(line, "diff --git ") && !(strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")) {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			if err := flushFile(); err != nil {
+			if err := flushFile(i + 1); err != nil {
 				return nil, err
 			}
 			cur = &applyFile{}
 			resetSection()
-			if fields := strings.Fields(line); len(fields) == 4 {
-				cur.rawOldPath, cur.rawNewPath = fields[2], fields[3]
-				cur.oldPath, cur.newPath = stripP1(fields[2]), stripP1(fields[3])
-			}
+			left, right := diffNames(line[len("diff --git "):])
+			cur.rawOldPath, cur.rawNewPath = left, right
+			cur.oldPath, cur.newPath = stripP1(left), stripP1(right)
 		case strings.HasPrefix(line, "--- "):
-			if cur == nil {
-				cur = &applyFile{}
+			if i+1 >= len(lines) || !strings.HasPrefix(lines[i+1], "+++ ") {
+				return nil, corruptPatch(i + 2)
+			}
+			if cur == nil || len(cur.hunks) > 0 {
+				if err := flushFile(i + 1); err != nil {
+					return nil, err
+				}
+				cur = &applyFile{traditional: true}
 				resetSection()
 			}
-			flushHunk()
-			raw := line[4:]
+			raw := patchName(line[4:])
 			if raw == "/dev/null" {
 				isNew = true
 			} else {
 				cur.rawOldPath = raw
 				cur.oldPath = stripP1(raw)
 			}
+
 		case strings.HasPrefix(line, "+++ "):
 			if cur == nil {
 				return nil, fmt.Errorf("apply: +++ without ---")
 			}
-			raw := line[4:]
+			raw := patchName(line[4:])
 			if raw == "/dev/null" {
 				isDel = true
 			} else {
 				cur.rawNewPath = raw
 				cur.newPath = stripP1(raw)
 			}
+		case strings.HasPrefix(line, "copy from "):
+			cur.copyFile = true
+			renameFrom = patchName(line[10:])
+		case strings.HasPrefix(line, "copy to "):
+			renameTo = patchName(line[8:])
 		case strings.HasPrefix(line, "rename from "):
-			renameFrom = strings.TrimPrefix(line, "rename from ")
+			renameFrom = patchName(line[12:])
 		case strings.HasPrefix(line, "rename to "):
-			renameTo = strings.TrimPrefix(line, "rename to ")
+			renameTo = patchName(line[10:])
 		case strings.HasPrefix(line, "old mode"):
 			oldMode = strings.TrimSpace(strings.TrimPrefix(line, "old mode"))
 		case strings.HasPrefix(line, "new mode"):
@@ -196,7 +177,7 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			if oldMode == "120000" {
 				cur.special = true
 			}
-		case cur != nil && hunk == nil && specialMode.MatchString(line):
+		case cur != nil && specialMode.MatchString(line):
 			cur.special = true
 		case strings.HasPrefix(line, "index "):
 			if pair, _, ok := strings.Cut(strings.TrimPrefix(line, "index "), " "); ok {
@@ -208,137 +189,199 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			// Informational only.
 		case strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch"):
 			binary = true
-		case strings.HasPrefix(line, "@@ "):
-			if cur == nil {
-				return nil, fmt.Errorf("apply: hunk outside file")
-			}
-			if binary {
-				return nil, fmt.Errorf("apply: binary patch")
-			}
-			flushHunk()
-			rest := strings.TrimPrefix(line, "@@ ")
-			end := strings.Index(rest, " @@")
-			if end < 0 {
-				return nil, fmt.Errorf("apply: bad hunk header")
-			}
-			parts := strings.Fields(rest[:end])
-			if len(parts) < 2 {
-				return nil, fmt.Errorf("apply: bad hunk header")
-			}
-			os, oc := parseHunkRange(parts[0])
-			ns, _ := parseHunkRange(parts[1])
-			hunk = &applyHunk{oldStart: os, oldCount: oc, newStart: ns}
-		case hunk != nil && len(line) > 0 && (line[0] == ' ' || line[0] == '-' || line[0] == '+'):
-			hunk.ops = append(hunk.ops, applyOp{kind: line[0], line: line[1:]})
-		case hunk != nil && strings.HasPrefix(line, "\\ "):
-			// "\ No newline at end of file": the previous '+' line
-			// decides the result's trailing newline.
-			if n := len(hunk.ops); n > 0 {
-				if hunk.ops[n-1].kind == '+' {
-					hunk.noNewlineNew = true
+			if line == "GIT binary patch" {
+				blocks, end, e := readApplyBinary(lines, i)
+				if e != nil {
+					return nil, e
 				}
-				if hunk.ops[n-1].kind == '-' {
-					hunk.noNewlineOld = true
+				cur.blocks = blocks
+				i = end
+			}
+		case strings.HasPrefix(line, "@@"):
+			m := applyRanges.FindStringSubmatch(line)
+			if m == nil {
+				return nil, corruptPatch(i + 1)
+			}
+			var h applyHunk
+			for n, dest := range []*int{&h.oldStart, &h.oldCount, &h.newStart, &h.newCount} {
+				if m[n+1] == "" {
+					*dest = 1
+					continue
+				}
+				v, e := strconv.Atoi(m[n+1])
+				if e != nil {
+					return nil, corruptPatch(i + 1)
+				}
+				*dest = v
+			}
+			old, next := h.oldCount, h.newCount
+			for old > 0 || next > 0 {
+				i++
+				if i >= len(lines)-1 {
+					return nil, corruptPatch(i + 1)
+				}
+				body := lines[i]
+				if body == "" {
+					body = " "
+				}
+				switch body[0] {
+				case ' ':
+					old--
+					next--
+				case '-':
+					old--
+				case '+':
+					next--
+				default:
+					return nil, corruptPatch(i + 1)
+				}
+				if old < 0 || next < 0 {
+					return nil, corruptPatch(i + 1)
+				}
+				h.ops = append(h.ops, applyOp{body[0], body[1:]})
+				if i+1 < len(lines) && lines[i+1] == "\\ No newline at end of file" {
+					i++
+					if body[0] != '-' {
+						h.noNewlineNew = true
+					}
+					if body[0] != '+' {
+						h.noNewlineOld = true
+					}
 				}
 			}
-		case line == "" && hunk != nil:
-			// A real empty context line still carries its leading space.
-			// A bare empty line separates patch sections.
-			flushHunk()
-		case line == "":
-			// Between sections.
-		default:
-			if hunk != nil {
-				return nil, fmt.Errorf("apply: unrecognized input")
-			}
-			// Stray text between sections (e.g. mail headers): ignore.
+			cur.hunks = append(cur.hunks, h)
+		case len(cur.hunks) > 0 && line != "" && line != "-- " && strings.ContainsRune("+- ", rune(line[0])):
+			return nil, corruptPatch(i + 1)
 		}
 	}
-	if err := flushFile(); err != nil {
+	if err := flushFile(len(lines)); err != nil {
 		return nil, err
 	}
 	return files, nil
 }
 
-func parseHunkRange(s string) (start, count int) {
-	s = strings.TrimPrefix(s, "-")
-	s = strings.TrimPrefix(s, "+")
-	if i := strings.Index(s, ","); i >= 0 {
-		start, _ = strconv.Atoi(s[:i])
-		count, _ = strconv.Atoi(s[i+1:])
-		return start, count
-	}
-	start, _ = strconv.Atoi(s)
-	return start, 1
-}
+var applyRanges = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
 
-// execBitFlip maps an old/new mode pair to a chmod decision. Only the
-// executable bit is meaningful here; anything else stays loud.
-func execBitFlip(oldMode, newMode string) (bool, bool) {
-	norm := func(m string) string {
-		m = strings.TrimSpace(m)
-		if len(m) > 6 {
-			m = m[len(m)-6:]
+func corruptPatch(n int) error { return fmt.Errorf("error: corrupt patch at line %d", n) }
+func patchName(s string) string {
+	s, _, _ = strings.Cut(s, "\t")
+	if strings.HasPrefix(s, "\"") {
+		if name, e := strconv.Unquote(s); e == nil {
+			return name
 		}
-		return m
 	}
-	o, n := norm(oldMode), norm(newMode)
-	if o == n {
-		return false, true // no-op marker, not a decision
+	return s
+}
+func diffNames(s string) (string, string) {
+	if strings.HasPrefix(s, "\"") {
+		q, e := strconv.QuotedPrefix(s)
+		if e == nil {
+			return patchName(q), patchName(strings.TrimPrefix(s[len(q):], " "))
+		}
 	}
-	if o == "100644" && n == "100755" {
-		return true, true
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' && strings.HasPrefix(s[:i], "a/") && strings.HasPrefix(s[i+1:], "b/") && s[2:i] == s[i+3:] {
+			return s[:i], s[i+1:]
+		}
 	}
-	if o == "100755" && n == "100644" {
-		return false, true
+	for _, sep := range []string{" b/", " \"", " "} {
+		if a, b, ok := strings.Cut(s, sep); ok {
+			return a, patchName(sep[1:] + b)
+		}
 	}
-	return false, false
+	return "", ""
 }
 
 // applyOneFile verifies hunk against current lines and returns the new
 // lines plus trailing-newline state. Pure: no filesystem writes.
-func applyOneFile(current []string, endsNewline bool, hunks []applyHunk) ([]string, bool, error) {
+func applyOneFile(current []string, endsNewline bool, hunks []applyHunk, zero bool, diagnostics *strings.Builder) ([]string, bool, int, error) {
 	out := []string{}
 	pos := 0 // consumed from current (0-based)
 	newline := endsNewline
 	for hi, h := range hunks {
-		start := h.oldStart - 1 // to 0-based; 0 for insertions/new files
+		start := h.newStart - 1 - (len(out) - pos) // to 0-based; 0 for insertions/new files
 		if start < 0 {
 			start = 0
 		}
+		matches := func(at int) bool {
+			if at < pos || at > len(current) || h.oldCount > len(current)-at {
+				return false
+			}
+			if !zero && h.oldStart == 1 && at != 0 {
+				return false
+			}
+			if !zero && len(h.ops) > 0 && h.ops[len(h.ops)-1].kind != ' ' && at+h.oldCount != len(current) {
+				return false
+			}
+			j := at
+			for _, op := range h.ops {
+				if op.kind != '+' {
+					if current[j] != op.line {
+						return false
+					}
+					j++
+				}
+			}
+			if h.noNewlineOld {
+				return j == len(current) && !endsNewline
+			}
+			return j != len(current) || h.oldCount == 0 || endsNewline
+		}
+		if start > len(current) {
+			start = len(current)
+		}
+		if !matches(start) {
+			found := -1
+			for delta := 1; delta <= len(current); delta++ {
+				if matches(start + delta) {
+					found = start + delta
+					break
+				}
+				if matches(start - delta) {
+					found = start - delta
+					break
+				}
+			}
+			start = found
+		}
 		if start < pos || start > len(current) {
-			return nil, false, fmt.Errorf("apply: overlapping hunks")
+			return nil, false, h.oldStart, fmt.Errorf("hunk does not fit")
+		}
+		actual := len(out) + start - pos + 1
+		if diagnostics != nil && actual != h.newStart && h.newCount > 0 {
+			offset := actual - h.newStart
+			unit := "lines"
+			if offset == 1 || offset == -1 {
+				unit = "line"
+			}
+			fmt.Fprintf(diagnostics, "Hunk #%d succeeded at %d (offset %d %s).\n", hi+1, actual, offset, unit)
 		}
 		out = append(out, current[pos:start]...)
 		pos = start
 		for _, op := range h.ops {
 			switch op.kind {
 			case ' ':
-				if pos >= len(current) || current[pos] != op.line {
-					return nil, false, fmt.Errorf("apply: hunk %d context mismatch", hi+1)
-				}
 				out = append(out, current[pos])
 				pos++
 			case '-':
-				if pos >= len(current) || current[pos] != op.line {
-					return nil, false, fmt.Errorf("apply: hunk %d context mismatch", hi+1)
-				}
 				pos++
 			case '+':
 				out = append(out, op.line)
 			}
 		}
+		if pos < len(current) {
+			continue
+		}
 		if h.noNewlineNew {
 			newline = false
-		} else if len(h.ops) > 0 && h.ops[len(h.ops)-1].kind == '+' {
+		} else if len(h.ops) > 0 {
 			// A trailing added line without a marker ends the file
 			// with a newline (standard patch text).
 			newline = true
 		}
-		_ = hi
 	}
 	out = append(out, current[pos:]...)
-	return out, newline, nil
+	return out, newline, 0, nil
 }
 
 func splitTextLines(content string) ([]string, bool) {
@@ -359,271 +402,4 @@ func joinTextLines(lines []string, endsNewline bool) string {
 		s += "\n"
 	}
 	return s
-}
-
-func nativeApply(ctx context.Context, dir string, args []string) (*ExecResult, error) {
-	if _, ok := ctx.Value(commandInputKey{}).(io.Reader); ok {
-		hasPatch := false
-		for _, arg := range args {
-			if arg == "-" || !strings.HasPrefix(arg, "-") {
-				hasPatch = true
-			}
-		}
-		if !hasPatch {
-			return nativeApplyExtended(ctx, dir, args)
-		}
-	}
-	for _, arg := range args {
-		if arg == "--index" || arg == "--cached" || arg == "-R" || arg == "--reverse" || arg == "--binary" || arg == "-" || strings.HasPrefix(arg, "-p") {
-			return nativeApplyExtended(ctx, dir, args)
-		}
-	}
-	check := false
-	var patches []string
-	for _, a := range args {
-		switch a {
-		case "--check":
-			check = true
-		default:
-			if strings.HasPrefix(a, "-") {
-				return nil, fmt.Errorf("%w: %s", ErrUnsupported, a)
-			}
-			patches = append(patches, a)
-		}
-	}
-	if len(patches) == 0 {
-		return nil, ErrUnsupported
-	}
-
-	// Phase 0: read + parse every patch first (a missing file fails the
-	// whole run before anything is verified or written).
-	type plan struct {
-		rel      string
-		delete   bool
-		create   bool
-		lines    []string
-		newline  bool
-		execBit  *bool
-		origPath string
-	}
-	var plans []plan
-	var files []applyFile
-	for _, p := range patches {
-		full := p
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(dir, filepath.FromSlash(p))
-		}
-		raw, err := os.ReadFile(full)
-		if err != nil {
-			return &ExecResult{
-				Stderr:   fmt.Sprintf("error: can't open patch '%s': %v\n", p, err),
-				ExitCode: 128,
-			}, nil
-		}
-		if strings.Contains(string(raw), "GIT binary patch") || strings.Contains(string(raw), "Binary files ") {
-			return nativeApplyExtended(ctx, dir, args)
-		}
-		if len(raw) == 0 {
-			return &ExecResult{Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n", ExitCode: 128}, nil
-		}
-		parsed, err := parseApplyPatch(string(raw))
-		if err != nil {
-			if err == ErrUnsupported {
-				return nil, ErrUnsupported
-			}
-			return &ExecResult{Stderr: fmt.Sprintf("fatal: unrecognized input\n"), ExitCode: 128}, nil
-		}
-		files = append(files, parsed...)
-	}
-
-	// Before anything is read or written through a path.
-	var names, writes []string
-	special := false
-	touched := map[string]bool{}
-	for _, f := range files {
-		special = special || f.special
-		if f.oldPath != "" && touched[f.oldPath] || f.newPath != "" && touched[f.newPath] {
-			return nil, ErrUnsupported
-		}
-		touched[f.oldPath], touched[f.newPath] = true, true
-		for _, name := range []string{f.oldPath, f.newPath} {
-			if name != "" {
-				names = append(names, name)
-			}
-		}
-		if f.newPath != "" {
-			writes = append(writes, f.newPath)
-		}
-	}
-	repo, err := openRepo(dir)
-	if err != nil {
-		repo = nil // apply works outside a repository too
-	}
-	if err := checkPatchPaths(repo, dir, names, writes); err != nil {
-		if res, ok := unsafePathResult(err); ok && !(special && errors.Is(err, errPathIsSymlink)) {
-			return res, nil
-		}
-		return nil, ErrUnsupported
-	}
-
-	if special {
-		return nil, ErrUnsupported
-	}
-
-	// A patch has the line ends git stores; a file with eol=crlf has others.
-	stored := func(_ string, b []byte) []byte { return b }
-	onDisk := stored
-	if repo != nil {
-		if wt, err := repo.Worktree(); err == nil {
-			root := wt.Filesystem.Root()
-			filter := newEOLFilter(repo, root)
-			for _, name := range writes {
-				if err := filter.refuseConversion(filepath.ToSlash(relToRepoRoot(root, dir, name))); err != nil {
-					return &ExecResult{ExitCode: 128, Stderr: err.Error() + "\n"}, nil
-				}
-			}
-			stored = func(rel string, b []byte) []byte {
-				if name := filepath.ToSlash(relToRepoRoot(root, dir, rel)); filter.action(name).crlf {
-					return filter.toGit(name, b, plumbing.ZeroHash)
-				}
-				return b
-			}
-			onDisk = func(rel string, b []byte) []byte {
-				return filter.toWorktree(filepath.ToSlash(relToRepoRoot(root, dir, rel)), b)
-			}
-		}
-	}
-
-	for _, f := range files {
-		oldRel, newRel := f.oldPath, f.newPath
-		if oldRel == "" && newRel == "" {
-			return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-		}
-		target := newRel
-		if target == "" {
-			target = oldRel
-		}
-		if target == "" || strings.HasPrefix(target, "/") || target == "/dev/null" {
-			return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-		}
-		fullTarget := filepath.Join(dir, filepath.FromSlash(target))
-		cur, rerr := os.ReadFile(fullTarget)
-		exists := rerr == nil
-		switch {
-		case oldRel == "":
-			// New file.
-			if exists {
-				return &ExecResult{Stderr: fmt.Sprintf("error: %s: already exists in working directory\n", target), ExitCode: 1}, nil
-			}
-			if len(f.hunks) == 0 && f.execBit == nil {
-				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-			}
-			var lines []string
-			newline := true
-			for _, h := range f.hunks {
-				if h.oldCount != 0 {
-					return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-				}
-				for _, op := range h.ops {
-					if op.kind != '+' {
-						return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-					}
-					lines = append(lines, op.line)
-				}
-				if h.noNewlineNew {
-					newline = false
-				}
-			}
-			plans = append(plans, plan{rel: target, create: true, lines: lines, newline: newline, execBit: f.execBit})
-		case newRel == "":
-			// Deleted file.
-			if !exists {
-				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", target), ExitCode: 1}, nil
-			}
-			cls, _ := splitTextLines(string(stored(target, cur)))
-			if len(f.hunks) == 0 {
-				return &ExecResult{Stderr: "fatal: unrecognized input\n", ExitCode: 128}, nil
-			}
-			total := 0
-			for _, h := range f.hunks {
-				total += h.oldCount
-			}
-			if total != len(cls) {
-				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-			}
-			if _, _, err := applyOneFile(cls, true, f.hunks); err != nil {
-				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-			}
-			plans = append(plans, plan{rel: target, delete: true, execBit: f.execBit, origPath: oldRel})
-		default:
-			// Modified (possibly renamed) file.
-			src := fullTarget
-			if oldRel != newRel {
-				src = filepath.Join(dir, filepath.FromSlash(oldRel))
-			}
-			rawCur, rerr := os.ReadFile(src)
-			if rerr != nil {
-				return &ExecResult{Stderr: fmt.Sprintf("error: %s: No such file or directory\n", oldRel), ExitCode: 1}, nil
-			}
-			cls, nl := splitTextLines(string(stored(oldRel, rawCur)))
-			newLines, newNl, err := applyOneFile(cls, nl, f.hunks)
-			if err != nil {
-				return &ExecResult{Stderr: fmt.Sprintf("error: patch failed: %s\n", target), ExitCode: 1}, nil
-			}
-			plans = append(plans, plan{rel: target, lines: newLines, newline: newNl, execBit: f.execBit, origPath: oldRel})
-		}
-	}
-
-	if check {
-		return &ExecResult{Stdout: ""}, nil
-	}
-	// Removals first: a removed path may make room for a written one.
-	for _, pl := range plans {
-		gone := ""
-		switch {
-		case pl.delete:
-			gone = pl.rel
-		case pl.origPath != "" && pl.origPath != pl.rel:
-			gone = pl.origPath
-		}
-		if gone == "" {
-			continue
-		}
-		if err := removeTracked(dir, gone); err != nil {
-			return nil, ErrUnsupported
-		}
-	}
-	for _, pl := range plans {
-		if pl.delete {
-			continue
-		}
-		data := onDisk(pl.rel, []byte(joinTextLines(pl.lines, pl.newline)))
-		if pl.create && pl.execBit != nil {
-			mode := os.FileMode(0666)
-			if *pl.execBit {
-				mode = 0777
-			}
-			full, err := prepareWrite(dir, pl.rel)
-			if err != nil {
-				return nil, err
-			}
-			if err = os.WriteFile(full, data, mode); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := writeFile(dir, pl.rel, data); err != nil {
-			return nil, ErrUnsupported
-		}
-		if pl.execBit != nil {
-			mode := os.FileMode(0o644)
-			if *pl.execBit {
-				mode = os.FileMode(0o755)
-			}
-			if err := os.Chmod(filepath.Join(dir, filepath.FromSlash(pl.rel)), mode); err != nil {
-				return nil, ErrUnsupported
-			}
-		}
-	}
-	return &ExecResult{Stdout: ""}, nil
 }

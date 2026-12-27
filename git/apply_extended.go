@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,8 +24,8 @@ type applyChange struct {
 	remove    bool
 }
 
-func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
-	var check, cached, indexed, reverse, binary bool
+func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
+	var check, cached, indexed, reverse, zero, stat, verbose bool
 	strip := 1
 	var patches []string
 	for i := 0; i < len(args); i++ {
@@ -39,7 +40,13 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 		case a == "-R" || a == "--reverse":
 			reverse = true
 		case a == "--binary":
-			binary = true
+			// Historical no-op.
+		case a == "--unidiff-zero":
+			zero = true
+		case a == "--verbose" || a == "-v":
+			verbose = true
+		case a == "--stat":
+			stat = true
 		case a == "-p" && i+1 < len(args):
 			i++
 			var err error
@@ -59,7 +66,6 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 			return nil, fmt.Errorf("%w: %s", ErrUnsupported, a)
 		}
 	}
-	_ = binary // Git accepts this historical no-op switch.
 	if cached && indexed {
 		indexed = false
 	}
@@ -67,7 +73,6 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 		patches = []string{"-"}
 	}
 	var files []applyFile
-	var binaryBodies []string
 	for _, name := range patches {
 		var raw []byte
 		var err error
@@ -87,15 +92,16 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 		if err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: can't open patch '%s': %v\n", name, err)}, nil
 		}
-		if len(raw) == 0 {
-			continue
-		}
+
 		parsed, err := parseApplyPatch(string(raw))
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
 				return nil, err
 			}
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: unrecognized input\n"}, nil
+			return &ExecResult{ExitCode: 128, Stderr: err.Error() + "\n"}, nil
+		}
+		if len(parsed) == 0 {
+			return &ExecResult{ExitCode: 128, Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n"}, nil
 		}
 		if strip != 1 {
 			for j := range parsed {
@@ -117,34 +123,83 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 			}
 		}
 		files = append(files, parsed...)
-		binaryBodies = append(binaryBodies, splitApplyBinaryBodies(string(raw))...)
 	}
 	if len(files) == 0 {
 		return &ExecResult{ExitCode: 128, Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n"}, nil
 	}
 	for _, file := range files {
-		if file.binary && len(binaryBodies) == 0 {
+		if file.binary && len(file.blocks) == 0 {
 			return &ExecResult{ExitCode: 128, Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n"}, nil
 		}
 	}
+	if reverse {
+		for i := range files {
+			files[i] = reverseApplyFile(files[i])
+		}
+	}
 	repo, err := openRepo(dir)
-	if err != nil {
+	root := dir
+	idx := &index.Index{}
+	var filter *eolFilter
+	var workPrefix string
+	if err != nil && (indexed || cached) {
 		return nil, err
 	}
-	wt, err := repo.Worktree()
-	if err != nil {
-		return nil, err
+	if err == nil {
+		wt, err := repo.Worktree()
+		if err != nil {
+			return nil, err
+		}
+		root = wt.Filesystem.Root()
+		if (indexed || cached) && !stat {
+			unlock, err := lockWriteIndex(repo, wt)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { unlock(!check && outcome != nil && outcome.ExitCode == 0, &returnErr) }()
+		}
+		idx, err = repo.Storer.Index()
+		if err != nil {
+			return nil, err
+		}
+		filter = newEOLFilter(repo, root)
+		prefix := relToRepoRoot(root, dir, ".")
+		if prefix != "." {
+			prefix = filepath.ToSlash(prefix) + "/"
+			workPrefix = prefix
+			selected := files[:0]
+			for _, f := range files {
+				if f.traditional {
+					if f.oldPath != "" {
+						f.oldPath = prefix + f.oldPath
+					}
+					if f.newPath != "" {
+						f.newPath = prefix + f.newPath
+					}
+				} else if !strings.HasPrefix(firstNonemptyApplyPath(f.newPath, f.oldPath), prefix) {
+					continue
+				}
+				selected = append(selected, f)
+			}
+			files = selected
+		}
 	}
-	root := wt.Filesystem.Root()
-	// Patch paths are rooted at the worktree even when the command is run
-	// from a subdirectory. Patch file operands were resolved above using cwd.
 	dir = root
-	idx, err := repo.Storer.Index()
-	if err != nil {
-		return nil, err
+	if len(files) == 0 && !stat {
+		return &ExecResult{}, nil
 	}
-	filter := newEOLFilter(repo, root)
+
+	if stat {
+		return applyStat(files)
+	}
+	removed := map[string]bool{}
+	for _, f := range files {
+		if f.oldPath != "" && f.oldPath != f.newPath && !f.copyFile {
+			removed[f.oldPath] = true
+		}
+	}
 	var names, writes []string
+	var emptyDirs []string
 	for _, f := range files {
 		for _, p := range []string{f.oldPath, f.newPath} {
 			if p != "" {
@@ -162,39 +217,66 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 		}
 		return nil, err
 	}
+	if indexed || cached {
+		remaining := &index.Index{}
+		for _, entry := range idx.Entries {
+			if !removed[entry.Name] {
+				remaining.Entries = append(remaining.Entries, entry)
+			}
+		}
+		paths := newIndexPathSet(remaining)
+		for _, f := range files {
+			if f.newPath != "" && f.newPath != f.oldPath {
+				if res, e := paths.check(f.newPath); e != nil {
+					return &ExecResult{ExitCode: 128, Stderr: e.Error() + "\n"}, nil
+				} else if res != nil {
+					return res, nil
+				}
+			}
+		}
+	}
+	if !indexed && !cached && !reverse && len(patches) > 0 && patches[0] != "-" {
+		for _, f := range files {
+			if f.special {
+				return nil, fmt.Errorf("%w: plain symlink patch", ErrUnsupported)
+			}
+		}
+	}
+	var messages strings.Builder
 	var changes []applyChange
-	seen := make(map[string]bool)
-	binAt := 0
+	lastWrite := map[string]int{}
+	consumed := map[string]bool{}
+	previous := map[string]applyChange{}
 	for _, f := range files {
-		if reverse {
-			f = reverseApplyFile(f)
-		}
+
 		old, next := f.oldPath, f.newPath
-		path := next
-		if path == "" {
-			path = old
-		}
+		path := firstNonemptyApplyPath(old, next)
 		if path == "" {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: unrecognized input\n"}, nil
 		}
-		if seen[path] {
-			return nil, ErrUnsupported
-		}
-		seen[path] = true
-		indexOld := ""
-		if old != "" {
-			indexOld = filepath.ToSlash(relToRepoRoot(root, dir, old))
-		}
+		indexOld := old
 		var entry *index.Entry
 		if indexOld != "" {
 			entry, _ = idx.Entry(indexOld)
 		}
-		if old != "" && entry == nil && (indexed || cached) {
-			return applyFailure(path, "No such file or directory"), nil
+		prior, repeated := previous[old]
+		if old != "" && consumed[old] && !repeated {
+			return applyFailure(old, "No such file or directory"), nil
+		}
+		if verbose {
+			fmt.Fprintf(&messages, "Checking patch %s...\n", path)
+		}
+		if entry != nil && entry.Stage != 0 && (indexed || cached) {
+			return applyFailure(old, "does not exist in index"), nil
+		}
+		if old != "" && !repeated && entry == nil && (indexed || cached) {
+			return applyFailure(old, "does not exist in index"), nil
 		}
 		var source []byte
 		mode := filemode.Regular
-		if entry != nil {
+		if repeated {
+			source, mode = prior.data, prior.mode
+		} else if entry != nil && (indexed || cached) {
 			mode = canonicalEntryMode(entry.Mode)
 			blob, berr := repo.BlobObject(entry.Hash)
 			if berr != nil {
@@ -210,7 +292,7 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 				return nil, berr
 			}
 		}
-		if !cached {
+		if !cached && !repeated {
 			if old != "" {
 				full := filepath.Join(dir, filepath.FromSlash(old))
 				info, statErr := os.Lstat(full)
@@ -225,6 +307,9 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 					}
 					disk = []byte(link)
 				} else {
+					if !info.Mode().IsRegular() {
+						return nil, fmt.Errorf("%w: non-regular patch source %s", ErrUnsupported, old)
+					}
 					disk, err = os.ReadFile(full)
 					if err != nil {
 						return nil, err
@@ -233,7 +318,9 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 					if entry != nil {
 						baseHash = entry.Hash
 					}
-					disk = filter.toGit(indexOld, disk, baseHash)
+					if filter != nil {
+						disk = filter.toGit(indexOld, disk, baseHash)
+					}
 				}
 				if indexed && (plumbing.ComputeHash(plumbing.BlobObject, disk) != entry.Hash || applyDiskMode(info.Mode()) != mode) {
 					return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: %s: does not match index\n", old)}, nil
@@ -242,72 +329,114 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 					source = disk
 					mode = applyDiskMode(info.Mode())
 				}
-			} else if next != "" {
-				if _, e := os.Lstat(filepath.Join(dir, filepath.FromSlash(next))); e == nil {
-					return applyFailure(next, "already exists in working directory"), nil
+			}
+		}
+		if _, occupied := previous[next]; next != "" && old != next && occupied {
+			return applyFailure(next, "already exists in working directory"), nil
+		}
+		if next != "" && old != next && !removed[next] {
+			if indexed || cached {
+				if e, _ := idx.Entry(next); e != nil {
+					return applyFailure(next, "already exists in index"), nil
+				}
+			}
+			if !cached {
+				full := filepath.Join(root, next)
+				if info, e := os.Lstat(full); e == nil {
+					if !info.IsDir() {
+						return applyFailure(next, "already exists in working directory"), nil
+					}
+					dirs, vacated := applyVacatedDirectories(root, next, removed)
+					if !vacated {
+						return applyFailure(next, "already exists in working directory"), nil
+					}
+					emptyDirs = append(emptyDirs, dirs...)
+				}
+				for parent := filepath.Dir(next); parent != "."; parent = filepath.Dir(parent) {
+					if info, e := os.Lstat(filepath.Join(root, parent)); e == nil && !info.IsDir() && !removed[parent] {
+
+						return applyFailure(next, "already exists in working directory"), nil
+					}
 				}
 			}
 		}
-		if old == "" && next != "" {
-			if e, _ := idx.Entry(filepath.ToSlash(relToRepoRoot(root, dir, next))); e != nil {
-				return applyFailure(next, "already exists in index"), nil
-			}
+		if workPrefix != "" && old != "" && old != next && !f.copyFile && !strings.HasPrefix(old, workPrefix) {
+			return nil, fmt.Errorf("%w: rename from outside the current directory: %s", ErrUnsupported, old)
 		}
 		var result []byte
+		failedLine := 1
 		if f.binary {
 			if f.oldHash != "" && strings.Trim(f.oldHash, "0") != "" && !strings.HasPrefix(plumbing.ComputeHash(plumbing.BlobObject, source).String(), f.oldHash) {
 				currentHash := plumbing.ComputeHash(plumbing.BlobObject, source).String()
 				return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: the patch applies to '%s' (%s), which does not match the current contents.\nerror: %s: patch does not apply\n", path, currentHash, path)}, nil
 			}
-			if binAt >= len(binaryBodies) {
-				return &ExecResult{ExitCode: 128, Stderr: "fatal: unrecognized input\n"}, nil
-			}
-			result, err = applyBinaryBody(binaryBodies[binAt], source, reverse)
-			binAt++
+			result, err = f.binaryResult(source, reverse)
 			if err == nil && f.newHash != "" && strings.Trim(f.newHash, "0") != "" && !strings.HasPrefix(plumbing.ComputeHash(plumbing.BlobObject, result).String(), f.newHash) {
 				err = fmt.Errorf("binary patch result hash mismatch")
 			}
 		} else {
 			lines, newline := splitTextLines(string(source))
 			var out []string
-			out, newline, err = applyOneFile(lines, newline, f.hunks)
+			var diagnostics *strings.Builder
+			if verbose {
+				diagnostics = &messages
+			}
+			out, newline, failedLine, err = applyOneFile(lines, newline, f.hunks, zero, diagnostics)
 			result = []byte(joinTextLines(out, newline))
 		}
 		if err != nil {
-			line := 1
-			if len(f.hunks) > 0 {
-				line = f.hunks[0].oldStart
-			}
-			return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: patch failed: %s:%d\nerror: %s: patch does not apply\n", path, line, path)}, nil
+			return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: patch failed: %s:%d\nerror: %s: patch does not apply\n", path, failedLine, path)}, nil
 		}
+
 		if next == "" && len(result) != 0 {
 			return applyFailure(path, "patch does not apply"), nil
 		}
 		if f.newMode != "" {
 			mode = parseApplyMode(f.newMode)
 		}
+		if !cached && mode == filemode.Symlink && next != "" && (len(result) == 0 || bytes.IndexByte(result, 0) >= 0) {
+			return applyFailure(next, "invalid symlink target"), nil
+		}
 		if mode == filemode.Empty {
 			return nil, ErrUnsupported
 		}
-		changes = append(changes, applyChange{old: old, next: next, data: result, mode: mode, remove: next == ""})
+		if filter != nil && next != "" && !cached {
+			if err := filter.refuseConversion(next); err != nil {
+				return &ExecResult{ExitCode: 128, Stderr: err.Error() + "\n"}, nil
+			}
+		}
+		if f.copyFile {
+			old = ""
+		}
+		change := applyChange{old: old, next: next, data: result, mode: mode, remove: next == ""}
+		if old != "" && old != next {
+			consumed[old] = true
+			delete(previous, old)
+			delete(lastWrite, old)
+		}
+		if next != "" {
+			lastWrite[next] = len(changes)
+		}
+		changes = append(changes, change)
+		if next != "" {
+			previous[next] = change
+		}
 	}
 	if check {
-		return &ExecResult{}, nil
+		return &ExecResult{Stderr: messages.String()}, nil
 	}
 	if indexed || cached {
-		unlock, err := lockWriteIndex(repo, wt)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 		for _, change := range changes {
 			if change.old != "" {
-				_, _ = idx.Remove(filepath.ToSlash(relToRepoRoot(root, dir, change.old)))
+				_, _ = idx.Remove(change.old)
 			}
-			if change.remove {
+		}
+		for i, change := range changes {
+			last, exists := lastWrite[change.next]
+			if change.remove || !exists || last != i {
 				continue
 			}
-			name := filepath.ToSlash(relToRepoRoot(root, dir, change.next))
+			name := change.next
 			obj := repo.Storer.NewEncodedObject()
 			obj.SetType(plumbing.BlobObject)
 			obj.SetSize(int64(len(change.data)))
@@ -326,7 +455,10 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 			if err != nil {
 				return nil, err
 			}
-			e := idx.Add(name)
+			e, _ := idx.Entry(name)
+			if e == nil {
+				e = idx.Add(name)
+			}
 			e.Mode = change.mode
 			e.Hash = hash
 		}
@@ -338,22 +470,27 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 	if !cached {
 		for _, change := range changes {
 			if change.old != "" && (change.remove || change.old != change.next) {
+				if _, e := os.Lstat(filepath.Join(root, change.old)); os.IsNotExist(e) {
+					continue
+				}
 				if err := removeTracked(dir, change.old); err != nil {
 					return nil, err
 				}
 			}
 		}
-		for _, change := range changes {
-			if change.remove {
+		for i := len(emptyDirs) - 1; i >= 0; i-- {
+			if e := os.Remove(emptyDirs[i]); e != nil && !os.IsNotExist(e) {
+				return nil, e
+			}
+		}
+		for i, change := range changes {
+			last, exists := lastWrite[change.next]
+			if change.remove || !exists || last != i {
 				continue
 			}
 			name := change.next
 			if change.mode == filemode.Symlink {
-				if change.old == change.next && change.old != "" {
-					if err := removeTracked(dir, name); err != nil {
-						return nil, err
-					}
-				}
+
 				full, err := prepareWrite(dir, name)
 				if err != nil {
 					return nil, err
@@ -362,21 +499,30 @@ func nativeApplyExtended(ctx context.Context, dir string, args []string) (outcom
 					return nil, err
 				}
 			} else {
-				data := filter.toWorktree(filepath.ToSlash(relToRepoRoot(root, dir, name)), change.data)
-				if err := writeFile(dir, name, data); err != nil {
-					return nil, err
+				data := change.data
+				if filter != nil {
+					data = filter.toWorktree(name, data)
 				}
-				perm := os.FileMode(0644)
+				full, e := prepareWrite(root, name)
+				if e != nil {
+					return nil, e
+				}
+				perm := os.FileMode(0666)
 				if change.mode == filemode.Executable {
-					perm = 0755
+					perm = 0777
 				}
-				if err := os.Chmod(filepath.Join(dir, filepath.FromSlash(name)), perm); err != nil {
-					return nil, err
+				if e = os.WriteFile(full, data, perm); e != nil {
+					return nil, e
 				}
 			}
 		}
 	}
-	return &ExecResult{}, nil
+	if verbose {
+		for _, f := range files {
+			fmt.Fprintf(&messages, "Applied patch %s cleanly.\n", firstNonemptyApplyPath(f.newPath, f.oldPath))
+		}
+	}
+	return &ExecResult{Stderr: messages.String()}, nil
 }
 
 func applyFailure(path, why string) *ExecResult {
@@ -423,6 +569,7 @@ func reverseApplyFile(f applyFile) applyFile {
 	f.oldHash, f.newHash = f.newHash, f.oldHash
 	for i := range f.hunks {
 		h := &f.hunks[i]
+		h.oldCount, h.newCount = h.newCount, h.oldCount
 		h.oldStart, h.newStart = h.newStart, h.oldStart
 		h.noNewlineNew, h.noNewlineOld = h.noNewlineOld, h.noNewlineNew
 		for j := range h.ops {
@@ -455,4 +602,78 @@ func checkExtendedApplyPaths(repo *gogit.Repository, dir string, files []applyFi
 		return &unsafePathError{name: name, cause: fmt.Errorf("%q is also a file", file)}
 	}
 	return nil
+}
+
+func applyVacatedDirectories(root, name string, removed map[string]bool) ([]string, bool) {
+	var dirs []string
+	err := filepath.WalkDir(filepath.Join(root, name), func(p string, d os.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+		} else {
+			rel, e := filepath.Rel(root, p)
+			if e != nil {
+				return e
+			}
+			if !removed[filepath.ToSlash(rel)] {
+				return fmt.Errorf("occupied")
+			}
+		}
+		return nil
+	})
+	return dirs, err == nil
+}
+
+func applyStat(files []applyFile) (*ExecResult, error) {
+	type row struct {
+		name           string
+		added, deleted int
+		binary         bool
+	}
+	var rows []row
+	width, ins, del := 0, 0, 0
+	for _, f := range files {
+
+		n := f.newPath
+		if n == "" {
+			n = f.oldPath
+		}
+		r := row{name: quotePath(n, false), binary: f.binary}
+		for _, h := range f.hunks {
+			for _, op := range h.ops {
+				switch op.kind {
+				case '+':
+					r.added++
+				case '-':
+					r.deleted++
+				}
+			}
+		}
+		width = max(width, len(r.name))
+		rows = append(rows, r)
+		ins += r.added
+		del += r.deleted
+	}
+	var out strings.Builder
+	for _, r := range rows {
+		if r.binary {
+			fmt.Fprintf(&out, " %-*s |  Bin\n", width, r.name)
+			continue
+		}
+		if width+r.added+r.deleted > 68 {
+			return nil, fmt.Errorf("%w: --stat for wide patches", ErrUnsupported)
+		}
+		fmt.Fprintf(&out, " %-*s | %4d %s%s\n", width, r.name, r.added+r.deleted, strings.Repeat("+", r.added), strings.Repeat("-", r.deleted))
+	}
+	out.WriteString(renderShortStat(len(files), ins, del))
+	return &ExecResult{Stdout: out.String()}, nil
+}
+
+func firstNonemptyApplyPath(next, old string) string {
+	if next != "" {
+		return next
+	}
+	return old
 }

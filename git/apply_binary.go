@@ -11,83 +11,71 @@ import (
 
 const gitBase85 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
 
-func splitApplyBinaryBodies(patch string) []string {
-	var bodies []string
-	for _, section := range strings.Split(patch, "diff --git ")[1:] {
-		if i := strings.Index(section, "GIT binary patch\n"); i >= 0 {
-			bodies = append(bodies, section[i+len("GIT binary patch\n"):])
-		}
-	}
-	return bodies
+type applyBinaryBlock struct {
+	kind string
+	data []byte
 }
 
-func applyBinaryBody(body string, source []byte, reverse bool) ([]byte, error) {
-	lines := strings.Split(body, "\n")
-	var blocks []struct {
-		kind string
-		size int
-		data []byte
-	}
-	for i := 0; i < len(lines); {
-		line := lines[i]
-		if !strings.HasPrefix(line, "literal ") && !strings.HasPrefix(line, "delta ") {
-			i++
-			continue
+// Binary blocks end with a blank line, including the last block in a patch.
+func readApplyBinary(lines []string, header int) ([]applyBinaryBlock, int, error) {
+	var blocks []applyBinaryBlock
+	i := header + 1
+	for i < len(lines) {
+		kind, n, ok := strings.Cut(lines[i], " ")
+		if !ok || (kind != "literal" && kind != "delta") {
+			break
 		}
-		kind, n, _ := strings.Cut(line, " ")
-		size, err := strconv.Atoi(n)
-		if err != nil || size < 0 {
-			return nil, fmt.Errorf("invalid binary patch size")
+		size, e := strconv.Atoi(n)
+		if e != nil || size < 0 {
+			return nil, i, corruptPatch(i + 1)
 		}
 		i++
 		var packed []byte
-		for i < len(lines) && lines[i] != "" {
-			decoded, err := decodeGit85Line(lines[i])
-			if err != nil {
-				return nil, err
+		for i < len(lines)-1 && lines[i] != "" {
+			data, e := decodeGit85Line(lines[i])
+			if e != nil {
+				return nil, i, corruptPatch(i + 1)
 			}
-			packed = append(packed, decoded...)
+			packed = append(packed, data...)
 			i++
 		}
-		zr, err := zlib.NewReader(bytes.NewReader(packed))
-		if err != nil {
-			return nil, err
+		if i >= len(lines)-1 || lines[i] != "" {
+			return nil, i, corruptPatch(i + 1)
 		}
-		data, err := io.ReadAll(io.LimitReader(zr, int64(size)+1))
+		zr, e := zlib.NewReader(bytes.NewReader(packed))
+		if e != nil {
+			return nil, i, corruptPatch(i + 1)
+		}
+		data, e := io.ReadAll(io.LimitReader(zr, int64(size)+1))
 		closeErr := zr.Close()
-		if err != nil {
-			return nil, err
+		if e != nil || closeErr != nil || len(data) != size {
+			return nil, i, corruptPatch(i + 1)
 		}
-		if closeErr != nil {
-			return nil, closeErr
+		blocks = append(blocks, applyBinaryBlock{kind, data})
+		i++
+		if len(blocks) > 2 {
+			return nil, i, corruptPatch(i)
 		}
-		if len(data) != size {
-			return nil, fmt.Errorf("binary patch size mismatch")
-		}
-		blocks = append(blocks, struct {
-			kind string
-			size int
-			data []byte
-		}{kind, size, data})
 	}
+	if len(blocks) == 0 {
+		return nil, header, corruptPatch(header + 1)
+	}
+	return blocks, i - 1, nil
+}
+
+func (f applyFile) binaryResult(source []byte, reverse bool) ([]byte, error) {
 	at := 0
 	if reverse {
 		at = 1
 	}
-	if at >= len(blocks) {
+	if at >= len(f.blocks) {
 		return nil, fmt.Errorf("missing binary patch block")
 	}
-	b := blocks[at]
-	if b.kind == "literal" {
-		if len(b.data) != b.size {
-			return nil, fmt.Errorf("binary literal size mismatch")
-		}
-		return b.data, nil
+	block := f.blocks[at]
+	if block.kind == "literal" {
+		return block.data, nil
 	}
-	if len(b.data) != b.size {
-		return nil, fmt.Errorf("binary delta size mismatch")
-	}
-	return applyGitDelta(source, b.data)
+	return applyGitDelta(source, block.data)
 }
 
 func decodeGit85Line(line string) ([]byte, error) {
