@@ -22,11 +22,11 @@
   #today-chat-card button:disabled{opacity:.6;cursor:wait}
   #today-chat-head {display:flex;align-items:center;flex:none;box-sizing:border-box;height:45px;padding:0 8px 0 16px;gap:8px;border-bottom:1px solid var(--border)}
   #today-chat-head > .tc-title {margin:0 auto 0 0}
-  .tc-title {font-size:15px;font-weight:650;line-height:1.3}
+  .tc-title {font:inherit;font-size:15px;font-weight:650;line-height:1.3;color:inherit}
   #today-chat-to {display:flex;flex-wrap:wrap;flex:none;gap:8px;padding:12px 16px 0}
   #today-chat-to label {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted-foreground);max-width:100%}
   #today-chat-card #today-chat-computer {border:1px solid var(--border);border-radius:8px;padding:6px;min-width:0;color:var(--foreground);background:var(--card)}
-  #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1 1 14rem;border:1px solid var(--border);border-radius:10px;padding:7px 12px}
+  #today-chat-card #today-chat-agent {display:flex;min-width:0;align-items:center;gap:10px;text-align:left;flex:1 1 14rem;border:1px solid var(--border);border-radius:10px;padding:7px 12px;min-height:38px}
   #today-chat-card #today-chat-agent[aria-expanded=true] {border-color:var(--primary)}
   #today-chat-card .tc-switch {border:1px solid var(--border);padding:5px 9px;font-size:14px}
   #today-chat-card .tc-switch:disabled {cursor:help}
@@ -71,14 +71,14 @@
   .tc-pop #today-chat-assign {display:block;text-align:left;width:100%;padding:10px;border-top:1px solid var(--border);border-radius:0;color:var(--primary);font-weight:600}
   #today-chat-list{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
   .tc-msg{flex:none;align-self:flex-start;max-width:88%;border-radius:14px 14px 14px 4px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--muted)}
-  .tc-owner{align-self:flex-end;border-radius:14px 14px 4px 14px;background:var(--primary);color:white}
+  .tc-owner{align-self:flex-end;border-radius:14px 14px 4px 14px;background:var(--primary);color:var(--on-accent,white)}
   .tc-owner a {color:inherit}
   .tc-who{font-size:12px;margin-top:3px}
   .tc-owner .tc-who{color:inherit}
   #today-chat-form {display:flex;gap:8px;align-items:end;border:1px solid var(--border);margin:12px 16px 16px;padding:9px;border-radius:12px}
   #today-chat-form:focus-within{border-color:var(--primary)}
   #today-chat-input {flex:1;resize:none;padding:4px;min-width:0;outline:none}
-  #today-chat-card #today-chat-send{background:var(--primary);color:white;font-weight:600;padding:7px 15px}
+  #today-chat-card #today-chat-send{background:var(--primary);color:var(--on-accent,white);font-weight:600;padding:7px 15px}
   #today-chat-launch,#today-chat-notice:not(:empty){padding:8px 16px 0;font-size:14px}
   #today-chat-launch{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
   #today-chat-card #today-chat-project{border:1px solid var(--border);border-radius:6px;padding:4px;max-width:100%;background:var(--card)}
@@ -166,10 +166,10 @@
     if (hosted) layout.classList.add('tc-hosted');
     document.head.append(el('style', {}, `
       .tc-layout.tc-layout {--tc-height:clamp(440px,calc(100dvh - 14rem),1100px);display:grid;position:relative;gap:0!important;grid-template-columns:minmax(0,1fr);grid-template-rows:46px calc(var(--tc-height) - 46px);align-items:stretch;min-width:0}
-      .tc-layout.tc-hosted {--tc-height:clamp(440px,calc(100dvh - 12rem),1600px);box-sizing:border-box;padding:0 16px 16px;flex:none}
-      .tc-layout > #today-feed-pane {grid-column:1;grid-row:2;min-width:0;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;order:0;overflow:auto;background:var(--card);border:1px solid var(--border,var(--line));border-top:0;border-radius:0 0 14px 14px}
+      .tc-layout.tc-hosted {--tc-card:var(--paper);--tc-height:clamp(440px,calc(100dvh - 11.5rem),1600px);box-sizing:border-box;padding:0 16px 16px;flex:none}
+      .tc-layout > #today-feed-pane {grid-column:1;grid-row:2;min-width:0;box-sizing:border-box;width:100%;max-width:none;height:100%;min-height:0;margin:0;order:0;overflow:auto;background:var(--tc-card,var(--card));border:1px solid var(--border,var(--line));border-top:0;border-radius:0 0 14px 14px}
       .tc-layout > #today-chat-slot {grid-column:3;grid-row:1/3;min-width:0;order:0}
-      .tc-layout .tc-edge {display:flex;align-items:center;grid-area:1/1;box-sizing:border-box;height:46px;gap:8px;padding:0 8px 0 16px;background:var(--card);border:1px solid var(--border,var(--line));border-radius:14px 14px 0 0}
+      .tc-layout .tc-edge {display:flex;align-items:center;grid-area:1/1;box-sizing:border-box;height:46px;gap:8px;padding:0 8px 0 16px;background:var(--tc-card,var(--card));border:1px solid var(--border,var(--line));border-radius:14px 14px 0 0}
       .tc-layout .tc-edge .tc-title {margin:0 auto 0 0;color:var(--foreground,var(--ink))}
       .tc-layout .tc-bar-button.tc-bar-button.tc-bar-button,#today-chat-card .tc-bar-button.tc-bar-button {font:inherit;font-size:14px;line-height:1;color:var(--muted-foreground,inherit);cursor:pointer;background:transparent;border:0;border-radius:8px;min-width:32px;min-height:32px;padding:0 9px}
       .tc-layout .tc-bar-button.tc-reopen.tc-reopen.tc-reopen,#today-chat-card .tc-bar-button.tc-reopen.tc-reopen {border:1px solid var(--border,var(--line));color:inherit}
