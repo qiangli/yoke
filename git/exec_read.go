@@ -2972,7 +2972,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 	subject, _, _ := strings.Cut(msg, "\n")
 	releaseLogs, err := prepareHeadLogs(ctx, repo, dir, action+": "+subject)
 	if err != nil {
-		return nil, err
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: %v\n", err)}, nil
 	}
 	defer releaseLogs()
 	if all {
