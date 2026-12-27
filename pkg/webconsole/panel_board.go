@@ -308,10 +308,10 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		NeedsYou: needsForBoard(time.Now()),
 	}
-	if who, _ := s.boardAnswerer(r); who != "" {
+	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true
 	}
-	if user, via := s.userOf(r); via == "session" {
+	if user, via := s.userOf(r); via == "session" && !v.CanAnswer {
 		_, _, v.Phone = splitDeviceSubject(user)
 	}
 	if len(v.NeedsYou) > 0 {

@@ -234,7 +234,7 @@
       if (data.read_only) {
         setStatus('This phone can only view your team. Make a new code with Team checked to add, start, stop or remove members.');
       } else if (data.can_manage) {
-        setStatus('Phone codes, app passes, approvals, shaping and terminal access stay on your computer.');
+        setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
       renderMembers(data.members || [], data.read_only);

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,7 +70,7 @@ func (c *boardCache) forgetAgenda() {
 // panel. The signed-in owner only — the same rule as answering — because it
 // lists every todo title on the host, which the overview does not.
 func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
-	if who, why := s.boardAnswerer(r); who == "" {
+	if who, why := s.needAnswerer(r); who == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
 		return
 	}
@@ -208,6 +209,27 @@ func (s *server) boardAnswerer(r *http.Request) (string, string) {
 	return "", "sign in to answer here, or answer at a shell with bashy approve"
 }
 
+// needAnswerer is boardAnswerer for the requests alone, with the owner's paired
+// phone added (owner decision, 2026-12-27: a paired phone may answer). The
+// phone counts only when the gate has just checked its pairing on this very
+// request and it may open the board. A phone paired for someone else, a
+// messenger pairing and an ended pairing stay out. Every other owner-only
+// door keeps boardAnswerer.
+func (s *server) needAnswerer(r *http.Request) (string, string) {
+	if d, ok := pairedDevice(r); ok && d.Peer == nil && d.Principal == "" && s.deviceAllows(d, "/api/sprint") {
+		return currentOSUser(), ""
+	}
+	return s.boardAnswerer(r)
+}
+
+// auditPhoneNeed records which phone answered; the decision itself names only
+// the owner.
+func auditPhoneNeed(r *http.Request, action, request, verdict string) {
+	if d, ok := pairedDevice(r); ok {
+		auditPairEvent(action, map[string]string{"device": d.ID, "device_name": d.Name, "request": request, "verdict": verdict})
+	}
+}
+
 type needAnswerBody struct {
 	Verdict string `json:"verdict"` // allow | deny
 	Option  string `json:"option,omitempty"`
@@ -219,7 +241,7 @@ type needAnswerBody struct {
 // the authenticated caller (boardAnswerer), and pkg/ask refuses anyone who is not
 // the request's human. It touches no lease, no sprint and no run.
 func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
-	human, why := s.boardAnswerer(r)
+	human, why := s.needAnswerer(r)
 	if human == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
 		return
@@ -251,6 +273,7 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	auditPhoneNeed(r, "need.phone_answered", req.ID, in.Verdict)
 	s.needsChanged()
 	dec, _ := ask.LoadDecision(req.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "decision": dec})
@@ -261,7 +284,7 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 // body is not read — so it answers reports and nothing else: not an approval,
 // a decision or a tagged request (ask.ClearReports).
 func (s *server) handleNeedClearReports(w http.ResponseWriter, r *http.Request) {
-	human, why := s.boardAnswerer(r)
+	human, why := s.needAnswerer(r)
 	if human == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": why})
 		return
@@ -271,6 +294,7 @@ func (s *server) handleNeedClearReports(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	auditPhoneNeed(r, "need.phone_cleared_reports", strconv.Itoa(cleared), ask.VerdictAllow)
 	s.needsChanged()
 	body := map[string]any{"cleared": cleared}
 	if err != nil {

@@ -299,6 +299,7 @@ function buildPairing(list, session) {
     panel.hidden = false;
     panel.replaceChildren(title,image,time);
     if (data.scope?.includes("today:terminal")) panel.insertBefore(pairNote(warning), image);
+    if (data.scope?.includes("sprint")) panel.insertBefore(pairNote("This phone can answer requests in your name. If you lose it, remove it here."), image);
     if (data.scope?.includes("team:write")) {
       const notice = pairNote("This phone can read, write to, add, start and stop your agents.");
       panel.insertBefore(notice, image);

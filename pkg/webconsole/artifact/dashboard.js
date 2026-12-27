@@ -202,13 +202,13 @@
         ? new URL(path, base) : null;
       const reachable = mount && mount.origin === base.origin && mount.pathname === path && path.endsWith("/");
       const canAnswer = reachable && (source ? source.can_answer : d.can_answer);
-      // A paired phone reads. No sign-in there can answer, so offer none.
+      // phone marks one that may only read: no sign-in there can answer.
       const phone = source ? source.phone : d.phone;
       const onComputer = () => el("span", "meta need-phone", "This phone can read these requests. Answer them on your computer.");
       const showHeading = !(plain && name === "local" && groups.size === 1);
       if (showHeading) {
         const heading = el("h3", "need-host", name === "local" ? "This outpost" : name);
-        if (reachable && phone) heading.append(onComputer());
+        if (reachable && phone && !canAnswer) heading.append(onComputer());
         else if (reachable && !canAnswer) {
           const login = el("a", "btn", "Sign in as the host owner");
           const dest = new URL("login", mount);
