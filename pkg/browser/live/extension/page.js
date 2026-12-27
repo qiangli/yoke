@@ -359,7 +359,8 @@
       records.push({ index: idx, tag: tag, text: text, attrs: attrs, visible: vis, box: boxOf(el), line: line,
         stable_id: identity.stable_id, label: identity.label, selector: selector, name: identity.name });
     }
-    const body = (root === document ? (document.body && document.body.innerText) : root.innerText) || "";
+    const shownRoot = root === document ? document.body : root;
+    const body = shownRoot ? visibleTextOf(shownRoot) : "";
     const viewport = {
       width: Math.round(document.documentElement.clientWidth || window.innerWidth || 0),
       height: Math.round(document.documentElement.clientHeight || window.innerHeight || 0),
@@ -1072,7 +1073,8 @@
     if (!(params.selector || params.element_id || params.match_text)) {
       const root = params.scope ? scopeRoot(params) : document;
       if (!root) return { error: `text: scope ${JSON.stringify(params.scope)} not found`, notfound: true };
-      return { content: visibleTextOf(root === document ? document.body : root) };
+      const at = root === document ? document.body : root;
+      return { content: at ? visibleTextOf(at) : "" };
     }
     const el = resolveTarget(params, {});
     if (el && el.__miss) return miss("text", el);
@@ -1082,10 +1084,14 @@
     return { content: visibleTextOf(el), data: JSON.stringify({ matched: describe(el) }) };
   }
 
-  // notRendered: the element or a flat-tree ancestor is display:none.
-  // innerText on such a root returns its textContent (the spec's
-  // not-being-rendered case), which would leak hidden-only text.
+  // notRendered: the element or a flat-tree ancestor is display:none, or the
+  // page hides the whole frame (its styles then look normal from inside, but
+  // even the root element has no box). innerText on such a root returns its
+  // textContent (the spec's not-being-rendered case), which would leak
+  // hidden-only text and script source.
   function notRendered(el) {
+    const top = el.ownerDocument.documentElement;
+    if (top && !top.getClientRects().length) return true;
     for (let n = el; n && n.nodeType === Node.ELEMENT_NODE;
       n = n.parentElement || (n.getRootNode && n.getRootNode().host) || null) {
       const view = n.ownerDocument.defaultView || window;
@@ -1100,7 +1106,7 @@
     const parts = [];
     const walk = (n) => {
       if (n.nodeType === Node.TEXT_NODE) { parts.push(n.nodeValue); return; }
-      if (n.nodeType !== Node.ELEMENT_NODE) return;
+      if (n.nodeType !== Node.ELEMENT_NODE || /^(script|style)$/i.test(n.localName)) return;
       const view = n.ownerDocument.defaultView || window;
       let cs = null;
       try { cs = view.getComputedStyle(n); } catch (_) { cs = null; }
