@@ -42,7 +42,9 @@ func runEvidence(child *exec.Cmd, c *Claim, base, candidate string) error {
 	defer stderr.Close()
 	child.Stdout = io.MultiWriter(child.Stdout, out)
 	child.Stderr = io.MultiWriter(child.Stderr, stderr)
-	child.Env = os.Environ()
+	if child.Env == nil {
+		child.Env = os.Environ()
+	}
 	values := map[string]string{"BASHY_CLAIM_EVIDENCE_DIR": dir, "BASHY_CLAIM_CANDIDATE": candidate, "BASHY_CLAIM_EPOCH": strconv.FormatUint(c.Epoch, 10)}
 	env := child.Env[:0]
 	for _, v := range child.Env {

@@ -133,7 +133,8 @@ The resource carries its members and the kind it is held under, so the claim
 conflicts with a claim on any of them — a direct model:gpt-x included.
 
 The detached form is a lease across agent invocations; ` + "`bashy claim TARGET -- COMMAND`" + ` is a
-kernel-backed hold for the child lifetime; and ` + "`story:<sprint>/<id>`" + ` is an announce-mode
+kernel-backed hold for the child lifetime (asked for again inside that child, it is
+there already and the command runs at once); and ` + "`story:<sprint>/<id>`" + ` is an announce-mode
 hold with no TTL. Pass ` + "`--story [SPRINT/]STORY_ID`" + ` (defaulting to $WEAVE_STORY inside
 a weave run) when a lease serves one story: closing that story (` + "`sprint accept`" + `,
 ` + "`todo done`" + `, ` + "`wontfix`" + `, or moving off a sprint) or ending its sprint automatically
@@ -193,6 +194,16 @@ bashy-claim-conflict-v1 document instead).`,
 				if force {
 					return fmt.Errorf("--force is not valid with a child-scoped kernel hold")
 				}
+				child := exec.CommandContext(ctx, args[1], args[2:]...)
+				child.Stdin = cmd.InOrStdin()
+				child.Stdout = cmd.OutOrStdout()
+				child.Stderr = cmd.ErrOrStderr()
+				if evidence == "" {
+					if done, held := HeldAround(targetRef(cmd, args[0]), Self()); held {
+						defer done()
+						return child.Run() // the claim stays with the command around this one
+					}
+				}
 				g, l, err := AcquireAttachedRef(ctx, Request{
 					Ref: targetRef(cmd, args[0]), Holder: Self(), Intent: intent, Story: story, Mode: ModeAttached, Wait: wait,
 				})
@@ -200,12 +211,14 @@ bashy-claim-conflict-v1 document instead).`,
 					return refuse(cmd, err)
 				}
 				claimStoryOnBoard(cmd, story, g.Claim)
-				child := exec.CommandContext(ctx, args[1], args[2:]...)
-				child.Stdin = cmd.InOrStdin()
-				child.Stdout = cmd.OutOrStdout()
-				child.Stderr = cmd.ErrOrStderr()
+				within, err := openAround(DefaultDir(), g.Claim)
+				if err != nil {
+					return errors.Join(err, ReleaseAttached(DefaultDir(), g.Claim, l))
+				}
+				child.Env = within.env(os.Environ())
 				runErr := runEvidence(child, g.Claim, evidence, candidate)
-				releaseErr := ReleaseAttached(DefaultDir(), g.Claim, l)
+				closeErr := within.close(ctx, cmd.ErrOrStderr(), shown(g.Claim))
+				releaseErr := errors.Join(closeErr, ReleaseAttached(DefaultDir(), g.Claim, l))
 				if runErr != nil {
 					return runErr
 				}
