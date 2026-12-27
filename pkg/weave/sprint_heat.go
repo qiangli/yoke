@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 	yokegit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/qiangli/yoke/pkg/ladder/blame"
+	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -421,7 +421,7 @@ func runSprintHeat(cmd *cobra.Command, sprint int64, story string, agents, shado
 		}
 		a.Fairness.Model = launch.Model
 		versionCtx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-		version, versionErr := exec.CommandContext(versionCtx, launch.Tool, "--version").Output()
+		version, versionErr := secrets.BareWorkerCommand(versionCtx, launch.Tool, "--version").Output()
 		cancel()
 		if versionErr != nil {
 			return fmt.Errorf("tool version: %w", versionErr)
@@ -448,7 +448,7 @@ func runSprintHeat(cmd *cobra.Command, sprint int64, story string, agents, shado
 			return launchErr
 		}
 		finishCtx, finishCancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-		finishVersion, finishErr := exec.CommandContext(finishCtx, launch.Tool, "--version").Output()
+		finishVersion, finishErr := secrets.BareWorkerCommand(finishCtx, launch.Tool, "--version").Output()
 		finishCancel()
 		if finishErr != nil {
 			return fmt.Errorf("finish tool version: %w", finishErr)

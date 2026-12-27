@@ -89,8 +89,9 @@ func resolveSessionParticipant(ctx context.Context, repoRoot, target string) (bu
 	}
 	sc, err := EnsureRepoSession(ctx, repoRoot)
 	if err != nil {
-		// Not paired or no origin: there is no relay to ask, which is "no
-		// participant", not a hard error — the local ladder still decides.
+		if _, _, qualified := bus.SplitSeatAddress(target); qualified && errors.Is(err, ErrNotPaired) {
+			return bus.RemoteRoute{}, fmt.Errorf("%w: %w", bus.ErrRemoteUnknown, err)
+		}
 		return bus.RemoteRoute{}, fmt.Errorf("%w (%v)", bus.ErrRemoteUnknown, err)
 	}
 	roster, err := sessionRoster(ctx, sc.client, sc.pointer.TaskID)

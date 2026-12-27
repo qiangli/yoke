@@ -209,3 +209,24 @@ func TestLocatorRelayGuardRefusesUnstubbedDial(t *testing.T) {
 	}
 	relayDials = nil // expected dial; don't fail the run
 }
+
+func TestCrossHostSendNeverFallsBackToCursor(t *testing.T) {
+	isolate(t)
+	const target = "reader@another-fixture-host"
+	if err := writeSeenCursor(target, 0); err != nil {
+		t.Fatal(err)
+	}
+	old := RemoteResolve
+	RemoteResolve = func(string) (RemoteRoute, error) {
+		return RemoteRoute{}, errors.New("missing relay sign-in; use BASHY_ALLOW_AGENT_SECRETS")
+	}
+	t.Cleanup(func() { RemoteResolve = old })
+	before := boardLen(t)
+	_, err := Send(SendRequest{From: "tester", To: target, Body: "fixture message"})
+	if err == nil || !strings.Contains(err.Error(), "sign-in") || !strings.Contains(err.Error(), "BASHY_ALLOW_AGENT_SECRETS") {
+		t.Error("expected an actionable relay sign-in error")
+	}
+	if boardLen(t) != before {
+		t.Error("cross-host send posted locally")
+	}
+}

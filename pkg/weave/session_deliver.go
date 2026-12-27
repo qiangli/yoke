@@ -123,7 +123,7 @@ func readerSeat(reader, me string) string {
 // relay for reader in repoRoot. An unpaired host or a checkout with no origin
 // skips the session relay and still pulls any configured stores.
 func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
-	rep, err := deliverRemoteMail(ctx, repoRoot, reader)
+	rep, err := deliverRemoteMail(ctx, repoRoot, reader, true)
 	// Inbox renders delivery errors as warnings and does not consume Held.
 	for _, held := range rep.Held {
 		if strings.HasPrefix(held, "meet-storage-intake: [minimal-envelope-held]") || strings.HasPrefix(held, "meet-storage-intake: [group-post-held]") {
@@ -133,13 +133,17 @@ func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryRe
 	return rep, err
 }
 
-func deliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
+func deliverRemoteMail(ctx context.Context, repoRoot, reader string, reportMissingSignIn bool) (DeliveryReport, error) {
 	feedback.DrainInBackground(ctx, func() feedback.Client {
 		base, token, _ := sessionCredentials(nil)
 		return feedback.Client{BaseURL: base, Token: token}
 	})
 	intake, storeErr := meet.DeliverSharedStorage(ctx)
 	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
+	if !reportMissingSignIn && errors.Is(relayErr, ErrNotPaired) {
+		// Contact and local-seat chat can still read their own transports.
+		rep.Skipped, relayErr = relayErr.Error(), nil
+	}
 	rep.Delivered += intake.Delivered
 	rep.Held = append(rep.Held, intake.Held...)
 	return rep, errors.Join(storeErr, relayErr)
@@ -149,11 +153,11 @@ func deliverSessionMail(ctx context.Context, repoRoot, reader string) (DeliveryR
 	rep := DeliveryReport{AsOf: time.Now().UTC()}
 	sc, err := EnsureRepoSession(ctx, repoRoot)
 	if err != nil {
-		if errors.Is(err, ErrNotPaired) || errors.Is(err, ErrNoOrigin) {
+		if errors.Is(err, ErrNoOrigin) {
 			rep.Skipped = err.Error()
 			return rep, nil
 		}
-		return rep, err
+		return rep, fmt.Errorf("remote mail could not be read: %w", err)
 	}
 	taskID := sc.pointer.TaskID
 	rep.Session = taskID

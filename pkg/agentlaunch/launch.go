@@ -439,14 +439,7 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 	if known {
 		if modelName == "" {
 			// A bare tool uses its vendor default and native sign-in.
-			switch toolName {
-			case "claude":
-				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-			case "codex":
-				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "CODEX_API_KEY", "OPENAI_API_KEY")
-			case "agy":
-				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "GEMINI_API_KEY", "GOOGLE_API_KEY")
-			}
+			lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, secrets.NativeAgentCredentialNames(toolName)...)
 		}
 		if ref := tool.CLI.Launch.Auth.TokenRef; ref != "" {
 			// A subscription CLI can also be launched outside delegate.

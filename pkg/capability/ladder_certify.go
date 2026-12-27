@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -14,8 +13,10 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/ladder"
+	"github.com/qiangli/yoke/pkg/secrets"
 	"github.com/spf13/cobra"
 )
 
@@ -278,7 +279,14 @@ func ladderCertifyBench(explicit, home string) (string, error) {
 }
 
 func ladderCertifyRun(ctx context.Context, dir, binary string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, binary, args...)
+	var launch agentlaunch.Launch
+	for _, arg := range args {
+		if agent, ok := strings.CutPrefix(arg, "AGENT="); ok {
+			launch, _ = agentlaunch.Resolve(agent, agentlaunch.Options{DryRun: true})
+			break
+		}
+	}
+	cmd := secrets.WorkerCommand(ctx, binary, args, launch.Nick, launch.WorkerCredentialNames(), launch.CredentialEnvAliases)
 	cmd.Dir = dir
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()

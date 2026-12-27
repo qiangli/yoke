@@ -209,13 +209,25 @@ func sendResolved(req SendRequest) (SendResult, error) {
 		// resolver has ruled out a contact. For bare names, try the relay
 		// only if nothing local answered.
 		relayTarget := strings.TrimSpace(strings.TrimPrefix(target, "@"))
-		if _, local := LocalSeatAddress(relayTarget); !local && relayTarget != "" && (rerr != nil || IsRemoteAddress(relayTarget)) {
-			route, ok, err := resolveRemote(relayTarget)
-			if err != nil {
-				return SendResult{}, err
+		if _, local := LocalSeatAddress(relayTarget); !local && relayTarget != "" {
+			if _, _, qualified := SplitSeatAddress(NormalizeSeatAddress(relayTarget)); qualified {
+				route, err := ResolveRemote(relayTarget)
+				if err == nil {
+					return sendRemote(req, route)
+				}
+				if errors.Is(err, ErrRemoteUnknown) && rerr != nil {
+					return SendResult{}, errors.Join(rerr, err)
+				}
+				return SendResult{}, fmt.Errorf("cannot route cross-host message to %s: %w", target, err)
 			}
-			if ok {
-				return sendRemote(req, route)
+			if rerr != nil {
+				route, ok, err := resolveRemote(relayTarget)
+				if err != nil {
+					return SendResult{}, err
+				}
+				if ok {
+					return sendRemote(req, route)
+				}
 			}
 		}
 		if rerr != nil {

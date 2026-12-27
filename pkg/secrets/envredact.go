@@ -3,6 +3,7 @@ package secrets
 import (
 	"os"
 	"strings"
+	"unicode"
 )
 
 // EnvValueRedactor combines registered app credentials with values of vault
@@ -16,7 +17,7 @@ func EnvValueRedactor(environ []string) *Redactor {
 	names := VaultEnvNames()
 	for _, entry := range environ {
 		name, value, ok := strings.Cut(entry, "=")
-		if ok && isCredentialName(names, name) {
+		if ok && isCredentialName(names, name) && maskableEnvValue(name, value) {
 			// Register ignores values too short to mask safely.
 			_ = redactor.Register(name, value)
 		}
@@ -28,4 +29,12 @@ func EnvValueRedactor(environ []string) *Redactor {
 // in one string, using the same policy as log and agent-output writers.
 func RedactKnownValues(s string) string {
 	return string(EnvValueRedactor(os.Environ()).Redact([]byte(s)))
+}
+
+// Plain alphabetic words and a variable's own name are common output.
+func maskableEnvValue(name, value string) bool {
+	if strings.EqualFold(name, value) {
+		return false
+	}
+	return strings.IndexFunc(value, func(r rune) bool { return !unicode.IsLetter(r) }) >= 0
 }

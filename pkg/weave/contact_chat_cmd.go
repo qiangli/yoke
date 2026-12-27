@@ -134,7 +134,7 @@ func NewOutpostChatCmd() *cobra.Command {
 					intake, err := meet.DeliverSharedStorage(ctx)
 					report.Held, intakeErr = intake.Held, err
 				} else {
-					report, intakeErr = deliverRemoteMail(ctx, cwd, reader)
+					report, intakeErr = deliverRemoteMail(ctx, cwd, reader, false)
 				}
 				for _, held := range report.Held {
 					if _, err := fmt.Fprintln(cmd.ErrOrStderr(), held); err != nil {

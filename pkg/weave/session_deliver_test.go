@@ -3,6 +3,7 @@ package weave
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -105,7 +106,7 @@ func TestDeliverRemoteMailFilesOnceUnderTheUUID(t *testing.T) {
 	}
 }
 
-func TestDeliverRemoteMailSkipsSilentlyWhenUnpaired(t *testing.T) {
+func TestDeliverRemoteMailReportsMissingSignIn(t *testing.T) {
 	fake := &fakeSessionClient{}
 	repo := sessionTestEnv(t, "git@github.com:qiangli/bashy.git", fake)
 	t.Setenv("BASHY_MB_DIR", t.TempDir())
@@ -117,8 +118,8 @@ func TestDeliverRemoteMailSkipsSilentlyWhenUnpaired(t *testing.T) {
 	credCache.m = map[string]credEntry{}
 	credCache.mu.Unlock()
 	rep, err := DeliverRemoteMail(context.Background(), repo, "plinth")
-	if err != nil || rep.Skipped == "" || rep.Delivered != 0 {
-		t.Fatalf("unpaired must skip silently: rep=%+v err=%v", rep, err)
+	if !errors.Is(err, ErrNotPaired) || !strings.Contains(err.Error(), "remote mail could not be read") || rep.Delivered != 0 {
+		t.Fatal("unpaired inbox did not report the remote read failure")
 	}
 }
 

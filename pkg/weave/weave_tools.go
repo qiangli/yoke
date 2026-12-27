@@ -12,6 +12,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/agentctl"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // ToolProfile is the persistent profile + track record for one agentic CLI,
@@ -188,7 +189,7 @@ func interviewTool(dir, tool string, now time.Time, live bool) (*ToolProfile, er
 	if path, err := exec.LookPath(tool); err == nil {
 		p.Bin = path
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if out, verr := exec.CommandContext(ctx, path, "--version").CombinedOutput(); verr == nil {
+		if out, verr := secrets.BareWorkerCommand(ctx, path, "--version").CombinedOutput(); verr == nil {
 			if line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0]); line != "" {
 				p.Version = line
 			}
@@ -239,7 +240,7 @@ func liveProbeContract(tool string, args []string, now time.Time) (bool, string)
 	full := append(append([]string{}, args...), "Reply with exactly PROBE_OK and do nothing else.")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, full...)
+	cmd := secrets.BareWorkerCommand(ctx, tool, full...)
 	if d, err := os.MkdirTemp("", "weave-contract-probe-"); err == nil {
 		cmd.Dir = d
 		defer os.RemoveAll(d)
@@ -291,10 +292,15 @@ func liveProbeReady(tool string, args []string, childEnv ...[]string) (status, n
 	full := append(append([]string{}, args...), "Reply with exactly PROBE_OK and do nothing else.")
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, tool, full...)
+	var cmdEnv []string
 	if len(childEnv) > 0 {
-		cmd.Env = childEnv[0]
+		cmdEnv = childEnv[0]
+	} else {
+		parent := os.Environ()
+		cmdEnv = secrets.WorkerEnv("", parent, parent, secrets.NativeAgentCredentialNames(tool), nil, os.Stderr)
 	}
+	cmd := exec.CommandContext(ctx, tool, full...)
+	cmd.Env = cmdEnv
 	if d, err := os.MkdirTemp("", "weave-ready-probe-"); err == nil {
 		cmd.Dir = d
 		defer os.RemoveAll(d)

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -21,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/broker/door"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/quotaobs"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // AnalyzerBackend is the paid model boundary. A fake backend can be supplied
@@ -669,7 +669,19 @@ func (liveAnalyzer) Analyze(ctx context.Context, model, agent, prompt string) ([
 	if runtime.GOOS == "windows" {
 		prog = pathconv.NativePath(prog)
 	}
-	cmd := exec.CommandContext(ctx, prog, argv[1:]...)
+	ref := t.CredentialRefFor(m)
+	names := secrets.CredentialEnvNames(t.CLI.Launch.Auth.TokenRef)
+	aliases := make(map[string][]string)
+	if target := t.CLI.Launch.CredentialEnv[ref]; target != "" {
+		aliases[target] = secrets.CredentialEnvNames(ref)
+	} else if len(t.CLI.Launch.KeyEnv) > 0 && ref != "" {
+		for _, target := range t.CLI.Launch.KeyEnv {
+			aliases[target] = secrets.CredentialEnvNames(ref)
+		}
+	} else {
+		names = append(names, secrets.CredentialEnvNames(ref)...)
+	}
+	cmd := secrets.WorkerCommand(ctx, prog, argv[1:], a.Name, names, aliases)
 	cmd.Stdin = strings.NewReader(prompt)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -39,7 +39,7 @@ var ErrNoOrigin = errors.New("session: repo has no upstream or origin remote; jo
 
 // ErrNotPaired is returned when no cloudbox credential resolves. Pairing is
 // the ONLY setup this feature asks for, so the message says exactly that.
-var ErrNotPaired = errors.New("session: this host is not paired with cloudbox (run `bashy login`), and no session credential is available (configure the session token binding or explicitly pass its environment name with BASHY_ALLOW_AGENT_SECRETS)")
+var ErrNotPaired = errors.New("session: missing cloudbox sign-in (run `bashy login` or explicitly pass the session credential name with BASHY_ALLOW_AGENT_SECRETS=NAME, typically CLOUDBOX_TOKEN or BASHY_FLEET_TOKEN)")
 
 // sessionRemoteNames is the order the session key is taken from: the fork
 // layout `gh repo fork --clone` produces (origin = the fork, upstream = the

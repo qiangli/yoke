@@ -25,11 +25,12 @@ package craft
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	dhntskills "github.com/dhnt/dhnt/skills"
+
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // MinNormaliseBand is the lowest model band permitted to decompose prose.
@@ -61,7 +62,7 @@ func ExecCompleter(command string) dhntskills.Completer {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), normaliseTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], prompt)...)
+		cmd := secrets.BareWorkerCommand(ctx, argv[0], append(argv[1:], prompt)...)
 		cmd.Stdin = strings.NewReader("")
 		out, err := cmd.Output()
 		if err != nil {

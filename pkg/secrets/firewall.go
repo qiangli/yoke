@@ -100,7 +100,7 @@ func VaultEnvNames() map[string]struct{} {
 //
 // The operator can still opt out wholesale with AllowAgentSecretsEnv.
 func ScrubAgentEnv(env []string) []string {
-	if allowAgentSecrets() {
+	if !IsWorkerEnvironment(env) && !IsWorkerEnvironment(os.Environ()) && allowAgentSecrets() {
 		return env
 	}
 	names := VaultEnvNames() // may be empty; the shape rule below still applies
@@ -149,6 +149,15 @@ var credentialInfixes = []string{
 
 // credentialNames are exact names that carry a secret without a tell-tale suffix.
 var credentialNames = map[string]struct{}{
+	"DATABASE_URL":             {},
+	"PGPASSWORD":               {},
+	"MYSQL_PWD":                {},
+	"DB_PASS":                  {},
+	"GITHUB_PAT":               {},
+	"SENTRY_DSN":               {},
+	"ANTHROPIC_CUSTOM_HEADERS": {},
+	"GIT_CONFIG_PARAMETERS":    {},
+
 	"AWS_SECRET_ACCESS_KEY":          {},
 	"AWS_ACCESS_KEY_ID":              {},
 	"AWS_SESSION_TOKEN":              {},

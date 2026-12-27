@@ -69,3 +69,11 @@ func TestRedactKnownValues(t *testing.T) {
 		t.Fatalf("RedactKnownValues = %q", got)
 	}
 }
+
+func TestRoundTwoRedactorPreservesOrdinaryWordsAndNames(t *testing.T) {
+	r := EnvValueRedactor([]string{"A_TOKEN=customer", "B_TOKEN=disabled", "C_TOKEN=password", "D_TOKEN=D_TOKEN"})
+	line := "customer disabled password D_TOKEN"
+	if string(r.Redact([]byte(line))) != line {
+		t.Error("ordinary output was masked")
+	}
+}

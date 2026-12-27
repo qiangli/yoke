@@ -796,7 +796,7 @@ func agentCommandWithNotice(ctx context.Context, agent string, args []string, cw
 	// against the real PATH, so prepending the shim dir never shadows the agent.
 	cmd.Env = agentChildEnvFor(ctx, "", notice)
 	if g := delegation(ctx); g != nil {
-		cmd.Env = scrubDelegateEnv(cmd.Env)
+		cmd.Env = secrets.ReportDroppedWorkerGrants(cmd.Env, scrubDelegateEnv(cmd.Env), notice)
 		// The subscription-worker projection runs after the scrubs, from
 		// the launcher's raw environment: the per-worker config dir plus
 		// the vault subscription token a token-declaring tool needs.
@@ -837,6 +837,23 @@ func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 		env = withChildEnvKV(env, "BASHY_AGENT", l.Nick)
 	}
 	return env
+}
+
+// ManagedSprintOwnerEnv identifies the sole binding allowed to receive the
+// lease from the foreman process. The managed session uses unattended mode.
+func ManagedSprintOwnerEnv(base []string, overrides map[string]string, owner string) []string {
+	env := make([]string, 0, len(base)+len(overrides)+2)
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, replace := overrides[name]; !replace {
+			env = append(env, entry)
+		}
+	}
+	for name, value := range overrides {
+		env = append(env, name+"="+value)
+	}
+	env = withChildEnvKV(env, "BASHY_UNATTENDED_AGENT", "1")
+	return withChildEnvKV(env, SprintLeaseOwnerEnv, owner)
 }
 
 // withChildEnvKV sets one NAME=value entry in a child environment, replacing

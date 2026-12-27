@@ -661,7 +661,11 @@ func probeToolCapability(tool, path string, now time.Time) fleetProbeEntry {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	argv[0] = path // execute the exact path LookPath resolved on this host.
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+	names := secrets.NativeAgentCredentialNames(tool)
+	if entry, ok := fleetCatalog().Tool(tool); ok {
+		names = append(names, secrets.CredentialEnvNames(entry.CLI.Launch.Auth.TokenRef)...)
+	}
+	out, err := secrets.WorkerCommand(ctx, argv[0], argv[1:], "", names, nil).Output()
 	ent.Capable = err == nil && strings.Contains(string(out), fleet.SmokeToken)
 	if ent.Capable {
 		ent.Status = ReadyOK

@@ -17,12 +17,13 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	dhntskills "github.com/dhnt/dhnt/skills"
+
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // versions returns the host-local overlay store (nil without a store
@@ -98,7 +99,7 @@ func execCompleter(command string) Completer {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], prompt)...)
+		cmd := secrets.BareWorkerCommand(ctx, argv[0], append(argv[1:], prompt)...)
 		cmd.Stdin = strings.NewReader("")
 		out, err := cmd.Output()
 		if err != nil {
