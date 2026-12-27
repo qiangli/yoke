@@ -2018,13 +2018,15 @@ async function clickObserved(tabId, params) {
 // select the field, insert the text through chrome.debugger
 // Input.insertText (a real IME-style insert), then verify the value.
 // Reports the page's own mismatch if the trusted path is unavailable.
+const TYPE_TRUSTED_MS = 1040; // a slow editor's time to show it, as page.js TYPE_WAIT_MS
 async function typeTrusted(tabId, params, synthetic, frameId) {
-  const focus = await callPage(tabId, "focusTarget", params, "type", frameId);
-  if (focus && focus.error) return focus;
   const text = params.text || "";
   try {
     await debuggerAttach.acquire(tabId, null);
     try {
+      // Focused only now: attaching takes time, and the page moves on.
+      const focus = await callPage(tabId, "focusTarget", params, "type", frameId);
+      if (focus && !focus.ok) return focus;
       if (text === "") {
         await dispatchTrustedKey(tabId, "Delete", []);
       } else {
@@ -2036,13 +2038,13 @@ async function typeTrusted(tabId, params, synthetic, frameId) {
   } catch (e) {
     return { error: `${synthetic.error} (trusted retry unavailable: ${String((e && e.message) || e)})` };
   }
-  await new Promise((res) => setTimeout(res, 80));
-  const read = await callPage(tabId, "readValue", { want: text }, "type", frameId);
-  if (read.error) return read;
-  if (!read.holds) {
-    return { error: `type: value did not stick on ${read.matched} (synthetic and trusted input): wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(read.value)}` };
+  let read = null;
+  for (let waited = 0; waited < TYPE_TRUSTED_MS; waited += 80) {
+    await new Promise((res) => setTimeout(res, 80));
+    read = await callPage(tabId, "readTyped", {}, "type", frameId);
+    if (read.fit === "yes") break;
   }
-  return { content: "typed", data: JSON.stringify({ matched: read.matched, value: read.value, how: "trusted" }) };
+  return read;
 }
 
 // guardFill types an operator's admitted answer (page.js guardFill), with the

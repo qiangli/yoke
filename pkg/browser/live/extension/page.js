@@ -603,7 +603,8 @@
     return (el.innerText || el.textContent || "").replace(/\n$/, "");
   }
 
-  // holds: does the field, reading got, hold the text want? An input or
+  // fit: how far does the field, reading got, hold the text want? "yes",
+  // "no", or "lost": all of it but blank lines at the start or end. An input or
   // textarea holds it exactly (its value has \n for every line end). A rich
   // editor's text is what it RENDERS: each line is a block, and block edges
   // and paragraph margins read as extra newlines — a blank line between two
@@ -612,18 +613,110 @@
   // least n (none lost) and at most 3n-1 (n-1 blank paragraphs with margins;
   // more means blank lines were added). Editors also write a space as U+00A0,
   // and where the element's CSS collapses white space a run reads as one.
-  function holds(el, got, want) {
+  function fit(el, got, want) {
     const lf = (s) => String(s).replace(/\r\n?/g, "\n");
     got = lf(got);
     want = lf(want);
-    if (got === want) return true;
-    if (!el.isContentEditable) return false;
-    const collapses = !/pre|break-spaces/.test(el.ownerDocument.defaultView.getComputedStyle(el).whiteSpace);
+    if (!el.isContentEditable) return got === want ? "yes" : "no";
+    const collapses = !keepsBreaks(el, /pre(?!-line)|break-spaces/);
     const parts = (s) => s.replace(collapses ? /[ \u00a0]+/g : /\u00a0/g, " ").replace(/^\n+|\n+$/g, "").split(/(\n+)/);
     const g = parts(got), w = parts(want);
-    return g.length === w.length && w.every((part, i) => i % 2 === 0
+    if (g.length !== w.length || !w.every((part, i) => i % 2 === 0
       ? g[i] === part
-      : g[i].length >= part.length && g[i].length <= 3 * part.length - 1);
+      : g[i].length >= part.length && g[i].length <= 3 * part.length - 1)) return "no";
+    const shows = edgeBreaks(el), wants = edgesOf(want);
+    if (shows.start >= wants.start && shows.end >= wants.end) return "yes";
+    return want.trim() || shows.start ? "lost" : "no";
+  }
+
+  function keepsBreaks(el, how) {
+    return how.test(el.ownerDocument.defaultView.getComputedStyle(el).whiteSpace);
+  }
+
+  // edgesOf counts the newlines before the first and after the last other
+  // character; a text of newlines only has them all at the start.
+  function edgesOf(s) {
+    const start = /^\n*/.exec(s)[0].length;
+    return { start, end: start === s.length ? 0 : /\n*$/.exec(s)[0].length };
+  }
+
+  // edgeBreaks is edgesOf for a rich editor. The rendered text cannot answer
+  // it: three newlines at the end are one blank <p>, or three of plain text.
+  // So count the line breaks in the DOM: a <br>, or a \n where the CSS keeps it.
+  // The <br> that only ends a line with something on it is not a blank line.
+  function edgeBreaks(el) {
+    const blockOf = (n) => {
+      let b = n.parentElement;
+      while (b && b !== el && /^inline|^contents/.test(getComputedStyle(b).display)) b = b.parentElement;
+      return b;
+    };
+    const marks = []; // {brk, br, block}
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.nodeType === 1) {
+        if (n.tagName === "BR") marks.push({ brk: true, br: true, block: blockOf(n) });
+        continue;
+      }
+      const keeps = n.parentElement && keepsBreaks(n.parentElement, /pre|break-spaces/);
+      const seen = n.data.replace(/[\u200b\ufeff]/g, "");
+      for (const c of keeps ? seen : seen.replace(/[ \t\r\n]+/g, "")) marks.push({ brk: c === "\n", br: false, block: blockOf(n) });
+    }
+    const first = marks.findIndex((m) => !m.brk);
+    if (first < 0) return { start: Math.max(0, marks.some((m) => m.br) ? marks.length - 1 : marks.length), end: 0 };
+    let last = marks.length - 1;
+    while (marks[last].brk) last--;
+    let end = marks.length - 1 - last;
+    const z = marks[marks.length - 1];
+    if (end && z.br && marks[marks.length - 2].block === z.block) end--;
+    return { start: first, end };
+  }
+
+  // liveField is the field a type addressed, now: the page may have put a
+  // new element in its place while it handled the input. Only one that reads
+  // as the same field is taken; anything else would be another field.
+  function liveField(t) {
+    if (t.el.isConnected) return t.el;
+    const next = resolveTarget(t.params, { visibleOnly: true, write: true });
+    if (!next || next.__miss || !sameIdentity(t.identity, identityOf(next))) {
+      return { __miss: `the page replaced or removed ${t.matched} after the input, and it could not be found again; what it holds now is unknown` };
+    }
+    if (t.agent) {
+      const g = guardOf(next);
+      if (g.guarded || g.error) return { __miss: `the page replaced ${t.matched} after the input by a field under the sensitive-input guard (${g.reason || g.error})` };
+    }
+    return (t.el = next);
+  }
+
+  // readField is what the addressed field holds now, against the text.
+  function readField(t) {
+    const el = liveField(t);
+    if (el.__miss) return { fit: "gone", error: `type: ${el.__miss}` };
+    const got = currentValue(el);
+    return { fit: fit(el, got, t.text), got };
+  }
+
+  // hasFocus: would input go into el now? The focus is on it, inside it
+  // (through shadow roots), or on the editor el is a part of.
+  function hasFocus(el) {
+    const within = (n, top) => {
+      for (; n; n = n.parentNode || n.host) if (n === top) return true;
+      return false;
+    };
+    let a = el.ownerDocument.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return within(a, el) || (el.isContentEditable && !!a && a.isContentEditable && within(el, a));
+  }
+
+  // typedReply: what a finished type says, with what the field shows.
+  function typedReply(t, r, how) {
+    const matched = describe(t.el);
+    const data = { matched, value: r.got, how };
+    if (r.fit !== "lost") return { content: "typed", data: JSON.stringify(data) };
+    const shows = edgeBreaks(t.el), wants = edgesOf(t.text.replace(/\r\n?/g, "\n"));
+    const lost = ["start", "end"].filter((e) => shows[e] < wants[e])
+      .map((e) => `${wants[e] - shows[e]} of ${wants[e]} blank line(s) at the ${e}`).join(" and ");
+    data.lost = lost;
+    return { content: `typed, but the field does not show ${lost}`, data: JSON.stringify(data) };
   }
 
   // setNative assigns through the prototype's setter. Frameworks that
@@ -677,7 +770,7 @@
     if (g.guarded || g.error) {
       return { error: `type: refused by the sensitive-input guard (${g.reason || g.error}) on ${describe(el)}; a human must type this field (bashy browser routes it to the operator)`, guarded: true, reason: g.reason || "" };
     }
-    return typeInto(el, params);
+    return typeInto(el, params, true);
   }
 
   // guardFill types an OPERATOR's answer the Go guard admitted for this
@@ -690,7 +783,7 @@
     if (el && el.__miss) return miss("guard_fill", el);
     const r = await typeInto(el, params);
     if (r.error) return { error: `guard_fill: the answer did not stick on ${nameOf(el) || el.tagName.toLowerCase()}`, retry_trusted: !!r.retry_trusted };
-    return Object.assign({ content: "filled" }, fillVerdict(el, params.text || ""));
+    return Object.assign({ content: "filled" }, fillVerdict(typing.el, params.text || ""));
   }
 
   // guardVerify compares the addressed field with the operator's answer
@@ -704,78 +797,100 @@
 
   function fillVerdict(el, text) {
     const got = currentValue(el);
-    return { verified: holds(el, got, text) ? "match" : "mismatch", field_len: got.length, value_len: text.length };
+    return { verified: fit(el, got, text) === "yes" ? "match" : "mismatch", field_len: got.length, value_len: text.length };
   }
 
-  async function typeInto(el, params) {
+  // TYPE_WAIT_MS: how long a field may take to show the input. Past it, a
+  // field that still holds exactly what it held before has ignored the input,
+  // and only then may the text be typed again: a field that shows anything
+  // else took it, and a second time could double it.
+  const TYPE_WAIT_MS = 1000;
+  let typing = null; // the type in progress, for its trusted retry
+
+  async function typeInto(el, params, agent) {
     const text = params.text || "";
+    const t = typing = { el, params, agent, text, before: currentValue(el), identity: identityOf(el), matched: describe(el) };
     try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) { /* detached */ }
     if (el.focus) el.focus();
     const settle = params.settle_ms > 0 ? params.settle_ms : 80;
-    // An editor may render a moment after the input event. The fallback types
-    // the text AGAIN, so it runs only once the field had that moment and
-    // still does not hold it.
-    const stuck = async () => {
-      for (let waited = 0; ; waited += 10) {
-        if (holds(el, currentValue(el), text)) return true;
-        if (waited >= settle) return false;
+    const watch = async () => {
+      for (const start = Date.now(); ;) {
+        const r = readField(t);
+        if (r.fit === "yes" || Date.now() - start >= TYPE_WAIT_MS) return r;
         await wait(10);
       }
     };
     let how = "editing";
-    if (!insertViaEditing(el, text) || !(await stuck())) {
+    // The editing command types where the focus is: not when that is elsewhere.
+    let r = (el.isContentEditable || hasFocus(el)) && insertViaEditing(el, text) ? await watch() : readField(t);
+    if (r.fit === "no" && r.got === t.before) {
       how = "setter";
-      if ("value" in el && !el.isContentEditable) {
-        setNative(el, text);
+      if ("value" in t.el && !t.el.isContentEditable) {
+        setNative(t.el, text);
       } else {
-        el.textContent = text;
+        t.el.textContent = text;
       }
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+      t.el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: text }));
+      r = await watch();
     }
-    el.dispatchEvent(new Event("change", { bubbles: true }));
+    t.el.dispatchEvent(new Event("change", { bubbles: true }));
     // Let the framework re-render; a controlled field that rejected
     // the value snaps back here.
     await wait(settle);
-    const got = currentValue(el);
-    const matched = describe(el);
-    if (!holds(el, got, text)) {
+    r = r.fit === "yes" ? await watch() : readField(t);
+    if (r.fit === "gone") return { error: r.error };
+    if (r.fit === "no") {
       return {
-        error: `type: value did not stick on ${matched}: wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(got)}`,
-        retry_trusted: true,
-        data: JSON.stringify({ matched: matched, wanted: text, got: got, how: how }),
+        error: `type: value did not stick on ${describe(t.el)}: wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(r.got)}`,
+        retry_trusted: r.got === t.before,
+        data: JSON.stringify({ matched: describe(t.el), wanted: text, got: r.got, how: how }),
       };
     }
-    return { content: "typed", data: JSON.stringify({ matched: matched, value: got, how: how }) };
+    return typedReply(t, r, how);
   }
 
-  // readValue re-reads the focused (or addressed) field; background.js
-  // uses it to verify a trusted (debugger) insert: holds answers whether the
-  // field holds params.want.
-  function readValue(params) {
-    const el = (params && (params.element_id || params.selector || params.match_text))
-      ? resolveTarget(params) : document.activeElement;
-    if (!el || el.__miss) return { error: `read: ${el ? el.__miss : "no focused element"}` };
-    const value = currentValue(el);
-    return { value, holds: holds(el, value, (params && params.want) || ""), matched: describe(el) };
-  }
-
-  // focusTarget focuses and selects the field's contents so a trusted
-  // Input.insertText replaces it.
-  function focusTarget(params) {
-    const el = resolveTarget(params, { visibleOnly: true, write: true });
-    if (el && el.__miss) return miss("type", el);
+  // focusTarget readies the field of the type in progress for the trusted
+  // retry: focused, its contents selected, so Input.insertText replaces them.
+  // The page had time since the first attempt, so it looks again: a field that
+  // holds the text by now is done, one that shows anything new is left alone.
+  function focusTarget() {
+    const t = typing;
+    if (!t) return { error: "type: the page was loaded again before the trusted retry" };
+    const r = readField(t);
+    if (r.fit === "gone") return { error: r.error };
+    if (r.fit !== "no") return typedReply(t, r, "late");
+    const el = t.el;
+    if (r.got !== t.before) return { error: `type: value did not stick on ${describe(el)}: wanted ${JSON.stringify(t.text)}, field shows ${JSON.stringify(r.got)}` };
     if (el.focus) el.focus();
+    if (!hasFocus(el)) return { error: focusMoved(el) };
     try {
       if (el.isContentEditable) {
-        const r = document.createRange();
-        r.selectNodeContents(el);
+        const range = document.createRange();
+        range.selectNodeContents(el);
         getSelection().removeAllRanges();
-        getSelection().addRange(r);
+        getSelection().addRange(range);
       } else if (el.select) {
         el.select();
       }
     } catch (_) { /* not selectable */ }
     return { ok: true, matched: describe(el) };
+  }
+
+  function focusMoved(el) {
+    const a = deepActive();
+    return `type: the focus moved from ${describe(el)} to ${a && a !== document.body ? describe(a) : "nothing"}, so trusted input would not reach the field`;
+  }
+
+  // readTyped verifies the trusted retry on the field the type addressed,
+  // wherever the focus is by now.
+  function readTyped() {
+    const t = typing;
+    if (!t) return { error: "type: the page was loaded again after the trusted retry; what the field holds is unknown" };
+    const r = readField(t);
+    if (r.fit === "gone") return { error: r.error };
+    if (r.fit !== "no") return Object.assign({ fit: r.fit }, typedReply(t, r, "trusted"));
+    const moved = hasFocus(t.el) ? "" : `; ${focusMoved(t.el).slice("type: ".length)}`;
+    return { fit: "no", error: `type: value did not stick on ${describe(t.el)} (synthetic and trusted input): wanted ${JSON.stringify(t.text)}, field shows ${JSON.stringify(r.got)}${moved}` };
   }
 
   // realClick fires the pointer/mouse sequence a user produces;
@@ -1343,7 +1458,7 @@
 
   globalThis.__bashyPage = {
     version: VERSION,
-    extract, count, click, type, select, scroll, text, readValue, focusTarget, guardField, guardFocus, guardFill, guardVerify,
+    extract, count, click, type, select, scroll, text, readTyped, focusTarget, guardField, guardFocus, guardFill, guardVerify,
     resolveSelector, probe, dispatch, keyFocus, keySynthetic, shotLayout, shotSet, shotAt, shotFrame, shotRestore,
   };
 })();

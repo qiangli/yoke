@@ -41,6 +41,8 @@ const mangle = {
   doubled: (l) => l.concat(l),
   joined: (l) => [l.filter(Boolean).join(' ')],
   spread: (l) => l.flatMap((s) => s ? [s] : ['', '', '']),
+  trimmed: (l) => l.join('\n').replace(/^\n+|\n+$/g, '').split('\n'),
+  onelost: (l) => l.slice(-2).join('') === '' ? l.slice(0, -1) : l,
 }[new URLSearchParams(location.search).get('mangle') || ''];
 window.fills = {rich: 0, gated: 0};
 function editor(id, gated) {
@@ -119,6 +121,12 @@ func TestPageTypeStillReportsWrongRichText(t *testing.T) {
 			if msg, _ := res["error"].(string); !strings.Contains(msg, "did not stick") {
 				t.Fatalf("a %s fill was reported as %v", mangle, res)
 			}
+			// The field shows something: typing again could double it.
+			var fills int
+			h.mainEval("window.fills.rich", &fills)
+			if fills != 1 || res["retry_trusted"] == true {
+				t.Errorf("a %s field was typed into %d times, retry_trusted %v: want once and no retry", mangle, fills, res["retry_trusted"])
+			}
 			if res := h.call("guardVerify", map[string]any{"selector": "#rich", "text": threeParagraphs}); res["verified"] != "mismatch" {
 				t.Fatalf("guardVerify of a %s fill = %v", mangle, res)
 			}
@@ -164,6 +172,182 @@ func TestExtensionE2ETypeParagraphs(t *testing.T) {
 		res, err := svc.Execute(ctx, wire.Action{Type: wire.ActionType, Selector: "#gated", Text: threeParagraphs})
 		if err == nil && res.Success {
 			t.Errorf("a %s fill was reported as typed: %+v", mangle, res)
+		}
+	}
+}
+
+// Blank lines at the start or end are part of the text: kept, they read as
+// typed; lost, the reply says so and the guard's verdict is a mismatch.
+func TestPageTypeBlankLinesAtTheEdges(t *testing.T) {
+	h := newPageHarness(t, map[string]string{"/e": editorFixture})
+	for _, id := range []string{"rich", "plain"} {
+		for _, text := range []string{"OK\n", "OK\n\n", "\nOK", "\n\nOK\n\n", "one\n\ntwo\n\n", "\n\n"} {
+			t.Run(fmt.Sprintf("%s keeps %q", id, text), func(t *testing.T) {
+				h.open("/e")
+				res := h.call("type", map[string]any{"selector": "#" + id, "text": text})
+				if res["content"] != "typed" || !strings.Contains(fmt.Sprint(res["data"]), `"how":"editing"`) {
+					var html string
+					h.mainEval(fmt.Sprintf("document.getElementById(%q).innerHTML", id), &html)
+					t.Fatalf("a correct fill was reported as %v\n%s", res, html)
+				}
+				if v := h.call("guardVerify", map[string]any{"selector": "#" + id, "text": text}); v["verified"] != "match" {
+					t.Fatalf("guardVerify = %v", v)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ mangle, text, want string }{
+		{"trimmed", "OK\n\n", "2 of 2 blank line(s) at the end"},
+		{"trimmed", "\nOK", "1 of 1 blank line(s) at the start"},
+		{"trimmed", "\n\n", "did not stick"},
+		{"onelost", "OK\n\n", "1 of 2 blank line(s) at the end"},
+		{"onelost", "OK\n\n\n", "1 of 3 blank line(s) at the end"},
+	} {
+		t.Run(fmt.Sprintf("%s %q", tc.mangle, tc.text), func(t *testing.T) {
+			h.open("/e?mangle=" + tc.mangle)
+			res := h.call("type", map[string]any{"selector": "#rich", "text": tc.text})
+			if said := fmt.Sprint(res["content"], res["error"]); !strings.Contains(said, tc.want) {
+				t.Errorf("lost blank lines were reported as %v", res)
+			}
+			if v := h.call("guardVerify", map[string]any{"selector": "#rich", "text": tc.text}); v["verified"] != "mismatch" {
+				t.Errorf("guardVerify = %v, want mismatch", v)
+			}
+		})
+	}
+}
+
+// lateFixture: fields that answer the input late, or go away with it.
+//   - late: keeps its own model, puts the old rendering back at once and
+//     draws the new one after ?delay= ms. Typing it twice doubles the text.
+//   - loud: shows the text in upper case, and counts its input events.
+//   - swap, keep, gone, secret: replaced on change by an empty clone, by a
+//     clone with the value, by nothing, by a password field with a value.
+//   - reject: throws the text away and moves focus to other, which already
+//     holds it. unfocusable: hands focus on as soon as it gets it.
+const lateFixture = `<!doctype html><html><body>
+<div id="late" role="textbox" contenteditable="true" style="min-height:30px"></div>
+<input id="loud"><input id="swap" name="swap"><input id="keep" name="keep"><input id="gone" name="gone"><input id="secret" name="secret">
+<input id="reject"><input id="unfocusable"><input id="other" value="post">
+<script>
+const $ = (id) => document.getElementById(id);
+const late = $('late'), delay = Number(new URLSearchParams(location.search).get('delay') || 0);
+let model = '', drawn = '';
+late.addEventListener('input', (e) => {
+  model += e.data || '';
+  late.textContent = drawn;
+  setTimeout(() => { drawn = model; late.textContent = drawn; }, delay);
+});
+window.inputs = 0;
+$('loud').addEventListener('input', (e) => { window.inputs++; e.target.value = e.target.value.toUpperCase(); });
+const swap = (id, make) => $(id).addEventListener('change', (e) => {
+  const c = e.target.cloneNode(); make(c, e.target.value); e.target.replaceWith(c);
+});
+swap('swap', (c) => { c.value = ''; });
+swap('keep', (c, v) => { c.value = v; });
+swap('secret', (c) => { c.type = 'password'; c.value = 'HUNTER2'; });
+$('gone').addEventListener('change', (e) => e.target.remove());
+$('reject').addEventListener('input', (e) => { e.target.value = ''; $('other').focus(); });
+$('unfocusable').addEventListener('focus', () => $('other').focus());
+</script></body></html>`
+
+func TestPageTypeWaitsForALateEditor(t *testing.T) {
+	h := newPageHarness(t, map[string]string{"/l": lateFixture})
+	for _, delay := range []int{120, 600} {
+		t.Run(fmt.Sprint(delay, "ms"), func(t *testing.T) {
+			h.open(fmt.Sprint("/l?delay=", delay))
+			res := h.call("type", map[string]any{"selector": "#late", "text": "post"})
+			time.Sleep(time.Duration(delay+100) * time.Millisecond)
+			var got string
+			h.mainEval("document.getElementById('late').textContent", &got)
+			if got != "post" || res["content"] != "typed" || res["retry_trusted"] == true {
+				t.Errorf("editor holds %q, reply %v; want post, once, typed", got, res)
+			}
+		})
+	}
+	h.open("/l")
+	res := h.call("type", map[string]any{"selector": "#loud", "text": "post"})
+	var inputs int
+	h.mainEval("window.inputs", &inputs)
+	if msg, _ := res["error"].(string); inputs != 1 || res["retry_trusted"] == true || !strings.Contains(msg, `field shows "POST"`) {
+		t.Errorf("a field that shows something else: %d inputs, reply %v; want one input, an error with what it shows, no retry", inputs, res)
+	}
+}
+
+func TestPageTypeReadsTheLiveField(t *testing.T) {
+	h := newPageHarness(t, map[string]string{"/l": lateFixture})
+	byIndex := func(name string) map[string]any {
+		for _, r := range extractElements(t, h.call("extract", map[string]any{})) {
+			if r["name"] == name {
+				return map[string]any{"element_id": r["index"], "text": "post"}
+			}
+		}
+		t.Fatalf("extract did not list %s", name)
+		return nil
+	}
+	for _, indexed := range []bool{false, true} {
+		for id, want := range map[string]string{
+			"swap":   `field shows ""`,
+			"gone":   "could not be found again",
+			"secret": "guard",
+			"keep":   "",
+		} {
+			h.open("/l")
+			params := map[string]any{"selector": "#" + id, "text": "post"}
+			if indexed {
+				params = byIndex(id)
+			}
+			res := h.call("type", params)
+			msg, _ := res["error"].(string)
+			if want == "" && res["content"] != "typed" {
+				t.Errorf("#%s (index %v) kept the value in the new field: %v", id, indexed, res)
+			}
+			if want != "" && (!strings.Contains(msg, want) || strings.Contains(fmt.Sprint(res), "HUNTER2")) {
+				t.Errorf("#%s (index %v) = %v, want an error with %q", id, indexed, res, want)
+			}
+		}
+	}
+}
+
+func TestExtensionE2ETypeChecksTheAddressedField(t *testing.T) {
+	svc, tab := startExtensionE2E(t, map[string]string{"/l": lateFixture}, "/l")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	for _, id := range []string{"reject", "unfocusable"} {
+		for _, text := range []string{"post", "abc"} {
+			if err := chromedp.Run(tab, chromedp.Evaluate(`document.getElementById('other').value = 'post'; document.getElementById('unfocusable').value = ''`, nil)); err != nil {
+				t.Fatal(err)
+			}
+			res, err := svc.Execute(ctx, wire.Action{Type: wire.ActionType, Selector: "#" + id, Text: text})
+			var field, other string
+			if err := chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf("document.getElementById(%q).value", id), &field),
+				chromedp.Evaluate("document.getElementById('other').value", &other)); err != nil {
+				t.Fatal(err)
+			}
+			if other != "post" {
+				t.Errorf("type #%s %q went into the other field, now %q", id, text, other)
+			}
+			if err == nil && res.Success && field != text {
+				t.Errorf("type #%s %q was reported as %q; the field holds %q", id, text, res.Content, field)
+			}
+		}
+	}
+	// A late editor and a replaced field through the whole path, trusted retry included.
+	var page string
+	if err := chromedp.Run(tab, chromedp.Evaluate("location.origin", &page)); err != nil {
+		t.Fatal(err)
+	}
+	if err := chromedp.Run(tab, chromedp.Navigate(page+"/l?delay=600")); err != nil {
+		t.Fatal(err)
+	}
+	for id, read := range map[string]string{"late": "textContent", "swap": "value"} {
+		res, err := svc.Execute(ctx, wire.Action{Type: wire.ActionType, Selector: "#" + id, Text: "post"})
+		time.Sleep(700 * time.Millisecond)
+		var got string
+		if err := chromedp.Run(tab, chromedp.Evaluate(fmt.Sprintf("document.getElementById(%q).%s", id, read), &got)); err != nil {
+			t.Fatal(err)
+		}
+		if got != "post" || err != nil || !res.Success {
+			t.Errorf("type #%s: field holds %q, reply %+v, %v; want post once", id, got, res, err)
 		}
 	}
 }

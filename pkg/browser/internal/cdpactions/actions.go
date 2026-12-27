@@ -558,7 +558,7 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 		if out.Error != "" {
 			return &wire.Result{Error: out.Error}, nil
 		}
-		return &wire.Result{Success: true, Content: "typed"}, nil
+		return &wire.Result{Success: true, Content: out.Content}, nil
 	}
 	if a.Selector == "" {
 		return &wire.Result{Error: "type: selector required"}, nil
@@ -568,7 +568,8 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 	params, _ := expectedIdentity(wctx, a)
 	params["text"] = a.Text
 	var out struct {
-		Error string `json:"error"`
+		Content string `json:"content"`
+		Error   string `json:"error"`
 	}
 	if err := evalGuard(wctx, pageCall("type", params), &out); err != nil {
 		return &wire.Result{Error: err.Error()}, nil
@@ -576,7 +577,7 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 	if out.Error != "" {
 		return &wire.Result{Error: out.Error}, nil
 	}
-	return &wire.Result{Success: true, Content: "typed"}, nil
+	return &wire.Result{Success: true, Content: out.Content}, nil
 }
 
 // Scroll moves the window, or — when the action addresses an element —
