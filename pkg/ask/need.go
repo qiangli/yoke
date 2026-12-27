@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -662,6 +663,18 @@ const delegationFile = "delegation.json"
 
 func delegationPath() string { return filepath.Join(Dir(), delegationFile) }
 
+// unattributedName is the front door's name for a session nobody can name. It
+// stands for every such session, so it is never one agent.
+const unattributedName = "unattributed"
+
+// delegationNamesOneAgent reports whether a delegation's To names one agent.
+// A name that stands for a class of sessions is refused when it is set, and on
+// a record that carries it, from before that rule, it covers nobody.
+func delegationNamesOneAgent(to string) bool {
+	to = strings.TrimSpace(to)
+	return to != "" && !strings.EqualFold(to, unattributedName)
+}
+
 // covers reports whether a request falls inside the delegation's scope: its
 // kind and sprint match and every risk tag on it is delegable (not in the
 // default non-delegable set, unless the human allowed that tag).
@@ -693,10 +706,11 @@ func LoadDelegation() (Delegation, bool) {
 	return d, true
 }
 
-// ActiveDelegation returns the delegation if it is neither revoked nor expired.
+// ActiveDelegation returns the delegation if it is neither revoked nor expired,
+// and names one agent: a record to a name that is nobody's covers nobody.
 func ActiveDelegation(now time.Time) (Delegation, bool) {
 	d, ok := LoadDelegation()
-	if !ok || !d.Revoked.IsZero() || (!d.Expires.IsZero() && now.After(d.Expires)) {
+	if !ok || !delegationNamesOneAgent(d.To) || !d.Revoked.IsZero() || (!d.Expires.IsZero() && now.After(d.Expires)) {
 		return Delegation{}, false
 	}
 	return d, true
@@ -728,6 +742,9 @@ func SetDelegation(d Delegation) (Delegation, error) {
 	}
 	if strings.TrimSpace(d.To) == "" {
 		return Delegation{}, errors.New("approve: delegate needs --to NAME")
+	}
+	if !delegationNamesOneAgent(d.To) {
+		return Delegation{}, fmt.Errorf("approve: a delegation must name one agent: %s names nobody (bashy approve delegate --to NAME)", strconv.Quote(unattributedName))
 	}
 	for _, k := range d.Kinds {
 		if !slices.Contains(NeedKinds, k) {

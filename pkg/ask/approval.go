@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/principal"
 	"os"
 	"path/filepath"
@@ -761,8 +762,14 @@ func checkAgentApprovalDecider(r Request, agent string, now time.Time) error {
 	if covers {
 		return nil
 	}
-	return fmt.Errorf("approve: %s is an agent and no delegation from %s covers approval %s — a person answers it (bashy approve allow %s from the person's own session), or the person delegates first: bashy approve delegate --to %s --kind approval",
-		agent, firstNonEmpty(r.Requester.Principal, "the person"), shortID(r.ID), shortID(r.ID), agent)
+	who, fix := firstNonEmpty(r.Requester.Principal, "the person"), "or the person delegates first: bashy approve delegate --to "+agent+" --kind approval"
+	if !delegationNamesOneAgent(agent) {
+		// A session nobody can name is not delegated to: the refusal names the
+		// way it takes a name, the same words every such refusal uses.
+		fix = "a session nobody can name is not delegated to, it takes a name first: " + bus.AgentIDGuidance()
+	}
+	return fmt.Errorf("approve: %s is an agent and no delegation from %s covers approval %s — a person answers it (bashy approve allow %s from the person's own session), %s",
+		agent, who, shortID(r.ID), shortID(r.ID), fix)
 }
 
 // delegationNamesCaller reports whether a delegation's To names the calling
