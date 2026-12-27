@@ -48,8 +48,16 @@ func TestPageTextHasNoScriptSource(t *testing.T) {
 	}
 	for i, f := range frames {
 		for _, fn := range []string{"text", "extract"} {
-			got, _ := h.callIn(f, fn, map[string]any{})["content"].(string)
+			res := h.callIn(f, fn, map[string]any{})
+			got, _ := res["content"].(string)
+			if res["error"] != nil {
+				t.Errorf("%s in frame %d failed: %v", fn, i, res["error"])
+			}
 			checkNoSource(t, fn, got, wants[i])
+			// Nothing of a hidden frame is on the page, so nothing is its text.
+			if wants[i] == "" && strings.TrimSpace(got) != "" {
+				t.Errorf("%s of hidden frame %d = %q, want nothing", fn, i, got)
+			}
 		}
 	}
 	got, _ := h.call("text", map[string]any{"selector": "#icon"})["content"].(string)
