@@ -510,6 +510,18 @@ func TestScrollTargetAction(t *testing.T) {
 	if c.ElementID != 4 {
 		t.Fatalf("scroll --index 4: ElementID=%d want 4", c.ElementID)
 	}
+	// An amount alone means down (todo e5962ab40608); a selector may follow.
+	for _, args := range [][]string{{"scroll", "500"}, {"scroll", "500", "#panel"}} {
+		d, err := actionFromArgs(args, actionFlags{})
+		if err != nil || d.Direction != "down" || d.Amount != 500 || (len(args) == 3) != (d.Selector == "#panel") {
+			t.Fatalf("%v = %#v, %v; want down 500", args, d, err)
+		}
+	}
+	for _, bad := range []string{"0", "-5", "5x"} {
+		if _, err := actionFromArgs([]string{"scroll", bad}, actionFlags{}); err == nil {
+			t.Fatalf("scroll %s must be a usage error", bad)
+		}
+	}
 	if _, err := actionFromArgs([]string{"scroll", "sideways"}, actionFlags{}); err == nil {
 		t.Fatal("scroll with a bad direction must be a usage error")
 	}

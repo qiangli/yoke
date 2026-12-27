@@ -957,6 +957,9 @@ func buildAction(args []string, f actionFlags) (wire.Action, error) {
 			Scope: f.Scope, IncludeHidden: f.IncludeHidden,
 		}
 		if len(rest) > 0 {
+			if n, err := strconv.Atoi(rest[0]); err == nil && n > 0 {
+				rest = append([]string{"down"}, rest...) // an amount alone
+			}
 			if rest[0] != "up" && rest[0] != "down" {
 				return wire.Action{}, fmt.Errorf("scroll: unknown direction %q; expected one of: up, down (a target selector goes third: scroll [up|down] [amount] SELECTOR)", rest[0])
 			}

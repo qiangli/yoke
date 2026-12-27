@@ -217,7 +217,8 @@ var subcommands = map[string]subcommand{
 		Mode: "solo, probe, live",
 		Out:  "envelope with content describing the new position (content names the panel for an addressed scroll)",
 		Body: []string{
-			"Without a target the window scrolls (default down 500). With one — a",
+			"Without a target the window scrolls (default down 500; an amount alone",
+			"means down). With one — a",
 			"selector operand, --index N, --text, or --scope — the element's nearest",
 			"scrollable ancestor moves instead, so a scroll meant for an inner panel",
 			"never moves the window behind it.",
