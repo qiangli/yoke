@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +222,44 @@ func TestTodayTerminalUntrustedOutput(t *testing.T) {
 	if !clean {
 		t.Fatal("unsafe link opened, destination hidden or noopener missing")
 	}
+}
+
+// The assistant answers without a terminal, so its row has no session. A member
+// started from Today must keep its own screen when it becomes the assistant.
+func TestTodayAssistantKeepsTerminal(t *testing.T) {
+	var assigned atomic.Bool
+	base, ctx, _ := todayDOMEnv(t, "<p>feed</p>", func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/team":
+				writeJSON(w, 200, map[string]any{"members": []any{map[string]any{"name": "sam", "nick": "Sam", "agent_key": "sam-key"}}})
+			case "/api/today/chat/assistant":
+				assigned.Store(true)
+				writeJSON(w, 200, map[string]any{"ok": true})
+			case "/api/today/chat/messages":
+				assistant := map[string]any{"id": "assistant", "name": "Assistant", "live": false}
+				if assigned.Load() {
+					assistant = map[string]any{"id": "assistant", "name": "Sam", "agent_key": "sam-key", "live": true}
+				}
+				writeJSON(w, 200, map[string]any{"can_terminal": true, "can_start": true, "needs_assistant": !assigned.Load(), "messages": []any{}, "seats": []any{
+					assistant,
+					map[string]any{"id": "member:sam", "session_key": "opaque-launch", "agent_key": "sam-key", "name": "sam", "live": true, "terminal": map[string]any{"watch": true, "control": true}},
+				}})
+			default:
+				next.ServeHTTP(w, r)
+			}
+		})
+	})
+	if err := chromedp.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	useChat(t, ctx, terminalProbe(fakeTerminalWire+`window.screenCaps={"watch":true,"control":true}`), chromedp.EmulateViewport(1320, 820), chromedp.Navigate(base+"/today/"),
+		seeChat("Choose an agent to talk to."), chromedp.Click("#today-chat-people [data-agent=sam-key]", chromedp.ByQuery))
+	requireTerminalButton(t, ctx)
+	useChat(t, ctx, chromedp.Click("#today-chat-agent", chromedp.ByQuery), clickChat("Make Sam my assistant"),
+		chromedp.Poll(`document.querySelector("#today-chat-people .tc-agent")?.textContent.includes("your assistant")`, nil))
+	requireTerminalButton(t, ctx)
+	useChat(t, ctx, clickChat("Terminal"), chromedp.Poll(`opens.join()==="opaque-launch"`, nil))
 }
 
 func TestTodayTerminalAvailability(t *testing.T) {

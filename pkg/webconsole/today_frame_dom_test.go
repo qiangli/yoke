@@ -1103,7 +1103,6 @@ fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').in
 	}
 }
 
-
 // Shaped like the shipped page: data and view are read together and the
 // page draws only when both are back, with the view the slow one.
 func TestTodayShippedShapeSlowView(t *testing.T) {

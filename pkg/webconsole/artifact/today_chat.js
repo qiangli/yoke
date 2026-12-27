@@ -609,6 +609,12 @@
         a.notice = seat.notice;
         a.nick = member?.nick || seat.nick || a.nick;
         a.label = seat.label || a.label;
+      } else if (!a.session_key && seat.session_key) {
+        // The assistant answers without a terminal. Keep the screen of the
+        // session the same agent already has.
+        a.context = seat.context;
+        a.session_key = seat.session_key;
+        a.terminal = seat.terminal;
       }
       a.running ||= live;
       a.seats.push(seat.id);
