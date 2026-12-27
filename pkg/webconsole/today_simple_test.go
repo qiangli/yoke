@@ -26,6 +26,7 @@ type firstVisit struct {
 	sync.Mutex
 	starts, posts, assignments []chatAction
 	failed                     bool
+	projects                   string // a fixed answer, when set
 }
 
 func visitChat(t *testing.T) (context.Context, *firstVisit) {
@@ -66,6 +67,13 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 				}
 				encode(map[string]any{"members": members})
 			case "/api/today/chat/projects":
+				if f.projects != "" {
+					if f.projects[0] == '{' {
+						w.WriteHeader(503)
+					}
+					w.Write([]byte(f.projects))
+					return
+				}
 				encode([]any{
 					map[string]any{"id": "garden", "number": 986, "name": "Garden", "goal": strings.Repeat("Choose seasonal flowers for the city park. ", 5)},
 					map[string]any{"id": "orchard", "number": 984, "name": "Orchard"},
@@ -163,7 +171,6 @@ func TestTodayWriteManager(t *testing.T) {
 func TestTodayStartAgent(t *testing.T) {
 	ctx, f := visitChat(t)
 	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Start and send"),
-		clickChat("Choose a sprint"), clickChat("Something new, no sprint yet"),
 		chromedp.Focus("select[aria-label=Folder]", chromedp.ByQuery), chromedp.KeyEvent("O"), chromedp.KeyEvent(kb.Tab),
 		typeChat("Check soil"), chromedp.KeyEvent(kb.Enter), seeChat("Received Check soil"))
 	f.Lock()
@@ -178,7 +185,7 @@ func TestTodayStartFailure(t *testing.T) {
 	f.Lock()
 	f.failed = true
 	f.Unlock()
-	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("May work without asking me first"), clickChat("Choose a sprint"), clickChat("Something new, no sprint yet"), typeChat("Keep this"), clickChat("Start and send"), seeChat("No capacity."),
+	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("May work without asking me first"), typeChat("Keep this"), clickChat("Start and send"), seeChat("No capacity."),
 		chromedp.Poll(`document.querySelector("textarea").value==="Keep this"&&Array.from(document.links).some(a=>a.offsetWidth&&a.innerText==='Team')`, nil))
 	f.Lock()
 	if len(f.posts) > 0 || len(f.starts) != 1 {
@@ -249,10 +256,10 @@ func TestTodayLargeList(t *testing.T) {
 
 func TestTodayNoAssistantStart(t *testing.T) {
 	ctx, f := visitRoster(t, true, true, false, true)
-	useChat(t, ctx, clickChat("Yara"), seeChat("Start and send"), clickChat("Choose a sprint"), clickChat("Something new, no sprint yet"), typeChat("Check soil"), clickChat("Start and send"), seeChat("Received Check soil"))
+	useChat(t, ctx, clickChat("Yara"), seeChat("No sprint"), typeChat("Check soil"), clickChat("Start and send"), seeChat("Received Check soil"))
 	f.Lock()
 	defer f.Unlock()
-	if len(f.assignments) != 0 || len(f.starts) != 1 || f.starts[0].Name != "yara" || len(f.posts) != 1 || f.posts[0].Seat != "member:yara" || f.posts[0].Text != "Check soil" {
+	if len(f.assignments) != 0 || len(f.starts) != 1 || f.starts[0].Name != "yara" || f.starts[0].Sprint != "" || f.starts[0].Project != "alpha" || len(f.posts) != 1 || f.posts[0].Seat != "member:yara" || f.posts[0].Text != "Check soil" {
 		t.Fatal(f.assignments, f.starts, f.posts)
 	}
 }
@@ -286,13 +293,13 @@ func TestTodayAssistantChange(t *testing.T) {
 func TestTodaySprintPicker(t *testing.T) {
 	ctx, f := visitChat(t)
 	useChat(t, ctx, chromedp.EmulateViewport(390, 844), clickChat("Silas"), clickChat("Yara"), seeChat("Work on"),
-		clickChat("Choose a sprint"), seeChat("986 · Garden"), seeChat("984 · Orchard"),
+		clickChat("No sprint"), seeChat("986 · Garden"), seeChat("984 · Orchard"),
 		chromedp.Poll(`(()=>{
- const rows=Array.from(document.querySelectorAll('#today-chat-people button')),goal=rows[0]?.querySelector('small');
- return goal&&goal.title===goal.textContent&&goal.scrollWidth>goal.clientWidth&&getComputedStyle(goal).textOverflow==='ellipsis'&&!rows[1].querySelector("small")&&rows.at(-1).innerText.includes("Something new")&&!document.querySelector('select[aria-label=Folder]').offsetWidth
+ const rows=Array.from(document.querySelectorAll('#today-chat-people button')),goal=rows[1]?.querySelector('small');
+ return goal&&goal.title===goal.textContent&&goal.scrollWidth>goal.clientWidth&&getComputedStyle(goal).textOverflow==='ellipsis'&&!rows[2].querySelector("small")&&rows[0].innerText.includes("No sprint")
  })()`, nil),
 		chromedp.KeyEvent("984"), chromedp.Poll(`!document.body.innerText.includes("986 · Garden")&&document.body.innerText.includes("984 · Orchard")`, nil), chromedp.KeyEvent(kb.Escape),
-		clickChat("Choose a sprint"), chromedp.KeyEvent("seasonal flowers"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("986 · Garden"),
+		clickChat("No sprint"), chromedp.KeyEvent("seasonal flowers"), chromedp.KeyEvent(kb.ArrowDown), chromedp.KeyEvent(kb.Enter), seeChat("986 · Garden"), chromedp.Poll("!document.querySelector('select[aria-label=Folder]').offsetWidth", nil),
 		clickChat("Yara"), clickChat("Silas"), clickChat("Silas"), clickChat("Yara"), seeChat("986 · Garden"),
 		typeChat("Check soil"), chromedp.KeyEvent(kb.Enter), seeChat("bashy sprint show 986"), seeChat("Check soil"))
 	f.Lock()
@@ -304,8 +311,8 @@ func TestTodaySprintPicker(t *testing.T) {
 
 func TestTodayNewWork(t *testing.T) {
 	ctx, f := visitChat(t)
-	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Work on"), clickChat("Choose a sprint"),
-		chromedp.KeyEvent("no matches"), clickChat("Something new, no sprint yet"),
+	useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("Work on"), clickChat("No sprint"),
+		chromedp.KeyEvent("no matches"), chromedp.KeyEvent(kb.Enter),
 		chromedp.Poll(`document.querySelector('select[aria-label=Folder]').value==='alpha'`, nil),
 		chromedp.Focus("select[aria-label=Folder]", chromedp.ByQuery), chromedp.KeyEvent("O"), chromedp.KeyEvent(kb.Tab),
 		typeChat("Fresh idea"), clickChat("Start and send"), seeChat("Received Fresh idea"))
@@ -313,5 +320,22 @@ func TestTodayNewWork(t *testing.T) {
 	defer f.Unlock()
 	if len(f.starts) != 1 || f.starts[0].Sprint != "" || f.starts[0].Project != "beta" || len(f.posts) != 1 || f.posts[0].Text != "Fresh idea" {
 		t.Fatal(f.starts, f.posts)
+	}
+}
+
+// A computer with no sprint and no project folder can still chat: the page
+// asks for nothing and the computer picks the place.
+func TestTodayChatWithoutSprint(t *testing.T) {
+	for _, answer := range []string{`[]`, `{"error":"Could not read the sprint board."}`} {
+		ctx, f := visitChat(t)
+		f.Lock()
+		f.projects = answer
+		f.Unlock()
+		useChat(t, ctx, clickChat("Silas"), clickChat("Yara"), seeChat("No sprint"), typeChat("Hello"), chromedp.KeyEvent(kb.Enter), seeChat("Received Hello"))
+		f.Lock()
+		if len(f.starts) != 1 || f.starts[0].Sprint != "" || f.starts[0].Project != "" || len(f.posts) != 1 {
+			t.Errorf("%s: %v %v", answer, f.starts, f.posts)
+		}
+		f.Unlock()
 	}
 }

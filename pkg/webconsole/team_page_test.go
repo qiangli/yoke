@@ -434,3 +434,42 @@ func TestTodayAgentLabel(t *testing.T) {
 		t.Fatal(label)
 	}
 }
+
+// No sprint and no folder: the server's first project folder, or a private
+// folder of bashy's own when the computer has none.
+func TestTodayStartWithoutSprint(t *testing.T) {
+	h, _, owner, p := setupTeamTestEnv(t)
+	if _, err := p.Bind(t.Context(), "yara-tm"); err != nil {
+		t.Fatal(err)
+	}
+	old := todayFolders
+	t.Cleanup(func() { todayFolders = old })
+	start := func() string {
+		t.Helper()
+		w := teamReq(h, "POST", "/api/today/chat/session", "localhost", "http://localhost", `{"name":"yara-tm","task":"say hello"}`, owner, false)
+		if w.Code != 201 {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		xs, err := p.Sessions()
+		if err != nil || len(xs) != 1 || xs[0].Request.Sprint != 0 {
+			t.Fatal(xs, err)
+		}
+		if err := p.Release(t.Context(), xs[0].Lease); err != nil {
+			t.Fatal(err)
+		}
+		return xs[0].Request.Repo
+	}
+	first := t.TempDir()
+	todayFolders = func() []string { return []string{first, t.TempDir()} }
+	if got := start(); got != first {
+		t.Fatalf("started in %q, want the first project folder %q", got, first)
+	}
+	todayFolders = func() []string { return nil }
+	want := filepath.Join(os.Getenv("BASHY_HOME"), "today", "work")
+	if got := start(); got != want {
+		t.Fatalf("started in %q, want bashy's own folder %q", got, want)
+	}
+	if st, err := os.Stat(want); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("own folder %v %v", st, err)
+	}
+}

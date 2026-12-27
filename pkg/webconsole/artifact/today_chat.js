@@ -963,25 +963,27 @@
   function workPicker(a, projects) {
     const folders = projects.filter(p => !p.number);
     const cards = projects.filter(p => p.number);
-    const fresh = {id: 'new', name: 'Something new, no sprint yet'};
-    const choices = view.phone ? cards : [...cards, fresh];
+    // A chat needs no sprint. Without one the computer picks the folder,
+    // unless it offers several and the owner chooses.
+    const fresh = {id: 'new', name: 'No sprint'};
+    const choices = [fresh, ...cards];
     const title = p => p.number ? p.number + ' · ' + p.name : p.name;
     const key = 'today.sprint.' + a.id;
-    const toggle = button('sprint', 'Choose a sprint');
+    const toggle = button('sprint', fresh.name);
     toggle.setAttribute('aria-controls', people.id);
     toggle.setAttribute('aria-expanded', 'false');
     const project = el('select', {id:'today-chat-project', 'aria-label':'Folder'},
       ...folders.map(p => new Option(p.name, p.id)));
     const folder = el('label', {}, 'Folder ', project);
-    let selected, last;
+    let selected = fresh, last;
     try {
-      selected = choices.find(p => p.id === localStorage.getItem(key));
+      selected = choices.find(p => p.id === localStorage.getItem(key)) || fresh;
       last = localStorage.getItem('today.lastFolder');
     } catch {}
     project.value = (folders.find(p => p.id === last) || folders.find(p => p.main) || folders[0])?.id || '';
     function update() {
-      toggle.textContent = selected ? title(selected) : 'Choose a sprint';
-      folder.hidden = selected !== fresh;
+      toggle.textContent = title(selected);
+      folder.hidden = selected !== fresh || folders.length < 2;
     }
     update();
     toggle.onclick = () => {
@@ -996,7 +998,8 @@
       filter.oninput = () => {
         people.querySelectorAll('button').forEach(row => row.remove());
         const words = filter.value.toLocaleLowerCase().trim().split(/\s+/);
-        for (const p of choices) {
+        // Enter takes the first row, so a match comes before No sprint.
+        for (const p of words[0] ? [...cards, fresh] : choices) {
           const haystack = (title(p) + ' ' + (p.goal || '')).toLocaleLowerCase();
           if (p !== fresh && !words.every(word => haystack.includes(word))) continue;
           const label = el('span', {class:'tc-label'}, el('strong', {}, title(p)));
@@ -1019,10 +1022,8 @@
       filter.focus();
     };
     return {toggle, folder, destination() {
-      if (selected?.number) return {sprint:selected.id};
-      if (selected === fresh && project.value) return {project:project.value};
-      status(view.phone ? 'Choose an open sprint.' : selected ? 'No project folder is available.' : 'Choose a sprint or something new.');
-      toggle.focus();
+      if (selected.number) return {sprint:selected.id};
+      return project.value ? {project:project.value} : {};
     }};
   }
 
@@ -1034,16 +1035,15 @@
     const res = await fetch('/api/today/chat/projects', {
       cache: 'no-store'
     });
-    const projects = res.ok ? await res.json() : null;
+    const projects = res.ok ? await res.json() : [];
     if (current()?.id !== a.id || current().seat || current().busy || !launch.hidden) return;
-    if (!projects) return unavailable('Could not load sprints.');
     const picker = workPicker(a, projects);
     const consent = el('input', {
       type: 'checkbox',
       autocomplete: 'off'
     });
 
-    launch.replaceChildren(a.nick + ' is not running. Work on ', picker.toggle);
+    launch.replaceChildren(a.nick + ' is not running. Your message starts a session. Work on ', picker.toggle);
     if (view.phone) launch.append(el('small', {}, 'Unattended work stays on your computer.'));
     else launch.append(picker.folder, el('label', {}, consent, ' May work without asking me first'));
     let previous, requestID;
@@ -1053,7 +1053,6 @@
       const text = input.value;
       if (!text.trim() || send.disabled || agent.disabled) return;
       const destination = picker.destination();
-      if (!destination) return;
       closeMenus();
       status('Starting ' + a.nick + '…');
       send.disabled = agent.disabled = true;

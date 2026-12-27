@@ -110,8 +110,8 @@ func TestPhoneTeamBrowser(t *testing.T) {
 	fits := chromedp.Poll("document.documentElement.scrollWidth<=390", nil)
 	useChat(t, ctx, chromedp.EmulateViewport(390, 844), network.SetCookie(sessionCookie, c.Value).WithURL(server.URL+"/"), team, seeChat("Yara"), seeChat("stay on"), fits,
 		phoneClick("#team-add-btn"), phoneClick("#team-picker [data-member=silas-tm] button"), phoneClick("#team-confirm-yes"), chromedp.Poll(`Array.from(document.querySelectorAll(".tm-card")).some(c=>c.querySelector(".tm-actions")&&c.innerText.includes("Silas"))`, nil))
-	useChat(t, ctx, chromedp.Navigate(server.URL+"/today/"), seeChat("Start and send"), phoneClick("#today-chat-agent"), chromedp.Click(`//*[@id="today-chat-people"]//button[contains(.,"Silas")]`, chromedp.BySearch), phoneClick("#today-chat-sprint"), seeChat("Orchard"), fits,
-		chromedp.Poll(`!document.body.innerText.includes("Something new")&&!document.body.innerText.includes("May work without")`, nil),
+	useChat(t, ctx, chromedp.Navigate(server.URL+"/today/"), seeChat("Start and send"), phoneClick("#today-chat-agent"), chromedp.Click(`//*[@id="today-chat-people"]//button[contains(.,"Silas")]`, chromedp.BySearch), phoneClick("#today-chat-sprint"), seeChat("Orchard"), seeChat("No sprint"), fits,
+		chromedp.Poll(`!document.querySelector("select[aria-label=Folder]")&&!document.body.innerText.includes("May work without")`, nil),
 		clickChat("Orchard"), typeChat("Water plants"), phoneClick("#today-chat-send"))
 	useChat(t, ctx, chromedp.Poll(`performance.getEntriesByType("resource").some(r=>r.name.endsWith('/api/today/chat/session')&&r.responseStatus===201)`, nil))
 	useChat(t, ctx, team, clickChat("Stop"), seeChat("Stop Silas on Sprint 6?"), fits, phoneClick("#team-confirm-yes"), chromedp.Poll(`!Array.from(document.querySelectorAll(".tm-actions button")).some(b=>b.innerText==="Stop")`, nil))

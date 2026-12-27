@@ -254,7 +254,8 @@ func TestPhoneStartRestrictions(t *testing.T) {
 		{"only-today", onlyToday, `{"name":"m","task":"t","sprint":"sp-1","request_id":"r2"}`, 403, ""},
 		{"unattended-refused", both, `{"name":"m","task":"t","sprint":"sp-1","unattended":true,"request_id":"r3"}`, 403, "without asking"},
 		{"folder-refused", both, `{"name":"m","task":"t","project":"/tmp/repo","request_id":"r4"}`, 403, "sprint, not a folder"},
-		{"no-sprint-refused", both, `{"name":"m","task":"t","request_id":"r5"}`, 403, "sprint, not a folder"},
+		// Without a sprint the computer picks the folder; only the unknown member is refused.
+		{"no-sprint", both, `{"name":"m","task":"t","request_id":"r5"}`, 400, "available member"},
 		{"missing-request-id", both, `{"name":"m","task":"t","sprint":"sp-1"}`, 400, "request"},
 		{"bad-request-id-chars", both, `{"name":"m","task":"t","sprint":"sp-1","request_id":"bad id!"}`, 400, "request"},
 	} {

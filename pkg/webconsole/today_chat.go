@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -295,7 +297,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 		}
 		if strings.TrimSpace(in.Project) != "" {
 			audit.outcome = "refused_folder"
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone chooses a sprint, not a folder. Pick an open sprint."})
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone chooses a sprint, not a folder. Leave the folder out, or pick an open sprint."})
 			return
 		}
 		if !phoneRequestIDPattern.MatchString(in.RequestID) {
@@ -330,16 +332,24 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if isPhone {
-			audit.outcome = "refused_no_sprint"
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "A phone chooses a sprint, not a folder. Pick an open sprint."})
-			return
-		}
-		for _, pr := range todayProjects(weave.TodayProjects()) {
-			if pr.ID == in.Project {
+		// A chat needs no sprint. Only the owner here may name a folder (a
+		// phone's was refused above); otherwise the first one offered is used.
+		for _, pr := range todayProjects(todayFolders()) {
+			if pr.ID == in.Project || in.Project == "" {
 				repo = pr.path
 				break
 			}
+		}
+		if repo == "" && in.Project == "" {
+			// No project on this computer: a private folder of bashy's own,
+			// never the person's home.
+			own := filepath.Join(home.Home(), "today", "work")
+			if err := os.MkdirAll(own, 0o700); err != nil {
+				log.Print("webconsole: could not create the Today work folder: ", err)
+				writeJSON(w, 503, map[string]any{"error": "Could not prepare a work folder. Check free disk space, or choose a sprint."})
+				return
+			}
+			repo = own
 		}
 		if repo == "" {
 			writeJSON(w, 400, map[string]any{"error": projectHelp})
@@ -444,6 +454,9 @@ var cardPath = regexp.MustCompile(`(^|[[:space:](="'\[])([A-Za-z]:[\\/]|/)[^[:sp
 func cardText(s string) string {
 	return cardPath.ReplaceAllString(s, "${1}[folder]")
 }
+
+// todayFolders lists the folders offered for work without a sprint.
+var todayFolders = weave.TodayProjects
 
 const projectHelp = "Choose an available project folder."
 
