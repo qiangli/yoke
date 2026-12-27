@@ -629,7 +629,9 @@
     if (g.length !== w.length || !w.every((part, i) => i % 2 === 0
       ? g[i] === part
       : g[i].length >= part.length && g[i].length <= 3 * part.length - 1)) return "no";
-    const shows = edgeBreaks(el), wants = edgesOf(want);
+    const wants = edgesOf(want);
+    if (!wants.start && !wants.end) return "yes";
+    const shows = edgeBreaks(el);
     if (shows.start >= wants.start && shows.end >= wants.end) return "yes";
     return want.trim() || shows.start ? "lost" : "no";
   }
@@ -663,8 +665,9 @@
         continue;
       }
       const keeps = n.parentElement && keepsBreaks(n.parentElement, /pre|break-spaces/);
+      const block = blockOf(n);
       const seen = n.data.replace(/[\u200b\ufeff]/g, "");
-      for (const c of keeps ? seen : seen.replace(/[ \t\r\n]+/g, "")) marks.push({ brk: c === "\n", br: false, block: blockOf(n) });
+      for (const c of keeps ? seen : seen.replace(/[ \t\r\n]+/g, "")) marks.push({ brk: c === "\n", br: false, block });
     }
     const first = marks.findIndex((m) => !m.brk);
     if (first < 0) return { start: Math.max(0, marks.some((m) => m.br) ? marks.length - 1 : marks.length), end: 0 };
@@ -775,7 +778,7 @@
     if (g.guarded || g.error) {
       return { error: `type: refused by the sensitive-input guard (${g.reason || g.error}) on ${describe(el)}; a human must type this field (bashy browser routes it to the operator)`, guarded: true, reason: g.reason || "" };
     }
-    return typeInto(el, params, true);
+    return doneTyping(await typeInto(el, params, true));
   }
 
   // guardFill types an OPERATOR's answer the Go guard admitted for this
@@ -787,8 +790,10 @@
     const el = resolveTarget(params, { visibleOnly: true, write: true });
     if (el && el.__miss) return miss("guard_fill", el);
     const r = await typeInto(el, params);
+    const now = typing.el;
+    doneTyping(r);
     if (r.error) return { error: `guard_fill: the answer did not stick on ${nameOf(el) || el.tagName.toLowerCase()}`, retry_trusted: !!r.retry_trusted };
-    return Object.assign({ content: "filled" }, fillVerdict(typing.el, params.text || ""));
+    return Object.assign({ content: "filled" }, fillVerdict(now, params.text || ""));
   }
 
   // guardVerify compares the addressed field with the operator's answer
@@ -811,6 +816,15 @@
   // else took it, and a second time could double it.
   const TYPE_WAIT_MS = 1000;
   let typing = null; // the type in progress, for its trusted retry
+
+  // doneTyping forgets the text, which may be an operator's answer: at once, or
+  // when the trusted retry has had its time.
+  function doneTyping(r) {
+    const t = typing;
+    if (!r.retry_trusted) typing = null;
+    else setTimeout(() => { if (typing === t) typing = null; }, 15000);
+    return r;
+  }
 
   async function typeInto(el, params, agent) {
     const text = params.text || "";
@@ -893,6 +907,7 @@
     if (!t) return { error: "type: the page was loaded again after the trusted retry; what the field holds is unknown" };
     const r = readField(t);
     if (r.fit === "gone") return { error: r.error };
+    if (r.fit === "yes") typing = null;
     if (r.fit !== "no") return Object.assign({ fit: r.fit }, typedReply(t, r, "trusted"));
     const moved = hasFocus(t.el) ? "" : `; ${focusMoved(t.el).slice("type: ".length)}`;
     return { fit: "no", error: `type: value did not stick on ${describe(t.el)} (synthetic and trusted input): wanted ${JSON.stringify(t.text)}, field shows ${JSON.stringify(r.got)}${moved}` };
