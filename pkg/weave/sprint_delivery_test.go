@@ -74,7 +74,8 @@ func TestRepositoryDeliveryRequiresCompleteLatestMerge(t *testing.T) {
 	}
 }
 
-func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
+func readyDelivery(t *testing.T) *sprintLinkStoryFixture {
+	t.Helper()
 	f, _, _ := budgetFixture(t)
 	readyDeliveryMembers(t, f)
 	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
@@ -86,6 +87,11 @@ func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
+	f := readyDelivery(t)
 	headA, headB := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	observe := func(head string) {
 		t.Helper()
@@ -129,5 +135,84 @@ func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
 	v := budgetJSON(t, f, "budget", "show", "1")
 	if len(v.Deliveries) != 4 || v.Deliveries[0].Attempt != 1 || v.Deliveries[3].Attempt != 2 || v.Deliveries[3].HeadSHA != headB {
 		t.Fatalf("lost append-only attempts: %+v", v.Deliveries)
+	}
+}
+
+func TestDeliveryLateSameHead(t *testing.T) {
+	f := readyDelivery(t)
+	id := f.story.ID
+	h := strings.Repeat("a", 40)
+	if err := dl(t, f, "observe", id, "7", strings.Repeat("b", 40)); err != nil {
+		t.Fatal(err)
+	}
+	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+		findWeaveStory(q, 1).Budget.Onboarding.Deadline = time.Now().Add(-time.Minute)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dl(t, f, "observe", id, "7", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := dl(t, f, "checks", id, "7", h, "--result", "passed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dl(t, f, "preflight", id, "7", h); err == nil {
+		t.Fatal("accepted late attempt")
+	}
+	if err := dl(t, f, "observe", id, "7", h, "--late-ok", "requested fix"); err != nil {
+		t.Fatal(err)
+	}
+	v := budgetJSON(t, f, "budget", "show", "1")
+	if len(v.Deliveries) != 4 || v.Deliveries[3].LateReason != "requested fix" || !v.Deliveries[3].SeenAt.Equal(v.Deliveries[1].SeenAt) {
+		t.Fatal("late observation lost")
+	}
+	if err := dl(t, f, "preflight", id, "7", h); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeliveryRecovery(t *testing.T) {
+	for _, action := range []string{"outside", "intent"} {
+		t.Run(action, func(t *testing.T) {
+			f := readyDelivery(t)
+			id, h := f.story.ID, strings.Repeat("a", 40)
+			run := func(act string, args ...string) {
+				t.Helper()
+				if err := dl(t, f, act, id, "7", h, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run("observe")
+			run("checks", "--result", "passed")
+			if action == "outside" {
+				run(action, "--pr", "7", "--reviewed", h, "--reviewer", "manager", "--merged-by", "30", "--merged-at", "2026-01-01T00:00:00Z", "--merge-commit", strings.Repeat("c", 40))
+				b := secCard(t, f).Budget
+				row, _, err := latestDelivery(b, id)
+				if err != nil || !row.ExternalMerge || row.MergedBy != 30 || row.MergedAt == nil || requireMergedDelivery(b, id) != nil {
+					t.Fatal("external merge not recorded")
+				}
+				return
+			}
+			run("intent", "--reviewed", h, "--reviewer", "manager")
+			args := []string{"--repo-id", "10", "--pr", "7", "--base", "main", "--reason", "closed"}
+			if dl(t, f, "abandon", id, "7", h, args...) == nil {
+				t.Fatal("missing GitHub disposition allowed")
+			}
+			doc := `{"number":7,"state":"closed","merged":false,"user":{"id":20},"base":{"ref":"main","repo":{"id":10}}}`
+			if dl(t, f, "abandon", id, "7", h, append(args, "--github-pr", strings.Replace(doc, "false", "true", 1))...) == nil {
+				t.Fatal("abandoned a default branch merge")
+			}
+			run("abandon", append(args, "--github-pr", doc)...)
+			b := secCard(t, f).Budget
+			row, _, err := latestDelivery(b, id)
+			if err != nil || row.AbandonReason != "closed" || row.AbandonedBy != "manager" || row.AbandonedAt == nil || requireMergedDelivery(b, id) == nil || requireAcceptedDelivery(b, id) == nil {
+				t.Fatal("unsafe abandonment")
+			}
+			run("rebind", "--pr", "8", "--reason", "new work")
+			if err := dl(t, f, "observe", id, "8", strings.Repeat("d", 40)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

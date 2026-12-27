@@ -17,25 +17,33 @@ import (
 // A row is a complete snapshot of an attempt. Transitions append a new row;
 // older observations and decisions remain on the owner's host for audit.
 type deliveryRecord struct {
-	Story        string    `json:"story"`
-	TermsDigest  string    `json:"terms_digest"`
-	RepositoryID int64     `json:"repository_id"`
-	PR           int64     `json:"pr"`
-	AuthorID     int64     `json:"author_id"`
-	ForkID       int64     `json:"fork_id"`
-	Base         string    `json:"base"`
-	HeadSHA      string    `json:"head_sha"`
-	SeenAt       time.Time `json:"seen_at"`
-	Attempt      int       `json:"attempt"`
-	CheckResult  string    `json:"check_result"`
-	CheckDetail  string    `json:"check_detail,omitempty"`
-	ReviewedSHA  string    `json:"reviewed_sha,omitempty"`
-	Reviewer     string    `json:"reviewer,omitempty"`
-	LateReason   string    `json:"late_reason,omitempty"`
-	RebindReason string    `json:"rebind_reason,omitempty"`
-	State        string    `json:"state"`
-	MergeCommit  string    `json:"merge_commit,omitempty"`
-	AcceptedAt   time.Time `json:"accepted_at,omitempty"`
+	Story         string     `json:"story"`
+	TermsDigest   string     `json:"terms_digest"`
+	RepositoryID  int64      `json:"repository_id"`
+	PR            int64      `json:"pr"`
+	AuthorID      int64      `json:"author_id"`
+	ForkID        int64      `json:"fork_id"`
+	BaseSHA       string     `json:"base_sha,omitempty"`
+	ExternalMerge bool       `json:"external_merge,omitempty"`
+	MergedBy      int64      `json:"merged_by,omitempty"`
+	MergedAt      *time.Time `json:"merged_at,omitempty"`
+	AbandonedBy   string     `json:"abandoned_by,omitempty"`
+	AbandonedAt   *time.Time `json:"abandoned_at,omitempty"`
+	AbandonReason string     `json:"abandon_reason,omitempty"`
+	Disposition   string     `json:"disposition,omitempty"`
+	Base          string     `json:"base"`
+	HeadSHA       string     `json:"head_sha"`
+	SeenAt        time.Time  `json:"seen_at"`
+	Attempt       int        `json:"attempt"`
+	CheckResult   string     `json:"check_result"`
+	CheckDetail   string     `json:"check_detail,omitempty"`
+	ReviewedSHA   string     `json:"reviewed_sha,omitempty"`
+	Reviewer      string     `json:"reviewer,omitempty"`
+	LateReason    string     `json:"late_reason,omitempty"`
+	RebindReason  string     `json:"rebind_reason,omitempty"`
+	State         string     `json:"state"`
+	MergeCommit   string     `json:"merge_commit,omitempty"`
+	AcceptedAt    time.Time  `json:"accepted_at,omitempty"`
 }
 
 var objectID = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -51,7 +59,13 @@ func validateDelivery(r deliveryRecord) error {
 	if r.Story == "" || !termsID.MatchString(r.TermsDigest) || r.RepositoryID <= 0 || r.PR <= 0 || r.AuthorID <= 0 || r.ForkID <= 0 || r.Base == "" || !objectID.MatchString(r.HeadSHA) || r.SeenAt.IsZero() || r.Attempt <= 0 {
 		return fmt.Errorf("incomplete delivery record; run paid-work job check")
 	}
-	if r.State != "observed" && r.State != "rebound" && r.State != "checked" && r.State != "intent" && r.State != "merged" && r.State != "accepted" {
+	if r.ExternalMerge && (r.MergedBy <= 0 || r.MergedAt == nil || r.MergedAt.IsZero() || (r.State != "merged" && r.State != "accepted")) {
+		return fmt.Errorf("incomplete external merge")
+	}
+	if r.State == "abandoned" && (r.AbandonedBy == "" || r.AbandonedAt == nil || strings.TrimSpace(r.AbandonReason) == "" || r.Disposition == "") {
+		return fmt.Errorf("incomplete abandonment")
+	}
+	if r.State != "abandoned" && r.State != "observed" && r.State != "rebound" && r.State != "checked" && r.State != "intent" && r.State != "merged" && r.State != "accepted" {
 		return fmt.Errorf("invalid delivery state; run paid-work job check")
 	}
 	if r.State != "observed" && r.State != "rebound" && r.CheckResult == "" {
@@ -192,12 +206,39 @@ func appendDeliveryAccepted(b *sprintBudget, story string, when time.Time) error
 	return nil
 }
 
+// The owner command supplies the GitHub response. Recheck it against the
+// current intent under the board lock and retain only the disposition.
+func closedDeliveryPR(doc string, prev deliveryRecord) string {
+	var p struct {
+		Number int64
+		State  string
+		Merged *bool
+		User   struct{ ID int64 }
+		Base   struct {
+			Ref  string
+			Repo struct{ ID int64 }
+		}
+	}
+	if json.Unmarshal([]byte(doc), &p) != nil || p.State != "closed" || p.Merged == nil || p.Base.Ref == "" || p.Number != prev.PR || p.User.ID != prev.AuthorID || p.Base.Repo.ID != prev.RepositoryID {
+		return ""
+	}
+	if !*p.Merged {
+		return "closed"
+	}
+	if p.Base.Ref != prev.Base {
+		return "merged-elsewhere"
+	}
+	return ""
+}
+
 func newSprintBudgetDeliveryCmd() *cobra.Command {
 	var flags weaveOutputFlags
 	var repoID, pr, authorID, forkID int64
+	var mergedBy int64
+	var mergedAt, baseSHA, githubPR string
 	var base, head, result, detail, merge, reviewed, reviewer, lateOK, reason string
 	cmd := &cobra.Command{Use: "delivery", Short: "Owner-only repository delivery ledger"}
-	for _, action := range []string{"observe", "checks", "intent", "merged", "accepted", "rebind", "preflight"} {
+	for _, action := range []string{"observe", "checks", "intent", "merged", "accepted", "rebind", "preflight", "outside", "abandon"} {
 		action := action
 		sub := &cobra.Command{Use: action + " <sprint> <story>", Args: cobra.ExactArgs(2), RunE: func(c *cobra.Command, args []string) error {
 			id, err := sprintArg(c, flags.mode(), "sprint budget delivery", args[0])
@@ -239,6 +280,13 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 					if repoID != b.Onboarding.RepositoryID || authorID != b.Onboarding.GithubID {
 						return "", fmt.Errorf("GitHub IDs differ from approved job terms")
 					}
+					lateOK = strings.TrimSpace(lateOK)
+					if baseSHA != "" && !objectID.MatchString(baseSHA) {
+						return "", fmt.Errorf("invalid base SHA")
+					}
+					if found && (prev.State == "merged" || prev.State == "abandoned") {
+						return "", fmt.Errorf("cannot observe after merge or abandonment")
+					}
 					if found && prev.State == "accepted" {
 						return "", fmt.Errorf("story already accepted")
 					}
@@ -248,20 +296,35 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 					if !found && !time.Now().Before(b.Onboarding.Deadline) && strings.TrimSpace(lateOK) == "" {
 						return "", fmt.Errorf("PR first observed after deadline; supply --late-ok REASON")
 					}
-					if found && prev.State != "rebound" && (prev.RepositoryID != repoID || prev.PR != pr || prev.AuthorID != authorID || prev.ForkID != forkID || prev.Base != base) {
+					if found && (prev.PR != pr || prev.State != "rebound" && (prev.RepositoryID != repoID || prev.AuthorID != authorID || prev.ForkID != forkID || prev.Base != base)) {
 						return "", fmt.Errorf("PR identity changed; owner review required")
 					}
 					if found && prev.State != "rebound" && prev.HeadSHA == head {
+						if (lateOK != "" && prev.LateReason == "" || baseSHA != "" && prev.BaseSHA != baseSHA) && (prev.State == "observed" || prev.State == "checked") {
+							if prev.LateReason == "" {
+								prev.LateReason = lateOK
+							}
+							if baseSHA != "" {
+								prev.BaseSHA = baseSHA
+							}
+							b.Deliveries = append(b.Deliveries, prev)
+						}
 						return "delivery head already observed", nil
 					}
 					attempt := 1
 					if found {
 						attempt = prev.Attempt + 1
 					}
-					if found && lateOK == "" {
-						lateOK = prev.LateReason
+
+					b.Deliveries = append(b.Deliveries, deliveryRecord{Story: it.ID, TermsDigest: deliveryTermsDigest(b.Onboarding), RepositoryID: repoID, PR: pr, AuthorID: authorID, ForkID: forkID, Base: base, BaseSHA: baseSHA, HeadSHA: head, SeenAt: time.Now().UTC(), Attempt: attempt, State: "observed", LateReason: lateOK, RebindReason: prev.RebindReason})
+				case "abandon":
+					disposition := closedDeliveryPR(githubPR, prev)
+					if !found || prev.State != "intent" || prev.PR != pr || prev.HeadSHA != head || prev.RepositoryID != repoID || prev.Base != base || strings.TrimSpace(reason) == "" || disposition == "" {
+						return "", fmt.Errorf("requires matching intent, closed PR evidence and reason")
 					}
-					b.Deliveries = append(b.Deliveries, deliveryRecord{Story: it.ID, TermsDigest: deliveryTermsDigest(b.Onboarding), RepositoryID: repoID, PR: pr, AuthorID: authorID, ForkID: forkID, Base: base, HeadSHA: head, SeenAt: time.Now().UTC(), Attempt: attempt, State: "observed", LateReason: lateOK, RebindReason: prev.RebindReason})
+					now := time.Now().UTC()
+					prev.State, prev.AbandonedBy, prev.AbandonedAt, prev.AbandonReason, prev.Disposition = "abandoned", budgetOwner(s), &now, reason, disposition
+					b.Deliveries = append(b.Deliveries, prev)
 				case "rebind":
 					if !found || prev.State == "intent" || prev.State == "merged" || prev.State == "accepted" || strings.TrimSpace(reason) == "" || pr <= 0 || pr == prev.PR {
 						return "", fmt.Errorf("rebind needs another PR and a reason before intent")
@@ -269,11 +332,11 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 					if err := deliveryIdentityAvailable(q, s.ID, "", prev.RepositoryID, pr, ""); err != nil {
 						return "", err
 					}
-					prev.PR, prev.RebindReason, prev.State, prev.CheckResult = pr, reason, "rebound", ""
+					prev = deliveryRecord{Story: prev.Story, TermsDigest: prev.TermsDigest, RepositoryID: prev.RepositoryID, AuthorID: prev.AuthorID, ForkID: prev.ForkID, Base: prev.Base, HeadSHA: prev.HeadSHA, Attempt: prev.Attempt, PR: pr, RebindReason: reason, State: "rebound"}
 					prev.Attempt++
 					prev.SeenAt = time.Now().UTC()
 					b.Deliveries = append(b.Deliveries, prev)
-				case "checks", "intent", "merged", "accepted":
+				case "checks", "intent", "merged", "accepted", "outside":
 					if !found || prev.HeadSHA != head {
 						return "", fmt.Errorf("head changed; run paid-work job check")
 					}
@@ -299,6 +362,19 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 						}
 						next.ReviewedSHA, next.Reviewer = reviewed, reviewer
 						next.State = "intent"
+					case "outside":
+						when, e := time.Parse(time.RFC3339, mergedAt)
+						if e != nil || when.IsZero() || mergedBy <= 0 || prev.State != "checked" || prev.CheckResult != "passed" || reviewed != head || reviewer != budgetOwner(s) || pr != prev.PR || !objectID.MatchString(merge) {
+							return "", fmt.Errorf("external merge requires checked PR, review, merger and time")
+						}
+						if err := deliveryIntentPreflight(c, s, it, root, prev); err != nil {
+							return "", err
+						}
+						if err := deliveryIdentityAvailable(q, s.ID, it.ID, prev.RepositoryID, prev.PR, merge); err != nil {
+							return "", err
+						}
+						next.ReviewedSHA, next.Reviewer, next.State, next.MergeCommit = reviewed, reviewer, "merged", merge
+						next.ExternalMerge, next.MergedBy, next.MergedAt = true, mergedBy, &when
 					case "merged":
 						if prev.State != "intent" || !objectID.MatchString(merge) {
 							return "", fmt.Errorf("no merge intent or commit; owner review required")
@@ -334,6 +410,10 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 		sub.Flags().StringVar(&reviewer, "reviewer", "", "reviewing owner")
 		sub.Flags().StringVar(&lateOK, "late-ok", "", "owner reason for late first observation")
 		sub.Flags().StringVar(&reason, "reason", "", "reason to rebind before intent")
+		sub.Flags().StringVar(&baseSHA, "base-sha", "", "base commit for comparison")
+		sub.Flags().StringVar(&githubPR, "github-pr", "", "closed GitHub pull request JSON")
+		sub.Flags().Int64Var(&mergedBy, "merged-by", 0, "GitHub merger ID")
+		sub.Flags().StringVar(&mergedAt, "merged-at", "", "GitHub merge timestamp")
 		flags.attach(sub)
 		cmd.AddCommand(sub)
 	}
