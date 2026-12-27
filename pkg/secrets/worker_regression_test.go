@@ -91,3 +91,12 @@ func TestRoundTwoWorkerGrantsAreNotTransitive(t *testing.T) {
 		t.Error("previously granted name was not reported dropped")
 	}
 }
+
+func TestWorkerGrantOneAsksForNames(t *testing.T) {
+	parent := []string{AllowAgentSecretsEnv + "=1"}
+	var notice bytes.Buffer
+	WorkerEnv("", parent, parent, nil, nil, &notice)
+	if strings.Count(notice.String(), "\n") != 1 || !strings.Contains(notice.String(), "wants variable names") {
+		t.Fatal("expected a one-line request for variable names")
+	}
+}

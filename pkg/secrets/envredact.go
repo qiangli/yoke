@@ -17,6 +17,12 @@ func EnvValueRedactor(environ []string) *Redactor {
 	names := VaultEnvNames()
 	for _, entry := range environ {
 		name, value, ok := strings.Cut(entry, "=")
+		_, declared := names[name]
+		if !declared && (name == "GITHUB_TOKEN" || name == "OUTPUT_SECRET") {
+			// Keep the existing shape mask and its label for these streams.
+			// OUTPUT_SECRET can also hold ordinary command output.
+			continue
+		}
 		if ok && isCredentialName(names, name) && maskableEnvValue(name, value) {
 			// Register ignores values too short to mask safely.
 			_ = redactor.Register(name, value)

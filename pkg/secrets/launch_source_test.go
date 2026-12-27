@@ -19,6 +19,8 @@ import (
 func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 	reviewed := map[string]int{
 		// Editor, podman, workspace setup and administrative bashy wrappers.
+		"fix_session.go:fixObservation:self":                   1, // reads diagnostic metadata
+		"fix_session.go:finish:self":                           1, // invokes bashy fix
 		"cli.go:runEdit:editor":                                1,
 		"booth_sealed.go:boothSealedPodman:bin":                1,
 		"gateway_directive.go:planGatewayDirective:argv[0]":    1,
@@ -34,7 +36,11 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 		"weave_impl.go:runWeaveStart:toolArgs[0]": 1,
 	}
 
-	for _, dir := range []string{"craft", "skills", "llmbudget", "capability", "weave"} {
+	chatLaunches := map[string]string{
+		"chat.go:agentCommandWithNotice:bin": "agentChildEnvFor",
+		"interact.go:Interact:tool":          "WorkerEnv",
+	}
+	for _, dir := range []string{"craft", "skills", "llmbudget", "capability", "weave", "chat", "meet"} {
 		err := filepath.WalkDir(filepath.Join("..", dir), func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return err
@@ -80,7 +86,7 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 						return true
 					}
 					if literal, ok := call.Args[index].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-						if !slices.Contains([]string{`"claude"`, `"codex"`, `"agy"`, `"opencode"`, `"ycode"`, `"genie"`}, literal.Value) {
+						if !slices.Contains([]string{`"claude"`, `"codex"`, `"agy"`, `"opencode"`, `"ycode"`, `"genie"`, `"muse"`}, literal.Value) {
 							return true
 						}
 					}
@@ -92,7 +98,11 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 						return true
 					}
 					key := filepath.Base(path) + ":" + fn.Name.Name + ":" + executable.String()
-					if reviewed[key] > 0 {
+					if shared := chatLaunches[key]; shared != "" {
+						if !callsWorkerEnv(fn, shared) {
+							t.Errorf("%s must set the worker environment through %s", set.Position(call.Pos()), shared)
+						}
+					} else if reviewed[key] > 0 {
 						reviewed[key]--
 					} else {
 						t.Errorf("%s %s directly starts %s; use the worker launcher or document the utility", set.Position(call.Pos()), fn.Name.Name, executable.String())
@@ -106,4 +116,20 @@ func TestAgentStartsUseWorkerEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+func callsWorkerEnv(fn *ast.FuncDecl, name string) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			switch target := call.Fun.(type) {
+			case *ast.Ident:
+				found = found || target.Name == name
+			case *ast.SelectorExpr:
+				found = found || target.Sel.Name == name
+			}
+		}
+		return !found
+	})
+	return found
 }

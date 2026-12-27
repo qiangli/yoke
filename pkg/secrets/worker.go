@@ -30,10 +30,15 @@ func WorkerEnv(agent string, base, parent, names []string, aliases map[string][]
 			}
 		}
 	}
+	warnUnnamedGrant := false
 	if !worker {
 		for _, pair := range parent {
 			key, value, _ := strings.Cut(pair, "=")
 			if key != AllowAgentSecretsEnv {
+				continue
+			}
+			if strings.TrimSpace(value) == "1" {
+				warnUnnamedGrant = true
 				continue
 			}
 			for _, name := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
@@ -89,6 +94,9 @@ func WorkerEnv(agent string, base, parent, names []string, aliases map[string][]
 	}
 	for name := range previouslyGranted {
 		delete(withheld, name)
+	}
+	if warnUnnamedGrant && notice != nil {
+		fmt.Fprintln(notice, "bashy: BASHY_ALLOW_AGENT_SECRETS wants variable names. The owner sets BASHY_ALLOW_AGENT_SECRETS=NAME when starting the agent.")
 	}
 	reportWorkerNames(notice, "withheld", withheld)
 	reportWorkerNames(notice, "granted", granted)
