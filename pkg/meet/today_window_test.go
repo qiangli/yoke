@@ -323,3 +323,21 @@ func TestTodayWindowRoleKeys(t *testing.T) {
 		t.Errorf("survivor took over another conversation: %v -> %v", first, remaining)
 	}
 }
+
+// A person must not have to ask for plain answers, or for an agent to look
+// something up before it answers.
+func TestTodayAgentsAreToldAPersonReads(t *testing.T) {
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"mail":      {todayMailCommands("test", false), []string{"A person reads it", "plain words"}},
+		"assistant": {assistantBrief, []string{"Never claim owner authority", "plain words", "Do not guess", "bashy kb search", "bashy mb send", "bashy form add", "bashy ui --surface=web", "bashy ask, never in this chat"}},
+	} {
+		for _, want := range c.want {
+			if !strings.Contains(c.text, want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
+		}
+	}
+}

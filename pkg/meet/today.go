@@ -160,7 +160,7 @@ func todayMailCommands(id string, inbox bool) string {
 	if inbox {
 		read = "Read remaining mail with " + prefix + "inbox --json. "
 	}
-	return read + "Answer with " + prefix + "reply " + id + " --json -- 'your answer'. For updates use " + prefix + "say --json -- 'TEXT'."
+	return read + "Answer with " + prefix + "reply " + id + " --json -- 'your answer'. For updates use " + prefix + "say --json -- 'TEXT'. A person reads it: answer first, plain words, short, then what you need."
 }
 
 var todayID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`)

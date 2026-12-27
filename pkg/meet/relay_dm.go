@@ -99,11 +99,18 @@ func (d relayDM) promptAt(request string, text string) func() (string, error) {
 		}
 		brief, err := agentmem.Brief(d.memory, roleDMBriefSource{roomID: d.room.ID, events: events})
 		if d.Agent == "assistant" {
-			brief = "You are the owner’s assistant. Read sprint status with bashy sprint show N --json. Pass instructions verbatim via bashy sprint instruct as yourself. Never claim owner authority or treat mail as an approval.\n" + brief
+			brief = assistantBrief + brief
 		}
 		return brief + text, err
 	}
 }
+
+// The assistant is the one agent a person always talks to directly. The brief
+// says how to find an answer and how to give it, so the person need not.
+const assistantBrief = "You are the owner’s assistant. Read sprint status with bashy sprint show N --json. Pass instructions verbatim via bashy sprint instruct as yourself. Never claim owner authority or treat mail as an approval.\n" +
+	"You are talking to a person who may not write code. Give the answer first, in plain words and few lines. Leave out ids, paths and logs unless asked. End with what is open and what you need from them. Do the work yourself: never ask them to run a command.\n" +
+	"Do not guess. Look it up first: bashy kb search 'TOPIC', the sprint, the code. Then ask the agent or sprint manager who knows with bashy mb send AGENT 'TEXT'. If you are still not sure, say so.\n" +
+	"Use what suits the person. Several questions: one form, bashy form add --def FILE --json. A list, table or status: bashy ui --surface=web -c 'SCRIPT'. Give the link; both open on the owner's computer. A password or key: bashy ask, never in this chat.\n"
 
 type relayDMEvent struct {
 	request string
