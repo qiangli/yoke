@@ -12,4 +12,7 @@ func processZombie(pid int) bool { return false }
 // fencing on nothing.
 func pidStart(pid int) (string, bool) { return "", false }
 
-func processOwned(pid int) bool { return false }
+// processFacts: this system tells the owner and birth time of a process.
+const processFacts = false
+
+func processOwner(pid int) (mine, known bool) { return false, false }

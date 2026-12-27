@@ -38,7 +38,13 @@ func pidStart(pid int) (string, bool) {
 	return fmt.Sprintf("%d.%06d", tv.Sec, tv.Usec), true
 }
 
-func processOwned(pid int) bool {
+// processFacts: this system tells the owner and birth time of a process.
+const processFacts = true
+
+func processOwner(pid int) (mine, known bool) {
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	return err == nil && kp.Eproc.Ucred.Uid == uint32(unix.Geteuid())
+	if err != nil {
+		return false, false
+	}
+	return kp.Eproc.Ucred.Uid == uint32(unix.Geteuid()), true
 }

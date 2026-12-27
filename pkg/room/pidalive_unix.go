@@ -3,6 +3,7 @@
 package room
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
@@ -37,4 +38,21 @@ func signalZeroOK(pid int) bool {
 		return false
 	}
 	return p.Signal(syscall.Signal(0)) == nil
+}
+
+// pidNotPermitted reports that the kernel knows pid as a running process but
+// refuses this one the signal. An agent's sandbox answers so for every process outside it, and
+// so does a stranger's process that took over a dead holder's pid. It is
+// therefore no proof of life by itself; a caller also needs the birth time.
+// Where the system tells neither owner nor birth time, nothing could ever be
+// proven or disproven, so there it is never reported.
+func pidNotPermitted(pid int) bool {
+	if !processFacts {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	return errors.Is(p.Signal(syscall.Signal(0)), syscall.EPERM) && !processZombie(pid)
 }

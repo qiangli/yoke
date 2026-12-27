@@ -62,21 +62,27 @@ func pidStart(pid int) (string, bool) {
 	return strconv.FormatUint(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime), 10), true
 }
 
-func processOwned(pid int) bool {
+func processOwner(pid int) (mine, known bool) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer windows.CloseHandle(h)
 	var token windows.Token
 	if windows.OpenProcessToken(h, windows.TOKEN_QUERY, &token) != nil {
-		return false
+		return false, false
 	}
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return false
+		return false, false
 	}
 	self, err := windows.GetCurrentProcessToken().GetTokenUser()
-	return err == nil && user.User.Sid.Equals(self.User.Sid)
+	if err != nil {
+		return false, false
+	}
+	return user.User.Sid.Equals(self.User.Sid), true
 }
+
+// pidNotPermitted is the Unix answer to a refused signal; Windows sends none.
+func pidNotPermitted(int) bool { return false }

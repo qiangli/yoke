@@ -717,7 +717,7 @@ func pruneStaleCards(paths []string) {
 	}
 	defer claimLock.Release()
 	for _, p := range paths {
-		if c, ok := readCard(p); ok && cardAlive(c) {
+		if c, ok := readCard(p); ok && (cardAlive(c) || heldOutOfReach(c)) {
 			continue
 		}
 		_ = os.Remove(p)

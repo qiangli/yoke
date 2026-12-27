@@ -65,7 +65,7 @@ func allCards() ([]Card, error) {
 // roomEligible is the one eligibility rule, used by preview and by
 // Apply's recheck: processes gone, and joined longer ago than the window.
 func roomEligible(c Card, opt prune.Options, now time.Time) bool {
-	if cardAlive(c) {
+	if cardAlive(c) || heldOutOfReach(c) {
 		return false
 	}
 	joined, err := time.Parse(time.RFC3339, c.Joined)
