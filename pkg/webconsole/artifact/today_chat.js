@@ -36,6 +36,10 @@
   .tc-screen > .xterm {width:max-content;height:fit-content}
   .tc-controls {display:flex;align-items:center;padding:8px 12px;gap:8px;font-size:14px}
   .tc-controls [role=status] {flex:1;overflow-wrap:anywhere}
+  .tc-type {padding:8px 12px 10px;border-top:1px solid var(--border)}
+  .tc-type input {box-sizing:border-box;width:100%;font-size:16px;color:inherit;background:transparent;border:1px solid var(--border);border-radius:8px;padding:9px 10px}
+  .tc-type div {display:flex;gap:6px;margin-top:8px;overflow-x:auto}
+  #today-chat-card .tc-type button {flex:none;border:1px solid var(--border);border-radius:8px;min-width:40px;min-height:38px;padding:4px 9px;font-size:14px;touch-action:manipulation}
   .tc-partial {margin:0;padding:0 12px 8px;color:var(--muted-foreground);font-size:13px}
   #today-chat-card #today-chat-keyboard {border:1px solid var(--border);font-weight:600}
   #today-chat-card #today-chat-keyboard:disabled {cursor:default}

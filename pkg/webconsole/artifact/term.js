@@ -151,6 +151,50 @@ function userInput(term, host, send, explain, signal) {
   });
 }
 
+// A phone shows its keyboard only for a visible field focused inside the tap,
+// some phone keyboards send text in ways xterm reports outside the person's own
+// event, and none has Esc or arrows. So a phone types into an ordinary line and
+// presses the missing keys as buttons. Both send only what the person did.
+function phoneKeys(term, send) {
+  const enc = new TextEncoder();
+  const field = Object.assign(document.createElement("input"), {
+    type: "text", placeholder: "Type here", autocomplete: "off", spellcheck: false, enterKeyHint: "send",
+  });
+  field.setAttribute("aria-label", "Type into the terminal");
+  field.setAttribute("autocapitalize", "off");
+  field.setAttribute("autocorrect", "off");
+  const row = document.createElement("form");
+  row.className = "tc-type";
+  const keys = document.createElement("div");
+  const arrow = c => () => (term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + c;
+  for (const [label, name, value] of [
+    ["Esc", "Escape", () => "\x1b"], ["Tab", "Tab", () => "\t"],
+    ["↑", "Up", arrow("A")], ["↓", "Down", arrow("B")], ["←", "Left", arrow("D")], ["→", "Right", arrow("C")],
+    ["⌫", "Delete", () => "\x7f"], ["Ctrl+C", "Control C", () => "\x03"], ["Enter", "Enter", () => "\r"],
+  ]) {
+    const key = document.createElement("button");
+    key.type = "button";
+    key.textContent = label;
+    key.setAttribute("aria-label", name);
+    // Keep the focus in the line, or the phone puts its keyboard away.
+    key.addEventListener("pointerdown", e => e.preventDefault());
+    key.addEventListener("mousedown", e => e.preventDefault());
+    key.addEventListener("click", e => { if (e.isTrusted) send(enc.encode(value())); });
+    keys.append(key);
+  }
+  row.append(field, keys);
+  row.addEventListener("submit", e => {
+    e.preventDefault();
+    if (!e.isTrusted) return;
+    const text = enc.encode(field.value);
+    if (text.length > 65536 || !send(text.length ? text : enc.encode("\r"))) return;
+    field.value = "";
+    // A program reads a line and its Enter in one piece as a paste.
+    if (text.length) setTimeout(() => send(enc.encode("\r")), 80);
+  });
+  return {row, field};
+}
+
 window.watchAgentTerminal = function (panel, key) {
   const host = panel.querySelector(".tc-screen");
   const action = panel.querySelector("button");
@@ -200,19 +244,29 @@ window.watchAgentTerminal = function (panel, key) {
     action.textContent = held ? "Give it back" : "Take the keyboard";
     action.disabled = closed || !control;
     action.hidden = closed;
+    if (phone) phone.row.hidden = !held;
     explain(message || (held ? "You hold the keyboard. Chat waits for an unfinished line." : reason || "Watching"));
   }
+  const type = bytes => {
+    if (!held || action.disabled || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(bytes);
+    return true;
+  };
+  const phone = matchMedia("(pointer: coarse)").matches ? phoneKeys(term, type) : null;
+  if (phone) host.after(phone.row);
   keyboard(false, "Connecting…");
   partial.hidden = true;
   action.onclick = () => {
     if (closed || !control) return;
     action.disabled = true;
     request(held ? "release" : "take");
+    if (phone && !held) {
+      phone.row.hidden = false;
+      phone.field.focus();
+    }
   };
   const input = new AbortController();
-  userInput(term, host, bytes => {
-    if (held && !action.disabled && socket.readyState === WebSocket.OPEN) socket.send(bytes);
-  }, explain, input.signal);
+  userInput(term, host, type, explain, input.signal);
   function visibility() { request(document.hidden ? "hidden" : "visible"); }
   document.addEventListener("visibilitychange", visibility);
   function end(message) {
@@ -257,7 +311,7 @@ window.watchAgentTerminal = function (panel, key) {
           break;
         }
         keyboard(true);
-        term.focus();
+        (phone ? phone.field : term).focus();
         break;
       case "watch":
       case "lost":
@@ -282,6 +336,7 @@ window.watchAgentTerminal = function (panel, key) {
       observer.disconnect();
       term.dispose();
       host.replaceChildren();
+      phone?.row.remove();
     }
   };
 };
