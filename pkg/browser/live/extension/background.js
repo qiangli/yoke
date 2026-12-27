@@ -1121,6 +1121,50 @@ const STITCH_MAX_TILES = 48;
 // never an unbounded wait on the way out.
 const STITCH_RESTORE_MS = 5000;
 
+// STITCH_FOLLOW_MS is what a page gets, up to STITCH_FOLLOW_TRIES times, to
+// react to a scroll before its tile is taken. Paced here, not in the page:
+// Chrome slows a hidden page's timers down to one a second.
+const STITCH_FOLLOW_MS = 100;
+const STITCH_FOLLOW_TRIES = 4;
+
+// CAPTURE_MAX_PX is the tallest image one capture holds; past it Chrome
+// repeats the page from its top.
+const CAPTURE_MAX_PX = 16384;
+const FULL_PAGE_TRIES = 3;
+// FULL_PAGE_STEADY_MS is added to a full-page capture's bound, for steadyWindow.
+const FULL_PAGE_STEADY_MS = 8000;
+
+function pauseMs(ms) {
+  return new Promise((res) => setTimeout(res, ms));
+}
+
+function retryable(msg) {
+  const e = new Error(msg);
+  e.retry = true;
+  return e;
+}
+
+// windowSize is the tab's real size, which no metrics override changes.
+async function windowSize(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  return `${tab.width}x${tab.height}`;
+}
+
+// steadyWindow waits until the tab kept its size for 300 ms, and answers it.
+// Attaching the debugger slides in Chrome's "started debugging this browser"
+// bar, which resizes the page; a full-page capture running meanwhile comes
+// back as copies of the first viewport, with no error.
+async function steadyWindow(tabId) {
+  const start = Date.now();
+  let size = await windowSize(tabId), since = start;
+  while (Date.now() - since < 300 && Date.now() - start < 2000) {
+    await pauseMs(50);
+    const now = await windowSize(tabId);
+    if (now !== size) { size = now; since = Date.now(); }
+  }
+  return size;
+}
+
 // newStitchCancel makes the token takeScreenshot hands stitchFullPage:
 // { cancelled } plus a promise that fires when it does, so a stitch
 // stuck awaiting a chrome RPC that never settles can be released instead
@@ -1310,7 +1354,7 @@ async function takeScreenshot(tabId, params) {
   }
   try {
     const dataUrl = await withTimeout(
-      captureViaDebugger(tabId, fullPage), CDP_CAPTURE_TIMEOUT_MS, "cdp capture");
+      captureViaDebugger(tabId, fullPage), CDP_CAPTURE_TIMEOUT_MS + (fullPage ? FULL_PAGE_STEADY_MS : 0), "cdp capture");
     return screenshotResult(dataUrl, tab, "cdp_capture_screenshot", fullPage);
   } catch (cdpErr) {
     // The raced promise may still be in flight holding the attach; drop our
@@ -1318,7 +1362,7 @@ async function takeScreenshot(tabId, params) {
     try { await debuggerAttach.release(tabId); } catch (_) { /* already gone */ }
     if (fullPage) {
       throw new Error(
-        `screenshot: full_page needs CDP and the debugger attach failed: ${cdpErr.message || cdpErr}`
+        `screenshot: full_page needs CDP and its capture failed: ${cdpErr.message || cdpErr}`
       );
     }
     // Last resort: bring the target tab forward, capture, put the
@@ -1341,6 +1385,21 @@ async function takeScreenshot(tabId, params) {
 
 async function captureViaDebugger(tabId, fullPage) {
   await debuggerAttach.acquire(tabId, "Page");
+  try {
+    if (!fullPage) return await captureOnce(tabId, false);
+    for (let left = FULL_PAGE_TRIES; left > 0; left--) {
+      const size = await steadyWindow(tabId);
+      const image = await captureOnce(tabId, true);
+      if (await windowSize(tabId) === size) return image;
+    }
+    throw new Error("the window kept changing size during the capture");
+  } finally {
+    await debuggerAttach.release(tabId);
+  }
+}
+
+// captureOnce takes one CDP capture; the caller holds the debugger.
+async function captureOnce(tabId, fullPage) {
   let overrode = false;
   try {
     // Force a compositing surface. A hidden tab has none, which is precisely
@@ -1367,7 +1426,6 @@ async function captureViaDebugger(tabId, fullPage) {
         await chrome.debugger.sendCommand({ tabId }, "Emulation.clearDeviceMetricsOverride");
       } catch (_) { /* tab closed, or already detached */ }
     }
-    await debuggerAttach.release(tabId);
   }
 }
 
@@ -1421,6 +1479,36 @@ function stitchTileEstimate(lay, panels) {
 // page with nothing still moving it. A token without a fired promise
 // (a bare { cancelled }) only gets the pre-await checks.
 async function stitchFullPage(tabId, cancel) {
+  for (let left = FULL_PAGE_TRIES; ; left--) {
+    try {
+      return await stitchOnce(tabId, cancel);
+    } catch (e) {
+      // The page is restored; what it loaded meanwhile, or its new size, stays.
+      if (!e || !e.retry || left <= 1 || (cancel && cancel.cancelled)) throw e;
+    }
+  }
+}
+
+// frameHides asks every frame, those of other sites included, whether it is a
+// main area that scrolls by itself; the page core in the top frame can look
+// only into frames of its own site.
+async function frameHides(tabId, lay, cancel) {
+  let frames = [];
+  try { frames = await vsCancel(callFrames(tabId, "shotFrame", {}), cancel); } catch (_) { return false; }
+  return frames.some((f) => f.frameId && f.result && f.result.hides && f.result.area >= (lay.vw * lay.vh) / 4);
+}
+
+// outermostPanels drops panels that lie inside another one.
+function outermostPanels(lay) {
+  const listed = Array.isArray(lay.panels) ? lay.panels : [];
+  return listed.map((p, i) => ({ p, i }))
+    .filter((a) => !listed.some((q, j) => j !== a.i && q.x <= a.p.x && q.y <= a.p.y &&
+      q.x + q.w >= a.p.x + a.p.w && q.y + q.h >= a.p.y + a.p.h &&
+      (q.w * q.h > a.p.w * a.p.h || (q.w === a.p.w && q.h === a.p.h && j < a.i))));
+}
+
+async function stitchOnce(tabId, cancel) {
+  const measured = await windowSize(tabId);
   // The layout hides fixed elements BEFORE answering, so even the
   // layout call itself is cancel-raced: a timeout that lands mid-layout
   // still waits out (bounded) a late answer and restores from it, rather
@@ -1439,12 +1527,19 @@ async function stitchFullPage(tabId, cancel) {
     await restoreStitch(tabId, lay);
     return null;
   }
-  const listed = Array.isArray(lay.panels) ? lay.panels : [];
-  const panels = listed.map((p, i) => ({ p, i }))
-    .filter((a) => !listed.some((q, j) => j !== a.i && q.x <= a.p.x && q.y <= a.p.y &&
-      q.x + q.w >= a.p.x + a.p.w && q.y + q.h >= a.p.y + a.p.h &&
-      (q.w * q.h > a.p.w * a.p.h || (q.w === a.p.w && q.h === a.p.h && j < a.i))));
+  let panels = outermostPanels(lay);
+  const refuse = async (why) => {
+    await restoreStitch(tabId, lay);
+    const e = new Error(`screenshot: ${why}`);
+    e.panels = panels.length;
+    throw e;
+  };
+  let missed = lay.missed || "";
+  if (!missed && await frameHides(tabId, lay, cancel)) missed = "a frame scrolls by itself";
+  if (missed) await refuse(`${missed}, so its lower rows cannot be captured`);
   if (!panels.length) {
+    const px = Math.round(lay.docH * (lay.dpr || 1));
+    if (px > CAPTURE_MAX_PX) await refuse(`the page is ${px}px tall, over the ${CAPTURE_MAX_PX}px one capture can hold`);
     await restoreStitch(tabId, lay);
     return null;
   }
@@ -1459,8 +1554,20 @@ async function stitchFullPage(tabId, cancel) {
     if (cancel && cancel.cancelled) throw new Error("screenshot: stitched capture cancelled");
   };
   const setPos = async (x, y, p, pt) => {
-    throwIfCancelled();
-    return vsCancel(callPage(tabId, "shotSet", { x, y, p, pt }, "screenshot"), cancel);
+    const ask = async (fn, arg) => {
+      throwIfCancelled();
+      const r = await vsCancel(callPage(tabId, fn, arg, "screenshot"), cancel);
+      if (r.error) throw r.retry ? retryable(`screenshot: ${r.error}`) : new Error(`screenshot: ${r.error}`);
+      return r;
+    };
+    await ask("shotSet", { x, y, p, pt });
+    let at;
+    for (let i = 0; i < STITCH_FOLLOW_TRIES; i++) {
+      await vsCancel(pauseMs(STITCH_FOLLOW_MS), cancel);
+      at = await ask("shotAt", { p });
+      if (!at.busy) break;
+    }
+    return at;
   };
   let acquired = false;
   let tiles = 0;
@@ -1477,6 +1584,14 @@ async function stitchFullPage(tabId, cancel) {
     );
     await vsCancel(rawAcquire, cancel);
     acquired = true;
+    // The debugger's bar resized the page after it was measured: measure
+    // again (shotLayout puts the page back first).
+    const size = await vsCancel(steadyWindow(tabId), cancel);
+    if (size !== measured) {
+      lay = await vsCancel(callPage(tabId, "shotLayout", {}, "screenshot"), cancel);
+      panels = outermostPanels(lay);
+      if (!panels.length || lay.missed) throw retryable("screenshot: the page changed while it was measured");
+    }
     const shot = async () => {
       throwIfCancelled();
       tiles++;
@@ -1580,6 +1695,7 @@ async function stitchFullPage(tabId, cancel) {
       y = hi;
       if (y >= lay.docH || lay.docH <= lay.vh) break;
     }
+    if (await windowSize(tabId) !== size) throw retryable("screenshot: the window changed size during the capture");
     // 3. The panels over their expanded zones.
     panels.forEach((a, i) => {
       g.drawImage(fulls[i], dev(a.p.x), dev(finalRow(a.p.y)));

@@ -59,6 +59,8 @@ type shotLayout struct {
 	X      int         `json:"x"`
 	Y      int         `json:"y"`
 	Panels []shotPanel `json:"panels"`
+	// Missed names a main scroll area the stitch would leave out.
+	Missed string `json:"missed"`
 }
 
 // shotJob is a panel to stitch plus its index in the page's element
@@ -76,7 +78,19 @@ const (
 	maxShotPanels = 8
 	maxShotTiles  = 48
 	maxShotHeight = 16000
+	// maxCapturePx is the tallest image one capture holds; past it Chrome
+	// repeats the page from its top.
+	maxCapturePx = 16384
+	// A page gets shotFollow, up to shotFollowTries times, to react to a
+	// scroll before its tile is taken.
+	shotFollow      = 100 * time.Millisecond
+	shotFollowTries = 4
+	shotTries       = 3
 )
+
+// errShotRetry marks a failure that another attempt may not meet: the page
+// grew under the stitch, and what it loaded is there now.
+var errShotRetry = errors.New("full_page")
 
 // The tiling geometry (layout, set, restore) is page.js
 // (shotLayout/shotSet/shotRestore) — the same functions the live
@@ -144,6 +158,15 @@ func refuseStitchFallback(err error) (*wire.Result, error) {
 // untouched) when there is nothing to stitch, so the caller falls back
 // to the single capture. Any failure restores the saved positions first.
 func StitchFullPage(ctx context.Context) (buf []byte, stitched bool, err error) {
+	for try := 1; ; try++ {
+		buf, stitched, err = stitchOnce(ctx)
+		if try == shotTries || !errors.Is(err, errShotRetry) || ctx.Err() != nil {
+			return buf, stitched, err
+		}
+	}
+}
+
+func stitchOnce(ctx context.Context) (buf []byte, stitched bool, err error) {
 	world, err := shotWorld(ctx)
 	if err != nil {
 		return nil, false, err
@@ -160,6 +183,18 @@ func StitchFullPage(ctx context.Context) (buf []byte, stitched bool, err error) 
 		_ = shotRestoreCacheOnly(clean, world)
 		stop()
 		return nil, false, &stitchError{cause: err, panels: -1}
+	}
+	why := ""
+	if layout.Missed != "" {
+		why = layout.Missed + ", so its lower rows cannot be captured"
+	} else if px := dev(layout.DocH, layout.DPR); len(layout.Panels) == 0 && px > maxCapturePx {
+		why = fmt.Sprintf("the page is %dpx tall, over the %dpx one capture can hold", px, maxCapturePx)
+	}
+	if why != "" {
+		clean, stop := cleanupCtx(ctx)
+		_ = shotRestoreTo(clean, world, layout)
+		stop()
+		return nil, false, &stitchError{cause: errors.New("full_page: " + why), panels: len(layout.Panels)}
 	}
 	if len(layout.Panels) == 0 {
 		// Untouched page, legacy single capture. (The setup hid fixed
@@ -467,15 +502,38 @@ type shotPos struct {
 	X   int `json:"x"`
 	Y   int `json:"y"`
 	PST int `json:"pst"`
+
+	Busy  bool   `json:"busy"`
+	Error string `json:"error"`
+	Retry bool   `json:"retry"`
 }
 
+// shotSetTo scrolls, gives the page time to react (jump back, draw the new
+// rows), and answers where it is then.
 func shotSetTo(ctx context.Context, world runtime.ExecutionContextID, x, y, cache, pt int) (shotPos, error) {
-	arg, _ := json.Marshal(map[string]any{"x": x, "y": y, "p": cache, "pt": pt})
-	var pos shotPos
-	if err := worldEval(ctx, world, "globalThis.__bashyPage.shotSet("+string(arg)+")", &pos); err != nil {
-		return shotPos{}, err
+	ask := func(fn string, arg map[string]any) (pos shotPos, err error) {
+		b, _ := json.Marshal(arg)
+		if err := worldEval(ctx, world, "globalThis.__bashyPage."+fn+"("+string(b)+")", &pos); err != nil {
+			return pos, err
+		}
+		if pos.Retry {
+			return pos, fmt.Errorf("%w: %s", errShotRetry, pos.Error)
+		}
+		if pos.Error != "" {
+			return pos, errors.New("full_page: " + pos.Error)
+		}
+		return pos, nil
 	}
-	return pos, nil
+	pos, err := ask("shotSet", map[string]any{"x": x, "y": y, "p": cache, "pt": pt})
+	for try := 0; err == nil && try < shotFollowTries; try++ {
+		if err = chromedp.Run(ctx, chromedp.Sleep(shotFollow)); err != nil {
+			break
+		}
+		if pos, err = ask("shotAt", map[string]any{"p": cache}); !pos.Busy {
+			break
+		}
+	}
+	return pos, err
 }
 
 // shotScale measures the device-pixel scale from one real tile: the

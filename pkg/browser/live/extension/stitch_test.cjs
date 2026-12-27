@@ -77,6 +77,9 @@ function makePageModel(spec) {
       }
       return { x: st.winX, y: st.winY, pst };
     },
+    shotAt(s) {
+      return { x: st.winX, y: st.winY, pst: s.p >= 0 && st.panels[s.p] ? st.panels[s.p].pst : -1, busy: false };
+    },
     shotRestore(s) {
       st.calls.push({ fn: "shotRestore", arg: s === undefined ? undefined : JSON.parse(JSON.stringify(s)) });
       const use = s || st.saved || { x: 0, y: 0, panels: [] };

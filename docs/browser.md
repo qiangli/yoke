@@ -181,6 +181,10 @@ Three things that session depends on, each of which was once broken:
   even when the stitch fails. A failed stitch is an explicit error, never a
   silent single capture: once panels exist that fallback would be missing
   rows below each panel's fold.
+  The capture also fails, rather than repeat or drop rows, when the page
+  scrolls itself back, keeps growing, is over 16384 px tall without an
+  inner scroll area, or has its main scroll area inside another one or in
+  a frame (another site's frame is seen in live mode only).
 - **Step 2 tells the truth.** `status` used to answer `mode "live" is not
   supported` while every sibling subcommand drove live mode happily.
 

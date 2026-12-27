@@ -1141,6 +1141,8 @@
   // set reports the ACTUAL positions, because a page that snaps scroll
   // is detected, not assumed.
   const SHOT_MAX_PANELS = 8;
+  const SHOT_SLACK = 4;   // px: rounding, not hidden rows
+  const SHOT_QUIET_MS = 100;
 
   function shotPanelsIn(root, out) {
     const els = root.querySelectorAll("*");
@@ -1151,18 +1153,71 @@
       if (cs.display === "none" || cs.visibility === "hidden") continue;
       const oy = cs.overflowY;
       if (oy !== "auto" && oy !== "scroll" && oy !== "overlay") continue;
-      if (el.scrollHeight <= el.clientHeight + 4) continue;
+      if (el.scrollHeight <= el.clientHeight + SHOT_SLACK) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
       out.push(el);
-      if (out.length >= SHOT_MAX_PANELS) break;
     }
+  }
+
+  function shotArea(el) {
+    const r = el.getBoundingClientRect();
+    return r.width * r.height;
+  }
+
+  // shotMain: an area this big is what the page is about, so rows missing
+  // from it make a full-page capture wrong. A smaller one (a list box, a
+  // code block) may stay at its current scroll.
+  function shotMain(area) {
+    return area >= (window.innerWidth * window.innerHeight) / 4;
+  }
+
+  // shotPick chooses the panels to stitch, outermost ones and the biggest
+  // first, and names a main area that this leaves out, if any.
+  function shotPick(all) {
+    const inside = (el) => all.some((o) => {
+      if (o === el) return false;
+      for (let n = el; n; n = n.parentElement || (n.getRootNode().host || null)) if (n === o) return true;
+      return false;
+    });
+    const outer = all.filter((el) => !inside(el));
+    const kept = new Set(outer.slice().sort((a, b) => shotArea(b) - shotArea(a)).slice(0, SHOT_MAX_PANELS));
+    let missed = "";
+    for (const el of all) {
+      if (!kept.has(el) && shotMain(shotArea(el))) { missed = `${describe(el)} scrolls inside another scroll area`; break; }
+    }
+    for (const f of missed ? [] : deepElements(document, "iframe, frame")) {
+      let doc = null;
+      try { doc = f.contentDocument; } catch (_) { /* another site: the extension asks its own copy */ }
+      if (doc && shotMain(shotArea(f)) && shotHides(doc)) { missed = "a frame scrolls by itself"; break; }
+    }
+    return { panels: outer.filter((el) => kept.has(el)), missed };
+  }
+
+  // shotHides: does doc have rows below its own fold?
+  function shotHides(doc) {
+    const de = doc.documentElement;
+    if (de && de.scrollHeight > de.clientHeight + SHOT_SLACK) return true;
+    const found = [];
+    shotPanelsIn(doc, found);
+    return found.some((el) => shotMain(shotArea(el)));
+  }
+
+  // shotFrame answers for one frame: its size and whether it hides rows.
+  function shotFrame() {
+    return { area: window.innerWidth * window.innerHeight, hides: shotHides(document) };
+  }
+
+  function shotDocHeight() {
+    const de = document.documentElement;
+    return Math.max(de ? de.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, window.innerHeight || 0);
   }
 
   function shotRestoreCache() {
     const c = globalThis.__bashyShot;
     if (!c) return;
     try {
+      if (c.observer) c.observer.disconnect();
       const s = c.saved;
       if (s) {
         try { window.scrollTo(s.x, s.y); } catch (_) { /* gone */ }
@@ -1178,12 +1233,15 @@
 
   function shotLayout() {
     shotRestoreCache();
-    const found = [];
-    try { shotPanelsIn(document, found); } catch (_) { /* detached */ }
+    let found = [], missed = "";
+    try {
+      shotPanelsIn(document, found);
+      ({ panels: found, missed } = shotPick(found));
+    } catch (_) { /* detached */ }
     const vw = window.innerWidth || 0, vh = window.innerHeight || 0;
     const de = document.documentElement;
     const docW = Math.max(de ? de.scrollWidth : 0, document.body ? document.body.scrollWidth : 0, vw);
-    const docH = Math.max(de ? de.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, vh);
+    const docH = shotDocHeight();
     const panels = found.map((el) => {
       const r = el.getBoundingClientRect();
       return {
@@ -1206,15 +1264,49 @@
         if (cs.position === "fixed") { fixed.push([el, el.style.display]); el.style.display = "none"; }
       }
     } catch (_) { /* detached */ }
-    globalThis.__bashyShot = { panels: found, fixed, saved };
+    const cache = { panels: found, fixed, saved, docH, heights: panels.map((p) => p.sh), at: null, touched: performance.now() };
+    try {
+      cache.observer = new MutationObserver(() => { cache.touched = performance.now(); });
+      for (const r of openRoots(document)) cache.observer.observe(r, { childList: true, attributes: true, characterData: true, subtree: true });
+    } catch (_) { cache.observer = null; }
+    globalThis.__bashyShot = cache;
     return {
       dpr: window.devicePixelRatio || 1, vw, vh, docW, docH,
-      x: saved.x, y: saved.y, panels,
+      x: saved.x, y: saved.y, panels, missed,
     };
+  }
+
+  function shotWhere(c, p) {
+    const el = p >= 0 && c ? c.panels[p] : null;
+    return { x: Math.round(window.scrollX), y: Math.round(window.scrollY), pst: el ? Math.round(el.scrollTop) : -1 };
+  }
+
+  // shotAt answers where the page is NOW, after the caller gave it a moment
+  // to react to shotSet's scroll: a page can jump back, or draw the new rows
+  // only then (busy: it is still changing). Growing changes the geometry the
+  // whole stitch is planned on, so it is an error, and the caller may retry.
+  function shotAt(s) {
+    const p = s && s.p >= 0 ? s.p : -1;
+    const c = globalThis.__bashyShot;
+    const at = shotWhere(c, p);
+    if (!c) return at;
+    if (shotDocHeight() > c.docH + SHOT_SLACK || c.panels.some((el, i) => el.scrollHeight > c.heights[i] + SHOT_SLACK)) {
+      return { error: "the page grew while it was captured", retry: true };
+    }
+    at.busy = performance.now() - c.touched < SHOT_QUIET_MS;
+    c.at = { p, at };
+    return at;
   }
 
   function shotSet(s) {
     s = s || {};
+    const last = globalThis.__bashyShot && globalThis.__bashyShot.at;
+    if (last) {
+      // The tile taken since shotAt is only right if nothing moved.
+      const now = shotWhere(globalThis.__bashyShot, last.p);
+      globalThis.__bashyShot.at = null;
+      if (now.x !== last.at.x || now.y !== last.at.y || now.pst !== last.at.pst) return { error: "the page scrolled by itself while it was captured" };
+    }
     try { window.scrollTo({ left: s.x || 0, top: s.y || 0, behavior: "instant" }); }
     catch (_) { try { window.scrollTo(s.x || 0, s.y || 0); } catch (_) { /* gone */ } }
     let pst = -1;
@@ -1246,6 +1338,6 @@
   globalThis.__bashyPage = {
     version: VERSION,
     extract, count, click, type, select, scroll, text, readValue, focusTarget, guardField, guardFocus, guardFill, guardVerify,
-    resolveSelector, probe, dispatch, keyFocus, keySynthetic, shotLayout, shotSet, shotRestore,
+    resolveSelector, probe, dispatch, keyFocus, keySynthetic, shotLayout, shotSet, shotAt, shotFrame, shotRestore,
   };
 })();
