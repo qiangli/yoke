@@ -53,6 +53,10 @@ func (s store) scan(ctx context.Context, holder principal.Ref, uses []Use, annou
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	requests := make([]Request, len(uses))
+	for i, u := range uses {
+		requests[i] = (Request{Ref: Ref{Kind: u.Kind, Name: u.Name}}).Prepare()
+	}
 	// Read under claims.lock — the writers' transaction — so a forced
 	// displacement is observed whole or not at all, never the replacement
 	// without the displaced claim or the reverse. Custom backends are
@@ -65,14 +69,14 @@ func (s store) scan(ctx context.Context, holder principal.Ref, uses []Use, annou
 			return err
 		}
 		now := time.Now().UTC()
-		for _, u := range uses {
-			ref := mapBare(normRef(Ref{Kind: u.Kind, Name: u.Name}))
+		for i, u := range uses {
+			ref := requests[i].Ref
 			kind := effectiveKind(ref)
 			// Members resolve exactly as an acquisition's would, provider included.
 			members := []string{u.Member}
 			if u.Member == "" {
 				var err error
-				if members, err = resolveMembers(kind, ref, nil); err != nil {
+				if members, err = resolveMembers(kind, ref, requests[i].Members); err != nil {
 					return err
 				}
 			}

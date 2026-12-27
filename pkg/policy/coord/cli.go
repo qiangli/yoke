@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -163,11 +164,13 @@ a fencing token that rises each time the claim changes hands; release and refres
 accept --epoch to act only on the claim you meant.
 
 A path: claim covers a file or folder. Other claims on the same path, its
-parents or its contents conflict, including project claims. Links and alternate
-spellings of an existing path reach the same claim. For a future file, bashy
-resolves the existing part of its path. A path: claim does not restrict what
-commands may write or prevent ordinary file edits. Use # Writes only: in a
-script to limit its writes.
+parents or its contents conflict, including project claims. Bashy keeps the
+given name and resolves symlinks, .. and trailing slashes through the existing
+part of the path. Case matches where the disk ignores it. Do not rely on
+matching Unicode forms, unreadable folders or /System/Volumes/Data aliases.
+An older claim with only one spelling can match only that stored name.
+A path: claim does not restrict what commands may write or prevent ordinary
+file edits. Use # Writes only: in a script to limit its writes.
 
 Only sessions that bashy recognizes as agent sessions get automatic git
 checks. On the first guarded git write, bashy takes a project claim silently.
@@ -227,15 +230,14 @@ bashy-claim-conflict-v1 document instead).`,
 				child.Stdin = cmd.InOrStdin()
 				child.Stdout = cmd.OutOrStdout()
 				child.Stderr = cmd.ErrOrStderr()
+				req := (Request{Ref: targetRef(cmd, args[0]), Holder: Self(), Intent: intent, Story: story, Mode: ModeAttached, Wait: wait}).Prepare()
 				if evidence == "" {
-					if done, held := HeldAround(targetRef(cmd, args[0]), Self()); held {
+					if done, held := req.HeldAround(); held {
 						defer done()
 						return childEnd(cmd, child.Run()) // the claim stays with the command around this one
 					}
 				}
-				g, l, err := AcquireAttachedRef(ctx, Request{
-					Ref: targetRef(cmd, args[0]), Holder: Self(), Intent: intent, Story: story, Mode: ModeAttached, Wait: wait,
-				})
+				g, l, err := AcquireAttachedRef(ctx, req)
 				if err != nil {
 					return refuse(cmd, err)
 				}
@@ -540,7 +542,7 @@ the claim keeps refusing.`,
 			if err != nil {
 				return err
 			}
-			want := targetRef(cmd, args[0]).Canonical()
+			want := (Request{Ref: targetRef(cmd, args[0])}).Prepare()
 			for _, c := range claims {
 				c.normalize()
 				key := c.Resource
@@ -548,7 +550,7 @@ the claim keeps refusing.`,
 					key = c.Project
 				}
 				if shown(c) != args[0] && c.Kind+":"+key != args[0] &&
-					(want.Kind != "path" || c.Address().Canonical() != want) {
+					!want.matchesPath(c) {
 					continue
 				}
 				asJSON, _ := cmd.Flags().GetBool("json")
@@ -584,13 +586,14 @@ func Enforce(roots []string, intent string) error {
 // for the hold, and would keep them out after it ended. Where the hold does not
 // cover all of the roots, the whole request goes the usual way.
 func enforce(dir string, roots []string, self principal.Ref, intent string, force bool) error {
+	paths := projectPaths(roots)
 	if !force {
 		covered := false
 		err := withDirLock(dir, func() (err error) { // no claim changes hands meanwhile
 			if _, err = readQueue(dir); err != nil {
 				return err // a damaged queue is told to everybody
 			}
-			covered, err = underOwnHold(dir, roots, self)
+			covered, err = underOwnHold(dir, paths, self)
 			return err
 		})
 		if err != nil || covered {
@@ -598,7 +601,7 @@ func enforce(dir string, roots []string, self principal.Ref, intent string, forc
 		}
 	}
 	_, err := (store{dir}).acquire(acquireSpec{
-		req:    Request{Holder: self, Intent: intent, Force: force},
+		req:    Request{Holder: self, Intent: intent, Force: force, Members: slices.Concat(paths...)},
 		legacy: true, roots: roots, automatic: true,
 	})
 	return err
@@ -608,7 +611,7 @@ func enforce(dir string, roots []string, self principal.Ref, intent string, forc
 // a hold's record names must be alive: a record can outlive its process while a
 // successor has the lock already. What somebody else claims too is not covered,
 // whatever self holds.
-func underOwnHold(dir string, roots []string, self principal.Ref) (bool, error) {
+func underOwnHold(dir string, roots [][]string, self principal.Ref) (bool, error) {
 	all, err := listFiles(dir) // passes over what it cannot read
 	if err != nil || len(roots) == 0 {
 		return false, err
@@ -618,8 +621,8 @@ func underOwnHold(dir string, roots []string, self principal.Ref) (bool, error) 
 	}
 	now := time.Now().UTC()
 	repo := effectiveKind(Ref{Kind: kindRepo})
-	covered := func(root string) bool {
-		held, want := false, party{kind: repo, members: []string{root}}
+	covered := func(names []string) bool {
+		held, want := false, party{kind: repo, members: names}
 		for _, c := range all {
 			if !sameHolder(c.Holder, self) {
 				if !c.Liveness(now).Takeable() && kindsConflict(want, claimParty(c)) {
@@ -636,7 +639,9 @@ func underOwnHold(dir string, roots []string, self principal.Ref) (bool, error) 
 				continue
 			}
 			for _, m := range c.Members {
-				held = held || m != "" && under(resolvedPath(m), resolvedPath(root))
+				for _, root := range names {
+					held = held || m != "" && under(m, root)
+				}
 			}
 		}
 		return held

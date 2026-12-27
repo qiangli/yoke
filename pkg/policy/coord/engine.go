@@ -38,7 +38,8 @@ var (
 
 // Request asks the ledger for a claim on one ref.
 type Request struct {
-	Ref Ref
+	originalPath string
+	Ref          Ref
 	// Members are what the claim covers; empty resolves through the kind's
 	// provider, then defaults to the ref's own name.
 	Members []string
@@ -118,6 +119,11 @@ type acquireSpec struct {
 }
 
 func (s store) acquireWait(ctx context.Context, sp acquireSpec, wait time.Duration) (Grant, error) {
+	if sp.legacy {
+		sp.req.Members = projectMembers(sp.roots)
+	} else {
+		sp.req = sp.req.Prepare()
+	}
 	deadline := time.Now().Add(wait)
 	if wait > 0 && customBackend(mapBare(normRef(sp.req.Ref)).Kind) == nil {
 		if sp.req.Force {
@@ -229,7 +235,10 @@ func (s store) acquire(sp acquireSpec) (Grant, error) {
 	}
 	var members []string
 	if sp.legacy {
-		members = sp.roots
+		members = sp.req.Members
+		if members == nil {
+			members = sp.roots
+		}
 	} else {
 		var err error
 		if members, err = resolveMembers(kind, ref, r.Members); err != nil {
@@ -326,7 +335,7 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 			if prev.Mode == ModeAttached {
 				return Grant{}, &Conflict{Claim: prev}
 			}
-			reuse = !sp.legacy || Intersects(prev.Roots, sp.roots)
+			reuse = !sp.legacy || Intersects(prev.Members, members)
 		} else if !prev.Liveness(now).Takeable() {
 			if prev.Mode == ModeAttached || !r.Force {
 				return Grant{}, &Conflict{Claim: prev}
@@ -355,6 +364,9 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 			if state == role.LivenessLapsed && len(o.ScriptRuns) > 0 && o.Resource == "" && o.Mode != ModeAttached {
 				// Reuse the transaction's scan and preserve the fencing history.
 				_ = fb.commitLocked(o.key(), o.Rev, nil)
+			}
+			if o.Mode == ModeAttached && r.matchesPath(o) {
+				return Grant{}, &Conflict{Claim: o}
 			}
 			if sameHolder(o.Holder, r.Holder) || state.Takeable() {
 				continue
@@ -421,6 +433,13 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 	}
 	if reuse {
 		c.QueueWait = prev.QueueWait
+		if r.originalPath != "" {
+			for _, name := range prev.Members {
+				if !slices.Contains(c.Members, name) {
+					c.Members = append(c.Members, name)
+				}
+			}
+		}
 		// Preserve the original acquisition time across a refresh, so "since 3pm"
 		// means when the work started, not when the last command ran.
 		if !prev.AcquiredAt.IsZero() {
@@ -544,12 +563,16 @@ func (s store) acquireAttachedTicket(r Request, ticket string) (Grant, *lockfile
 }
 
 func (s store) refresh(ref Ref, holder principal.Ref, epoch uint64) (Grant, error) {
-	ref = mapBare(normRef(ref))
+	req := (Request{Ref: ref}).Prepare()
+	ref = req.Ref
 	b := s.backend(ref.Kind)
 	key := ref.String()
 	var grant Grant
 	err := s.txn(b, func(locked bool) error {
-		prev, err := b.Load(key)
+		prev, err := req.lookup(b)
+		if prev != nil && req.originalPath != "" {
+			key = prev.key()
+		}
 		if err != nil {
 			return err
 		}
@@ -583,11 +606,15 @@ func (s store) refresh(ref Ref, holder principal.Ref, epoch uint64) (Grant, erro
 }
 
 func (s store) release(ref Ref, holder principal.Ref, epoch uint64) error {
-	ref = mapBare(normRef(ref))
+	req := (Request{Ref: ref}).Prepare()
+	ref = req.Ref
 	b := s.backend(ref.Kind)
 	key := ref.String()
 	return s.txn(b, func(locked bool) error {
-		prev, err := b.Load(key)
+		prev, err := req.lookup(b)
+		if prev != nil && req.originalPath != "" {
+			key = prev.key()
+		}
 		if err != nil || prev == nil {
 			return err
 		}
@@ -624,7 +651,7 @@ func normRef(ref Ref) Ref {
 	if ref.Kind == "" {
 		ref.Kind = KindName
 	}
-	return ref.Canonical()
+	return ref
 }
 
 func resolveMembers(kind Kind, ref Ref, given []string) ([]string, error) {

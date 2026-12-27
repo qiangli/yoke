@@ -110,7 +110,10 @@ func (s store) enqueue(sp acquireSpec, deadline time.Time) (id string, leave fun
 	if sp.legacy {
 		ref = Ref{Kind: kindRepo}
 		k = effectiveKind(ref)
-		members = sp.roots
+		members = sp.req.Members
+		if members == nil {
+			members = sp.roots
+		}
 		err = nil
 	}
 	if err != nil {
@@ -251,6 +254,7 @@ func Queue(dir string) ([]QueueRow, error) {
 }
 
 func (s store) attachedWait(ctx context.Context, r Request) (Grant, *lockfile.Lock, error) {
+	r = r.Prepare()
 	deadline := time.Now().Add(r.Wait)
 	wait := r.Wait
 	if wait > 0 && r.Force {

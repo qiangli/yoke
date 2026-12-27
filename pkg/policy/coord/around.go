@@ -124,12 +124,17 @@ func (a *around) close(ctx context.Context, log io.Writer, name string) error {
 // ask for ref once more would be to wait for oneself. The hold then lasts at
 // least until done is called.
 func HeldAround(ref Ref, holder principal.Ref) (done func(), held bool) {
+	return (Request{Ref: ref, Holder: holder}).Prepare().HeldAround()
+}
+
+// HeldAround checks a prepared request against inherited holds.
+func (r Request) HeldAround() (done func(), held bool) {
 	marks := os.Getenv(claimsAroundEnv)
 	if marks == "" {
 		return nil, false
 	}
 	s := store{DefaultDir()}
-	ref = mapBare(normRef(ref))
+	ref, holder := r.Ref, r.Holder
 	b, ok := s.backend(ref.Kind).(fileBackend)
 	if !ok {
 		return nil, false
@@ -139,7 +144,7 @@ func HeldAround(ref Ref, holder principal.Ref) (done func(), held bool) {
 		if _, err := readQueue(s.dir); err != nil {
 			return err // the caller goes the usual way and is told
 		}
-		c, err := b.Load(ref.String())
+		c, err := r.lookup(b)
 		if err != nil || c == nil || c.Mode != ModeAttached || c.PID <= 0 || !sameHolder(c.Holder, holder) {
 			return err
 		}

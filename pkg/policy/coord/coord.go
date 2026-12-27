@@ -229,17 +229,15 @@ func sameHolder(a, b principal.Ref) bool {
 // other. Containment, not string equality: an agent editing <repo>/internal is
 // working in <repo>, and a claim on the repo must find it.
 func Intersects(a, b []string) bool {
-	// A ledger or queue written by an older binary may still contain aliases.
+	// Compare snapshots only. A stored path can be remote or no longer exist.
 	for _, x := range a {
 		if x == "" {
 			continue
 		}
-		x = resolvedPath(x)
 		for _, y := range b {
 			if y == "" {
 				continue
 			}
-			y = resolvedPath(y)
 			if under(x, y) || under(y, x) {
 				return true
 			}
@@ -441,7 +439,7 @@ func ReleaseResource(dir, resource string, holder principal.Ref) error {
 // a rule nobody accepts is a rule nobody follows.
 func Acquire(dir string, roots []string, holder principal.Ref, intent string, force bool) (*Claim, error) {
 	g, err := store{dir}.acquire(acquireSpec{
-		req:    Request{Holder: holder, Intent: intent, Force: force},
+		req:    Request{Holder: holder, Intent: intent, Force: force, Members: projectMembers(roots)},
 		legacy: true, roots: roots,
 	})
 	return g.Claim, err

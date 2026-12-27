@@ -80,7 +80,7 @@ func TestRecordOfDeadProcessIsNoHold(t *testing.T) {
 		if err := writeClaim(fileBackend{dir: dir}.path(c.key()), c); err != nil {
 			t.Fatal(err)
 		}
-		if covered, err := underOwnHold(dir, []string{project}, a); err != nil || covered {
+		if covered, err := underOwnHold(dir, projectPaths([]string{project}), a); err != nil || covered {
 			t.Errorf("process %d: %v, %v", pid, covered, err)
 		}
 	}

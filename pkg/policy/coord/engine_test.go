@@ -548,12 +548,76 @@ func TestLegacyPathClaim(t *testing.T) {
 	if err := writeClaim(keyedClaimPath(dir, old), c); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{root, root + "/future", root + "/future/file"} {
+	for _, name := range []string{root, old.Name, old.Name + "/file"} {
 		if _, err := AcquireRef(t.Context(), req("path:"+name, agentB())); !isConflict(err) {
 			t.Errorf("old claim missed %s: %v", name, err)
 		}
 	}
 	if _, err := AcquireRef(t.Context(), req("path:"+root+"/future-other", agentB())); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPathSnapshotSurvivesBrokenLink(t *testing.T) {
+	dir := ledger(t)
+	root := t.TempDir()
+	link := filepath.Join(root, "current")
+	target := filepath.Join(root, "first")
+	missing := filepath.Join(root, "absent")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	r := req("path:"+link, agentA()).Prepare()
+	_, leave, err := (store{dir}).enqueue(acquireSpec{req: r}, time.Now().Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(missing, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(link); !os.IsNotExist(err) {
+		t.Fatalf("expected broken link: %v", err)
+	}
+	check := func() {
+		t.Helper()
+		for _, path := range []string{target, link, link + "/child"} {
+			if _, err := AcquireRef(t.Context(), req("path:"+path, agentB())); !isConflict(err) {
+				t.Errorf("missed %s: %v", path, err)
+			}
+		}
+		// Following the other holder's broken link would incorrectly reserve
+		// its new destination, even though no one asked for that path.
+		other := req("path:"+missing, agentB())
+		if _, err := AcquireRef(t.Context(), other); err != nil {
+			t.Fatal(err)
+		}
+		if err := ReleaseRef(t.Context(), other.Ref, other.Holder, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	leave()
+	g, err := AcquireRef(t.Context(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check()
+	for _, path := range []string{target, link} {
+		if _, err := Refresh(t.Context(), Ref{"path", path}, agentA(), g.Epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ReleaseRef(t.Context(), Ref{"path", link}, agentA(), g.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireRef(t.Context(), req("path:"+target, agentB())); err != nil {
 		t.Fatal(err)
 	}
 }
