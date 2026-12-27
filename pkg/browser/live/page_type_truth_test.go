@@ -227,6 +227,8 @@ func TestPageTypeBlankLinesAtTheEdges(t *testing.T) {
 const lateFixture = `<!doctype html><html><body>
 <div id="late" role="textbox" contenteditable="true" style="min-height:30px"></div>
 <input id="loud"><input id="swap" name="swap"><input id="keep" name="keep"><input id="gone" name="gone"><input id="secret" name="secret">
+<div id="deaf" role="textbox" contenteditable="true" style="min-height:30px"></div>
+<input id="short" maxlength="5" value="12345"><textarea id="shortarea" maxlength="5"></textarea><input id="number" type="number" maxlength="2">
 <input id="reject"><input id="unfocusable"><input id="other" value="post">
 <script>
 const $ = (id) => document.getElementById(id);
@@ -237,6 +239,10 @@ late.addEventListener('input', (e) => {
   late.textContent = drawn;
   setTimeout(() => { drawn = model; late.textContent = drawn; }, delay);
 });
+// deaf: ignores the first input for good, as an editor that wants another
+// kind of input does, and takes the next.
+let heard = 0, deaf = '';
+$('deaf').addEventListener('input', (e) => { if (++heard > 1) deaf = e.data; $('deaf').textContent = deaf; });
 window.inputs = 0;
 $('loud').addEventListener('input', (e) => { window.inputs++; e.target.value = e.target.value.toUpperCase(); });
 const swap = (id, make) => $(id).addEventListener('change', (e) => {
@@ -348,6 +354,86 @@ func TestExtensionE2ETypeChecksTheAddressedField(t *testing.T) {
 		}
 		if got != "post" || err != nil || !res.Success {
 			t.Errorf("type #%s: field holds %q, reply %+v, %v; want post once", id, got, res, err)
+		}
+	}
+}
+
+const secondAttempt = "typed on a second attempt: the first showed nothing for 1 s, so check for doubled text"
+
+// A rich editor may have taken an input it does not show. Typing again is then
+// a risk: the reply says that it was done, and doubled text is an error.
+func TestPageTypeSaysItTypedTwice(t *testing.T) {
+	h := newPageHarness(t, map[string]string{"/l": lateFixture, "/e": editorFixture})
+	h.open("/l")
+	res := h.call("type", map[string]any{"selector": "#deaf", "text": "post"})
+	if res["content"] != secondAttempt || !strings.Contains(fmt.Sprint(res["data"]), `"attempts":2`) {
+		t.Errorf("a second attempt was reported as %v", res)
+	}
+	h.open("/l")
+	if res := h.call("guardFill", map[string]any{"selector": "#deaf", "text": "post"}); res["verified"] != "mismatch" {
+		t.Errorf("guardFill on a second attempt = %v, want no plain match", res)
+	}
+	if res := h.call("guardVerify", map[string]any{"selector": "#deaf", "text": "post"}); res["verified"] != "mismatch" {
+		t.Errorf("guardVerify after a second attempt = %v, want no plain match", res)
+	}
+	for delay, want := range map[int]string{1200: "stands twice", 3000: "two attempts"} {
+		h.open(fmt.Sprint("/l?delay=", delay))
+		res := h.call("type", map[string]any{"selector": "#late", "text": "post"})
+		if msg, _ := res["error"].(string); !strings.Contains(msg, want) || res["retry_trusted"] == true {
+			t.Errorf("an editor that renders after %d ms = %v; want an error with %q and no third attempt", delay, res, want)
+		}
+	}
+}
+
+func TestPageTypeKeepsToTheMaxlength(t *testing.T) {
+	h := newPageHarness(t, map[string]string{"/l": lateFixture})
+	h.open("/l")
+	for id, before := range map[string]string{"short": "12345", "shortarea": ""} {
+		res := h.call("type", map[string]any{"selector": "#" + id, "text": "1234567"})
+		var got string
+		h.mainEval(fmt.Sprintf("document.getElementById(%q).value", id), &got)
+		msg, _ := res["error"].(string)
+		if got != before || !strings.Contains(msg, "maxlength 5") || !strings.Contains(msg, "7 characters") || res["retry_trusted"] == true {
+			t.Errorf("#%s holds %q, reply %v; want it unchanged and an error with both lengths", id, got, res)
+		}
+		if res := h.call("type", map[string]any{"selector": "#" + id, "text": "54321"}); res["content"] != "typed" {
+			t.Errorf("#%s refused a text that fits: %v", id, res)
+		}
+	}
+	if res := h.call("type", map[string]any{"selector": "#number", "text": "1234"}); res["content"] != "typed" {
+		t.Errorf("maxlength does not apply to a number field: %v", res)
+	}
+}
+
+func TestExtensionE2ETypeSaysItTypedTwice(t *testing.T) {
+	svc, tab := startExtensionE2E(t, map[string]string{"/l": lateFixture, "/e": editorFixture}, "/e")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var origin string
+	if err := chromedp.Run(tab, chromedp.Evaluate("location.origin", &origin)); err != nil {
+		t.Fatal(err)
+	}
+	// Takes trusted input only.
+	res, err := svc.Execute(ctx, wire.Action{Type: wire.ActionType, Selector: "#gated", Text: "post"})
+	if err != nil || res.Content != secondAttempt || !strings.Contains(res.Data, `"attempts":2`) {
+		t.Errorf("type #gated = %+v, %v", res, err)
+	}
+	for _, delay := range []int{1200, 3000} {
+		if err := chromedp.Run(tab, chromedp.Navigate(fmt.Sprint(origin, "/l?delay=", delay))); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.Execute(ctx, wire.Action{Type: wire.ActionType, Selector: "#late", Text: "post"})
+		time.Sleep(time.Duration(delay+200) * time.Millisecond)
+		var got string
+		if rerr := chromedp.Run(tab, chromedp.Evaluate("document.getElementById('late').textContent", &got)); rerr != nil {
+			t.Fatal(rerr)
+		}
+		// The editor may win the race against the second attempt; then once is right.
+		if got == "post" && err == nil && res.Content == "typed" {
+			continue
+		}
+		if err == nil && (res.Success || !strings.Contains(res.Error, "twice") && !strings.Contains(res.Error, "two attempts")) {
+			t.Errorf("render after %d ms: field ends as %q, reply %+v; want an error that says it was typed twice", delay, got, res)
 		}
 	}
 }

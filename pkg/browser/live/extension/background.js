@@ -1921,6 +1921,8 @@ async function runInTab(tabId, kind, params) {
   if (kind === "scroll" && !(params.element_id > 0 || params.selector || params.match_text)) {
     return callPage(tabId, kind, params, kind);
   }
+  // typeTrusted makes the second attempt here, not the page.
+  if (kind === "type" || kind === "guardFill") params = Object.assign({}, params, { trusted: true });
   let frameId = 0, local = params, result = null;
   const qualified = parseFrameSelector(params.selector);
   if (qualified) params = Object.assign({}, params, { selector: qualified.selector });
@@ -2068,10 +2070,10 @@ async function typeTrusted(tabId, params, synthetic, frameId) {
     return { error: `${synthetic.error} (trusted retry unavailable: ${String((e && e.message) || e)})` };
   }
   let read = null;
-  for (let waited = 0; waited < TYPE_TRUSTED_MS; waited += 80) {
+  for (let left = TYPE_TRUSTED_MS; left > 0; left -= 80) {
     await new Promise((res) => setTimeout(res, 80));
-    read = await callPage(tabId, "readTyped", {}, "type", frameId);
-    if (read.fit === "yes") break;
+    read = await callPage(tabId, "readTyped", { last: left <= 80 }, "type", frameId);
+    if (read.done) break;
   }
   return read;
 }

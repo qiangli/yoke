@@ -563,6 +563,7 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 		params["text"] = a.Text
 		var out struct {
 			Content string `json:"content"`
+			Data    string `json:"data"`
 			Error   string `json:"error"`
 		}
 		expr := pageCall("type", params)
@@ -572,7 +573,7 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 		if out.Error != "" {
 			return &wire.Result{Error: out.Error}, nil
 		}
-		return &wire.Result{Success: true, Content: out.Content}, nil
+		return typedResult(out.Content, out.Data), nil
 	}
 	if a.Selector == "" {
 		return &wire.Result{Error: "type: selector required"}, nil
@@ -583,6 +584,7 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 	params["text"] = a.Text
 	var out struct {
 		Content string `json:"content"`
+		Data    string `json:"data"`
 		Error   string `json:"error"`
 	}
 	if err := evalGuard(wctx, pageCall("type", params), &out); err != nil {
@@ -591,7 +593,16 @@ func Type(ctx context.Context, a wire.Action) (*wire.Result, error) {
 	if out.Error != "" {
 		return &wire.Result{Error: out.Error}, nil
 	}
-	return &wire.Result{Success: true, Content: out.Content}, nil
+	return typedResult(out.Content, out.Data), nil
+}
+
+// typedResult is the page's own reply; a plain "typed" carries no data here,
+// a second attempt or lost blank lines do.
+func typedResult(content, data string) *wire.Result {
+	if content == "typed" {
+		data = ""
+	}
+	return &wire.Result{Success: true, Content: content, Data: data}
 }
 
 // Scroll moves the window, or — when the action addresses an element —

@@ -692,6 +692,7 @@
       const g = guardOf(next);
       if (g.guarded || g.error) return { __miss: `the page replaced ${t.matched} after the input by a field under the sensitive-input guard (${g.reason || g.error})` };
     }
+    if (retyped.has(t.el)) retyped.add(next);
     return (t.el = next);
   }
 
@@ -715,16 +716,43 @@
     return within(a, el) || (el.isContentEditable && !!a && a.isContentEditable && within(el, a));
   }
 
+  // retyped holds the rich editors whose last text was sent twice. An editor
+  // can take an input into its model and show it only later, so a field that
+  // reads right after the second may still end up with both: every reply says
+  // so, and the guard's verdict is no match.
+  const retyped = new WeakSet();
+
+  // standsTwice: does the field show the text more than once? Only asked when
+  // it shows something other than the text and what it held before.
+  function standsTwice(t, r) {
+    const flat = (s) => s.replace(/[\s\u00a0]+/g, "");
+    const want = flat(t.text);
+    return !!want && r.fit === "no" && r.got !== t.before && flat(r.got).split(want).length > 2;
+  }
+
+  // notStuck is the error of a type whose field does not hold the text.
+  function notStuck(t, r, note) {
+    const at = describe(t.el), shows = `field shows ${JSON.stringify(r.got)}`;
+    if (!retyped.has(t.el)) return `type: value did not stick on ${at}${note || ""}: wanted ${JSON.stringify(t.text)}, ${shows}`;
+    if (standsTwice(t, r)) return `type: the text stands twice in ${at}: it showed nothing for 1 s, was typed a second time, and then took both; ${shows}`;
+    return `type: value did not stick on ${at} after two attempts, and either may still show up, so check for doubled text: wanted ${JSON.stringify(t.text)}, ${shows}`;
+  }
+
   // typedReply: what a finished type says, with what the field shows.
   function typedReply(t, r, how) {
     const matched = describe(t.el);
     const data = { matched, value: r.got, how };
-    if (r.fit !== "lost") return { content: "typed", data: JSON.stringify(data) };
+    let content = "typed";
+    if (retyped.has(t.el)) {
+      data.attempts = 2;
+      content = "typed on a second attempt: the first showed nothing for 1 s, so check for doubled text";
+    }
+    if (r.fit !== "lost") return { content, data: JSON.stringify(data) };
     const shows = edgeBreaks(t.el), wants = edgesOf(t.text.replace(/\r\n?/g, "\n"));
     const lost = ["start", "end"].filter((e) => shows[e] < wants[e])
       .map((e) => `${wants[e] - shows[e]} of ${wants[e]} blank line(s) at the ${e}`).join(" and ");
     data.lost = lost;
-    return { content: `typed, but the field does not show ${lost}`, data: JSON.stringify(data) };
+    return { content: `${content}${data.attempts ? "; the" : ", but the"} field does not show ${lost}`, data: JSON.stringify(data) };
   }
 
   // setNative assigns through the prototype's setter. Frameworks that
@@ -807,7 +835,7 @@
 
   function fillVerdict(el, text) {
     const got = currentValue(el);
-    return { verified: fit(el, got, text) === "yes" ? "match" : "mismatch", field_len: got.length, value_len: text.length };
+    return { verified: fit(el, got, text) === "yes" && !retyped.has(el) ? "match" : "mismatch", field_len: got.length, value_len: text.length };
   }
 
   // TYPE_WAIT_MS: how long a field may take to show the input. Past it, a
@@ -826,24 +854,43 @@
     return r;
   }
 
+  // overLimit: the error for a text longer than the field's maxlength. The
+  // browser cuts typed text there, but a value set by script gets past it.
+  function overLimit(el, text) {
+    if (!/^(textarea|text|search|url|tel|email|password)$/.test(el.type) || !(el.maxLength >= 0)) return "";
+    const n = text.replace(/\r\n?/g, "\n").length;
+    return n > el.maxLength ? `type: ${describe(el)} has maxlength ${el.maxLength}, the text has ${n} characters; it was not set` : "";
+  }
+
+  // typeInto fills el. A rich editor gets at most two attempts: with
+  // params.trusted the caller makes the second one, by trusted input.
   async function typeInto(el, params, agent) {
     const text = params.text || "";
+    retyped.delete(el);
     const t = typing = { el, params, agent, text, before: currentValue(el), identity: identityOf(el), matched: describe(el) };
+    const over = overLimit(el, text);
+    if (over) return { error: over };
     try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) { /* detached */ }
     if (el.focus) el.focus();
     const settle = params.settle_ms > 0 ? params.settle_ms : 80;
     const watch = async () => {
       for (const start = Date.now(); ;) {
         const r = readField(t);
-        if (r.fit === "yes" || Date.now() - start >= TYPE_WAIT_MS) return r;
+        // After a second attempt the first may still show up: watch it all.
+        if (retyped.has(t.el) ? standsTwice(t, r) : r.fit === "yes") return r;
+        if (Date.now() - start >= TYPE_WAIT_MS) return r;
         await wait(10);
       }
     };
     let how = "editing";
     // The editing command types where the focus is: not when that is elsewhere.
-    let r = (el.isContentEditable || hasFocus(el)) && insertViaEditing(el, text) ? await watch() : readField(t);
-    if (r.fit === "no" && r.got === t.before) {
+    const sent = (el.isContentEditable || hasFocus(el)) && insertViaEditing(el, text);
+    let r = sent ? await watch() : readField(t);
+    if (r.fit === "no" && r.got === t.before && !(params.trusted && t.el.isContentEditable)) {
+      const tooLong = overLimit(t.el, text);
+      if (tooLong) return { error: tooLong };
       how = "setter";
+      if (sent && t.el.isContentEditable) retyped.add(t.el);
       if ("value" in t.el && !t.el.isContentEditable) {
         setNative(t.el, text);
       } else {
@@ -856,12 +903,12 @@
     // Let the framework re-render; a controlled field that rejected
     // the value snaps back here.
     await wait(settle);
-    r = r.fit === "yes" ? await watch() : readField(t);
+    r = r.fit === "yes" && !retyped.has(t.el) ? await watch() : readField(t);
     if (r.fit === "gone") return { error: r.error };
     if (r.fit === "no") {
       return {
-        error: `type: value did not stick on ${describe(t.el)}: wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(r.got)}`,
-        retry_trusted: r.got === t.before,
+        error: notStuck(t, r),
+        retry_trusted: r.got === t.before && !retyped.has(t.el),
         data: JSON.stringify({ matched: describe(t.el), wanted: text, got: r.got, how: how }),
       };
     }
@@ -879,7 +926,7 @@
     if (r.fit === "gone") return { error: r.error };
     if (r.fit !== "no") return typedReply(t, r, "late");
     const el = t.el;
-    if (r.got !== t.before) return { error: `type: value did not stick on ${describe(el)}: wanted ${JSON.stringify(t.text)}, field shows ${JSON.stringify(r.got)}` };
+    if (r.got !== t.before) return { error: notStuck(t, r) };
     if (el.focus) el.focus();
     if (!hasFocus(el)) return { error: focusMoved(el) };
     try {
@@ -892,6 +939,7 @@
         el.select();
       }
     } catch (_) { /* not selectable */ }
+    if (el.isContentEditable) retyped.add(el);
     return { ok: true, matched: describe(el) };
   }
 
@@ -901,16 +949,18 @@
   }
 
   // readTyped verifies the trusted retry on the field the type addressed,
-  // wherever the focus is by now.
-  function readTyped() {
+  // wherever the focus is by now. done: a later look cannot change the answer;
+  // a rich editor may still show the first attempt, until params.last.
+  function readTyped(params) {
     const t = typing;
-    if (!t) return { error: "type: the page was loaded again after the trusted retry; what the field holds is unknown" };
+    if (!t) return { done: true, error: "type: the page was loaded again after the trusted retry; what the field holds is unknown" };
     const r = readField(t);
     if (r.fit === "gone") return { error: r.error };
-    if (r.fit === "yes") typing = null;
-    if (r.fit !== "no") return Object.assign({ fit: r.fit }, typedReply(t, r, "trusted"));
+    const done = retyped.has(t.el) ? standsTwice(t, r) : r.fit === "yes";
+    if (done || (params && params.last)) typing = null;
+    if (r.fit !== "no") return Object.assign({ done }, typedReply(t, r, "trusted"));
     const moved = hasFocus(t.el) ? "" : `; ${focusMoved(t.el).slice("type: ".length)}`;
-    return { fit: "no", error: `type: value did not stick on ${describe(t.el)} (synthetic and trusted input): wanted ${JSON.stringify(t.text)}, field shows ${JSON.stringify(r.got)}${moved}` };
+    return { done, error: notStuck(t, r, " (synthetic and trusted input)") + moved };
   }
 
   // realClick fires the pointer/mouse sequence a user produces;
