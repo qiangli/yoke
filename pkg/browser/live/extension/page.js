@@ -14,7 +14,7 @@
 // reported as { error: "..." } rather than thrown, so the caller can
 // tell "the page said no" from "injection failed".
 (() => {
-  const VERSION = 19;
+  const VERSION = 20;
   if (globalThis.__bashyPage && globalThis.__bashyPage.version === VERSION) return;
 
   // Native controls plus the ARIA widgets component libraries build
@@ -564,6 +564,29 @@
     return (el.innerText || el.textContent || "").replace(/\n$/, "");
   }
 
+  // holds: does the field, reading got, hold the text want? An input or
+  // textarea holds it exactly (its value has \n for every line end). A rich
+  // editor's text is what it RENDERS: each line is a block, and block edges
+  // and paragraph margins read as extra newlines — a blank line between two
+  // paragraphs (\n\n) reads as 2 to 5 of them. So there every line must be the
+  // same text in the same order, and every break of n newlines must read as at
+  // least n (none lost) and at most 3n-1 (n-1 blank paragraphs with margins;
+  // more means blank lines were added). Editors also write a space as U+00A0,
+  // and where the element's CSS collapses white space a run reads as one.
+  function holds(el, got, want) {
+    const lf = (s) => String(s).replace(/\r\n?/g, "\n");
+    got = lf(got);
+    want = lf(want);
+    if (got === want) return true;
+    if (!el.isContentEditable) return false;
+    const collapses = !/pre|break-spaces/.test(el.ownerDocument.defaultView.getComputedStyle(el).whiteSpace);
+    const parts = (s) => s.replace(collapses ? /[ \u00a0]+/g : /\u00a0/g, " ").replace(/^\n+|\n+$/g, "").split(/(\n+)/);
+    const g = parts(got), w = parts(want);
+    return g.length === w.length && w.every((part, i) => i % 2 === 0
+      ? g[i] === part
+      : g[i].length >= part.length && g[i].length <= 3 * part.length - 1);
+  }
+
   // setNative assigns through the prototype's setter. Frameworks that
   // shadow `value` on the instance (React's tracker, Lit, Angular's
   // value accessor) then see the input event as a real change.
@@ -642,15 +665,26 @@
 
   function fillVerdict(el, text) {
     const got = currentValue(el);
-    return { verified: got === text ? "match" : "mismatch", field_len: got.length, value_len: text.length };
+    return { verified: holds(el, got, text) ? "match" : "mismatch", field_len: got.length, value_len: text.length };
   }
 
   async function typeInto(el, params) {
     const text = params.text || "";
     try { el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) { /* detached */ }
     if (el.focus) el.focus();
+    const settle = params.settle_ms > 0 ? params.settle_ms : 80;
+    // An editor may render a moment after the input event. The fallback types
+    // the text AGAIN, so it runs only once the field had that moment and
+    // still does not hold it.
+    const stuck = async () => {
+      for (let waited = 0; ; waited += 10) {
+        if (holds(el, currentValue(el), text)) return true;
+        if (waited >= settle) return false;
+        await wait(10);
+      }
+    };
     let how = "editing";
-    if (!insertViaEditing(el, text) || currentValue(el) !== text) {
+    if (!insertViaEditing(el, text) || !(await stuck())) {
       how = "setter";
       if ("value" in el && !el.isContentEditable) {
         setNative(el, text);
@@ -662,10 +696,10 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
     // Let the framework re-render; a controlled field that rejected
     // the value snaps back here.
-    await wait(params.settle_ms > 0 ? params.settle_ms : 80);
+    await wait(settle);
     const got = currentValue(el);
     const matched = describe(el);
-    if (got !== text) {
+    if (!holds(el, got, text)) {
       return {
         error: `type: value did not stick on ${matched}: wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(got)}`,
         retry_trusted: true,
@@ -676,12 +710,14 @@
   }
 
   // readValue re-reads the focused (or addressed) field; background.js
-  // uses it to verify a trusted (debugger) insert.
+  // uses it to verify a trusted (debugger) insert: holds answers whether the
+  // field holds params.want.
   function readValue(params) {
     const el = (params && (params.element_id || params.selector || params.match_text))
       ? resolveTarget(params) : document.activeElement;
     if (!el || el.__miss) return { error: `read: ${el ? el.__miss : "no focused element"}` };
-    return { value: currentValue(el), matched: describe(el) };
+    const value = currentValue(el);
+    return { value, holds: holds(el, value, (params && params.want) || ""), matched: describe(el) };
   }
 
   // focusTarget focuses and selects the field's contents so a trusted

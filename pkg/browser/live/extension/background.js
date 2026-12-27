@@ -30,7 +30,7 @@ let userPort = 0; // a port the user typed; 0: MAIN_PORT, then DEFAULT_PORT
 // WORKER_VERSION is this file's own version, equal to the manifest's. Chrome
 // can keep running an older cached worker beside newer files; the popup
 // compares the two and reloads the extension when they differ.
-const WORKER_VERSION = "0.16.0";
+const WORKER_VERSION = "0.16.1";
 let tryLegacy = false; // the next dial is /ws: the hub last dialed has no /mux
 let hubProfile = 0; // this profile's number at the hub (bashy browser --profile N)
 let activeTabId = null;
@@ -1921,9 +1921,9 @@ async function typeTrusted(tabId, params, synthetic, frameId) {
     return { error: `${synthetic.error} (trusted retry unavailable: ${String((e && e.message) || e)})` };
   }
   await new Promise((res) => setTimeout(res, 80));
-  const read = await callPage(tabId, "readValue", {}, "type", frameId);
+  const read = await callPage(tabId, "readValue", { want: text }, "type", frameId);
   if (read.error) return read;
-  if (read.value !== text) {
+  if (!read.holds) {
     return { error: `type: value did not stick on ${read.matched} (synthetic and trusted input): wanted ${JSON.stringify(text)}, field shows ${JSON.stringify(read.value)}` };
   }
   return { content: "typed", data: JSON.stringify({ matched: read.matched, value: read.value, how: "trusted" }) };
