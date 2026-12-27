@@ -39,6 +39,7 @@ var (
 // Request asks the ledger for a claim on one ref.
 type Request struct {
 	originalPath string
+	pathDir      string
 	Ref          Ref
 	// Members are what the claim covers; empty resolves through the kind's
 	// provider, then defaults to the ref's own name.
@@ -428,6 +429,18 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 			c.Via = ref.Kind
 		}
 	}
+	if reuse {
+		c.RelativePaths = prev.RelativePaths
+	}
+	if r.pathDir != "" {
+		if c.RelativePaths == nil {
+			c.RelativePaths = make(map[string][]string)
+		}
+		dirs := c.RelativePaths[r.originalPath]
+		if !slices.Contains(dirs, r.pathDir) {
+			c.RelativePaths[r.originalPath] = append(dirs, r.pathDir)
+		}
+	}
 	if !queued.IsZero() {
 		c.QueueWait = max(0, now.Sub(queued))
 	}
@@ -563,74 +576,75 @@ func (s store) acquireAttachedTicket(r Request, ticket string) (Grant, *lockfile
 }
 
 func (s store) refresh(ref Ref, holder principal.Ref, epoch uint64) (Grant, error) {
-	req := (Request{Ref: ref}).Prepare()
-	ref = req.Ref
-	b := s.backend(ref.Kind)
-	key := ref.String()
-	var grant Grant
+	claims, err := s.update(ref, holder, epoch, false)
+	if err != nil {
+		return Grant{}, err
+	}
+	return Grant{Claim: claims[0], Epoch: claims[0].Epoch}, nil
+}
+
+func (s store) release(ref Ref, holder principal.Ref, epoch uint64) error {
+	_, err := s.update(ref, holder, epoch, true)
+	return err
+}
+
+// update validates every fence and child hold before changing any key.
+// Return the actual records so the CLI can report them after the lock drops.
+func (s store) update(ref Ref, holder principal.Ref, epoch uint64, release bool) ([]*Claim, error) {
+	req := (Request{Ref: ref, Holder: holder}).Prepare()
+	b := s.backend(req.Ref.Kind)
+	key := req.Ref.String()
+	var claims []*Claim
 	err := s.txn(b, func(locked bool) error {
-		prev, err := req.lookup(b)
-		if prev != nil && req.originalPath != "" {
-			key = prev.key()
-		}
+		var err error
+		claims, err = req.lookup(b)
 		if err != nil {
 			return err
 		}
-		if prev == nil {
+		if len(claims) == 0 {
+			if release {
+				return nil
+			}
 			if epoch != 0 {
 				return fmt.Errorf("%w: %s no longer exists", ErrFenced, key)
 			}
 			return fmt.Errorf("%w: %s", ErrNotHeld, key)
 		}
-		if epoch == 0 {
-			if e, ok := b.(interface{ MissingEpoch(uint64) error }); ok {
-				return e.MissingEpoch(prev.Epoch)
+		for _, prev := range claims {
+			if epoch == 0 {
+				if e, ok := b.(interface{ MissingEpoch(uint64) error }); ok {
+					return e.MissingEpoch(prev.Epoch)
+				}
+			}
+			if err := checkHeld(prev, holder, epoch); err != nil {
+				return err
+			}
+			if release && prev.Mode == ModeAttached {
+				return fmt.Errorf("claim: %s is attached to a live child and cannot be released separately", prev.Resource)
 			}
 		}
-		if err := checkHeld(prev, holder, epoch); err != nil {
-			return err
+		now := time.Now().UTC()
+		for i, prev := range claims {
+			if prev.Mode == ModeAttached {
+				continue
+			}
+			if req.originalPath != "" {
+				key = prev.key()
+			}
+			var next *Claim
+			if !release {
+				copy := *prev
+				copy.Heartbeat = now
+				next = &copy
+				claims[i] = next
+			}
+			if err := commit(b, locked, key, prev.Rev, next); err != nil {
+				return err
+			}
 		}
-		if prev.Mode == ModeAttached {
-			grant = Grant{Claim: prev, Epoch: prev.Epoch}
-			return nil
-		}
-		next := *prev
-		next.Heartbeat = time.Now().UTC()
-		if err := commit(b, locked, key, prev.Rev, &next); err != nil {
-			return err
-		}
-		grant = Grant{Claim: &next, Epoch: next.Epoch}
 		return nil
 	})
-	return grant, err
-}
-
-func (s store) release(ref Ref, holder principal.Ref, epoch uint64) error {
-	req := (Request{Ref: ref}).Prepare()
-	ref = req.Ref
-	b := s.backend(ref.Kind)
-	key := ref.String()
-	return s.txn(b, func(locked bool) error {
-		prev, err := req.lookup(b)
-		if prev != nil && req.originalPath != "" {
-			key = prev.key()
-		}
-		if err != nil || prev == nil {
-			return err
-		}
-		if epoch == 0 {
-			if e, ok := b.(interface{ MissingEpoch(uint64) error }); ok {
-				return e.MissingEpoch(prev.Epoch)
-			}
-		}
-		if err := checkHeld(prev, holder, epoch); err != nil {
-			return err
-		}
-		if prev.Mode == ModeAttached {
-			return fmt.Errorf("claim: %s is attached to a live child and cannot be released separately", ref.Name)
-		}
-		return commit(b, locked, key, prev.Rev, nil)
-	})
+	return claims, err
 }
 
 // checkHeld decides whether holder, presenting epoch, may act on prev. An

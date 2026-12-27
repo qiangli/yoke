@@ -105,6 +105,9 @@ type Claim struct {
 	Via string `json:"via,omitempty"`
 	// Members is what the claim covers, compared under the kind's MatchRule.
 	Members []string `json:"members,omitempty"`
+	// RelativePaths pairs each relative spelling with its working directories.
+	// Conflict checks still use Members, including the original text.
+	RelativePaths map[string][]string `json:"relative_paths,omitempty"`
 	// Epoch is the fencing token: monotonic per key, bumped on every new
 	// acquisition and never on a refresh by the same holder.
 	Epoch uint64 `json:"epoch,omitempty"`

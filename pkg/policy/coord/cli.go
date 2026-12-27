@@ -168,7 +168,9 @@ parents or its contents conflict, including project claims. Bashy keeps the
 given name and resolves symlinks, .. and trailing slashes through the existing
 part of the path. Case matches where the disk ignores it. Do not rely on
 matching Unicode forms, unreadable folders or /System/Volumes/Data aliases.
-An older claim with only one spelling can match only that stored name.
+An older bashy asking by link name and a newer bashy asking by real path
+do not exclude each other, whichever asks first. Everyone should use the
+same version or the real path.
 A path: claim does not restrict what commands may write or prevent ordinary
 file edits. Use # Writes only: in a script to limit its writes.
 
@@ -386,7 +388,19 @@ default) means your current claim. Both forms honour it.`,
 			if len(args) == 1 {
 				ref := mapBare(normRef(targetRef(cmd, args[0])))
 				what = ref.String()
-				err = ReleaseRef(ctxOf(cmd), ref, Self(), epoch)
+				if err := ctxOf(cmd).Err(); err != nil {
+					return err
+				}
+				claims, err := (store{DefaultDir()}).update(ref, Self(), epoch, true)
+				if err != nil {
+					return refuse(cmd, err)
+				}
+				if ref.Kind == "path" && len(claims) > 0 {
+					for _, c := range claims {
+						fmt.Fprintf(cmd.OutOrStdout(), "claim: released %s\n", shown(c))
+					}
+					return nil
+				}
 			} else {
 				err = ReleaseEpoch(DefaultDir(), Self(), epoch)
 			}
@@ -409,11 +423,16 @@ taken over since --epoch N, is refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			epoch, _ := cmd.Flags().GetUint64("epoch")
 			ref := targetRef(cmd, args[0])
-			g, err := Refresh(ctxOf(cmd), ref, Self(), epoch)
+			if err := ctxOf(cmd).Err(); err != nil {
+				return err
+			}
+			claims, err := (store{DefaultDir()}).update(ref, Self(), epoch, false)
 			if err != nil {
 				return refuse(cmd, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "claim: refreshed %s (epoch %d)\n", shown(g.Claim), g.Epoch)
+			for _, c := range claims {
+				fmt.Fprintf(cmd.OutOrStdout(), "claim: refreshed %s (epoch %d)\n", shown(c), c.Epoch)
+			}
 			return nil
 		},
 	}

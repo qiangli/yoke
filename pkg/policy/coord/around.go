@@ -144,24 +144,29 @@ func (r Request) HeldAround() (done func(), held bool) {
 		if _, err := readQueue(s.dir); err != nil {
 			return err // the caller goes the usual way and is told
 		}
-		c, err := r.lookup(b)
-		if err != nil || c == nil || c.Mode != ModeAttached || c.PID <= 0 || !sameHolder(c.Holder, holder) {
+		claims, err := r.lookup(b)
+		if err != nil {
 			return err
 		}
-		owner, locked := lockfile.Owner(keyedLockPath(s.dir, c.Address()))
-		if !locked || owner.PID != c.PID || !room.PidAlive(c.PID) {
-			return nil
-		}
-		for _, mark := range strings.Split(marks, "\n") {
-			if secret, of, _ := strings.Cut(mark, " "); secret == "" || of != claimMark(c) {
+		for _, c := range claims {
+			if c.Mode != ModeAttached || c.PID <= 0 || !sameHolder(c.Holder, holder) {
 				continue
 			}
-			dir := aroundDir(s.dir, mark)
-			if o, open := lockfile.Owner(aroundOwner(dir)); !open || o.PID != c.PID {
+			owner, locked := lockfile.Owner(keyedLockPath(s.dir, c.Address()))
+			if !locked || owner.PID != c.PID || !room.PidAlive(c.PID) {
 				continue
 			}
-			mine, err = lockfile.TryAcquire(filepath.Join(dir, rand.Text()), lockfile.Holder{Name: holder.Name, PID: os.Getpid()})
-			return err
+			for _, mark := range strings.Split(marks, "\n") {
+				if secret, of, _ := strings.Cut(mark, " "); secret == "" || of != claimMark(c) {
+					continue
+				}
+				dir := aroundDir(s.dir, mark)
+				if o, open := lockfile.Owner(aroundOwner(dir)); !open || o.PID != c.PID {
+					continue
+				}
+				mine, err = lockfile.TryAcquire(filepath.Join(dir, rand.Text()), lockfile.Holder{Name: holder.Name, PID: os.Getpid()})
+				return err
+			}
 		}
 		return nil
 	})

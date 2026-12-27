@@ -1,10 +1,13 @@
 package coord
 
 import (
+	"cmp"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Canonical resolves a path before it becomes a queue, lock or ledger key.
@@ -117,6 +120,12 @@ func (r Request) Prepare() Request {
 	r.Ref = mapBare(normRef(r.Ref))
 	if r.Ref.Kind == "path" && r.Ref.Name != "" {
 		r.originalPath = r.Ref.Name
+		if !filepath.IsAbs(r.originalPath) {
+			r.pathDir, _ = os.Getwd()
+			if r.pathDir != "" {
+				r.Ref.Name = r.pathDir + string(filepath.Separator) + r.originalPath
+			}
+		}
 		r.Ref = r.Ref.Canonical()
 		if len(r.Members) == 0 {
 			r.Members = []string{r.Ref.Name}
@@ -152,29 +161,66 @@ func (r Request) matchesPath(c *Claim) bool {
 	return c.Resource == r.originalPath || c.Resource == r.Ref.Name
 }
 
-// A moved link may now resolve to a different ledger key. Prefer the
-// original spelling and always commit against the record's actual key.
-func (r Request) lookup(b Backend) (*Claim, error) {
+// lookup runs under the ledger lock. A moved link can name several keys.
+// Return all live holds of the caller, or one deterministic fallback.
+func (r Request) lookup(b Backend) ([]*Claim, error) {
 	fb, ok := b.(fileBackend)
 	if !ok || r.originalPath == "" {
-		return b.Load(r.Ref.String())
+		c, err := b.Load(r.Ref.String())
+		if err != nil || c == nil {
+			return nil, err
+		}
+		return []*Claim{c}, nil
 	}
 	all, err := listFiles(fb.dir)
 	if err != nil {
 		return nil, err
 	}
-	var match *Claim
+	now := time.Now()
+	var live []*Claim
+	var ownExpired, other, elsewhere *Claim
 	for _, c := range all {
 		if !r.matchesPath(c) {
 			continue
 		}
-		if c.Resource == r.originalPath || slices.Contains(c.Members, r.originalPath) {
-			return c, nil
+		own := sameHolder(c.Holder, r.Holder)
+		stale := c.Stale(now)
+		if stale && !own {
+			continue
 		}
-		match = c
+		// Legacy records lack directory metadata. Only trust their resolved
+		// name, never a bare relative spelling from an unknown directory.
+		if !filepath.IsAbs(r.originalPath) && c.Resource != r.Ref.Name && !slices.Contains(c.Members, r.Ref.Name) && !slices.Contains(c.RelativePaths[r.originalPath], r.pathDir) {
+			if elsewhere == nil || c.Resource < elsewhere.Resource {
+				elsewhere = c
+			}
+			continue
+		}
+		switch {
+		case own && !stale:
+			live = append(live, c)
+		case own:
+			if ownExpired == nil || c.Resource < ownExpired.Resource {
+				ownExpired = c
+			}
+		default:
+			if other == nil || c.Resource < other.Resource {
+				other = c
+			}
+		}
 	}
-	if match != nil {
-		return match, nil
+	if len(live) > 0 {
+		slices.SortFunc(live, func(a, b *Claim) int { return cmp.Compare(a.Resource, b.Resource) })
+		return live, nil
 	}
-	return b.Load(r.Ref.String())
+	if ownExpired != nil {
+		return []*Claim{ownExpired}, nil
+	}
+	if other != nil {
+		return []*Claim{other}, nil
+	}
+	if elsewhere != nil {
+		return nil, fmt.Errorf("%w: path:%s matches another folder (%s)", ErrNotHeld, r.originalPath, elsewhere.Resource)
+	}
+	return nil, nil
 }

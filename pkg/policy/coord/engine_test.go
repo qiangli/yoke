@@ -7,8 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -619,5 +621,129 @@ func TestPathSnapshotSurvivesBrokenLink(t *testing.T) {
 	}
 	if _, err := AcquireRef(t.Context(), req("path:"+target, agentB())); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPathByName(t *testing.T) {
+	for _, foreign := range []bool{true, false} {
+		for _, reverse := range []bool{true, false} {
+			t.Run(fmt.Sprintf("foreign=%v/reverse=%v", foreign, reverse), func(t *testing.T) {
+				dir := ledger(t)
+				root := t.TempDir()
+				link := filepath.Join(root, "cur")
+				r := req("path:"+link, agentA())
+				targets := []string{filepath.Join(root, "a"), filepath.Join(root, "b")}
+				// listFiles orders by hashed key, not by target spelling.
+				first := keyedClaimPath(dir, Ref{"path", targets[0]}.Canonical())
+				second := keyedClaimPath(dir, Ref{"path", targets[1]}.Canonical())
+				if (first > second) != reverse {
+					targets[0], targets[1] = targets[1], targets[0]
+				}
+				for i, target := range targets {
+					if i > 0 {
+						if err := os.Remove(link); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.Symlink(target, link); err != nil {
+						t.Skip(err)
+					}
+					take := r
+					if foreign && i == 0 {
+						take.Holder = agentB()
+					}
+					g, err := AcquireRef(t.Context(), take)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if foreign && i == 0 {
+						backdate(t, keyedClaimPath(dir, g.Claim.Address()), g.Claim)
+					}
+				}
+				before := time.Now()
+				if _, err := Refresh(t.Context(), r.Ref, r.Holder, 0); err != nil {
+					t.Fatal(err)
+				}
+				all, err := listFiles(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range all {
+					if refreshed := !c.Heartbeat.Before(before); refreshed != sameHolder(c.Holder, r.Holder) {
+						t.Errorf("wrong heartbeat for %s", c.Resource)
+					}
+				}
+				if err := ReleaseRef(t.Context(), r.Ref, r.Holder, 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := AcquireRef(t.Context(), req("path:"+link, agentB())); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+func TestRelativePathByFolder(t *testing.T) {
+	ledger(t)
+	root := t.TempDir()
+	r := req("path:sub", agentA())
+	for _, folder := range []string{"a", "b"} {
+		d := filepath.Join(root, folder)
+		if err := os.Mkdir(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(d)
+		if _, err := AcquireRef(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ReleaseRef(t.Context(), r.Ref, r.Holder, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, refreshErr := Refresh(t.Context(), r.Ref, r.Holder, 0)
+	releaseErr := ReleaseRef(t.Context(), r.Ref, r.Holder, 0)
+	for _, err := range []error{refreshErr, releaseErr} {
+		if !errors.Is(err, ErrNotHeld) || !strings.Contains(err.Error(), filepath.Join("a", "sub")) {
+			t.Errorf("other folder: %v", err)
+		}
+	}
+	t.Chdir(filepath.Join(root, "a"))
+	if _, err := Refresh(t.Context(), r.Ref, r.Holder, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPathLookupFallback(t *testing.T) {
+	dir := ledger(t)
+	r := req("path:"+filepath.Join(t.TempDir(), "cur"), agentA()).Prepare()
+	// The caller's lapsed lease still takes precedence over a different
+	// holder's live lease on the new destination.
+	for i, holder := range []principal.Ref{agentA(), agentB()} {
+		ref := r.Ref
+		if i == 0 {
+			ref.Name += "-old"
+		}
+		c := &Claim{SchemaVersion: SchemaVersion, Kind: "path", Resource: ref.Name, Members: []string{ref.Name, r.Ref.Name}, Holder: holder, Mode: ModeLease, Heartbeat: time.Now(), AcquiredAt: time.Now(), Epoch: 1}
+		path := keyedClaimPath(dir, ref)
+		if i == 0 {
+			backdate(t, path, c)
+		} else if err := writeClaim(path, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ReleaseRef(t.Context(), r.Ref, r.Holder, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Refresh(t.Context(), r.Ref, r.Holder, 0); !isConflict(err) {
+		t.Fatalf("live foreign claim: %v", err)
+	}
+	claims, err := listFiles(dir)
+	if err != nil || len(claims) != 1 {
+		t.Fatalf("remaining claims: %v, %v", claims, err)
+	}
+	backdate(t, keyedClaimPath(dir, r.Ref), claims[0])
+	if _, err := Refresh(t.Context(), r.Ref, r.Holder, 0); !errors.Is(err, ErrNotHeld) {
+		t.Fatalf("expired foreign claim: %v", err)
 	}
 }
