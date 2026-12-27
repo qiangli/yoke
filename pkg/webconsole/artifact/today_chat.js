@@ -338,6 +338,8 @@
   function openPeople() {
     card.style.setProperty('--tc-pop', (to.offsetTop + to.offsetHeight + 6) + 'px');
     people.hidden = false;
+    // In a short window the end of the list can be below the edge.
+    people.scrollIntoView({block: 'nearest'});
   }
   agent.setAttribute('aria-controls', people.id);
   agent.onclick = () => {

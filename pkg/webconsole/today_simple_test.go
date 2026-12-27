@@ -118,11 +118,13 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 		})
 	}
 	base, ctx, _ := todayDOMEnv(t, "<p>Today</p>", wrap)
-	ready := "Good morning"
+	ready, width, height := "Good morning", int64(800), int64(600)
 	if unassigned {
-		ready = "Choose an agent"
+		// The list opens while the page loads. Side by side nothing scrolls
+		// then, so the first click cannot land in the feed's frame.
+		ready, width, height = "Choose an agent", 1250, 844
 	}
-	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/today/"), seeChat(ready)); err != nil {
+	if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, height), chromedp.Navigate(base+"/today/"), seeChat(ready)); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, f
@@ -142,7 +144,11 @@ func seeChat(text string) chromedp.Action {
 	return chromedp.Poll("document.body.innerText.includes("+string(b)+")", nil, chromedp.WithPollingTimeout(5*time.Second))
 }
 func clickChat(label string) chromedp.Action {
-	return chromedp.Click(`//button[not(ancestor::*[@hidden]) and contains(.,'`+label+`')]`, chromedp.BySearch)
+	target := `//button[not(ancestor::*[@hidden]) and contains(.,'` + label + `')]`
+	// Right after a scroll or a resize the browser still sends a click to what
+	// was at that point before, often the feed's frame. Nobody clicks within
+	// that instant, so bring the button into view and let it settle.
+	return chromedp.Tasks{chromedp.ScrollIntoView(target, chromedp.BySearch), chromedp.Sleep(60 * time.Millisecond), chromedp.Click(target, chromedp.BySearch)}
 }
 func typeChat(text string) chromedp.Action {
 	return chromedp.SendKeys("textarea", text, chromedp.ByQuery)
@@ -276,6 +282,13 @@ func TestTodayAssistantMenu(t *testing.T) {
 	if len(f.assignments) != 1 || f.assignments[0].Name != "yara" || len(f.starts)+len(f.posts) != 0 {
 		t.Fatal(f.assignments)
 	}
+}
+
+// In a short window the whole list opens in sight, not only its first row.
+func TestTodayAgentListOpensInSight(t *testing.T) {
+	ctx, _ := visitChat(t)
+	useChat(t, ctx, chromedp.EmulateViewport(390, 413), layoutWait("chat.getBoundingClientRect().top>page.getBoundingClientRect().bottom"), chromedp.Sleep(100*time.Millisecond), chromedp.Evaluate("scrollTo(0,0)", nil), chromedp.Evaluate("document.querySelector('#today-chat-agent').click()", nil),
+		chromedp.Poll(`(()=>{const r=document.querySelector('#today-chat-people').getBoundingClientRect();return r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1})()`, nil, chromedp.WithPollingTimeout(3*time.Second)))
 }
 
 func TestTodayAssistantChange(t *testing.T) {
