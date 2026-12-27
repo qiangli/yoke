@@ -19,7 +19,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 const weaveAutopilotLeaseFile = "orchestrator-lease.json"
@@ -659,7 +661,13 @@ func (weaveExecAutopilotRunner) Run(ctx context.Context, m weaveMember, prompt, 
 	env = append(env, "PWD="+queueDir, "WEAVE_ORCHESTRATOR=1", "WEAVE_QUEUE_DIR="+queueDir)
 	// The orchestrator signs its own work too: it comments on issues and
 	// commits. Stamp it with the principal it acts as, when it has one.
-	cmd.Env = weaveAgentEnv(env, m.agent)
+	env = weaveAgentEnv(env, m.agent)
+	if m.agent != nil {
+		l := *m.agent
+		env = secrets.WorkerEnv(l.Nick, agentlaunch.ApplyLaunchEnv(env, l), os.Environ(), l.WorkerCredentialNames(), l.CredentialEnvAliases, os.Stderr)
+	} else {
+		env = secrets.WorkerEnv("", env, os.Environ(), nil, nil, os.Stderr)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

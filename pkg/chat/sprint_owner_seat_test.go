@@ -17,6 +17,7 @@ func pinChildEnvIsolation(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("BASHY_ALLOW_AGENT_SECRETS", "")
 	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
+	t.Setenv(SprintLeaseOwnerEnv, "s421-manager")
 }
 
 // ownerLaunch is a resolved launch the way foreman resolves a managed sprint
@@ -38,7 +39,7 @@ func TestManagedOwnerChildEnvCarriesLeaseAndSeat(t *testing.T) {
 	for _, tool := range []string{"claude", "codex", "ycode", "genie", "opencode", "agy"} {
 		env := agentChildEnv(withLaunch(context.Background(), ownerLaunch(tool)))
 		if got, n := envValue(env, sprintLeaseTokenEnv), envCount(env, sprintLeaseTokenEnv); n != 1 || got != "lease-secret" {
-			t.Errorf("%s: child env lease = %q x%d, want exactly one %q", tool, got, n, "lease-secret")
+			t.Errorf("%s: expected exactly one manager lease", tool)
 		}
 		if got, n := envValue(env, "BASHY_AGENT"), envCount(env, "BASHY_AGENT"); n != 1 || got != "s421-manager" {
 			t.Errorf("%s: child env BASHY_AGENT = %q x%d, want exactly one %q", tool, got, n, "s421-manager")
@@ -60,7 +61,7 @@ func TestManagedOwnerAgentCommandCarriesLeaseAndSeat(t *testing.T) {
 	l := ownerLaunch("ycode")
 	cmd := agentCommand(withLaunch(context.Background(), l), l.Tool, nil, ".")
 	if got := envValue(cmd.Env, sprintLeaseTokenEnv); got != "lease-secret" {
-		t.Fatalf("cmd.Env lease = %q, want %q", got, "lease-secret")
+		t.Fatal("manager command lost its lease")
 	}
 	if got := envValue(cmd.Env, "BASHY_AGENT"); got != "s421-manager" {
 		t.Fatalf("cmd.Env BASHY_AGENT = %q, want %q", got, "s421-manager")

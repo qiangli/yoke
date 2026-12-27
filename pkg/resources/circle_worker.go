@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentpool"
 	"github.com/qiangli/yoke/pkg/dispatch"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // StartIn never joins the host chat service. One approved brief goes to
@@ -120,7 +121,9 @@ func circleCommand(exe, vendor, model string, r agentpool.Request, transport htt
 	// connection from inside the vendor's workspace sandbox too.
 	args = append(args, "--", bin, "--ask-for-approval", "never", "exec", "-c", "sandbox_workspace_write.network_access=true", "--sandbox", "workspace-write", "--model", model, "-")
 	cmd := exec.Command(exe, args...)
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, env, strings.NewReader(r.Brief)
+	cmd.Dir = dir
+	cmd.Env = secrets.WorkerEnv("", env, env, []string{"CODEX_API_KEY"}, nil, nil)
+	cmd.Stdin = strings.NewReader(r.Brief)
 	return cmd, closeProxy, nil
 }
 

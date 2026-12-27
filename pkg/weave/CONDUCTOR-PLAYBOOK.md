@@ -378,7 +378,7 @@ Per tool:
   out API keys; every agent is preconfigured with its own auth). If
   DEEPSEEK_API_KEY lives in the operator's own environment, weave's
   default credential-shape scrub still strips it before launch like
-  any other `*_API_KEY` name — set `BASHY_ALLOW_AGENT_SECRETS=1` for
+  any other `*_API_KEY` name — set `BASHY_ALLOW_AGENT_SECRETS=NAME[,NAME...]` for
   that run, or preconfigure the key outside weave's env entirely.
   Litter caveat: it creates/edits .gitignore and .aider* files in the
   workspace — never stage those. Interactive mode exits on /exit.

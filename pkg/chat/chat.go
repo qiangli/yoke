@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -342,7 +343,8 @@ type Launch struct {
 	Args         []string // argv after the binary, prompt NOT included
 	// PreserveEnv carries environment-variable names only. The runner copies
 	// matching entries from its own environment after scrubbing.
-	PreserveEnv []string
+	PreserveEnv         []string
+	NativeCredentialEnv []string
 	// CredentialEnvAliases maps a CLI environment variable to the candidate
 	// parent names carrying its credential. Values never enter the launch.
 	CredentialEnvAliases map[string][]string
@@ -381,6 +383,7 @@ func fromAgentLaunch(l agentlaunch.Launch) Launch {
 		ModelName:            l.ModelName,
 		Args:                 l.Args,
 		PreserveEnv:          append([]string(nil), l.PreserveEnv...),
+		NativeCredentialEnv:  append([]string(nil), l.NativeCredentialEnv...),
 		CredentialEnvAliases: cloneCredentialEnvAliases(l.CredentialEnvAliases),
 		TakesPrompt:          l.TakesPrompt,
 		ManagedTool:          l.ManagedTool,
@@ -399,6 +402,7 @@ func toAgentLaunch(l Launch) agentlaunch.Launch {
 		ModelName:            l.ModelName,
 		Args:                 l.Args,
 		PreserveEnv:          append([]string(nil), l.PreserveEnv...),
+		NativeCredentialEnv:  append([]string(nil), l.NativeCredentialEnv...),
 		CredentialEnvAliases: cloneCredentialEnvAliases(l.CredentialEnvAliases),
 		TakesPrompt:          l.TakesPrompt,
 		ManagedTool:          l.ManagedTool,
@@ -751,6 +755,10 @@ func judgeToolFailure(l Launch, ok bool) func(out string, code int, err error) (
 // turn and a steerable Session (coach). The caller chooses argv and attachment;
 // cwd and environment must not drift with that choice.
 func agentCommand(ctx context.Context, agent string, args []string, cwd string) *exec.Cmd {
+	return agentCommandWithNotice(ctx, agent, args, cwd, os.Stderr)
+}
+
+func agentCommandWithNotice(ctx context.Context, agent string, args []string, cwd string, notice io.Writer) *exec.Cmd {
 	// Resolve before constructing: exec resolves a bare name against the
 	// LAUNCHER's PATH, which under a supervised daemon is a service PATH rather
 	// than the operator's. ResolveToolBinary falls back to the per-user binary
@@ -786,7 +794,7 @@ func agentCommand(ctx context.Context, agent string, args []string, cwd string) 
 	// and is unreachable this way — see `bashy install-agent codex`. On by
 	// default; BASHY_FORCE_AGENT_SHELL=0 disables. cmd.Path is already resolved
 	// against the real PATH, so prepending the shim dir never shadows the agent.
-	cmd.Env = agentChildEnv(ctx)
+	cmd.Env = agentChildEnvFor(ctx, "", notice)
 	if g := delegation(ctx); g != nil {
 		cmd.Env = scrubDelegateEnv(cmd.Env)
 		// The subscription-worker projection runs after the scrubs, from
@@ -798,22 +806,6 @@ func agentCommand(ctx context.Context, agent string, args []string, cwd string) 
 	return cmd
 }
 
-// fleetTokenEnv adds BASHY_FLEET_TOKEN when the launcher can resolve the
-// host's pairing token and the env carries none of the explicit spellings.
-func fleetTokenEnv(env []string) []string {
-	for _, kv := range env {
-		for _, name := range []string{"BASHY_FLEET_TOKEN=", "BASHY_API_KEY=", "CLOUDBOX_TOKEN="} {
-			if strings.HasPrefix(kv, name) && len(kv) > len(name) {
-				return env
-			}
-		}
-	}
-	if _, token := fleet.ResolveCloud("", ""); token != "" {
-		env = append(env, "BASHY_FLEET_TOKEN="+token)
-	}
-	return env
-}
-
 // sprintLeaseTokenEnv is the wire name of a managed sprint-owner session's
 // lease token — the same name weave's gate mints and checks (pkg/weave). It
 // travels in the MANAGER process environment only: Foreman's persisted state
@@ -821,28 +813,15 @@ func fleetTokenEnv(env []string) []string {
 // binding child can inherit it from.
 const sprintLeaseTokenEnv = "BASHY_SPRINT_LEASE_TOKEN"
 
+// SprintLeaseOwnerEnv names the binding authorized to receive the lease
+// injected by the managed sprint launcher.
+const SprintLeaseOwnerEnv = "BASHY_SPRINT_LEASE_OWNER"
+
 // sprintOwnerSeatEnv restores a managed sprint-owner session's lease and seat
 // for the binding child.
 //
-// The credential firewall above removes BASHY_SPRINT_LEASE_TOKEN by SHAPE —
-// its name ends in _TOKEN — even though it is bashy's own session authority,
-// not an operator vault secret. Same hole, same fix as BASHY_FLEET_TOKEN: the
-// value is copied back from the launcher's pre-scrub environment (parent),
-// never invented here. Without it every gated sprint verb the manager's agent
-// ran logged "conductor (bypass)" because the lease never reached the child.
-//
-// The seat is stamped, not inherited. The manager process may itself carry a
-// BASHY_AGENT from whoever started it (an operator shell, another agent), and
-// an inherited seat would have the manager's bus and board verbs speak as that
-// caller — or as nobody, when the environment declares none and sends arrive
-// anonymous. The launch's own nick IS the sprint's owner (foreman starts the
-// session with --agent <owner>), so the child claims exactly that seat, under
-// the same Named() discipline PrincipalEnv uses: a bare tool resolves to no
-// owner and gets nothing stamped.
-//
-// A chat launch is the MANAGER side only. Weave workers never pass through
-// here (pkg/weave builds their env itself and its booths keep blocking the
-// token), so this cannot hand a worker the manager's lease.
+// The manager's lease is scoped to its sprint. Its named binding also
+// claims the manager seat, independently of the invoking shell's seat.
 func sprintOwnerSeatEnv(env, parent []string, l Launch) []string {
 	token := ""
 	for _, kv := range parent {
@@ -874,67 +853,51 @@ func withChildEnvKV(env []string, name, value string) []string {
 }
 
 // agentChildEnv builds the environment for a spawned agent process.
-//
-// It starts from the launcher's own environment, then, in order:
-//   - CREDENTIAL FIREWALL: strips the operator's vault secrets, so a spawned
-//     third-party agent does not inherit them by default. An agent CLI processes
-//     untrusted content and has its own network egress; an inherited vault is the
-//     lethal trifecta. Restore with secrets.AllowAgentSecretsEnv (explicit,
-//     auditable). No-op when the host projects no vault secrets.
-//   - shell forcing: route the agent's shell-outs back through bashy.
-//   - principal stamping: tell the child which agent it is.
 func agentChildEnv(ctx context.Context) []string {
-	return agentChildEnvFor(ctx, "")
+	return agentChildEnvFor(ctx, "", os.Stderr)
 }
-func agentChildEnvFor(ctx context.Context, instance string) []string {
-	parent := os.Environ()
-	env := secrets.ScrubAgentEnv(parent)
 
-	// Deny by default, then restore only names carried by the resolved launch.
-	//
-	// The scrub above strips every vault-projected credential, so an agent cannot
-	// inherit the operator's keyring. But a metered model needs ONE key in order
-	// to answer, and the registry says which via `api_key_ref`. agentlaunch
-	// resolves that reference to names only; values remain opaque and are copied
-	// from this launcher's environment or its host secrets.map bindings.
-	//
-	// Preserving the model's own declared key — and only declared names — makes
-	// the firewall a security boundary rather than an outage.
-	if l, ok := LaunchFrom(ctx); ok {
+func agentChildEnvFor(ctx context.Context, instance string, notice io.Writer) []string {
+	parent := os.Environ()
+	base := parent
+	var names []string
+	var aliases map[string][]string
+	caller, offered := coopauth.CallerFromOffer(ctx)
+	l, launched := LaunchFrom(ctx)
+	if launched {
 		if instance == "" {
 			instance = l.Nick
 		}
+		base = agentlaunch.ApplyLaunchEnv(base, toAgentLaunch(l))
 		if delegation(ctx) == nil {
-			env = secrets.ProjectAgentEnvFor(instance, env, parent, l.PreserveEnv, l.CredentialEnvAliases)
-		}
-		// The recipe's own pairs (a managed install's self-update switch).
-		env = agentlaunch.ApplyLaunchEnv(env, toAgentLaunch(l))
-		if delegation(ctx) == nil && len(l.CredentialEnvAliases) == 0 && len(l.PreserveEnv) == 0 && l.ModelName != "" {
-			// Backward compatibility: callers may still construct Launch values
-			// manually. Resolve the same catalog declaration the old path used,
-			// and grant only its first matching credential rather than widening
-			// an empty contract to arbitrary operator secrets.
-			if m, found := newCatalog().Model(l.ModelName); found && m.APIKeyRef != "" {
-				if kv, granted := secrets.GrantAgentKey(parent, m.APIKeyRef); granted {
-					name, _, _ := strings.Cut(kv, "=")
-					env = secrets.ProjectAgentEnvFor(instance, env, parent, []string{name}, nil)
+			names, aliases = l.PreserveEnv, l.CredentialEnvAliases
+			// Compatibility for callers constructing Launch directly.
+			if len(names) == 0 && len(aliases) == 0 && l.ModelName != "" {
+				if m, found := newCatalog().Model(l.ModelName); found && m.APIKeyRef != "" {
+					if kv, granted := secrets.GrantAgentKey(parent, m.APIKeyRef); granted {
+						name, _, _ := strings.Cut(kv, "=")
+						names = []string{name}
+					}
 				}
 			}
+			names = append(slices.Clone(names), l.NativeCredentialEnv...)
 		}
 	}
-	// The host's own cloudbox pairing credential, so the bashy verbs the agent
-	// runs (mb/inbox/sprint session) reach the shared session from INSIDE the
-	// agent's sandbox. The launcher resolves it by exec'ing `outpost token
-	// print`; a sandboxed child (codex workspace-write) cannot, and every
-	// cross-host send it made fell back to a local post — "this host is not
-	// paired" from a paired host (sprint 220, story ad5b0de9). This is bashy's
-	// identity token, not an operator vault secret: the scrub above is about
-	// keys an agent must not inherit; this one the agent's own bashy needs.
-	// Only when no explicit token is already carried.
-	caller, offered := coopauth.CallerFromOffer(ctx)
-	if !offered {
-		env = fleetTokenEnv(env)
+	grants := parent
+	if offered {
+		// Offer launches may still receive their selected provider credential.
+		grants = slices.DeleteFunc(slices.Clone(parent), func(pair string) bool {
+			name, _, _ := strings.Cut(pair, "=")
+			return name == secrets.AllowAgentSecretsEnv
+		})
 	}
+	manager := launched && toAgentLaunch(l).Named() && !offered && delegation(ctx) == nil &&
+		strings.EqualFold(os.Getenv(SprintLeaseOwnerEnv), l.Nick)
+	base = slices.DeleteFunc(slices.Clone(base), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		return name == SprintLeaseOwnerEnv || manager && name == sprintLeaseTokenEnv
+	})
+	env := secrets.WorkerEnv(instance, base, grants, names, aliases, notice)
 	// Give the child the same search path its launcher just used to find it.
 	// Appended, so nothing already on PATH is shadowed; applied BEFORE the shim
 	// dir is prepended, so shell forcing keeps priority.
@@ -949,7 +912,9 @@ func agentChildEnvFor(ctx context.Context, instance string) []string {
 		// A managed sprint-owner session's binding child keeps the manager's
 		// lease (removed above by credential shape) and claims the owner's
 		// seat, so its sprint and bus verbs run as the sprint's manager.
-		env = sprintOwnerSeatEnv(env, parent, l)
+		if manager {
+			env = sprintOwnerSeatEnv(env, parent, l)
+		}
 		// PER-AGENT conversation store, keyed by the agent's identity.
 		//
 		// ycode locks its data dir, so two ycode processes sharing one store die
@@ -967,7 +932,6 @@ func agentChildEnvFor(ctx context.Context, instance string) []string {
 		// cannot drift.
 		env = agentlaunch.ApplyYcodeDataDir(env, parent, toAgentLaunch(l), chatStateDir(), agentID(l))
 	}
-	env = secrets.ProjectAgentEnvFor(instance, env, nil, nil, nil)
 	if offered {
 		clean := env[:0]
 		for _, pair := range env {
@@ -1017,18 +981,7 @@ func reduceChatBytes(out []byte, plan fleet.SinkPlan) (string, error) {
 		return "", errors.New("chat: no state directory for reduced output")
 	}
 	root := filepath.Join(home, ".bashy", "chat")
-	redactor := secrets.NewRedactor()
-	values := make(map[string]string)
-	for _, entry := range os.Environ() {
-		if name, value, ok := strings.Cut(entry, "="); ok {
-			values[name] = value
-		}
-	}
-	for name := range secrets.VaultEnvNames() {
-		if value, ok := values[name]; ok {
-			_ = redactor.Register(name, value)
-		}
-	}
+	redactor := secrets.EnvValueRedactor(os.Environ())
 	if plan.Canonical || strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_OUTPUT_REDUCE")), "off") {
 		out = reduce.CanonicalizeHome(out, home)
 		return string(redactor.Redact(out)), nil

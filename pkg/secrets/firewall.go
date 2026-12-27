@@ -20,16 +20,17 @@ import (
 // secrets in bashy and injects them at an egress proxy per allowlisted host, so
 // the agent never sees a raw key at all; until that lands, deny-by-default is
 // the safe posture.
+// Worker launches accept a comma-separated list of exact names in this variable.
 const AllowAgentSecretsEnv = "BASHY_ALLOW_AGENT_SECRETS"
 
 // allowAgentSecrets reports whether the operator has explicitly opted into
 // letting spawned agents inherit vault secrets.
 func allowAgentSecrets() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(AllowAgentSecretsEnv))) {
-	case "", "0", "false", "off", "no":
-		return false
-	default:
+	case "1", "true", "on", "yes":
 		return true
+	default:
+		return false
 	}
 }
 
@@ -109,10 +110,7 @@ func ScrubAgentEnv(env []string) []string {
 		if i := strings.IndexByte(kv, '='); i >= 0 {
 			name = kv[:i]
 		}
-		if _, declared := names[name]; declared {
-			continue
-		}
-		if looksLikeCredential(name) {
+		if isCredentialName(names, name) {
 			continue
 		}
 		out = append(out, kv)
@@ -146,15 +144,24 @@ var credentialSuffixes = []string{
 // key, and no suffix rule sees it.
 var credentialInfixes = []string{
 	"BEARER_TOKEN",
+	"DKS_EXPOSE_TOKEN_",
 }
 
 // credentialNames are exact names that carry a secret without a tell-tale suffix.
 var credentialNames = map[string]struct{}{
-	"AWS_SECRET_ACCESS_KEY": {},
-	"AWS_ACCESS_KEY_ID":     {},
-	"AWS_SESSION_TOKEN":     {},
-	"GH_TOKEN":              {},
-	"NPM_TOKEN":             {},
+	"AWS_SECRET_ACCESS_KEY":          {},
+	"AWS_ACCESS_KEY_ID":              {},
+	"AWS_SESSION_TOKEN":              {},
+	"GH_TOKEN":                       {},
+	"NPM_TOKEN":                      {},
+	"API_KEY":                        {},
+	"PASSWORD":                       {},
+	"SSH_PASS":                       {},
+	"DOCKER_AUTH_CONFIG":             {},
+	"GOOGLE_APPLICATION_CREDENTIALS": {},
+	"AZURE_CLIENT_CERTIFICATE_PATH":  {},
+	"BASHY_SESSION_CLAIM":            {},
+	"BASHY_ALLOW_AGENT_SECRETS":      {},
 }
 
 // looksLikeCredential reports whether a variable NAME is credential-shaped.
@@ -163,10 +170,10 @@ var credentialNames = map[string]struct{}{
 // secrets to decide whether to hide them, and would leak through any variable whose
 // value did not look secret enough.
 func looksLikeCredential(name string) bool {
-	if _, ok := credentialNames[name]; ok {
+	upper := strings.ToUpper(name)
+	if _, ok := credentialNames[upper]; ok {
 		return true
 	}
-	upper := strings.ToUpper(name)
 	for _, suf := range credentialSuffixes {
 		if strings.HasSuffix(upper, suf) {
 			return true

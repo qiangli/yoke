@@ -3,6 +3,7 @@ package weave
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -322,7 +323,6 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 	// from the run record so the worker, the sprint lease it may take, and a
 	// later ratings read all see one identity.
 	env = weaveAgentEnv(env, l)
-	env = weaveInstanceEnv(env, it)
 	// The worker is a delegate, not a subshell: it gets its own episode whose
 	// parent is the launcher's, so it sees only the launcher's exported notes.
 	env = coord.ChildEnv(env, fmt.Sprintf("weave-issue-%d", it.ID))
@@ -338,26 +338,15 @@ func weaveChildEnv(environ []string, workspace, branch, base, queueDir string, i
 	}
 	env = agentlaunch.ApplyYcodeDataDir(env, environ, resolvedLaunch, queueDir, strconv.FormatInt(it.ID, 10))
 	env = weaveApplyManagedGOCache(env, environ, queueDir, it)
-	// Credential firewall: a weave subagent is a third-party CLI processing
-	// untrusted repo content with its own network egress, so it must not inherit
-	// the operator's vault secrets by default (the lethal trifecta). Removes only
-	// the vault-projected names; WEAVE_*/BASHY_*/YCODE_* stamped above are untouched.
-	// Opt back in with secrets.AllowAgentSecretsEnv.
-	env = secrets.ScrubAgentEnv(env)
-	// Restore only the resolved binding's contract. Missing parent values may
-	// come from the host secrets.map, just as in interactive shell startup;
-	// arbitrary operator secrets and noncredential map entries stay private.
 	if l == nil {
-		return secrets.ProjectAgentEnvFor(it.Instance, env, nil, nil, nil)
+		return weaveInstanceEnv(secrets.WorkerEnv(it.Instance, env, environ, nil, nil, os.Stderr), it)
 	}
 	identity := it.Instance
 	if identity == "" {
 		identity = l.Nick
 	}
-	env = secrets.ProjectAgentEnvFor(identity, env, environ, l.PreserveEnv, l.CredentialEnvAliases)
-	// The recipe's own pairs last: a managed install's self-update switch
-	// holds whatever the launcher's shell inherited.
-	return agentlaunch.ApplyLaunchEnv(env, agentlaunch.Launch(*l))
+	baseEnv := agentlaunch.ApplyLaunchEnv(env, *l)
+	return weaveInstanceEnv(secrets.WorkerEnv(identity, baseEnv, environ, l.WorkerCredentialNames(), l.CredentialEnvAliases, os.Stderr), it)
 }
 
 // --- roster members ---------------------------------------------------------

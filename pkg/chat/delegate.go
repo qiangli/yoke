@@ -100,6 +100,7 @@ merge), route to 'bashy weave' / the conductor; delegating a tracked todo with
 'weave add --from-todo' also auto-flips its status to 'assigned'.
 
 Delegation requires a verified subscription login (claude, codex, agy and muse, per each tool's declared auth check).
+BASHY_ALLOW_AGENT_SECRETS=NAME[,NAME...] passes explicitly named environment variables.
 --allow or BASHY_DELEGATE_ALLOW restricts resolved tool:model bindings; a caller
 with BASHY_DELEGATE_CALLER=genie must supply a nonempty allow policy.
 --idle-timeout watches stdout/stderr activity. Required --budget-usd/--max-tokens

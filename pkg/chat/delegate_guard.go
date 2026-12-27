@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/capability"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/ladder"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // delegateDepthEnv bounds nested delegation (mirroring BASHY_MEET_DEPTH in
@@ -164,7 +165,7 @@ func delegateAuth(ctx context.Context, agent, cwd string, l Launch) error {
 	args := fleet.AuthCheckArgv(tool)
 	probeCtx, cancel := context.WithTimeout(ctx, fleet.SubscriptionProbeTimeout)
 	defer cancel()
-	cmd := agentCommand(probeCtx, agent, args, cwd)
+	cmd := agentCommandWithNotice(probeCtx, agent, args, cwd, nil)
 	setProcessGroup(cmd)
 	cmd.Cancel = nil
 	var out boundedAuthOutput
@@ -354,7 +355,7 @@ func DelegateSubscriptionArgs(tool string) []string { return delegateLaneArgs(to
 // the tool asset. An unknown tool or a failed projection keeps the scrubbed
 // environment, so the worker reports missing rather than borrowing a key.
 func DelegateWorkerEnv(toolName string, env []string) []string {
-	scrubbed := scrubDelegateEnv(env)
+	scrubbed := scrubDelegateEnv(secrets.WorkerEnv("", env, nil, nil, nil, os.Stderr))
 	tool, ok := newCatalog().Tool(toolName)
 	if !ok {
 		return scrubbed

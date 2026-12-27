@@ -394,7 +394,7 @@ func ProbeWorker(ctx context.Context, t Tool, timeout time.Duration) WorkerRepor
 	if bin == "" {
 		bin = t.Name
 	}
-	child := secrets.ScrubAgentEnv(os.Environ())
+	child := secrets.WorkerEnv("", os.Environ(), nil, nil, nil, nil)
 	prepared, err := PrepareWorkerEnv(os.Environ(), child, t)
 	if err != nil {
 		rep.State, rep.Detail = WorkerMissing, err.Error()

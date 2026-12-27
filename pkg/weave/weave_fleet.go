@@ -501,9 +501,8 @@ func fleetRowForEntry(dir, name string, now time.Time, probe bool, cache map[str
 		ent, found := cache[key]
 		if !found || ent.ProbedAt.After(now) || now.Sub(ent.ProbedAt) > fleetProbeTTL || ent.Path != row.Path || ent.Binding != fingerprint {
 			parentEnv := os.Environ()
-			childEnv := secrets.ScrubAgentEnv(parentEnv)
-			childEnv = secrets.ProjectAgentEnvFor(launch.Nick, childEnv, parentEnv, launch.PreserveEnv, launch.CredentialEnvAliases)
-			childEnv = agentlaunch.ApplyLaunchEnv(childEnv, *launch)
+			base := agentlaunch.ApplyLaunchEnv(parentEnv, *launch)
+			childEnv := secrets.WorkerEnv(launch.Nick, base, parentEnv, launch.WorkerCredentialNames(), launch.CredentialEnvAliases, nil)
 			status, note := liveProbeReady(row.Path, launch.Args, childEnv)
 			ent = fleetProbeEntry{Path: row.Path, ProbedAt: now, Binding: fingerprint, Capable: status == ReadyOK, Status: status, Reason: note}
 			cache[key] = ent
@@ -520,7 +519,7 @@ func fleetRowForEntry(dir, name string, now time.Time, probe bool, cache map[str
 // Credential values stay out of the cache; their state is bounded by the probe TTL.
 func fleetBindingFingerprint(launch *weaveAgentLaunch, path string) string {
 	material := launch.Tool + "\x00" + strings.Join(launch.Args, "\x00") + "\x00" + strings.Join(launch.Env, "\x00")
-	preserved := append([]string(nil), launch.PreserveEnv...)
+	preserved := launch.WorkerCredentialNames()
 	sort.Strings(preserved)
 	material += "\x00preserve\x00" + strings.Join(preserved, "\x00")
 	aliases := make([]string, 0, len(launch.CredentialEnvAliases))

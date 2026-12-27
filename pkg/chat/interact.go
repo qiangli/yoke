@@ -323,13 +323,13 @@ func Interact(ctx context.Context, agent string, opt InteractOptions) (int, erro
 		// adds only the control channel + membership, never a governance override.
 		// The per-user binary homes are still appended — that is the environment
 		// the operator's own shell has, not a governance override.
-		cmd.Env = secrets.ProjectAgentEnvFor(instCtx.Instance.UUID, toolPathEnv(os.Environ()), nil, nil, nil)
+		cmd.Env = secrets.WorkerEnv(instCtx.Instance.UUID, toolPathEnv(os.Environ()), os.Environ(), nil, nil, status)
 	} else {
 		// agentChildEnv is the one choke point that scrubs the operator's vault
 		// secrets, grants back only this model's one API key, forces the child's
 		// shell to bashy, and stamps its principal identity. Built anywhere else, all
 		// four silently drop.
-		cmd.Env = agentChildEnvFor(withLaunch(ctx, l), instCtx.Instance.UUID)
+		cmd.Env = agentChildEnvFor(withLaunch(ctx, l), instCtx.Instance.UUID, status)
 	}
 	if instCtx.Instance.UUID != "" {
 		cmd.Env = agentlaunch.ContextEnv(cmd.Env, instCtx)

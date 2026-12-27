@@ -13,6 +13,7 @@ import (
 	"github.com/qiangli/yoke/pkg/broker"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/fleet"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // Work commands take one typed JSON object on stdin. Neither the launch
@@ -35,7 +36,7 @@ func runWork(ctx context.Context, rec broker.OfferRecord, args map[string]any) (
 		return nil, nil, err
 	}
 	child.Stdin = bytes.NewReader(raw)
-	for _, pair := range os.Environ() {
+	for _, pair := range secrets.WorkerEnv("", os.Environ(), nil, nil, nil, os.Stderr) {
 		key, _, _ := strings.Cut(pair, "=")
 		switch strings.ToUpper(key) {
 		case "BASHY_FLEET_TOKEN", "BASHY_API_KEY", "BASHY_SPRINT_LEASE_TOKEN", "BASHY_OFFER_USER", "BASHY_OFFER_RELATION", "BASHY_WORK_SET":

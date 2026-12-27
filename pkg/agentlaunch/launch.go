@@ -125,7 +125,8 @@ type Launch struct {
 	// PreserveEnv contains environment-variable names whose launcher-owned
 	// credential entries must survive the child credential firewall. Values are
 	// never stored in a Launch.
-	PreserveEnv []string
+	PreserveEnv         []string
+	NativeCredentialEnv []string
 	// CredentialEnvAliases projects a credential found under one of the source
 	// names onto the CLI-specific target name. It carries names only: the child
 	// firewall copies the opaque value after it has scrubbed the environment.
@@ -158,6 +159,12 @@ type Launch struct {
 	// overridden marks a managed tool launched through an explicit operator
 	// override (see resolveManaged), so later rendering keeps that path.
 	overridden bool
+}
+
+// WorkerCredentialNames returns the model and native sign-in contracts.
+// Delegate uses its separate subscription admission and projection path.
+func (l Launch) WorkerCredentialNames() []string {
+	return append(slices.Clone(l.PreserveEnv), l.NativeCredentialEnv...)
 }
 
 func (l Launch) Binding() string {
@@ -430,6 +437,21 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 		return lnch, fmt.Errorf("agent launch: agent %q names tool %q, which is not in the catalog (see `bashy tool list`)", name, toolName)
 	}
 	if known {
+		if modelName == "" {
+			// A bare tool uses its vendor default and native sign-in.
+			switch toolName {
+			case "claude":
+				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+			case "codex":
+				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "CODEX_API_KEY", "OPENAI_API_KEY")
+			case "agy":
+				lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, "GEMINI_API_KEY", "GOOGLE_API_KEY")
+			}
+		}
+		if ref := tool.CLI.Launch.Auth.TokenRef; ref != "" {
+			// A subscription CLI can also be launched outside delegate.
+			lnch.NativeCredentialEnv = append(lnch.NativeCredentialEnv, secrets.CredentialEnvNames(ref)...)
+		}
 		lnch.Tool = tool.Binary()
 		if err := resolveManaged(&lnch, tool); err != nil {
 			return lnch, err
