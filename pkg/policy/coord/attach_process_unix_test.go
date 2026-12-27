@@ -77,3 +77,52 @@ func TestAttachedClaimDiesWithParentAndDoesNotLeakFD(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Who is killed while it waits leaves the queue: the next one does not wait
+// for the rest of a wait that nobody keeps.
+func TestKilledWaiterLeavesTheQueue(t *testing.T) {
+	dir := t.TempDir()
+	if os.Getenv("GO_WANT_CLAIM_WAITER") == "1" {
+		_, _, _ = AcquireAttached(os.Getenv("BASHY_COORD_DIR"), "do1", agentB(), "waits", time.Minute)
+		return
+	}
+	c, l, err := AcquireAttached(dir, "do1", agentA(), "first holder", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiter := exec.Command(os.Args[0], "-test.run=^TestKilledWaiterLeavesTheQueue$")
+	waiter.Env = append(os.Environ(), "GO_WANT_CLAIM_WAITER=1", "BASHY_COORD_DIR="+dir)
+	if err := waiter.Start(); err != nil {
+		t.Fatal(err)
+	}
+	rows := func() int {
+		rows, err := Queue(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	for end := time.Now().Add(10 * time.Second); rows() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("nobody waits")
+		}
+	}
+	_ = waiter.Process.Kill()
+	_ = waiter.Wait()
+	if n := rows(); n != 0 {
+		t.Errorf("%d waiters after the only one was killed", n)
+	}
+	if err := ReleaseAttached(dir, c, l); err != nil {
+		t.Fatal(err)
+	}
+	c, l, err = AcquireAttached(dir, "do1", agentA(), "next holder", 0)
+	if err != nil {
+		t.Fatalf("the claim is free and is refused: %v", err)
+	}
+	if err := ReleaseAttached(dir, c, l); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "waiter-*.lock")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}

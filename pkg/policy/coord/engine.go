@@ -120,12 +120,12 @@ func (s store) acquireWait(ctx context.Context, sp acquireSpec, wait time.Durati
 		if sp.req.Force {
 			return Grant{}, fmt.Errorf("claim: --force cannot join a queue")
 		}
-		id, err := s.enqueue(sp, deadline)
+		id, leave, err := s.enqueue(sp, deadline)
 		if err != nil {
 			return Grant{}, err
 		}
 		sp.ticket = id
-		defer CancelWait(s.dir, id, sp.req.Holder)
+		defer leave()
 	}
 	backoff := 20 * time.Millisecond
 	for {

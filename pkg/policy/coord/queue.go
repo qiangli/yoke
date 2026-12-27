@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/qiangli/coreutils/pkg/lockfile"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/principal"
 )
 
@@ -26,6 +26,8 @@ type Waiter struct {
 	Intent     string        `json:"intent,omitempty"`
 	EnqueuedAt time.Time     `json:"enqueued_at"`
 	ExpiresAt  time.Time     `json:"expires_at"`
+	// Locked says that who waits keeps a kernel lock at waitLock while it does.
+	Locked bool `json:"locked,omitempty"`
 }
 
 type QueueRow struct {
@@ -54,7 +56,8 @@ func (e *QueueBlocked) Unwrap() error {
 }
 
 // queue files share claims.lock; the non-json suffix prevents legacy claim
-// readers from mistaking tickets for grants. Malformed queues fail closed.
+// readers from mistaking tickets for grants. Malformed queues fail closed. The
+// ticket of a process that was killed while it waited is not among the rows.
 func readQueue(dir string) ([]Waiter, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "waiters.queue"))
 	if os.IsNotExist(err) {
@@ -67,8 +70,22 @@ func readQueue(dir string) ([]Waiter, error) {
 	if err := json.Unmarshal(b, &rows); err != nil {
 		return nil, fmt.Errorf("claim queue: %w", err)
 	}
-	return rows, nil
+	live := rows[:0]
+	for _, w := range rows {
+		if w.Locked {
+			if _, waits := lockfile.Owner(waitLock(dir, w.ID)); !waits {
+				_ = os.Remove(waitLock(dir, w.ID))
+				continue
+			}
+		}
+		live = append(live, w)
+	}
+	return live, nil
 }
+
+// waitLock is held by the process that waits with the ticket id.
+func waitLock(dir, id string) string { return filepath.Join(dir, "waiter-"+id+".lock") }
+
 func writeQueue(dir string, rows []Waiter) error {
 	b, err := json.Marshal(rows)
 	if err != nil {
@@ -83,7 +100,10 @@ func writeQueue(dir string, rows []Waiter) error {
 func (w Waiter) party() party {
 	return party{kind: w.Kind, name: w.Ref.Name, members: w.Members, set: w.Ref.Kind != w.Kind.Name}
 }
-func (s store) enqueue(sp acquireSpec, deadline time.Time) (string, error) {
+
+// enqueue adds a ticket to the queue. It is good until the deadline, or until
+// leave is called or this process ends.
+func (s store) enqueue(sp acquireSpec, deadline time.Time) (id string, leave func(), err error) {
 	ref := mapBare(normRef(sp.req.Ref))
 	k := effectiveKind(ref)
 	members, err := resolveMembers(k, ref, sp.req.Members)
@@ -94,17 +114,28 @@ func (s store) enqueue(sp acquireSpec, deadline time.Time) (string, error) {
 		err = nil
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !sp.legacy && ref.Name == "" {
-		return "", fmt.Errorf("claim: resource name is required")
+		return "", nil, fmt.Errorf("claim: resource name is required")
 	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
+		return "", nil, err
 	}
-	id := hex.EncodeToString(raw[:])
-	err = withDirLock(s.dir, func() error {
+	id = hex.EncodeToString(raw[:])
+	var lock *lockfile.Lock
+	leave = func() {
+		_ = CancelWait(s.dir, id, sp.req.Holder)
+		if lock != nil {
+			_ = lock.Release()
+			_ = os.Remove(waitLock(s.dir, id))
+		}
+	}
+	err = withDirLock(s.dir, func() (err error) {
+		if lock, err = lockfile.TryAcquire(waitLock(s.dir, id), lockfile.Holder{Name: sp.req.Holder.Name, PID: os.Getpid()}); err != nil {
+			return err
+		}
 		rows, err := readQueue(s.dir)
 		if err != nil {
 			return err
@@ -116,10 +147,14 @@ func (s store) enqueue(sp acquireSpec, deadline time.Time) (string, error) {
 				live = append(live, w)
 			}
 		}
-		live = append(live, Waiter{ID: id, Ref: ref, Kind: k, Members: members, Holder: sp.req.Holder, Intent: sp.req.Intent, EnqueuedAt: now, ExpiresAt: deadline})
+		live = append(live, Waiter{ID: id, Ref: ref, Kind: k, Members: members, Holder: sp.req.Holder, Intent: sp.req.Intent, EnqueuedAt: now, ExpiresAt: deadline, Locked: true})
 		return writeQueue(s.dir, live)
 	})
-	return id, err
+	if err != nil {
+		leave()
+		return "", nil, err
+	}
+	return id, leave, nil
 }
 
 // CancelWait removes only the caller's ticket. It never releases a grant.
@@ -227,12 +262,12 @@ func (s store) attachedWait(ctx context.Context, r Request) (Grant, *lockfile.Lo
 		if customBackend(mapBare(normRef(r.Ref)).Kind) != nil {
 			return Grant{}, nil, fmt.Errorf("claim: queued attached holds require the host-local backend")
 		}
-		var err error
-		id, err = s.enqueue(acquireSpec{req: r}, deadline)
+		ticket, leave, err := s.enqueue(acquireSpec{req: r}, deadline)
 		if err != nil {
 			return Grant{}, nil, err
 		}
-		defer CancelWait(s.dir, id, r.Holder)
+		id = ticket
+		defer leave()
 	}
 	for {
 		if err := ctx.Err(); err != nil {

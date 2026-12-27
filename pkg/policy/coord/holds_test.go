@@ -13,10 +13,11 @@ func TestHoldHistoryTicketRefreshRelease(t *testing.T) {
 	s := store{dir}
 	holder := queueOwner("worker")
 	spec := acquireSpec{req: Request{Ref: ParseRef("slot"), Holder: holder, Intent: "private prompt"}}
-	ticket, err := s.enqueue(spec, time.Now().Add(time.Minute))
+	ticket, leave, err := s.enqueue(spec, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer leave()
 	tickets, err := readQueue(dir)
 	if err != nil {
 		t.Fatal(err)

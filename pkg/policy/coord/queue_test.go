@@ -211,10 +211,11 @@ func TestQueueOverlapNoBargingAndExpiredWaiter(t *testing.T) {
 	a, b := queueOwner("a"), queueOwner("b")
 	root := t.TempDir()
 	sp := acquireSpec{req: Request{Ref: Ref{Kind: "path", Name: root}, Holder: a}}
-	id, err := s.enqueue(sp, time.Now().Add(time.Minute))
+	id, leave, err := s.enqueue(sp, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer leave()
 	_, err = s.acquire(acquireSpec{req: Request{Ref: Ref{Kind: "path", Name: filepath.Join(root, "child")}, Holder: b}})
 	var blocked *QueueBlocked
 	if !errors.As(err, &blocked) || blocked.ID != id {
@@ -227,7 +228,7 @@ func TestQueueOverlapNoBargingAndExpiredWaiter(t *testing.T) {
 	if err = CancelWait(dir, id, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.enqueue(sp, time.Now().Add(-time.Second)); err != nil {
+	if _, _, err = s.enqueue(sp, time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.acquire(acquireSpec{req: Request{Ref: Ref{Kind: "path", Name: root}, Holder: b}}); err != nil {
@@ -239,10 +240,11 @@ func TestQueueCLIAndCorruption(t *testing.T) {
 	dir := ledger(t)
 	s := store{dir}
 	owner := Self()
-	id, err := s.enqueue(acquireSpec{req: Request{Ref: ParseRef("test-host"), Holder: owner, Intent: "candidate-A"}}, time.Now().Add(time.Minute))
+	id, leave1, err := s.enqueue(acquireSpec{req: Request{Ref: ParseRef("test-host"), Holder: owner, Intent: "candidate-A"}}, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer leave1()
 	out, _, err := runClaim(context.Background(), "queue", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -266,10 +268,11 @@ func TestQueueRefusalIsGuardConflict(t *testing.T) {
 	dir := ledger(t)
 	s := store{dir}
 	owner := queueOwner("waiting")
-	_, err := s.enqueue(acquireSpec{req: Request{Ref: ParseRef("host"), Holder: owner}}, time.Now().Add(time.Minute))
+	_, leave2, err := s.enqueue(acquireSpec{req: Request{Ref: ParseRef("host"), Holder: owner}}, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer leave2()
 	_, err = s.acquire(acquireSpec{req: Request{Ref: ParseRef("host"), Holder: queueOwner("newcomer")}})
 	var conflict *Conflict
 	if !errors.As(err, &conflict) {
