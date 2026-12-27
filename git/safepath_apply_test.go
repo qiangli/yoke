@@ -50,7 +50,7 @@ func TestApplyRefusesUnsafePaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := wholeState(t, top)
-			for _, args := range [][]string{{"apply", "--check", "p.diff"}, {"apply", "p.diff"}} {
+			for _, args := range [][]string{{"apply", "--check", "p.diff"}, {"apply", "p.diff"}, {"apply", "--index", "p.diff"}, {"apply", "--cached", "p.diff"}} {
 				res, err := Exec(t.Context(), repo, args)
 				if err != nil || res.ExitCode == 0 || !strings.Contains(res.Stderr, "invalid path") {
 					t.Errorf("%v: got %+v, %v, want a refusal naming the path", args, res, err)

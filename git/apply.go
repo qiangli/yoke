@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,18 +14,12 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
-// This file implements `apply [--check] <patch>...`: unified-diff
-// application to the worktree (never the index, never a commit — host
-// parity for plain apply). Hunks apply anchored at their @@ positions
-// with exact context matching (no fuzz); any mismatch fails the whole
-// run with the tree untouched, like host git.
+// This file parses unified diffs and applies plain worktree patches.
+// apply_extended.go adds index, reverse, stdin, and binary modes.
+// Hunks apply at their @@ positions with exact context matching.
 //
-// Supported shapes: modified / new / deleted files, renames via
-// rename-from/to lines, exec-bit flips, multiple files and multiple
-// patch files (all-or-nothing across all of them), --check.
-// Loud ErrUnsupported: binary patches, mode-only changes beyond the
-// exec bit, -p<n>, -R, --cached/--index/--3way/--reject/whitespace and
-// every other flag, stdin ("-") — Exec carries no stdin channel.
+// The plain path retains support outside repositories. The extended path
+// uses the repository index and the command input attached to the context.
 
 type applyOp struct {
 	kind byte // ' ', '-', '+'
@@ -34,18 +29,27 @@ type applyOp struct {
 type applyHunk struct {
 	oldStart int
 	oldCount int
+	newStart int
 	ops      []applyOp
 	// noNewlineNew records a "\ No newline" marker after a '+' line:
 	// the result file must not end with a newline.
 	noNewlineNew bool
+	noNewlineOld bool
 }
 
 type applyFile struct {
-	oldPath string // "" = create
-	newPath string // "" = delete
-	hunks   []applyHunk
-	execBit *bool // non-nil = chmod to 0755 (true) / 0644 (false)
-	special bool  // a symlink or submodule, not a plain file
+	oldPath    string // "" = create
+	newPath    string // "" = delete
+	rawOldPath string
+	rawNewPath string
+	oldHash    string
+	newHash    string
+	hunks      []applyHunk
+	execBit    *bool // non-nil = chmod to 0755 (true) / 0644 (false)
+	special    bool  // a symlink or submodule, not a plain file
+	oldMode    string
+	newMode    string
+	binary     bool
 }
 
 var specialMode = regexp.MustCompile(`^(?:(?:new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+) 1[26]0000$`)
@@ -98,9 +102,7 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 		if cur == nil {
 			return nil
 		}
-		if binary {
-			return ErrUnsupported
-		}
+		cur.binary = binary
 		// Rename lines precede ---/+++ in git output; they win.
 		if renameFrom != "" {
 			cur.oldPath = renameFrom
@@ -115,11 +117,16 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			cur.newPath = ""
 		}
 		if oldMode != "" || newMode != "" {
-			bit, ok := execBitFlip(oldMode, newMode)
-			if !ok {
-				return ErrUnsupported
+			cur.oldMode, cur.newMode = oldMode, newMode
+			if oldMode != "" && newMode != "" {
+				bit, ok := execBitFlip(oldMode, newMode)
+				if !ok && !cur.special {
+					return ErrUnsupported
+				}
+				if ok && oldMode != newMode {
+					cur.execBit = &bit
+				}
 			}
-			cur.execBit = &bit
 		}
 		files = append(files, *cur)
 		cur = nil
@@ -141,6 +148,10 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			}
 			cur = &applyFile{}
 			resetSection()
+			if fields := strings.Fields(line); len(fields) == 4 {
+				cur.rawOldPath, cur.rawNewPath = fields[2], fields[3]
+				cur.oldPath, cur.newPath = stripP1(fields[2]), stripP1(fields[3])
+			}
 		case strings.HasPrefix(line, "--- "):
 			if cur == nil {
 				cur = &applyFile{}
@@ -151,6 +162,7 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			if raw == "/dev/null" {
 				isNew = true
 			} else {
+				cur.rawOldPath = raw
 				cur.oldPath = stripP1(raw)
 			}
 		case strings.HasPrefix(line, "+++ "):
@@ -161,18 +173,37 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			if raw == "/dev/null" {
 				isDel = true
 			} else {
+				cur.rawNewPath = raw
 				cur.newPath = stripP1(raw)
 			}
 		case strings.HasPrefix(line, "rename from "):
-			renameFrom = stripP1(line[len("rename from "):])
+			renameFrom = strings.TrimPrefix(line, "rename from ")
 		case strings.HasPrefix(line, "rename to "):
-			renameTo = stripP1(line[len("rename to "):])
+			renameTo = strings.TrimPrefix(line, "rename to ")
 		case strings.HasPrefix(line, "old mode"):
 			oldMode = strings.TrimSpace(strings.TrimPrefix(line, "old mode"))
 		case strings.HasPrefix(line, "new mode"):
 			newMode = strings.TrimSpace(strings.TrimPrefix(line, "new mode"))
+		case strings.HasPrefix(line, "new file mode "):
+			isNew = true
+			newMode = strings.TrimPrefix(line, "new file mode ")
+			if newMode == "120000" {
+				cur.special = true
+			}
+		case strings.HasPrefix(line, "deleted file mode "):
+			isDel = true
+			oldMode = strings.TrimPrefix(line, "deleted file mode ")
+			if oldMode == "120000" {
+				cur.special = true
+			}
 		case cur != nil && hunk == nil && specialMode.MatchString(line):
 			cur.special = true
+		case strings.HasPrefix(line, "index "):
+			if pair, _, ok := strings.Cut(strings.TrimPrefix(line, "index "), " "); ok {
+				cur.oldHash, cur.newHash, _ = strings.Cut(pair, "..")
+			} else {
+				cur.oldHash, cur.newHash, _ = strings.Cut(strings.TrimPrefix(line, "index "), "..")
+			}
 		case strings.HasPrefix(line, "new file mode") || strings.HasPrefix(line, "deleted file mode") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "similarity ") || strings.HasPrefix(line, "dissimilarity "):
 			// Informational only.
 		case strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch"):
@@ -195,20 +226,25 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 				return nil, fmt.Errorf("apply: bad hunk header")
 			}
 			os, oc := parseHunkRange(parts[0])
-			_, _ = parseHunkRange(parts[1])
-			hunk = &applyHunk{oldStart: os, oldCount: oc}
+			ns, _ := parseHunkRange(parts[1])
+			hunk = &applyHunk{oldStart: os, oldCount: oc, newStart: ns}
 		case hunk != nil && len(line) > 0 && (line[0] == ' ' || line[0] == '-' || line[0] == '+'):
 			hunk.ops = append(hunk.ops, applyOp{kind: line[0], line: line[1:]})
 		case hunk != nil && strings.HasPrefix(line, "\\ "):
 			// "\ No newline at end of file": the previous '+' line
 			// decides the result's trailing newline.
-			if n := len(hunk.ops); n > 0 && hunk.ops[n-1].kind == '+' {
-				hunk.noNewlineNew = true
+			if n := len(hunk.ops); n > 0 {
+				if hunk.ops[n-1].kind == '+' {
+					hunk.noNewlineNew = true
+				}
+				if hunk.ops[n-1].kind == '-' {
+					hunk.noNewlineOld = true
+				}
 			}
 		case line == "" && hunk != nil:
-			// Blank line inside a hunk is a context line with empty
-			// content (unified diff drops the leading space).
-			hunk.ops = append(hunk.ops, applyOp{kind: ' ', line: ""})
+			// A real empty context line still carries its leading space.
+			// A bare empty line separates patch sections.
+			flushHunk()
 		case line == "":
 			// Between sections.
 		default:
@@ -306,6 +342,9 @@ func applyOneFile(current []string, endsNewline bool, hunks []applyHunk) ([]stri
 }
 
 func splitTextLines(content string) ([]string, bool) {
+	if content == "" {
+		return nil, false
+	}
 	endsNewline := strings.HasSuffix(content, "\n")
 	lines := strings.Split(content, "\n")
 	if endsNewline {
@@ -322,7 +361,23 @@ func joinTextLines(lines []string, endsNewline bool) string {
 	return s
 }
 
-func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeApply(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	if _, ok := ctx.Value(commandInputKey{}).(io.Reader); ok {
+		hasPatch := false
+		for _, arg := range args {
+			if arg == "-" || !strings.HasPrefix(arg, "-") {
+				hasPatch = true
+			}
+		}
+		if !hasPatch {
+			return nativeApplyExtended(ctx, dir, args)
+		}
+	}
+	for _, arg := range args {
+		if arg == "--index" || arg == "--cached" || arg == "-R" || arg == "--reverse" || arg == "--binary" || arg == "-" || strings.HasPrefix(arg, "-p") {
+			return nativeApplyExtended(ctx, dir, args)
+		}
+	}
 	check := false
 	var patches []string
 	for _, a := range args {
@@ -331,7 +386,7 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 			check = true
 		default:
 			if strings.HasPrefix(a, "-") {
-				return nil, ErrUnsupported
+				return nil, fmt.Errorf("%w: %s", ErrUnsupported, a)
 			}
 			patches = append(patches, a)
 		}
@@ -365,8 +420,11 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 				ExitCode: 128,
 			}, nil
 		}
+		if strings.Contains(string(raw), "GIT binary patch") || strings.Contains(string(raw), "Binary files ") {
+			return nativeApplyExtended(ctx, dir, args)
+		}
 		if len(raw) == 0 {
-			return &ExecResult{Stderr: "error: No valid patches in input\n", ExitCode: 128}, nil
+			return &ExecResult{Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n", ExitCode: 128}, nil
 		}
 		parsed, err := parseApplyPatch(string(raw))
 		if err != nil {

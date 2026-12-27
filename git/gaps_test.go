@@ -1409,8 +1409,8 @@ func TestNativeApply_Files(t *testing.T) {
 	}
 
 	bin := writePatch(t, dir, "bin.patch", "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n")
-	if _, err := Exec(ctx, dir, []string{"apply", bin}); err != ErrUnsupported {
-		t.Errorf("binary apply err = %v, want ErrUnsupported", err)
+	if res, err := Exec(ctx, dir, []string{"apply", bin}); err != nil || res.ExitCode != 128 {
+		t.Errorf("binary summary apply = %+v, %v, want invalid input", res, err)
 	}
 	res, err = Exec(ctx, dir, []string{"apply", "no-such.patch"})
 	if err != nil {
@@ -1421,12 +1421,14 @@ func TestNativeApply_Files(t *testing.T) {
 	}
 	for _, argv := range [][]string{
 		{"apply"},
-		{"apply", "-R", patch},
 		{"apply", "-"},
 	} {
-		if _, err := Exec(ctx, dir, argv); err != ErrUnsupported {
+		if _, err := Exec(ctx, dir, argv); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("apply %v err = %v, want ErrUnsupported", argv, err)
 		}
+	}
+	if res, err := Exec(ctx, dir, []string{"apply", "-R", patch}); err != nil || res.ExitCode != 1 {
+		t.Errorf("reverse apply = %+v, %v, want failed hunk", res, err)
 	}
 }
 
