@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
 	"github.com/qiangli/yoke/pkg/principal"
+	"github.com/qiangli/yoke/pkg/role"
 )
 
 const kindRepo = "repo"
@@ -104,7 +106,8 @@ func AcquireAttachedRef(ctx context.Context, r Request) (Grant, *lockfile.Lock, 
 }
 
 type acquireSpec struct {
-	req Request
+	automatic bool
+	req       Request
 	// legacy is the holder-keyed project claim: Roots, one file per holder.
 	legacy bool
 	roots  []string
@@ -348,7 +351,15 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		// kind), exactly as Guard sees it.
 		want := party{kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
 		for _, o := range all {
-			if o.key() == key || sameHolder(o.Holder, r.Holder) || o.Liveness(now).Takeable() {
+			if o.key() == key {
+				continue
+			}
+			state := o.Liveness(now)
+			if state == role.LivenessLapsed && len(o.ScriptRuns) > 0 && o.Resource == "" && o.Mode != ModeAttached {
+				// Reuse the transaction's scan and preserve the fencing history.
+				_ = fb.commitLocked(o.key(), o.Rev, nil)
+			}
+			if sameHolder(o.Holder, r.Holder) || state.Takeable() {
 				continue
 			}
 			if !kindsConflict(want, claimParty(o)) {
@@ -362,6 +373,14 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 		}
 	}
 
+	// Check the process after any wait for the ledger.
+	var run *ScriptRun
+	if sp.automatic {
+		run = gitRun()
+	}
+	if reuse && (run != nil || len(prev.ScriptRuns) > 0) && prev.Stale(now) {
+		reuse = false
+	}
 	if isFile && !reuse && !r.Force {
 		want := party{kind: kind, name: ref.Name, members: members, set: ref.Kind != kind.Name}
 		if err := s.queueTurn(sp.ticket, want, now); err != nil {
@@ -386,6 +405,14 @@ func (s store) acquireOnce(b Backend, locked bool, sp acquireSpec, ref Ref, key 
 	if sp.legacy {
 		c.Roots = sp.roots
 		c.Project = ref.Name
+		if sp.automatic && run != nil && (!reuse || len(prev.ScriptRuns) > 0) {
+			if reuse {
+				c.ScriptRuns = surviving(prev.ScriptRuns)
+			}
+			if !slices.Contains(c.ScriptRuns, *run) {
+				c.ScriptRuns = append(c.ScriptRuns, *run)
+			}
+		}
 	} else {
 		c.Resource = ref.Name
 		if ref.Kind != kind.Name {

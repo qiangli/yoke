@@ -129,6 +129,9 @@ type Claim struct {
 	// serves; closing that story or ending its sprint reclaims the hold.
 	Story string `json:"story,omitempty"`
 
+	ScriptRuns  []ScriptRun `json:"script_runs,omitempty"`
+	ScriptEnded bool        `json:"script_ended,omitempty"` // claim list only
+
 	AcquiredAt time.Time     `json:"acquired_at"`
 	QueueWait  time.Duration `json:"queue_wait_ns,omitempty"`
 	Idle       string        `json:"idle,omitempty"` // populated only by claim list
@@ -143,12 +146,16 @@ func (c *Claim) Liveness(now time.Time) role.Liveness {
 	if c.Mode == ModeAttached && c.Holder.Name != "" {
 		return role.LivenessLive
 	}
-	return role.Seat{
+	state := role.Seat{
 		Holder:      c.Holder.Name,
 		AcquiredAt:  c.AcquiredAt,
 		HeartbeatAt: c.Heartbeat,
 		TTL:         c.ttl(),
 	}.Live(now)
+	if state == role.LivenessLive && c.scriptState() == role.LivenessLapsed {
+		return role.LivenessLapsed
+	}
+	return state
 }
 
 // ttl is how long this claim survives without a heartbeat: none for an

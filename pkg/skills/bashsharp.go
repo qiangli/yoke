@@ -175,3 +175,8 @@ func runBashSharp(cfg *config, name string, p runPrep, dir string, log io.Writer
 	}
 	return rec, OutcomeFailed, fmt.Errorf("skills: %q repair failed after %d attempts: %v", name, attempts, lastErr)
 }
+
+// WithBashSharpRan supplies the host's local run history for an exact body.
+func WithBashSharpRan(report func(io.Writer, string) bool) Option {
+	return func(c *config) { c.bashSharpRan = report }
+}

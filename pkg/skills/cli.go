@@ -17,6 +17,7 @@ import (
 
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/redact"
+	"github.com/qiangli/yoke/pkg/unit"
 )
 
 // hostScrubber builds the identity scrubber a record is packed through on
@@ -31,6 +32,7 @@ type config struct {
 	cfgDir          string
 	cacheTTL        time.Duration
 	bashSharpRunner BashSharpRunner
+	bashSharpRan    func(io.Writer, string) bool
 }
 
 type Option func(*config)
@@ -172,6 +174,9 @@ func NewSkillsCmd(opts ...Option) *cobra.Command {
 	}
 	add.Flags().BoolVar(&force, "force", false, "replace an already-installed skill of the same name")
 	add.Flags().StringVarP(&addFile, "file", "f", "", "import a skill record or folder from FILE (- = stdin)")
+	if cfg.bashSharpRan != nil {
+		add.Flags().Bool("ran", false, "require a local run with exit 0 and all declared checks made")
+	}
 	add.Flags().BoolVar(&addJSON, "json", false, "machine-readable admission report")
 	add.Flags().BoolVar(&addDryRun, "dry-run", false, "check admission without installing")
 	create.bind(add)
@@ -971,7 +976,7 @@ func runShow(cmd *cobra.Command, cfg *config, name string, ref, asYAML, asJSON b
 		if ref {
 			return fmt.Errorf("skills: --reference does not combine with --yaml/--json (the record carries every file)")
 		}
-		return showRecord(cmd.OutOrStdout(), sk, src, asJSON)
+		return showRecord(cmd, cfg, sk, src, asJSON)
 	}
 	rel := "SKILL.md"
 	if ref {
@@ -986,6 +991,7 @@ func runShow(cmd *cobra.Command, cfg *config, name string, ref, asYAML, asJSON b
 	// consumers parsing stdout are unaffected.
 	fmt.Fprint(cmd.OutOrStdout(), string(body))
 	if !ref {
+		cfg.reportRan(cmd.ErrOrStderr(), string(body))
 		ps, _ := cfg.probes(false)
 		v := verdictOf(sk, ps)
 		status := "applicable"
@@ -1013,16 +1019,27 @@ func runShow(cmd *cobra.Command, cfg *config, name string, ref, asYAML, asJSON b
 	return nil
 }
 
+func (cfg *config) reportRan(w io.Writer, document string) {
+	if cfg.bashSharpRan == nil {
+		return
+	}
+	if body := unit.BashSharpBody(document); body != "" {
+		cfg.bashSharpRan(w, body)
+	}
+}
+
 // showRecord emits the record projection (`show --yaml` / `--json`). The
 // Record struct is YAML-tagged by design (record.go: the YAML emit is the
 // canonical, hashable form); the JSON face is that same document re-keyed
 // through a generic decode so both spellings carry identical key names — and
 // since JSON is YAML, either one feeds `add -` back.
-func showRecord(w io.Writer, sk Skill, src Source, asJSON bool) error {
+func showRecord(cmd *cobra.Command, cfg *config, sk Skill, src Source, asJSON bool) error {
 	rec, err := RecordFrom(&sk, src, hostScrubber())
 	if err != nil {
 		return err
 	}
+	cfg.reportRan(cmd.ErrOrStderr(), rec.Files[skillMarker])
+	w := cmd.OutOrStdout()
 	b, err := MarshalRecord(rec)
 	if err != nil {
 		return err
@@ -1123,12 +1140,41 @@ func runAdd(cmd *cobra.Command, cfg *config, arg string, force, asJSON, dryRun b
 
 // addFolder is the admission gate + install for a skill folder on disk.
 func addFolder(cmd *cobra.Command, cfg *config, dir string, force, asJSON, dryRun, remote bool) error {
+	requireRan, _ := cmd.Flags().GetBool("ran")
+	if requireRan {
+		// Bind the gate and the install to the same bytes even when the
+		// author's folder is still being edited.
+		tmp, err := os.MkdirTemp("", "skill-ran-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		snapshot := filepath.Join(tmp, filepath.Base(filepath.Clean(dir)))
+		if err := copyDir(dir, snapshot); err != nil {
+			return err
+		}
+		dir = snapshot
+	}
+
 	sk, err := loadSkillDir(dir)
 	if err != nil {
 		return err
 	}
 	if err := validSkillName(sk.Name); err != nil {
 		return err
+	}
+	if cfg.bashSharpRan != nil {
+		document, err := os.ReadFile(filepath.Join(dir, skillMarker))
+		if err != nil {
+			return err
+		}
+		body := unit.BashSharpBody(string(document))
+		if body == "" && requireRan {
+			return fmt.Errorf("skills: --ran requires a Bash# body")
+		}
+		if body != "" && !cfg.bashSharpRan(cmd.ErrOrStderr(), body) && requireRan {
+			return fmt.Errorf("skills: --ran requires exit 0 with all declared checks made")
+		}
 	}
 	ps, _ := cfg.probes(dryRun)
 	a := admit(sk, ps)
@@ -1188,6 +1234,10 @@ func runRun(cmd *cobra.Command, cfg *config, name string, asJSON, adapt bool, re
 	sk, src, ok := cfg.catalog().Get(name)
 	if !ok {
 		return fmt.Errorf("skills: %q not found", name)
+	}
+	if cfg.bashSharpRan != nil {
+		document, _ := src.File(name, skillMarker)
+		defer cfg.reportRan(cmd.ErrOrStderr(), string(document))
 	}
 	if err := cfg.catalog().CheckRetired(name); err != nil {
 		return err

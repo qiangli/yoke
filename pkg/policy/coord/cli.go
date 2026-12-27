@@ -20,6 +20,7 @@ import (
 	bus "github.com/qiangli/yoke/pkg/bus/event"
 	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/prune"
+	"github.com/qiangli/yoke/pkg/role"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
 )
@@ -309,6 +310,7 @@ the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 				if stop := room.TurnFor(cards, c.Holder.Name, now); stop != nil {
 					c.TurnStatus = stop.String()
 				}
+				c.ScriptEnded = c.scriptState() == role.LivenessLapsed
 				if c.Live(now) {
 					last := c.Heartbeat
 					if last.IsZero() {
@@ -335,6 +337,9 @@ the claim's fencing token. IDLE is time since the last claim heartbeat.`,
 			fmt.Fprintln(w, "HOLDER\tKIND\tNAME\tSTATE\tMODE\tEPOCH\tIDLE\tINTENT")
 			for _, c := range claims {
 				state := c.TurnStatus
+				if c.ScriptEnded {
+					state = "ended"
+				}
 				if state == "" {
 					state = string(c.Liveness(now))
 				}
@@ -581,7 +586,10 @@ func enforce(dir string, roots []string, self principal.Ref, intent string, forc
 			return err
 		}
 	}
-	_, err := Acquire(dir, roots, self, intent, force)
+	_, err := (store{dir}).acquire(acquireSpec{
+		req:    Request{Holder: self, Intent: intent, Force: force},
+		legacy: true, roots: roots, automatic: true,
+	})
 	return err
 }
 
