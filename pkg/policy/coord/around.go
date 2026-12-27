@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -163,4 +164,24 @@ func HeldAround(ref Ref, holder principal.Ref) (done func(), held bool) {
 		return nil, false
 	}
 	return func() { _ = mine.Release() }, true
+}
+
+// HoldFor takes a claim for this process and what it starts, as `bashy claim REF --
+// COMMAND` does for a command: what asks for it again under env, one entry for
+// the environment, has it at once. The claim ends with release, which waits for
+// those, or with this process.
+func HoldFor(ctx context.Context, req Request) (env string, release func(log io.Writer) error, err error) {
+	req.Mode = ModeAttached
+	g, lock, err := AcquireAttachedRef(ctx, req)
+	if err != nil {
+		return "", nil, err
+	}
+	within, err := openAround(DefaultDir(), g.Claim)
+	if err != nil {
+		return "", nil, errors.Join(err, ReleaseAttached(DefaultDir(), g.Claim, lock))
+	}
+	marks := within.env([]string{claimsAroundEnv + "=" + os.Getenv(claimsAroundEnv)})
+	return marks[len(marks)-1], func(log io.Writer) error {
+		return errors.Join(within.close(context.WithoutCancel(ctx), log, shown(g.Claim)), ReleaseAttached(DefaultDir(), g.Claim, lock))
+	}, nil
 }
