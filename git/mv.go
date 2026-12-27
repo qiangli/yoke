@@ -152,8 +152,7 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 					}
 					continue
 				}
-				if e.Name == to && (directory || e.Stage != 0 || !force && dstErr != nil) ||
-					strings.HasPrefix(to, e.Name+"/") || strings.HasPrefix(e.Name, to+"/") {
+				if e.Name == to && (directory || e.Stage != 0 || !force && dstErr != nil) {
 					return nil, fmt.Errorf("%w: index path conflicts with destination %q", ErrUnsupported, to)
 				}
 			}
@@ -212,6 +211,7 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 		_, _ = idx.Remove(m.to)
 		for _, e := range m.entries {
 			e.Name = m.to + strings.TrimPrefix(e.Name, m.from)
+			idx.MarkInserted(e)
 		}
 	}
 	if len(moves) > 0 {

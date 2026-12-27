@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +58,8 @@ type Index struct {
 	EndOfIndexEntry *EndOfIndexEntry
 	// ModTime is the modification time of the index file
 	ModTime time.Time
+
+	inserted []*Entry
 }
 
 // Add creates a new Entry and returns it. The caller should first check that
@@ -66,7 +70,81 @@ func (i *Index) Add(path string) *Entry {
 	}
 
 	i.Entries = append(i.Entries, e)
+	i.MarkInserted(e)
 	return e
+}
+
+// MarkInserted records insertion order for a batch, including renamed entries.
+func (i *Index) MarkInserted(e *Entry) { i.inserted = append(i.inserted, e) }
+
+// ResolveInsertions removes older entries shadowed by a file or directory.
+// Walk each component once per entry, independent of the index sort order.
+func (i *Index) ResolveInsertions() {
+	if len(i.inserted) == 0 {
+		return
+	}
+	order := make(map[*Entry]int, len(i.inserted))
+	for pos, e := range i.inserted {
+		order[e] = pos + 1
+	}
+	i.inserted = nil
+	files, dirs := map[string]int{}, map[string]int{}
+	for _, e := range i.Entries {
+		n := order[e]
+		if n == 0 || e.Stage != 0 {
+			continue
+		}
+		files[e.Name] = max(files[e.Name], n)
+		for p := path.Dir(e.Name); p != "." && p != "/"; p = path.Dir(p) {
+			dirs[p] = max(dirs[p], n)
+		}
+	}
+	i.Entries = slices.DeleteFunc(i.Entries, func(e *Entry) bool {
+		n := order[e]
+		if dirs[e.Name] > n {
+			return true
+		}
+		for p := path.Dir(e.Name); p != "." && p != "/"; p = path.Dir(p) {
+			if files[p] > n {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// PathConflictError identifies an index that cannot represent a Git tree.
+type PathConflictError string
+
+func (p PathConflictError) Error() string {
+	return fmt.Sprintf("index path %q is both a file and a directory", string(p))
+}
+
+// CheckTreePaths rejects an index that would give a tree two entries with
+// the same name, regardless of the order of the index entries.
+func (i *Index) CheckTreePaths() error {
+	directories := make(map[string]bool, len(i.Entries))
+	for _, e := range i.Entries {
+		if directories[e.Name] {
+			return PathConflictError(e.Name)
+		}
+		directories[e.Name] = false
+		for name := e.Name; ; {
+			slash := strings.LastIndexByte(name, '/')
+			if slash < 0 {
+				break
+			}
+			name = name[:slash]
+			if dir, seen := directories[name]; seen {
+				if !dir {
+					return PathConflictError(name)
+				}
+				break
+			}
+			directories[name] = true
+		}
+	}
+	return nil
 }
 
 // Entry returns the entry that match the given path, if any.

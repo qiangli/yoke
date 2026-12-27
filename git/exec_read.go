@@ -3028,7 +3028,7 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 			}
 			selected = append(selected, path)
 		}
-		return stageLeaves(repo, wt, selected)
+		return stageLeaves(repo, wt, selected, update)
 	}
 	if len(paths) == 0 {
 		if !all && !update {
@@ -3045,7 +3045,7 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 	for i := range paths {
 		relPath := scopes[i]
 		info, statErr := os.Lstat(filepath.Join(root, relPath))
-		if relPath == "." || update || strings.ContainsAny(relPath, "*?[\\") || statErr == nil && info.IsDir() && !known[relPath] || statErr != nil && !known[relPath] {
+		if relPath == "." || update || strings.ContainsAny(relPath, "*?[\\") || statErr == nil && info.IsDir() || statErr != nil && !known[relPath] {
 			if err := addBelow(relPath); err != nil {
 				return nil, err
 			}
@@ -3053,7 +3053,7 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 		}
 		leaves = append(leaves, relPath)
 	}
-	if err := stageLeaves(repo, wt, sortedUnique(leaves)); err != nil {
+	if err := stageLeaves(repo, wt, sortedUnique(leaves), update); err != nil {
 		return nil, err
 	}
 	return staged()

@@ -318,28 +318,6 @@ func applyPathSelection(repo *gogit.Repository, wt *gogit.Worktree, idx *index.I
 	if name, file := fileAndDirectory(root, writes); name != "" {
 		return nil, fmt.Errorf("cannot restore %q: %q is also a file", name, file)
 	}
-	// Refuse replacing an index file with a directory (or vice versa)
-	// when part of that transition falls outside the path selection.
-	if staged {
-		files := map[string]bool{}
-		for _, e := range idx.Entries {
-			if !selected[e.Name] {
-				files[e.Name] = true
-			}
-		}
-		for _, name := range names {
-			if _, exists := source[name]; exists {
-				files[name] = true
-			}
-		}
-		for name := range files {
-			for parent, _ := parentOf(name); parent != ""; parent, _ = parentOf(parent) {
-				if files[parent] {
-					return nil, fmt.Errorf("index path %q conflicts with %q", parent, name)
-				}
-			}
-		}
-	}
 	for _, e := range idx.Entries {
 		if selected[e.Name] && (e.SkipWorktree || e.IntentToAdd || worktree && e.Mode == filemode.Submodule) {
 			return nil, ErrUnsupported
@@ -415,12 +393,13 @@ func replaceSelectedIndex(idx *index.Index, source map[string]object.TreeEntry, 
 			delete(selected, e.Name)
 		}
 	}
+	idx.Entries = kept
 	for name := range selected {
 		if e, ok := source[name]; ok {
-			kept = append(kept, &index.Entry{Name: name, Hash: e.Hash, Mode: e.Mode})
+			*idx.Add(name) = index.Entry{Name: name, Hash: e.Hash, Mode: e.Mode}
 		}
 	}
-	idx.Entries = kept
+	idx.ResolveInsertions()
 	idx.Cache = nil
 }
 

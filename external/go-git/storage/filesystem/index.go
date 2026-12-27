@@ -29,6 +29,7 @@ type IndexStorage struct {
 }
 
 func (s *IndexStorage) SetIndex(idx *index.Index) (err error) {
+	idx.ResolveInsertions()
 	if s.batch != nil {
 		s.batch, s.batchDirty = idx, true
 		return nil

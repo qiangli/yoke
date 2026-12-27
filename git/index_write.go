@@ -43,6 +43,9 @@ func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult,
 }
 
 func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, error) {
+	if err := idx.CheckTreePaths(); err != nil {
+		return plumbing.ZeroHash, err
+	}
 	dirs := map[string][]object.TreeEntry{".": nil}
 	files := map[string]bool{}
 	for _, e := range idx.Entries {
@@ -73,9 +76,6 @@ func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, er
 	}
 	names := make([]string, 0, len(dirs))
 	for dir := range dirs {
-		if files[dir] {
-			return plumbing.ZeroHash, ErrUnsupported
-		}
 		names = append(names, dir)
 	}
 	sort.Slice(names, func(i, j int) bool {
@@ -206,13 +206,8 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 		if _, err = idx.Entry(name); err != nil && !add {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: %s: cannot add to the index - missing --add option?\nfatal: git update-index: --cacheinfo cannot add %s\n", name, name)}, nil
 		}
-		for _, entry := range idx.Entries {
-			if strings.HasPrefix(name, entry.Name+"/") || strings.HasPrefix(entry.Name, name+"/") {
-				return nil, ErrUnsupported
-			}
-		}
 		idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == name })
-		idx.Entries = append(idx.Entries, cacheEntry)
+		*idx.Add(name) = *cacheEntry
 		idx.Cache = nil
 		return &ExecResult{}, repo.Storer.SetIndex(idx)
 	}
@@ -346,6 +341,10 @@ func unmergedNames(repo *gogit.Repository) ([]string, error) {
 func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, paths []string, add, remove bool, chmod string) (*ExecResult, error) {
 	root := wt.Filesystem.Root()
 	var stage, drop []string
+	entries := make(map[string]*index.Entry, len(idx.Entries))
+	for _, e := range idx.Entries {
+		entries[e.Name] = e
+	}
 	for _, arg := range paths {
 		name, err := writePath(root, dir, arg)
 		if err != nil {
@@ -354,12 +353,9 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 		if name == "" || strings.HasSuffix(name, "/") || symlinkedParent(root, name) != "" {
 			return nil, ErrUnsupported
 		}
-		entry, _ := idx.Entry(name)
-		for _, e := range idx.Entries {
-			if e.Name == name && (e.Stage != 0 || e.SkipWorktree || e.IntentToAdd || !e.Mode.IsFile()) ||
-				strings.HasPrefix(name, e.Name+"/") || strings.HasPrefix(e.Name, name+"/") {
-				return nil, ErrUnsupported
-			}
+		entry := entries[name]
+		if entry != nil && (entry.Stage != 0 || entry.SkipWorktree || entry.IntentToAdd || !entry.Mode.IsFile()) {
+			return nil, ErrUnsupported
 		}
 		info, err := os.Lstat(filepath.Join(root, name))
 		switch {
@@ -389,10 +385,8 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 		}
 	}
 	before, modes := indexSnapshot(repo), indexModes(repo)
-	for _, name := range stage {
-		if err := addPath(repo, wt, name); err != nil {
-			return nil, err
-		}
+	if err := stageLeaves(repo, wt, stage, false); err != nil {
+		return nil, err
 	}
 	if len(drop) > 0 {
 		idx, err := repo.Storer.Index()

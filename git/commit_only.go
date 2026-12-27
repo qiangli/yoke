@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -78,13 +79,15 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 		}
 	}
 	selected := map[string]bool{}
+	blocked := map[string]bool{}
 	for _, name := range names {
 		selected[name] = true
 		if symlinkedParent(root, name) != "" {
-			return plumbing.ZeroHash, nil, fmt.Errorf("cannot commit %q through a symbolic link", name)
+			blocked[name] = true
+			continue
 		}
 		info, err := os.Lstat(filepath.Join(root, name))
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR) {
 			return plumbing.ZeroHash, nil, err
 		}
 		if info != nil && !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
@@ -106,7 +109,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	for name := range selected {
 		full := filepath.Join(root, filepath.FromSlash(name))
 		e := inIndex[name]
-		if e != nil && e.Mode == filemode.Submodule {
+		if !blocked[name] && e != nil && e.Mode == filemode.Submodule {
 			// A gitlink records the checkout's HEAD; without a checkout
 			// the recorded commit stands, as with host git.
 			if _, serr := os.Stat(filepath.Join(full, ".git")); serr == nil {
@@ -118,13 +121,23 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 			}
 			continue
 		}
-		if fi, serr := os.Lstat(full); serr == nil && !fi.IsDir() {
-			if _, aerr := wt.Add(name); aerr != nil {
-				return plumbing.ZeroHash, nil, aerr
+		if !blocked[name] {
+			fi, serr := os.Lstat(full)
+			if serr != nil && !os.IsNotExist(serr) && !errors.Is(serr, syscall.ENOTDIR) {
+				return plumbing.ZeroHash, nil, serr
 			}
-		} else if e != nil {
-			// A directory can replace the tracked file on disk. Only its
-			// index entry is being removed from this partial commit.
+			if serr == nil && fi.IsDir() {
+				return plumbing.ZeroHash, &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: cannot commit directory %q as a file\n", name)}, nil
+			}
+			if serr == nil {
+				if _, aerr := wt.Add(name); aerr != nil {
+					return plumbing.ZeroHash, nil, aerr
+				}
+				continue
+			}
+		}
+		if e != nil {
+			// Missing leaves include descendants hidden by a replacement file.
 			if err := unindexPath(repo, name); err != nil {
 				return plumbing.ZeroHash, nil, err
 			}
@@ -160,10 +173,10 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	}
 	for _, e := range after.Entries {
 		if selected[e.Name] {
-			c := *e
-			only.Entries = append(only.Entries, &c)
+			*only.Add(e.Name) = *e
 		}
 	}
+	only.ResolveInsertions()
 	sort.Slice(only.Entries, func(i, j int) bool { return only.Entries[i].Name < only.Entries[j].Name })
 
 	treeHash, err := writeIndexTree(repo, only)

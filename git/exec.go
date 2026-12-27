@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"os"
 	"path/filepath"
 	"sort"
@@ -209,6 +210,10 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 	}
 	res, err := h(ctx, dir, args[1:])
+	var conflict index.PathConflictError
+	if errors.As(err, &conflict) {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
 	var lockErr *indexLockedError
 	if errors.As(err, &lockErr) {
 		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Unable to create '%s.lock': File exists.\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again. If it still fails, a git process\nmay have crashed in this repository earlier:\nremove the file manually to continue.\n", lockErr.path)}, nil

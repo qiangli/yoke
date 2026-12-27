@@ -1159,6 +1159,7 @@ func removeDirIfEmpty(fs billy.Filesystem, dir string) (bool, error) {
 }
 
 type indexBuilder struct {
+	idx     *index.Index
 	entries map[string]*index.Entry
 }
 
@@ -1167,7 +1168,7 @@ func newIndexBuilder(idx *index.Index) *indexBuilder {
 	for _, e := range idx.Entries {
 		entries[e.Name] = e
 	}
-	return &indexBuilder{
+	return &indexBuilder{idx: idx,
 		entries: entries,
 	}
 }
@@ -1181,6 +1182,7 @@ func (b *indexBuilder) Write(idx *index.Index) {
 
 func (b *indexBuilder) Add(e *index.Entry) {
 	b.entries[e.Name] = e
+	b.idx.MarkInserted(e)
 }
 
 func (b *indexBuilder) Remove(name string) {

@@ -1,11 +1,13 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -109,7 +111,7 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 
 // stageLeaves batches status-selected files. Submodules and unmerged entries
 // retain their specialized handling under the same outer index lock.
-func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string) error {
+func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string, trackedOnly bool) error {
 	if len(names) == 0 {
 		return nil
 	}
@@ -124,10 +126,16 @@ func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string) err
 		}
 	}
 	var other []string
+	removed := map[string]bool{}
 	for _, name := range names {
 		info, err := wt.Filesystem.Lstat(name)
-		if special[name] || info != nil && info.IsDir() || nestedWorktreePath(wt.Filesystem.Root(), name) {
+		blocked := errors.Is(err, syscall.ENOTDIR) || err != nil && symlinkedParent(wt.Filesystem.Root(), name) != ""
+		if !blocked && (special[name] || (!trackedOnly || info == nil || !info.IsDir()) && nestedWorktreePath(wt.Filesystem.Root(), name)) {
 			other = append(other, name)
+			continue
+		}
+		if blocked || info != nil && info.IsDir() {
+			removed[name] = true
 			continue
 		}
 		if err != nil && !os.IsNotExist(err) {
@@ -138,6 +146,9 @@ func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string) err
 		}
 	}
 	if len(other) < len(names) {
+		if len(removed) > 0 {
+			idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return removed[e.Name] })
+		}
 		idx.Cache = nil
 		if err := repo.Storer.SetIndex(idx); err != nil {
 			return err
