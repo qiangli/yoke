@@ -105,7 +105,7 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 		if e.Stage != 0 {
 			return &ExecResult{ExitCode: 1, Stdout: fmt.Sprintf("%s: needs merge\n", e.Name)}, nil
 		}
-		if e.IntentToAdd || e.SkipWorktree {
+		if e.IntentToAdd {
 			return nil, ErrUnsupported
 		}
 		known[e.Name], indexed[e.Name], inIndex[e.Name] = true, true, e
@@ -147,6 +147,12 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 		e := inIndex[name]
 		b, ok := base[name]
 		x := indexVsHeadLetter(b, ok, e, e != nil)
+		if e != nil && e.SkipWorktree {
+			if x != ' ' {
+				return nil, ErrUnsupported
+			}
+			continue
+		}
 		s := status[name]
 		if stagedOnly {
 			if x == ' ' {
@@ -300,6 +306,20 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 	if err != nil {
 		return nil, err
 	}
+	recordReset := func() error { return nil }
+	if len(specs) == 0 && !stagedOnly {
+		admin, err := resolveGitDir(root)
+		if err != nil {
+			return nil, err
+		}
+		var release func() error
+		recordReset, release, err = lockRefLog(ctx, repo, admin, plumbing.HEAD, head.Hash, head.Hash, "reset: moving to HEAD")
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+
 	save := func() error {
 		indexCommit, err := stashCommit(repo, idx, *a, *c, "index on "+branch+": "+description+"\n", head.Hash)
 		if err != nil {
@@ -339,6 +359,9 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 	res, err := applyPathSelection(repo, wt, idx, base, append(changed, untracked...), nil, !keepIndex, true, save)
 	if err != nil || res.ExitCode != 0 {
 		return res, err
+	}
+	if err := recordReset(); err != nil {
+		return nil, err
 	}
 	if !quiet {
 		res.Stdout = "Saved working directory and index state " + label + "\n"

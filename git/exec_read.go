@@ -2963,6 +2963,18 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 	}
 	defer func() { unlock(outcome != nil && outcome.ExitCode == 0, &returnErr) }()
 
+	action := "commit"
+	if _, err := repo.Head(); errors.Is(err, plumbing.ErrReferenceNotFound) {
+		action += " (initial)"
+	} else if amend {
+		action += " (amend)"
+	}
+	subject, _, _ := strings.Cut(msg, "\n")
+	releaseLogs, err := prepareHeadLogs(ctx, repo, dir, action+": "+subject)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLogs()
 	if all {
 		if err := checkAddAttributes(repo, wt, nil, true); err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -3661,11 +3673,7 @@ flags:
 		if err != nil {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: not a valid object name: '%s'\n", start), ExitCode: 128}, nil
 		}
-		ref := plumbing.NewHashReference(refName, commit.Hash)
-		if err := repo.Storer.SetReference(ref); err != nil {
-			return nil, ErrUnsupported
-		}
-		return &ExecResult{Stdout: ""}, nil
+		return nativeUpdateRef(ctx, dir, []string{"-m", "branch: Created from " + start, refName.String(), commit.Hash.String(), plumbing.ZeroHash.String()})
 	}
 
 	return nil, ErrUnsupported
@@ -3909,10 +3917,12 @@ func checkoutExisting(repo *gogit.Repository, wt *gogit.Worktree, name string, f
 	}
 	record := func() error { return nil }
 	if !stay {
-		record, err = checkoutLog(repo, wt.Filesystem.Root(), oldHead, target, name)
+		var cleanup func() error
+		record, cleanup, err = checkoutLog(repo, wt.Filesystem.Root(), oldHead, target, name)
 		if err != nil {
 			return nil, err
 		}
+		defer cleanup()
 	}
 	if force {
 		if res, ok := unsafeTarget(repo, wt, target); ok {
@@ -4150,10 +4160,11 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 	if err != nil {
 		return nil, checkoutUnsupported("cannot read HEAD before checkout: %v", err)
 	}
-	record, err := checkoutLog(repo, wt.Filesystem.Root(), oldHead, commit.Hash, branchName)
+	record, cleanup, err := checkoutLog(repo, wt.Filesystem.Root(), oldHead, commit.Hash, branchName)
 	if err != nil {
 		return nil, err
 	}
+	defer cleanup()
 	current := oldHead.Type() == plumbing.SymbolicReference && oldHead.Target() == branchRef
 	if oldBranch != nil && !current {
 		// -B must not move a branch out from under another worktree.
@@ -4169,6 +4180,25 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		}
 	}
 
+	_, common, err := mainGitDir(wt.Filesystem.Root())
+	if err != nil {
+		return nil, err
+	}
+	action := "branch: Created from "
+	var before plumbing.Hash
+	if oldBranch != nil {
+		before = oldBranch.Hash()
+		action = "branch: Reset to "
+	}
+	recordBranch := func() error { return nil }
+	if before != commit.Hash {
+		var cleanup func() error
+		recordBranch, cleanup, err = lockRefLog(context.Background(), repo, common, branchRef, before, commit.Hash, action+startPoint)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+	}
 	setRefs := func() error {
 		err := repo.Storer.SetReference(plumbing.NewHashReference(branchRef, commit.Hash))
 		if err == nil {
@@ -4220,6 +4250,9 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		msg = fmt.Sprintf("Reset branch '%s'\n", branchName)
 	case oldBranch != nil:
 		msg = fmt.Sprintf("Switched to and reset branch '%s'\n", branchName)
+	}
+	if err := recordBranch(); err != nil {
+		return nil, err
 	}
 	if err := record(); err != nil {
 		return nil, err
@@ -4841,6 +4874,15 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 	}
 	defer finishOrig(false)
 	if !ffDenied && !behind {
+		action := "Merge made by the 'ort' strategy."
+		if ff && !noFF {
+			action = "Fast-forward"
+		}
+		releaseLogs, err := prepareHeadLogs(ctx, repo, dir, "merge "+target+": "+action)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseLogs()
 		var merged *Result
 		if head.Name() == plumbing.HEAD {
 			err = ffUpdate(repo, wt, plumbing.HEAD, head.Hash(), commit.Hash)

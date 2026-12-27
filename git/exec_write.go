@@ -269,6 +269,12 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (outcome *
 	if err != nil {
 		return nil, err
 	}
+	subject, _, _ := strings.Cut(commit.Message, "\n")
+	releaseLogs, err := prepareHeadLogs(ctx, repo, dir, "cherry-pick: "+subject)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseLogs()
 	if err := writePatchPlans(repo, wt, wt.Filesystem.Root(), plans); err != nil {
 		return nil, err
 	}

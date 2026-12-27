@@ -1174,6 +1174,43 @@ func Fetch(opts FetchOptions) (*Result, error) {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
 
+	if storage, ok := r.Storer.(*filesystem.Storage); ok {
+		base := storage.Filesystem().Root()
+		if _, common, e := mainGitDir(opts.RepoPath); e == nil {
+			base = common
+		}
+		storage.BeforeTipUpdate = func(ref *plumbing.Reference) error {
+			if ref.Type() != plumbing.HashReference || strings.HasPrefix(ref.Name().String(), fetchTempNamespace) {
+				return nil
+			}
+			var before plumbing.Hash
+			reason := "storing head"
+			if ref.Name().IsTag() {
+				reason = "storing tag"
+			}
+			prior, e := r.Reference(ref.Name(), false)
+			if e == nil {
+				before = prior.Hash()
+				if before == ref.Hash() {
+					return nil
+				}
+				reason = "forced-update"
+				if ff, _ := isAncestor(r, before, ref.Hash()); ff {
+					reason = "fast-forward"
+				}
+			} else if !errors.Is(e, plumbing.ErrReferenceNotFound) {
+				return e
+			}
+			action := "fetch " + strings.Join(append([]string{opts.Remote}, opts.RefSpecs...), " ") + ": " + reason
+			publish, release, e := lockRefLog(context.Background(), r, base, ref.Name(), before, ref.Hash(), action)
+			if e != nil {
+				return e
+			}
+			defer release()
+			return publish()
+		}
+		defer func() { storage.BeforeTipUpdate = nil }()
+	}
 	fo := &gogit.FetchOptions{Auth: auth, RefSpecs: plan.specs}
 	if cfgRemote != nil {
 		fo.RemoteName = opts.Remote

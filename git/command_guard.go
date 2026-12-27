@@ -9,9 +9,17 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	raw "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
 func repositoryEnvironment(dir, verb string, args ...string) error {
+	if verb != "config" {
+		if err := checkConfiguredWorktree(dir, verb); err != nil {
+			return err
+		}
+	}
+
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
 		v := os.Getenv(key)
 		if v == "" {
@@ -63,6 +71,40 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 			}
 		}
 		return fmt.Errorf("native git cannot use %s for %s", key, verb)
+	}
+	return nil
+}
+
+func checkConfiguredWorktree(dir, verb string) error {
+	root, common, err := mainGitDir(dir)
+	if err != nil {
+		return nil
+	}
+	file, err := os.Open(filepath.Join(common, "config"))
+	if err == nil {
+		cfg := raw.New()
+		err = raw.NewDecoder(file).Decode(cfg)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		if cfg.HasSection("include") || cfg.HasSection("includeIf") {
+			return fmt.Errorf("native %s cannot verify worktree settings in repository config includes", verb)
+		}
+		if ext := cfg.Section("extensions"); ext.HasOption("worktreeconfig") && !disabledStatusBool(strings.ToLower(ext.Option("worktreeconfig"))) {
+			return fmt.Errorf("native %s cannot apply extensions.worktreeConfig", verb)
+		}
+		if core := cfg.Section("core"); core.HasOption("worktree") {
+			path := core.Option("worktree")
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(common, path)
+			}
+			if !sameGitPath(root, path) {
+				return fmt.Errorf("native %s cannot apply core.worktree", verb)
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }

@@ -36,18 +36,10 @@ func previousCheckout(root string) (string, error) {
 	return "", errors.New("no previous checkout")
 }
 
-func checkoutLog(repo *gogit.Repository, root string, oldHead *plumbing.Reference, target plumbing.Hash, name string) (func() error, error) {
+func checkoutLog(repo *gogit.Repository, root string, oldHead *plumbing.Reference, target plumbing.Hash, name string) (func() error, func() error, error) {
 	gitDir, err := resolveGitDir(root)
 	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(gitDir, "logs", "HEAD")
-	if cfg, err := repo.Config(); err != nil {
-		return nil, err
-	} else if strings.EqualFold(cfg.Raw.Section("core").Option("logallrefupdates"), "false") {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return func() error { return nil }, nil
-		}
+		return nil, nil, err
 	}
 	var prior plumbing.Hash
 	from := oldHead.Hash().String()
@@ -59,25 +51,5 @@ func checkoutLog(repo *gogit.Repository, root string, oldHead *plumbing.Referenc
 	} else {
 		prior = oldHead.Hash()
 	}
-	_, who, err := commitIdentities(context.Background(), repo)
-	if err != nil {
-		return nil, err
-	}
-	var line strings.Builder
-	fmt.Fprintf(&line, "%s %s ", prior, target)
-	if err := who.Encode(&line); err != nil {
-		return nil, err
-	}
-	fmt.Fprintf(&line, "\tcheckout: moving from %s to %s\n", from, name)
-	return func() error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err != nil {
-			return err
-		}
-		_, err = f.WriteString(line.String())
-		return errors.Join(err, f.Close())
-	}, nil
+	return lockRefLog(context.Background(), repo, gitDir, plumbing.HEAD, prior, target, fmt.Sprintf("checkout: moving from %s to %s", from, name))
 }

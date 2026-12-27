@@ -34,6 +34,7 @@ type execFunc func(ctx context.Context, dir string, args []string) (*ExecResult,
 // ErrUnsupported rather than guessing.
 var execHandlers = map[string]execFunc{
 	// read / inspect
+	"reflog":       nativeReflog,
 	"rev-parse":    nativeRevParse,
 	"status":       nativeStatus,
 	"log":          nativeLog,

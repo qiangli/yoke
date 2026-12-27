@@ -497,7 +497,7 @@ func writeCommitTarget(repo *gogit.Repository, rev string) (*object.Commit, erro
 	return repo.CommitObject(h)
 }
 
-func nativeReset(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
+func nativeReset(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	mode := gogit.MixedReset
 	var before, paths []string
 	var quiet, dash, explicitMixed bool
@@ -636,6 +636,11 @@ func nativeReset(_ context.Context, dir string, args []string) (outcome *ExecRes
 		if err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision\n", target)}, nil
 		}
+		releaseLogs, err := prepareHeadLogs(ctx, repo, dir, "reset: moving to "+target)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseLogs()
 		var finishOrig func(bool) error
 		if headErr == nil {
 			finishOrig, err = prepareOrigHead(repo, old.Hash())

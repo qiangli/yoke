@@ -150,6 +150,11 @@ func (s *Storage) CheckAndSetReference(ref, old *plumbing.Reference) error {
 	if _, err := fmt.Fprintln(lock.file, value); err != nil {
 		return err
 	}
+	if s.BeforeTipUpdate != nil {
+		if err := s.BeforeTipUpdate(ref); err != nil {
+			return err
+		}
+	}
 	if ref.Name() == plumbing.HEAD || ref.Name().IsBranch() {
 		if err := s.finishOrigHead(true); err != nil {
 			return err
