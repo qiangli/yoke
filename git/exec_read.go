@@ -1780,9 +1780,9 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 				minus += v.del
 				if summary == "--numstat" {
 					if v.isBinary {
-						fmt.Fprintf(&b, "-\t-\t%s\n", quotePath(v.path, false))
+						fmt.Fprintf(&b, "-\t-\t%s\n", v.displayPath())
 					} else {
-						fmt.Fprintf(&b, "%d\t%d\t%s\n", v.ins, v.del, quotePath(v.path, false))
+						fmt.Fprintf(&b, "%d\t%d\t%s\n", v.ins, v.del, v.displayPath())
 					}
 				}
 			}
@@ -1935,7 +1935,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 	// is excluded either way.
 	renamesOK := noRenames || (cached && nameOnly && !stat && !quiet &&
 		diffFilterKeep(diffFilter, 'A') && diffFilterKeep(diffFilter, 'R') && !diffFilterKeep(diffFilter, 'D'))
-	if err == nil && ps.unsupported == unsupportedRenames && len(revs) == 0 && !ignoreSubmodules && !check {
+	if err == nil && ps.unsupported == unsupportedRenames && len(revs) == 0 && diffFilter == "" && !ignoreSubmodules && !check {
 		base, e := indexTree(repo)
 		if e != nil {
 			return nil, e

@@ -38,6 +38,32 @@ class Round14(unittest.TestCase):
         self.bashy('stash', '-u')
         self.assertTrue((self.root/'linked/precious').exists())
 
+    def test_nested_replaces_tracked_directory(self):
+        for kind in ['clone','linked']:
+            for args in [('stash','-u'),('clean','-ffd'),('add','-A'),
+                         ('checkout','HEAD','--','d'),('reset','--hard','HEAD'),('rm','-rf','d')]:
+                with self.subTest(kind=kind,args=args):
+                    child=self.root/'d'
+                    child.mkdir()
+                    (child/'f').write_text('tracked')
+                    self.git('add','d')
+                    self.git('commit','-qm','outer')
+                    shutil.rmtree(child)
+                    if kind=='clone':
+                        self.git('clone','-q','.','d')
+                    else:
+                        self.git('worktree','add','-q','--detach','d')
+                    (child/'f').write_text('precious')
+                    (child/'untracked').write_text('owned')
+                    self.bashy(*args)
+                    self.assertEqual((child/'f').read_text(),'precious')
+                    self.assertEqual((child/'untracked').read_text(),'owned')
+                    if kind=='linked':
+                        self.git('worktree','remove','--force','d')
+                    else:
+                        shutil.rmtree(child)
+                    self.git('reset','-q','--hard','HEAD^')
+
     def test_gitlinks(self):
         self.git('worktree','add','--detach','linked')
         self.git('clone','-q','.','nested')
@@ -158,6 +184,14 @@ class Round14(unittest.TestCase):
                         want=subprocess.run(['/usr/bin/git',*args],cwd=self.root,env=self.env,capture_output=True)
                         got=self.bashy(*args)
                         self.assertEqual((got.returncode,got.stdout),(want.returncode,want.stdout))
+
+    def test_quoted_rename_stats(self):
+        self.git('mv','f','m\tü')
+        self.git('commit','-qm','rename')
+        for flag in ['--stat','--numstat']:
+            args=['diff',flag,'HEAD^...HEAD']
+            want=subprocess.check_output(['/usr/bin/git',*args],cwd=self.root,env=self.env)
+            self.assertEqual(self.bashy(*args).stdout,want)
 
     def test_modified_rename(self):
         (self.root/'f').write_text(''.join(f'line {i}\n' for i in range(20)))

@@ -21,12 +21,20 @@ import (
 // diffStatEntry is one rendered `diff --stat` row.
 type diffStatEntry struct {
 	path     string
+	renamed  bool
 	isBinary bool
 	oldSize  int64
 	newSize  int64
 	total    int
 	ins      int
 	del      int
+}
+
+func (e diffStatEntry) displayPath() string {
+	if e.renamed {
+		return e.path
+	}
+	return quotePath(e.path, false)
 }
 
 // renderStat uses Git's default non-terminal width of 80 columns.
@@ -45,7 +53,7 @@ func renderStat(entries []diffStatEntry) (string, error) {
 	displays := make([]string, len(entries))
 	nameWidth := 0
 	for i, e := range entries {
-		d := quotePath(e.path, false)
+		d := e.displayPath()
 		displays[i] = d
 		if len(d) > nameWidth {
 			nameWidth = len(d)
@@ -445,7 +453,7 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 		if isRename(c) {
 			name = renameDisplay(c.From.Name, c.To.Name)
 			if c.From.TreeEntry.Hash == c.To.TreeEntry.Hash {
-				entries = append(entries, diffStatEntry{path: name})
+				entries = append(entries, diffStatEntry{path: name, renamed: true})
 				continue
 			}
 		}
@@ -471,7 +479,7 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 		if attr != nil && attr.IsUnset() || (attr == nil || attr.IsUnspecified()) &&
 			(gatherCRLFStats([]byte(fromStr)).binary() || gatherCRLFStats([]byte(toStr)).binary()) {
 			entries = append(entries, diffStatEntry{
-				path: name, isBinary: true,
+				path: name, renamed: isRename(c), isBinary: true,
 				oldSize: int64(len(fromStr)), newSize: int64(len(toStr)),
 			})
 			continue
@@ -493,7 +501,7 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 			}
 		}
 		entries = append(entries, diffStatEntry{
-			path: name, total: ins + dels, ins: ins, del: dels,
+			path: name, renamed: isRename(c), total: ins + dels, ins: ins, del: dels,
 		})
 	}
 	return entries, nil
@@ -662,6 +670,10 @@ func blobString(repo *gogit.Repository, h plumbing.Hash) (string, error) {
 }
 
 func renameDisplay(from, to string) string {
+	qFrom, qTo := quotePath(from, false), quotePath(to, false)
+	if qFrom != from || qTo != to {
+		return qFrom + " => " + qTo
+	}
 	a, b := strings.Split(from, "/"), strings.Split(to, "/")
 	i := 0
 	for i < len(a)-1 && i < len(b)-1 && a[i] == b[i] {
