@@ -150,9 +150,20 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 		return err
 	}
 	files := make([]string, 0, len(idx.Entries)+len(paths))
+	var links []string
 	for _, e := range idx.Entries {
-		if e.Mode != filemode.Submodule && nestedWorktreePath(root, e.Name) {
+		if parent := nestedParent(root, e.Name); parent != "" {
+			if parent == e.Name && e.Mode == filemode.Submodule {
+				links = append(links, e.Name)
+				continue
+			}
 			return fmt.Errorf("path %s belongs to a nested repository", e.Name)
+		}
+		full := filepath.Join(root, e.Name)
+		if fi, err := os.Lstat(full); err == nil && fi.IsDir() && symlinkedParent(root, e.Name) == "" {
+			if err := guardNestedRepositories(full, "reset"); err != nil {
+				return err
+			}
 		}
 		files = append(files, e.Name)
 	}
@@ -162,6 +173,10 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 			if err := r.Storer.HasEncodedObject(p.to.Hash); err != nil {
 				return fmt.Errorf("object for %s: %w", p.name, err)
 			}
+		}
+		if p.to.Mode == filemode.Submodule && nestedWorktreePath(root, p.name) {
+			links = append(links, p.name)
+			continue
 		}
 		files = append(files, p.name)
 		if symlinkedParent(root, p.name) != "" {
@@ -192,6 +207,12 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 	for _, name := range inTheWay {
 		if err := os.RemoveAll(filepath.Join(root, filepath.FromSlash(name))); err != nil {
 			return fmt.Errorf("make room for %s: %w", name, err)
+		}
+	}
+	// Populated gitlinks only participate in the index reset.
+	if len(links) > 0 {
+		if err := w.ResetTreeFiles(tree, &gogit.ResetOptions{Mode: gogit.MixedReset, Files: links}); err != nil {
+			return err
 		}
 	}
 	if err := w.ResetTreeFiles(tree, opts); err != nil {
@@ -260,38 +281,35 @@ func Rm(opts RmOptions) (*Result, error) {
 		files = append(files, matched...)
 	}
 
-	for _, name := range files {
-		if nestedWorktreePath(root, name) {
-			return nil, fmt.Errorf("path %q belongs to a nested repository", name)
+	if opts.Cached {
+		for _, name := range files {
+			if _, err := idx.Remove(name); err != nil {
+				return nil, err
+			}
 		}
-	}
-	removed := 0
-	for _, name := range files {
-		var keep []byte
-		var keepMode os.FileMode
-		full := filepath.Join(root, filepath.FromSlash(name))
-		if opts.Cached {
-			// Worktree.Remove deletes both the index entry and the file;
-			// snapshot the on-disk bytes first and restore them after so
-			// --cached leaves the working copy untouched.
-			fi, err := os.Lstat(full)
-			if err == nil && fi.Mode().IsRegular() {
-				if keep, err = os.ReadFile(full); err != nil {
-					return nil, fmt.Errorf("rm --cached: read %s: %w", name, err)
+		idx.Cache = nil
+		if err := r.Storer.SetIndex(idx); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, name := range files {
+			if nestedWorktreePath(root, name) {
+				return nil, fmt.Errorf("path %q belongs to a nested repository", name)
+			}
+			full := filepath.Join(root, name)
+			if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
+				if err := guardNestedRepositories(full, "rm"); err != nil {
+					return nil, err
 				}
-				keepMode = fi.Mode()
 			}
 		}
-		if _, err := w.Remove(name); err != nil {
-			return nil, fmt.Errorf("rm %s: %w", name, err)
-		}
-		if keep != nil {
-			if err := os.WriteFile(full, keep, keepMode.Perm()); err != nil {
-				return nil, fmt.Errorf("rm --cached: restore %s: %w", name, err)
+		for _, name := range files {
+			if _, err := w.Remove(name); err != nil {
+				return nil, fmt.Errorf("rm %s: %w", name, err)
 			}
 		}
-		removed++
 	}
+	removed := len(files)
 	suffix := ""
 	if opts.Cached {
 		suffix = " (index only)"

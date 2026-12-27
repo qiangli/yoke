@@ -97,6 +97,9 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 		if toDir {
 			to = filepath.ToSlash(filepath.Join(dest, filepath.Base(from)))
 		}
+		if nestedWorktreePath(root, from) || nestedWorktreePath(root, to) {
+			return nil, ErrUnsupported
+		}
 		if dry {
 			fmt.Fprintf(&checks, "Checking rename of '%s' to '%s'\n", from, to)
 		}
@@ -106,6 +109,11 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 			return nil, fmt.Errorf("cannot move through a symbolic link")
 		}
 		directory := srcErr == nil && srcStat.IsDir()
+		if directory {
+			if err := guardNestedRepositories(filepath.Join(root, from), "mv"); err != nil {
+				return nil, err
+			}
+		}
 		var entries []*index.Entry
 		var problem string
 		switch {

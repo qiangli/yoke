@@ -566,7 +566,7 @@ flags:
 		}
 	}
 	ps, err := loadPorcelainStateWithConflicts(repo, wt, true)
-	if err != nil || (ps.unsupported != "" && (ps.unsupported != unsupportedRenames || version2 || short && !nul)) {
+	if err != nil || (ps.unsupported != "" && (ps.unsupported != unsupportedRenames || version2)) {
 		return nil, ErrUnsupported
 	}
 	prefix := filepath.ToSlash(relToRepoRoot(root, dir, "."))
@@ -726,9 +726,13 @@ flags:
 		b.WriteByte(xy[0])
 		b.WriteByte(xy[1])
 		b.WriteByte(' ')
+		if source, ok := renames[p]; ok && !nul {
+			b.WriteString(display(source))
+			b.WriteString(" -> ")
+		}
 		b.WriteString(display(p))
 		b.WriteByte(lineEnd)
-		if source, ok := renames[p]; ok {
+		if source, ok := renames[p]; ok && nul {
 			b.WriteString(display(source))
 			b.WriteByte(lineEnd)
 		}
@@ -2946,7 +2950,40 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 		if err := finishAdd(repo, root, before, beforeMode); err != nil {
 			return nil, err
 		}
-		return &ExecResult{Stdout: ""}, nil
+		idx, err := repo.Storer.Index()
+		if err != nil {
+			return nil, err
+		}
+		var warning strings.Builder
+		advice, _, err := ConfigGet(root, "advice.addEmbeddedRepo")
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range idx.Entries {
+			if entry.Mode != filemode.Submodule || known[entry.Name] {
+				continue
+			}
+			first := warning.Len() == 0
+			fmt.Fprintf(&warning, "warning: adding embedded git repository: %s\n", entry.Name)
+			if first && !disabledStatusBool(advice) {
+				fmt.Fprintf(&warning, `hint: You've added another git repository inside your current repository.
+hint: Clones of the outer repository will not contain the contents of
+hint: the embedded repository and will not know how to obtain it.
+hint: If you meant to add a submodule, use:
+hint:
+hint: 	git submodule add <url> %[1]s
+hint:
+hint: If you added this path by mistake, you can remove it from the
+hint: index with:
+hint:
+hint: 	git rm --cached %[1]s
+hint:
+hint: See "git help submodule" for more information.
+hint: Disable this message with "git config set advice.addEmbeddedRepo false"
+`, entry.Name)
+			}
+		}
+		return &ExecResult{Stderr: warning.String()}, nil
 	}
 
 	// addBelow stages every change in scope, a folder relative to the root.

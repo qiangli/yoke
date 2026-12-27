@@ -359,9 +359,9 @@ func Add(opts AddOptions) (outcome *Result, returnErr error) {
 		return nil, errors.New(strings.TrimSpace(result.Stderr))
 	}
 	if opts.All {
-		return &Result{Success: true, Message: "Added all changes"}, nil
+		return &Result{Success: true, Warnings: result.Stderr, Message: "Added all changes"}, nil
 	}
-	return &Result{Success: true, Message: fmt.Sprintf("Added %s", opts.Path)}, nil
+	return &Result{Success: true, Warnings: result.Stderr, Message: fmt.Sprintf("Added %s", opts.Path)}, nil
 }
 
 // CommitOptions configures a Commit call. AuthorName / AuthorEmail
@@ -435,7 +435,7 @@ func Commit(opts CommitOptions) (outcome *Result, returnErr error) {
 			return nil, fmt.Errorf("commit: %w", err)
 		}
 	}
-	if opts.All && stagesAllHere(r, w.Filesystem.Root()) {
+	if opts.All {
 		// go-git's All stages raw worktree bytes and no submodules; stage
 		// tracked changes here so core.autocrlf converts them, and moved
 		// submodules are recorded, as host git's -a would.

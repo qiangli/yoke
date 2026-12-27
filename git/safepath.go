@@ -146,7 +146,7 @@ func safePaths(r *gogit.Repository, root string, from, to *object.Tree, commit p
 			mode = p.to.Mode
 			writes = append(writes, p.name)
 		}
-		if mode != filemode.Submodule && nestedWorktreePath(root, p.name) {
+		if parent := nestedParent(root, p.name); parent != "" && (parent != p.name || mode != filemode.Submodule) {
 			return nil, &unsafePathError{name: p.name, cause: fmt.Errorf("path belongs to a nested repository"), commit: commit}
 		}
 		if err := rules.check(p.name, mode); err != nil {
@@ -195,6 +195,9 @@ func checkPatchPaths(r *gogit.Repository, root string, names, writes []string) e
 		return err
 	}
 	for _, name := range names {
+		if nestedWorktreePath(root, name) {
+			return &unsafePathError{name: name, cause: errors.New("path belongs to a nested repository")}
+		}
 		err := rules.check(name, filemode.Regular)
 		if err == nil {
 			if link := symlinkedParent(root, name); link != "" {
@@ -323,6 +326,9 @@ func refuseSymlinkedParents(root string, paths []checkoutPath) error {
 // prepareWrite makes the parent directory of name and clears a file or
 // symlink at name, so that the caller creates a new file in its place.
 func prepareWrite(root, name string) (string, error) {
+	if nestedWorktreePath(root, name) {
+		return "", fmt.Errorf("path %s belongs to a nested repository", name)
+	}
 	if link := symlinkedParent(root, name); link != "" {
 		return "", fmt.Errorf("write %s: %s is a symbolic link", name, link)
 	}
@@ -341,6 +347,9 @@ func prepareWrite(root, name string) (string, error) {
 // removeTracked removes a tracked file and the directories it leaves empty.
 // A path behind a symlink is gone already.
 func removeTracked(root, name string) error {
+	if nestedWorktreePath(root, name) {
+		return fmt.Errorf("path %s belongs to a nested repository", name)
+	}
 	if symlinkedParent(root, name) != "" {
 		return nil
 	}

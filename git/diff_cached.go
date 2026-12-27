@@ -310,7 +310,7 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 			return "", ErrUnsupported
 		}
 		// git C-quotes such names in every header line; go-git does not.
-		if quotePath(c.From.Name, false) != c.From.Name || quotePath(c.To.Name, false) != c.To.Name {
+		if (quotePath(c.From.Name, false) != c.From.Name || quotePath(c.To.Name, false) != c.To.Name) && (c.From.Name != c.To.Name || quoteStatusPath(c.To.Name, false, false) != c.To.Name) {
 			return "", ErrUnsupported
 		}
 	}
@@ -376,6 +376,34 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 	var b strings.Builder
 	for i, c := range changes {
 		block := blocks[i]
+		if name := c.To.Name; name != "" && quotePath(name, false) != name {
+			quote, _, err := ConfigGet(root, "core.quotePath")
+			if err != nil {
+				return "", err
+			}
+			if !disabledStatusBool(quote) {
+				old, new := "a/"+name, "b/"+name
+				qo, qn := quotePath(old, false), quotePath(new, false)
+				header, body, hasHunk := strings.Cut(block, "\n@@ ")
+				lines := strings.Split(header, "\n")
+				for j, line := range lines {
+					switch line {
+					case "diff --git " + old + " " + new:
+						lines[j] = "diff --git " + qo + " " + qn
+					case "--- " + old, "--- " + old + "\t":
+						lines[j] = "--- " + qo + strings.TrimPrefix(line, "--- "+old)
+					case "+++ " + new, "+++ " + new + "\t":
+						lines[j] = "+++ " + qn + strings.TrimPrefix(line, "+++ "+new)
+					case "Binary files " + old + " and " + new + " differ":
+						lines[j] = "Binary files " + qo + " and " + qn + " differ"
+					}
+				}
+				block = strings.Join(lines, "\n")
+				if hasHunk {
+					block += "\n@@ " + body
+				}
+			}
+		}
 		if isRename(c) {
 			score, e := similarity(c)
 			if e != nil {

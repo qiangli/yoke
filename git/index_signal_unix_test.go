@@ -4,6 +4,7 @@ package git
 
 import (
 	"bufio"
+	"fmt"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"os"
@@ -122,5 +123,49 @@ func TestCheckoutMergeUmask(t *testing.T) {
 		if fi.Mode().Perm() != want {
 			t.Fatal(name, fi.Mode())
 		}
+	}
+}
+
+func TestWorktreeAddSignalDuringCheckout(t *testing.T) {
+	if root := os.Getenv("YOKE_WORKTREE_ADD_SIGNAL"); root != "" {
+		res, err := worktreeAdd(root, []string{"--detach", "linked"})
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("%+v %v", res, err)
+		}
+		return
+	}
+	files := map[string]string{}
+	for i := 0; i < 400; i++ {
+		files[fmt.Sprintf("f%04d", i)] = "content"
+	}
+	root := initSimpleRepo(t, files)
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWorktreeAddSignalDuringCheckout$")
+			cmd.Env = append(os.Environ(), "YOKE_WORKTREE_ADD_SIGNAL="+root)
+			if e := cmd.Start(); e != nil {
+				t.Fatal(e)
+			}
+			defer cmd.Process.Kill()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				if _, e := os.Stat(filepath.Join(root, "linked", "f0000")); e == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("checkout did not start")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if e := cmd.Process.Signal(sig); e != nil {
+				t.Fatal(e)
+			}
+			if e := cmd.Wait(); e == nil {
+				t.Fatal("checkout finished before signal")
+			}
+			if _, e := os.Stat(filepath.Join(root, "linked")); !os.IsNotExist(e) {
+				t.Fatalf("interrupted destination remains: %v", e)
+			}
+		})
 	}
 }

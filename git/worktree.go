@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	gogit "github.com/go-git/go-git/v5"
@@ -450,8 +451,8 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		if rerr != nil || len(entries) > 0 {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' already exists\n", positionals[0]), ExitCode: 128}, nil
 		}
-	} else if err := os.MkdirAll(wtPath, 0o755); err != nil {
-		return nil, err
+	} else if !os.IsNotExist(serr) {
+		return nil, serr
 	}
 
 	adminParent := filepath.Join(mainGit, "worktrees")
@@ -466,8 +467,19 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	// Reserve this destination before populating it. Concurrent adds may
 	// both have seen an empty directory.
 	var published atomic.Bool
+	var populate sync.Mutex
+	interrupted := false
+	started := 0
 	markerPath := filepath.Join(wtPath, ".git")
 	releaseMarker, err := filesystem.OwnTemporary(func() (func(), error) {
+		if err := os.MkdirAll(filepath.Dir(wtPath), 0755); err != nil {
+			return nil, err
+		}
+		mkdirErr := os.Mkdir(wtPath, 0755)
+		created := mkdirErr == nil
+		if !created && !os.IsExist(mkdirErr) {
+			return nil, mkdirErr
+		}
 		f, err := os.OpenFile(markerPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 		if err != nil {
 			return nil, err
@@ -482,9 +494,29 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return nil, err
 		}
 		return func() {
+			populate.Lock()
+			defer populate.Unlock()
+			interrupted = true
 			if !published.Load() {
 				if now, err := os.Lstat(markerPath); err == nil && os.SameFile(info, now) {
+					// Remove only paths from our checkout plan. Rmdir leaves
+					// directories containing unrelated files in place.
+					for i := started - 1; i >= 0; i-- {
+						full := filepath.Join(wtPath, paths[i].name)
+						if symlinkedParent(wtPath, paths[i].name) != "" || nestedWorktreePath(wtPath, paths[i].name) {
+							continue
+						}
+						os.Remove(full)
+						for dir := filepath.Dir(full); dir != wtPath; dir = filepath.Dir(dir) {
+							if os.Remove(dir) != nil {
+								break
+							}
+						}
+					}
 					os.Remove(markerPath)
+					if created {
+						os.Remove(wtPath)
+					}
 				}
 			}
 		}, nil
@@ -495,31 +527,41 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	defer releaseMarker()
 	cleanup := func() {
 		os.RemoveAll(admin)
-		os.RemoveAll(wtPath)
 	}
 
 	// Populate the worktree from the target tree.
 	idx := &index.Index{Version: 2}
-	for _, p := range paths {
+	writeEntry := func(p checkoutPath) error {
+		populate.Lock()
+		defer populate.Unlock()
+		if interrupted {
+			return fmt.Errorf("worktree add interrupted")
+		}
+		started++
 		if p.to.Mode == filemode.Submodule {
 			// An empty folder and its entry, as in git: without the entry the
 			// next commit removes the submodule.
 			if err := os.MkdirAll(filepath.Join(wtPath, filepath.FromSlash(p.name)), 0o755); err != nil {
-				cleanup()
-				return nil, ErrUnsupported
+				return err
 			}
 			idx.Entries = append(idx.Entries, &index.Entry{Name: p.name, Hash: p.to.Hash, Mode: p.to.Mode})
-			continue
+			return nil
 		}
 		if _, err := writeBlobToWorktree(repo, wtPath, p.name, *p.to); err != nil {
-			cleanup()
-			return nil, ErrUnsupported
+			return err
 		}
 		idx.Entries = append(idx.Entries, &index.Entry{
 			Name: p.name,
 			Hash: p.to.Hash,
 			Mode: p.to.Mode,
 		})
+		return nil
+	}
+	for _, p := range paths {
+		if err := writeEntry(p); err != nil {
+			cleanup()
+			return nil, err
+		}
 	}
 	idxFile, err := os.Create(filepath.Join(admin, "index"))
 	if err != nil {
@@ -735,6 +777,9 @@ func worktreeRemove(dir string, args []string) (*ExecResult, error) {
 		if !st.IsClean() {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' contains modified or untracked files, use --force to delete it\n", positionals[0]), ExitCode: 128}, nil
 		}
+	}
+	if err := guardNestedRepositories(wtPath, "worktree remove"); err != nil {
+		return nil, err
 	}
 	if err := os.RemoveAll(wtPath); err != nil {
 		return nil, ErrUnsupported

@@ -244,17 +244,6 @@ func checkAddAttributes(repo *gogit.Repository, wt *gogit.Worktree, scopes []str
 	return nil
 }
 
-// stagesAllHere reports whether `commit -a` has to stage tracked changes
-// through worktreeStatus and addPath: go-git's own All stages raw bytes and
-// cannot stage a submodule.
-func stagesAllHere(repo *gogit.Repository, root string) bool {
-	if !coreFileMode(repo) || newEOLFilter(repo, root).mayConvert() {
-		return true
-	}
-	links, err := checkedOutGitlinks(repo, root)
-	return err != nil || len(links) > 0
-}
-
 func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, error) {
 	lookup, err := newIgnoreLookup(wt.Filesystem.Root())
 	if err != nil {

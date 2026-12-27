@@ -1,6 +1,7 @@
 package git
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -43,6 +44,15 @@ func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
 	st, err := w.Status()
 	if err != nil {
 		return nil, err
+	}
+	// Traversal stops at a nested checkout. Its indexed descendants can
+	// therefore look deleted even when their working files still exist.
+	for name, fs := range st {
+		if fs.Worktree == gogit.Deleted {
+			if parent := nestedParent(root, name); parent != "" && parent != name {
+				return nil, fmt.Errorf("indexed path %s belongs to a nested repository", name)
+			}
+		}
 	}
 	markMovedSubmodules(root, st)
 	if repo, err := openRepo(root); err == nil {
