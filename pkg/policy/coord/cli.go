@@ -15,7 +15,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/qiangli/coreutils/pkg/lockfile"
 	bus "github.com/qiangli/yoke/pkg/bus/event"
+	"github.com/qiangli/yoke/pkg/principal"
 	"github.com/qiangli/yoke/pkg/prune"
 	"github.com/qiangli/yoke/pkg/room"
 	"github.com/spf13/cobra"
@@ -525,8 +527,75 @@ the claim keeps refusing.`,
 // see is an override nobody can audit.
 func Enforce(roots []string, intent string) error {
 	force := os.Getenv("BASHY_CLAIM_FORCE") != "" && os.Getenv("BASHY_CLAIM_FORCE") != "0"
-	_, err := Acquire(DefaultDir(), roots, Self(), intent, force)
+	return enforce(DefaultDir(), roots, Self(), intent, force)
+}
+
+// enforce lets a write pass where the caller already holds the place under a
+// kernel lock, as in `bashy claim path:"$PWD" -- bash work.sh`. A project claim
+// beside that hold would stand in the queue behind the very agents that wait
+// for the hold, and would keep them out after it ended. Where the hold does not
+// cover all of the roots, the whole request goes the usual way.
+func enforce(dir string, roots []string, self principal.Ref, intent string, force bool) error {
+	if !force {
+		covered := false
+		err := withDirLock(dir, func() (err error) { // no claim changes hands meanwhile
+			if _, err = readQueue(dir); err != nil {
+				return err // a damaged queue is told to everybody
+			}
+			covered, err = underOwnHold(dir, roots, self)
+			return err
+		})
+		if err != nil || covered {
+			return err
+		}
+	}
+	_, err := Acquire(dir, roots, self, intent, force)
 	return err
+}
+
+// underOwnHold reports whether live holds of self cover every root. The process
+// a hold's record names must be alive: a record can outlive its process while a
+// successor has the lock already. What somebody else claims too is not covered,
+// whatever self holds.
+func underOwnHold(dir string, roots []string, self principal.Ref) (bool, error) {
+	all, err := listFiles(dir) // passes over what it cannot read
+	if err != nil || len(roots) == 0 {
+		return false, err
+	}
+	if _, err := (fileBackend{dir: dir}).Load(holderKey(self)); err != nil {
+		return false, err // the usual way tells of it, so this way must too
+	}
+	now := time.Now().UTC()
+	repo := effectiveKind(Ref{Kind: kindRepo})
+	covered := func(root string) bool {
+		held, want := false, party{kind: repo, members: []string{root}}
+		for _, c := range all {
+			if !sameHolder(c.Holder, self) {
+				if !c.Liveness(now).Takeable() && kindsConflict(want, claimParty(c)) {
+					return false
+				}
+				continue
+			}
+			kind := claimParty(c).kind
+			if held || c.Mode != ModeAttached || kind.domain() != repo.domain() || kind.Match != MatchPath {
+				continue
+			}
+			owner, locked := lockfile.Owner(keyedLockPath(dir, c.Address()))
+			if !locked || c.PID <= 0 || owner.PID != c.PID || owner.Name != c.Holder.Name || !room.PidAlive(c.PID) {
+				continue
+			}
+			for _, m := range c.Members {
+				held = held || m != "" && under(m, root)
+			}
+		}
+		return held
+	}
+	for _, root := range roots {
+		if !covered(root) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // StoryClaimed is set by pkg/weave (Sprint 938, story 561e6c2d): a resource
