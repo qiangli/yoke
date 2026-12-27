@@ -42,6 +42,7 @@ type sprintBudget struct {
 	Owner      string               `json:"owner,omitempty"`
 	Contract   bool                 `json:"contract"`
 	Onboarding *contractTerms       `json:"onboarding,omitempty"`
+	Deliveries []deliveryRecord     `json:"deliveries,omitempty"`
 	Currency   string               `json:"currency"`
 	MinCents   int64                `json:"min_cents"`
 	MaxCents   int64                `json:"max_cents"`
@@ -92,6 +93,7 @@ type sprintBudgetView struct {
 	Owner          string              `json:"owner,omitempty"`
 	Contract       bool                `json:"contract"`
 	Onboarding     *contractTerms      `json:"onboarding,omitempty"`
+	Deliveries     []deliveryRecord    `json:"deliveries,omitempty"`
 	Schema         string              `json:"schema_version"`
 	Sprint         int64               `json:"sprint"`
 	Currency       string              `json:"currency"`
@@ -219,7 +221,7 @@ func budgetView(s *weaveStory) (sprintBudgetView, error) {
 	if b == nil {
 		return v, fmt.Errorf("sprint #%d has no budget; set one with bashy sprint budget set %d --min DOLLARS --max DOLLARS", s.ID, s.ID)
 	}
-	v.Owner, v.Contract, v.Onboarding = budgetOwner(s), b.Contract, b.Onboarding
+	v.Owner, v.Contract, v.Onboarding, v.Deliveries = budgetOwner(s), b.Contract, b.Onboarding, b.Deliveries
 	v.Currency, v.MinCents, v.MaxCents, v.Bid = b.Currency, b.MinCents, b.MaxCents, b.Bid
 	stories, err := sprintStories(s)
 	if err != nil {
@@ -369,7 +371,7 @@ never in the committed todo store, the card thread or a message.`,
 	}
 	flags.attach(cmd)
 	cmd.AddCommand(newSprintBudgetShowCmd(), newSprintBudgetSetCmd(), newSprintBudgetWeightCmd(), newSprintBudgetBidCmd(),
-		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd(), newSprintBudgetOnboardCmd())
+		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd(), newSprintBudgetOnboardCmd(), newSprintBudgetDeliveryCmd())
 	return cmd
 }
 
@@ -586,6 +588,9 @@ func acceptedStory(s *weaveStory, repo, ref string) (*issue.Issue, int64, error)
 		return nil, 0, fmt.Errorf("story %s must be assigned to the winning bidder; review the award with bashy sprint budget show %d", it.ID, s.ID)
 	}
 	if s.Budget.Contract {
+		if err := requireAcceptedDelivery(s.Budget, it.ID); err != nil {
+			return nil, 0, err
+		}
 		if err := checkContractStory(s, it, it.Assignee, false); err != nil {
 			return nil, 0, err
 		}

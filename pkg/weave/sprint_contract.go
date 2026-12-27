@@ -50,17 +50,20 @@ func requireBudgetOwner(s *weaveStory, op string) error {
 }
 
 type contractTerms struct {
-	By         string            `json:"by"`
-	Customer   string            `json:"customer"`
-	Repository string            `json:"repository,omitempty"`
-	Github     string            `json:"github,omitempty"`
-	Account    string            `json:"account"`
-	App        string            `json:"app"`
-	Circle     string            `json:"circle"`
-	Deadline   time.Time         `json:"deadline"`
-	Checks     string            `json:"checks"`
-	Spec       string            `json:"spec"`
-	Stories    map[string]string `json:"stories"`
+	By           string            `json:"by"`
+	Customer     string            `json:"customer"`
+	Repository   string            `json:"repository,omitempty"`
+	RepositoryID int64             `json:"repository_id,omitempty"`
+	Github       string            `json:"github,omitempty"`
+	GithubID     int64             `json:"github_id,omitempty"`
+	Account      string            `json:"account"`
+	App          string            `json:"app"`
+	Circle       string            `json:"circle"`
+	Deadline     time.Time         `json:"deadline"`
+	Checks       string            `json:"checks"`
+	Protected    []string          `json:"protected,omitempty"`
+	Spec         string            `json:"spec"`
+	Stories      map[string]string `json:"stories"`
 }
 
 // These values become path segments in the host's collaborator API.
@@ -94,9 +97,9 @@ func newSprintBudgetOnboardCmd() *cobra.Command {
 					return fmt.Errorf("missing onboarding terms; provide --by, --customer, --account, --app, --circle and --checks")
 				}
 			}
-			if terms.Repository != "" || terms.Github != "" {
+			if terms.Repository != "" || terms.Github != "" || terms.RepositoryID != 0 || terms.GithubID != 0 {
 				owner, repo, _ := strings.Cut(terms.Repository, "/")
-				if !validContractHostSegment(owner) || !validContractHostSegment(repo) || !validContractHostSegment(terms.Github) {
+				if !validContractHostSegment(owner) || !validContractHostSegment(repo) || !validContractHostSegment(terms.Github) || terms.RepositoryID <= 0 || terms.GithubID <= 0 {
 					return fmt.Errorf("invalid repository binding; supply --repository OWNER/REPO and --github LOGIN together")
 				}
 			}
@@ -148,6 +151,9 @@ func newSprintBudgetOnboardCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&terms.Repository, "repository", "", "approved GitHub OWNER/REPO")
 	cmd.Flags().StringVar(&terms.Github, "github", "", "approved GitHub account")
+	cmd.Flags().Int64Var(&terms.RepositoryID, "repository-id", 0, "approved GitHub repository ID")
+	cmd.Flags().Int64Var(&terms.GithubID, "github-id", 0, "approved contractor GitHub account ID")
+	cmd.Flags().StringSliceVar(&terms.Protected, "protected", nil, "protected path in the repository (repeatable)")
 	for name, field := range map[string]*string{"customer": &terms.Customer, "by": &terms.By, "account": &terms.Account, "app": &terms.App, "circle": &terms.Circle, "checks": &terms.Checks, "deadline": &deadline} {
 		cmd.Flags().StringVar(field, name, "", "agreed contract "+name)
 		_ = cmd.MarkFlagRequired(name)

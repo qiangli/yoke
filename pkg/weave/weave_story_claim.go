@@ -615,15 +615,26 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if err != nil {
 			return "", err
 		}
+		if contracted(s) {
+			if err := requireMergedDelivery(s.Budget, it.ID); err != nil {
+				return "", err
+			}
+		}
 		// Accept implies claim: a story nobody claimed is the manager's own to
 		// close, in this one command. A story someone else holds still needs
 		// their submission.
 		held := strings.TrimSpace(it.Assignee)
+		repositoryDelivery := contracted(s) && s.Budget.Onboarding != nil && s.Budget.Onboarding.Repository != ""
 		if contracted(s) {
 			if err := checkContractStory(s, it, held, false); err != nil {
 				return "", err
 			}
-			if strings.EqualFold(actor, held) || it.Status != todopkg.StatusSubmitted || !strings.EqualFold(it.SubmittedBy, held) || it.Submitted == nil || it.Submitted.After(s.Budget.Onboarding.Deadline) {
+			if repositoryDelivery {
+				last, ok, err := latestDelivery(s.Budget, it.ID)
+				if err != nil || !ok || last.SeenAt.After(s.Budget.Onboarding.Deadline) || strings.EqualFold(actor, held) {
+					return "", fmt.Errorf("the winning contractor's PR must be observed by the deadline; run paid-work job check %d %s --pr N", id, it.ID)
+				}
+			} else if strings.EqualFold(actor, held) || it.Status != todopkg.StatusSubmitted || !strings.EqualFold(it.SubmittedBy, held) || it.Submitted == nil || it.Submitted.After(s.Budget.Onboarding.Deadline) {
 				return "", fmt.Errorf("the winning contractor must submit by the deadline; check bashy sprint budget show %d", id)
 			}
 			if err := s.Budget.Onboarding.verifyMembers(cmd.Context()); err != nil {
@@ -637,7 +648,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		if claimedHere {
 			held = actor
 		}
-		if !sprintSubmissionEvidence(s, it.ID) && !strings.EqualFold(held, actor) {
+		if !repositoryDelivery && !sprintSubmissionEvidence(s, it.ID) && !strings.EqualFold(held, actor) {
 			return "", fmt.Errorf("story %s has no submitted delivery evidence — run `bashy sprint submit %d %s -m \"<evidence>\"` first", it.ID, id, it.ID)
 		}
 		if todopkg.IsClosed(it.Status) {
@@ -685,6 +696,15 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 		}
 		it.Status = todopkg.StatusDone
 		now := time.Now().UTC()
+		if repositoryDelivery {
+			previous, found, err := latestDelivery(s.Budget, it.ID)
+			if err != nil {
+				return "", err
+			}
+			if found && previous.State == "accepted" {
+				now = previous.AcceptedAt
+			}
+		}
 		it.Closed = &now
 		it.ClosedBy = actor
 		if contracted(s) {
@@ -692,6 +712,9 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 				s.Budget.Accepted = make(map[string]time.Time)
 			}
 			s.Budget.Accepted[it.ID] = now
+			if err := appendDeliveryAccepted(s.Budget, it.ID, now); err != nil {
+				return "", err
+			}
 		}
 		pending = storySave{root: root, it: it}
 		acceptedRoot = root

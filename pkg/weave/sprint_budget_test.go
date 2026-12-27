@@ -268,7 +268,7 @@ func TestSprintContractAuthority(t *testing.T) {
 	submit := []string{"submit", "1", f.story.ID, "--repo", f.storyRoot, "--as", "worker", "-m", "delivery revision"}
 	accept := []string{"accept", "1", f.story.ID, "--repo", f.storyRoot, "--no-rating", "-m", "approved after checking the owner tests"}
 	paid := []string{"budget", "paid", "1", f.story.ID, "--repo", f.storyRoot, "--venue", "freelancer", "--ref", "receipt"}
-	onboard := []string{"budget", "onboard", "1", "--by", "worker", "--account", "winner", "--customer", "buyer", "--circle", "work", "--app", "starter", "--checks", "test", "--deadline", time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "--github", "worker", "--repository", "org/app"}
+	onboard := []string{"budget", "onboard", "1", "--by", "worker", "--account", "winner", "--customer", "buyer", "--circle", "work", "--app", "starter", "--checks", "test", "--deadline", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 	t.Setenv("WEAVE_CONDUCTOR", "worker")
 	run(false, claim...)
 	run(false, submit...)
@@ -290,7 +290,7 @@ func TestSprintContractAuthority(t *testing.T) {
 	if _, err := member(workerToken).Do(t.Context(), "POST", boundary.InvitationPath(inv.Invitation.ID), map[string]string{"circle": "team"}); err != nil {
 		t.Fatal(err)
 	}
-	run(false, append(onboard[:len(onboard)-2:len(onboard)-2], "--repository", "org/../other")...)
+	run(false, append(onboard, "--repository", "org/../other", "--github", "worker", "--repository-id", "10", "--github-id", "20")...)
 	run(true, onboard...)
 	run(true, onboard...)
 	onboard[6] = "loser"
