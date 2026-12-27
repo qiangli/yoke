@@ -133,6 +133,9 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 				if err != nil {
 					return nil, err
 				}
+				if physical, e := filepath.EvalSymlinks(base); e == nil {
+					base = physical
+				}
 				if !filepath.IsAbs(path) {
 					path = filepath.Join(base, path)
 				}
@@ -141,6 +144,9 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 					if err != nil {
 						return nil, err
 					}
+				}
+				if format == "relative" && (path == "." || filepath.Base(path) == "..") {
+					path += string(filepath.Separator)
 				}
 				part.Stdout = filepath.ToSlash(path) + "\n"
 			}

@@ -137,6 +137,7 @@ b add f
                      ('ls-remote','--sort','-v:refname','.'),('diff','--cached','--name-status'),
                      ('-C','sub','rev-parse','--show-cdup'),('rev-parse','--symbolic-full-name','HEAD'),
                      ('rev-parse','--path-format=absolute','--git-dir'),('rev-parse',':0:f'),
+                     ('-C','sub','rev-parse','--path-format=relative','--show-toplevel'),
                      ('-C','.git','rev-parse','--git-dir')]:
             with self.subTest(cmd=args):
                 actual = self.invoke(B,*args)
