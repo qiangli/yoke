@@ -235,9 +235,9 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths, 
 		}
 		trees = append(trees, tree)
 	}
-	return diffTreeNames(trees[0], trees[1], paths, excludes, noRenames, nul, nameStatus, diffFilter)
+	return diffTreeNames(trees[0], trees[1], nil, paths, excludes, noRenames, nul, nameStatus, diffFilter)
 }
-func diffTreeNames(base, target *object.Tree, paths, excludes []string, noRenames, nul, nameStatus bool, diffFilter string) (string, error) {
+func diffTreeNames(base, target *object.Tree, unmerged map[string]bool, paths, excludes []string, noRenames, nul, nameStatus bool, diffFilter string) (string, error) {
 	changes, err := object.DiffTree(base, target)
 	if err != nil {
 		return "", ErrUnsupported
@@ -254,6 +254,12 @@ func diffTreeNames(base, target *object.Tree, paths, excludes []string, noRename
 		if name == "" {
 			name = c.From.Name
 		}
+		letters[name] = diffChangeLetter(*c)
+	}
+	for name := range unmerged {
+		letters[name] = 'U'
+	}
+	for name, letter := range letters {
 		if len(paths) > 0 && !slices.ContainsFunc(paths, func(p string) bool {
 			return name == p || strings.HasPrefix(name, strings.TrimSuffix(p, "/")+"/")
 		}) {
@@ -262,8 +268,7 @@ func diffTreeNames(base, target *object.Tree, paths, excludes []string, noRename
 		if len(excludes) > 0 && pathspecMatch(excludes, name) {
 			continue
 		}
-		letters[name] = diffChangeLetter(*c)
-		if diffFilter != "" && !diffFilterKeep(diffFilter, diffChangeLetter(*c)) {
+		if diffFilter != "" && !diffFilterKeep(diffFilter, letter) {
 			continue
 		}
 		names = append(names, name)

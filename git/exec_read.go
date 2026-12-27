@@ -1715,11 +1715,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 		if err != nil {
 			return nil, err
 		}
-		tree, err := indexTree(repo)
-		if err != nil {
-			return nil, err
-		}
-		out, err := diffTreeNames(base, tree, paths, nil, noRenames, nul, true, diffFilter)
+		out, err := cachedNameStatus(repo, base, paths, noRenames, nul, diffFilter)
 		if err != nil {
 			return nil, err
 		}

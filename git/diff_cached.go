@@ -34,6 +34,28 @@ func indexTree(repo *gogit.Repository) (*object.Tree, error) {
 	return entriesTree(ov, idx.Entries)
 }
 
+func cachedNameStatus(repo *gogit.Repository, base *object.Tree, paths []string, noRenames, nul bool, filter string) (string, error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return "", err
+	}
+	var entries []*index.Entry
+	unmerged := make(map[string]bool)
+	for _, entry := range idx.Entries {
+		if entry.Stage != 0 {
+			unmerged[entry.Name] = true
+		} else if !entry.IntentToAdd {
+			entries = append(entries, entry)
+		}
+	}
+	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
+	target, err := entriesTree(ov, entries)
+	if err != nil {
+		return "", err
+	}
+	return diffTreeNames(base, target, unmerged, paths, nil, noRenames, nul, true, filter)
+}
+
 func entriesTree(ov *overlayStorer, entries []*index.Entry) (*object.Tree, error) {
 	type node struct {
 		files map[string]object.TreeEntry
