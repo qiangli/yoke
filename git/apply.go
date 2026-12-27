@@ -29,6 +29,7 @@ type applyFile struct {
 	newPath               string // "" = delete
 	rawOldPath            string
 	rawNewPath            string
+	indexMode             string
 	oldHash               string
 	newHash               string
 	hunks                 []applyHunk
@@ -103,6 +104,12 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
+		// Once the body is complete, only another hunk or file starts patch text.
+		if cur != nil && len(cur.hunks) > 0 && !strings.HasPrefix(line, "@@") &&
+			!strings.HasPrefix(line, "diff --git ") && !(strings.HasPrefix(line, "--- ") &&
+			i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")) {
+			continue
+		}
 		if i == len(lines)-1 && line != "" {
 			if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "diff --git") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
 				return nil, corruptPatch(i + 1)
@@ -142,8 +149,8 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			}
 
 		case strings.HasPrefix(line, "+++ "):
-			if cur == nil {
-				return nil, fmt.Errorf("apply: +++ without ---")
+			if i == 0 || !strings.HasPrefix(lines[i-1], "--- ") {
+				return nil, corruptPatch(i + 1)
 			}
 			raw := patchName(line[4:])
 			if raw == "/dev/null" {
@@ -177,10 +184,10 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			if oldMode == "120000" {
 				cur.special = true
 			}
-		case cur != nil && specialMode.MatchString(line):
-			cur.special = true
 		case strings.HasPrefix(line, "index "):
-			if pair, _, ok := strings.Cut(strings.TrimPrefix(line, "index "), " "); ok {
+			if pair, mode, ok := strings.Cut(strings.TrimPrefix(line, "index "), " "); ok {
+				cur.indexMode = mode
+				cur.special = cur.special || specialMode.MatchString(line)
 				cur.oldHash, cur.newHash, _ = strings.Cut(pair, "..")
 			} else {
 				cur.oldHash, cur.newHash, _ = strings.Cut(strings.TrimPrefix(line, "index "), "..")
@@ -250,8 +257,6 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 				}
 			}
 			cur.hunks = append(cur.hunks, h)
-		case len(cur.hunks) > 0 && line != "" && line != "-- " && strings.ContainsRune("+- ", rune(line[0])):
-			return nil, corruptPatch(i + 1)
 		}
 	}
 	if err := flushFile(len(lines)); err != nil {
@@ -294,7 +299,7 @@ func diffNames(s string) (string, string) {
 
 // applyOneFile verifies hunk against current lines and returns the new
 // lines plus trailing-newline state. Pure: no filesystem writes.
-func applyOneFile(current []string, endsNewline bool, hunks []applyHunk, zero bool, diagnostics *strings.Builder) ([]string, bool, int, error) {
+func applyOneFile(current []string, endsNewline bool, hunks []applyHunk, zero, emptySource bool, diagnostics *strings.Builder) ([]string, bool, int, error) {
 	out := []string{}
 	pos := 0 // consumed from current (0-based)
 	newline := endsNewline
@@ -305,6 +310,9 @@ func applyOneFile(current []string, endsNewline bool, hunks []applyHunk, zero bo
 		}
 		matches := func(at int) bool {
 			if at < pos || at > len(current) || h.oldCount > len(current)-at {
+				return false
+			}
+			if h.oldStart == 0 && len(current) != 0 && (!zero || emptySource) {
 				return false
 			}
 			if !zero && h.oldStart == 1 && at != 0 {

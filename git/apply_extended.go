@@ -115,9 +115,15 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 				} else {
 					if parsed[j].oldPath != "" {
 						parsed[j].oldPath = stripApplyComponents(parsed[j].oldPath, strip-1)
+						if parsed[j].oldPath == "" {
+							return &ExecResult{ExitCode: 128, Stderr: "error: git diff header lacks filename information\n"}, nil
+						}
 					}
 					if parsed[j].newPath != "" {
 						parsed[j].newPath = stripApplyComponents(parsed[j].newPath, strip-1)
+						if parsed[j].newPath == "" {
+							return &ExecResult{ExitCode: 128, Stderr: "error: git diff header lacks filename information\n"}, nil
+						}
 					}
 				}
 			}
@@ -235,13 +241,6 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 			}
 		}
 	}
-	if !indexed && !cached && !reverse && len(patches) > 0 && patches[0] != "-" {
-		for _, f := range files {
-			if f.special {
-				return nil, fmt.Errorf("%w: plain symlink patch", ErrUnsupported)
-			}
-		}
-	}
 	var messages strings.Builder
 	var changes []applyChange
 	lastWrite := map[string]int{}
@@ -260,7 +259,10 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 			entry, _ = idx.Entry(indexOld)
 		}
 		prior, repeated := previous[old]
-		if old != "" && consumed[old] && !repeated {
+		if f.copyFile {
+			repeated = false
+		}
+		if !f.copyFile && old != "" && consumed[old] && !repeated {
 			return applyFailure(old, "No such file or directory"), nil
 		}
 		if verbose {
@@ -331,6 +333,12 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 				}
 			}
 		}
+		if old != "" && mode != filemode.Symlink && (f.oldMode == "120000" || f.indexMode == "120000") {
+			return applyFailure(old, "wrong type"), nil
+		}
+		if f.special && !indexed && !cached && !reverse && len(patches) > 0 && patches[0] != "-" {
+			return nil, fmt.Errorf("%w: plain symlink patch", ErrUnsupported)
+		}
 		if _, occupied := previous[next]; next != "" && old != next && occupied {
 			return applyFailure(next, "already exists in working directory"), nil
 		}
@@ -381,7 +389,8 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 			if verbose {
 				diagnostics = &messages
 			}
-			out, newline, failedLine, err = applyOneFile(lines, newline, f.hunks, zero, diagnostics)
+			emptySource := strings.HasPrefix(plumbing.ComputeHash(plumbing.BlobObject, nil).String(), f.oldHash)
+			out, newline, failedLine, err = applyOneFile(lines, newline, f.hunks, zero, emptySource, diagnostics)
 			result = []byte(joinTextLines(out, newline))
 		}
 		if err != nil {
