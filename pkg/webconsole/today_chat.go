@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,7 +22,9 @@ import (
 	"time"
 
 	"github.com/qiangli/yoke/pkg/agentpool"
+	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/src/home"
@@ -266,6 +269,53 @@ func (s *server) handleTodayChatAssistantAssign(w http.ResponseWriter, r *http.R
 		"name":         chosen.Name,
 		"display_name": chosen.Nick,
 	})
+}
+
+// startAssistantSignIn opens the vendor's own browser sign-in for the
+// assistant's tool on this computer. The sign-in stays between the person, the
+// browser and the vendor: nothing is read from it. A var so tests start nothing.
+var startAssistantSignIn = func(bin string, args []string) error {
+	cmd := exec.Command(bin, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	timer := time.AfterFunc(10*time.Minute, func() { _ = cmd.Process.Kill() })
+	go func() { _ = cmd.Wait(); timer.Stop() }()
+	return nil
+}
+
+func (s *server) handleTodayChatAssistantSignIn(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.todayChatGate(w, r, true); !ok {
+		return
+	}
+	// The browser opens on this computer, so only the person at it may ask.
+	if human, why := s.boardAnswerer(r); human == "" {
+		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false,
+			"error": "Sign in on your computer: open Today there and choose Sign in.", "next": why})
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	holder, name := team.CurrentAssistant()
+	cat := fleet.New()
+	a, _ := cat.Agent(holder)
+	tool, ok := cat.Tool(a.Tool)
+	args := strings.Fields(tool.CLI.Launch.Auth.SignInExec)
+	bin, cached := fleet.ManagedCached(tool)
+	if !cached {
+		bin = chat.ResolveToolBinary(tool.CLI.Binary)
+	}
+	if !ok || len(args) == 0 || bin == "" {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false,
+			"error": name + " has no sign-in this page can open. Choose another assistant, or sign in to its app on your computer.",
+			"next":  "bashy team assign assistant --to NAME"})
+		return
+	}
+	if err := startAssistantSignIn(bin, args); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false,
+			"error": "Could not open the sign-in page on your computer. Try again.", "next": "bashy agent verify " + holder})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "message": "Finish signing in in the browser on your computer, then try again."})
 }
 
 var weaveTodaySprints = weave.TodaySprints

@@ -180,6 +180,11 @@
     "description": "list element"
   },
   {
+    "path": "cli.launch.auth.sign_in_exec",
+    "type": "string",
+    "description": "argv after the binary that opens the vendor's browser sign-in"
+  },
+  {
     "path": "cli.launch.auth.token_ref",
     "type": "string",
     "description": "vault credential ref projected as the worker subscription token"

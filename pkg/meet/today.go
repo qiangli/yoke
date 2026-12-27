@@ -530,6 +530,9 @@ func TodayView(human string) (map[string]any, error) {
 			}
 			if m.Status == "error" {
 				item["text"] = TodayFailure(m.Text)
+				if signedOut(m.Text) {
+					item["signed_out"] = true
+				}
 			} else {
 				item["text"] = m.Text
 			}
@@ -624,18 +627,30 @@ func resumeTodayMail(session string) string {
 	return ""
 }
 
+// signedOut reports that the assistant's own tool refused for want of a
+// sign-in ("Not logged in · Please run /login").
+func signedOut(raw string) bool {
+	msg := strings.ToLower(raw)
+	for _, s := range []string{"not logged in", "please run /login", "sign in", "unauthorized", "not signed in", "login required"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 // TodayFailure translates a local diagnostic into actionable display text.
 // Never send the raw stderr, which can include credentials or local paths.
 func TodayFailure(raw string) string {
 	msg := strings.ToLower(raw)
 	cause := "The assistant process stopped. Check bashy meet dm assistant start --json."
 	switch {
+	case signedOut(raw):
+		return "Your assistant is signed out on your computer. Sign in, then try again."
 	case strings.Contains(msg, "deadline"), strings.Contains(msg, "timed out"):
 		cause = "The request timed out. Check the connection."
 	case strings.Contains(msg, "rate limit"), strings.Contains(msg, "quota"):
 		cause = "The usage limit was reached. Wait for it to reset."
-	case strings.Contains(msg, "sign in"), strings.Contains(msg, "unauthorized"):
-		cause = "Sign in to the assistant tool on your computer."
 	case strings.Contains(msg, "lock"):
 		cause = "Another turn is still running. Wait for it to finish."
 	}

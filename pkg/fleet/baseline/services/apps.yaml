@@ -2,6 +2,7 @@ name: apps
 kind: service
 description: Apps console — the web board that tiles bashy panels and registered apps
 exec: [bashy, app, serve, --port, "{port}", --bind, "{bind}", "--pair={settings.pair}", "--launcher={settings.launcher}"]
+desktop_session: true
 settings:
   pair: "false"
   launcher: ""

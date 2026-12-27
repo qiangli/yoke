@@ -62,6 +62,10 @@ type Service struct {
 	Exec     []string         `yaml:"exec,omitempty" json:"exec,omitempty" doc:"foreground argv; {port} {port.NAME} {bind} {bind.NAME} {settings.KEY} {download} are expanded"`
 	Download *CommandDownload `yaml:"download,omitempty" json:"download,omitempty" doc:"pinned release binmgr provisions; {download} in exec names its path"`
 	Workdir  string           `yaml:"workdir,omitempty" json:"workdir,omitempty" doc:"working directory; ~ expands"`
+	// DesktopSession runs the unit in the person's desktop session when the
+	// monitor is a macOS boot service: only there can the agents it starts read
+	// the login keychain, where their subscription sign-in lives.
+	DesktopSession bool `yaml:"desktop_session,omitempty" json:"desktop_session,omitempty" doc:"macOS: run in the person's desktop session, where tool sign-ins are readable"`
 	// Tool names the managed tool pin whose binary this unit runs. Such a
 	// unit starts only when that pin is a verified bashy-signed build
 	// (CheckServiceBuild).

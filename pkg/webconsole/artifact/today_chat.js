@@ -690,6 +690,20 @@
       unavailable('This agent is no longer available.');
     }
   }
+  async function assistantSignIn(enter) {
+    enter.disabled = true;
+    try {
+      const res = await fetch('/api/today/chat/assistant/signin', {
+        method: 'POST'
+      });
+      const body = await res.json();
+      status(body.message || body.error || 'Could not open the sign-in page.');
+    } catch {
+      status('Could not open the sign-in page. Try again.');
+    } finally {
+      enter.disabled = false;
+    }
+  }
   async function assign(a) {
     if (view.working || agent.disabled || a.id !== active) return;
     closeMenus();
@@ -836,6 +850,14 @@
           }, 'Try again');
         retry.onclick = () => deliver(text, a.seat);
         box.append(retry);
+      }
+      if (m.signed_out && m === messages.at(-1) && !account && !view.phone) {
+        const enter = el('button', {
+          type: 'button',
+          class: 'tc-msg-retry tc-signin'
+        }, 'Sign in');
+        enter.onclick = () => assistantSignIn(enter);
+        box.append(enter);
       }
       if (m.status === 'error') box.append(el('div', {
         class: 'tc-who'

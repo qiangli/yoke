@@ -40,12 +40,12 @@ func TestTodayPhonePass(t *testing.T) {
 			t.Error("not admitted", path)
 		}
 	}
-	for _, path := range []string{"/api/pair", "/api/today/chat/session", "/api/today/chat/assistant", "/api/today/chat/projects", "/api/today/chat/assistant/options", "/api/shape/today/edit", "/shape/today/", "/today/shell", "/term/", "/files/", "/api/sprint/answer"} {
+	for _, path := range []string{"/api/pair", "/api/today/chat/session", "/api/today/chat/assistant", "/api/today/chat/assistant/signin", "/api/today/chat/projects", "/api/today/chat/assistant/options", "/api/shape/today/edit", "/shape/today/", "/today/shell", "/term/", "/files/", "/api/sprint/answer"} {
 		if s.scopeAllows([]string{"today"}, path) {
 			t.Error("unexpected grant", path)
 		}
 	}
-	for _, path := range []string{"/api/pair", "/api/today/chat/session", "/api/today/chat/assistant", "/api/today/chat/messages", "/today/view.json"} {
+	for _, path := range []string{"/api/pair", "/api/today/chat/session", "/api/today/chat/assistant", "/api/today/chat/assistant/signin", "/api/today/chat/messages", "/today/view.json"} {
 		w := teamReq(h, "POST", path, "localhost", "http://localhost", `{"text":"send","seat":"assistant","unattended":true}`, c, false)
 		if w.Code != 403 {
 			t.Errorf("%s got %d", path, w.Code)

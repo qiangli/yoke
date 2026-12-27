@@ -628,6 +628,9 @@ type ToolAuth struct {
 	// service, cannot use it. The model door forwards such a tool to the
 	// user's session door (`bashy llm up --session`). Measured per OS.
 	LoginSession []string `yaml:"login_session,omitempty" json:"login_session,omitempty" doc:"GOOS values where the tool login needs the user login session (keychain)"`
+	// SignInExec is the argv fragment after the binary that opens the vendor's
+	// own browser sign-in and needs no terminal ("auth login" for claude).
+	SignInExec string `yaml:"sign_in_exec,omitempty" json:"sign_in_exec,omitempty" doc:"argv after the binary that opens the vendor's browser sign-in"`
 }
 
 // NeedsLoginSession reports whether the tool's login needs the user's login

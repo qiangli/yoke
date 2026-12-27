@@ -6,6 +6,7 @@ package webconsole
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/llmbudget"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/role"
+	"github.com/qiangli/yoke/pkg/team"
 )
 
 func newTodayChatTestServer(t *testing.T) (http.Handler, *server, *http.Cookie) {
@@ -277,10 +279,61 @@ func TestTodaySeatGate(t *testing.T) {
 	}
 }
 
+// A-51: Sign in opens the assistant tool's own sign-in, on this computer, for
+// the owner only.
+func TestTodayAssistantSignIn(t *testing.T) {
+	h, _, owner := newTodayChatTestServer(t)
+	seat := filepath.Join(os.Getenv("BASHY_HOME"), "team", "roles.json")
+	if err := os.MkdirAll(filepath.Dir(seat), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seat, []byte(`{"assistant":"claude-opus5.6"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if holder, _ := team.CurrentAssistant(); holder != "claude-opus5.6" {
+		t.Fatalf("assistant = %q", holder)
+	}
+	var ran [][]string
+	old := startAssistantSignIn
+	t.Cleanup(func() { startAssistantSignIn = old })
+	startAssistantSignIn = func(bin string, args []string) error {
+		ran = append(ran, append([]string{filepath.Base(bin)}, args...))
+		return nil
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	post := func(origin string, c *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/today/chat/assistant/signin", nil)
+		r.RemoteAddr = "127.0.0.1:5555"
+		r.Header.Set("Origin", origin)
+		if c != nil {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := post("https://evil.example", owner); w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin = %d %s", w.Code, w.Body)
+	}
+	if w := post("http://127.0.0.1:8080", nil); w.Code < 400 {
+		t.Fatalf("not signed in = %d %s", w.Code, w.Body)
+	}
+	if len(ran) != 0 {
+		t.Fatalf("a refused request started %v", ran)
+	}
+	if w := post("http://127.0.0.1:8080", owner); w.Code != http.StatusAccepted || len(ran) != 1 || strings.Join(ran[0], " ") != "claude auth login" {
+		t.Fatalf("owner = %d %s, started %v", w.Code, w.Body, ran)
+	}
+}
+
 func TestTodayFailure(t *testing.T) {
-	for cause, want := range map[string]string{"deadline exceeded: private": "timed out", "rate limit private": "limit", "private": "stopped"} {
+	for cause, want := range map[string]string{"deadline exceeded: private": "timed out", "rate limit private": "limit", "private": "stopped", "Not logged in private /login": "signed out"} {
 		text := meet.TodayFailure(cause)
-		if !strings.Contains(text, want) || strings.Contains(text, "private") || !strings.Contains(text, "Try again") {
+		if !strings.Contains(text, want) || strings.Contains(text, "private") || !strings.Contains(strings.ToLower(text), "try again") {
 			t.Fatal(text)
 		}
 	}

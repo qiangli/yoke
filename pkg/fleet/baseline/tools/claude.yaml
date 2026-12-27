@@ -198,6 +198,7 @@ cli:
       # (`bashy llm up --session`). Measured 2026-11-27, Sprint 738 G1.
       login_session: [darwin]
       check_exec: auth status --json
+      sign_in_exec: auth login
       ok_match: ['"loggedIn":\s*true', '"authMethod":\s*"oauth_token"']
       lane_args: [--setting-sources, "", --settings, '{"forceLoginMethod":"claudeai","apiKeyHelper":""}']
       token_ref: claude-code-oauth-token
