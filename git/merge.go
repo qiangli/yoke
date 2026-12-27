@@ -294,10 +294,13 @@ func removeEmptyParents(root, name string) {
 type MergeOptions struct {
 	RepoPath string
 	Ref      string // branch, tag, or commit to merge into HEAD
+	FFOnly   bool   // refuse a merge that needs a merge commit
 	NoFF     bool   // record a merge commit even when fast-forward is possible
 	Message  string // merge-commit message override (NoFF only)
 	Context  context.Context
 }
+
+var errMergeNotFF = errors.New("Not possible to fast-forward, aborting.")
 
 var errMergeUnfinished = errors.New("You have not concluded your merge (MERGE_HEAD exists). Conclude it with git commit, or give it up with git reset --hard.")
 
@@ -332,7 +335,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 	if !headRef.Name().IsBranch() {
 		return nil, errors.New("merge: not on a branch (detached HEAD)")
 	}
-	targetHash, err := r.ResolveRevision(plumbing.Revision(opts.Ref))
+	target, err := writeCommitTarget(r, opts.Ref)
 	if err != nil {
 		return nil, fmt.Errorf("merge: %q — not something we can merge: %w", opts.Ref, err)
 	}
@@ -342,16 +345,19 @@ func Merge(opts MergeOptions) (*Result, error) {
 	}
 
 	headHash := headRef.Hash()
-	if behind, err := isAncestor(r, *targetHash, headHash); err != nil {
+	if behind, err := isAncestor(r, target.Hash, headHash); err != nil {
 		return nil, err
 	} else if behind {
 		return &Result{Success: true, Message: "Already up to date."}, nil
 	}
-	ff, err := isAncestor(r, headHash, *targetHash)
+	ff, err := isAncestor(r, headHash, target.Hash)
 	if err != nil {
 		return nil, err
 	}
 	if !ff {
+		if opts.FFOnly {
+			return nil, errMergeNotFF
+		}
 		// Diverged histories: a genuine 3-way merge. threeWayMerge is
 		// all-or-nothing — it returns a *ConflictError without mutating
 		// anything when paths can't be reconciled, so no separate
@@ -365,16 +371,16 @@ func Merge(opts MergeOptions) (*Result, error) {
 		if msg == "" {
 			msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
 		}
-		return threeWayMerge(r, w, headHash, *targetHash, msg, author, committer)
+		return threeWayMerge(r, w, headHash, target.Hash, msg, author, committer)
 	}
 
 	if !opts.NoFF {
-		if err := ffUpdate(r, w, headRef.Name(), headHash, *targetHash); err != nil {
+		if err := ffUpdate(r, w, headRef.Name(), headHash, target.Hash); err != nil {
 			return nil, err
 		}
 		return &Result{
 			Success: true,
-			Message: fmt.Sprintf("Updating %s..%s\nFast-forward", shortHash(headHash), shortHash(*targetHash)),
+			Message: fmt.Sprintf("Updating %s..%s\nFast-forward", shortHash(headHash), shortHash(target.Hash)),
 		}, nil
 	}
 
@@ -393,7 +399,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ffUpdate(r, w, headRef.Name(), headHash, *targetHash); err != nil {
+	if err := ffUpdate(r, w, headRef.Name(), headHash, target.Hash); err != nil {
 		return nil, fmt.Errorf("merge --no-ff: %w", err)
 	}
 	msg := opts.Message
@@ -403,7 +409,7 @@ func Merge(opts MergeOptions) (*Result, error) {
 	commit, err := w.Commit(msg, &gogit.CommitOptions{
 		Author:            author,
 		Committer:         committer,
-		Parents:           []plumbing.Hash{headHash, *targetHash},
+		Parents:           []plumbing.Hash{headHash, target.Hash},
 		AllowEmptyCommits: true,
 	})
 	if err != nil {

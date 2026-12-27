@@ -333,10 +333,10 @@ func TestNativeStatus_Clean(t *testing.T) {
 	if result.Stdout != "" {
 		t.Errorf("expected empty status for clean repo, got %q", result.Stdout)
 	}
-	// Long status without a path and ignored-file listing still decline.
-	for _, args := range [][]string{nil, {"-b"}, {"--short", "--ignored"}} {
-		if _, err := nativeStatus(context.Background(), dir, args); !errors.Is(err, ErrUnsupported) {
-			t.Errorf("status %v: want ErrUnsupported, got %v", args, err)
+	for _, args := range [][]string{nil, {"-b"}} {
+		result, err := nativeStatus(context.Background(), dir, args)
+		if err != nil || result.Stdout != "On branch master\nnothing to commit, working tree clean\n" {
+			t.Errorf("status %v: got %+v, %v", args, result, err)
 		}
 	}
 }
@@ -458,8 +458,8 @@ func TestNativeBranch_CreateAndCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("checkout: %v", err)
 	}
-	if !strings.Contains(result.Stdout, "feature") {
-		t.Errorf("expected 'feature' in output, got %q", result.Stdout)
+	if !strings.Contains(result.Stderr, "feature") {
+		t.Errorf("expected 'feature' in output, got %q", result.Stderr)
 	}
 
 	// Verify HEAD
@@ -936,6 +936,13 @@ func TestNativeGrep(t *testing.T) {
 		t.Errorf("grep -n: got %q", result.Stdout)
 	}
 
+	// Without file names
+	for form, want := range map[string]string{"-h": "hello world\n", "-hn": "1:hello world\n", "-hc": "1\n", "-hl": "hello.txt\n", "-hH": "hello.txt:hello world\n"} {
+		if result, err := nativeGrep(context.Background(), dir, []string{form, "hello", "HEAD", "--", "."}); err != nil || result.Stdout != strings.ReplaceAll(want, "hello.txt", "HEAD:hello.txt") {
+			t.Errorf("grep %s: %+v, %v", form, result, err)
+		}
+	}
+
 	// Case insensitive search
 	result, err = nativeGrep(context.Background(), dir, []string{"-i", "HELLO"})
 	if err != nil {
@@ -1062,5 +1069,32 @@ func TestNativeCommit_MultipleMessagesAreParagraphs(t *testing.T) {
 				t.Fatalf("message = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCommitTreeMessageAndIdentity(t *testing.T) {
+	dir := setupTestRepo(t)
+	identityEnv(t, map[string]string{
+		"GIT_AUTHOR_NAME": "Author", "GIT_AUTHOR_EMAIL": "author@example.invalid",
+		"GIT_COMMITTER_NAME": "Committer", "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+		"GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-02T01:00:00+01:00",
+	})
+	head := checkoutRev(t, dir, "HEAD")
+	args := []string{"commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "one", "-m", "two\n"}
+	got := mustExec(t, dir, args...).Stdout
+	body := mustExec(t, dir, "cat-file", "-p", strings.TrimSpace(got)).Stdout
+	if !strings.HasSuffix(body, "\n\none\n\ntwo\n") ||
+		!strings.Contains(body, "\nparent "+head+"\nauthor Author <author@example.invalid> 1767225600 +0000\n") ||
+		!strings.Contains(body, "\ncommitter Committer <committer@example.invalid> 1767312000 +0100\n") {
+		t.Fatalf("unexpected commit object: %q", body)
+	}
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		want, err := plainGit(t, dir, args...)
+		if err != nil || strings.TrimSpace(want) != strings.TrimSpace(got) {
+			t.Fatalf("commit ID = %q, host = %q (%v)", got, want, err)
+		}
+	}
+	if checkoutRev(t, dir, "HEAD") != head {
+		t.Fatal("commit-tree changed HEAD")
 	}
 }

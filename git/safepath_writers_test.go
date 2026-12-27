@@ -44,7 +44,7 @@ func TestWritersStayInTheTree(t *testing.T) {
 			hostGit(t, repo, "commit", "-qm", "l")
 			remove(t, repo, "l")
 			symlinkTo(t, "../outside/kept", filepath.Join(repo, "l"))
-		}}, args: []string{"stash", "push", "l"}},
+		}}, args: []string{"stash", "push", "l"}, works: true},
 		{name: "stash push with untracked work where HEAD has a link", steps: []func(*testing.T, string){func(t *testing.T, repo string) {
 			symlinkTo(t, "../outside", filepath.Join(repo, "l"))
 			hostGit(t, repo, "add", "l")

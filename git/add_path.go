@@ -9,6 +9,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
 
@@ -187,4 +188,19 @@ func stagesAllHere(repo *gogit.Repository, root string) bool {
 	}
 	links, err := checkedOutGitlinks(repo, root)
 	return err != nil || len(links) > 0
+}
+
+func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, error) {
+	patterns, err := gitignore.ReadPatterns(wt.Filesystem, nil)
+	if err != nil {
+		return false, err
+	}
+	matcher := gitignore.NewMatcher(append(excludePatterns(wt.Filesystem.Root()), patterns...))
+	parts := strings.Split(name, "/")
+	for i := 1; i < len(parts); i++ {
+		if matcher.Match(parts[:i], true) {
+			return true, nil
+		}
+	}
+	return matcher.Match(parts, directory), nil
 }

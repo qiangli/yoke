@@ -12,6 +12,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/gitattributes"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
@@ -24,7 +25,7 @@ import (
 //
 // The second result is nil when the commit was made; otherwise it is the
 // refusal to return to the caller, worded as host git words it.
-func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg string, opts *gogit.CommitOptions) (plumbing.Hash, *ExecResult, error) {
+func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg string, opts *gogit.CommitOptions, summary *string) (plumbing.Hash, *ExecResult, error) {
 	root := wt.Filesystem.Root()
 	orig, err := repo.Storer.Index()
 	if err != nil {
@@ -66,27 +67,31 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	for name := range head {
 		known[name] = true
 	}
+	names, res, err := selectWritePaths(root, dir, specs, known, true)
+	if res != nil || err != nil {
+		return plumbing.ZeroHash, res, err
+	}
 	selected := map[string]bool{}
-	for _, spec := range specs {
-		rel := filepath.ToSlash(filepath.Clean(relToRepoRoot(root, dir, spec)))
-		if rel == ".." || strings.HasPrefix(rel, "../") {
-			return plumbing.ZeroHash, &ExecResult{Stderr: fmt.Sprintf("fatal: %s: '%s' is outside repository at '%s'\n", spec, spec, root), ExitCode: 128}, nil
+	for _, name := range names {
+		selected[name] = true
+		if symlinkedParent(root, name) != "" {
+			return plumbing.ZeroHash, nil, fmt.Errorf("cannot commit %q through a symbolic link", name)
 		}
-		glob := pathspecGlob(rel)
-		matched := false
-		for name := range known {
-			ok := rel == "." || name == rel || strings.HasPrefix(name, rel+"/")
-			if !ok && glob != nil {
-				ok = glob.MatchString(name)
-			}
-			if ok {
-				selected[name], matched = true, true
-			}
+		info, err := os.Lstat(filepath.Join(root, name))
+		if err != nil && !os.IsNotExist(err) {
+			return plumbing.ZeroHash, nil, err
 		}
-		if !matched {
-			return plumbing.ZeroHash, &ExecResult{Stderr: fmt.Sprintf("error: pathspec '%s' did not match any file(s) known to git\n", spec), ExitCode: 1}, nil
+		if info != nil && !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return plumbing.ZeroHash, nil, ErrUnsupported
 		}
 	}
+	done := false
+	restore := keepIndex(repo, wt)
+	defer func() {
+		if !done {
+			restore()
+		}
+	}()
 
 	// Stage the listed paths from the worktree. The index that results is
 	// the one the repository keeps after the commit.
@@ -119,8 +124,10 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 				return plumbing.ZeroHash, nil, ErrUnsupported
 			}
 		} else if e != nil {
-			if _, rerr := wt.Remove(name); rerr != nil {
-				return plumbing.ZeroHash, nil, ErrUnsupported
+			// A directory can replace the tracked file on disk. Only its
+			// index entry is being removed from this partial commit.
+			if err := unindexPath(repo, name); err != nil {
+				return plumbing.ZeroHash, nil, err
 			}
 		}
 	}
@@ -160,20 +167,40 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	}
 	sort.Slice(only.Entries, func(i, j int) bool { return only.Entries[i].Name < only.Entries[j].Name })
 
+	treeHash, err := writeIndexTree(repo, only)
+	if err != nil {
+		return plumbing.ZeroHash, nil, err
+	}
+	if summary != nil {
+		*summary, err = partialCommitSummary(repo, treeHash, opts.Amend)
+		if err != nil {
+			return plumbing.ZeroHash, nil, err
+		}
+	}
 	if err := repo.Storer.SetIndex(only); err != nil {
 		return plumbing.ZeroHash, nil, ErrUnsupported
 	}
 	hash, cerr := wt.Commit(msg, opts)
+	var empty *ExecResult
+	if errors.Is(cerr, gogit.ErrEmptyCommit) {
+		var err error
+		empty, err = commitNoChanges(repo, wt, dir)
+		if err != nil {
+			return plumbing.ZeroHash, nil, err
+		}
+		empty.ExitCode = 1
+	}
 	// Whatever the commit did, the repository gets its own index back.
 	if err := repo.Storer.SetIndex(after); err != nil {
 		return plumbing.ZeroHash, nil, fmt.Errorf("git commit: the index could not be restored after the commit: %w; run `git reset` to rebuild it from HEAD", err)
 	}
-	if errors.Is(cerr, gogit.ErrEmptyCommit) {
-		return plumbing.ZeroHash, &ExecResult{Stdout: "no changes added to commit\n", ExitCode: 1}, nil
+	if empty != nil {
+		return plumbing.ZeroHash, empty, nil
 	}
 	if cerr != nil {
 		return plumbing.ZeroHash, nil, ErrUnsupported
 	}
+	done = true
 	return hash, nil, nil
 }
 
@@ -213,4 +240,134 @@ func pathspecGlob(spec string) *regexp.Regexp {
 		return nil
 	}
 	return re
+}
+
+// partialCommitSummary computes the usual shortstat and mode summary before
+// the commit moves HEAD, so an unsupported diff shape can be refused safely.
+func partialCommitSummary(repo *gogit.Repository, treeHash plumbing.Hash, amend bool) (string, error) {
+	base := &object.Tree{}
+	if tip, err := repo.Head(); err == nil {
+		c, err := repo.CommitObject(tip.Hash())
+		if err != nil {
+			return "", err
+		}
+		if amend && len(c.ParentHashes) > 0 {
+			c, err = c.Parent(0)
+			if err != nil {
+				return "", err
+			}
+		}
+		if !amend || tip.Hash() != c.Hash {
+			base, err = c.Tree()
+			if err != nil {
+				return "", err
+			}
+		}
+	} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return "", err
+	}
+	tree, err := repo.TreeObject(treeHash)
+	if err != nil {
+		return "", err
+	}
+	return commitTreeSummary(repo, base, tree)
+}
+
+func commitTreeSummary(repo *gogit.Repository, base, tree *object.Tree) (string, error) {
+	changes, err := object.DiffTree(base, tree)
+	if err != nil || len(changes) == 0 {
+		return "", err
+	}
+	if renamed, err := treeRenames(base, tree); err != nil || renamed {
+		return "", ErrUnsupported
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return "", err
+	}
+	attrs := newEOLFilter(repo, wt.Filesystem.Root())
+	indent, err := diffIndentHeuristic(repo)
+	if err != nil {
+		return "", err
+	}
+	insertions, deletions := 0, 0
+	for _, c := range changes {
+		before, err := changeSideContent(c.From)
+		if err != nil {
+			return "", err
+		}
+		after, err := changeSideContent(c.To)
+		if err != nil {
+			return "", err
+		}
+		name := c.To.Name
+		if name == "" {
+			name = c.From.Name
+		}
+		var diffAttr gitattributes.Attribute
+		attrs.visitAttrs(name, func(a gitattributes.Attribute) {
+			if a.Name() == "diff" {
+				diffAttr = a
+			}
+		})
+		if diffAttr != nil && valueOf(diffAttr) != "" {
+			return "", ErrUnsupported
+		}
+		if diffAttr != nil && diffAttr.IsUnset() ||
+			(diffAttr == nil || diffAttr.IsUnspecified()) && (strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0)) {
+			continue
+		}
+		if c.From.Name != "" && c.To.Name != "" && entryTypeClass(c.From.TreeEntry.Mode) != entryTypeClass(c.To.TreeEntry.Mode) {
+			deletions += len(diffSplitLines(before))
+			insertions += len(diffSplitLines(after))
+			continue
+		}
+		diff := newLineDiff(diffSplitLines(before), diffSplitLines(after), indent)
+		if diff.declined {
+			return "", ErrUnsupported
+		}
+		for _, added := range diff.cb {
+			if added {
+				insertions++
+			}
+		}
+		for _, deleted := range diff.ca {
+			if deleted {
+				deletions++
+			}
+		}
+	}
+	plural := func(n int, word string) string {
+		if n != 1 {
+			return word + "s"
+		}
+		return word
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, " %d %s changed", len(changes), plural(len(changes), "file"))
+	if insertions > 0 || deletions == 0 {
+		fmt.Fprintf(&out, ", %d %s(+)", insertions, plural(insertions, "insertion"))
+	}
+	if deletions > 0 || insertions == 0 {
+		fmt.Fprintf(&out, ", %d %s(-)", deletions, plural(deletions, "deletion"))
+	}
+	out.WriteByte('\n')
+	out.WriteString(commitModeSummary(changes))
+	return out.String(), nil
+}
+
+func commitModeSummary(changes object.Changes) string {
+	var out strings.Builder
+	for _, c := range changes {
+		from, to := c.From.TreeEntry.Mode, c.To.TreeEntry.Mode
+		switch {
+		case c.From.Name == "":
+			fmt.Fprintf(&out, " create mode %06o %s\n", to, quotePath(c.To.Name, false))
+		case c.To.Name == "":
+			fmt.Fprintf(&out, " delete mode %06o %s\n", from, quotePath(c.From.Name, false))
+		case from != to:
+			fmt.Fprintf(&out, " mode change %06o => %06o %s\n", from, to, quotePath(c.To.Name, false))
+		}
+	}
+	return out.String()
 }

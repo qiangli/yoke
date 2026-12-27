@@ -229,7 +229,6 @@ func TestKitFormsUnmodelledStayLoud(t *testing.T) {
 		{"archive", "--format=zip", "HEAD"},
 		{"archive", "-o", "x.tar", "HEAD"},
 		{"archive", "HEAD", "--", "s/*"},
-		{"status", "--porcelain", "--ignored"},
 		{"status", "--porcelain", "--ignored=matching", "-uall"},
 		{"show-ref", "main"},
 		{"cat-file", "-e", "HEAD^{blob}"},

@@ -47,6 +47,7 @@ var execHandlers = map[string]execFunc{
 	"submodule":    nativeSubmodule,
 	"blame":        nativeBlame,
 	"for-each-ref": nativeForEachRef,
+	"check-ignore": nativeCheckIgnore,
 	"remote":       nativeRemote,
 	"show":         nativeShow,
 	"describe":     nativeDescribe,
@@ -57,6 +58,8 @@ var execHandlers = map[string]execFunc{
 	"commit":   nativeCommit,
 	"branch":   nativeBranch,
 	"checkout": nativeCheckout,
+	"restore":  nativeRestore,
+	"mv":       nativeMv,
 	"switch":   nativeSwitch,
 	"reset":    nativeReset,
 	"stash":    nativeStash,
@@ -82,10 +85,13 @@ var execHandlers = map[string]execFunc{
 	"hash-object":  nativeHashObject,
 	"read-tree":    nativeReadTree,
 	"write-tree":   nativeWriteTree,
+	"update-index": nativeRefreshIndex,
 	"commit-tree":  nativeCommitTree,
 	"symbolic-ref": nativeSymbolicRef,
 	"update-ref":   nativeUpdateRef,
 	"diff-tree":    nativeDiffTree,
+	"diff-index":   nativeDiffIndex,
+	"diff-files":   nativeDiffFiles,
 	"ls-tree":      nativeLsTree,
 	"show-ref":     nativeShowRef,
 }
@@ -109,6 +115,7 @@ func ExecCommands() []string {
 // (-c key=value, -C dir, --no-pager, …) are parsed and applied.
 func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	var overrides map[string]string
+	var noAdvice bool
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -153,6 +160,9 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			i += 2
 			continue
 		}
+		if a == "--no-advice" {
+			noAdvice = true
+		}
 		if a == "--no-pager" || a == "-P" || a == "--paginate" || a == "-p" || a == "--no-optional-locks" || a == "--no-advice" {
 			i++
 			continue
@@ -166,6 +176,9 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return &ExecResult{Stderr: "usage: " + CLIName + " <subcommand> [args...]\n", ExitCode: 2}, nil
 	}
+	if noAdvice && args[0] == "status" {
+		ctx = WithConfigOverrides(ctx, map[string]string{"advice.statusHints": "false"})
+	}
 	h, ok := execHandlers[args[0]]
 	if !ok {
 		return nil, ErrUnsupported
@@ -175,15 +188,6 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		switch args[0] {
 		case "ls-remote":
 			return nil, errCompatibilityFallback
-		case "log":
-			for _, arg := range args[1:] {
-				if arg == "--" {
-					break
-				}
-				if strings.HasPrefix(arg, "--format=") || strings.HasPrefix(arg, "--pretty=") {
-					return nil, errCompatibilityFallback
-				}
-			}
 		case "diff":
 			var cached, nameOnly bool
 			for _, arg := range args[1:] {

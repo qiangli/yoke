@@ -7,13 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/utils/merkletrie"
 )
 
 // nativeCatFile implements "git cat-file" plumbing command.
@@ -36,26 +36,18 @@ func nativeCatFile(_ context.Context, dir string, args []string) (*ExecResult, e
 		return catFileExists(repo, hashStr)
 	}
 
-	// A full object id is looked up directly; anything else (HEAD,
-	// branch~2, abbreviated ids) resolves as a revision, and rev:path
-	// natively. Index forms, cwd-relative paths and unresolvable names
-	// are host git's to answer.
-	var hash plumbing.Hash
-	if len(hashStr) == 40 && plumbing.IsHash(hashStr) {
-		hash = plumbing.NewHash(hashStr)
-	} else if rev, p, ok := SplitRevPath(hashStr); ok {
-		rp, rerr := ResolveRevPath(repo, rev, p)
-		if errors.Is(rerr, ErrPathNotInRev) {
-			return &ExecResult{Stderr: "fatal: " + strings.TrimPrefix(rerr.Error(), ErrPathNotInRev.Error()+": ") + "\n", ExitCode: 128}, nil
-		}
-		if rerr != nil {
-			return nil, ErrUnsupported
-		}
-		hash = rp.Hash
-	} else if h, rerr := repo.ResolveRevision(plumbing.Revision(hashStr)); rerr == nil {
-		hash = *h
-	} else {
+	if _, name, ok := SplitRevPath(hashStr); ok && (strings.HasPrefix(name, "./") || strings.HasPrefix(name, "../")) {
 		return nil, ErrUnsupported
+	}
+	hash, err := resolveReadObject(repo, dir, hashStr)
+	if errors.Is(err, ErrPathNotInRev) {
+		return &ExecResult{Stderr: "fatal: " + strings.TrimPrefix(err.Error(), ErrPathNotInRev.Error()+": ") + "\n", ExitCode: 128}, nil
+	}
+	if errors.Is(err, ErrUnsupported) {
+		return nil, err
+	}
+	if err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: Not a valid object name %s\n", hashStr), ExitCode: 128}, nil
 	}
 
 	obj, err := repo.Object(plumbing.AnyObject, hash)
@@ -242,56 +234,8 @@ func nativeReadTree(_ context.Context, dir string, args []string) (*ExecResult, 
 }
 
 // nativeWriteTree implements "git write-tree".
-func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	// Reject flags
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			return nil, ErrUnsupported
-		}
-	}
-
-	repo, err := openRepo(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Get the current index
-	idx, err := repo.Storer.Index()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Build tree from index entries
-	entries := make([]object.TreeEntry, 0, len(idx.Entries))
-	for _, entry := range idx.Entries {
-		// Only include top-level entries (simple case)
-		if strings.Contains(entry.Name, "/") {
-			// Nested paths require building subtrees — complex
-			return nil, ErrUnsupported
-		}
-		entries = append(entries, object.TreeEntry{
-			Name: entry.Name,
-			Mode: entry.Mode,
-			Hash: entry.Hash,
-		})
-	}
-
-	tree := &object.Tree{Entries: entries}
-	eo := repo.Storer.NewEncodedObject()
-	if err := tree.Encode(eo); err != nil {
-		return nil, ErrUnsupported
-	}
-
-	hash, err := repo.Storer.SetEncodedObject(eo)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	return &ExecResult{Stdout: hash.String() + "\n"}, nil
-}
-
 // nativeCommitTree implements "git commit-tree <tree> -p <parent> -m <message>".
-func nativeCommitTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeCommitTree(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -303,65 +247,92 @@ func nativeCommitTree(_ context.Context, dir string, args []string) (*ExecResult
 
 	var treeHash string
 	var parents []plumbing.Hash
-	var message string
+	var message strings.Builder
+	hasMessage := false
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
+		arg, value := args[i], ""
+		switch {
+		case arg == "-p" || arg == "-m":
+			if i+1 >= len(args) {
+				return nil, ErrUnsupported
+			}
+			i++
+			value = args[i]
+		case strings.HasPrefix(arg, "-p") || strings.HasPrefix(arg, "-m"):
+			arg, value = arg[:2], arg[2:]
+		}
+		switch arg {
 		case "-p":
-			if i+1 >= len(args) {
-				return nil, ErrUnsupported
+			parent, err := writeCommitTarget(repo, value)
+			if err != nil {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: not a valid commit name %s\n", value)}, nil
 			}
-			i++
-			parents = append(parents, plumbing.NewHash(args[i]))
+			if !slices.Contains(parents, parent.Hash) {
+				parents = append(parents, parent.Hash)
+			}
 		case "-m":
-			if i+1 >= len(args) {
-				return nil, ErrUnsupported
+			hasMessage = true
+			if message.Len() != 0 {
+				message.WriteByte('\n')
 			}
-			i++
-			message = args[i]
+			message.WriteString(value)
+			if value != "" && !strings.HasSuffix(value, "\n") {
+				message.WriteByte('\n')
+			}
 		default:
-			if strings.HasPrefix(args[i], "-") {
+			if strings.HasPrefix(arg, "-") {
 				return nil, ErrUnsupported
 			}
-			if treeHash == "" {
-				treeHash = args[i]
-			} else {
+			if treeHash != "" {
 				return nil, ErrUnsupported
 			}
+			treeHash = arg
 		}
 	}
-
-	if treeHash == "" || message == "" {
+	if treeHash == "" || !hasMessage {
 		return nil, ErrUnsupported
 	}
-
-	// Get author info from config
-	cfg, err := repo.ConfigScoped(0) // SystemScope
+	hash, err := resolveReadObject(repo, dir, treeHash)
+	if errors.Is(err, ErrUnsupported) {
+		return nil, err
+	}
 	if err != nil {
-		cfg, _ = repo.Config()
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: not a valid object name %s\n", treeHash)}, nil
 	}
-	authorName := "Unknown"
-	authorEmail := "unknown@example.com"
-	if cfg != nil && cfg.User.Name != "" {
-		authorName = cfg.User.Name
-		authorEmail = cfg.User.Email
+	tree, notTree, err := peelTreeObject(repo, hash)
+	if err != nil || notTree {
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: not a valid tree name %s\n", treeHash)}, nil
 	}
-
-	now := time.Now()
+	author, committer, err := identities(ctx, repo)
+	if err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: %v\n", err)}, nil
+	}
+	if author.Name == "" || author.Email == "" || committer.Name == "" || committer.Email == "" {
+		return nil, fmt.Errorf("%w: commit-tree requires author and committer identities", ErrUnsupported)
+	}
+	for _, sig := range []object.Signature{author, committer} {
+		if strings.ContainsAny(sig.Name+sig.Email, "<>\r\n") {
+			return nil, fmt.Errorf("%w: commit-tree identity contains a header delimiter", ErrUnsupported)
+		}
+	}
+	encoding, _ := configValue(repo, "i18n", "commitEncoding")
+	if value, ok := ConfigOverridesFromContext(ctx)["i18n.commitencoding"]; ok {
+		encoding = value
+	}
+	if strings.EqualFold(encoding, "UTF-8") || strings.EqualFold(encoding, "UTF8") {
+		encoding = ""
+	}
+	if strings.ContainsAny(encoding, "\r\n") || encoding == "" && !utf8.ValidString(message.String()) {
+		return nil, fmt.Errorf("%w: commit-tree message encoding", ErrUnsupported)
+	}
 	commit := &object.Commit{
-		TreeHash:     plumbing.NewHash(treeHash),
+		TreeHash:     tree.Hash,
 		ParentHashes: parents,
-		Author: object.Signature{
-			Name:  authorName,
-			Email: authorEmail,
-			When:  now,
-		},
-		Committer: object.Signature{
-			Name:  authorName,
-			Email: authorEmail,
-			When:  now,
-		},
-		Message: message,
+		Author:       author,
+		Committer:    committer,
+		Message:      message.String(),
+		Encoding:     object.MessageEncoding(encoding),
 	}
 
 	eo := repo.Storer.NewEncodedObject()
@@ -369,7 +340,7 @@ func nativeCommitTree(_ context.Context, dir string, args []string) (*ExecResult
 		return nil, ErrUnsupported
 	}
 
-	hash, err := repo.Storer.SetEncodedObject(eo)
+	hash, err = repo.Storer.SetEncodedObject(eo)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -388,10 +359,14 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 		return nil, ErrUnsupported
 	}
 
-	// Filter out -q/--quiet
+	// Separate read flags from operands.
 	var positional []string
-	quiet := false
+	quiet, short := false, false
 	for _, arg := range args {
+		if arg == "--short" {
+			short = true
+			continue
+		}
 		if arg == "-q" || arg == "--quiet" {
 			quiet = true
 			continue
@@ -417,12 +392,38 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 		if ref.Type() != plumbing.SymbolicReference {
 			return notSymbolicRef(refName, quiet), nil
 		}
-		return &ExecResult{Stdout: string(ref.Target()) + "\n"}, nil
+		target := ref.Target()
+		for depth := 0; ; depth++ {
+			if depth == 16 {
+				return nil, ErrUnsupported
+			}
+			next, err := repo.Storer.Reference(target)
+			if errors.Is(err, plumbing.ErrReferenceNotFound) || (err == nil && next.Type() != plumbing.SymbolicReference) {
+				break
+			}
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			target = next.Target()
+		}
+		name := string(target)
+		if short {
+			name = shortenSymbolicRef(repo, target)
+		}
+		return &ExecResult{Stdout: name + "\n"}, nil
 	}
 
-	if len(positional) == 2 {
-		// Write mode: set symbolic ref
+	if len(positional) == 2 && !short {
 		target := positional[1]
+		name, dest := plumbing.ReferenceName(refName), plumbing.ReferenceName(target)
+		if (!strings.HasPrefix(refName, "refs/") && name != plumbing.HEAD) ||
+			!strings.HasPrefix(target, "refs/") || name.Validate() != nil || dest.Validate() != nil {
+			return &ExecResult{Stderr: "fatal: invalid symbolic reference\n", ExitCode: 128}, nil
+		}
+		// A symbolic ref may name an unborn branch. Check the chain for loops.
+		if _, _, err := refDestination(repo, dest, name); err != nil {
+			return nil, err
+		}
 		ref := plumbing.NewSymbolicReference(
 			plumbing.ReferenceName(refName),
 			plumbing.ReferenceName(target),
@@ -436,8 +437,39 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 	return nil, ErrUnsupported
 }
 
+// Choose the shortest unambiguous ref spelling from Git's ref lookup rules.
+func shortenSymbolicRef(repo *gogit.Repository, target plumbing.ReferenceName) string {
+	name := target.String()
+	for i := len(plumbing.RefRevParseRules) - 1; i > 0; i-- {
+		prefix, suffix, _ := strings.Cut(plumbing.RefRevParseRules[i], "%s")
+		short, ok := strings.CutPrefix(name, prefix)
+		if !ok {
+			continue
+		}
+		short, ok = strings.CutSuffix(short, suffix)
+		if !ok || short == "" {
+			continue
+		}
+		ambiguous := false
+		for _, rule := range plumbing.RefRevParseRules {
+			candidate := plumbing.ReferenceName(fmt.Sprintf(rule, short))
+			if candidate == target {
+				continue
+			}
+			if _, err := repo.Reference(candidate, false); err == nil {
+				ambiguous = true
+				break
+			}
+		}
+		if !ambiguous {
+			return short
+		}
+	}
+	return name
+}
+
 // nativeUpdateRef implements "git update-ref".
-func nativeUpdateRef(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeUpdateRef(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -447,127 +479,224 @@ func nativeUpdateRef(_ context.Context, dir string, args []string) (*ExecResult,
 		return nil, ErrUnsupported
 	}
 
-	deleteMode := false
+	var deleteMode, end bool
+	var message string
 	var positional []string
-	for _, arg := range args {
-		if arg == "-d" {
-			deleteMode = true
-		} else if strings.HasPrefix(arg, "-") {
-			return nil, ErrUnsupported
-		} else {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case end || !strings.HasPrefix(arg, "-"):
 			positional = append(positional, arg)
-		}
-	}
-
-	if deleteMode {
-		if len(positional) < 1 {
+		case arg == "--":
+			end = true
+		case arg == "-d":
+			deleteMode = true
+		case arg == "-m" && i+1 < len(args):
+			i++
+			message = args[i]
+		default:
 			return nil, ErrUnsupported
 		}
-		refName := plumbing.ReferenceName(positional[0])
-		if err := repo.Storer.RemoveReference(refName); err != nil {
-			return &ExecResult{
-				Stderr:   fmt.Sprintf("error: could not delete reference %s\n", refName),
-				ExitCode: 1,
-			}, nil
+	}
+
+	want := 2
+	if deleteMode {
+		want = 1
+	}
+	if len(positional) < want || len(positional) > want+1 {
+		return nil, ErrUnsupported
+	}
+	name := plumbing.ReferenceName(positional[0])
+	fail := func(message string) (*ExecResult, error) {
+		code := 128
+		if deleteMode {
+			code = 1
 		}
-		return &ExecResult{Stdout: ""}, nil
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: cannot update ref '%s': %s\n", name, message), ExitCode: code}, nil
+	}
+	if !validWritableRef(name) {
+		return fail("invalid reference name")
+	}
+	dest, priorRef, err := refDestination(repo, name, "")
+	if err != nil || name != dest && name != plumbing.HEAD {
+		return nil, err
+	}
+	resolve := func(spec string) (plumbing.Hash, error) {
+		if spec == plumbing.ZeroHash.String() {
+			return plumbing.ZeroHash, nil
+		}
+		h, err := resolveReadObject(repo, dir, spec)
+		if err != nil {
+			return h, err
+		}
+		return h, repo.Storer.HasEncodedObject(h)
+	}
+	var newHash, oldHash plumbing.Hash
+	if !deleteMode {
+		if positional[1] == "" {
+			return fail("invalid new object name")
+		}
+		newHash, err = resolve(positional[1])
+		if err != nil {
+			return fail("invalid new object name")
+		}
+		if dest.IsBranch() && !newHash.IsZero() {
+			if _, err := repo.CommitObject(newHash); err != nil {
+				return fail("trying to write a non-commit object to a branch")
+			}
+		}
+	}
+	checkOld := len(positional) == want+1
+	if checkOld && positional[want] != "" {
+		oldHash, err = resolve(positional[want])
+		if err != nil {
+			return fail("invalid old object name")
+		}
+	}
+	matchesOld := func(ref *plumbing.Reference) bool {
+		if !checkOld {
+			return true
+		}
+		if ref == nil {
+			return oldHash.IsZero()
+		}
+		return ref.Hash() == oldHash
+	}
+	if !matchesOld(priorRef) {
+		return fail("reference does not match expected old value")
 	}
 
-	if len(positional) < 2 {
+	root, commonGit, err := mainGitDir(dir)
+	if err != nil {
 		return nil, ErrUnsupported
 	}
-
-	refName := plumbing.ReferenceName(positional[0])
-	hash := plumbing.NewHash(positional[1])
-
-	ref := plumbing.NewHashReference(refName, hash)
-	if err := repo.Storer.SetReference(ref); err != nil {
-		return nil, ErrUnsupported
+	privateGit, err := resolveGitDir(root)
+	if err != nil {
+		return nil, err
 	}
+	base := commonGit
+	if dest == plumbing.HEAD {
+		base = privateGit
+	}
+	refPath := filepath.Join(base, filepath.FromSlash(dest.String()))
+	if link := symlinkedParent(base, dest.String()); link != "" {
+		return fail("symlink in reference path")
+	}
+	if info, err := os.Lstat(refPath); err == nil && !info.Mode().IsRegular() {
+		return fail("reference is not a regular file")
+	}
+	if err := os.MkdirAll(filepath.Dir(refPath), 0o777); err != nil {
+		return fail(err.Error())
+	}
+	lock, err := os.OpenFile(refPath+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+	if err != nil {
+		return fail(err.Error())
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.Remove(lock.Name())
+		}
+	}()
+	defer lock.Close()
+	lockedDest, current, err := refDestination(repo, name, "")
+	if err != nil || lockedDest != dest {
+		return fail("reference changed while locking")
+	}
+	if !matchesOld(current) {
+		return fail("reference does not match expected old value")
+	}
+	var prior plumbing.Hash
+	if current != nil {
+		prior = current.Hash()
+	}
+	if prior == newHash {
+		return &ExecResult{}, nil
+	}
+	var logs []func() error
+	if !newHash.IsZero() {
+		write, cleanup, err := lockRefLog(ctx, repo, base, dest, prior, newHash, message)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		logs = append(logs, write)
+	}
+	if head, _, err := refDestination(repo, plumbing.HEAD, ""); err == nil && head == dest && dest != plumbing.HEAD {
+		write, cleanup, err := lockRefLog(ctx, repo, privateGit, plumbing.HEAD, prior, newHash, message)
+		if err != nil {
+			return nil, err
+		}
+		defer cleanup()
+		logs = append(logs, write)
+	}
+	if newHash.IsZero() {
+		log := filepath.Join(base, "logs", dest.String())
+		if symlinkedParent(base, "logs/"+dest.String()) != "" {
+			return nil, ErrUnsupported
+		}
+		if info, err := os.Lstat(log); err == nil && !info.Mode().IsRegular() {
+			return nil, ErrUnsupported
+		}
+		if err := repo.Storer.RemoveReference(dest); err != nil {
+			return fail(err.Error())
+		}
+		if err := os.Remove(log); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, write := range logs {
+			if err := write(); err != nil {
+				return nil, err
+			}
+		}
+		return &ExecResult{}, nil
+	}
+	if _, err := fmt.Fprintln(lock, newHash); err != nil {
+		return fail(err.Error())
+	}
+	if err := lock.Close(); err != nil {
+		return fail(err.Error())
+	}
+	if err := os.Rename(lock.Name(), refPath); err != nil {
+		return fail(err.Error())
+	}
+	published = true
+	for _, write := range logs {
+		if err := write(); err != nil {
+			return nil, err
+		}
+	}
+	return &ExecResult{}, nil
+}
 
-	return &ExecResult{Stdout: ""}, nil
+func validWritableRef(name plumbing.ReferenceName) bool {
+	s := name.String()
+	return (name == plumbing.HEAD || strings.HasPrefix(s, "refs/")) &&
+		!strings.HasPrefix(s, "refs/worktree/") && !strings.HasPrefix(s, "refs/bisect/") &&
+		!strings.HasPrefix(s, "refs/rewritten/") && name.Validate() == nil
+}
+
+func refDestination(repo *gogit.Repository, name, forbidden plumbing.ReferenceName) (plumbing.ReferenceName, *plumbing.Reference, error) {
+	for range 16 {
+		if name == forbidden || !validWritableRef(name) {
+			break
+		}
+		ref, err := repo.Reference(name, false)
+		if errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return name, nil, nil
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if ref.Type() != plumbing.SymbolicReference {
+			return name, ref, nil
+		}
+		name = ref.Target()
+	}
+	return "", nil, ErrUnsupported
 }
 
 // nativeDiffTree implements "git diff-tree <tree1> <tree2>".
-func nativeDiffTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	if len(args) < 2 {
-		return nil, ErrUnsupported
-	}
-
-	repo, err := openRepo(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Filter out flags
-	var hashes []string
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
-			// Accept -r (recursive, default behavior) but reject others
-			if arg != "-r" {
-				return nil, ErrUnsupported
-			}
-			continue
-		}
-		hashes = append(hashes, arg)
-	}
-
-	if len(hashes) < 2 {
-		return nil, ErrUnsupported
-	}
-
-	// Resolve tree-ish references
-	hash1, err := repo.ResolveRevision(plumbing.Revision(hashes[0]))
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	hash2, err := repo.ResolveRevision(plumbing.Revision(hashes[1]))
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Get trees — could be commit (get tree from commit) or tree directly
-	tree1, err := resolveTree(repo, *hash1)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	tree2, err := resolveTree(repo, *hash2)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	changes, err := tree1.Diff(tree2)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	var b strings.Builder
-	for _, change := range changes {
-		action, err := change.Action()
-		if err != nil {
-			continue
-		}
-		var status string
-		switch action {
-		case merkletrie.Insert:
-			status = "A"
-		case merkletrie.Delete:
-			status = "D"
-		case merkletrie.Modify:
-			status = "M"
-		default:
-			status = "?"
-		}
-		name := change.To.Name
-		if name == "" {
-			name = change.From.Name
-		}
-		b.WriteString(fmt.Sprintf("%s\t%s\n", status, name))
-	}
-
-	return &ExecResult{Stdout: b.String()}, nil
-}
-
 // nativeLsTree implements "git ls-tree [options] <tree-ish> [--] [<path>...]".
 func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {

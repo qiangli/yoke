@@ -19,19 +19,13 @@ func TestLogCustomFormatParity(t *testing.T) {
 	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "first")
 	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "multi-line\nsubject", "-m", "body\nsecond line")
 	hostGit(t, dir, "tag", "release")
-	for _, placeholder := range []string{"%H", "%h", "%s", "%b", "%B", "%B----", "%an", "%ae", "%ad", "%ar", "%ci", "%cI", "%d",
+	for _, placeholder := range []string{"%H", "%h", "%s", "%b", "%B", "%B----", "%an", "%ae", "%ad", "%ci", "%cI",
 		"%ct", "%at", "%cs", "%as", "%aD", "%cD", "%ai", "%aI", "%cd", "%cn", "%ce", "%ct:%at:%H", "%n", "%%", ""} {
 		for _, option := range []string{"--format=", "--pretty=format:", "--pretty=tformat:", "--format=format:"} {
 			t.Run(option+placeholder, func(t *testing.T) {
 				args := []string{"log", "-3", option + placeholder}
 				want := hostGit(t, dir, args...)
-				var got *ExecResult
-				var err error
-				if placeholder == "%ar" || placeholder == "%d" {
-					got, err = ExecOrExternal(context.Background(), dir, args, false)
-				} else {
-					got, err = Exec(context.Background(), dir, args)
-				}
+				got, err := Exec(context.Background(), dir, args)
 				if err != nil || got.ExitCode != 0 || got.Stdout != want || got.Stderr != "" {
 					t.Fatalf("git %v = %+v, %v, want stdout %q", args, got, err, want)
 				}
@@ -76,15 +70,16 @@ func TestLogDatePlaceholdersParity(t *testing.T) {
 }
 
 // TestLogWallClockDatesDecline: %ar %cr %ah %ch depend on the current time
-// and git's rounding, so the native engine declines them rather than guess.
+// and git's rounding. Ref decorations also need their own renderer.
 func TestLogWallClockDatesDecline(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	hostGit(t, dir, "init", "-q", "-b", "main")
 	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
-	for _, placeholder := range []string{"%ar", "%cr", "%ah", "%ch"} {
-		if _, err := Exec(context.Background(), dir, []string{"log", "--format=" + placeholder}); !errors.Is(err, ErrUnsupported) {
+	for _, placeholder := range []string{"%ar", "%cr", "%ah", "%ch", "%d"} {
+		args := []string{"log", "--format=" + placeholder}
+		if _, err := ExecOrExternal(context.Background(), dir, args, false); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("log --format=%s: err = %v, want ErrUnsupported", placeholder, err)
 		}
 	}

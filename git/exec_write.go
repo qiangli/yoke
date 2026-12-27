@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -180,15 +181,27 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 // nativeCherryPick implements "git cherry-pick <commit>" via go-git.
 // Only supports single commit cherry-pick with no conflicts.
 func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResult, error) {
-	if len(args) == 0 {
-		return nil, ErrUnsupported
-	}
-
-	// Reject flags
-	for _, arg := range args {
-		if strings.HasPrefix(arg, "-") {
+	for key := range ConfigOverridesFromContext(ctx) {
+		switch key {
+		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
+		default:
 			return nil, ErrUnsupported
 		}
+	}
+	noCommit := false
+	var target string
+	for _, arg := range args {
+		switch {
+		case arg == "-n" || arg == "--no-commit":
+			noCommit = true
+		case strings.HasPrefix(arg, "-") || arg == "" || target != "":
+			return nil, ErrUnsupported
+		default:
+			target = arg
+		}
+	}
+	if target == "" {
+		return nil, ErrUnsupported
 	}
 
 	repo, err := openRepo(dir)
@@ -197,19 +210,9 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 	}
 
 	// Resolve commit hash
-	hash, err := repo.ResolveRevision(plumbing.Revision(args[0]))
+	commit, err := writeCommitTarget(repo, target)
 	if err != nil {
 		return nil, ErrUnsupported
-	}
-
-	commit, err := repo.CommitObject(*hash)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	_, committer, err := commitIdentities(ctx, repo)
-	if err != nil {
-		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
 
 	// Must have exactly one parent for simple cherry-pick
@@ -234,35 +237,42 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 		return nil, ErrUnsupported
 	}
 
-	if patch.String() == "" {
-		// Empty patch, nothing to do
-		return &ExecResult{Stdout: ""}, nil
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
 	}
+	defer unlock()
 
-	// Refuse when the worktree/index has any uncommitted or staged changes,
-	// rather than overwriting or sweeping them into the cherry-pick commit.
-	if st, serr := worktreeStatus(wt); serr != nil || !st.IsClean() {
+	if err := preflightReplay(repo, wt, parent, commit); err != nil {
+		return nil, err
+	}
+	if patch.String() == "" && !noCommit {
 		return nil, ErrUnsupported
 	}
 
 	// All-or-nothing: plan first so a conflict writes nothing.
 	plans, err := planPatchApplication(repo, wt.Filesystem.Root(), patch)
-	if res, ok := unsafePathResult(err); ok {
-		return res, nil
-	} else if err != nil {
-		return nil, ErrUnsupported
-	}
-	if err := writePatchPlans(wt, wt.Filesystem.Root(), plans); err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// The author and the author's date stay; who picks is the committer.
-	_, err = wt.Commit(commit.Message, &gogit.CommitOptions{Author: &commit.Author, Committer: committer})
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	if noCommit {
+		return &ExecResult{}, stageReplay(repo, wt, patch, plans, commit.Message)
+	}
+	_, committer, err := commitIdentities(ctx, repo)
+	if err != nil {
+		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
+	}
 
-	return &ExecResult{Stdout: ""}, nil
+	summary, err := replaySummary(repo, parent, commit)
+	if err != nil {
+		return nil, err
+	}
+	if err := writePatchPlans(wt, wt.Filesystem.Root(), plans); err != nil {
+		return nil, err
+	}
+
+	// The author and the author's date stay; who picks is the committer.
+	return finishReplay(repo, wt, commit.Message, &commit.Author, committer, summary, true)
 }
 
 // nativeRevert implements "git revert [--no-edit] [-n|--no-commit]
@@ -273,6 +283,13 @@ func nativeCherryPick(ctx context.Context, dir string, args []string) (*ExecResu
 // (--continue/--abort/--skip), -m (merges), and multi-commit reverts stay
 // loud ErrUnsupported.
 func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	for key := range ConfigOverridesFromContext(ctx) {
+		switch key {
+		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
+		default:
+			return nil, ErrUnsupported
+		}
+	}
 	noCommit := false
 	var positionals []string
 	for _, arg := range args {
@@ -302,11 +319,7 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: %v\n", err), ExitCode: 128}, nil
 	}
 
-	hash, err := repo.ResolveRevision(plumbing.Revision(positionals[0]))
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	commit, err := repo.CommitObject(*hash)
+	commit, err := writeCommitTarget(repo, positionals[0])
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -328,21 +341,33 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
 	root := wt.Filesystem.Root()
-	// Refuse when the worktree/index has any uncommitted or staged changes,
-	// rather than overwriting or sweeping them into the revert commit.
-	if st, serr := worktreeStatus(wt); serr != nil || !st.IsClean() {
+	if err := preflightReplay(repo, wt, commit, parent); err != nil {
+		return nil, err
+	}
+	if patch.String() == "" && !noCommit {
 		return nil, ErrUnsupported
 	}
+	var summary string
 	if patch.String() != "" {
 		plans, err := planPatchApplication(repo, root, patch)
-		if res, ok := unsafePathResult(err); ok {
-			return res, nil
-		} else if err != nil {
+		if err != nil {
 			return nil, ErrUnsupported
 		}
+		if !noCommit {
+			summary, err = replaySummary(repo, commit, parent)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if err := writePatchPlans(wt, root, plans); err != nil {
-			return nil, ErrUnsupported
+			return nil, err
 		}
 	}
 
@@ -350,19 +375,171 @@ func nativeRevert(ctx context.Context, dir string, args []string) (*ExecResult, 
 		return &ExecResult{Stdout: ""}, nil
 	}
 
-	subject, _, _ := strings.Cut(strings.TrimSpace(commit.Message), "\n")
-	msg := fmt.Sprintf("Revert %q\n\nThis reverts commit %s.\n", subject, commit.Hash.String())
-	copts := &gogit.CommitOptions{Author: author, Committer: committer}
-	newHash, err := wt.Commit(msg, copts)
+	subject, _ := commitSubjectBody(commit.Message)
+	msg := fmt.Sprintf("Revert \"%s\"\n\nThis reverts commit %s.\n", subject, commit.Hash)
+	return finishReplay(repo, wt, msg, author, committer, summary, false)
+}
+
+// A text patch alone cannot detect delete/modify conflicts involving modes
+// or renames. Only replay paths whose base entries still match HEAD.
+func preflightReplay(repo *gogit.Repository, wt *gogit.Worktree, base, target *object.Commit) error {
+	root := wt.Filesystem.Root()
+	ps, err := loadPorcelainState(repo, wt)
+	if err != nil || ps.unsupported != "" || len(ps.tracked) != 0 || len(ps.untracked) != 0 {
+		return ErrUnsupported
+	}
+	admin, err := resolveGitDir(root)
 	if err != nil {
-		return nil, ErrUnsupported
+		return err
 	}
-	head, _ := repo.Head()
-	branchName := "HEAD"
-	if head != nil && head.Name().IsBranch() {
-		branchName = head.Name().Short()
+	for _, name := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply"} {
+		if _, err := os.Lstat(filepath.Join(admin, name)); !os.IsNotExist(err) {
+			return ErrUnsupported
+		}
 	}
-	return &ExecResult{Stdout: fmt.Sprintf("[%s %s] Revert %q\n", branchName, newHash.String()[:7], subject)}, nil
+	head, err := repo.Head()
+	if err != nil {
+		return ErrUnsupported
+	}
+	ours, err := collectChanges(repo, base.Hash, head.Hash())
+	if err != nil {
+		return ErrUnsupported
+	}
+	paths, err := safePathsBetween(repo, root, base.Hash, target.Hash)
+	if err != nil {
+		return ErrUnsupported
+	}
+	var incomingAdd, incomingDelete bool
+	for _, p := range paths {
+		incomingAdd = incomingAdd || p.from == nil
+		incomingDelete = incomingDelete || p.to == nil
+		for parent := filepath.Dir(p.name); parent != "."; parent = filepath.Dir(parent) {
+			info, err := os.Lstat(filepath.Join(root, parent))
+			if !os.IsNotExist(err) && (err != nil || !info.IsDir()) {
+				return ErrUnsupported
+			}
+		}
+	}
+	if len(ours) != 0 && incomingAdd && incomingDelete {
+		return ErrUnsupported
+	}
+	var added, deleted bool
+	for name, ch := range ours {
+		if ch.deleted {
+			deleted = true
+		} else {
+			// A modified file can also be the destination of a rename.
+			added = true
+		}
+		for _, p := range paths {
+			if name == p.name || strings.HasPrefix(name, p.name+"/") || strings.HasPrefix(p.name, name+"/") {
+				return ErrUnsupported
+			}
+		}
+	}
+	if len(paths) != 0 && added && deleted {
+		return ErrUnsupported
+	}
+	return nil
+}
+
+// stageReplay leaves the same message and result tree that Git records
+// for a successful cherry-pick --no-commit.
+func stageReplay(repo *gogit.Repository, wt *gogit.Worktree, patch *object.Patch, plans map[string]*string, message string) error {
+	root := wt.Filesystem.Root()
+	admin, err := resolveGitDir(root)
+	if err != nil {
+		return err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	for _, change := range patch.FilePatches() {
+		from, to := change.Files()
+		if to == nil {
+			if _, err := idx.Remove(from.Path()); err != nil {
+				return err
+			}
+			continue
+		}
+		upsertIndexEntry(idx, to.Path(), to.Hash(), to.Mode(), 0)
+	}
+	tree, err := writeIndexTree(repo, idx)
+	if err != nil {
+		return err
+	}
+	var files []string
+	for _, state := range []struct{ name, content string }{
+		{"MERGE_MSG", message},
+		{"AUTO_MERGE", tree.String() + "\n"},
+	} {
+		name := filepath.Join(admin, state.name)
+		if info, err := os.Lstat(name); err == nil && !info.Mode().IsRegular() {
+			return ErrUnsupported
+		} else if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		lock, err := os.OpenFile(name+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(lock.Name())
+		_, err = lock.WriteString(state.content)
+		if err := errors.Join(err, lock.Close()); err != nil {
+			return err
+		}
+		files = append(files, name)
+	}
+	if err := writePatchPlans(wt, root, plans); err != nil {
+		return err
+	}
+	for _, name := range files {
+		if err := os.Rename(name+".lock", name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func replaySummary(repo *gogit.Repository, source, target *object.Commit) (string, error) {
+	before, err := source.Tree()
+	if err != nil {
+		return "", err
+	}
+	after, err := target.Tree()
+	if err != nil {
+		return "", err
+	}
+	return commitTreeSummary(repo, before, after)
+}
+
+func finishReplay(repo *gogit.Repository, wt *gogit.Worktree, msg string, author, committer *object.Signature, summary string, picked bool) (*ExecResult, error) {
+	abbr, err := newAbbreviator(repo)
+	if err != nil {
+		return nil, err
+	}
+	hash, err := wt.Commit(msg, &gogit.CommitOptions{Author: author, Committer: committer})
+	if err != nil {
+		return nil, err
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return nil, err
+	}
+	branch := "detached HEAD"
+	if head.Name().IsBranch() {
+		branch = head.Name().Short()
+	}
+	subject, _ := commitSubjectBody(msg)
+	var details strings.Builder
+	if author.Name != committer.Name || author.Email != committer.Email {
+		fmt.Fprintf(&details, " Author: %s <%s>\n", author.Name, author.Email)
+	}
+	if picked || os.Getenv("GIT_AUTHOR_DATE") != "" || !author.When.Equal(committer.When) {
+		fmt.Fprintf(&details, " Date: %s\n", author.When.Format("Mon Jan 2 15:04:05 2006 -0700"))
+	}
+	return &ExecResult{Stdout: fmt.Sprintf("[%s %s] %s\n%s%s", branch, abbr.abbrev(hash, 0), subject, details.String(), summary)}, nil
 }
 
 // nativeRebase always hands over to host git. Replaying commits safely
@@ -512,6 +689,10 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 			return nil, fmt.Errorf("non-regular file mode not supported natively")
 		}
 		if from != nil {
+			info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(from.Path())))
+			if err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 != 0 {
+				return nil, fmt.Errorf("worktree file type or mode differs on %s", from.Path())
+			}
 			names = append(names, from.Path())
 		}
 		if to != nil {
@@ -531,8 +712,15 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 			// File deleted by the patch.
 			path := from.Path()
 			fullPath := filepath.Join(root, filepath.FromSlash(path))
-			if _, err := os.Stat(fullPath); err != nil {
-				return nil, fmt.Errorf("delete missing %s", path)
+			data, err := os.ReadFile(fullPath)
+			if err != nil {
+				return nil, err
+			}
+			if filter.action(path).crlf {
+				data = filter.toGit(path, data, plumbing.ZeroHash)
+			}
+			if plumbing.ComputeHash(plumbing.BlobObject, data) != from.Hash() {
+				return nil, fmt.Errorf("delete conflicts with changes to %s", path)
 			}
 			plans[filepath.ToSlash(path)] = nil
 			continue
@@ -541,7 +729,7 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 		if from == nil {
 			// New file — refuse add/add collisions rather than silently overwriting.
 			fullPath := filepath.Join(root, filepath.FromSlash(to.Path()))
-			if _, err := os.Lstat(fullPath); err == nil {
+			if _, err := os.Lstat(fullPath); !os.IsNotExist(err) {
 				return nil, fmt.Errorf("add/add conflict on %s", to.Path())
 			}
 			content := reconstructContent(fp)
@@ -573,6 +761,9 @@ func planPatchApplication(repo *gogit.Repository, root string, patch *object.Pat
 		}
 		if name := filepath.ToSlash(to.Path()); filter.action(name).crlf {
 			existing = filter.toGit(name, existing, plumbing.ZeroHash)
+		}
+		if plumbing.ComputeHash(plumbing.BlobObject, existing) != from.Hash() {
+			return nil, fmt.Errorf("patch conflicts with changes to %s", to.Path())
 		}
 		if len(existing) > 0 && existing[len(existing)-1] != '\n' {
 			return nil, fmt.Errorf("file without trailing newline not supported natively")
@@ -611,11 +802,7 @@ func writePatchPlans(wt *gogit.Worktree, root string, plans map[string]*string) 
 			return err
 		}
 	}
-	status, err := worktreeStatus(wt)
-	if err != nil {
-		return err
-	}
-	for path := range status {
+	for _, path := range paths {
 		if _, err := wt.Add(path); err != nil {
 			return err
 		}

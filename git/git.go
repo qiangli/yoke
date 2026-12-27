@@ -1234,7 +1234,7 @@ func Checkout(opts CheckoutOptions) (*Result, error) {
 	case opts.Create:
 		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false, func() {})
 	default:
-		res, err = checkoutExisting(r, w, opts.Branch, false, func() {})
+		res, err = checkoutExisting(r, w, opts.Branch, false, false, func() {})
 		if err == nil && res.ExitCode == 0 && res.Stdout == "" {
 			head, herr := r.Head()
 			if herr != nil {

@@ -270,7 +270,7 @@ func applyOneFile(current []string, endsNewline bool, hunks []applyHunk) ([]stri
 		if start < 0 {
 			start = 0
 		}
-		if start < pos {
+		if start < pos || start > len(current) {
 			return nil, false, fmt.Errorf("apply: overlapping hunks")
 		}
 		out = append(out, current[pos:start]...)
@@ -365,6 +365,9 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 				ExitCode: 128,
 			}, nil
 		}
+		if len(raw) == 0 {
+			return &ExecResult{Stderr: "error: No valid patches in input\n", ExitCode: 128}, nil
+		}
 		parsed, err := parseApplyPatch(string(raw))
 		if err != nil {
 			if err == ErrUnsupported {
@@ -378,8 +381,13 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 	// Before anything is read or written through a path.
 	var names, writes []string
 	special := false
+	touched := map[string]bool{}
 	for _, f := range files {
 		special = special || f.special
+		if f.oldPath != "" && touched[f.oldPath] || f.newPath != "" && touched[f.newPath] {
+			return nil, ErrUnsupported
+		}
+		touched[f.oldPath], touched[f.newPath] = true, true
 		for _, name := range []string{f.oldPath, f.newPath} {
 			if name != "" {
 				names = append(names, name)

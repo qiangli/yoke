@@ -34,8 +34,8 @@ func TestNativeCommitAllowEmpty(t *testing.T) {
 
 	// Clean tree, no --allow-empty: refuse, like host git.
 	noFlag := append(append([]string{}, id...), "commit", "-qm", "must refuse")
-	if _, err := Exec(ctx, dir, noFlag); err == nil {
-		t.Fatal("clean-tree commit without --allow-empty succeeded, want error")
+	if res, err := Exec(ctx, dir, noFlag); err != nil || res.ExitCode != 1 || !strings.Contains(res.Stdout, "nothing to commit, working tree clean") {
+		t.Fatalf("clean-tree commit: %+v, %v", res, err)
 	}
 
 	// The full worker form must create the empty commit, quietly.

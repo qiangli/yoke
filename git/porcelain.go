@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -34,17 +35,26 @@ type porcelainState struct {
 }
 
 func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainState, error) {
+	return loadPorcelainStateWithConflicts(repo, wt, false)
+}
+
+func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree, conflicts bool) (*porcelainState, error) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err
 	}
 	ps := &porcelainState{idx: idx, tracked: map[string][2]byte{}}
+	unmerged := map[string]uint8{}
 	idxMap := make(map[string]*index.Entry, len(idx.Entries))
 	for _, e := range idx.Entries {
 		switch {
 		case e.Stage != 0: // a merged entry is stage 0 (go-git's index.Merged is 1)
-			ps.unsupported = "unmerged index entries"
-			return ps, nil
+			if !conflicts {
+				ps.unsupported = "unmerged index entries"
+				return ps, nil
+			}
+			unmerged[e.Name] |= 1 << (e.Stage - 1)
+			continue
 		case e.IntentToAdd:
 			ps.unsupported = "intent-to-add index entries"
 			return ps, nil
@@ -64,6 +74,9 @@ func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainS
 	}
 	wtLetter := map[string]byte{}
 	for path, fs := range st {
+		if unmerged[path] != 0 {
+			continue
+		}
 		if fs.Staging == gogit.Untracked && fs.Worktree == gogit.Untracked {
 			ps.untracked = append(ps.untracked, path)
 			continue
@@ -98,11 +111,18 @@ func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainS
 		}
 	}
 
+	// Bits correspond to the index's base, ours and theirs entries.
+	conflictXY := [8]string{"", "DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+	for name, stages := range unmerged {
+		xy := conflictXY[stages]
+		ps.tracked[name] = [2]byte{xy[0], xy[1]}
+	}
+
 	// Submodule content: " m" modified tracked content, " ?" untracked
 	// content only. A moved pin (" M") is already in st.
 	root := wt.Filesystem.Root()
 	for _, e := range idx.Entries {
-		if e.Mode != filemode.Submodule {
+		if e.Stage != 0 || e.Mode != filemode.Submodule {
 			continue
 		}
 		if xy, ok := ps.tracked[e.Name]; ok && xy[1] != ' ' {
@@ -253,32 +273,40 @@ func headEntries(repo *gogit.Repository) (map[string]object.TreeEntry, error) {
 // submoduleDirt reports 'm' (tracked content changed), '?' (only
 // untracked content) or ' ' for the submodule checkout at dir.
 func submoduleDirt(dir string) byte {
+	modified, untracked := submoduleContent(dir)
+	if modified {
+		return 'm'
+	}
+	if untracked {
+		return '?'
+	}
+	return ' '
+}
+
+func submoduleContent(dir string) (modified, untracked bool) {
 	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-		return ' '
+		return false, false
 	}
 	sub, err := openCheckout(dir)
 	if err != nil {
-		return ' '
+		return false, false
 	}
 	swt, err := sub.Worktree()
 	if err != nil {
-		return ' '
+		return false, false
 	}
 	st, err := worktreeStatus(swt)
 	if err != nil {
-		return ' '
+		return false, false
 	}
-	dirt := byte(' ')
 	for _, fs := range st {
 		if fs.Worktree == gogit.Untracked && fs.Staging == gogit.Untracked {
-			dirt = '?'
-			continue
-		}
-		if fs.Worktree != gogit.Unmodified || fs.Staging != gogit.Unmodified {
-			return 'm'
+			untracked = true
+		} else if fs.Worktree != gogit.Unmodified || fs.Staging != gogit.Unmodified {
+			modified = true
 		}
 	}
-	return dirt
+	return modified, untracked
 }
 
 // sortedTracked returns the tracked-change paths in byte order.
@@ -295,6 +323,10 @@ func (ps *porcelainState) sortedTracked() []string {
 // untracked file inside a directory that holds no tracked path is shown
 // as that outermost directory ("dir/").
 func (ps *porcelainState) collapsedUntracked(specs ...string) []string {
+	return ps.collapseUntracked(func(p string) bool { return statusMatches(specs, p) })
+}
+
+func (ps *porcelainState) collapseUntracked(matches func(string) bool) []string {
 	indexDirs := map[string]bool{}
 	for _, e := range ps.idx.Entries {
 		for d := pathDir(e.Name); d != ""; d = pathDir(d) {
@@ -308,7 +340,7 @@ func (ps *porcelainState) collapsedUntracked(specs ...string) []string {
 		parts := strings.Split(p, "/")
 		for i := 1; i < len(parts); i++ {
 			d := strings.Join(parts[:i], "/")
-			if !indexDirs[d] && statusMatches(specs, d+"/") {
+			if !indexDirs[d] && matches(d+"/") {
 				shown = d + "/"
 				break
 			}
@@ -334,10 +366,14 @@ func pathDir(p string) string {
 // character, a double quote, a backslash or a non-ASCII byte — and, for
 // status output (sp), a space.
 func quotePath(p string, sp bool) string {
+	return quoteStatusPath(p, sp, true)
+}
+
+func quoteStatusPath(p string, sp, highBytes bool) string {
 	needs := false
 	for i := 0; i < len(p); i++ {
 		c := p[i]
-		if c < 0x20 || c == 0x7f || c >= 0x80 || c == '"' || c == '\\' || (sp && c == ' ') {
+		if c < 0x20 || c == 0x7f || (highBytes && c >= 0x80) || c == '"' || c == '\\' || (sp && c == ' ') {
 			needs = true
 			break
 		}
@@ -369,7 +405,7 @@ func quotePath(p string, sp bool) string {
 		case '\\':
 			b.WriteString(`\\`)
 		default:
-			if c < 0x20 || c == 0x7f || c >= 0x80 {
+			if c < 0x20 || c == 0x7f || highBytes && c >= 0x80 {
 				fmt.Fprintf(&b, "\\%03o", c)
 			} else {
 				b.WriteByte(c)
@@ -437,4 +473,62 @@ func ignoredFiles(root string, ps *porcelainState) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// statusRenames pairs exact staged renames after path filtering. Similarity
+// matches and ambiguous pairs are left to the caller to decline.
+func statusRenames(repo *gogit.Repository, ps *porcelainState) (map[string]string, error) {
+	head, err := headEntries(repo)
+	if err != nil {
+		return nil, err
+	}
+	type identity struct {
+		hash plumbing.Hash
+		kind int
+	}
+	deleted := map[identity][]string{}
+	added := map[identity][]string{}
+	for name, xy := range ps.tracked {
+		if xy[0] == 'D' {
+			e := head[name]
+			key := identity{e.Hash, entryTypeClass(e.Mode)}
+			deleted[key] = append(deleted[key], name)
+		}
+	}
+	for _, e := range ps.idx.Entries {
+		if ps.tracked[e.Name][0] == 'A' {
+			key := identity{e.Hash, entryTypeClass(e.Mode)}
+			added[key] = append(added[key], e.Name)
+		}
+	}
+	renames := map[string]string{}
+	for id, sources := range deleted {
+		destinations := added[id]
+		if len(destinations) == 0 {
+			continue
+		}
+		if len(sources) != 1 || len(destinations) != 1 {
+			return nil, ErrUnsupported
+		}
+		dest, source := destinations[0], sources[0]
+		ps.tracked[dest] = [2]byte{'R', ps.tracked[dest][1]}
+		delete(ps.tracked, source)
+		renames[dest] = source
+		delete(added, id)
+		delete(deleted, id)
+	}
+	if len(added) != 0 && len(deleted) != 0 {
+		return nil, ErrUnsupported
+	}
+	return renames, nil
+}
+
+// collapsedIgnored uses the same directory folding as untracked status,
+// keeping a pathname inside a directory that has a tracked or visible file.
+func (ps *porcelainState) collapseIgnored(paths []string, matches func(string) bool) []string {
+	idx := &index.Index{Entries: slices.Clone(ps.idx.Entries)}
+	for _, p := range ps.untracked {
+		idx.Entries = append(idx.Entries, &index.Entry{Name: p})
+	}
+	return (&porcelainState{idx: idx, untracked: paths}).collapseUntracked(matches)
 }

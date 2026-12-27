@@ -156,3 +156,15 @@ func authorFromContext(ctx context.Context) (name, email string) {
 	a, _ := ctx.Value(authorKey{}).([2]string)
 	return a[0], a[1]
 }
+
+type strictCommitIdentityKey struct{}
+
+// WithRequiredCommitIdentity makes argv commits require an author identity.
+func WithRequiredCommitIdentity(ctx context.Context) context.Context {
+	return context.WithValue(ctx, strictCommitIdentityKey{}, true)
+}
+
+func strictCommitIdentity(ctx context.Context) bool {
+	required, _ := ctx.Value(strictCommitIdentityKey{}).(bool)
+	return required
+}

@@ -228,6 +228,11 @@ func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, erro
 		return fatal("No pathspec was given. Which files should I remove?")
 	}
 
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	idx, err := repo.Storer.Index()
 	if err != nil || idx.Version > index.EncodeVersionSupported {
 		return nil, ErrUnsupported
@@ -240,6 +245,7 @@ func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, erro
 
 	seen := make([]int, len(specs))
 	var list []*index.Entry
+	selected := map[string]bool{}
 	for _, e := range idx.Entries {
 		matched := false
 		for i, s := range specs {
@@ -253,10 +259,13 @@ func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, erro
 		if !matched {
 			continue
 		}
-		if e.Stage != 0 || e.IntentToAdd || e.Mode == filemode.Submodule {
+		if e.IntentToAdd || e.Mode == filemode.Submodule {
 			return nil, ErrUnsupported
 		}
-		list = append(list, e)
+		if !selected[e.Name] {
+			list = append(list, e)
+			selected[e.Name] = true
+		}
 	}
 	seenAny := false
 	for i, s := range specs {
@@ -334,12 +343,15 @@ func nativeRm(ctx context.Context, dir string, args []string) (*ExecResult, erro
 // --cached, either of them). A path already gone from disk (or replaced
 // by a directory) always may.
 func rmCheckLocalMods(ctx context.Context, repo *gogit.Repository, wt *gogit.Worktree, root string, list []*index.Entry, cached bool) (*ExecResult, error) {
-	ps, err := loadPorcelainState(repo, wt)
+	ps, err := loadPorcelainStateWithConflicts(repo, wt, true)
 	if err != nil || (ps.unsupported != "" && ps.unsupported != unsupportedRenames) {
 		return nil, ErrUnsupported
 	}
 	var filesStaged, filesCached, filesLocal []string
 	for _, e := range list {
+		if e.Stage != 0 {
+			continue
+		}
 		fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name)))
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {

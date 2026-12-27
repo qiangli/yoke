@@ -380,3 +380,48 @@ func TestSwitchCreateMatchesHostGit(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckoutHeadAndPreviousBranch(t *testing.T) {
+	seed := makeTwoCommitRepo(t)
+	main := currentBranch(t, seed)
+	t.Setenv("LC_ALL", "C")
+	steps := [][]string{
+		{"checkout", "-q", "-b", "side"},
+		{"checkout", "-q", main},
+		{"checkout", "HEAD"},
+		{"checkout", "-q", "HEAD"},
+		{"checkout", "@"},
+		{"switch", "-q", "-"},
+		{"checkout", "-q", "side"},
+		{"switch", "-q", "-"},
+		{"checkout", "-B", "topic"},
+		{"checkout", "--detach", "HEAD"},
+		{"switch", "-C", "topic", "HEAD"},
+	}
+	branches := []string{"side", main, main, main, main, "side", "side", "side", "topic", "", "topic"}
+	outputs := []string{"", "", "M\ta.txt\n", "", "M\ta.txt\n", "", "", "", "M\ta.txt\n", "M\ta.txt\n", "M\ta.txt\n"}
+	host := ""
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		host = t.TempDir()
+		hostGit(t, host, "clone", "-q", seed, ".")
+		hostGit(t, host, "branch", "--unset-upstream")
+		write(t, host, "a.txt", "local work\n")
+	}
+	write(t, seed, "a.txt", "local work\n")
+	for i, args := range steps {
+		got := mustExec(t, seed, args...)
+		if got.Stdout != outputs[i] {
+			t.Fatalf("%v stdout = %q, want %q", args, got.Stdout, outputs[i])
+		}
+		branch := mustExec(t, seed, "branch", "--show-current").Stdout
+		if strings.TrimSpace(branch) != branches[i] || readA(t, seed) != "local work\n" {
+			t.Fatalf("%v branch = %q, worktree = %q", args, branch, readA(t, seed))
+		}
+		if host != "" {
+			out, _, code := hostGitCode(t, host, args...)
+			if code != 0 || out != got.Stdout || hostGit(t, host, "branch", "--show-current") != branch {
+				t.Fatalf("%v: host (%d, %q), native (%d, %q)", args, code, out, got.ExitCode, got.Stdout)
+			}
+		}
+	}
+}

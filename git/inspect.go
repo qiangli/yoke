@@ -15,15 +15,11 @@ import (
 // resolveCommit resolves a revision string (branch, tag, short/full
 // SHA, HEAD~N, …) to its commit object.
 func resolveCommit(r *gogit.Repository, rev string) (*object.Commit, error) {
-	hash, err := r.ResolveRevision(plumbing.Revision(rev))
+	commit, err := writeCommitTarget(r, rev)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %q: %w", rev, err)
 	}
-	c, err := r.CommitObject(*hash)
-	if err != nil {
-		return nil, fmt.Errorf("commit %s: %w", hash, err)
-	}
-	return c, nil
+	return commit, nil
 }
 
 // MergeBase returns the best common ancestor(s) of two revisions, one
@@ -36,11 +32,11 @@ func MergeBase(repoPath, revA, revB string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	ca, err := resolveCommit(r, revA)
+	ca, err := writeCommitTarget(r, revA)
 	if err != nil {
 		return nil, err
 	}
-	cb, err := resolveCommit(r, revB)
+	cb, err := writeCommitTarget(r, revB)
 	if err != nil {
 		return nil, err
 	}
@@ -351,11 +347,15 @@ func DiffCommits(repoPath, revA, revB string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	patch, err := ca.Patch(cb)
+	base, err := ca.Tree()
 	if err != nil {
-		return "", fmt.Errorf("diff: %w", err)
+		return "", err
 	}
-	return patch.String(), nil
+	target, err := cb.Tree()
+	if err != nil {
+		return "", err
+	}
+	return renderTreePatch(r, base, target, nil, false)
 }
 
 // commitPatch renders the patch a commit introduced relative to its

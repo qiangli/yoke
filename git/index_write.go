@@ -1,0 +1,330 @@
+package git
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing/object"
+)
+
+func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
+	if len(args) != 0 || os.Getenv("GIT_INDEX_FILE") != "" {
+		return nil, ErrUnsupported
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range idx.Entries {
+		if e.Stage != 0 {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: git-write-tree: error building trees (unmerged index)\n"}, nil
+		}
+	}
+	h, err := writeIndexTree(repo, idx)
+	if err != nil {
+		return nil, err
+	}
+	return &ExecResult{Stdout: h.String() + "\n"}, nil
+}
+
+func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, error) {
+	dirs := map[string][]object.TreeEntry{".": nil}
+	files := map[string]bool{}
+	for _, e := range idx.Entries {
+		if e.IntentToAdd {
+			continue
+		}
+		if e.Stage != 0 || files[e.Name] {
+			return plumbing.ZeroHash, ErrUnsupported
+		}
+		if e.Mode != filemode.Submodule {
+			if !e.Mode.IsFile() {
+				return plumbing.ZeroHash, ErrUnsupported
+			}
+			if _, err := repo.BlobObject(e.Hash); err != nil {
+				return plumbing.ZeroHash, err
+			}
+		}
+		files[e.Name] = true
+		dir := path.Dir(e.Name)
+		dirs[dir] = append(dirs[dir], object.TreeEntry{Name: path.Base(e.Name), Mode: canonicalEntryMode(e.Mode), Hash: e.Hash})
+		for parent := dir; parent != "."; {
+			next := path.Dir(parent)
+			if _, ok := dirs[next]; !ok {
+				dirs[next] = nil
+			}
+			parent = next
+		}
+	}
+	names := make([]string, 0, len(dirs))
+	for dir := range dirs {
+		if files[dir] {
+			return plumbing.ZeroHash, ErrUnsupported
+		}
+		names = append(names, dir)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if names[j] == "." {
+			return names[i] != "."
+		}
+		return names[i] != "." && len(names[i]) > len(names[j])
+	})
+	for _, dir := range names {
+		entries := dirs[dir]
+		sort.Sort(object.TreeEntrySorter(entries))
+		obj := repo.Storer.NewEncodedObject()
+		if err := (&object.Tree{Entries: entries}).Encode(obj); err != nil {
+			return plumbing.ZeroHash, err
+		}
+		h, err := repo.Storer.SetEncodedObject(obj)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		if dir == "." {
+			return h, nil
+		}
+		parent := path.Dir(dir)
+		dirs[parent] = append(dirs[parent], object.TreeEntry{Name: path.Base(dir), Mode: filemode.Dir, Hash: h})
+	}
+	return plumbing.ZeroHash, ErrUnsupported
+}
+
+func nativeRefreshIndex(_ context.Context, dir string, args []string) (*ExecResult, error) {
+	var quiet, refresh, quietRefresh, add, remove, end bool
+	var paths []string
+	var chmod string
+	for _, arg := range args {
+		switch {
+		case end:
+			paths = append(paths, arg)
+		case arg == "--":
+			end = true
+		case arg == "--chmod=+x" || arg == "--chmod=-x":
+			if len(paths) != 0 || chmod != "" {
+				return nil, ErrUnsupported
+			}
+			chmod = arg[len("--chmod="):]
+		case arg == "--add":
+			if len(paths) != 0 {
+				return nil, ErrUnsupported
+			}
+			add = true
+		case arg == "--remove":
+			if len(paths) != 0 {
+				return nil, ErrUnsupported
+			}
+			remove = true
+		case arg == "-q":
+			quiet = true
+		case arg == "--refresh" || arg == "--really-refresh":
+			refresh, quietRefresh = true, quiet
+		case !strings.HasPrefix(arg, "-"):
+			paths = append(paths, arg)
+		default:
+			return nil, ErrUnsupported
+		}
+	}
+	if refresh && (len(paths) != 0 || add || remove || chmod != "") {
+		return nil, ErrUnsupported
+	}
+	if !refresh && !add && !remove && chmod == "" {
+		return nil, ErrUnsupported
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	if !refresh {
+		return updateIndexPaths(repo, wt, dir, idx, paths, add, remove, chmod)
+	}
+	st, err := worktreeStatus(wt)
+	if err != nil {
+		return nil, err
+	}
+	result := &ExecResult{}
+	var messages []string
+	seen := map[string]bool{}
+	changed := false
+	for _, e := range idx.Entries {
+		if seen[e.Name] || e.SkipWorktree {
+			continue
+		}
+		seen[e.Name] = true
+		switch {
+		case e.Stage != 0:
+			messages = append(messages, e.Name+": needs merge\n")
+			result.ExitCode = 1
+		case e.IntentToAdd || st[e.Name] != nil && st[e.Name].Worktree != gogit.Unmodified:
+			if !quietRefresh {
+				messages = append(messages, e.Name+": needs update\n")
+				result.ExitCode = 1
+			}
+		default:
+			if !e.Mode.IsFile() || symlinkedParent(wt.Filesystem.Root(), e.Name) != "" {
+				continue
+			}
+			prior := *e
+			if err := refreshIndexStat(filepath.Join(wt.Filesystem.Root(), e.Name), e); err == nil && *e != prior {
+				changed = true
+			}
+		}
+	}
+	sort.Strings(messages)
+	result.Stdout = strings.Join(messages, "")
+	if changed {
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return nil, fmt.Errorf("refresh index: %w", err)
+		}
+	}
+	return result, nil
+}
+
+func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(), error) {
+	if os.Getenv("GIT_INDEX_FILE") != "" {
+		return nil, fmt.Errorf("%w: alternate index", ErrUnsupported)
+	}
+	name := repoIndexPath(repo, wt)
+	if name == "" {
+		return nil, ErrUnsupported
+	}
+	if info, err := os.Lstat(name); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("index %q is not a regular file", name)
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	f, err := os.OpenFile(name+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock index: %w", err)
+	}
+	f.Close()
+	return func() { _ = os.Remove(f.Name()) }, nil
+}
+
+func unmergedNames(repo *gogit.Repository) ([]string, error) {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range idx.Entries {
+		if e.Stage != 0 {
+			names = append(names, e.Name)
+		}
+	}
+	return sortedUnique(names), nil
+}
+
+func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, paths []string, add, remove bool, chmod string) (*ExecResult, error) {
+	root := wt.Filesystem.Root()
+	var stage, drop []string
+	for _, arg := range paths {
+		name, err := writePath(root, dir, arg)
+		if err != nil {
+			return writePathFailure(err)
+		}
+		if name == "" || strings.HasSuffix(name, "/") || symlinkedParent(root, name) != "" {
+			return nil, ErrUnsupported
+		}
+		entry, _ := idx.Entry(name)
+		for _, e := range idx.Entries {
+			if e.Name == name && (e.Stage != 0 || e.SkipWorktree || e.IntentToAdd || !e.Mode.IsFile()) ||
+				strings.HasPrefix(name, e.Name+"/") || strings.HasPrefix(e.Name, name+"/") {
+				return nil, ErrUnsupported
+			}
+		}
+		info, err := os.Lstat(filepath.Join(root, name))
+		switch {
+		case os.IsNotExist(err):
+			if entry != nil && remove {
+				drop = append(drop, name)
+			} else if !remove {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: %s: does not exist\n", arg)}, nil
+			}
+		case err != nil:
+			return nil, err
+		case chmod != "" && !info.Mode().IsRegular():
+			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: git update-index: cannot chmod %s '%s'\n", chmod, arg)}, nil
+		case !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0:
+			return nil, ErrUnsupported
+		case entry == nil && !add:
+			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: %s: cannot add to the index without --add\n", arg)}, nil
+		default:
+			stage = append(stage, name)
+		}
+	}
+	restore := keepIndex(repo, wt)
+	done := false
+	defer func() {
+		if !done {
+			restore()
+		}
+	}()
+	before, modes := indexSnapshot(repo), indexModes(repo)
+	for _, name := range stage {
+		if err := addPath(repo, wt, name); err != nil {
+			return nil, err
+		}
+	}
+	if len(drop) > 0 {
+		idx, err := repo.Storer.Index()
+		if err != nil {
+			return nil, err
+		}
+		replaceSelectedIndex(idx, nil, drop)
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return nil, err
+		}
+	}
+	if err := finishAdd(repo, root, before, modes); err != nil {
+		return nil, err
+	}
+	if chmod != "" && len(stage) > 0 {
+		idx, err := repo.Storer.Index()
+		if err != nil {
+			return nil, err
+		}
+		mode := filemode.Regular
+		if chmod == "+x" {
+			mode = filemode.Executable
+		}
+		for _, name := range stage {
+			entry, err := idx.Entry(name)
+			if err != nil {
+				return nil, err
+			}
+			entry.Mode = mode
+		}
+		idx.Cache = nil
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return nil, err
+		}
+	}
+	done = true
+	return &ExecResult{}, nil
+}

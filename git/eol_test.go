@@ -97,9 +97,12 @@ func TestCheckoutEOLMatchesHostGit(t *testing.T) {
 	needHostGit(t)
 	src := eolRepo(t)
 	hostGit(t, src, "checkout", "-qb", "next")
-	for _, n := range []string{"a.ps1", "a.sh", "a.png", "sub/a.txt", "new/deep/n.txt", "n.cmd"} {
+	for _, n := range []string{"a.ps1", "a.sh", "a.png", "sub/a.txt"} {
 		write(t, src, n, "one\ntwo\nthree\n")
 	}
+	// Use distinct content for new paths so this tests EOL conversion independently of rename reporting.
+	write(t, src, "new/deep/n.txt", "new nested text\n")
+	write(t, src, "n.cmd", "new command file\n")
 	hostGit(t, src, "rm", "-q", "a.bat")
 	hostGit(t, src, "add", ".")
 	hostGit(t, src, "commit", "-qm", "two")

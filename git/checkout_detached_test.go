@@ -121,7 +121,7 @@ func TestNativeCheckoutDetached(t *testing.T) {
 				if rawHead.Type() != plumbing.SymbolicReference || rawHead.Target() != branch {
 					t.Fatalf("branch checkout detached: %s", rawHead)
 				}
-				if !tc.quiet && res.Stdout != "Switched to branch 'topic'\n" {
+				if !tc.quiet && (res.Stdout != "" || res.Stderr != "Switched to branch 'topic'\n") {
 					t.Fatalf("branch output changed: %+v", res)
 				}
 			} else {

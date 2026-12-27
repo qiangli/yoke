@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -24,14 +25,15 @@ import (
 // this: it wrote LF where a rule says eol=crlf, and saw a CRLF file as
 // changed.
 //
-// Toward the working tree only an explicit eol=crlf converts.
+// On checkout, a path without an explicit line ending uses core.autocrlf.
 type eolFilter struct {
-	repo     *gogit.Repository
-	root     string
-	autocrlf bool
-	dirs     map[string][]attrRule
-	info     []attrRule
-	macros   map[string][]gitattributes.Attribute
+	repo         *gogit.Repository
+	root         string
+	autocrlf     bool
+	checkoutCRLF bool
+	dirs         map[string][]attrRule
+	info         []attrRule
+	macros       map[string][]gitattributes.Attribute
 }
 
 // eolAction is what happens to one path.
@@ -48,11 +50,14 @@ type attrRule struct {
 
 func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 	mode := coreAutoCRLF(repo)
+	eol, _ := configValue(repo, "core", "eol")
+	checkoutCRLF := mode == "true" || mode == "false" && (eol == "crlf" || (eol == "" || eol == "native") && runtime.GOOS == "windows")
 	f := &eolFilter{
 		repo: repo, root: root,
-		autocrlf: mode == "true" || mode == "input",
-		dirs:     map[string][]attrRule{},
-		macros:   map[string][]gitattributes.Attribute{},
+		autocrlf:     mode == "true" || mode == "input",
+		checkoutCRLF: checkoutCRLF,
+		dirs:         map[string][]attrRule{},
+		macros:       map[string][]gitattributes.Attribute{},
 	}
 	binary, _ := gitattributes.ParseAttributesLine("[attr]binary -diff -merge -text", nil, true)
 	f.macros["binary"] = binary.Attributes
@@ -172,21 +177,12 @@ func attrPattern(p string) *regexp.Regexp {
 	return re
 }
 
-// action resolves the attributes of a path: the files from the top down, then
-// info/attributes, and in each the later line wins.
-func (f *eolFilter) action(name string) eolAction {
-	var text, eol, crlf gitattributes.Attribute
+// visitAttrs applies path attributes in order from the root to info/attributes.
+func (f *eolFilter) visitAttrs(name string, visit func(gitattributes.Attribute)) {
 	var set func(attrs []gitattributes.Attribute, depth int)
 	set = func(attrs []gitattributes.Attribute, depth int) {
 		for _, a := range attrs {
-			switch a.Name() {
-			case "text":
-				text = a
-			case "eol":
-				eol = a
-			case "crlf":
-				crlf = a
-			}
+			visit(a)
 			if a.IsSet() && depth < 10 {
 				set(f.macros[a.Name()], depth+1)
 			}
@@ -206,18 +202,41 @@ func (f *eolFilter) action(name string) eolAction {
 		}
 	}
 	apply(f.info, name)
+}
+
+func (f *eolFilter) action(name string) eolAction {
+	var text, eol, crlf gitattributes.Attribute
+	f.visitAttrs(name, func(a gitattributes.Attribute) {
+		switch a.Name() {
+		case "text":
+			text = a
+		case "eol":
+			eol = a
+		case "crlf":
+			crlf = a
+		}
+	})
 
 	// convert.c: text decides, and crlf where text says nothing.
+	checkoutCRLF := f.checkoutCRLF
+	switch valueOf(eol) {
+	case "crlf":
+		checkoutCRLF = true
+	case "lf":
+		checkoutCRLF = false
+	}
 	for _, a := range []gitattributes.Attribute{text, crlf} {
 		switch {
 		case a == nil || a.IsUnspecified():
 			continue
 		case a.IsUnset():
 			return eolAction{}
-		case a.IsSet(), a.Value() == "input":
-			return eolAction{clean: true, crlf: valueOf(eol) == "crlf"}
+		case a.Value() == "input":
+			return eolAction{clean: true}
+		case a.IsSet():
+			return eolAction{clean: true, crlf: checkoutCRLF}
 		case a.Value() == "auto":
-			return eolAction{clean: true, auto: true, crlf: valueOf(eol) == "crlf"}
+			return eolAction{clean: true, auto: true, crlf: checkoutCRLF}
 		}
 	}
 	switch valueOf(eol) {
@@ -226,7 +245,7 @@ func (f *eolFilter) action(name string) eolAction {
 	case "lf":
 		return eolAction{clean: true}
 	}
-	return eolAction{clean: f.autocrlf, auto: true}
+	return eolAction{clean: f.autocrlf, auto: true, crlf: f.autocrlf && f.checkoutCRLF}
 }
 
 func valueOf(a gitattributes.Attribute) string {

@@ -604,7 +604,7 @@ func TestNativeWorktree_AddRemoveList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list --porcelain: %v", err)
 	}
-	if !strings.Contains(res.Stdout, "worktree "+wt1) || !strings.Contains(res.Stdout, "branch refs/heads/"+base) {
+	if !strings.Contains(res.Stdout, "worktree "+evalSymlinksPartial(wt1)) || !strings.Contains(res.Stdout, "branch refs/heads/"+base) {
 		t.Errorf("porcelain = %q", res.Stdout)
 	}
 
@@ -713,7 +713,7 @@ func TestNativeStash_PushPopList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stash list: %v", err)
 	}
-	if !strings.Contains(res.Stdout, "stash@{0}: test stash") {
+	if !strings.Contains(res.Stdout, "stash@{0}: On "+currentBranch(t, dir)+": test stash") {
 		t.Errorf("list = %q", res.Stdout)
 	}
 
@@ -722,7 +722,7 @@ func TestNativeStash_PushPopList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stash pop: %v", err)
 	}
-	if !strings.Contains(res.Stdout, "Dropped stash@{0}") {
+	if !strings.Contains(res.Stdout, "Dropped refs/stash@{0}") {
 		t.Errorf("pop = %q", res.Stdout)
 	}
 	if got := readFile(t, dir, "a.txt"); got != "stashed change\n" {
@@ -829,9 +829,8 @@ func TestNativeStash_PathspecConflictAndRef(t *testing.T) {
 	}
 
 	for _, argv := range [][]string{
-		{"stash", "drop"},
-		{"stash", "push", "--index"},
-		{"stash", "push", "-u"},
+		{"stash", "apply", "--index"},
+		{"stash", "push", "-u", "--", "a.txt"},
 	} {
 		if _, err := Exec(ctx, dir, argv); err != ErrUnsupported {
 			t.Errorf("stash %v err = %v, want ErrUnsupported", argv, err)
@@ -979,8 +978,8 @@ func TestNativeReset_HardSoft(t *testing.T) {
 	if res.ExitCode != 128 {
 		t.Errorf("soft with paths = %+v, want exit 128", res)
 	}
-	if _, err := Exec(ctx, dir, []string{"reset", "--keep"}); err != ErrUnsupported {
-		t.Errorf("reset --keep err = %v, want ErrUnsupported", err)
+	if res, err := Exec(ctx, dir, []string{"reset", "--keep"}); err != nil || res.ExitCode != 0 {
+		t.Errorf("reset --keep: %+v, %v", res, err)
 	}
 }
 
@@ -1272,29 +1271,37 @@ func TestNativeCheckout_Sides(t *testing.T) {
 		t.Errorf("a.txt after -f checkout = %q", got)
 	}
 
-	// Crafted conflict: --theirs takes stage 3, --ours stage 2.
-	craftUnmerged(t, dir, "a.txt", "other branch\n", "our side\n", "their side\n")
-	if _, err := Exec(ctx, dir, []string{"checkout", "--theirs", "--", "a.txt"}); err != nil {
-		t.Fatalf("checkout --theirs: %v", err)
-	}
-	if got := readFile(t, dir, "a.txt"); got != "their side\n" {
-		t.Errorf("a.txt after --theirs = %q", got)
-	}
-	craftUnmerged(t, dir, "a.txt", "other branch\n", "our side\n", "their side\n")
-	if _, err := Exec(ctx, dir, []string{"checkout", "--ours", "a.txt"}); err != nil {
-		t.Fatalf("checkout --ours: %v", err)
-	}
-	if got := readFile(t, dir, "a.txt"); got != "our side\n" {
-		t.Errorf("a.txt after --ours = %q", got)
-	}
-
-	// Merged paths are not triage candidates: loud exit 1.
-	res, err = Exec(ctx, dir, []string{"checkout", "--theirs", "a.txt"})
-	if err != nil {
-		t.Fatalf("theirs on merged: %v", err)
-	}
-	if res.ExitCode != 1 {
-		t.Errorf("theirs on merged = %+v, want exit 1", res)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"checkout", "--theirs", "--", "a.txt"}, "their side\n"},
+		{[]string{"restore", "--ours", "a.txt"}, "our side\n"},
+	} {
+		craftUnmerged(t, dir, "a.txt", "other branch\n", "our side\n", "their side\n")
+		indexPath := filepath.Join(dir, ".git", "index")
+		before, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := Exec(ctx, dir, tc.args)
+		if err != nil || res.ExitCode != 0 {
+			t.Fatalf("%v: %+v, %v", tc.args, res, err)
+		}
+		if got := readFile(t, dir, "a.txt"); got != tc.want {
+			t.Errorf("%v wrote %q, want %q", tc.args, got, tc.want)
+		}
+		after, err := os.ReadFile(indexPath)
+		if err != nil || string(after) != string(before) {
+			t.Fatalf("%v changed the index: %v", tc.args, err)
+		}
+		if _, err := os.Stat("/usr/bin/git"); err == nil {
+			craftUnmerged(t, dir, "a.txt", "other branch\n", "our side\n", "their side\n")
+			out, stderr, code := hostGitCode(t, dir, tc.args...)
+			if code != res.ExitCode || out != res.Stdout || readFile(t, dir, "a.txt") != tc.want {
+				t.Fatalf("system Git %v: stdout %q, stderr %q, exit %d", tc.args, out, stderr, code)
+			}
+		}
 	}
 }
 

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
+	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
@@ -72,7 +72,14 @@ func mainGitDir(dir string) (string, string, error) {
 	return abs, comm, nil
 }
 
-func nativeWorktree(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeWorktree(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	for key := range ConfigOverridesFromContext(ctx) {
+		switch key {
+		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
+		default:
+			return nil, ErrUnsupported
+		}
+	}
 	if len(args) == 0 {
 		return worktreeList(dir, false)
 	}
@@ -183,12 +190,16 @@ func worktreeAdminHEAD(mainGit, name string) (ref string, hash plumbing.Hash, wt
 	if err != nil {
 		return "", plumbing.ZeroHash, "", err
 	}
-	wtPath = filepath.Dir(strings.TrimSpace(string(gd)))
+	gitfile := strings.TrimSpace(string(gd))
+	if !filepath.IsAbs(gitfile) {
+		gitfile = filepath.Join(admin, gitfile)
+	}
+	wtPath = filepath.Dir(gitfile)
 	return ref, hash, wtPath, nil
 }
 
 func worktreeAdd(dir string, args []string) (*ExecResult, error) {
-	force, detach := false, false
+	force, detach, quiet := false, false, false
 	newBranch := ""
 	var positionals []string
 	for i := 0; i < len(args); i++ {
@@ -199,8 +210,12 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			i = len(args)
 		case "-f", "--force":
 			force = true
+		case "-q", "--quiet":
+			quiet = true
 		case "-d", "--detach":
 			detach = true
+		case "-qd", "-dq":
+			quiet, detach = true, true
 		case "-b":
 			if i+1 >= len(args) {
 				return &ExecResult{Stderr: "error: -b requires a branch name\n", ExitCode: 129}, nil
@@ -227,6 +242,12 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if !filepath.IsAbs(wtPath) {
 		wtPath = filepath.Join(dir, wtPath)
 	}
+	wtPath, err := filepath.Abs(wtPath)
+	if err != nil {
+		return nil, err
+	}
+	name := filepath.Base(wtPath)
+	wtPath = evalSymlinksPartial(wtPath)
 	commitRev := "HEAD"
 	if len(positionals) == 2 {
 		commitRev = positionals[1]
@@ -236,7 +257,7 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	_, mainGit, err := mainGitDir(dir)
+	root, mainGit, err := mainGitDir(dir)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -246,14 +267,19 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	branch := ""
 	var target *object.Commit
 	if len(positionals) == 1 && !detach && newBranch == "" {
-		name := filepath.Base(wtPath)
 		if _, err := repo.Reference(plumbing.NewBranchReferenceName(name), true); err == nil {
 			commitRev = name
 		} else {
+			if err := checkWorktreeTracking(repo, root, name, true); err != nil {
+				return nil, err
+			}
 			newBranch = name
 		}
 	}
 	if newBranch != "" {
+		if err := checkWorktreeTracking(repo, root, commitRev, false); err != nil {
+			return nil, err
+		}
 		ref := plumbing.NewBranchReferenceName(newBranch)
 		if strings.HasPrefix(newBranch, "-") || ref.Validate() != nil || newBranch == "HEAD" {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is not a valid branch name\n", newBranch), ExitCode: 128}, nil
@@ -264,9 +290,6 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		branch = newBranch
 	} else if !detach {
 		ref := plumbing.NewBranchReferenceName(commitRev)
-		if strings.HasPrefix(commitRev, "refs/heads/") {
-			ref = plumbing.ReferenceName(commitRev)
-		}
 		if r, err := repo.Reference(ref, true); err == nil {
 			if c, err := repo.CommitObject(r.Hash()); err == nil {
 				branch, target = ref.Short(), c
@@ -274,14 +297,11 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		}
 	}
 	if target == nil {
-		h, rerr := repo.ResolveRevision(plumbing.Revision(commitRev))
+		c, rerr := writeCommitTarget(repo, commitRev)
 		if rerr != nil {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", commitRev), ExitCode: 128}, nil
 		}
-		c, cerr := repo.CommitObject(*h)
-		if cerr != nil {
-			return &ExecResult{Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", commitRev), ExitCode: 128}, nil
-		}
+
 		target = c
 	}
 
@@ -290,7 +310,7 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 	if branch != "" && !force {
 		want := plumbing.NewBranchReferenceName(branch).String()
 		if ref, _, merr := mainHEAD(mainGit); merr == nil && ref == want {
-			workRoot, _, _ := mainGitDir(dir)
+			workRoot := filepath.Dir(mainGit)
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is already used by worktree at '%s'\n", commitRev, workRoot), ExitCode: 128}, nil
 		}
 		admins, _ := worktreeAdmins(mainGit)
@@ -316,6 +336,64 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 
+	symlinks, _, err := ConfigGet(root, "core.symlinks")
+	if err != nil {
+		return nil, err
+	}
+	if disabledStatusBool(strings.ToLower(symlinks)) {
+		for _, p := range paths {
+			if p.to.Mode == filemode.Symlink {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+
+	admins, err := worktreeAdmins(mainGit)
+	if err != nil {
+		return nil, ErrUnsupported
+	}
+	for _, name := range admins {
+		raw, err := os.ReadFile(filepath.Join(mainGit, "worktrees", name, "gitdir"))
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		gitfile := strings.TrimSpace(string(raw))
+		if !filepath.IsAbs(gitfile) {
+			gitfile = filepath.Join(mainGit, "worktrees", name, gitfile)
+		}
+		if evalSymlinksPartial(filepath.Dir(gitfile)) == wtPath {
+			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' is already registered as a worktree\n", positionals[0]), ExitCode: 128}, nil
+		}
+	}
+	result := &ExecResult{}
+	if !quiet {
+		abbr, err := newAbbreviator(repo)
+		if err != nil {
+			return nil, err
+		}
+		short := abbr.abbrev(target.Hash, 0)
+		subject, _ := commitSubjectBody(target.Message)
+		result.Stdout = fmt.Sprintf("HEAD is now at %s %s\n", short, subject)
+		switch {
+		case newBranch != "":
+			result.Stderr = fmt.Sprintf("Preparing worktree (new branch '%s')\n", branch)
+		case branch != "":
+			result.Stderr = fmt.Sprintf("Preparing worktree (checking out '%s')\n", branch)
+		default:
+			result.Stderr = fmt.Sprintf("Preparing worktree (detached HEAD %s)\n", short)
+		}
+	}
+
+	admin := filepath.Join(mainGit, "worktrees", name)
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(admin); os.IsNotExist(err) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		admin = filepath.Join(mainGit, "worktrees", fmt.Sprintf("%s%d", name, n))
+	}
+
 	// The path must be absent or an empty directory.
 	if fi, serr := os.Stat(wtPath); serr == nil {
 		if !fi.IsDir() {
@@ -326,16 +404,14 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' already exists\n", positionals[0]), ExitCode: 128}, nil
 		}
 	} else if err := os.MkdirAll(wtPath, 0o755); err != nil {
-		return nil, ErrUnsupported
+		return nil, err
 	}
 
-	name := filepath.Base(wtPath)
-	admin := filepath.Join(mainGit, "worktrees", name)
-	if _, serr := os.Stat(admin); serr == nil {
-		return &ExecResult{Stderr: fmt.Sprintf("fatal: '%s' already exists\n", name), ExitCode: 128}, nil
+	if err := os.MkdirAll(filepath.Dir(admin), 0o755); err != nil {
+		return nil, err
 	}
-	if err := os.MkdirAll(admin, 0o755); err != nil {
-		return nil, ErrUnsupported
+	if err := os.Mkdir(admin, 0o755); err != nil {
+		return nil, err
 	}
 	cleanup := func() {
 		os.RemoveAll(admin)
@@ -360,11 +436,9 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return nil, ErrUnsupported
 		}
 		idx.Entries = append(idx.Entries, &index.Entry{
-			Name:       p.name,
-			Hash:       p.to.Hash,
-			Mode:       p.to.Mode,
-			CreatedAt:  time.Now(),
-			ModifiedAt: time.Now(),
+			Name: p.name,
+			Hash: p.to.Hash,
+			Mode: p.to.Mode,
 		})
 	}
 	idxFile, err := os.Create(filepath.Join(admin, "index"))
@@ -411,7 +485,43 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return nil, err
 		}
 	}
-	return &ExecResult{Stdout: ""}, nil
+	return result, nil
+}
+
+// New worktree branches use the ordinary local branch defaults. Refuse
+// configurations or start points that would require setting up tracking.
+func checkWorktreeTracking(repo *gogit.Repository, dir, start string, guess bool) error {
+	if guess {
+		value, _, err := ConfigGet(dir, "worktree.guessRemote")
+		if err != nil || enabledStatusBool(strings.ToLower(value)) {
+			return ErrUnsupported
+		}
+		return nil
+	}
+	mode, _, err := ConfigGet(dir, "branch.autoSetupMerge")
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(mode) {
+	case "", "true", "yes", "on", "1":
+	case "false", "no", "off", "0":
+		return nil
+	default:
+		return ErrUnsupported
+	}
+	refs, err := repo.References()
+	if err != nil {
+		return err
+	}
+	return refs.ForEach(func(ref *plumbing.Reference) error {
+		if !ref.Name().IsRemote() {
+			return nil
+		}
+		if start == ref.Name().String() || start == ref.Name().Short() {
+			return fmt.Errorf("%w: worktree branch tracking", ErrUnsupported)
+		}
+		return nil
+	})
 }
 
 func worktreeRemove(dir string, args []string) (*ExecResult, error) {
@@ -524,7 +634,10 @@ func collectWorktrees(dir string) ([]worktreeEntry, error) {
 	}
 	var out []worktreeEntry
 	if ref, hash, merr := mainHEAD(mainGit); merr == nil {
-		e := worktreeEntry{path: workRoot, hash: hash.String()}
+		if filepath.Base(mainGit) == ".git" {
+			workRoot = filepath.Dir(mainGit)
+		}
+		e := worktreeEntry{path: evalSymlinksPartial(workRoot), hash: hash.String()}
 		if ref != "" {
 			e.branch = plumbing.ReferenceName(ref).Short()
 		}

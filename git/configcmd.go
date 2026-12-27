@@ -284,6 +284,9 @@ func applyBranchOption(cfg *config.Config, branch, name, value string, unset boo
 	return nil
 }
 
+// ErrConfigUnset means --unset matched zero or multiple values.
+var ErrConfigUnset = errors.New("config: expected exactly one value to unset")
+
 // ConfigSet writes (or with unset, removes) a config key. global=false
 // targets the repository's .git/config; global=true targets the user's
 // global config file (~/.gitconfig or the XDG equivalent), created if
@@ -298,6 +301,9 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	}
 
 	apply := func(cfg *config.Config) error {
+		if unset && len(rawLookupAll(cfg, section, subsection, name)) != 1 {
+			return ErrConfigUnset
+		}
 		// Sections go-git mirrors into typed maps get regenerated from
 		// those maps on Marshal — a raw-only write would be silently
 		// dropped. branch.* is useful enough (setting an upstream for

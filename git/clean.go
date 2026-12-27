@@ -3,12 +3,14 @@ package git
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
 // This file implements `clean -fd/-n`: removal of untracked files and
@@ -17,24 +19,29 @@ import (
 // Only files that were looked at one by one are deleted; a folder goes when it
 // is empty.
 
-func nativeClean(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	force := false
+func nativeClean(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	force := 0
 	dryRun := false
 	includeDirs := false
 	quiet := false
+	var allIgnored, onlyIgnored bool
 	var pathspecs []string
 	dashDash := false
 	for _, a := range args {
 		// Single-dash bundles (-fd, -dn) expand letter by letter.
 		// A lone "-" is never silently swallowed.
-		if a == "-" {
+		if a == "-" && !dashDash {
 			return nil, ErrUnsupported
 		}
 		if !dashDash && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") {
 			for _, c := range a[1:] {
 				switch c {
+				case 'x':
+					allIgnored = true
+				case 'X':
+					onlyIgnored = true
 				case 'f':
-					force = true
+					force++
 				case 'n':
 					dryRun = true
 				case 'd':
@@ -42,17 +49,19 @@ func nativeClean(_ context.Context, dir string, args []string) (*ExecResult, err
 				case 'q':
 					quiet = true
 				default:
-					// -x/-X/-e/-i and everything else: loud, never guessed.
+					// -e/-i and everything else: loud, never guessed.
 					return nil, ErrUnsupported
 				}
 			}
 			continue
 		}
 		switch {
+		case dashDash:
+			pathspecs = append(pathspecs, a)
 		case a == "--":
 			dashDash = true
 		case a == "--force":
-			force = true
+			force++
 		case a == "--dry-run":
 			dryRun = true
 		case a == "--quiet":
@@ -63,7 +72,10 @@ func nativeClean(_ context.Context, dir string, args []string) (*ExecResult, err
 			pathspecs = append(pathspecs, a)
 		}
 	}
-	if !force && !dryRun {
+	if len(ConfigOverridesFromContext(ctx)) != 0 || force > 1 || allIgnored && onlyIgnored {
+		return nil, ErrUnsupported
+	}
+	if force == 0 && !dryRun {
 		return &ExecResult{
 			Stderr:   "fatal: clean.requireForce defaults to true and neither -i, -n, nor -f given; refusing to clean\n",
 			ExitCode: 128,
@@ -88,11 +100,11 @@ func nativeClean(_ context.Context, dir string, args []string) (*ExecResult, err
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	c := &cleaner{root: root, tracked: map[string]bool{}, trackedDirs: map[string]bool{}, status: st, dirs: includeDirs, dryRun: dryRun, quiet: quiet}
+	c := &cleaner{root: root, tracked: map[string]bool{}, trackedDirs: map[string]bool{}, status: st, dirs: includeDirs, dryRun: dryRun, quiet: quiet, fold: ignoresCase(root), all: allIgnored, onlyIgnored: onlyIgnored}
 	for _, e := range idx.Entries {
-		c.tracked[e.Name] = true
-		for d, _ := parentOf(e.Name); d != "" && !c.trackedDirs[d]; d, _ = parentOf(d) {
-			c.trackedDirs[d] = true
+		c.tracked[c.key(e.Name)] = true
+		for d, _ := parentOf(e.Name); d != "" && !c.trackedDirs[c.key(d)]; d, _ = parentOf(d) {
+			c.trackedDirs[c.key(d)] = true
 		}
 	}
 	c.prefix = filepath.ToSlash(relToRepoRoot(root, dir, "."))
@@ -112,32 +124,90 @@ func nativeClean(_ context.Context, dir string, args []string) (*ExecResult, err
 		}
 		c.specs = append(c.specs, name)
 	}
+	if onlyIgnored {
+		lookup, err := newIgnoreLookup(root)
+		if err != nil {
+			return nil, err
+		}
+		c.ignored = map[string]bool{}
+		if err := filepath.WalkDir(root, func(full string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if full == root {
+				return nil
+			}
+			rel, err := filepath.Rel(root, full)
+			if err != nil {
+				return err
+			}
+			name := filepath.ToSlash(rel)
+			if e.Name() == ".git" || c.tracked[c.key(name)] || e.IsDir() && c.nested(name) {
+				if e.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			_, result, err := lookup.match(name, e.IsDir())
+			if err != nil {
+				return err
+			}
+			c.ignored[name] = result == gitignore.Exclude
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
 	start := c.prefix
 	if len(c.specs) > 0 {
 		start = ""
-	} else if start != "" && !includeDirs && !c.trackedDirs[start] {
+	} else if start != "" && !includeDirs && !c.trackedDirs[c.key(start)] {
 		return &ExecResult{}, nil // inside an untracked folder: needs -d
+	}
+	if start != "" && (symlinkedParent(root, start) != "" || c.nested(start)) {
+		return nil, ErrUnsupported
 	}
 	if err := c.walk(start); err != nil {
 		return nil, fmt.Errorf("clean: %w", err)
+	}
+	for _, name := range c.removals {
+		if err := os.Remove(c.full(name)); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("clean: %w", err)
+		}
 	}
 	return &ExecResult{Stdout: c.out.String()}, nil
 }
 
 type cleaner struct {
-	root, prefix         string
-	specs                []string // from the root; "" is everything
-	tracked, trackedDirs map[string]bool
-	status               gogit.Status
-	dirs, dryRun, quiet  bool
-	out                  strings.Builder
+	root, prefix           string
+	specs                  []string // from the root; "" is everything
+	tracked, trackedDirs   map[string]bool
+	status                 gogit.Status
+	dirs, dryRun, quiet    bool
+	out                    strings.Builder
+	all, onlyIgnored, fold bool
+	ignored                map[string]bool
+	removals               []string
+}
+
+func (c *cleaner) key(name string) string {
+	if c.fold {
+		return asciiLower(name)
+	}
+	return name
 }
 
 func (c *cleaner) full(name string) string { return filepath.Join(c.root, filepath.FromSlash(name)) }
 
 func (c *cleaner) untracked(name string) bool {
+	if c.all {
+		return !c.tracked[c.key(name)]
+	}
+	if c.onlyIgnored {
+		return !c.tracked[c.key(name)] && c.ignored[name]
+	}
 	s := c.status[name]
-	return !c.tracked[name] && s != nil && s.Worktree == gogit.Untracked
+	return !c.tracked[c.key(name)] && s != nil && s.Worktree == gogit.Untracked
 }
 
 func (c *cleaner) nested(dir string) bool {
@@ -174,15 +244,12 @@ func (c *cleaner) say(verb, dry, name string) {
 	if err != nil {
 		rel = name
 	}
-	fmt.Fprintf(&c.out, "%s %s%s\n", verb, filepath.ToSlash(rel), slash)
+	fmt.Fprintf(&c.out, "%s %s\n", verb, quotePath(filepath.ToSlash(rel)+slash, false))
 }
 
 func (c *cleaner) remove(name string) error {
-	if c.dryRun {
-		return nil
-	}
-	if err := os.Remove(c.full(name)); err != nil && !os.IsNotExist(err) {
-		return err
+	if !c.dryRun {
+		c.removals = append(c.removals, name)
 	}
 	return nil
 }
@@ -196,7 +263,7 @@ func (c *cleaner) walk(dir string) error {
 	for _, e := range entries {
 		name := path.Join(dir, e.Name())
 		all, below := c.wanted(name)
-		if e.Name() == ".git" || c.tracked[name] || !all && !below {
+		if e.Name() == ".git" || c.tracked[c.key(name)] || !all && !below {
 			continue
 		}
 		if !e.IsDir() {
@@ -208,7 +275,7 @@ func (c *cleaner) walk(dir string) error {
 			}
 			continue
 		}
-		if !c.trackedDirs[name] {
+		if !c.trackedDirs[c.key(name)] {
 			if c.nested(name) || len(c.specs) == 0 && !c.dirs {
 				continue
 			}
@@ -234,13 +301,13 @@ func (c *cleaner) walk(dir string) error {
 // cannot be read counts as one.
 func (c *cleaner) keeps(dir string) bool {
 	entries, err := os.ReadDir(c.full(dir))
-	if err != nil {
+	if err != nil || c.onlyIgnored && len(entries) == 0 && !c.ignored[dir] {
 		return true
 	}
 	for _, e := range entries {
 		name := path.Join(dir, e.Name())
 		if e.IsDir() {
-			if !c.nested(name) && c.keeps(name) {
+			if c.nested(name) && c.onlyIgnored || !c.nested(name) && c.keeps(name) {
 				return true
 			}
 		} else if !c.untracked(name) {

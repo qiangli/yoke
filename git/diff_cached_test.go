@@ -267,3 +267,22 @@ func TestDiffCachedEmptyNewFileMatchesHostGit(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffTwoDotPatchUsesConfiguredAbbreviation(t *testing.T) {
+	dir := makeTwoCommitRepo(t)
+	if _, err := ConfigSet(dir, "core.abbrev", "10", false, false); err != nil {
+		t.Fatal(err)
+	}
+	old := checkoutRev(t, dir, "HEAD~1:a.txt")
+	new := checkoutRev(t, dir, "HEAD:a.txt")
+	want := "diff --git a/a.txt b/a.txt\nindex " + old[:10] + ".." + new[:10] +
+		" 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n line1\n+line2\n"
+	args := []string{"diff", "HEAD~1..HEAD", "--", "a.txt"}
+	got := mustExec(t, dir, args...).Stdout
+	if got != want {
+		t.Fatalf("patch = %q, want %q", got, want)
+	}
+	if _, err := os.Stat("/usr/bin/git"); err == nil && hostGit(t, dir, args...) != got {
+		t.Fatal("patch differs from host git")
+	}
+}

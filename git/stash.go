@@ -2,14 +2,11 @@ package git
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,18 +17,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/storer"
 )
 
-// This file implements `stash push/pop/list` with real snapshot semantics:
-// push records the tracked worktree changes (full contents, binary-safe)
-// plus the HEAD base, then restores the worktree to HEAD; pop re-applies
-// file-by-file with an overlap check and drops the entry on success.
-//
-// Storage is a JSON stack under the MAIN .git dir
-// (<gitdir>/bashy-stash/stack.json) — one stack per repo, like refs/stash.
-// Known limitation, stated here and in GAPS.md: host git does not see our
-// entries and we do not see host git's stash entries; the two stacks are
-// independent. Index nuance is not preserved (pop stages what it restores;
-// --index/--staged are rejected loudly).
-
+// Older native stashes lived in a private JSON file. Keep them readable
+// and poppable after new pushes moved to refs/stash.
 // stashFile is one snapshotted path.
 type stashFile struct {
 	Path    string `json:"path"`
@@ -82,7 +69,7 @@ func saveStashStack(mainGit string, stack []stashEntry) error {
 	return os.Rename(tmp, stashStackPath(mainGit))
 }
 
-func nativeStash(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeStash(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	sub := "push"
 	rest := args
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -90,42 +77,25 @@ func nativeStash(_ context.Context, dir string, args []string) (*ExecResult, err
 	}
 	switch sub {
 	case "push":
-		return stashPush(dir, rest)
-	case "pop":
-		return stashPop(dir, rest)
+		return stashPush(ctx, dir, rest)
+	case "pop", "apply", "drop", "show", "clear":
+		return stashAction(dir, sub, rest)
 	case "list":
-		if len(rest) != 0 {
+		format := "%gd: %gs"
+		if len(rest) == 1 && strings.HasPrefix(rest[0], "--format=") {
+			format = strings.TrimPrefix(rest[0], "--format=")
+		} else if len(rest) == 2 && rest[0] == "--format" {
+			format = rest[1]
+		} else if len(rest) != 0 {
 			return nil, ErrUnsupported
 		}
-		return stashList(dir)
+		return stashList(dir, format)
 	default:
-		// drop, apply, show, branch, clear, store, create: not implemented.
+		// Branch, store and create are outside the supported forms.
 		return nil, ErrUnsupported
 	}
 }
 
-// changedTrackedFiles returns worktree-relative paths with staged or
-// unstaged changes, excluding untracked files (like default git stash).
-func changedTrackedFiles(w *gogit.Worktree) ([]string, error) {
-	st, err := worktreeStatus(w)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for path, fs := range st {
-		if fs.Staging == gogit.Untracked && fs.Worktree == gogit.Untracked {
-			continue
-		}
-		if fs.Staging == gogit.Unmodified && fs.Worktree == gogit.Unmodified {
-			continue
-		}
-		out = append(out, path)
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-// unindexPath removes path from the index, whether or not it exists on disk.
 func unindexPath(repo *gogit.Repository, path string) error {
 	idx, err := repo.Storer.Index()
 	if err != nil {
@@ -153,156 +123,6 @@ func headFileContent(head *object.Commit, path string) ([]byte, error) {
 	return []byte(s), nil
 }
 
-func stashPush(dir string, args []string) (*ExecResult, error) {
-	message := ""
-	var pathspecs []string
-	for i := 0; i < len(args); i++ {
-		switch {
-		case args[i] == "-m" || args[i] == "--message":
-			if i+1 >= len(args) {
-				return nil, ErrUnsupported
-			}
-			i++
-			message = args[i]
-		case args[i] == "--":
-			// Everything after -- is a pathspec; it must be last-flag.
-			for _, p := range args[i+1:] {
-				pathspecs = append(pathspecs, filepath.ToSlash(filepath.Clean(p)))
-			}
-			i = len(args)
-		case args[i] == "--index" || args[i] == "--staged" || args[i] == "-u" || args[i] == "--include-untracked":
-			return nil, ErrUnsupported
-		case strings.HasPrefix(args[i], "-"):
-			return nil, ErrUnsupported
-		default:
-			pathspecs = append(pathspecs, filepath.ToSlash(filepath.Clean(args[i])))
-		}
-	}
-
-	repo, err := openRepo(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	_, mainGit, err := mainGitDir(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	w, err := repo.Worktree()
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	root := w.Filesystem.Root()
-	for i, p := range pathspecs {
-		pathspecs[i] = filepath.ToSlash(relToRepoRoot(root, dir, p))
-	}
-	headRef, herr := repo.Head()
-	if herr != nil {
-		return nil, ErrUnsupported
-	}
-	head, err := repo.CommitObject(headRef.Hash())
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
-	changed, err := changedTrackedFiles(w)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	if len(pathspecs) > 0 {
-		known := map[string]bool{}
-		for _, c := range changed {
-			known[c] = true
-		}
-		for _, p := range pathspecs {
-			if !known[p] {
-				// Real git errors on unmatched pathspecs; without a
-				// matching tracked change there is nothing real to do.
-				return &ExecResult{Stderr: fmt.Sprintf("error: pathspec '%s' did not match any changed tracked file(s)\n", p), ExitCode: 1}, nil
-			}
-		}
-		changed = pathspecs
-	}
-	if len(changed) == 0 {
-		return &ExecResult{Stdout: "No local changes to save\n"}, nil
-	}
-
-	// A stash entry holds plain files only.
-	if err := checkPatchPaths(repo, root, changed, nil); err != nil {
-		if res, ok := unsafePathResult(err); ok && !errors.Is(err, errPathIsSymlink) {
-			return res, nil
-		}
-		return nil, ErrUnsupported
-	}
-	entry := stashEntry{Base: head.Hash.String(), Created: time.Now()}
-	for _, p := range changed {
-		full := filepath.Join(root, filepath.FromSlash(p))
-		raw, rerr := os.ReadFile(full)
-		if rerr != nil {
-			if os.IsNotExist(rerr) {
-				entry.Files = append(entry.Files, stashFile{Path: p, Deleted: true})
-				continue
-			}
-			return nil, ErrUnsupported
-		}
-		entry.Files = append(entry.Files, stashFile{Path: p, Content: base64.StdEncoding.EncodeToString(raw)})
-	}
-	if message == "" {
-		branch := "(no branch)"
-		if headRef.Name().IsBranch() {
-			branch = headRef.Name().Short()
-		}
-		subj, _, _ := strings.Cut(strings.TrimSpace(head.Message), "\n")
-		message = fmt.Sprintf("WIP on %s: %s %s", branch, shortHash(head.Hash), subj)
-	}
-	entry.Message = message
-	sum := sha256.Sum256([]byte(entry.Base + entry.Created.UTC().Format(time.RFC3339Nano) + message))
-	entry.ID = fmt.Sprintf("%x", sum)[:12]
-
-	stack, err := loadStashStack(mainGit)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	stack = append(stack, entry)
-	if err := saveStashStack(mainGit, stack); err != nil {
-		return nil, ErrUnsupported
-	}
-
-	// Restore the stashed paths to HEAD. A full push resets everything;
-	// a pathspec push restores just those files (new files leave the
-	// worktree, HEAD-tracked files regain their HEAD bytes).
-	if len(pathspecs) == 0 {
-		if _, rerr := Reset(ResetOpts{RepoPath: root, Mode: ResetHard}); rerr != nil {
-			return nil, ErrUnsupported
-		}
-	} else {
-		for _, p := range changed {
-			want, herr := headFileContent(head, p)
-			if herr != nil {
-				return nil, ErrUnsupported
-			}
-			if want == nil {
-				if err := removeTracked(root, p); err != nil {
-					return nil, ErrUnsupported
-				}
-				if err := unindexPath(repo, p); err != nil {
-					return nil, ErrUnsupported
-				}
-				continue
-			}
-			if err := writeFile(root, p, want); err != nil {
-				return nil, ErrUnsupported
-			}
-			if _, err := w.Add(p); err != nil {
-				return nil, ErrUnsupported
-			}
-		}
-		if err := convertCheckout(repo, root, changed); err != nil {
-			return nil, err
-		}
-	}
-	return &ExecResult{Stdout: fmt.Sprintf("Saved working directory and index state %s\n", message)}, nil
-}
-
 // parseStashRef parses "" (latest) or "stash@{n}".
 func parseStashRef(args []string) (int, error) {
 	if len(args) == 0 {
@@ -311,7 +131,10 @@ func parseStashRef(args []string) (int, error) {
 	if len(args) != 1 {
 		return 0, fmt.Errorf("bad ref")
 	}
-	s := args[0]
+	s := strings.TrimPrefix(args[0], "refs/")
+	if n, err := strconv.Atoi(s); err == nil && n >= 0 && strings.TrimLeft(s, "0123456789") == "" {
+		return n, nil
+	}
 	if rest, ok := strings.CutPrefix(s, "stash@{"); ok {
 		if !strings.HasSuffix(rest, "}") {
 			return 0, fmt.Errorf("bad ref")
@@ -325,13 +148,30 @@ func parseStashRef(args []string) (int, error) {
 	return 0, fmt.Errorf("bad ref")
 }
 
-func stashPop(dir string, args []string) (*ExecResult, error) {
+func stashAction(dir, sub string, args []string) (*ExecResult, error) {
+	quiet, mode := false, "--stat"
+	var operands []string
 	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
+		switch {
+		case (a == "-q" || a == "--quiet") && (sub == "apply" || sub == "drop" || sub == "pop"):
+			quiet = true
+		case sub == "show" && (a == "--stat" || a == "--name-only" || a == "--name-status" || a == "--numstat" || a == "--shortstat"):
+			mode = a
+		case sub == "show" && (a == "-p" || a == "--patch"):
+			mode = "patch"
+		case sub == "clear" || strings.HasPrefix(a, "-"):
 			return nil, ErrUnsupported
+		default:
+			operands = append(operands, a)
 		}
 	}
-	n, err := parseStashRef(args)
+	if len(operands) == 1 && (operands[0] == "stash" || operands[0] == "refs/stash") {
+		if sub == "pop" || sub == "drop" {
+			return &ExecResult{ExitCode: 1, Stderr: fmt.Sprintf("error: %s is not a stash reflog entry\n", operands[0])}, nil
+		}
+		operands = nil
+	}
+	n, err := parseStashRef(operands)
 	if err != nil {
 		return nil, ErrUnsupported
 	}
@@ -347,8 +187,42 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	records, err := readStashLog(repo, mainGit)
+	if err != nil {
+		return nil, err
+	}
+	if sub == "clear" {
+		if len(stack) != 0 {
+			return nil, ErrUnsupported
+		}
+		if len(records) != 0 {
+			return &ExecResult{}, writeStashLog(repo, mainGit, records, nil)
+		}
+		return &ExecResult{}, nil
+	}
+	if n < len(records) {
+		label := fmt.Sprintf("refs/stash@{%d}", n)
+		if len(operands) == 1 && strings.Contains(operands[0], "@{") {
+			label = operands[0]
+		}
+		switch sub {
+		case "pop", "apply":
+			return applyStashCommit(repo, dir, mainGit, records, n, label, sub == "pop", quiet)
+		case "show":
+			return showStashCommit(repo, records[len(records)-1-n].hash, mode)
+		case "drop":
+			return dropStashCommit(repo, mainGit, records, n, label, quiet)
+		}
+	}
+	if n < len(records)+len(stack) && (sub != "pop" || quiet) {
+		return nil, ErrUnsupported
+	}
+	n -= len(records)
 	if n >= len(stack) {
-		return &ExecResult{Stderr: fmt.Sprintf("error: log for 'stash' only has %d entries\n", len(stack)), ExitCode: 1}, nil
+		if n == 0 && len(records)+len(stack) == 0 {
+			return &ExecResult{Stderr: "No stash entries found.\n", ExitCode: 1}, nil
+		}
+		return &ExecResult{Stderr: fmt.Sprintf("error: log for 'stash' only has %d entries\n", len(records)+len(stack)), ExitCode: 128}, nil
 	}
 	// Stack file is oldest-first; stash@{0} is the latest.
 	entry := stack[len(stack)-1-n]
@@ -455,7 +329,7 @@ func stashPop(dir string, args []string) (*ExecResult, error) {
 	return &ExecResult{Stdout: fmt.Sprintf("Dropped %s (%s)\n", ref, entry.ID)}, nil
 }
 
-func stashList(dir string) (*ExecResult, error) {
+func stashList(dir, format string) (*ExecResult, error) {
 	_, mainGit, err := mainGitDir(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -464,9 +338,63 @@ func stashList(dir string) (*ExecResult, error) {
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, err
+	}
+	records, err := readStashLog(repo, mainGit)
+	if err != nil {
+		return nil, err
+	}
+	if format == "" {
+		return &ExecResult{}, nil
+	}
 	var b strings.Builder
+	render := func(n int, message string, hash plumbing.Hash) error {
+		format := format
+		label := fmt.Sprintf("stash@{%d}", n)
+		for {
+			text, token, ok := strings.Cut(format, "%")
+			b.WriteString(text)
+			if !ok {
+				b.WriteByte('\n')
+				return nil
+			}
+			var size int
+			switch {
+			case strings.HasPrefix(token, "gd"):
+				b.WriteString(label)
+				size = 2
+			case strings.HasPrefix(token, "gD"):
+				b.WriteString("refs/" + label)
+				size = 2
+			case strings.HasPrefix(token, "gs"):
+				b.WriteString(message)
+				size = 2
+			case strings.HasPrefix(token, "H") && !hash.IsZero():
+				b.WriteString(hash.String())
+				size = 1
+			case strings.HasPrefix(token, "n"):
+				b.WriteByte('\n')
+				size = 1
+			case strings.HasPrefix(token, "%"):
+				b.WriteByte('%')
+				size = 1
+			default:
+				return ErrUnsupported
+			}
+			format = token[size:]
+		}
+	}
+	for i := len(records) - 1; i >= 0; i-- {
+		if err := render(len(records)-1-i, records[i].message, records[i].hash); err != nil {
+			return nil, err
+		}
+	}
 	for i := len(stack) - 1; i >= 0; i-- {
-		fmt.Fprintf(&b, "stash@{%d}: %s\n", len(stack)-1-i, stack[i].Message)
+		if err := render(len(records)+len(stack)-1-i, stack[i].Message, plumbing.ZeroHash); err != nil {
+			return nil, err
+		}
 	}
 	return &ExecResult{Stdout: b.String()}, nil
 }

@@ -12,6 +12,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/format/gitattributes"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/memory"
@@ -34,16 +35,10 @@ func renderStat(entries []diffStatEntry) (string, error) {
 		return "", nil
 	}
 	hasBinary := false
-	hasText := false
 	for _, e := range entries {
 		if e.isBinary {
 			hasBinary = true
-		} else {
-			hasText = true
 		}
-	}
-	if hasBinary && hasText {
-		return "", ErrUnsupported
 	}
 
 	// Display names use host quoting (core.quotePath on by default).
@@ -57,6 +52,9 @@ func renderStat(entries []diffStatEntry) (string, error) {
 		}
 	}
 	countWidth := 0
+	if hasBinary {
+		countWidth = len("Bin")
+	}
 	maxTotal := 0
 	for _, e := range entries {
 		if e.isBinary {
@@ -73,7 +71,10 @@ func renderStat(entries []diffStatEntry) (string, error) {
 	// and graph are long, the name may use five eighths of the width.
 	const width = 80
 	available := width - countWidth - 6
-	if !hasBinary && nameWidth+maxTotal > available {
+	if nameWidth+maxTotal > available {
+		if hasBinary {
+			return "", ErrUnsupported
+		}
 		nameWidth = min(nameWidth, max(width*5/8, available-maxTotal))
 	}
 	graphWidth := available - nameWidth
@@ -121,13 +122,19 @@ func renderStat(entries []diffStatEntry) (string, error) {
 			fmt.Fprintf(&b, " %-*s | %*d %s\n", nameWidth, display, countWidth, e.total, graph)
 		}
 	}
+	b.WriteString(renderShortStat(len(entries), totalIns, totalDel))
+	return b.String(), nil
+}
+
+func renderShortStat(files, totalIns, totalDel int) string {
+	var b strings.Builder
 	// Summary: " N file(s) changed[, M insertion(s)(+)][, K deletion(s)(-)]"
 	// A zero side is omitted unless both are zero.
 	fileWord := "files"
-	if len(entries) == 1 {
+	if files == 1 {
 		fileWord = "file"
 	}
-	b.WriteString(fmt.Sprintf(" %d %s changed", len(entries), fileWord))
+	b.WriteString(fmt.Sprintf(" %d %s changed", files, fileWord))
 	switch {
 	case totalIns == 0 && totalDel == 0:
 		b.WriteString(fmt.Sprintf(", %d insertions(+), %d deletions(-)", 0, 0))
@@ -155,7 +162,7 @@ func renderStat(entries []diffStatEntry) (string, error) {
 		b.WriteString(fmt.Sprintf(", %d %s(+), %d %s(-)", totalIns, iw, totalDel, dw))
 	}
 	b.WriteByte('\n')
-	return b.String(), nil
+	return b.String()
 }
 
 // diffStatCached renders `git diff --cached --stat [REV] [-- paths]`
@@ -335,13 +342,21 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 }
 
 func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool, diffFilter string) (string, error) {
+	entries, err := treeStatEntries(repo, base, target, paths, noRenames, diffFilter)
+	if err != nil {
+		return "", err
+	}
+	return renderStat(entries)
+}
+
+func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []string, noRenames bool, diffFilter string) ([]diffStatEntry, error) {
 	changes, err := object.DiffTree(base, target)
 	if err != nil {
-		return "", ErrUnsupported
+		return nil, ErrUnsupported
 	}
 	if !noRenames {
 		if renamed, err := treeRenames(base, target); err != nil || renamed {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
 	}
 	if len(paths) > 0 {
@@ -351,17 +366,14 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 			if name == "" {
 				name = c.From.Name
 			}
-			for _, p := range paths {
-				if name == p || strings.HasPrefix(name, strings.TrimSuffix(p, "/")+"/") {
-					kept = append(kept, c)
-					break
-				}
+			if statusMatches(paths, name) {
+				kept = append(kept, c)
 			}
 		}
 		changes = kept
 	}
 	if len(changes) == 0 {
-		return "", nil
+		return nil, nil
 	}
 	if diffFilter != "" {
 		kept := changes[:0:0]
@@ -373,25 +385,24 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 		}
 		changes = kept
 		if len(changes) == 0 {
-			return "", nil
+			return nil, nil
 		}
 	}
 	for _, c := range changes {
 		if c.From.TreeEntry.Mode == filemode.Submodule || c.To.TreeEntry.Mode == filemode.Submodule {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
 		if c.From.Name != "" && c.To.Name != "" && entryTypeClass(c.From.TreeEntry.Mode) != entryTypeClass(c.To.TreeEntry.Mode) {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
 	}
+	var filter *eolFilter
 	if wt, err := repo.Worktree(); err == nil {
-		if diffDriversConfigured(wt.Filesystem.Root(), changes) {
-			return "", ErrUnsupported
-		}
+		filter = newEOLFilter(repo, wt.Filesystem.Root())
 	}
 	indent, err := diffIndentHeuristic(repo)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	entries := make([]diffStatEntry, 0, len(changes))
 	for _, c := range changes {
@@ -401,13 +412,25 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 		}
 		fromStr, err := changeSideContent(c.From)
 		if err != nil {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
 		toStr, err := changeSideContent(c.To)
 		if err != nil {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
-		if gatherCRLFStats([]byte(fromStr)).binary() || gatherCRLFStats([]byte(toStr)).binary() {
+		var attr gitattributes.Attribute
+		if filter != nil {
+			filter.visitAttrs(name, func(a gitattributes.Attribute) {
+				if a.Name() == "diff" {
+					attr = a
+				}
+			})
+		}
+		if valueOf(attr) != "" {
+			return nil, ErrUnsupported
+		}
+		if attr != nil && attr.IsUnset() || (attr == nil || attr.IsUnspecified()) &&
+			(gatherCRLFStats([]byte(fromStr)).binary() || gatherCRLFStats([]byte(toStr)).binary()) {
 			entries = append(entries, diffStatEntry{
 				path: name, isBinary: true,
 				oldSize: int64(len(fromStr)), newSize: int64(len(toStr)),
@@ -417,7 +440,7 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 		la, lb := diffSplitLines(fromStr), diffSplitLines(toStr)
 		ld := newLineDiff(la, lb, indent)
 		if ld.declined {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
 		ins, dels := 0, 0
 		for _, v := range ld.cb {
@@ -434,7 +457,7 @@ func diffStatTrees(repo *gogit.Repository, base, target *object.Tree, paths []st
 			path: name, total: ins + dels, ins: ins, del: dels,
 		})
 	}
-	return renderStat(entries)
+	return entries, nil
 }
 
 func diffChangeLetter(c object.Change) byte {
