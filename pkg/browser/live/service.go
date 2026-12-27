@@ -82,6 +82,14 @@ func BrowserPort(name string) int {
 // mid-task through another reload to fix a loud failure is the worse trade.
 const LiveExtensionMinVersion = "0.7.1"
 
+// LiveExtensionTruthVersion is the first extension that reports what really
+// happened in the page. An older one still works and is not refused; outdated
+// says once what it gets wrong.
+const LiveExtensionTruthVersion = "0.16.1"
+
+// OutdatedPrefix starts the hint outdated gives.
+const OutdatedPrefix = "the browser extension is v"
+
 // LiveHandshakeTimeout caps how long hub.call waits for the extension
 // to send its _hello frame before treating the connection as too old.
 const LiveHandshakeTimeout = 3 * time.Second
@@ -108,6 +116,9 @@ type Service struct {
 	role roleKind
 	hub  *hub         // populated when role == roleHub
 	http *http.Client // populated when role == roleClient
+
+	// hinted: this service has said that the extension is outdated.
+	hinted bool
 
 	// guardTab is the tab the guard last checked a field in; its
 	// follow-ups (focus, fill) are pinned to it (guard.go).
@@ -318,12 +329,65 @@ func (s *Service) execute(ctx context.Context, action wire.Action) (*wire.Result
 	if res != nil && h != nil && res.URL != "" {
 		h.RecordLastTab(res.URL)
 	}
+	if hint := s.outdated(ctx, action.Type, h); hint != "" && res != nil {
+		res.Hints = append(res.Hints, hint)
+	}
 	if res != nil && res.Success && action.Type == wire.ActionScreenshot {
 		if perr := finishScreenshot(res, action); perr != nil {
 			return &wire.Result{Error: perr.Error()}, nil
 		}
 	}
 	return res, err
+}
+
+// outdated is the one line for an extension older than
+// LiveExtensionTruthVersion, once per service and on an action it gets wrong;
+// else "". The hub may be another process, and an older bashy: /connected has
+// named the version for longer than any other answer.
+func (s *Service) outdated(ctx context.Context, action string, h *hub) string {
+	switch action {
+	case wire.ActionType, wire.ActionClick, wire.ActionScreenshot, wire.ActionText, wire.ActionExtract:
+	default:
+		return ""
+	}
+	s.mu.Lock()
+	done := s.hinted
+	s.hinted = true
+	s.mu.Unlock()
+	if done || os.Getenv("BASHY_HINTS") == "off" {
+		return ""
+	}
+	var ext struct {
+		Version string `json:"version"`
+		Install string `json:"install_type"`
+	}
+	if h != nil {
+		ext.Version, ext.Install = h.ExtVersion(), h.ExtInstallType()
+	} else {
+		ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, hubURL(s.port, "/connected", s.target), nil)
+		if err != nil {
+			return ""
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		if json.NewDecoder(resp.Body).Decode(&ext) != nil {
+			return ""
+		}
+	}
+	if ext.Version == "" || !versionLess(ext.Version, LiveExtensionTruthVersion) {
+		return ""
+	}
+	how := "run `bashy browser setup live --unpacked`, then Reload on chrome://extensions"
+	if ext.Install == "normal" {
+		how = "the Web Store updates it once it has that version; to have it now, run `bashy browser setup live --unpacked` and turn the store copy off"
+	}
+	return fmt.Sprintf(OutdatedPrefix+"%s; before v%s it can call a correct fill failed or type it twice, miss what a click did, repeat rows in a full-page screenshot, and return script source as text. Update: %s",
+		ext.Version, LiveExtensionTruthVersion, how)
 }
 
 // finishScreenshot applies SavePath / MaxBytes to a live capture.

@@ -1018,9 +1018,24 @@ func printNoBrowser(rc *tool.RunContext, asJSON bool, mode string, cause error) 
 	return 1
 }
 
+// printNote says what a picture alone does not, such as that the page kept
+// changing, on stderr: stdout holds only the path or the image.
+func printNote(rc *tool.RunContext, note string) {
+	if note != "" {
+		fmt.Fprintf(rc.Err, "browser: note: %s\n", note)
+	}
+}
+
 func printResult(rc *tool.RunContext, res *wire.Result, asJSON bool) int {
 	if res == nil {
 		res = &wire.Result{Error: "no result"}
+	}
+	if !asJSON {
+		for _, h := range res.Hints {
+			if strings.HasPrefix(h, live.OutdatedPrefix) {
+				printNote(rc, h)
+			}
+		}
 	}
 	// A sensitive-input guard outcome (the operator typed it, skipped the
 	// question, or stopped the form) has its own exit status: 0, 4, 5.
@@ -1055,12 +1070,14 @@ func printResult(rc *tool.RunContext, res *wire.Result, asJSON bool) int {
 	// output unpipeable.
 	case res.Path != "":
 		fmt.Fprintln(rc.Out, res.Path)
+		printNote(rc, res.Content)
+	case res.Image != "":
+		fmt.Fprintln(rc.Out, res.Image)
+		printNote(rc, res.Content)
 	case res.Elements != "":
 		fmt.Fprintln(rc.Out, res.Elements)
 	case res.Content != "":
 		fmt.Fprintln(rc.Out, res.Content)
-	case res.Image != "":
-		fmt.Fprintln(rc.Out, res.Image)
 	case res.Data != "":
 		fmt.Fprintln(rc.Out, res.Data)
 	default:
