@@ -1,13 +1,46 @@
 package weave
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/boundary"
+	"github.com/qiangli/yoke/pkg/fleet/cloudboxfake"
+	"github.com/qiangli/yoke/pkg/social"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
+
+func readyDeliveryMembers(t *testing.T, f *sprintLinkStoryFixture) {
+	t.Helper()
+	hub := cloudboxfake.New(t)
+	const buyer, worker = "buyer@example.invalid", "worker@example.invalid"
+	ownerToken, workerToken := hub.AddOwner(buyer), hub.AddOwner(worker)
+	hub.SeedProfile(buyer, social.Profile{ID: "buyer", Visibility: social.VisibilityMembers})
+	hub.SeedProfile(worker, social.Profile{ID: "winner", Visibility: social.VisibilityMembers, Cards: map[string]social.Card{"team": {DisplayName: "Worker"}}})
+	t.Setenv("BASHY_CLOUDBOX_URL", hub.URL())
+	t.Setenv("BASHY_FLEET_TOKEN", ownerToken)
+	client := &boundary.Client{BaseURL: hub.URL(), Token: ownerToken, HTTP: hub.Master.Client()}
+	raw, err := client.Do(t.Context(), "POST", "/api/v1/members", map[string]any{"email": worker, "circle": "work", "notify": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv struct{ Invitation struct{ ID string } }
+	if err := json.Unmarshal(raw, &inv); err != nil {
+		t.Fatal(err)
+	}
+	client.Token = workerToken
+	if _, err := client.Do(t.Context(), "POST", boundary.InvitationPath(inv.Invitation.ID), map[string]string{"circle": "team"}); err != nil {
+		t.Fatal(err)
+	}
+	f.story.Status = todopkg.StatusSubmitted
+	if _, err := todopkg.RepoStore(f.storyRoot).Save(f.story); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRepositoryDeliveryRequiresCompleteLatestMerge(t *testing.T) {
 	b := &sprintBudget{Onboarding: &contractTerms{Repository: "sample/project", RepositoryID: 1, GithubID: 3}}
@@ -17,7 +50,7 @@ func TestRepositoryDeliveryRequiresCompleteLatestMerge(t *testing.T) {
 			t.Fatalf("incomplete delivery accepted: %v", err)
 		}
 	}
-	b.Deliveries = []deliveryRecord{{Story: "story", TermsDigest: deliveryTermsDigest(b.Onboarding), RepositoryID: 1, PR: 2, AuthorID: 3, ForkID: 4, Base: "main", HeadSHA: strings.Repeat("a", 40), SeenAt: time.Now(), Attempt: 1, CheckResult: "passed", State: "merged", MergeCommit: strings.Repeat("b", 40)}}
+	b.Deliveries = []deliveryRecord{{Story: "story", TermsDigest: deliveryTermsDigest(b.Onboarding), RepositoryID: 1, PR: 2, AuthorID: 3, ForkID: 4, Base: "main", HeadSHA: strings.Repeat("a", 40), SeenAt: time.Now(), Attempt: 1, CheckResult: "passed", ReviewedSHA: strings.Repeat("a", 40), Reviewer: "owner", State: "merged", MergeCommit: strings.Repeat("b", 40)}}
 	if err := requireMergedDelivery(b, "story"); err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +76,12 @@ func TestRepositoryDeliveryRequiresCompleteLatestMerge(t *testing.T) {
 
 func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
 	f, _, _ := budgetFixture(t)
+	readyDeliveryMembers(t, f)
 	if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
 		s := findWeaveStory(q, 1)
-		s.Budget.Onboarding = &contractTerms{Repository: "fixture/project", RepositoryID: 10, Github: "worker", GithubID: 20, Stories: map[string]string{f.story.ID: todopkg.StoryDigest(f.story)}}
+		s.SpecRef = "contract.md"
+		s.Budget.Bid = &sprintBid{By: "worker", Prices: map[string]int64{f.story.ID: 10000}}
+		s.Budget.Onboarding = &contractTerms{By: "worker", Customer: "buyer", Account: "winner", Circle: "work", Spec: "contract.md", Repository: "fixture/project", RepositoryID: 10, Github: "worker", GithubID: 20, Deadline: time.Now().Add(time.Hour), Stories: map[string]string{f.story.ID: todopkg.StoryDigest(f.story)}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -67,7 +103,10 @@ func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _, err := f.run(t, "budget", "delivery", "intent", "1", f.story.ID, "--head", headA)
+			_, se, err := f.run(t, "budget", "delivery", "intent", "1", f.story.ID, "--head", headA, "--reviewed", headA, "--reviewer", "manager")
+			if err != nil {
+				err = fmt.Errorf("%w %s", err, se)
+			}
 			results <- err
 		}()
 	}
@@ -75,6 +114,7 @@ func TestDeliveryLedgerSerializesIntentAndKeepsAttempts(t *testing.T) {
 	close(results)
 	successes := 0
 	for err := range results {
+		t.Logf("concurrent intent: %v", err)
 		if err == nil {
 			successes++
 		}

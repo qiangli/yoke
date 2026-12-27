@@ -61,7 +61,6 @@ type contractTerms struct {
 	Circle       string            `json:"circle"`
 	Deadline     time.Time         `json:"deadline"`
 	Checks       string            `json:"checks"`
-	Protected    []string          `json:"protected,omitempty"`
 	Spec         string            `json:"spec"`
 	Stories      map[string]string `json:"stories"`
 }
@@ -153,7 +152,6 @@ func newSprintBudgetOnboardCmd() *cobra.Command {
 	cmd.Flags().StringVar(&terms.Github, "github", "", "approved GitHub account")
 	cmd.Flags().Int64Var(&terms.RepositoryID, "repository-id", 0, "approved GitHub repository ID")
 	cmd.Flags().Int64Var(&terms.GithubID, "github-id", 0, "approved contractor GitHub account ID")
-	cmd.Flags().StringSliceVar(&terms.Protected, "protected", nil, "protected path in the repository (repeatable)")
 	for name, field := range map[string]*string{"customer": &terms.Customer, "by": &terms.By, "account": &terms.Account, "app": &terms.App, "circle": &terms.Circle, "checks": &terms.Checks, "deadline": &deadline} {
 		cmd.Flags().StringVar(field, name, "", "agreed contract "+name)
 		_ = cmd.MarkFlagRequired(name)

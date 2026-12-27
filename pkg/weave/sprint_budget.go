@@ -286,6 +286,10 @@ func printBudgetView(cmd *cobra.Command, v sprintBudgetView) {
 // mutateBudget runs fn on the card under the board lock and prints the
 // resulting view (or fn's line in text mode when it returns one).
 func mutateBudget(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int64, fn func(s *weaveStory) (string, error)) error {
+	return mutateBudgetQueue(cmd, flags, op, id, func(_ *weaveQueue, s *weaveStory) (string, error) { return fn(s) })
+}
+
+func mutateBudgetQueue(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int64, fn func(*weaveQueue, *weaveStory) (string, error)) error {
 	mode := flags.mode()
 	dir, err := weaveStoryDir(cmd, mode, op)
 	if err != nil {
@@ -298,7 +302,7 @@ func mutateBudget(cmd *cobra.Command, flags *weaveOutputFlags, op string, id int
 		if s == nil {
 			return fmt.Errorf("sprint #%d not found", id)
 		}
-		l, err := fn(s)
+		l, err := fn(q, s)
 		if err != nil {
 			return err
 		}

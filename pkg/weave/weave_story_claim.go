@@ -631,7 +631,7 @@ func runSprintStoryAccept(cmd *cobra.Command, id int64, ref, repo, evidence stri
 			}
 			if repositoryDelivery {
 				last, ok, err := latestDelivery(s.Budget, it.ID)
-				if err != nil || !ok || last.SeenAt.After(s.Budget.Onboarding.Deadline) || strings.EqualFold(actor, held) {
+				if err != nil || !ok || (last.SeenAt.After(s.Budget.Onboarding.Deadline) && last.LateReason == "") || strings.EqualFold(actor, held) {
 					return "", fmt.Errorf("the winning contractor's PR must be observed by the deadline; run paid-work job check %d %s --pr N", id, it.ID)
 				}
 			} else if strings.EqualFold(actor, held) || it.Status != todopkg.StatusSubmitted || !strings.EqualFold(it.SubmittedBy, held) || it.Submitted == nil || it.Submitted.After(s.Budget.Onboarding.Deadline) {
