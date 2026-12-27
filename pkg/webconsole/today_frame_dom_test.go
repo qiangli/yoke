@@ -1069,7 +1069,7 @@ fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').in
 		feed.mu.Unlock()
 		var blank bool
 		if err := chromedp.Run(ctx,
-			chromedp.Poll(`document.querySelector('#today-status').textContent === '`+want+`'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+			chromedp.Poll(`[...document.querySelector('#today-status').children].some(t=>t.textContent === '`+want+`')`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 			chromedp.Evaluate(`document.querySelector('#today-feed-frame').offsetHeight === 0`, &blank),
 		); err != nil {
 			t.Fatalf("status did not reach %q over the stream: %v", want, err)
@@ -1084,7 +1084,7 @@ fetch('./data.json').then(r=>r.json()).then(d=>{ document.getElementById('x').in
 	var took bool
 	var y float64
 	if err := chromedp.Run(ctx,
-		chromedp.Poll(`document.querySelector('#today-status').textContent === 'live final'`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`[...document.querySelector('#today-status').children].some(t=>t.textContent === 'live final')`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Poll(`document.querySelector('#today-feed-frame') !== window.__f0`, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(5*time.Second)),
 		chromedp.Evaluate(`document.querySelector('#today-feed-frame') !== window.__f0`, &took),
 		chromedp.Evaluate(`window.scrollY`, &y),

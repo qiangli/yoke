@@ -230,13 +230,14 @@ func TestTodayDashboardStrip(t *testing.T) {
 		chromedp.Evaluate(`(()=>{
 			const p=document.querySelector('#today-status'),t=[...p.children],text=n=>n.textContent.replace(/\s+/g,' ').trim();
 			const bad=[];
-			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
+			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · disk – · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
 			if(p.querySelector('img'))bad.push('markup drawn');
-			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/      ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
+			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/       ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
 			if(t[4].querySelector('.pulse-meter i').style.width!=='42%'||t[4].dataset.level||t[5].dataset.level!=='high')bad.push('meters');
 			if(p.closest('#today-layout'))bad.push('inside a pane');
 			t[0].focus();p.show("cpu 42% · 2 agents live");
-			if(document.activeElement!==p.children[1]||text(p)!=='cpu 42% 2 agents live')bad.push('update');
+			const now=[...p.children].map(text);
+			if(text(document.activeElement)!=='2 agents live'||now.length!==7||now.filter(s=>s.includes('–')).join()!=='– sprints running,– todos open,– machines online,mem –,disk –')bad.push('update '+now);
 			p.show('');if(p.offsetHeight)bad.push('empty strip shown');
 			return bad.join(', ')})()`, &got))
 	if got != "" {
@@ -258,6 +259,27 @@ func TestTodayStripHoldsItsPlace(t *testing.T) {
 		if shift > 2 {
 			t.Errorf("at %d px the panes move by %.1f px when the readings arrive", width, shift)
 		}
+		// A computer that has not measured itself yet sends counts only.
+		useChat(t, ctx, chromedp.Evaluate(`(()=>{
+			const p=document.querySelector('#today-status'),top=()=>document.querySelector('#today-layout').getBoundingClientRect().top;
+			const waiting=top();p.show('1 agent live · 1 sprint running');const few=top();
+			p.show('1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem 21% · disk 21%');
+			return Math.max(Math.abs(waiting-few),Math.abs(few-top()))})()`, &shift))
+		if shift > 2 {
+			t.Errorf("at %d px the panes move by %.1f px when some readings are missing", width, shift)
+		}
+	}
+}
+
+// Below the other pane, the chat must not move while a short feed loads.
+func TestTodayStackHoldsItsPlace(t *testing.T) {
+	ctx, _ := visitChat(t)
+	var moved string
+	useChat(t, ctx, chromedp.EmulateViewport(390, 844), layoutWait("!bar.offsetWidth"), chromedp.Evaluate(`(()=>{
+		const f=document.querySelector('#today-feed-frame'),top=()=>document.querySelector('#today-chat-card').getBoundingClientRect().top+scrollY;
+		return ['120px','150px','392px'].map(h=>{f.style.height=h;return Math.round(top())}).filter((y,i,a)=>y!==a[0]).join()})()`, &moved))
+	if moved != "" {
+		t.Fatalf("the chat moved to %s as the feed loaded", moved)
 	}
 }
 

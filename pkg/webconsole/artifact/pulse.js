@@ -18,6 +18,7 @@
     }
     bashy-pulse:empty { display:none; }
     bashy-pulse.pulse-waiting .pulse-tile > * { visibility:hidden; }
+    bashy-pulse .pulse-unknown b { color:var(--p-soft); font-weight:500; }
     bashy-pulse .pulse-tile {
       flex:1 1 7.25rem; min-width:0; box-sizing:border-box; display:flex; flex-direction:column; gap:.15rem;
       padding:.7rem 1rem .75rem; background:var(--card); color:inherit; text-decoration:none; overflow-wrap:anywhere;
@@ -70,7 +71,7 @@
     } else if ((m = /^(.+) (\d{1,3})%$/.exec(part))) {
       const used = Math.min(100, +m[2]);
       box = el('span', 'pulse-tile pulse-percent');
-      box.dataset.name = m[1].toLowerCase();
+      box.dataset.name = box.dataset.word = m[1].toLowerCase();
       const name = el('span', 'pulse-name', m[1]);
       box.append(name, ' ', el('b', '', m[2] + '%'));
       if (used >= HIGH) {
@@ -113,9 +114,18 @@
     }
     #draw() {
       const focused = this.contains(document.activeElement) ? document.activeElement.dataset.word : '';
-      const text = this.#waiting ? this.getAttribute('placeholder') || '' : this.#text;
+      const draw = (text, links) => text.split(' · ').filter(Boolean).map(part => tile(part, links));
+      const usual = draw(this.getAttribute('placeholder') || '', {});
       this.classList.toggle('pulse-waiting', this.#waiting);
-      const tiles = text.split(' · ').filter(Boolean).map(part => tile(part, this.#links));
+      const tiles = this.#waiting ? usual : draw(this.#text, this.#links);
+      // A usual reading that is not known yet keeps its place, as a dash. A
+      // click on the page below lands where it was aimed.
+      if (!this.#waiting && tiles.length) usual.forEach((t, i) => {
+        if (tiles.some(known => known.dataset.word === t.dataset.word)) return;
+        t.classList.add('pulse-unknown');
+        t.querySelector('b').textContent = '–';
+        tiles.splice(i, 0, t);
+      });
       this.replaceChildren(...tiles.flatMap((t, i) => i ? [' ', t] : [t]));
       if (focused) tiles.find(t => t.dataset.word === focused)?.focus();
     }

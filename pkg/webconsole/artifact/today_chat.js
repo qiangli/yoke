@@ -190,7 +190,8 @@
       .tc-layout.tc-stack {grid-template-rows:46px auto auto}
       .tc-layout.tc-stack[data-only=chat] {grid-template-rows:auto}
       .tc-layout.tc-stack[data-only=chat] > #today-chat-slot {grid-area:1/1}
-      .tc-layout.tc-stack > #today-feed-pane {height:auto;min-height:320px}
+      .tc-layout.tc-stack > #today-feed-pane {height:auto}
+      .tc-layout.tc-stack > #today-feed-pane > #today-feed-frame {min-height:420px}
       .tc-layout.tc-stack > iframe#today-feed-pane {height:60vh}
     `));
     const closePage = button('hide-page', '×'),
