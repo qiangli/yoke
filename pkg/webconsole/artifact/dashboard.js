@@ -202,10 +202,14 @@
         ? new URL(path, base) : null;
       const reachable = mount && mount.origin === base.origin && mount.pathname === path && path.endsWith("/");
       const canAnswer = reachable && (source ? source.can_answer : d.can_answer);
+      // A paired phone reads. No sign-in there can answer, so offer none.
+      const phone = source ? source.phone : d.phone;
+      const onComputer = () => el("span", "meta need-phone", "This phone can read these requests. Answer them on your computer.");
       const showHeading = !(plain && name === "local" && groups.size === 1);
       if (showHeading) {
         const heading = el("h3", "need-host", name === "local" ? "This outpost" : name);
-        if (reachable && !canAnswer) {
+        if (reachable && phone) heading.append(onComputer());
+        else if (reachable && !canAnswer) {
           const login = el("a", "btn", "Sign in as the host owner");
           const dest = new URL("login", mount);
           if (host.id === "bd-needs") dest.searchParams.set("next", "/sprint/#needs");
@@ -216,9 +220,12 @@
         ref = heading;
       } else if (reachable && !canAnswer) {
         const heading = el("h3", "need-host");
-        const login = el("a", "btn", "Sign in to answer");
-        login.href = new URL("login", mount);
-        heading.append(login);
+        if (phone) heading.append(onComputer());
+        else {
+          const login = el("a", "btn", "Sign in to answer");
+          login.href = new URL("login", mount);
+          heading.append(login);
+        }
         ref.after(heading);
         ref = heading;
       }

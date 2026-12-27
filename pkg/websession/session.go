@@ -80,11 +80,17 @@ const cookieVersion = "v1"
 // separator). Practically the callers pass an OS account name
 // (`DOMAIN\user` on Windows) or a `user#dev:<device>` device subject.
 func (s *Store) Mint(user string) (string, error) {
+	return s.MintUntil(user, s.now().Add(s.ttl))
+}
+
+// MintUntil is Mint with an end the caller sets, for a session whose life is
+// already decided elsewhere, such as a paired phone's.
+func (s *Store) MintUntil(user string, until time.Time) (string, error) {
 	if strings.ContainsRune(user, '|') {
 		// Defensive: refuse separator chars so the MAC input stays unambiguous.
 		return "", errSeparatorInUser
 	}
-	exp := strconv.FormatInt(s.now().Add(s.ttl).Unix(), 10)
+	exp := strconv.FormatInt(until.Unix(), 10)
 	sig := s.sign(user + "|" + exp)
 	return cookieVersion + "|" + base64.RawURLEncoding.EncodeToString([]byte(user)) + "|" + exp + "|" + sig, nil
 }

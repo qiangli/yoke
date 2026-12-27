@@ -86,6 +86,8 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 type needSource struct {
 	Mount     string `json:"mount"`
 	CanAnswer bool   `json:"can_answer"`
+	// Phone marks a paired phone: it reads, and has no sign-in that answers.
+	Phone bool `json:"phone,omitempty"`
 }
 
 // needView is one "needs you" request as the sprint board shows it: what is
@@ -181,7 +183,7 @@ func (s *server) boardAnswerer(r *http.Request) (string, string) {
 		// may include the board; it reads the alert but never answers as
 		// the owner. Only the owner's own sign-in does.
 		if _, _, device := splitDeviceSubject(user); device {
-			return "", "a paired device cannot answer; sign in as the host owner"
+			return "", "this is not available on a phone; use your computer"
 		}
 		owner := currentOSUser()
 		if !hostauth.SameUser(user, owner) {

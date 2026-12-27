@@ -80,7 +80,9 @@ func (s *server) redeemTicket(w http.ResponseWriter, r *http.Request, secret str
 		return
 	}
 
-	cookie, err := s.sessions.Mint(deviceSubject(currentOSUser(), d.ID))
+	// The phone stays signed in as long as its pairing lasts. The gate still
+	// checks the pairing itself on every request.
+	cookie, err := s.sessions.MintUntil(deviceSubject(currentOSUser(), d.ID), d.Expires)
 	if err != nil {
 		s.pairFailure(w, r, host, "could not mint a device session: "+err.Error(),
 			"The host could not start a session for this device.", http.StatusInternalServerError)

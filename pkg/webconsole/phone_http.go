@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The LAN listener has no login ladder. Only the ticket exchange is open.
@@ -44,12 +45,27 @@ func (p *phoneAccess) servePhone(srv *http.Server, n phoneNetwork, w http.Respon
 		p.s.exchangePhoneCode(w, r)
 		return
 	}
+	user, via := p.s.userOf(r)
+	_, id, ok := splitDeviceSubject(user)
+	d, live := device{}, false
+	if via == "session" && ok {
+		if st, err := p.s.pairing.load(); err == nil {
+			d, live = st.findDevice(id, time.Now())
+			live = live && d.Peer == nil
+		}
+	}
 	if isOpenPath(r.URL.Path) || strings.HasPrefix(r.URL.Path, "/api/pair") || strings.HasPrefix(r.URL.Path, "/api/phone") {
+		if live && phoneWantsPage(r) {
+			phoneRefusal(w, "This phone is already connected. It cannot sign in as the owner: do that on your computer.", landingFor(d.Scope))
+			return
+		}
 		refuse()
 		return
 	}
-	user, via := p.s.userOf(r)
-	_, id, ok := splitDeviceSubject(user)
+	if !live && phoneWantsPage(r) {
+		phoneRefusal(w, "This phone is not connected, or its connection has ended. On your computer open Today, choose Phone access and make a code. Then scan it with this phone.", "")
+		return
+	}
 	if via != "session" || !ok {
 		refuse()
 		return
@@ -66,6 +82,22 @@ func (p *phoneAccess) servePhone(srv *http.Server, n phoneNetwork, w http.Respon
 		return
 	}
 	p.handler.ServeHTTP(w, r)
+}
+
+func phoneWantsPage(r *http.Request) bool {
+	return (r.Method == "GET" || r.Method == "HEAD") && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// phoneRefusal says what to do instead of a bare refusal. It names neither the
+// owner nor the computer: a stranger on the network reads it too.
+func phoneRefusal(w http.ResponseWriter, text, back string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	link := ""
+	if back != "" {
+		link = `<p><a href="` + back + `">Go back</a></p>`
+	}
+	io.WriteString(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone access</title></head><body style="font:1.1rem/1.5 system-ui;margin:2rem auto;max-width:28rem;padding:0 1rem"><p>`+text+`</p>`+link+`</body></html>`)
 }
 
 // The fragment stays in the scanner's browser. Erase it before any request,
