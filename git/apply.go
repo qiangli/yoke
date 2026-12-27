@@ -3,6 +3,7 @@ package git
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -102,22 +103,34 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 		binary = false
 	}
 	lines := strings.Split(text, "\n")
+	between := true // before the first file, and after a finished one
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		// Once the body is complete, only another hunk or file starts patch text.
-		if cur != nil && len(cur.hunks) > 0 && !strings.HasPrefix(line, "@@") &&
-			!strings.HasPrefix(line, "diff --git ") && !(strings.HasPrefix(line, "--- ") &&
-			i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")) {
-			continue
+		// A section ends at the first line that cannot belong to it. From there
+		// on everything is the text of a mail or a log, until the next file
+		// starts. A hunk in that text means that the counts of the hunk before
+		// it are wrong: applying the rest would drop lines without a word.
+		starts := startsPatchFile(lines, i)
+		if cur != nil && !starts && !strings.HasPrefix(line, "@@ -") && (len(cur.hunks) > 0 || !patchHeaderLine(line)) {
+			between = true
+		}
+		if between {
+			if applyRanges.MatchString(line) {
+				return nil, fmt.Errorf("error: patch fragment without header at line %d: %s", i+1, line)
+			}
+			if !starts {
+				continue
+			}
+			between = false
+			if err := flushFile(i + 1); err != nil {
+				return nil, err
+			}
 		}
 		if i == len(lines)-1 && line != "" {
 			if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "diff --git") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ ") {
 				return nil, corruptPatch(i + 1)
 			}
 			break
-		}
-		if cur == nil && !strings.HasPrefix(line, "diff --git ") && !(strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")) {
-			continue
 		}
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
@@ -195,7 +208,7 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 		case strings.HasPrefix(line, "new file mode") || strings.HasPrefix(line, "deleted file mode") || strings.HasPrefix(line, "index ") || strings.HasPrefix(line, "similarity ") || strings.HasPrefix(line, "dissimilarity "):
 			// Informational only.
 		case strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "GIT binary patch"):
-			binary = true
+			binary, between = true, true
 			if line == "GIT binary patch" {
 				blocks, end, e := readApplyBinary(lines, i)
 				if e != nil {
@@ -263,6 +276,19 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 		return nil, err
 	}
 	return files, nil
+}
+
+// startsPatchFile reports whether a new file section begins at line i. Without
+// "diff --git" git wants all three lines, because a mail may well contain "--- ".
+func startsPatchFile(lines []string, i int) bool {
+	return strings.HasPrefix(lines[i], "diff --git ") || i+2 < len(lines) &&
+		strings.HasPrefix(lines[i], "--- ") && strings.HasPrefix(lines[i+1], "+++ ") && strings.HasPrefix(lines[i+2], "@@ -")
+}
+
+func patchHeaderLine(line string) bool {
+	return slices.ContainsFunc([]string{"--- ", "+++ ", "index ", "old mode ", "new mode ", "new file mode ", "deleted file mode ",
+		"copy from ", "copy to ", "rename from ", "rename to ", "similarity ", "dissimilarity ", "Binary files ", "GIT binary patch"},
+		func(p string) bool { return strings.HasPrefix(line, p) })
 }
 
 var applyRanges = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
