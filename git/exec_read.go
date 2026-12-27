@@ -25,6 +25,16 @@ import (
 	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
+func commandIndexPath(dir, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+	if root, _, err := mainGitDir(dir); err == nil {
+		dir = root
+	}
+	return filepath.Join(dir, name)
+}
+
 // openRepo opens the git repository at or above dir. A ".git" FILE
 // (linked worktree or submodule-style gitdir pointer) opens with
 // go-git's commondir support so objects/refs resolve from the shared
@@ -37,9 +47,7 @@ func openRepo(dir string) (*gogit.Repository, error) {
 	}
 	r = withAlternates(r)
 	if name := os.Getenv("GIT_INDEX_FILE"); name != "" {
-		if !filepath.IsAbs(name) {
-			name = filepath.Join(dir, name)
-		}
+		name = commandIndexPath(dir, name)
 		name, err = filepath.Abs(name)
 		if err != nil {
 			return nil, err

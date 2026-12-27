@@ -26,10 +26,7 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 			continue
 		}
 		if key == "GIT_INDEX_FILE" && slices.Contains([]string{"read-tree", "write-tree", "update-index", "ls-files", "add", "status", "diff", "commit", "reset"}, verb) {
-			name := v
-			if !filepath.IsAbs(name) {
-				name = filepath.Join(dir, name)
-			}
+			name := commandIndexPath(dir, v)
 			if st, e := os.Stat(name); e == nil && st.IsDir() {
 				return fmt.Errorf("invalid GIT_INDEX_FILE directory %q", name)
 			}
@@ -51,6 +48,7 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 				case "GIT_WORK_TREE":
 					expected = root
 				case "GIT_INDEX_FILE":
+					v = commandIndexPath(dir, v)
 					expected = filepath.Join(admin, "index")
 				case "GIT_ALTERNATE_OBJECT_DIRECTORIES":
 					if redundantAlternates(dir, filepath.Join(common, "objects"), v) {

@@ -223,8 +223,8 @@ func TestAlternateIndexPorcelainFromSubdirectory(t *testing.T) {
 	dir := round5Repo(t)
 	sub := filepath.Join(dir, "d")
 	original := round5Run(t, dir, "write-tree").Stdout
-	// A relative GIT_INDEX_FILE is relative to the caller, including under -C.
-	t.Setenv("GIT_INDEX_FILE", "../.git/alternate")
+	// A relative GIT_INDEX_FILE is rooted at the worktree.
+	t.Setenv("GIT_INDEX_FILE", ".git/alternate")
 	round5Run(t, sub, "read-tree", "HEAD")
 	round5File(t, sub, "base", "edited\n")
 	round5Run(t, sub, "add", "base")
