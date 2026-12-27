@@ -13,6 +13,25 @@ Upstream: `github.com/go-git/go-git/v5` at `v5.19.3` (Apache-2.0, see
   fails with `undefined: isSymlinkWindowsNonAdmin` for `GOOS=aix`. The
   new file mirrors `worktree_unix_other.go` (AIX's `syscall.Stat_t` has
   the same `Atim`/`Dev`/`Ino`/`Uid`/`Gid` fields).
+- Changed for `bashy git` (Sprint 980): index and reference files are written
+  under git's own lock files and replaced in one step, locks are removed when a
+  signal ends the program, index entries keep conflict stages, extensions and
+  flags, and settings that git accepts no longer stop a repository from opening:
+  `config/config.go`, `config/refspec.go`, `options.go`,
+  `plumbing/format/index/decoder.go`, `plumbing/format/index/encoder.go`,
+  `plumbing/format/index/index.go`, `plumbing/transport/server/server.go`,
+  `remote.go`, `repository.go`, `repository_extensions.go`,
+  `storage/filesystem/config.go`, `storage/filesystem/dotgit/dotgit.go`,
+  `storage/filesystem/dotgit/repository_filesystem.go`,
+  `storage/filesystem/dotgit/writers.go`,
+  `storage/filesystem/dotgit/writers_unix.go`,
+  `storage/filesystem/index.go`, `storage/filesystem/reference.go`,
+  `storage/filesystem/storage.go`, `storage/memory/storage.go`,
+  `utils/merkletrie/filesystem/node.go`, `worktree.go`,
+  `worktree_commit.go`, `worktree_status.go`.
+- New files (Sprint 980): `storage/filesystem/internal/lockcleanup/signal_other.go`,
+  `storage/filesystem/internal/lockcleanup/signal_unix.go`,
+  `storage/filesystem/lockfile.go`.
 - Not vendored: `*_test.go`, `_examples/`, `.github/`, `oss-fuzz.sh`,
   `testdata/` dirs, and the test-helper packages `internal/test`,
   `storage/test`, `plumbing/transport/test` (they only exercise upstream
@@ -40,7 +59,7 @@ builds for aix needs the same replace.
 ## Re-syncing
 
 Copy the new upstream version over this directory with the same file
-selection, keep the `module` line and `worktree_aix.go` (drop it if
+selection, carry over the Sprint 980 changes listed above, keep the `module` line and `worktree_aix.go` (drop it if
 upstream gains an aix-tagged worktree file), then:
 
 ```

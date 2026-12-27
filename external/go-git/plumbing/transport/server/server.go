@@ -1,3 +1,5 @@
+// Modified for yoke; the changes are described in README.yoke.md.
+
 // Package server implements the git server protocol. For most use cases, the
 // transport-specific implementations should be used.
 package server

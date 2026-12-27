@@ -1,3 +1,5 @@
+// Modified for yoke; the changes are described in README.yoke.md.
+
 //go:build !windows
 
 package dotgit

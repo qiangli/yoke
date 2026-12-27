@@ -1,3 +1,5 @@
+// Modified for yoke; the changes are described in README.yoke.md.
+
 // Package memory is a storage backend base on memory
 package memory
 
