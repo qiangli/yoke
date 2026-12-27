@@ -105,6 +105,9 @@ func isPathSep(r rune) bool { return r == '/' || r == '\\' }
 // ".." (trailing dots/spaces, Alternate Data Streams, ignorable Unicode code
 // points), delegated to pathutil.IsHFSDot and pathutil.IsNTFSDot with "." as
 // the needle — as validSubmoduleName does — and run regardless of host OS.
+// ValidateReferenceName checks that a reference can be used as a storage path.
+func ValidateReferenceName(name plumbing.ReferenceName) error { return validReferenceName(name) }
+
 func validReferenceName(name plumbing.ReferenceName) error {
 	if !name.IsSafe() {
 		return fmt.Errorf("%w: %q is not under refs/ nor a valid pseudo-ref", ErrReferenceNameEscape, string(name))
@@ -1038,6 +1041,9 @@ func (d *DotGit) walkReferencesTree(refs *[]*plumbing.Reference, relPath []strin
 	}
 
 	for _, f := range files {
+		if strings.HasSuffix(f.Name(), ".lock") {
+			continue
+		}
 		newRelPath := append(append([]string(nil), relPath...), f.Name())
 		if f.IsDir() {
 			if err = d.walkReferencesTree(refs, newRelPath, seen); err != nil {

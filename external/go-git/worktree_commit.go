@@ -38,6 +38,29 @@ func (w *Worktree) Commit(msg string, opts *CommitOptions) (plumbing.Hash, error
 
 // CommitIndex records a tree from the supplied temporary index. A nil index uses the repository index.
 func (w *Worktree) CommitIndex(msg string, opts *CommitOptions, idx *index.Index) (plumbing.Hash, error) {
+	if storage, ok := w.r.Storer.(interface {
+		LockReference(plumbing.ReferenceName, plumbing.Hash) (func(), error)
+	}); ok {
+		head, err := w.r.Storer.Reference(plumbing.HEAD)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		name, expected := head.Name(), head.Hash()
+		if head.Type() == plumbing.SymbolicReference {
+			name = head.Target()
+			current, err := w.r.Storer.Reference(name)
+			if err == nil {
+				expected = current.Hash()
+			} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
+				return plumbing.ZeroHash, err
+			}
+		}
+		release, err := storage.LockReference(name, expected)
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		defer release()
+	}
 	if err := opts.Validate(w.r); err != nil {
 		return plumbing.ZeroHash, err
 	}

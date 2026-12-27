@@ -59,6 +59,21 @@ func nativeCatFile(_ context.Context, dir string, args []string) (*ExecResult, e
 	}
 
 	switch flag {
+	case "blob":
+		blob, ok := obj.(*object.Blob)
+		if !ok {
+			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: git cat-file %s: bad file\n", hashStr)}, nil
+		}
+		reader, err := blob.Reader()
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		data, err := io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
+		return &ExecResult{Stdout: string(data)}, nil
 	case "-t":
 		return &ExecResult{Stdout: obj.Type().String() + "\n"}, nil
 
@@ -125,7 +140,7 @@ func nativeCatFile(_ context.Context, dir string, args []string) (*ExecResult, e
 }
 
 // nativeHashObject implements "git hash-object".
-func nativeHashObject(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeHashObject(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -145,15 +160,26 @@ func nativeHashObject(_ context.Context, dir string, args []string) (*ExecResult
 			if strings.HasPrefix(args[i], "-") {
 				return nil, ErrUnsupported
 			}
+			if filePath != "" {
+				return nil, ErrUnsupported
+			}
 			filePath = args[i]
 		}
 	}
 
 	var content []byte
 	if useStdin {
-		// Read from stdin — in our context, we can't actually read stdin
-		// Return ErrUnsupported for stdin mode
-		return nil, ErrUnsupported
+		if filePath != "" {
+			return nil, ErrUnsupported
+		}
+		reader, ok := ctx.Value(commandInputKey{}).(io.Reader)
+		if !ok {
+			return nil, ErrUnsupported
+		}
+		content, err = io.ReadAll(reader)
+		if err != nil {
+			return nil, err
+		}
 	} else if filePath != "" {
 		if !filepath.IsAbs(filePath) {
 			filePath = filepath.Join(dir, filePath)
@@ -206,36 +232,144 @@ func nativeHashObject(_ context.Context, dir string, args []string) (*ExecResult
 		return &ExecResult{Stdout: hash.String() + "\n"}, nil
 	}
 
-	// Just compute hash without storing
-	hash, err := repo.Storer.SetEncodedObject(eo)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-	return &ExecResult{Stdout: hash.String() + "\n"}, nil
+	return &ExecResult{Stdout: eo.Hash().String() + "\n"}, nil
 }
 
 // nativeReadTree implements "git read-tree <tree-ish>".
-func nativeReadTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	if len(args) == 0 {
+func nativeReadTree(_ context.Context, dir string, args []string) (result *ExecResult, returnErr error) {
+	merge, update := false, false
+	for len(args) > 0 && (args[0] == "-m" || args[0] == "--merge" || args[0] == "-u") {
+		if args[0] == "-u" {
+			update = true
+		} else {
+			merge = true
+		}
+		args = args[1:]
+	}
+	if update && !merge {
 		return nil, ErrUnsupported
 	}
-
-	// Reject merge modes and complex flags
-	for _, arg := range args {
-		if arg == "-m" || arg == "--merge" || arg == "-u" || strings.HasPrefix(arg, "--prefix") {
+	base := "HEAD"
+	if merge && len(args) == 2 && !strings.HasPrefix(args[0], "-") {
+		base, args = args[0], args[1:]
+	}
+	if merge && (len(args) != 1 || strings.HasPrefix(args[0], "-")) {
+		return nil, ErrUnsupported
+	}
+	var prefix string
+	if len(args) == 2 && strings.HasPrefix(args[0], "--prefix=") {
+		prefix = strings.TrimSuffix(strings.TrimPrefix(args[0], "--prefix="), "/")
+		if prefix == "" || args[1] == "--empty" {
+			return nil, ErrUnsupported
+		}
+		args = args[1:]
+	}
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") && args[0] != "--empty" {
+		return nil, ErrUnsupported
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(result != nil && result.ExitCode == 0, &returnErr) }()
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	if merge {
+		// Only take the simple case where the starting index matches the
+		// first tree. Carrying independently staged changes needs unpack-trees.
+		from, err := writeCommitTarget(repo, base)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		to, err := writeCommitTarget(repo, args[0])
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+		current, err := indexTree(repo)
+		if err != nil || current.Hash != from.TreeHash {
+			return nil, ErrUnsupported
+		}
+		for _, e := range idx.Entries {
+			if e.Stage != 0 || e.SkipWorktree || e.AssumeValid || e.IntentToAdd {
+				return nil, ErrUnsupported
+			}
+		}
+		if update {
+			if err := ffUpdate(repo, wt, "", from.Hash, to.Hash); err != nil {
+				return nil, err
+			}
+			return &ExecResult{}, nil
+		}
+		status, err := worktreeStatus(wt)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range status {
+			if entry.Worktree != gogit.Unmodified && entry.Worktree != gogit.Untracked {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+	source := map[string]object.TreeEntry{}
+	if args[0] != "--empty" {
+		if args[0] == "HEAD" {
+			if _, err := repo.Head(); err != nil {
+				return nil, err
+			}
+		}
+		source, err = writeSource(repo, args[0])
+		if err != nil {
+			return nil, err
+		}
+	}
+	rules, err := newPathRules(repo)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if prefix != "" {
+		nested := make(map[string]object.TreeEntry, len(source))
+		for name, e := range source {
+			nested[prefix+"/"+name] = e
+		}
+		source = nested
+	}
+	for name, e := range source {
+		if err := rules.check(name, e.Mode); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	for _, e := range idx.Entries {
+		if prefix != "" {
+			if _, exists := source[e.Name]; exists {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: Entry '%s' overlaps.  Cannot bind.\n", e.Name)}, nil
+			}
+			continue
+		}
+		names = append(names, e.Name)
+	}
+	if prefix != "" {
+		combined := slices.Clone(names)
+		for _, e := range idx.Entries {
+			combined = append(combined, e.Name)
+		}
+		if name, _ := fileAndDirectory(wt.Filesystem.Root(), combined); name != "" {
 			return nil, ErrUnsupported
 		}
 	}
-
-	treeish := args[len(args)-1]
-	if strings.HasPrefix(treeish, "-") {
-		return nil, ErrUnsupported
-	}
-
-	// go-git doesn't expose a direct read-tree index manipulation.
-	// Fall through for now.
-	_ = treeish
-	return nil, ErrUnsupported
+	replaceSelectedIndex(idx, source, names)
+	return &ExecResult{}, repo.Storer.SetIndex(idx)
 }
 
 // nativeWriteTree implements "git write-tree".
@@ -295,7 +429,16 @@ func nativeCommitTree(ctx context.Context, dir string, args []string) (*ExecResu
 			treeHash = arg
 		}
 	}
-	if treeHash == "" || !hasMessage {
+	if !hasMessage {
+		reader, ok := ctx.Value(commandInputKey{}).(io.Reader)
+		if !ok {
+			return nil, ErrUnsupported
+		}
+		if _, err := io.Copy(&message, reader); err != nil {
+			return nil, err
+		}
+	}
+	if treeHash == "" {
 		return nil, ErrUnsupported
 	}
 	hash, err := resolveReadObject(repo, dir, treeHash)
@@ -1331,4 +1474,11 @@ func notSymbolicRef(refName string, quiet bool) *ExecResult {
 		return &ExecResult{ExitCode: 1}
 	}
 	return &ExecResult{Stderr: fmt.Sprintf("fatal: ref %s is not a symbolic ref\n", refName), ExitCode: 128}
+}
+
+type commandInputKey struct{}
+
+// WithCommandInput supplies the command's stdin for plumbing commands that consume it.
+func WithCommandInput(ctx context.Context, r io.Reader) context.Context {
+	return context.WithValue(ctx, commandInputKey{}, r)
 }

@@ -72,6 +72,17 @@ func treeChanges(r *gogit.Repository, a, b plumbing.Hash) (object.Changes, error
 // applies. A conflicting local change aborts with a git-style error
 // before anything is mutated.
 func ffUpdate(r *gogit.Repository, w *gogit.Worktree, branch plumbing.ReferenceName, oldHash, target plumbing.Hash) (retErr error) {
+	if branch != "" {
+		if storage, ok := r.Storer.(interface {
+			LockReference(plumbing.ReferenceName, plumbing.Hash) (func(), error)
+		}); ok {
+			release, err := storage.LockReference(branch, oldHash)
+			if err != nil {
+				return err
+			}
+			defer release()
+		}
+	}
 	st, err := worktreeStatus(w)
 	if err != nil {
 		return fmt.Errorf("status: %w", err)

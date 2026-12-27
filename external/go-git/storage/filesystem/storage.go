@@ -14,6 +14,7 @@ import (
 // are not safe to use, see the NewStorage function below.
 type Storage struct {
 	origHead *lockFile
+	refLock  *lockFile
 	fs       billy.Filesystem
 	dir      *dotgit.DotGit
 
@@ -88,13 +89,5 @@ func (s *Storage) AddAlternate(remote string) error {
 
 // SetReference publishes an outstanding worktree index before moving a branch.
 func (s *Storage) SetReference(ref *plumbing.Reference) error {
-	if ref.Name() == plumbing.HEAD || ref.Name().IsBranch() {
-		if err := s.finishOrigHead(true); err != nil {
-			return err
-		}
-		if err := s.PublishIndex(); err != nil {
-			return err
-		}
-	}
-	return s.ReferenceStorage.SetReference(ref)
+	return s.CheckAndSetReference(ref, nil)
 }

@@ -3,8 +3,10 @@ package filesystem
 import (
 	"bufio"
 
+	"github.com/go-git/go-billy/v5/osfs"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
@@ -13,16 +15,17 @@ import (
 )
 
 type IndexStorage struct {
-	commandLock bool
-	lock        *lockFile
-	pending     bool
-	writeErr    error
-	dir         *dotgit.DotGit
+	alternatePath string
+	commandLock   bool
+	lock          *lockFile
+	pending       bool
+	writeErr      error
+	dir           *dotgit.DotGit
 }
 
 func (s *IndexStorage) SetIndex(idx *index.Index) (err error) {
 	if !s.commandLock {
-		write := IndexStorage{dir: s.dir}
+		write := IndexStorage{dir: s.dir, alternatePath: s.alternatePath}
 		release, err := write.BeginIndexLock()
 		if err != nil {
 			return err
@@ -59,14 +62,16 @@ func (s *IndexStorage) Index() (i *index.Index, err error) {
 		Version: 2,
 	}
 
+	fs, name := s.indexLocation()
 	var f billy.File
 	if s.pending {
 		if err := s.lock.check(); err != nil {
 			return nil, err
 		}
-		f, err = s.dir.Fs().Open("index.lock")
+		name += ".lock"
+		f, err = fs.Open(name)
 	} else {
-		f, err = s.dir.Index()
+		f, err = fs.Open(name)
 	}
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -78,7 +83,13 @@ func (s *IndexStorage) Index() (i *index.Index, err error) {
 
 	defer ioutil.CheckClose(f, &err)
 
-	fi, statErr := s.dir.Fs().Stat(f.Name())
+	var fi os.FileInfo
+	var statErr error
+	if file, ok := f.(interface{ Stat() (os.FileInfo, error) }); ok {
+		fi, statErr = file.Stat()
+	} else {
+		fi, statErr = fs.Stat(name)
+	}
 	if statErr == nil {
 		idx.ModTime = fi.ModTime()
 	}
@@ -91,7 +102,18 @@ func (s *IndexStorage) Index() (i *index.Index, err error) {
 // BeginIndexLock acquires the on-disk lock for this command. Release discards
 // uncommitted data and unregisters the process signal handler.
 func (s *IndexStorage) BeginIndexLock() (func(), error) {
-	lock, err := acquireLock(s.dir.Fs(), "index")
+	fs, name := s.indexLocation()
+	if s.alternatePath != "" {
+		parent := filepath.Dir(s.alternatePath)
+		info, err := os.Stat(parent)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, &os.PathError{Op: "open index directory", Path: parent, Err: os.ErrInvalid}
+		}
+	}
+	lock, err := acquireLock(fs, name)
 	if err != nil {
 		return nil, err
 	}
@@ -117,4 +139,17 @@ func (s *IndexStorage) PublishIndex() error {
 	}
 	s.pending, s.commandLock = false, false
 	return nil
+}
+
+// SetIndexPath selects an alternate index for this repository handle.
+func (s *IndexStorage) SetIndexPath(path string) { s.alternatePath = path }
+func (s *IndexStorage) IndexPath() string {
+	fs, name := s.indexLocation()
+	return filepath.Join(fs.Root(), name)
+}
+func (s *IndexStorage) indexLocation() (billy.Filesystem, string) {
+	if s.alternatePath != "" {
+		return osfs.New(filepath.Dir(s.alternatePath)), filepath.Base(s.alternatePath)
+	}
+	return s.dir.Fs(), "index"
 }

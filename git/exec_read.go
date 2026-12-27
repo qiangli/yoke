@@ -35,7 +35,22 @@ func openRepo(dir string) (*gogit.Repository, error) {
 	if err != nil {
 		return nil, err
 	}
-	return withAlternates(r), nil
+	r = withAlternates(r)
+	if name := os.Getenv("GIT_INDEX_FILE"); name != "" {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(dir, name)
+		}
+		name, err = filepath.Abs(name)
+		if err != nil {
+			return nil, err
+		}
+		storage, ok := r.Storer.(*filesystem.Storage)
+		if !ok {
+			return nil, ErrUnsupported
+		}
+		storage.SetIndexPath(name)
+	}
+	return r, nil
 }
 
 // withAlternates reopens r with an unconfined alternates reader when its
@@ -65,37 +80,59 @@ func withAlternates(r *gogit.Repository) *gogit.Repository {
 	return r
 }
 
+func resolveRevParseObject(repo *gogit.Repository, dir, spec string) (plumbing.Hash, error) {
+	if strings.HasPrefix(spec, ":") && len(spec) > 1 && !strings.HasPrefix(spec, ":/") && !strings.HasPrefix(spec, ":.") && !(len(spec) > 2 && spec[2] == ':') {
+		idx, err := repo.Storer.Index()
+		if err != nil {
+			return plumbing.ZeroHash, err
+		}
+		for _, entry := range idx.Entries {
+			if entry.Name == spec[1:] && entry.Stage == 0 {
+				return entry.Hash, nil
+			}
+		}
+		return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+	}
+	return resolveReadObject(repo, dir, spec)
+}
 func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
 
-	if len(args) > 1 {
-		queries := []string{"--show-toplevel", "--show-prefix", "--git-dir", "--absolute-git-dir",
-			"--is-inside-work-tree", "--is-inside-git-dir", "--is-bare-repository"}
-		if slices.Contains(queries, args[0]) {
-			var result ExecResult
-			for _, arg := range args {
-				if !slices.Contains(queries, arg) {
-					return nil, ErrUnsupported
-				}
-				part, err := nativeRevParse(context.Background(), dir, []string{arg})
-				if err != nil {
-					return nil, err
-				}
-				result.Stdout += part.Stdout
-				if part.ExitCode != 0 {
-					result.ExitCode, result.Stderr = part.ExitCode, part.Stderr
-					break
-				}
+	queries := []string{"--show-toplevel", "--show-prefix", "--git-dir", "--absolute-git-dir", "--git-common-dir", "--is-inside-work-tree", "--is-inside-git-dir", "--is-bare-repository", "--git-path"}
+	if len(args) > 1 && slices.Contains(queries, args[0]) && !(len(args) == 2 && args[0] == "--git-path") {
+		var result ExecResult
+		for len(args) > 0 {
+			if !slices.Contains(queries, args[0]) {
+				return nil, ErrUnsupported
 			}
-			return &result, nil
+			n := 1
+			if args[0] == "--git-path" {
+				n = 2
+			}
+			if len(args) < n {
+				return nil, ErrUnsupported
+			}
+			part, err := nativeRevParse(context.Background(), dir, args[:n])
+			if err != nil {
+				return nil, err
+			}
+			result.Stdout += part.Stdout
+			if part.ExitCode != 0 {
+				result.ExitCode, result.Stderr = part.ExitCode, part.Stderr
+				break
+			}
+			args = args[n:]
 		}
+		return &result, nil
 	}
 
 	// Identify supported flag shapes first. Unrecognized flags return ErrUnsupported
 	// immediately so callers fall back to the host git binary.
 	switch {
+	case args[0] == "--git-path" && len(args) == 2:
+	case args[0] == "--git-common-dir" && len(args) == 1:
 	case args[0] == "--show-toplevel" && len(args) == 1:
 	case args[0] == "--show-prefix" && len(args) == 1:
 	case args[0] == "--git-dir" && len(args) == 1:
@@ -181,6 +218,34 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 		}
 		return &ExecResult{Stdout: prefix + "\n"}, nil
 
+	case args[0] == "--git-common-dir" || args[0] == "--git-path":
+		common := gitDir
+		if worktreeRoot != "" {
+			_, common, err = mainGitDir(worktreeRoot)
+			if err != nil {
+				return nil, err
+			}
+		}
+		base := common
+		if args[0] == "--git-path" {
+			name := filepath.Clean(args[1])
+			if name == "index" && os.Getenv("GIT_INDEX_FILE") != "" {
+				return &ExecResult{Stdout: os.Getenv("GIT_INDEX_FILE") + "\n"}, nil
+			}
+			if mapper, ok := repo.Storer.(*filesystem.Storage); ok {
+				if mapped, ok := mapper.Filesystem().(interface{ PathRoot(string) string }); ok {
+					base = mapped.PathRoot(name)
+				}
+			}
+			base = filepath.Join(base, name)
+		}
+		if worktreeRoot != "" && gitDir == filepath.Join(worktreeRoot, ".git") {
+			base, err = filepath.Rel(absDir, base)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return &ExecResult{Stdout: filepath.ToSlash(base) + "\n"}, nil
 	case args[0] == "--git-dir":
 		if absDir == worktreeRoot && filepath.Base(gitDir) == ".git" && filepath.Dir(gitDir) == worktreeRoot {
 			return &ExecResult{Stdout: ".git\n"}, nil
@@ -244,7 +309,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			return &ExecResult{Stderr: "fatal: Needed a single revision\n", ExitCode: 128}, nil
 		}
 		refName := args[1]
-		hash, rerr := resolveReadObject(repo, dir, refName)
+		hash, rerr := resolveRevParseObject(repo, dir, refName)
 		if errors.Is(rerr, ErrUnsupported) {
 			return nil, rerr
 		}
@@ -279,7 +344,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 		if refName == "" {
 			return nil, ErrUnsupported
 		}
-		hash, rerr := resolveReadObject(repo, dir, refName)
+		hash, rerr := resolveRevParseObject(repo, dir, refName)
 		if errors.Is(rerr, ErrUnsupported) {
 			return nil, rerr
 		}
@@ -297,7 +362,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			if refName == "" || strings.HasPrefix(refName, "-") || strings.Contains(refName, "..") && !strings.Contains(refName, ":") {
 				return nil, ErrUnsupported
 			}
-			hash, err := resolveReadObject(repo, dir, refName)
+			hash, err := resolveRevParseObject(repo, dir, refName)
 			if errors.Is(err, ErrUnsupported) {
 				return nil, err
 			}
@@ -1512,7 +1577,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 			}
 			continue
 		}
-		if pathErr != nil && (cached || stat || nameOnly || nameStatus) && arg != "" && !strings.HasPrefix(arg, ".") {
+		if pathErr != nil && (cached || stat || quiet || nameOnly || nameStatus) && arg != "" && !strings.HasPrefix(arg, ".") {
 			if h, err := repo.ResolveRevision(plumbing.Revision(arg)); err == nil {
 				revs = append(revs, *h)
 				continue
@@ -1533,7 +1598,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 	if paths, err = diffPathspecs(repo, dir, paths); err != nil {
 		return nil, err
 	}
-	if (nameOnly || nameStatus) && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
+	if (nameOnly || nameStatus || quiet) && !cached && !stat && !ignoreSubmodules && len(revs) > 0 && len(revs) <= 2 {
 		excludeAll := len(excludes) > 0
 		excludes, err = diffPathspecs(repo, dir, excludes)
 		if err != nil {
@@ -1546,10 +1611,43 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 		if err != nil {
 			return nil, err
 		}
+		if quiet {
+			if out != "" {
+				return &ExecResult{ExitCode: 1}, nil
+			}
+			return &ExecResult{}, nil
+		}
 		return &ExecResult{Stdout: out}, nil
 	}
 	if nameStatus || len(excludes) > 0 {
 		return nil, ErrUnsupported
+	}
+	if quiet && cached && len(revs) == 1 && !ignoreSubmodules && !check && !stat {
+		base, err := resolveTree(repo, revs[0])
+		if err != nil {
+			return nil, err
+		}
+		tree, err := indexTree(repo)
+		if err != nil {
+			return nil, err
+		}
+		changes, err := object.DiffTree(base, tree)
+		if err != nil {
+			return nil, err
+		}
+		if diffFilter != "" {
+			return nil, ErrUnsupported
+		}
+		for _, c := range changes {
+			name := c.To.Name
+			if name == "" {
+				name = c.From.Name
+			}
+			if len(paths) == 0 || pathspecMatch(paths, name) {
+				return &ExecResult{ExitCode: 1}, nil
+			}
+		}
+		return &ExecResult{}, nil
 	}
 	if len(revs) > 2 || (cached && len(revs) > 1) || ((stat || len(revs) > 0) && (quiet || nameOnly)) {
 		return nil, ErrUnsupported
@@ -3954,9 +4052,7 @@ func checkoutBlob(repo *gogit.Repository, root, name string, hash plumbing.Hash,
 
 func repoIndexPath(repo *gogit.Repository, wt *gogit.Worktree) string {
 	if s, ok := repo.Storer.(*filesystem.Storage); ok && s.Filesystem() != nil {
-		if root := s.Filesystem().Root(); root != "" {
-			return filepath.Join(root, "index")
-		}
+		return s.IndexPath()
 	}
 	if wt != nil && wt.Filesystem != nil {
 		root := wt.Filesystem.Root()
@@ -4568,7 +4664,12 @@ flags:
 }
 
 func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
-	for key := range ConfigOverridesFromContext(ctx) {
+	var noAutostash bool
+	for key, value := range ConfigOverridesFromContext(ctx) {
+		if key == "merge.autostash" && disabledStatusBool(strings.ToLower(value)) {
+			noAutostash = true
+			continue
+		}
 		if !slices.Contains([]string{"user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email", "commit.gpgsign", "core.hookspath"}, key) {
 			return nil, ErrUnsupported
 		}
@@ -4576,7 +4677,7 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 	if slices.Equal(args, []string{"--abort"}) {
 		return abortMerge(dir)
 	}
-	var noFF, ffOnly, quiet, noAutostash, noVerify, noSign bool
+	var noFF, ffOnly, quiet, noVerify, noSign bool
 	var message, target string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

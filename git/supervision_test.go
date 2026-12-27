@@ -31,7 +31,7 @@ func TestHookIndexAndDiscovery(t *testing.T) {
 		t.Setenv("GIT_INDEX_FILE", "temporary-index")
 		for _, args := range [][]string{{"rev-parse", "HEAD"}, {"config", "core.bare"}, {"log", "-1", "--format=%H"}, {"stash", "list"}, {"diff", "--cached"}} {
 			r := safetyExec(t, dir, args...)
-			if (r.ExitCode != 0) != (args[0] == "diff") {
+			if r.ExitCode != 0 {
 				t.Fatal(args, r)
 			}
 		}

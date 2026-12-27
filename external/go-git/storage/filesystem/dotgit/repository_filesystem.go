@@ -109,3 +109,8 @@ func (fs *RepositoryFilesystem) Chroot(path string) (billy.Filesystem, error) {
 func (fs *RepositoryFilesystem) Root() string {
 	return fs.dotGitFs.Root()
 }
+
+// PathRoot returns the administrative directory containing a Git path.
+func (fs *RepositoryFilesystem) PathRoot(name string) string {
+	return fs.mapToRepositoryFsByPath(name).Root()
+}

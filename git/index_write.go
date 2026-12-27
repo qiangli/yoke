@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -106,6 +107,29 @@ func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, er
 func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var quiet, refresh, quietRefresh, add, remove, end bool
 	var paths []string
+	var cacheEntry *index.Entry
+	options := args
+	if end := slices.Index(args, "--"); end >= 0 {
+		options = args[:end]
+	}
+	if i := slices.Index(options, "--cacheinfo"); i >= 0 {
+		fields := args[i+1:]
+		if len(fields) == 1 {
+			fields = strings.SplitN(fields[0], ",", 3)
+		}
+		if len(fields) != 3 || !plumbing.IsHash(fields[1]) {
+			return nil, ErrUnsupported
+		}
+		mode, err := filemode.New(fields[0])
+		if err != nil || !(mode.IsFile() || mode == filemode.Submodule) {
+			return nil, ErrUnsupported
+		}
+		cacheEntry = &index.Entry{Name: fields[2], Mode: mode, Hash: plumbing.NewHash(fields[1])}
+		args = args[:i]
+		if len(args) > 0 && !slices.Equal(args, []string{"--add"}) {
+			return nil, ErrUnsupported
+		}
+	}
 	var chmod, assume string
 	for _, arg := range args {
 		switch {
@@ -146,7 +170,7 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 	if assume != "" && (refresh || add || remove || chmod != "" || len(paths) == 0) {
 		return nil, ErrUnsupported
 	}
-	if assume == "" && !refresh && !add && !remove && chmod == "" {
+	if cacheEntry == nil && assume == "" && !refresh && !add && !remove && chmod == "" {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -165,6 +189,32 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err
+	}
+	if cacheEntry != nil {
+		name, err := writePath(wt.Filesystem.Root(), dir, cacheEntry.Name)
+		if err != nil {
+			return writePathFailure(err)
+		}
+		rules, err := newPathRules(repo)
+		if err != nil {
+			return nil, err
+		}
+		if err = rules.check(name, cacheEntry.Mode); err != nil {
+			return nil, err
+		}
+		cacheEntry.Name = name
+		if _, err = idx.Entry(name); err != nil && !add {
+			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: %s: cannot add to the index - missing --add option?\nfatal: git update-index: --cacheinfo cannot add %s\n", name, name)}, nil
+		}
+		for _, entry := range idx.Entries {
+			if strings.HasPrefix(name, entry.Name+"/") || strings.HasPrefix(entry.Name, name+"/") {
+				return nil, ErrUnsupported
+			}
+		}
+		idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return e.Name == name })
+		idx.Entries = append(idx.Entries, cacheEntry)
+		idx.Cache = nil
+		return &ExecResult{}, repo.Storer.SetIndex(idx)
 	}
 	if assume != "" {
 		for _, arg := range paths {
@@ -225,6 +275,10 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 	return result, nil
 }
 
+type indexLockedError struct{ path string }
+
+func (e *indexLockedError) Error() string { return e.path + ".lock: File exists" }
+
 func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(bool, *error), error) {
 	name := repoIndexPath(repo, wt)
 	if name == "" {
@@ -245,6 +299,9 @@ func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(bool, *err
 	}
 	release, err := storage.BeginIndexLock()
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil, &indexLockedError{name}
+		}
 		return nil, fmt.Errorf("cannot lock index: %w", err)
 	}
 	return func(success bool, cmdErr *error) {

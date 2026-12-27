@@ -114,6 +114,7 @@ func ExecCommands() []string {
 // implemented natively. Global options preceding the subcommand
 // (-c key=value, -C dir, --no-pager, …) are parsed and applied.
 func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	var worktree string
 	var overrides map[string]string
 	var noAdvice bool
 	i := 0
@@ -142,6 +143,14 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			// log.showSignature needs no action: native log never verifies
 			// signatures, including when this override is false.
 			overrides[key] = value
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--work-tree=") {
+			worktree = strings.TrimPrefix(a, "--work-tree=")
+			if worktree == "" {
+				return nil, ErrUnsupported
+			}
 			i++
 			continue
 		}
@@ -190,7 +199,19 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if !ok {
 		return nil, ErrUnsupported
 	}
+	if worktree != "" {
+		if args[0] != "add" {
+			return nil, ErrUnsupported
+		}
+		h = func(ctx context.Context, dir string, argv []string) (*ExecResult, error) {
+			return addExplicitWorktree(dir, worktree, argv)
+		}
+	}
 	res, err := h(ctx, dir, args[1:])
+	var lockErr *indexLockedError
+	if errors.As(err, &lockErr) {
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Unable to create '%s.lock': File exists.\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again. If it still fails, a git process\nmay have crashed in this repository earlier:\nremove the file manually to continue.\n", lockErr.path)}, nil
+	}
 	if err == nil && res != nil && res.ExitCode == 0 {
 		res.Stderr += warn
 	}

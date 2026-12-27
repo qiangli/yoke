@@ -236,3 +236,159 @@ func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, erro
 	}
 	return lookup.ignored(name, directory)
 }
+
+// addExplicitWorktree stages named, tracked regular files from --work-tree.
+// Validate every operand before creating blobs or publishing the index.
+func addExplicitWorktree(dir, tree string, args []string) (result *ExecResult, retErr error) {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return nil, ErrUnsupported
+	}
+	repo, err := openRepo(dir)
+	if err != nil {
+		return nil, err
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(tree) {
+		tree = filepath.Join(dir, tree)
+	}
+	tree, err = filepath.Abs(tree)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := lockWriteIndex(repo, wt)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { unlock(result != nil && result.ExitCode == 0, &retErr) }()
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	filter := worktreeEOLFilter(repo, tree, wt.Filesystem.Root())
+	type stagedFile struct {
+		entry *index.Entry
+		data  []byte
+		mode  filemode.FileMode
+	}
+	names, err := explicitAddPaths(tree, dir, idx, args)
+	if err != nil {
+		return nil, err
+	}
+	var files []stagedFile
+	removed := map[string]bool{}
+	for _, name := range names {
+		if symlinkedParent(tree, name) != "" {
+			return nil, ErrUnsupported
+		}
+		entry, err := idx.Entry(name)
+		if err != nil || entry.Stage != 0 || entry.SkipWorktree || entry.AssumeValid || (entry.Mode != filemode.Regular && entry.Mode != filemode.Executable) {
+			return nil, ErrUnsupported
+		}
+		path := filepath.Join(tree, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			removed[name] = true
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, ErrUnsupported
+		}
+		if err := filter.refuseConversion(name); err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		mode := entry.Mode
+		if coreFileMode(repo) {
+			mode, err = filemode.NewFromOSFileMode(info.Mode())
+			if err != nil {
+				return nil, err
+			}
+		}
+		files = append(files, stagedFile{entry, filter.toGit(name, data, entry.Hash), mode})
+	}
+	for _, file := range files {
+		hash, err := stashBlob(repo, file.data)
+		if err != nil {
+			return nil, err
+		}
+		*file.entry = index.Entry{Name: file.entry.Name, Mode: file.mode, Hash: hash}
+	}
+	idx.Entries = slices.DeleteFunc(idx.Entries, func(e *index.Entry) bool { return removed[e.Name] })
+	idx.Cache = nil
+	return &ExecResult{}, repo.Storer.SetIndex(idx)
+}
+
+// Expand directory operands against both the checkout and its index, so
+// tracked files removed from the explicit worktree are included as well.
+func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]string, error) {
+	info, err := os.Stat(tree)
+	if err != nil || !info.IsDir() {
+		return nil, ErrUnsupported
+	}
+	cwd, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	prefix, err := filepath.Rel(tree, cwd)
+	if err != nil || !filepath.IsLocal(prefix) {
+		prefix = ""
+	}
+	var names []string
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") || !filepath.IsLocal(arg) || filepath.Clean(arg) != arg {
+			return nil, ErrUnsupported
+		}
+		name := filepath.ToSlash(filepath.Join(prefix, arg))
+		if symlinkedParent(tree, name) != "" {
+			return nil, ErrUnsupported
+		}
+		full := filepath.Join(tree, name)
+		info, err := os.Lstat(full)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if info != nil && info.IsDir() {
+			err = filepath.WalkDir(full, func(path string, e os.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if e.IsDir() {
+					if strings.EqualFold(e.Name(), ".git") {
+						return ErrUnsupported
+					}
+					return nil
+				}
+				rel, err := filepath.Rel(tree, path)
+				if err == nil {
+					names = append(names, filepath.ToSlash(rel))
+				}
+				return err
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		start := len(names)
+		for _, entry := range idx.Entries {
+			if name == "." || entry.Name == name || strings.HasPrefix(entry.Name, name+"/") {
+				if entry.Stage != 0 {
+					return nil, ErrUnsupported
+				}
+				names = append(names, entry.Name)
+			}
+		}
+		if len(names) == start {
+			return nil, ErrUnsupported
+		}
+	}
+	return sortedUnique(names), nil
+}

@@ -17,6 +17,18 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 		if v == "" {
 			continue
 		}
+		if key == "GIT_INDEX_FILE" && slices.Contains([]string{"read-tree", "write-tree", "update-index", "ls-files", "add", "status", "diff", "commit", "reset"}, verb) {
+			name := v
+			if !filepath.IsAbs(name) {
+				name = filepath.Join(dir, name)
+			}
+			if st, e := os.Stat(name); e == nil && st.IsDir() {
+				return fmt.Errorf("invalid GIT_INDEX_FILE directory %q", name)
+			}
+		}
+		if key == "GIT_INDEX_FILE" && slices.Contains([]string{"read-tree", "write-tree", "update-index", "ls-files", "cat-file", "ls-tree", "diff-tree", "archive", "show", "hash-object", "commit-tree", "add", "status", "diff", "commit", "reset"}, verb) {
+			continue
+		}
 		if key == "GIT_INDEX_FILE" && (verb == "config" || verb == "log" || verb == "rev-parse" || verb == "stash" && len(args) > 0 && args[0] == "list") {
 			continue
 		}

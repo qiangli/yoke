@@ -52,6 +52,10 @@ type attrRule struct {
 }
 
 func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
+	return worktreeEOLFilter(repo, root, root)
+}
+
+func worktreeEOLFilter(repo *gogit.Repository, root, repoRoot string) *eolFilter {
 	mode := coreAutoCRLF(repo)
 	eol, _ := configValue(repo, "core", "eol")
 	checkoutCRLF := mode == "true" || mode == "false" && (eol == "crlf" || (eol == "" || eol == "native") && runtime.GOOS == "windows")
@@ -62,7 +66,7 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 		dirs:         map[string][]attrRule{},
 		macros:       map[string][]gitattributes.Attribute{},
 	}
-	if cfgs, err := configSources(root, ""); err == nil {
+	if cfgs, err := configSources(repoRoot, ""); err == nil {
 		f.drivers = map[string]bool{}
 		for _, cfg := range cfgs {
 			for _, sub := range cfg.Raw.Section("filter").Subsections {
@@ -80,7 +84,7 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 		xdg = filepath.Join(home, ".config")
 	}
 	attrPath := filepath.Join(xdg, "git", "attributes")
-	if v, ok, err := ConfigGet(root, "core.attributesfile"); err == nil && ok {
+	if v, ok, err := ConfigGet(repoRoot, "core.attributesfile"); err == nil && ok {
 		attrPath = v
 		if strings.HasPrefix(v, "~/") {
 			attrPath = filepath.Join(home, v[2:])
@@ -90,7 +94,7 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 	}
 	f.global = f.read(attrPath, true)
 	f.dir("") // the macros of the top file serve every other one
-	if gitDir, err := resolveGitDir(root); err == nil {
+	if gitDir, err := resolveGitDir(repoRoot); err == nil {
 		if data, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
 			if common := strings.TrimSpace(string(data)); filepath.IsAbs(common) {
 				gitDir = common

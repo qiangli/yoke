@@ -97,6 +97,49 @@ func nativeWorktree(ctx context.Context, dir string, args []string) (*ExecResult
 		return worktreeAdd(dir, args[1:])
 	case "remove":
 		return worktreeRemove(dir, args[1:])
+	case "prune":
+		if len(args) != 1 {
+			return nil, ErrUnsupported
+		}
+		_, common, err := mainGitDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		names, err := worktreeAdmins(common)
+		if err != nil {
+			return nil, err
+		}
+		var stale []string
+		for _, name := range names {
+			admin := filepath.Join(common, "worktrees", name)
+			if _, err := os.Lstat(filepath.Join(admin, "locked")); err == nil {
+				continue
+			} else if !os.IsNotExist(err) {
+				return nil, err
+			}
+			data, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+			gitfile := strings.TrimSpace(string(data))
+			if gitfile == "" {
+				return nil, ErrUnsupported
+			}
+			if !filepath.IsAbs(gitfile) {
+				gitfile = filepath.Join(admin, gitfile)
+			}
+			if _, err := os.Lstat(gitfile); os.IsNotExist(err) {
+				stale = append(stale, admin)
+			} else if err != nil {
+				return nil, err
+			}
+		}
+		for _, admin := range stale {
+			if err := os.RemoveAll(admin); err != nil {
+				return nil, err
+			}
+		}
+		return &ExecResult{}, nil
 	case "list":
 		porcelain := false
 		for _, a := range args[1:] {
@@ -393,16 +436,6 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		}
 	}
 
-	admin := filepath.Join(mainGit, "worktrees", name)
-	for n := 1; ; n++ {
-		if _, err := os.Lstat(admin); os.IsNotExist(err) {
-			break
-		} else if err != nil {
-			return nil, err
-		}
-		admin = filepath.Join(mainGit, "worktrees", fmt.Sprintf("%s%d", name, n))
-	}
-
 	// The path must be absent or an empty directory.
 	if fi, serr := os.Stat(wtPath); serr == nil {
 		if !fi.IsDir() {
@@ -416,10 +449,24 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		return nil, err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(admin), 0o755); err != nil {
+	adminParent := filepath.Join(mainGit, "worktrees")
+	if err := os.MkdirAll(adminParent, 0o755); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(admin, 0o755); err != nil {
+	admin, err := os.MkdirTemp(mainGit, "worktree-add-")
+	if err != nil {
+		return nil, err
+	}
+	// Reserve this destination before populating it. Concurrent adds may
+	// both have seen an empty directory.
+	marker, err := os.OpenFile(filepath.Join(wtPath, ".git"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		os.Remove(admin)
+		return nil, err
+	}
+	if err := marker.Close(); err != nil {
+		os.Remove(marker.Name())
+		os.Remove(admin)
 		return nil, err
 	}
 	cleanup := func() {
@@ -476,6 +523,26 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			return nil, ErrUnsupported
 		}
 	}
+	if err := os.WriteFile(filepath.Join(admin, "locked"), []byte("initializing\n"), 0644); err != nil {
+		cleanup()
+		return nil, err
+	}
+	for n := 0; ; n++ {
+		id := name
+		if n > 0 {
+			id = fmt.Sprintf("%s%d", name, n)
+		}
+		dest := filepath.Join(adminParent, id)
+		if err := os.Rename(admin, dest); err != nil {
+			if _, e := os.Lstat(dest); e == nil {
+				continue
+			}
+			cleanup()
+			return nil, err
+		}
+		admin = dest
+		break
+	}
 	if err := os.WriteFile(filepath.Join(wtPath, ".git"), []byte("gitdir: "+admin+"\n"), 0o644); err != nil {
 		cleanup()
 		return nil, ErrUnsupported
@@ -493,6 +560,9 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 			cleanup()
 			return nil, err
 		}
+	}
+	if err := os.Remove(filepath.Join(admin, "locked")); err != nil {
+		return nil, err
 	}
 	return result, nil
 }
