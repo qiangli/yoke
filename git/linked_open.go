@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +37,13 @@ func openLinkedAt(dir string, detect bool) (*gogit.Repository, error) {
 		if _, err := os.Lstat(filepath.Join(root, ".git")); err == nil {
 			break
 		}
+		if bareGitDir(root) {
+			return gogit.PlainOpen(root)
+		}
 		parent := filepath.Dir(root)
+		if detect && discoveryCeiling(parent) && parent != root {
+			return nil, errDiscoveryCeiling
+		}
 		if !detect || parent == root {
 			return gogit.PlainOpenWithOptions(dir, &gogit.PlainOpenOptions{DetectDotGit: detect})
 		}
@@ -60,4 +67,43 @@ func openLinkedAt(dir string, detect bool) (*gogit.Repository, error) {
 	}
 	fs := dotgit.NewRepositoryFilesystem(osfs.New(gitDir), osfs.New(common))
 	return gogit.Open(filesystem.NewStorage(fs, cache.NewObjectLRUDefault()), osfs.New(root))
+}
+
+var errDiscoveryCeiling = errors.New("not a git repository (discovery stopped at GIT_CEILING_DIRECTORIES)")
+
+func discoveryCeiling(parent string) bool {
+	value := os.Getenv("GIT_CEILING_DIRECTORIES")
+	if value == "" || os.Getenv("GIT_DIR") != "" {
+		return false
+	}
+	if physical, e := filepath.EvalSymlinks(parent); e == nil {
+		parent = physical
+	}
+	resolve := true
+	for _, entry := range filepath.SplitList(value) {
+		if entry == "" {
+			resolve = false
+			continue
+		}
+		if !filepath.IsAbs(entry) {
+			continue
+		}
+		if resolve {
+			if real, e := filepath.EvalSymlinks(entry); e == nil {
+				entry = real
+			}
+		}
+		if filepath.Clean(entry) == parent {
+			return true
+		}
+	}
+	return false
+}
+
+func bareGitDir(path string) bool {
+	if fi, e := os.Stat(filepath.Join(path, "HEAD")); e != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	fi, e := os.Stat(filepath.Join(path, "objects"))
+	return e == nil && fi.IsDir()
 }

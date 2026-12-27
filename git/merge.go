@@ -239,7 +239,7 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 	if err != nil {
 		mode = 0o644
 	}
-	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()|0222)
 	if err != nil {
 		return 0, fmt.Errorf("write %s: %w", name, err)
 	}
@@ -249,10 +249,6 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 	}
 	if err := f.Close(); err != nil {
 		return 0, fmt.Errorf("close %s: %w", name, err)
-	}
-	// Chmod explicitly: the umask must not drop the tree entry's exec bit.
-	if err := os.Chmod(full, mode.Perm()); err != nil {
-		return 0, fmt.Errorf("chmod %s: %w", name, err)
 	}
 	return blob.Size, nil
 }

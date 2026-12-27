@@ -13,9 +13,9 @@ import (
 // standard git format (this is, the .git directory). Zero values of this type
 // are not safe to use, see the NewStorage function below.
 type Storage struct {
-	origHeadPending bool
-	fs              billy.Filesystem
-	dir             *dotgit.DotGit
+	origHead *lockFile
+	fs       billy.Filesystem
+	dir      *dotgit.DotGit
 
 	ObjectStorage
 	ReferenceStorage

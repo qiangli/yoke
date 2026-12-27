@@ -39,7 +39,13 @@ func mainGitDir(dir string) (string, string, error) {
 	dotgit := filepath.Join(abs, ".git")
 	fi, err := os.Stat(dotgit)
 	for os.IsNotExist(err) && filepath.Dir(abs) != abs {
+		if bareGitDir(abs) {
+			return "", "", fmt.Errorf("%s has no worktree", abs)
+		}
 		abs = filepath.Dir(abs)
+		if discoveryCeiling(abs) {
+			return "", "", errDiscoveryCeiling
+		}
 		dotgit = filepath.Join(abs, ".git")
 		fi, err = os.Stat(dotgit)
 	}

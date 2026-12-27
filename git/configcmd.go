@@ -193,6 +193,9 @@ func configValues(repoPath, key, scope string) ([]string, error) {
 }
 
 func configSources(repoPath, scope string) ([]*config.Config, error) {
+	return readConfigSources(repoPath, scope, "")
+}
+func readConfigSources(repoPath, scope, guardVerb string) ([]*config.Config, error) {
 	var configs []*config.Config
 	var err error
 	for _, source := range []string{"--system", "--global", "--local"} {
@@ -224,6 +227,8 @@ func configSources(repoPath, scope string) ([]*config.Config, error) {
 					cfg = config.NewConfig()
 					err = cfg.Unmarshal(data)
 				}
+			} else if source == "--global" && scope == "" {
+				cfg, err = globalConfigForRepo(repoPath)
 			} else {
 				cfg, err = config.LoadConfig(layer)
 			}
@@ -233,6 +238,9 @@ func configSources(repoPath, scope string) ([]*config.Config, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if guardVerb != "" && source != "--global" && (cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf")) {
+			return nil, fmt.Errorf("native %s cannot apply %s config includes", guardVerb, source)
 		}
 		configs = append(configs, cfg)
 	}
@@ -383,7 +391,7 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := openLinked(repoPath, false)
+	r, err := openLinkedAt(repoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}

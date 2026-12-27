@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"fmt"
+
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/storage/filesystem/dotgit"
@@ -55,35 +56,31 @@ func (s *Storage) PrepareOrigHead(hash plumbing.Hash) (finish func(bool) error, 
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	f, err := s.fs.OpenFile(name+".lock", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+	lock, err := acquireLock(s.fs, name)
 	if err != nil {
 		return nil, err
 	}
-	_, err = fmt.Fprintln(f, hash)
-	cerr := f.Close()
-	if err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = s.fs.Remove(name + ".lock")
+	if _, err = fmt.Fprintln(lock.file, hash); err != nil {
+		lock.release()
 		return nil, err
 	}
-	s.origHeadPending = true
-	return s.finishOrigHead, nil
+	s.origHead = lock
+	return func(publish bool) error {
+		if s.origHead != lock {
+			return nil
+		}
+		return s.finishOrigHead(publish)
+	}, nil
 }
-
 func (s *Storage) finishOrigHead(publish bool) error {
-	if !s.origHeadPending {
+	lock := s.origHead
+	if lock == nil {
 		return nil
 	}
-	var err error
+	s.origHead = nil
+	defer lock.release()
 	if publish {
-		err = s.fs.Rename("ORIG_HEAD.lock", "ORIG_HEAD")
-	} else {
-		err = s.fs.Remove("ORIG_HEAD.lock")
+		return lock.publish()
 	}
-	if err == nil {
-		s.origHeadPending = false
-	}
-	return err
+	return nil
 }

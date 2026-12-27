@@ -213,7 +213,7 @@ func checkPatchPaths(r *gogit.Repository, root string, names, writes []string) e
 // writeFile replaces the file at name, keeping its permissions if it has
 // some.
 func writeFile(root, name string, data []byte) error {
-	perm := fs.FileMode(0o644)
+	perm := fs.FileMode(0o666)
 	info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(name)))
 	kept := err == nil && info.Mode().IsRegular()
 	if kept {

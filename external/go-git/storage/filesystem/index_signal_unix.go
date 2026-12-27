@@ -22,7 +22,10 @@ func registerIndexLock(create func() (func(), error)) (func(), error) {
 	defer indexSignals.Unlock()
 	if indexSignals.ch == nil {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+		if !signal.Ignored(syscall.SIGHUP) {
+			signal.Notify(ch, syscall.SIGHUP)
+		}
 		indexSignals.ch = ch
 		indexSignals.locks = make(map[*func()]bool)
 		go relayIndexSignal(ch)

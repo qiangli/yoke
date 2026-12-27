@@ -29,6 +29,7 @@ import (
 //
 // On checkout, a path without an explicit line ending uses core.autocrlf.
 type eolFilter struct {
+	drivers      map[string]bool
 	repo         *gogit.Repository
 	root         string
 	autocrlf     bool
@@ -60,6 +61,16 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 		checkoutCRLF: checkoutCRLF,
 		dirs:         map[string][]attrRule{},
 		macros:       map[string][]gitattributes.Attribute{},
+	}
+	if cfgs, err := configSources(root, ""); err == nil {
+		f.drivers = map[string]bool{}
+		for _, cfg := range cfgs {
+			for _, sub := range cfg.Raw.Section("filter").Subsections {
+				if len(sub.Options) > 0 {
+					f.drivers[sub.Name] = true
+				}
+			}
+		}
 	}
 	binary, _ := gitattributes.ParseAttributesLine("[attr]binary -diff -merge -text", nil, true)
 	f.macros["binary"] = binary.Attributes
@@ -285,7 +296,7 @@ func (f *eolFilter) refuseConversion(name string) error {
 	f.visitAttrs(name, func(a gitattributes.Attribute) {
 		for i, key := range attrs {
 			if a.Name() == key {
-				active[i] = !a.IsUnset() && !a.IsUnspecified()
+				active[i] = !a.IsUnset() && !a.IsUnspecified() && (key != "filter" || f.drivers == nil || f.drivers[a.Value()])
 			}
 		}
 	})

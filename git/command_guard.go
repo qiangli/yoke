@@ -2,17 +2,22 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
-func repositoryEnvironment(dir, verb string) error {
-	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"} {
+func repositoryEnvironment(dir, verb string, args ...string) error {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
 		v := os.Getenv(key)
 		if v == "" {
+			continue
+		}
+		if key == "GIT_INDEX_FILE" && (verb == "config" || verb == "log" || verb == "rev-parse" || verb == "stash" && len(args) > 0 && args[0] == "list") {
 			continue
 		}
 		root, common, err := mainGitDir(dir)
@@ -110,8 +115,8 @@ func commandHooks(ctx context.Context, dir, verb string, args []string) (string,
 
 func checkCommandConfig(ctx context.Context, dir, verb string, names []string, noVerify bool, sign string) (string, error) {
 	root, common, err := mainGitDir(dir)
-	if err != nil {
-		repo, e := openLinked(dir, false)
+	if err != nil || verb == "receive-pack" {
+		repo, e := openLinkedAt(dir, false)
 		if e != nil {
 			return "", nil
 		}
@@ -120,20 +125,23 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			return "", e
 		}
 		if !cfg.Core.IsBare {
-			return "", err
+			if err != nil {
+				return "", err
+			}
+		} else {
+			root, e = filepath.Abs(dir)
+			if e != nil {
+				return "", e
+			}
+			common = root
 		}
-		root, e = filepath.Abs(dir)
-		if e != nil {
-			return "", e
-		}
-		common = root
 	}
 	for _, key := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
 		if v := os.Getenv(key); v != "" && !(key == "GIT_CONFIG_COUNT" && v == "0") {
 			return "", fmt.Errorf("native %s cannot apply %s", verb, key)
 		}
 	}
-	cfgs, err := configSources(root, "")
+	cfgs, err := readConfigSources(root, "", verb)
 	if err != nil {
 		return "", err
 	}
@@ -150,13 +158,8 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		return "", false
 	}
 	for k := range ConfigOverridesFromContext(ctx) {
-		if strings.HasPrefix(k, "include.") || strings.HasPrefix(k, "includeif.") {
+		if strings.HasPrefix(k, "include.") || strings.HasPrefix(k, "includeif.") || strings.HasPrefix(k, "filter.") {
 			return "", fmt.Errorf("native %s cannot apply %s", verb, k)
-		}
-	}
-	for _, cfg := range cfgs {
-		if cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf") {
-			return "", fmt.Errorf("native %s cannot apply config includes", verb)
 		}
 	}
 	if sign != "" {
@@ -179,13 +182,17 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			path = filepath.Join(home, path[2:])
 		}
 		if !filepath.IsAbs(path) {
-			path = filepath.Join(root, path)
+			base := root
+			if verb == "receive-pack" {
+				base = common
+			}
+			path = filepath.Join(base, path)
 		}
 	}
 	var warn string
 	for _, name := range names {
 		info, err := os.Stat(filepath.Join(path, name))
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 			continue
 		}
 		if err != nil {
@@ -194,7 +201,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
 			continue
 		}
-		if strings.HasPrefix(name, "post-") {
+		if verb != "receive-pack" && strings.HasPrefix(name, "post-") {
 			warn += "warning: native git skipped " + name + " hook\n"
 			continue
 		}

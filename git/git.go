@@ -264,6 +264,13 @@ func Init(opts InitOptions) (*Result, error) {
 	if opts.Path == "" {
 		opts.Path = "."
 	}
+	if opts.InitialBranch == "" {
+		cfg, err := globalConfigForRepo(opts.Path)
+		if err != nil {
+			return nil, err
+		}
+		opts.InitialBranch = cfg.Init.DefaultBranch
+	}
 	if err := os.MkdirAll(opts.Path, 0o755); err != nil {
 		return nil, fmt.Errorf("init failed: %w", err)
 	}
@@ -273,7 +280,7 @@ func Init(opts InitOptions) (*Result, error) {
 	}
 	reinit := false
 	var initErr error
-	if opts.InitialBranch != "" || opts.Bare {
+	if opts.InitialBranch != "" {
 		initOpts := &gogit.PlainInitOptions{
 			Bare: opts.Bare,
 			InitOptions: gogit.InitOptions{
@@ -745,6 +752,9 @@ type RevParseResult struct {
 func RevParse(opts RevParseOptions) (*RevParseResult, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
+	}
+	if err := repositoryEnvironment(opts.RepoPath, "status"); err != nil {
+		return nil, err
 	}
 	r, err := openRepo(opts.RepoPath)
 	if err != nil {
@@ -1408,7 +1418,7 @@ func RepoRoot(path string) (string, error) {
 	if path == "" {
 		path = "."
 	}
-	r, err := gogit.PlainOpenWithOptions(path, &gogit.PlainOpenOptions{DetectDotGit: true})
+	r, err := openLinked(path, true)
 	if err != nil {
 		return "", fmt.Errorf("not a git repository: %w", err)
 	}

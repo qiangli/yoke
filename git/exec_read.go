@@ -1400,7 +1400,7 @@ func diffNameLine(name string, nul bool) string {
 	return quotePath(name, false) + "\n"
 }
 
-func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResult, retErr error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -1412,6 +1412,8 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	stat := false
 	quiet := false
 	nameOnly := false
+	nameStatus, exitCode := false, false
+	var excludes []string
 	nul := false
 	diffFilter := ""
 	ignoreSubmodules := false
@@ -1422,7 +1424,11 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		arg := args[i]
 		switch {
 		case dashDash:
-			paths = append(paths, arg)
+			if spec, ok := strings.CutPrefix(arg, ":!"); ok {
+				excludes = append(excludes, spec)
+			} else {
+				paths = append(paths, arg)
+			}
 		case arg == "--":
 			dashDash = true
 		case arg == "--cached" || arg == "--staged":
@@ -1445,6 +1451,10 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			check = true
 		case arg == "--quiet":
 			quiet = true
+		case arg == "--exit-code":
+			exitCode = true
+		case arg == "--name-status":
+			nameStatus = true
 		case arg == "--name-only":
 			nameOnly = true
 		case arg == "-z":
@@ -1461,7 +1471,17 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 		}
 	}
 
-	if nul && (!nameOnly || stat) {
+	if exitCode {
+		if check {
+			return nil, ErrUnsupported
+		}
+		defer func() {
+			if retErr == nil && result != nil && result.ExitCode == 0 && result.Stdout != "" {
+				result.ExitCode = 1
+			}
+		}()
+	}
+	if nul && (!(nameOnly || nameStatus) || stat) {
 		return nil, ErrUnsupported // -z is served for the name list only
 	}
 
@@ -1492,7 +1512,7 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 			}
 			continue
 		}
-		if pathErr != nil && (cached || stat || nameOnly) && arg != "" && !strings.HasPrefix(arg, ".") {
+		if pathErr != nil && (cached || stat || nameOnly || nameStatus) && arg != "" && !strings.HasPrefix(arg, ".") {
 			if h, err := repo.ResolveRevision(plumbing.Revision(arg)); err == nil {
 				revs = append(revs, *h)
 				continue
@@ -1513,12 +1533,23 @@ func nativeDiff(_ context.Context, dir string, args []string) (*ExecResult, erro
 	if paths, err = diffPathspecs(repo, dir, paths); err != nil {
 		return nil, err
 	}
-	if nameOnly && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
-		out, err := diffNameOnlyRevisions(repo, revs, paths, noRenames, nul, diffFilter)
+	if (nameOnly || nameStatus) && !cached && !stat && !quiet && len(revs) > 0 && len(revs) <= 2 {
+		excludeAll := len(excludes) > 0
+		excludes, err = diffPathspecs(repo, dir, excludes)
+		if err != nil {
+			return nil, err
+		}
+		if excludeAll && len(excludes) == 0 {
+			return &ExecResult{}, nil
+		}
+		out, err := diffNameOnlyRevisions(repo, revs, paths, excludes, noRenames, nul, nameStatus, diffFilter)
 		if err != nil {
 			return nil, err
 		}
 		return &ExecResult{Stdout: out}, nil
+	}
+	if nameStatus || len(excludes) > 0 {
+		return nil, ErrUnsupported
 	}
 	if len(revs) > 2 || (cached && len(revs) > 1) || ((stat || len(revs) > 0) && (quiet || nameOnly)) {
 		return nil, ErrUnsupported
@@ -3553,6 +3584,9 @@ func nativeSwitch(_ context.Context, dir string, args []string) (*ExecResult, er
 // CheckoutArgs runs `git checkout ARGS` as Exec does, and also populates a
 // clone that has no index yet, which Exec leaves to a host git.
 func CheckoutArgs(dir string, args []string) (*ExecResult, error) {
+	if err := repositoryEnvironment(dir, "checkout"); err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+	}
 	warn, err := commandHooks(context.Background(), dir, "checkout", args)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -3900,7 +3934,7 @@ func checkoutBlob(repo *gogit.Repository, root, name string, hash plumbing.Hash,
 		if err != nil {
 			return err
 		}
-		f, err := tree.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perms.Perm())
+		f, err := tree.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perms.Perm()|0222)
 		if err != nil {
 			return err
 		}

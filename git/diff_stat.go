@@ -219,7 +219,7 @@ func diffStatRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []str
 // between two revisions (one revision: against the tracked worktree),
 // sorted, one per line. Rename pairing is host git's (it prints only the
 // new name), so a tree pair with a rename stays loud unless --no-renames.
-func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []string, noRenames, nul bool, diffFilter string) (string, error) {
+func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths, excludes []string, noRenames, nul, nameStatus bool, diffFilter string) (string, error) {
 	trees := make([]*object.Tree, 0, 2)
 	for _, rev := range revs {
 		tree, err := resolveTree(repo, rev)
@@ -244,6 +244,7 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths [
 			return "", ErrUnsupported
 		}
 	}
+	letters := map[string]byte{}
 	var names []string
 	for _, c := range changes {
 		name := c.To.Name
@@ -255,6 +256,10 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths [
 		}) {
 			continue
 		}
+		if len(excludes) > 0 && pathspecMatch(excludes, name) {
+			continue
+		}
+		letters[name] = diffChangeLetter(*c)
 		if diffFilter != "" && !diffFilterKeep(diffFilter, diffChangeLetter(*c)) {
 			continue
 		}
@@ -263,6 +268,14 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths [
 	sort.Strings(names)
 	var b strings.Builder
 	for _, n := range names {
+		if nameStatus {
+			b.WriteByte(letters[n])
+			if nul {
+				b.WriteByte(0)
+			} else {
+				b.WriteByte('\t')
+			}
+		}
 		b.WriteString(diffNameLine(n, nul))
 	}
 	return b.String(), nil

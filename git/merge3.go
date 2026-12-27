@@ -332,13 +332,8 @@ func writeBytesBlob(r *gogit.Repository, root, name string, data []byte, mode fi
 	if err != nil {
 		osMode = 0o644
 	}
-	if err := os.WriteFile(full, data, osMode.Perm()); err != nil {
+	if err := os.WriteFile(full, data, osMode.Perm()|0222); err != nil {
 		return plumbing.ZeroHash, 0, fmt.Errorf("write %s: %w", name, err)
-	}
-	// WriteFile leaves an existing file's mode untouched; chmod so a
-	// merged file ends up with the intended permissions.
-	if err := os.Chmod(full, osMode.Perm()); err != nil {
-		return plumbing.ZeroHash, 0, fmt.Errorf("chmod %s: %w", name, err)
 	}
 	return h, int64(len(data)), nil
 }

@@ -21,30 +21,45 @@ import (
 // A name or an email that is set nowhere is empty in the result.
 func identities(ctx context.Context, repo *gogit.Repository) (author, committer object.Signature, err error) {
 	overrides := ConfigOverridesFromContext(ctx)
-	cfg, cfgErr := repo.ConfigScoped(config.SystemScope)
-	if cfgErr != nil || cfg == nil {
-		cfg = config.NewConfig()
+	var sources []*config.Config
+	if wt, e := repo.Worktree(); e == nil {
+		sources, err = configSources(wt.Filesystem.Root(), "")
+	} else {
+		var cfg *config.Config
+		cfg, err = repo.ConfigScoped(config.SystemScope)
+		sources = []*config.Config{cfg}
+	}
+	if err != nil {
+		return author, committer, err
+	}
+	lookup := func(section, key string) string {
+		for i := len(sources) - 1; i >= 0; i-- {
+			if v, ok := rawLookup(sources[i], section, "", key); ok {
+				return v
+			}
+		}
+		return ""
 	}
 	now := time.Now()
-	find := func(role, roleName, roleEmail string) (object.Signature, error) {
-		pick := func(field, inRole, inUser string) string {
+	find := func(role string) (object.Signature, error) {
+		pick := func(field string) string {
 			if v := os.Getenv("GIT_" + strings.ToUpper(role+"_"+field)); v != "" {
 				return v
 			}
 			if v, ok := overrides[role+"."+field]; ok {
 				return v
 			}
-			if inRole != "" {
-				return inRole
+			if value := lookup(role, field); value != "" {
+				return value
 			}
 			if v, ok := overrides["user."+field]; ok {
 				return v
 			}
-			return inUser
+			return lookup("user", field)
 		}
 		sig := object.Signature{
-			Name:  pick("name", roleName, cfg.User.Name),
-			Email: pick("email", roleEmail, cfg.User.Email),
+			Name:  pick("name"),
+			Email: pick("email"),
 			When:  now,
 		}
 		key := "GIT_" + strings.ToUpper(role) + "_DATE"
@@ -57,10 +72,10 @@ func identities(ctx context.Context, repo *gogit.Repository) (author, committer 
 		}
 		return sig, nil
 	}
-	if author, err = find("author", cfg.Author.Name, cfg.Author.Email); err != nil {
+	if author, err = find("author"); err != nil {
 		return
 	}
-	committer, err = find("committer", cfg.Committer.Name, cfg.Committer.Email)
+	committer, err = find("committer")
 	return
 }
 

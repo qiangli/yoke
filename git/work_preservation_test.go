@@ -52,7 +52,7 @@ func TestCloneOccupiedDestination(t *testing.T) {
 }
 func TestRepositoryEnvironmentRefusal(t *testing.T) {
 	dir := safetyRepo(t)
-	for _, key := range []string{"GIT_NAMESPACE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CEILING_DIRECTORIES"} {
+	for _, key := range []string{"GIT_NAMESPACE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, t.TempDir())
 			r := safetyExec(t, dir, "branch", "wrong")
@@ -231,6 +231,7 @@ func TestResetFailureKeepsBranch(t *testing.T) {
 
 func TestConversionRefusedBeforeAddOrCheckout(t *testing.T) {
 	dir := safetyRepo(t)
+	mustRealGit(t, dir, "config", "filter.local.clean", "cat")
 	for _, attr := range []string{"filter=local", "ident", "working-tree-encoding=UTF-16"} {
 		write(t, dir, ".gitattributes", "private "+attr+"\n")
 		write(t, dir, "ordinary", "ok")

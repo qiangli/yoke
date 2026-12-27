@@ -110,7 +110,7 @@ func (b *bundleSession) readHeader(r *bufio.Reader, v3 bool, offset int64) (int6
 }
 
 func bundleDefaultBranch() plumbing.ReferenceName {
-	if cfg, err := config.LoadConfig(config.GlobalScope); err == nil && cfg.Init.DefaultBranch != "" {
+	if cfg, err := globalConfigForRepo("."); err == nil && cfg.Init.DefaultBranch != "" {
 		ref := plumbing.NewBranchReferenceName(cfg.Init.DefaultBranch)
 		if ref.Validate() == nil {
 			return ref

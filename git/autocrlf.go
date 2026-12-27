@@ -36,6 +36,10 @@ func coreAutoCRLF(repo *gogit.Repository) string {
 // global, then system (gitConfigFiles). A key present with an empty
 // value reports ok with "".
 func configValue(repo *gogit.Repository, section, name string) (string, bool) {
+	if wt, e := repo.Worktree(); e == nil {
+		v, ok, _ := ConfigGet(wt.Filesystem.Root(), section+"."+name)
+		return v, ok
+	}
 	lookup := func(c *config.Config) (string, bool) {
 		sec := c.Raw.Section(section)
 		if !sec.HasOption(name) {
@@ -274,18 +278,7 @@ func coreFileMode(repo *gogit.Repository) bool {
 		defaultMode = runtime.GOOS != "windows" || cfg.Core.Worktree == ""
 	}
 	if v == "" {
-		for _, p := range gitConfigFiles() {
-			data, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			c := config.NewConfig()
-			if c.Unmarshal(data) == nil {
-				if v = c.Raw.Section("core").Option("filemode"); v != "" {
-					break
-				}
-			}
-		}
+		v, _ = configValue(repo, "core", "filemode")
 	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "":

@@ -539,7 +539,22 @@ func nativeApply(_ context.Context, dir string, args []string) (*ExecResult, err
 		if pl.delete {
 			continue
 		}
-		if err := writeFile(dir, pl.rel, onDisk(pl.rel, []byte(joinTextLines(pl.lines, pl.newline)))); err != nil {
+		data := onDisk(pl.rel, []byte(joinTextLines(pl.lines, pl.newline)))
+		if pl.create && pl.execBit != nil {
+			mode := os.FileMode(0666)
+			if *pl.execBit {
+				mode = 0777
+			}
+			full, err := prepareWrite(dir, pl.rel)
+			if err != nil {
+				return nil, err
+			}
+			if err = os.WriteFile(full, data, mode); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err := writeFile(dir, pl.rel, data); err != nil {
 			return nil, ErrUnsupported
 		}
 		if pl.execBit != nil {

@@ -14,7 +14,12 @@ import (
 
 // OpenRepository opens the repository at or above dir exactly as the argv
 // handlers do: linked worktrees (commondir) and alternates resolve.
-func OpenRepository(dir string) (*gogit.Repository, error) { return openRepo(dir) }
+func OpenRepository(dir string) (*gogit.Repository, error) {
+	if err := repositoryEnvironment(dir, "repository access"); err != nil {
+		return nil, err
+	}
+	return openRepo(dir)
+}
 
 // RevPath is git's `<rev>:<path>` resolved natively.
 type RevPath struct {

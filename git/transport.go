@@ -4,20 +4,16 @@ import (
 	"context"
 	"fmt"
 	gogit "github.com/go-git/go-git/v5"
-	"io"
-	"path/filepath"
+
 	"strings"
 
-	"github.com/go-git/go-billy/v5"
-	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/cache"
+
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/storer"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
 	"github.com/go-git/go-git/v5/plumbing/transport/server"
-	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // go-git's stock "file" transport shells out to the git-upload-pack /
@@ -30,7 +26,7 @@ import (
 // else in the embedding process using go-git against "file" remotes
 // observes the swap too (and gets the same pure-Go guarantee).
 func init() {
-	loader := dotGitLoader{base: osfs.New("")}
+	loader := dotGitLoader{}
 	client.InstallProtocol("file", &localTransport{
 		inner:  server.NewClient(loader),
 		loader: loader,
@@ -41,53 +37,14 @@ func init() {
 // storer. Unlike server.DefaultLoader it serves non-bare repositories
 // too: when the path has a .git subdirectory it chroots into it, so a
 // normal worktree clone can be used as a remote.
-type dotGitLoader struct{ base billy.Filesystem }
+type dotGitLoader struct{}
 
-func (l dotGitLoader) Load(ep *transport.Endpoint) (storer.Storer, error) {
-	fs, err := l.base.Chroot(ep.Path)
+func (dotGitLoader) Load(ep *transport.Endpoint) (storer.Storer, error) {
+	repo, err := openLinkedAt(ep.Path, false)
 	if err != nil {
-		return nil, err
-	}
-	if fi, err := fs.Stat(".git"); err == nil {
-		if fi.IsDir() {
-			if fs, err = fs.Chroot(".git"); err != nil {
-				return nil, err
-			}
-		} else if dir, ok := gitdirFile(fs, ep.Path); ok {
-			// Submodule checkouts and linked worktrees carry a .git FILE
-			// ("gitdir: <path>") pointing at the real repository.
-			if fs, err = l.base.Chroot(dir); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if _, err := fs.Stat("config"); err != nil {
 		return nil, transport.ErrRepositoryNotFound
 	}
-	return filesystem.NewStorage(fs, cache.NewObjectLRUDefault()), nil
-}
-
-// gitdirFile resolves a ".git" file's "gitdir:" line, relative to the
-// checkout at path when it is not absolute.
-func gitdirFile(fs billy.Filesystem, path string) (string, bool) {
-	f, err := fs.Open(".git")
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 4096))
-	if err != nil {
-		return "", false
-	}
-	dir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
-	if !ok {
-		return "", false
-	}
-	dir = strings.TrimSpace(dir)
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(path, dir)
-	}
-	return dir, true
+	return repo.Storer, nil
 }
 
 // localTransport normalizes detached HEAD advertisements and wraps the
@@ -120,7 +77,7 @@ func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth trans
 }
 
 func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
-	repo, err := gogit.PlainOpen(ep.Path)
+	repo, err := openLinkedAt(ep.Path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -128,19 +85,31 @@ func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth tran
 	if err != nil {
 		return nil, err
 	}
+	deny, _, err := ConfigGet(ep.Path, "receive.denyCurrentBranch")
+	if err != nil {
+		return nil, err
+	}
 	session, err := t.inner.NewReceivePackSession(ep, auth)
-	if err != nil || cfg.Core.IsBare {
+	if err != nil {
 		return session, err
 	}
-	return &worktreeReceiveSession{session, repo}, nil
+	return &worktreeReceiveSession{session, repo, ep.Path, !cfg.Core.IsBare && !strings.EqualFold(deny, "ignore")}, nil
 }
 
 type worktreeReceiveSession struct {
 	transport.ReceivePackSession
-	repo *gogit.Repository
+	repo          *gogit.Repository
+	path          string
+	protectBranch bool
 }
 
 func (s *worktreeReceiveSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateRequest) (*packp.ReportStatus, error) {
+	if _, err := checkCommandConfig(ctx, s.path, "receive-pack", []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction", "proc-receive"}, false, ""); err != nil {
+		return nil, err
+	}
+	if !s.protectBranch {
+		return s.ReceivePackSession.ReceivePack(ctx, req)
+	}
 	head, err := s.repo.Reference(plumbing.HEAD, false)
 	if err != nil {
 		return nil, err

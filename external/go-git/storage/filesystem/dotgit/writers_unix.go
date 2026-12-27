@@ -9,7 +9,11 @@ import (
 
 func fixPermissions(fs billy.Filesystem, path string) {
 	if chmodFS, ok := fs.(billy.Chmod); ok {
-		if err := chmodFS.Chmod(path, 0o444); err != nil {
+		fi, err := fs.Stat(path)
+		if err == nil {
+			err = chmodFS.Chmod(path, fi.Mode().Perm()&0o444)
+		}
+		if err != nil {
 			trace.General.Printf("failed to chmod %s: %v", path, err)
 		}
 	}
@@ -21,9 +25,5 @@ func isReadOnly(fs billy.Filesystem, path string) (bool, error) {
 		return false, err
 	}
 
-	if fi.Mode().Perm() == 0o444 {
-		return true, nil
-	}
-
-	return false, nil
+	return fi.Mode().Perm()&0222 == 0, nil
 }

@@ -329,6 +329,9 @@ func Grep(opts GrepOptions) ([]GrepMatch, error) {
 // DiffCommits returns the unified patch between two revisions — the
 // `git diff A B` text. revB defaults to HEAD when empty.
 func DiffCommits(repoPath, revA, revB string) (string, error) {
+	if err := repositoryEnvironment(repoPath, "diff"); err != nil {
+		return "", err
+	}
 	if repoPath == "" {
 		repoPath = "."
 	}

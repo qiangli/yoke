@@ -179,7 +179,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if noAdvice && args[0] == "status" {
 		ctx = WithConfigOverrides(ctx, map[string]string{"advice.statusHints": "false"})
 	}
-	if err := repositoryEnvironment(dir, args[0]); err != nil {
+	if err := repositoryEnvironment(dir, args[0], args[1:]...); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	warn, err := commandHooks(ctx, dir, args[0], args[1:])
