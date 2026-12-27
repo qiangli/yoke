@@ -2,45 +2,55 @@ package secrets
 
 import (
 	"os"
+	"sort"
 	"strings"
-	"unicode"
 )
 
-// EnvValueRedactor combines registered app credentials with values of vault
-// and credential-named variables. It also masks credential-shaped text.
-// It never fetches or renders vault contents. App registrations remain live through
-// the shared registry.
+// ownTokenEnv are bashy's own sign-in variables. They are masked although no
+// vault declares them. Other variables with a credential-like name are not:
+// SORT_KEY or a key file's path are ordinary text in a mail or a listing.
+var ownTokenEnv = []string{"BASHY_FLEET_TOKEN", "BASHY_API_KEY", "CLOUDBOX_TOKEN", "DHNT_API_KEY"}
+
+// EnvValueRedactor combines registered app credentials with vault-projected
+// values and bashy's own tokens present in environ and masks credential-shaped key/value forms.
+// It never fetches or renders vault contents. Vault names are registered in
+// sorted order; app registrations remain live through the shared registry.
 func EnvValueRedactor(environ []string) *Redactor {
 	redactor := NewRedactor()
 	redactor.host = HostRedactor()
 	_ = redactor.SetShapeMode(ShapeMask)
-	names := VaultEnvNames()
+	names := make(map[string]struct{}, len(ownTokenEnv))
+	for name := range VaultEnvNames() {
+		names[name] = struct{}{}
+	}
+	for _, name := range ownTokenEnv {
+		names[name] = struct{}{}
+	}
+	values := make(map[string]string, len(environ))
 	for _, entry := range environ {
-		name, value, ok := strings.Cut(entry, "=")
-		_, declared := names[name]
-		if !declared && (name == "GITHUB_TOKEN" || name == "OUTPUT_SECRET") {
-			// Keep the existing shape mask and its label for these streams.
-			// OUTPUT_SECRET can also hold ordinary command output.
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			values[name] = value
+		}
+	}
+	sorted := make([]string, 0, len(names))
+	for name := range names {
+		sorted = append(sorted, name)
+	}
+	sort.Strings(sorted)
+	for _, name := range sorted {
+		value, ok := values[name]
+		if !ok {
 			continue
 		}
-		if ok && isCredentialName(names, name) && maskableEnvValue(name, value) {
-			// Register ignores values too short to mask safely.
-			_ = redactor.Register(name, value)
-		}
+		// A value too short to redact safely is skipped: MinRedactedValueLen
+		// exists because masking short strings corrupts ordinary output.
+		_ = redactor.Register(name, value)
 	}
 	return redactor
 }
 
-// RedactKnownValues masks known environment and host values plus credential-shaped forms
+// RedactKnownValues masks host and vault values plus credential-shaped forms
 // in one string, using the same policy as log and agent-output writers.
 func RedactKnownValues(s string) string {
 	return string(EnvValueRedactor(os.Environ()).Redact([]byte(s)))
-}
-
-// Plain alphabetic words and a variable's own name are common output.
-func maskableEnvValue(name, value string) bool {
-	if strings.EqualFold(name, value) {
-		return false
-	}
-	return strings.IndexFunc(value, func(r rune) bool { return !unicode.IsLetter(r) }) >= 0
 }

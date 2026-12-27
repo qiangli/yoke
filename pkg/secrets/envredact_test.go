@@ -77,3 +77,18 @@ func TestRoundTwoRedactorPreservesOrdinaryWordsAndNames(t *testing.T) {
 		t.Error("ordinary output was masked")
 	}
 }
+
+// A declared password is masked whatever it is made of; a variable that only
+// sounds like a credential leaves ordinary text alone, for people and agents.
+func TestEnvValueRedactorDeclaredWordsAndOrdinaryKeys(t *testing.T) {
+	configureSecretsTestEnv(t)
+	writeVaultTemplate(t, "MYVAULT_PASSWORD=@other\n")
+	r := EnvValueRedactor([]string{"MYVAULT_PASSWORD=correcthorsebatterystaple", "SORT_KEY=created_at", "CACHE_KEY=linux-x64", "SSH_PRIVATE_KEY=/home/a/.ssh/id_fixture"})
+	if got := string(r.Redact([]byte("say correcthorsebatterystaple"))); got != "say [redacted:MYVAULT_PASSWORD]" {
+		t.Errorf("declared password: %q", got)
+	}
+	line := "order by created_at on linux-x64; ls /home/a/.ssh/id_fixture"
+	if got := string(r.Redact([]byte(line))); got != line {
+		t.Errorf("ordinary text changed: %q", got)
+	}
+}
