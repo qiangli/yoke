@@ -58,6 +58,9 @@ func TestSoloFullPageReachesTheBottom(t *testing.T) {
 			if !res.Success {
 				t.Fatal(res.Error)
 			}
+			if err := shottest.Said(tc, res.Content, res.Data); err != nil {
+				t.Error(err)
+			}
 			if err := shottest.Check(decodeShot(t, shot), tc.Rows); err != nil {
 				t.Fatalf("%v (%s)", err, res.Data)
 			}

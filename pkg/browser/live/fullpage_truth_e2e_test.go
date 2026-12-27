@@ -73,6 +73,9 @@ func TestExtensionE2EFullPageReachesTheBottom(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := shottest.Said(c, res.Content, res.Data); err != nil {
+				t.Error(err)
+			}
 			if err := shottest.Check(img, c.Rows); err != nil {
 				t.Fatalf("%v (%s)", err, res.Data)
 			}

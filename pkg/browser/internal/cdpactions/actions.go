@@ -656,11 +656,15 @@ func Screenshot(ctx context.Context, a wire.Action) (*wire.Result, error) {
 		// missing rows below each panel's fold, and answering it as a
 		// clean full-page success would be a silent downgrade (the same
 		// refusal the live extension makes).
-		if stitched, ok, err := StitchFullPage(ctx); err != nil {
+		if stitched, ok, changing, err := StitchFullPage(ctx); err != nil {
 			return refuseStitchFallback(err)
 		} else if ok {
 			buf = stitched
-			return finishCapture(a, buf, captureMetaStitched())
+			res, err := finishCapture(a, buf, captureMetaStitched(changing))
+			if changing && res != nil && res.Success {
+				res.Content = shotChangingNote
+			}
+			return res, err
 		}
 		// quality 100 selects PNG in chromedp; anything else silently
 		// yields a JPEG, which would write JPEG bytes to a .png path.

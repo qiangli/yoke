@@ -1123,9 +1123,13 @@ const STITCH_RESTORE_MS = 5000;
 
 // STITCH_FOLLOW_MS is what a page gets, up to STITCH_FOLLOW_TRIES times, to
 // react to a scroll before its tile is taken. Paced here, not in the page:
-// Chrome slows a hidden page's timers down to one a second.
+// Chrome slows a hidden page's timers down to one a second. A page that never
+// comes to rest in that time (an endless animation) is captured as it is, with
+// a note, and gets only STITCH_FOLLOW_BUSY tries for each further tile.
 const STITCH_FOLLOW_MS = 100;
-const STITCH_FOLLOW_TRIES = 4;
+const STITCH_FOLLOW_TRIES = 12;
+const STITCH_FOLLOW_BUSY = 4;
+const STITCH_CHANGING_NOTE = "the page kept changing during the capture, so rows in the picture may be incomplete";
 
 // CAPTURE_MAX_PX is the tallest image one capture holds; past it Chrome
 // repeats the page from its top.
@@ -1553,6 +1557,7 @@ async function stitchOnce(tabId, cancel) {
   const throwIfCancelled = () => {
     if (cancel && cancel.cancelled) throw new Error("screenshot: stitched capture cancelled");
   };
+  let changing = false;
   const setPos = async (x, y, p, pt) => {
     const ask = async (fn, arg) => {
       throwIfCancelled();
@@ -1562,12 +1567,28 @@ async function stitchOnce(tabId, cancel) {
     };
     await ask("shotSet", { x, y, p, pt });
     let at;
-    for (let i = 0; i < STITCH_FOLLOW_TRIES; i++) {
+    for (let i = changing ? STITCH_FOLLOW_BUSY : STITCH_FOLLOW_TRIES; i > 0; i--) {
       await vsCancel(pauseMs(STITCH_FOLLOW_MS), cancel);
       at = await ask("shotAt", { p });
       if (!at.busy) break;
     }
+    if (at.busy) changing = true;
     return at;
+  };
+  // land scrolls until row is on the tile. go(row) scrolls there, topOf(at)
+  // is the first row the tile then shows. A page may land further down, and
+  // the rows between would be missing: ask for less, down to the last offset
+  // whose span rows still hold this one, or fail.
+  const land = async (what, row, span, go, topOf) => {
+    let top = row;
+    for (const back of [0, 0.25, 0.5, 0.75, 1]) {
+      const want = Math.max(0, Math.round(row - back * (span - 1)));
+      const at = await go(want);
+      top = topOf(at);
+      if (top <= row) return at;
+      if (!want) break;
+    }
+    throw new Error(`screenshot: ${what} would not stop at row ${row}: it scrolls past row ${top}, and the rows between would be missing`);
   };
   let acquired = false;
   let tiles = 0;
@@ -1607,6 +1628,7 @@ async function stitchOnce(tabId, cancel) {
     };
     await setPos(0, 0, -1, 0);
     const first = await shot();
+    changing = false; // that tile only gave the scale
     const scale = first.width / lay.vw;
     if (!(scale >= 0.5 && scale <= 4)) throw new Error(`screenshot: implausible tile scale ${scale}`);
     const dev = (css) => { const n = Math.round(css * scale); return (n < 1 && css > 0) ? 1 : n; };
@@ -1636,7 +1658,8 @@ async function stitchOnce(tabId, cancel) {
       let sy = 0;
       if (lay.docH > lay.vh) sy = Math.min(Math.max(p.y, 0), lay.docH - lay.vh);
       for (;;) {
-        const got = await setPos(0, sy, a.i, st);
+        const got = await land("panel", st, Math.min(p.h, lay.vh), (to) => setPos(0, sy, a.i, to),
+          (at) => at.pst + Math.max(0, at.y - p.y));
         const tile = await shot();
         const vx = dev(p.x - got.x), vy = dev(p.y - got.y);
         const x0 = Math.max(vx, 0), x1 = Math.min(vx + dev(p.w), tile.width);
@@ -1687,7 +1710,7 @@ async function stitchOnce(tabId, cancel) {
     for (;;) {
       let top = y;
       if (lay.docH > lay.vh) top = Math.min(y, lay.docH - lay.vh);
-      const got = await setPos(0, top, -1, 0);
+      const got = await land("page", top, lay.vh, (to) => setPos(0, to, -1, 0), (at) => at.y);
       const tile = await shot();
       const lo = Math.max(y, got.y), hi = Math.min(lay.docH, got.y + lay.vh);
       paintStrip(got.y, lo, hi, tile);
@@ -1702,7 +1725,7 @@ async function stitchOnce(tabId, cancel) {
     });
     const blob = await canvas.convertToBlob({ type: "image/png" });
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    return { image: base64Of(bytes), meta: { tiles, panels: panels.length } };
+    return { image: base64Of(bytes), meta: Object.assign({ tiles, panels: panels.length }, changing ? { changing: true, note: STITCH_CHANGING_NOTE } : {}) };
   } catch (e) {
     // takeScreenshot names the panel count in its refusal; stamp it here
     // so every tiling failure carries it, wherever it was thrown.
@@ -1748,6 +1771,7 @@ function screenshotResult(data, tab, method, fullPage, extra) {
   if (extra && typeof extra === "object") Object.assign(info, extra);
   return {
     image,
+    content: info.note || "",
     tab_id: tab.id,
     url: tab.url || "",
     title: tab.title || "",

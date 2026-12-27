@@ -72,13 +72,14 @@ function makePageModel(spec) {
       let pst = -1;
       if (s.p >= 0 && st.panels[s.p]) {
         const p = st.panels[s.p];
-        p.pst = Math.min(Math.max(s.pt || 0, 0), Math.max(p.sh - p.h, 0));
+        const pt = spec.snap ? spec.snap(s.pt || 0) : s.pt || 0;
+        p.pst = Math.min(Math.max(pt, 0), Math.max(p.sh - p.h, 0));
         pst = p.pst;
       }
       return { x: st.winX, y: st.winY, pst };
     },
     shotAt(s) {
-      return { x: st.winX, y: st.winY, pst: s.p >= 0 && st.panels[s.p] ? st.panels[s.p].pst : -1, busy: false };
+      return { x: st.winX, y: st.winY, pst: s.p >= 0 && st.panels[s.p] ? st.panels[s.p].pst : -1, busy: spec.busy ? spec.busy(st) : false };
     },
     shotRestore(s) {
       st.calls.push({ fn: "shotRestore", arg: s === undefined ? undefined : JSON.parse(JSON.stringify(s)) });
@@ -380,6 +381,41 @@ test("panel-free page stitches null and unhides fixed elements", async () => {
   assert.equal(page.state.bannerHidden, false);
   assert.equal(events.attach, 0, "no debugger attach without panels");
   assert.equal(events.detach, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 6b. A page that never rests is captured, with a note; one that rests late is
+// waited for, without; a scroll that lands past the asked row fails when the
+// row cannot be shown.
+// ---------------------------------------------------------------------------
+const stitchOf = async (spec) => {
+  const page = makePageModel({ ...TALL, ...spec });
+  const { sandbox } = loadExtension({
+    globals: { __bashyStitchTimeoutMs: 15000 },
+    scripting: scriptingHook(page),
+    sendCommand: async () => ({ data: "AA==" }),
+    bitmap: () => ({ width: 100, height: 50 }),
+  });
+  const out = await withTimeoutGuard(
+    sandbox.takeScreenshot(7, { full_page: true, settle_ms: 0 }), 20000, "takeScreenshot");
+  return { out, info: JSON.parse(out.data), page };
+};
+
+test("a page that kept changing is captured with a note", async () => {
+  const busy = await stitchOf({ busy: () => true });
+  assert.ok(busy.out.image);
+  assert.match(busy.out.content || "", /kept changing/);
+  assert.equal(busy.info.changing, true);
+  let asked = 0;
+  const late = await stitchOf({ busy: () => ++asked % 7 !== 0 });
+  assert.equal(late.info.changing, undefined, "a page that came to rest gets no note");
+  assert.ok(!late.out.content);
+});
+
+test("a scroll that lands past the asked row never succeeds with a gap", async () => {
+  await assert.rejects(stitchOf({ snap: (pt) => (pt > 0 ? pt + 40 : 0) }), /past row/);
+  const back = await stitchOf({ snap: (pt) => Math.ceil(pt / 20) * 20 });
+  assert.ok(back.out.image, "asking for less reaches the row");
 });
 
 // ---------------------------------------------------------------------------

@@ -15,6 +15,8 @@ type Case struct {
 	Name, Body string
 	Rows       int
 	Refused    string
+	// Changing: the page never comes to rest, and the capture must say so.
+	Changing bool
 }
 
 const (
@@ -32,6 +34,27 @@ var Cases = []Case{
 	{Name: "late rendering", Body: shell + `<div id="m" style="height:100vh;overflow-y:auto"><div style="height:3000px;position:relative"><div id="v" style="position:absolute;left:0;right:0"></div></div></div>
 <script>const draw = () => { const n = Math.floor(m.scrollTop / 100); v.style.top = n * 100 + 'px'; v.innerHTML = rows(Math.min(30, n + 12), n); };
 draw(); m.addEventListener('scroll', () => { v.innerHTML = rows(12); v.style.top = m.scrollTop + 'px'; setTimeout(draw, 60); })</script>`, Rows: 30},
+	// A virtual list: placeholders, redrawn all the time, until the rows of a
+	// scroll position arrive.
+	{Name: "rows after placeholders", Body: shell + `<div id="m" style="height:100vh;overflow-y:auto"><div style="height:3000px;position:relative"><div id="v" style="position:absolute;left:0;right:0"></div></div></div>
+<script>let ready = true; const draw = () => { ready = true; const n = Math.floor(m.scrollTop / 100); v.style.top = n * 100 + 'px'; v.innerHTML = rows(Math.min(30, n + 12), n); };
+let load = 0; draw(); setInterval(() => { if (!ready) v.innerHTML = '<div style="height:' + m.clientHeight + 'px;background:#ccc"></div>'; }, 50);
+m.addEventListener('scroll', () => { ready = false; v.style.top = m.scrollTop + 'px'; clearTimeout(load); load = setTimeout(draw, 600); })</script>`, Rows: 30},
+	// Something on the page is animated for good.
+	{Name: "endless animation", Body: shell + main + `<div id="a" style="position:absolute;left:0;top:0;width:5px;height:5px"></div>
+<script>m.innerHTML = rows(30); let n = 0; setInterval(() => { a.style.opacity = (n++ % 9) / 9; }, 20)</script>`, Rows: 30, Changing: true},
+	// Stops only every 400 px, always further down than asked.
+	{Name: "snaps forward", Body: shell + main + `<script>m.innerHTML = rows(30);
+m.addEventListener('scroll', () => { m.scrollTop = Math.ceil(m.scrollTop / 400) * 400; })</script>`, Rows: 30},
+	{Name: "CSS snap", Body: shell + `<div id="m" style="height:100vh;overflow-y:auto;scroll-snap-type:y mandatory"></div><script>
+for (let i = 0; i < 30; i += 5) m.innerHTML += '<div style="scroll-snap-align:start">' + rows(i + 5, i) + '</div>'</script>`, Rows: 30},
+	// The stops are further apart than the tile is high: rows between them
+	// never show.
+	{Name: "snaps past rows", Body: shell + main + `<script>m.innerHTML = rows(40); const stop = m.clientHeight + 200;
+m.addEventListener('scroll', () => { m.scrollTop = Math.ceil(m.scrollTop / stop) * stop; })</script>`, Refused: "past row"},
+	{Name: "page snaps past rows", Body: `<style>body{margin:0}</style><div id="m"></div><div style="width:50px;height:40px;overflow:auto"><div style="height:100px"></div></div>
+<script>m.innerHTML = rows(40); const stop = innerHeight + 200;
+addEventListener('scroll', () => scrollTo(0, Math.ceil(scrollY / stop) * stop))</script>`, Refused: "past row"},
 	// Loads the rest of its rows on the first scroll.
 	{Name: "grows on scroll", Body: shell + main + `<script>m.innerHTML = rows(12); let done = false;
 m.addEventListener('scroll', () => { if (!done) { done = true; setTimeout(() => { m.innerHTML = rows(30); }, 30); } })</script>`, Rows: 30},
@@ -59,6 +82,15 @@ function rows(n, from = 0) {
   for (let i = from; i < n; i++) s += '<div style="height:100px;background:rgb(' + (10 + i) + ',200,50)"></div>';
   return s;
 }</script>` + c.Body
+}
+
+// Said reports how the reply to a finished capture differs from what c asks
+// for: the note that the page kept changing, in content and data, or none.
+func Said(c Case, content, data string) error {
+	if in := strings.Contains(content, "kept changing"); in != c.Changing || strings.Contains(data, `"changing":true`) != c.Changing {
+		return fmt.Errorf("content %q, data %s: want the note that the page kept changing: %t", content, data, c.Changing)
+	}
+	return nil
 }
 
 // Check reads the numbered rows down the middle of img and reports how they

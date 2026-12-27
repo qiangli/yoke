@@ -84,8 +84,12 @@ const (
 	// A page gets shotFollow, up to shotFollowTries times, to react to a
 	// scroll before its tile is taken.
 	shotFollow      = 100 * time.Millisecond
-	shotFollowTries = 4
-	shotTries       = 3
+	shotFollowTries = 12
+	// A page that never comes to rest in that time (an endless animation) is
+	// captured as it is, with shotChangingNote, and gets only this many tries
+	// for each further tile.
+	shotFollowBusy = 4
+	shotTries      = 3
 )
 
 // errShotRetry marks a failure that another attempt may not meet: the page
@@ -100,9 +104,15 @@ var errShotRetry = errors.New("full_page")
 // to the page's Content-Security-Policy, so a locked-down page still
 // tiles.
 
+const shotChangingNote = "the page kept changing during the capture, so rows in the picture may be incomplete"
+
 // captureMetaStitched is the data document of a stitched capture.
-func captureMetaStitched() string {
-	b, _ := json.Marshal(map[string]any{"capture": "stitched_full_page"})
+func captureMetaStitched(changing bool) string {
+	meta := map[string]any{"capture": "stitched_full_page"}
+	if changing {
+		meta["changing"], meta["note"] = true, shotChangingNote
+	}
+	b, _ := json.Marshal(meta)
 	return string(b)
 }
 
@@ -157,16 +167,18 @@ func refuseStitchFallback(err error) (*wire.Result, error) {
 // tile and composites one PNG. It reports stitched=false (with the page
 // untouched) when there is nothing to stitch, so the caller falls back
 // to the single capture. Any failure restores the saved positions first.
-func StitchFullPage(ctx context.Context) (buf []byte, stitched bool, err error) {
+// changing says that the page never came to rest for one of the tiles.
+func StitchFullPage(ctx context.Context) (buf []byte, stitched, changing bool, err error) {
 	for try := 1; ; try++ {
-		buf, stitched, err = stitchOnce(ctx)
+		changing = false
+		buf, stitched, err = stitchOnce(ctx, &changing)
 		if try == shotTries || !errors.Is(err, errShotRetry) || ctx.Err() != nil {
-			return buf, stitched, err
+			return buf, stitched, changing, err
 		}
 	}
 }
 
-func stitchOnce(ctx context.Context) (buf []byte, stitched bool, err error) {
+func stitchOnce(ctx context.Context, changing *bool) (buf []byte, stitched bool, err error) {
 	world, err := shotWorld(ctx)
 	if err != nil {
 		return nil, false, err
@@ -226,10 +238,11 @@ func stitchOnce(ctx context.Context) (buf []byte, stitched bool, err error) {
 	if plan.tiles > maxShotTiles {
 		return fail(fmt.Errorf("full_page: stitch needs %d captures, over the %d cap", plan.tiles, maxShotTiles))
 	}
-	scale, err := shotScale(ctx, world, layout)
+	scale, err := shotScale(ctx, world, layout, changing)
 	if err != nil {
 		return fail(err)
 	}
+	*changing = false // that tile only gave the scale
 	final := image.NewRGBA(image.Rect(0, 0, plan.width(scale), plan.height(scale)))
 	if final.Bounds().Dy() > maxShotHeight {
 		return fail(fmt.Errorf("full_page: stitched image is %dpx tall, over the %dpx cap", final.Bounds().Dy(), maxShotHeight))
@@ -250,7 +263,7 @@ func stitchOnce(ctx context.Context) (buf []byte, stitched bool, err error) {
 		full := image.NewRGBA(image.Rect(0, 0, dev(p.W, scale), dev(p.SH, scale)))
 		st := 0
 		for st < p.SH {
-			got, tile, err := shotPanelTile(ctx, world, layout, job, st)
+			got, tile, err := shotPanelTile(ctx, world, layout, job, st, changing)
 			if err != nil {
 				return fail(err)
 			}
@@ -279,7 +292,7 @@ func stitchOnce(ctx context.Context) (buf []byte, stitched bool, err error) {
 		if layout.DocH > layout.VH {
 			top = min(y, layout.DocH-layout.VH)
 		}
-		got, tile, err := shotWindowTile(ctx, world, top)
+		got, tile, err := shotWindowTile(ctx, world, layout, top, changing)
 		if err != nil {
 			return fail(err)
 		}
@@ -510,7 +523,7 @@ type shotPos struct {
 
 // shotSetTo scrolls, gives the page time to react (jump back, draw the new
 // rows), and answers where it is then.
-func shotSetTo(ctx context.Context, world runtime.ExecutionContextID, x, y, cache, pt int) (shotPos, error) {
+func shotSetTo(ctx context.Context, world runtime.ExecutionContextID, x, y, cache, pt int, changing *bool) (shotPos, error) {
 	ask := func(fn string, arg map[string]any) (pos shotPos, err error) {
 		b, _ := json.Marshal(arg)
 		if err := worldEval(ctx, world, "globalThis.__bashyPage."+fn+"("+string(b)+")", &pos); err != nil {
@@ -525,7 +538,11 @@ func shotSetTo(ctx context.Context, world runtime.ExecutionContextID, x, y, cach
 		return pos, nil
 	}
 	pos, err := ask("shotSet", map[string]any{"x": x, "y": y, "p": cache, "pt": pt})
-	for try := 0; err == nil && try < shotFollowTries; try++ {
+	tries := shotFollowTries
+	if *changing {
+		tries = shotFollowBusy
+	}
+	for ; err == nil && tries > 0; tries-- {
 		if err = chromedp.Run(ctx, chromedp.Sleep(shotFollow)); err != nil {
 			break
 		}
@@ -533,13 +550,38 @@ func shotSetTo(ctx context.Context, world runtime.ExecutionContextID, x, y, cach
 			break
 		}
 	}
+	if pos.Busy {
+		*changing = true
+	}
 	return pos, err
+}
+
+// shotLand scrolls until row is on the tile. scroll(row) goes there, topOf is
+// the first row the tile then shows. A page may land further down, and the
+// rows between would be missing: ask for less, down to the last offset whose
+// span rows still hold this one, or fail.
+func shotLand(what string, row, span int, scroll func(int) (shotPos, error), topOf func(shotPos) int) (shotPos, error) {
+	top := row
+	for _, quarters := range []int{0, 1, 2, 3, 4} {
+		want := max(0, row-quarters*(span-1)/4)
+		pos, err := scroll(want)
+		if err != nil {
+			return pos, err
+		}
+		if top = topOf(pos); top <= row {
+			return pos, nil
+		}
+		if want == 0 {
+			break
+		}
+	}
+	return shotPos{}, fmt.Errorf("full_page: %s would not stop at row %d: it scrolls past row %d, and the rows between would be missing", what, row, top)
 }
 
 // shotScale measures the device-pixel scale from one real tile: the
 // renderer's answer beats the DPR the page reports.
-func shotScale(ctx context.Context, world runtime.ExecutionContextID, layout shotLayout) (float64, error) {
-	if _, err := shotSetTo(ctx, world, 0, 0, -1, 0); err != nil {
+func shotScale(ctx context.Context, world runtime.ExecutionContextID, layout shotLayout, changing *bool) (float64, error) {
+	if _, err := shotSetTo(ctx, world, 0, 0, -1, 0, changing); err != nil {
 		return 0, err
 	}
 	var tile []byte
@@ -568,8 +610,10 @@ func shotScaleFrom(tileW, vw int) (float64, error) {
 
 // shotWindowTile scrolls the window to top and captures one viewport,
 // reporting where the window really landed.
-func shotWindowTile(ctx context.Context, world runtime.ExecutionContextID, top int) (shotPos, *image.RGBA, error) {
-	pos, err := shotSetTo(ctx, world, 0, top, -1, 0)
+func shotWindowTile(ctx context.Context, world runtime.ExecutionContextID, layout shotLayout, top int, changing *bool) (shotPos, *image.RGBA, error) {
+	pos, err := shotLand("page", top, layout.VH,
+		func(to int) (shotPos, error) { return shotSetTo(ctx, world, 0, to, -1, 0, changing) },
+		func(at shotPos) int { return at.Y })
 	if err != nil {
 		return shotPos{}, nil, err
 	}
@@ -595,9 +639,11 @@ func panelWindowY(layout shotLayout, panelY int) int {
 
 // shotPanelTile pins the window on job's box and sets the panel to st,
 // then captures one viewport.
-func shotPanelTile(ctx context.Context, world runtime.ExecutionContextID, layout shotLayout, job shotJob, st int) (shotPos, *image.RGBA, error) {
+func shotPanelTile(ctx context.Context, world runtime.ExecutionContextID, layout shotLayout, job shotJob, st int, changing *bool) (shotPos, *image.RGBA, error) {
 	sy := panelWindowY(layout, job.panel.Y)
-	pos, err := shotSetTo(ctx, world, 0, sy, job.cache, st)
+	pos, err := shotLand("panel", st, min(job.panel.H, layout.VH),
+		func(to int) (shotPos, error) { return shotSetTo(ctx, world, 0, sy, job.cache, to, changing) },
+		func(at shotPos) int { return at.PST + max(0, at.Y-job.panel.Y) })
 	if err != nil {
 		return shotPos{}, nil, err
 	}
@@ -634,8 +680,8 @@ func decodeTile(raw []byte) (*image.RGBA, error) {
 // paintPanelSlice copies the visible slice of panel p from a viewport
 // tile into its full-content image, and returns the content row the next
 // slice must start at. The page — not the plan — decides the stride: st
-// advances by what this tile actually showed, so a snapped scroll can
-// neither skip rows nor tile one row forever.
+// advances by what this tile actually showed (shotLand made sure that it
+// starts at st or above), so a snapped scroll cannot tile one row forever.
 func paintPanelSlice(full, tile *image.RGBA, scale float64, p shotPanel, got shotPos, st int) (int, error) {
 	vw := tile.Bounds().Dx()
 	vh := tile.Bounds().Dy()

@@ -35,7 +35,7 @@ func TestStitchRestoresAfterLongOperationTimeout(t *testing.T) {
 	}
 	op, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
-	if _, _, err := StitchFullPage(op); err == nil {
+	if _, _, _, err := StitchFullPage(op); err == nil {
 		t.Fatal("stalled capture unexpectedly succeeded")
 	}
 	var restored bool

@@ -186,6 +186,11 @@ Three things that session depends on, each of which was once broken:
   scrolls itself back, keeps growing, is over 16384 px tall without an
   inner scroll area, or has its main scroll area inside another one or in
   a frame (another site's frame is seen in live mode only).
+  It fails too when a page that snaps while it scrolls cannot be stopped so
+  that every row shows. A page that never comes to rest, such as one with an
+  endless animation, is still captured: `content` and `data.note` then say
+  that it kept changing and rows may be incomplete (`data.changing`), and the
+  command prints that note on stderr.
 - **Step 2 tells the truth.** `status` used to answer `mode "live" is not
   supported` while every sibling subcommand drove live mode happily.
 
