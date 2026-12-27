@@ -100,6 +100,9 @@ func (i *Index) ResolveInsertions() {
 		}
 	}
 	i.Entries = slices.DeleteFunc(i.Entries, func(e *Entry) bool {
+		if e.Stage != 0 {
+			return false
+		}
 		n := order[e]
 		if dirs[e.Name] > n {
 			return true

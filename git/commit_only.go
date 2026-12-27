@@ -68,6 +68,15 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	for name := range head {
 		known[name] = true
 	}
+	submodules := indexedGitlinks(orig)
+	for _, spec := range specs {
+		name, err := writePath(root, dir, spec)
+		if err == nil {
+			if err := submoduleAncestor(submodules, name); err != nil {
+				return plumbing.ZeroHash, nil, err
+			}
+		}
+	}
 	names, res, err := selectWritePaths(root, dir, specs, known, true)
 	if res != nil || err != nil {
 		return plumbing.ZeroHash, res, err

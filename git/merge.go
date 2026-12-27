@@ -129,6 +129,10 @@ func applyFastForwardPaths(r *gogit.Repository, w *gogit.Worktree, branch plumbi
 			removed[p.name] = true
 		}
 	}
+	pending, err = preserveMissingDescendants(root, pending, entries, st, removed)
+	if err != nil {
+		return err
+	}
 	blocked := &checkoutConflict{}
 	written := []string{}
 	for _, p := range pending {

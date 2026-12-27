@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // ExecResult is the outcome of one Exec invocation, shaped like a
@@ -210,6 +212,15 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 	}
 	res, err := h(ctx, dir, args[1:])
+	if (err != nil || res != nil && res.ExitCode != 0) && (args[0] == "status" || args[0] == "add" || args[0] == "commit") {
+		if name := duplicateHeadPath(dir); name != "" {
+			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: HEAD contains duplicate tree entries for %q\nFrom the repository root, run /usr/bin/git add -A, review /usr/bin/git diff --cached, then run /usr/bin/git commit -m 'Repair duplicate tree entries'.\n", name)}, nil
+		}
+	}
+	var sub *errInSubmodule
+	if errors.As(err, &sub) {
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Pathspec '%s' is in submodule '%s'\n", sub.path, sub.sub)}, nil
+	}
 	var conflict index.PathConflictError
 	if errors.As(err, &conflict) {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -483,4 +494,34 @@ func relToRepoRoot(root, dir, arg string) string {
 		return arg
 	}
 	return rel
+}
+
+// Diagnose old malformed commits only on a failed command. Walking the actual
+// tree entries retains duplicate names that a flattened tree map would lose.
+func duplicateHeadPath(dir string) string {
+	repo, err := openRepo(dir)
+	if err != nil {
+		return ""
+	}
+	ref, err := repo.Head()
+	if err != nil {
+		return ""
+	}
+	tree, err := resolveTree(repo, ref.Hash())
+	if err != nil {
+		return ""
+	}
+	walker := object.NewTreeWalker(tree, true, nil)
+	defer walker.Close()
+	seen := map[string]bool{}
+	for {
+		name, _, err := walker.Next()
+		if err != nil {
+			return ""
+		}
+		if seen[name] {
+			return name
+		}
+		seen[name] = true
+	}
 }

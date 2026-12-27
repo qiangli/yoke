@@ -157,6 +157,10 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 			writes = append(writes, p)
 		}
 	}
+	writes, err = preserveMissingDescendants(root, writes, entries, status, removed)
+	if err != nil {
+		return err
+	}
 	for _, p := range append(append([]checkoutPath(nil), removes...), writes...) {
 		if err := checkoutObstacles(root, p, entries, status, removed, conflict); err != nil {
 			return err
@@ -293,6 +297,32 @@ func entryIs(e *index.Entry, te *object.TreeEntry) bool {
 		return m
 	}
 	return e.Hash == te.Hash && regular(e.Mode) == regular(te.Mode)
+}
+
+// A missing indexed descendant still carries staged content. When its
+// directory is absent, Git carries that index directory across a two-way
+// checkout even if the incoming tree adds a file there.
+func preserveMissingDescendants(root string, paths []checkoutPath, entries map[string]*index.Entry, status gogit.Status, removed map[string]bool) ([]checkoutPath, error) {
+	missing := map[string]bool{}
+	for name, state := range status {
+		if state.Worktree != gogit.Deleted || entries[name] == nil || removed[name] {
+			continue
+		}
+		for p, ok := parentOf(name); ok && !missing[p]; p, ok = parentOf(p) {
+			missing[p] = true
+		}
+	}
+	kept := paths[:0]
+	for _, p := range paths {
+		if p.to != nil && missing[p.name] {
+			if _, err := os.Lstat(filepath.Join(root, p.name)); !os.IsNotExist(err) {
+				return nil, fmt.Errorf("cannot replace %q over staged descendants", p.name)
+			}
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return kept, nil
 }
 
 // checkoutObstacles records what stands where p must be written or removed and

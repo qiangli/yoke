@@ -22,6 +22,30 @@ func (e *errInSubmodule) Error() string {
 	return fmt.Sprintf("Pathspec '%s' is in submodule '%s'. Run git add in '%s' and commit there, then git add %s here", e.path, e.sub, e.sub, e.sub)
 }
 
+func indexedGitlinks(idx *index.Index) map[string]bool {
+	var links map[string]bool
+	for _, e := range idx.Entries {
+		if e.Mode == filemode.Submodule {
+			if links == nil {
+				links = make(map[string]bool)
+			}
+			links[e.Name] = true
+		}
+	}
+	return links
+}
+
+func submoduleAncestor(links map[string]bool, name string) error {
+	if len(links) != 0 {
+		for p := filepath.Dir(strings.TrimSuffix(name, "/")); p != "." && p != "/"; p = filepath.Dir(p) {
+			if links[p] {
+				return &errInSubmodule{path: name, sub: p}
+			}
+		}
+	}
+	return nil
+}
+
 // addPath stages path (relative to the repository root, "." for everything) as
 // wt.Add does, and records the checked-out commit of every submodule it
 // covers. go-git has no notion of adding a gitlink: it takes the submodule's
@@ -120,14 +144,24 @@ func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string, tra
 		return err
 	}
 	special := map[string]bool{}
+	conflictChildren := map[string][]string{}
 	for _, e := range idx.Entries {
 		if e.Mode == filemode.Submodule || e.Stage != 0 {
 			special[e.Name] = true
 		}
+		if e.Stage != 0 {
+			for p, ok := parentOf(e.Name); ok; p, ok = parentOf(p) {
+				conflictChildren[p] = append(conflictChildren[p], e.Name)
+			}
+		}
 	}
+	links := indexedGitlinks(idx)
 	var other []string
 	removed := map[string]bool{}
 	for _, name := range names {
+		if err := submoduleAncestor(links, name); err != nil {
+			return err
+		}
 		info, err := wt.Filesystem.Lstat(name)
 		blocked := errors.Is(err, syscall.ENOTDIR) || err != nil && symlinkedParent(wt.Filesystem.Root(), name) != ""
 		if !blocked && (special[name] || (!trackedOnly || info == nil || !info.IsDir()) && nestedWorktreePath(wt.Filesystem.Root(), name)) {
@@ -140,6 +174,11 @@ func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string, tra
 		}
 		if err != nil && !os.IsNotExist(err) {
 			return err
+		}
+		// An explicit file selects the unmerged descendants it replaces.
+		// A descendant pathspec does not select its unmerged ancestor.
+		for _, child := range conflictChildren[name] {
+			removed[child] = true
 		}
 		if err := wt.StageFile(idx, name); err != nil {
 			return err
@@ -412,12 +451,16 @@ func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]stri
 	if err != nil || !filepath.IsLocal(prefix) {
 		prefix = ""
 	}
+	links := indexedGitlinks(idx)
 	var names []string
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "-") || !filepath.IsLocal(arg) || filepath.Clean(arg) != arg {
 			return nil, ErrUnsupported
 		}
 		name := filepath.ToSlash(filepath.Join(prefix, arg))
+		if err := submoduleAncestor(links, name); err != nil {
+			return nil, err
+		}
 		if nestedWorktreePath(tree, name) || symlinkedParent(tree, name) != "" {
 			return nil, ErrUnsupported
 		}

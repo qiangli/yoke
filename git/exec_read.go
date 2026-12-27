@@ -2815,6 +2815,7 @@ func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args 
 		}
 		known[e.Name] = true
 	}
+	links := indexedGitlinks(idx)
 	var scopes []string
 	var status gogit.Status
 	for _, arg := range paths {
@@ -2829,6 +2830,9 @@ func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args 
 			if e, err := idx.Entry(strings.TrimSuffix(name, "/")); err == nil && e.Mode == filemode.Submodule {
 				name = e.Name
 			}
+		}
+		if err := submoduleAncestor(links, name); err != nil {
+			return nil, err
 		}
 		if parent := nestedParent(root, filepath.ToSlash(filepath.Dir(strings.TrimSuffix(name, "/")))); parent != "" {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Pathspec '%s' is in submodule '%s'\n", arg, parent)}, nil

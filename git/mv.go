@@ -84,6 +84,7 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 		from, to string
 		entries  []*index.Entry
 	}
+	links := indexedGitlinks(idx)
 	var moves []move
 	var checks strings.Builder
 	used := map[string]bool{}
@@ -96,6 +97,9 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 		to := dest
 		if toDir {
 			to = filepath.ToSlash(filepath.Join(dest, filepath.Base(from)))
+		}
+		if err := submoduleAncestor(links, to); err != nil {
+			return nil, err
 		}
 		if nestedWorktreePath(root, from) || nestedWorktreePath(root, to) {
 			return nil, ErrUnsupported
@@ -130,6 +134,10 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 		}
 		if problem == "" {
 			for _, e := range idx.Entries {
+				if directory && e.Name == from && e.Mode.IsFile() {
+					problem = "source directory is empty"
+					break
+				}
 				if e.Name == from || directory && strings.HasPrefix(e.Name, from+"/") {
 					if e.Stage != 0 || e.IntentToAdd || e.SkipWorktree || !e.Mode.IsFile() {
 						return nil, ErrUnsupported
@@ -156,7 +164,7 @@ func nativeMv(_ context.Context, dir string, args []string) (outcome *ExecResult
 					return nil, fmt.Errorf("%w: index path conflicts with destination %q", ErrUnsupported, to)
 				}
 			}
-			if len(entries) == 0 {
+			if len(entries) == 0 && problem == "" {
 				problem = "not under version control"
 			}
 		}

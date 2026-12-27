@@ -202,6 +202,9 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 		if err = rules.check(name, cacheEntry.Mode); err != nil {
 			return nil, err
 		}
+		if r, err := newIndexPathSet(idx).check(name); r != nil || err != nil {
+			return r, err
+		}
 		cacheEntry.Name = name
 		if _, err = idx.Entry(name); err != nil && !add {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: %s: cannot add to the index - missing --add option?\nfatal: git update-index: --cacheinfo cannot add %s\n", name, name)}, nil
@@ -338,13 +341,42 @@ func unmergedNames(repo *gogit.Repository) ([]string, error) {
 	return sortedUnique(names), nil
 }
 
+// update-index requires --replace for either direction of a D/F collision.
+type indexPathSet struct {
+	entries map[string]*index.Entry
+	dirs    map[string]bool
+	links   map[string]bool
+}
+
+func newIndexPathSet(idx *index.Index) indexPathSet {
+	s := indexPathSet{make(map[string]*index.Entry, len(idx.Entries)), map[string]bool{}, indexedGitlinks(idx)}
+	for _, e := range idx.Entries {
+		s.entries[e.Name] = e
+		for p := path.Dir(e.Name); p != "." && !s.dirs[p]; p = path.Dir(p) {
+			s.dirs[p] = true
+		}
+	}
+	return s
+}
+
+func (s indexPathSet) check(name string) (*ExecResult, error) {
+	if err := submoduleAncestor(s.links, name); err != nil {
+		return nil, err
+	}
+	conflict := s.dirs[name]
+	for p := path.Dir(name); p != "." && !conflict; p = path.Dir(p) {
+		conflict = s.entries[p] != nil
+	}
+	if conflict {
+		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: '%s' appears as both a file and as a directory\nfatal: cannot add %s to the index\n", name, name)}, nil
+	}
+	return nil, nil
+}
+
 func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, paths []string, add, remove bool, chmod string) (*ExecResult, error) {
 	root := wt.Filesystem.Root()
 	var stage, drop []string
-	entries := make(map[string]*index.Entry, len(idx.Entries))
-	for _, e := range idx.Entries {
-		entries[e.Name] = e
-	}
+	pathsInIndex := newIndexPathSet(idx)
 	for _, arg := range paths {
 		name, err := writePath(root, dir, arg)
 		if err != nil {
@@ -353,7 +385,10 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 		if name == "" || strings.HasSuffix(name, "/") || symlinkedParent(root, name) != "" {
 			return nil, ErrUnsupported
 		}
-		entry := entries[name]
+		if r, err := pathsInIndex.check(name); r != nil || err != nil {
+			return r, err
+		}
+		entry := pathsInIndex.entries[name]
 		if entry != nil && (entry.Stage != 0 || entry.SkipWorktree || entry.IntentToAdd || !entry.Mode.IsFile()) {
 			return nil, ErrUnsupported
 		}
