@@ -416,6 +416,7 @@ func clickPage(ctx context.Context, params map[string]any) (*wire.Result, error)
 	done := make(chan error, 1)
 	go func() { done <- evalGuard(runCtx, pageCall("click", params), &out) }()
 
+	var err error
 	answered := false // out is read only after the goroutine has finished
 	finish := func(effect string) *wire.Result {
 		data := map[string]any{}
@@ -426,24 +427,40 @@ func clickPage(ctx context.Context, params map[string]any) (*wire.Result, error)
 		b, _ := json.Marshal(data)
 		return &wire.Result{Success: true, Content: "clicked: " + effect, Data: string(b)}
 	}
+	// missed: the page answered that there is nothing to click. Whatever the
+	// page did meanwhile, this click did not do it.
+	missed := func() bool { return answered && err == nil && out.Error != "" }
 	timer := time.NewTimer(clickPendingBound)
 	defer timer.Stop()
-	var err error
 	select {
 	case <-ev.dialog:
+		select {
+		case err = <-done:
+			answered = true
+		default:
+		}
+		if missed() {
+			return &wire.Result{Error: out.Error}, nil
+		}
 		return finish("dialog"), nil
 	case <-ev.navigated:
 		// The world is unloading; take whatever the page managed to say.
 		select {
-		case <-done:
+		case err = <-done:
 			answered = true
 		case <-time.After(clickEventGrace):
+		}
+		if missed() {
+			return &wire.Result{Error: out.Error}, nil
 		}
 		return finish("navigated"), nil
 	case err = <-done:
 		answered = true
 	case <-timer.C:
 		return &wire.Result{Error: fmt.Sprintf("click: the page did not answer within %s (busy script, or a dialog that could not be reported)", clickPendingBound)}, nil
+	}
+	if missed() {
+		return &wire.Result{Error: out.Error}, nil
 	}
 	// The page answered; a late event can still upgrade the outcome.
 	select {
@@ -455,9 +472,6 @@ func clickPage(ctx context.Context, params map[string]any) (*wire.Result, error)
 	}
 	if err != nil {
 		return &wire.Result{Error: err.Error()}, nil
-	}
-	if out.Error != "" {
-		return &wire.Result{Error: out.Error}, nil
 	}
 	if out.Content == "" {
 		out.Content = "clicked: no-effect"

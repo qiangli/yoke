@@ -113,9 +113,10 @@ var subcommands = map[string]subcommand{
 			"same numbering `extract` prints.",
 			"The outcome is OBSERVED within a bounded watch after the dispatch:",
 			"navigated (including same-URL reload), dialog (native or DOM), dom-changed",
-			"(a mutation was seen, or a control changed: a box ticked, a value set),",
-			"or no-effect (the click landed but the page did not react). no-effect is",
-			"still success — the report is the result.",
+			"(the page changed after the click, or the clicked control did: a box",
+			"ticked), or no-effect (the click landed and no change was seen).",
+			"dom-changed does not say the click caused the change: a page can change",
+			"by itself. no-effect is still success — the report is the result.",
 		},
 	},
 	"text": {

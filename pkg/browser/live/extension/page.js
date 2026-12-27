@@ -527,19 +527,26 @@
   const CLICK_ROUTE_MS = 1000;
 
   // openRoots lists root and every open shadow root below it: a mutation
-  // observer and a control query both stop at a shadow boundary.
+  // observer stops at a shadow boundary.
   function openRoots(root) {
     const out = [root];
     for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...openRoots(el.shadowRoot));
     return out;
   }
 
-  // controlState is every form control's live state. A toggled checkbox or a
-  // value set by script is a property, which no mutation observer sees. The
+  // controlState is the live state of the controls a click on el sets by
+  // itself: el, the control its label names, and the radio group either is in.
+  // A toggled checkbox is a property, which no mutation observer sees. Other
+  // controls are left out: a value there may have changed on its own. The
   // values are only compared here; none is returned.
-  function controlState(roots) {
-    return new Map(roots.flatMap((r) => Array.from(r.querySelectorAll("input, textarea, select")))
-      .map((c) => [c, `${!!c.checked} ${!!c.indeterminate} ${c.value}`]));
+  function controlState(el) {
+    const label = el.closest("label");
+    const c = el.matches("input, textarea, select") ? el : label && labelTarget(label);
+    if (!c) return "";
+    const group = c.type === "radio" && c.name
+      ? Array.from(c.getRootNode().querySelectorAll("input[type='radio']")).filter((r) => r.name === c.name && r.form === c.form)
+      : [c];
+    return group.map((r) => `${!!r.checked} ${!!r.indeterminate} ${r.value}`).join("\n");
   }
 
   // routes: can a click on el lead to another page or view? Not on a field
@@ -551,8 +558,8 @@
 
   // click reports the OBSERVED effect, not the dispatch: navigated (the
   // URL moved), dialog (a DOM dialog opened), dom-changed (the observer
-  // saw a mutation, or a form control's state changed and stayed changed),
-  // or no-effect (nothing observable within the bound).
+  // saw a mutation after the click, whoever made it, or the clicked control's
+  // state changed and stayed changed), or no-effect (nothing observable within the bound).
   // A click that resolved nothing is still an error, never a success.
   async function click(params) {
     const el = resolveTarget(params, { visibleOnly: true, write: true });
@@ -572,7 +579,7 @@
     // does. Without this a following `type --selector input:focus`
     // (or a keyboard_press) lands on the previous element.
     if (focusable(el) && el.focus) el.focus();
-    const before = controlState(roots);
+    const before = controlState(el);
     el.click();
     let effect = "no-effect";
     const slice = 70;
@@ -588,9 +595,7 @@
       // Read at the end of the watch: a control the page snaps back to its
       // old state did not change.
       if (waited + slice >= CLICK_OBSERVE_MS) {
-        const now = controlState(roots);
-        for (const [c, state] of before) if (now.has(c) && now.get(c) !== state) changed = true;
-        if (changed) { effect = "dom-changed"; break; }
+        if (el.isConnected && controlState(el) !== before) { effect = "dom-changed"; break; }
         if (observer) observer.disconnect();
       }
     }

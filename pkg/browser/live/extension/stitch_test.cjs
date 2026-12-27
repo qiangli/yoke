@@ -129,7 +129,7 @@ function loadExtension(hooks) {
       update: async (id) => ({ id, windowId: 1 }),
       goBack: async () => {},
       captureVisibleTab: async () => { throw new Error("not used in stitch scenarios"); },
-      onUpdated: { addListener() {}, removeListener() {} },
+      onUpdated: { addListener(fn) { if (hooks.onUpdated) hooks.onUpdated(fn); }, removeListener() {} },
       onRemoved: { addListener() {} },
     },
     windows: { update: async () => ({}) },
@@ -151,7 +151,7 @@ function loadExtension(hooks) {
         if (hooks.detach) await hooks.detach(target);
       },
       onDetach: { addListener() {} },
-      onEvent: { addListener() {} },
+      onEvent: { addListener() {}, removeListener() {} },
     },
     cookies: { getAll: async () => [] },
   };
@@ -380,4 +380,30 @@ test("panel-free page stitches null and unhides fixed elements", async () => {
   assert.equal(page.state.bannerHidden, false);
   assert.equal(events.attach, 0, "no debugger attach without panels");
   assert.equal(events.detach, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 7. A click that found nothing is that error, also when the tab starts an
+// unrelated navigation meanwhile; an answer lost WITH the page is navigated.
+// ---------------------------------------------------------------------------
+test("click: a targeting error wins over a navigation", async () => {
+  const run = (answer) => {
+    let loading = () => {};
+    const { sandbox } = loadExtension({
+      onUpdated: (fn) => { loading = fn; },
+      scripting: async (opts) => {
+        if (opts.files) return [{}];
+        const [fn] = opts.args || [];
+        if (fn === "count") return [{ frameId: 0, result: { count: 0 } }];
+        loading(7, { status: "loading" });
+        return answer();
+      },
+    });
+    return withTimeoutGuard(sandbox.clickObserved(7, { selector: "#missing" }), 8000, "clickObserved");
+  };
+  await assert.rejects(
+    run(() => [{ result: { error: 'click: no element matches selector "#missing"', notfound: true } }]),
+    /no element matches/);
+  const gone = await run(() => { throw new Error("Frame with ID 0 was removed."); });
+  assert.equal(gone.content, "clicked: navigated");
 });

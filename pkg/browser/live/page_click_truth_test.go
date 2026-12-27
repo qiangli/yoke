@@ -17,6 +17,9 @@ const clickTruthFixture = `<!doctype html><html><body>
 <input type="checkbox" id="terms">
 <label id="termslabel" for="terms2">Terms</label><input type="checkbox" id="terms2">
 <input type="radio" id="radio" name="r">
+<label id="wraps"><span id="inlabel">Wrapped</span><input type="checkbox" id="wrapped"></label>
+<input type="radio" id="r1" name="group" checked><input type="radio" id="r2" name="group">
+<button id="timed" type="button">Nothing, but a clock runs</button><input id="clock">
 <button id="fill" type="button">Fill the field</button><input id="filled">
 <a id="route" href="/programs">Programs</a>
 <a id="lateroute" href="/programs">Programs, after its data</a>
@@ -36,6 +39,7 @@ on('lateroute', (e) => { e.preventDefault(); setTimeout(() => go(e), 600); });
 on('refused', (e) => e.preventDefault());
 on('snapback', (e) => setTimeout(() => { e.target.checked = false; }, 120));
 on('sameroute', (e) => { e.preventDefault(); history.replaceState({}, '', location.href); });
+on('timed', () => setTimeout(() => { document.getElementById('clock').value = 'tick'; }, 200));
 window.addEventListener('message', () => history.pushState({}, '', '/programs'));
 const root = document.getElementById('host').attachShadow({mode: 'open'});
 root.innerHTML = '<button id="inshadow">Open</button><p>shut</p>';
@@ -48,7 +52,11 @@ var clickTruthCases = []struct{ selector, effect, check string }{
 	{"#terms", "dom-changed", "document.getElementById('terms').checked"},
 	{"#termslabel", "dom-changed", "document.getElementById('terms2').checked"},
 	{"#radio", "dom-changed", "document.getElementById('radio').checked"},
-	{"#fill", "dom-changed", "document.getElementById('filled').value === 'x'"},
+	{"#inlabel", "dom-changed", "document.getElementById('wrapped').checked"},
+	{"#r2", "dom-changed", "document.getElementById('r2').checked"},
+	// Another control's value is not this click's: it may have changed by itself.
+	{"#timed", "no-effect", "document.getElementById('clock').value === 'tick'"},
+	{"#fill", "no-effect", "document.getElementById('filled').value === 'x'"},
 	{"#route", "navigated", "location.pathname === '/programs'"},
 	{"#lateroute", "navigated", "location.pathname === '/programs'"},
 	{"#inshadow", "dom-changed", "document.getElementById('host').shadowRoot.querySelector('p').textContent === 'open'"},

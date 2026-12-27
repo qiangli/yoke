@@ -1866,23 +1866,25 @@ async function callFrames(tabId, fn, params) {
 // `result` was undefined and the caller got a bare `{}`, which the
 // hub reported as `{"success":true}`. A click that resolved nothing
 // looked exactly like a click that worked.
+// Each of them is marked lost: there is no answer from the page to go by.
 async function injectOne(opts, what) {
+  const lost = (why) => Object.assign(new Error(`${what}: ${why}`), { lost: true });
   let frames;
   try {
     frames = await chrome.scripting.executeScript(opts);
   } catch (e) {
-    throw new Error(`${what}: injection failed: ${String((e && e.message) || e)}`);
+    throw lost(`injection failed: ${String((e && e.message) || e)}`);
   }
   if (!frames || frames.length === 0) {
-    throw new Error(`${what}: no frame answered (page may have navigated away)`);
+    throw lost(`no frame answered (page may have navigated away)`);
   }
   const frame = frames[0];
   if (frame && frame.error) {
     const msg = frame.error.message || String(frame.error);
-    throw new Error(`${what}: ${msg}`);
+    throw lost(msg);
   }
   if (frame.result === undefined || frame.result === null) {
-    throw new Error(`${what}: script returned no result (it threw, or the frame was replaced)`);
+    throw lost(`script returned no result (it threw, or the frame was replaced)`);
   }
   return frame.result;
 }
@@ -1987,6 +1989,9 @@ async function clickObserved(tabId, params) {
     if (!settled && !dialog && !navigated) {
       throw new Error("click: the page did not answer within " + CLICK_PENDING_MS + "ms (busy script, or a dialog this browser could not report)");
     }
+    // The page answered that there is nothing to click: whatever the tab did
+    // meanwhile, this click did not do it.
+    if (settled && settled.e && !settled.e.lost) throw settled.e;
     if (settled && settled.e && !dialog && !navigated) {
       // The world may have gone with a navigation whose event is still in flight.
       await pause(CLICK_UNLOAD_MS);

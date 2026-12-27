@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangli/yoke/pkg/browser/wire"
 )
@@ -43,5 +45,15 @@ func TestSoloClickSeesStateAndRouteChanges(t *testing.T) {
 		if err != nil || res.Content != "clicked: "+tc.effect {
 			t.Errorf("click %s = %+v, %v; want clicked: %s", tc.selector, res, err, tc.effect)
 		}
+	}
+	// A selector that finds nothing is an error, also while the page is
+	// leaving for a reason of its own (120 ms into the click's watch).
+	if res, err := c.Execute(ctx, wire.Action{Type: wire.ActionEvaluate, Script: `setTimeout(() => { location.href = '/elsewhere'; }, 600); 1`}); err != nil || !res.Success {
+		t.Fatalf("evaluate: %+v, %v", res, err)
+	}
+	time.Sleep(480 * time.Millisecond)
+	res, err := c.Execute(ctx, wire.Action{Type: wire.ActionClick, MatchText: "nothing says this"})
+	if err == nil && (res.Success || !strings.Contains(res.Error, "nothing says this")) {
+		t.Errorf("click on nothing while the page leaves = %+v; want the targeting error", res)
 	}
 }

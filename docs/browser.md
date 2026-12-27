@@ -165,8 +165,9 @@ Three things that session depends on, each of which was once broken:
   reason, and both the index and selector forms return the same envelope.
   A click that resolved reports its OBSERVED effect within a bounded watch:
   `clicked: navigated`, `clicked: dialog`, `clicked: dom-changed`
-  (a mutation, or a control's new state such as a ticked box), or
-  `clicked: no-effect` (the click landed; the page did not react).
+  (the page changed after the click, or the clicked control did, such as a
+  ticked box; not that the click caused it: a page can change by itself), or
+  `clicked: no-effect` (the click landed; no change was seen).
   (`click 36` used to be sent as the CSS selector `"36"`, which is invalid
   CSS; the injected `querySelector` threw, the extension returned an empty
   frame, and the caller was told `{"success":true}`.)
