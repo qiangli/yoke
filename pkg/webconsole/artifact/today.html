@@ -17,11 +17,6 @@
     padding: 1.25rem 1.5rem 1.5rem;
   }
   #today-status { margin: 0 0 1rem; }
-  /* Its place is kept until the readings arrive, so nothing moves then. */
-  #today-status:empty:not([data-shown]) { display: block; height: 81px; background: var(--card); }
-  @media (max-width: 600px) {
-    #today-status:empty:not([data-shown]) { height: 145px; }
-  }
   #today-layout {
     display: grid;
     gap: 1.25rem;
@@ -97,7 +92,8 @@
 <!--phone-dialog-->
 
 <main id="today-page">
-  <bashy-pulse id="today-status" role="group" aria-label="Your day at a glance"></bashy-pulse>
+  <bashy-pulse id="today-status" role="group" aria-label="Your day at a glance"
+    placeholder="0 agents live · 0 sprints running · 0 todos open · 0 of 0 machines online · cpu 0% · mem 0% · disk 0%"></bashy-pulse>
   <section id="today-needs" class="bd-needs" role="region" aria-label="Needs you" hidden></section>
   <div id="today-layout">
     <div id="today-feed-pane">

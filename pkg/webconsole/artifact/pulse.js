@@ -17,6 +17,7 @@
       box-shadow:0 1px 2px #0000000d;
     }
     bashy-pulse:empty { display:none; }
+    bashy-pulse.pulse-waiting .pulse-tile > * { visibility:hidden; }
     bashy-pulse .pulse-tile {
       flex:1 1 7.25rem; min-width:0; box-sizing:border-box; display:flex; flex-direction:column; gap:.15rem;
       padding:.7rem 1rem .75rem; background:var(--card); color:inherit; text-decoration:none; overflow-wrap:anywhere;
@@ -61,6 +62,7 @@
       const word = count[3].split(' ')[0].toLowerCase().replace(/s$/, '');
       const href = Object.hasOwn(links, word) ? links[word] : '';
       box = el(href ? 'a' : 'span', 'pulse-tile');
+      box.dataset.word = word;
       if (href) box.href = href;
       const figure = el('b', '', count[1]);
       if (count[2]) figure.append(el('small', '', count[2]));
@@ -87,16 +89,21 @@
   class BashyPulse extends HTMLElement {
     #text = '';
     #links = {};
+    #waiting = true;
     connectedCallback() {
       // A server-drawn page puts the text in the element or its attribute.
       const text = this.getAttribute('text') || this.textContent;
-      if (!this.#text && text) this.show(text);
+      if (!this.#waiting) return;
+      if (text) this.show(text);
+      // Unseen tiles of the usual line keep its place at every width, so the
+      // page below does not move when the readings arrive.
+      else this.#draw();
     }
     show(text) {
-      this.dataset.shown = '';
       text = String(text || '').trim();
-      if (text === this.#text && this.children.length) return;
+      if (text === this.#text && !this.#waiting) return;
       this.#text = text;
+      this.#waiting = false;
       this.#draw();
     }
     // links maps the first word of an entry, in the singular, to a page.
@@ -105,10 +112,12 @@
       this.#draw();
     }
     #draw() {
-      const at = [...this.children].indexOf(document.activeElement);
-      const tiles = this.#text.split(' · ').filter(Boolean).map(part => tile(part, this.#links));
+      const focused = this.contains(document.activeElement) ? document.activeElement.dataset.word : '';
+      const text = this.#waiting ? this.getAttribute('placeholder') || '' : this.#text;
+      this.classList.toggle('pulse-waiting', this.#waiting);
+      const tiles = text.split(' · ').filter(Boolean).map(part => tile(part, this.#links));
       this.replaceChildren(...tiles.flatMap((t, i) => i ? [' ', t] : [t]));
-      if (at >= 0) this.children[at]?.focus();
+      if (focused) tiles.find(t => t.dataset.word === focused)?.focus();
     }
   }
   document.head.append(el('style', '', style));

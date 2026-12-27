@@ -473,7 +473,7 @@
         }
       })
       .catch(function () {
-        if (statusEl && !statusEl.children.length) showStats('');
+        if (statusEl && statusEl.classList.contains('pulse-waiting')) showStats('');
       });
   }
 

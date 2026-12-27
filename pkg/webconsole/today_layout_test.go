@@ -235,8 +235,8 @@ func TestTodayDashboardStrip(t *testing.T) {
 			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/      ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
 			if(t[4].querySelector('.pulse-meter i').style.width!=='42%'||t[4].dataset.level||t[5].dataset.level!=='high')bad.push('meters');
 			if(p.closest('#today-layout'))bad.push('inside a pane');
-			t[0].focus();p.show("2 agents live");
-			if(document.activeElement!==p.children[0]||text(p)!=='2 agents live')bad.push('update');
+			t[0].focus();p.show("cpu 42% · 2 agents live");
+			if(document.activeElement!==p.children[1]||text(p)!=='cpu 42% 2 agents live')bad.push('update');
 			p.show('');if(p.offsetHeight)bad.push('empty strip shown');
 			return bad.join(', ')})()`, &got))
 	if got != "" {
@@ -248,12 +248,12 @@ func TestTodayDashboardStrip(t *testing.T) {
 // pointer when they do.
 func TestTodayStripHoldsItsPlace(t *testing.T) {
 	ctx, _ := layoutVisit(t)
-	for _, width := range []int64{1250, 390} {
+	for _, width := range []int64{1250, 640, 390} {
 		var shift float64
 		useChat(t, ctx, chromedp.EmulateViewport(width, 844), chromedp.Evaluate(`(()=>{
 			const p=document.querySelector('#today-status'),top=()=>document.querySelector('#today-layout').getBoundingClientRect().top;
 			p.show('1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem 21% · disk 21%');
-			const full=top();p.replaceChildren();delete p.dataset.shown;
+			const full=top(),fresh=p.cloneNode(false);p.replaceWith(fresh);if(fresh.innerText.trim())return 999;
 			return Math.abs(full-top())})()`, &shift))
 		if shift > 2 {
 			t.Errorf("at %d px the panes move by %.1f px when the readings arrive", width, shift)
