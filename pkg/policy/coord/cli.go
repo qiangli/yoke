@@ -176,6 +176,7 @@ parents or its contents conflict, including project claims. Bashy keeps the
 given name and resolves symlinks, .. and trailing slashes through the existing
 part of the path. Case matches where the disk ignores it. Do not rely on
 matching Unicode forms, unreadable folders or /System/Volumes/Data aliases.
+A claim of a path below a link follows the link as it points now.
 An older bashy asking by link name and a newer bashy asking by real path
 do not exclude each other, whichever asks first. Everyone should use the
 same version or the real path.

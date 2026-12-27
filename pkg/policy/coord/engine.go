@@ -41,6 +41,9 @@ type Request struct {
 	originalPath string
 	pathNames    []PathName
 	Ref          Ref
+	// Directory is the caller's shell directory for relative path names.
+	// Empty uses the process directory (commands and script-wide turns).
+	Directory string
 	// Members are what the claim covers; empty resolves through the kind's
 	// provider, then defaults to the ref's own name.
 	Members []string

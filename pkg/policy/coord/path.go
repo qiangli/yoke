@@ -116,6 +116,21 @@ type PathName struct {
 	Absolute string `json:"absolute"`
 }
 
+// Keep only the final ordinary component as spelled. Resolve the parent in
+// filesystem order, including links before ..; a trailing slash, . or ..
+// resolves the complete name instead.
+func absolutePathName(path string) string {
+	last := strings.LastIndex(path, string(filepath.Separator))
+	if last < 0 {
+		return resolvedPath(path)
+	}
+	base := path[last+1:]
+	if base == "" || base == "." || base == ".." {
+		return resolvedPath(path)
+	}
+	return filepath.Join(resolvedPath(path[:last+1]), base)
+}
+
 func (p party) display(ref Ref) Ref {
 	if len(p.paths) > 0 {
 		ref.Name = p.paths[0].Typed
@@ -134,14 +149,18 @@ func (r Request) Prepare() Request {
 	if r.Ref.Kind == "path" && r.Ref.Name != "" {
 		r.originalPath = r.Ref.Name
 		if !filepath.IsAbs(r.originalPath) {
-			// Getwd honors PWD only when it names the current directory.
-			dir, _ := os.Getwd()
+			// Commands and script-wide turns use the process directory;
+			// decorators supply their shell's current directory.
+			dir := r.Directory
+			if dir == "" {
+				dir, _ = os.Getwd()
+			}
 			if dir != "" {
 				r.Ref.Name = dir + string(filepath.Separator) + r.originalPath
 			}
 		}
 		if filepath.IsAbs(r.Ref.Name) {
-			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: filepath.Clean(r.Ref.Name)}}
+			r.pathNames = []PathName{{Typed: r.originalPath, Absolute: absolutePathName(r.Ref.Name)}}
 		}
 		// Resolve the uncleaned path so link/.. follows the link first.
 		r.Ref = r.Ref.Canonical()

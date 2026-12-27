@@ -49,6 +49,69 @@ func isConflict(err error) bool {
 	return errors.As(err, &c)
 }
 
+func TestPathNameResolvedParent(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(filepath.Join(real, "first"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(real, "second"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("first", filepath.Join(real, "cur")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	physicalReal := resolvedPath(real)
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Join(root, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(old)
+	for _, tc := range []struct{ name, want string }{
+		{"cur", filepath.Join(physicalReal, "cur")}, {"./cur", filepath.Join(physicalReal, "cur")},
+		{filepath.Join(root, "lnk", "cur"), filepath.Join(physicalReal, "cur")},
+		{"cur/", filepath.Join(physicalReal, "first")}, {".", physicalReal},
+		{"..", resolvedPath(filepath.Dir(real))},
+		{filepath.Join(root, "lnk") + "/cur/.", filepath.Join(physicalReal, "first")},
+	} {
+		got := req("path:"+tc.name, agentA()).Prepare().pathNames[0].Absolute
+		if got != tc.want {
+			t.Errorf("%q absolute = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	held := req("path:cur", agentA()).Prepare()
+	if err := os.Remove(filepath.Join(real, "cur")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("second", filepath.Join(real, "cur")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cur", "./cur", filepath.Join(real, "cur"), filepath.Join(root, "lnk", "cur")} {
+		if other := req("path:"+name, agentB()).Prepare(); !held.SameTarget(other) {
+			t.Errorf("moved cur did not match %q", name)
+		}
+	}
+}
+
+func TestPathNameTmpParent(t *testing.T) {
+	root, err := os.MkdirTemp("/tmp", "claim-parent-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	name := root + "/cur"
+	want := filepath.Join(resolvedPath(root), "cur")
+	if got := absolutePathName(name); got != want {
+		t.Fatalf("%q = %q, want %q", name, got, want)
+	}
+}
+
 func TestParseRef(t *testing.T) {
 	for in, want := range map[string]Ref{
 		"repo:yoke":       {"repo", "yoke"},
