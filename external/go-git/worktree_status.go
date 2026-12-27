@@ -481,6 +481,12 @@ func (w *Worktree) AddGlob(pattern string) error {
 // doAddFile create a new blob from path and update the index, added is true if
 // the file added is different from the index.
 // if s status is nil will skip the status check and update the index anyway
+// StageFile updates the caller's in-memory index for one selected leaf.
+func (w *Worktree) StageFile(idx *index.Index, path string) error {
+	_, _, err := w.doAddFile(idx, nil, path, nil)
+	return err
+}
+
 func (w *Worktree) doAddFile(idx *index.Index, s Status, path string, ignorePattern []gitignore.Pattern) (added bool, h plumbing.Hash, err error) {
 	if s != nil && s.File(path).Worktree == Unmodified {
 		return false, h, nil

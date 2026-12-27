@@ -473,6 +473,9 @@ func changeSideContent(e object.ChangeEntry) (string, error) {
 	if e.Name == "" {
 		return "", nil
 	}
+	if e.TreeEntry.Mode == filemode.Submodule {
+		return "Subproject commit " + e.TreeEntry.Hash.String() + "\n", nil
+	}
 	f, err := e.Tree.TreeEntryFile(&e.TreeEntry)
 	if err != nil {
 		return "", err

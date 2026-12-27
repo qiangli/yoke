@@ -35,6 +35,11 @@ func CheckoutStatus(r *gogit.Repository) (gogit.Status, error) {
 //     in .git/config; an unregistered checkout gets its expected hash, so a
 //     moved pin was invisible. Host git inspects any checkout at the path.
 func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
+	repo, _ := openRepo(w.Filesystem.Root())
+	return repositoryWorktreeStatus(repo, w)
+}
+
+func repositoryWorktreeStatus(repo *gogit.Repository, w *gogit.Worktree) (gogit.Status, error) {
 	root := w.Filesystem.Root()
 	restore, err := useIgnoreLookup(w)
 	if err != nil {
@@ -54,8 +59,8 @@ func worktreeStatus(w *gogit.Worktree) (gogit.Status, error) {
 			}
 		}
 	}
-	markMovedSubmodules(root, st)
-	if repo, err := openRepo(root); err == nil {
+	if repo != nil {
+		markMovedSubmodules(repo, root, st)
 		for _, fs := range st {
 			if fs.Worktree == gogit.Modified {
 				dropConfigClean(repo, root, st)
@@ -84,11 +89,7 @@ func (l *ignoreLookup) ignored(name string, dir bool) (bool, error) {
 // markMovedSubmodules flags every gitlink whose checked-out HEAD differs
 // from the index as worktree-modified (" M path"). A path without a
 // checkout (no .git) is left alone, as host git does.
-func markMovedSubmodules(root string, st gogit.Status) {
-	repo, err := openRepo(root)
-	if err != nil {
-		return
-	}
+func markMovedSubmodules(repo *gogit.Repository, root string, st gogit.Status) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return

@@ -2744,6 +2744,27 @@ func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, e
 }
 
 func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
+	storage, ok := repo.Storer.(interface{ WithIndexBatch(func() error) error })
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	err = storage.WithIndexBatch(func() error {
+		var e error
+		res, e = stageAddPaths(repo, wt, dir, args)
+		if e == nil && res.ExitCode != 0 {
+			return errStageRefused
+		}
+		return e
+	})
+	if errors.Is(err, errStageRefused) {
+		return res, nil
+	}
+	return res, err
+}
+
+var errStageRefused = errors.New("staging refused")
+
+func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
 	root := wt.Filesystem.Root()
 
 	var all, update, dashDash, force, dry, intent bool
@@ -2814,7 +2835,7 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 		}
 		wildcard := strings.ContainsAny(name, "*?[\\")
 		if wildcard && !update && status == nil {
-			status, err = worktreeStatus(wt)
+			status, err = repositoryWorktreeStatus(repo, wt)
 			if err != nil {
 				return nil, err
 			}
@@ -2905,7 +2926,7 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 		if len(scopes) == 0 && !all && !update {
 			return nil, ErrUnsupported
 		}
-		st, err := worktreeStatus(wt)
+		st, err := repositoryWorktreeStatus(repo, wt)
 		if err != nil {
 			return nil, err
 		}
@@ -2993,10 +3014,11 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 				return err
 			}
 		}
-		status, err := worktreeStatus(wt)
+		status, err := repositoryWorktreeStatus(repo, wt)
 		if err != nil {
 			return err
 		}
+		var selected []string
 		for path, state := range status {
 			if (update && !known[path]) || state.Worktree == gogit.Unmodified {
 				continue
@@ -3004,11 +3026,9 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 			if scope != "." && pathspecItemMatch(scope, path) == psMatchNone {
 				continue
 			}
-			if err := addPath(repo, wt, path); err != nil {
-				return err
-			}
+			selected = append(selected, path)
 		}
-		return nil
+		return stageLeaves(repo, wt, selected)
 	}
 	if len(paths) == 0 {
 		if !all && !update {
@@ -3021,7 +3041,8 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 	}
 
 	// Add specific paths
-	for i, arg := range paths {
+	var leaves []string
+	for i := range paths {
 		relPath := scopes[i]
 		info, statErr := os.Lstat(filepath.Join(root, relPath))
 		if relPath == "." || update || strings.ContainsAny(relPath, "*?[\\") || statErr == nil && info.IsDir() && !known[relPath] || statErr != nil && !known[relPath] {
@@ -3030,13 +3051,10 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 			}
 			continue
 		}
-		if err := addPath(repo, wt, relPath); err != nil {
-			var inside *errInSubmodule
-			if errors.As(err, &inside) {
-				return &ExecResult{Stderr: fmt.Sprintf("fatal: Pathspec '%s' is in submodule '%s'\n", arg, inside.sub), ExitCode: 128}, nil
-			}
-			return nil, err
-		}
+		leaves = append(leaves, relPath)
+	}
+	if err := stageLeaves(repo, wt, sortedUnique(leaves)); err != nil {
+		return nil, err
 	}
 	return staged()
 }
@@ -3312,11 +3330,6 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: %v\n", err)}, nil
 	}
 	defer releaseLogs()
-	if all {
-		if err := checkAddAttributes(repo, wt, nil, true); err != nil {
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
-		}
-	}
 	if include {
 		idx, err := repo.Storer.Index()
 		if err != nil {
@@ -3349,31 +3362,9 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 	}
 	if all {
-
-		if _, err := collapseUnmerged(repo, wt.Filesystem.Root(), "."); err != nil {
-			return nil, err
-		}
-	}
-	if all {
-		st, err := worktreeStatus(wt)
-		if err != nil {
-			return nil, err
-		}
-		before, beforeMode := indexSnapshot(repo), indexModes(repo)
-		for path, fs := range st {
-			switch fs.Worktree {
-			case gogit.Modified:
-				if err := addPath(repo, wt, path); err != nil {
-					return nil, err
-				}
-			case gogit.Deleted:
-				if err := unindexPath(repo, path); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if err := finishAdd(repo, wt.Filesystem.Root(), before, beforeMode); err != nil {
-			return nil, err
+		res, err := addToIndex(repo, wt, dir, []string{"-u"})
+		if err != nil || res.ExitCode != 0 {
+			return res, err
 		}
 		opts.All = false
 	}

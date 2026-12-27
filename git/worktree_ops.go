@@ -250,66 +250,73 @@ func Rm(opts RmOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: %w", err)
 	}
-	idx, err := r.Storer.Index()
-	if err != nil {
-		return nil, fmt.Errorf("index: %w", err)
-	}
-	root := w.Filesystem.Root()
+	removed := 0
+	err = withLockedIndexBatch(r, w, func() error {
+		idx, err := r.Storer.Index()
+		if err != nil {
+			return fmt.Errorf("index: %w", err)
+		}
+		root := w.Filesystem.Root()
 
-	// Expand each argument to the tracked files it covers, mirroring
-	// git's pathspec rules: a file matches itself; a directory needs -r
-	// and matches every tracked file under it.
-	var files []string
-	for _, p := range opts.Paths {
-		p = filepath.ToSlash(filepath.Clean(p))
-		var matched []string
-		isDir := false
-		for _, e := range idx.Entries {
-			if e.Name == p {
-				matched = append(matched, e.Name)
-			} else if strings.HasPrefix(e.Name, p+"/") {
-				isDir = true
-				matched = append(matched, e.Name)
+		// Expand each argument to the tracked files it covers, mirroring
+		// git's pathspec rules: a file matches itself; a directory needs -r
+		// and matches every tracked file under it.
+		var files []string
+		for _, p := range opts.Paths {
+			p = filepath.ToSlash(filepath.Clean(p))
+			var matched []string
+			isDir := false
+			for _, e := range idx.Entries {
+				if e.Name == p {
+					matched = append(matched, e.Name)
+				} else if strings.HasPrefix(e.Name, p+"/") {
+					isDir = true
+					matched = append(matched, e.Name)
+				}
 			}
+			if len(matched) == 0 {
+				return fmt.Errorf("rm: pathspec %q did not match any tracked files", p)
+			}
+			if isDir && !opts.Recursive {
+				return fmt.Errorf("rm: not removing %q recursively without -r", p)
+			}
+			files = append(files, matched...)
 		}
-		if len(matched) == 0 {
-			return nil, fmt.Errorf("rm: pathspec %q did not match any tracked files", p)
-		}
-		if isDir && !opts.Recursive {
-			return nil, fmt.Errorf("rm: not removing %q recursively without -r", p)
-		}
-		files = append(files, matched...)
-	}
 
-	if opts.Cached {
-		for _, name := range files {
-			if _, err := idx.Remove(name); err != nil {
-				return nil, err
+		if opts.Cached {
+			for _, name := range files {
+				if _, err := idx.Remove(name); err != nil {
+					return err
+				}
 			}
-		}
-		idx.Cache = nil
-		if err := r.Storer.SetIndex(idx); err != nil {
-			return nil, err
-		}
-	} else {
-		for _, name := range files {
-			if nestedWorktreePath(root, name) {
-				return nil, fmt.Errorf("path %q belongs to a nested repository", name)
+			idx.Cache = nil
+			if err := r.Storer.SetIndex(idx); err != nil {
+				return err
 			}
-			full := filepath.Join(root, name)
-			if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
-				if err := guardNestedRepositories(full, "rm"); err != nil {
-					return nil, err
+		} else {
+			for _, name := range files {
+				if nestedWorktreePath(root, name) {
+					return fmt.Errorf("path %q belongs to a nested repository", name)
+				}
+				full := filepath.Join(root, name)
+				if fi, err := os.Lstat(full); err == nil && fi.IsDir() {
+					if err := guardNestedRepositories(full, "rm"); err != nil {
+						return err
+					}
+				}
+			}
+			for _, name := range files {
+				if _, err := w.Remove(name); err != nil {
+					return fmt.Errorf("rm %s: %w", name, err)
 				}
 			}
 		}
-		for _, name := range files {
-			if _, err := w.Remove(name); err != nil {
-				return nil, fmt.Errorf("rm %s: %w", name, err)
-			}
-		}
+		removed = len(files)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	removed := len(files)
 	suffix := ""
 	if opts.Cached {
 		suffix = " (index only)"

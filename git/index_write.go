@@ -315,6 +315,20 @@ func lockWriteIndex(repo *gogit.Repository, wt *gogit.Worktree) (func(bool, *err
 	}, nil
 }
 
+// withLockedIndexBatch stages legacy API operations that acquire their own index lock.
+func withLockedIndexBatch(r *gogit.Repository, w *gogit.Worktree, stage func() error) (err error) {
+	unlock, err := lockWriteIndex(r, w)
+	if err != nil {
+		return err
+	}
+	defer func() { unlock(err == nil, &err) }()
+	storage, ok := r.Storer.(interface{ WithIndexBatch(func() error) error })
+	if !ok {
+		return ErrUnsupported
+	}
+	return storage.WithIndexBatch(stage)
+}
+
 func unmergedNames(repo *gogit.Repository) ([]string, error) {
 	idx, err := repo.Storer.Index()
 	if err != nil {

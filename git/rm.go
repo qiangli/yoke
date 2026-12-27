@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	gogit "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 )
@@ -29,6 +30,7 @@ const (
 // slash preserved).
 type rmPathspec struct {
 	original string
+	literal  bool
 	match    string
 }
 
@@ -177,10 +179,14 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 		}
 		var out []rmPathspec
 		for _, s := range raw {
-			if strings.HasPrefix(s, ":") || strings.Contains(s, "[:") {
+			spec, literal := strings.CutPrefix(s, ":(literal)")
+			if literal && spec == "" {
+				return nil, nil, ErrUnsupported
+			}
+			if !literal && (strings.HasPrefix(s, ":") || strings.Contains(s, "[:")) {
 				return nil, nil, ErrUnsupported // pathspec magic / bracket classes
 			}
-			m, ok, err := normalizePathspec(root, prefix, s)
+			m, ok, err := normalizePathspec(root, prefix, spec)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -188,7 +194,7 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 				r, e := fatal("%s: '%s' is outside repository at '%s'", s, s, root)
 				return nil, r, e
 			}
-			out = append(out, rmPathspec{original: s, match: m})
+			out = append(out, rmPathspec{original: s, match: m, literal: literal})
 		}
 		return out, nil, nil
 	}
@@ -249,7 +255,7 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 	for _, e := range idx.Entries {
 		matched := false
 		for i, s := range specs {
-			if how := pathspecItemMatch(s.match, e.Name); how != psMatchNone {
+			if how := pathspecItemMatch(s.match, e.Name); how != psMatchNone && !(s.literal && how == psMatchFnmatch) {
 				matched = true
 				if how > seen[i] {
 					seen[i] = how
@@ -259,8 +265,7 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 		if !matched {
 			continue
 		}
-		cachedLink := cached && e.Mode == filemode.Submodule
-		if parent := nestedParent(root, e.Name); parent != "" && (!cachedLink || parent != e.Name) {
+		if parent := nestedParent(root, e.Name); parent != "" && (!cached || e.Mode == filemode.Submodule && parent != e.Name) {
 			return fatal("path %q belongs to a nested repository", e.Name)
 		}
 		if e.IntentToAdd || e.Mode == filemode.Submodule && !cached {
@@ -293,11 +298,32 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 	}
 
 	if !force {
-		if res, err := rmCheckLocalMods(ctx, repo, wt, root, list, cached); res != nil || err != nil {
-			return res, err
+		check := list
+		if cached {
+			check = nil
+			head, err := headEntries(repo)
+			if err != nil {
+				return nil, err
+			}
+			for _, e := range list {
+				if parent := nestedParent(root, e.Name); parent != "" && parent != e.Name {
+					if h := head[e.Name]; h.Hash == e.Hash && h.Mode == e.Mode {
+						continue
+					}
+					if !cachedNestedMatches(repo, root, e) {
+						return fatal("indexed content differs from HEAD and working file %q", e.Name)
+					}
+					continue
+				}
+				check = append(check, e)
+			}
+		}
+		if len(check) > 0 {
+			if res, err := rmCheckLocalMods(ctx, repo, wt, root, check, cached); res != nil || err != nil {
+				return res, err
+			}
 		}
 	}
-
 	var out strings.Builder
 	if !quiet {
 		for _, e := range list {
@@ -712,4 +738,38 @@ func wildmatchClass(p string, t byte) (string, bool) {
 		return "", false
 	}
 	return p[i+1:], true
+}
+
+func cachedNestedMatches(repo *gogit.Repository, root string, e *index.Entry) bool {
+	if symlinkedParent(root, e.Name) != "" {
+		return false
+	}
+	name := filepath.Join(root, e.Name)
+	info, err := os.Lstat(name)
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	mode, err := filemode.NewFromOSFileMode(info.Mode())
+	if err != nil || mode != e.Mode && !(info.Mode().IsRegular() && !coreFileMode(repo) && (e.Mode == filemode.Regular || e.Mode == filemode.Executable)) {
+		return false
+	}
+	var data []byte
+	if mode == filemode.Symlink {
+		var target string
+		target, err = os.Readlink(name)
+		data = []byte(target)
+	} else if info.Mode().IsRegular() {
+		data, err = os.ReadFile(name)
+		filter := newEOLFilter(repo, root)
+		if filter.refuseConversion(e.Name) != nil {
+			return false
+		}
+		data = filter.toGit(e.Name, data, e.Hash)
+	} else {
+		return false
+	}
+	return err == nil && plumbing.ComputeHash(plumbing.BlobObject, data) == e.Hash
 }

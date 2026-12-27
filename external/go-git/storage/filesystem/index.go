@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"bufio"
+	"fmt"
 
 	"github.com/go-git/go-billy/v5/osfs"
 	"io"
@@ -15,6 +16,10 @@ import (
 )
 
 type IndexStorage struct {
+	checkOriginal bool
+	original      os.FileInfo
+	batch         *index.Index
+	batchDirty    bool
 	alternatePath string
 	commandLock   bool
 	lock          *lockFile
@@ -24,6 +29,10 @@ type IndexStorage struct {
 }
 
 func (s *IndexStorage) SetIndex(idx *index.Index) (err error) {
+	if s.batch != nil {
+		s.batch, s.batchDirty = idx, true
+		return nil
+	}
 	if !s.commandLock {
 		write := IndexStorage{dir: s.dir, alternatePath: s.alternatePath}
 		release, err := write.BeginIndexLock()
@@ -58,6 +67,9 @@ func (s *IndexStorage) SetIndex(idx *index.Index) (err error) {
 }
 
 func (s *IndexStorage) Index() (i *index.Index, err error) {
+	if s.batch != nil {
+		return s.batch, nil
+	}
 	idx := &index.Index{
 		Version: 2,
 	}
@@ -99,6 +111,43 @@ func (s *IndexStorage) Index() (i *index.Index, err error) {
 	return idx, err
 }
 
+// WithIndexBatch runs staging against a private index under the command lock.
+func (s *IndexStorage) WithIndexBatch(stage func() error) error {
+	if !s.commandLock || s.batch != nil {
+		return os.ErrInvalid
+	}
+	if !s.checkOriginal {
+		info, err := s.statIndex()
+		if err != nil {
+			return err
+		}
+		s.original, s.checkOriginal = info, true
+	}
+	idx, err := s.Index()
+	if err != nil {
+		return err
+	}
+	s.batch = idx
+	defer func() { s.batch = nil; s.batchDirty = false }()
+	if err := stage(); err != nil {
+		return err
+	}
+	if !s.batchDirty {
+		return nil
+	}
+	idx, s.batch = s.batch, nil
+	return s.SetIndex(idx)
+}
+
+func (s *IndexStorage) statIndex() (os.FileInfo, error) {
+	fs, name := s.indexLocation()
+	info, err := fs.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	return info, err
+}
+
 // BeginIndexLock acquires the on-disk lock for this command. Release discards
 // uncommitted data and unregisters the process signal handler.
 func (s *IndexStorage) BeginIndexLock() (func(), error) {
@@ -122,6 +171,7 @@ func (s *IndexStorage) BeginIndexLock() (func(), error) {
 		lock.release()
 		if s.lock == lock {
 			s.lock, s.commandLock, s.pending, s.writeErr = nil, false, false, nil
+			s.original, s.checkOriginal = nil, false
 		}
 	}, nil
 }
@@ -133,6 +183,16 @@ func (s *IndexStorage) IndexWriteError() error { return s.writeErr }
 func (s *IndexStorage) PublishIndex() error {
 	if !s.pending {
 		return nil
+	}
+	if s.checkOriginal {
+		info, err := s.statIndex()
+		if err != nil {
+			return err
+		}
+		old := s.original
+		if (info == nil) != (old == nil) || old != nil && (!info.ModTime().Equal(old.ModTime()) || old.Size() != info.Size() || old.Sys() != nil && !os.SameFile(info, old)) {
+			return fmt.Errorf("index changed during staging")
+		}
 	}
 	if err := s.lock.publish(); err != nil {
 		return err

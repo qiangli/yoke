@@ -305,30 +305,42 @@ func stashAction(dir, sub string, args []string) (*ExecResult, error) {
 		return &ExecResult{Stderr: b.String(), ExitCode: 1}, nil
 	}
 
-	before, beforeMode := indexSnapshot(repo), indexModes(repo)
-	for _, f := range entry.Files {
-		if f.Deleted {
-			if err := removeTracked(root, f.Path); err != nil {
-				return nil, ErrUnsupported
+	err = withLockedIndexBatch(repo, w, func() error {
+		idx, err := repo.Storer.Index()
+		if err != nil {
+			return err
+		}
+		before, beforeMode := indexSnapshot(repo), indexModes(repo)
+		for _, f := range entry.Files {
+			if f.Deleted {
+				if err := removeTracked(root, f.Path); err != nil {
+					return ErrUnsupported
+				}
+				_, _ = idx.Remove(f.Path)
+				continue
 			}
-			if err := unindexPath(repo, f.Path); err != nil {
-				return nil, ErrUnsupported
+			stashed, _ := base64.StdEncoding.DecodeString(f.Content)
+			if err := writeFile(root, f.Path, stashed); err != nil {
+				return ErrUnsupported
 			}
-			continue
+			if err := w.StageFile(idx, f.Path); err != nil {
+				return ErrUnsupported
+			}
 		}
-		stashed, _ := base64.StdEncoding.DecodeString(f.Content)
-		if err := writeFile(root, f.Path, stashed); err != nil {
-			return nil, ErrUnsupported
-		}
-		if _, err := w.Add(f.Path); err != nil {
-			return nil, ErrUnsupported
-		}
-	}
 
-	if err := finishAdd(repo, root, before, beforeMode); err != nil {
-		return nil, ErrUnsupported
-	}
+		idx.Cache = nil
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return err
+		}
+		if err := finishAdd(repo, root, before, beforeMode); err != nil {
+			return ErrUnsupported
+		}
 
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	stack = append(stack[:len(stack)-1-n], stack[len(stack)-n:]...)
 	if err := saveStashStack(mainGit, stack); err != nil {
 		return nil, ErrUnsupported

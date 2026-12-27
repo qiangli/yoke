@@ -213,6 +213,20 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if errors.As(err, &lockErr) {
 		return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: Unable to create '%s.lock': File exists.\n\nAnother git process seems to be running in this repository, e.g.\nan editor opened by 'git commit'. Please make sure all processes\nare terminated then try again. If it still fails, a git process\nmay have crashed in this repository earlier:\nremove the file manually to continue.\n", lockErr.path)}, nil
 	}
+	if errors.Is(err, ErrUnsupported) || err != nil && strings.Contains(err.Error(), "nested repository") || res != nil && strings.Contains(res.Stderr, "nested repository") {
+		switch args[0] {
+		case "status", "diff", "add", "commit", "stash", "reset":
+			if advice := legacyNestedAdvice(dir); advice != "" {
+				msg := ""
+				if err != nil {
+					msg = err.Error()
+				} else {
+					msg = res.Stderr
+				}
+				return &ExecResult{ExitCode: 128, Stderr: strings.TrimRight(msg, "\n") + "\n" + advice}, nil
+			}
+		}
+	}
 	if err == nil && res != nil && res.ExitCode == 0 {
 		res.Stderr += warn
 	}

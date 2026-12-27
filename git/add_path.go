@@ -89,7 +89,7 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 		_, err := wt.Add(path)
 		return err
 	}
-	st, err := worktreeStatus(wt)
+	st, err := repositoryWorktreeStatus(repo, wt)
 	if err != nil {
 		return err
 	}
@@ -105,6 +105,50 @@ func addPath(repo *gogit.Repository, wt *gogit.Worktree, path string) error {
 		}
 	}
 	return stageGitlinks(repo, root, covered)
+}
+
+// stageLeaves batches status-selected files. Submodules and unmerged entries
+// retain their specialized handling under the same outer index lock.
+func stageLeaves(repo *gogit.Repository, wt *gogit.Worktree, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	special := map[string]bool{}
+	for _, e := range idx.Entries {
+		if e.Mode == filemode.Submodule || e.Stage != 0 {
+			special[e.Name] = true
+		}
+	}
+	var other []string
+	for _, name := range names {
+		info, err := wt.Filesystem.Lstat(name)
+		if special[name] || info != nil && info.IsDir() || nestedWorktreePath(wt.Filesystem.Root(), name) {
+			other = append(other, name)
+			continue
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if err := wt.StageFile(idx, name); err != nil {
+			return err
+		}
+	}
+	if len(other) < len(names) {
+		idx.Cache = nil
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return err
+		}
+	}
+	for _, name := range other {
+		if err := addPath(repo, wt, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collapseUnmerged makes one merged entry of the conflict stages of name, or of
@@ -215,7 +259,7 @@ func stageGitlinks(repo *gogit.Repository, root string, names []string) error {
 func checkAddAttributes(repo *gogit.Repository, wt *gogit.Worktree, scopes []string, trackedOnly bool) error {
 	root := wt.Filesystem.Root()
 	filter := newEOLFilter(repo, root)
-	status, err := worktreeStatus(wt)
+	status, err := repositoryWorktreeStatus(repo, wt)
 	if err != nil {
 		return err
 	}
@@ -410,4 +454,71 @@ func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]stri
 		}
 	}
 	return sortedUnique(names), nil
+}
+
+func legacyNestedAdvice(dir string) string {
+	repo, err := openRepo(dir)
+	if err != nil {
+		return ""
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		return ""
+	}
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return ""
+	}
+	var parents []string
+	root := wt.Filesystem.Root()
+	for _, e := range idx.Entries {
+		if e.Mode == filemode.Submodule {
+			continue
+		}
+		if parent := nestedParent(root, e.Name); parent != "" && parent != e.Name {
+			parents = append(parents, parent)
+		}
+	}
+	cwd, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return ""
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return ""
+	}
+	var out strings.Builder
+	for i, name := range sortedUnique(parents) {
+		if i == 5 {
+			break
+		}
+		name, err = filepath.Rel(cwd, filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		if strings.ContainsAny(name, "*?[\\") || strings.HasPrefix(name, ":") {
+			name = ":(literal)" + name
+		} else if strings.HasPrefix(name, "-") {
+			name = "./" + name
+		}
+		if strings.ContainsAny(name, "\r\n") {
+			var encoded strings.Builder
+			encoded.WriteString("$'")
+			for _, b := range []byte(name) {
+				fmt.Fprintf(&encoded, "\\%03o", b)
+			}
+			encoded.WriteByte(39)
+			name = encoded.String()
+		} else if strings.ContainsFunc(name, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("./_-", r))
+		}) {
+			name = "'" + strings.ReplaceAll(name, "'", "'\\''") + "'"
+		}
+		fmt.Fprintf(&out, "run: git rm -r --cached %s\n", name)
+	}
+	return out.String()
 }

@@ -426,38 +426,17 @@ func Commit(opts CommitOptions) (outcome *Result, returnErr error) {
 	commitOpts := &gogit.CommitOptions{All: opts.All, Amend: opts.Amend, AllowEmptyCommits: opts.AllowEmpty, Author: &author, Committer: &committer}
 
 	if opts.All {
-		if err := checkAddAttributes(r, w, nil, true); err != nil {
-			return nil, err
-		}
-	}
-	if opts.All && !opts.Amend {
-		if _, err := collapseUnmerged(r, w.Filesystem.Root(), "."); err != nil {
-			return nil, fmt.Errorf("commit: %w", err)
-		}
-	}
-	if opts.All {
-		// go-git's All stages raw worktree bytes and no submodules; stage
-		// tracked changes here so core.autocrlf converts them, and moved
-		// submodules are recorded, as host git's -a would.
-		st, err := worktreeStatus(w)
-		if err != nil {
-			return nil, fmt.Errorf("status: %w", err)
-		}
-		before, beforeMode := indexSnapshot(r), indexModes(r)
-		for path, fs := range st {
-			switch fs.Worktree {
-			case gogit.Modified:
-				if err := addPath(r, w, path); err != nil {
-					return nil, fmt.Errorf("add %s: %w", path, err)
-				}
-			case gogit.Deleted:
-				if _, err := w.Remove(path); err != nil {
-					return nil, fmt.Errorf("rm %s: %w", path, err)
-				}
+		if opts.Amend {
+			if _, err := prepareMergeCommit(r, w.Filesystem.Root(), commitOpts, true, false); err != nil {
+				return nil, err
 			}
 		}
-		if err := finishAdd(r, w.Filesystem.Root(), before, beforeMode); err != nil {
-			return nil, fmt.Errorf("add: %w", err)
+		res, err := addToIndex(r, w, w.Filesystem.Root(), []string{"-u"})
+		if err != nil {
+			return nil, err
+		}
+		if res.ExitCode != 0 {
+			return nil, errors.New(strings.TrimSpace(res.Stderr))
 		}
 		commitOpts.All = false
 	}
