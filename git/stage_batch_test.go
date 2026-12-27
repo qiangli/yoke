@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +65,25 @@ func TestStage200Paths(t *testing.T) {
 	}
 }
 
+func nestedFileContents(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(name)
+		if err == nil {
+			files[name] = string(data)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
 func TestLegacyNestedRecovery(t *testing.T) {
 	t.Setenv("GIT_AUTHOR_NAME", "T")
 	t.Setenv("GIT_AUTHOR_EMAIL", "t@t")
@@ -77,6 +98,8 @@ func TestLegacyNestedRecovery(t *testing.T) {
 			hostGit(t, d, "-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "legacy")
 		}
 		write(t, d, "a", "edited")
+		sub := filepath.Join(d, "sub dir")
+		before := nestedFileContents(t, sub)
 		var recovery []string
 		for _, args := range [][]string{{"status"}, {"diff"}, {"diff", "HEAD"}, {"add", "-A"}, {"commit", "-am", "edit"}, {"stash"}, {"reset", "--hard"}} {
 			r, err := Exec(context.Background(), d, args)
@@ -97,8 +120,8 @@ func TestLegacyNestedRecovery(t *testing.T) {
 				t.Fatalf("after recovery committed=%v %v: %+v %v", committed, args, r, err)
 			}
 		}
-		if b, err := os.ReadFile(filepath.Join(d, "sub dir/a")); err != nil || string(b) != "base" {
-			t.Fatalf("nested file: %q %v", b, err)
+		if !maps.Equal(before, nestedFileContents(t, sub)) {
+			t.Fatal("nested checkout changed during recovery")
 		}
 	}
 }
