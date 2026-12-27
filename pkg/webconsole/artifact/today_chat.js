@@ -446,7 +446,43 @@
     timer, epoch = 0,
     rendered = '',
     pending = null;
-  const drafts = new Map();
+  // Unsent words, one text per agent, kept in this browser tab so that leaving
+  // the page does not lose them.
+  const drafts = (() => {
+    const memory = new Map(), name = k => 'today.draft.' + account + '.' + k;
+    const writing = () => 'today.writing.' + account + '.' + machine;
+    return {
+      get(k) {
+        try {
+          return sessionStorage.getItem(name(k)) ?? memory.get(k)
+        } catch {
+          return memory.get(k)
+        }
+      },
+      set(k, text) {
+        memory.set(k, text);
+        try {
+          if (text) sessionStorage.setItem(name(k), text);
+          else sessionStorage.removeItem(name(k));
+        } catch {}
+      },
+      // The agent being written to is the one to come back to.
+      write(text) {
+        this.set(key(), text);
+        try {
+          if (text && active) sessionStorage.setItem(writing(), active);
+          else sessionStorage.removeItem(writing());
+        } catch {}
+      },
+      agent() {
+        let id;
+        try {
+          id = sessionStorage.getItem(writing())
+        } catch {}
+        return id && agents.find(a => a.id === id)
+      }
+    }
+  })();
   const seen = new Map();
   const replies = a => historyFor(a).filter(m => m.role !== 'owner').length;
   const failures = new Map();
@@ -652,7 +688,7 @@
     if (people.hidden) renderAgents();
     else refreshPeople = true;
     if (view.phone && !current()) {
-      if (agents.length) return choose(agents[0], false);
+      if (agents.length) return choose(drafts.agent() || agents[0], false);
       active = null;
       form.hidden = true;
       agent.textContent = 'No running agents';
@@ -669,7 +705,7 @@
         people.dataset.opened = 'yes';
         agent.click()
       }
-    } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || agents[0], false);
+    } else if (!active) choose(agents.find(a => a.seats.includes(pending?.seat)) || drafts.agent() || agents[0], false);
     else if (current()) {
       if (current().busy || current().stopped) {
         launch.hidden = true;
@@ -1159,6 +1195,7 @@
     list.querySelector('.tc-failed')?.remove();
 
     function failed(body) {
+      if (input.value) drafts.write(input.value);
       remember({
         text,
         seat,
@@ -1183,6 +1220,8 @@
     }, text, el('div', {
       class: 'tc-who'
     }, 'Sending…'));
+    // Do not offer words again that may have arrived; a failed send puts them back.
+    drafts.write('');
     list.append(sending);
     list.scrollTop = list.scrollHeight;
     notice.replaceChildren();
@@ -1206,7 +1245,7 @@
       }
       remember(null);
       if (input.value === draft) input.value = '';
-      drafts.set(key(), input.value);
+      drafts.write(input.value);
       await load();
       schedule(true);
     } catch {
@@ -1219,6 +1258,7 @@
     }
   }
   input.oninput = () => {
+    drafts.write(input.value);
     if (pending && input.value !== pending.text) remember(null)
   };
   input.onkeydown = e => {
