@@ -156,6 +156,54 @@ func deliveryIntentPreflight(c *cobra.Command, s *weaveStory, it *issue.Issue, r
 	return preflightStoryClaimLedger()
 }
 
+// recordCheckedDelivery hands the story in for the winning bidder. The bidder
+// may work on another computer, so the owner's own record of the approved
+// GitHub account, the pull request and the checked commit is the submission.
+// Called under the board lock, only for a passed check of the latest head.
+func recordCheckedDelivery(s *weaveStory, it *issue.Issue, root string, row deliveryRecord) error {
+	b := s.Budget
+	if b.Bid == nil || b.Bid.By == "" {
+		return nil // no award yet: intent refuses this delivery
+	}
+	who := b.Bid.By
+	if row.RepositoryID != b.Onboarding.RepositoryID || row.AuthorID != b.Onboarding.GithubID {
+		return fmt.Errorf("GitHub IDs differ from approved job terms")
+	}
+	if err := checkContractStory(s, it, who, false); err != nil {
+		return err
+	}
+	if todopkg.IsClosed(it.Status) {
+		return fmt.Errorf("story %s is already closed", it.ID)
+	}
+	if held := strings.TrimSpace(it.Assignee); held != "" && !strings.EqualFold(held, who) {
+		return fmt.Errorf("story %s is held by %s, not by the winning bidder %s; free it before checking the delivery", it.ID, held, who)
+	}
+	if it.Assignee != who || it.Status != todopkg.StatusSubmitted || !strings.EqualFold(it.SubmittedBy, who) || it.Submitted == nil {
+		seen := row.SeenAt
+		it.Assignee, it.Status, it.SubmittedBy, it.Submitted = who, todopkg.StatusSubmitted, who, &seen
+		if _, err := todopkg.RepoStore(root).Save(it); err != nil {
+			return fmt.Errorf("saving story %s as submitted: %w; run paid-work job check again", it.ID, err)
+		}
+	}
+	if err := releaseStoryClaim(s.ID, it.ID, who); err != nil {
+		return err
+	}
+	for i := len(s.Thread) - 1; i >= 0; i-- {
+		if c := s.Thread[i]; c.submitsStory(it.ID) {
+			if c.Commit == row.HeadSHA {
+				return nil
+			}
+			break
+		}
+	}
+	weaveStoryAppendEntry(s, weaveComment{
+		Author: budgetOwner(s), Kind: kindSubmit, StoryID: it.ID, Commit: row.HeadSHA,
+		Body: fmt.Sprintf("%s delivered story %s: pull request %d by GitHub ID %d from fork %d to repository %d, commit %s, checks passed",
+			who, shortSprintStoryID(it.ID), row.PR, row.AuthorID, row.ForkID, row.RepositoryID, row.HeadSHA),
+	})
+	return nil
+}
+
 func requireMergedDelivery(b *sprintBudget, story string) error {
 	if b == nil || b.Onboarding == nil || b.Onboarding.Repository == "" {
 		return nil
@@ -350,6 +398,11 @@ func newSprintBudgetDeliveryCmd() *cobra.Command {
 							return "", fmt.Errorf("invalid check result")
 						}
 						next.CheckResult, next.CheckDetail, next.State = result, detail, "checked"
+						if result == "passed" {
+							if err := recordCheckedDelivery(s, it, root, next); err != nil {
+								return "", err
+							}
+						}
 					case "intent":
 						if prev.State != "checked" || prev.CheckResult != "passed" {
 							return "", fmt.Errorf("checks not passed; run paid-work job check")

@@ -216,3 +216,142 @@ func TestDeliveryRecovery(t *testing.T) {
 		})
 	}
 }
+
+// The contractor works on another computer and never opens the owner's board:
+// a passed check of the approved pull request is what hands the story in.
+func TestDeliveryChecksRecordSubmission(t *testing.T) {
+	setStory := func(t *testing.T, f *sprintLinkStoryFixture, assignee string) {
+		t.Helper()
+		it := storyNow(t, f, f.story.ID)
+		it.Assignee, it.Status, it.SubmittedBy, it.Submitted = assignee, todopkg.StatusTodo, "", nil
+		if _, err := todopkg.RepoStore(f.storyRoot).Save(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ready := func(t *testing.T) (*sprintLinkStoryFixture, string) {
+		t.Helper()
+		f := readyDelivery(t)
+		if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+			findWeaveStory(q, 1).Budget.Contract = true
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		setStory(t, f, "")
+		return f, f.story.ID
+	}
+	untouched := func(t *testing.T, f *sprintLinkStoryFixture, assignee string) {
+		t.Helper()
+		if it := storyNow(t, f, f.story.ID); it.Status != todopkg.StatusTodo || it.Assignee != assignee || it.SubmittedBy != "" || it.Submitted != nil {
+			t.Fatalf("story changed: status=%s assignee=%q by=%q", it.Status, it.Assignee, it.SubmittedBy)
+		}
+		for _, c := range secCard(t, f).Thread {
+			if c.Commit != "" {
+				t.Fatalf("a submission was recorded: %+v", c)
+			}
+		}
+	}
+	must := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	headA, headB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+
+	t.Run("to payment", func(t *testing.T) {
+		f, id := ready(t)
+		must(t, dl(t, f, "observe", id, "7", headA))
+		untouched(t, f, "")
+		must(t, dl(t, f, "checks", id, "7", headA, "--result", "passed"))
+		row, _, err := latestDelivery(secCard(t, f).Budget, id)
+		must(t, err)
+		it := storyNow(t, f, id)
+		if it.Status != todopkg.StatusSubmitted || it.Assignee != "worker" || it.SubmittedBy != "worker" || it.Submitted == nil || !it.Submitted.Equal(row.SeenAt) {
+			t.Fatalf("not handed in: status=%s assignee=%q by=%q at=%v", it.Status, it.Assignee, it.SubmittedBy, it.Submitted)
+		}
+		submits := func() (n int, last weaveComment) {
+			for _, c := range secCard(t, f).Thread {
+				if c.submitsStory(id) && c.Commit != "" {
+					n, last = n+1, c
+				}
+			}
+			return
+		}
+		n, last := submits()
+		if n != 1 || last.Commit != headA || last.Author != budgetOwner(secCard(t, f)) || !strings.Contains(last.Body, "GitHub ID 20") || !strings.Contains(last.Body, "pull request 7") {
+			t.Fatalf("submission entry: %d %+v", n, last)
+		}
+		must(t, dl(t, f, "checks", id, "7", headA, "--result", "passed"))
+		if n, _ := submits(); n != 1 {
+			t.Fatalf("repeated check recorded %d submissions", n)
+		}
+		must(t, dl(t, f, "intent", id, "7", headA, "--reviewed", headA, "--reviewer", "manager"))
+		must(t, dl(t, f, "merged", id, "7", headA, "--merge-commit", strings.Repeat("c", 40)))
+		if _, se, err := f.run(t, "accept", "1", id, "--repo", f.storyRoot, "--no-rating", "-m", "checks pass"); err != nil {
+			t.Fatalf("accept: %v %s", err, se)
+		}
+		if _, se, err := f.run(t, "budget", "paid", "1", id, "--venue", "test", "--ref", "T-1"); err != nil {
+			t.Fatalf("paid: %v %s", err, se)
+		}
+	})
+	t.Run("new commit needs a new check", func(t *testing.T) {
+		f, id := ready(t)
+		must(t, dl(t, f, "observe", id, "7", headA))
+		must(t, dl(t, f, "checks", id, "7", headA, "--result", "passed"))
+		must(t, dl(t, f, "observe", id, "7", headB))
+		for _, h := range []string{headA, headB} {
+			if dl(t, f, "intent", id, "7", h, "--reviewed", h, "--reviewer", "manager") == nil {
+				t.Fatalf("approved %s without a check of the new commit", h)
+			}
+		}
+		if dl(t, f, "checks", id, "7", headA, "--result", "passed") == nil {
+			t.Fatal("checked a replaced commit")
+		}
+		must(t, dl(t, f, "checks", id, "7", headB, "--result", "failed"))
+		if dl(t, f, "intent", id, "7", headB, "--reviewed", headB, "--reviewer", "manager") == nil {
+			t.Fatal("approved failed checks")
+		}
+		must(t, dl(t, f, "checks", id, "7", headB, "--result", "passed"))
+		must(t, dl(t, f, "intent", id, "7", headB, "--reviewed", headB, "--reviewer", "manager"))
+	})
+	t.Run("refused", func(t *testing.T) {
+		f, id := ready(t)
+		if dl(t, f, "checks", id, "7", headA, "--result", "passed") == nil {
+			t.Fatal("checked a pull request nobody observed")
+		}
+		if dl(t, f, "observe", id, "7", headA, "--author-id", "21") == nil {
+			t.Fatal("observed another author")
+		}
+		must(t, dl(t, f, "observe", id, "7", headA))
+		if dl(t, f, "checks", id, "7", headB, "--result", "passed") == nil {
+			t.Fatal("checked another commit")
+		}
+		must(t, dl(t, f, "checks", id, "7", headA, "--result", "failed"))
+		untouched(t, f, "")
+		setStory(t, f, "someone")
+		if dl(t, f, "checks", id, "7", headA, "--result", "passed") == nil {
+			t.Fatal("handed in a story another person holds")
+		}
+		untouched(t, f, "someone")
+		setStory(t, f, "")
+		t.Setenv("WEAVE_CONDUCTOR", "worker")
+		t.Setenv("BASHY_SPRINT_LEASE_TOKEN", "")
+		if dl(t, f, "checks", id, "7", headA, "--result", "passed") == nil {
+			t.Fatal("the contractor recorded the owner's check")
+		}
+		untouched(t, f, "")
+	})
+	t.Run("changed terms", func(t *testing.T) {
+		f, id := ready(t)
+		must(t, dl(t, f, "observe", id, "7", headA))
+		must(t, withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+			findWeaveStory(q, 1).Budget.Onboarding.GithubID = 21
+			return nil
+		}))
+		if dl(t, f, "checks", id, "7", headA, "--result", "passed") == nil {
+			t.Fatal("handed in work of an account that is no longer approved")
+		}
+		untouched(t, f, "")
+	})
+}
