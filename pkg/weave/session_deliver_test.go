@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/qiangli/yoke/pkg/bus"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 func holderOf(s string) *string { return &s }
@@ -117,9 +118,18 @@ func TestDeliverRemoteMailReportsMissingSignIn(t *testing.T) {
 	credCache.mu.Lock()
 	credCache.m = map[string]credEntry{}
 	credCache.mu.Unlock()
+	t.Setenv("BASHY_WORKER_ENV", "")
 	rep, err := DeliverRemoteMail(context.Background(), repo, "plinth")
+	if err != nil || rep.Skipped == "" || rep.Delivered != 0 {
+		t.Fatalf("a person without a sign-in was warned: %+v, %v", rep, err)
+	}
+	for _, kv := range secrets.WorkerEnv("plinth", nil, nil, nil, nil, io.Discard) {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	rep, err = DeliverRemoteMail(context.Background(), repo, "plinth")
 	if !errors.Is(err, ErrNotPaired) || !strings.Contains(err.Error(), "remote mail could not be read") || rep.Delivered != 0 {
-		t.Fatal("unpaired inbox did not report the remote read failure")
+		t.Fatal("a worker without a sign-in was not told of the remote read failure")
 	}
 }
 

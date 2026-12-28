@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -281,7 +282,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if err != nil {
 			return "", err
 		}
-		if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		if !hookRuns(info) {
 			continue
 		}
 		if name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
@@ -291,9 +292,28 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if noVerify && name != "prepare-commit-msg" {
 			continue
 		}
-		return "", fmt.Errorf("native git cannot run %s hook", name)
+		return "", hookRefusal(verb, name)
 	}
 	return warn, nil
+}
+
+// hookRuns reports whether git runs the hook file that info describes. Windows
+// has no executable mark: git runs every file with the name of a hook there.
+func hookRuns(info os.FileInfo) bool {
+	return info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0)
+}
+
+// hookRefusal says which hook stops verb and how the person goes on.
+func hookRefusal(verb, name string) error {
+	if verb == "receive-pack" {
+		verb = "push"
+	}
+	skip := ""
+	switch name {
+	case "pre-commit", "commit-msg", "pre-push", "pre-rebase", "pre-merge-commit":
+		skip = "; --no-verify skips the hook"
+	}
+	return fmt.Errorf("native git cannot run %s hook; to run it with your system's git: git %s --external=true ...%s", name, verb, skip)
 }
 
 // Keep unregistered worktrees out of recursive native worktree operations.
@@ -360,8 +380,8 @@ func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string,
 		dir = filepath.Join(destination, dir)
 	}
 	name := filepath.Join(dir, "post-checkout")
-	if info, e := os.Stat(name); e == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-		return fmt.Errorf("native git cannot run post-checkout hook")
+	if info, e := os.Stat(name); e == nil && hookRuns(info) {
+		return hookRefusal("checkout", "post-checkout")
 	}
 	rel, e := filepath.Rel(destination, name)
 	if e != nil || !filepath.IsLocal(rel) {
@@ -377,7 +397,7 @@ func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string,
 	}
 	for rel != "." {
 		entry, e := tree.FindEntry(filepath.ToSlash(rel))
-		if e == nil && (entry.Mode == filemode.Symlink || (entry.Mode == filemode.Executable && filepath.Base(rel) == "post-checkout")) {
+		if e == nil && (entry.Mode == filemode.Symlink || ((entry.Mode == filemode.Executable || runtime.GOOS == "windows" && entry.Mode == filemode.Regular) && filepath.Base(rel) == "post-checkout")) {
 			return fmt.Errorf("native git cannot run post-checkout hook in target tree")
 		}
 		if e != nil && !errors.Is(e, object.ErrEntryNotFound) && !errors.Is(e, object.ErrDirectoryNotFound) {
@@ -414,8 +434,8 @@ func checkCloneTemplate(path string) error {
 	if e != nil {
 		return e
 	}
-	if info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-		return fmt.Errorf("native clone cannot run template post-checkout hook")
+	if hookRuns(info) {
+		return fmt.Errorf("native clone cannot run template post-checkout hook; to run it with your system's git: git clone --external=true ...")
 	}
 	return nil
 }

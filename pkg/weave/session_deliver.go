@@ -14,6 +14,7 @@ import (
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/secrets"
 )
 
 // Local delivery — the MDA half of the email model.
@@ -121,7 +122,8 @@ func readerSeat(reader, me string) string {
 
 // DeliverRemoteMail pulls the host's shared stores and drains the session
 // relay for reader in repoRoot. An unpaired host or a checkout with no origin
-// skips the session relay and still pulls any configured stores.
+// skips the session relay and still pulls any configured stores; a worker
+// without a sign-in is told, since its sign-in may have been withheld.
 func DeliverRemoteMail(ctx context.Context, repoRoot, reader string) (DeliveryReport, error) {
 	rep, err := deliverRemoteMail(ctx, repoRoot, reader, true)
 	// Inbox renders delivery errors as warnings and does not consume Held.
@@ -140,8 +142,10 @@ func deliverRemoteMail(ctx context.Context, repoRoot, reader string, reportMissi
 	})
 	intake, storeErr := meet.DeliverSharedStorage(ctx)
 	rep, relayErr := deliverSessionMail(ctx, repoRoot, reader)
-	if !reportMissingSignIn && errors.Is(relayErr, ErrNotPaired) {
-		// Contact and local-seat chat can still read their own transports.
+	if errors.Is(relayErr, ErrNotPaired) && (!reportMissingSignIn || !secrets.IsWorkerEnvironment(os.Environ())) {
+		// A person without a sign-in has no remote mail to miss; a worker's
+		// sign-in may be withheld. Contact and local-seat chat can still read
+		// their own transports.
 		rep.Skipped, relayErr = relayErr.Error(), nil
 	}
 	rep.Delivered += intake.Delivered
