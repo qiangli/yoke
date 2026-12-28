@@ -353,3 +353,60 @@ func TestExplicitConditionalIncludeRefusedBeforeRefWrite(t *testing.T) {
 		t.Fatalf("ref created after refusal: %v", err)
 	}
 }
+
+func TestRoundThreeOperands(t *testing.T) {
+	host, native := explicitFixture(t)
+	for _, root := range []string{host, native} {
+		if err := os.WriteFile(filepath.Join(root, "items"), []byte("changed"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"commit", "-am", "fix a/../b path"}, {"log", "--grep=x/../y"}, {"init", "-q", "new/a/b"}, {"clone", "-q", host, "new/deep/dir"}} {
+		h, he, hc := explicitHost(t, host, args...)
+		n, ne, nc := explicitNative(t, native, args...)
+		if hc != 0 || nc != hc {
+			t.Errorf("%s status host %d %s native %d %s", args[0], hc, he, nc, ne)
+		}
+		if args[0] == "log" && h != n {
+			t.Error("log differs")
+		}
+	}
+	for _, dir := range []string{".", "new/deep/dir", "new/a/b"} {
+		for _, args := range [][]string{{"symbolic-ref", "HEAD"}, {"ls-files", "--stage"}} {
+			h, _, hc := explicitHost(t, filepath.Join(host, dir), args...)
+			n, _, nc := explicitHost(t, filepath.Join(native, dir), args...)
+			if h != n || hc != nc {
+				t.Errorf("%s %v differs", dir, args)
+			}
+		}
+	}
+}
+
+func TestRoundThreeSymbolicLog(t *testing.T) {
+	for _, reason := range [][]string{nil, {"-m", "select"}} {
+		for _, branch := range []string{"main", "unborn"} {
+			host, native := explicitFixture(t)
+			args := append([]string{"symbolic-ref"}, reason...)
+			args = append(args, "HEAD", "refs/heads/"+branch)
+			changes := func(root string, run func(*testing.T, string, ...string) (string, string, int)) string {
+				path := filepath.Join(root, ".git", "logs", "HEAD")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, stderr, c := run(t, root, args...)
+				if c != 0 || out != "" || stderr != "" {
+					t.Fatal(out, stderr, c)
+				}
+				after, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.TrimPrefix(string(after), string(before))
+			}
+			if changes(host, explicitHost) != changes(native, explicitNative) {
+				t.Errorf("log append differs for %v", args)
+			}
+		}
+	}
+}

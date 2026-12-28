@@ -604,7 +604,7 @@ func nativeSymbolicRef(ctx context.Context, dir string, args []string) (*ExecRes
 			return nil, err
 		}
 		var publish, cleanup func() error
-		if hasMessage {
+		{
 			root, common, err := mainGitDir(dir)
 			if err != nil {
 				return nil, err
@@ -623,11 +623,13 @@ func nativeSymbolicRef(ctx context.Context, dir string, args []string) (*ExecRes
 			if name != plumbing.HEAD {
 				admin = common
 			}
-			publish, cleanup, err = lockRefLog(ctx, repo, admin, name, old, next, message)
-			if err != nil {
-				return nil, err
+			if next != plumbing.ZeroHash {
+				publish, cleanup, err = lockRefLog(ctx, repo, admin, name, old, next, message)
+				if err != nil {
+					return nil, err
+				}
+				defer cleanup()
 			}
-			defer cleanup()
 		}
 		ref := plumbing.NewSymbolicReference(
 			plumbing.ReferenceName(refName),

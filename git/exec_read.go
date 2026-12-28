@@ -3114,7 +3114,8 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			include = true
 		case arg != "" && !strings.HasPrefix(arg, "-"):
 			paths = append(paths, arg)
-		case arg == "-m":
+		case arg == "-m" || arg == "-am":
+			all = all || arg == "-am"
 			if i+1 >= len(args) {
 				return nil, ErrUnsupported
 			}

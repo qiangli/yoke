@@ -12,16 +12,21 @@ import (
 // before ".." is followed before the parent is selected. Only the final name
 // may be absent when allowLastMissing is true.
 func ResolvePath(base, path string, allowLastMissing bool) (string, error) {
-	return resolvePath(base, path, true, allowLastMissing)
+	return resolvePath(base, path, true, allowLastMissing, false)
 }
 
 // ResolvePathEntry names the directory entry itself, even when it is a link.
 // This is used for commands that replace or remove that entry.
 func ResolvePathEntry(base, path string) (string, error) {
-	return resolvePath(base, path, false, true)
+	return resolvePath(base, path, false, true, false)
 }
 
-func resolvePath(base, path string, followLast, allowLastMissing bool) (string, error) {
+// ResolveCreationPath resolves existing links and permits missing parent directories.
+func ResolveCreationPath(base, path string, followLast bool) (string, error) {
+	return resolvePath(base, path, followLast, true, true)
+}
+
+func resolvePath(base, path string, followLast, allowLastMissing, missingParents bool) (string, error) {
 	if base == "" {
 		var err error
 		base, err = os.Getwd()
@@ -37,16 +42,16 @@ func resolvePath(base, path string, followLast, allowLastMissing bool) (string, 
 		base = cwd + string(filepath.Separator) + base
 	}
 	if !filepath.IsAbs(path) {
-		physical, err := resolveComponents(base, true, false)
+		physical, err := resolveComponents(base, true, false, false)
 		if err != nil {
 			return "", err
 		}
 		path = physical + string(filepath.Separator) + path
 	}
-	return resolveComponents(path, followLast, allowLastMissing)
+	return resolveComponents(path, followLast, allowLastMissing, missingParents)
 }
 
-func resolveComponents(path string, followLast, allowLastMissing bool) (string, error) {
+func resolveComponents(path string, followLast, allowLastMissing, missingParents bool) (string, error) {
 	volume := filepath.VolumeName(path)
 	done := volume + string(filepath.Separator)
 	parts := strings.FieldsFunc(path[len(volume):], func(r rune) bool { return r == '/' || r == '\\' && filepath.Separator == '\\' })
@@ -66,6 +71,10 @@ func resolveComponents(path string, followLast, allowLastMissing bool) (string, 
 			return next, nil
 		}
 		info, err := os.Lstat(next)
+		if os.IsNotExist(err) && missingParents {
+			done = next
+			continue
+		}
 		if os.IsNotExist(err) && allowLastMissing && len(parts) == 0 {
 			return next, nil
 		}

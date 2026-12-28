@@ -231,7 +231,19 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// Several handlers normalize operand paths before opening them. A linked
 	// parent followed by .. would then name another file. Refuse before any
 	// handler can write until that operand has a dedicated physical-path path.
-	for _, arg := range args[1:] {
+	options := true
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			options = false
+		}
+		if options && args[0] == "commit" && (arg == "-m" || arg == "-am" || arg == "--message") || options && args[0] == "log" && arg == "--grep" {
+			i++
+			continue
+		}
+		if options && (args[0] == "log" && strings.HasPrefix(arg, "--grep=") || args[0] == "commit" && (strings.HasPrefix(arg, "--message=") || strings.HasPrefix(arg, "-m"))) {
+			continue
+		}
 		path := arg
 		if _, value, ok := strings.Cut(path, "="); ok {
 			path = value
@@ -432,7 +444,7 @@ func nativeInit(_ context.Context, dir string, args []string) (*ExecResult, erro
 	} else if target == "" {
 		target = "."
 	}
-	target, err := ResolvePath(dir, target, true)
+	target, err := ResolveCreationPath(dir, target, true)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
@@ -553,7 +565,7 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 		opts.Path = dir + string(filepath.Separator) + opts.Path
 	}
 	var pathErr error
-	opts.Path, pathErr = ResolvePath(dir, opts.Path, true)
+	opts.Path, pathErr = ResolveCreationPath(dir, opts.Path, true)
 	if pathErr != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + pathErr.Error() + "\n"}, nil
 	}
