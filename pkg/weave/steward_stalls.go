@@ -1,9 +1,11 @@
 package weave
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -418,34 +420,90 @@ func saveRunWork(run sprintRun) (string, error) {
 	if branch == "" {
 		branch = fmt.Sprintf("reap/%s-%d", run.Repo, run.ID)
 	}
-	if _, err := pushWorkspaceWithPersonHooks(q.Root, it.Workspace, branch); err == nil {
-		if diff, _ := workspaceGitOut(it.Workspace, "status", "--porcelain"); strings.TrimSpace(diff) == "" {
+	_, pushErr := pushWorkspaceWithPersonHooks(q.Root, it.Workspace, branch)
+	if pushErr == nil {
+		if diff, err := workspaceGitOut(it.Workspace, "status", "--porcelain", "--untracked-files=all"); err == nil && strings.TrimSpace(diff) == "" {
 			return "pushed " + branch, nil
 		}
-	} else {
-		// A refused push must not silently turn into a successful save.
-		return "", fmt.Errorf("%w; the worker workspace is safe; fix the push hook and retry steward reap", err)
+	}
+	fail := func(err error) (string, error) {
+		if pushErr != nil {
+			return "", fmt.Errorf("push failed: %v; patch not saved: %w", pushErr, err)
+		}
+		return "", fmt.Errorf("patch not saved: %w", err)
 	}
 	base := it.BaseSHA
 	var patch strings.Builder
+	formatArgs := []string{"format-patch", "--stdout", "--binary"}
 	if base != "" {
-		if out, err := workspaceGitOut(it.Workspace, "format-patch", "--stdout", base+"..HEAD"); err == nil {
-			patch.WriteString(out)
-		}
+		formatArgs = append(formatArgs, base+"..HEAD")
+	} else {
+		formatArgs = append(formatArgs, "--root", "HEAD")
 	}
-	if out, err := workspaceGitOut(it.Workspace, "diff", "HEAD"); err == nil {
-		patch.WriteString(out)
+	out, err := workspaceGitOut(it.Workspace, formatArgs...)
+	if err != nil {
+		return fail(fmt.Errorf("format commits: %w", err))
+	}
+	patch.WriteString(out)
+	out, err = workspaceGitOut(it.Workspace, "diff", "--binary", "HEAD")
+	if err != nil {
+		return fail(fmt.Errorf("diff workspace: %w", err))
+	}
+	patch.WriteString(out)
+	untracked, err := workspaceGitOut(it.Workspace, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return fail(fmt.Errorf("list untracked files: %w", err))
+	}
+	for _, name := range strings.Split(strings.TrimSuffix(untracked, "\x00"), "\x00") {
+		if name == "" {
+			continue
+		}
+		out, err := workspaceGit("-C", it.Workspace, "diff", "--no-index", "--binary", "--", os.DevNull, name).Output()
+		if err != nil {
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+				return fail(fmt.Errorf("diff untracked %q: %w", name, err))
+			}
+		}
+		patch.Write(out)
 	}
 	store, err := sprintStoreDir()
 	if err != nil {
-		return "", err
+		return fail(err)
 	}
 	path := filepath.Join(store, "reaped", fmt.Sprintf("%s-%d.patch", run.Repo, run.ID))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", err
+		return fail(err)
 	}
-	if err := os.WriteFile(path, []byte(patch.String()), 0o644); err != nil {
-		return "", err
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".reaped-*.patch")
+	if err != nil {
+		return fail(err)
+	}
+	defer os.Remove(tmp.Name())
+	data := []byte(patch.String())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fail(err)
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fail(err)
+	}
+	read, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(read, data) {
+		return fail(fmt.Errorf("verify patch %s: %v", path, err))
+	}
+	if pushErr != nil {
+		return "patch " + path + " (push failed: " + pushErr.Error() + ")", nil
 	}
 	return "patch " + path, nil
 }

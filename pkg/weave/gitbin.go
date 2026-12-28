@@ -1,7 +1,9 @@
 package weave
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -50,7 +52,7 @@ func personHooksPath(root string) (string, error) {
 		path, err = get("rev-parse", "--git-path", "hooks")
 	}
 	if err != nil {
-		return "", fmt.Errorf("resolve original repository hooks: %w", err)
+		return "", fmt.Errorf("resolve original repository settings: %w", err)
 	}
 	if path == "" {
 		path = root
@@ -73,10 +75,49 @@ func pushWorkspaceWithPersonHooks(root, workspace, branch string) (string, error
 	if err != nil {
 		return "", err
 	}
-	out, err := personGit("-C", workspace, "-c", "core.hooksPath="+hooks,
-		"push", "origin", "HEAD:refs/heads/"+branch).CombinedOutput()
+	cmd := personGit("-C", workspace, "-c", "core.hooksPath="+hooks,
+		"push", "origin", "HEAD:refs/heads/"+branch)
+	trace, traceErr := os.CreateTemp("", "weave-push-trace-*")
+	if traceErr == nil {
+		trace.Close()
+		defer os.Remove(trace.Name())
+		cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT="+trace.Name())
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if traceErr == nil && refusedPrePushHook(trace.Name()) {
+			return "", fmt.Errorf("pre-push hook refused: push: %w (%s)", err, strings.TrimSpace(string(out)))
+		}
 		return "", fmt.Errorf("push: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return string(out), nil
+}
+
+// Git's trace records the hook child exit independently of push transport
+// errors, so only an actual hook refusal is labeled as one.
+func refusedPrePushHook(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var hookChildren = map[int]bool{}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		var event struct {
+			Event      string   `json:"event"`
+			ChildClass string   `json:"child_class"`
+			ChildID    int      `json:"child_id"`
+			Argv       []string `json:"argv"`
+			Code       int      `json:"code"`
+		}
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		if event.Event == "child_start" && event.ChildClass == "hook" && len(event.Argv) > 0 && filepath.Base(event.Argv[0]) == "pre-push" {
+			hookChildren[event.ChildID] = true
+		}
+		if event.Event == "child_exit" && hookChildren[event.ChildID] && event.Code != 0 {
+			return true
+		}
+	}
+	return false
 }
