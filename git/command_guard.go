@@ -199,23 +199,39 @@ func unsupportedWriteHooks(verb string, args []string) []string {
 		}
 		return []string{"reference-transaction", "post-index-change"}
 	case "branch", "tag":
-		if len(args) == 0 || slices.Contains([]string{"--list", "-l", "--show-current"}, args[0]) {
-			return nil
+		list := len(args) == 0
+		for _, arg := range args {
+			switch {
+			case arg == "--list" || arg == "-l", verb == "tag" && (strings.HasPrefix(arg, "-n") || strings.HasPrefix(arg, "--list=")):
+				return nil
+			case verb == "branch" && (arg == "--show-current" || arg == "--merged" || strings.HasPrefix(arg, "--merged=") || arg == "--format" || strings.HasPrefix(arg, "--format=")):
+				return nil
+			case verb == "branch" && slices.Contains([]string{"-a", "--all", "-v", "-vv", "--verbose", "-r", "--remotes"}, arg):
+				list = true
+			default:
+				return []string{"reference-transaction"}
+			}
 		}
-		return []string{"reference-transaction"}
+		if !list {
+			return []string{"reference-transaction"}
+		}
 	case "symbolic-ref":
-		if len(args) == 1 && !strings.HasPrefix(args[0], "-") ||
-			len(args) == 2 && (args[0] == "-q" || args[0] == "--quiet" || args[0] == "--short") {
-			return nil
+		operands := 0
+		for _, arg := range args {
+			if arg != "-q" && arg != "--quiet" && arg != "--short" {
+				operands++
+			}
 		}
-		return []string{"reference-transaction"}
+		if operands != 1 {
+			return []string{"reference-transaction"}
+		}
 	case "update-ref", "fetch", "push":
 		return []string{"reference-transaction"}
 	case "remote":
 		if len(args) > 0 && slices.Contains([]string{"remove", "rm", "rename", "prune", "update", "set-head"}, args[0]) {
 			return []string{"reference-transaction"}
 		}
-	case "add", "status", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply", "diff":
+	case "add", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply":
 		return []string{"post-index-change"}
 	}
 	return nil
@@ -250,71 +266,6 @@ func commandHooks(ctx context.Context, dir, verb string, args []string) (string,
 		return checkCommandConfig(ctx, dir, verb, nil, false, "")
 	}
 	return "", nil
-}
-
-// RefuseHooksForArgv checks a shell-dispatched Git call under an explicit
-// guard before an external Git process can run its hooks. It performs no Git
-// operation. The effects declaration alone never calls this function.
-func RefuseHooksForArgv(ctx context.Context, dir string, args []string) error {
-	ctx = WithHookLimit(ctx)
-	overrides := map[string]string{}
-	for len(args) > 0 {
-		switch args[0] {
-		case "-C":
-			if len(args) < 2 {
-				return nil
-			}
-			if filepath.IsAbs(args[1]) {
-				dir = args[1]
-			} else {
-				dir = filepath.Join(dir, args[1])
-			}
-			args = args[2:]
-		case "-c":
-			if len(args) < 2 {
-				return nil
-			}
-			key, value, ok := strings.Cut(args[1], "=")
-			if ok {
-				overrides[normalizeConfigKey(key)] = value
-			}
-			args = args[2:]
-		case "--no-pager", "-P", "--no-optional-locks":
-			args = args[1:]
-		default:
-			goto verb
-		}
-	}
-verb:
-	if len(args) == 0 {
-		return nil
-	}
-	ctx = WithConfigOverrides(ctx, overrides)
-	if err := refuseUnsupportedWriteHooks(ctx, dir, args[0], args[1:]); err != nil {
-		return err
-	}
-	var names []string
-	switch args[0] {
-	case "commit":
-		names = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite"}
-	case "merge", "pull":
-		names = []string{"pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge"}
-	case "push":
-		names = []string{"pre-push"}
-	case "checkout", "switch":
-		names = []string{"post-checkout"}
-	case "worktree":
-		if len(args) > 1 && args[1] == "add" {
-			names = []string{"post-checkout"}
-		}
-	case "rebase":
-		names = []string{"pre-rebase", "post-checkout", "post-rewrite"}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	_, err := checkCommandConfig(ctx, dir, args[0], names, slices.Contains(args, "--no-verify"), "")
-	return err
 }
 
 func checkCommandConfig(ctx context.Context, dir, verb string, names []string, noVerify bool, sign string) (string, error) {
@@ -435,7 +386,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if noVerify && name != "prepare-commit-msg" && !strings.HasPrefix(name, "post-") {
 			continue
 		}
-		return "", fmt.Errorf("native git cannot run %s hook", name)
+		return "", fmt.Errorf("native git cannot run %s hook; use bashy git --external", name)
 	}
 	return warn, nil
 }
@@ -493,7 +444,7 @@ func refuseNewRepoWriteHooks(ctx context.Context, target, verb, template string,
 			return err
 		}
 		if executable {
-			return fmt.Errorf("native git cannot run %s hook", name)
+			return fmt.Errorf("native git cannot run %s hook; use bashy git --external", name)
 		}
 	}
 	return nil

@@ -159,9 +159,9 @@ func TestUnsupportedWriteHooksRefuseBeforeMutation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "untracked"), []byte("test"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"add", "untracked"}, {"status", "--short"}} {
+	for _, args := range [][]string{{"add", "untracked"}} {
 		res := safetyExec(t, dir, args...)
-		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "post-index-change") {
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "post-index-change") || !strings.Contains(res.Stderr, "bashy git --external") {
 			t.Fatalf("%v: %+v", args, res)
 		}
 	}
@@ -198,5 +198,30 @@ func TestNewRepoRefusesReferenceTransactionHook(t *testing.T) {
 				t.Fatalf("command created the destination: %v", err)
 			}
 		})
+	}
+}
+
+func TestHooksAllowReads(t *testing.T) {
+	dir := safetyRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "hooks"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"reference-transaction", "post-index-change"} {
+		if err := os.WriteFile(filepath.Join(dir, ".git", "hooks", name), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := filepath.Join(dir, ".git", "index")
+	before, err := os.Stat(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status"}, {"diff"}, {"branch", "-a"}, {"branch", "-v"}, {"tag", "-n"}, {"symbolic-ref", "-q", "--short", "HEAD"}} {
+		if r := safetyExec(t, dir, args...); r.ExitCode != 0 {
+			t.Errorf("%v: %s", args, r.Stderr)
+		}
+	}
+	if after, err := os.Stat(index); err != nil || !os.SameFile(before, after) || before.ModTime() != after.ModTime() {
+		t.Fatal("read wrote index")
 	}
 }
