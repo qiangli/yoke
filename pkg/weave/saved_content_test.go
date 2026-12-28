@@ -9,7 +9,7 @@ import (
 )
 
 func TestSavedWorkerContent(t *testing.T) {
-	for _, mode := range []string{"merge", "external", "color", "textconv", "nested", "submodule"} {
+	for _, mode := range []string{"merge", "external", "color", "textconv", "nested", "unborn", "submodule"} {
 		t.Run(mode, func(t *testing.T) {
 			root, ws, run, store := saveRunFixture(t)
 			saveGit(t, root, "remote", "remove", "origin")
@@ -40,9 +40,11 @@ func TestSavedWorkerContent(t *testing.T) {
 				write(".gitattributes", "*.txt diff=custom\n")
 				saveGit(t, ws, "config", "diff.custom.textconv", "true")
 				saveGit(t, ws, "config", "diff.noprefix", "true")
-			case "nested", "submodule":
+			case "nested", "unborn", "submodule":
 				bundle = true
-				if mode == "nested" {
+				if mode == "unborn" {
+					saveGit(t, ws, "init", "-q", "inner")
+				} else if mode == "nested" {
 					saveGit(t, ws, "clone", "-q", root, "inner")
 				} else {
 					saveGit(t, ws, "-c", "protocol.file.allow=always", "submodule", "add", "-q", root, "inner")

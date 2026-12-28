@@ -303,6 +303,18 @@ func saveWorkerFiles(worker, base, path string) (string, error) {
 	}
 	for i, rel := range nested {
 		sub := filepath.Join(worker, rel)
+		// A newly initialized repository can already contain work even
+		// though its symbolic HEAD has no commit to fetch.
+		if _, err := saveOutput(sub, "rev-parse", "--verify", "HEAD^{commit}"); err != nil {
+			if _, e := saveOutput(sub, "symbolic-ref", "-q", "HEAD"); e != nil {
+				return "", err
+			}
+			refs, e := saveOutput(sub, "for-each-ref", "--count=1", "--format=%(objectname)")
+			if e != nil || refs != "" {
+				return "", err
+			}
+			continue
+		}
 		if _, err := saveOutput(dir, "fetch", "--no-tags", "--no-recurse-submodules", "--", sub, fmt.Sprintf("HEAD:refs/heads/nested-%d", i)); err != nil {
 			return "", err
 		}
