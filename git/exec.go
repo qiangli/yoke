@@ -128,7 +128,10 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	}
 	var worktree string
 	var gitdir string
-	var overrides map[string]string
+	overrides, configErr := EnvironmentConfig(os.LookupEnv)
+	if configErr != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + configErr.Error() + "\n"}, nil
+	}
 	var noAdvice bool
 	i := 0
 	for i < len(args) {
@@ -146,9 +149,6 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			key, err := canonicalConfigKey(key)
 			if err != nil {
 				return &ExecResult{Stderr: "error: " + err.Error() + "\n", ExitCode: 128}, nil
-			}
-			if overrides == nil {
-				overrides = make(map[string]string)
 			}
 			// A valueless key is an implicit boolean true in Git, but its
 			// raw value (as read by config --get) is the empty string.

@@ -410,3 +410,19 @@ func TestRoundThreeSymbolicLog(t *testing.T) {
 		}
 	}
 }
+
+func TestInheritedGitSettings(t *testing.T) {
+	host, native := explicitFixture(t)
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "user.name")
+	t.Setenv("GIT_CONFIG_VALUE_0", "Count")
+	for _, params := range []string{"", "'user.name=Old Form'", "'user.name'='New Form'"} {
+		t.Setenv("GIT_CONFIG_PARAMETERS", params)
+		args := []string{"config", "--get", "user.name"}
+		h, he, hc := explicitHost(t, host, args...)
+		n, ne, nc := explicitNative(t, native, args...)
+		if h != n || he != ne || hc != nc {
+			t.Errorf("config result differs for fixture %q", params)
+		}
+	}
+}

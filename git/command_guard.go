@@ -24,11 +24,7 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 }
 
 func repositoryEnvironmentWithSelection(dir, verb string, selected bool, args ...string) error {
-	for _, key := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
-		if value := os.Getenv(key); value != "" && !(key == "GIT_CONFIG_COUNT" && value == "0") {
-			return fmt.Errorf("native %s cannot apply %s", verb, key)
-		}
-	}
+
 	if verb == "commit" || verb == "merge" || verb == "reset" || verb == "cherry-pick" || verb == "revert" || (verb == "stash" && (len(args) == 0 || !slices.Contains([]string{"list", "show"}, args[0]))) {
 		if root, _, e := mainGitDir(dir); e == nil {
 			if admin, e := resolveGitDir(root); e == nil {
@@ -232,11 +228,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			common = root
 		}
 	}
-	for _, key := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
-		if v := os.Getenv(key); v != "" && !(key == "GIT_CONFIG_COUNT" && v == "0") {
-			return "", fmt.Errorf("native %s cannot apply %s", verb, key)
-		}
-	}
+
 	cfgs, err := readConfigSources(root, "", verb)
 	if err != nil {
 		return "", err
