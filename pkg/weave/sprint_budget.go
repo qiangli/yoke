@@ -374,8 +374,13 @@ never in the committed todo store, the card thread or a message.`,
 		},
 	}
 	flags.attach(cmd)
+	capabilities := &cobra.Command{Use: "capabilities", Short: "Report supported paid-work ledger operations", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		_, err := fmt.Fprintln(cmd.OutOrStdout(), `{"checked_delivery":true}`)
+		return err
+	}}
+	capabilities.Flags().Bool("json", false, "Emit machine-readable capabilities")
 	cmd.AddCommand(newSprintBudgetShowCmd(), newSprintBudgetSetCmd(), newSprintBudgetWeightCmd(), newSprintBudgetBidCmd(),
-		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd(), newSprintBudgetOnboardCmd(), newSprintBudgetDeliveryCmd())
+		newSprintBudgetClaimCmd(), newSprintBudgetPaidCmd(), newSprintBudgetLedgerCmd(), newSprintBudgetOnboardCmd(), newSprintBudgetDeliveryCmd(), capabilities)
 	return cmd
 }
 
