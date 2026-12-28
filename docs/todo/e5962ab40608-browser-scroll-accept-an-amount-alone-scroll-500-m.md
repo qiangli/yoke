@@ -3,14 +3,19 @@ id: e5962ab40608
 kind: enhancement
 title: 'browser scroll: accept an amount alone (''scroll 500'' means down 500)'
 seq: 3185
-status: todo
+status: done
 priority: p3
 labels:
     - browser
 created: 2026-12-24T23:32:10.138816Z
+assignee: pool-6xco5cnt72iyfaix
 sprint: 978
 sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
 sprint_title: 'Browser fixes: bashy browser reports what really happened'
+closed: 2026-12-28T11:49:04.541567Z
+closed_by: pool-6xco5cnt72iyfaix
+submitted_by: pool-6xco5cnt72iyfaix
+submitted: 2026-12-27T21:49:09.860954Z
 ---
 
 Typed by an agent, 2026-12-24 (tab id shortened):

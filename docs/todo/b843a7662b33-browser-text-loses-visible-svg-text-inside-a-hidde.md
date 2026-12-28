@@ -8,9 +8,6 @@ priority: p3
 labels:
     - browser
 created: 2026-12-27T20:02:19.594322Z
-sprint: 978
-sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
-sprint_title: 'Browser fixes: bashy browser reports what really happened'
 ---
 
 `browser text` skips an SVG element that is `visibility: hidden` together with

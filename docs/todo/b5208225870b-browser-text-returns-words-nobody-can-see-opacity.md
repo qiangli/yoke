@@ -4,13 +4,10 @@ kind: bug
 title: browser text returns words nobody can see (opacity 0 and the like)
 seq: 3192
 status: todo
-priority: p2
+priority: p1
 labels:
     - browser
 created: 2026-12-27T20:02:06.435257Z
-sprint: 978
-sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
-sprint_title: 'Browser fixes: bashy browser reports what really happened'
 ---
 
 `browser text` and the text `extract` returns leave out what is not rendered,

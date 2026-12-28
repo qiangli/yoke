@@ -8,9 +8,6 @@ priority: p2
 labels:
     - browser
 created: 2026-12-27T20:02:18.38537Z
-sprint: 978
-sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
-sprint_title: 'Browser fixes: bashy browser reports what really happened'
 ---
 
 A stitched capture hides `position: fixed` elements while it tiles, but not

@@ -3,14 +3,19 @@ id: f78d06e20d45
 kind: bug
 title: 'browser type: false ''value did not stick'' for multi-paragraph text in a rich-text editor'
 seq: 3186
-status: todo
+status: done
 priority: p2
 labels:
     - browser
 created: 2026-12-24T23:37:26.259439Z
+assignee: pool-6xco5cnt72iyfaix
 sprint: 978
 sprint_id: 8e5afc09-2c46-5e7d-99af-d23d45ee454d
 sprint_title: 'Browser fixes: bashy browser reports what really happened'
+closed: 2026-12-28T11:49:03.395881Z
+closed_by: pool-6xco5cnt72iyfaix
+submitted_by: pool-6xco5cnt72iyfaix
+submitted: 2026-12-27T21:49:07.337128Z
 ---
 
 Seen by an agent, 2026-12-24, extension 0.12.0 (tab id shortened, text replaced):
