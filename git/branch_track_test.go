@@ -1,6 +1,8 @@
 package git
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -37,6 +39,13 @@ func TestRemoteBranchesAreGits(t *testing.T) {
 		{args: "checkout side", before: []string{"config branch.autoSetupMerge false"}}, {args: "checkout -b n origin/more", before: []string{"config branch.autoSetupMerge simple"}},
 		{args: "checkout side", before: []string{"config checkout.guess false"}}, {args: "checkout -b n master", before: []string{"config branch.autoSetupMerge always"}},
 		{args: "checkout more", before: []string{"config branch.autoSetupRebase always"}},
+		// The short name of the remote's branch is also a tag or a branch.
+		{args: "checkout side", before: []string{"tag origin/side origin/more"}}, {args: "switch side", before: []string{"branch origin/side origin/more"}},
+		{args: "branch n origin/side", before: []string{"branch origin/side origin/more"}},
+		{args: "checkout side", before: []string{"config remote.origin.fetch +refs/heads/*:refs/remotes/o2/*", "fetch -q"}},
+		{args: "checkout x", before: []string{"config remote.origin.fetch +refs/heads/feat/*:refs/remotes/team/*", "fetch -q"}},
+		{args: "checkout -b n team/x", before: []string{"config remote.origin.fetch +refs/heads/feat/*:refs/remotes/team/*", "fetch -q"}},
+		{args: "checkout -b n origin"}, {args: "branch n origin/HEAD"},
 	} {
 		t.Run(strings.Join(append(tc.before, tc.args, tc.file), " "), func(t *testing.T) {
 			var got [2]string
@@ -104,5 +113,84 @@ func TestCloneUnbornIsGits(t *testing.T) {
 	}
 	if mustRealGit(t, bare, "rev-parse", "trunk") != mustRealGit(t, work, "rev-parse", "HEAD") {
 		t.Error("the first push did not arrive")
+	}
+}
+
+// The settings file is the person's: a command changes its own section only,
+// and one that cannot write refuses before anything has moved.
+func TestBranchSettingsLeaveTheRestAlone(t *testing.T) {
+	src := safetyRepo(t)
+	mustRealGit(t, src, "branch", "feat")
+	const mine = "# my note\n[alias] ; trailing\n\tst = status\n[branch \"feat\"]\n\tdescription = kept\n\tpushRemote = mine\n" +
+		"[branch \"q\"]\n\trebase = merges\n[url \"https://h.invalid/\"]\n\tinsteadOf = gh:\n\tinsteadOf = hub:\n[include]\n\tpath = more\n"
+	for _, args := range []string{
+		"checkout feat", "switch feat", "checkout -b z origin/feat", "branch z origin/feat", "remote add up /x", "remote set-url origin /y",
+		"push -q -u origin HEAD:refs/heads/pushed", "push -u origin master",
+	} {
+		t.Run(args, func(t *testing.T) {
+			var got [2]string
+			for i := range got {
+				dir := filepath.Join(t.TempDir(), "c")
+				mustRealGit(t, "", "clone", "-q", src, dir)
+				path := filepath.Join(dir, ".git", "config")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before = append(before, mine...)
+				if err := os.WriteFile(path, before, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					r, err := Exec(t.Context(), dir, strings.Fields(args))
+					if err != nil && errors.Is(err, ErrUnsupported) {
+						t.Skip("not native")
+					}
+					if err != nil || r.ExitCode != 0 {
+						t.Fatalf("%+v %v", r, err)
+					}
+				} else {
+					mustRealGit(t, dir, strings.Fields(args)...)
+				}
+				after, _ := os.ReadFile(path)
+				got[i] = string(after)
+			}
+			if got[0] != got[1] {
+				t.Errorf("ours:\n%s\ngit:\n%s", got[0], got[1])
+			}
+		})
+	}
+	for _, args := range []string{"checkout feat", "switch -c z origin/feat", "branch z origin/feat"} {
+		dir := filepath.Join(t.TempDir(), "c")
+		mustRealGit(t, "", "clone", "-q", src, dir)
+		write(t, dir, ".git/config.lock", "")
+		before, _ := os.ReadFile(filepath.Join(dir, ".git", "config"))
+		r, err := Exec(t.Context(), dir, strings.Fields(args))
+		if err != nil || r.ExitCode == 0 || !strings.Contains(r.Stderr, "could not lock config file") {
+			t.Errorf("%s with the settings locked: %+v %v", args, r, err)
+		}
+		after, _ := os.ReadFile(filepath.Join(dir, ".git", "config"))
+		if string(before) != string(after) || mustRealGit(t, dir, "branch", "--list", "z", "feat") != "" || !strings.Contains(mustRealGit(t, dir, "symbolic-ref", "HEAD"), "master") {
+			t.Errorf("%s changed something before it refused", args)
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git", "config.lock")); err != nil {
+			t.Errorf("%s removed another's lock", args)
+		}
+	}
+}
+
+// Git refuses an ambiguous start point too, but only after the files moved.
+func TestAmbiguousStartChangesNothing(t *testing.T) {
+	src := safetyRepo(t)
+	mustRealGit(t, src, "branch", "side")
+	dir := filepath.Join(t.TempDir(), "c")
+	mustRealGit(t, "", "clone", "-q", src, dir)
+	mustRealGit(t, dir, "tag", "origin/side")
+	r, err := Exec(t.Context(), dir, []string{"checkout", "-b", "n", "origin/side"})
+	if err != nil || r.ExitCode != 128 || !strings.Contains(r.Stderr, "ambiguous object name: 'origin/side'") {
+		t.Errorf("%+v %v", r, err)
+	}
+	if out := mustRealGit(t, dir, "branch", "--list", "n"); out != "" {
+		t.Errorf("made %q", out)
 	}
 }

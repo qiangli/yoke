@@ -167,14 +167,8 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 
 	// Set upstream tracking if requested
 	if setUpstream && upstreamBranch != "" {
-		cfg, err := repo.Config()
-		if err == nil {
-			cfg.Branches[upstreamBranch] = &config.Branch{
-				Name:   upstreamBranch,
-				Remote: opts.RemoteName,
-				Merge:  plumbing.NewBranchReferenceName(upstreamBranch),
-			}
-			_ = repo.SetConfig(cfg)
+		if err := setBranchConfig(dir, upstreamBranch, [][2]string{{"remote", opts.RemoteName}, {"merge", plumbing.NewBranchReferenceName(upstreamBranch).String()}}); err != nil {
+			return &ExecResult{ExitCode: 1, Stderr: "error: " + err.Error() + "\nerror: the push went through, but the branch does not follow it yet\n"}, nil
 		}
 	}
 

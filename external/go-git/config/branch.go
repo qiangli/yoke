@@ -47,10 +47,9 @@ func (b *Branch) Validate() error {
 		return errBranchInvalidMerge
 	}
 
-	if b.Rebase != "" &&
-		b.Rebase != "true" &&
-		b.Rebase != "interactive" &&
-		b.Rebase != "false" {
+	switch b.Rebase {
+	case "", "true", "false", "interactive", "i", "merges", "m":
+	default:
 		return errBranchInvalidRebase
 	}
 
@@ -112,7 +111,9 @@ func (b *Branch) unmarshal(s *format.Subsection) error {
 	b.Rebase = b.raw.Options.Get(rebaseKey)
 	b.Description = unquoteDescription(b.raw.Options.Get(descriptionKey))
 
-	return b.Validate()
+	// Git reads settings it cannot use, such as a merge that is no branch;
+	// refusing here would refuse every command in that repository.
+	return nil
 }
 
 // hack to enable conditional quoting in the

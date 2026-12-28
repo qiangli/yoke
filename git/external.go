@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // HostFallbackEnv marks child processes spawned by runHost so a PATH git
@@ -142,7 +144,15 @@ func runHostInput(ctx context.Context, dir string, args []string, input io.Reade
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if rerr := cmd.Run(); rerr != nil {
+	if input != nil {
+		// A credential helper may leave a process behind that holds the pipes.
+		cmd.WaitDelay = 2 * time.Second
+	}
+	rerr := cmd.Run()
+	if errors.Is(rerr, exec.ErrWaitDelay) {
+		rerr = nil // it ended well and had answered
+	}
+	if rerr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(rerr, &exitErr) {
 			return &ExecResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitErr.ExitCode()}, nil
@@ -199,11 +209,17 @@ func withEnv(env []string, key, value string) []string {
 	return append(out, key+"="+value)
 }
 
+var signInInURL = regexp.MustCompile(`(://)[^/@\s'"]+@`)
+
+// hideSignIn drops what stands before the host in every URL of a message: a
+// caller may push to a URL that holds a token.
+func hideSignIn(s string) string { return signInInURL.ReplaceAllString(s, "${1}***@") }
+
 func gitInvocation(args []string) string {
 	if len(args) == 0 {
 		return "git"
 	}
-	return "git " + strings.Join(args, " ")
+	return hideSignIn("git " + strings.Join(args, " "))
 }
 
 func fallbackTargetName(self string) string {
@@ -281,7 +297,7 @@ func checked(args []string, res *ExecResult, err error) (string, error) {
 		if msg == "" {
 			msg = strings.TrimSpace(res.Stdout)
 		}
-		return "", fmt.Errorf("git %s: exit status %d: %s", strings.Join(args, " "), res.ExitCode, msg)
+		return "", errors.New(hideSignIn(fmt.Sprintf("%s: exit status %d: %s", gitInvocation(args), res.ExitCode, msg)))
 	}
 	return res.Stdout, nil
 }

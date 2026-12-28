@@ -12,62 +12,147 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 )
 
-// trackBranch records what a new branch follows, as git does for one that
-// starts at a branch of a remote (branch.autoSetupMerge), and returns git's
-// line about it. start is the start point as it was given.
-func trackBranch(repo *gogit.Repository, branch, start string) (string, error) {
+// trackingSource names the remote whose branch is kept under ref, by the fetch
+// refspecs of the remotes. It returns nothing when no remote or several do.
+func trackingSource(cfg *config.Config, ref plumbing.ReferenceName) (remote string, merge plumbing.ReferenceName) {
+	for name, r := range cfg.Remotes {
+		for _, spec := range r.Fetch {
+			if spec.ValidateFetch() != nil || spec.IsExactSHA1() || !strings.Contains(string(spec), ":") {
+				continue
+			}
+			back := config.RefSpec(strings.TrimPrefix(string(spec), "+")).Reverse()
+			if back.Validate() != nil || !back.Match(ref) {
+				continue
+			}
+			if remote != "" && remote != name {
+				return "", ""
+			}
+			remote, merge = name, back.Dst(ref)
+		}
+	}
+	return remote, merge
+}
+
+// tracking is what a new branch will follow: git's line about it, and the
+// settings, locked and ready. A command commits them after it has moved.
+type tracking struct {
+	text    string
+	pending *pendingConfig
+}
+
+func (t *tracking) commit() (string, error) {
+	if t.pending == nil {
+		return "", nil
+	}
+	return t.text, t.pending.commit()
+}
+
+func (t *tracking) drop() { t.pending.drop() }
+
+// branchTracking prepares what a new branch follows, as git does for one that
+// starts at a branch of a remote (branch.autoSetupMerge). start is the start
+// point as it was given. Nothing is changed yet, so a refusal leaves
+// everything as it was.
+func branchTracking(repo *gogit.Repository, dir, branch, start string) (*tracking, error) {
+	none := &tracking{}
+	// The reference that start names, if it names only one.
+	var from plumbing.ReferenceName
+	for _, at := range []string{"", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/"} {
+		full := plumbing.ReferenceName(at + start)
+		if !strings.HasPrefix(string(full), "refs/") || full.Validate() != nil {
+			continue
+		}
+		if ref, err := repo.Reference(full, false); err == nil {
+			if from != "" {
+				return nil, fmt.Errorf("ambiguous object name: '%s'", start)
+			}
+			from = full
+			if ref.Type() == plumbing.SymbolicReference {
+				from = ref.Target()
+			}
+		}
+	}
+	if from == "" {
+		if ref, err := repo.Reference(plumbing.ReferenceName("refs/remotes/"+start+"/HEAD"), false); err != nil || ref.Type() != plumbing.SymbolicReference {
+			return none, nil
+		} else {
+			from = ref.Target()
+		}
+	}
 	auto, _ := configValue(repo, "branch", "autosetupmerge")
 	auto = strings.ToLower(auto)
 	switch auto {
 	case "false", "no", "off", "0", "inherit":
-		return "", nil
+		return none, nil
 	}
 	cfg, err := repo.Config()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	remote, merge, shown := "", plumbing.ReferenceName(""), ""
-	name := strings.TrimPrefix(strings.TrimPrefix(start, "refs/"), "remotes/")
-	_, tagErr := repo.Reference(plumbing.NewTagReferenceName(start), false)
-	_, headErr := repo.Reference(plumbing.NewBranchReferenceName(start), false)
-	if tagErr != nil && headErr != nil {
-		for r := range cfg.Remotes {
-			short, ok := strings.CutPrefix(name, r+"/")
-			if !ok || short == "HEAD" {
-				continue
-			}
-			if _, err := repo.Reference(plumbing.NewRemoteReferenceName(r, short), false); err != nil {
-				continue
-			}
-			if remote != "" {
-				return "", nil // two remotes could be meant
-			}
-			remote, merge, shown = r, plumbing.NewBranchReferenceName(short), r+"/"+short
-		}
-	}
-	if remote == "" && auto == "always" && tagErr != nil {
-		if short := strings.TrimPrefix(start, "refs/heads/"); short != branch {
-			if _, err := repo.Reference(plumbing.NewBranchReferenceName(short), false); err == nil {
-				remote, merge, shown = ".", plumbing.NewBranchReferenceName(short), short
-			}
-		}
+	remote, merge := trackingSource(cfg, from)
+	if remote == "" && auto == "always" && from.IsBranch() && from.Short() != branch {
+		remote, merge = ".", from
 	}
 	if remote == "" || auto == "simple" && merge.Short() != branch {
-		return "", nil
+		return none, nil
 	}
-	b := &config.Branch{Name: branch, Remote: remote, Merge: merge}
+	set := [][2]string{{"remote", remote}, {"merge", merge.String()}}
 	how := ""
 	if rebase, _ := configValue(repo, "branch", "autosetuprebase"); rebase == "always" || rebase == "remote" && remote != "." || rebase == "local" && remote == "." {
-		b.Rebase, how = "true", " by rebasing"
+		set, how = append(set, [2]string{"rebase", "true"}), " by rebasing"
 	}
-	if cfg.Branches == nil {
-		cfg.Branches = map[string]*config.Branch{}
+	pending, err := prepareBranchConfig(dir, branch, set)
+	if err != nil {
+		return nil, err
 	}
-	cfg.Branches[branch] = b
-	if err := repo.SetConfig(cfg); err != nil {
-		return "", err
+	shown := strings.TrimPrefix(strings.TrimPrefix(from.String(), "refs/heads/"), "refs/remotes/")
+	return &tracking{pending: pending, text: fmt.Sprintf("branch '%s' set up to track '%s'%s.\n", branch, shown, how)}, nil
+}
+
+func prepareBranchConfig(dir, branch string, set [][2]string) (*pendingConfig, error) {
+	path, err := localConfigPath(dir)
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Sprintf("branch '%s' set up to track '%s'%s.\n", branch, shown, how), nil
+	return prepareConfig(path, func(data []byte) ([]byte, error) {
+		for _, kv := range set {
+			if data, err = editConfig(data, "branch", branch, kv[0], kv[1], false); err != nil {
+				return nil, fmt.Errorf("branch.%s.%s has several values", branch, kv[0])
+			}
+		}
+		return data, nil
+	})
+}
+
+// setBranchConfig writes settings of one branch and nothing else.
+func setBranchConfig(dir, branch string, set [][2]string) error {
+	pending, err := prepareBranchConfig(dir, branch, set)
+	if err != nil {
+		return err
+	}
+	defer pending.drop()
+	return pending.commit()
+}
+
+// dropConfigSection removes one section from the settings of a repository.
+func dropConfigSection(dir, section, sub string) (bool, error) {
+	path, err := localConfigPath(dir)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	pending, err := prepareConfig(path, func(data []byte) ([]byte, error) {
+		data, found, err = removeConfigSection(data, section, sub)
+		return data, err
+	})
+	if err != nil {
+		return false, err
+	}
+	defer pending.drop()
+	if !found {
+		return false, nil
+	}
+	return true, pending.commit()
 }
 
 // guessRemoteBranch returns the start point for a name that is no branch and no
@@ -86,18 +171,24 @@ func guessRemoteBranch(repo *gogit.Repository, name string) (start string, refus
 	if err != nil {
 		return "", nil
 	}
-	var at []string
-	for r := range cfg.Remotes {
-		if _, err := repo.Reference(plumbing.NewRemoteReferenceName(r, name), false); err == nil {
-			at = append(at, r)
+	at := map[string]string{} // remote → where its branch is kept here
+	branch := plumbing.NewBranchReferenceName(name)
+	for r, remote := range cfg.Remotes {
+		for _, spec := range remote.Fetch {
+			if spec.ValidateFetch() != nil || spec.IsExactSHA1() || !strings.Contains(string(spec), ":") || !spec.Match(branch) {
+				continue
+			}
+			if dst := spec.Dst(branch); dst != "" {
+				if _, err := repo.Reference(dst, false); err == nil {
+					at[r] = dst.String()
+				}
+			}
 		}
 	}
 	if len(at) > 1 {
 		preferred, _ := configValue(repo, "checkout", "defaultremote")
-		for _, r := range at {
-			if r == preferred {
-				return r + "/" + name, nil
-			}
+		if ref := at[preferred]; ref != "" {
+			return ref, nil
 		}
 		return "", &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf(`hint: If you meant to check out a remote tracking branch on, e.g. 'origin',
 hint: you can do so by fully qualifying the name with the --track option:
@@ -110,10 +201,10 @@ hint: checkout.defaultRemote=origin in your config.
 fatal: '%s' matched multiple (%d) remote tracking branches
 `, name, len(at))}
 	}
-	if len(at) == 0 {
-		return "", nil
+	for _, ref := range at {
+		return ref, nil // in full: a tag or a branch may have the short name
 	}
-	return at[0] + "/" + name, nil
+	return "", nil
 }
 
 // cloneUnborn clones a repository whose HEAD names a branch without a commit:
@@ -149,12 +240,7 @@ func cloneUnborn(opts CloneOptions, o *gogit.CloneOptions, empty bool) (_ *Resul
 			return nil, err
 		}
 	}
-	cfg, err := repo.Config()
-	if err != nil {
-		return nil, err
-	}
-	cfg.Branches[branch.Short()] = &config.Branch{Name: branch.Short(), Remote: gogit.DefaultRemoteName, Merge: branch}
-	if err := repo.SetConfig(cfg); err != nil {
+	if err := setBranchConfig(opts.Path, branch.Short(), [][2]string{{"remote", gogit.DefaultRemoteName}, {"merge", branch.String()}}); err != nil {
 		return nil, err
 	}
 	opts.NoCheckout = true
@@ -163,4 +249,42 @@ func cloneUnborn(opts CloneOptions, o *gogit.CloneOptions, empty bool) (_ *Resul
 		res.Warnings = warning
 	}
 	return res, err
+}
+
+// trackingRefusal is the answer when the settings cannot be written.
+func trackingRefusal(err error) *ExecResult {
+	return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}
+}
+
+// addRemote writes the section of a new remote; res is the refusal, if any.
+func addRemote(repo *gogit.Repository, dir, name, url string) (res *ExecResult) {
+	c := &config.RemoteConfig{Name: name, URLs: []string{url}}
+	if err := c.Validate(); err != nil {
+		return trackingRefusal(err)
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		return trackingRefusal(err)
+	}
+	if _, ok := cfg.Remotes[name]; ok {
+		return &ExecResult{Stderr: fmt.Sprintf("error: remote %s already exists.\n", name), ExitCode: 3}
+	}
+	path, err := localConfigPath(dir)
+	if err != nil {
+		return trackingRefusal(err)
+	}
+	pending, err := prepareConfig(path, func(data []byte) ([]byte, error) {
+		if data, err = editConfig(data, "remote", name, "url", url, false); err != nil {
+			return nil, err
+		}
+		return editConfig(data, "remote", name, "fetch", c.Fetch[0].String(), false)
+	})
+	if err != nil {
+		return trackingRefusal(err)
+	}
+	defer pending.drop()
+	if err := pending.commit(); err != nil {
+		return trackingRefusal(err)
+	}
+	return nil
 }

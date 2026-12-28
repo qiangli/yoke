@@ -181,7 +181,7 @@ func Clone(opts CloneOptions) (*Result, error) {
 		return plainClone(opts.Path, cloneOpts)
 	}
 	r, err := clone()
-	if a := challengeAuth(err, cloneOpts.Auth, "", opts.URL); a != nil {
+	if a := challengeAuth(err, cloneOpts.Auth, outsideRepositories(), opts.URL); a != nil {
 		cloneOpts.Auth = a
 		r, err = clone()
 	}
@@ -260,12 +260,32 @@ func configureCheckoutMode(r *gogit.Repository) error {
 	if err != nil {
 		return err
 	}
-	core := cfg.Raw.Section("core")
-	if core.Option("filemode") != "" {
+	if cfg.Raw.Section("core").Option("filemode") != "" {
 		return nil
 	}
-	core.SetOption("filemode", "false")
-	return r.SetConfig(cfg)
+	dir := ""
+	if wt, err := r.Worktree(); err == nil {
+		dir = wt.Filesystem.Root()
+	} else if st, ok := r.Storer.(*filesystem.Storage); ok {
+		dir = st.Filesystem().Root()
+	} else {
+		return nil
+	}
+	path, err := localConfigPath(dir)
+	if err != nil {
+		return err
+	}
+	pending, err := prepareConfig(path, func(data []byte) ([]byte, error) {
+		return editConfig(data, "core", "", "filemode", "false", false)
+	})
+	if errors.Is(err, ErrConfigLock) {
+		return nil // somebody else is writing; the next command sets it
+	}
+	if err != nil {
+		return err
+	}
+	defer pending.drop()
+	return pending.commit()
 }
 
 // InitOptions configures an Init call.
@@ -1379,7 +1399,7 @@ func Branch(opts BranchOptions) (*Result, []string, error) {
 			return nil, nil, fmt.Errorf("delete branch: %w", err)
 		}
 		// Best-effort: also drop any branch config (upstream tracking).
-		_ = r.DeleteBranch(opts.Name)
+		_, _ = dropConfigSection(opts.RepoPath, "branch", opts.Name)
 		return &Result{Success: true, Message: fmt.Sprintf("Deleted branch %s", opts.Name)}, nil, nil
 	}
 	headRef, err := r.Head()
@@ -1469,8 +1489,13 @@ func RemoteRemove(repoPath, name string) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	if err := r.DeleteRemote(name); err != nil {
+	if _, err := r.Remote(name); err != nil {
 		return nil, fmt.Errorf("remove remote %q: %w", name, err)
+	}
+	if found, err := dropConfigSection(repoPath, "remote", name); err != nil {
+		return nil, fmt.Errorf("remove remote %q: %w", name, err)
+	} else if !found {
+		return nil, fmt.Errorf("remove remote %q: not in this repository's own settings", name)
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Removed remote %s", name)}, nil
 }

@@ -57,7 +57,12 @@ func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byt
 		start, end = begin, i
 	}
 	escape := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\t", "\\t", "\b", "\\b")
-	replacement := "\t" + key + " = \"" + escape.Replace(value) + "\"\n"
+	// Quoted where git quotes.
+	quote := ""
+	if strings.HasPrefix(value, " ") || strings.HasSuffix(value, " ") || strings.ContainsAny(value, ";#\r") {
+		quote = "\""
+	}
+	replacement := "\t" + key + " = " + quote + escape.Replace(value) + quote + "\n"
 	if unset {
 		if start < 0 {
 			return nil, ErrConfigUnset
@@ -80,4 +85,36 @@ func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byt
 		before += "\n"
 	}
 	return []byte(before + replacement + strings.Join(lines[end:], "")), nil
+}
+
+// removeConfigSection drops every [section "sub"] with what it holds, comments
+// included, as git does. It reports whether there was one.
+func removeConfigSection(data []byte, section, sub string) ([]byte, bool, error) {
+	var out strings.Builder
+	found, active := false, false
+	continued := false
+	for _, raw := range strings.SplitAfter(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if !continued && strings.HasPrefix(line, "[") {
+			active = false
+			err := gcfg.ReadWithCallback(strings.NewReader(raw), func(s, u, n, v string, implicit bool) error {
+				if n != "" {
+					return fmt.Errorf("cannot edit combined config section and option")
+				}
+				active = strings.EqualFold(section, s) && sub == u
+				return nil
+			})
+			if err != nil {
+				return nil, false, err
+			}
+			found = found || active
+		}
+		comment := !continued && (strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"))
+		text := strings.TrimRight(raw, "\r\n")
+		continued = !comment && (len(text)-len(strings.TrimRight(text, "\\")))%2 == 1
+		if !active {
+			out.WriteString(raw)
+		}
+	}
+	return []byte(out.String()), found, nil
 }

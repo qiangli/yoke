@@ -285,16 +285,44 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 		if err == nil {
 			err = os.MkdirAll(filepath.Dir(path), 0755)
 		}
-	} else if bareGitDir(repoPath) {
-		path = filepath.Join(repoPath, "config")
 	} else {
-		var common string
-		_, common, err = mainGitDir(repoPath)
-		path = filepath.Join(common, "config")
+		path, err = localConfigPath(repoPath)
 	}
 	if err != nil {
 		return nil, err
 	}
+	pending, err := prepareConfig(path, func(data []byte) ([]byte, error) {
+		return editConfig(data, section, subsection, name, value, unset)
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer pending.drop()
+	if err := pending.commit(); err != nil {
+		return nil, err
+	}
+	return &Result{Success: true, Message: fmt.Sprintf("%s %s", verb, key)}, nil
+}
+
+func localConfigPath(repoPath string) (string, error) {
+	if bareGitDir(repoPath) {
+		return filepath.Join(repoPath, "config"), nil
+	}
+	_, common, err := mainGitDir(repoPath)
+	return filepath.Join(common, "config"), err
+}
+
+// pendingConfig is an edited settings file that waits, locked, to replace the
+// old one, so that a command can refuse before it has changed anything.
+type pendingConfig struct {
+	path string
+	lock *os.File
+	free func()
+}
+
+// prepareConfig edits the text of a settings file: comments, settings this
+// engine does not know and repeated ones stay as they are.
+func prepareConfig(path string, edit func([]byte) ([]byte, error)) (_ *pendingConfig, err error) {
 	if resolved, e := filepath.EvalSymlinks(path); e == nil {
 		path = resolved
 	}
@@ -302,17 +330,21 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if info, e := os.Stat(path); e == nil {
 		mode = info.Mode().Perm()
 	}
-	lock, releaseFile, err := filesystem.CreateOwnedFile(path+".lock", mode)
+	lock, free, err := filesystem.CreateOwnedFile(path+".lock", mode)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrConfigLock, err)
 	}
-	defer releaseFile()
-
+	p := &pendingConfig{path: path, lock: lock, free: free}
+	defer func() {
+		if err != nil {
+			p.drop()
+		}
+	}()
 	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	out, err := editConfig(data, section, subsection, name, value, unset)
+	out, err := edit(data)
 	if err != nil {
 		return nil, err
 	}
@@ -322,11 +354,20 @@ func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error)
 	if _, err := lock.Write(out); err != nil {
 		return nil, err
 	}
-	if err := lock.Close(); err != nil {
-		return nil, err
+	return p, lock.Close()
+}
+
+func (p *pendingConfig) commit() error {
+	if p == nil {
+		return nil
 	}
-	if err := os.Rename(lock.Name(), path); err != nil {
-		return nil, err
+	return os.Rename(p.lock.Name(), p.path)
+}
+
+// drop gives the lock back; after commit it does nothing more.
+func (p *pendingConfig) drop() {
+	if p != nil {
+		_ = p.lock.Close()
+		p.free()
 	}
-	return &Result{Success: true, Message: fmt.Sprintf("%s %s", verb, key)}, nil
 }

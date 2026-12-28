@@ -3997,7 +3997,7 @@ flags:
 		if err != nil || res.ExitCode != 0 {
 			return res, err
 		}
-		_ = repo.DeleteBranch(branchName) // best-effort config cleanup
+		_, _ = dropConfigSection(dir, "branch", branchName) // best-effort config cleanup
 		return &ExecResult{Stdout: fmt.Sprintf("Deleted branch %s (was %s).\n", branchName, abbr.abbrev(ref.Hash(), 0))}, nil
 	}
 
@@ -4021,13 +4021,20 @@ flags:
 		if err != nil {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: not a valid object name: '%s'\n", start), ExitCode: 128}, nil
 		}
-		res, err := nativeUpdateRef(ctx, dir, []string{"-m", "branch: Created from " + start, refName.String(), commit.Hash.String(), plumbing.ZeroHash.String()})
-		if err == nil && res.ExitCode == 0 && len(args) == 2 {
-			tracks, err := trackBranch(repo, branchName, start)
-			if err != nil {
-				return nil, err
+		tracks := &tracking{}
+		if len(args) == 2 {
+			if tracks, err = branchTracking(repo, dir, branchName, start); err != nil {
+				return trackingRefusal(err), nil
 			}
-			res.Stdout += tracks
+			defer tracks.drop()
+		}
+		res, err := nativeUpdateRef(ctx, dir, []string{"-m", "branch: Created from " + start, refName.String(), commit.Hash.String(), plumbing.ZeroHash.String()})
+		if err == nil && res.ExitCode == 0 {
+			text, err := tracks.commit()
+			if err != nil {
+				return trackingRefusal(err), nil
+			}
+			res.Stdout += text
 		}
 		return res, err
 	}
@@ -4604,6 +4611,13 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		before = oldBranch.Hash()
 		action = "branch: Reset to "
 	}
+	tracks := &tracking{}
+	if len(args) == 3 {
+		if tracks, err = branchTracking(repo, wt.Filesystem.Root(), branchName, startPoint); err != nil {
+			return trackingRefusal(err), nil
+		}
+		defer tracks.drop()
+	}
 	recordBranch := func() error { return nil }
 	if before != commit.Hash {
 		var cleanup func() error
@@ -4682,16 +4696,14 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 			return nil, err
 		}
 	}
-	tracks := ""
-	if len(args) == 3 {
-		if tracks, err = trackBranch(repo, branchName, startPoint); err != nil {
-			return nil, err
-		}
+	follows, err := tracks.commit()
+	if err != nil {
+		return trackingRefusal(err), nil
 	}
-	if upstream.Len() > 0 && tracks == "" {
+	if upstream.Len() > 0 && follows == "" {
 		changes += strings.TrimRight(upstream.String(), "\n") + "\n"
 	}
-	return &ExecResult{Stdout: changes + tracks, Stderr: msg}, nil
+	return &ExecResult{Stdout: changes + follows, Stderr: msg}, nil
 }
 
 // branchUsedByOtherWorktree reports whether branchRef is checked out by
@@ -4803,8 +4815,8 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 		if len(args) != 3 {
 			return nil, ErrUnsupported
 		}
-		if _, err := repo.CreateRemote(&config.RemoteConfig{Name: remoteName, URLs: []string{args[2]}}); err != nil {
-			return &ExecResult{Stderr: fmt.Sprintf("fatal: remote %s already exists\n", remoteName), ExitCode: 128}, nil
+		if res := addRemote(repo, dir, remoteName, args[2]); res != nil {
+			return res, nil
 		}
 		return &ExecResult{Stdout: ""}, nil
 	case "get-url":
@@ -4837,18 +4849,18 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 				ExitCode: 2,
 			}, nil
 		}
-		if len(rc.URLs) == 0 {
-			rc.URLs = []string{args[2]}
-		} else {
-			rc.URLs[0] = args[2]
-		}
-		if serr := repo.SetConfig(cfg); serr != nil {
+		if len(rc.URLs) > 1 {
 			return nil, ErrUnsupported
+		}
+		if _, err := ConfigSet(dir, "remote."+remoteName+".url", args[2], false, false); err != nil {
+			return trackingRefusal(err), nil
 		}
 		return &ExecResult{Stdout: ""}, nil
 
 	case "remove", "rm":
-		if err := repo.DeleteRemote(remoteName); err != nil {
+		if found, err := dropConfigSection(dir, "remote", remoteName); err != nil {
+			return trackingRefusal(err), nil
+		} else if !found {
 			return &ExecResult{
 				Stderr:   fmt.Sprintf("fatal: No such remote: '%s'\n", remoteName),
 				ExitCode: 2,

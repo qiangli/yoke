@@ -1439,8 +1439,8 @@ func TestNativeRemote_ListAdd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("duplicate add: %v", err)
 	}
-	if res.ExitCode != 128 {
-		t.Errorf("duplicate add = %+v, want exit 128", res)
+	if res.ExitCode != 3 { // git's own code since 2.30
+		t.Errorf("duplicate add = %+v, want exit 3", res)
 	}
 }
 

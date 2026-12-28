@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/client"
@@ -150,5 +153,28 @@ func TestLsRemoteSSHAdvertisement(t *testing.T) {
 	want := mustRealGit(t, dir, "ls-remote", "--symref", dir, "HEAD")
 	if got.ExitCode != 0 || got.Stdout != want {
 		t.Fatalf("list: %+v, want %q", got, want)
+	}
+}
+
+// A helper that leaves a process behind neither blocks nor loses its answer.
+func TestHelperThatLeavesAProcess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell helper")
+	}
+	dir := t.TempDir()
+	write(t, dir, "config", "[credential]\n\thelper = \"!sleep 30 >/dev/null & printf 'username=u\\\\npassword=p\\\\n'\"\n")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	start := time.Now()
+	auth, _ := challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/p").(*githttp.BasicAuth)
+	if auth == nil || auth.Username != "u" || auth.Password != "p" || time.Since(start) > 15*time.Second {
+		t.Errorf("answered %v after %v", auth != nil, time.Since(start))
+	}
+}
+
+func TestFailedCommandHidesSignIn(t *testing.T) {
+	_, err := RunCheckedExternal(t.Context(), safetyRepo(t), []string{"push", "https://x-access-token:s3cret@127.0.0.1:1/o/r.git", "HEAD:refs/heads/x"})
+	if err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error %v", err)
 	}
 }

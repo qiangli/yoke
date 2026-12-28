@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -119,4 +120,10 @@ func pushWithHelper(repo *gogit.Repository, dir string, opts *gogit.PushOptions)
 		err = remote.Push(opts)
 	}
 	return err
+}
+
+// outsideRepositories is a folder in no repository: a clone does not use the
+// settings, and so the credential helper, of the repository one stands in.
+func outsideRepositories() string {
+	return filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
 }
