@@ -61,9 +61,10 @@ var CLIName = "git"
 // human-readable; library callers that need machine-readable status
 // should branch on the per-operation return type (e.g. []LogEntry).
 type Result struct {
-	Warnings string // Diagnostics to relay on stderr after success.
-	Success  bool
-	Message  string
+	HookExitCode int    // Exit status of post-checkout after a successful clone.
+	Warnings     string // Diagnostics to relay on stderr after success.
+	Success      bool
+	Message      string
 }
 
 // StatusEntry is one file's status in the working tree.
@@ -125,6 +126,7 @@ func firstNonEmptyEnv(keys ...string) string {
 
 // CloneOptions configures a Clone call.
 type CloneOptions struct {
+	RunHooks     bool // Only for an explicit user command.
 	URL          string
 	Path         string
 	Depth        int
@@ -137,7 +139,21 @@ type CloneOptions struct {
 }
 
 // Clone clones URL into Path, defaulting to a directory named after the source.
-func Clone(opts CloneOptions) (*Result, error) { return cloneWithContext(context.Background(), opts) }
+func Clone(opts CloneOptions) (*Result, error) {
+	ctx := context.Background()
+	if opts.RunHooks {
+		ctx = hookContext(ctx, ".", "clone")
+	}
+	res, err := cloneWithContext(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	res.HookExitCode, err = cloneHook(ctx, opts)
+	if h := commandRun(ctx); h != nil {
+		res.Warnings += h.output.String()
+	}
+	return res, err
+}
 func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, returnErr error) {
 	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
 		return nil, err

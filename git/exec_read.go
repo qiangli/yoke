@@ -3345,10 +3345,27 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 		msg = cleanCommitMessage(string(data))
 	} else {
-		// --amend without a supplied message keeps the HEAD message.
+		// Git stops before starting the editor or prepare-commit-msg
+		// when a plain --no-verify commit has nothing to commit.
 		if !amend {
+			if noVerify && !all && !allowEmpty && len(paths) == 0 {
+				wt, e := repo.Worktree()
+				if e != nil {
+					return nil, e
+				}
+				if !mergeInProgress(wt.Filesystem.Root()) {
+					idx, e := repo.Storer.Index()
+					if e != nil {
+						return nil, e
+					}
+					if res, e := checkHookCommitIndex(repo, wt, dir, idx, false, false); res != nil || e != nil {
+						return res, e
+					}
+				}
+			}
 			return nil, ErrUnsupported
 		}
+		// --amend without a supplied message keeps the HEAD message.
 		headRef, herr := repo.Head()
 		if herr != nil {
 			return nil, ErrUnsupported
@@ -3569,6 +3586,24 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 	}()
 	prepareLogs := func() (*ExecResult, error) {
+		// A hook may have switched branches. Git updates the new HEAD
+		// only if it still points at the original commit.
+		if hooks != nil && hooks.started {
+			dest, ref, e := refDestination(repo, plumbing.HEAD, "")
+			if e != nil {
+				return nil, e
+			}
+			var current plumbing.Hash
+			if ref != nil {
+				current = ref.Hash()
+			}
+			if current != prior {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: cannot lock ref 'HEAD': is at %s but expected %s\n", current, prior)}, nil
+			}
+			if storage, ok := repo.Storer.(*filesystem.Storage); ok {
+				storage.ExpectedTip = plumbing.NewHashReference(dest, prior)
+			}
+		}
 		subject, _, _ := strings.Cut(msg, "\n")
 		releaseLogs, err = prepareHeadLogs(ctx, repo, dir, action+": "+subject)
 		if err != nil {
@@ -4209,20 +4244,29 @@ func nativeSwitch(ctx context.Context, dir string, args []string) (*ExecResult, 
 	return checkout(ctx, dir, args, true, false)
 }
 
-// CheckoutArgs is a library operation and does not authorize repository hooks.
-// It runs `git checkout ARGS` as Exec does, except that a new branch
+type CheckoutArgsOptions struct {
+	RunHooks bool // Only for an explicit user command.
+}
+
+// CheckoutArgs runs `git checkout ARGS` as Exec does, except that a new branch
 // in a clone that has no index yet also gets its files. Git only moves HEAD
 // there, and every file then counts as deleted.
-func CheckoutArgs(dir string, args []string) (*ExecResult, error) {
+func CheckoutArgs(dir string, args []string, options ...CheckoutArgsOptions) (*ExecResult, error) {
 	if err := repositoryEnvironment(dir, "checkout"); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	ctx := context.Background()
+	if len(options) > 0 && options[0].RunHooks {
+		ctx = hookContext(ctx, dir, "checkout")
+	}
 	warn, err := commandHooks(ctx, dir, "checkout", args)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	res, err := checkout(ctx, dir, args, false, true)
+	if h := commandRun(ctx); h != nil && res != nil {
+		res.Stderr += h.output.String()
+	}
 
 	if err == nil && res != nil && res.ExitCode == 0 {
 		res.Stderr += warn

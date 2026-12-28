@@ -134,7 +134,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	var gitdir string
 	overrides, configErr := EnvironmentConfig(os.LookupEnv)
 	if configErr != nil {
-		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + configErr.Error() + "\n"}, nil
+		return &ExecResult{ExitCode: 128, Stderr: "error: " + configErr.Error() + "\nfatal: unable to parse command-line config\n"}, nil
 	}
 	var noAdvice bool
 	i := 0
@@ -627,15 +627,9 @@ func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, e
 		}
 	}
 	out := &ExecResult{Stderr: warn.String() + res.Warnings}
-	if h := commandRun(ctx); h.exists("post-checkout") && !opts.NoCheckout {
-		r, e := openRepo(opts.Path)
-		if e != nil {
-			return nil, e
-		}
-		if head, e := r.Head(); e == nil {
-			h.dir = h.root
-			out.ExitCode = h.run(ctx, "post-checkout", nil, nil, plumbing.ZeroHash.String(), head.Hash().String(), "1")
-		}
+	out.ExitCode, err = cloneHook(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
 	if !quiet {
 		out.Stdout = res.Message + "\n"
@@ -729,4 +723,18 @@ func duplicateHeadPath(dir string) string {
 		}
 		seen[name] = true
 	}
+}
+
+func cloneHook(ctx context.Context, opts CloneOptions) (int, error) {
+	if h := commandRun(ctx); h.exists("post-checkout") && !opts.NoCheckout {
+		r, e := openRepo(h.root)
+		if e != nil {
+			return 0, e
+		}
+		if head, e := r.Head(); e == nil {
+			h.dir = h.root
+			return h.run(ctx, "post-checkout", nil, nil, plumbing.ZeroHash.String(), head.Hash().String(), "1"), nil
+		}
+	}
+	return 0, nil
 }

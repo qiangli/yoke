@@ -75,11 +75,11 @@ func runWeaveReview(cmd *cobra.Command, id int64, flags *weaveOutputFlags) error
 	}
 	defer os.RemoveAll(tmpParent)
 	reviewDir := filepath.Join(tmpParent, "checkout")
-	if out, err := exec.Command(gitBin(), "clone", "--local", "--no-hardlinks", it.Workspace, reviewDir).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("clone", "--local", "--no-hardlinks", it.Workspace, reviewDir).CombinedOutput(); err != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave review",
 			weavecli.ExitGenericFail, fmt.Errorf("git clone --local --no-hardlinks: %w: %s", err, strings.TrimSpace(string(out)))))
 	}
-	if out, err := exec.Command(gitBin(), "-C", reviewDir, "checkout", it.Branch).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", reviewDir, "checkout", it.Branch).CombinedOutput(); err != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "weave review",
 			weavecli.ExitStateConflict, fmt.Errorf("checkout %s: %w: %s", it.Branch, err, strings.TrimSpace(string(out)))))
 	}

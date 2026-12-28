@@ -60,33 +60,27 @@ func TestForcedAbandonWithSprintHook(t *testing.T) {
 			mustWrite(t, filepath.Join(it.Workspace, "seed.txt"), "recoverable tracked work\n")
 			mustWrite(t, filepath.Join(it.Workspace, "new.txt"), "recoverable new work\n")
 			out, code := runWeave(t, "abandon", "1", "--force", "--json")
-			if valid {
-				if code != 0 {
-					t.Fatalf("forced abandon with real sprint hook: exit=%d\n%s", code, out)
+			// The installed hook would reject a missing story. Both cases
+			// must preserve every file under a salvage ref.
+
+			if code != 0 {
+				t.Fatalf("forced abandon with real sprint hook: exit=%d\n%s", code, out)
+			}
+			for _, path := range []string{"seed.txt", "new.txt"} {
+				got := gitT(t, root, "show", "refs/salvage/abandoned-1:"+path)
+				if !strings.Contains(got, "recoverable") {
+					t.Fatalf("lost %s: %s", path, got)
 				}
-				for _, path := range []string{"seed.txt", "new.txt"} {
-					got := gitT(t, root, "show", "refs/salvage/abandoned-1:"+path)
-					if !strings.Contains(got, "recoverable") {
-						t.Fatalf("lost %s: %s", path, got)
-					}
-				}
-				msg := gitT(t, root, "log", "-1", "--format=%B", "refs/salvage/abandoned-1")
-				if _, err := parseCommitTrace(msg); err != nil {
-					t.Fatalf("invalid preserved trailers: %v\n%s", err, msg)
-				}
-				if !strings.Contains(msg, "NOT submitted") {
-					t.Fatal("preservation misrepresented as delivery")
-				}
-			} else {
-				if code == 0 || !strings.Contains(out, "refusing to destroy") {
-					t.Fatalf("unattributed hook refusal: exit=%d %s", code, out)
-				}
-				for _, path := range []string{"seed.txt", "new.txt"} {
-					data, err := os.ReadFile(filepath.Join(it.Workspace, path))
-					if err != nil || !strings.Contains(string(data), "recoverable") {
-						t.Fatalf("refusal lost %s: %v %s", path, err, data)
-					}
-				}
+			}
+			msg := gitT(t, root, "log", "-1", "--format=%B", "refs/salvage/abandoned-1")
+			if _, err := parseCommitTrace(msg); valid && err != nil {
+				t.Fatalf("invalid preserved trailers: %v\n%s", err, msg)
+			}
+			if !strings.Contains(msg, "NOT submitted") {
+				t.Fatal("preservation misrepresented as delivery")
+			}
+			if !valid && strings.Contains(msg, "Story-ID:") {
+				t.Fatal("invented salvage provenance")
 			}
 		})
 	}

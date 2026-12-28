@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -63,7 +62,7 @@ type sprintWorkspaceClone struct {
 // sprintGit runs git in dir. Its error never carries credentials: a URL's
 // userinfo is redacted, since an origin may embed a token.
 func sprintGit(dir string, args ...string) (string, error) {
-	cmd := exec.Command(gitBin(), append([]string{"-C", dir}, args...)...)
+	cmd := workspaceGit(append([]string{"-C", dir}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", redactURLUserinfo(strings.Join(args, " ")), err, redactURLUserinfo(strings.TrimSpace(string(out))))

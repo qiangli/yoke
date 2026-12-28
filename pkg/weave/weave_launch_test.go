@@ -455,3 +455,27 @@ func TestWeaveProvisioningLimitFromEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestWeaveStartSkipsGlobalHooks(t *testing.T) {
+	root := setupIsolationFixture(t)
+	t.Chdir(root)
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\ntouch \"$0.ran\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(hooks, "post-checkout.ran")
+	gitRun(t, root, "config", "--global", "core.hooksPath", hooks)
+	gitRun(t, root, "checkout", "-qb", "reference")
+	if err := os.Remove(marker); err != nil {
+		t.Fatal("host checkout did not run post-checkout", err)
+	}
+	if out, code := runWeave(t, "add", "hook check", "--body", "test", "--json"); code != 0 {
+		t.Fatal(out)
+	}
+	if out, code := runWeave(t, "start", "--run", "1", "--no-spawn", "--tool", "sh", "--json"); code != 0 {
+		t.Fatal(out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("workspace setup ran post-checkout")
+	}
+}

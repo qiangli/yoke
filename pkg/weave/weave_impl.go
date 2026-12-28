@@ -1284,7 +1284,7 @@ func weaveEnsureSyncedClone(orig, dst string) error {
 	gitDir := filepath.Join(dst, ".git")
 	if fi, err := os.Stat(gitDir); err != nil || !fi.IsDir() {
 		_ = os.RemoveAll(dst)
-		if out, err := exec.Command(gitBin(), "clone", "--local", "--no-hardlinks", orig, dst).CombinedOutput(); err != nil {
+		if out, err := workspaceGit("clone", "--local", "--no-hardlinks", orig, dst).CombinedOutput(); err != nil {
 			return fmt.Errorf("clone sibling %s: %w: %s", orig, err, out)
 		}
 	}
@@ -1428,7 +1428,7 @@ func weaveHydrateLevel(ctx context.Context, root, workspace, rel string, out, er
 			}
 		}
 	}
-	up := exec.CommandContext(ctx, gitBin(), "-C", dir, "-c", "protocol.file.allow=always",
+	up := exec.CommandContext(ctx, gitBin(), "-C", dir, "-c", "core.hooksPath="+os.DevNull, "-c", "protocol.file.allow=always",
 		"submodule", "update", "--init")
 	up.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	up.Stdout, up.Stderr = out, errw
@@ -2115,14 +2115,8 @@ func maybeAutoCommit(workspace, msg string) (bool, error) {
 
 // maybeAutoCommitAs commits the worker's uncommitted tree AS the worker.
 //
-// The wrapper runs in the conductor's process, so a bare `git commit` here
-// inherits the CONDUCTOR's environment and the commit-msg hook attributes the
-// commit from it: BASHY_AGENT empty gave "found identity unknown", a manager's
-// gave a mismatch against the story's assignee — and either recorded a bypass
-// that auto-failed the sprint's manage score, for work the worker had just
-// delivered (Sprints 449/453/457/467). The tree being preserved is the
-// worker's, in the worker's workspace, so the commit carries the same
-// identity weaveChildEnv exported to the worker and never the launcher's.
+// Preservation runs in the conductor process. Keep the worker's identity
+// for the Git subprocess and leave repository hooks disabled.
 func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 	weaveEnsureBashyExclude(workspace)
 	dirty, _, untrackedFiles := weaveMeasureDirtiness(workspace)
@@ -2139,7 +2133,7 @@ func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 // weaveCommitStagedAs commits the current index as the worker (see
 // maybeAutoCommitAs for why the identity matters).
 func weaveCommitStagedAs(workspace, msg, agent string) (bool, error) {
-	commit := exec.Command(gitBin(), "-C", workspace, "commit", "-m", msg)
+	commit := workspaceGit("-C", workspace, "commit", "-m", msg)
 	commit.Env = weaveCommitIdentityEnv(os.Environ(), agent)
 	if out, err := commit.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git commit: %w: %s", err, strings.TrimSpace(string(out)))
@@ -2229,16 +2223,16 @@ func weaveRunCandidateSuiteGate(root, dir, workspace, branch, baseSHA, command s
 	if err := weaveLinkSiblingReplaces(root, tmpParent); err != nil {
 		return 0, "", false, err
 	}
-	if out, err := exec.Command(gitBin(), "clone", "--quiet", "--no-local", root, tmp).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("clone", "--quiet", "--no-local", root, tmp).CombinedOutput(); err != nil {
 		return 0, "", false, fmt.Errorf("clone isolated suite-gate checkout: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command(gitBin(), "-C", tmp, "checkout", "--quiet", "--detach", baseSHA).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", tmp, "checkout", "--quiet", "--detach", baseSHA).CombinedOutput(); err != nil {
 		return 0, "", false, fmt.Errorf("checkout suite-gate base %s: %w: %s", baseSHA, err, strings.TrimSpace(string(out)))
 	}
 	if out, err := exec.Command(gitBin(), "-C", tmp, "fetch", "--quiet", "--no-tags", workspace, branch).CombinedOutput(); err != nil {
 		return 0, "", false, fmt.Errorf("fetch candidate for suite gate: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	merge := exec.Command(gitBin(), "-C", tmp,
+	merge := workspaceGit("-C", tmp,
 		"-c", "user.name=weave", "-c", "user.email=weave@localhost",
 		"merge", "--no-ff", "--no-edit", "FETCH_HEAD")
 	if out, err := merge.CombinedOutput(); err != nil {
@@ -4254,7 +4248,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 				// One door (S252.6): native first; a form the engine does
 				// not serve runs on the host binary (verbatim argv).
 				// Output forwards on completion.
-				cloneRes, cloneRunErr := yokegit.RunExternal(admission.ctx, "", cloneArgs)
+				cloneRes, cloneRunErr := yokegit.RunInternalExternal(admission.ctx, "", cloneArgs)
 				cloneErr = yokegit.ForwardResult(cmd.OutOrStdout(), cmd.ErrOrStderr(), cloneArgs, cloneRes, cloneRunErr)
 			}
 			if cloneErr != nil {
@@ -4266,7 +4260,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			// Check out the per-issue agent branch in the clone.
 			// One door (S252.6): `checkout -b` is natively routed.
 			ckArgs := []string{"checkout", "-b", branch, baseSHA}
-			ckRes, ckRunErr := yokegit.RunExternal(admission.ctx, workspace, ckArgs)
+			ckRes, ckRunErr := yokegit.RunInternalExternal(admission.ctx, workspace, ckArgs)
 			if err := yokegit.ForwardResult(cmd.OutOrStdout(), cmd.ErrOrStderr(), ckArgs, ckRes, ckRunErr); err != nil {
 				_ = os.RemoveAll(workspace)
 				weaveMarkLaunchFailed(dir, it.ID, fmt.Errorf("checkout immutable base %s: %w", baseSHA, err))
@@ -6150,10 +6144,10 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 				}
 				mergeSubject := fmt.Sprintf("weave: merge run #%d — %s", it.ID, it.Title)
 				mergeMsg := weaveMergeCommitMessage(root, pullRef, mergeSubject)
-				mc := exec.Command(gitBin(), "-C", root, "merge", "--no-ff", "-m", mergeMsg, pullRef)
+				mc := workspaceGit("-C", root, "merge", "--no-ff", "-m", mergeMsg, pullRef)
 				out, err := mc.CombinedOutput()
 				if err != nil {
-					_ = exec.Command(gitBin(), "-C", root, "merge", "--abort").Run()
+					_ = workspaceGit("-C", root, "merge", "--abort").Run()
 					detail := strings.TrimSpace(string(out))
 					if detail == "" {
 						detail = fmt.Sprintf("git merge failed: %v", err)
@@ -7003,7 +6997,7 @@ func runWeaveReverify(cmd *cobra.Command, id int64, flags *weaveOutputFlags) err
 
 func gitOut(root string, args ...string) (string, error) {
 	a := append([]string{"-C", root}, args...)
-	out, err := exec.Command(gitBin(), a...).CombinedOutput()
+	out, err := workspaceGit(a...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}

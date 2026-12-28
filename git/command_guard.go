@@ -228,7 +228,15 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			common = root
 		}
 	}
-
+	// Typed callers can enter here without Exec's global option parser.
+	inherited, e := EnvironmentConfig(os.LookupEnv)
+	if e != nil {
+		return "", e
+	}
+	if len(inherited) > 0 {
+		explicit := ConfigOverridesFromContext(ctx)
+		ctx = WithConfigOverrides(WithConfigOverrides(ctx, inherited), explicit)
+	}
 	cfgs, err := readConfigSources(root, "", verb)
 	if err != nil {
 		return "", err
@@ -258,6 +266,11 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 				return "", fmt.Errorf("native %s cannot sign (%s)", verb, sign)
 			}
 		}
+	}
+	// Library calls have no command hook run. Keep the stricter checks
+	// for limited commands and server-side receive hooks.
+	if commandRun(ctx) == nil && !limitedHookRun() && verb != "receive-pack" {
+		return "", nil
 	}
 	path := filepath.Join(common, "hooks")
 	displayPath := path
@@ -367,7 +380,7 @@ func nestedParent(root, name string) string {
 
 // The checked-out tree itself may install a hook in a configured hooks directory.
 func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination string, hash plumbing.Hash) error {
-	if run {
+	if run || !limitedHookRun() {
 		return nil
 	}
 
@@ -415,6 +428,9 @@ func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination s
 }
 
 func cloneTemplateHook(ctx context.Context, path string) (string, error) {
+	if commandRun(ctx) == nil && !limitedHookRun() {
+		return "", nil
+	}
 	directory, ok := os.LookupEnv("GIT_TEMPLATE_DIR")
 	if !ok {
 		cfg, e := globalConfigForRepo(path)

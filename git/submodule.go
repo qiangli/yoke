@@ -156,10 +156,25 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 				return err
 			}
 		}
-		if err := moveCheckout(repo, wt, false, st.Expected, func() error {
+		root := wt.Filesystem.Root()
+		if _, err := commandHooks(ctx, root, "checkout", nil); err != nil {
+			return err
+		}
+		h := commandRun(ctx)
+		if err := moveCheckout(repo, wt, h != nil, st.Expected, func() error {
 			return repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, st.Expected))
 		}); err != nil {
 			return err
+		}
+		if h.exists("post-checkout") {
+			old := st.Current
+			if old.IsZero() {
+				old = st.Expected
+			}
+			h.dir = root
+			if h.run(ctx, "post-checkout", nil, nil, old.String(), st.Expected.String(), "1") != 0 {
+				return errors.New("post-checkout hook failed")
+			}
 		}
 	}
 	if o.RecurseSubmodules == gogit.NoRecurseSubmodules {

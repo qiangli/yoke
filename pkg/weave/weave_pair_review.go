@@ -296,7 +296,7 @@ func weaveCommitPairEvidence(workspace, message string) (bool, error) {
 	}
 	// A proof is intentionally red. A pre-commit hook that runs the suite must
 	// not erase that durable evidence by refusing its commit.
-	if out, err := exec.Command(gitBin(), "-C", workspace, "commit", "--no-verify", "-m", message).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", workspace, "commit", "--no-verify", "-m", message).CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git commit pair evidence: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return true, nil

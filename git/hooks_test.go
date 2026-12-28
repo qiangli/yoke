@@ -42,7 +42,7 @@ prepare-commit-msg|commit-msg)
   if test "$1" = .git/MERGE_MSG; then
     for f in MERGE_HEAD MERGE_MODE HEAD.lock ORIG_HEAD.lock; do test ! -e ".git/$f" || echo "$f" >> trace; done
   fi ;;
-pre-merge-commit) echo merge > early; git add early ;;
+pre-merge-commit) git diff-files --name-only >> trace; echo merge > early; git add early ;;
 esac
 `
 		if name == fail {
@@ -55,6 +55,11 @@ esac
 }
 
 func TestRepositoryHooksMatchGit(t *testing.T) {
+	t.Setenv("GIT_AUTHOR_DATE", "1710000000 +0000")
+	t.Setenv("GIT_COMMITTER_DATE", "1710000000 +0000")
+	seed := safetyRepo(t)
+	mustRealGit(t, seed, "config", "--global", "user.name", "A")
+	mustRealGit(t, seed, "config", "--global", "user.email", "a@b")
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -90,16 +95,12 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 		{"reject-push", []string{"push", "origin", "master"}, "pre-push", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GIT_AUTHOR_DATE", "1710000000 +0000")
-			t.Setenv("GIT_COMMITTER_DATE", "1710000000 +0000")
-			seed := safetyRepo(t)
+			t.Parallel()
 			var before []string
 			for _, native := range []bool{false, true} {
 				dir := t.TempDir()
 				mustRealGit(t, seed, "clone", "-q", seed, dir)
 				main := dir
-				mustRealGit(t, dir, "config", "user.name", "A")
-				mustRealGit(t, dir, "config", "user.email", "a@b")
 				if tc.linked {
 					dir = filepath.Join(t.TempDir(), "linked")
 					mustRealGit(t, main, "worktree", "add", "-qb", "linked", dir)
@@ -166,7 +167,7 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 					r := safetyExec(t, dir, args...)
 					code = r.ExitCode
 				} else {
-					cmd := exec.Command("git", args...)
+					cmd := exec.Command(realGitBin(t), args...)
 					cmd.Dir = dir
 					if err := cmd.Run(); err != nil {
 						code = cmd.ProcessState.ExitCode()
@@ -215,6 +216,15 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 						}
 					}
 					got = append(got, state.String())
+				}
+				if tc.name == "reject-merge" || tc.name == "reject-merge-message" {
+					if native && tc.name == "reject-merge" {
+						if r := safetyExec(t, dir, "merge", "--abort"); r.ExitCode != 0 {
+							t.Fatal(r)
+						}
+					} else {
+						mustRealGit(t, dir, "merge", "--abort")
+					}
 				}
 				if !native {
 					before = got
@@ -281,7 +291,7 @@ func TestIgnoredHookHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"-c", "user.name=A", "-c", "user.email=a@b", "commit", "--allow-empty", "-qm", "test"}
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command(realGitBin(t), args...)
 	cmd.Dir = dir
 	want, err := cmd.CombinedOutput()
 	if err != nil {
@@ -365,7 +375,7 @@ func TestHookCommitEligibility(t *testing.T) {
 					}
 					code = r.ExitCode
 				} else {
-					cmd := exec.Command("git", args...)
+					cmd := exec.Command(realGitBin(t), args...)
 					cmd.Dir = dir
 					if cmd.Run() != nil {
 						code = cmd.ProcessState.ExitCode()
@@ -454,8 +464,12 @@ func TestInternalCheckoutHooks(t *testing.T) {
 	if e := os.Remove(filepath.Join(dir, "trace")); e != nil {
 		t.Fatal(e)
 	}
-	_, _ = CheckoutArgs(dir, []string{"--", "hello.txt"})
-	_, _ = RunCheckedExternal(t.Context(), dir, []string{"checkout", "--", "hello.txt"})
+	if res, err := CheckoutArgs(dir, []string{"--", "hello.txt"}); err != nil || res.ExitCode != 0 {
+		t.Fatal(res, err)
+	}
+	if _, err := RunCheckedExternal(t.Context(), dir, []string{"checkout", "--", "hello.txt"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, e := os.Stat(filepath.Join(dir, "trace")); !os.IsNotExist(e) {
 		t.Fatal("internal checkout ran hook")
 	}
@@ -470,10 +484,183 @@ func TestHookDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"-c", "user.name=T", "-c", "user.email=t@e", "commit", "--allow-empty", "-qm", "test"}
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command(realGitBin(t), args...)
 	cmd.Dir = dir
 	_ = cmd.Run()
 	if got := safetyExec(t, dir, args...).ExitCode; got != cmd.ProcessState.ExitCode() {
 		t.Fatalf("exit %d, git %d", got, cmd.ProcessState.ExitCode())
+	}
+}
+
+func TestInheritedHookConfig(t *testing.T) {
+	dir := safetyRepo(t)
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'test.legacy=old' 'user.name'='O'\\''Neil & Co' 'test.key'='a=b' 'test.flag'= 'user.email'='a@b'")
+	for _, args := range [][]string{{"config", "user.name"}, {"config", "test.legacy"}, {"config", "test.key"}, {"config", "test.flag"}, {"-c", "user.name=Override", "config", "user.name"}} {
+		want := mustRealGit(t, dir, args...)
+		if r := safetyExec(t, dir, args...); r.ExitCode != 0 || r.Stdout != want {
+			t.Fatal(args, r)
+		}
+	}
+	other := t.TempDir()
+	if err := os.CopyFS(other, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{dir, other} {
+		write(t, repo, "hello.txt", "edited")
+		for _, args := range [][]string{{"add", "hello.txt"}, {"commit", "-m", "inherited"}, {"stash", "push"}} {
+			if args[0] == "stash" {
+				write(t, repo, "hello.txt", "unstaged")
+			}
+			if repo == dir {
+				mustRealGit(t, repo, args...)
+			} else if r := safetyExec(t, repo, args...); r.ExitCode != 0 {
+				t.Fatal(args, r)
+			}
+		}
+	}
+	for _, ref := range []string{"HEAD", "refs/stash"} {
+		args := []string{"log", "-1", "--format=%an %ae %T", ref}
+		if got, want := mustRealGit(t, other, args...), mustRealGit(t, dir, args...); got != want {
+			t.Fatalf("got %q want %q", got, want)
+		}
+	}
+}
+
+func TestGlobalCheckoutHooks(t *testing.T) {
+	dir := safetyRepo(t)
+	hooks := t.TempDir()
+	installRecordingHooks(t, hooks, []string{"post-checkout"}, "")
+	mustRealGit(t, dir, "config", "--global", "core.hooksPath", hooks)
+	real := filepath.Join(t.TempDir(), "real")
+	mustRealGit(t, dir, "clone", "-q", dir, real)
+	mustRealGit(t, real, "checkout", "-qb", "topic")
+	for _, user := range []bool{false, true} {
+		dst := filepath.Join(t.TempDir(), "clone")
+		if _, e := Clone(CloneOptions{URL: dir, Path: dst, RunHooks: user}); e != nil {
+			t.Fatal(e)
+		}
+		r, e := CheckoutArgs(dst, []string{"-b", "topic"}, CheckoutArgsOptions{RunHooks: user})
+		if e != nil || r.ExitCode != 0 {
+			t.Fatal(r, e)
+		}
+		if !user {
+			if _, e := os.Stat(filepath.Join(dst, "trace")); !os.IsNotExist(e) {
+				t.Fatal("internal hook ran")
+			}
+		} else {
+			normalize := func(d string) string {
+				abs, _ := filepath.EvalSymlinks(d)
+				return strings.ReplaceAll(strings.ReplaceAll(readFile(t, d, "trace"), abs, "<clone>"), d, "<clone>")
+			}
+			if normalize(real) != normalize(dst) {
+				t.Fatal(normalize(real), normalize(dst))
+			}
+		}
+	}
+	noCheckout := t.TempDir()
+	if _, e := Clone(CloneOptions{URL: dir, Path: noCheckout, RunHooks: true, NoCheckout: true}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := os.Stat(filepath.Join(noCheckout, "trace")); !os.IsNotExist(e) {
+		t.Fatal("clone -n ran post-checkout")
+	}
+	t.Setenv(HostFallbackEnv, "refused in a run with limits")
+	if r, e := CheckoutArgs(dir, []string{"-b", "limited"}, CheckoutArgsOptions{RunHooks: true}); e != nil || r.ExitCode != 128 {
+		t.Fatal(r, e)
+	}
+	if _, e := Clone(CloneOptions{URL: dir, Path: t.TempDir(), RunHooks: true}); e == nil {
+		t.Fatal("limited clone accepted hook")
+	}
+	if _, e := os.Stat(filepath.Join(dir, "trace")); !os.IsNotExist(e) {
+		t.Fatal("limited checkout ran hook")
+	}
+
+}
+
+func TestSubmoduleCheckoutHook(t *testing.T) {
+	dir := safetyRepo(t)
+	child := setupTestRepo(t)
+	mustRealGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", child, "sub")
+	mustRealGit(t, dir, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "sub")
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\necho \"$*\" >> trace\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustRealGit(t, dir, "config", "--global", "core.hooksPath", hooks)
+	var want string
+	for _, mode := range []string{"git", "user", "internal"} {
+		dst := t.TempDir()
+		mustRealGit(t, dir, "-c", "core.hooksPath="+os.DevNull, "clone", "-q", dir, dst)
+		args := []string{"submodule", "update", "--init"}
+		switch mode {
+		case "git":
+			mustRealGit(t, dst, append([]string{"-c", "protocol.file.allow=always"}, args...)...)
+			want = readFile(t, dst, "sub/trace")
+		case "user":
+			if r := safetyExec(t, dst, args...); r.ExitCode != 0 {
+				t.Fatal(r)
+			}
+			if got := readFile(t, dst, "sub/trace"); got != want {
+				t.Fatalf("got %q want %q", got, want)
+			}
+		case "internal":
+			if _, e := RunChecked(t.Context(), dst, args); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := os.Stat(filepath.Join(dst, "sub", "trace")); !os.IsNotExist(e) {
+				t.Fatal("internal hook ran")
+			}
+		}
+	}
+}
+
+func TestHookCommitHeadAndEmpty(t *testing.T) {
+	for _, kind := range []string{"same", "different", "empty"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := safetyRepo(t)
+			mustRealGit(t, dir, "config", "user.name", "A")
+			mustRealGit(t, dir, "config", "user.email", "a@b")
+			args := []string{"commit", "-q", "-m", "outer"}
+			name, body := "pre-commit", "git switch -q other"
+			if kind == "empty" {
+				args = []string{"commit", "-n"}
+				name, body = "prepare-commit-msg", "echo ran >> .git/ran"
+			} else {
+				mustRealGit(t, dir, "branch", "other")
+				if kind == "different" {
+					mustRealGit(t, dir, "commit", "--allow-empty", "-qm", "advance")
+				}
+				write(t, dir, "hello.txt", "changed")
+				mustRealGit(t, dir, "add", "hello.txt")
+			}
+			hooks := filepath.Join(dir, ".git", "hooks")
+			if e := os.MkdirAll(hooks, 0755); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.WriteFile(filepath.Join(hooks, name), []byte("#!/bin/sh\n"+body+"\n"), 0755); e != nil {
+				t.Fatal(e)
+			}
+			copyDir := t.TempDir()
+			if e := os.CopyFS(copyDir, os.DirFS(dir)); e != nil {
+				t.Fatal(e)
+			}
+			want, e := runRealGit(t, dir, args...)
+			code := 0
+			if e != nil {
+				code = e.(*exec.ExitError).ExitCode()
+			}
+			r := safetyExec(t, copyDir, args...)
+			if r.ExitCode != code || r.Stdout+r.Stderr != want {
+				t.Fatalf("got %+v, want %d %q", r, code, want)
+			}
+			for _, d := range []string{dir, copyDir} {
+				if _, e := os.Stat(filepath.Join(d, ".git", "ran")); !os.IsNotExist(e) {
+					t.Fatal("unexpected prepare hook")
+				}
+			}
+			if mustRealGit(t, dir, "log", "-1", "--format=%D %s") != mustRealGit(t, copyDir, "log", "-1", "--format=%D %s") {
+				t.Fatal("different commit destination")
+			}
+		})
 	}
 }

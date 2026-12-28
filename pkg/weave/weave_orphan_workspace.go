@@ -150,10 +150,7 @@ func weaveForcedSalvageCommitMessage(it *weaveItem) string {
 		"salvage ref. It was NOT submitted, reviewed or gated: the run ended\n" +
 		"without committing it. Treat it as work in progress that needs a\n" +
 		"human decision, not as a finished change."
-	// A repo with the fail-closed sprint commit-msg hook reads the final
-	// paragraph as the trailer block; without the run's own Sprint/Story
-	// trailers the preservation commit is refused and --force cannot
-	// preserve anything. Reuse the trailers of the story the run registered.
+		// Keep the registered story's trailers for later provenance checks.
 	if tr := weaveSalvageTrailers(it); tr != "" {
 		msg += "\n\n" + tr
 	}

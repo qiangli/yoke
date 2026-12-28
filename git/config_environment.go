@@ -36,36 +36,13 @@ func EnvironmentConfig(lookup func(string) (string, bool)) (map[string]string, e
 		}
 	}
 	params, _ := lookup("GIT_CONFIG_PARAMETERS")
-	for params = strings.TrimSpace(params); params != ""; params = strings.TrimSpace(params) {
-		var word strings.Builder
-		if params[0] != '\'' {
-			return nil, fmt.Errorf("invalid GIT_CONFIG_PARAMETERS")
-		}
-		for len(params) > 0 && params[0] != ' ' && params[0] != '\t' {
-			switch params[0] {
-			case '\'':
-				value, rest, ok := strings.Cut(params[1:], "'")
-				if !ok {
-					return nil, fmt.Errorf("invalid GIT_CONFIG_PARAMETERS")
-				}
-				word.WriteString(value)
-				params = rest
-			case '=':
-				word.WriteByte('=')
-				params = params[1:]
-			case '\\':
-				if len(params) < 2 || (params[1] != '\'' && params[1] != '!') {
-					return nil, fmt.Errorf("invalid GIT_CONFIG_PARAMETERS")
-				}
-				word.WriteByte(params[1])
-				params = params[2:]
-			default:
-				return nil, fmt.Errorf("invalid GIT_CONFIG_PARAMETERS")
-			}
-		}
-		k, v, _ := strings.Cut(word.String(), "=")
-		if err := add(k, v, "GIT_CONFIG_PARAMETERS"); err != nil {
+	if strings.TrimSpace(params) != "" {
+		parsed, err := configParameters(params)
+		if err != nil {
 			return nil, err
+		}
+		for k, v := range parsed {
+			settings[k] = v
 		}
 	}
 	return settings, nil

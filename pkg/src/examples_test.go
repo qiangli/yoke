@@ -49,6 +49,12 @@ func examplesFixture(t *testing.T) (home string, plain, first, second string) {
 
 func TestFetchBashyFillsTheExamples(t *testing.T) {
 	home, _, first, _ := examplesFixture(t)
+	hooks := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(hooks, "gitconfig"))
+	writeWork(t, hooks, "gitconfig", "[core]\n hooksPath = "+filepath.ToSlash(hooks)+"\n")
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("BASHY_SRC_COMMIT", first)
 	if _, err := src.Fetch(home, "bashy"); err != nil {
 		t.Fatal(err)

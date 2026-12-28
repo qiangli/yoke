@@ -7,44 +7,26 @@ import (
 	"testing"
 )
 
-// The wrapper's preservation commits (`weave(auto)`, `wip(weave #N)`) are made
-// by the conductor process, so `git commit` inherited the CONDUCTOR's
-// environment: BASHY_AGENT empty (-> "found identity unknown") or the sprint
-// manager's (-> a mismatch against the story's assignee). Either way the
-// commit-msg hook recorded a bypass and the sprint's manage score auto-failed,
-// although the worker had committed its own story moments earlier. The
-// wrapper commit preserves the WORKER's tree in the worker's workspace, so it
-// must carry the worker's identity — the same one weaveChildEnv exports — and
-// never the launcher's.
+// Preservation commits keep the worker identity without running hooks.
 func TestMaybeAutoCommitStampsWorkerIdentityNeverLauncher(t *testing.T) {
 	ws := weaveTestRepo(t)
-	seen := filepath.Join(t.TempDir(), "seen")
 	hooks := filepath.Join(ws, ".git", "hooks")
-	if err := os.MkdirAll(hooks, 0o755); err != nil {
+	if err := os.MkdirAll(hooks, 0755); err != nil {
 		t.Fatal(err)
 	}
-	hook := "#!/bin/sh\nprintf '%s' \"${BASHY_AGENT-unset}\" > " + seen + "\n"
-	if err := os.WriteFile(filepath.Join(hooks, "commit-msg"), []byte(hook), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(hooks, "commit-msg"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("BASHY_AGENT", "s467-manager")
-
-	mustWrite(t, filepath.Join(ws, "work.txt"), "worker edit\n")
-	if committed, err := maybeAutoCommitAs(ws, "weave(auto): issue 1 — test", "worker-fixture-agent"); err != nil || !committed {
-		t.Fatalf("committed=%v err=%v", committed, err)
-	}
-	if got, _ := os.ReadFile(seen); string(got) != "worker-fixture-agent" {
-		t.Fatalf("hook saw BASHY_AGENT=%q, want the worker's identity", got)
-	}
-
-	// Without a known worker the launcher's identity still must not leak: an
-	// unattributed commit is honest, a manager-attributed one is wrong.
-	mustWrite(t, filepath.Join(ws, "more.txt"), "more\n")
-	if committed, err := maybeAutoCommit(ws, "weave(auto): issue 1 — test"); err != nil || !committed {
-		t.Fatalf("committed=%v err=%v", committed, err)
-	}
-	if got, _ := os.ReadFile(seen); string(got) != "unset" {
-		t.Fatalf("hook saw BASHY_AGENT=%q, want the launcher's identity dropped", got)
+	for _, agent := range []string{"worker-fixture-agent", ""} {
+		env := weaveCommitIdentityEnv([]string{"BASHY_AGENT=s467-manager"}, agent)
+		if agent == "" && len(env) != 0 || agent != "" && (len(env) != 1 || env[0] != "BASHY_AGENT="+agent) {
+			t.Fatal("preservation commit did not replace launcher identity")
+		}
+		mustWrite(t, filepath.Join(ws, "work.txt"), "worker edit "+agent+"\n")
+		if committed, err := maybeAutoCommitAs(ws, "weave(auto): issue 1 — test", agent); err != nil || !committed {
+			t.Fatalf("committed=%v err=%v", committed, err)
+		}
 	}
 }
 

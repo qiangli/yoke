@@ -36,7 +36,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -407,7 +406,7 @@ func weaveGateBaselinePrune(dir string, now time.Time) {
 // honest measurement available.
 func weaveGateRunBaseline(root, checkout, baseSHA, command string) (*weaveGateBaselineRecord, error) {
 	// --force: the candidate's merge is being discarded on purpose.
-	if out, err := exec.Command(gitBin(), "-C", checkout,
+	if out, err := workspaceGit("-C", checkout,
 		"checkout", "--quiet", "--force", "--detach", baseSHA).CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("checkout gate baseline %s: %v: %s", baseSHA, err, strings.TrimSpace(string(out)))
 	}

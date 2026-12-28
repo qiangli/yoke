@@ -295,6 +295,12 @@ func RunCheckedExternal(ctx context.Context, dir string, args []string) (string,
 // both the native engine and a host git selected by RunCheckedExternal.
 type internalGitKey struct{}
 
+// RunInternalExternal preserves both output streams for internal callers
+// that allow host fallback. Neither engine should run repository hooks.
+func RunInternalExternal(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	return RunExternal(context.WithValue(ctx, internalGitKey{}, true), dir, args)
+}
+
 func checked(args []string, res *ExecResult, err error) (string, error) {
 	if err != nil {
 		return "", err

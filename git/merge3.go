@@ -233,7 +233,7 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 			upsertIndexEntry(idx, op.name, op.info.hash, op.info.mode, size)
 		}
 	}
-	if _, err := newEOLFilter(r, root).convertEntries(idx, touched); err != nil {
+	if err := finishMergeIndex(r, root, idx, touched); err != nil {
 		return nil, err
 	}
 	if err := r.Storer.SetIndex(idx); err != nil {

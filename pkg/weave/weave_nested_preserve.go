@@ -56,7 +56,7 @@ func weavePreserveNestedLevel(root, workspace, rel string, id int64) ([]string, 
 				return refs, fmt.Errorf("stage %s: %w: %s", subRel, err, strings.TrimSpace(string(out)))
 			}
 			msg := fmt.Sprintf("weave: forced salvage of nested submodule work in %s (run #%d)", subRel, id)
-			if out, err := exec.Command(gitBin(), "-C", subDir, "-c", "user.name=weave", "-c", "user.email=weave@localhost",
+			if out, err := workspaceGit("-C", subDir, "-c", "user.name=weave", "-c", "user.email=weave@localhost",
 				"commit", "-m", msg).CombinedOutput(); err != nil {
 				return refs, fmt.Errorf("commit %s: %w: %s", subRel, err, strings.TrimSpace(string(out)))
 			}

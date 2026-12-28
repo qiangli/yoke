@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -193,7 +192,7 @@ func applyFastForwardPaths(r *gogit.Repository, w *gogit.Worktree, branch plumbi
 			entry.Size = 0
 			continue
 		}
-		size, err := writeBlobToWorktree(r, root, p.name, *p.to)
+		_, err := writeBlobToWorktree(r, root, p.name, *p.to)
 		if err != nil {
 			return err
 		}
@@ -203,14 +202,8 @@ func applyFastForwardPaths(r *gogit.Repository, w *gogit.Worktree, branch plumbi
 		}
 		entry.Hash = p.to.Hash
 		entry.Mode = p.to.Mode
-		entry.Size = uint32(size)
-		now := time.Now()
-		entry.ModifiedAt = now
-		if entry.CreatedAt.IsZero() {
-			entry.CreatedAt = now
-		}
 	}
-	if _, err := newEOLFilter(r, root).convertEntries(idx, written); err != nil {
+	if err := finishMergeIndex(r, root, idx, written); err != nil {
 		return err
 	}
 	if err := r.Storer.SetIndex(idx); err != nil {
@@ -543,4 +536,24 @@ func shortHash(h plumbing.Hash) string {
 		return s[:7]
 	}
 	return s
+}
+
+// Record the final on-disk files after conversion. Never refresh unrelated
+// entries, which may have unstaged changes.
+func finishMergeIndex(r *gogit.Repository, root string, idx *index.Index, names []string) error {
+	if _, err := newEOLFilter(r, root).convertEntries(idx, names); err != nil {
+		return err
+	}
+	written := make(map[string]bool, len(names))
+	for _, name := range names {
+		written[name] = true
+	}
+	for _, entry := range idx.Entries {
+		if written[entry.Name] && entry.Mode != filemode.Submodule {
+			if err := refreshIndexStat(filepath.Join(root, filepath.FromSlash(entry.Name)), entry); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

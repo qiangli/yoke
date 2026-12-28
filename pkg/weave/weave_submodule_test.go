@@ -65,7 +65,13 @@ func TestWeaveHydrateSubmodulesFromLocalOrigin(t *testing.T) {
 		t.Fatalf("precondition failed: submodule should be empty after --local clone, got %d entries", len(entries))
 	}
 
-	// 4. Hydrate from the local origin.
+	// 4. Hydrate from the local origin with a rejecting global hook.
+	hooks := t.TempDir()
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(hooks, "gitconfig"))
+	gitRun(t, workspace, "config", "--global", "core.hooksPath", hooks)
+	if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := weaveHydrateSubmodules(superOrigin, workspace, io.Discard, io.Discard); err != nil {
 		t.Fatalf("hydrate: %v", err)
 	}

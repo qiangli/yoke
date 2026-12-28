@@ -337,10 +337,7 @@ func hydrateSubmodules(dir, repo string, names []string, missingOnly, refuseChan
 	if len(paths) == 0 {
 		return nil
 	}
-	res, err := ygit.Exec(context.Background(), dir, append([]string{"submodule", "update", "--init", "--"}, paths...))
-	if err == nil && res.ExitCode != 0 {
-		err = fmt.Errorf("%s", strings.TrimSpace(res.Stderr))
-	}
+	_, err = ygit.RunChecked(context.Background(), dir, append([]string{"submodule", "update", "--init", "--"}, paths...))
 	if err != nil {
 		return fmt.Errorf("src: hydrate %s submodules: %w. Fix: run `bashy src fetch %s` again to finish them", repo, err, repo)
 	}

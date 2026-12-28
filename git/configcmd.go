@@ -374,3 +374,56 @@ func (p *pendingConfig) drop() {
 		p.free()
 	}
 }
+
+// configParameters decodes Git's single-quoted command configuration.
+// Git quotes keys and values separately, or the whole assignment in older
+// versions. Only apostrophe and exclamation mark can interrupt a quoted word.
+func configParameters(raw string) (map[string]string, error) {
+	bad := fmt.Errorf("bogus format in GIT_CONFIG_PARAMETERS")
+	word := func() (string, bool) {
+		var b strings.Builder
+		for strings.HasPrefix(raw, "'") {
+			part, rest, ok := strings.Cut(raw[1:], "'")
+			if !ok {
+				return "", false
+			}
+			b.WriteString(part)
+			raw = rest
+			if len(raw) < 3 || raw[0] != '\\' || (raw[1] != '\'' && raw[1] != '!') || raw[2] != '\'' {
+				return b.String(), true
+			}
+			b.WriteByte(raw[1])
+			raw = raw[2:]
+		}
+		return "", false
+	}
+	var result map[string]string
+	for raw = strings.TrimSpace(raw); raw != ""; raw = strings.TrimSpace(raw) {
+		token, ok := word()
+		if !ok {
+			return nil, bad
+		}
+		key, value, legacy := strings.Cut(token, "=")
+		if !legacy && strings.HasPrefix(raw, "=") {
+			raw = raw[1:]
+			if strings.HasPrefix(raw, "'") {
+				value, ok = word()
+				if !ok {
+					return nil, bad
+				}
+			}
+		}
+		if raw != "" && !strings.ContainsAny(raw[:1], " \t\n\r") {
+			return nil, bad
+		}
+		key, err := canonicalConfigKey(key)
+		if err != nil {
+			return nil, bad
+		}
+		if result == nil {
+			result = make(map[string]string)
+		}
+		result[key] = value
+	}
+	return result, nil
+}
