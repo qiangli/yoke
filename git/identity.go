@@ -93,6 +93,13 @@ func orElse(s, other object.Signature) object.Signature {
 // commitIdentities is identities for the argv engine, where a commit does not
 // fail for want of a configured identity.
 func commitIdentities(ctx context.Context, repo *gogit.Repository) (author, committer *object.Signature, err error) {
+	// An explicit empty -c identity is Git's way to suppress inherited
+	// configuration. It must not turn into the argv engine's default author.
+	for _, key := range []string{"user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email"} {
+		if value, set := ConfigOverridesFromContext(ctx)[key]; set && value == "" {
+			return nil, nil, fmt.Errorf("empty %s identity", key)
+		}
+	}
 	a, c, err := identities(ctx, repo)
 	if err != nil {
 		return nil, nil, err

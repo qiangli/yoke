@@ -418,19 +418,22 @@ func saveRunWork(run sprintRun) (string, error) {
 	if branch == "" {
 		branch = fmt.Sprintf("reap/%s-%d", run.Repo, run.ID)
 	}
-	if _, err := gitOut(it.Workspace, "push", "origin", "HEAD:refs/heads/"+branch); err == nil {
-		if diff, _ := gitOut(it.Workspace, "status", "--porcelain"); strings.TrimSpace(diff) == "" {
+	if _, err := pushWorkspaceWithPersonHooks(q.Root, it.Workspace, branch); err == nil {
+		if diff, _ := workspaceGitOut(it.Workspace, "status", "--porcelain"); strings.TrimSpace(diff) == "" {
 			return "pushed " + branch, nil
 		}
+	} else {
+		// A refused push must not silently turn into a successful save.
+		return "", fmt.Errorf("%w; the worker workspace is safe; fix the push hook and retry steward reap", err)
 	}
 	base := it.BaseSHA
 	var patch strings.Builder
 	if base != "" {
-		if out, err := gitOut(it.Workspace, "format-patch", "--stdout", base+"..HEAD"); err == nil {
+		if out, err := workspaceGitOut(it.Workspace, "format-patch", "--stdout", base+"..HEAD"); err == nil {
 			patch.WriteString(out)
 		}
 	}
-	if out, err := gitOut(it.Workspace, "diff", "HEAD"); err == nil {
+	if out, err := workspaceGitOut(it.Workspace, "diff", "HEAD"); err == nil {
 		patch.WriteString(out)
 	}
 	store, err := sprintStoreDir()

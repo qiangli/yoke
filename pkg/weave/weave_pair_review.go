@@ -219,7 +219,7 @@ func runWeavePairReview(workspace, diffRef, gateCommand, requested string, it *w
 		return weaveNormalizePairReview(res, fmt.Errorf("run #%d has no verify or suite gate for adversarial review; a pair cannot become the arbiter", it.ID)), nil
 	}
 
-	before, _ := gitOut(workspace, "rev-parse", "HEAD")
+	before, _ := workspaceGitOut(workspace, "rev-parse", "HEAD")
 	before = strings.TrimSpace(before)
 	task := fmt.Sprintf("Adversarially test run #%d (%s). Write and leave a failing test for every real defect; do not fix or approve the code.", it.ID, it.Title)
 	args := []string{"pair", task, "--diff", diffRef, "--agent", reviewer, "--verify", gateCommand, "--json"}
@@ -291,7 +291,7 @@ func weaveCommitPairEvidence(workspace, message string) (bool, error) {
 	if !dirty && untracked == 0 {
 		return false, nil
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "add", "-A").CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", workspace, "add", "-A").CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git add pair evidence: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	// A proof is intentionally red. A pre-commit hook that runs the suite must
@@ -306,7 +306,7 @@ func weaveReviewChangedTest(workspace, before string) bool {
 	if before == "" {
 		return false
 	}
-	out, err := exec.Command(gitBin(), "-C", workspace, "diff", "--name-only", before+"...HEAD").Output()
+	out, err := workspaceGit("-C", workspace, "diff", "--name-only", before+"...HEAD").Output()
 	if err != nil {
 		return false
 	}

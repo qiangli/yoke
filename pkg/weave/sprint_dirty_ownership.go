@@ -3,7 +3,6 @@ package weave
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -27,7 +26,7 @@ func sprintRunRoot(run sprintRun) (string, bool) {
 // unless the run records show ours delivered and theirs producing.
 func sprintDirtyOwnership(s *weaveStory, board []*weaveStory, root string, repoPath func(sprintRun) (string, bool)) (int, []string, error) {
 	root = hygieneRootKey(root)
-	out, err := exec.Command(gitBin(), "-C", root, "status", "--porcelain", "-z", "--untracked-files=all").Output()
+	out, err := personGit("-C", root, "status", "--porcelain", "-z", "--untracked-files=all").Output()
 	if err != nil {
 		return 0, nil, err
 	}
@@ -65,7 +64,7 @@ func sprintDirtyOwnership(s *weaveStory, board []*weaveStory, root string, repoP
 			if storyPath {
 				data, readErr := os.ReadFile(filepath.Join(root, path))
 				if readErr != nil {
-					data, _ = exec.Command(gitBin(), "-C", root, "show", "HEAD:"+filepath.ToSlash(path)).Output()
+					data, _ = personGit("-C", root, "show", "HEAD:"+filepath.ToSlash(path)).Output()
 				}
 				if it, parseErr := issue.Parse(data); parseErr == nil {
 					for _, owner := range candidates {

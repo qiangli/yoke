@@ -177,11 +177,18 @@ esac
 	if err := os.WriteFile(hook, []byte(hookBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	postMergeMark := filepath.Join(t.TempDir(), "post-merge-mark")
+	if err := os.WriteFile(filepath.Join(root, ".git", "hooks", "post-merge"), []byte("#!/bin/sh\necho reached >> '"+postMergeMark+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	runReviewInRoot(t, root)
 	out, code := runWeave(t, "pull", "1", "--require-review")
 	if code != 0 {
 		t.Fatalf("reviewed pull was rejected by commit-msg hook (exit %d): %s", code, out)
+	}
+	if _, err := os.Stat(postMergeMark); err != nil {
+		t.Fatalf("weave pull did not run post-merge: %v", err)
 	}
 	message := weaveTestGit(t, root, "log", "-1", "--format=%B")
 	if !strings.HasSuffix(message, provenance) {

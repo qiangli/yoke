@@ -588,7 +588,7 @@ func weaveRunConsumesCapacity(s string) bool {
 }
 
 func weaveRepoRoot(cwd string) (string, error) {
-	out, err := exec.Command(gitBin(), "-C", cwd, "rev-parse", "--show-toplevel").Output()
+	out, err := personGit("-C", cwd, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", fmt.Errorf("not in a git repo (run from a clone): %w", err)
 	}
@@ -597,7 +597,7 @@ func weaveRepoRoot(cwd string) (string, error) {
 
 func weaveBaseBranch(root string) string {
 	for _, b := range []string{"main", "master"} {
-		if err := exec.Command(gitBin(), "-C", root, "rev-parse", "--verify", "refs/heads/"+b).Run(); err == nil {
+		if err := personGit("-C", root, "rev-parse", "--verify", "refs/heads/"+b).Run(); err == nil {
 			return b
 		}
 	}
@@ -941,10 +941,10 @@ func weaveMeasureBranch(workspace, base string) (ahead int, head string) {
 	if workspace == "" {
 		return 0, ""
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "rev-list", "--count", base+"..HEAD").Output(); err == nil {
+	if out, err := workspaceGit("-C", workspace, "rev-list", "--count", base+"..HEAD").Output(); err == nil {
 		ahead, _ = strconv.Atoi(strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "rev-parse", "HEAD").Output(); err == nil {
+	if out, err := workspaceGit("-C", workspace, "rev-parse", "HEAD").Output(); err == nil {
 		head = strings.TrimSpace(string(out))
 	}
 	return ahead, head
@@ -1004,16 +1004,16 @@ func weaveUnmergedAhead(root, base string, it *weaveItem) (ahead int, head strin
 	if st, err := os.Stat(it.Workspace); err != nil || !st.IsDir() {
 		return 0, ""
 	}
-	if out, err := exec.Command(gitBin(), "-C", it.Workspace, "rev-parse", "HEAD").Output(); err == nil {
+	if out, err := workspaceGit("-C", it.Workspace, "rev-parse", "HEAD").Output(); err == nil {
 		head = strings.TrimSpace(string(out))
 	}
 	ref := weaveCountRef(it, base)
-	out, err := exec.Command(gitBin(), "-C", it.Workspace, "rev-list", ref+"..HEAD").Output()
+	out, err := workspaceGit("-C", it.Workspace, "rev-list", ref+"..HEAD").Output()
 	if err != nil {
 		return 0, head
 	}
 	for _, sha := range strings.Fields(string(out)) {
-		if exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", sha, base).Run() != nil {
+		if personGit("-C", root, "merge-base", "--is-ancestor", sha, base).Run() != nil {
 			ahead++
 		}
 	}
@@ -1102,7 +1102,7 @@ func weaveItemMerged(root, base string, it *weaveItem) bool {
 	// `merge-base --is-ancestor A B` exits 0 iff A is an ancestor of B.
 	// A missing object exits 128; a known-but-unmerged sha exits 1 —
 	// both mean "not merged" for our purposes.
-	return exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", sha, base).Run() == nil
+	return personGit("-C", root, "merge-base", "--is-ancestor", sha, base).Run() == nil
 }
 
 // weaveReconcileMerged flips any "submitted" item whose work is already
@@ -1132,7 +1132,7 @@ func weaveMeasureDirtiness(workspace string) (dirty bool, dirtyFiles, untrackedF
 	}
 	// ignore-submodules=none: a repo-level ignore=all/dirty setting must not hide
 	// nested edits from the guard that decides whether work may be destroyed.
-	out, err := exec.Command(gitBin(), "-C", workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
+	out, err := workspaceGit("-C", workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
 	if err != nil {
 		return false, 0, 0
 	}
@@ -1153,7 +1153,7 @@ func weaveMeasureDirtiness(workspace string) (dirty bool, dirtyFiles, untrackedF
 // non-resume start is a valid git repository, checked out on expectedBranch,
 // with a clean working tree.
 func weaveVerifyExistingWorkspace(workspace, expectedBranch string) error {
-	cmd := exec.Command(gitBin(), "-C", workspace, "rev-parse", "--abbrev-ref", "HEAD")
+	cmd := workspaceGit("-C", workspace, "rev-parse", "--abbrev-ref", "HEAD")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("existing workspace %s is not a git repository or HEAD is unreadable: %w (%s)",
@@ -1164,7 +1164,7 @@ func weaveVerifyExistingWorkspace(workspace, expectedBranch string) error {
 		return fmt.Errorf("existing workspace %s is on branch %q, want run branch %q",
 			workspace, curBranch, expectedBranch)
 	}
-	statusCmd := exec.Command(gitBin(), "-C", workspace, "status", "--porcelain")
+	statusCmd := workspaceGit("-C", workspace, "status", "--porcelain")
 	statusOut, err := statusCmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("existing workspace %s status check failed: %w (%s)",
@@ -1276,7 +1276,7 @@ func weaveSyncSiblingDeps(root, workspace string) (synced, failed []string) {
 // so the shared clone is always a faithful copy of the source). Clones on first
 // use; otherwise fetches + hard-resets — cheap for a `--local` clone.
 func weaveEnsureSyncedClone(orig, dst string) error {
-	head, err := exec.Command(gitBin(), "-C", orig, "rev-parse", "HEAD").Output()
+	head, err := personGit("-C", orig, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return fmt.Errorf("resolve HEAD of %s: %w", orig, err)
 	}
@@ -1289,11 +1289,11 @@ func weaveEnsureSyncedClone(orig, dst string) error {
 		}
 	}
 	// Bring orig's latest objects over and pin dst to orig's HEAD.
-	_ = exec.Command(gitBin(), "-C", dst, "fetch", "--quiet", orig).Run()
-	if out, err := exec.Command(gitBin(), "-C", dst, "reset", "--hard", "--quiet", sha).CombinedOutput(); err != nil {
+	_ = workspaceGit("-C", dst, "fetch", "--quiet", orig).Run()
+	if out, err := workspaceGit("-C", dst, "reset", "--hard", "--quiet", sha).CombinedOutput(); err != nil {
 		return fmt.Errorf("sync sibling %s to %.12s: %w: %s", dst, sha, err, out)
 	}
-	_ = exec.Command(gitBin(), "-C", dst, "clean", "-qfdx").Run()
+	_ = workspaceGit("-C", dst, "clean", "-qfdx").Run()
 	return nil
 }
 
@@ -1354,7 +1354,7 @@ func weaveHydrateSubmodules(root, workspace string, out, errw io.Writer) error {
 	if anyLocal {
 		// Restore canonical .gitmodules URLs recursively so local-origin paths are not
 		// left as breadcrumbs in any submodule config.
-		sync := exec.CommandContext(ctx, gitBin(), "-C", workspace, "submodule", "sync", "--recursive")
+		sync := workspaceGitContext(ctx, "-C", workspace, "submodule", "sync", "--recursive")
 		if so, err := sync.CombinedOutput(); err != nil {
 			return fmt.Errorf("restore canonical submodule urls: %w: %s", err, strings.TrimSpace(string(so)))
 		}
@@ -1364,7 +1364,7 @@ func weaveHydrateSubmodules(root, workspace string, out, errw io.Writer) error {
 	// helpers can leave generated or untracked artifacts behind; those make the
 	// wrapper's later auto-commit fail even when the agent changed no source.
 	// This is safe here because the workspace has not been handed to an agent.
-	clean := exec.CommandContext(ctx, gitBin(), "-C", workspace, "submodule", "foreach", "--recursive",
+	clean := workspaceGitContext(ctx, "-C", workspace, "submodule", "foreach", "--recursive",
 		"git reset --hard --quiet && git clean -ffdx -q")
 	clean.Stdout, clean.Stderr = out, errw
 	if err := clean.Run(); err != nil {
@@ -1376,7 +1376,7 @@ func weaveHydrateSubmodules(root, workspace string, out, errw io.Writer) error {
 	// A nested clean can change parent submodules' gitlink markers and status caches.
 	// Reset all submodules recursively after cleaning so parent submodules update
 	// their gitlink markers after child submodules are cleaned.
-	resetSubs := exec.CommandContext(ctx, gitBin(), "-C", workspace, "submodule", "foreach", "--recursive",
+	resetSubs := workspaceGitContext(ctx, "-C", workspace, "submodule", "foreach", "--recursive",
 		"git reset --hard --quiet")
 	resetSubs.Stdout, resetSubs.Stderr = out, errw
 	if err := resetSubs.Run(); err != nil {
@@ -1387,7 +1387,7 @@ func weaveHydrateSubmodules(root, workspace string, out, errw io.Writer) error {
 	}
 	// Reset the superproject too, which only restores its recorded gitlinks and never
 	// touches user work because this clone is still pre-agent.
-	reset := exec.CommandContext(ctx, gitBin(), "-C", workspace, "reset", "--hard", "--quiet")
+	reset := workspaceGitContext(ctx, "-C", workspace, "reset", "--hard", "--quiet")
 	reset.Stdout, reset.Stderr = out, errw
 	if err := reset.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -1407,7 +1407,7 @@ func weaveHydrateLevel(ctx context.Context, root, workspace, rel string, out, er
 	if _, err := os.Stat(filepath.Join(dir, ".gitmodules")); err != nil {
 		return false, nil
 	}
-	listed, err := exec.CommandContext(ctx, gitBin(), "-C", dir, "config", "-f", ".gitmodules",
+	listed, err := workspaceGitContext(ctx, "-C", dir, "config", "-f", ".gitmodules",
 		"--get-regexp", `^submodule\..*\.path$`).Output()
 	if err != nil {
 		return false, nil
@@ -1423,12 +1423,12 @@ func weaveHydrateLevel(ctx context.Context, root, workspace, rel string, out, er
 		paths = append(paths, path)
 		localSrc := filepath.Join(root, rel, path)
 		if _, err := os.Stat(filepath.Join(localSrc, ".git")); err == nil {
-			if err := exec.CommandContext(ctx, gitBin(), "-C", dir, "config", "submodule."+name+".url", localSrc).Run(); err == nil {
+			if err := workspaceGitContext(ctx, "-C", dir, "config", "submodule."+name+".url", localSrc).Run(); err == nil {
 				anyLocal = true
 			}
 		}
 	}
-	up := exec.CommandContext(ctx, gitBin(), "-C", dir, "-c", "core.hooksPath="+os.DevNull, "-c", "protocol.file.allow=always",
+	up := workspaceGitContext(ctx, "-C", dir, "-c", "protocol.file.allow=always",
 		"submodule", "update", "--init")
 	up.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	up.Stdout, up.Stderr = out, errw
@@ -1669,13 +1669,13 @@ func weaveCollectFilesTouched(workspace, base string) []string {
 			}
 		}
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "diff", "--name-only", base+"...HEAD").Output(); err == nil {
+	if out, err := workspaceGit("-C", workspace, "diff", "--name-only", base+"...HEAD").Output(); err == nil {
 		addLines(out)
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "diff", "--name-only").Output(); err == nil {
+	if out, err := workspaceGit("-C", workspace, "diff", "--name-only").Output(); err == nil {
 		addLines(out)
 	}
-	if out, err := exec.Command(gitBin(), "-C", workspace, "ls-files", "--others", "--exclude-standard").Output(); err == nil {
+	if out, err := workspaceGit("-C", workspace, "ls-files", "--others", "--exclude-standard").Output(); err == nil {
 		addLines(out)
 	}
 	files := make([]string, 0, len(seen))
@@ -2038,7 +2038,7 @@ func parseWeaveContextTrailer(commitMsg string) (string, bool) {
 }
 
 func weaveResumeMemoryPrefix(workspace string) string {
-	out, err := exec.Command(gitBin(), "-C", workspace, "log", "-1", "--format=%B").Output()
+	out, err := workspaceGit("-C", workspace, "log", "-1", "--format=%B").Output()
 	if err != nil {
 		return ""
 	}
@@ -2094,7 +2094,7 @@ func weaveEnsureBashyExclude(workspace string) {
 // nowhere — `git rev-parse --git-path info/exclude` is the path git itself
 // uses.
 func weaveExcludeFile(workspace string) string {
-	out, err := exec.Command(gitBin(), "-C", workspace, "rev-parse", "--git-path", "info/exclude").Output()
+	out, err := workspaceGit("-C", workspace, "rev-parse", "--git-path", "info/exclude").Output()
 	if err != nil {
 		return ""
 	}
@@ -2123,7 +2123,7 @@ func maybeAutoCommitAs(workspace, msg, agent string) (bool, error) {
 	if !dirty && untrackedFiles == 0 {
 		return false, nil
 	}
-	add := exec.Command(gitBin(), "-C", workspace, "add", "-A")
+	add := workspaceGit("-C", workspace, "add", "-A")
 	if out, err := add.CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -2229,7 +2229,7 @@ func weaveRunCandidateSuiteGate(root, dir, workspace, branch, baseSHA, command s
 	if out, err := workspaceGit("-C", tmp, "checkout", "--quiet", "--detach", baseSHA).CombinedOutput(); err != nil {
 		return 0, "", false, fmt.Errorf("checkout suite-gate base %s: %w: %s", baseSHA, err, strings.TrimSpace(string(out)))
 	}
-	if out, err := exec.Command(gitBin(), "-C", tmp, "fetch", "--quiet", "--no-tags", workspace, branch).CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", tmp, "fetch", "--quiet", "--no-tags", workspace, branch).CombinedOutput(); err != nil {
 		return 0, "", false, fmt.Errorf("fetch candidate for suite gate: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	merge := workspaceGit("-C", tmp,
@@ -3118,7 +3118,7 @@ func weavePauseIn(cmd *cobra.Command, dir string, issueID int64, session *weaveI
 			alreadyDead := it.WrapperPid > 0 && !pidAlive(it.WrapperPid)
 			head := ""
 			if it.Workspace != "" {
-				if out, err := exec.Command(gitBin(), "-C", it.Workspace, "rev-parse", "HEAD").Output(); err == nil {
+				if out, err := workspaceGit("-C", it.Workspace, "rev-parse", "HEAD").Output(); err == nil {
 					head = strings.TrimSpace(string(out))
 				}
 			}
@@ -6124,7 +6124,7 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 				// in the live checkout cannot overwrite the ref before merge.
 				pullRef := fmt.Sprintf("refs/weave/pull/%d", it.ID)
 				defer func() {
-					_ = exec.Command(gitBin(), "-C", root, "update-ref", "-d", pullRef).Run()
+					_ = personGit("-C", root, "update-ref", "-d", pullRef).Run()
 				}()
 				fetchSpec := fmt.Sprintf("+%s:%s", it.Branch, pullRef)
 				if _, err := gitOut(root, "fetch", "--no-tags", it.Workspace, fetchSpec); err != nil {
@@ -6144,20 +6144,20 @@ func runWeavePull(cmd *cobra.Command, flags *weaveOutputFlags, issueID int64, is
 				}
 				mergeSubject := fmt.Sprintf("weave: merge run #%d — %s", it.ID, it.Title)
 				mergeMsg := weaveMergeCommitMessage(root, pullRef, mergeSubject)
-				mc := workspaceGit("-C", root, "merge", "--no-ff", "-m", mergeMsg, pullRef)
+				mc := personGit("-C", root, "merge", "--no-ff", "-m", mergeMsg, pullRef)
 				out, err := mc.CombinedOutput()
 				if err != nil {
-					_ = workspaceGit("-C", root, "merge", "--abort").Run()
+					_ = personGit("-C", root, "merge", "--abort").Run()
 					detail := strings.TrimSpace(string(out))
 					if detail == "" {
 						detail = fmt.Sprintf("git merge failed: %v", err)
 					}
-					results = append(results, result{Issue: it.ID, Branch: it.Branch, Status: "conflict", Detail: detail})
+					results = append(results, result{Issue: it.ID, Branch: it.Branch, Status: "conflict", Detail: detail + "; the worker branch is safe; fix the hook or merge conflict, then run weave pull again."})
 					return nil
 				}
 				// Delete any previously fetched local branch from user repo if fully
 				// merged (-d, never -D), while the same live-checkout lock is held.
-				_ = exec.Command(gitBin(), "-C", root, "branch", "-d", it.Branch).Run()
+				_ = personGit("-C", root, "branch", "-d", it.Branch).Run()
 				weaveCloseRegisterOnMerge(root, base, it)
 				merged = true
 				return nil
@@ -6477,7 +6477,7 @@ func runWeaveAbandon(cmd *cobra.Command, id int64, reason, disposition string, y
 					probe := *it
 					probe.SalvageRef = preservedRef
 					for _, ref := range weaveUnsettledLocalRefs(root, base, &probe) {
-						obj, rerr := gitOut(it.Workspace, "rev-parse", "--verify", "--quiet", ref)
+						obj, rerr := workspaceGitOut(it.Workspace, "rev-parse", "--verify", "--quiet", ref)
 						if rerr != nil {
 							continue // unmeasurable: the teardown refuses and names it
 						}
@@ -6997,6 +6997,15 @@ func runWeaveReverify(cmd *cobra.Command, id int64, flags *weaveOutputFlags) err
 
 func gitOut(root string, args ...string) (string, error) {
 	a := append([]string{"-C", root}, args...)
+	out, err := personGit(a...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func workspaceGitOut(root string, args ...string) (string, error) {
+	a := append([]string{"-C", root}, args...)
 	out, err := workspaceGit(a...).CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -7250,7 +7259,7 @@ func runWeaveReset(cmd *cobra.Command, yes, force bool, flags *weaveOutputFlags)
 			if it.Branch != "" {
 				// Best-effort: drop the branch from the user's repo if
 				// `weave pull` fetched it earlier.
-				_ = exec.Command(gitBin(), "-C", root, "branch", "-D", it.Branch).Run()
+				_ = personGit("-C", root, "branch", "-D", it.Branch).Run()
 			}
 			// The run record is about to be DELETED, so its conversation can
 			// never be resumed — this is the one point where retiring it is
@@ -8333,7 +8342,7 @@ func weaveSalvageDiffStat(it *weaveItem, base string) string {
 		return ""
 	}
 	ref := weaveCountRef(it, base)
-	out, err := gitOut(it.Workspace, "diff", "--stat", ref+"...HEAD")
+	out, err := workspaceGitOut(it.Workspace, "diff", "--stat", ref+"...HEAD")
 	if err != nil {
 		return ""
 	}
@@ -8513,7 +8522,7 @@ func runWeavePrune(cmd *cobra.Command, yes, stale, force bool, flags *weaveOutpu
 			}
 			if !force && it.Workspace != "" {
 				if _, statErr := os.Stat(it.Workspace); statErr == nil {
-					if _, statusErr := exec.Command(gitBin(), "-C", it.Workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output(); statusErr != nil {
+					if _, statusErr := workspaceGit("-C", it.Workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output(); statusErr != nil {
 						results = append(results, pruneResult{Issue: it.ID, State: it.State, Workspace: it.Workspace,
 							Merged: merged, Action: "skipped: workspace unreadable; left alone"})
 						continue
@@ -8588,7 +8597,7 @@ func runWeavePrune(cmd *cobra.Command, yes, stale, force bool, flags *weaveOutpu
 			// Best-effort: drop the branch from the user repo if `weave
 			// pull` fetched it earlier. -d (never -D) refuses unmerged.
 			if it.Branch != "" {
-				if exec.Command(gitBin(), "-C", root, "branch", "-d", it.Branch).Run() == nil {
+				if personGit("-C", root, "branch", "-d", it.Branch).Run() == nil {
 					results = append(results, pruneResult{Issue: it.ID, State: it.State, Branch: it.Branch, Merged: merged, Action: "branch_deleted"})
 				}
 			}

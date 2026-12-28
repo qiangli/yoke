@@ -77,6 +77,7 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 	}
 	var out strings.Builder
 	matched := map[string]bool{}
+	hookFailed := false
 	for _, sub := range subs {
 		p := sub.Config().Path
 		if len(want) > 0 && !want[p] {
@@ -88,6 +89,10 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 			opts.RecurseSubmodules = gogit.DefaultSubmoduleRecursionDepth
 		}
 		if err := updateSubmodule(ctx, sub, opts); err != nil {
+			if errors.Is(err, errSubmodulePostCheckout) {
+				hookFailed = true
+				continue
+			}
 			return &ExecResult{
 				Stdout:   out.String(),
 				Stderr:   fmt.Sprintf("fatal: submodule '%s': %v\n", p, err),
@@ -108,8 +113,13 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 			}, nil
 		}
 	}
+	if hookFailed {
+		return &ExecResult{Stdout: out.String(), Stderr: "post-checkout hook failed\n", ExitCode: 1}, nil
+	}
 	return &ExecResult{Stdout: out.String()}, nil
 }
+
+var errSubmodulePostCheckout = errors.New("post-checkout hook failed")
 
 // updateSubmodule fetches what the pin of sub needs and checks it out as
 // `git checkout` does: work that is in the way is refused and kept.
@@ -173,7 +183,7 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 			}
 			h.dir = root
 			if h.run(ctx, "post-checkout", nil, nil, old.String(), st.Expected.String(), "1") != 0 {
-				return errors.New("post-checkout hook failed")
+				return errSubmodulePostCheckout
 			}
 		}
 	}
@@ -186,10 +196,18 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 	}
 	below := *o
 	below.RecurseSubmodules--
+	hookFailed := false
 	for _, s := range nested {
 		if err := updateSubmodule(ctx, s, &below); err != nil {
+			if errors.Is(err, errSubmodulePostCheckout) {
+				hookFailed = true
+				continue
+			}
 			return fmt.Errorf("%s: %w", s.Config().Path, err)
 		}
+	}
+	if hookFailed {
+		return errSubmodulePostCheckout
 	}
 	return nil
 }

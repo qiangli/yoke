@@ -2,7 +2,6 @@ package weave
 
 import (
 	"fmt"
-	"os/exec"
 	"path"
 	"slices"
 	"strconv"
@@ -43,10 +42,10 @@ func productionFile(file string) bool {
 // Compare require paths, not added diff lines: a version bump or regrouping
 // a require block does not introduce a dependency.
 func reviewModules(dir, rev, file string) ([]string, error) {
-	raw, err := exec.Command(gitBin(), "-C", dir, "show", rev+":"+file).Output()
+	raw, err := workspaceGit("-C", dir, "show", rev+":"+file).Output()
 	if err != nil {
 		// A new or deleted go.mod has no requirements on the missing side.
-		if out, e := exec.Command(gitBin(), "-C", dir, "ls-tree", rev, "--", ":(literal)"+file).Output(); e == nil && len(out) == 0 {
+		if out, e := workspaceGit("-C", dir, "ls-tree", rev, "--", ":(literal)"+file).Output(); e == nil && len(out) == 0 {
 			return nil, nil
 		}
 		return nil, err
@@ -70,7 +69,7 @@ func reviewSize(dir, base string, it *weaveItem, perPoint int, reason string, al
 		r.Verdict = "not gated: no points"
 		return r, nil
 	}
-	raw, err := exec.Command(gitBin(), "-C", dir, "diff", "--no-renames", "--numstat", "-z", base+"..HEAD").Output()
+	raw, err := workspaceGit("-C", dir, "diff", "--no-renames", "--numstat", "-z", base+"..HEAD").Output()
 	if err != nil {
 		return r, err
 	}

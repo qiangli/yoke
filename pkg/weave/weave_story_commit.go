@@ -9,7 +9,6 @@ import (
 	issuepkg "github.com/qiangli/yoke/pkg/issue"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -604,7 +603,7 @@ exit "$status"
 
 func gitOutput(repo string, args ...string) (string, error) {
 	argv := append([]string{"-C", repo}, args...)
-	cmd := exec.Command(gitBin(), argv...)
+	cmd := personGit(argv...)
 	// A hook invocation exports GIT_DIR/GIT_WORK_TREE. Passing those through to
 	// `git -C another-repo` makes Git keep operating on the caller's repository
 	// (or treat an empty override as an invalid repo). Remove, do not blank,

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,7 +55,7 @@ func (p WeavePruner) DryRun(ctx context.Context, opt prune.Options) ([]prune.Ite
 		held := false
 		if it.Workspace != "" {
 			if st, statErr := os.Lstat(it.Workspace); statErr == nil && st.IsDir() && weaveContainedArtifact(dir, it.Workspace) == nil {
-				status, statusErr := exec.Command(gitBin(), "-C", it.Workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
+				status, statusErr := workspaceGit("-C", it.Workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
 				ahead := 0
 				if !weaveItemMerged(root, base, it) {
 					ahead, _ = weaveUnmergedAhead(root, base, it)

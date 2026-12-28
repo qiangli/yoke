@@ -35,8 +35,20 @@ func limitedHookRun() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv(HostFallbackEnv)))
 	return v == "refused" || strings.Contains(v, "refused in a run with limits")
 }
+
+type hookLimitKey struct{}
+
+// WithHookLimit refuses repository hooks for a direct Git call under a guard.
+// An @effects declaration alone does not set this marker.
+func WithHookLimit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hookLimitKey{}, true)
+}
+
+func hookLimited(ctx context.Context) bool {
+	return limitedHookRun() || ctx.Value(hookLimitKey{}) != nil
+}
 func hookContext(ctx context.Context, dir, verb string) context.Context {
-	if limitedHookRun() || ctx.Value(internalGitKey{}) != nil {
+	if hookLimited(ctx) || ctx.Value(internalGitKey{}) != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, hookKey{}, &commandHookRun{dir: dir, verb: verb})

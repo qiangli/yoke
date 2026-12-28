@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -108,7 +107,7 @@ func weaveSnapshotLiveTree(root string) (weaveLiveSnapshot, error) {
 	if root == "" {
 		return weaveLiveSnapshot{}, fmt.Errorf("no repo root")
 	}
-	out, err := exec.Command(gitBin(), "-C", root, "status", "--porcelain", "--untracked-files=all").Output()
+	out, err := personGit("-C", root, "status", "--porcelain", "--untracked-files=all").Output()
 	if err != nil {
 		return weaveLiveSnapshot{}, fmt.Errorf("git status in %s: %w", root, err)
 	}

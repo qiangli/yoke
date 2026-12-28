@@ -3,7 +3,6 @@ package weave
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -32,7 +31,7 @@ func weaveRunBranchNames(it *weaveItem) []string {
 }
 
 func gitBranchTip(root, branch string) (string, bool) {
-	out, err := exec.Command(gitBin(), "-C", root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Output()
+	out, err := personGit("-C", root, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Output()
 	if err != nil {
 		return "", false
 	}
@@ -43,7 +42,7 @@ func gitBranchTip(root, branch string) (string, bool) {
 // out, or "" when none does. The main working tree counts: deleting the branch
 // HEAD points at is refused by git anyway, but we want the reason by name.
 func gitBranchWorktree(root, branch string) string {
-	out, err := exec.Command(gitBin(), "-C", root, "worktree", "list", "--porcelain").Output()
+	out, err := personGit("-C", root, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		return ""
 	}
@@ -83,11 +82,11 @@ func weaveRetireBranch(root, base, branch, salvageRef string) (bool, error) {
 		return false, fmt.Errorf("checked out in worktree %s; left alone", wt)
 	}
 	preserved := salvageRef != "" &&
-		exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", tip, salvageRef).Run() == nil
+		personGit("-C", root, "merge-base", "--is-ancestor", tip, salvageRef).Run() == nil
 	if !preserved && !gitBranchIntegrated(root, base, branch) {
 		return false, errors.New("carries a patch not in " + base + "; left alone")
 	}
-	out, err := exec.Command(gitBin(), "-C", root, "update-ref", "-d", "refs/heads/"+branch, tip).CombinedOutput()
+	out, err := personGit("-C", root, "update-ref", "-d", "refs/heads/"+branch, tip).CombinedOutput()
 	if err != nil {
 		return false, fmt.Errorf("tip moved during retirement (%s); left alone", strings.TrimSpace(string(out)))
 	}

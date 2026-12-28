@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -162,7 +161,7 @@ func weaveItemSettled(root, base string, it *weaveItem) (string, bool) {
 			return it.Disposition, true
 		}
 		if it.CommitsAhead > 0 && it.Head != "" && base != "" &&
-			exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", it.Head, base).Run() == nil {
+			personGit("-C", root, "merge-base", "--is-ancestor", it.Head, base).Run() == nil {
 			return weaveDispositionMerged, true
 		}
 		return weaveDispositionEmpty, it.CommitsAhead == 0
@@ -190,7 +189,7 @@ func weaveItemSettled(root, base string, it *weaveItem) (string, bool) {
 	if it.SalvageRef == "" || head == "" {
 		return "", false
 	}
-	if exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", head, it.SalvageRef).Run() != nil {
+	if personGit("-C", root, "merge-base", "--is-ancestor", head, it.SalvageRef).Run() != nil {
 		return "", false
 	}
 	if it.Disposition == weaveDispositionSuperseded {
@@ -208,7 +207,7 @@ func weaveItemSettled(root, base string, it *weaveItem) (string, bool) {
 // stands in front of rm -rf, so "could not measure" refuses.
 func weaveUnsettledLocalRefs(root, base string, it *weaveItem) []string {
 	ws := it.Workspace
-	out, err := exec.Command(gitBin(), "-C", ws, "for-each-ref", "--format=%(objectname) %(refname)").Output()
+	out, err := workspaceGit("-C", ws, "for-each-ref", "--format=%(objectname) %(refname)").Output()
 	if err != nil {
 		return []string{"(refs unreadable)"}
 	}
@@ -220,11 +219,11 @@ func weaveUnsettledLocalRefs(root, base string, it *weaveItem) []string {
 			continue
 		}
 		if strings.HasPrefix(ref, "refs/tags/") {
-			if o, e := exec.Command(gitBin(), "-C", root, "rev-parse", "--verify", "-q", ref).Output(); e == nil && strings.TrimSpace(string(o)) == obj {
+			if o, e := personGit("-C", root, "rev-parse", "--verify", "-q", ref).Output(); e == nil && strings.TrimSpace(string(o)) == obj {
 				continue
 			}
 		}
-		shas, err := exec.Command(gitBin(), "-C", ws, "rev-list", ref, "--not", weaveCountRef(it, base)).Output()
+		shas, err := workspaceGit("-C", ws, "rev-list", ref, "--not", weaveCountRef(it, base)).Output()
 		if err != nil {
 			unsettled = append(unsettled, ref)
 			continue
@@ -238,8 +237,8 @@ func weaveUnsettledLocalRefs(root, base string, it *weaveItem) []string {
 				continue
 			}
 			c := root != "" && base != "" &&
-				(exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", sha, base).Run() == nil ||
-					(it.SalvageRef != "" && exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", sha, it.SalvageRef).Run() == nil) ||
+				(personGit("-C", root, "merge-base", "--is-ancestor", sha, base).Run() == nil ||
+					(it.SalvageRef != "" && personGit("-C", root, "merge-base", "--is-ancestor", sha, it.SalvageRef).Run() == nil) ||
 					weaveSideSalvageContains(root, it.ID, sha))
 			covered[sha] = c
 			if !c {
@@ -272,7 +271,7 @@ func weaveUnsettledSideRefs(root, base string, it *weaveItem) []string {
 // salvage ref `abandon --force` imported for run id (a stash or side branch,
 // refs/salvage/abandoned-<id>-*). Any git failure answers false.
 func weaveSideSalvageContains(root string, id int64, sha string) bool {
-	out, err := exec.Command(gitBin(), "-C", root, "for-each-ref", "--count=1", "--contains", sha,
+	out, err := personGit("-C", root, "for-each-ref", "--count=1", "--contains", sha,
 		"--format=%(refname)", fmt.Sprintf("refs/salvage/abandoned-%d-*", id)).Output()
 	return err == nil && strings.TrimSpace(string(out)) != ""
 }
@@ -460,7 +459,7 @@ func weavePruneOwnedRunWithOptions(dir string, id int64, repo string, opts weave
 			// --ignored here, no workspace the wrapper had touched could ever be
 			// reclaimed, which is how the measured incident accumulated. Same
 			// rule as weaveMeasureDirtiness, which gates abandon and pull.
-			out, err := exec.Command(gitBin(), "-C", path, "status", "--porcelain", "--untracked-files=all").Output()
+			out, err := workspaceGit("-C", path, "status", "--porcelain", "--untracked-files=all").Output()
 			if err != nil || len(out) > 0 {
 				a.Err = "workspace dirty, untracked, or unreadable; left alone"
 				acts = append(acts, a)
@@ -628,7 +627,7 @@ func weavePlanOwnedRunWithOptions(dir, repo string, it *weaveItem, endRetain boo
 		}
 		a := sprintPruneAction{Kind: kind, Repo: repo, Target: path, ByteKind: "apparent_regular_file_bytes"}
 		if kind == "workspace" {
-			out, statusErr := exec.Command(gitBin(), "-C", path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
+			out, statusErr := workspaceGit("-C", path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").Output()
 			if statusErr != nil || len(out) > 0 {
 				a.Err = "workspace dirty, untracked, or unreadable; left alone"
 				actions = append(actions, a)
@@ -654,7 +653,7 @@ func weavePlanOwnedRunWithOptions(dir, repo string, it *weaveItem, endRetain boo
 			continue
 		}
 		a := sprintPruneAction{Kind: "branch", Repo: repo, Target: name, BytesComplete: true}
-		preserved := cur.SalvageRef != "" && exec.Command(gitBin(), "-C", root, "merge-base", "--is-ancestor", name, cur.SalvageRef).Run() == nil
+		preserved := cur.SalvageRef != "" && personGit("-C", root, "merge-base", "--is-ancestor", name, cur.SalvageRef).Run() == nil
 		if wt := gitBranchWorktree(root, name); wt != "" {
 			a.Err = "checked out in worktree " + wt + "; left alone"
 		} else if !preserved && !gitBranchIntegrated(root, base, name) {
@@ -690,7 +689,7 @@ func weaveVerifyReclaimWorkspace(root, base string, it *weaveItem, path string) 
 	if _, ok := weaveItemSettled(root, base, &cp); !ok {
 		return errors.New("claimed workspace gained unintegrated work; left alone")
 	}
-	out, e := exec.Command(gitBin(), "-C", path, "status", "--porcelain", "--untracked-files=all").Output()
+	out, e := workspaceGit("-C", path, "status", "--porcelain", "--untracked-files=all").Output()
 	if e != nil || len(out) > 0 {
 		return errors.New("claimed workspace gained uncommitted work; left alone")
 	}

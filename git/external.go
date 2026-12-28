@@ -291,8 +291,9 @@ func RunCheckedExternal(ctx context.Context, dir string, args []string) (string,
 	return checked(args, res, err)
 }
 
-// Internal operations (including weave and sdlc) suppress repository hooks in
-// both the native engine and a host git selected by RunCheckedExternal.
+// Internal library operations suppress repository hooks in both the native
+// engine and a host git selected by RunCheckedExternal. Weave uses its own
+// scope-aware runner for user checkout operations.
 type internalGitKey struct{}
 
 // RunInternalExternal preserves both output streams for internal callers

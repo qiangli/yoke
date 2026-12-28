@@ -17,7 +17,6 @@ package weave
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -245,7 +244,7 @@ func claimCoversRoot(c *coord.Claim, key string) bool {
 // gitDirtyPaths lists `git status --porcelain` paths, or the error that
 // stopped it, so an unreadable checkout is reported, not taken as clean.
 func gitDirtyPaths(root string) ([]string, error) {
-	out, err := exec.Command(gitBin(), "-C", root, "status", "--porcelain").Output()
+	out, err := personGit("-C", root, "status", "--porcelain").Output()
 	if err != nil {
 		return nil, err
 	}

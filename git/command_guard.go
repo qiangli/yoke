@@ -205,6 +205,70 @@ func commandHooks(ctx context.Context, dir, verb string, args []string) (string,
 	return "", nil
 }
 
+// RefuseHooksForArgv checks a shell-dispatched Git call under an explicit
+// guard before an external Git process can run its hooks. It performs no Git
+// operation. The effects declaration alone never calls this function.
+func RefuseHooksForArgv(ctx context.Context, dir string, args []string) error {
+	ctx = WithHookLimit(ctx)
+	overrides := map[string]string{}
+	for len(args) > 0 {
+		switch args[0] {
+		case "-C":
+			if len(args) < 2 {
+				return nil
+			}
+			if filepath.IsAbs(args[1]) {
+				dir = args[1]
+			} else {
+				dir = filepath.Join(dir, args[1])
+			}
+			args = args[2:]
+		case "-c":
+			if len(args) < 2 {
+				return nil
+			}
+			key, value, ok := strings.Cut(args[1], "=")
+			if ok {
+				overrides[normalizeConfigKey(key)] = value
+			}
+			args = args[2:]
+		case "--no-pager", "-P", "--no-optional-locks":
+			args = args[1:]
+		default:
+			goto verb
+		}
+	}
+verb:
+	if len(args) == 0 {
+		return nil
+	}
+	ctx = WithConfigOverrides(ctx, overrides)
+	var names []string
+	switch args[0] {
+	case "commit":
+		names = []string{"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite"}
+	case "merge", "pull":
+		names = []string{"pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge"}
+	case "push":
+		names = []string{"pre-push"}
+	case "checkout", "switch":
+		names = []string{"post-checkout"}
+	case "worktree":
+		if len(args) > 1 && args[1] == "add" {
+			names = []string{"post-checkout"}
+		}
+	case "add", "status":
+		names = []string{"post-index-change"}
+	case "rebase":
+		names = []string{"pre-rebase", "post-checkout", "post-rewrite"}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	_, err := checkCommandConfig(ctx, dir, args[0], names, slices.Contains(args, "--no-verify"), "")
+	return err
+}
+
 func checkCommandConfig(ctx context.Context, dir, verb string, names []string, noVerify bool, sign string) (string, error) {
 	root, common, err := mainGitDir(dir)
 	if err != nil || verb == "receive-pack" {
@@ -269,7 +333,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 	}
 	// Library calls have no command hook run. Keep the stricter checks
 	// for limited commands and server-side receive hooks.
-	if commandRun(ctx) == nil && !limitedHookRun() && verb != "receive-pack" {
+	if commandRun(ctx) == nil && !hookLimited(ctx) && verb != "receive-pack" {
 		return "", nil
 	}
 	path := filepath.Join(common, "hooks")
@@ -319,7 +383,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 			continue
 		}
-		if !limitedHookRun() && name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
+		if !hookLimited(ctx) && name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
 			warn += "warning: native git skipped " + name + " hook\n"
 			continue
 		}
@@ -428,7 +492,7 @@ func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination s
 }
 
 func cloneTemplateHook(ctx context.Context, path string) (string, error) {
-	if commandRun(ctx) == nil && !limitedHookRun() {
+	if commandRun(ctx) == nil && !hookLimited(ctx) {
 		return "", nil
 	}
 	directory, ok := os.LookupEnv("GIT_TEMPLATE_DIR")

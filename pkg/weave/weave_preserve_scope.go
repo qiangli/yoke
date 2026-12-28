@@ -22,10 +22,10 @@ import (
 // It reports whether the index differs from HEAD, i.e. whether a commit has
 // anything to record.
 func weaveStagePreserveScope(dir string) (bool, error) {
-	if out, err := exec.Command(gitBin(), "-C", dir, "add", "-u").CombinedOutput(); err != nil {
+	if out, err := workspaceGit("-C", dir, "add", "-u").CombinedOutput(); err != nil {
 		return false, fmt.Errorf("git add -u: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	q := exec.Command(gitBin(), "-C", dir, "diff", "--cached", "--quiet", "--ignore-submodules=none")
+	q := workspaceGit("-C", dir, "diff", "--cached", "--quiet", "--ignore-submodules=none")
 	err := q.Run()
 	if err == nil {
 		return false, nil

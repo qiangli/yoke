@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -178,7 +177,7 @@ func weaveReviewCommitCount(workspace, base string) int {
 	if base == "" {
 		return 0
 	}
-	out, err := exec.Command(gitBin(), "-C", workspace, "rev-list", "--count", base+"..HEAD").Output()
+	out, err := workspaceGit("-C", workspace, "rev-list", "--count", base+"..HEAD").Output()
 	if err != nil {
 		return 0
 	}
@@ -190,7 +189,7 @@ func weaveReviewDiffStat(workspace, base string) (files, insertions int) {
 	if base == "" {
 		return 0, 0
 	}
-	out, err := exec.Command(gitBin(), "-C", workspace, "diff", "--numstat", base+"..HEAD").Output()
+	out, err := workspaceGit("-C", workspace, "diff", "--numstat", base+"..HEAD").Output()
 	if err != nil {
 		return 0, 0
 	}
@@ -214,7 +213,7 @@ func weaveReviewBaseRef(workspace, base string) string {
 		if ref == "" || ref == "origin/" || ref == "refs/remotes/origin/" {
 			continue
 		}
-		if err := exec.Command(gitBin(), "-C", workspace, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Run(); err == nil {
+		if err := workspaceGit("-C", workspace, "rev-parse", "--verify", "--quiet", ref+"^{commit}").Run(); err == nil {
 			return ref
 		}
 	}
