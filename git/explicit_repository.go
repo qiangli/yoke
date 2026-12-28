@@ -135,7 +135,7 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 		}
 		var result *ExecResult
 		if verb == "add" {
-			result, err = addExplicitWorktree(base, worktree, indexPath, args)
+			result, err = addExplicitWorktree(base, cwd, worktree, indexPath, args)
 		} else {
 			result, err = execHandlers[verb](ctx, base, args)
 		}

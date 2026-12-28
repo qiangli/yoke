@@ -349,7 +349,7 @@ func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, erro
 
 // addExplicitWorktree stages named, tracked regular files from --work-tree.
 // Validate every operand before creating blobs or publishing the index.
-func addExplicitWorktree(dir, tree, indexPath string, args []string) (result *ExecResult, retErr error) {
+func addExplicitWorktree(dir, cwd, tree, indexPath string, args []string) (result *ExecResult, retErr error) {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -374,7 +374,14 @@ func addExplicitWorktree(dir, tree, indexPath string, args []string) (result *Ex
 	if !filepath.IsAbs(tree) {
 		tree = filepath.Join(dir, tree)
 	}
-	tree, err = filepath.Abs(tree)
+	// Both names are resolved, so a work tree reached through a symbolic
+	// link is walked like the folder itself and operands get the prefix of
+	// the folder the command really runs in.
+	tree, err = filepath.EvalSymlinks(tree)
+	if err != nil {
+		return nil, err
+	}
+	cwd, err = filepath.EvalSymlinks(cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +400,7 @@ func addExplicitWorktree(dir, tree, indexPath string, args []string) (result *Ex
 		data  []byte
 		mode  filemode.FileMode
 	}
-	names, err := explicitAddPaths(tree, dir, idx, args)
+	names, err := explicitAddPaths(tree, cwd, idx, args)
 	if err != nil {
 		return nil, err
 	}
@@ -446,14 +453,10 @@ func addExplicitWorktree(dir, tree, indexPath string, args []string) (result *Ex
 
 // Expand directory operands against both the checkout and its index, so
 // tracked files removed from the explicit worktree are included as well.
-func explicitAddPaths(tree, dir string, idx *index.Index, args []string) ([]string, error) {
+func explicitAddPaths(tree, cwd string, idx *index.Index, args []string) ([]string, error) {
 	info, err := os.Stat(tree)
 	if err != nil || !info.IsDir() {
 		return nil, ErrUnsupported
-	}
-	cwd, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
 	}
 	prefix, err := filepath.Rel(tree, cwd)
 	if err != nil || !filepath.IsLocal(prefix) {

@@ -467,3 +467,85 @@ func TestExplicitRepositoryConcurrentScripts(t *testing.T) {
 		}
 	}
 }
+
+// Operands of add count from the folder the command runs in, and a work tree
+// reached through a symbolic link is walked like the folder itself.
+func TestExplicitAddCurrentFolderAndLinkedTree(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip(err)
+	}
+	for _, untracked := range []bool{false, true} {
+		parent := t.TempDir()
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		put := func(name, text string) {
+			t.Helper()
+			name = filepath.Join(parent, name)
+			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("r/a", "top\n")
+		put("r/sub/a", "low\n")
+		put("wt/a", "TOP2\n")
+		put("wt/sub/a", "LOW2\n")
+		if untracked {
+			put("wt/new", "new\n")
+		}
+		repo, tree, link := filepath.Join(parent, "r"), filepath.Join(parent, "wt"), filepath.Join(parent, "link")
+		if err := os.Symlink("wt", link); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "one"}} {
+			if _, stderr, code := explicitHost(t, repo, args...); code != 0 {
+				t.Fatal(stderr)
+			}
+		}
+		admin := "--git-dir=" + filepath.Join(repo, ".git")
+		for _, tc := range []struct {
+			dir  string
+			args []string
+		}{
+			{"wt/sub", []string{admin, "--work-tree=" + tree, "add", "a"}},
+			{"wt/sub", []string{admin, "--work-tree=" + tree, "add", "--", "a"}},
+			{"wt/sub", []string{admin, "--work-tree=" + tree, "add", "."}},
+			{"wt/sub", []string{"--git-dir=../../r/.git", "--work-tree=..", "add", "a"}},
+			{"wt/sub", []string{admin, "--work-tree=" + link, "add", "a"}},
+			{"link/sub", []string{admin, "--work-tree=" + tree, "add", "a"}},
+			{"wt", []string{admin, "--work-tree=" + link, "add", "."}},
+			{"wt", []string{admin, "add", "a"}},
+			{"r/sub", []string{admin, "--work-tree=" + tree, "add", "a"}},
+		} {
+			staged := func() string {
+				out, stderr, code := explicitHost(t, repo, "diff", "--cached", "--name-only")
+				if code != 0 {
+					t.Fatal(stderr)
+				}
+				if _, stderr, code := explicitHost(t, repo, "reset", "-q"); code != 0 {
+					t.Fatal(stderr)
+				}
+				return out
+			}
+			dir := filepath.Join(parent, tc.dir)
+			_, _, hostCode := explicitHost(t, dir, tc.args...)
+			want := staged()
+			r, err := Exec(context.Background(), dir, tc.args)
+			got := staged()
+			if err != nil || r.ExitCode != 0 {
+				if got != "" {
+					t.Errorf("%s %q refused but staged %q", tc.dir, tc.args, got)
+				}
+				if !untracked && tc.dir != "r/sub" {
+					t.Errorf("%s %q refused: %v %+v", tc.dir, tc.args, err, r)
+				}
+				continue
+			}
+			if hostCode != 0 || got != want {
+				t.Errorf("%s %q staged %q, git %q (exit %d)", tc.dir, tc.args, got, want, hostCode)
+			}
+		}
+	}
+}
