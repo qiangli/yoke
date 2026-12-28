@@ -120,6 +120,9 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 			if !explicitObjectArgs(verb, args) {
 				return nil, ErrUnsupported
 			}
+			if usesCurrentFolder(verb, args) && !sameGitPath(cwd, worktree) {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: native git cannot apply names from the current folder with explicit repository selection to " + verb + "\n"}, nil
+			}
 		}
 		if err := repositoryEnvironmentWithSelection(base, verb, true, args...); err != nil {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -176,6 +179,16 @@ func explicitAddHookPath(ctx context.Context, base string, externalWorktreeEnv b
 		}
 	}
 	return nil
+}
+
+// usesCurrentFolder reports whether git reads names from the place of the
+// current folder in the work tree: the object verbs run in the repository's
+// own folder, where such a name means another file.
+func usesCurrentFolder(verb string, args []string) bool {
+	if verb == "ls-tree" && !slices.Contains(args, "--full-tree") {
+		return true
+	}
+	return slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, ":./") || strings.Contains(a, ":../") })
 }
 
 func explicitObjectCommand(verb string) bool {

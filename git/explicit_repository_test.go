@@ -549,3 +549,58 @@ func TestExplicitAddCurrentFolderAndLinkedTree(t *testing.T) {
 		}
 	}
 }
+
+// A verb that would read a name from the current folder answers as git does
+// or refuses; it never answers with the file of another folder.
+func TestExplicitObjectNamesFromCurrentFolder(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	parent := t.TempDir()
+	for name, text := range map[string]string{"r/a": "top\n", "r/sub/a": "low\n", "r/sub/deep/b": "b\n", "wt/a": "x\n", "wt/sub/a": "y\n", "out/a": "z\n"} {
+		name = filepath.Join(parent, name)
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo, tree := filepath.Join(parent, "r"), filepath.Join(parent, "wt")
+	if err := os.Symlink("wt/sub", filepath.Join(parent, "in")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "one"}} {
+		if _, stderr, code := explicitHost(t, repo, args...); code != 0 {
+			t.Fatal(stderr)
+		}
+	}
+	admin := "--git-dir=" + filepath.Join(repo, ".git")
+	answered := 0
+	for _, dir := range []string{"wt", "wt/sub", "in", "out", "r", "r/sub"} {
+		for _, place := range [][]string{{admin}, {admin, "--work-tree=" + tree}, {"--work-tree=" + tree, admin}} {
+			for _, args := range [][]string{
+				{"ls-tree", "HEAD"}, {"ls-tree", "HEAD", "a"}, {"ls-tree", "HEAD", "./"}, {"ls-tree", "-r", "--name-only", "HEAD"},
+				{"ls-tree", "--full-name", "HEAD"}, {"ls-tree", "--full-tree", "HEAD"}, {"ls-tree", "HEAD:sub"}, {"ls-tree", "HEAD:./"},
+				{"rev-parse", "--verify", "HEAD:a"}, {"rev-parse", "--verify", "HEAD:./a"}, {"rev-parse", "--verify", "HEAD:../a"}, {"rev-parse", "--verify", ":./a"},
+				{"cat-file", "-p", "HEAD:a"}, {"cat-file", "-p", "HEAD:./a"}, {"cat-file", "-t", "HEAD:./a"}, {"merge-base", "HEAD", "HEAD"}, {"show-ref"},
+			} {
+				argv := append(append([]string{}, place...), args...)
+				want, _, hostCode := explicitHost(t, filepath.Join(parent, dir), argv...)
+				r, err := Exec(context.Background(), filepath.Join(parent, dir), argv)
+				if err != nil || r.ExitCode != 0 {
+					continue // a refusal
+				}
+				answered++
+				if hostCode != 0 || r.Stdout != want {
+					t.Errorf("%s %q answered %q, git %q (exit %d)", dir, argv, r.Stdout, want, hostCode)
+				}
+			}
+		}
+	}
+	if answered < 100 {
+		t.Errorf("only %d forms were answered", answered)
+	}
+}
