@@ -426,3 +426,14 @@ func TestInheritedGitSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestClusteredMessageAndLogFormat(t *testing.T) {
+	host, native := explicitFixture(t)
+	for _, args := range [][]string{{"commit", "--allow-empty", "-qm", "a/../b"}, {"log", "-1", "--format=%H a/../b"}} {
+		h, he, hc := explicitHost(t, host, args...)
+		n, ne, nc := explicitNative(t, native, args...)
+		if h != n || he != ne || hc != nc {
+			t.Errorf("host %q %q %d; native %q %q %d", h, he, hc, n, ne, nc)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -231,30 +232,18 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// Several handlers normalize operand paths before opening them. A linked
 	// parent followed by .. would then name another file. Refuse before any
 	// handler can write until that operand has a dedicated physical-path path.
-	options := true
-	for i := 1; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			options = false
-		}
-		if options && args[0] == "commit" && (arg == "-m" || arg == "-am" || arg == "--message") || options && args[0] == "log" && arg == "--grep" {
-			i++
-			continue
-		}
-		if options && (args[0] == "log" && strings.HasPrefix(arg, "--grep=") || args[0] == "commit" && (strings.HasPrefix(arg, "--message=") || strings.HasPrefix(arg, "-m"))) {
-			continue
-		}
-		path := arg
-		if _, value, ok := strings.Cut(path, "="); ok {
-			path = value
-		}
-		if !strings.Contains(path, "/..") && !strings.Contains(path, `\..`) {
-			continue
-		}
-		physical, err := ResolvePath(dir, path, true)
-		clean, cleanErr := ResolvePath(dir, filepath.Clean(path), true)
-		if err != nil || cleanErr != nil || physical != clean {
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: cannot safely resolve linked parent in operand " + arg + "\n"}, nil
+	// Commit and log validate paths after their handlers have parsed options.
+	if args[0] != "commit" && args[0] != "log" {
+		for _, arg := range args[1:] {
+			path := arg
+			if strings.HasPrefix(arg, "-") {
+				if _, v, ok := strings.Cut(arg, "="); ok {
+					path = v
+				}
+			}
+			if result := linkedParentRefusal(dir, path); result != nil {
+				return result, nil
+			}
 		}
 	}
 	if noAdvice && args[0] == "status" {
@@ -361,6 +350,18 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		res.Stderr += warn
 	}
 	return res, err
+}
+
+func linkedParentRefusal(dir, path string) *ExecResult {
+	if !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return nil
+	}
+	physical, err := ResolvePath(dir, path, true)
+	clean, cleanErr := ResolvePath(dir, filepath.Clean(path), true)
+	if err != nil || cleanErr != nil || physical != clean {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: cannot safely resolve linked parent in operand " + path + "\n"}
+	}
+	return nil
 }
 
 func finalLink(path string) bool {

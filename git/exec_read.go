@@ -959,6 +959,11 @@ flags:
 		}
 	}
 
+	for _, path := range rawPaths {
+		if result := linkedParentRefusal(dir, path); result != nil {
+			return result, nil
+		}
+	}
 	paths, err := readPathspecs(repo, dir, rawPaths, true)
 	if err != nil {
 		return nil, err
@@ -3114,8 +3119,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			include = true
 		case arg != "" && !strings.HasPrefix(arg, "-"):
 			paths = append(paths, arg)
-		case arg == "-m" || arg == "-am":
-			all = all || arg == "-am"
+		case arg == "-m":
 			if i+1 >= len(args) {
 				return nil, ErrUnsupported
 			}
@@ -3209,6 +3213,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			}
 		default:
 			return nil, ErrUnsupported
+		}
+	}
+	for _, path := range append(slices.Clone(paths), messageFile) {
+		if result := linkedParentRefusal(dir, path); result != nil {
+			return result, nil
 		}
 	}
 	if resetAuthor && (!amend || hasAuthor) {
