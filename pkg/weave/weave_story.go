@@ -410,14 +410,20 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 	// The JSON is the complete board: supervision and the web board read it.
 	hide := mode != weavecli.OutputJSON && hideBashySprints()
 	stories := make([]*weaveStory, 0, len(q.Stories))
+	hidden := 0
 	for _, s := range q.Stories {
 		if hide && OnlyBashySource(s.StoryRoots) {
+			hidden++
 			continue
 		}
 		if (epic == "" || s.Epic == epic) && (len(columns) == 0 || columns[s.Column]) {
 			stories = append(stories, s)
 		}
 	}
+	if hidden > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%d of bashy's own sprints left out; to see them: console Settings, \"Bashy's own sprints\", Show\n", hidden)
+	}
+
 	sort.Slice(stories, func(i, j int) bool { return stories[i].ID < stories[j].ID })
 	// Sprints the checkout's stories name that this host has no card for: a
 	// fresh clone sees the team's sprints here, and the first verb that names
