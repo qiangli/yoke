@@ -455,6 +455,9 @@ live seat. Task handoffs may be many; if several are current it lists them.`,
 					if held := mostRecentClaimed(dir, roots); held != nil {
 						fmt.Fprintf(out, "STATUS: active — the %s seat is held by %s since %s\n  (%s; no handoff in flight — `bashy resume --all` for the register)\n",
 							held.SeatRole(), ownerOf(held), held.ResumedAt.Format(time.RFC3339), held.ID)
+						if claim {
+							return fmt.Errorf("already held by %s, inspect the register with bashy resume --all", ownerOf(held))
+						}
 						return nil
 					}
 					return err

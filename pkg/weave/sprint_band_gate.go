@@ -88,7 +88,7 @@ func checkSprintManagerBand(cmd *cobra.Command, id int64, owner string) error {
 		return err
 	}
 	if !ok {
-		fmt.Fprintf(cmd.ErrOrStderr(), "manager fallback: %s is L%s (no L4 free)\n", owner, strings.TrimPrefix(why, "current L"))
+		fmt.Fprintf(cmd.ErrOrStderr(), "manager fallback: %s is L%s (below L4)\n", owner, strings.TrimPrefix(why, "current L"))
 		return nil
 	}
 	fmt.Fprintf(cmd.ErrOrStderr(), "manager gate: %s eligible (%s)\n", owner, why)

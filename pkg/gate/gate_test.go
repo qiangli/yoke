@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -154,6 +155,26 @@ func TestPassRecordsEvidenceWithoutCarryingIt(t *testing.T) {
 	}
 	if res.Checks[0].OutputBytes == 0 {
 		t.Fatal("a passing check forgot that it produced evidence")
+	}
+}
+
+func TestSilentCheckExplainsAbstention(t *testing.T) {
+	requirePOSIXShell(t)
+	if os.Getenv("TEST_GATE_SILENT_CHILD") == "1" {
+		cmd := NewGateCmd()
+		cmd.SetArgs([]string{"--command", "true"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestSilentCheckExplainsAbstention$")
+	child.Dir = t.TempDir()
+	child.Env = append(os.Environ(), "TEST_GATE_SILENT_CHILD=1", "SHELL=/bin/sh")
+	out, err := child.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != ExitFailed || !strings.Contains(string(out), "no output") || !strings.Contains(string(out), "wc -c") {
+		t.Fatalf("silent check: %v %s", err, out)
 	}
 }
 

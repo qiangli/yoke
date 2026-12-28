@@ -52,6 +52,14 @@ func TestHandoffCreateAndClaimEmitHostEvents(t *testing.T) {
 		t.Fatalf("resume --claim: %v\n%s", err, out.String())
 	}
 
+	again := NewResumeCmd()
+	again.SetOut(&out)
+	again.SetErr(&out)
+	again.SetArgs([]string{"--claim"})
+	if err := again.Execute(); err == nil || !strings.Contains(err.Error(), "held") {
+		t.Fatalf("second claim should report the holder: %v", err)
+	}
+
 	events, err := room.Timeline(0)
 	if err != nil {
 		t.Fatal(err)

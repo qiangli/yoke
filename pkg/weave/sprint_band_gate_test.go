@@ -102,7 +102,7 @@ func TestBandGateShouldMustOverride(t *testing.T) {
 	if err := checkSprintManagerBand(cmd, 1, "agent-b"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stderr.String(), "manager fallback: agent-b is L3 (no L4 free)") {
+	if !strings.Contains(stderr.String(), "manager fallback: agent-b is L3 (below L4)") {
 		t.Fatal(stderr.String())
 	}
 	snapshot, err := sprintOwnerSnapshot(1)

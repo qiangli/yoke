@@ -30,7 +30,8 @@ func NewGateCmd() *cobra.Command {
 		Use:   "gate",
 		Short: "does this project pass? (the one command that decides)",
 		Long: `gate runs the project's gate — the command that decides pass/fail — and
-returns the verdict.
+returns the verdict. A check that exits 0 with no output gives ABSTAIN
+(exit 3). Print evidence on success, for example test -s report && wc -c report.
 
 It exists because bashy had no Test verb. Not because nobody tested, but because
 the gate was spelled FOUR incompatible ways, each privately:
@@ -93,7 +94,7 @@ to say what passing MEANS. That is how a green check mark comes to mean nothing.
 					if !c.Passed {
 						mark = "FAIL"
 					} else if c.OutputBytes == 0 {
-						mark = "ABSTAIN"
+						mark = "ABSTAIN (no output, print evidence on success, e.g. test -s report && wc -c report)"
 					}
 					fmt.Fprintf(cmd.OutOrStdout(), "  %s  %s  (%s)\n", mark, c.Command, c.Duration)
 					if !c.Passed && c.Output != "" {
