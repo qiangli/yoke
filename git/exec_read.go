@@ -4842,15 +4842,11 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 		if cerr != nil {
 			return nil, ErrUnsupported
 		}
-		rc, ok := cfg.Remotes[remoteName]
-		if !ok {
+		if _, ok := cfg.Remotes[remoteName]; !ok {
 			return &ExecResult{
 				Stderr:   fmt.Sprintf("error: No such remote '%s'\n", remoteName),
 				ExitCode: 2,
 			}, nil
-		}
-		if len(rc.URLs) > 1 {
-			return nil, ErrUnsupported
 		}
 		if _, err := ConfigSet(dir, "remote."+remoteName+".url", args[2], false, false); err != nil {
 			return trackingRefusal(err), nil

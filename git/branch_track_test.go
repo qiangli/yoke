@@ -121,10 +121,10 @@ func TestCloneUnbornIsGits(t *testing.T) {
 func TestBranchSettingsLeaveTheRestAlone(t *testing.T) {
 	src := safetyRepo(t)
 	mustRealGit(t, src, "branch", "feat")
-	const mine = "# my note\n[alias] ; trailing\n\tst = status\n[branch \"feat\"]\n\tdescription = kept\n\tpushRemote = mine\n" +
+	const mine = "# my note\n[remote \"pushes\"]\n\turl = /p\n\tpushurl = /q\n[alias] ; trailing\n\tst = status\n[branch \"feat\"]\n\tdescription = kept\n\tpushRemote = mine\n" +
 		"[branch \"q\"]\n\trebase = merges\n[url \"https://h.invalid/\"]\n\tinsteadOf = gh:\n\tinsteadOf = hub:\n[include]\n\tpath = more\n"
 	for _, args := range []string{
-		"checkout feat", "switch feat", "checkout -b z origin/feat", "branch z origin/feat", "remote add up /x", "remote set-url origin /y",
+		"checkout feat", "switch feat", "checkout -b z origin/feat", "branch z origin/feat", "remote add up /x", "remote set-url origin /y", "remote set-url pushes /y",
 		"push -q -u origin HEAD:refs/heads/pushed", "push -u origin master",
 	} {
 		t.Run(args, func(t *testing.T) {
@@ -153,7 +153,11 @@ func TestBranchSettingsLeaveTheRestAlone(t *testing.T) {
 					mustRealGit(t, dir, strings.Fields(args)...)
 				}
 				after, _ := os.ReadFile(path)
-				got[i] = string(after)
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[i] = info.Mode().String() + "\n" + string(after)
 			}
 			if got[0] != got[1] {
 				t.Errorf("ours:\n%s\ngit:\n%s", got[0], got[1])

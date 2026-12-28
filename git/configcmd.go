@@ -341,6 +341,9 @@ func prepareConfig(path string, edit func([]byte) ([]byte, error)) (_ *pendingCo
 		}
 	}()
 	data, err := os.ReadFile(path)
+	if err == nil {
+		err = os.Chmod(lock.Name(), mode) // as it was, whatever the umask
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
