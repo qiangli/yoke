@@ -32,7 +32,7 @@ func sharpFixture(t *testing.T, runner BashSharpRunner) (*config, Skill, Source,
 }
 
 func TestBashSharpRun(t *testing.T) {
-	for _, code := range []int{0, 3} {
+	for _, code := range []int{0, 3, 126} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			t.Setenv("SKILL_RUN_ENV", "inherited")
 			cwd := t.TempDir()
@@ -61,6 +61,9 @@ func TestBashSharpRun(t *testing.T) {
 			cfg.bashSharpRunner = func(context.Context, string, []string, string, io.Writer, io.Writer) (int, error) { return code, nil }
 			f.opts[2] = WithBashSharpRunner(cfg.bashSharpRunner)
 			stdout, _, err := f.run("run", "sharp", "--json")
+			if code == 126 && ExitCode(err) != 126 {
+				t.Fatalf("refused skill exit = %d, want 126", ExitCode(err))
+			}
 			if (err == nil) != (code == 0) || !strings.Contains(stdout, `"identity":"h`) {
 				t.Fatalf("CLI: %s %v", stdout, err)
 			}

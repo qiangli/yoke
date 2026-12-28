@@ -1274,6 +1274,9 @@ func runRun(cmd *cobra.Command, cfg *config, name string, asJSON, adapt bool, re
 		return err
 	}
 	if !rec.Attest.Valid {
+		if rec.Status != nil && *rec.Status == 126 {
+			return fmt.Errorf("skills: %q: %w", name, errRunRefused)
+		}
 		return fmt.Errorf("skills: %q contract not satisfied", name)
 	}
 	return nil

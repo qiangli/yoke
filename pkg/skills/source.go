@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -73,7 +74,14 @@ func projectSkillsDir() string {
 }
 
 // ExitCode maps a cobra error to the repo exit convention (2 usage, 1 otherwise).
-func ExitCode(err error) int { return assetring.ExitCode(err) }
+func ExitCode(err error) int {
+	if errors.Is(err, errRunRefused) {
+		return 126
+	}
+	return assetring.ExitCode(err)
+}
+
+var errRunRefused = errors.New("execution refused (exit 126), check the skill's declared limits")
 
 // Listing is one catalog row: the skill plus its applicability verdict
 // at this host's coordinate.
