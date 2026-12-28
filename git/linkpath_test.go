@@ -141,3 +141,63 @@ func TestResolveLinkedParents(t *testing.T) {
 		}
 	}
 }
+
+func TestInitLinkedParentAndEmptyDashC(t *testing.T) {
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(top, "deep", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("deep/sub", filepath.Join(top, "link")); err != nil {
+		t.Skip(err)
+	}
+
+	// Typed Init with linked parent must initialize physical deep/typed/.git, never lexical top/typed/.git.
+	initRes, err := Init(InitOptions{Path: top + "/link/../typed"})
+	if err != nil {
+		t.Fatalf("Init linked parent: %v", err)
+	}
+	wantMsg := "Initialized empty Git repository in " + filepath.ToSlash(filepath.Join(top, "deep", "typed")) + "/.git/"
+	if initRes.Message != wantMsg {
+		t.Fatalf("Init message = %q, want %q", initRes.Message, wantMsg)
+	}
+	if _, err := os.Stat(filepath.Join(top, "deep", "typed", ".git", "HEAD")); err != nil {
+		t.Fatalf("missing physical .git/HEAD: %v", err)
+	}
+	for _, sub := range []string{"hooks", "info"} {
+		if fi, err := os.Stat(filepath.Join(top, "deep", "typed", ".git", sub)); err != nil || !fi.IsDir() {
+			t.Fatalf("missing template %s dir: %v", sub, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(top, "typed")); !os.IsNotExist(err) {
+		t.Fatalf("lexical path unexpectedly created: %v", err)
+	}
+
+	// Exec init and bare init through linked parent must match /usr/bin/git.
+	res, err := Exec(context.Background(), top, []string{"init", "link/../exec-repo"})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec init linked parent: res=%+v err=%v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(top, "deep", "exec-repo", ".git", "HEAD")); err != nil {
+		t.Fatalf("missing physical exec-repo .git/HEAD: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(top, "exec-repo")); !os.IsNotExist(err) {
+		t.Fatalf("lexical exec-repo unexpectedly created: %v", err)
+	}
+
+	res, err = Exec(context.Background(), top, []string{"init", "--bare", "link/../bare.git"})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec init --bare linked parent: res=%+v err=%v", res, err)
+	}
+	if fi, err := os.Stat(filepath.Join(top, "deep", "bare.git", "hooks")); err != nil || !fi.IsDir() {
+		t.Fatalf("missing bare hooks dir: %v", err)
+	}
+
+	// Empty -C "" is a no-op in Git.
+	res, err = Exec(context.Background(), filepath.Join(top, "deep", "typed"), []string{"-C", "", "rev-parse", "--git-dir"})
+	if err != nil || res.ExitCode != 0 || strings.TrimSpace(res.Stdout) != ".git" {
+		t.Fatalf("Exec -C empty: res=%+v err=%v", res, err)
+	}
+}

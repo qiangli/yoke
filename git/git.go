@@ -155,15 +155,20 @@ func Clone(opts CloneOptions) (*Result, error) {
 	return res, err
 }
 func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, returnErr error) {
+	if opts.Path == "" {
+		opts.Path = cloneDefaultPath(opts.URL)
+	}
+	resolvedClonePath, err := ResolveCreationPath("", opts.Path, true)
+	if err != nil {
+		return nil, err
+	}
+	opts.Path = resolvedClonePath
 	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
 		return nil, err
 	}
 	templateHook, err := templateHooksPath(ctx, opts.Path)
 	if err != nil {
 		return nil, err
-	}
-	if opts.Path == "" {
-		opts.Path = cloneDefaultPath(opts.URL)
 	}
 
 	names := []string{"reference-transaction"}
@@ -350,11 +355,16 @@ func Init(opts InitOptions) (*Result, error) {
 }
 
 func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
-	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
-		return nil, err
-	}
 	if opts.Path == "" {
 		opts.Path = "."
+	}
+	resolvedInitPath, err := ResolveCreationPath("", opts.Path, true)
+	if err != nil {
+		return nil, fmt.Errorf("init failed: %w", err)
+	}
+	opts.Path = resolvedInitPath
+	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
+		return nil, err
 	}
 	template, err := templateHooksPath(ctx, opts.Path)
 	if err != nil {

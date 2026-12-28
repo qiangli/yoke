@@ -268,7 +268,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// parent followed by .. would then name another file. Refuse before any
 	// handler can write until that operand has a dedicated physical-path path.
 	// Commit and log validate paths after their handlers have parsed options.
-	if args[0] != "commit" && args[0] != "log" {
+	if args[0] != "commit" && args[0] != "log" && args[0] != "init" {
 		for _, arg := range args[1:] {
 			path := arg
 			if strings.HasPrefix(arg, "-") {
