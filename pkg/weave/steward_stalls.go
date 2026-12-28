@@ -1,11 +1,9 @@
 package weave
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -422,7 +420,7 @@ func saveRunWork(run sprintRun) (string, error) {
 	}
 	_, pushErr := pushWorkspaceWithPersonHooks(q.Root, it.Workspace, branch)
 	if pushErr == nil {
-		if diff, err := workspaceGitOut(it.Workspace, "status", "--porcelain", "--untracked-files=all"); err == nil && strings.TrimSpace(diff) == "" {
+		if diff, err := workspaceGitOut(it.Workspace, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"); err == nil && strings.TrimSpace(diff) == "" {
 			return "pushed " + branch, nil
 		}
 	}
@@ -432,40 +430,6 @@ func saveRunWork(run sprintRun) (string, error) {
 		}
 		return "", fmt.Errorf("patch not saved: %w", err)
 	}
-	base := it.BaseSHA
-	var patch strings.Builder
-	formatArgs := []string{"format-patch", "--stdout", "--binary"}
-	if base != "" {
-		formatArgs = append(formatArgs, base+"..HEAD")
-	} else {
-		formatArgs = append(formatArgs, "--root", "HEAD")
-	}
-	out, err := workspaceGitOut(it.Workspace, formatArgs...)
-	if err != nil {
-		return fail(fmt.Errorf("format commits: %w", err))
-	}
-	patch.WriteString(out)
-	out, err = workspaceGitOut(it.Workspace, "diff", "--binary", "HEAD")
-	if err != nil {
-		return fail(fmt.Errorf("diff workspace: %w", err))
-	}
-	patch.WriteString(out)
-	untracked, err := workspaceGitOut(it.Workspace, "ls-files", "--others", "--exclude-standard", "-z")
-	if err != nil {
-		return fail(fmt.Errorf("list untracked files: %w", err))
-	}
-	for _, name := range strings.Split(strings.TrimSuffix(untracked, "\x00"), "\x00") {
-		if name == "" {
-			continue
-		}
-		out, err := workspaceGit("-C", it.Workspace, "diff", "--no-index", "--binary", "--", os.DevNull, name).Output()
-		if err != nil {
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
-				return fail(fmt.Errorf("diff untracked %q: %w", name, err))
-			}
-		}
-		patch.Write(out)
-	}
 	store, err := sprintStoreDir()
 	if err != nil {
 		return fail(err)
@@ -474,38 +438,14 @@ func saveRunWork(run sprintRun) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fail(err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".reaped-*.patch")
+	where, err := saveWorkerFiles(it.Workspace, it.BaseSHA, path)
 	if err != nil {
 		return fail(err)
 	}
-	defer os.Remove(tmp.Name())
-	data := []byte(patch.String())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return fail(err)
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return fail(err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fail(err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fail(err)
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fail(err)
-	}
-	read, err := os.ReadFile(path)
-	if err != nil || !bytes.Equal(read, data) {
-		return fail(fmt.Errorf("verify patch %s: %v", path, err))
-	}
 	if pushErr != nil {
-		return "patch " + path + " (push failed: " + pushErr.Error() + ")", nil
+		where += " (push failed: " + pushErr.Error() + ")"
 	}
-	return "patch " + path, nil
+	return where, nil
 }
 
 // HourlyStallLine counts the steward's stall entries over the last hour.
