@@ -210,6 +210,10 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 				return &ExecResult{Stderr: "error: -C requires a directory\n", ExitCode: 128}, nil
 			}
 			cdir := args[i+1]
+			if cdir == "" {
+				i += 2
+				continue
+			}
 			var err error
 			resolved, err := ResolvePath(dir, cdir, false)
 			if err != nil {
@@ -242,6 +246,23 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	}
 	if len(args) == 0 {
 		return &ExecResult{Stderr: "usage: " + CLIName + " <subcommand> [args...]\n", ExitCode: 2}, nil
+	}
+	if os.Getenv("GIT_EXTERNAL_DIFF") != "" {
+		switch args[0] {
+		case "diff", "diff-files", "diff-index", "diff-tree", "show":
+			if !slices.Contains(args[1:], "--no-ext-diff") {
+				return nil, ErrUnsupported
+			}
+		case "log":
+			if slices.ContainsFunc(args[1:], func(a string) bool { return a == "-p" || a == "--patch" }) && !slices.Contains(args[1:], "--no-ext-diff") {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+	if tp := os.Getenv("GIT_TRACE_PACKET"); tp != "" && tp != "0" && !strings.EqualFold(tp, "false") {
+		if slices.Contains([]string{"fetch", "push", "pull", "clone", "ls-remote"}, args[0]) {
+			return nil, ErrUnsupported
+		}
 	}
 	// Several handlers normalize operand paths before opening them. A linked
 	// parent followed by .. would then name another file. Refuse before any
@@ -586,10 +607,13 @@ func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, e
 		return nil, ErrUnsupported
 	}
 	opts.URL = bundleURLFromDir(dir, rest[0])
+	var displayPath string
 	if len(rest) == 2 {
 		opts.Path = rest[1]
+		displayPath = rest[1]
 	} else {
 		opts.Path = cloneDefaultPath(opts.URL)
+		displayPath = opts.Path
 	}
 	if !filepath.IsAbs(opts.Path) {
 		opts.Path = dir + string(filepath.Separator) + opts.Path
@@ -627,12 +651,12 @@ func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, e
 		}
 	}
 	out := &ExecResult{Stderr: warn.String() + res.Warnings}
+	if !quiet {
+		out.Stderr = fmt.Sprintf("Cloning into '%s'...\n", displayPath) + out.Stderr
+	}
 	out.ExitCode, err = cloneHook(ctx, opts)
 	if err != nil {
 		return nil, err
-	}
-	if !quiet {
-		out.Stdout = res.Message + "\n"
 	}
 	return out, nil
 }

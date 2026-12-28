@@ -31,7 +31,13 @@ func indexTree(repo *gogit.Repository) (*object.Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return entriesTree(ov, idx.Entries)
+	entries := make([]*index.Entry, 0, len(idx.Entries))
+	for _, e := range idx.Entries {
+		if !e.IntentToAdd {
+			entries = append(entries, e)
+		}
+	}
+	return entriesTree(ov, entries)
 }
 
 func cachedNameStatus(repo *gogit.Repository, base *object.Tree, paths []string, noRenames, nul bool, filter string) (string, error) {

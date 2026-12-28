@@ -35,10 +35,14 @@ type porcelainState struct {
 }
 
 func loadPorcelainState(repo *gogit.Repository, wt *gogit.Worktree) (*porcelainState, error) {
-	return loadPorcelainStateWithConflicts(repo, wt, false)
+	return loadPorcelainStateConfigured(repo, wt, false, "normal", "")
 }
 
 func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree, conflicts bool) (*porcelainState, error) {
+	return loadPorcelainStateConfigured(repo, wt, conflicts, "normal", "")
+}
+
+func loadPorcelainStateConfigured(repo *gogit.Repository, wt *gogit.Worktree, conflicts bool, untrackedMode, diffIgnoreOverride string) (*porcelainState, error) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return nil, err
@@ -113,8 +117,13 @@ func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree,
 		if _, inIdx := idxMap[name]; !inIdx {
 			// Deleted from the index: X is 'D' whether the file is absent
 			// on disk, still present as untracked, or ignored on disk.
+			// Preserve 'A' in Y when an intent-to-add entry stands here ("DA").
 			x := indexVsHeadLetter(he, true, nil, false)
-			ps.tracked[name] = [2]byte{x, ' '}
+			y := byte(' ')
+			if cur, ok := ps.tracked[name]; ok && cur[1] != 0 {
+				y = cur[1]
+			}
+			ps.tracked[name] = [2]byte{x, y}
 		}
 	}
 
@@ -132,10 +141,38 @@ func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree,
 		if e.Stage != 0 || e.Mode != filemode.Submodule {
 			continue
 		}
+		ignore := diffIgnoreOverride
+		if ignore == "" {
+			ignore = submoduleIgnoreMode(repo, root, e.Name)
+		}
+		if ignore == "all" {
+			if xy, ok := ps.tracked[e.Name]; ok {
+				xy[1] = ' '
+				if xy[0] == ' ' {
+					delete(ps.tracked, e.Name)
+				} else {
+					ps.tracked[e.Name] = xy
+				}
+			}
+			continue
+		}
+		if ignore == "dirty" {
+			continue
+		}
 		if xy, ok := ps.tracked[e.Name]; ok && xy[1] != ' ' {
 			continue
 		}
-		if y := submoduleDirt(filepath.Join(root, filepath.FromSlash(e.Name))); y != ' ' {
+		modified, untrackedSub := submoduleContent(filepath.Join(root, filepath.FromSlash(e.Name)))
+		if ignore == "untracked" || untrackedMode == "no" {
+			untrackedSub = false
+		}
+		y := byte(' ')
+		if modified {
+			y = 'm'
+		} else if untrackedSub {
+			y = '?'
+		}
+		if y != ' ' {
 			xy := ps.tracked[e.Name]
 			if xy[0] == 0 {
 				xy[0] = ' '
@@ -145,12 +182,16 @@ func loadPorcelainStateWithConflicts(repo *gogit.Repository, wt *gogit.Worktree,
 		}
 	}
 
-	var added, deleted bool
+	var added, deleted, wtAdded, wtDeleted bool
 	for _, xy := range ps.tracked {
 		added = added || xy[0] == 'A'
 		deleted = deleted || xy[0] == 'D'
+		wtAdded = wtAdded || xy[1] == 'A'
+		wtDeleted = wtDeleted || xy[1] == 'D'
 	}
-	if added && deleted {
+	if wtAdded && wtDeleted {
+		ps.unsupported = "worktree renames"
+	} else if added && deleted {
 		// Host git pairs similar ones into renames (status R, diff
 		// R100); the native model does not draw them.
 		var base *object.Tree
@@ -460,6 +501,9 @@ func ignoredFiles(root string, ps *porcelainState) ([]string, error) {
 				return filepath.SkipDir
 			}
 			if nestedWorktreePath(root, rel) {
+				if !known[rel] && !known[rel+"/"] {
+					out = append(out, rel+"/")
+				}
 				return filepath.SkipDir
 			}
 			return nil

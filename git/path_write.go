@@ -443,6 +443,13 @@ func worktreeChanges(repo *gogit.Repository, wt *gogit.Worktree, againstHead boo
 		case againstHead:
 			if x := indexVsHeadLetter(h, inHead, e, true); x != ' ' {
 				lines[e.Name] = x
+			} else if e.Mode == filemode.Submodule {
+				ignore := submoduleIgnoreMode(repo, wt.Filesystem.Root(), e.Name)
+				if ignore != "all" && ignore != "dirty" {
+					if m, _ := submoduleContent(filepath.Join(wt.Filesystem.Root(), filepath.FromSlash(e.Name))); m {
+						lines[e.Name] = 'M'
+					}
+				}
 			}
 		}
 		delete(head, e.Name)
@@ -602,7 +609,7 @@ func nativeReset(ctx context.Context, dir string, args []string) (outcome *ExecR
 		}
 	} else {
 		old, headErr := repo.Head()
-		if target == "HEAD" && errors.Is(headErr, plumbing.ErrReferenceNotFound) {
+		if !revision && target == "HEAD" && errors.Is(headErr, plumbing.ErrReferenceNotFound) {
 			if preserve != "" {
 				return nil, ErrUnsupported
 			}

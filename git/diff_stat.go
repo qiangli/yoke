@@ -20,14 +20,15 @@ import (
 
 // diffStatEntry is one rendered `diff --stat` row.
 type diffStatEntry struct {
-	path     string
-	renamed  bool
-	isBinary bool
-	oldSize  int64
-	newSize  int64
-	total    int
-	ins      int
-	del      int
+	path        string
+	renamed     bool
+	isBinary    bool
+	sameContent bool
+	oldSize     int64
+	newSize     int64
+	total       int
+	ins         int
+	del         int
 }
 
 func (e diffStatEntry) displayPath() string {
@@ -97,6 +98,10 @@ func renderStat(entries []diffStatEntry) (string, error) {
 	for i, e := range entries {
 		display := displays[i]
 		if e.isBinary {
+			if e.sameContent {
+				fmt.Fprintf(&b, " %-*s | Bin\n", nameWidth, display)
+				continue
+			}
 			if nameWidth+len(fmt.Sprintf(" Bin %d -> %d bytes", e.oldSize, e.newSize))+4 > width {
 				return "", ErrUnsupported
 			}
@@ -480,7 +485,8 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 			(gatherCRLFStats([]byte(fromStr)).binary() || gatherCRLFStats([]byte(toStr)).binary()) {
 			entries = append(entries, diffStatEntry{
 				path: name, renamed: isRename(c), isBinary: true,
-				oldSize: int64(len(fromStr)), newSize: int64(len(toStr)),
+				sameContent: c.From.Name != "" && c.To.Name != "" && c.From.TreeEntry.Hash == c.To.TreeEntry.Hash,
+				oldSize:     int64(len(fromStr)), newSize: int64(len(toStr)),
 			})
 			continue
 		}

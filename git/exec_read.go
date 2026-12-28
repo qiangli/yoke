@@ -72,10 +72,15 @@ func objectPresent(repo *gogit.Repository, hash plumbing.Hash) error {
 	return err
 }
 
-// makeInfoDir makes the info folder that git's template brings: people and
-// tools append to info/exclude without making its folder.
+// makeInfoDir makes the info and hooks folders that git's template brings:
+// people and tools write info/exclude or hooks/* without making their folders.
 func makeInfoDir(gitDir string) error {
-	return os.MkdirAll(filepath.Join(gitDir, "info"), 0o755)
+	for _, sub := range []string{"info", "hooks"} {
+		if err := os.MkdirAll(filepath.Join(gitDir, sub), 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // withAlternates reopens r with an unconfined alternates reader when its
@@ -105,23 +110,23 @@ func withAlternates(r *gogit.Repository) *gogit.Repository {
 	return r
 }
 
-func resolveRevParseObject(repo *gogit.Repository, dir, spec string) (plumbing.Hash, error) {
+func resolveRevParseObject(repo *gogit.Repository, dir, spec string) (plumbing.Hash, string, error) {
 	if strings.HasPrefix(spec, ":0:") {
 		spec = ":" + spec[3:]
 	}
 	if strings.HasPrefix(spec, ":") && len(spec) > 1 && !strings.HasPrefix(spec, ":/") && !strings.HasPrefix(spec, ":.") && !(len(spec) > 2 && spec[2] == ':') {
 		idx, err := repo.Storer.Index()
 		if err != nil {
-			return plumbing.ZeroHash, err
+			return plumbing.ZeroHash, "", err
 		}
 		for _, entry := range idx.Entries {
 			if entry.Name == spec[1:] && entry.Stage == 0 {
-				return entry.Hash, nil
+				return entry.Hash, "", nil
 			}
 		}
-		return plumbing.ZeroHash, plumbing.ErrObjectNotFound
+		return plumbing.ZeroHash, "", plumbing.ErrObjectNotFound
 	}
-	return resolveReadObject(repo, dir, spec)
+	return resolveReadObjectWithWarn(repo, dir, spec)
 }
 func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
@@ -274,7 +279,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 				return &ExecResult{Stdout: ref.Name().String() + "\n"}, nil
 			}
 		}
-		if _, e := resolveRevParseObject(repo, dir, args[1]); e != nil {
+		if _, _, e := resolveRevParseObject(repo, dir, args[1]); e != nil {
 			return nil, ErrUnsupported
 		}
 		return &ExecResult{}, nil
@@ -410,7 +415,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			return &ExecResult{Stderr: "fatal: Needed a single revision\n", ExitCode: 128}, nil
 		}
 		refName := args[1]
-		hash, rerr := resolveRevParseObject(repo, dir, refName)
+		hash, warn, rerr := resolveRevParseObject(repo, dir, refName)
 		if errors.Is(rerr, ErrUnsupported) {
 			return nil, rerr
 		}
@@ -421,7 +426,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 		if aerr != nil {
 			return nil, ErrUnsupported
 		}
-		return &ExecResult{Stdout: abbr.abbrev(hash, shortLen) + "\n"}, nil
+		return &ExecResult{Stdout: abbr.abbrev(hash, shortLen) + "\n", Stderr: warn}, nil
 
 	case args[0] == "--verify" || (len(args) > 1 && (args[0] == "-q" || args[0] == "--quiet" || args[1] == "--verify")):
 		quiet := false
@@ -445,7 +450,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 		if refName == "" {
 			return nil, ErrUnsupported
 		}
-		hash, rerr := resolveRevParseObject(repo, dir, refName)
+		hash, warn, rerr := resolveRevParseObject(repo, dir, refName)
 		if errors.Is(rerr, ErrUnsupported) {
 			return nil, rerr
 		}
@@ -455,15 +460,18 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			}
 			return &ExecResult{Stderr: "fatal: Needed a single revision\n", ExitCode: 128}, nil
 		}
-		return &ExecResult{Stdout: hash.String() + "\n"}, nil
+		if quiet {
+			warn = ""
+		}
+		return &ExecResult{Stdout: hash.String() + "\n", Stderr: warn}, nil
 
 	case args[0] != "" && !strings.HasPrefix(args[0], "-"):
-		var out strings.Builder
+		var out, warns strings.Builder
 		for _, refName := range args {
 			if refName == "" || strings.HasPrefix(refName, "-") || strings.Contains(refName, "..") && !strings.Contains(refName, ":") {
 				return nil, ErrUnsupported
 			}
-			hash, err := resolveRevParseObject(repo, dir, refName)
+			hash, warn, err := resolveRevParseObject(repo, dir, refName)
 			if errors.Is(err, ErrUnsupported) {
 				return nil, err
 			}
@@ -483,9 +491,10 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 				}
 				return &ExecResult{Stdout: out.String(), Stderr: fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision or path not in the working tree.\n", refName), ExitCode: 128}, nil
 			}
+			warns.WriteString(warn)
 			fmt.Fprintln(&out, hash)
 		}
-		return &ExecResult{Stdout: out.String()}, nil
+		return &ExecResult{Stdout: out.String(), Stderr: warns.String()}, nil
 
 	default:
 		return nil, ErrUnsupported
@@ -582,7 +591,11 @@ flags:
 			return nil, ErrUnsupported
 		}
 	}
-	ps, err := loadPorcelainStateWithConflicts(repo, wt, true)
+	diffIgnore, err := config("diff.ignoreSubmodules")
+	if err != nil {
+		return nil, err
+	}
+	ps, err := loadPorcelainStateConfigured(repo, wt, true, untracked, diffIgnore)
 	if err != nil || (ps.unsupported != "" && (ps.unsupported != unsupportedRenames || version2)) {
 		return nil, ErrUnsupported
 	}
@@ -677,7 +690,7 @@ flags:
 			return nil, err
 		}
 		return longPathStatus(repo, root, ps, others, display, longStatusOptions{
-			hideUntracked: untracked == "no", hints: !disabledStatusBool(hints), ignored: ignoredPaths, renames: renames,
+			hideUntracked: untracked == "no", hints: !disabledStatusBool(hints), diffIgnore: diffIgnore, ignored: ignoredPaths, renames: renames,
 		})
 	}
 	if version2 {
@@ -783,6 +796,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	// Parse flags
 	limit := -1
+	tabWidth := 8
 	oneline, fullHash := false, false
 	firstParent := false
 	reverse := false
@@ -808,6 +822,16 @@ flags:
 		switch {
 		case args[i] == "--oneline":
 			oneline, customFormat, fullHash = true, false, false
+		case args[i] == "--expand-tabs":
+			tabWidth = 8
+		case args[i] == "--no-expand-tabs":
+			tabWidth = 0
+		case strings.HasPrefix(args[i], "--expand-tabs="):
+			n, perr := strconv.Atoi(strings.TrimPrefix(args[i], "--expand-tabs="))
+			if perr != nil || n < 0 {
+				return nil, ErrUnsupported
+			}
+			tabWidth = n
 		case args[i] == "-z":
 			nul = true
 		case args[i] == "--all":
@@ -1157,7 +1181,7 @@ flags:
 				if count > 1 {
 					b.WriteByte('\n')
 				}
-				b.WriteString(mediumHeader(c))
+				b.WriteString(mediumHeaderTabs(c, tabWidth))
 			}
 		}
 		return &ExecResult{Stdout: b.String()}, nil
@@ -1363,7 +1387,7 @@ flags:
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(mediumHeader(c))
+			b.WriteString(mediumHeaderTabs(c, tabWidth))
 		}
 		appendHistoryDiff(&b, entry.summary, oneline, customFormat, formatStr)
 	}
@@ -4507,6 +4531,12 @@ flags:
 			return nil, ErrUnsupported
 		}
 		if treeErr == nil && len(args) > 1 {
+			if _, statErr := os.Lstat(filepath.Join(dir, filepath.FromSlash(args[0]))); statErr == nil {
+				return &ExecResult{
+					ExitCode: 128,
+					Stderr:   fmt.Sprintf("fatal: ambiguous argument '%s': both revision and filename\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n", args[0]),
+				}, nil
+			}
 			flag = "0"
 			return restorePaths(repo, wt, dir, args[0], args[1:], true, true, true)
 		}
@@ -5217,6 +5247,7 @@ func showRevPath(dir, spec string) (*ExecResult, error) {
 func nativeShow(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	mode := "patch"
 	format := ""
+	tabWidth := 8
 	custom, oneline, terminator := false, false, true
 	fullHash := false
 	var rev, value string
@@ -5239,6 +5270,16 @@ flags:
 		case arg == "--oneline":
 			format, custom, oneline, terminator = "", false, true, true
 			fullHash = false
+		case arg == "--expand-tabs":
+			tabWidth = 8
+		case arg == "--no-expand-tabs":
+			tabWidth = 0
+		case strings.HasPrefix(arg, "--expand-tabs="):
+			n, perr := strconv.Atoi(strings.TrimPrefix(arg, "--expand-tabs="))
+			if perr != nil || n < 0 {
+				return nil, ErrUnsupported
+			}
+			tabWidth = n
 		case strings.HasPrefix(arg, "--format=") || strings.HasPrefix(arg, "--pretty="):
 			_, value, _ = strings.Cut(arg, "=")
 			format, custom, oneline, terminator, err = parseReadPretty(value)
@@ -5353,7 +5394,7 @@ flags:
 			b.WriteByte('\n')
 		}
 	default:
-		b.WriteString(mediumHeader(commit))
+		b.WriteString(mediumHeaderTabs(commit, tabWidth))
 	}
 	if mode == "" && len(paths) == 0 {
 		return &ExecResult{Stdout: b.String()}, nil
@@ -5681,7 +5722,7 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 			var conflict *ConflictError
 			switch {
 			case errors.As(err, &conflict):
-				return &ExecResult{Stderr: err.Error() + " (conflict state not supported)\n", ExitCode: 1}, nil
+				return &ExecResult{Stderr: err.Error() + " (conflict state not supported by native git)\n", ExitCode: 1}, nil
 			case errors.Is(err, errMergeOverwrite):
 				code := 2
 				if ff && !noFF {
@@ -6327,14 +6368,39 @@ func branchContainsCommit(repo *gogit.Repository, branchTip, target plumbing.Has
 
 // mediumHeader is git's default ("medium") commit header: hash, author,
 // date, then every message line indented four spaces — blank lines too.
+func expandTabStops(line string, width int) string {
+	if width <= 0 || strings.IndexByte(line, '\t') < 0 {
+		return line
+	}
+	var b strings.Builder
+	col := 0
+	for _, r := range line {
+		if r == '\t' {
+			spaces := width - (col % width)
+			for range spaces {
+				b.WriteByte(' ')
+			}
+			col += spaces
+		} else {
+			b.WriteRune(r)
+			col++
+		}
+	}
+	return b.String()
+}
+
 func mediumHeader(c *object.Commit) string {
+	return mediumHeaderTabs(c, 8)
+}
+
+func mediumHeaderTabs(c *object.Commit, tabWidth int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "commit %s\nAuthor: %s <%s>\nDate:   %s\n\n",
 		c.Hash, c.Author.Name, c.Author.Email,
 		c.Author.When.Format("Mon Jan 2 15:04:05 2006 -0700"))
 	for _, line := range strings.Split(strings.TrimRight(c.Message, "\n"), "\n") {
 		b.WriteString("    ")
-		b.WriteString(line)
+		b.WriteString(expandTabStops(line, tabWidth))
 		b.WriteByte('\n')
 	}
 	return b.String()

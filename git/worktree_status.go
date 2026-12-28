@@ -1,12 +1,15 @@
 package git
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
+	rawcfg "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
@@ -86,36 +89,84 @@ func (l *ignoreLookup) ignored(name string, dir bool) (bool, error) {
 	return result == gitignore.Exclude, err
 }
 
-// markMovedSubmodules flags every gitlink whose checked-out HEAD differs
-// from the index as worktree-modified (" M path"). A path without a
-// checkout (no .git) is left alone, as host git does.
+func submoduleIgnoreMode(repo *gogit.Repository, root, subPath string) string {
+	if repo != nil {
+		if cfg, err := repo.Config(); err == nil {
+			if v := strings.ToLower(strings.TrimSpace(cfg.Raw.Section("diff").Option("ignoreSubmodules"))); v != "" {
+				return v
+			}
+			for _, sub := range cfg.Raw.Section("submodule").Subsections {
+				if sub.Name == subPath || sub.Option("path") == subPath {
+					if v := strings.ToLower(strings.TrimSpace(sub.Option("ignore"))); v != "" {
+						return v
+					}
+				}
+			}
+		}
+	}
+	if root != "" {
+		if data, err := os.ReadFile(filepath.Join(root, ".gitmodules")); err == nil {
+			gm := rawcfg.New()
+			if rawcfg.NewDecoder(bytes.NewReader(data)).Decode(gm) == nil {
+				for _, sub := range gm.Section("submodule").Subsections {
+					if sub.Name == subPath || sub.Option("path") == subPath {
+						if v := strings.ToLower(strings.TrimSpace(sub.Option("ignore"))); v != "" {
+							return v
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// markMovedSubmodules reconciles gitlink worktree entries against disk so
+// unregistered gitlinks (absent from .gitmodules) never look deleted or
+// leak inner files, while moved pins and ignoreSubmodules match host git.
 func markMovedSubmodules(repo *gogit.Repository, root string, st gogit.Status) {
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return
 	}
 	for _, e := range idx.Entries {
-		if e.Mode != filemode.Submodule {
+		if e.Stage != 0 || e.Mode != filemode.Submodule {
 			continue
 		}
+		prefix := e.Name + "/"
+		for k := range st {
+			if strings.HasPrefix(k, prefix) {
+				delete(st, k)
+			}
+		}
+		ignore := submoduleIgnoreMode(repo, root, e.Name)
 		subDir := filepath.Join(root, filepath.FromSlash(e.Name))
-		if _, err := os.Stat(filepath.Join(subDir, ".git")); err != nil {
-			continue
+		wtCode := gogit.Unmodified
+		if ignore != "all" {
+			fi, statErr := os.Lstat(subDir)
+			switch {
+			case os.IsNotExist(statErr):
+				wtCode = gogit.Deleted
+			case statErr == nil && !fi.IsDir():
+				wtCode = gogit.Modified
+			case statErr == nil && fi.IsDir():
+				if _, gerr := os.Stat(filepath.Join(subDir, ".git")); gerr == nil {
+					if sub, oerr := openCheckout(subDir); oerr == nil {
+						if head, herr := sub.Head(); herr == nil && head.Hash() != e.Hash {
+							wtCode = gogit.Modified
+						}
+					}
+				}
+			}
 		}
-		sub, err := openCheckout(subDir)
-		if err != nil {
-			continue
+		if fs, ok := st[e.Name]; ok {
+			fs.Worktree = wtCode
+			if fs.Staging == gogit.Unmodified && fs.Worktree == gogit.Unmodified {
+				delete(st, e.Name)
+			}
+		} else if wtCode != gogit.Unmodified {
+			st[e.Name] = &gogit.FileStatus{Staging: gogit.Unmodified, Worktree: wtCode}
 		}
-		head, err := sub.Head()
-		if err != nil || head.Hash() == e.Hash {
-			continue
-		}
-		fs, ok := st[e.Name]
-		if !ok {
-			fs = &gogit.FileStatus{Staging: gogit.Unmodified}
-			st[e.Name] = fs
-		}
-		fs.Worktree = gogit.Modified
 	}
 }
 

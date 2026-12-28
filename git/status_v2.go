@@ -109,7 +109,7 @@ func porcelainV2(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState,
 		old := base[name]
 		var indexed filemode.FileMode
 		var hash plumbing.Hash
-		if entry != nil {
+		if entry != nil && !entry.IntentToAdd {
 			indexed, hash = canonicalEntryMode(entry.Mode), entry.Hash
 		}
 		fmt.Fprintf(&out, "1 %c%c N... %06o %06o %06o %s %s %s%s", xy[0], xy[1], canonicalEntryMode(old.Mode), indexed, mode, old.Hash, hash, display(name), end)

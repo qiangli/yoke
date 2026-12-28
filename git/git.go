@@ -977,6 +977,9 @@ func Push(opts PushOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
+	if opts.Branch == "" && pushDefaultUnsupported(r, opts.Remote) {
+		return nil, ErrUnsupported
+	}
 	if opts.Branch == "" || opts.Branch == "HEAD" {
 		ref, err := r.Head()
 		if err != nil {
@@ -1022,6 +1025,24 @@ func Push(opts PushOptions) (*Result, error) {
 	return &Result{Success: true, Message: fmt.Sprintf("Pushed to %s", opts.Remote)}, nil
 }
 
+func pushDefaultUnsupported(repo *gogit.Repository, remoteName string) bool {
+	cfg, err := repo.Config()
+	if err != nil {
+		return false
+	}
+	for _, sub := range cfg.Raw.Section("remote").Subsections {
+		if sub.Name == remoteName && len(sub.Options.GetAll("push")) > 0 {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Raw.Section("push").Option("default"))) {
+	case "", "simple", "current", "upstream", "tracking":
+		return false
+	default:
+		return true
+	}
+}
+
 func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) {
 	raw, force := strings.CutPrefix(arg, "+")
 	src, dst, pair := strings.Cut(raw, ":")
@@ -1030,9 +1051,6 @@ func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) 
 		spec := config.RefSpec(arg)
 		return spec, spec.Validate()
 	}
-	if !pair {
-		dst = src
-	}
 	if src == "HEAD" {
 		head, err := repo.Head()
 		if err != nil {
@@ -1040,13 +1058,43 @@ func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) 
 		}
 		src = head.Name().String()
 	} else if !strings.HasPrefix(src, "refs/") {
-		src = "refs/heads/" + src
+		var matched []string
+		for _, prefix := range []string{"refs/heads/", "refs/tags/", "refs/remotes/"} {
+			cand := prefix + src
+			if _, err := repo.Reference(plumbing.ReferenceName(cand), true); err == nil {
+				matched = append(matched, cand)
+			}
+		}
+		if len(matched) > 1 {
+			return "", fmt.Errorf("error: src refspec %s matches more than one", sourceOperand)
+		}
+		if len(matched) == 1 {
+			src = matched[0]
+		} else {
+			src = "refs/heads/" + src
+		}
 	}
 	if _, err := repo.Reference(plumbing.ReferenceName(src), true); err != nil {
 		return "", fmt.Errorf("src refspec %s does not match any", sourceOperand)
 	}
-	if !strings.HasPrefix(dst, "refs/") {
-		dst = "refs/heads/" + dst
+	if !pair {
+		dst = src
+	} else if !strings.HasPrefix(dst, "refs/") {
+		var dstMatched []string
+		for _, prefix := range []string{"refs/heads/", "refs/tags/"} {
+			cand := prefix + dst
+			if _, err := repo.Reference(plumbing.ReferenceName(cand), true); err == nil {
+				dstMatched = append(dstMatched, cand)
+			}
+		}
+		if len(dstMatched) > 1 {
+			return "", fmt.Errorf("error: dst refspec %s matches more than one", dst)
+		}
+		if strings.HasPrefix(src, "refs/tags/") {
+			dst = "refs/tags/" + dst
+		} else {
+			dst = "refs/heads/" + dst
+		}
 	}
 	if err := plumbing.ReferenceName(dst).Validate(); err != nil {
 		return "", fmt.Errorf("invalid destination %s: %w", dst, err)

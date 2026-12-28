@@ -30,7 +30,9 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 	opts := &gogit.PushOptions{}
 
 	var remote string
+	haveRemote := false
 	var refSpec string
+	haveRefSpec := false
 	var deletes []string // remote branch names to delete ("--delete" or ":<branch>")
 	deleteMode := false
 	setUpstream := false
@@ -57,12 +59,12 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 					return nil, ErrUnsupported
 				}
 				deletes = append(deletes, name)
-			} else if remote == "" {
-				remote = args[i]
+			} else if !haveRemote {
+				remote, haveRemote = args[i], true
 			} else if deleteMode {
 				deletes = append(deletes, args[i])
-			} else if refSpec == "" {
-				refSpec = args[i]
+			} else if !haveRefSpec {
+				refSpec, haveRefSpec = args[i], true
 			} else {
 				return nil, ErrUnsupported
 			}
@@ -81,6 +83,12 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		}, nil
 	}
 
+	if haveRemote && remote == "" {
+		return &ExecResult{
+			Stderr:   "fatal: bad repository ''\n",
+			ExitCode: 128,
+		}, nil
+	}
 	if remote != "" {
 		opts.RemoteName = remote
 	} else {
@@ -100,6 +108,8 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 			}
 			opts.RefSpecs = append(opts.RefSpecs, config.RefSpec(":"+dst))
 		}
+	} else if haveRefSpec && refSpec == "" {
+		return nil, ErrUnsupported
 	} else if refSpec != "" {
 		// A bare name means the same-named branch; a full ref or
 		// refspec passes through (colon-less refs normalize to
@@ -133,6 +143,9 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		}
 		opts.RefSpecs = []config.RefSpec{spec}
 	} else {
+		if pushDefaultUnsupported(repo, opts.RemoteName) {
+			return nil, ErrUnsupported
+		}
 		// Push current branch
 		head, err := repo.Head()
 		if err != nil {

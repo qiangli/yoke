@@ -23,6 +23,7 @@ func statusMatches(specs []string, name string) bool {
 
 type longStatusOptions struct {
 	hideUntracked, hints bool
+	diffIgnore           string
 	ignored              []string
 	renames              map[string]string
 }
@@ -112,7 +113,17 @@ func longPathStatus(repo *gogit.Repository, root string, ps *porcelainState, oth
 				if xy[col] == 'M' {
 					notes = append(notes, "new commits")
 				}
-				modified, untracked := submoduleContent(filepath.Join(root, filepath.FromSlash(name)))
+				ignore := opts.diffIgnore
+				if ignore == "" {
+					ignore = submoduleIgnoreMode(repo, root, name)
+				}
+				var modified, untracked bool
+				if ignore != "all" && ignore != "dirty" {
+					modified, untracked = submoduleContent(filepath.Join(root, filepath.FromSlash(name)))
+					if ignore == "untracked" || opts.hideUntracked {
+						untracked = false
+					}
+				}
 				if modified {
 					notes = append(notes, "modified content")
 				}
