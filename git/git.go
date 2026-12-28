@@ -189,6 +189,9 @@ func Clone(opts CloneOptions) (*Result, error) {
 		// HEAD is detached at a commit no branch or tag leads to.
 		r, err = cloneDetached(opts.Path, cloneOpts)
 	}
+	if opts.Branch == "" && (errors.Is(err, transport.ErrEmptyRemoteRepository) || errors.Is(err, gogit.NoMatchingRefSpecError{})) {
+		return cloneUnborn(opts, cloneOpts, errors.Is(err, transport.ErrEmptyRemoteRepository))
+	}
 	if err != nil {
 		// If the branch lookup failed, retry as a tag — go-git won't
 		// auto-fall-back like upstream git does.

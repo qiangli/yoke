@@ -4021,7 +4021,15 @@ flags:
 		if err != nil {
 			return &ExecResult{Stderr: fmt.Sprintf("fatal: not a valid object name: '%s'\n", start), ExitCode: 128}, nil
 		}
-		return nativeUpdateRef(ctx, dir, []string{"-m", "branch: Created from " + start, refName.String(), commit.Hash.String(), plumbing.ZeroHash.String()})
+		res, err := nativeUpdateRef(ctx, dir, []string{"-m", "branch: Created from " + start, refName.String(), commit.Hash.String(), plumbing.ZeroHash.String()})
+		if err == nil && res.ExitCode == 0 && len(args) == 2 {
+			tracks, err := trackBranch(repo, branchName, start)
+			if err != nil {
+				return nil, err
+			}
+			res.Stdout += tracks
+		}
+		return res, err
 	}
 
 	return nil, ErrUnsupported
@@ -4121,6 +4129,32 @@ flags:
 		return checkoutExisting(repo, wt, name, force, false)
 	}
 
+	// `git checkout NAME --` says that NAME is no file.
+	noFile := !switching && len(args) == 2 && args[1] == "--" && !strings.HasPrefix(args[0], "-")
+	if noFile {
+		args = args[:1]
+	}
+	// A name that is only a branch of a remote becomes a branch here.
+	guess := func() (*ExecResult, bool, error) {
+		start, refused := guessRemoteBranch(repo, args[0])
+		if start == "" && refused == nil {
+			return nil, false, nil
+		}
+		if !switching && !noFile {
+			if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(args[0]))); err == nil {
+				if refused != nil {
+					return nil, false, nil // git takes the file then
+				}
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: '%s' could be both a local file and a tracking branch.\nPlease use -- (and optionally --no-guess) to disambiguate\n", args[0])}, true, nil
+			}
+		}
+		if refused != nil {
+			return refused, true, nil
+		}
+		res, err := checkoutNewBranch(repo, wt, []string{"-b", args[0], start}, force, false)
+		return res, true, err
+	}
+
 	if switching {
 		if args[0] == "--" && len(args) == 2 {
 			args = args[1:]
@@ -4133,6 +4167,11 @@ flags:
 			if _, err := repo.Reference(plumbing.NewBranchReferenceName(args[0]), true); err == nil {
 				return checkoutExisting(repo, wt, args[0], false, false)
 			} else if errors.Is(err, plumbing.ErrReferenceNotFound) {
+				if _, err := writeCommitTarget(repo, args[0]); err != nil {
+					if res, done, err := guess(); done || err != nil {
+						return res, err
+					}
+				}
 				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", args[0])}, nil
 			}
 		}
@@ -4167,6 +4206,12 @@ flags:
 			}
 			if _, err := writeCommitTarget(repo, args[0]); err == nil {
 				return checkoutExisting(repo, wt, args[0], force, false)
+			}
+			if res, done, err := guess(); done || err != nil {
+				return res, err
+			}
+			if noFile {
+				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: invalid reference: %s\n", args[0])}, nil
 			}
 		}
 		hash, treeErr := resolveReadObject(repo, dir, args[0])
@@ -4637,10 +4682,16 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 			return nil, err
 		}
 	}
-	if upstream.Len() > 0 {
+	tracks := ""
+	if len(args) == 3 {
+		if tracks, err = trackBranch(repo, branchName, startPoint); err != nil {
+			return nil, err
+		}
+	}
+	if upstream.Len() > 0 && tracks == "" {
 		changes += strings.TrimRight(upstream.String(), "\n") + "\n"
 	}
-	return &ExecResult{Stdout: changes, Stderr: msg}, nil
+	return &ExecResult{Stdout: changes + tracks, Stderr: msg}, nil
 }
 
 // branchUsedByOtherWorktree reports whether branchRef is checked out by
