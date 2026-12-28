@@ -81,6 +81,20 @@ func Self() principal.Ref {
 		ep := os.Getenv(EpisodeEnv)
 		if ep == "" {
 			ep = harnessEpisode()
+			// A harness can host several named agents. Project leases are
+			// keyed by episode, so keep sibling agents distinct across calls.
+			if ep != "" && ref.Kind == principal.KindAgent && ref.Name != "" {
+				sum := sha256.Sum256([]byte(ep + "\x00" + ref.Name))
+				ep = "ep-" + hex.EncodeToString(sum[:8])
+			}
+		}
+		if ep == "" {
+			if id, ok := principal.SelfInstanceUUID(); ok {
+				ep = "instance-" + id
+				if ref.Name == "" {
+					ref.Name = id
+				}
+			}
 		}
 		if ep == "" {
 			ep = mintEpisode()

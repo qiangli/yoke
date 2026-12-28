@@ -37,6 +37,31 @@ func TestSelfDerivesStableEpisodeFromHarnessSession(t *testing.T) {
 	}
 }
 
+func TestSiblingAgentsInOneHarness(t *testing.T) {
+	t.Setenv("BASHY_COORD_DIR", t.TempDir())
+	t.Setenv("BASHY_CLAIM_FORCE", "")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("CODEX_THREAD_ID", "shared-thread")
+	root := t.TempDir()
+	write := func(agent, repo string) error {
+		newProcess(t)
+		t.Setenv("BASHY_AGENT_ID", agent)
+		return Enforce([]string{filepath.Join(root, repo)}, "git commit")
+	}
+	if err := write("first", "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("second", "two"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write("second", "one"); err == nil {
+		t.Fatal("second agent entered first repository")
+	}
+	if err := write("first", "one"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSelfExplicitEpisodeWinsOverHarnessSession(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "f35f1737-f3d0-4ece-8f16-a6bd57404beb")
 	t.Setenv(EpisodeEnv, "ep-explicit000001")
