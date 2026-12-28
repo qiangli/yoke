@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
@@ -232,5 +235,181 @@ func TestTodayStreamIsLocalOnly(t *testing.T) {
 	(&server{}).todayFrameHandler(feed).ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound || feed.reads.Load() != 0 {
 		t.Fatalf("relayed stream = %d, %d reads", rec.Code, feed.reads.Load())
+	}
+}
+
+// slowTodayFeed never answers while it hangs: every read of it ends at the
+// hub's own time limit, as on an overloaded computer.
+type slowTodayFeed struct {
+	todayStreamFeed
+	hang atomic.Bool
+}
+
+func (f *slowTodayFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/data.json" && f.hang.Load() {
+		f.reads.Add(1)
+		<-r.Context().Done()
+		http.Error(w, "late", http.StatusBadGateway)
+		return
+	}
+	f.todayStreamFeed.ServeHTTP(w, r)
+}
+
+func fastTodayRetry(t *testing.T, timeout, first, most time.Duration) {
+	t.Helper()
+	fastTodayStream(t)
+	a, b, c := todayReadTimeout, todayRetryFirst, todayRetryMax
+	todayReadTimeout, todayRetryFirst, todayRetryMax = timeout, first, most
+	t.Cleanup(func() { todayReadTimeout, todayRetryFirst, todayRetryMax = a, b, c })
+}
+
+func waitTodayReads(t *testing.T, f *slowTodayFeed, n int32) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); f.reads.Load() < n; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d reads, want %d", f.reads.Load(), n)
+		}
+	}
+}
+
+// registeredToday serves feed the way the console normally serves Today: as
+// a registered app, whose handler is built again for every request.
+func registeredToday(t *testing.T, feed http.Handler) *httptest.Server {
+	t.Helper()
+	up := httptest.NewServer(feed)
+	t.Cleanup(up.Close)
+	u, err := url.Parse(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{liveRegistered: true}
+	panels := []Panel{{Name: "today", Path: "/today/", Source: "registered", Mode: atlas.WebProxy, Port: port, Available: true}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleRoot(w, r.WithContext(context.WithValue(r.Context(), registeredPanelsKey{}, panels)))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A read that always times out is not started again at the next tick.
+func TestTodayStreamWaitsAfterTimedOutRead(t *testing.T) {
+	fastTodayRetry(t, 20*time.Millisecond, time.Hour, time.Hour)
+	feed := &slowTodayFeed{}
+	feed.hang.Store(true)
+	srv := httptest.NewServer((&server{}).todayFrameHandler(feed))
+	defer srv.Close()
+	openTodayStream(t, srv.URL)
+	waitTodayReads(t, feed, 1)
+	time.Sleep(400 * time.Millisecond)
+	if n := feed.reads.Load(); n != 1 {
+		t.Fatalf("%d reads while the first timed-out read should still be waited for", n)
+	}
+}
+
+// The wait doubles up to its cap, and a good read resets it.
+func TestTodayStreamBackoffGrowsAndResets(t *testing.T) {
+	fastTodayRetry(t, time.Second, 5*time.Second, 60*time.Second)
+	feed := &slowTodayFeed{}
+	feed.fail.Store(true)
+	h := newTodayStreamHub(feed)
+	h.template = httptest.NewRequest(http.MethodGet, "/stream", nil)
+	step := func() time.Duration {
+		t.Helper()
+		h.retryAt, h.fetched = time.Time{}, time.Time{}
+		before := time.Now()
+		h.refresh()
+		if h.retryAt.IsZero() {
+			return 0
+		}
+		return h.retryAt.Sub(before).Round(time.Second)
+	}
+	for i, want := range []time.Duration{5, 10, 20, 40, 60, 60} {
+		if got := step(); got != want*time.Second {
+			t.Fatalf("wait after failure %d = %s, want %ds", i+1, got, want)
+		}
+	}
+	feed.set("{")
+	feed.fail.Store(false)
+	if got := step(); got != 60*time.Second {
+		t.Fatalf("an unreadable record did not count as a failure: wait %s", got)
+	}
+	feed.set(todayRecordFor("1", "", "one"))
+	if got := step(); got != 0 {
+		t.Fatalf("wait after a good read = %s", got)
+	}
+	feed.fail.Store(true)
+	if got := step(); got != 5*time.Second {
+		t.Fatalf("first wait after a good read = %s", got)
+	}
+}
+
+// Reloading the page neither starts a read during the wait nor leaves the
+// new page empty: it gets the last good record at once.
+func TestTodayStreamReloadKeepsBackoff(t *testing.T) {
+	fastTodayRetry(t, 20*time.Millisecond, time.Hour, time.Hour)
+	feed := &slowTodayFeed{}
+	feed.set(todayRecordFor("1", "", "one"))
+	srv := registeredToday(t, feed)
+	c := openTodayStream(t, srv.URL+"/today")
+	c.next(t)
+	feed.hang.Store(true)
+	good := feed.reads.Load()
+	waitTodayReads(t, feed, good+1)
+	time.Sleep(100 * time.Millisecond)
+	failed := feed.reads.Load()
+	for range 5 {
+		c.stop()
+		time.Sleep(30 * time.Millisecond)
+		c = openTodayStream(t, srv.URL+"/today")
+		if ev := c.next(t); ev.Type != "record" || !strings.Contains(string(ev.Record), `"one"`) {
+			t.Fatalf("reloaded page got %+v", ev)
+		}
+	}
+	if n := feed.reads.Load(); n != failed {
+		t.Fatalf("5 reloads started %d reads during the wait", n-failed)
+	}
+}
+
+// Once the wait is over the stream recovers by itself.
+func TestTodayStreamRecoversAfterTimeouts(t *testing.T) {
+	fastTodayRetry(t, 20*time.Millisecond, 20*time.Millisecond, 40*time.Millisecond)
+	feed := &slowTodayFeed{}
+	feed.set(todayRecordFor("1", "", "one"))
+	feed.hang.Store(true)
+	srv := registeredToday(t, feed)
+	c := openTodayStream(t, srv.URL+"/today")
+	waitTodayReads(t, feed, 3)
+	feed.hang.Store(false)
+	if ev := c.next(t); ev.Type != "record" || !strings.Contains(string(ev.Record), `"one"`) {
+		t.Fatalf("after recovery = %+v", ev)
+	}
+}
+
+// Two people never share a record, however the app is mounted.
+func TestTodayStreamHubIsPerCaller(t *testing.T) {
+	s := &server{}
+	a := httptest.NewRequest(http.MethodGet, "/stream", nil)
+	b := withPrincipal(a, "someone-else")
+	if s.todayStream(a, nil) != s.todayStream(a, nil) {
+		t.Fatal("the same caller got a second reader")
+	}
+	if s.todayStream(a, nil) == s.todayStream(b, nil) {
+		t.Fatal("two callers share one reader")
+	}
+}
+
+// The proxy gives up a half-sent answer by panicking; in the hub's own
+// goroutine that would end the whole console.
+func TestTodayStreamSurvivesAbortedRead(t *testing.T) {
+	fastTodayRetry(t, time.Second, time.Hour, time.Hour)
+	h := newTodayStreamHub(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	h.template = httptest.NewRequest(http.MethodGet, "/stream", nil)
+	h.refresh()
+	if h.reading || h.retryAt.IsZero() {
+		t.Fatalf("aborted read: reading=%v retryAt=%v", h.reading, h.retryAt)
 	}
 }

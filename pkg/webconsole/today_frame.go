@@ -266,7 +266,6 @@ func (w *cspLockResponseWriter) Write(p []byte) (int, error) {
 // an agent-written shaped server can never replace our policy or serve active
 // HTML in the console's origin. The relay keeps its own document with the local mark.
 func (s *server) todayFrameHandler(next http.Handler) http.Handler {
-	hub := newTodayStreamHub(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isTodayRelayed(r) {
 			serveRelayedToday(w, r, next)
@@ -291,7 +290,7 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 					return live && d.Peer == nil && s.scopeAllows(d.Scope, "/today/stream")
 				}
 			}
-			hub.serveStream(w, r, allowed)
+			s.todayStream(r, next).serveStream(w, r, allowed)
 			return
 		}
 		switch r.URL.Path {

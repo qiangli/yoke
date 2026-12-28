@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -20,6 +21,13 @@ var (
 	todayStreamTick   = time.Second
 	todayRecordMaxAge = 15 * time.Second
 	todayReadTimeout  = 10 * time.Second
+)
+
+// After a failed read the hub waits todayRetryFirst before the next one, twice
+// as long after each further failure, and never longer than todayRetryMax.
+var (
+	todayRetryFirst = 5 * time.Second
+	todayRetryMax   = time.Minute
 )
 
 // todayStreamMaxAge bounds one stream so a reconnect re-checks access.
@@ -34,23 +42,26 @@ type todayStreamEvent struct {
 }
 
 // todayStreamHub shares one read of the feed record across every open page.
-// It exists only while at least one page is listening. The shared read is
+// It reads only while at least one page is listening, but outlives the pages,
+// so a reload keeps the last good record and the wait after a failed read.
+// The shared read is
 // made with a copy of a gated subscriber's own request (same mount, same
 // sign-in, same headers), never with a synthesized bare request: every page
 // behind this mount belongs to the one signed-in owner, and a relayed
 // request never reaches the stream at all (see todayFrameHandler).
 type todayStreamHub struct {
-	next http.Handler
-
 	// Timings are captured when the hub is made, so a test that shortens
 	// the package timings and later restores them never races a reader
 	// that is still running.
 	tick        time.Duration
 	maxAge      time.Duration
 	readTimeout time.Duration
+	retryFirst  time.Duration
+	retryMax    time.Duration
 
 	mu       sync.Mutex
 	subs     map[chan todayStreamEvent]struct{}
+	next     http.Handler
 	running  bool
 	reading  bool
 	template *http.Request
@@ -59,6 +70,38 @@ type todayStreamHub struct {
 	stats    string
 	fetched  time.Time
 	haveGood bool
+	failures int       // failed reads since the last good one
+	retryAt  time.Time // no read before this, whoever asks
+}
+
+// todayStreams holds one hub per caller. It lives on the server because a
+// registered app's handler is built again for every request.
+type todayStreams struct {
+	mu   sync.Mutex
+	hubs map[string]*todayStreamHub
+}
+
+// todayStream returns the caller's hub, reading through next from now on.
+// The key is everything that names the caller, so a record read for one
+// person or device is never sent to another.
+func (s *server) todayStream(r *http.Request, next http.Handler) *todayStreamHub {
+	user, via := s.userOf(r)
+	principal, _ := PrincipalFromRequest(r)
+	key := strings.Join([]string{via, user, principal}, "\x00")
+	s.todayStreams.mu.Lock()
+	defer s.todayStreams.mu.Unlock()
+	h := s.todayStreams.hubs[key]
+	if h == nil {
+		h = newTodayStreamHub(next)
+		if s.todayStreams.hubs == nil {
+			s.todayStreams.hubs = map[string]*todayStreamHub{}
+		}
+		s.todayStreams.hubs[key] = h
+	}
+	h.mu.Lock()
+	h.next = next
+	h.mu.Unlock()
+	return h
 }
 
 // todayCaptureWriter is a minimal in-memory http.ResponseWriter for the
@@ -96,6 +139,8 @@ func newTodayStreamHub(next http.Handler) *todayStreamHub {
 		tick:        todayStreamTick,
 		maxAge:      todayRecordMaxAge,
 		readTimeout: todayReadTimeout,
+		retryFirst:  todayRetryFirst,
+		retryMax:    todayRetryMax,
 	}
 }
 
@@ -120,9 +165,9 @@ func todayRecordParts(raw []byte) (canon string, stats string, ok bool) {
 	return string(b), stats, true
 }
 
-func (h *todayStreamHub) readRecord() ([]byte, bool) {
+func (h *todayStreamHub) readRecord() (raw []byte, ok bool) {
 	h.mu.Lock()
-	tpl := h.template
+	tpl, next := h.template, h.next
 	h.mu.Unlock()
 	if tpl == nil {
 		return nil, false
@@ -136,7 +181,16 @@ func (h *todayStreamHub) readRecord() ([]byte, bool) {
 	req.URL = &u
 	req.Method = http.MethodGet
 	rec := &todayCaptureWriter{}
-	h.next.ServeHTTP(rec, req)
+	// The proxy aborts by panicking when the time limit cuts an answer short.
+	// No server recovers that here, so it counts as a failed read.
+	defer func() {
+		if p := recover(); p == http.ErrAbortHandler {
+			raw, ok = nil, false
+		} else if p != nil {
+			panic(p)
+		}
+	}()
+	next.ServeHTTP(rec, req)
 	if rec.code != http.StatusOK {
 		return nil, false
 	}
@@ -144,14 +198,15 @@ func (h *todayStreamHub) readRecord() ([]byte, bool) {
 }
 
 // refresh reads once when the cache has aged out and broadcasts what changed.
-// A failed read keeps the last good record and says nothing.
+// A failed read keeps the last good record, says nothing, and puts off the
+// next read, longer after each failure in a row.
 func (h *todayStreamHub) refresh() {
 	h.mu.Lock()
 	if h.reading {
 		h.mu.Unlock()
 		return
 	}
-	if h.haveGood && time.Since(h.fetched) < h.maxAge {
+	if time.Now().Before(h.retryAt) || h.haveGood && time.Since(h.fetched) < h.maxAge {
 		h.mu.Unlock()
 		return
 	}
@@ -165,15 +220,23 @@ func (h *todayStreamHub) refresh() {
 	}()
 
 	raw, ok := h.readRecord()
-	if !ok {
-		return
-	}
-	canon, stats, ok := todayRecordParts(raw)
-	if !ok {
-		return
+	var canon, stats string
+	if ok {
+		canon, stats, ok = todayRecordParts(raw)
 	}
 
 	h.mu.Lock()
+	if !ok {
+		wait := h.retryFirst
+		for i := 0; i < h.failures && wait < h.retryMax; i++ {
+			wait *= 2
+		}
+		h.failures++
+		h.retryAt = time.Now().Add(min(wait, h.retryMax))
+		h.mu.Unlock()
+		return
+	}
+	h.failures, h.retryAt = 0, time.Time{}
 	var ev *todayStreamEvent
 	switch {
 	case !h.haveGood || canon != h.canon:
@@ -210,14 +273,14 @@ func (h *todayStreamHub) run() {
 	defer t.Stop()
 	for range t.C {
 		h.mu.Lock()
-		n := len(h.subs)
-		h.mu.Unlock()
-		if n == 0 {
-			h.mu.Lock()
+		if len(h.subs) == 0 {
+			// In one step with the check: a page that subscribes now
+			// starts a new reader instead of trusting this one.
 			h.running = false
 			h.mu.Unlock()
 			return
 		}
+		h.mu.Unlock()
 		h.refresh()
 	}
 }
@@ -232,16 +295,15 @@ func (h *todayStreamHub) subscribe(r *http.Request) chan todayStreamEvent {
 	h.subs[ch] = struct{}{}
 	start := !h.running
 	h.running = true
-	rec, stats, have := h.record, h.stats, h.haveGood
+	if h.haveGood {
+		// Under the lock, so a newer record cannot arrive before it.
+		ch <- todayStreamEvent{Type: "record", Record: h.record, Stats: h.stats}
+	}
 	h.mu.Unlock()
 	if start {
 		go h.run()
 	}
-	if have {
-		ch <- todayStreamEvent{Type: "record", Record: rec, Stats: stats}
-	} else {
-		go h.refresh()
-	}
+	go h.refresh() // at once, unless a read is fresh, running or put off
 	return ch
 }
 
