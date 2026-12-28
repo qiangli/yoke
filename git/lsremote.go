@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -130,8 +131,12 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		if ep.Host != "" {
 			return nil, ErrUnsupported
 		}
-		if strings.HasPrefix(raw, "file://") && !filepath.IsAbs(ep.Path) {
-			return nil, ErrUnsupported
+		if strings.HasPrefix(raw, "file://") {
+			path, ok := localURLPath(ep.Path, runtime.GOOS == "windows")
+			if !ok {
+				return nil, ErrUnsupported
+			}
+			ep.Path = path
 		}
 		if !strings.HasPrefix(raw, "file://") && !filepath.IsAbs(raw) {
 			ep.Path, err = filepath.Abs(filepath.Join(dir, raw))
@@ -328,4 +333,18 @@ func CompareRefVersions(a, b string) int {
 		}
 	}
 	return strings.Compare(a[i:], b[i:])
+}
+
+// localURLPath returns the local path in the path of a file:// address. On
+// Windows only a path on a drive is one, such as /C:/repo: every other form,
+// with either slash, can name another computer.
+func localURLPath(path string, windows bool) (string, bool) {
+	if !windows {
+		return path, strings.HasPrefix(path, "/")
+	}
+	if len(path) < 4 || path[0] != '/' || path[2] != ':' || path[3] != '/' && path[3] != '\\' {
+		return "", false
+	}
+	letter := path[1] | 0x20
+	return path[1:], letter >= 'a' && letter <= 'z'
 }
