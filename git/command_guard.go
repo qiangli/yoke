@@ -24,6 +24,11 @@ func repositoryEnvironment(dir, verb string, args ...string) error {
 }
 
 func repositoryEnvironmentWithSelection(dir, verb string, selected bool, args ...string) error {
+	for _, key := range []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+		if value := os.Getenv(key); value != "" && !(key == "GIT_CONFIG_COUNT" && value == "0") {
+			return fmt.Errorf("native %s cannot apply %s", verb, key)
+		}
+	}
 	if verb == "commit" || verb == "merge" || verb == "reset" || verb == "cherry-pick" || verb == "revert" || (verb == "stash" && (len(args) == 0 || !slices.Contains([]string{"list", "show"}, args[0]))) {
 		if root, _, e := mainGitDir(dir); e == nil {
 			if admin, e := resolveGitDir(root); e == nil {
@@ -42,7 +47,7 @@ func repositoryEnvironmentWithSelection(dir, verb string, selected bool, args ..
 		}
 	}
 
-	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
 		if selected && (key == "GIT_DIR" || key == "GIT_WORK_TREE") {
 			continue
 		}

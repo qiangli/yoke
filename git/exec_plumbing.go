@@ -516,7 +516,7 @@ func nativeCommitTree(ctx context.Context, dir string, args []string) (*ExecResu
 }
 
 // nativeSymbolicRef implements "git symbolic-ref".
-func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeSymbolicRef(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -529,7 +529,16 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 	// Separate read flags from operands.
 	var positional []string
 	quiet, short := false, false
-	for _, arg := range args {
+	message := ""
+	hasMessage := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "-m" && i+1 < len(args) {
+			i++
+			message = args[i]
+			hasMessage = true
+			continue
+		}
 		if arg == "--short" {
 			short = true
 			continue
@@ -551,6 +560,9 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 	refName := positional[0]
 
 	if len(positional) == 1 {
+		if hasMessage {
+			return nil, ErrUnsupported
+		}
 		// Read mode: print what the symbolic ref points to
 		ref, err := repo.Storer.Reference(plumbing.ReferenceName(refName))
 		if err != nil {
@@ -591,12 +603,43 @@ func nativeSymbolicRef(_ context.Context, dir string, args []string) (*ExecResul
 		if _, _, err := refDestination(repo, dest, name); err != nil {
 			return nil, err
 		}
+		var publish, cleanup func() error
+		if hasMessage {
+			root, common, err := mainGitDir(dir)
+			if err != nil {
+				return nil, err
+			}
+			admin, err := resolveGitDir(root)
+			if err != nil {
+				return nil, err
+			}
+			old, next := plumbing.ZeroHash, plumbing.ZeroHash
+			if current, err := repo.ResolveRevision(plumbing.Revision(refName)); err == nil {
+				old = *current
+			}
+			if current, err := repo.ResolveRevision(plumbing.Revision(target)); err == nil {
+				next = *current
+			}
+			if name != plumbing.HEAD {
+				admin = common
+			}
+			publish, cleanup, err = lockRefLog(ctx, repo, admin, name, old, next, message)
+			if err != nil {
+				return nil, err
+			}
+			defer cleanup()
+		}
 		ref := plumbing.NewSymbolicReference(
 			plumbing.ReferenceName(refName),
 			plumbing.ReferenceName(target),
 		)
 		if err := repo.Storer.SetReference(ref); err != nil {
 			return nil, ErrUnsupported
+		}
+		if publish != nil {
+			if err := publish(); err != nil {
+				return nil, err
+			}
 		}
 		return &ExecResult{Stdout: ""}, nil
 	}

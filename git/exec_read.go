@@ -26,6 +26,9 @@ import (
 )
 
 func commandIndexPath(dir, name string) string {
+	if root, _, err := mainGitDir(dir); err == nil {
+		dir = root
+	}
 	resolved, err := ResolvePath(dir, name, true)
 	if err != nil {
 		return name

@@ -251,14 +251,19 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// Git resolves all path-valued global options after applying every -C.
 	// The command-line value wins over the corresponding environment value.
 	if gitdir == "" {
-		gitdir = os.Getenv("GIT_DIR")
+		if value, set := os.LookupEnv("GIT_DIR"); set {
+			if value == "" {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: not a git repository: ''\n"}, nil
+			}
+			gitdir = value
+		}
 	}
 	if worktree == "" {
-		worktree = os.Getenv("GIT_WORK_TREE")
-	}
-	if index := os.Getenv("GIT_INDEX_FILE"); index != "" {
-		if _, err := ResolvePath(dir, index, true); err != nil {
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		if value, set := os.LookupEnv("GIT_WORK_TREE"); set {
+			if value == "" {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: The empty string is not a valid path\n"}, nil
+			}
+			worktree = value
 		}
 	}
 	selectedRepository := gitdir != "" || worktree != ""
@@ -281,6 +286,15 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 		if selected != nil {
 			return selected(ctx, args[1:])
+		}
+	}
+	if index := os.Getenv("GIT_INDEX_FILE"); index != "" {
+		indexBase := dir
+		if root, _, err := mainGitDir(dir); err == nil {
+			indexBase = root
+		}
+		if _, err := ResolvePath(indexBase, index, true); err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 		}
 	}
 	if err := repositoryEnvironmentWithSelection(dir, args[0], selectedRepository, args[1:]...); err != nil {

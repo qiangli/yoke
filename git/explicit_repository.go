@@ -29,6 +29,13 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 			return nil, err
 		}
 	}
+	configuredTree, configuredBare := "", false
+	if gitdir != "" {
+		configuredTree, configuredBare, err = explicitRepositoryConfig(gitdir)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if worktree != "" {
 		worktree, err = ResolvePath(cwd, worktree, false)
 		if err != nil {
@@ -45,7 +52,11 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 	}
 	if worktree == "" {
 		if os.Getenv("GIT_DIR") != "" || gitdir != "" {
-			worktree = cwd
+			if configuredTree != "" {
+				worktree = configuredTree
+			} else if !configuredBare {
+				worktree = cwd
+			}
 		} else if found == nil {
 			worktree = root
 		}
@@ -60,11 +71,14 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 	// the selected .git directory. It stages tracked regular files only.
 	base := filepath.Dir(gitdir)
 	parentAdmin, parentErr := resolveGitDir(base)
-	bare := bareGitDir(gitdir) && (parentErr != nil || !sameGitPath(parentAdmin, gitdir))
+	bare := configuredBare || configuredTree == "" && bareGitDir(gitdir) && (parentErr != nil || !sameGitPath(parentAdmin, gitdir))
 	if bare {
 		base = gitdir
 	}
 	if !bare {
+		if configuredTree != "" {
+			base = configuredTree
+		}
 		if data, err := os.ReadFile(filepath.Join(gitdir, "gitdir")); err == nil {
 			marker := strings.TrimSpace(string(data))
 			if !filepath.IsAbs(marker) {
@@ -115,7 +129,7 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 			if verb != "add" {
 				return nil, fmt.Errorf("native git cannot apply relative GIT_INDEX_FILE with explicit repository selection")
 			}
-			indexPath, err = ResolvePath(cwd, indexPath, true)
+			indexPath, err = ResolvePath(worktree, indexPath, true)
 			if err != nil {
 				return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 			}
@@ -156,6 +170,84 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 		}
 		return result, err
 	}, nil
+}
+
+// explicitRepositoryConfig reads the selected git directory, including a
+// submodule's .git pointer and a linked worktree's config.worktree. Git treats
+// relative core.worktree as relative to the administrative directory.
+func explicitRepositoryConfig(gitdir string) (string, bool, error) {
+	admin := gitdir
+	if fi, err := os.Stat(gitdir); err != nil {
+		return "", false, err
+	} else if !fi.IsDir() {
+		data, readErr := os.ReadFile(gitdir)
+		if readErr != nil {
+			return "", false, readErr
+		}
+		name, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+		if !ok {
+			return "", false, fmt.Errorf("invalid git dir file %s", gitdir)
+		}
+		admin, err = ResolvePath(filepath.Dir(gitdir), strings.TrimSpace(name), false)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	common := admin
+	if data, err := os.ReadFile(filepath.Join(admin, "commondir")); err == nil {
+		common, err = ResolvePath(admin, strings.TrimSpace(string(data)), false)
+		if err != nil {
+			return "", false, err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", false, err
+	}
+	cfg, err := configFromPaths(admin, []string{filepath.Join(common, "config")})
+	if err != nil {
+		return "", false, err
+	}
+	if cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf") {
+		return "", false, fmt.Errorf("native git cannot apply config includes with explicit repository selection")
+	}
+	if enabled, ok := rawLookup(cfg, "extensions", "", "worktreeconfig"); ok && !disabledStatusBool(strings.ToLower(enabled)) {
+		cfg, err = configFromPaths(admin, []string{filepath.Join(common, "config"), filepath.Join(admin, "config.worktree")})
+		if err != nil {
+			return "", false, err
+		}
+		if cfg.Raw.HasSection("include") || cfg.Raw.HasSection("includeIf") {
+			return "", false, fmt.Errorf("native git cannot apply worktree config includes with explicit repository selection")
+		}
+	}
+	bare, bareSet := rawLookup(cfg, "core", "", "bare")
+	tree, treeSet := rawLookup(cfg, "core", "", "worktree")
+	if !bareSet || !treeSet {
+		global, err := globalConfigForRepo(admin)
+		if err != nil {
+			return "", false, err
+		}
+		if global.Raw.HasSection("include") || global.Raw.HasSection("includeIf") {
+			return "", false, fmt.Errorf("native git cannot apply global config includes with explicit repository selection")
+		}
+		if !bareSet {
+			bare, _ = rawLookup(global, "core", "", "bare")
+		}
+		if !treeSet {
+			tree, treeSet = rawLookup(global, "core", "", "worktree")
+		}
+	}
+	bare = strings.ToLower(bare)
+	if bare != "" && !slices.Contains([]string{"true", "yes", "on", "1", "false", "no", "off", "0"}, bare) {
+		return "", false, fmt.Errorf("native git cannot apply invalid core.bare")
+	}
+	configuredBare := bare == "true" || bare == "yes" || bare == "on" || bare == "1"
+	if !treeSet || tree == "" {
+		return "", configuredBare, nil
+	}
+	tree, err = ResolvePath(admin, tree, false)
+	if err != nil {
+		return "", configuredBare, fmt.Errorf("native git cannot apply core.worktree: %w", err)
+	}
+	return tree, configuredBare, nil
 }
 
 func explicitAddHookPath(ctx context.Context, base string, externalWorktreeEnv bool) error {
