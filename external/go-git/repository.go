@@ -939,6 +939,11 @@ func (r *Repository) clone(ctx context.Context, o *CloneOptions) error {
 	if o.ReferenceName == plumbing.HEAD && !o.Mirror {
 		fetchSpecs = append(append([]config.RefSpec(nil), c.Fetch...), "HEAD:")
 	}
+	// A clone at a tag still has every branch, unless one was asked for.
+	if o.ReferenceName.IsTag() && !o.SingleBranch && !o.Mirror {
+		tag := config.RefSpec(fmt.Sprintf(refspecTag, o.ReferenceName.Short()))
+		fetchSpecs = append(append([]config.RefSpec(nil), c.Fetch...), tag)
+	}
 	ref, err := r.fetchAndUpdateReferences(ctx, &FetchOptions{
 		RefSpecs:        fetchSpecs,
 		Depth:           o.Depth,
@@ -1032,7 +1037,7 @@ func (r *Repository) cloneRefSpec(o *CloneOptions) []config.RefSpec {
 	switch {
 	case o.Mirror:
 		return []config.RefSpec{"+refs/*:refs/*"}
-	case o.ReferenceName.IsTag():
+	case o.SingleBranch && o.ReferenceName.IsTag():
 		return []config.RefSpec{
 			config.RefSpec(fmt.Sprintf(refspecTag, o.ReferenceName.Short())),
 		}

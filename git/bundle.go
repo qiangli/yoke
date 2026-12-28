@@ -399,6 +399,9 @@ func (b *bundleSession) cloneWithoutBranch(path string, opts *gogit.CloneOptions
 		if err := b.importPack(repo.Storer); err != nil {
 			return nil, err
 		}
+		if opts.NoCheckout {
+			return repo, repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, head))
+		}
 		worktree, err := repo.Worktree()
 		if err != nil {
 			return nil, err

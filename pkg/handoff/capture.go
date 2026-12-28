@@ -205,7 +205,7 @@ func applyPatch(target, diff string) error {
 	defer os.Remove(tmp)
 	ctx := context.Background()
 	try := func(args ...string) error {
-		_, err := yokegit.RunChecked(ctx, target, args)
+		_, err := yokegit.RunCheckedExternal(ctx, target, args)
 		return err
 	}
 
@@ -243,7 +243,7 @@ func gitOutRaw(repo string, args ...string) (string, error) {
 	// determinism (the native tier is LF-stable without them and would
 	// reject -c); the door serves natively what it routes and replays
 	// the rest against the host binary with verbatim argv.
-	return yokegit.RunChecked(context.Background(), repo, append(configFlags(), args...))
+	return yokegit.RunCheckedExternal(context.Background(), repo, append(configFlags(), args...))
 }
 
 // gitArgs builds the argv for a handoff git call, pinning the line-ending

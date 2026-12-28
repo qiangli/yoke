@@ -196,7 +196,7 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 			return nil, fmt.Errorf("merge touches submodule %q, which is not supported", op.name)
 		}
 		if !op.info.deleted && op.merged == nil {
-			if err := r.Storer.HasEncodedObject(op.info.hash); err != nil {
+			if err := objectPresent(r, op.info.hash); err != nil {
 				return nil, fmt.Errorf("object for %s: %w", op.name, err)
 			}
 		}

@@ -117,7 +117,7 @@ func DeployOnce(ctx context.Context, opt DeployOnceOptions) (DeployOnceResult, e
 func remoteTagExists(ctx context.Context, cwd, remote, tag string) (bool, error) {
 	// One door (S252.6): ls-remote is unrouted (network op), so this
 	// stays on the host binary through the door (verbatim argv).
-	out, err := yokegit.RunChecked(ctx, cwd, []string{"ls-remote", "--tags", remote, "refs/tags/" + tag})
+	out, err := yokegit.RunCheckedExternal(ctx, cwd, []string{"ls-remote", "--tags", remote, "refs/tags/" + tag})
 	if err != nil {
 		return false, fmt.Errorf("git ls-remote %s %s: %w", remote, tag, err)
 	}

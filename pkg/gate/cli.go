@@ -134,7 +134,7 @@ to say what passing MEANS. That is how a green check mark comes to mean nothing.
 func repoRoot(dir string) string {
 	// One door (sprint 252 S252.6): --show-toplevel is natively routed;
 	// any failure still falls back to dir, as before.
-	out, err := yokegit.RunChecked(context.Background(), dir, []string{"rev-parse", "--show-toplevel"})
+	out, err := yokegit.RunCheckedExternal(context.Background(), dir, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
 		return dir
 	}

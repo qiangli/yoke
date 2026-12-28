@@ -364,10 +364,10 @@ func runSprintHeat(cmd *cobra.Command, sprint int64, story string, agents, shado
 	// One door (sprint 252 S252.6): --no-checkout and --detach are
 	// unrouted, so these stay on the host binary through the door
 	// (verbatim argv, combined output preserved in the error).
-	if output, err := yokegit.RunChecked(cmd.Context(), "", []string{"clone", "--local", "--no-hardlinks", "--no-checkout", root, source}); err != nil {
+	if output, err := yokegit.RunCheckedExternal(cmd.Context(), "", []string{"clone", "--local", "--no-hardlinks", "--no-checkout", root, source}); err != nil {
 		return fmt.Errorf("prepare heat source: %w: %s", err, output)
 	}
-	if output, err := yokegit.RunChecked(cmd.Context(), source, []string{"checkout", "--detach", base}); err != nil {
+	if output, err := yokegit.RunCheckedExternal(cmd.Context(), source, []string{"checkout", "--detach", base}); err != nil {
 		return fmt.Errorf("checkout arena base: %w: %s", err, output)
 	}
 	template, err := buildBoothTemplate(cmd.Context(), int(sprint), item.ID, source, nil)

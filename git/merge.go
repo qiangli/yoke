@@ -138,7 +138,7 @@ func applyFastForwardPaths(r *gogit.Repository, w *gogit.Worktree, branch plumbi
 	for _, p := range pending {
 		if p.to != nil {
 			if p.to.Mode != filemode.Submodule {
-				if err := r.Storer.HasEncodedObject(p.to.Hash); err != nil {
+				if err := objectPresent(r, p.to.Hash); err != nil {
 					return fmt.Errorf("object %s for %s: %w", p.to.Hash, p.name, err)
 				}
 			}

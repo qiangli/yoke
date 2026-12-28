@@ -130,6 +130,7 @@ type CloneOptions struct {
 	Depth        int
 	Branch       string // ref name to check out after clone (branch or tag); empty = remote HEAD
 	SingleBranch bool   // when true with Branch, fetch only that ref
+	NoCheckout   bool   // set HEAD, but write no index and no files
 	Shared       bool   // borrow local source objects through objects/info/alternates
 	Auth         AuthConfig
 	Progress     io.Writer
@@ -152,9 +153,10 @@ func Clone(opts CloneOptions) (*Result, error) {
 	}
 
 	cloneOpts := &gogit.CloneOptions{BeforeCheckout: checkCloneTree,
-		URL:      opts.URL,
-		Shared:   opts.Shared,
-		Progress: opts.Progress,
+		URL:        opts.URL,
+		NoCheckout: opts.NoCheckout,
+		Shared:     opts.Shared,
+		Progress:   opts.Progress,
 	}
 	if opts.Depth > 0 {
 		cloneOpts.Depth = opts.Depth
@@ -193,13 +195,13 @@ func Clone(opts CloneOptions) (*Result, error) {
 		if opts.Branch != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
 			cloneOpts.ReferenceName = plumbing.NewTagReferenceName(opts.Branch)
 			if retry, err2 := clone(); err2 == nil {
-				return cloneResult(retry, opts.Path)
+				return cloneResult(retry, opts)
 			}
 		}
 		return nil, fmt.Errorf("clone failed: %w", err)
 	}
 
-	return cloneResult(r, opts.Path)
+	return cloneResult(r, opts)
 }
 
 func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Hash) error {
@@ -221,7 +223,15 @@ func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Ha
 	return err
 }
 
-func cloneResult(r *gogit.Repository, path string) (*Result, error) {
+func cloneResult(r *gogit.Repository, opts CloneOptions) (*Result, error) {
+	path := opts.Path
+	done := &Result{Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}
+	if err := makeInfoDir(filepath.Join(path, ".git")); err != nil {
+		return nil, err
+	}
+	if opts.NoCheckout {
+		return done, configureCheckoutMode(r)
+	}
 	if err := convertCheckout(r, path, nil); err != nil {
 		return nil, fmt.Errorf("checkout: %w", err)
 	}
@@ -232,7 +242,8 @@ func cloneResult(r *gogit.Repository, path string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Result{Warnings: warn, Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}, nil
+	done.Warnings = warn
+	return done, nil
 }
 
 // configureCheckoutMode follows Git for Windows. Native Windows filesystems
@@ -307,6 +318,12 @@ func Init(opts InitOptions) (*Result, error) {
 	dotGit := "/.git/"
 	if opts.Bare {
 		dotGit = "/"
+	}
+	// A linked worktree's .git is a file: its folder is there already.
+	if info, err := os.Stat(filepath.Join(opts.Path, filepath.FromSlash(dotGit))); err == nil && info.IsDir() {
+		if err := makeInfoDir(filepath.Join(opts.Path, filepath.FromSlash(dotGit))); err != nil {
+			return nil, fmt.Errorf("init failed: %w", err)
+		}
 	}
 	msg := ""
 	if !opts.Quiet {
@@ -1416,9 +1433,9 @@ func Checkout(opts CheckoutOptions) (outcome *Result, returnErr error) {
 	switch {
 	case opts.Force:
 		message = fmt.Sprintf("Reset branch '%s'", opts.Branch)
-		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false)
+		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false, true)
 	case opts.Create:
-		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false)
+		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false, true)
 	default:
 		res, err = checkoutExisting(r, w, opts.Branch, false, false)
 		if err == nil && res.ExitCode == 0 && res.Stdout == "" {

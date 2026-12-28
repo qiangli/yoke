@@ -151,30 +151,10 @@ func TestNativeCheckoutCreateBranchNoCheckoutClone(t *testing.T) {
 		t.Fatalf("expected unborn index (.git/index absent), got err: %v", err)
 	}
 
-	// Exec checkout -b must return ErrUnsupported BEFORE any write.
-	branch := "agent/x"
-	args := []string{"checkout", "-b", branch, sha}
-	res, err := Exec(ctx, dst, args)
-	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("Exec on unborn index returned %v (res=%+v), want ErrUnsupported", err, res)
-	}
-	// Verify no .git/index was left behind by the native refusal.
-	if _, err := os.Stat(idxFile); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("native checkout wrote index on unborn clone: %v", err)
-	}
-	// Verify branch was not created.
-	ref, err := Exec(ctx, dst, []string{"rev-parse", "--verify", "refs/heads/" + branch})
-	if err == nil && ref.ExitCode == 0 {
-		t.Fatalf("native refusal created branch %q", branch)
-	}
-
-	// RunExternal fallback must perform the initial checkout cleanly.
-	fres, ferr := RunExternal(ctx, dst, args)
-	if ferr != nil {
-		t.Fatalf("RunExternal fallback failed: %v", ferr)
-	}
-	if fres.ExitCode != 0 {
-		t.Fatalf("RunExternal exit %d: %s", fres.ExitCode, fres.Stderr)
+	// The engine makes the first checkout itself.
+	res, err := Exec(ctx, dst, []string{"checkout", "-b", "agent/x", sha})
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("first checkout: %+v %v", res, err)
 	}
 
 	// Assert git status --porcelain is empty and all files exist.

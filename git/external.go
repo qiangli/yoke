@@ -38,7 +38,8 @@ var currentExecutable = os.Executable
 //     the day those verbs route, with no call-site change.
 //
 // Both preserve exit codes in ExecResult. A missing host binary with an
-// unrouted verb fails loud (128), never silently.
+// unrouted verb fails loud (128), never silently. Only credential fill supplies
+// stdin, to ask a configured helper after an HTTPS challenge.
 
 // RunExternal runs a git argv through the native tier, falling back to
 // the host git binary with the verbatim argv on ErrUnsupported.
@@ -62,6 +63,20 @@ func ErrNeedsExternal(args []string) error {
 		strings.Join(args, " "), ErrUnsupported)
 }
 
+// errHostReads marks a form of log, diff --cached --name-only or ls-remote that
+// the native engine does not serve.
+var errHostReads = fmt.Errorf("git: a reading form for the host git: %w", ErrUnsupported)
+
+type hostReadsKey struct{}
+
+// WithHostReads lets ExecOrExternal run the reading forms that the engine does
+// not serve (more of log, diff --cached --name-only and ls-remote) on the host
+// git, without --external. The host git can start programs that the settings of
+// a repository name: a caller that limits what a run may do must not ask for it.
+func WithHostReads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hostReadsKey{}, true)
+}
+
 // ExecOrExternal is the door contract in one call: the native engine
 // first. Unsupported forms require the caller to explicitly enable host Git.
 func ExecOrExternal(ctx context.Context, dir string, args []string, external bool) (*ExecResult, error) {
@@ -69,6 +84,13 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 		return RunExternal(ctx, dir, args)
 	}
 	res, err := Exec(ctx, dir, args)
+	if errors.Is(err, errHostReads) && ctx.Value(hostReadsKey{}) != nil && activeHostFallback() == "" {
+		if path, e := exec.LookPath("git"); e == nil {
+			if self, _ := currentExecutable(); !isSameExecutable(self, path) {
+				return runHost(ctx, dir, args)
+			}
+		}
+	}
 	if errors.Is(err, ErrUnsupported) {
 		return nil, ErrNeedsExternal(args)
 	}
@@ -76,7 +98,10 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 }
 
 func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	return runHostInput(ctx, dir, args, nil)
+}
 
+func runHostInput(ctx context.Context, dir string, args []string, input io.Reader) (*ExecResult, error) {
 	self, _ := currentExecutable()
 	if marker := activeHostFallback(); marker != "" {
 		return &ExecResult{
@@ -108,6 +133,12 @@ func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error
 		cmd.Dir = dir
 	}
 	cmd.Env = withEnv(os.Environ(), HostFallbackEnv, path)
+	if input != nil {
+		cmd.Stdin = input
+		cmd.Env = withEnv(cmd.Env, "GIT_TERMINAL_PROMPT", "0")
+		cmd.Env = withEnv(cmd.Env, "GIT_ASKPASS", "")
+		cmd.Env = withEnv(cmd.Env, "SSH_ASKPASS", "")
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -231,6 +262,17 @@ func ForwardResult(stdout, stderr io.Writer, args []string, res *ExecResult, run
 // sites keep their `if err != nil` shapes. Stdout comes back on success.
 func RunChecked(ctx context.Context, dir string, args []string) (string, error) {
 	res, err := ExecOrExternal(ctx, dir, args, false)
+	return checked(args, res, err)
+}
+
+// RunCheckedExternal is RunChecked for a caller that allows the host git to
+// run what the native engine does not serve.
+func RunCheckedExternal(ctx context.Context, dir string, args []string) (string, error) {
+	res, err := ExecOrExternal(ctx, dir, args, true)
+	return checked(args, res, err)
+}
+
+func checked(args []string, res *ExecResult, err error) (string, error) {
 	if err != nil {
 		return "", err
 	}

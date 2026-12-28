@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	ygit "github.com/qiangli/yoke/git"
@@ -86,7 +87,13 @@ func applyFailurePaths(stderr string) []string {
 		var p string
 		switch {
 		case strings.HasPrefix(line, "error: patch failed: "):
+			// git names the line after the path: "patch failed: README.md:1".
 			p = strings.TrimPrefix(line, "error: patch failed: ")
+			if i := strings.LastIndexByte(p, ':'); i > 0 {
+				if _, err := strconv.Atoi(p[i+1:]); err == nil {
+					p = p[:i]
+				}
+			}
 		case strings.HasPrefix(line, "error: ") && strings.Contains(line, ": already exists"):
 			p = strings.TrimSuffix(strings.TrimPrefix(line, "error: "), ": already exists in working directory")
 		case strings.HasPrefix(line, "error: ") && strings.Contains(line, ": No such file"):

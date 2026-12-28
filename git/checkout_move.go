@@ -172,7 +172,7 @@ func moveCheckout(repo *gogit.Repository, wt *gogit.Worktree, target plumbing.Ha
 	}
 	for _, p := range writes {
 		if p.to.Mode != filemode.Submodule {
-			if err := repo.Storer.HasEncodedObject(p.to.Hash); err != nil {
+			if err := objectPresent(repo, p.to.Hash); err != nil {
 				return fmt.Errorf("object %s for %s: %w", p.to.Hash, p.name, err)
 			}
 		}

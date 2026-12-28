@@ -212,6 +212,11 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 	}
 	res, err := h(ctx, dir, args[1:])
+	if errors.Is(err, ErrUnsupported) && !errors.Is(err, errHostReads) {
+		if read := hostReads(args); errors.Is(read, errHostReads) {
+			err = read
+		}
+	}
 	if (err != nil || res != nil && res.ExitCode != 0) && (args[0] == "status" || args[0] == "add" || args[0] == "commit") {
 		if name := duplicateHeadPath(dir); name != "" {
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: HEAD contains duplicate tree entries for %q\nFrom the repository root, run /usr/bin/git add -A, review /usr/bin/git diff --cached, then run /usr/bin/git commit -m 'Repair duplicate tree entries'.\n", name)}, nil
@@ -247,6 +252,41 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		res.Stderr += warn
 	}
 	return res, err
+}
+
+// hostReads wraps the refusal of a reading form that a caller may leave to the
+// host git; see WithHostReads.
+func hostReads(args []string) error {
+	switch args[0] {
+	case "ls-remote":
+		return errHostReads
+	case "log":
+		for _, arg := range args[1:] {
+			if arg == "--" {
+				break
+			}
+			if strings.HasPrefix(arg, "--format=") || strings.HasPrefix(arg, "--pretty=") {
+				return errHostReads
+			}
+		}
+	case "diff":
+		var cached, nameOnly bool
+		for _, arg := range args[1:] {
+			if arg == "--" {
+				break
+			}
+			if arg == "--cached" || arg == "--staged" {
+				cached = true
+			}
+			if arg == "--name-only" {
+				nameOnly = true
+			}
+		}
+		if cached && nameOnly {
+			return errHostReads
+		}
+	}
+	return ErrUnsupported
 }
 
 // nativeInit implements `git init [-q | --quiet] [--bare] [-b <branch> | --initial-branch=<branch>] [directory]`.
@@ -376,6 +416,8 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 			}
 			i++
 			opts.Branch = args[i]
+		case args[i] == "--no-checkout" || args[i] == "-n":
+			opts.NoCheckout = true
 		case args[i] == "--shared" || args[i] == "-s":
 			opts.Shared = true
 		case args[i] == "--single-branch":

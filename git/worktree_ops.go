@@ -170,7 +170,7 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 	var inTheWay []string
 	for _, p := range paths {
 		if p.to.Mode != filemode.Submodule {
-			if err := r.Storer.HasEncodedObject(p.to.Hash); err != nil {
+			if err := objectPresent(r, p.to.Hash); err != nil {
 				return fmt.Errorf("object for %s: %w", p.name, err)
 			}
 		}

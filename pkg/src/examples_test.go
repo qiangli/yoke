@@ -298,24 +298,7 @@ func followExamplesMoveFix(t *testing.T, home, dir string, refusal error) string
 		// fields: git -C DIR rest...
 		args := fields[3:]
 		if i := indexOf(args, ">"); i >= 0 {
-			// The printed diff is pathspec-limited; yoke's diff of two
-			// commits is not, so keep only the examples/ sections.
-			patch := args[i+1]
-			full, err := ygit.DiffCommits(dir, args[1], args[2])
-			if err != nil {
-				t.Fatalf("diff for the patch: %v", err)
-			}
-			var kept []string
-			keep := false
-			for _, line := range strings.Split(full, "\n") {
-				if strings.HasPrefix(line, "diff --git ") {
-					keep = strings.Contains(line, " examples/") || strings.Contains(line, " b/examples/")
-				}
-				if keep {
-					kept = append(kept, line)
-				}
-			}
-			if err := os.WriteFile(patch, []byte(strings.Join(kept, "\n")), 0o644); err != nil {
+			if err := os.WriteFile(args[i+1], []byte(run(args[:i])), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			continue

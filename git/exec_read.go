@@ -61,6 +61,22 @@ func openRepo(dir string) (*gogit.Repository, error) {
 	return r, nil
 }
 
+// objectPresent reports a missing object. go-git's HasEncodedObject does not
+// look in the stores that objects/info/alternates names; its reader does.
+func objectPresent(repo *gogit.Repository, hash plumbing.Hash) error {
+	err := repo.Storer.HasEncodedObject(hash)
+	if errors.Is(err, plumbing.ErrObjectNotFound) {
+		_, err = repo.Storer.EncodedObject(plumbing.AnyObject, hash)
+	}
+	return err
+}
+
+// makeInfoDir makes the info folder that git's template brings: people and
+// tools append to info/exclude without making its folder.
+func makeInfoDir(gitDir string) error {
+	return os.MkdirAll(filepath.Join(gitDir, "info"), 0o755)
+}
+
 // withAlternates reopens r with an unconfined alternates reader when its
 // object store borrows objects through objects/info/alternates (clone
 // --reference, submodules). Without it go-git cannot see those objects
@@ -4019,8 +4035,9 @@ func nativeSwitch(_ context.Context, dir string, args []string) (*ExecResult, er
 	return checkout(dir, args, true, false)
 }
 
-// CheckoutArgs runs `git checkout ARGS` as Exec does, and also populates a
-// clone that has no index yet, which Exec leaves to a host git.
+// CheckoutArgs runs `git checkout ARGS` as Exec does, except that a new branch
+// in a clone that has no index yet also gets its files. Git only moves HEAD
+// there, and every file then counts as deleted.
 func CheckoutArgs(dir string, args []string) (*ExecResult, error) {
 	if err := repositoryEnvironment(dir, "checkout"); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -4063,10 +4080,6 @@ func checkout(dir string, args []string, switching, populate bool) (result *Exec
 		return nil, err
 	}
 	defer func() { unlock(result != nil && result.ExitCode == 0, &retErr) }()
-	idxPath := repoIndexPath(repo, wt)
-	if _, err := os.Stat(idxPath); errors.Is(err, os.ErrNotExist) && !populate {
-		return nil, checkoutUnsupported("unborn index requires initial checkout by host git")
-	}
 
 	// -f/--force discards local changes on branch switches (host parity
 	// for the switch itself).
@@ -4114,7 +4127,7 @@ flags:
 		}
 		switch args[0] {
 		case "-c", "--create", "-C", "--force-create":
-			return checkoutNewBranch(repo, wt, args, false)
+			return checkoutNewBranch(repo, wt, args, false, false)
 		}
 		if len(args) == 1 && !strings.HasPrefix(args[0], "-") {
 			if _, err := repo.Reference(plumbing.NewBranchReferenceName(args[0]), true); err == nil {
@@ -4143,7 +4156,7 @@ flags:
 	// <start-point> (default HEAD) and switch to it. -B resets the branch
 	// to <start-point> when it already exists instead of failing.
 	if args[0] == "-b" || args[0] == "-B" {
-		return checkoutNewBranch(repo, wt, args, force)
+		return checkoutNewBranch(repo, wt, args, force, populate)
 	}
 
 	if !strings.HasPrefix(args[0], "-") {
@@ -4458,7 +4471,7 @@ func checkoutUnsupported(format string, args ...any) error {
 // <branch>"). args[0] is the creation flag. Messages and exit codes
 // follow host git; forms not modelled here (--track, --orphan, pathspecs
 // after --) return ErrUnsupported before any write.
-func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force bool) (*ExecResult, error) {
+func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string, force, populate bool) (*ExecResult, error) {
 	switching := args[0] != "-b" && args[0] != "-B"
 	reset := args[0] == "-B" || args[0] == "-C" || args[0] == "--force-create"
 	if len(args) < 2 {
@@ -4573,7 +4586,11 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		}
 		return nil
 	}
-	_, statErr := os.Stat(repoIndexPath(repo, wt))
+	fill := false
+	if populate {
+		_, err := os.Stat(repoIndexPath(repo, wt))
+		fill = errors.Is(err, os.ErrNotExist)
+	}
 	switch {
 	case force:
 		if res, ok := unsafeTarget(repo, wt, commit.Hash); ok {
@@ -4582,7 +4599,7 @@ func checkoutNewBranch(repo *gogit.Repository, wt *gogit.Worktree, args []string
 		if err := hardResetThen(repo, wt, commit, setRefs); err != nil {
 			return nil, fmt.Errorf("worktree checkout failed: %w", err)
 		}
-	case len(args) == 2 && (switching || !reset) && !errors.Is(statErr, os.ErrNotExist):
+	case len(args) == 2 && (switching || !reset) && !fill:
 		// At HEAD only references change: the index and the working tree
 		// are left alone, whatever they hold.
 		if err := setRefs(); err != nil {
@@ -5390,7 +5407,7 @@ func nativeTag(ctx context.Context, dir string, args []string) (*ExecResult, err
 	}
 	hash, err := resolveReadObject(repo, dir, target)
 	if err == nil {
-		err = repo.Storer.HasEncodedObject(hash)
+		err = objectPresent(repo, hash)
 	}
 	if err != nil {
 		return &ExecResult{Stderr: fmt.Sprintf("fatal: Failed to resolve '%s' as a valid ref.\n", target), ExitCode: 128}, nil

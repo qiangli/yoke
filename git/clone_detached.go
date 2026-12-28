@@ -66,6 +66,9 @@ func cloneDetached(path string, opts *gogit.CloneOptions) (_ *gogit.Repository, 
 	if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, commit.Hash)); err != nil {
 		return nil, err
 	}
+	if opts.NoCheckout {
+		return repo, nil
+	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return nil, err

@@ -568,3 +568,34 @@ func TestCheckoutProtectsRecreatedStagedDeletion(t *testing.T) {
 		t.Fatal(res)
 	}
 }
+
+// A caller that opts in gets the reading forms that the engine does not serve
+// from the host git; writes never, and nothing while a host git is refused.
+func TestHostReadsAreTheCallersChoice(t *testing.T) {
+	dir := safetyRepo(t)
+	mustRealGit(t, dir, "mv", "hello.txt", "moved.txt")
+	write(t, dir, "new", "new\n")
+	mustRealGit(t, dir, "add", "new")
+	t.Setenv("PATH", filepath.Dir(realGitBin(t)))
+	reads := [][]string{{"log", "--no-merges", "--format=%h"}, {"diff", "--cached", "--name-only", "--diff-filter=A"}, {"ls-remote", "--upload-pack=git-upload-pack", "."}}
+	allowed := WithHostReads(t.Context())
+	for _, args := range reads {
+		if _, err := ExecOrExternal(t.Context(), dir, args, false); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%v without the choice: %v", args, err)
+		}
+		if r, err := ExecOrExternal(allowed, dir, args, false); err != nil || r.ExitCode != 0 || r.Stdout != mustRealGit(t, dir, args...) {
+			t.Errorf("%v: %+v %v", args, r, err)
+		}
+	}
+	for _, args := range [][]string{{"rebase", "HEAD"}, {"commit", "--unsupported-form"}, {"log", "--", "--format=%h", "--no-merges"}} {
+		if r, err := ExecOrExternal(allowed, dir, args, false); err == nil && args[0] != "log" {
+			t.Errorf("%v: %+v", args, r)
+		}
+	}
+	t.Setenv(HostFallbackEnv, "refused")
+	for _, args := range reads {
+		if _, err := ExecOrExternal(allowed, dir, args, false); !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%v while refused: %v", args, err)
+		}
+	}
+}

@@ -255,14 +255,14 @@ func existingWork(diffRef, file string) (string, error) {
 	}
 	// One door (sprint 252 S252.6): revision diffs and show stay on the
 	// host binary through the door (unrouted rev forms, verbatim argv).
-	out, err := yokegit.RunChecked(context.Background(), "", args)
+	out, err := yokegit.RunCheckedExternal(context.Background(), "", args)
 	if err == nil && strings.TrimSpace(out) != "" {
 		return out, nil
 	}
 	// A clean tree with no ref given: attack the last commit. That is the change a human
 	// means when they say "break what I just did".
 	if diffRef == "" {
-		out, err = yokegit.RunChecked(context.Background(), "", []string{"show", "--format=%s%n", "HEAD"})
+		out, err = yokegit.RunCheckedExternal(context.Background(), "", []string{"show", "--format=%s%n", "HEAD"})
 		if err == nil && strings.TrimSpace(out) != "" {
 			return out, nil
 		}

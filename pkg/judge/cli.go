@@ -169,7 +169,7 @@ func gather(diff, file string, run int64, stage string) (subject, content, st st
 func git(args ...string) (string, error) {
 	// One door (sprint 252 S252.6): revision reads (unrouted rev forms)
 	// stay on the host binary through the door (verbatim argv).
-	out, err := yokegit.RunChecked(context.Background(), "", args)
+	out, err := yokegit.RunCheckedExternal(context.Background(), "", args)
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}

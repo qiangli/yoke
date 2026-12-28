@@ -3155,7 +3155,7 @@ func PushSourceToUpstream(ctx context.Context, opt PushSourceOptions) (PushSourc
 	pushArgs := []string{"push", "--force-with-lease", authURL, opt.Branch + ":refs/heads/" + opt.Head}
 	// One door (S252.6): auth-URL pushes need the network + credential
 	// handling only the host binary has; the door tries native first.
-	out, err := yokegit.RunChecked(ctx, cwd, pushArgs)
+	out, err := yokegit.RunCheckedExternal(ctx, cwd, pushArgs)
 	if err != nil {
 		return res, fmt.Errorf("git push to source: %w\n%s", err, redactToken(out, token))
 	}
@@ -3262,7 +3262,7 @@ func PublishGitHubPages(ctx context.Context, opt PublishOptions) (PublishResult,
 	}
 	// One door (S252.6): remote-name pushes run natively, anything the
 	// tier cannot serve falls back to the host binary through the door.
-	out, err := yokegit.RunChecked(ctx, cwd, args)
+	out, err := yokegit.RunCheckedExternal(ctx, cwd, args)
 	res.Output = out
 	if err != nil {
 		return res, fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(out))
@@ -3612,7 +3612,7 @@ func setGitRemote(ctx context.Context, dir, name, url string) error {
 func runGitErr(ctx context.Context, dir string, args ...string) error {
 	// One door (sprint 252 S252.6): every sdlc git call flows through
 	// the native tier first, host binary only on ErrUnsupported.
-	out, err := yokegit.RunChecked(ctx, dir, args)
+	out, err := yokegit.RunCheckedExternal(ctx, dir, args)
 	if err != nil {
 		return fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, strings.TrimSpace(out))
 	}
@@ -3657,7 +3657,7 @@ func gitSummary(dir string) map[string]any {
 func runGit(dir string, args ...string) string {
 	// One door (sprint 252 S252.6): native tier first, host binary on
 	// ErrUnsupported; any failure still reads as "" to callers.
-	out, err := yokegit.RunChecked(context.Background(), dir, args)
+	out, err := yokegit.RunCheckedExternal(context.Background(), dir, args)
 	if err != nil {
 		return ""
 	}

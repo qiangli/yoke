@@ -773,7 +773,7 @@ func projectRoots(root string) []string {
 
 func repoRoot(dir string) (string, error) {
 	// One door (sprint 252 S252.6): --show-toplevel is natively routed.
-	out, err := yokegit.RunChecked(context.Background(), dir, []string{"rev-parse", "--show-toplevel"})
+	out, err := yokegit.RunCheckedExternal(context.Background(), dir, []string{"rev-parse", "--show-toplevel"})
 	if err != nil {
 		return "", err
 	}

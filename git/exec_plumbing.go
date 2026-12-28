@@ -696,7 +696,7 @@ func nativeUpdateRef(ctx context.Context, dir string, args []string) (*ExecResul
 		if err != nil {
 			return h, err
 		}
-		return h, repo.Storer.HasEncodedObject(h)
+		return h, objectPresent(repo, h)
 	}
 	var newHash, oldHash plumbing.Hash
 	if !deleteMode {

@@ -1920,6 +1920,9 @@ func weaveExcludeWorkspaceFile(workspace, name string) error {
 	if strings.Contains(string(b), "\n"+name+"\n") || strings.HasSuffix(string(b), "\n"+name) || strings.HasPrefix(string(b), name+"\n") {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(exclude, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -4233,9 +4236,9 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 				if cloneErr == nil {
 					// One door (S252.6): template-remote bootstrap runs
 					// natively (bare `remote`, `remove`, `add` routed).
-					if remotes, e := yokegit.RunChecked(admission.ctx, workspace, []string{"remote"}); e == nil {
+					if remotes, e := yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"remote"}); e == nil {
 						for _, name := range strings.Fields(remotes) {
-							if _, e := yokegit.RunChecked(admission.ctx, workspace, []string{"remote", "remove", name}); e != nil {
+							if _, e := yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"remote", "remove", name}); e != nil {
 								cloneErr = e
 								break
 							}
@@ -4245,12 +4248,12 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 					}
 				}
 				if cloneErr == nil {
-					_, cloneErr = yokegit.RunChecked(admission.ctx, workspace, []string{"remote", "add", "origin", boothFork})
+					_, cloneErr = yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"remote", "add", "origin", boothFork})
 				}
 			} else {
-				// One door (S252.6): --no-checkout and network /
-				// credential clones stay on the host binary through the
-				// door (verbatim argv); output forwards on completion.
+				// One door (S252.6): native first; a form the engine does
+				// not serve runs on the host binary (verbatim argv).
+				// Output forwards on completion.
 				cloneRes, cloneRunErr := yokegit.RunExternal(admission.ctx, "", cloneArgs)
 				cloneErr = yokegit.ForwardResult(cmd.OutOrStdout(), cmd.ErrOrStderr(), cloneArgs, cloneRes, cloneRunErr)
 			}
@@ -4277,12 +4280,12 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 			// needs the remote — `weave pull` fetches FROM the workspace
 			// path into the user's repo, never the other way around.
 			if boothFork == "" {
-				_, _ = yokegit.RunChecked(admission.ctx, workspace, []string{"remote", "remove", "origin"})
+				_, _ = yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"remote", "remove", "origin"})
 			} else {
 				// One door (S252.6): config writes are unrouted
 				// (LOW), so the credential helper stays on the host
 				// binary through the door.
-				if _, err := yokegit.RunChecked(admission.ctx, workspace, []string{"config", "credential.helper", "store --file=" + boothCred}); err != nil {
+				if _, err := yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"config", "credential.helper", "store --file=" + boothCred}); err != nil {
 					return err
 				}
 			}
@@ -4379,7 +4382,7 @@ func runWeaveStart(cmd *cobra.Command, issueID int64, toolFlag string, toolArgs 
 		} {
 			// One door (S252.6): config writes stay on the host
 			// binary through the door (unrouted LOW).
-			_, _ = yokegit.RunChecked(admission.ctx, workspace, []string{"config", kv[0], kv[1]})
+			_, _ = yokegit.RunCheckedExternal(admission.ctx, workspace, []string{"config", kv[0], kv[1]})
 		}
 		// Lock around the state=working transition so concurrent
 		// `weave start --issue N` invocations targeting different
