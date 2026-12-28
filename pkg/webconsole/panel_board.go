@@ -15,6 +15,7 @@ import (
 	"github.com/qiangli/yoke/pkg/board"
 	"github.com/qiangli/yoke/pkg/coopauth"
 	"github.com/qiangli/yoke/pkg/resources"
+	"github.com/qiangli/yoke/pkg/weave"
 )
 
 const boardSchemaVersion = "bashy-console-board-v1"
@@ -102,11 +103,17 @@ func collectBoard(ctx context.Context) (*board.Board, error) {
 	return collectBoardFrom(ctx, board.DefaultSources())
 }
 
+// boardOptions: a person's page leaves out bashy's own sprints and stories
+// unless the setting shows them.
+func boardOptions() board.Options {
+	return board.Options{All: true, Gauges: true, HideBashy: !weave.BashySprintsShown()}
+}
+
 func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board, error) {
 	// All:true matches the CLI exactly — "steward scope is always the
 	// machine-global union, including completed records". The panel filters for
 	// DISPLAY; it does not collect a different board than the role dashboards do.
-	b, err := board.Collect(ctx, board.Options{All: true, Gauges: true}, sources, nil)
+	b, err := board.Collect(ctx, boardOptions(), sources, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +124,15 @@ func collectBoardFrom(ctx context.Context, sources []board.Source) (*board.Board
 		b.Warnings = append(b.Warnings, "refresh gauges with bashy steward gauges: "+err.Error())
 	}
 	return b, nil
+}
+
+// forget drops the snapshot, so the next request collects under the setting
+// that just changed.
+func (c *boardCache) forget() {
+	c.forgetAgenda()
+	c.mu.Lock()
+	c.board = nil
+	c.mu.Unlock()
 }
 
 // Get returns the cached board and its age. The first call blocks; later ones
@@ -237,6 +253,8 @@ type boardView struct {
 	SprintTotal int `json:"sprint_total"`
 	RunTotal    int `json:"run_total"`
 	TodoTotal   int `json:"todo_total"`
+	// BashyHidden: bashy's own sprints are here and the setting hides them.
+	BashyHidden bool `json:"bashy_hidden"`
 }
 
 // terminalRun and doneSprint name the records that are HISTORY rather than live
@@ -306,7 +324,8 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		Gauges: b.Gauges, Warnings: b.Warnings, Resources: b.Resources, Utilization: utilizationSummary(b.Utilization),
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
-		NeedsYou: needsForBoard(time.Now()),
+		BashyHidden: b.BashyHidden,
+		NeedsYou:    needsForBoard(time.Now()),
 	}
 	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true

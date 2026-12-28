@@ -5,12 +5,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
+
+	"github.com/qiangli/yoke/pkg/src/home"
 )
 
 // A repository sprint's state travels in the repository.
@@ -33,8 +36,8 @@ import (
 // Reading: the board creates a card, in the record's column, for each open
 // record (backlog or doing) this host has no card for. With no checkout
 // around the working directory it looks in the repositories under
-// $BASHY_HOME/src. A record that says done creates nothing and drops the
-// sprint from the "not on this host" list.
+// $BASHY_HOME/src, without bashy's own (own_sprints.go). A record that says
+// done creates nothing and drops the sprint from the "not on this host" list.
 //
 // Not done here: a card that exists on two hosts is not reconciled when the
 // record changes on one of them.
@@ -248,7 +251,11 @@ func homeSprintRepos() []string {
 func sprintRecordRoots() []string {
 	root, err := normalizeStoryRoot("")
 	if err != nil {
-		return homeSprintRepos()
+		repos := homeSprintRepos()
+		if hideBashySprints() {
+			repos = slices.DeleteFunc(repos, home.InBashySource)
+		}
+		return repos
 	}
 	roots := []string{root}
 	checkout, err := os.OpenRoot(root)
@@ -349,9 +356,10 @@ func TodaySprints() ([]TodaySprint, error) {
 		return nil, err
 	}
 	rank := map[string]int{"doing": 0, "review": 1, "backlog": 2}
+	hide := !BashySprintsShown()
 	var cards []*weaveStory
 	for _, s := range q.Stories {
-		if _, ok := rank[s.Column]; ok {
+		if _, ok := rank[s.Column]; ok && !(hide && OnlyBashySource(s.StoryRoots)) {
 			cards = append(cards, s)
 		}
 	}

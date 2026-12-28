@@ -1044,7 +1044,12 @@ func newSprintStatusCmd() *cobra.Command {
 			// improve until a person acts: an overdue sprint at least has
 			// someone to make the call.
 			var onClock, over, idle, done, orphaned []row
+			hide := hideBashySprints()
 			for _, s := range q.Stories {
+				// Work that runs here is reported, whoever's sprint it is.
+				if hide && !s.currentBox().Running() && OnlyBashySource(s.StoryRoots) {
+					continue
+				}
 				h, stale, free := weaveStoryLeaseState(s)
 				if free {
 					h = ""

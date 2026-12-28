@@ -1252,6 +1252,7 @@ function renderMeta(d) {
     ? "everything, history included — " + d.sprint_total + " sprints, " + d.run_total + " runs"
     : d.sprints.length + " of " + d.sprint_total + " sprints and " +
       d.runs.length + " of " + d.run_total + " runs are live";
+  if (d.bashy_hidden) $("bd-scope").textContent += " · bashy's own sprints are hidden (Apps, Settings)";
   $("bd-foot").textContent =
     d.title + " · " + d.scope + " · re-collected at most every " + dur(d.ttl_seconds) +
     " (it forks a subprocess per weave queue root, so it is not free). " +

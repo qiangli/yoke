@@ -354,7 +354,7 @@ func TestAgendaScansEachStoreOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	scans := map[string]int{}
-	in, err := collectAgendaWithList(time.Now().UTC(), func(st *issue.Store, status string) ([]*issue.Issue, error) {
+	in, err := collectAgendaWithList(time.Now().UTC(), false, func(st *issue.Store, status string) ([]*issue.Issue, error) {
 		scans[st.Dir()]++
 		return todopkg.List(st, status)
 	})

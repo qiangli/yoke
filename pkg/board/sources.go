@@ -20,6 +20,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/policy/coord"
 	"github.com/qiangli/yoke/pkg/room"
+	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/todo"
 	"github.com/qiangli/yoke/pkg/weave"
 )
@@ -300,6 +301,10 @@ func (sprintSource) Load(_ context.Context, b *Board, o Options) error {
 	labels := fleet.Labels()
 	var cards []weave.ReadyCard
 	for _, x := range result.Stories {
+		if o.HideBashy && weave.OnlyBashySource(x.StoryRoots) {
+			b.BashyHidden = true
+			continue
+		}
 		if o.Gauges && x.Column == "done" {
 			cards = append(cards, x.ReadyCard)
 		}
@@ -463,13 +468,13 @@ type scopedStore struct {
 // the same reason rolesFromQueue exists. It shipped fused to the read, was
 // therefore never tested, and got the answer wrong in a way that depended on
 // the reader's working directory.
-func todoStores(b *Board) ([]scopedStore, []string) {
+func todoStores(b *Board, o Options) ([]scopedStore, []string) {
 	var stores []scopedStore
 	var unreachable []string
 	seen := map[string]bool{}
 	add := func(scope, p string, args ...string) {
 		p = filepath.Clean(p)
-		if !seen[p] {
+		if !seen[p] && !(o.HideBashy && home.InBashySource(p)) {
 			seen[p] = true
 			stores = append(stores, scopedStore{scope: scope, args: args, root: p})
 		}
@@ -542,7 +547,7 @@ func readDirNames(dir string) []string {
 // were skipped, because a board that quietly drops a source is the same defect
 // one layer down.
 func (todoSource) Load(_ context.Context, b *Board, o Options) error {
-	stores, unreadable := todoStores(b)
+	stores, unreadable := todoStores(b, o)
 	// A run's checkout contains a snapshot of its repository's stories. Only
 	// the stores registered on a sprint determine that sprint's current state;
 	// counting snapshots resurrects closed stories and duplicates their totals.

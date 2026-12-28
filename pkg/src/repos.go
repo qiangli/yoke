@@ -13,16 +13,9 @@ import (
 // allowedRepos is the fetch allowlist: OSS sibling repos by short name to
 // their canonical remote. Anything else is refused — proprietary or unknown
 // origins never land under $BASHY_HOME/src.
-const dhntBashyCheckout = "github.com/dhnt/bashy"
+const dhntBashyCheckout = home.DhntBashyCheckout
 
-var allowedRepos = map[string]string{
-	"yoke":        "https://github.com/qiangli/yoke",
-	"bashy":       "https://github.com/qiangli/bashy",
-	"outpost":     "https://github.com/qiangli/outpost",
-	"coreutils":   "https://github.com/qiangli/coreutils",
-	"sh":          "https://github.com/qiangli/bash",
-	"filebrowser": "https://github.com/qiangli/filebrowser-quantum",
-}
+var allowedRepos = home.Repos
 
 // AllowedRepos returns the fetchable OSS repo names, sorted.
 func AllowedRepos() []string {

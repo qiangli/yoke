@@ -70,6 +70,7 @@ let search = "";
 // with rel=noopener.
 let openApps = "same-tab";
 if (document.body.dataset.openApps === "new-tab") openApps = "new-tab";
+let bashySprints = "hide";
 
 // ------------------------------------------------------------------ config --
 // localStorage only: this is per-viewer chrome, not state anything else reads.
@@ -758,6 +759,11 @@ function buildSettings() {
     b.onclick = () => saveLook(b.dataset.openVal);
   }
 
+  for (const b of document.querySelectorAll("#bashy-sprints-seg button")) {
+    b.setAttribute("aria-pressed", String(b.dataset.bashyVal === bashySprints));
+    b.onclick = () => saveLook(b.dataset.bashyVal, "bashy_sprints");
+  }
+
   const st = document.getElementById("section-toggles");
   st.replaceChildren(...SECTIONS.map(([key, label]) => {
     const row = document.createElement("label");
@@ -786,20 +792,21 @@ document.getElementById("clear-favs").addEventListener("click", () => { saveCfg(
 document.getElementById("clear-recents").addEventListener("click", () => { saveCfg({ recents: [] }); buildSettings(); render(); });
 dlg.addEventListener("close", () => { window.phoneAccess?.reset(); render(); });
 
-// saveLook PUTs one mode to the console's look settings and repaints with
+// saveLook PUTs one setting to the console's look settings and repaints with
 // whatever the server confirms. The dialog stays usable when the request
 // cannot land (offline, auth): the current mode simply stays put, which is
 // the honest outcome of "not saved" rather than a silently wrong control.
-async function saveLook(v) {
+async function saveLook(v, key = "open_apps") {
   try {
     const r = await fetch(url("api/look"), {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ open_apps: v }),
+      body: JSON.stringify({ [key]: v }),
     });
     if (!r.ok) throw new Error("look: " + r.status);
     const l = await r.json();
     openApps = l.open_apps === "new-tab" ? "new-tab" : "same-tab";
+    bashySprints = l.bashy_sprints === "show" ? "show" : "hide";
   } catch (_) { /* keep the current mode; the server did not take the write */ }
   buildSettings();
   render();
@@ -894,6 +901,7 @@ function refresh() {
   // default, which is exactly the server's own fallback.
   load("look", "api/look", (l) => {
     if (l && l.open_apps) openApps = l.open_apps === "new-tab" ? "new-tab" : "same-tab";
+    if (l && l.bashy_sprints === "show") bashySprints = "show";
   });
   // ?summary=1 is six numbers, not 175 holder rows. A session whose scope
   // excludes the Inbox panel is REFUSED this, and the right answer to that is a

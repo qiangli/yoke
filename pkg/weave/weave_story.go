@@ -407,8 +407,13 @@ func runWeaveBoard(cmd *cobra.Command, epic string, flags *weaveOutputFlags, all
 	if lerr != nil {
 		return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint board", weavecli.ExitGenericFail, lerr))
 	}
+	// The JSON is the complete board: supervision and the web board read it.
+	hide := mode != weavecli.OutputJSON && hideBashySprints()
 	stories := make([]*weaveStory, 0, len(q.Stories))
 	for _, s := range q.Stories {
+		if hide && OnlyBashySource(s.StoryRoots) {
+			continue
+		}
 		if (epic == "" || s.Epic == epic) && (len(columns) == 0 || columns[s.Column]) {
 			stories = append(stories, s)
 		}

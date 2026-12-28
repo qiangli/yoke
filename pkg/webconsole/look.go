@@ -38,13 +38,20 @@ const (
 	// omits the return control, since the launcher is still right there under
 	// the tab it came from.
 	OpenNewTab = "new-tab"
+
+	// BashyHide leaves bashy's own sprints and stories, which arrive with its
+	// source, out of the pages and lists for a person. It is the DEFAULT;
+	// BashyShow is for people who work on bashy (weave.BashySprintsShown).
+	BashyHide = "hide"
+	BashyShow = "show"
 )
 
 // lookState is the persisted document. Unknown fields are ignored on load so
 // a newer console's file degrades instead of poisoning an older one.
 type lookState struct {
-	Schema   string `json:"schema_version"`
-	OpenApps string `json:"open_apps"`
+	Schema       string `json:"schema_version"`
+	OpenApps     string `json:"open_apps"`
+	BashySprints string `json:"bashy_sprints,omitempty"` // absent means BashyHide
 }
 
 // defaults is the document a fresh (or unreadable) store serves.
@@ -144,8 +151,30 @@ func (s *lookStore) setOpenApps(v string) (lookState, error) {
 	if !validOpenApps(v) {
 		return defaultLook(), fmt.Errorf("open_apps must be %q or %q, got %q", OpenSameTab, OpenNewTab, v)
 	}
-	st := defaultLook()
+	st := s.current()
 	st.OpenApps = v
+	if err := s.write(st); err != nil {
+		return defaultLook(), err
+	}
+	return st, nil
+}
+
+// current is the stored state, or the default where it cannot be read.
+func (s *lookStore) current() lookState {
+	st, err := s.load()
+	if err != nil {
+		slog.Warn("apps: console look store unreadable; serving defaults", "path", s.path, "err", err)
+	}
+	return st
+}
+
+// setBashySprints validates and persists the other setting, like setOpenApps.
+func (s *lookStore) setBashySprints(v string) (lookState, error) {
+	if v != BashyHide && v != BashyShow {
+		return defaultLook(), fmt.Errorf("bashy_sprints must be %q or %q, got %q", BashyHide, BashyShow, v)
+	}
+	st := s.current()
+	st.BashySprints = v
 	if err := s.write(st); err != nil {
 		return defaultLook(), err
 	}
@@ -205,7 +234,12 @@ func (s *server) openAppsMode() string {
 // handleLookGet serves the structured projection of the settings: the same
 // JSON an embedder or a CLI (`bashy app look`) would read, not markup.
 func (s *server) handleLookGet(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, lookView(s.openAppsMode()))
+	st := defaultLook()
+	if s.look != nil {
+		st = s.look.current()
+	}
+	st.OpenApps = s.openAppsMode()
+	writeJSON(w, http.StatusOK, lookView(st))
 }
 
 // handleLookPut sets one mode. It takes JSON and answers JSON so the surface
@@ -216,10 +250,21 @@ func (s *server) handleLookGet(w http.ResponseWriter, _ *http.Request) {
 // near-miss ("newtab", "new_tab") must fail loudly, never round to a mode.
 func (s *server) handleLookPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		OpenApps string `json:"open_apps"`
+		OpenApps     string `json:"open_apps"`
+		BashySprints string `json:"bashy_sprints"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		http.Error(w, "look: invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.OpenApps == "" && body.BashySprints != "" && s.look != nil {
+		st, err := s.look.setBashySprints(body.BashySprints)
+		if err != nil {
+			lookPutError(w, err)
+			return
+		}
+		s.boards.forget()
+		writeJSON(w, http.StatusOK, lookView(st))
 		return
 	}
 	if !validOpenApps(body.OpenApps) {
@@ -231,27 +276,37 @@ func (s *server) handleLookPut(w http.ResponseWriter, r *http.Request) {
 		// No store configured (a test shape in practice): accept the value
 		// for this process rather than pretending a write that cannot land.
 		s.look = newLookStore("")
-		s.look.cached, s.look.loaded = lookState{Schema: lookSchema, OpenApps: body.OpenApps}, true
-		writeJSON(w, http.StatusOK, lookView(body.OpenApps))
+		st := defaultLook()
+		st.OpenApps = body.OpenApps
+		s.look.cached, s.look.loaded = st, true
+		writeJSON(w, http.StatusOK, lookView(st))
 		return
 	}
 	st, err := s.look.setOpenApps(body.OpenApps)
 	if err != nil {
-		if errors.Is(err, os.ErrPermission) {
-			http.Error(w, "look: settings file is not writable: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		http.Error(w, "look: "+err.Error(), http.StatusBadRequest)
+		lookPutError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, lookView(st.OpenApps))
+	writeJSON(w, http.StatusOK, lookView(st))
+}
+
+func lookPutError(w http.ResponseWriter, err error) {
+	if errors.Is(err, os.ErrPermission) {
+		http.Error(w, "look: settings file is not writable: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	http.Error(w, "look: "+err.Error(), http.StatusBadRequest)
 }
 
 // lookView is the wire shape of the settings: versioned, machine-readable,
 // stable field names — the composable half of a human-first surface.
-func lookView(openApps string) map[string]any {
+func lookView(st lookState) map[string]any {
+	if st.BashySprints != BashyShow {
+		st.BashySprints = BashyHide // absent or hand-edited reads as the default
+	}
 	return map[string]any{
 		"schema_version": lookSchema,
-		"open_apps":      openApps,
+		"open_apps":      st.OpenApps,
+		"bashy_sprints":  st.BashySprints,
 	}
 }

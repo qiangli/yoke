@@ -172,7 +172,7 @@ func newSprintAgendaCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			mode := flags.mode()
 			now := time.Now().UTC()
-			in, err := collectAgenda(now)
+			in, err := collectAgenda(now, hideBashySprints())
 			if err != nil {
 				return ec(weavecli.EmitError(cmd.ErrOrStderr(), mode, "sprint agenda", weavecli.ExitGenericFail, err))
 			}
@@ -189,11 +189,12 @@ func newSprintAgendaCmd() *cobra.Command {
 }
 
 // collectAgenda reads every store the agenda draws. Read-only throughout.
-func collectAgenda(now time.Time) (agendaInput, error) {
-	return collectAgendaWithList(now, todopkg.List)
+// hideBashy leaves out bashy's own sprints and stories (own_sprints.go).
+func collectAgenda(now time.Time, hideBashy bool) (agendaInput, error) {
+	return collectAgendaWithList(now, hideBashy, todopkg.List)
 }
 
-func collectAgendaWithList(now time.Time, list func(*issue.Store, string) ([]*issue.Issue, error)) (agendaInput, error) {
+func collectAgendaWithList(now time.Time, hideBashy bool, list func(*issue.Store, string) ([]*issue.Issue, error)) (agendaInput, error) {
 	var in agendaInput
 
 	pending, err := ask.PendingNeeds()
@@ -238,7 +239,7 @@ func collectAgendaWithList(now time.Time, list func(*issue.Store, string) ([]*is
 		}
 		return nil
 	}
-	if root, ok := todopkg.FindGitRoot(); ok {
+	if root, ok := todopkg.FindGitRoot(); ok && !(hideBashy && home.InBashySource(root)) {
 		if err := add(&in.Todos, todopkg.RepoStore(root), nil); err != nil {
 			return in, fmt.Errorf("read the repository todo list: %w — check it with: bashy todo list --repo", err)
 		}
@@ -262,7 +263,7 @@ func collectAgendaWithList(now time.Time, list func(*issue.Store, string) ([]*is
 		return in, fmt.Errorf("read the sprint board: %w — check it with: bashy sprint board", err)
 	}
 	for _, s := range q.Stories {
-		if s.Column == "done" {
+		if s.Column == "done" || hideBashy && OnlyBashySource(s.StoryRoots) {
 			continue
 		}
 		sp := agendaSprintIn{Story: s}
@@ -288,7 +289,7 @@ func collectAgendaWithList(now time.Time, list func(*issue.Store, string) ([]*is
 // the board's Needs-you box reads its needs summary and the planning panel the
 // whole record. Read-only, like the command.
 func AgendaJSON(now time.Time) ([]byte, error) {
-	in, err := collectAgenda(now)
+	in, err := collectAgenda(now, !BashySprintsShown())
 	if err != nil {
 		return nil, err
 	}

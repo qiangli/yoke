@@ -193,7 +193,7 @@ func TestTodoSourceLooksInEverySprintStoryRoot(t *testing.T) {
 	}}
 
 	var args []string
-	for _, st := range firstOf(todoStores(b)) {
+	for _, st := range firstOf(todoStores(b, Options{})) {
 		args = append(args, strings.Join(st.args, " "))
 	}
 	joined := strings.Join(args, "\n")
@@ -212,7 +212,7 @@ func TestTodoSourceLooksInEverySprintStoryRoot(t *testing.T) {
 // class of answer this change exists to remove.
 func TestTodoSourceIgnoresAnEmptyStoryRoot(t *testing.T) {
 	b := &Board{Sprints: []Sprint{{ID: 99, StoryRoots: []string{"", "   "}}}}
-	for _, st := range firstOf(todoStores(b)) {
+	for _, st := range firstOf(todoStores(b, Options{})) {
 		for i, a := range st.args {
 			if a == "--base-dir" && i+1 < len(st.args) && strings.TrimSpace(st.args[i+1]) == "" {
 				t.Fatalf("empty story root became a store: %v", st.args)
@@ -329,7 +329,7 @@ func TestTodoSourceKeepsReadingAfterOneStoreFails(t *testing.T) {
 // `--owner` names an item's ASSIGNEE. Asking a STORE for it is what broke the
 // board, so no store may be addressed with it again.
 func TestTodoStoresNeverAskForAnOwnerFlag(t *testing.T) {
-	stores, _ := todoStores(&Board{Sprints: []Sprint{{ID: 1, StoryRoots: []string{"/repos/x"}}}})
+	stores, _ := todoStores(&Board{Sprints: []Sprint{{ID: 1, StoryRoots: []string{"/repos/x"}}}}, Options{})
 	for _, st := range stores {
 		if slices.Contains(st.args, "--owner") {
 			t.Fatalf("store %q asks todo for --owner, which selects no store: %v", st.scope, st.args)

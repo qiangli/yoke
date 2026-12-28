@@ -22,9 +22,14 @@ type Options struct {
 	Gauges bool
 	Expand map[string]bool
 	Now    time.Time
+	// HideBashy leaves out bashy's own sprints and stories, the ones of its
+	// source under $BASHY_HOME/src: a page for a person who only uses bashy.
+	HideBashy bool
 }
 
 type Board struct {
+	// BashyHidden: HideBashy left at least one sprint out.
+	BashyHidden   bool `json:"-"`
 	dashboard     dashboardInputs
 	ready         []weave.ReadySprint
 	Gauges        []Gauge     `json:"gauges,omitempty"`
