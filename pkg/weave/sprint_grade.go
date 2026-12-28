@@ -562,6 +562,32 @@ func sprintGradeProvenance(message string, trailers map[string]string) ([]commit
 	return stories, nil
 }
 
+func gradeCheckout(ctx context.Context, dir string) (string, error) {
+	git := func(args ...string) (string, error) {
+		data, err := personGitContext(ctx, append([]string{"-C", dir, "--no-optional-locks"}, args...)...).Output()
+		return strings.TrimSpace(string(data)), err
+	}
+	head, err := git("rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	path, err := git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		return "", fmt.Errorf("check existing merge at %s before retrying", path)
+	}
+	status, err := git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+	if err != nil {
+		return "", err
+	}
+	if status != "" {
+		return "", fmt.Errorf("merge target is not clean: %s", status)
+	}
+	return head, nil
+}
+
 func sprintGradeMerge(ctx context.Context, output io.Writer, into, source, branch string, auth transport.AuthMethod, ev sprintGradeEvent, agent string, trailers map[string]string) (string, error) {
 	if ev.Verdict != "pass" || ev.Tamper || ev.GateExit != 0 {
 		return "", fmt.Errorf("merge requires a passing grade without tampering")
@@ -638,13 +664,28 @@ func sprintGradeMerge(ctx context.Context, output io.Writer, into, source, branc
 	if out, err := personGitContext(ctx, "-C", into, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", staging, hash.String()).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("import graded attempt: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	out, err := personGitContext(ctx, "-C", into, "merge", "--no-ff", "-m", message, hash.String()).CombinedOutput()
+	// Recheck immediately before merge, including any existing merge with
+	// a clean index. Never abort an operation that belongs to the caller.
+	before, err := gradeCheckout(ctx, into)
 	if err != nil {
-		next := "Resolve the reported problem before retrying the merge."
-		if personGit("-C", into, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").Run() == nil {
-			next = fmt.Sprintf("Run git -C %s merge --abort to clear the unfinished merge.", shellQuote(into))
+		return "", err
+	}
+	merge := personGitContext(ctx, "-C", into, "merge", "--no-autostash", "--no-overwrite-ignore", "--no-ff", "-m", message, hash.String())
+	merge.WaitDelay = time.Second
+	out, err := merge.CombinedOutput()
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		abort, abortErr := personGitContext(cleanup, "-C", into, "merge", "--abort").CombinedOutput()
+		after, checkErr := gradeCheckout(cleanup, into)
+		failure := fmt.Errorf("merge failed: %w\n%s", err, strings.TrimSpace(string(out)))
+		// Git also fails before starting a merge. In that case --abort
+		// reports no merge, and the unchanged checkout is sufficient.
+		if checkErr == nil && before == after {
+			return "", failure
 		}
-		return "", fmt.Errorf("merge failed: %w\n%s\n%s", err, strings.TrimSpace(string(out)), next)
+		dir := shellQuote(into)
+		return "", fmt.Errorf("%w\nCould not confirm recovery (abort: %v %s, checkout: %v, expected %s). Run git -C %s status. If a merge is in progress, run git -C %s merge --abort. Preserve any local changes, then restore HEAD to %s and verify git -C %s status --porcelain is empty before retrying.", failure, abortErr, strings.TrimSpace(string(abort)), checkErr, before, dir, dir, before, dir)
 	}
 	_, _ = output.Write(out)
 	head, err := r.Head()

@@ -681,9 +681,64 @@ func TestSprintGradeMergeHooks(t *testing.T) {
 				}
 				return
 			}
+			if dirty := wsGit(t, dir, "status", "--porcelain"); dirty != "" {
+				t.Fatalf("merge left changes: %s", dirty)
+			}
 			if err == nil || !strings.Contains(err.Error(), "planted-refusal") || got != base ||
 				strings.Contains(string(marks), "post-merge") {
 				t.Fatalf("head=%s hooks=%q err=%v", got, marks, err)
+			}
+		})
+	}
+}
+
+func TestGradeMergeRecovery(t *testing.T) {
+	for _, mode := range []string{"conflict", "dirty", "cancel", "existing merge"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, base, head := sprintGradeFixture(t)
+			source := filepath.Join(t.TempDir(), "source.git")
+			wsGit(t, dir, "clone", "--bare", dir, source)
+			wsGit(t, source, "branch", "attempt", head)
+			wsGit(t, dir, "reset", "--hard", base)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			switch mode {
+			case "conflict":
+				base = sprintGradeCommit(t, dir, "code.go", "other", "other")
+			case "dirty":
+				if err := os.WriteFile(filepath.Join(dir, "code.go"), []byte("mine"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "existing merge":
+				if err := os.WriteFile(filepath.Join(dir, ".git", "MERGE_HEAD"), []byte(head+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "cancel":
+				mark := filepath.Join(t.TempDir(), "started")
+				hook4File(t, filepath.Join(dir, ".git", "hooks"), "commit-msg", "touch "+shellQuote(mark)+"; sleep 1; exit 1")
+				go func() {
+					for ctx.Err() == nil {
+						if _, err := os.Stat(mark); err == nil {
+							cancel()
+							return
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+			before := wsGit(t, dir, "status", "--porcelain")
+			_, err := sprintGradeMerge(ctx, io.Discard, dir, source, "attempt", nil, sprintGradeEvent{Run: "repo#1", Commit: head, Verdict: "pass"}, "agent-a", map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"})
+			if err == nil || wsGit(t, dir, "status", "--porcelain") != before || wsGit(t, dir, "rev-parse", "HEAD") != base {
+				t.Fatalf("checkout changed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".git", "MERGE_HEAD")); (err == nil) != (mode == "existing merge") {
+				t.Fatalf("merge state: %v", err)
+			}
+			if mode == "dirty" {
+				data, _ := os.ReadFile(filepath.Join(dir, "code.go"))
+				if string(data) != "mine" {
+					t.Fatal("lost existing work")
+				}
 			}
 		})
 	}
