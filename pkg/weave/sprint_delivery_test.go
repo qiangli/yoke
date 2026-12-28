@@ -355,3 +355,39 @@ func TestDeliveryChecksRecordSubmission(t *testing.T) {
 		untouched(t, f, "")
 	})
 }
+
+func TestRecordCheckedDeliveryPreservesContractAndClosedStories(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"changed task text", "story or spec differs from the award"},
+		{"closed story", "is already closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := readyDelivery(t)
+			if err := withWeaveQueueLock(f.board, func(q *weaveQueue) error {
+				s := findWeaveStory(q, 1)
+				s.Budget.Contract = true
+				story := *f.story
+				if tc.name == "changed task text" {
+					story.Body += "\nAdditional work."
+				} else {
+					story.Status = todopkg.StatusDone
+				}
+				before, threadLen := story, len(s.Thread)
+				row := deliveryRecord{RepositoryID: 10, AuthorID: 20, HeadSHA: strings.Repeat("a", 40), SeenAt: time.Now()}
+				err := recordCheckedDelivery(s, &story, f.storyRoot, row)
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					return fmt.Errorf("checked delivery returned %v, want %q", err, tc.want)
+				}
+				if story.Status != before.Status || story.Assignee != before.Assignee || story.Submitted != before.Submitted || len(s.Thread) != threadLen {
+					return fmt.Errorf("refused delivery changed the story or submission history")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
