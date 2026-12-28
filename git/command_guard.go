@@ -436,6 +436,14 @@ func cloneTemplateHook(ctx context.Context, path string) (string, error) {
 	if h := commandRun(ctx); h != nil && !filepath.IsAbs(directory) {
 		directory = filepath.Join(h.dir, directory)
 	}
+	if commandRun(ctx) != nil {
+		dir := filepath.Join(directory, "hooks")
+		_, err := os.Stat(dir)
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return dir, err
+	}
 	hook := filepath.Join(directory, "hooks", "post-checkout")
 	info, e := os.Stat(hook)
 	if os.IsNotExist(e) {
@@ -443,9 +451,6 @@ func cloneTemplateHook(ctx context.Context, path string) (string, error) {
 	}
 	if e != nil {
 		return "", e
-	}
-	if info.Mode().IsRegular() && commandRun(ctx) != nil {
-		return hook, nil
 	}
 	if info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
 		return "", fmt.Errorf("native clone cannot run template post-checkout hook")

@@ -18,6 +18,8 @@ import (
 // ExecResult is the outcome of one Exec invocation, shaped like a
 // process run so argv-style callers (shell builtins, tool executors)
 // can relay it without translation.
+// Repository hook processes inherit live stderr. Their output has already
+// been delivered when the result is returned.
 type ExecResult struct {
 	Stdout   string
 	Stderr   string
@@ -157,6 +159,17 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			// Split only the first '=' and let the last occurrence win.
 			// log.showSignature needs no action: native log never verifies
 			// signatures, including when this override is false.
+			params, ok := ctx.Value(hookConfigKey{}).(string)
+			if !ok {
+				params = os.Getenv("GIT_CONFIG_PARAMETERS")
+			}
+			quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+			rawKey, rawValue, hasValue := strings.Cut(parameter, "=")
+			param := quote(rawKey) + "="
+			if hasValue {
+				param += quote(rawValue)
+			}
+			ctx = context.WithValue(ctx, hookConfigKey{}, strings.TrimSpace(params+" "+param))
 			overrides[key] = value
 			i++
 			continue
@@ -312,6 +325,10 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 	res, err := h(ctx, dir, args[1:])
+	if hooks := commandRun(ctx); hooks != nil && hooks.started && errors.Is(err, ErrUnsupported) {
+		res = &ExecResult{ExitCode: 128, Stderr: "fatal: cannot complete native git command after running repository hook\n"}
+		err = nil
+	}
 	if hooks := commandRun(ctx); hooks != nil && res != nil {
 		if args[0] == "checkout" || args[0] == "switch" || args[0] == "worktree" {
 			res.Stderr += hooks.output.String()

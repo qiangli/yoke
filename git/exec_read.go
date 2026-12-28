@@ -3330,6 +3330,20 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		if msg == "" && !hooks.exists("prepare-commit-msg") && !(!noVerify && (hooks.exists("pre-commit") || hooks.exists("commit-msg"))) {
 			return &ExecResult{Stderr: "Aborting commit due to empty commit message.\n", ExitCode: 1}, nil
 		}
+	} else if !amend && slices.Contains(args, "--no-edit") {
+		root, _, e := mainGitDir(dir)
+		if e != nil || !mergeInProgress(root) {
+			return nil, ErrUnsupported
+		}
+		admin, e := resolveGitDir(root)
+		if e != nil {
+			return nil, e
+		}
+		data, e := os.ReadFile(filepath.Join(admin, "MERGE_MSG"))
+		if e != nil {
+			return nil, e
+		}
+		msg = cleanCommitMessage(string(data))
 	} else {
 		// --amend without a supplied message keeps the HEAD message.
 		if !amend {
@@ -3459,21 +3473,39 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 	}
 
+	var commitIndex *index.Index
+	if hooks != nil {
+		a := opts.Author
+		hooks.authorEnv = []string{"GIT_AUTHOR_NAME=" + a.Name, "GIT_AUTHOR_EMAIL=" + a.Email, fmt.Sprintf("GIT_AUTHOR_DATE=@%d %s", a.When.Unix(), a.When.Format("-0700"))}
+	}
 	runHooks := func(path string) (*ExecResult, error) {
 		indexFile := path
 		if !strings.HasSuffix(path, ".lock") {
 			path = hooks.relative(path)
 		}
 		env := []string{"GIT_INDEX_FILE=" + path, "GIT_EDITOR=:"}
+		initial, e := readHookIndex(indexFile)
+		if e != nil {
+			return nil, e
+		}
 		if !noVerify && hooks.run(ctx, "pre-commit", nil, env) != 0 {
 			return &ExecResult{ExitCode: 1}, nil
 		}
 		source := []string{"message"}
+		if len(opts.Parents) > 1 && !fromFile && len(msgs) == 0 {
+			source = []string{"merge"}
+		}
 		if amend && len(msgs) == 0 && !fromFile {
 			source = []string{"commit", "HEAD"}
 		}
 		check := func() (*ExecResult, error) {
-			return checkHookCommitIndex(repo, wt, dir, indexFile, prior, amend, opts.AllowEmptyCommits)
+			if res, e := checkHookCommitIndex(repo, wt, dir, initial, amend, opts.AllowEmptyCommits); res != nil || e != nil {
+				return res, e
+			}
+			// The eligible commit may become empty when pre-commit resets its index.
+			opts.AllowEmptyCommits = true
+			commitIndex, e = readHookIndex(indexFile)
+			return nil, e
 		}
 		var res *ExecResult
 		msg, res, err = hooks.message(ctx, admin, "COMMIT_EDITMSG", msg, env, noVerify, check, source...)
@@ -3482,7 +3514,13 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 	var partialHooks func(*index.Index) (*ExecResult, error)
 	if hooks.exists("prepare-commit-msg") || hooks.exists("post-commit") || amend && !noRewrite && hooks.exists("post-rewrite") || !noVerify && (hooks.exists("pre-commit") || hooks.exists("commit-msg")) {
 		if all || include || len(paths) > 0 {
-			partialHooks = func(idx *index.Index) (*ExecResult, error) { return hookIndex(admin, idx, runHooks) }
+			partialHooks = func(idx *index.Index) (*ExecResult, error) {
+				res, e := hookIndex(admin, idx, runHooks)
+				if e == nil && res == nil {
+					*idx = *commitIndex
+				}
+				return res, e
+			}
 			if len(paths) == 0 {
 				idx, e := repo.Storer.Index()
 				if e != nil {
@@ -3576,6 +3614,9 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			if err != nil {
 				return nil, err
 			}
+			if commitIndex != nil {
+				idx = commitIndex
+			}
 			tree, err := writeIndexTree(repo, idx)
 			if err != nil {
 				return nil, err
@@ -3585,7 +3626,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 				return nil, err
 			}
 		}
-		hash, err = wt.Commit(msg, opts)
+		hash, err = wt.CommitIndex(msg, opts, commitIndex)
 		if errors.Is(err, gogit.ErrEmptyCommit) {
 			return commitNoChanges(repo, wt, dir)
 		}
@@ -4168,22 +4209,21 @@ func nativeSwitch(ctx context.Context, dir string, args []string) (*ExecResult, 
 	return checkout(ctx, dir, args, true, false)
 }
 
-// CheckoutArgs runs `git checkout ARGS` as Exec does, except that a new branch
+// CheckoutArgs is a library operation and does not authorize repository hooks.
+// It runs `git checkout ARGS` as Exec does, except that a new branch
 // in a clone that has no index yet also gets its files. Git only moves HEAD
 // there, and every file then counts as deleted.
 func CheckoutArgs(dir string, args []string) (*ExecResult, error) {
 	if err := repositoryEnvironment(dir, "checkout"); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
-	ctx := hookContext(context.Background(), dir, "checkout")
+	ctx := context.Background()
 	warn, err := commandHooks(ctx, dir, "checkout", args)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	res, err := checkout(ctx, dir, args, false, true)
-	if h := commandRun(ctx); h != nil && res != nil {
-		res.Stderr += h.output.String()
-	}
+
 	if err == nil && res != nil && res.ExitCode == 0 {
 		res.Stderr += warn
 	}
@@ -5446,6 +5486,7 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 		}
 	}
 	hooks := commandRun(ctx)
+	var mergeStateDir string
 	hookEnv := []string{"GIT_REFLOG_ACTION=merge " + target}
 	if value, ok := os.LookupEnv("GIT_REFLOG_ACTION"); ok {
 		hookEnv = []string{"GIT_REFLOG_ACTION=" + value}
@@ -5453,6 +5494,9 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 	defer func() {
 		if !behind && hooks != nil && returnErr == nil && outcome != nil && outcome.ExitCode == 0 {
 			hooks.run(ctx, "post-merge", nil, hookEnv, "0")
+			if mergeStateDir != "" {
+				removeState(mergeStateDir, "MERGE_MSG", "MERGE_HEAD", "MERGE_MODE")
+			}
 		}
 	}()
 	unlock, err := lockWriteIndex(repo, wt)
@@ -5478,14 +5522,15 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 		if err != nil {
 			return nil, err
 		}
-		defer releaseLogs()
+		defer func() {
+			if releaseLogs != nil {
+				releaseLogs()
+			}
+		}()
 		var rejected *ExecResult
 		hookDeclined := errors.New("merge hook declined")
-		wroteMessage := false
+
 		beforeCommit := func(msg string) (string, error) {
-			if !hooks.exists("prepare-commit-msg") && (noVerify || !hooks.exists("commit-msg") && !hooks.exists("pre-merge-commit")) {
-				return msg, nil
-			}
 			admin, e := resolveGitDir(root)
 			if e != nil {
 				return "", e
@@ -5495,34 +5540,48 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 			if e != nil {
 				return "", e
 			}
+			if err := finishOrig(true); err != nil {
+				return "", err
+			}
+			releaseLogs()
+			releaseLogs = nil
 			env := append(append([]string{}, hookEnv...), "GIT_INDEX_FILE="+hooks.relative(repoIndexPath(repo, wt)), "GIT_EDITOR=:")
 			if !noVerify && hooks.run(ctx, "pre-merge-commit", nil, env) != 0 {
 				rejected = &ExecResult{ExitCode: 1}
-			} else {
-				wroteMessage = true
-				edited, res, e := hooks.message(ctx, admin, "MERGE_MSG", msg, env, noVerify, nil, "merge")
-				if e != nil {
-					return "", e
-				}
-				rejected = res
-				if res == nil {
-					unlock, e = lockWriteIndex(repo, wt)
-					return edited, e
-				}
 			}
 			mode := ""
 			if noFF {
 				mode = "no-ff"
 			}
-			for _, f := range [][2]string{{"MERGE_MODE", mode}, {"MERGE_MSG", msg}, {"MERGE_HEAD", commit.Hash.String() + "\n"}} {
-				if err := os.WriteFile(filepath.Join(admin, f[0]), []byte(f[1]), 0666); err != nil {
-					return "", err
+			for _, f := range [][2]string{{"MERGE_MODE", mode}, {"MERGE_HEAD", commit.Hash.String() + "\n"}, {"MERGE_MSG", msg}} {
+				if e := os.WriteFile(filepath.Join(admin, f[0]), []byte(f[1]), 0666); e != nil {
+					return "", e
 				}
 			}
-			if err := finishOrig(true); err != nil {
-				return "", err
+			if rejected == nil {
+				mergeStateDir = admin
+				edited, res, e := hooks.message(ctx, admin, "MERGE_MSG", msg, env, noVerify, nil, "merge")
+				if e != nil {
+					return "", e
+				}
+				rejected = res
+				if res != nil {
+					if e := os.WriteFile(filepath.Join(admin, "MERGE_MSG"), []byte(msg), 0666); e != nil {
+						return "", e
+					}
+				}
+				if res == nil {
+					unlock, e = lockWriteIndex(repo, wt)
+					if e == nil {
+						releaseLogs, e = prepareHeadLogs(ctx, repo, dir, "merge "+target+": "+action)
+					}
+					return edited, e
+				}
 			}
 			return "", hookDeclined
+		}
+		if !hooks.exists("post-merge") && !hooks.exists("prepare-commit-msg") && (noVerify || !hooks.exists("commit-msg") && !hooks.exists("pre-merge-commit")) {
+			beforeCommit = nil
 		}
 		var merged *Result
 		if head.Name() == plumbing.HEAD {
@@ -5549,11 +5608,6 @@ func nativeMerge(ctx context.Context, dir string, args []string) (outcome *ExecR
 				return &ExecResult{Stderr: err.Error() + "\n", ExitCode: code}, nil
 			}
 			return nil, fmt.Errorf("merge: %w", err)
-		}
-		if wroteMessage {
-			if admin, e := resolveGitDir(root); e == nil {
-				removeState(admin, "MERGE_MSG")
-			}
 		}
 		if merged != nil {
 			defer func() {

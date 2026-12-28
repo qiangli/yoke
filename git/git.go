@@ -153,7 +153,8 @@ func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, r
 	if templateHook != "" {
 		defer func() {
 			if returnErr == nil {
-				returnErr = installTemplateHook(opts.Path, templateHook)
+				admin := filepath.Join(opts.Path, ".git")
+				returnErr = installTemplateHooks(admin, templateHook)
 			}
 		}()
 	}
@@ -906,6 +907,10 @@ func Log(opts LogOptions) (*Result, []LogEntry, error) {
 
 // PushOptions configures a Push call.
 type PushOptions struct {
+	// RunHooks grants hook execution for an explicit user command, subject to write limits.
+	// Set it in bashy's internal/agentos/git.go command handler. Leave it false
+	// for calls made as part of another operation.
+	RunHooks bool
 	NoVerify bool
 	RepoPath string
 	Remote   string
@@ -940,7 +945,14 @@ func Push(opts PushOptions) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build auth: %w", err)
 	}
-	if _, err := checkCommandConfig(context.Background(), opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
+	ctx := context.Background()
+	if opts.RunHooks {
+		ctx = hookContext(ctx, opts.RepoPath, "push")
+		if h := commandRun(ctx); h != nil {
+			defer h.output.WriteTo(os.Stderr)
+		}
+	}
+	if _, err := checkCommandConfig(ctx, opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
 		return nil, err
 	}
 	spec, err := branchPushSpec(r, opts.Branch)
@@ -953,6 +965,7 @@ func Push(opts PushOptions) (*Result, error) {
 		Force:      opts.Force,
 		Auth:       auth,
 	}
+	configurePushHook(ctx, r, pushOpts, opts.Branch, opts.NoVerify)
 	err = pushWithHelper(r, opts.RepoPath, pushOpts)
 	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 		return &Result{Success: true, Message: "Everything up-to-date"}, nil
@@ -1001,6 +1014,10 @@ func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) 
 
 // PullOptions configures a Pull call.
 type PullOptions struct {
+	// RunHooks grants hook execution for an explicit user command, subject to write limits.
+	// Set it in bashy's internal/agentos/git.go command handler. Leave it false
+	// for calls made as part of another operation.
+	RunHooks bool
 	RepoPath string
 	Remote   string
 	Branch   string
@@ -1023,7 +1040,21 @@ type PullOptions struct {
 // branch.<name>.merge from config (set by clone) > current branch
 // name on the remote. Diverged histories are an error — merging with
 // conflict resolution is out of scope.
-func Pull(opts PullOptions) (*Result, error) { return pull(context.Background(), opts) }
+func Pull(opts PullOptions) (*Result, error) {
+	ctx := context.Background()
+	if opts.RunHooks {
+		ctx = hookContext(ctx, opts.RepoPath, "pull")
+		if h := commandRun(ctx); h != nil {
+			defer h.output.WriteTo(os.Stderr)
+		}
+	}
+	res, e := pull(ctx, opts)
+	if e == nil && strings.HasPrefix(res.Message, "Updating ") {
+		action := strings.TrimSpace("pull " + opts.Remote + " " + opts.Branch)
+		commandRun(ctx).run(ctx, "post-merge", nil, []string{"GIT_REFLOG_ACTION=" + action}, "0")
+	}
+	return res, e
+}
 func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."

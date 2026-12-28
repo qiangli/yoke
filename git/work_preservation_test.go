@@ -152,6 +152,14 @@ func TestConfiguredCommitGuard(t *testing.T) {
 	dir := safetyRepo(t)
 	hooks := t.TempDir()
 	mustRealGit(t, dir, "config", "core.hooksPath", hooks)
+	// Hook programs write to the command's live stderr.
+	live, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stderr
+	os.Stderr = live
+	t.Cleanup(func() { os.Stderr = saved; live.Close() })
 	for _, name := range []string{"pre-commit", "prepare-commit-msg", "post-commit"} {
 		p := filepath.Join(hooks, name)
 		if err := os.WriteFile(p, []byte("skip"), 0755); err != nil {
@@ -163,7 +171,11 @@ func TestConfiguredCommitGuard(t *testing.T) {
 		}
 		head := mustRealGit(t, dir, "rev-parse", "HEAD")
 		r := safetyExec(t, dir, args...)
-		if !strings.Contains(r.Stderr, name) || (r.ExitCode == 0) != (name == "post-commit") {
+		output, err := os.ReadFile(live.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(output), name) || (r.ExitCode == 0) != (name == "post-commit") {
 			t.Fatal(r)
 		}
 		if r.ExitCode != 0 && head != mustRealGit(t, dir, "rev-parse", "HEAD") {

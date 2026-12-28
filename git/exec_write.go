@@ -146,36 +146,7 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		opts.RefSpecs = []config.RefSpec{spec}
 	}
 
-	if h := commandRun(ctx); h.exists("pre-push") && !slices.Contains(args, "--no-verify") {
-		url := opts.RemoteName
-		if r, e := repo.Remote(url); e == nil && len(r.Config().URLs) > 0 {
-			urls := r.Config().URLs
-			url = urls[len(urls)-1]
-		}
-		opts.BeforePush = func(commands []*packp.Command) error {
-			var input strings.Builder
-			for _, c := range commands {
-				src := "(delete)"
-				if !c.New.IsZero() {
-					for _, rs := range opts.RefSpecs {
-						rev := rs.Reverse()
-						if rev.Match(c.Name) {
-							src = rev.Dst(c.Name).String()
-							break
-						}
-					}
-				}
-				if source, _, _ := strings.Cut(strings.TrimPrefix(refSpec, "+"), ":"); source == "HEAD" {
-					src = source
-				}
-				fmt.Fprintf(&input, "%s %s %s %s\n", src, c.New, c.Name, c.Old)
-			}
-			if h.run(ctx, "pre-push", strings.NewReader(input.String()), nil, opts.RemoteName, url) != 0 {
-				return fmt.Errorf("error: failed to push some refs to '%s'", url)
-			}
-			return nil
-		}
-	}
+	configurePushHook(ctx, repo, opts, refSpec, slices.Contains(args, "--no-verify"))
 	err = pushWithHelper(repo, dir, opts)
 	if err != nil {
 		if err == gogit.NoErrAlreadyUpToDate {
@@ -927,4 +898,37 @@ func applyChunks(content string, fp diff.FilePatch) (string, error) {
 	}
 
 	return strings.Join(result, "\n"), nil
+}
+
+func configurePushHook(ctx context.Context, repo *gogit.Repository, opts *gogit.PushOptions, refSpec string, noVerify bool) {
+	if h := commandRun(ctx); h.exists("pre-push") && !noVerify {
+		url := opts.RemoteName
+		if r, e := repo.Remote(url); e == nil && len(r.Config().URLs) > 0 {
+			urls := r.Config().URLs
+			url = urls[len(urls)-1]
+		}
+		opts.BeforePush = func(commands []*packp.Command) error {
+			var input strings.Builder
+			for _, c := range commands {
+				src := "(delete)"
+				if !c.New.IsZero() {
+					for _, rs := range opts.RefSpecs {
+						rev := rs.Reverse()
+						if rev.Match(c.Name) {
+							src = rev.Dst(c.Name).String()
+							break
+						}
+					}
+				}
+				if source, _, _ := strings.Cut(strings.TrimPrefix(refSpec, "+"), ":"); source == "HEAD" {
+					src = source
+				}
+				fmt.Fprintf(&input, "%s %s %s %s\n", src, c.New, c.Name, c.Old)
+			}
+			if h.run(ctx, "pre-push", strings.NewReader(input.String()), nil, opts.RemoteName, url) != 0 {
+				return fmt.Errorf("error: failed to push some refs to '%s'", url)
+			}
+			return nil
+		}
+	}
 }

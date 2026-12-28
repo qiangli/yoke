@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLimitedHookRun(t *testing.T) {
@@ -31,9 +32,17 @@ set -eu
 name=${0##*/}
 printf '%s|%s|%s|%s|%s|%s|%s\n' "$name" "$*" "${GIT_DIR-unset}" "${GIT_INDEX_FILE-unset}" "${GIT_PREFIX-unset}" "${GIT_EDITOR-unset}" "${GIT_REFLOG_ACTION-unset}" >> trace
 cat >> trace
+case "$name" in pre-commit|prepare-commit-msg|commit-msg|post-commit|post-rewrite)
+printf '%s|%s|%s|%s|%s\n' "$0" "${GIT_AUTHOR_NAME-}" "${GIT_AUTHOR_EMAIL-}" "${GIT_AUTHOR_DATE-}" "$(git config user.name)" >> trace ;; esac
 case "$name" in
 pre-commit) echo formatted > hello.txt; git add hello.txt ;;
-commit-msg) echo edited >> "$1" ;;
+prepare-commit-msg|commit-msg)
+  if test "$name" = commit-msg; then echo edited >> "$1"; fi
+  echo "$name" > late; git add late
+  if test "$1" = .git/MERGE_MSG; then
+    for f in MERGE_HEAD MERGE_MODE HEAD.lock ORIG_HEAD.lock; do test ! -e ".git/$f" || echo "$f" >> trace; done
+  fi ;;
+pre-merge-commit) echo merge > early; git add early ;;
 esac
 `
 		if name == fail {
@@ -66,6 +75,7 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 		{"divergent", []string{"merge", "--no-edit", "side"}, "", false},
 		{"merge", []string{"merge", "--no-ff", "--no-edit", "side"}, "", false},
 		{"reject-merge", []string{"merge", "--no-ff", "--no-edit", "side"}, "pre-merge-commit", false},
+		{"resume-merge", []string{"merge", "--no-ff", "--no-edit", "side"}, "commit-msg", false},
 		{"reject-merge-message", []string{"merge", "--no-ff", "--no-edit", "side"}, "commit-msg", false},
 		{"merge-no-verify", []string{"merge", "--no-ff", "--no-verify", "side"}, "pre-merge-commit", false},
 		{"fast-forward", []string{"merge", "side"}, "post-merge", false},
@@ -73,6 +83,8 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 		{"reject-checkout-path", []string{"checkout", "--", "hello.txt"}, "post-checkout", false},
 		{"push", []string{"push", "origin", "master"}, "", false},
 		{"non-ff-push", []string{"push", "origin", "master"}, "", false},
+		{"typed-pull", []string{"pull", "origin", "master"}, "", false},
+		{"typed-push", []string{"push", "origin", "master"}, "", false},
 		{"push-head", []string{"push", "origin", "HEAD:refs/heads/other"}, "", false},
 		{"delete", []string{"push", "--delete", "origin", "other"}, "", false},
 		{"reject-push", []string{"push", "origin", "master"}, "pre-push", false},
@@ -96,6 +108,14 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 				switch tc.args[0] {
 				case "checkout", "worktree":
 					names = []string{"post-checkout"}
+				case "pull":
+					names = []string{"post-merge"}
+					origin := filepath.Join(t.TempDir(), "origin")
+					mustRealGit(t, dir, "clone", "-q", seed, origin)
+					mustRealGit(t, dir, "remote", "set-url", "origin", origin)
+					write(t, origin, "advance", "advance")
+					mustRealGit(t, origin, "add", "advance")
+					mustRealGit(t, origin, "-c", "user.name=A", "-c", "user.email=a@b", "commit", "-qm", "advance")
 				case "merge":
 					names = []string{"pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-merge"}
 					mustRealGit(t, dir, "checkout", "-qb", "side")
@@ -127,15 +147,43 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 					write(t, dir, "hello.txt", "working\n")
 				}
 				installRecordingHooks(t, filepath.Join(main, ".git", "hooks"), names, tc.fail)
+				args := tc.args
+				if args[0] == "commit" {
+					args = append([]string{"-c", "user.name=O'Neil"}, args...)
+				}
 				code := 0
-				if native {
-					r := safetyExec(t, dir, tc.args...)
+				if native && tc.name == "typed-pull" {
+					_, e := Pull(PullOptions{RepoPath: dir, Remote: "origin", Branch: "master", RunHooks: true})
+					if e != nil {
+						t.Fatal(e)
+					}
+				} else if native && tc.name == "typed-push" {
+					_, e := Push(PushOptions{RepoPath: dir, Remote: "origin", Branch: "master", RunHooks: true})
+					if e != nil {
+						t.Fatal(e)
+					}
+				} else if native {
+					r := safetyExec(t, dir, args...)
 					code = r.ExitCode
 				} else {
-					cmd := exec.Command("git", tc.args...)
+					cmd := exec.Command("git", args...)
 					cmd.Dir = dir
 					if err := cmd.Run(); err != nil {
 						code = cmd.ProcessState.ExitCode()
+					}
+				}
+				if tc.name == "resume-merge" {
+					if code != 1 {
+						t.Fatal("merge unexpectedly succeeded")
+					}
+					if e := os.Remove(filepath.Join(main, ".git", "hooks", "commit-msg")); e != nil {
+						t.Fatal(e)
+					}
+					if native {
+						code = safetyExec(t, dir, "commit", "--no-edit").ExitCode
+					} else {
+						mustRealGit(t, dir, "commit", "--no-edit")
+						code = 0
 					}
 				}
 				traceRoot := dir
@@ -174,7 +222,7 @@ func TestRepositoryHooksMatchGit(t *testing.T) {
 				}
 				for i := range got {
 					if got[i] != before[i] {
-						t.Errorf("native %s differs from git", []string{"exit status", "hook protocol", "commit", "staged diff", "worktree diff", "remote refs", "merge state"}[i])
+						t.Errorf("got %q want %q: native %s differs from git", got[i], before[i], []string{"exit status", "hook protocol", "commit", "staged diff", "worktree diff", "remote refs", "merge state"}[i])
 					}
 				}
 			}
@@ -248,7 +296,7 @@ func TestIgnoredHookHint(t *testing.T) {
 func TestCloneTemplateHook(t *testing.T) {
 	src := safetyRepo(t)
 	template := t.TempDir()
-	installRecordingHooks(t, filepath.Join(template, "hooks"), []string{"post-checkout"}, "")
+	installRecordingHooks(t, filepath.Join(template, "hooks"), []string{"post-checkout", "pre-commit"}, "")
 	t.Setenv("GIT_TEMPLATE_DIR", template)
 	var traces []string
 	for _, native := range []bool{false, true} {
@@ -260,6 +308,9 @@ func TestCloneTemplateHook(t *testing.T) {
 		} else {
 			mustRealGit(t, src, "clone", src, dst)
 		}
+		if _, err := os.Stat(filepath.Join(dst, ".git", "hooks", "pre-commit")); err != nil {
+			t.Fatal(err)
+		}
 		trace, e := os.ReadFile(filepath.Join(dst, "trace"))
 		if e != nil {
 			t.Fatal(e)
@@ -269,5 +320,160 @@ func TestCloneTemplateHook(t *testing.T) {
 	}
 	if traces[0] != traces[1] {
 		t.Fatal("clone hook protocol differs")
+	}
+}
+
+func TestHookCommitEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+		changed, all bool
+	}{
+		{"pre stages empty", "echo new > new; git add new", false, false},
+		{"pre commits staged", "git -c core.hooksPath=/dev/null commit -qm inner", true, false},
+		{"clean automatic index", "echo new > new; git add new", false, true},
+		{"pre resets staged", "git reset -q", true, false},
+		{"pre resets automatic index", "git reset -q", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var want string
+			for _, native := range []bool{false, true} {
+				dir := safetyRepo(t)
+				mustRealGit(t, dir, "config", "user.name", "A")
+				mustRealGit(t, dir, "config", "user.email", "a@b")
+				if tc.changed {
+					write(t, dir, "hello.txt", "changed")
+					if !tc.all {
+						mustRealGit(t, dir, "add", "hello.txt")
+					}
+				}
+				hooks := filepath.Join(dir, ".git", "hooks")
+				if e := os.MkdirAll(hooks, 0755); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\necho ran >> .git/count\n"+tc.script+"\n"), 0755); e != nil {
+					t.Fatal(e)
+				}
+				args := []string{"commit", "-qm", "m"}
+				if tc.all {
+					args[1] = "-qam"
+				}
+				code := 0
+				if native {
+					r, e := RunExternal(t.Context(), dir, args)
+					if e != nil {
+						t.Fatal(e)
+					}
+					code = r.ExitCode
+				} else {
+					cmd := exec.Command("git", args...)
+					cmd.Dir = dir
+					if cmd.Run() != nil {
+						code = cmd.ProcessState.ExitCode()
+					}
+				}
+				got := strconv.Itoa(code) + readFile(t, dir, ".git/count") + mustRealGit(t, dir, "log", "-1", "--format=%s %T") + mustRealGit(t, dir, "status", "--porcelain")
+				if !native {
+					want = got
+				} else if got != want {
+					t.Fatalf("got %q want %q", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestHookLiveOutput(t *testing.T) {
+	if os.Getenv("YOKE_TEST_HOOK_CHILD") == "1" {
+		r := safetyExec(t, ".", "commit", "--allow-empty", "-qm", "live")
+		if r.ExitCode != 0 {
+			t.Fatal(r)
+		}
+		return
+	}
+	for _, native := range []bool{false, true} {
+		dir := safetyRepo(t)
+		mustRealGit(t, dir, "config", "user.name", "A")
+		mustRealGit(t, dir, "config", "user.email", "a@b")
+		hooks := filepath.Join(dir, ".git", "hooks")
+		if e := os.MkdirAll(hooks, 0755); e != nil {
+			t.Fatal(e)
+		}
+		// The hook must see its own output immediately. A descendant keeps stderr
+		// open until the command returns, with a bounded wait on failure.
+		script := "#!/bin/sh\necho ready >&2\ngrep -q ready .git/output || touch .git/output-delayed\n(i=0; while test ! -e .git/returned && test $i -lt 100; do sleep .05; i=$((i+1)); done; test -e .git/returned || touch .git/timed-out; touch .git/done) &\n"
+		if e := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte(script), 0755); e != nil {
+			t.Fatal(e)
+		}
+		cmd := exec.Command("git", "commit", "--allow-empty", "-qm", "live")
+		if native {
+			exe, e := os.Executable()
+			if e != nil {
+				t.Fatal(e)
+			}
+			cmd = exec.Command(exe, "-test.run=^TestHookLiveOutput$")
+			cmd.Env = append(os.Environ(), "YOKE_TEST_HOOK_CHILD=1", "GORACE=atexit_sleep_ms=0")
+		}
+		cmd.Dir = dir
+		out, e := os.Create(filepath.Join(dir, ".git", "output"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		cmd.Stderr = out
+		e = cmd.Run()
+		out.Close()
+		write(t, dir, ".git/returned", "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		deadline := time.Now().Add(8 * time.Second)
+		for {
+			if _, e := os.Stat(filepath.Join(dir, ".git", "done")); e == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("background child did not finish")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if _, e := os.Stat(filepath.Join(dir, ".git", "output-delayed")); !os.IsNotExist(e) {
+			t.Error("hook output arrived late")
+		}
+		if _, e := os.Stat(filepath.Join(dir, ".git", "timed-out")); !os.IsNotExist(e) {
+			t.Error("command waited for hook descendant")
+		}
+	}
+}
+
+func TestInternalCheckoutHooks(t *testing.T) {
+	dir := safetyRepo(t)
+	installRecordingHooks(t, filepath.Join(dir, ".git", "hooks"), []string{"post-checkout"}, "")
+	mustRealGit(t, dir, "checkout", "--", "hello.txt")
+	if _, e := os.Stat(filepath.Join(dir, "trace")); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Remove(filepath.Join(dir, "trace")); e != nil {
+		t.Fatal(e)
+	}
+	_, _ = CheckoutArgs(dir, []string{"--", "hello.txt"})
+	_, _ = RunCheckedExternal(t.Context(), dir, []string{"checkout", "--", "hello.txt"})
+	if _, e := os.Stat(filepath.Join(dir, "trace")); !os.IsNotExist(e) {
+		t.Fatal("internal checkout ran hook")
+	}
+}
+
+func TestHookDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory execute permissions")
+	}
+	dir := safetyRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "hooks", "pre-commit"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-c", "user.name=T", "-c", "user.email=t@e", "commit", "--allow-empty", "-qm", "test"}
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	_ = cmd.Run()
+	if got := safetyExec(t, dir, args...).ExitCode; got != cmd.ProcessState.ExitCode() {
+		t.Fatalf("exit %d, git %d", got, cmd.ProcessState.ExitCode())
 	}
 }

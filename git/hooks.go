@@ -17,13 +17,17 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/storage"
 )
 
-// Only the argv dispatchers grant permission to execute repository programs.
+// hookKey identifies one explicitly requested command.
 type hookKey struct{}
+type hookConfigKey struct{}
 type commandHookRun struct {
 	verb                         string
 	root, dir, path, displayPath string
+	started                      bool
+	authorEnv                    []string
 	output                       bytes.Buffer
 }
 
@@ -32,7 +36,7 @@ func limitedHookRun() bool {
 	return v == "refused" || strings.Contains(v, "refused in a run with limits")
 }
 func hookContext(ctx context.Context, dir, verb string) context.Context {
-	if limitedHookRun() {
+	if limitedHookRun() || ctx.Value(internalGitKey{}) != nil {
 		return ctx
 	}
 	return context.WithValue(ctx, hookKey{}, &commandHookRun{dir: dir, verb: verb})
@@ -64,7 +68,7 @@ func (h *commandHookRun) run(ctx context.Context, name string, input io.Reader, 
 		fmt.Fprintln(&h.output, err)
 		return 1
 	}
-	if !info.Mode().IsRegular() {
+	if !info.Mode().IsRegular() && !info.IsDir() {
 		return 0
 	}
 	if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
@@ -73,6 +77,10 @@ func (h *commandHookRun) run(ctx context.Context, name string, input io.Reader, 
 		}
 		fmt.Fprintf(&h.output, "hint: The '%s' hook was ignored because it's not set as executable.\nhint: You can disable this warning with `git config set advice.ignoredHook false`.\n", filepath.Join(h.displayPath, name))
 		return 0
+	}
+	path = filepath.Join(h.displayPath, name)
+	if !strings.ContainsAny(path, "/\\") {
+		path = "." + string(filepath.Separator) + path
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	if runtime.GOOS == "windows" {
@@ -85,8 +93,8 @@ func (h *commandHookRun) run(ctx context.Context, name string, input io.Reader, 
 	}
 	cmd.Dir = h.root
 	cmd.Stdin = input
-	cmd.Stdout = &h.output
-	cmd.Stderr = &h.output
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
 	cwd, _ := filepath.Abs(h.dir)
 	if p, e := filepath.EvalSymlinks(cwd); e == nil {
 		cwd = p
@@ -109,7 +117,12 @@ func (h *commandHookRun) run(ctx context.Context, name string, input io.Reader, 
 	if admin, e := resolveGitDir(h.root); e == nil && (h.verb == "clone" || h.verb != "worktree" && !sameGitPath(filepath.Join(h.root, ".git"), admin)) {
 		cmd.Env = append(cmd.Env, "GIT_DIR="+admin)
 	}
+	if params, ok := ctx.Value(hookConfigKey{}).(string); ok {
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_PARAMETERS="+params)
+	}
+	cmd.Env = append(cmd.Env, h.authorEnv...)
 	cmd.Env = append(cmd.Env, env...)
+	h.started = true
 	err = cmd.Run()
 	if errors.Is(err, syscall.ENOEXEC) && runtime.GOOS != "windows" {
 		shell := exec.CommandContext(ctx, "/bin/sh", append([]string{path}, args...)...)
@@ -172,21 +185,7 @@ func hookIndex(admin string, idx *index.Index, run func(string) (*ExecResult, er
 	if closeErr != nil {
 		return nil, closeErr
 	}
-	res, err := run(f.Name())
-	if res != nil || err != nil {
-		return res, err
-	}
-	f, err = os.Open(f.Name())
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var changed index.Index
-	if err = index.NewDecoder(f).Decode(&changed); err != nil {
-		return nil, err
-	}
-	*idx = changed
-	return nil, nil
+	return run(f.Name())
 }
 
 func windowsHookShell() (string, error) {
@@ -204,23 +203,39 @@ func windowsHookShell() (string, error) {
 	return "", errors.New("cannot run repository hook because sh is missing from PATH and the Git installation")
 }
 
-// Git checks the tree after pre-commit has staged its changes and before
-// invoking either message hook. The file can be a partial commit's index.
-func checkHookCommitIndex(repo *gogit.Repository, wt *gogit.Worktree, dir, indexFile string, prior plumbing.Hash, amend, allowEmpty bool) (*ExecResult, error) {
+func readHookIndex(path string) (*index.Index, error) {
+	idx := &index.Index{Version: 2}
+	f, e := os.Open(path)
+	if os.IsNotExist(e) {
+		return idx, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	return idx, index.NewDecoder(f).Decode(idx)
+}
+
+// Status uses the initial index but observes HEAD and the working tree after
+// pre-commit. A read-only view avoids disturbing any staging left by the hook.
+type hookStatusStore struct {
+	storage.Storer
+	initial *index.Index
+}
+
+func (s hookStatusStore) Index() (*index.Index, error) { return s.initial, nil }
+
+func checkHookCommitIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, amend, allowEmpty bool) (*ExecResult, error) {
 	if allowEmpty {
 		return nil, nil
 	}
-	idx := &index.Index{Version: 2}
-	f, e := os.Open(indexFile)
+	var parent plumbing.Hash
+	head, e := repo.Head()
 	if e == nil {
-		defer f.Close()
-		if e = index.NewDecoder(f).Decode(idx); e != nil {
-			return nil, e
-		}
-	} else if !os.IsNotExist(e) {
+		parent = head.Hash()
+	} else if !errors.Is(e, plumbing.ErrReferenceNotFound) {
 		return nil, e
 	}
-	parent := prior
 	if amend && !parent.IsZero() {
 		c, e := repo.CommitObject(parent)
 		if e != nil {
@@ -250,17 +265,37 @@ func checkHookCommitIndex(repo *gogit.Repository, wt *gogit.Worktree, dir, index
 			return nil, nil
 		}
 	}
-	return commitNoChanges(repo, wt, dir)
+	view, e := gogit.Open(hookStatusStore{repo.Storer, idx}, wt.Filesystem)
+	if e != nil {
+		return nil, e
+	}
+	worktree, e := view.Worktree()
+	if e != nil {
+		return nil, e
+	}
+	return commitNoChanges(view, worktree, dir)
 }
 
-// Install the template's post-checkout program at its repository location so
-// its relative paths and later checkouts have the same meaning.
-func installTemplateHook(root, source string) error {
-	dir := filepath.Join(root, ".git", "hooks")
+func installTemplateHooks(admin, sourceDir string) error {
+	entries, err := os.ReadDir(sourceDir)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(admin, "hooks")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	destination := filepath.Join(dir, "post-checkout")
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() && entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if err := installTemplateHook(filepath.Join(dir, entry.Name()), filepath.Join(sourceDir, entry.Name())); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+func installTemplateHook(destination, source string) error {
 	info, err := os.Lstat(source)
 	if err != nil {
 		return err

@@ -130,6 +130,9 @@ func runHostInput(ctx context.Context, dir string, args []string, input io.Reade
 			ExitCode: 128,
 		}, nil
 	}
+	if ctx.Value(internalGitKey{}) != nil {
+		args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -277,16 +280,20 @@ func ForwardResult(stdout, stderr io.Writer, args []string, res *ExecResult, run
 // a Go error carrying the verb, code and stderr tail, so migrated call
 // sites keep their `if err != nil` shapes. Stdout comes back on success.
 func RunChecked(ctx context.Context, dir string, args []string) (string, error) {
-	res, err := ExecOrExternal(ctx, dir, args, false)
+	res, err := ExecOrExternal(context.WithValue(ctx, internalGitKey{}, true), dir, args, false)
 	return checked(args, res, err)
 }
 
 // RunCheckedExternal is RunChecked for a caller that allows the host git to
 // run what the native engine does not serve.
 func RunCheckedExternal(ctx context.Context, dir string, args []string) (string, error) {
-	res, err := ExecOrExternal(ctx, dir, args, true)
+	res, err := ExecOrExternal(context.WithValue(ctx, internalGitKey{}, true), dir, args, true)
 	return checked(args, res, err)
 }
+
+// Internal operations (including weave and sdlc) suppress repository hooks in
+// both the native engine and a host git selected by RunCheckedExternal.
+type internalGitKey struct{}
 
 func checked(args []string, res *ExecResult, err error) (string, error) {
 	if err != nil {

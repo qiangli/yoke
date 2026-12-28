@@ -424,7 +424,23 @@ func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions, befo
 		if e != nil {
 			return nil, e
 		}
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		if beforeCommit != nil {
+			run := beforeCommit
+			beforeCommit = func(msg string) (string, error) {
+				release()
+				release = nil
+				msg, e := run(msg)
+				if e == nil {
+					release, e = reserveCommandTip(r)
+				}
+				return msg, e
+			}
+		}
 	}
 	if !ff {
 		if opts.FFOnly {
@@ -474,18 +490,22 @@ func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions, befo
 	if msg == "" {
 		msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
 	}
+	idx, err := r.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
 	if beforeCommit != nil {
 		msg, err = beforeCommit(msg)
 		if err != nil {
 			return nil, err
 		}
 	}
-	commit, err := w.Commit(msg, &gogit.CommitOptions{
+	commit, err := w.CommitIndex(msg, &gogit.CommitOptions{
 		Author:            author,
 		Committer:         committer,
 		Parents:           []plumbing.Hash{headHash, target.Hash},
 		AllowEmptyCommits: true,
-	})
+	}, idx)
 	if err != nil {
 		return nil, fmt.Errorf("merge commit: %w", err)
 	}

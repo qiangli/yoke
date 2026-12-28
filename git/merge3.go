@@ -247,12 +247,12 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 		}
 	}
 	// Record the merge commit from the merged index, with both parents.
-	commit, err := w.Commit(message, &gogit.CommitOptions{
+	commit, err := w.CommitIndex(message, &gogit.CommitOptions{
 		Author:            author,
 		Committer:         committer,
 		Parents:           []plumbing.Hash{ours, theirs},
 		AllowEmptyCommits: true,
-	})
+	}, idx)
 	if err != nil {
 		return nil, fmt.Errorf("merge commit: %w", err)
 	}
