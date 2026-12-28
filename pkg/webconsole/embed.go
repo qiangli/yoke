@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -227,6 +228,10 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 			if paired && !s.deviceAllows(d, "/"+tab.path) {
 				continue
 			}
+			if tab.file == "today.html" && name != tab.file && !s.todayReady(r) {
+				links.WriteString(`<span class="hint">To use Today, run <code>bashy today install</code> on your computer.</span>`)
+				continue
+			}
 			current := ""
 			if name == tab.file {
 				current = ` aria-current="page"`
@@ -263,6 +268,23 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 	// the principal's shaped config when they have one.
 	out = injectGenie(out, s.consoleGenieTag(r, rev, name))
 	_, _ = w.Write(out)
+}
+
+// todayReady reports whether a link to Today opens it: the app is registered
+// and, for one served from a folder, the folder is there.
+func (s *server) todayReady(r *http.Request) bool {
+	for _, p := range s.requestPanels(r) {
+		if p.Name != "today" || !p.Available {
+			continue
+		}
+		dir := p.ShapedSource + p.SiteSource // at most one is set
+		if dir == "" {
+			return true
+		}
+		st, err := os.Stat(dir)
+		return err == nil && st.IsDir()
+	}
+	return false
 }
 
 // injectChrome adds the console's shared chrome — the copyright footer on

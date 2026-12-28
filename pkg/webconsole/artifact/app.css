@@ -89,6 +89,7 @@ body {
 #bar:has(.page-links) { flex-wrap: wrap; }
 .page-links { display: flex; gap: .75rem; font-size: .9rem; }
 .page-links a { color: var(--foreground); padding: .5rem 0; text-decoration: none; }
+.page-links .hint { margin: 0; padding: .5rem 0; }
 .page-links a:hover, .page-links a[aria-current] {
   text-decoration: underline; text-underline-offset: .35em;
 }
