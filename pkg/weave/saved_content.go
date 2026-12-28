@@ -231,6 +231,36 @@ func restoreSavedPatch(dir, base, path string, parts []int64) error {
 	return nil
 }
 
+// The index can contain a version that exists in neither HEAD nor the
+// checkout. Rebuild it in the local clone, which also has unstaged objects.
+func saveIndex(worker, dir, ref string) (string, error) {
+	entries, err := saveOutput(worker, "ls-files", "--stage", "-z")
+	if err != nil {
+		return "", err
+	}
+	if _, err := saveOutput(dir, "read-tree", "--empty"); err != nil {
+		return "", err
+	}
+	cmd := workspaceGit("-C", dir, "update-index", "-z", "--index-info")
+	cmd.Stdin = strings.NewReader(entries)
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	tree, err := saveOutput(dir, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	id, err := saveOutput(dir, "-c", "user.name=weave", "-c", "user.email=weave@localhost", "commit-tree", strings.TrimSpace(tree), "-m", "Recover staged files")
+	if err != nil {
+		return "", err
+	}
+	if _, err := saveOutput(dir, "update-ref", "refs/heads/"+ref, strings.TrimSpace(id)); err != nil {
+		return "", err
+	}
+	_, err = saveOutput(dir, "read-tree", "--empty")
+	return tree, err
+}
+
 func saveWorkerFiles(worker, base, path string) (string, error) {
 	scratch, err := os.MkdirTemp("", "weave-restore-*")
 	if err != nil {
@@ -243,10 +273,11 @@ func saveWorkerFiles(worker, base, path string) (string, error) {
 		return dir, err
 	}
 	parts, bundle, patchErr := writeSavedPatch(worker, base, path)
+	staged := workspaceGit("-C", worker, "diff", "--cached", "--quiet", "--ignore-submodules=none", "HEAD").Run() != nil
 	where := ""
 	if patchErr == nil {
 		where = "patch " + path
-		if !bundle {
+		if !bundle && !staged {
 			dir, err := clone("apply")
 			if err == nil && restoreSavedPatch(dir, base, path, parts) == nil && verifySavedTree(worker, dir, true) == nil {
 				return where, nil
@@ -258,6 +289,13 @@ func saveWorkerFiles(worker, base, path string) (string, error) {
 	dir, err := clone("snapshot")
 	if err != nil {
 		return "", err
+	}
+	var indexTree string
+	if staged {
+		indexTree, err = saveIndex(worker, dir, "weave-index")
+		if err != nil {
+			return "", fmt.Errorf("recover staged files: %w", err)
+		}
 	}
 	_, nested, err := savedTree(worker, dir)
 	if err != nil {
@@ -296,6 +334,12 @@ func saveWorkerFiles(worker, base, path string) (string, error) {
 	parent, err := saveOutput(restored, "rev-parse", "HEAD^")
 	if err != nil || parent != head {
 		return "", fmt.Errorf("bundle missing worker tip")
+	}
+	if staged {
+		tree, err := saveOutput(restored, "rev-parse", "refs/remotes/origin/weave-index^{tree}")
+		if err != nil || tree != indexTree {
+			return "", fmt.Errorf("bundle missing staged files")
+		}
 	}
 	if err := verifySavedTree(worker, restored, false); err != nil {
 		return "", err
