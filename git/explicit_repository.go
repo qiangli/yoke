@@ -14,7 +14,7 @@ import (
 // Other selections are accepted only for operations whose repository and
 // worktree access can be directed without changing process-global state.
 func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb string, argv []string) (func(context.Context, []string) (*ExecResult, error), error) {
-	cwd, err := filepath.Abs(dir)
+	cwd, err := ResolvePath("", dir, false)
 	if err != nil {
 		return nil, err
 	}
@@ -23,11 +23,17 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 	} else if !info.IsDir() {
 		return nil, fmt.Errorf("%s is not a directory", cwd)
 	}
-	if gitdir != "" && !filepath.IsAbs(gitdir) {
-		gitdir = filepath.Join(cwd, gitdir)
+	if gitdir != "" {
+		gitdir, err = ResolvePath(cwd, gitdir, false)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if worktree != "" && !filepath.IsAbs(worktree) {
-		worktree = filepath.Join(cwd, worktree)
+	if worktree != "" {
+		worktree, err = ResolvePath(cwd, worktree, false)
+		if err != nil {
+			return nil, err
+		}
 	}
 	root, _, found := mainGitDir(cwd)
 	admin := ""
@@ -109,7 +115,10 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 			if verb != "add" {
 				return nil, fmt.Errorf("native git cannot apply relative GIT_INDEX_FILE with explicit repository selection")
 			}
-			indexPath = filepath.Join(worktree, indexPath)
+			indexPath, err = ResolvePath(cwd, indexPath, true)
+			if err != nil {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+			}
 		}
 		if indexPath != "" {
 			if info, err := os.Stat(indexPath); err == nil && info.IsDir() {

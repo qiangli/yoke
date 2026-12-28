@@ -26,13 +26,11 @@ import (
 )
 
 func commandIndexPath(dir, name string) string {
-	if filepath.IsAbs(name) {
+	resolved, err := ResolvePath(dir, name, true)
+	if err != nil {
 		return name
-	}
-	if root, _, err := mainGitDir(dir); err == nil {
-		dir = root
-	}
-	return filepath.Join(dir, name)
+	} // Exec checks this before dispatch.
+	return resolved
 }
 
 // openRepo opens the git repository at or above dir. A ".git" FILE

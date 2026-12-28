@@ -118,6 +118,14 @@ func ExecCommands() []string {
 // implemented natively. Global options preceding the subcommand
 // (-c key=value, -C dir, --no-pager, …) are parsed and applied.
 func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	// A caller may pass a logical cwd. Resolve it before any option is read.
+	physical, pathErr := ResolvePath("", dir, false)
+	if pathErr != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + pathErr.Error() + "\n"}, nil
+	}
+	if dir == "" || dir == "." || strings.Contains(dir, "..") || finalLink(dir) {
+		dir = physical
+	}
 	var worktree string
 	var gitdir string
 	var overrides map[string]string
@@ -187,12 +195,19 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 				return &ExecResult{Stderr: "error: -C requires a directory\n", ExitCode: 128}, nil
 			}
 			cdir := args[i+1]
-			if filepath.IsAbs(cdir) {
-				dir = cdir
-			} else if dir != "" {
-				dir = filepath.Join(dir, cdir)
+			var err error
+			resolved, err := ResolvePath(dir, cdir, false)
+			if err != nil {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: cannot change to '" + cdir + "': " + err.Error() + "\n"}, nil
+			}
+			raw := cdir
+			if !filepath.IsAbs(raw) {
+				raw = dir + string(filepath.Separator) + raw
+			}
+			if strings.Contains(cdir, "..") || finalLink(raw) {
+				dir = resolved
 			} else {
-				dir = cdir
+				dir = raw
 			}
 			i += 2
 			continue
@@ -213,6 +228,23 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return &ExecResult{Stderr: "usage: " + CLIName + " <subcommand> [args...]\n", ExitCode: 2}, nil
 	}
+	// Several handlers normalize operand paths before opening them. A linked
+	// parent followed by .. would then name another file. Refuse before any
+	// handler can write until that operand has a dedicated physical-path path.
+	for _, arg := range args[1:] {
+		path := arg
+		if _, value, ok := strings.Cut(path, "="); ok {
+			path = value
+		}
+		if !strings.Contains(path, "/..") && !strings.Contains(path, `\..`) {
+			continue
+		}
+		physical, err := ResolvePath(dir, path, true)
+		clean, cleanErr := ResolvePath(dir, filepath.Clean(path), true)
+		if err != nil || cleanErr != nil || physical != clean {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: cannot safely resolve linked parent in operand " + arg + "\n"}, nil
+		}
+	}
 	if noAdvice && args[0] == "status" {
 		ctx = WithConfigOverrides(ctx, map[string]string{"advice.statusHints": "false"})
 	}
@@ -223,6 +255,11 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	}
 	if worktree == "" {
 		worktree = os.Getenv("GIT_WORK_TREE")
+	}
+	if index := os.Getenv("GIT_INDEX_FILE"); index != "" {
+		if _, err := ResolvePath(dir, index, true); err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		}
 	}
 	selectedRepository := gitdir != "" || worktree != ""
 	if selectedRepository {
@@ -240,7 +277,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			if os.Getenv("GIT_WORK_TREE") != "" && !strings.Contains(message, "GIT_WORK_TREE") {
 				message += " (GIT_WORK_TREE)"
 			}
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + message + "\n"}, nil
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + message + "; retry with --external if this selection needs host git\n"}, nil
 		}
 		if selected != nil {
 			return selected(ctx, args[1:])
@@ -298,6 +335,11 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		res.Stderr += warn
 	}
 	return res, err
+}
+
+func finalLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 // hostReads wraps the refusal of a reading form that a caller may leave to the
@@ -370,11 +412,15 @@ func nativeInit(_ context.Context, dir string, args []string) (*ExecResult, erro
 		target = positional[0]
 		if !filepath.IsAbs(target) {
 			if dir != "" {
-				target = filepath.Join(dir, target)
+				target = dir + string(filepath.Separator) + target
 			}
 		}
 	} else if target == "" {
 		target = "."
+	}
+	target, err := ResolvePath(dir, target, true)
+	if err != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 
 	res, err := Init(InitOptions{
@@ -490,7 +536,12 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
 	if !filepath.IsAbs(opts.Path) {
-		opts.Path = filepath.Join(dir, opts.Path)
+		opts.Path = dir + string(filepath.Separator) + opts.Path
+	}
+	var pathErr error
+	opts.Path, pathErr = ResolvePath(dir, opts.Path, true)
+	if pathErr != nil {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + pathErr.Error() + "\n"}, nil
 	}
 	// Validate reference repositories before anything is created.
 	var alternates []string
