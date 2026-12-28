@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,6 +33,13 @@ var (
 
 // todayStreamMaxAge bounds one stream so a reconnect re-checks access.
 const todayStreamMaxAge = 10 * time.Minute
+
+// todayHubIdleEvict is how long an idle hub (no subscribers, not reading)
+// sits in todayStreams.hubs before a later call forgets it. Without this a
+// hub made for every distinct caller (rotating cloud users, paired devices)
+// never leaves the map, growing it without bound over months. Tests shorten
+// it.
+var todayHubIdleEvict = 10 * time.Minute
 
 // todayStreamEvent is one server-sent event: a full record, or only the
 // status line when nothing but the live counts moved.
@@ -64,6 +72,7 @@ type todayStreamHub struct {
 	next     http.Handler
 	running  bool
 	reading  bool
+	idleAt   time.Time // zero while running or never yet gone idle
 	template *http.Request
 	record   json.RawMessage
 	canon    string
@@ -90,6 +99,7 @@ func (s *server) todayStream(r *http.Request, next http.Handler) *todayStreamHub
 	key := strings.Join([]string{via, user, principal}, "\x00")
 	s.todayStreams.mu.Lock()
 	defer s.todayStreams.mu.Unlock()
+	evictIdleTodayStreams(s.todayStreams.hubs, time.Now())
 	h := s.todayStreams.hubs[key]
 	if h == nil {
 		h = newTodayStreamHub(next)
@@ -102,6 +112,21 @@ func (s *server) todayStream(r *http.Request, next http.Handler) *todayStreamHub
 	h.next = next
 	h.mu.Unlock()
 	return h
+}
+
+// evictIdleTodayStreams forgets a hub that has had no subscriber for at
+// least todayHubIdleEvict: idleAt is set only when run's loop finds the last
+// subscriber gone, and cleared (by subscribe starting run again) the moment
+// a new one arrives, so a hub never leaves while anyone could still reach it.
+func evictIdleTodayStreams(hubs map[string]*todayStreamHub, now time.Time) {
+	for key, h := range hubs {
+		h.mu.Lock()
+		idle := !h.running && !h.idleAt.IsZero() && now.Sub(h.idleAt) >= todayHubIdleEvict
+		h.mu.Unlock()
+		if idle {
+			delete(hubs, key)
+		}
+	}
 }
 
 // todayCaptureWriter is a minimal in-memory http.ResponseWriter for the
@@ -181,13 +206,19 @@ func (h *todayStreamHub) readRecord() (raw []byte, ok bool) {
 	req.URL = &u
 	req.Method = http.MethodGet
 	rec := &todayCaptureWriter{}
-	// The proxy aborts by panicking when the time limit cuts an answer short.
-	// No server recovers that here, so it counts as a failed read.
+	// The proxy aborts by panicking when the time limit cuts an answer short;
+	// any other panic (a bug in the shaped app, a different proxy failure) is
+	// just as unrecoverable from here. Either way this call runs inside the
+	// hub's own long-lived goroutine (run), never inside the request that
+	// asked for it: letting it escape would kill that goroutine without ever
+	// clearing h.running, leaving the hub dead for good, or (unrecovered)
+	// bring the whole process down. Count every panic as a failed read.
 	defer func() {
-		if p := recover(); p == http.ErrAbortHandler {
+		if p := recover(); p != nil {
+			if p != http.ErrAbortHandler {
+				slog.Error("today stream: read panicked; counting as a failed read", "err", p)
+			}
 			raw, ok = nil, false
-		} else if p != nil {
-			panic(p)
 		}
 	}()
 	next.ServeHTTP(rec, req)
@@ -277,6 +308,7 @@ func (h *todayStreamHub) run() {
 			// In one step with the check: a page that subscribes now
 			// starts a new reader instead of trusting this one.
 			h.running = false
+			h.idleAt = time.Now()
 			h.mu.Unlock()
 			return
 		}

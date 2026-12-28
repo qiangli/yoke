@@ -413,3 +413,81 @@ func TestTodayStreamSurvivesAbortedRead(t *testing.T) {
 		t.Fatalf("aborted read: reading=%v retryAt=%v", h.reading, h.retryAt)
 	}
 }
+
+// Review 2 #1: a panic other than the proxy's own abort signal (a nil
+// dereference in the shaped app, a different proxy failure) used to escape
+// readRecord too, which would end the whole process when it happened inside
+// run's own goroutine. It must count as a failed read, the same as an abort.
+func TestTodayStreamSurvivesOtherPanic(t *testing.T) {
+	fastTodayRetry(t, time.Second, time.Hour, time.Hour)
+	h := newTodayStreamHub(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom: not an abort") }))
+	h.template = httptest.NewRequest(http.MethodGet, "/stream", nil)
+	h.refresh()
+	if h.reading || h.retryAt.IsZero() {
+		t.Fatalf("other panic: reading=%v retryAt=%v", h.reading, h.retryAt)
+	}
+}
+
+// panicOnceTodayFeed panics on its first read, not with http.ErrAbortHandler,
+// then serves normally - the shaped-app-bug case the review names.
+type panicOnceTodayFeed struct {
+	todayStreamFeed
+	panicked atomic.Bool
+}
+
+func (f *panicOnceTodayFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/data.json" && f.panicked.CompareAndSwap(false, true) {
+		panic("boom: not an abort")
+	}
+	f.todayStreamFeed.ServeHTTP(w, r)
+}
+
+// Before the fix, an unrecovered non-abort panic inside run's goroutine left
+// h.running stuck true with the goroutine dead: every later subscriber found
+// "already running" and the hub never read again. Here the goroutine must
+// survive the panicking read and go on to serve the next one.
+func TestTodayStreamHubSurvivesNonAbortPanicAndKeepsReading(t *testing.T) {
+	fastTodayRetry(t, time.Second, 20*time.Millisecond, 20*time.Millisecond)
+	feed := &panicOnceTodayFeed{todayStreamFeed: todayStreamFeed{record: todayRecordFor("1", "", "one")}}
+	srv := httptest.NewServer((&server{}).todayFrameHandler(feed))
+	defer srv.Close()
+	c := openTodayStream(t, srv.URL)
+	if ev := c.next(t); ev.Type != "record" || !strings.Contains(string(ev.Record), `"one"`) {
+		t.Fatalf("after the panicking read recovered = %+v", ev)
+	}
+}
+
+// Review 2 #5: a hub made for a distinct caller must not sit forever once
+// nobody is listening and nobody asks again.
+func TestTodayStreamEvictsIdleHubs(t *testing.T) {
+	evict := todayHubIdleEvict
+	todayHubIdleEvict = 200 * time.Millisecond
+	t.Cleanup(func() { todayHubIdleEvict = evict })
+
+	hubs := map[string]*todayStreamHub{}
+	idle := newTodayStreamHub(nil)
+	idle.idleAt = time.Now().Add(-time.Hour)
+	hubs["idle"] = idle
+
+	fresh := newTodayStreamHub(nil)
+	fresh.idleAt = time.Now()
+	hubs["fresh"] = fresh
+
+	running := newTodayStreamHub(nil)
+	running.running = true
+	running.idleAt = time.Now().Add(-time.Hour) // stale from an earlier idle spell
+	hubs["running"] = running
+
+	never := newTodayStreamHub(nil) // never yet gone idle: idleAt is zero
+	hubs["never"] = never
+
+	evictIdleTodayStreams(hubs, time.Now())
+	if _, ok := hubs["idle"]; ok {
+		t.Fatal("an idle hub past the threshold was not evicted")
+	}
+	for _, key := range []string{"fresh", "running", "never"} {
+		if _, ok := hubs[key]; !ok {
+			t.Fatalf("%q should not have been evicted", key)
+		}
+	}
+}
