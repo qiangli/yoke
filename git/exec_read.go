@@ -254,7 +254,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 	}
 
 	var gitDir string
-	if s, ok := repo.Storer.(*filesystem.Storage); ok && s.Filesystem() != nil {
+	if s, ok := repoFilesystemStorage(repo.Storer); ok && s.Filesystem() != nil {
 		gitDir = s.Filesystem().Root()
 	} else if wt != nil && wt.Filesystem != nil {
 		gitDir = filepath.Join(wt.Filesystem.Root(), ".git")
@@ -330,7 +330,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			if name == "index" && os.Getenv("GIT_INDEX_FILE") != "" {
 				return &ExecResult{Stdout: os.Getenv("GIT_INDEX_FILE") + "\n"}, nil
 			}
-			if mapper, ok := repo.Storer.(*filesystem.Storage); ok {
+			if mapper, ok := repoFilesystemStorage(repo.Storer); ok {
 				if mapped, ok := mapper.Filesystem().(interface{ PathRoot(string) string }); ok {
 					base = mapped.PathRoot(name)
 				}
@@ -3410,6 +3410,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			unlock(outcome != nil && outcome.ExitCode == 0, &returnErr)
 		}
 	}()
+	flushObjects, cleanupBufferedObjects, err := bufferRepoObjects(repo)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupBufferedObjects()
 	if include {
 		idx, err := repo.Storer.Index()
 		if err != nil {
@@ -3530,8 +3535,16 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 	}
 	var partialHooks func(*index.Index) (*ExecResult, error)
 	if hooks.exists("prepare-commit-msg") || hooks.exists("post-commit") || amend && !noRewrite && hooks.exists("post-rewrite") || !noVerify && (hooks.exists("pre-commit") || hooks.exists("commit-msg")) {
+		if len(paths) == 0 {
+			if e := flushObjects(); e != nil {
+				return nil, e
+			}
+		}
 		if all || include || len(paths) > 0 {
 			partialHooks = func(idx *index.Index) (*ExecResult, error) {
+				if e := flushObjects(); e != nil {
+					return nil, e
+				}
 				res, e := hookIndex(admin, idx, runHooks)
 				if e == nil && res == nil {
 					*idx = *commitIndex
@@ -3546,7 +3559,10 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 				if e := repo.Storer.SetIndex(idx); e != nil {
 					return nil, e
 				}
-				storage := repo.Storer.(*filesystem.Storage)
+				storage, ok := repoFilesystemStorage(repo.Storer)
+				if !ok {
+					return nil, ErrUnsupported
+				}
 				if e := storage.BeforeIndexHook(); e != nil {
 					return nil, e
 				}
@@ -3600,7 +3616,7 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			if current != prior {
 				return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: cannot lock ref 'HEAD': is at %s but expected %s\n", current, prior)}, nil
 			}
-			if storage, ok := repo.Storer.(*filesystem.Storage); ok {
+			if storage, ok := repoFilesystemStorage(repo.Storer); ok {
 				storage.ExpectedTip = plumbing.NewHashReference(dest, prior)
 			}
 		}
@@ -3611,37 +3627,47 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 		return nil, nil
 	}
-	if len(paths) > 0 && partialHooks != nil {
-		prepareIndex := partialHooks
-		partialHooks = func(idx *index.Index) (*ExecResult, error) {
-			if res, e := prepareIndex(idx); res != nil || e != nil {
-				return res, e
+	var beforeCommitOnly func() (*ExecResult, error)
+	if len(paths) > 0 {
+		if partialHooks != nil {
+			prepareIndex := partialHooks
+			partialHooks = func(idx *index.Index) (*ExecResult, error) {
+				if res, e := prepareIndex(idx); res != nil || e != nil {
+					return res, e
+				}
+				return prepareLogs()
 			}
-			return prepareLogs()
+			beforeCommitOnly = func() (*ExecResult, error) {
+				return nil, flushObjects()
+			}
+		} else {
+			beforeCommitOnly = func() (*ExecResult, error) {
+				if e := flushObjects(); e != nil {
+					return nil, e
+				}
+				return prepareLogs()
+			}
 		}
-	} else if res, e := prepareLogs(); res != nil || e != nil {
-		return res, e
 	}
 	var summary string
 	var abbrev *abbreviator
 	_, headErr := repo.Head()
 	initial := errors.Is(headErr, plumbing.ErrReferenceNotFound)
-	if !quiet {
-		abbrev, err = newAbbreviator(repo)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if len(paths) > 0 {
 		var refusal *ExecResult
 		var report *string
 		if !quiet {
 			report = &summary
-
 		}
-		hash, refusal, err = commitOnlyPaths(repo, wt, dir, paths, &msg, opts, report, partialHooks)
+		hash, refusal, err = commitOnlyPaths(repo, wt, dir, paths, &msg, opts, report, partialHooks, beforeCommitOnly)
 		if err != nil || refusal != nil {
 			return refusal, err
+		}
+		if !quiet {
+			abbrev, err = newAbbreviator(repo)
+			if err != nil {
+				return nil, err
+			}
 		}
 	} else {
 		if !quiet && len(opts.Parents) < 2 {
@@ -3652,11 +3678,23 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			if commitIndex != nil {
 				idx = commitIndex
 			}
-			tree, err := writeIndexTree(repo, idx)
+			previewTree, _, err := previewIndexTree(repo, idx)
 			if err != nil {
 				return nil, err
 			}
-			summary, err = partialCommitSummary(repo, tree, amend)
+			summary, err = partialCommitSummaryTree(repo, previewTree, amend)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := flushObjects(); err != nil {
+			return nil, err
+		}
+		if res, e := prepareLogs(); res != nil || e != nil {
+			return res, e
+		}
+		if !quiet {
+			abbrev, err = newAbbreviator(repo)
 			if err != nil {
 				return nil, err
 			}
@@ -4713,7 +4751,7 @@ func checkoutBlob(repo *gogit.Repository, root, name string, hash plumbing.Hash,
 }
 
 func repoIndexPath(repo *gogit.Repository, wt *gogit.Worktree) string {
-	if s, ok := repo.Storer.(*filesystem.Storage); ok && s.Filesystem() != nil {
+	if s, ok := repoFilesystemStorage(repo.Storer); ok && s.Filesystem() != nil {
 		return s.IndexPath()
 	}
 	if wt != nil && wt.Filesystem != nil {

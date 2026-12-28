@@ -269,7 +269,7 @@ func checkHookCommitIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string
 		if e != nil {
 			return nil, e
 		}
-		tree, e := writeIndexTree(repo, idx)
+		_, tree, e := previewIndexTree(repo, idx)
 		if e != nil {
 			return nil, e
 		}

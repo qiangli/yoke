@@ -101,7 +101,7 @@ func prepareRefLog(ctx context.Context, repo *gogit.Repository, base string, nam
 // Prepare both logs before touching the index or worktree. The commit ID can
 // be supplied later, when the storage layer has locked the destination ref.
 func prepareHeadLogs(ctx context.Context, repo *gogit.Repository, dir, message string) (func(), error) {
-	storage, ok := repo.Storer.(*filesystem.Storage)
+	storage, ok := repoFilesystemStorage(repo.Storer)
 	if !ok {
 		return nil, ErrUnsupported
 	}
@@ -259,7 +259,7 @@ func showReflog(dir string, args []string, full bool) (*ExecResult, error) {
 
 // Remember the resolved destination as well as its object ID, including unborn HEAD.
 func rememberCommandTip(repo *gogit.Repository) error {
-	storage, ok := repo.Storer.(*filesystem.Storage)
+	storage, ok := repoFilesystemStorage(repo.Storer)
 	if !ok {
 		return ErrUnsupported
 	}
@@ -285,7 +285,7 @@ func appendLogEntry(repo *gogit.Repository, base string, name plumbing.Reference
 }
 
 func reserveCommandTip(repo *gogit.Repository) (func(), error) {
-	st, ok := repo.Storer.(*filesystem.Storage)
+	st, ok := repoFilesystemStorage(repo.Storer)
 	if !ok || st.ExpectedTip == nil {
 		return nil, ErrUnsupported
 	}

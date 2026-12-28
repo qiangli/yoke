@@ -11,11 +11,17 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/go-git/go-billy/v5/osfs"
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/storer"
+	"github.com/go-git/go-git/v5/storage"
+	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/go-git/go-git/v5/storage/memory"
 )
 
 func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult, error) {
@@ -42,7 +48,178 @@ func nativeWriteTree(_ context.Context, dir string, args []string) (*ExecResult,
 	return &ExecResult{Stdout: h.String() + "\n"}, nil
 }
 
+type overlayObjectStorer struct {
+	read  storer.EncodedObjectStorer
+	write *memory.Storage
+}
+
+func (o *overlayObjectStorer) NewEncodedObject() plumbing.EncodedObject {
+	return o.write.NewEncodedObject()
+}
+
+func (o *overlayObjectStorer) SetEncodedObject(obj plumbing.EncodedObject) (plumbing.Hash, error) {
+	return o.write.SetEncodedObject(obj)
+}
+
+func (o *overlayObjectStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	if obj, err := o.write.EncodedObject(t, h); err == nil {
+		return obj, nil
+	}
+	return o.read.EncodedObject(t, h)
+}
+
+func (o *overlayObjectStorer) IterEncodedObjects(t plumbing.ObjectType) (storer.EncodedObjectIter, error) {
+	return o.read.IterEncodedObjects(t)
+}
+
+func (o *overlayObjectStorer) HasEncodedObject(h plumbing.Hash) error {
+	if err := o.write.HasEncodedObject(h); err == nil {
+		return nil
+	}
+	return o.read.HasEncodedObject(h)
+}
+
+func (o *overlayObjectStorer) EncodedObjectSize(h plumbing.Hash) (int64, error) {
+	if sz, err := o.write.EncodedObjectSize(h); err == nil {
+		return sz, nil
+	}
+	return o.read.EncodedObjectSize(h)
+}
+
+func (o *overlayObjectStorer) AddAlternate(remote string) error {
+	return o.read.AddAlternate(remote)
+}
+
+// repoFilesystemStorage unwraps *filesystem.Storage even while
+// bufferedObjectStorer is temporarily attached to repo.Storer.
+func repoFilesystemStorage(s storage.Storer) (*filesystem.Storage, bool) {
+	if buf, ok := s.(*bufferedObjectStorer); ok {
+		return buf.Storage, buf.Storage != nil
+	}
+	fs, ok := s.(*filesystem.Storage)
+	return fs, ok
+}
+
+// bufferedObjectStorer stages newly written objects in a temporary folder on
+// disk outside .git until a commit passes all refusal checks, so an
+// ErrUnsupported commit never leaves orphan blobs/trees in .git/objects/ and
+// commit -a over large files does not hold file contents in RAM.
+type bufferedObjectStorer struct {
+	*filesystem.Storage
+	tmpStore *filesystem.Storage
+	seen     map[plumbing.Hash]bool
+	hashes   []plumbing.Hash
+}
+
+func bufferRepoObjects(repo *gogit.Repository) (flush func() error, cleanup func(), err error) {
+	fsStore, ok := repoFilesystemStorage(repo.Storer)
+	if !ok {
+		return func() error { return nil }, func() {}, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "yoke-commit-objs-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	buf := &bufferedObjectStorer{
+		Storage:  fsStore,
+		tmpStore: filesystem.NewStorage(osfs.New(tmpDir), cache.NewObjectLRUDefault()),
+		seen:     map[plumbing.Hash]bool{},
+	}
+	repo.Storer = buf
+	flushed := false
+	cleaned := false
+	cleanup = func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		repo.Storer = fsStore
+		_ = os.RemoveAll(tmpDir)
+	}
+	flush = func() error {
+		if flushed {
+			return nil
+		}
+		flushed = true
+		repo.Storer = fsStore
+		defer cleanup()
+		for _, h := range buf.hashes {
+			if err := fsStore.HasEncodedObject(h); err == nil {
+				continue
+			}
+			obj, err := buf.tmpStore.EncodedObject(plumbing.AnyObject, h)
+			if err != nil {
+				return err
+			}
+			if _, err := fsStore.SetEncodedObject(obj); err != nil {
+				return err
+			}
+		}
+		buf.hashes = nil
+		return nil
+	}
+	return flush, cleanup, nil
+}
+
+func (b *bufferedObjectStorer) NewEncodedObject() plumbing.EncodedObject {
+	return b.tmpStore.NewEncodedObject()
+}
+
+func (b *bufferedObjectStorer) SetEncodedObject(obj plumbing.EncodedObject) (plumbing.Hash, error) {
+	h, err := b.tmpStore.SetEncodedObject(obj)
+	if err != nil {
+		return plumbing.ZeroHash, err
+	}
+	if !b.seen[h] {
+		b.seen[h] = true
+		b.hashes = append(b.hashes, h)
+	}
+	return h, nil
+}
+
+func (b *bufferedObjectStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (plumbing.EncodedObject, error) {
+	if obj, err := b.tmpStore.EncodedObject(t, h); err == nil {
+		return obj, nil
+	}
+	return b.Storage.EncodedObject(t, h)
+}
+
+func (b *bufferedObjectStorer) HasEncodedObject(h plumbing.Hash) error {
+	if err := b.tmpStore.HasEncodedObject(h); err == nil {
+		return nil
+	}
+	return b.Storage.HasEncodedObject(h)
+}
+
+func (b *bufferedObjectStorer) EncodedObjectSize(h plumbing.Hash) (int64, error) {
+	if sz, err := b.tmpStore.EncodedObjectSize(h); err == nil {
+		return sz, nil
+	}
+	return b.Storage.EncodedObjectSize(h)
+}
+
+var _ storage.Storer = (*bufferedObjectStorer)(nil)
+
+// previewIndexTree builds the index's root tree in an ephemeral in-memory
+// overlay without writing any tree objects to repo.Storer on disk.
+func previewIndexTree(repo *gogit.Repository, idx *index.Index) (*object.Tree, plumbing.Hash, error) {
+	overlay := &overlayObjectStorer{read: repo.Storer, write: memory.NewStorage()}
+	h, err := buildIndexTree(repo, overlay, idx)
+	if err != nil {
+		return nil, plumbing.ZeroHash, err
+	}
+	tree, err := object.GetTree(overlay, h)
+	if err != nil {
+		return nil, plumbing.ZeroHash, err
+	}
+	return tree, h, nil
+}
+
 func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, error) {
+	return buildIndexTree(repo, repo.Storer, idx)
+}
+
+func buildIndexTree(repo *gogit.Repository, target storer.EncodedObjectStorer, idx *index.Index) (plumbing.Hash, error) {
 	if err := idx.CheckTreePaths(); err != nil {
 		return plumbing.ZeroHash, err
 	}
@@ -87,11 +264,11 @@ func writeIndexTree(repo *gogit.Repository, idx *index.Index) (plumbing.Hash, er
 	for _, dir := range names {
 		entries := dirs[dir]
 		sort.Sort(object.TreeEntrySorter(entries))
-		obj := repo.Storer.NewEncodedObject()
+		obj := target.NewEncodedObject()
 		if err := (&object.Tree{Entries: entries}).Encode(obj); err != nil {
 			return plumbing.ZeroHash, err
 		}
-		h, err := repo.Storer.SetEncodedObject(obj)
+		h, err := target.SetEncodedObject(obj)
 		if err != nil {
 			return plumbing.ZeroHash, err
 		}

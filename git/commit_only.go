@@ -26,7 +26,7 @@ import (
 //
 // The second result is nil when the commit was made; otherwise it is the
 // refusal to return to the caller, worded as host git words it.
-func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg *string, opts *gogit.CommitOptions, summary *string, hooks func(*index.Index) (*ExecResult, error)) (plumbing.Hash, *ExecResult, error) {
+func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg *string, opts *gogit.CommitOptions, summary *string, hooks func(*index.Index) (*ExecResult, error), beforeCommit func() (*ExecResult, error)) (plumbing.Hash, *ExecResult, error) {
 	root := wt.Filesystem.Root()
 	orig, err := repo.Storer.Index()
 	if err != nil {
@@ -193,14 +193,19 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 			return plumbing.ZeroHash, res, err
 		}
 	}
-	treeHash, err := writeIndexTree(repo, only)
+	previewTree, _, err := previewIndexTree(repo, only)
 	if err != nil {
 		return plumbing.ZeroHash, nil, err
 	}
 	if summary != nil {
-		*summary, err = partialCommitSummary(repo, treeHash, opts.Amend)
+		*summary, err = partialCommitSummaryTree(repo, previewTree, opts.Amend)
 		if err != nil {
 			return plumbing.ZeroHash, nil, err
+		}
+	}
+	if beforeCommit != nil {
+		if res, err := beforeCommit(); res != nil || err != nil {
+			return plumbing.ZeroHash, res, err
 		}
 	}
 	if err := repo.Storer.SetIndex(after); err != nil {
@@ -267,6 +272,14 @@ func pathspecGlob(spec string) *regexp.Regexp {
 // partialCommitSummary computes the usual shortstat and mode summary before
 // the commit moves HEAD, so an unsupported diff shape can be refused safely.
 func partialCommitSummary(repo *gogit.Repository, treeHash plumbing.Hash, amend bool) (string, error) {
+	tree, err := repo.TreeObject(treeHash)
+	if err != nil {
+		return "", err
+	}
+	return partialCommitSummaryTree(repo, tree, amend)
+}
+
+func partialCommitSummaryTree(repo *gogit.Repository, tree *object.Tree, amend bool) (string, error) {
 	base := &object.Tree{}
 	if tip, err := repo.Head(); err == nil {
 		c, err := repo.CommitObject(tip.Hash())
@@ -286,10 +299,6 @@ func partialCommitSummary(repo *gogit.Repository, treeHash plumbing.Hash, amend 
 			}
 		}
 	} else if !errors.Is(err, plumbing.ErrReferenceNotFound) {
-		return "", err
-	}
-	tree, err := repo.TreeObject(treeHash)
-	if err != nil {
 		return "", err
 	}
 	return commitTreeSummary(repo, base, tree)
