@@ -546,19 +546,23 @@ func resolveDrops(c *cycleCensus, refs []string) ([]cycleStory, error) {
 		if ref == "" {
 			continue
 		}
-		var matches, exact []cycleStory
+		var matches, exact, sequence []cycleStory
+		n, _ := strconv.Atoi(strings.TrimPrefix(ref, "#"))
 		for _, stories := range [][]cycleStory{c.openOneOff, c.recurring} {
 			for _, cs := range stories {
 				if cs.it.ID == ref {
 					exact = append(exact, cs)
-				}
-				if matchesRef(cs.it, ref) {
+				} else if n > 0 && cs.it.Seq == n {
+					sequence = append(sequence, cs)
+				} else if !strings.HasPrefix(ref, "#") && strings.HasPrefix(cs.it.ID, ref) {
 					matches = append(matches, cs)
 				}
 			}
 		}
 		if len(exact) > 0 {
 			matches = exact
+		} else if len(sequence) > 0 {
+			matches = sequence
 		}
 		if len(matches) == 0 {
 			return nil, fmt.Errorf("--drop %s matches no open one-off story of this sprint", ref)
@@ -580,17 +584,6 @@ func resolveDrops(c *cycleCensus, refs []string) ([]cycleStory, error) {
 		out = append(out, found)
 	}
 	return out, nil
-}
-
-func matchesRef(it *issue.Issue, ref string) bool {
-	if it.ID == ref {
-		return true
-	}
-	n, err := strconv.Atoi(strings.TrimPrefix(ref, "#"))
-	if strings.HasPrefix(ref, "#") {
-		return err == nil && n > 0 && it.Seq == n
-	}
-	return (err == nil && n > 0 && it.Seq == n) || strings.HasPrefix(it.ID, ref)
 }
 
 func blockingOneOffs(c *cycleCensus, dropped []cycleStory) []string {

@@ -348,7 +348,12 @@ func TestResolveDropsNumericIDAndAmbiguity(t *testing.T) {
 		}
 	}
 	c.openOneOff = []cycleStory{number}
-	_, err := resolveDrops(c, []string{"123"})
+	got, err := resolveDrops(c, []string{"123"})
+	if err != nil || len(got) != 1 || got[0].it != number.it {
+		t.Fatalf("sequence: %v %v", got, err)
+	}
+	number.it.ID = "123def"
+	_, err = resolveDrops(c, []string{"12"})
 	if err == nil || !strings.Contains(err.Error(), number.it.ID) || !strings.Contains(err.Error(), prefix.it.ID) {
 		t.Fatalf("ambiguous ref: %v", err)
 	}
