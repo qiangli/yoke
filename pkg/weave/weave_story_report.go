@@ -239,8 +239,7 @@ func sprintRunDiff(it *weaveItem) (production, test, scaffold int, ok bool) {
 	if strings.TrimSpace(it.Workspace) == "" || strings.TrimSpace(it.BaseSHA) == "" || strings.TrimSpace(it.Head) == "" {
 		return 0, 0, 0, false
 	}
-	cmd := workspaceGit("diff", "--numstat", it.BaseSHA+".."+it.Head)
-	cmd.Dir = it.Workspace
+	cmd := workspaceGit("-C", it.Workspace, "diff", "--numstat", it.BaseSHA+".."+it.Head)
 	b, err := cmd.Output()
 	if err != nil {
 		return 0, 0, 0, false

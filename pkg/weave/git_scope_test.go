@@ -79,7 +79,7 @@ func TestPushWorkspaceUsesOriginalHooks(t *testing.T) {
 			}
 			bare := filepath.Join(t.TempDir(), "remote.git")
 			hook4Git(t, root, "init", "--bare", "-q", bare)
-			hook4Git(t, worker, "remote", "set-url", "origin", bare)
+			hook4Git(t, root, "remote", "add", "origin", bare)
 			mark := filepath.Join(t.TempDir(), "push-mark")
 			cloneMark := filepath.Join(t.TempDir(), "clone-hook-mark")
 			hook4File(t, filepath.Join(worker, ".git", "hooks"), "pre-push", "echo clone >> '"+cloneMark+"'; exit 9")
@@ -211,5 +211,52 @@ func TestWeavePullRefusedByCommitMessageHook(t *testing.T) {
 	}
 	if got := hook4Git(t, worker, "rev-parse", "HEAD"); got != workerHead {
 		t.Fatalf("worker HEAD moved: %s to %s", workerHead, got)
+	}
+}
+
+func TestWorkerPrograms(t *testing.T) {
+	root, ws, _, _ := saveRunFixture(t)
+	remote := strings.TrimSpace(saveGit(t, ws, "remote", "get-url", "origin"))
+	saveGit(t, ws, "remote", "set-url", "origin", root)
+	mark := filepath.Join(t.TempDir(), "ran")
+	program := filepath.Join(t.TempDir(), "program")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\necho ran >> "+shellQuote(mark)+"\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gitattributes"), []byte("*.txt filter=worker diff=worker\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"core.fsmonitor", "diff.external", "diff.worker.textconv", "diff.worker.command", "filter.worker.clean", "filter.worker.smudge", "filter.worker.process", "core.sshCommand", "core.editor", "core.pager", "credential.helper", "remote.origin.receivepack", "remote.origin.uploadpack", "gpg.program", "alias.worker-test"} {
+		value := program
+		if key == "alias.worker-test" {
+			value = "!" + program
+		}
+		saveGit(t, ws, "config", key, value)
+	}
+	// Check settings whose natural trigger would require a terminal,
+	// signing key, or network connection.
+	for _, key := range []string{"core.sshCommand", "core.editor", "core.pager", "credential.helper", "gpg.program", "alias.worker-test", "filter.worker.process", "diff.worker.textconv"} {
+		out, err := workspaceGit("-C", ws, "config", "--get", key).Output()
+		if err != nil || strings.Contains(string(out), program) {
+			t.Errorf("worker setting still active: %s", key)
+		}
+	}
+	for _, args := range [][]string{{"status"}, {"diff"}, {"add", "work.txt"}, {"checkout", "--", "work.txt"}, {"worker-test"}, {"var", "GIT_EDITOR"}, {"var", "GIT_PAGER"}, {"fetch", "origin"}} {
+		cmd := workspaceGit(append([]string{"-C", ws}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil && args[0] != "worker-test" && args[0] != "var" {
+			t.Errorf("%v: %v %s", args, err, out)
+		}
+		if _, err := os.Stat(mark); !os.IsNotExist(err) {
+			t.Fatalf("worker program ran during %v", args)
+		}
+	}
+	if _, err := pushWorkspaceWithPersonHooks(root, ws, "saved"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Fatal("worker program ran on push")
+	}
+	if got := saveGit(t, remote, "rev-parse", "saved"); got != saveGit(t, ws, "rev-parse", "HEAD") {
+		t.Fatal("wrong remote or commit")
 	}
 }

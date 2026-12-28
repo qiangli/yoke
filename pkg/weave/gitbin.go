@@ -23,9 +23,103 @@ var gitBin = gitscm.Path
 // delivery pushes retain Git's normal hook behavior.
 func gitFor(ctx context.Context, suppressHooks bool, args ...string) *exec.Cmd {
 	if suppressHooks {
-		args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+		opts, err := workerOptions(ctx, args)
+		if err != nil {
+			cmd := exec.CommandContext(ctx, gitBin())
+			cmd.Err = fmt.Errorf("inspect worker Git configuration: %w", err)
+			return cmd
+		}
+		for len(args) >= 2 && (args[0] == "-C" || args[0] == "-c") {
+			opts = append(opts, args[:2]...)
+			args = args[2:]
+		}
+		if len(args) > 0 {
+			verb := args[0]
+			opts = append(opts, verb)
+			args = args[1:]
+			switch verb {
+			case "diff", "format-patch":
+				opts = append(opts, "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
+			// Git takes the first configured remote.*pack value. A later
+			// -c setting cannot override it, but a command option can.
+			case "fetch", "pull", "ls-remote":
+				opts = append(opts, "--upload-pack=git-upload-pack")
+			case "push":
+				opts = append(opts, "--receive-pack=git-receive-pack")
+			}
+		}
+		args = append(opts, args...)
 	}
 	return exec.CommandContext(ctx, gitBin(), args...)
+}
+
+// Git has no wildcard -c option. Enumerate named drivers and aliases without
+// reading their values into argv. Do this before invoking any worktree command.
+func workerOptions(ctx context.Context, args []string) ([]string, error) {
+	opts := []string{"--no-pager", "--no-optional-locks"}
+	set := func(key, value string) { opts = append(opts, "-c", key+"="+value) }
+	for _, kv := range []string{
+		"core.hooksPath=" + os.DevNull,
+		"core.fsmonitor=false",
+		"core.sshCommand=ssh",
+		"core.editor=false",
+		"core.pager=cat",
+		"core.askPass=false",
+		"credential.helper=",
+		"credential.interactive=false",
+		"commit.gpgSign=false",
+		"tag.gpgSign=false",
+		"gpg.program=gpg",
+		"gpg.openpgp.program=gpg",
+		"gpg.x509.program=gpgsm",
+		"gpg.ssh.program=ssh-keygen",
+		"protocol.ext.allow=never",
+		"submodule.recurse=false",
+		"core.alternateRefsCommand=false",
+		"protocol.allow=never",
+		"protocol.file.allow=user",
+		"protocol.https.allow=always",
+		"protocol.http.allow=always",
+		"protocol.ssh.allow=always",
+		"protocol.git.allow=always",
+	} {
+		opts = append(opts, "-c", kv)
+	}
+	if len(args) >= 2 && args[0] == "-C" {
+		query := append(append([]string{}, opts...), "-C", args[1], "config", "--includes", "--name-only", "--null", "--list")
+		names, err := exec.CommandContext(ctx, gitBin(), query...).Output()
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range strings.Split(string(names), "\x00") {
+			section, _, _ := strings.Cut(key, ".")
+			field := key[strings.LastIndexByte(key, '.')+1:]
+			switch section {
+			case "alias":
+				set(key, "")
+			case "filter":
+				switch field {
+				case "clean", "smudge", "process":
+					set(key, "")
+				case "required":
+					set(key, "false")
+				}
+			case "credential":
+				if field == "helper" {
+					set(key, "")
+				}
+			case "diff":
+				if field == "textconv" || field == "command" || field == "external" {
+					set(key, "false")
+				}
+			case "merge":
+				if field == "driver" {
+					set(key, "false")
+				}
+			}
+		}
+	}
+	return opts, nil
 }
 
 func workspaceGit(args ...string) *exec.Cmd { return gitFor(context.Background(), true, args...) }
@@ -75,13 +169,27 @@ func pushWorkspaceWithPersonHooks(root, workspace, branch string) (string, error
 	if err != nil {
 		return "", err
 	}
-	cmd := personGit("-C", workspace, "-c", "core.hooksPath="+hooks,
-		"push", "origin", "HEAD:refs/heads/"+branch)
+	// Use the person's Git directory for remote selection, credentials and
+	// transport. Only the tree and objects come from the worker.
+	gitDir, err := personGit("-C", root, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
+		return "", err
+	}
+	head, err := workspaceGit("-C", workspace, "rev-parse", "--verify", "HEAD^{commit}").Output()
+	if err != nil {
+		return "", err
+	}
+	objects, err := workspaceGit("-C", workspace, "rev-parse", "--path-format=absolute", "--git-path", "objects").Output()
+	if err != nil {
+		return "", err
+	}
+	cmd := personGit("-C", root, "--git-dir="+strings.TrimSpace(string(gitDir)), "--work-tree="+workspace, "-c", "core.hooksPath="+hooks, "push", "origin", strings.TrimSpace(string(head))+":refs/heads/"+branch)
+	cmd.Env = append(os.Environ(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.TrimSpace(string(objects)))
 	trace, traceErr := os.CreateTemp("", "weave-push-trace-*")
 	if traceErr == nil {
 		trace.Close()
 		defer os.Remove(trace.Name())
-		cmd.Env = append(os.Environ(), "GIT_TRACE2_EVENT="+trace.Name())
+		cmd.Env = append(cmd.Env, "GIT_TRACE2_EVENT="+trace.Name())
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

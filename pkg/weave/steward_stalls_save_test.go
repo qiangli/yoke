@@ -18,12 +18,12 @@ func TestSaveRunWorkFailedPushKeepsPatch(t *testing.T) {
 		set  func(*testing.T, string, string)
 		want string
 	}{
-		{"no origin", func(t *testing.T, _, ws string) { saveGit(t, ws, "remote", "remove", "origin") }, "origin"},
-		{"remote gone", func(t *testing.T, _, ws string) {
-			saveGit(t, ws, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
+		{"no origin", func(t *testing.T, root, ws string) { saveGit(t, root, "remote", "remove", "origin") }, "origin"},
+		{"remote gone", func(t *testing.T, root, ws string) {
+			saveGit(t, root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
 		}, "gone"},
-		{"offline", func(t *testing.T, _, ws string) {
-			saveGit(t, ws, "remote", "set-url", "origin", "http://127.0.0.1:1/offline")
+		{"offline", func(t *testing.T, root, ws string) {
+			saveGit(t, root, "remote", "set-url", "origin", "http://127.0.0.1:1/offline")
 		}, "127.0.0.1"},
 		{"remote moved", func(t *testing.T, root, ws string) {
 			if err := os.WriteFile(filepath.Join(root, "remote.txt"), []byte("remote\n"), 0644); err != nil {
@@ -60,8 +60,8 @@ func TestSaveRunWorkFailedPushKeepsPatch(t *testing.T) {
 }
 
 func TestSaveRunWorkPatchCannotBeWritten(t *testing.T) {
-	_, ws, run, store := saveRunFixture(t)
-	saveGit(t, ws, "remote", "remove", "origin")
+	root, _, run, store := saveRunFixture(t)
+	saveGit(t, root, "remote", "remove", "origin")
 	reaped := filepath.Join(store, "reaped")
 	if err := os.Mkdir(reaped, 0755); err != nil {
 		t.Fatal(err)
@@ -77,8 +77,8 @@ func TestSaveRunWorkPatchCannotBeWritten(t *testing.T) {
 }
 
 func TestStewardReapsAfterFailedPushPatch(t *testing.T) {
-	_, ws, run, store := saveRunFixture(t)
-	saveGit(t, ws, "remote", "remove", "origin")
+	root, _, run, store := saveRunFixture(t)
+	saveGit(t, root, "remote", "remove", "origin")
 	if err := state.SetAuto(os.Getenv("BASHY_HOME"), true); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +130,7 @@ func saveRunFixture(t *testing.T) (root, ws string, run sprintRun, store string)
 	saveGit(t, root, "clone", "--bare", "-q", root, remote)
 	ws = filepath.Join(t.TempDir(), "worker")
 	saveGit(t, root, "clone", "-q", root, ws)
+	saveGit(t, root, "remote", "add", "origin", remote)
 	saveGit(t, ws, "remote", "set-url", "origin", remote)
 	saveGit(t, ws, "config", "user.name", "Test")
 	saveGit(t, ws, "config", "user.email", "test@example.invalid")
