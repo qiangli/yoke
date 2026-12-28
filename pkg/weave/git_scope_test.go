@@ -88,13 +88,20 @@ func TestPushWorkspaceUsesOriginalHooks(t *testing.T) {
 				hooks = filepath.Join(root, "project-hooks")
 				hook4Git(t, root, "config", "core.hooksPath", "project-hooks")
 			}
-			hook4File(t, hooks, "pre-push", "echo reached >> '"+mark+"'; echo planted refusal >&2; exit 7")
+			if err := os.WriteFile(filepath.Join(root, "original-only"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			hook4File(t, hooks, "pre-push", `top=$(git rev-parse --show-toplevel) || exit 9
+[ ! -e "$top/original-only" ] || exit 9
+printf '%s\n' "$top" > `+shellQuote(mark)+"; echo planted refusal >&2; exit 7")
 			_, err := pushWorkspaceWithPersonHooks(root, worker, "saved")
 			if err == nil || !strings.Contains(err.Error(), "planted refusal") {
 				t.Fatalf("push error = %v", err)
 			}
-			if _, err := os.Stat(mark); err != nil {
-				t.Fatalf("original hook did not run: %v", err)
+			got, err := os.ReadFile(mark)
+			want := hook4Git(t, worker, "rev-parse", "--show-toplevel")
+			if err != nil || strings.TrimSpace(string(got)) != want {
+				t.Fatalf("pre-push top-level = %q, want %q: %v", got, want, err)
 			}
 			if _, err := os.Stat(cloneMark); !os.IsNotExist(err) {
 				t.Fatalf("clone hook ran instead of original hook: %v", err)

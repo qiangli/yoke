@@ -5891,7 +5891,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 			return nil, ErrUnsupported
 		}
 		for i, remote := range remotes {
-			_, err := Fetch(FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
+			_, err := fetch(FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
 			if err != nil {
 				// Auth errors etc — fall through
 				return nil, ErrUnsupported
@@ -5912,7 +5912,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 		refSpecs = positionals[1:]
 	}
 
-	res, err := Fetch(FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
+	res, err := fetch(FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
 	if err != nil {
 		if errors.Is(err, ErrFetchCheckedOut) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil

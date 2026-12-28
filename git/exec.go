@@ -431,7 +431,7 @@ func hostReads(args []string) error {
 }
 
 // nativeInit implements `git init [-q | --quiet] [--bare] [-b <branch> | --initial-branch=<branch>] [directory]`.
-func nativeInit(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	quiet := false
 	bare := false
 	initialBranch := ""
@@ -476,7 +476,7 @@ func nativeInit(_ context.Context, dir string, args []string) (*ExecResult, erro
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 
-	res, err := Init(InitOptions{
+	res, err := initWithContext(ctx, InitOptions{
 		Path:          target,
 		Quiet:         quiet,
 		Bare:          bare,

@@ -18,11 +18,11 @@ import (
 // tests can point it at a fake. See gitscm.Path for the bug this closes.
 var gitBin = gitscm.Path
 
-// gitFor is the single hook policy for Git calls made by weave. Only a
-// worker-owned clone or worktree may suppress hooks; the person's checkout and
-// remote operations retain Git's normal hook behavior.
-func gitFor(ctx context.Context, workerWorkspace bool, args ...string) *exec.Cmd {
-	if workerWorkspace {
+// gitFor is the single hook policy for Git calls made by weave. Bashy-managed
+// workspace maintenance suppresses hooks. The person's checkout and
+// delivery pushes retain Git's normal hook behavior.
+func gitFor(ctx context.Context, suppressHooks bool, args ...string) *exec.Cmd {
+	if suppressHooks {
 		args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	}
 	return exec.CommandContext(ctx, gitBin(), args...)

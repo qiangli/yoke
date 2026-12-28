@@ -187,7 +187,54 @@ func sameGitPath(a, b string) bool {
 	return err == nil && os.SameFile(left, right)
 }
 
+// These hooks are not implemented by the native writer. Refuse before
+// it can write refs or the index, including when --no-verify is present.
+func unsupportedWriteHooks(verb string, args []string) []string {
+	switch verb {
+	case "commit", "merge", "pull", "checkout", "switch", "reset", "stash",
+		"cherry-pick", "revert", "rebase", "worktree":
+		if len(args) > 0 && ((verb == "stash" && slices.Contains([]string{"list", "show"}, args[0])) ||
+			(verb == "worktree" && args[0] == "list")) {
+			return nil
+		}
+		return []string{"reference-transaction", "post-index-change"}
+	case "branch", "tag":
+		if len(args) == 0 || slices.Contains([]string{"--list", "-l", "--show-current"}, args[0]) {
+			return nil
+		}
+		return []string{"reference-transaction"}
+	case "symbolic-ref":
+		if len(args) == 1 && !strings.HasPrefix(args[0], "-") ||
+			len(args) == 2 && (args[0] == "-q" || args[0] == "--quiet" || args[0] == "--short") {
+			return nil
+		}
+		return []string{"reference-transaction"}
+	case "update-ref", "fetch", "push":
+		return []string{"reference-transaction"}
+	case "remote":
+		if len(args) > 0 && slices.Contains([]string{"remove", "rm", "rename", "prune", "update", "set-head"}, args[0]) {
+			return []string{"reference-transaction"}
+		}
+	case "add", "status", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply", "diff":
+		return []string{"post-index-change"}
+	}
+	return nil
+}
+
+func refuseUnsupportedWriteHooks(ctx context.Context, dir, verb string, args []string) error {
+	if names := unsupportedWriteHooks(verb, args); len(names) > 0 {
+		_, err := checkCommandConfig(WithHookLimit(ctx), dir, verb, names, false, "")
+		return err
+	}
+	return nil
+}
+
 func commandHooks(ctx context.Context, dir, verb string, args []string) (string, error) {
+	if commandRun(ctx) != nil || hookLimited(ctx) {
+		if err := refuseUnsupportedWriteHooks(ctx, dir, verb, args); err != nil {
+			return "", err
+		}
+	}
 	switch verb {
 	case "worktree":
 		if len(args) > 0 && args[0] == "add" {
@@ -243,6 +290,9 @@ verb:
 		return nil
 	}
 	ctx = WithConfigOverrides(ctx, overrides)
+	if err := refuseUnsupportedWriteHooks(ctx, dir, args[0], args[1:]); err != nil {
+		return err
+	}
 	var names []string
 	switch args[0] {
 	case "commit":
@@ -257,8 +307,6 @@ verb:
 		if len(args) > 1 && args[1] == "add" {
 			names = []string{"post-checkout"}
 		}
-	case "add", "status":
-		names = []string{"post-index-change"}
 	case "rebase":
 		names = []string{"pre-rebase", "post-checkout", "post-rewrite"}
 	}
@@ -359,7 +407,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			path = filepath.Join(base, path)
 		}
 	}
-	if h := commandRun(ctx); h != nil && (verb == "commit" || verb == "push" || verb == "checkout" || verb == "switch" || verb == "merge" || verb == "worktree" || verb == "pull") {
+	if h := commandRun(ctx); h != nil && !hookLimited(ctx) && (verb == "commit" || verb == "push" || verb == "checkout" || verb == "switch" || verb == "merge" || verb == "worktree" || verb == "pull") {
 		h.root, h.path, h.displayPath = root, path, displayPath
 		if runtime.GOOS == "windows" {
 			for _, name := range names {
@@ -373,14 +421,11 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 	}
 	var warn string
 	for _, name := range names {
-		info, err := os.Stat(filepath.Join(path, name))
-		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
-			continue
-		}
+		executable, err := executableHook(path, name)
 		if err != nil {
 			return "", err
 		}
-		if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+		if !executable {
 			continue
 		}
 		if !hookLimited(ctx) && name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
@@ -393,6 +438,65 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		return "", fmt.Errorf("native git cannot run %s hook", name)
 	}
 	return warn, nil
+}
+
+func executableHook(path, name string) (bool, error) {
+	info, err := os.Stat(filepath.Join(path, name))
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0), nil
+}
+
+// Check configured and template hooks before creating the destination.
+func refuseNewRepoWriteHooks(ctx context.Context, target, verb, template string, names ...string) error {
+	if commandRun(ctx) == nil && !hookLimited(ctx) {
+		return nil
+	}
+	cfgs, err := readConfigSources(target, "", verb)
+	if err != nil {
+		return err
+	}
+	var path string
+	var ok bool
+	for _, cfg := range cfgs {
+		if value, found := rawLookup(cfg, "core", "", "hookspath"); found {
+			path, ok = value, true
+		}
+	}
+	if override, found := ConfigOverridesFromContext(ctx)["core.hookspath"]; found {
+		path, ok = override, true
+	}
+	if !ok && template == "" {
+		return nil
+	}
+	if !ok {
+		path = template
+	} else {
+		if strings.HasPrefix(path, "~/") {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			path = filepath.Join(home, path[2:])
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(target, path)
+		}
+	}
+	for _, name := range names {
+		executable, err := executableHook(path, name)
+		if err != nil {
+			return err
+		}
+		if executable {
+			return fmt.Errorf("native git cannot run %s hook", name)
+		}
+	}
+	return nil
 }
 
 // Keep unregistered worktrees out of recursive native worktree operations.
@@ -491,7 +595,7 @@ func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination s
 	return nil
 }
 
-func cloneTemplateHook(ctx context.Context, path string) (string, error) {
+func templateHooksPath(ctx context.Context, path string) (string, error) {
 	if commandRun(ctx) == nil && !hookLimited(ctx) {
 		return "", nil
 	}
@@ -516,24 +620,10 @@ func cloneTemplateHook(ctx context.Context, path string) (string, error) {
 	if h := commandRun(ctx); h != nil && !filepath.IsAbs(directory) {
 		directory = filepath.Join(h.dir, directory)
 	}
-	if commandRun(ctx) != nil {
-		dir := filepath.Join(directory, "hooks")
-		_, err := os.Stat(dir)
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return dir, err
-	}
-	hook := filepath.Join(directory, "hooks", "post-checkout")
-	info, e := os.Stat(hook)
-	if os.IsNotExist(e) {
+	dir := filepath.Join(directory, "hooks")
+	_, err := os.Stat(dir)
+	if os.IsNotExist(err) {
 		return "", nil
 	}
-	if e != nil {
-		return "", e
-	}
-	if info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
-		return "", fmt.Errorf("native clone cannot run template post-checkout hook")
-	}
-	return "", nil
+	return dir, err
 }

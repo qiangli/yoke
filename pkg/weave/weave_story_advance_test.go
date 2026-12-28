@@ -335,3 +335,29 @@ func TestAdvanceRefusesASprintWithNoRecurringStories(t *testing.T) {
 		t.Errorf("refusal must name how to make it recurring:\n%s", out)
 	}
 }
+
+func TestResolveDropsNumericIDAndAmbiguity(t *testing.T) {
+	exact := cycleStory{it: &issue.Issue{ID: "123", Seq: 8, Title: "numeric ID"}}
+	number := cycleStory{it: &issue.Issue{ID: "abc123", Seq: 123, Title: "sequence"}}
+	prefix := cycleStory{it: &issue.Issue{ID: "123abc", Seq: 9, Title: "prefix", Recurring: "default"}}
+	c := &cycleCensus{openOneOff: []cycleStory{number, exact}, recurring: []cycleStory{prefix}}
+	for ref, want := range map[string]string{"123": exact.it.ID, "#123": number.it.ID} {
+		got, err := resolveDrops(c, []string{ref})
+		if err != nil || len(got) != 1 || got[0].it.ID != want {
+			t.Fatalf("resolve %s: %v, %v", ref, got, err)
+		}
+	}
+	c.openOneOff = []cycleStory{number}
+	_, err := resolveDrops(c, []string{"123"})
+	if err == nil || !strings.Contains(err.Error(), number.it.ID) || !strings.Contains(err.Error(), prefix.it.ID) {
+		t.Fatalf("ambiguous ref: %v", err)
+	}
+	exact.root = "first-repo"
+	duplicate := exact
+	duplicate.root = "second-repo"
+	c.openOneOff = []cycleStory{number, exact, duplicate}
+	_, err = resolveDrops(c, []string{"123"})
+	if err == nil || !strings.Contains(err.Error(), exact.root) || !strings.Contains(err.Error(), duplicate.root) {
+		t.Fatalf("duplicate exact ref: %v", err)
+	}
+}

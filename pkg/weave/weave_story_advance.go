@@ -546,33 +546,51 @@ func resolveDrops(c *cycleCensus, refs []string) ([]cycleStory, error) {
 		if ref == "" {
 			continue
 		}
-		var found *cycleStory
-		for i := range c.openOneOff {
-			if matchesRef(c.openOneOff[i].it, ref) {
-				found = &c.openOneOff[i]
-				break
-			}
-		}
-		if found == nil {
-			for _, cs := range c.recurring {
+		var matches, exact []cycleStory
+		for _, stories := range [][]cycleStory{c.openOneOff, c.recurring} {
+			for _, cs := range stories {
+				if cs.it.ID == ref {
+					exact = append(exact, cs)
+				}
 				if matchesRef(cs.it, ref) {
-					return nil, fmt.Errorf("--drop %s names a RECURRING story (%q).\n"+
-						"  drop closes an unfinished one-off; a procedure step is removed with\n"+
-						"  `bashy todo edit %s --recurring \"\"` or `bashy todo rm %s`", ref, cs.it.Title, ref, ref)
+					matches = append(matches, cs)
 				}
 			}
+		}
+		if len(exact) > 0 {
+			matches = exact
+		}
+		if len(matches) == 0 {
 			return nil, fmt.Errorf("--drop %s matches no open one-off story of this sprint", ref)
 		}
-		out = append(out, *found)
+		if len(matches) > 1 {
+			var candidates []string
+			for _, cs := range matches {
+				candidates = append(candidates, fmt.Sprintf("%s (%s in %s)", storyLabel(cs), cs.it.ID, cs.root))
+			}
+			sort.Strings(candidates)
+			return nil, fmt.Errorf("--drop %s is ambiguous: %s", ref, strings.Join(candidates, ", "))
+		}
+		found := matches[0]
+		if strings.TrimSpace(found.it.Recurring) != "" {
+			return nil, fmt.Errorf("--drop %s names a RECURRING story (%q).\n"+
+				"  drop closes an unfinished one-off; a procedure step is removed with\n"+
+				"  `bashy todo edit %s --recurring \"\"` or `bashy todo rm %s`", ref, found.it.Title, ref, ref)
+		}
+		out = append(out, found)
 	}
 	return out, nil
 }
 
 func matchesRef(it *issue.Issue, ref string) bool {
-	if n, err := strconv.Atoi(strings.TrimPrefix(ref, "#")); err == nil && n > 0 {
-		return it.Seq == n
+	if it.ID == ref {
+		return true
 	}
-	return it.ID == ref || strings.HasPrefix(it.ID, ref)
+	n, err := strconv.Atoi(strings.TrimPrefix(ref, "#"))
+	if strings.HasPrefix(ref, "#") {
+		return err == nil && n > 0 && it.Seq == n
+	}
+	return (err == nil && n > 0 && it.Seq == n) || strings.HasPrefix(it.ID, ref)
 }
 
 func blockingOneOffs(c *cycleCensus, dropped []cycleStory) []string {

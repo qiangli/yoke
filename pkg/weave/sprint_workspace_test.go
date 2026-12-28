@@ -381,3 +381,27 @@ func TestSprintWorkspaceReviewRepros(t *testing.T) {
 		t.Fatalf("error leaks credentials or succeeded: %v", err)
 	}
 }
+
+func TestSprintWorkspaceMaintenanceSkipsGlobalHooks(t *testing.T) {
+	src, _, tip := wsOriginAndCheckout(t, "managed")
+	wsGit(t, src, "checkout", "-b", "local-only")
+	hooks := t.TempDir()
+	mark := filepath.Join(t.TempDir(), "ran")
+	for _, hook := range []string{"post-checkout", "reference-transaction", "post-index-change"} {
+		hook4File(t, hooks, hook, "touch "+shellQuote(mark)+"\nexit 7")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	wsGit(t, src, "config", "--file", global, "core.hooksPath", hooks)
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("BASHY_HOME", t.TempDir())
+	clone, err := sprintWorkspaceMake(1, src)
+	if err != nil || clone.Head != tip {
+		t.Fatalf("clone=%+v err=%v", clone, err)
+	}
+	if reason := sprintWorkspaceKeepReason(1, clone.Path); reason != "" {
+		t.Fatal(reason)
+	}
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Fatalf("workspace maintenance ran a hook: %v", err)
+	}
+}

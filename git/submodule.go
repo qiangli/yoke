@@ -152,6 +152,10 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 	// Without an index nothing is checked out yet, wherever HEAD points.
 	_, noIndex := os.Stat(repoIndexPath(repo, wt))
 	if st.Current != st.Expected || errors.Is(noIndex, os.ErrNotExist) {
+		root := wt.Filesystem.Root()
+		if _, err := commandHooks(ctx, root, "checkout", nil); err != nil {
+			return err
+		}
 		if _, err := repo.CommitObject(st.Expected); err != nil {
 			err := repo.FetchContext(ctx, &gogit.FetchOptions{})
 			if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
@@ -165,10 +169,6 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 			if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 				return err
 			}
-		}
-		root := wt.Filesystem.Root()
-		if _, err := commandHooks(ctx, root, "checkout", nil); err != nil {
-			return err
 		}
 		h := commandRun(ctx)
 		if err := moveCheckout(repo, wt, h != nil, st.Expected, func() error {

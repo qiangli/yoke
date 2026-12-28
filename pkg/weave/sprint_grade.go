@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -22,7 +23,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
-	yokegit "github.com/qiangli/yoke/git"
 	"github.com/qiangli/yoke/pkg/ladder"
 	"github.com/spf13/cobra"
 )
@@ -562,7 +562,7 @@ func sprintGradeProvenance(message string, trailers map[string]string) ([]commit
 	return stories, nil
 }
 
-func sprintGradeMerge(ctx context.Context, into, source, branch string, auth transport.AuthMethod, ev sprintGradeEvent, agent string, trailers map[string]string) (string, error) {
+func sprintGradeMerge(ctx context.Context, output io.Writer, into, source, branch string, auth transport.AuthMethod, ev sprintGradeEvent, agent string, trailers map[string]string) (string, error) {
 	if ev.Verdict != "pass" || ev.Tamper || ev.GateExit != 0 {
 		return "", fmt.Errorf("merge requires a passing grade without tampering")
 	}
@@ -594,14 +594,25 @@ func sprintGradeMerge(ctx context.Context, into, source, branch string, auth tra
 		}
 		return "", fmt.Errorf("merge target is not clean: %s", strings.Join(paths, ", "))
 	}
-	hash, err := sprintGradeFetch(ctx, r, source, branch, auth)
+	// Fetch with the booth credentials in a temporary repository. Import
+	// the objects without updating a ref in the person's checkout.
+	staging, err := os.MkdirTemp("", "sprint-merge-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(staging)
+	attempt, err := gogit.PlainInit(staging, true)
+	if err != nil {
+		return "", err
+	}
+	hash, err := sprintGradeFetch(ctx, attempt, source, branch, auth)
 	if err != nil {
 		return "", err
 	}
 	if hash.String() != ev.Commit {
 		return "", fmt.Errorf("attempt changed since grade; grade the new commit first")
 	}
-	c, err := r.CommitObject(hash)
+	c, err := attempt.CommitObject(hash)
 	if err != nil {
 		return "", err
 	}
@@ -624,9 +635,18 @@ func sprintGradeMerge(ctx context.Context, into, source, branch string, auth tra
 		message += fmt.Sprintf("Story: #%d\nStory-ID: %s\n", story.Number, story.ID)
 	}
 	message += "Agent: " + agent + "\n"
-	if _, err = yokegit.Merge(yokegit.MergeOptions{RepoPath: into, Ref: hash.String(), NoFF: true, Message: message}); err != nil {
-		return "", err
+	if out, err := personGitContext(ctx, "-C", into, "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", staging, hash.String()).CombinedOutput(); err != nil {
+		return "", fmt.Errorf("import graded attempt: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
+	out, err := personGitContext(ctx, "-C", into, "merge", "--no-ff", "-m", message, hash.String()).CombinedOutput()
+	if err != nil {
+		next := "Resolve the reported problem before retrying the merge."
+		if personGit("-C", into, "rev-parse", "--verify", "--quiet", "MERGE_HEAD").Run() == nil {
+			next = fmt.Sprintf("Run git -C %s merge --abort to clear the unfinished merge.", shellQuote(into))
+		}
+		return "", fmt.Errorf("merge failed: %w\n%s\n%s", err, strings.TrimSpace(string(out)), next)
+	}
+	_, _ = output.Write(out)
 	head, err := r.Head()
 	if err != nil {
 		return "", err
@@ -788,7 +808,7 @@ func newSprintGradeCommands() []*cobra.Command {
 					}
 					ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
 					defer cancel()
-					ev.MergeCommit, e = sprintGradeMerge(ctx, into, source, sprintGradeBranch(it), auth, ev, agent, trailers)
+					ev.MergeCommit, e = sprintGradeMerge(ctx, cmd.ErrOrStderr(), into, source, sprintGradeBranch(it), auth, ev, agent, trailers)
 					if e != nil {
 						return e
 					}

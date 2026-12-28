@@ -110,3 +110,93 @@ func hook4ExitCode(t *testing.T, err error) int {
 	t.Fatal(err)
 	return -1
 }
+
+func TestUnsupportedWriteHooksRefuseBeforeMutation(t *testing.T) {
+	dir := safetyRepo(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	head := strings.TrimSpace(mustRealGit(t, dir, "rev-parse", "HEAD"))
+	hooks := filepath.Join(dir, ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0755); err != nil {
+		t.Fatal(err)
+	}
+	refHook := filepath.Join(hooks, "reference-transaction")
+	if err := os.WriteFile(refHook, []byte("#!/bin/sh\necho planted-refusal >&2\nexit 7\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runRealGit(t, dir, "update-ref", "refs/heads/blocked", head); err == nil || !strings.Contains(out, "planted-refusal") {
+		t.Fatalf("host update-ref: %v, %s", err, out)
+	}
+	for _, args := range [][]string{
+		{"update-ref", "refs/heads/blocked", head},
+		{"branch", "blocked"},
+		{"checkout", "-b", "blocked"},
+		{"tag", "blocked"},
+		{"commit", "--no-verify", "--allow-empty", "-m", "blocked"},
+	} {
+		res := safetyExec(t, dir, args...)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "reference-transaction") {
+			t.Fatalf("%v: %+v", args, res)
+		}
+	}
+	if got := strings.TrimSpace(mustRealGit(t, dir, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("HEAD changed to %s", got)
+	}
+	for _, ref := range []string{"refs/heads/blocked", "refs/tags/blocked"} {
+		if _, err := runRealGit(t, dir, "show-ref", "--verify", ref); err == nil {
+			t.Fatalf("created %s", ref)
+		}
+	}
+	res := safetyExec(t, dir, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/heads/allowed", head)
+	if res.ExitCode != 0 {
+		t.Fatalf("hooks disabled: %+v", res)
+	}
+	if err := os.Remove(refHook); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, "post-index-change"), []byte("#!/bin/sh\nexit 7\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "untracked"), []byte("test"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "untracked"}, {"status", "--short"}} {
+		res := safetyExec(t, dir, args...)
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "post-index-change") {
+			t.Fatalf("%v: %+v", args, res)
+		}
+	}
+	if out := mustRealGit(t, dir, "diff", "--cached", "--name-only"); out != "" {
+		t.Fatalf("index changed: %s", out)
+	}
+}
+
+func TestNewRepoRefusesReferenceTransactionHook(t *testing.T) {
+	source := safetyRepo(t)
+	hooks := t.TempDir()
+	if err := os.WriteFile(filepath.Join(hooks, "reference-transaction"), []byte("#!/bin/sh\nexit 7\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"init", "clone"} {
+		t.Run(verb, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "destination")
+			args := []string{"-c", "core.hooksPath=" + hooks, verb}
+			if verb == "clone" {
+				args = append(args, source)
+			}
+			args = append(args, target)
+			res, err := Exec(t.Context(), source, args)
+			message := ""
+			if err != nil {
+				message = err.Error()
+			} else if res != nil && res.ExitCode != 0 {
+				message = res.Stderr
+			}
+			if !strings.Contains(message, "reference-transaction") {
+				t.Fatalf("command result = %+v, %v", res, err)
+			}
+			if _, err := os.Stat(target); !os.IsNotExist(err) {
+				t.Fatalf("command created the destination: %v", err)
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package weave
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -112,9 +113,6 @@ func TestMergeRequiresGradeAndDominance(t *testing.T) {
 	}
 	r, _ := gogit.PlainOpen(dir)
 	w, _ := r.Worktree()
-	if err := w.Reset(&gogit.ResetOptions{Mode: gogit.HardReset, Commit: plumbing.NewHash(base)}); err != nil {
-		t.Fatal(err)
-	}
 	source := filepath.Join(t.TempDir(), "source.git")
 	sr, err := gogit.PlainClone(source, true, &gogit.CloneOptions{URL: dir})
 	if err != nil {
@@ -123,8 +121,11 @@ func TestMergeRequiresGradeAndDominance(t *testing.T) {
 	if err = sr.Storer.SetReference(plumbing.NewHashReference("refs/heads/attempt", plumbing.NewHash(head))); err != nil {
 		t.Fatal(err)
 	}
+	if err := w.Reset(&gogit.ResetOptions{Mode: gogit.HardReset, Commit: plumbing.NewHash(base)}); err != nil {
+		t.Fatal(err)
+	}
 	ev := sprintGradeEvent{Run: "repo#1", Commit: head, Verdict: "pass", GateExit: 0}
-	if _, err = sprintGradeMerge(context.Background(), dir, source, "attempt", nil, ev, "agent-a", map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"}); err != nil {
+	if _, err = sprintGradeMerge(context.Background(), io.Discard, dir, source, "attempt", nil, ev, "agent-a", map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"}); err != nil {
 		t.Fatal(err)
 	}
 	ref, _ := r.Head()
@@ -408,7 +409,7 @@ func TestMergeRejectsChangedAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	sprintGradeCommit(t, dir, "new.go", "new", "new attempt")
-	_, err = sprintGradeMerge(context.Background(), target, dir, "master", nil, sprintGradeEvent{Commit: head, Verdict: "pass"}, "agent-a", nil)
+	_, err = sprintGradeMerge(context.Background(), io.Discard, target, dir, "master", nil, sprintGradeEvent{Commit: head, Verdict: "pass"}, "agent-a", nil)
 	if err == nil || !strings.Contains(err.Error(), "changed since grade") {
 		t.Fatalf("stale grade: %v", err)
 	}
@@ -551,7 +552,7 @@ func TestGradeBoothPublishAndMerge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = sprintGradeMerge(context.Background(), target, fork, "attempt", nil, ev, "agent-a", map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"}); err != nil {
+	if _, err = sprintGradeMerge(context.Background(), io.Discard, target, fork, "attempt", nil, ev, "agent-a", map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"}); err != nil {
 		t.Fatal(err)
 	}
 	item.BoothForkURL = filepath.Join(t.TempDir(), "missing")
@@ -603,9 +604,6 @@ func TestMergeMultiStoryProvenance(t *testing.T) {
 			head := sprintGradeCommit(t, dir, "more.go", "more", tc.message)
 			r, _ := gogit.PlainOpen(dir)
 			w, _ := r.Worktree()
-			if err := w.Reset(&gogit.ResetOptions{Mode: gogit.HardReset, Commit: plumbing.NewHash(base)}); err != nil {
-				t.Fatal(err)
-			}
 			source := filepath.Join(t.TempDir(), "source.git")
 			sr, err := gogit.PlainClone(source, true, &gogit.CloneOptions{URL: dir})
 			if err != nil {
@@ -614,8 +612,11 @@ func TestMergeMultiStoryProvenance(t *testing.T) {
 			if err = sr.Storer.SetReference(plumbing.NewHashReference("refs/heads/attempt", plumbing.NewHash(head))); err != nil {
 				t.Fatal(err)
 			}
+			if err := w.Reset(&gogit.ResetOptions{Mode: gogit.HardReset, Commit: plumbing.NewHash(base)}); err != nil {
+				t.Fatal(err)
+			}
 			ev := sprintGradeEvent{Run: "repo#1", Commit: head, Verdict: "pass"}
-			merged, err := sprintGradeMerge(context.Background(), dir, source, "attempt", nil, ev, "agent-a", linkage)
+			merged, err := sprintGradeMerge(context.Background(), io.Discard, dir, source, "attempt", nil, ev, "agent-a", linkage)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("err = %v, want %q", err, tc.want)
@@ -644,6 +645,45 @@ func TestMergeMultiStoryProvenance(t *testing.T) {
 			}
 			if tc.name == "multi-story" && (len(trace.Stories) != 2 || trace.Stories[1] != (commitStoryRef{Number: 1300, ID: "0123456789ab"})) {
 				t.Fatalf("co-cited story lost: %+v", trace.Stories)
+			}
+		})
+	}
+}
+
+func TestSprintGradeMergeHooks(t *testing.T) {
+	for _, refuse := range []string{"", "pre-merge-commit", "commit-msg"} {
+		t.Run("refuse="+refuse, func(t *testing.T) {
+			dir, base, head := sprintGradeFixture(t)
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			source := filepath.Join(t.TempDir(), "source.git")
+			wsGit(t, dir, "clone", "--bare", dir, source)
+			wsGit(t, source, "branch", "attempt", head)
+			wsGit(t, dir, "reset", "--hard", base)
+			log := filepath.Join(t.TempDir(), "hooks")
+			for _, name := range []string{"pre-merge-commit", "commit-msg", "post-merge"} {
+				body := "echo " + name + " >> " + shellQuote(log)
+				if name == refuse {
+					body += "\necho planted-refusal >&2\nexit 7"
+				}
+				hook4File(t, filepath.Join(dir, ".git", "hooks"), name, body)
+			}
+			ev := sprintGradeEvent{Run: "repo#1", Commit: head, Verdict: "pass"}
+			_, err := sprintGradeMerge(context.Background(), io.Discard, dir, source, "attempt", nil, ev, "agent-a",
+				map[string]string{"Sprint": "#331", "Story": "#1217", "Story-ID": "4474b08d8299"})
+			marks, readErr := os.ReadFile(log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			got := wsGit(t, dir, "rev-parse", "HEAD")
+			if refuse == "" {
+				if err != nil || got == base || string(marks) != "pre-merge-commit\ncommit-msg\npost-merge\n" {
+					t.Fatalf("head=%s hooks=%q err=%v", got, marks, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "planted-refusal") || got != base ||
+				strings.Contains(string(marks), "post-merge") {
+				t.Fatalf("head=%s hooks=%q err=%v", got, marks, err)
 			}
 		})
 	}

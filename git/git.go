@@ -158,7 +158,7 @@ func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, r
 	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
 		return nil, err
 	}
-	templateHook, err := cloneTemplateHook(ctx, opts.Path)
+	templateHook, err := templateHooksPath(ctx, opts.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,21 @@ func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, r
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
 
-	if templateHook != "" {
+	names := []string{"reference-transaction"}
+	if !opts.NoCheckout {
+		names = append(names, "post-index-change")
+	}
+	if err := refuseNewRepoWriteHooks(ctx, opts.Path, "clone", templateHook, names...); err != nil {
+		return nil, err
+	}
+	if hookLimited(ctx) && !opts.NoCheckout && templateHook != "" {
+		if exists, err := executableHook(templateHook, "post-checkout"); err != nil {
+			return nil, err
+		} else if exists {
+			return nil, fmt.Errorf("native clone cannot run template post-checkout hook")
+		}
+	}
+	if templateHook != "" && commandRun(ctx) != nil {
 		defer func() {
 			if returnErr == nil {
 				admin := filepath.Join(opts.Path, ".git")
@@ -332,11 +346,22 @@ type InitOptions struct {
 
 // Init creates an empty repository at Path (or cwd when Path is empty).
 func Init(opts InitOptions) (*Result, error) {
+	return initWithContext(hookContext(context.Background(), ".", "init"), opts)
+}
+
+func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
 		return nil, err
 	}
 	if opts.Path == "" {
 		opts.Path = "."
+	}
+	template, err := templateHooksPath(ctx, opts.Path)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseNewRepoWriteHooks(ctx, opts.Path, "init", template, "reference-transaction"); err != nil {
+		return nil, err
 	}
 	if opts.InitialBranch == "" {
 		cfg, err := globalConfigForRepo(opts.Path)
@@ -937,6 +962,11 @@ type PushOptions struct {
 
 // Push pushes the current HEAD branch to opts.Remote/opts.Branch.
 func Push(opts PushOptions) (*Result, error) {
+	if opts.RunHooks || limitedHookRun() {
+		if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "push", nil); err != nil {
+			return nil, err
+		}
+	}
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1057,6 +1087,11 @@ type PullOptions struct {
 // name on the remote. Diverged histories are an error — merging with
 // conflict resolution is out of scope.
 func Pull(opts PullOptions) (*Result, error) {
+	if opts.RunHooks || limitedHookRun() {
+		if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "pull", nil); err != nil {
+			return nil, err
+		}
+	}
 	ctx := context.Background()
 	if opts.RunHooks {
 		ctx = hookContext(ctx, opts.RepoPath, "pull")
@@ -1206,6 +1241,15 @@ type FetchOptions struct {
 var ErrFetchCheckedOut = errors.New("refusing to fetch into checked out branch")
 
 func Fetch(opts FetchOptions) (*Result, error) {
+	if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "fetch", nil); err != nil {
+		return nil, err
+	}
+	return fetch(opts)
+}
+
+// Native command dispatch checks hooks with its command-line configuration
+// before entering the fetch implementation.
+func fetch(opts FetchOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
