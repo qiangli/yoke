@@ -13,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 
 	"github.com/go-git/go-git/v5/plumbing/format/index"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // errInSubmodule refuses a path that belongs to a submodule's own index.
@@ -348,7 +349,7 @@ func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, erro
 
 // addExplicitWorktree stages named, tracked regular files from --work-tree.
 // Validate every operand before creating blobs or publishing the index.
-func addExplicitWorktree(dir, tree string, args []string) (result *ExecResult, retErr error) {
+func addExplicitWorktree(dir, tree, indexPath string, args []string) (result *ExecResult, retErr error) {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -358,6 +359,13 @@ func addExplicitWorktree(dir, tree string, args []string) (result *ExecResult, r
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, err
+	}
+	if indexPath != "" {
+		storage, ok := repo.Storer.(*filesystem.Storage)
+		if !ok {
+			return nil, ErrUnsupported
+		}
+		storage.SetIndexPath(indexPath)
 	}
 	wt, err := repo.Worktree()
 	if err != nil {

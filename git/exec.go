@@ -119,6 +119,7 @@ func ExecCommands() []string {
 // (-c key=value, -C dir, --no-pager, …) are parsed and applied.
 func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	var worktree string
+	var gitdir string
 	var overrides map[string]string
 	var noAdvice bool
 	i := 0
@@ -158,6 +159,29 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			i++
 			continue
 		}
+		if a == "--git-dir" || a == "--work-tree" {
+			if i+1 >= len(args) {
+				return &ExecResult{Stderr: "error: " + a + " requires a path\n", ExitCode: 129}, nil
+			}
+			if args[i+1] == "" {
+				return &ExecResult{Stderr: "fatal: empty path for " + a + "\n", ExitCode: 128}, nil
+			}
+			if a == "--git-dir" {
+				gitdir = args[i+1]
+			} else {
+				worktree = args[i+1]
+			}
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(a, "--git-dir=") {
+			gitdir = strings.TrimPrefix(a, "--git-dir=")
+			if gitdir == "" {
+				return &ExecResult{Stderr: "fatal: empty path for --git-dir\n", ExitCode: 128}, nil
+			}
+			i++
+			continue
+		}
 		if a == "-C" {
 			if i+1 >= len(args) {
 				return &ExecResult{Stderr: "error: -C requires a directory\n", ExitCode: 128}, nil
@@ -192,7 +216,37 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if noAdvice && args[0] == "status" {
 		ctx = WithConfigOverrides(ctx, map[string]string{"advice.statusHints": "false"})
 	}
-	if err := repositoryEnvironment(dir, args[0], args[1:]...); err != nil {
+	// Git resolves all path-valued global options after applying every -C.
+	// The command-line value wins over the corresponding environment value.
+	if gitdir == "" {
+		gitdir = os.Getenv("GIT_DIR")
+	}
+	if worktree == "" {
+		worktree = os.Getenv("GIT_WORK_TREE")
+	}
+	selectedRepository := gitdir != "" || worktree != ""
+	if selectedRepository {
+		for _, key := range []string{"core.worktree", "core.bare"} {
+			if _, ok := overrides[key]; ok {
+				return &ExecResult{ExitCode: 128, Stderr: "fatal: native git cannot apply " + key + " with explicit repository selection\n"}, nil
+			}
+		}
+		selected, err := selectExplicitRepository(ctx, dir, gitdir, worktree, args[0], args[1:])
+		if err != nil {
+			message := err.Error()
+			if os.Getenv("GIT_DIR") != "" && !strings.Contains(message, "GIT_DIR") {
+				message += " (GIT_DIR)"
+			}
+			if os.Getenv("GIT_WORK_TREE") != "" && !strings.Contains(message, "GIT_WORK_TREE") {
+				message += " (GIT_WORK_TREE)"
+			}
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + message + "\n"}, nil
+		}
+		if selected != nil {
+			return selected(ctx, args[1:])
+		}
+	}
+	if err := repositoryEnvironmentWithSelection(dir, args[0], selectedRepository, args[1:]...); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
 	warn, err := commandHooks(ctx, dir, args[0], args[1:])
@@ -202,14 +256,6 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	h, ok := execHandlers[args[0]]
 	if !ok {
 		return nil, ErrUnsupported
-	}
-	if worktree != "" {
-		if args[0] != "add" {
-			return nil, ErrUnsupported
-		}
-		h = func(ctx context.Context, dir string, argv []string) (*ExecResult, error) {
-			return addExplicitWorktree(dir, worktree, argv)
-		}
 	}
 	res, err := h(ctx, dir, args[1:])
 	if errors.Is(err, ErrUnsupported) && !errors.Is(err, errHostReads) {
