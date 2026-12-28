@@ -137,22 +137,33 @@ type CloneOptions struct {
 }
 
 // Clone clones URL into Path, defaulting to a directory named after the source.
-func Clone(opts CloneOptions) (*Result, error) {
+func Clone(opts CloneOptions) (*Result, error) { return cloneWithContext(context.Background(), opts) }
+func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, returnErr error) {
 	if err := repositoryEnvironment(opts.Path, "clone"); err != nil {
 		return nil, err
 	}
-	if err := checkCloneTemplate(opts.Path); err != nil {
+	templateHook, err := cloneTemplateHook(ctx, opts.Path)
+	if err != nil {
 		return nil, err
 	}
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
 
+	if templateHook != "" {
+		defer func() {
+			if returnErr == nil {
+				returnErr = installTemplateHook(opts.Path, templateHook)
+			}
+		}()
+	}
 	if entries, err := os.ReadDir(opts.Path); err == nil && len(entries) != 0 || err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("destination path '%s' already exists and is not an empty directory", opts.Path)
 	}
 
-	cloneOpts := &gogit.CloneOptions{BeforeCheckout: checkCloneTree,
+	cloneOpts := &gogit.CloneOptions{BeforeCheckout: func(r *gogit.Repository, w *gogit.Worktree, h plumbing.Hash) error {
+		return checkCloneTreeContext(ctx, r, w, h)
+	},
 		URL:        opts.URL,
 		NoCheckout: opts.NoCheckout,
 		Shared:     opts.Shared,
@@ -198,20 +209,23 @@ func Clone(opts CloneOptions) (*Result, error) {
 		if opts.Branch != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
 			cloneOpts.ReferenceName = plumbing.NewTagReferenceName(opts.Branch)
 			if retry, err2 := clone(); err2 == nil {
-				return cloneResult(retry, opts)
+				return cloneResultContext(ctx, retry, opts)
 			}
 		}
 		return nil, fmt.Errorf("clone failed: %w", err)
 	}
 
-	return cloneResult(r, opts)
+	return cloneResultContext(ctx, r, opts)
 }
 
 func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Hash) error {
-	if err := checkTargetCheckoutHook(repo, wt.Filesystem.Root(), wt.Filesystem.Root(), hash); err != nil {
+	return checkCloneTreeContext(context.Background(), repo, wt, hash)
+}
+func checkCloneTreeContext(ctx context.Context, repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Hash) error {
+	if err := guardCheckoutTarget(commandRun(ctx) != nil, repo, wt.Filesystem.Root(), wt.Filesystem.Root(), hash); err != nil {
 		return err
 	}
-	if _, err := commandHooks(context.Background(), wt.Filesystem.Root(), "checkout", nil); err != nil {
+	if _, err := commandHooks(ctx, wt.Filesystem.Root(), "checkout", nil); err != nil {
 		return err
 	}
 	commit, err := repo.CommitObject(hash)
@@ -227,6 +241,9 @@ func checkCloneTree(repo *gogit.Repository, wt *gogit.Worktree, hash plumbing.Ha
 }
 
 func cloneResult(r *gogit.Repository, opts CloneOptions) (*Result, error) {
+	return cloneResultContext(context.Background(), r, opts)
+}
+func cloneResultContext(ctx context.Context, r *gogit.Repository, opts CloneOptions) (*Result, error) {
 	path := opts.Path
 	done := &Result{Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}
 	if err := makeInfoDir(filepath.Join(path, ".git")); err != nil {
@@ -241,7 +258,7 @@ func cloneResult(r *gogit.Repository, opts CloneOptions) (*Result, error) {
 	if err := configureCheckoutMode(r); err != nil {
 		return nil, err
 	}
-	warn, err := commandHooks(context.Background(), path, "checkout", nil)
+	warn, err := commandHooks(ctx, path, "checkout", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1006,7 +1023,8 @@ type PullOptions struct {
 // branch.<name>.merge from config (set by clone) > current branch
 // name on the remote. Diverged histories are an error — merging with
 // conflict resolution is out of scope.
-func Pull(opts PullOptions) (outcome *Result, returnErr error) {
+func Pull(opts PullOptions) (*Result, error) { return pull(context.Background(), opts) }
+func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1038,7 +1056,7 @@ func Pull(opts PullOptions) (outcome *Result, returnErr error) {
 	}
 	branchName := headRef.Name().Short()
 
-	warn, err := checkCommandConfig(context.Background(), opts.RepoPath, "pull", []string{"post-merge"}, false, "")
+	warn, err := checkCommandConfig(ctx, opts.RepoPath, "pull", []string{"post-merge"}, false, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1456,11 +1474,11 @@ func Checkout(opts CheckoutOptions) (outcome *Result, returnErr error) {
 	switch {
 	case opts.Force:
 		message = fmt.Sprintf("Reset branch '%s'", opts.Branch)
-		res, err = checkoutNewBranch(r, w, []string{"-B", opts.Branch}, false, true)
+		res, err = checkoutNewBranch(r, w, false, []string{"-B", opts.Branch}, false, true)
 	case opts.Create:
-		res, err = checkoutNewBranch(r, w, []string{"-b", opts.Branch}, false, true)
+		res, err = checkoutNewBranch(r, w, false, []string{"-b", opts.Branch}, false, true)
 	default:
-		res, err = checkoutExisting(r, w, opts.Branch, false, false)
+		res, err = checkoutExisting(r, w, false, opts.Branch, false, false)
 		if err == nil && res.ExitCode == 0 && res.Stdout == "" {
 			head, herr := r.Head()
 			if herr != nil {

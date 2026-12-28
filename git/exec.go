@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/plumbing"
 	"os"
 	"path/filepath"
 	"slices"
@@ -301,6 +302,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if err := repositoryEnvironmentWithSelection(dir, args[0], selectedRepository, args[1:]...); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
+	ctx = hookContext(ctx, dir, args[0])
 	warn, err := commandHooks(ctx, dir, args[0], args[1:])
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
@@ -310,6 +312,13 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 	res, err := h(ctx, dir, args[1:])
+	if hooks := commandRun(ctx); hooks != nil && res != nil {
+		if args[0] == "checkout" || args[0] == "switch" || args[0] == "worktree" {
+			res.Stderr += hooks.output.String()
+		} else {
+			res.Stderr = hooks.output.String() + res.Stderr
+		}
+	}
 	if errors.Is(err, ErrUnsupported) && !errors.Is(err, errHostReads) {
 		if read := hostReads(args); errors.Is(read, errHostReads) {
 			err = read
@@ -471,7 +480,7 @@ func nativeInit(_ context.Context, dir string, args []string) (*ExecResult, erro
 // network — return ErrUnsupported so callers with a host git can let
 // it take over (it can do real merges); pure-Go callers see Pull's
 // clear error by calling the typed API directly.
-func nativePull(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativePull(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	var remote, branch string
 	for _, a := range args {
 		switch {
@@ -485,18 +494,21 @@ func nativePull(_ context.Context, dir string, args []string) (*ExecResult, erro
 			return nil, ErrUnsupported
 		}
 	}
-	res, err := Pull(PullOptions{RepoPath: dir, Remote: remote, Branch: branch})
+	res, err := pull(ctx, PullOptions{RepoPath: dir, Remote: remote, Branch: branch})
 	if refused, ok := unsafePathResult(err); ok {
 		return refused, nil
 	}
 	if err != nil {
 		return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
 	}
+	if h := commandRun(ctx); h != nil && strings.HasPrefix(res.Message, "Updating ") {
+		h.run(ctx, "post-merge", nil, []string{"GIT_REFLOG_ACTION=" + strings.Join(append([]string{"pull"}, args...), " ")}, "0")
+	}
 	return &ExecResult{Stdout: res.Message + "\n", Stderr: res.Warnings}, nil
 }
 
 // nativeClone delegates to the typed Clone and preserves its refusal message.
-func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	opts := CloneOptions{}
 	quiet := false
 	dissociate := false
@@ -584,7 +596,7 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 		}
 		alternates = append(alternates, objs)
 	}
-	res, err := Clone(opts)
+	res, err := cloneWithContext(ctx, opts)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}
@@ -598,6 +610,16 @@ func nativeClone(_ context.Context, dir string, args []string) (*ExecResult, err
 		}
 	}
 	out := &ExecResult{Stderr: warn.String() + res.Warnings}
+	if h := commandRun(ctx); h.exists("post-checkout") && !opts.NoCheckout {
+		r, e := openRepo(opts.Path)
+		if e != nil {
+			return nil, e
+		}
+		if head, e := r.Head(); e == nil {
+			h.dir = h.root
+			out.ExitCode = h.run(ctx, "post-checkout", nil, nil, plumbing.ZeroHash.String(), head.Hash().String(), "1")
+		}
+	}
 	if !quiet {
 		out.Stdout = res.Message + "\n"
 	}

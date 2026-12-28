@@ -26,7 +26,7 @@ import (
 //
 // The second result is nil when the commit was made; otherwise it is the
 // refusal to return to the caller, worded as host git words it.
-func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg string, opts *gogit.CommitOptions, summary *string) (plumbing.Hash, *ExecResult, error) {
+func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg *string, opts *gogit.CommitOptions, summary *string, hooks func(*index.Index) (*ExecResult, error)) (plumbing.Hash, *ExecResult, error) {
 	root := wt.Filesystem.Root()
 	orig, err := repo.Storer.Index()
 	if err != nil {
@@ -188,6 +188,11 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	only.ResolveInsertions()
 	sort.Slice(only.Entries, func(i, j int) bool { return only.Entries[i].Name < only.Entries[j].Name })
 
+	if hooks != nil {
+		if res, err := hooks(only); res != nil || err != nil {
+			return plumbing.ZeroHash, res, err
+		}
+	}
 	treeHash, err := writeIndexTree(repo, only)
 	if err != nil {
 		return plumbing.ZeroHash, nil, err
@@ -201,7 +206,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	if err := repo.Storer.SetIndex(after); err != nil {
 		return plumbing.ZeroHash, nil, err
 	}
-	hash, cerr := wt.CommitIndex(msg, opts, only)
+	hash, cerr := wt.CommitIndex(*msg, opts, only)
 	var empty *ExecResult
 	if errors.Is(cerr, gogit.ErrEmptyCommit) {
 		var err error

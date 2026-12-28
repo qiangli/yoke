@@ -260,6 +260,10 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		}
 	}
 	path := filepath.Join(common, "hooks")
+	displayPath := path
+	if sameGitPath(common, filepath.Join(root, ".git")) {
+		displayPath = filepath.Join(".git", "hooks")
+	}
 	if v, ok := lookup("core.hookspath"); ok {
 		path = v
 		if strings.HasPrefix(path, "~/") {
@@ -269,6 +273,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			}
 			path = filepath.Join(home, path[2:])
 		}
+		displayPath = path
 		if !filepath.IsAbs(path) {
 			base := root
 			if verb == "receive-pack" {
@@ -276,6 +281,18 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 			}
 			path = filepath.Join(base, path)
 		}
+	}
+	if h := commandRun(ctx); h != nil && (verb == "commit" || verb == "push" || verb == "checkout" || verb == "switch" || verb == "merge" || verb == "worktree" || verb == "pull") {
+		h.root, h.path, h.displayPath = root, path, displayPath
+		if runtime.GOOS == "windows" {
+			for _, name := range names {
+				if (!noVerify || name == "prepare-commit-msg" || strings.HasPrefix(name, "post-")) && h.exists(name) {
+					_, err := windowsHookShell()
+					return "", err
+				}
+			}
+		}
+		return "", nil
 	}
 	var warn string
 	for _, name := range names {
@@ -286,38 +303,19 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if err != nil {
 			return "", err
 		}
-		if !hookRuns(info) {
+		if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
 			continue
 		}
-		if name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
+		if !limitedHookRun() && name != "post-checkout" && verb != "receive-pack" && strings.HasPrefix(name, "post-") {
 			warn += "warning: native git skipped " + name + " hook\n"
 			continue
 		}
-		if noVerify && name != "prepare-commit-msg" {
+		if noVerify && name != "prepare-commit-msg" && !strings.HasPrefix(name, "post-") {
 			continue
 		}
-		return "", hookRefusal(verb, name)
+		return "", fmt.Errorf("native git cannot run %s hook", name)
 	}
 	return warn, nil
-}
-
-// hookRuns reports whether git runs the hook file that info describes. Windows
-// has no executable mark: git runs every file with the name of a hook there.
-func hookRuns(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0o111 != 0)
-}
-
-// hookRefusal says which hook stops verb and how the person goes on.
-func hookRefusal(verb, name string) error {
-	if verb == "receive-pack" {
-		verb = "push"
-	}
-	skip := ""
-	switch name {
-	case "pre-commit", "commit-msg", "pre-push", "pre-rebase", "pre-merge-commit":
-		skip = "; --no-verify skips the hook"
-	}
-	return fmt.Errorf("native git cannot run %s hook; to run it with your system's git: git %s --external=true ...%s", name, verb, skip)
 }
 
 // Keep unregistered worktrees out of recursive native worktree operations.
@@ -368,7 +366,11 @@ func nestedParent(root, name string) string {
 }
 
 // The checked-out tree itself may install a hook in a configured hooks directory.
-func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string, hash plumbing.Hash) error {
+func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination string, hash plumbing.Hash) error {
+	if run {
+		return nil
+	}
+
 	dir, ok, err := ConfigGet(source, "core.hookspath")
 	if err != nil || !ok {
 		return err
@@ -384,8 +386,8 @@ func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string,
 		dir = filepath.Join(destination, dir)
 	}
 	name := filepath.Join(dir, "post-checkout")
-	if info, e := os.Stat(name); e == nil && hookRuns(info) {
-		return hookRefusal("checkout", "post-checkout")
+	if info, e := os.Stat(name); e == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
+		return fmt.Errorf("native git cannot run post-checkout hook")
 	}
 	rel, e := filepath.Rel(destination, name)
 	if e != nil || !filepath.IsLocal(rel) {
@@ -412,34 +414,41 @@ func checkTargetCheckoutHook(repo *gogit.Repository, source, destination string,
 	return nil
 }
 
-func checkCloneTemplate(path string) error {
+func cloneTemplateHook(ctx context.Context, path string) (string, error) {
 	directory, ok := os.LookupEnv("GIT_TEMPLATE_DIR")
 	if !ok {
 		cfg, e := globalConfigForRepo(path)
 		if e != nil {
-			return e
+			return "", e
 		}
 		directory, _ = rawLookup(cfg, "init", "", "templatedir")
 	}
 	if directory == "" {
-		return nil
+		return "", nil
 	}
 	if strings.HasPrefix(directory, "~/") {
 		home, e := os.UserHomeDir()
 		if e != nil {
-			return e
+			return "", e
 		}
 		directory = filepath.Join(home, directory[2:])
 	}
-	info, e := os.Stat(filepath.Join(directory, "hooks", "post-checkout"))
+	if h := commandRun(ctx); h != nil && !filepath.IsAbs(directory) {
+		directory = filepath.Join(h.dir, directory)
+	}
+	hook := filepath.Join(directory, "hooks", "post-checkout")
+	info, e := os.Stat(hook)
 	if os.IsNotExist(e) {
-		return nil
+		return "", nil
 	}
 	if e != nil {
-		return e
+		return "", e
 	}
-	if hookRuns(info) {
-		return fmt.Errorf("native clone cannot run template post-checkout hook; to run it with your system's git: git clone --external=true ...")
+	if info.Mode().IsRegular() && commandRun(ctx) != nil {
+		return hook, nil
 	}
-	return nil
+	if info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode()&0111 != 0) {
+		return "", fmt.Errorf("native clone cannot run template post-checkout hook")
+	}
+	return "", nil
 }

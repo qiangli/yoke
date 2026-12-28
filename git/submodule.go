@@ -156,7 +156,7 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 				return err
 			}
 		}
-		if err := moveCheckout(repo, wt, st.Expected, func() error {
+		if err := moveCheckout(repo, wt, false, st.Expected, func() error {
 			return repo.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, st.Expected))
 		}); err != nil {
 			return err

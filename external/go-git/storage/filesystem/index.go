@@ -216,3 +216,57 @@ func (s *IndexStorage) indexLocation() (billy.Filesystem, string) {
 	}
 	return s.dir.Fs(), "index"
 }
+
+// BeforeIndexHook closes the descriptor so a Windows hook can replace
+// index.lock. The lock path remains reserved until the commit finishes.
+func (s *IndexStorage) BeforeIndexHook() error {
+	l := s.lock
+	if l == nil {
+		return os.ErrInvalid
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.finished || !s.pending {
+		return os.ErrInvalid
+	}
+	if err := l.check(); err != nil {
+		return err
+	}
+	return l.close()
+}
+
+// RefreshHookIndex retains the index.lock that git add atomically replaces
+// when an auto-staging commit passes it to a hook as GIT_INDEX_FILE.
+func (s *IndexStorage) RefreshHookIndex() error {
+	l := s.lock
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.finished || !s.pending {
+		return os.ErrInvalid
+	}
+	name := l.target + ".lock"
+	info, err := l.fs.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("hook index is not a regular file")
+	}
+	file, err := l.fs.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if f, ok := file.(interface{ Stat() (os.FileInfo, error) }); ok {
+		st, e := f.Stat()
+		if e != nil || !os.SameFile(info, st) {
+			file.Close()
+			return fmt.Errorf("hook index changed while reopening")
+		}
+	}
+	if err := l.close(); err != nil {
+		file.Close()
+		return err
+	}
+	l.file, l.info, l.closed = file, info, false
+	return nil
+}

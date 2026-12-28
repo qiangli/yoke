@@ -368,10 +368,10 @@ func Merge(opts MergeOptions) (outcome *Result, returnErr error) {
 		return nil, err
 	}
 	defer func() { unlock(outcome != nil, &returnErr) }()
-	return mergeLocked(r, w, opts)
+	return mergeLocked(r, w, opts, nil)
 }
 
-func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions) (result *Result, returnErr error) {
+func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions, beforeCommit func(string) (string, error)) (result *Result, returnErr error) {
 	ctx := opts.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -443,7 +443,7 @@ func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions) (res
 		if msg == "" {
 			msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
 		}
-		return threeWayMerge(r, w, headHash, target.Hash, msg, author, committer)
+		return threeWayMerge(r, w, headHash, target.Hash, msg, author, committer, beforeCommit)
 	}
 
 	if !opts.NoFF {
@@ -473,6 +473,12 @@ func mergeLocked(r *gogit.Repository, w *gogit.Worktree, opts MergeOptions) (res
 	msg := opts.Message
 	if msg == "" {
 		msg = fmt.Sprintf("Merge %s into %s", opts.Ref, headRef.Name().Short())
+	}
+	if beforeCommit != nil {
+		msg, err = beforeCommit(msg)
+		if err != nil {
+			return nil, err
+		}
 	}
 	commit, err := w.Commit(msg, &gogit.CommitOptions{
 		Author:            author,

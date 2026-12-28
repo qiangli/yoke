@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,7 +21,7 @@ import (
 )
 
 // nativePush implements "git push" via go-git.
-func nativePush(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -144,6 +146,36 @@ func nativePush(_ context.Context, dir string, args []string) (*ExecResult, erro
 		opts.RefSpecs = []config.RefSpec{spec}
 	}
 
+	if h := commandRun(ctx); h.exists("pre-push") && !slices.Contains(args, "--no-verify") {
+		url := opts.RemoteName
+		if r, e := repo.Remote(url); e == nil && len(r.Config().URLs) > 0 {
+			urls := r.Config().URLs
+			url = urls[len(urls)-1]
+		}
+		opts.BeforePush = func(commands []*packp.Command) error {
+			var input strings.Builder
+			for _, c := range commands {
+				src := "(delete)"
+				if !c.New.IsZero() {
+					for _, rs := range opts.RefSpecs {
+						rev := rs.Reverse()
+						if rev.Match(c.Name) {
+							src = rev.Dst(c.Name).String()
+							break
+						}
+					}
+				}
+				if source, _, _ := strings.Cut(strings.TrimPrefix(refSpec, "+"), ":"); source == "HEAD" {
+					src = source
+				}
+				fmt.Fprintf(&input, "%s %s %s %s\n", src, c.New, c.Name, c.Old)
+			}
+			if h.run(ctx, "pre-push", strings.NewReader(input.String()), nil, opts.RemoteName, url) != 0 {
+				return fmt.Errorf("error: failed to push some refs to '%s'", url)
+			}
+			return nil
+		}
+	}
 	err = pushWithHelper(repo, dir, opts)
 	if err != nil {
 		if err == gogit.NoErrAlreadyUpToDate {

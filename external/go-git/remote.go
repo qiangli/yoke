@@ -169,6 +169,11 @@ func (r *Remote) PushContext(ctx context.Context, o *PushOptions) (err error) {
 	}
 
 	req, err := r.newReferenceUpdateRequest(o, localRefs, remoteRefs, ar)
+	if req != nil && o.BeforePush != nil {
+		if e := o.BeforePush(req.Commands); e != nil {
+			return e
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -337,6 +342,9 @@ func (r *Remote) newReferenceUpdateRequest(
 	}
 
 	if err := r.addReferencesToUpdate(o.RefSpecs, localRefs, remoteRefs, req, o.Prune, o.ForceWithLease); err != nil {
+		if errors.Is(err, errNonFastForward) {
+			return req, err
+		}
 
 		return nil, err
 	}
@@ -829,7 +837,7 @@ func (r *Remote) checkForceWithLease(localRef *plumbing.Reference, cmd *packp.Co
 		}
 
 		if cmd.Old != expectedOID {
-			return fmt.Errorf("non-fast-forward update: %s", cmd.Name.String())
+			return fmt.Errorf("%w: %s", errNonFastForward, cmd.Name)
 		}
 	}
 
@@ -1096,6 +1104,8 @@ func objectExists(s storer.EncodedObjectStorer, h plumbing.Hash) (bool, error) {
 	return true, err
 }
 
+var errNonFastForward = errors.New("non-fast-forward update")
+
 func checkFastForwardUpdate(s storer.EncodedObjectStorer, remoteRefs storer.ReferenceStorer, cmd *packp.Command) error {
 	if cmd.Old == plumbing.ZeroHash {
 		_, err := remoteRefs.Reference(cmd.Name)
@@ -1107,7 +1117,7 @@ func checkFastForwardUpdate(s storer.EncodedObjectStorer, remoteRefs storer.Refe
 			return err
 		}
 
-		return fmt.Errorf("non-fast-forward update: %s", cmd.Name.String())
+		return fmt.Errorf("%w: %s", errNonFastForward, cmd.Name)
 	}
 
 	ff, err := isFastForward(s, cmd.Old, cmd.New, nil)
@@ -1116,7 +1126,7 @@ func checkFastForwardUpdate(s storer.EncodedObjectStorer, remoteRefs storer.Refe
 	}
 
 	if !ff {
-		return fmt.Errorf("non-fast-forward update: %s", cmd.Name.String())
+		return fmt.Errorf("%w: %s", errNonFastForward, cmd.Name)
 	}
 
 	return nil

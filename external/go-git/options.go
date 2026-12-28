@@ -13,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	formatcfg "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/plumbing/protocol/packp"
 	"github.com/go-git/go-git/v5/plumbing/protocol/packp/sideband"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 )
@@ -267,6 +268,8 @@ func (o *FetchOptions) Validate() error {
 
 // PushOptions describes how a push should be performed.
 type PushOptions struct {
+	// BeforePush inspects the negotiated updates before any objects are sent.
+	BeforePush func([]*packp.Command) error
 	// RemoteName is the name of the remote to be pushed to.
 	RemoteName string
 	// RemoteURL overrides the remote repo address with a custom URL

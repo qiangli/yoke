@@ -75,7 +75,7 @@ func collectChanges(r *gogit.Repository, base, tip plumbing.Hash) (map[string]ch
 // two sides produced an identical result, or a line-level diff3 of the
 // two text edits merges cleanly (no overlapping hunks). Delete/modify
 // disagreements and divergent binary edits always conflict.
-func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, author, committer *object.Signature) (result *Result, retErr error) {
+func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing.Hash, message string, author, committer *object.Signature, beforeCommit func(string) (string, error)) (result *Result, retErr error) {
 	st, err := worktreeStatus(w)
 	if err != nil {
 		return nil, fmt.Errorf("status: %w", err)
@@ -240,6 +240,12 @@ func threeWayMerge(r *gogit.Repository, w *gogit.Worktree, ours, theirs plumbing
 		return nil, fmt.Errorf("write index: %w", err)
 	}
 
+	if beforeCommit != nil {
+		message, err = beforeCommit(message)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Record the merge commit from the merged index, with both parents.
 	commit, err := w.Commit(message, &gogit.CommitOptions{
 		Author:            author,

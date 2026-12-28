@@ -87,7 +87,7 @@ func mainGitDir(dir string) (string, string, error) {
 func nativeWorktree(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	for key := range ConfigOverridesFromContext(ctx) {
 		switch key {
-		case "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
+		case "core.hookspath", "user.name", "user.email", "author.name", "author.email", "committer.name", "committer.email":
 		default:
 			return nil, ErrUnsupported
 		}
@@ -97,7 +97,7 @@ func nativeWorktree(ctx context.Context, dir string, args []string) (*ExecResult
 	}
 	switch args[0] {
 	case "add":
-		return worktreeAdd(dir, args[1:])
+		return worktreeAddContext(ctx, dir, args[1:])
 	case "remove":
 		return worktreeRemove(dir, args[1:])
 	case "prune":
@@ -254,6 +254,9 @@ func worktreeAdminHEAD(mainGit, name string) (ref string, hash plumbing.Hash, wt
 }
 
 func worktreeAdd(dir string, args []string) (*ExecResult, error) {
+	return worktreeAddContext(context.Background(), dir, args)
+}
+func worktreeAddContext(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	force, detach, quiet := false, false, false
 	newBranch := ""
 	var positionals []string
@@ -380,7 +383,7 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		}
 	}
 
-	if e := checkTargetCheckoutHook(repo, root, wtPath, target.Hash); e != nil {
+	if e := guardCheckoutTarget(commandRun(ctx) != nil, repo, root, wtPath, target.Hash); e != nil {
 		return nil, e
 	}
 	tree, err := target.Tree()
@@ -656,6 +659,13 @@ func worktreeAdd(dir string, args []string) (*ExecResult, error) {
 		return nil, err
 	}
 	published.Store(true)
+	if h := commandRun(ctx); h != nil {
+		if _, e := checkCommandConfig(ctx, wtPath, "checkout", nil, false, ""); e != nil {
+			return nil, e
+		}
+		h.dir = wtPath
+		result.ExitCode = h.run(ctx, "post-checkout", nil, nil, plumbing.ZeroHash.String(), target.Hash.String(), "1")
+	}
 	return result, nil
 }
 
