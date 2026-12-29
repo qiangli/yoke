@@ -5294,13 +5294,12 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 		return &ExecResult{Stdout: ""}, nil
 
 	case "remove", "rm":
-		// A config-only removal would leave the remote HEAD and its
-		// tracking branches behind. Refuse before editing the config.
-		alias := plumbing.NewRemoteReferenceName(remoteName, "HEAD")
-		if _, err := repo.Reference(alias, false); !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		if len(args) != 2 || strings.HasPrefix(remoteName, "-") {
 			return nil, ErrUnsupported
 		}
-		if found, err := dropConfigSection(dir, "remote", remoteName); err != nil {
+		if found, err := removeRemote(repo, dir, remoteName); errors.Is(err, ErrUnsupported) {
+			return nil, ErrUnsupported
+		} else if err != nil {
 			return trackingRefusal(err), nil
 		} else if !found {
 			return &ExecResult{
@@ -6091,12 +6090,16 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 	}
 
 	fetchAll := false
+	var prune *bool
 	noTags := false
 	appendHead := false
 	var positionals []string
 
 	for _, arg := range args {
 		switch arg {
+		case "-p", "--prune", "--no-prune":
+			enabled := arg != "--no-prune"
+			prune = &enabled
 		case "--all":
 			fetchAll = true
 		case "--no-tags":
@@ -6123,11 +6126,17 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 		if err != nil {
 			return nil, ErrUnsupported
 		}
+		var afterAll []func() error
 		for i, remote := range remotes {
-			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
+			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0, Prune: prune}, &afterAll)
 			if err != nil {
 				// Auth errors etc — fall through
 				return nil, ErrUnsupported
+			}
+		}
+		for _, apply := range afterAll {
+			if err := apply(); err != nil {
+				return trackingRefusal(err), nil
 			}
 		}
 		return &ExecResult{Stdout: ""}, nil
@@ -6145,7 +6154,7 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 		refSpecs = positionals[1:]
 	}
 
-	res, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
+	res, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead, Prune: prune}, nil)
 	if err != nil {
 		if errors.Is(err, ErrFetchCheckedOut) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil

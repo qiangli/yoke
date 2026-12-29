@@ -137,9 +137,12 @@ func TestOriginHeadListings(t *testing.T) {
 		}
 	}
 	runHostApply(t, d, "update-ref", "refs/remotes/origin/stale", "HEAD")
+	// A second remote writing to the same namespace makes removal unsafe.
+	runHostApply(t, d, "remote", "add", "backup", src)
+	runHostApply(t, d, "config", "remote.backup.fetch", "+refs/heads/*:refs/remotes/origin/*")
 	before := runHostApply(t, d, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
 	config := runHostApply(t, d, "config", "--local", "--list")
-	for _, args := range [][]string{{"fetch", "--prune"}, {"remote", "remove", "origin"}, {"remote", "rm", "origin"}} {
+	for _, args := range [][]string{{"fetch", "--prune", "--prune-tags"}, {"remote", "remove", "origin"}, {"remote", "rm", "origin"}} {
 		_, err := Exec(t.Context(), d, args)
 		if !errors.Is(err, ErrUnsupported) {
 			t.Errorf("%v: expected refusal, got %v", args, err)

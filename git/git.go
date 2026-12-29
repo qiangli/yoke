@@ -1448,6 +1448,7 @@ func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr err
 
 // FetchOptions configures a Fetch call.
 type FetchOptions struct {
+	Prune    *bool // nil uses remote.<name>.prune, then fetch.prune
 	RepoPath string
 	// Remote is either a configured remote name ("origin") or, when no
 	// such remote exists, a URL or local filesystem path fetched
@@ -1476,12 +1477,12 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "fetch", nil); err != nil {
 		return nil, err
 	}
-	return fetch(context.Background(), opts)
+	return fetch(context.Background(), opts, nil)
 }
 
 // Native command dispatch checks hooks with its command-line configuration
 // before entering the fetch implementation.
-func fetch(ctx context.Context, opts FetchOptions) (*Result, error) {
+func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1537,6 +1538,22 @@ func fetch(ctx context.Context, opts FetchOptions) (*Result, error) {
 	plan, err := planFetch(r, opts.Remote, cfgRemote, adv, opts.RefSpecs)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
+	}
+
+	var prune func() error
+	enabled, err := fetchPruneEnabled(ctx, opts, cfgRemote != nil)
+	if err != nil {
+		return nil, err
+	}
+	if enabled {
+		specs := plan.specs
+		if len(opts.RefSpecs) == 0 && cfgRemote != nil {
+			specs = cfgRemote.Fetch
+		}
+		prune, err = planPrune(r, opts.RepoPath, specs, adv)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	if wt, e := r.Worktree(); e == nil {
@@ -1635,6 +1652,14 @@ func fetch(ctx context.Context, opts FetchOptions) (*Result, error) {
 
 	if err := writeFetchHead(r, formatFetchHead(refs, remoteURL), opts.Append); err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
+	}
+	if prune != nil {
+		upToDate = false
+		if afterAll != nil {
+			*afterAll = append(*afterAll, prune)
+		} else if err := prune(); err != nil {
+			return nil, fmt.Errorf("prune: %w", err)
+		}
 	}
 	if upToDate {
 		return &Result{Success: true, Message: "Already up to date."}, nil
@@ -1830,10 +1855,10 @@ func RemoteRemove(repoPath, name string) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
-	if _, err := r.Remote(name); err != nil {
-		return nil, fmt.Errorf("remove remote %q: %w", name, err)
+	if err := refuseUnsupportedWriteHooks(context.Background(), repoPath, "remote", []string{"remove", name}); err != nil {
+		return nil, err
 	}
-	if found, err := dropConfigSection(repoPath, "remote", name); err != nil {
+	if found, err := removeRemote(r, repoPath, name); err != nil {
 		return nil, fmt.Errorf("remove remote %q: %w", name, err)
 	} else if !found {
 		return nil, fmt.Errorf("remove remote %q: not in this repository's own settings", name)

@@ -90,6 +90,14 @@ func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byt
 // removeConfigSection drops every [section "sub"] with what it holds, comments
 // included, as git does. It reports whether there was one.
 func removeConfigSection(data []byte, section, sub string) ([]byte, bool, error) {
+	return filterConfigSection(data, section, sub, nil)
+}
+
+// filterConfigSection also drops selected options outside the removed
+// section, including repeated values and their continuation lines.
+func filterConfigSection(data []byte, section, sub string, drop func(string, string, string) bool) ([]byte, bool, error) {
+	var current, subsection string
+	var skip bool
 	var out strings.Builder
 	found, active := false, false
 	continued := false
@@ -101,6 +109,7 @@ func removeConfigSection(data []byte, section, sub string) ([]byte, bool, error)
 				if n != "" {
 					return fmt.Errorf("cannot edit combined config section and option")
 				}
+				current, subsection = strings.ToLower(s), u
 				active = strings.EqualFold(section, s) && sub == u
 				return nil
 			})
@@ -110,9 +119,16 @@ func removeConfigSection(data []byte, section, sub string) ([]byte, bool, error)
 			found = found || active
 		}
 		comment := !continued && (strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"))
+		if !continued && drop != nil {
+			key, _, _ := strings.Cut(line, "=")
+			if i := strings.IndexAny(key, " \t#;"); i >= 0 {
+				key = key[:i]
+			}
+			skip = drop(current, subsection, strings.ToLower(key))
+		}
 		text := strings.TrimRight(raw, "\r\n")
 		continued = !comment && (len(text)-len(strings.TrimRight(text, "\\")))%2 == 1
-		if !active {
+		if !active && !skip {
 			out.WriteString(raw)
 		}
 	}
