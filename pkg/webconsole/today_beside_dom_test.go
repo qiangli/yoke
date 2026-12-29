@@ -87,6 +87,18 @@ func TestTodayAppBesideChat(t *testing.T) {
 		seeChat("Sprint 9 has no manager"), seeChat("From Ada"), wait(`document.querySelector('#today-chat-input').value.endsWith('for Ada')`))
 	run("today", chromedp.Click(link("today/"), chromedp.ByQuery), wait(`!document.querySelector('#today-app-frame')&&document.querySelector('#today-feed-frame').offsetWidth>200&&document.querySelector('.tc-edge .tc-title').textContent==='Today'`))
 
+	// In a low window the page around the app stays where it is, so the way back
+	// to a closed chat stays in sight.
+	run("low window", chromedp.EmulateViewport(1440, 560), chromedp.Navigate(base+"/today/"), seeChat("From Ada"),
+		chromedp.Click("#today-chat-hide", chromedp.ByQuery), chromedp.Click(link("sprint/"), chromedp.ByQuery), shown("sprint/"),
+		wait(`document.querySelector('#today-app-frame').contentDocument.readyState==='complete'`), chromedp.Sleep(300*time.Millisecond))
+	var low string
+	run("way back", chromedp.Evaluate(`(b=>window.scrollY+' '+b.textContent+' '+(b.getBoundingClientRect().top>=document.querySelector('#bar').getBoundingClientRect().bottom))(document.querySelector('#today-chat-reopen'))`, &low))
+	if low != "0 Show chat true" {
+		t.Errorf("Sprint opened with the chat closed: scroll, button, in sight = %q", low)
+	}
+	run("chat comes back", chromedp.Click("#today-chat-reopen", chromedp.ByQuery), seeChat("From Ada"))
+
 	// A narrow screen has no room for two: the link goes to the page as before.
 	run("narrow", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), chromedp.ActionFunc(func(ctx context.Context) error {
 		_, err := chromedp.RunResponse(ctx, chromedp.Click(link("team/"), chromedp.ByQuery))

@@ -99,8 +99,9 @@ function writeHash() {
   const h = q.toString();
   // A bare "#..." resolves against <base href> (the launcher root, or the cloud
   // proxy prefix), which would move the page off /sprint/ and a reload would
-  // land on Apps. Anchor to the page's own path and query instead.
-  history.replaceState(null, "", location.pathname + location.search + (h ? "#" + h : "#"));
+  // land on Apps. Anchor to the page's own path and query instead. No bare "#":
+  // it means "top of the page" and also scrolls the page that holds this one.
+  history.replaceState(null, "", location.pathname + location.search + (h ? "#" + h : ""));
 }
 
 // ---- sprint filter -----------------------------------------------------------
