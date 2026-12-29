@@ -92,7 +92,7 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 	if remote != "" {
 		opts.RemoteName = remote
 	} else {
-		opts.RemoteName = "origin"
+		opts.RemoteName = defaultPushRemote(ctx, repo, dir)
 	}
 
 	if forceWithLease {
@@ -146,9 +146,6 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		}
 		opts.RefSpecs = []config.RefSpec{spec}
 	} else {
-		if pushDefaultUnsupported(repo, opts.RemoteName) {
-			return nil, ErrUnsupported
-		}
 		// Push current branch
 		head, err := repo.Head()
 		if err != nil {
@@ -157,8 +154,10 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		if !head.Name().IsBranch() {
 			return nil, ErrUnsupported
 		}
-		branchName := head.Name().Short()
-		spec := config.RefSpec(fmt.Sprintf("refs/heads/%s:refs/heads/%s", branchName, branchName))
+		spec, err := defaultPushSpec(ctx, repo, dir, opts.RemoteName, head.Name().Short())
+		if err != nil {
+			return nil, err
+		}
 		opts.RefSpecs = []config.RefSpec{spec}
 	}
 

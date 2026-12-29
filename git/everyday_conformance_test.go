@@ -184,3 +184,105 @@ func TestEverydayPushTrackingAndMatchingRefusal(t *testing.T) {
 		t.Fatalf("tracking ref after :b1 delete: native code=%d host code=%d", nativeTrackCode, hostTrackCode)
 	}
 }
+
+func TestEverydayPrePushHookToURL(t *testing.T) {
+	needHostGitBinary(t)
+	for _, pair := range [][2]string{
+		{"GIT_CONFIG_GLOBAL", os.DevNull},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", "Test"},
+		{"GIT_AUTHOR_EMAIL", "test@example.invalid"},
+		{"GIT_COMMITTER_NAME", "Test"},
+		{"GIT_COMMITTER_EMAIL", "test@example.invalid"},
+		{"GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"},
+		{"GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"},
+	} {
+		t.Setenv(pair[0], pair[1])
+	}
+
+	setupScenario := func(t *testing.T) (work string) {
+		t.Helper()
+		work = t.TempDir()
+		hostGit(t, work, "init", "-q", "-b", "main")
+		hostGit(t, work, "config", "push.default", "upstream")
+		hostGit(t, work, "init", "-q", "--bare", filepath.Join(work, "target.git"))
+		hostGit(t, work, "remote", "add", "up", "target.git")
+		write(t, work, "f.txt", "one\n")
+		hostGit(t, work, "add", "f.txt")
+		hostGit(t, work, "commit", "-q", "-m", "one")
+		hostGit(t, work, "push", "-q", "up", "HEAD:remote-branch")
+		hostGit(t, work, "checkout", "-q", "-b", "topic", "up/remote-branch")
+		write(t, work, "f.txt", "two\n")
+		hostGit(t, work, "add", "f.txt")
+		hostGit(t, work, "commit", "-q", "-m", "two")
+		hook := "#!/bin/sh\nprintf '%s\\n%s\\n' \"$1\" \"$2\" >recorded\ncat >>recorded\n"
+		if err := os.WriteFile(filepath.Join(work, ".git", "hooks", "pre-push"), []byte(hook), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+
+	// 1. Compare Push(..., Remote: "target.git", Branch: "HEAD", RunHooks: true) and Exec against real git.
+	hostWork := setupScenario(t)
+	hostGit(t, hostWork, "push", "-q", "target.git", "HEAD")
+	wantURLHook, err := os.ReadFile(filepath.Join(hostWork, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pushWork := setupScenario(t)
+	if _, err := Push(PushOptions{RepoPath: pushWork, Remote: "target.git", Branch: "HEAD", RunHooks: true}); err != nil {
+		t.Fatalf("Push(target.git, HEAD): %v", err)
+	}
+	gotPushHook, err := os.ReadFile(filepath.Join(pushWork, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotPushHook) != string(wantURLHook) {
+		t.Fatalf("Push pre-push hook input mismatch:\ngot:\n%s\nwant:\n%s", gotPushHook, wantURLHook)
+	}
+
+	execWork := setupScenario(t)
+	if res, err := Exec(context.Background(), execWork, []string{"push", "target.git", "HEAD"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec(push target.git HEAD): res=%+v err=%v", res, err)
+	}
+	gotExecHook, err := os.ReadFile(filepath.Join(execWork, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotExecHook) != string(wantURLHook) {
+		t.Fatalf("Exec pre-push hook input mismatch:\ngot:\n%s\nwant:\n%s", gotExecHook, wantURLHook)
+	}
+
+	// 2. Default `git push` under push.default=upstream pushes topic -> remote-branch on configured remote `up`.
+	hostDefault := setupScenario(t)
+	hostGit(t, hostDefault, "push", "-q")
+	wantDefaultHook, err := os.ReadFile(filepath.Join(hostDefault, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pushDefault := setupScenario(t)
+	if _, err := Push(PushOptions{RepoPath: pushDefault, RunHooks: true}); err != nil {
+		t.Fatalf("Push(default upstream): %v", err)
+	}
+	gotDefaultPush, err := os.ReadFile(filepath.Join(pushDefault, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotDefaultPush) != string(wantDefaultHook) {
+		t.Fatalf("Push(default upstream) hook mismatch:\ngot:\n%s\nwant:\n%s", gotDefaultPush, wantDefaultHook)
+	}
+
+	execDefault := setupScenario(t)
+	if res, err := Exec(context.Background(), execDefault, []string{"push"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("Exec(push default upstream): res=%+v err=%v", res, err)
+	}
+	gotDefaultExec, err := os.ReadFile(filepath.Join(execDefault, "recorded"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotDefaultExec) != string(wantDefaultHook) {
+		t.Fatalf("Exec(push default upstream) hook mismatch:\ngot:\n%s\nwant:\n%s", gotDefaultExec, wantDefaultHook)
+	}
+}

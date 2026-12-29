@@ -980,29 +980,9 @@ func Push(opts PushOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	if opts.Remote == "" {
-		opts.Remote = "origin"
-	}
 	r, err := openLinked(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
-	}
-	if opts.Branch == "" && pushDefaultUnsupported(r, opts.Remote) {
-		return nil, ErrUnsupported
-	}
-	if opts.Branch == "" || opts.Branch == "HEAD" {
-		ref, err := r.Head()
-		if err != nil {
-			return nil, fmt.Errorf("HEAD: %w", err)
-		}
-		if !ref.Name().IsBranch() {
-			return nil, refused("git push: HEAD is detached. Create a branch with bashy git switch -c <branch> before pushing")
-		}
-		opts.Branch = ref.Name().Short()
-	}
-	auth, err := BuildAuthMethod(opts.Auth)
-	if err != nil {
-		return nil, fmt.Errorf("build auth: %w", err)
 	}
 	ctx := context.Background()
 	if opts.RunHooks {
@@ -1011,12 +991,51 @@ func Push(opts PushOptions) (*Result, error) {
 			defer h.output.WriteTo(os.Stderr)
 		}
 	}
-	if _, err := checkCommandConfig(ctx, opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
-		return nil, err
+	if opts.Remote == "" {
+		opts.Remote = defaultPushRemote(ctx, r, opts.RepoPath)
 	}
-	spec, err := branchPushSpec(r, opts.Branch)
+	rawBranch := opts.Branch
+	var spec config.RefSpec
+	if rawBranch == "" {
+		ref, err := r.Head()
+		if err != nil {
+			return nil, fmt.Errorf("HEAD: %w", err)
+		}
+		if !ref.Name().IsBranch() {
+			return nil, refused("git push: HEAD is detached. Create a branch with bashy git switch -c <branch> before pushing")
+		}
+		spec, err = defaultPushSpec(ctx, r, opts.RepoPath, opts.Remote, ref.Name().Short())
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		branchArg := rawBranch
+		if rawBranch == "HEAD" {
+			ref, err := r.Head()
+			if err != nil {
+				return nil, fmt.Errorf("HEAD: %w", err)
+			}
+			if !ref.Name().IsBranch() {
+				return nil, refused("git push: HEAD is detached. Create a branch with bashy git switch -c <branch> before pushing")
+			}
+			branchArg = ref.Name().Short()
+		}
+		if _, err := checkCommandConfig(ctx, opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
+			return nil, err
+		}
+		spec, err = branchPushSpec(r, branchArg)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if rawBranch == "" {
+		if _, err := checkCommandConfig(ctx, opts.RepoPath, "push", []string{"pre-push"}, opts.NoVerify, ""); err != nil {
+			return nil, err
+		}
+	}
+	auth, err := BuildAuthMethod(opts.Auth)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("build auth: %w", err)
 	}
 	pushOpts := &gogit.PushOptions{
 		RemoteName: opts.Remote,
@@ -1024,7 +1043,7 @@ func Push(opts PushOptions) (*Result, error) {
 		Force:      opts.Force,
 		Auth:       auth,
 	}
-	configurePushHook(ctx, r, pushOpts, opts.Branch, opts.NoVerify)
+	configurePushHook(ctx, r, pushOpts, rawBranch, opts.NoVerify)
 	err = pushWithHelper(context.Background(), r, opts.RepoPath, pushOpts)
 	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 		return &Result{Success: true, Message: "Everything up-to-date"}, nil
@@ -1035,17 +1054,69 @@ func Push(opts PushOptions) (*Result, error) {
 	return &Result{Success: true, Message: fmt.Sprintf("Pushed to %s", opts.Remote)}, nil
 }
 
-func pushDefaultUnsupported(repo *gogit.Repository, remoteName string) bool {
-	cfg, err := repo.Config()
-	if err != nil {
-		return false
+func defaultPushRemote(ctx context.Context, repo *gogit.Repository, repoPath string) string {
+	var branchName string
+	if head, err := repo.Head(); err == nil && head.Name().IsBranch() {
+		branchName = head.Name().Short()
 	}
-	for _, sub := range cfg.Raw.Section("remote").Subsections {
-		if sub.Name == remoteName && len(sub.Options.GetAll("push")) > 0 {
-			return true
+	if branchName != "" {
+		if v, ok, _ := ConfigGetWithContext(ctx, repoPath, "branch."+branchName+".pushRemote"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(cfg.Raw.Section("push").Option("default"))) {
+	if v, ok, _ := ConfigGetWithContext(ctx, repoPath, "remote.pushDefault"); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	if branchName != "" {
+		if v, ok, _ := ConfigGetWithContext(ctx, repoPath, "branch."+branchName+".remote"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return "origin"
+}
+
+func defaultPushSpec(ctx context.Context, repo *gogit.Repository, repoPath, remoteName, branchName string) (config.RefSpec, error) {
+	if pushDefaultUnsupportedWithContext(ctx, repo, repoPath, remoteName) {
+		return "", ErrUnsupported
+	}
+	mode, _, _ := ConfigGetWithContext(ctx, repoPath, "push.default")
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	br, _, _ := ConfigGetWithContext(ctx, repoPath, "branch."+branchName+".remote")
+	br = strings.TrimSpace(br)
+	bm, _, _ := ConfigGetWithContext(ctx, repoPath, "branch."+branchName+".merge")
+	bm = strings.TrimSpace(bm)
+	sameUpstreamRemote := (br != "" && br == remoteName) || (br == "" && remoteName == "origin")
+	dst := "refs/heads/" + branchName
+	switch mode {
+	case "upstream", "tracking":
+		if bm == "" || !sameUpstreamRemote {
+			return "", ErrUnsupported
+		}
+		if !strings.HasPrefix(bm, "refs/") {
+			bm = "refs/heads/" + bm
+		}
+		dst = bm
+	case "", "simple":
+		if bm != "" && sameUpstreamRemote && strings.TrimPrefix(bm, "refs/heads/") != branchName {
+			return "", ErrUnsupported
+		}
+	}
+	return config.RefSpec("refs/heads/" + branchName + ":" + dst), nil
+}
+
+func pushDefaultUnsupportedWithContext(ctx context.Context, repo *gogit.Repository, repoPath, remoteName string) bool {
+	if _, ok, _ := ConfigGetWithContext(ctx, repoPath, "remote."+remoteName+".push"); ok {
+		return true
+	}
+	if cfg, err := repo.Config(); err == nil {
+		for _, sub := range cfg.Raw.Section("remote").Subsections {
+			if sub.Name == remoteName && len(sub.Options.GetAll("push")) > 0 {
+				return true
+			}
+		}
+	}
+	v, _, _ := ConfigGetWithContext(ctx, repoPath, "push.default")
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "", "simple", "current", "upstream", "tracking":
 		return false
 	default:
