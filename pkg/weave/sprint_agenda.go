@@ -405,10 +405,13 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 		if !strings.HasPrefix(it.Origin, "feedback:") || it.Status != todopkg.StatusTodo || it.Triage != "" {
 			continue
 		}
-		// bashy's own automatic self-reports (otel sweeps, self-heal) are not a
-		// request to the person unless they are a runtime crash: the record
-		// stays filed and visible in `bashy todo list`, just not on the agenda.
-		if slices.Contains(it.Labels, issue.BashySourceLabel) && it.Kind != "runtime" {
+		// bashy's own automatic self-reports (fileLocal, origin feedback:feedback)
+		// are not a request to the person unless they are a runtime crash: the
+		// record stays filed and visible in `bashy todo list`, just not on the
+		// agenda. A person or agent filing the same label on purpose (origin
+		// feedback:bashy-source, via `bashy feedback request --source
+		// bashy-source`) still counts.
+		if it.Origin == "feedback:feedback" && slices.Contains(it.Labels, issue.BashySourceLabel) && it.Kind != "runtime" {
 			continue
 		}
 		sev := "grey"

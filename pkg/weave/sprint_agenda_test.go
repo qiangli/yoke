@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/qiangli/yoke/pkg/feedback"
 	"github.com/qiangli/yoke/pkg/issue"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
@@ -334,45 +336,70 @@ func TestAgendaCountsARecordAndItsRequestOnce(t *testing.T) {
 	}
 }
 
-// Sprint 996, story 3e618b65: a new computer must not say "Needs you" about
-// bashy's own errors. Automatic self-reports (otel sweeps, self-heal) carry
-// issue.BashySourceLabel and are not a request to the person; a real request
-// or a person's own wish still counts, next to such records, and a runtime
-// crash (even with the label) still counts.
+// Sprint 996, story 3e618b65 (correction 3e618b652f5a): a new computer must
+// not say "Needs you" about bashy's own errors. An automatic self-report
+// (pkg/feedback/drain.go's fileLocal, Origin "feedback:feedback") carries
+// issue.BashySourceLabel and is not a request to the person unless it is a
+// runtime crash; a person or agent filing the same label on purpose (`bashy
+// feedback request --source bashy-source`, Origin "feedback:bashy-source")
+// still counts, next to such records, and so does a person's own wish and a
+// runtime crash (even with the label).
 func TestAgendaOwnSourceAutomaticRecordsDoNotCountAsNeeds(t *testing.T) {
+	agendaEnv(t)
+	// Isolate the actor bus.ResolveAuthoredActor resolves, like
+	// TestRequestFilesTodoAndPrintsID does: an ambient agent-harness stamp
+	// (BASHY_PRINCIPAL) must not decide who files these records.
+	t.Setenv("USER", "agenda-tester")
+	t.Setenv("BASHY_PRINCIPAL", "")
+	t.Setenv("BASHY_INSTANCE", "")
 	now := time.Now().UTC()
-	onlyAutomatic := buildAgenda(agendaInput{Todos: []*issue.Issue{
-		{ID: "fb-otel", Title: "apps list exit-1", Status: todopkg.StatusTodo, Kind: "bug",
-			Origin: "feedback:otel", Labels: []string{issue.BashySourceLabel}, Created: now},
-		{ID: "fb-heal", Title: "self-heal retried a stuck lock", Status: todopkg.StatusTodo, Kind: "bug",
-			Origin: "feedback:self-heal", Labels: []string{issue.BashySourceLabel}, Created: now},
-	}}, now)
+
+	// The automatic record, filed through the real path: Capture -> fileLocal.
+	feedback.Capture(nil, "bashy app", nil, 1, "self-heal", "a stuck lock was retried")
+
+	in, err := collectAgenda(now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyAutomatic := buildAgenda(in, now)
 	if onlyAutomatic.Needs.Count != 0 {
-		t.Fatalf("needs = %+v, want 0 for otel/self-heal records alone", onlyAutomatic.Needs)
+		t.Fatalf("needs = %+v, want 0 for a self-heal record alone", onlyAutomatic.Needs)
 	}
 
-	withPersonAndCrash := buildAgenda(agendaInput{
+	// A bashy-source report filed on purpose (`bashy feedback request
+	// --source bashy-source`, Origin "feedback:bashy-source") still counts.
+	reqCmd := feedback.NewFeedbackCmd()
+	reqCmd.SetOut(io.Discard)
+	reqCmd.SetArgs([]string{"request", "--source", issue.BashySourceLabel, "a wish filed on purpose"})
+	if err := reqCmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	in, err = collectAgenda(now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A runtime crash still counts even with the label. issue.File normalizes
+	// a filed "runtime" kind to kind "bug"/priority "p0" before it is ever
+	// saved (pkg/issue/intake.go), so there is no real path from Capture to a
+	// stored item whose Kind is literally "runtime" — this one case is a
+	// literal record next to the two real-filed ones above.
+	in.Todos = append(in.Todos, &issue.Issue{ID: "fb-crash", Title: "the widget crashed",
+		Status: todopkg.StatusTodo, Kind: "runtime", Origin: "feedback:feedback",
+		Labels: []string{issue.BashySourceLabel}, Created: now})
+	withMore := buildAgenda(agendaInput{
 		Needs: []agendaNeed{
 			{ID: "r1", Kind: "decision", Title: "Pick the release name", Urgency: "normal", State: "open", Created: now},
 		},
-		Todos: []*issue.Issue{
-			{ID: "fb-otel", Title: "apps list exit-1", Status: todopkg.StatusTodo, Kind: "bug",
-				Origin: "feedback:otel", Labels: []string{issue.BashySourceLabel}, Created: now},
-			{ID: "fb-heal", Title: "self-heal retried a stuck lock", Status: todopkg.StatusTodo, Kind: "bug",
-				Origin: "feedback:self-heal", Labels: []string{issue.BashySourceLabel}, Created: now},
-			{ID: "fb-wish", Title: "a wish from a person", Status: todopkg.StatusTodo, Kind: "feature",
-				Origin: "feedback:cli", Created: now},
-			{ID: "fb-crash", Title: "the widget crashed", Status: todopkg.StatusTodo, Kind: "runtime",
-				Origin: "feedback:service", Labels: []string{issue.BashySourceLabel}, Created: now},
-		},
+		Todos: in.Todos,
 	}, now)
-	if withPersonAndCrash.Needs.Count != 3 {
-		t.Fatalf("needs = %+v, want 3 (the decision, the wish and the crash; the otel/self-heal records excluded)",
-			withPersonAndCrash.Needs)
+	if withMore.Needs.Count != 3 {
+		t.Fatalf("needs = %+v, want 3 (the decision, the bashy-source wish and the crash; the self-heal record excluded)",
+			withMore.Needs)
 	}
-	for _, it := range withPersonAndCrash.Needs.Items {
-		if it.ID == "fb-otel" || it.ID == "fb-heal" {
-			t.Fatalf("item %q is an automatic self-report, want it excluded: %+v", it.ID, withPersonAndCrash.Needs.Items)
+	for _, it := range withMore.Needs.Items {
+		if strings.Contains(it.Title, "stuck lock") {
+			t.Fatalf("item %+v is an automatic self-report, want it excluded: %+v", it, withMore.Needs.Items)
 		}
 	}
 }
