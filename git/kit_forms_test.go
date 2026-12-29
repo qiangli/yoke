@@ -238,3 +238,26 @@ func TestKitFormsUnmodelledStayLoud(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveLineEndings(t *testing.T) {
+	d := setupTestRepo(t)
+	commitFiles(t, d, map[string]string{
+		".gitattributes": "forced text eol=crlf\nraw -text\n",
+		"forced":         "forced\n", "raw": "raw\n", "ordinary": "sample\n", "binary": "a\x00\n",
+		"nested/.gitattributes": "local text eol=lf\n", "nested/local": "local\n",
+	}, "archive")
+	write(t, d, ".gitattributes", "* -text\n")
+	write(t, d, "nested/.gitattributes", "* text eol=crlf\n")
+	for _, mode := range []string{"true", "input", "false"} {
+		runHostApply(t, d, "config", "core.autocrlf", mode)
+		args := []string{"archive", "--format=tar", "HEAD"}
+		out, stderr, code := hostGitCode(t, d, args...)
+		r, err := Exec(t.Context(), d, args)
+		if code != 0 || err != nil || r.ExitCode != 0 {
+			t.Fatalf("%s: %v %d %q", mode, err, code, stderr)
+		}
+		if got, want := tarListing(t, []byte(r.Stdout)), tarListing(t, []byte(out)); got != want {
+			t.Errorf("%s: got %s want %s", mode, got, want)
+		}
+	}
+}

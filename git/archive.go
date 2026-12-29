@@ -28,7 +28,7 @@ import (
 // leading directories of a path operand included, the stream padded to
 // git's 10240-byte record. Other formats, --output, --remote, globbing
 // pathspecs and export-ignore/export-subst attributes stay host git's.
-func nativeArchive(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeArchive(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	format, prefix := "tar", ""
 	var operands []string
 	for i := 0; i < len(args); i++ {
@@ -72,14 +72,18 @@ func nativeArchive(_ context.Context, dir string, args []string) (*ExecResult, e
 	if err != nil {
 		return nil, ErrUnsupported
 	}
-	if sub := filepath.ToSlash(relToRepoRoot(wt.Filesystem.Root(), dir, ".")); sub != "." && sub != "" {
+	sub := filepath.ToSlash(relToRepoRoot(wt.Filesystem.Root(), dir, "."))
+	if sub != "." && sub != "" {
 		if tree, err = tree.Tree(sub); err != nil {
 			return nil, ErrUnsupported
 		}
 	}
-	if exportAttributes(repo, wt.Filesystem.Root(), tree) {
+	attrs := map[string][]byte{}
+	overrides := ConfigOverridesFromContext(ctx)
+	if _, ok := overrides["core.attributesfile"]; ok || exportAttributes(repo, wt.Filesystem.Root(), tree, attrs) {
 		return nil, ErrUnsupported
 	}
+	filter := buildEOLFilter(repo, wt.Filesystem.Root(), wt.Filesystem.Root(), attrs, overrides)
 	for i, s := range specs {
 		if c := path.Clean(s); c != "." && (c == ".." || strings.HasPrefix(c, "../") || path.IsAbs(c)) {
 			return nil, ErrUnsupported
@@ -170,6 +174,12 @@ func nativeArchive(_ context.Context, dir string, args []string) (*ExecResult, e
 				if err != nil {
 					return ErrUnsupported
 				}
+				if e.Mode != filemode.Symlink {
+					if err := filter.refuseConversion(p); err != nil {
+						return ErrUnsupported
+					}
+					data = filter.toWorktree(p, data)
+				}
 				var h *tar.Header
 				switch e.Mode {
 				case filemode.Symlink:
@@ -257,10 +267,10 @@ func archiveTree(repo *gogit.Repository, treeish string) (*object.Tree, *object.
 	return nil, nil, ErrUnsupported
 }
 
-// exportAttributes reports whether export-ignore or export-subst may apply:
+// exportAttributes collects committed rules and reports unsupported exports from
 // any .gitattributes in the archived tree, or the repository's
 // info/attributes, that names either attribute.
-func exportAttributes(repo *gogit.Repository, root string, tree *object.Tree) bool {
+func exportAttributes(repo *gogit.Repository, root string, tree *object.Tree, attrs map[string][]byte) bool {
 	uses := func(b []byte) bool {
 		return bytes.Contains(b, []byte("export-ignore")) || bytes.Contains(b, []byte("export-subst"))
 	}
@@ -269,16 +279,17 @@ func exportAttributes(repo *gogit.Repository, root string, tree *object.Tree) bo
 			return true
 		}
 	}
-	found := false
-	_ = tree.Files().ForEach(func(f *object.File) error {
-		if path.Base(f.Name) != ".gitattributes" {
+	err := tree.Files().ForEach(func(f *object.File) error {
+		if path.Base(f.Name) != ".gitattributes" || f.Mode == filemode.Symlink {
 			return nil
 		}
-		if b, err := blobBytes(repo, f.Hash); err != nil || uses(b) {
-			found = true
+		b, err := blobBytes(repo, f.Hash)
+		if err != nil || uses(b) {
 			return io.EOF
 		}
+		dir, _ := path.Split(f.Name)
+		attrs[strings.TrimSuffix(dir, "/")] = b
 		return nil
 	})
-	return found
+	return err != nil
 }

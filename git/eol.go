@@ -34,6 +34,7 @@ type eolFilter struct {
 	root         string
 	autocrlf     bool
 	checkoutCRLF bool
+	treeAttrs    map[string][]byte // non-nil for archive, keyed by directory
 	dirs         map[string][]attrRule
 	global, info []attrRule
 	macros       map[string][]gitattributes.Attribute
@@ -56,11 +57,21 @@ func newEOLFilter(repo *gogit.Repository, root string) *eolFilter {
 }
 
 func worktreeEOLFilter(repo *gogit.Repository, root, repoRoot string) *eolFilter {
+	return buildEOLFilter(repo, root, repoRoot, nil, nil)
+}
+
+func buildEOLFilter(repo *gogit.Repository, root, repoRoot string, treeAttrs map[string][]byte, overrides map[string]string) *eolFilter {
 	mode := coreAutoCRLF(repo)
+	if v, ok := overrides["core.autocrlf"]; ok {
+		mode = autocrlfValue(v)
+	}
 	eol, _ := configValue(repo, "core", "eol")
+	if v, ok := overrides["core.eol"]; ok {
+		eol = v
+	}
 	checkoutCRLF := mode == "true" || mode == "false" && (eol == "crlf" || (eol == "" || eol == "native") && runtime.GOOS == "windows")
 	f := &eolFilter{
-		repo: repo, root: root,
+		repo: repo, root: root, treeAttrs: treeAttrs,
 		autocrlf:     mode == "true" || mode == "input",
 		checkoutCRLF: checkoutCRLF,
 		dirs:         map[string][]attrRule{},
@@ -128,7 +139,11 @@ func (f *eolFilter) mayConvert() bool {
 func (f *eolFilter) dir(d string) []attrRule {
 	rules, ok := f.dirs[d]
 	if !ok {
-		rules = f.read(filepath.Join(f.root, filepath.FromSlash(d), ".gitattributes"), d == "")
+		if f.treeAttrs != nil {
+			rules = f.parse(f.treeAttrs[d], d == "")
+		} else {
+			rules = f.read(filepath.Join(f.root, filepath.FromSlash(d), ".gitattributes"), d == "")
+		}
 		f.dirs[d] = rules
 	}
 	return rules
