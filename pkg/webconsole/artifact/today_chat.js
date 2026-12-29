@@ -82,6 +82,21 @@
   .tc-pop #today-chat-assign {display:block;text-align:left;width:100%;padding:10px;border-top:1px solid var(--border);border-radius:0;color:var(--primary);font-weight:600}
   #today-chat-list{flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:14px}
   .tc-msg{flex:none;align-self:flex-start;max-width:88%;border-radius:14px 14px 14px 4px;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--muted)}
+  .tc-msg.tc-answer{white-space:normal}
+  .tc-answer :is(p,ul,ol,pre,table,blockquote,h1,h2,h3,h4,h5,h6){margin:0}
+  .tc-answer > * + :is(p,ul,ol,pre,table,blockquote,h1,h2,h3,h4,h5,h6),.tc-answer li > * + *{margin-top:.65em}
+  .tc-answer :is(h1,h2,h3,h4,h5,h6){font:inherit;font-weight:700}
+  .tc-answer :is(ul,ol){padding-left:1.5em}
+  .tc-answer ul{list-style:disc}
+  .tc-answer ol{list-style:decimal}
+  .tc-answer li + li,.tc-answer li > :is(ul,ol){margin-top:.3em}
+  .tc-answer :is(code,pre){font:.9em ui-monospace,SFMono-Regular,Menlo,monospace;background:color-mix(in srgb,currentColor 10%,transparent);border-radius:5px}
+  .tc-answer code{padding:.1em .3em}
+  .tc-answer pre{padding:.6em .8em;overflow-x:auto}
+  .tc-answer pre code{padding:0;font-size:1em;background:none}
+  .tc-answer blockquote{padding-left:.8em;border-left:3px solid var(--border)}
+  .tc-answer table{display:block;overflow-x:auto;border-collapse:collapse;overflow-wrap:normal}
+  .tc-answer :is(th,td){padding:.3em .6em;border:1px solid var(--border);text-align:left}
   .tc-owner{align-self:flex-end;border-radius:14px 14px 4px 14px;background:var(--primary);color:var(--on-accent,white)}
   .tc-owner a {color:inherit}
   .tc-who{font-size:12px;margin-top:3px}
@@ -510,6 +525,26 @@
     if (last < src.length) {
       parent.append(document.createTextNode(src.slice(last)));
     }
+  }
+
+  // Agents answer in Markdown. markdown-it draws it with HTML switched off, so a
+  // tag in an answer is shown and never runs; no image is loaded and only
+  // http(s) links work. Where the library is not there, the text is shown plain.
+  const markdown = window.markdownit?.({html: false, linkify: false, breaks: true}).disable('image');
+  if (markdown) markdown.validateLink = url => /^https?:\/\//i.test(url);
+
+  function appendAnswer(parent, text) {
+    if (!markdown) return appendSafeText(parent, text);
+    const drawn = el('template');
+    drawn.innerHTML = markdown.render(String(text)).trim();
+    for (const a of drawn.content.querySelectorAll('a')) {
+      const url = a.getAttribute('href');
+      if (a.textContent !== url) a.append(' (' + url + ')');
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+    parent.classList.add('tc-answer');
+    parent.append(drawn.content);
   }
 
   const account = slot.dataset.hosted;
@@ -1028,7 +1063,7 @@
       const box = el('div', {
         class: 'tc-msg' + (own ? ' tc-owner' : '')
       });
-      appendSafeText(box, m.text || '');
+      (own ? appendSafeText : appendAnswer)(box, m.text || '');
       if (m.status === 'error' && last && !ended && !a.stopped) {
         const text = last,
           retry = el('button', {

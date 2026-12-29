@@ -8,10 +8,11 @@ from this repo.
 |---|---|---|---|
 | `xterm.js`, `xterm.css` | `@xterm/xterm` | 6.0.0 | MIT (`LICENSE.xterm`) |
 | `xterm-addon-fit.js` | `@xterm/addon-fit` | 0.11.0 | MIT (`LICENSE.xterm-addon-fit`) |
+| `markdown-it.js` | `markdown-it` | 15.2.2 | MIT, with bundled MIT and BSD-2-Clause parts (`LICENSE.markdown-it`) |
 
-Both are the UMD builds, so they define the `Terminal` and `FitAddon` globals
-and need no bundler. That is the whole reason the console has no build step: the
-page is plain HTML/CSS/JS that loads these two files, so `go build` alone
+All are the UMD builds, so they define the `Terminal`, `FitAddon` and
+`markdownit` globals and need no bundler. That is the whole reason the console has no build step: the
+page is plain HTML/CSS/JS that loads these files, so `go build` alone
 produces a working console and there is no `pnpm install` between a checkout and
 a running binary.
 
@@ -22,6 +23,9 @@ To refresh:
 
     npm pack @xterm/xterm@<version> @xterm/addon-fit@<version>
     # copy lib/xterm.js, css/xterm.css, lib/addon-fit.js, and both LICENSE files
+    npm pack markdown-it@<version>
+    # copy dist/browser/markdown-it.umd.min.js as markdown-it.js, and the LICENSE
+    # files of it and its dependencies; ask osv.dev for known weaknesses first
 
 Update the table above in the same commit, and check the licenses are still MIT.
 

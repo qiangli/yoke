@@ -61,7 +61,7 @@ func consoleWidePath(p string) bool {
 	case "/", "/api/apps", "/api/session", "/api/login", "/api/logout",
 		"/healthz", "/meta", "/login", "/favicon.ico",
 		"/app.css", "/backgrounds.css", "/app.js", "/board.js", "/dashboard.js", "/agents.js", "/stats.js", "/page_links.js", "/sprint.js", "/mb.js", "/inbox.js", "/term.js", "/accounts.js", "/shape.js",
-		"/vendor/xterm.css", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js":
+		"/vendor/xterm.css", "/vendor/xterm.js", "/vendor/xterm-addon-fit.js", "/vendor/markdown-it.js":
 		return true
 	}
 	// The SPA's own assets live at the root and belong to no panel; the
