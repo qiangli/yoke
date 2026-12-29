@@ -14,6 +14,19 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 )
 
+// tapTerminal waits until the chat has opened and its Terminal button has kept
+// its place for a moment: the messages arrive just after the page and move it.
+func tapTerminal() chromedp.Action {
+	return chromedp.Tasks{
+		chromedp.WaitVisible("#today-chat-terminal", chromedp.ByQuery),
+		chromedp.Poll(`(()=>{
+			const b=document.querySelector('#today-chat-terminal').getBoundingClientRect(),now=performance.now(),at=[b.x,b.y,b.width,b.height].join();
+			if(window.tapAt!==at||!document.querySelector('#today-chat-list')?.children.length){window.tapAt=at;window.tapSince=now}
+			return now-window.tapSince>300})()`, nil, chromedp.WithPollingTimeout(6*time.Second)),
+		phoneClick("#today-chat-terminal"),
+	}
+}
+
 func TestPhoneTerminalBrowser(t *testing.T) {
 	pt := newPTYSuite(t)
 	pt.c.Nick = "Orchid"
@@ -33,7 +46,7 @@ func TestPhoneTerminalBrowser(t *testing.T) {
 	base := fmt.Sprintf("http://127.0.0.1:%d", f.p.port)
 	run(terminalProbe(""), network.SetCookie(cookie.Name, cookie.Value).WithURL(base+"/"), chromedp.Navigate(base+"/today/"))
 	run(chromedp.Poll(`document.body.innerText.includes('Orchid')`, nil, chromedp.WithPollingTimeout(4*time.Second)))
-	run(phoneClick("#today-chat-terminal"), chromedp.Poll(`!!window.viewer&&termText().includes('READY')`, nil, chromedp.WithPollingTimeout(4*time.Second)))
+	run(tapTerminal(), chromedp.Poll(`!!window.viewer&&termText().includes('READY')`, nil, chromedp.WithPollingTimeout(4*time.Second)))
 	run(chromedp.Focus(terminalInput, chromedp.ByQuery), chromedp.KeyEvent("w"), clickChat("Take the keyboard"), seeChat("Give it back"), chromedp.Focus(terminalInput, chromedp.ByQuery), chromedp.KeyEvent("x"), chromedp.KeyEvent(kb.Enter))
 	viewerWait(t, "missing input", func() bool { return pt.input() != "" })
 	if strings.TrimPrefix(pt.input(), "\f") != "x\n" {
@@ -45,7 +58,7 @@ func TestPhoneTerminalBrowser(t *testing.T) {
 	// focus inside the tap itself, and it has no Esc or arrow keys.
 	var opened, gone bool
 	const line = `document.querySelector('.tc-type input')`
-	run(chromedp.EmulateViewport(390, 844, chromedp.EmulateMobile, chromedp.EmulateTouch), chromedp.Navigate(base+"/today/"), seeChat("Orchid"), phoneClick("#today-chat-terminal"), seeChat("Take the keyboard"),
+	run(chromedp.EmulateViewport(390, 844, chromedp.EmulateMobile, chromedp.EmulateTouch), chromedp.Navigate(base+"/today/"), seeChat("Orchid"), tapTerminal(), seeChat("Take the keyboard"),
 		chromedp.Poll(`!document.querySelector('#today-chat-keyboard').disabled`, nil),
 		chromedp.Evaluate(`(()=>{document.querySelector('#today-chat-keyboard').click();const f=`+line+`;return !!f&&f.offsetHeight>0&&document.activeElement===f})()`, &opened))
 	if !opened {
