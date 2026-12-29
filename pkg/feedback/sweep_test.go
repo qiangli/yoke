@@ -130,6 +130,49 @@ func TestSweepTelemetryReadErrorFailsLoud(t *testing.T) {
 	}
 }
 
+// Sprint 996, story 3e618b65: exit 75 (EX_TEMPFAIL, try again later) is no
+// failure, like SIGPIPE (141) already is not — a new computer must not treat
+// its own transient retries as a defect to raise with the person.
+func TestSweepTelemetryIgnoresTempfail(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	t.Setenv("BASHY_OTEL_SPOOL", writeSpool(t, []map[string]any{
+		span("apps", "list", 75, false), span("apps", "list", 75, false), span("apps", "list", 75, false),
+	}))
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatalf("sweep: %v (%s)", err, stderr.String())
+	}
+	if records := outboxRecords(t, home); len(records) != 0 {
+		t.Fatalf("records = %+v, want none for exit 75 alone", records)
+	}
+}
+
+// A real failure next to try-again-later exits still files, and 75 is not
+// just folded into the failure's dominant exit code.
+func TestSweepTelemetryStillFilesRealFailureNextToTempfail(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_FEEDBACK", "")
+	t.Setenv("BASHY_OTEL_SPOOL", writeSpool(t, []map[string]any{
+		span("apps", "list", 75, false), span("apps", "list", 75, false),
+		span("apps", "list", 75, false), span("apps", "list", 75, false),
+		span("apps", "list", 1, false), span("apps", "list", 1, false), span("apps", "list", 1, false),
+	}))
+	var stderr bytes.Buffer
+	if err := feedback.SweepTelemetry(&stderr); err != nil {
+		t.Fatalf("sweep: %v (%s)", err, stderr.String())
+	}
+	records := outboxRecords(t, home)
+	if len(records) != 1 {
+		t.Fatalf("records = %+v, want exactly 1", records)
+	}
+	if records[0].Verb != "apps list exit-1" {
+		t.Fatalf("record verb = %q, want apps list exit-1 (75 must not count toward failures or the dominant exit)", records[0].Verb)
+	}
+}
+
 func TestSweepTelemetryCountsOnlySpansSinceLastSweep(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)

@@ -334,6 +334,49 @@ func TestAgendaCountsARecordAndItsRequestOnce(t *testing.T) {
 	}
 }
 
+// Sprint 996, story 3e618b65: a new computer must not say "Needs you" about
+// bashy's own errors. Automatic self-reports (otel sweeps, self-heal) carry
+// issue.BashySourceLabel and are not a request to the person; a real request
+// or a person's own wish still counts, next to such records, and a runtime
+// crash (even with the label) still counts.
+func TestAgendaOwnSourceAutomaticRecordsDoNotCountAsNeeds(t *testing.T) {
+	now := time.Now().UTC()
+	onlyAutomatic := buildAgenda(agendaInput{Todos: []*issue.Issue{
+		{ID: "fb-otel", Title: "apps list exit-1", Status: todopkg.StatusTodo, Kind: "bug",
+			Origin: "feedback:otel", Labels: []string{issue.BashySourceLabel}, Created: now},
+		{ID: "fb-heal", Title: "self-heal retried a stuck lock", Status: todopkg.StatusTodo, Kind: "bug",
+			Origin: "feedback:self-heal", Labels: []string{issue.BashySourceLabel}, Created: now},
+	}}, now)
+	if onlyAutomatic.Needs.Count != 0 {
+		t.Fatalf("needs = %+v, want 0 for otel/self-heal records alone", onlyAutomatic.Needs)
+	}
+
+	withPersonAndCrash := buildAgenda(agendaInput{
+		Needs: []agendaNeed{
+			{ID: "r1", Kind: "decision", Title: "Pick the release name", Urgency: "normal", State: "open", Created: now},
+		},
+		Todos: []*issue.Issue{
+			{ID: "fb-otel", Title: "apps list exit-1", Status: todopkg.StatusTodo, Kind: "bug",
+				Origin: "feedback:otel", Labels: []string{issue.BashySourceLabel}, Created: now},
+			{ID: "fb-heal", Title: "self-heal retried a stuck lock", Status: todopkg.StatusTodo, Kind: "bug",
+				Origin: "feedback:self-heal", Labels: []string{issue.BashySourceLabel}, Created: now},
+			{ID: "fb-wish", Title: "a wish from a person", Status: todopkg.StatusTodo, Kind: "feature",
+				Origin: "feedback:cli", Created: now},
+			{ID: "fb-crash", Title: "the widget crashed", Status: todopkg.StatusTodo, Kind: "runtime",
+				Origin: "feedback:service", Labels: []string{issue.BashySourceLabel}, Created: now},
+		},
+	}, now)
+	if withPersonAndCrash.Needs.Count != 3 {
+		t.Fatalf("needs = %+v, want 3 (the decision, the wish and the crash; the otel/self-heal records excluded)",
+			withPersonAndCrash.Needs)
+	}
+	for _, it := range withPersonAndCrash.Needs.Items {
+		if it.ID == "fb-otel" || it.ID == "fb-heal" {
+			t.Fatalf("item %q is an automatic self-report, want it excluded: %+v", it.ID, withPersonAndCrash.Needs.Items)
+		}
+	}
+}
+
 func TestAgendaScansEachStoreOnce(t *testing.T) {
 	root, repo, home := agendaEnv(t)
 	shared := filepath.Join(root, "shared")

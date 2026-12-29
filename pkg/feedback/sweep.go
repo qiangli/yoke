@@ -58,9 +58,10 @@ func SweepTelemetry(stderr io.Writer) error {
 	rows := all[:0:0]
 	for _, r := range all {
 		// 141 is SIGPIPE: the caller stopped reading (Today cancels slow
-		// reads at its deadline). The run says nothing about the command, so
-		// it is neither a failure nor a duration sample (todo e33fb643).
-		if r.At.After(since) && r.ExitStatus != sigpipeExit {
+		// reads at its deadline). 75 is EX_TEMPFAIL: try again later, not a
+		// defect. Neither says anything about the command, so neither is a
+		// failure or a duration sample (todo e33fb643).
+		if r.At.After(since) && r.ExitStatus != sigpipeExit && r.ExitStatus != tempfailExit {
 			rows = append(rows, r)
 		}
 	}
@@ -127,6 +128,9 @@ func SweepTelemetry(stderr io.Writer) error {
 
 // sigpipeExit is the shell status of a process ended by SIGPIPE (128+13).
 const sigpipeExit = 141
+
+// tempfailExit is sysexits.h's EX_TEMPFAIL: try again later, not a failure.
+const tempfailExit = 75
 
 // anomalyBurst reports whether a window's anomalies are a defect signal.
 // An anomaly is a run slower than the p90 of the runs before it, so about one
