@@ -6,6 +6,7 @@ package fleet
 // day and takes it with the same steps as `fleet update COMMIT`.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,8 @@ const (
 	catalogAutoJob   = "fleet-catalog-update"
 	catalogAutoEvery = "24h"
 	catalogAutoLimit = 10 * time.Minute
+
+	autoOffNote = "automatic update is off now; switch it on again with: bashy fleet update --auto on"
 )
 
 // CatalogAuto is the setting and the last check. No file means off.
@@ -37,8 +40,8 @@ type CatalogAuto struct {
 	LastCheck string          `json:"last_check,omitempty"`
 	Result    string          `json:"result,omitempty"`
 	Changes   []CatalogChange `json:"changes,omitempty"`
-	// Reported is the last result that was posted, so that a failure that
-	// comes back every day is reported once.
+	// Reported names the failure that was posted last, so that one that comes
+	// back every day is reported once, however its text varies.
 	Reported string `json:"reported,omitempty"`
 }
 
@@ -86,7 +89,7 @@ func (s catalogDownloads) switchAuto(on bool) error {
 		return nil
 	}
 	if s.builtin() == "" {
-		return errors.New("this bashy was built from a local catalog folder, so a download would not be used; automatic update stays off. Install a published bashy with: bashy self update")
+		return errLocalCatalog
 	}
 	program, err := bashyProgram()
 	if err != nil {
@@ -95,7 +98,7 @@ func (s catalogDownloads) switchAuto(on bool) error {
 	now := time.Now()
 	job := &schedule.Job{
 		ID: catalogAutoJob, Name: catalogAutoJob, Kind: "every", Spec: catalogAutoEvery,
-		Command: []string{program, "fleet", "update", "--released"},
+		Command: []string{program, "fleet", "update", "--released", s.dir},
 		Dir:     s.dir, Enabled: true, CreatedAt: now,
 	}
 	// The first check comes with the next run of the scheduler, not in a day.
@@ -133,6 +136,11 @@ func bashyProgram() (string, error) {
 	return filepath.Abs(p)
 }
 
+// afterCatalogInstall lets a test act between the switch and the record.
+var afterCatalogInstall = func() {}
+
+var errLocalCatalog = errors.New("this bashy was built from a local catalog folder, so a download would not be used; nothing was changed. Install a published bashy with: bashy self update")
+
 // updateReleased takes the newest released version when automatic update is on.
 // It records and reports what happened; a failure changes nothing else.
 func (s catalogDownloads) updateReleased(ctx context.Context, report func(string) error) (CatalogUpdate, error) {
@@ -143,9 +151,13 @@ func (s catalogDownloads) updateReleased(ctx context.Context, report func(string
 	if !a.On {
 		return CatalogUpdate{CatalogStatus: s.status(), Note: "automatic update is off; nothing was contacted. Switch it on with: bashy fleet update --auto on"}, nil
 	}
+	if s.builtin() == "" {
+		return CatalogUpdate{CatalogStatus: s.status()}, errLocalCatalog
+	}
 	ctx, cancel := context.WithTimeout(ctx, catalogAutoLimit)
 	defer cancel()
-	res, taken, runErr := s.takeReleased(ctx)
+	res, version, runErr := s.takeReleased(ctx)
+	afterCatalogInstall()
 
 	l, err := s.lock("auto")
 	if err != nil {
@@ -157,22 +169,28 @@ func (s catalogDownloads) updateReleased(ctx context.Context, report func(string
 		return res, errors.Join(runErr, err)
 	}
 	a.LastCheck = time.Now().UTC().Format(time.RFC3339)
-	news := ""
+	news, failure := "", ""
+	inUse, _ := s.choice()
 	switch {
+	case runErr == nil && version != "" && inUse.Active == version:
+		a.Result, a.Changes = "updated to "+version, res.Changes
+		news = "The agent catalog was updated to " + version + ". " + changeWords(res.Changes) + " Go back with: bashy fleet update --undo"
+	case !a.On:
+		a.Result = "stopped: automatic update was switched off meanwhile"
+		res.Changes = nil
 	case runErr != nil:
-		a.Result = "failed, nothing was changed: " + runErr.Error()
-		news = "The automatic update of the agent catalog " + a.Result
-	case taken != "":
-		a.Result, a.Changes = "updated to "+taken, res.Changes
-		news = "The agent catalog was updated to " + taken + ". " + changeWords(res.Changes) + " Go back with: bashy fleet update --undo"
+		a.Result = "failed: " + runErr.Error()
+		failure = cmp.Or(version, "the list of releases")
+		if a.Reported != failure {
+			news = "The automatic update of the agent catalog failed; nothing was changed: " + runErr.Error()
+		}
 	default:
 		a.Result = "no newer release"
-		a.Reported = "" // the next failure is news again
 	}
-	if news != "" && a.Reported != a.Result {
-		if err := report(news); err == nil {
-			a.Reported = a.Result
-		} else {
+	a.Reported = failure
+	if news != "" {
+		if err := report(news); err != nil {
+			a.Reported = "" // try again with the next check
 			runErr = errors.Join(runErr, fmt.Errorf("the result was not posted on the board: %w; see it with: bashy fleet status", err))
 		}
 	}
@@ -184,7 +202,7 @@ func (s catalogDownloads) updateReleased(ctx context.Context, report func(string
 }
 
 // takeReleased installs the newest release that is newer than the catalog in
-// use, and names it. A pre-release or an unreleased commit is never taken.
+// use, and names it, also when it fails. A pre-release or an unreleased commit is never taken.
 func (s catalogDownloads) takeReleased(ctx context.Context) (CatalogUpdate, string, error) {
 	var none CatalogUpdate
 	versions, err := gomod.ReleasedVersions(ctx, CatalogModule, s.run)
@@ -216,7 +234,7 @@ func (s catalogDownloads) takeReleased(ctx context.Context) (CatalogUpdate, stri
 		return nil
 	})
 	if err != nil {
-		return none, "", err
+		return none, newest, err
 	}
 	return res, newest, nil
 }

@@ -371,6 +371,12 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 	defer l.Release()
 	old, err := s.choice()
 	if err == nil && old.Active == "" {
+		if a, err := s.auto(); err == nil && a.On {
+			if err := s.switchAuto(false); err != nil {
+				return none, err
+			}
+			return CatalogUpdate{CatalogStatus: s.status(), Note: "no downloaded catalog is active; " + autoOffNote}, nil
+		}
 		return none, errors.New("no downloaded catalog is active, so there is nothing to undo; see: bashy fleet status")
 	}
 	before := s.files(old)
@@ -391,7 +397,7 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 		if note != "" {
 			note += ". "
 		}
-		note += "automatic update is off now; switch it on again with: bashy fleet update --auto on"
+		note += autoOffNote
 	}
 	if err := s.activate(next); err != nil {
 		return none, notSwitched(err)
@@ -589,8 +595,8 @@ func compareCatalogs(before, after map[string]map[string]string) []CatalogChange
 
 // NewCatalogCmds returns the `update` and `status` commands of `fleet`.
 func NewCatalogCmds() []*cobra.Command {
-	var undo, released, updateJSON, statusJSON bool
-	var auto string
+	var undo, updateJSON, statusJSON bool
+	var auto, released string
 	update := &cobra.Command{
 		Use:   "update COMMIT | --undo | --auto on|off",
 		Short: "Take a newer catalog of tools, models, agents and plans without a new bashy",
@@ -618,7 +624,7 @@ top. A bashy that ships a newer catalog than the download uses its own.
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			asked := len(args)
-			for _, on := range []bool{undo, released, cmd.Flags().Changed("auto")} {
+			for _, on := range []bool{undo, released != "", cmd.Flags().Changed("auto")} {
 				if on {
 					asked++
 				}
@@ -632,7 +638,8 @@ top. A bashy that ships a newer catalog than the download uses its own.
 			switch {
 			case undo:
 				res, err = s.undo()
-			case released:
+			case released != "":
+				s.dir = released
 				res, err = s.updateReleased(cmd.Context(), postCatalogNews(cmd.Context()))
 			case len(args) == 1:
 				res, err = s.update(cmd.Context(), args[0])
@@ -675,7 +682,7 @@ top. A bashy that ships a newer catalog than the download uses its own.
 	}
 	update.Flags().BoolVar(&undo, "undo", false, "return to the catalog used before, or to the built-in one")
 	update.Flags().StringVar(&auto, "auto", "", "on: take each new release by itself; off: only when asked (default)")
-	update.Flags().BoolVar(&released, "released", false, "what the daily job runs: take the newest release if automatic update is on")
+	update.Flags().StringVar(&released, "released", "", "what the daily job runs: take the newest release into this catalog folder if automatic update is on")
 	_ = update.Flags().MarkHidden("released")
 	update.Flags().BoolVar(&updateJSON, "json", false, "print the result as JSON")
 	status := &cobra.Command{

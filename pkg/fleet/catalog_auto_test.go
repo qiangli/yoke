@@ -96,7 +96,7 @@ func TestCatalogAutoTakesReleasesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := jobs()
-	if len(list) != 1 || !list[0].Enabled || strings.Join(list[0].Command, " ") != os.Getenv("BASHY_SELF")+" fleet update --released" {
+	if len(list) != 1 || !list[0].Enabled || strings.Join(list[0].Command, " ") != os.Getenv("BASHY_SELF")+" fleet update --released "+s.dir {
 		t.Fatalf("jobs %+v", list)
 	}
 	if src.calls != 0 {
@@ -161,6 +161,10 @@ func TestCatalogAutoFailureChangesNothingAndIsReportedOnce(t *testing.T) {
 			t.Fatalf("damaged release: %+v, %v", res, err)
 		}
 	}
+	src.dirs["v0.2.0"] = "" // the same release, another message
+	if _, err := run(); err == nil {
+		t.Fatal("a missing release was taken")
+	}
 	if len(news) != 2 { // the update and one failure
 		t.Fatalf("reported %q", news)
 	}
@@ -193,6 +197,57 @@ func TestCatalogAutoOffDuringADownload(t *testing.T) {
 	}
 }
 
+// Undo right after the switch, before the run has written its record.
+func TestCatalogAutoUndoneBeforeTheRecord(t *testing.T) {
+	autoHome(t)
+	src := &source{versions: []string{"v0.1.0"}, dirs: map[string]string{"v0.1.0": published(t, "one")}}
+	s := src.downloads(t)
+	if err := s.setAuto(true); err != nil {
+		t.Fatal(err)
+	}
+	afterCatalogInstall = func() {
+		if _, err := s.undo(); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterCatalogInstall = func() {} })
+	res, err := s.updateReleased(context.Background(), func(m string) error { t.Errorf("reported %q", m); return nil })
+	if err != nil || res.Used != "built-in" || res.Auto.On || !strings.HasPrefix(res.Auto.Result, "stopped") || len(res.Changes) != 0 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+}
+
+func TestCatalogUndoWithoutADownloadSwitchesAutoOff(t *testing.T) {
+	jobs := autoHome(t)
+	s := (&source{}).downloads(t)
+	if err := s.setAuto(true); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.undo(); err != nil || res.Auto.On || !strings.Contains(res.Note, "off now") || len(jobs()) != 0 {
+		t.Fatalf("%+v, %v, %d jobs", res, err, len(jobs()))
+	}
+	if _, err := s.undo(); err == nil {
+		t.Fatal("a second undo had something to do")
+	}
+}
+
+// A bashy built from a local folder would not use the download.
+func TestCatalogAutoNeedsAPublishedBashy(t *testing.T) {
+	autoHome(t)
+	src := &source{versions: []string{"v0.1.0"}, dirs: map[string]string{"v0.1.0": published(t, "one")}}
+	s := src.downloads(t)
+	if err := s.setAuto(true); err != nil {
+		t.Fatal(err)
+	}
+	s.builtin = func() string { return "" }
+	if _, err := s.updateReleased(context.Background(), func(string) error { return nil }); err == nil || src.calls != 0 {
+		t.Fatalf("err %v, %d calls", err, src.calls)
+	}
+	if err := s.setAuto(true); err == nil {
+		t.Fatal("switched on")
+	}
+}
+
 func TestCatalogUpdateCommandAsksForOneThing(t *testing.T) {
 	autoHome(t)
 	for _, args := range [][]string{{}, {"--undo", "--auto", "on"}, {commitOne, "--auto", "off"}, {"--auto", "yes"}} {
@@ -204,5 +259,26 @@ func TestCatalogUpdateCommandAsksForOneThing(t *testing.T) {
 	}
 	if defaultDownloads().status().Auto.On {
 		t.Error("a refused command switched automatic update on")
+	}
+}
+
+// Only switched off after the switch: the new version stays, and is reported.
+func TestCatalogAutoOffAfterTheSwitch(t *testing.T) {
+	autoHome(t)
+	src := &source{versions: []string{"v0.1.0"}, dirs: map[string]string{"v0.1.0": published(t, "one")}}
+	s := src.downloads(t)
+	if err := s.setAuto(true); err != nil {
+		t.Fatal(err)
+	}
+	afterCatalogInstall = func() {
+		if err := s.setAuto(false); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterCatalogInstall = func() {} })
+	reports := 0
+	res, err := s.updateReleased(context.Background(), func(string) error { reports++; return nil })
+	if err != nil || res.Used != "downloaded" || res.Auto.On || res.Auto.Result != "updated to v0.1.0" || reports != 1 {
+		t.Fatalf("%+v, %v, %d reports", res, err, reports)
 	}
 }
