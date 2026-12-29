@@ -150,7 +150,8 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 			return res, err
 		}
 	}
-	filter := newEOLFilter(repo, root)
+	filter := newStageConversion(ctx, repo, root, root)
+	defer filter.report(&outcome)
 	for name, state := range status {
 		selected := len(specs) == 0 || slices.Contains(names, name)
 		if selected && (includeUntracked || indexed[name]) && state.Worktree != gogit.Unmodified {
@@ -233,7 +234,9 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 			if e.Mode == filemode.Symlink && linksDisabled(repo) {
 				mode = filemode.Symlink
 			} else {
-				data = filter.toGit(name, data, e.Hash)
+				if err == nil {
+					data, err = filter.convert(name, data, e.Hash)
+				}
 			}
 			if mode != filemode.Symlink && (coreFileMode(repo) && info.Mode().Perm()&0o100 != 0 || !coreFileMode(repo) && e.Mode == filemode.Executable) {
 				mode = filemode.Executable
@@ -290,7 +293,9 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 				data, mode, err = []byte(filepath.ToSlash(link)), filemode.Symlink, readErr
 			case info.Mode().IsRegular():
 				data, err = os.ReadFile(full)
-				data = filter.toGit(name, data, plumbing.ZeroHash)
+				if err == nil {
+					data, err = filter.convert(name, data, plumbing.ZeroHash)
+				}
 				if coreFileMode(repo) && info.Mode().Perm()&0o100 != 0 {
 					mode = filemode.Executable
 				}

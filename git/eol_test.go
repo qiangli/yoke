@@ -321,3 +321,60 @@ func TestDiffEOLMatchesHostGit(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeCRLF(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, tc := range []struct{ mode, safe, data string }{
+		{"input", "true", "one\r\ntwo\r\n"}, {"input", "true", "one\r\ntwo\n"},
+		{"true", "true", "one\ntwo\n"}, {"true", "true", "one\ntwo\r\n"},
+		{"true", "warn", "one\ntwo\n"}, {"input", "", "one\r\ntwo\r\n"},
+		{"input", "false", "one\r\n"}, {"true", "true", "binary\x00\n"},
+		{"input", "true", "one\n"}, {"true", "true", "one\r\n"},
+	} {
+		t.Run(tc.mode+"-"+tc.safe, func(t *testing.T) {
+			d := setupTestRepo(t)
+			runHostApply(t, d, "config", "core.autocrlf", tc.mode)
+			if tc.safe != "" {
+				runHostApply(t, d, "config", "core.safecrlf", tc.safe)
+			}
+			write(t, d, "a", "unchanged")
+			write(t, d, "b", tc.data)
+			before := runHostApply(t, d, "ls-files", "--stage")
+			args := []string{"add", "a", "b"}
+			r, err := Exec(t.Context(), d, args)
+			after := runHostApply(t, d, "ls-files", "--stage")
+			runHostApply(t, d, "reset", "-q")
+			_, stderr, code := hostGitCode(t, d, args...)
+			if err != nil || r.ExitCode != code || r.Stderr != stderr {
+				t.Errorf("got %+v %v, want %d %q", r, err, code, stderr)
+			}
+			if code != 0 && before != after {
+				t.Error("partial staging")
+			}
+			if want := runHostApply(t, d, "ls-files", "--stage"); after != want {
+				t.Errorf("index %q want %q", after, want)
+			}
+		})
+	}
+}
+
+func TestSafeCRLFTracked(t *testing.T) {
+	for _, args := range [][]string{{"commit", "-am", "new"}, {"commit", "-m", "new", "hello.txt"}, {"update-index", "hello.txt"}, {"add", "-u"}, {"diff"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			d := setupTestRepo(t)
+			write(t, d, "hello.txt", "changed\r\n")
+			before := runHostApply(t, d, "write-tree")
+			head := runHostApply(t, d, "rev-parse", "HEAD")
+			args := append([]string{"-c", "core.safecrlf=true", "-c", "core.autocrlf=input"}, args...)
+			r, err := Exec(t.Context(), d, args)
+			if before != runHostApply(t, d, "write-tree") || head != runHostApply(t, d, "rev-parse", "HEAD") {
+				t.Fatal("changed index or HEAD")
+			}
+			_, stderr, code := hostGitCode(t, d, args...)
+			if err != nil || r.ExitCode != code || r.Stderr != stderr {
+				t.Errorf("got %+v %v, want %d %q", r, err, code, stderr)
+			}
+		})
+	}
+}

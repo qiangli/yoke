@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -349,7 +350,7 @@ func ignoredAddPath(wt *gogit.Worktree, name string, directory bool) (bool, erro
 
 // addExplicitWorktree stages named, tracked regular files from --work-tree.
 // Validate every operand before creating blobs or publishing the index.
-func addExplicitWorktree(dir, cwd, tree, indexPath string, args []string) (result *ExecResult, retErr error) {
+func addExplicitWorktree(ctx context.Context, dir, cwd, tree, indexPath string, args []string) (result *ExecResult, retErr error) {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
@@ -394,7 +395,8 @@ func addExplicitWorktree(dir, cwd, tree, indexPath string, args []string) (resul
 	if err != nil {
 		return nil, err
 	}
-	filter := worktreeEOLFilter(repo, tree, wt.Filesystem.Root())
+	filter := newStageConversion(ctx, repo, tree, wt.Filesystem.Root())
+	defer filter.report(&result)
 	type stagedFile struct {
 		entry *index.Entry
 		data  []byte
@@ -437,7 +439,11 @@ func addExplicitWorktree(dir, cwd, tree, indexPath string, args []string) (resul
 				return nil, err
 			}
 		}
-		files = append(files, stagedFile{entry, filter.toGit(name, data, entry.Hash), mode})
+		data, err = filter.convert(name, data, entry.Hash)
+		if err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		}
+		files = append(files, stagedFile{entry, data, mode})
 	}
 	for _, file := range files {
 		hash, err := stashBlob(repo, file.data)

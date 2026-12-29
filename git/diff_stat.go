@@ -219,7 +219,7 @@ func diffStatRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths []str
 		trees = append(trees, tree)
 	}
 	if len(trees) == 1 {
-		tree, err := trackedWorktreeTree(repo)
+		tree, err := trackedWorktreeTree(repo, nil, nil)
 		if err != nil {
 			return "", err
 		}
@@ -242,7 +242,7 @@ func diffNameOnlyRevisions(repo *gogit.Repository, revs []plumbing.Hash, paths, 
 		trees = append(trees, tree)
 	}
 	if len(trees) == 1 {
-		tree, err := trackedWorktreeTree(repo)
+		tree, err := trackedWorktreeTree(repo, nil, nil)
 		if err != nil {
 			return "", err
 		}
@@ -320,7 +320,7 @@ func diffTreeNames(base, target *object.Tree, unmerged map[string]bool, paths, e
 
 // Start with the index and overlay only tracked worktree changes in memory.
 // Untracked files (including a recreated staged deletion) stay out of the diff.
-func trackedWorktreeTree(repo *gogit.Repository) (*object.Tree, error) {
+func trackedWorktreeTree(repo *gogit.Repository, filter *stageConversion, paths []string) (*object.Tree, error) {
 	wt, err := repo.Worktree()
 	if err != nil {
 		return nil, ErrUnsupported
@@ -329,13 +329,16 @@ func trackedWorktreeTree(repo *gogit.Repository) (*object.Tree, error) {
 	if err != nil || (ps.unsupported != "" && ps.unsupported != unsupportedRenames) {
 		return nil, ErrUnsupported
 	}
-	return worktreeTree(repo, wt, ps)
+	return worktreeTree(repo, wt, ps, filter, paths)
 }
 
-func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState) (*object.Tree, error) {
+func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState, filter *stageConversion, paths []string) (*object.Tree, error) {
 	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
 	entries := make([]*index.Entry, 0, len(ps.idx.Entries))
-	filter := newEOLFilter(repo, wt.Filesystem.Root())
+	if filter == nil {
+		filter = newStageConversion(nil, repo, wt.Filesystem.Root(), wt.Filesystem.Root())
+		filter.mode = "false"
+	}
 	fileMode := coreFileMode(repo)
 	for _, e := range ps.idx.Entries {
 		switch ps.tracked[e.Name][1] {
@@ -370,7 +373,14 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 			if err != nil {
 				return nil, ErrUnsupported
 			}
-			data = filter.toGit(e.Name, data, e.Hash)
+			if len(paths) == 0 || pathspecMatch(paths, e.Name) {
+				data, err = filter.convert(e.Name, data, e.Hash)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				data = filter.toGit(e.Name, data, e.Hash)
+			}
 			if !fileMode && entryTypeClass(e.Mode) == 1 {
 				mode = e.Mode
 			}
@@ -530,7 +540,7 @@ func diffChangeLetter(c object.Change) byte {
 }
 
 // diffStatWorktree renders `git diff --stat [-- paths]` (worktree vs index).
-func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState, paths []string, diffFilter string, noRenames bool) (string, error) {
+func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState, paths []string, diffFilter string, noRenames bool, filter *stageConversion) (string, error) {
 	// Collect the non-empty worktree column, honoring paths and filter.
 	var kept []string
 	for _, path := range ps.sortedTracked() {
@@ -587,7 +597,7 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		return "", err
 	}
 	root := wt.Filesystem.Root()
-	filter := newEOLFilter(repo, root)
+
 	entries := make([]diffStatEntry, 0, len(kept))
 	for _, path := range kept {
 		idxE, inIdx := idxMap[path]
@@ -613,7 +623,10 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 			toExists = false
 		} else {
 			if inIdx {
-				raw = filter.toGit(path, raw, fromHash)
+				raw, err = filter.convert(path, raw, fromHash)
+				if err != nil {
+					return "", err
+				}
 			}
 			toStr = string(raw)
 		}

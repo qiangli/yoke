@@ -111,7 +111,7 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 		if verb == "add" {
 			for key := range ConfigOverridesFromContext(ctx) {
 				switch key {
-				case "core.hookspath", "user.name", "user.email":
+				case "core.safecrlf", "core.autocrlf", "core.eol", "core.hookspath", "user.name", "user.email":
 				default:
 					return &ExecResult{ExitCode: 128, Stderr: "fatal: native add cannot apply " + key + " with explicit worktree\n"}, nil
 				}
@@ -161,7 +161,7 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 		}
 		var result *ExecResult
 		if verb == "add" {
-			result, err = addExplicitWorktree(base, cwd, worktree, indexPath, args)
+			result, err = addExplicitWorktree(ctx, base, cwd, worktree, indexPath, args)
 		} else {
 			result, err = execHandlers[verb](ctx, base, args)
 		}

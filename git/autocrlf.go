@@ -241,8 +241,8 @@ func indexSnapshot(repo *gogit.Repository) map[string]plumbing.Hash {
 // applyEOLToAdded rewrites the blobs a go-git add just staged (entries whose
 // hash differs from before) with their line ends converted, as host git's add
 // would have stored them.
-func applyEOLToAdded(repo *gogit.Repository, root string, before map[string]plumbing.Hash) error {
-	filter := newEOLFilter(repo, root)
+func (filter *stageConversion) applyEOLToAdded(before map[string]plumbing.Hash) error {
+	repo := filter.repo
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return err
@@ -256,11 +256,14 @@ func applyEOLToAdded(repo *gogit.Repository, root string, before map[string]plum
 		if !filter.action(e.Name).clean {
 			continue
 		}
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(e.Name)))
+		content, err := blobBytes(repo, e.Hash)
 		if err != nil {
-			continue
+			return err
 		}
-		conv := filter.toGit(e.Name, content, prev)
+		conv, err := filter.convert(e.Name, content, prev)
+		if err != nil {
+			return err
+		}
 		if len(conv) == len(content) {
 			continue
 		}
@@ -331,6 +334,10 @@ func linksDisabled(repo *gogit.Repository) bool {
 // indexed symlink modes, line ends are converted, and core.filemode=false
 // retains the existing regular file mode.
 func finishAdd(repo *gogit.Repository, root string, before map[string]plumbing.Hash, beforeMode map[string]filemode.FileMode) error {
+	return newStageConversion(nil, repo, root, root).finishAdd(before, beforeMode)
+}
+func (filter *stageConversion) finishAdd(before map[string]plumbing.Hash, beforeMode map[string]filemode.FileMode) error {
+	repo, root := filter.repo, filter.root
 	idx, err := repo.Storer.Index()
 	if err != nil {
 		return err
@@ -366,7 +373,7 @@ func finishAdd(repo *gogit.Repository, root string, before map[string]plumbing.H
 			return err
 		}
 	}
-	if err := applyEOLToAdded(repo, root, before); err != nil {
+	if err := filter.applyEOLToAdded(before); err != nil {
 		return err
 	}
 	if coreFileMode(repo) {

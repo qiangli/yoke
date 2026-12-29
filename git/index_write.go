@@ -281,7 +281,7 @@ func buildIndexTree(repo *gogit.Repository, target storer.EncodedObjectStorer, i
 	return plumbing.ZeroHash, ErrUnsupported
 }
 
-func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
+func nativeRefreshIndex(ctx context.Context, dir string, args []string) (outcome *ExecResult, returnErr error) {
 	var quiet, refresh, quietRefresh, add, remove, end bool
 	var paths []string
 	var cacheEntry *index.Entry
@@ -347,7 +347,7 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 	if assume != "" && (refresh || add || remove || chmod != "" || len(paths) == 0) {
 		return nil, ErrUnsupported
 	}
-	if cacheEntry == nil && assume == "" && !refresh && !add && !remove && chmod == "" {
+	if cacheEntry == nil && assume == "" && !refresh && !add && !remove && chmod == "" && len(paths) == 0 {
 		return nil, ErrUnsupported
 	}
 	repo, err := openRepo(dir)
@@ -406,7 +406,7 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 		return &ExecResult{}, repo.Storer.SetIndex(idx)
 	}
 	if !refresh {
-		return updateIndexPaths(repo, wt, dir, idx, paths, add, remove, chmod)
+		return updateIndexPaths(ctx, repo, wt, dir, idx, paths, add, remove, chmod)
 	}
 	st, err := worktreeStatus(wt)
 	if err != nil {
@@ -563,7 +563,7 @@ func (s indexPathSet) check(name string) (*ExecResult, error) {
 	return nil, nil
 }
 
-func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, paths []string, add, remove bool, chmod string) (*ExecResult, error) {
+func updateIndexPaths(ctx context.Context, repo *gogit.Repository, wt *gogit.Worktree, dir string, idx *index.Index, paths []string, add, remove bool, chmod string) (*ExecResult, error) {
 	root := wt.Filesystem.Root()
 	var stage, drop []string
 	pathsInIndex := newIndexPathSet(idx)
@@ -603,7 +603,7 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 		}
 	}
 
-	filter := newEOLFilter(repo, root)
+	filter := newStageConversion(ctx, repo, root, root)
 	for _, name := range stage {
 		if err := filter.refuseConversion(name); err != nil {
 			return nil, err
@@ -623,7 +623,7 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 			return nil, err
 		}
 	}
-	if err := finishAdd(repo, root, before, modes); err != nil {
+	if err := filter.finishAdd(before, modes); err != nil {
 		return nil, err
 	}
 	if chmod != "" && len(stage) > 0 {
@@ -650,5 +650,5 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 		}
 	}
 
-	return &ExecResult{}, nil
+	return &ExecResult{Stderr: filter.warnings.String()}, nil
 }

@@ -600,13 +600,14 @@ func Commit(opts CommitOptions) (outcome *Result, returnErr error) {
 				return nil, err
 			}
 		}
-		res, err := addToIndex(r, w, w.Filesystem.Root(), []string{"-u"})
+		res, err := addToIndexConfigured(ctx, r, w, w.Filesystem.Root(), []string{"-u"})
 		if err != nil {
 			return nil, err
 		}
 		if res.ExitCode != 0 {
 			return nil, errors.New(strings.TrimSpace(res.Stderr))
 		}
+		warn += res.Stderr
 		commitOpts.All = false
 	}
 	mergeDone, err := prepareMergeCommit(r, w.Filesystem.Root(), commitOpts, opts.Amend, false)

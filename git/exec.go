@@ -356,6 +356,10 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 	res, err := h(ctx, dir, args[1:])
+	var conversion conversionError
+	if errors.As(err, &conversion) {
+		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + conversion.Error() + "\n"}, nil
+	}
 	if hooks := commandRun(ctx); hooks != nil && hooks.started && errors.Is(err, ErrUnsupported) {
 		res = &ExecResult{ExitCode: 128, Stderr: "fatal: cannot complete native git command after running repository hook\n"}
 		err = nil

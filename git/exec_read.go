@@ -1955,6 +1955,17 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 	if paths, err = diffPathspecs(repo, dir, paths); err != nil {
 		return nil, err
 	}
+	var conversion *stageConversion
+	if !cached && len(revs) < 2 {
+		if wt, e := repo.Worktree(); e == nil {
+			root := wt.Filesystem.Root()
+			conversion = newStageConversion(ctx, repo, root, root)
+			if enabledStatusBool(conversion.mode) {
+				conversion.mode = "warn"
+			}
+			defer conversion.report(&result)
+		}
+	}
 	if summary != "" || opts.ignoreSpace || opts.contextLines != 3 || (nameStatus && !cached && len(revs) == 0 && len(excludes) == 0) {
 		if len(excludes) > 0 || ignoreSubmodules || check || len(revs) > 2 || cached && len(revs) > 1 {
 			return nil, ErrUnsupported
@@ -1981,7 +1992,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 		} else if cached {
 			target, err = indexTree(repo)
 		} else {
-			target, err = trackedWorktreeTree(repo)
+			target, err = trackedWorktreeTree(repo, conversion, paths)
 		}
 		if err != nil {
 			return nil, err
@@ -2133,7 +2144,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 		if len(revs) == 2 {
 			target, err = resolveTree(repo, revs[1])
 		} else {
-			target, err = trackedWorktreeTree(repo)
+			target, err = trackedWorktreeTree(repo, conversion, paths)
 		}
 		if err != nil {
 			return nil, err
@@ -2174,7 +2185,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 				return nil, e
 			}
 		} else {
-			target, e = worktreeTree(repo, wt, ps)
+			target, e = worktreeTree(repo, wt, ps, conversion, paths)
 			if e != nil {
 				return nil, e
 			}
@@ -2276,7 +2287,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 			}
 			return &ExecResult{Stdout: out}, nil
 		}
-		out, err := diffStatWorktree(repo, wt, ps, paths, diffFilter, noRenames)
+		out, err := diffStatWorktree(repo, wt, ps, paths, diffFilter, noRenames, conversion)
 		if err != nil {
 			return nil, err
 		}
@@ -2317,7 +2328,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 	if err != nil {
 		return nil, err
 	}
-	target, err := worktreeTree(repo, wt, ps)
+	target, err := worktreeTree(repo, wt, ps, conversion, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -2944,7 +2955,7 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 	return &ExecResult{Stdout: strings.Join(values, "\n") + "\n"}, nil
 }
 
-func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, err error) {
+func nativeAdd(ctx context.Context, dir string, args []string) (res *ExecResult, err error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
@@ -2959,17 +2970,21 @@ func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, e
 		return nil, err
 	}
 	defer func() { unlock(res != nil && res.ExitCode == 0, &err) }()
-	return addToIndex(repo, wt, dir, args)
+	return addToIndexConfigured(ctx, repo, wt, dir, args)
 }
 
 func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
+	return addToIndexConfigured(nil, repo, wt, dir, args)
+}
+
+func addToIndexConfigured(ctx context.Context, repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
 	storage, ok := repo.Storer.(interface{ WithIndexBatch(func() error) error })
 	if !ok {
 		return nil, ErrUnsupported
 	}
 	err = storage.WithIndexBatch(func() error {
 		var e error
-		res, e = stageAddPaths(repo, wt, dir, args)
+		res, e = stageAddPaths(ctx, repo, wt, dir, args)
 		if e == nil && res.ExitCode != 0 {
 			return errStageRefused
 		}
@@ -2983,7 +2998,7 @@ func addToIndex(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []s
 
 var errStageRefused = errors.New("staging refused")
 
-func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
+func stageAddPaths(ctx context.Context, repo *gogit.Repository, wt *gogit.Worktree, dir string, args []string) (res *ExecResult, err error) {
 	root := wt.Filesystem.Root()
 
 	var all, update, dashDash, force, dry, intent bool
@@ -3199,7 +3214,8 @@ func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args 
 	before, beforeMode := indexSnapshot(repo), indexModes(repo)
 
 	staged := func() (*ExecResult, error) {
-		if err := finishAdd(repo, root, before, beforeMode); err != nil {
+		filter := newStageConversion(ctx, repo, root, root)
+		if err := filter.finishAdd(before, beforeMode); err != nil {
 			return nil, err
 		}
 		idx, err := repo.Storer.Index()
@@ -3235,7 +3251,7 @@ hint: Disable this message with "git config set advice.addEmbeddedRepo false"
 `, entry.Name)
 			}
 		}
-		return &ExecResult{Stderr: warning.String()}, nil
+		return &ExecResult{Stderr: filter.warnings.String() + warning.String()}, nil
 	}
 
 	// addBelow stages every change in scope, a folder relative to the root.
@@ -3615,6 +3631,12 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			unlock(outcome != nil && outcome.ExitCode == 0, &returnErr)
 		}
 	}()
+	var stageWarnings string
+	defer func() {
+		if outcome != nil {
+			outcome.Stderr = stageWarnings + outcome.Stderr
+		}
+	}()
 	flushObjects, cleanupBufferedObjects, err := bufferRepoObjects(repo)
 	if err != nil {
 		return nil, err
@@ -3637,10 +3659,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 			return invalid, err
 		}
 
-		res, err := addToIndex(repo, wt, dir, append([]string{"-u", "--"}, paths...))
+		res, err := addToIndexConfigured(ctx, repo, wt, dir, append([]string{"-u", "--"}, paths...))
 		if err != nil || res.ExitCode != 0 {
 			return res, err
 		}
+		stageWarnings += res.Stderr
 		paths = nil
 	}
 
@@ -3652,10 +3675,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		}
 	}
 	if all {
-		res, err := addToIndex(repo, wt, dir, []string{"-u"})
+		res, err := addToIndexConfigured(ctx, repo, wt, dir, []string{"-u"})
 		if err != nil || res.ExitCode != 0 {
 			return res, err
 		}
+		stageWarnings += res.Stderr
 		opts.All = false
 	}
 
@@ -3869,7 +3893,9 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 		if !quiet {
 			report = &summary
 		}
-		hash, refusal, err = commitOnlyPaths(repo, wt, dir, paths, &msg, opts, report, partialHooks, beforeCommitOnly)
+		filter := newStageConversion(ctx, repo, wt.Filesystem.Root(), wt.Filesystem.Root())
+		defer filter.report(&outcome)
+		hash, refusal, err = commitOnlyPaths(filter, repo, wt, dir, paths, &msg, opts, report, partialHooks, beforeCommitOnly)
 		if err != nil || refusal != nil {
 			return refusal, err
 		}

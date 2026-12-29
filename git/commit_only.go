@@ -26,7 +26,7 @@ import (
 //
 // The second result is nil when the commit was made; otherwise it is the
 // refusal to return to the caller, worded as host git words it.
-func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg *string, opts *gogit.CommitOptions, summary *string, hooks func(*index.Index) (*ExecResult, error), beforeCommit func() (*ExecResult, error)) (plumbing.Hash, *ExecResult, error) {
+func commitOnlyPaths(filter *stageConversion, repo *gogit.Repository, wt *gogit.Worktree, dir string, specs []string, msg *string, opts *gogit.CommitOptions, summary *string, hooks func(*index.Index) (*ExecResult, error), beforeCommit func() (*ExecResult, error)) (plumbing.Hash, *ExecResult, error) {
 	root := wt.Filesystem.Root()
 	orig, err := repo.Storer.Index()
 	if err != nil {
@@ -81,7 +81,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 	if res != nil || err != nil {
 		return plumbing.ZeroHash, res, err
 	}
-	filter := newEOLFilter(repo, root)
+
 	for _, name := range names {
 		if err := filter.refuseConversion(name); err != nil {
 			return plumbing.ZeroHash, nil, err
@@ -152,7 +152,7 @@ func commitOnlyPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, spe
 			}
 		}
 	}
-	if err := finishAdd(repo, root, before, beforeMode); err != nil {
+	if err := filter.finishAdd(before, beforeMode); err != nil {
 		return plumbing.ZeroHash, nil, err
 	}
 	after, err := repo.Storer.Index()
