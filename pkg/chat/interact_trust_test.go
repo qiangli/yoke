@@ -102,7 +102,13 @@ printf 'OPENING:%s\n' "$line" >> "$FAKE_TRUST_TRACE"
 			t.Cleanup(func() { defaultInteractiveDeliveryTiming = prior })
 
 			var status bytes.Buffer
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			// no-trust runs until the limit; the others end by themselves, in 3 to
+			// 8 seconds, and later on a busy computer.
+			limit := 40 * time.Second
+			if mode == "no-trust" {
+				limit = 8 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
 			defer cancel()
 			opts := InteractOptions{Cwd: alias, Prompt: "hello", Unattended: mode != "attended", Status: &status}
 			queued := make(chan error, 1)
