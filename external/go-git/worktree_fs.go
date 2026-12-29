@@ -229,6 +229,9 @@ func isDotGitVariant(part string, protectHFS bool) bool {
 func (sfs *worktreeFilesystem) validPath(paths ...string) error {
 	for _, p := range paths {
 		for i := 0; i < len(p); i++ {
+			if runtime.GOOS != "windows" && (p[i] == '\t' || p[i] == '\n') {
+				continue
+			}
 			if p[i] < 0x20 || p[i] == 0x7f {
 				return fmt.Errorf("invalid path %q: contains control character", p)
 			}

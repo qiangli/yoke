@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -26,6 +27,12 @@ import (
 // overlay over the repository's objects, so a read verb (status,
 // diff --cached) never writes into the repository.
 func indexTree(repo *gogit.Repository) (*object.Tree, error) {
+	return diffIndexTree(repo, nil)
+}
+
+// Missing intent-to-add files appear as deletions of empty blobs in an
+// unstaged patch. The staged tree still excludes all intent entries.
+func diffIndexTree(repo *gogit.Repository, ps *porcelainState) (*object.Tree, error) {
 	ov := &overlayStorer{EncodedObjectStorer: repo.Storer, mem: memory.NewStorage()}
 	idx, err := repo.Storer.Index()
 	if err != nil {
@@ -33,7 +40,7 @@ func indexTree(repo *gogit.Repository) (*object.Tree, error) {
 	}
 	entries := make([]*index.Entry, 0, len(idx.Entries))
 	for _, e := range idx.Entries {
-		if !e.IntentToAdd {
+		if !e.IntentToAdd || ps != nil && ps.tracked[e.Name][1] == 'D' {
 			entries = append(entries, e)
 		}
 	}
@@ -499,7 +506,11 @@ func defFuncName(line string) (string, bool) {
 	}
 	rec := line + "\n"
 	if len(rec) > 80 {
-		rec = rec[:80]
+		end := 80
+		for end > 0 && !utf8.RuneStart(rec[end]) {
+			end--
+		}
+		rec = rec[:end]
 	}
 	return strings.TrimRight(rec, " \t\n\v\f\r"), true
 }

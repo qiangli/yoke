@@ -412,6 +412,17 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 	if err != nil {
 		return nil, err
 	}
+	cfg, err := repo.Config()
+	if err != nil {
+		return nil, err
+	}
+	core := cfg.Raw.Section("core")
+	trustCTime := !strings.EqualFold(core.Option("trustctime"), "false")
+	minimal := strings.EqualFold(core.Option("checkStat"), "minimal")
+	indexInfo, err := os.Stat(repoIndexPath(repo, wt))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	result := &ExecResult{}
 	var messages []string
 	seen := map[string]bool{}
@@ -434,8 +445,10 @@ func nativeRefreshIndex(_ context.Context, dir string, args []string) (outcome *
 			if !e.Mode.IsFile() || symlinkedParent(wt.Filesystem.Root(), e.Name) != "" {
 				continue
 			}
-			prior := *e
-			if err := refreshIndexStat(filepath.Join(wt.Filesystem.Root(), e.Name), e); err == nil && *e != prior {
+			name := filepath.Join(wt.Filesystem.Root(), e.Name)
+			dirty, err := indexStatChanged(name, e, trustCTime, minimal)
+			racy := indexInfo != nil && !e.ModifiedAt.Before(indexInfo.ModTime())
+			if err == nil && (dirty || racy) && refreshIndexStat(name, e) == nil {
 				changed = true
 			}
 		}

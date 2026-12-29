@@ -2245,7 +2245,7 @@ func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecRes
 	if len(changed()) == 0 {
 		return &ExecResult{}, nil
 	}
-	base, err := indexTree(repo)
+	base, err := diffIndexTree(repo, ps)
 	if err != nil {
 		return nil, err
 	}
@@ -6596,12 +6596,15 @@ func (date logDate) formatCommitExact(format string, c *object.Commit, abbr *abb
 // trackingNote is `branch -v`'s upstream annotation: "[ahead N, behind
 // M]", "[ahead N]", "[behind M]", "[gone]" when the upstream ref is
 // missing, or "" when in sync. ok is false for an upstream it cannot
-// resolve the way host git does (a local "." remote, an odd merge ref).
+// resolve the way host git does (for example, a non-branch merge ref).
 func trackingNote(repo *gogit.Repository, ref *plumbing.Reference, remote string, merge plumbing.ReferenceName) (string, bool) {
-	if remote == "" || remote == "." || !merge.IsBranch() {
+	if remote == "" || !merge.IsBranch() {
 		return "", false
 	}
-	upName := plumbing.NewRemoteReferenceName(remote, merge.Short())
+	upName := merge
+	if remote != "." {
+		upName = plumbing.NewRemoteReferenceName(remote, merge.Short())
+	}
 	up, err := repo.Reference(upName, true)
 	if err != nil {
 		return "[gone]", true

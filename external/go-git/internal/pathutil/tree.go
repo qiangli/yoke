@@ -3,6 +3,7 @@ package pathutil
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -14,7 +15,7 @@ var ErrInvalidPath = fmt.Errorf("invalid path")
 // worktree, would let an attacker-controlled tree entry escape the
 // worktree or rewrite repository metadata. It rejects:
 //
-//   - control characters (< 0x20, 0x7f);
+//   - control characters (< 0x20, 0x7f), except tab and LF on Unix;
 //   - empty paths and "." / ".." components;
 //   - Windows volume name prefixes (e.g. C:);
 //   - .git, its 8.3 NTFS short-name git~1, plus their HFS+ and NTFS
@@ -37,6 +38,9 @@ var ErrInvalidPath = fmt.Errorf("invalid path")
 // [1]: https://github.com/git/git/blob/v2.54.0/read-cache.c#L987
 func ValidTreePath(p string) error {
 	for i := 0; i < len(p); i++ {
+		if runtime.GOOS != "windows" && (p[i] == '\t' || p[i] == '\n') {
+			continue
+		}
 		if p[i] < 0x20 || p[i] == 0x7f {
 			return fmt.Errorf("%w %q: contains control character", ErrInvalidPath, p)
 		}

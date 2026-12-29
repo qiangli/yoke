@@ -1013,6 +1013,7 @@ func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, er
 	if fmtModes > 1 {
 		return nil, ErrUnsupported
 	}
+	explicitTrees := showTrees
 	if onlyTrees {
 		showTrees = true
 	}
@@ -1180,6 +1181,9 @@ func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, er
 			switch {
 			case isTree && strings.HasPrefix(s.prefix, fullPath+"/"):
 				// Strict ancestor directory of the requested path: descend to reach it.
+				if explicitTrees {
+					shouldEmit = true
+				}
 				shouldDescend = true
 			case fullPath == s.prefix:
 				if !isTree {
@@ -1207,12 +1211,15 @@ func nativeLsTree(_ context.Context, dir string, args []string) (*ExecResult, er
 					} else if keepLeaf {
 						shouldEmit = true
 					}
-				} else if s.trailingSlash && pathDir(fullPath) == s.prefix {
-					if isTree || keepLeaf {
-						shouldEmit = true
-					}
+				} else if isTree || keepLeaf {
+					shouldEmit = true
 				}
 			}
+		}
+		// A more specific path forces traversal even when another
+		// pathspec selects the directory itself. Only -t also prints it.
+		if isTree && shouldDescend && !recursive {
+			shouldEmit = explicitTrees
 		}
 		return shouldEmit, shouldDescend
 	}
