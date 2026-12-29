@@ -958,6 +958,8 @@ func Log(opts LogOptions) (*Result, []LogEntry, error) {
 
 // PushOptions configures a Push call.
 type PushOptions struct {
+	// SetUpstream records the pushed branch after a successful or up-to-date push.
+	SetUpstream bool
 	// RunHooks grants hook execution for an explicit user command, subject to write limits.
 	// Set it in bashy's internal/agentos/git.go command handler. Leave it false
 	// for calls made as part of another operation.
@@ -1045,11 +1047,21 @@ func Push(opts PushOptions) (*Result, error) {
 	}
 	configurePushHook(ctx, r, pushOpts, rawBranch, opts.NoVerify)
 	err = pushWithHelper(context.Background(), r, opts.RepoPath, pushOpts)
-	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
-		return &Result{Success: true, Message: "Everything up-to-date"}, nil
-	}
-	if err != nil {
+	upToDate := errors.Is(err, gogit.NoErrAlreadyUpToDate)
+	if err != nil && !upToDate {
 		return nil, fmt.Errorf("push: %w", err)
+	}
+	if opts.SetUpstream && !spec.IsWildcard() {
+		src := plumbing.ReferenceName(spec.Src())
+		dst := spec.Dst(src)
+		if src.IsBranch() && dst.IsBranch() {
+			if err := setBranchConfig(opts.RepoPath, src.Short(), [][2]string{{"remote", opts.Remote}, {"merge", dst.String()}}); err != nil {
+				return nil, fmt.Errorf("push succeeded but could not set upstream: %w", err)
+			}
+		}
+	}
+	if upToDate {
+		return &Result{Success: true, Message: "Everything up-to-date"}, nil
 	}
 	return &Result{Success: true, Message: fmt.Sprintf("Pushed to %s", opts.Remote)}, nil
 }
