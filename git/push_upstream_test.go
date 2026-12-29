@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"testing"
 )
@@ -23,6 +24,10 @@ func TestPushTrackingOptIn(t *testing.T) {
 		t.Fatal(got)
 	}
 	opts.SetUpstream = true
+	var missing *NoUpstreamError
+	if _, err := Push(opts); !errors.As(err, &missing) || missing.Branch != "main" || missing.Remote != "origin" {
+		t.Fatalf("expected missing upstream for origin main, got %v", err)
+	}
 	opts.Branch = "main:review/topic"
 	hostGit(t, repo, "commit", "-qm", "ahead", "--allow-empty")
 	hostGit(t, repo, "push", "origin", "HEAD:review/topic")

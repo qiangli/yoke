@@ -972,6 +972,15 @@ type PushOptions struct {
 	Auth     AuthConfig
 }
 
+// NoUpstreamError identifies a branch for which simple push cannot infer a destination.
+type NoUpstreamError struct {
+	Branch, Remote string
+}
+
+func (e *NoUpstreamError) Error() string {
+	return fmt.Sprintf("The current branch %s has no upstream branch.", e.Branch)
+}
+
 // Push pushes the current HEAD branch to opts.Remote/opts.Branch.
 func Push(opts PushOptions) (*Result, error) {
 	if opts.RunHooks || limitedHookRun() {
@@ -994,7 +1003,7 @@ func Push(opts PushOptions) (*Result, error) {
 		}
 	}
 	if opts.Remote == "" {
-		opts.Remote = defaultPushRemote(ctx, r, opts.RepoPath)
+		opts.Remote = defaultPushRemote(ctx, r, opts.RepoPath, opts.SetUpstream)
 	}
 	rawBranch := opts.Branch
 	var spec config.RefSpec
@@ -1006,7 +1015,7 @@ func Push(opts PushOptions) (*Result, error) {
 		if !ref.Name().IsBranch() {
 			return nil, refused("git push: HEAD is detached. Create a branch with bashy git switch -c <branch> before pushing")
 		}
-		spec, err = defaultPushSpec(ctx, r, opts.RepoPath, opts.Remote, ref.Name().Short())
+		spec, err = defaultPushSpec(ctx, r, opts.RepoPath, opts.Remote, ref.Name().Short(), opts.SetUpstream)
 		if err != nil {
 			return nil, err
 		}
@@ -1066,7 +1075,17 @@ func Push(opts PushOptions) (*Result, error) {
 	return &Result{Success: true, Message: fmt.Sprintf("Pushed to %s", opts.Remote)}, nil
 }
 
-func defaultPushRemote(ctx context.Context, repo *gogit.Repository, repoPath string) string {
+// Keep the historical origin fallback for callers that did not request -u.
+func pushFallbackRemote(repo *gogit.Repository, setUpstream bool) string {
+	if setUpstream {
+		if remotes, err := repo.Remotes(); err == nil && len(remotes) == 1 {
+			return remotes[0].Config().Name
+		}
+	}
+	return "origin"
+}
+
+func defaultPushRemote(ctx context.Context, repo *gogit.Repository, repoPath string, setUpstream bool) string {
 	var branchName string
 	if head, err := repo.Head(); err == nil && head.Name().IsBranch() {
 		branchName = head.Name().Short()
@@ -1084,10 +1103,10 @@ func defaultPushRemote(ctx context.Context, repo *gogit.Repository, repoPath str
 			return strings.TrimSpace(v)
 		}
 	}
-	return "origin"
+	return pushFallbackRemote(repo, setUpstream)
 }
 
-func defaultPushSpec(ctx context.Context, repo *gogit.Repository, repoPath, remoteName, branchName string) (config.RefSpec, error) {
+func defaultPushSpec(ctx context.Context, repo *gogit.Repository, repoPath, remoteName, branchName string, setUpstream bool) (config.RefSpec, error) {
 	if pushDefaultUnsupportedWithContext(ctx, repo, repoPath, remoteName) {
 		return "", ErrUnsupported
 	}
@@ -1097,7 +1116,7 @@ func defaultPushSpec(ctx context.Context, repo *gogit.Repository, repoPath, remo
 	br = strings.TrimSpace(br)
 	bm, _, _ := ConfigGetWithContext(ctx, repoPath, "branch."+branchName+".merge")
 	bm = strings.TrimSpace(bm)
-	sameUpstreamRemote := (br != "" && br == remoteName) || (br == "" && remoteName == "origin")
+	sameUpstreamRemote := (br != "" && br == remoteName) || (br == "" && remoteName == pushFallbackRemote(repo, setUpstream))
 	dst := "refs/heads/" + branchName
 	switch mode {
 	case "upstream", "tracking":
@@ -1109,6 +1128,17 @@ func defaultPushSpec(ctx context.Context, repo *gogit.Repository, repoPath, remo
 		}
 		dst = bm
 	case "", "simple":
+		if setUpstream && sameUpstreamRemote && bm == "" {
+			auto, _, err := ConfigGetWithContext(ctx, repoPath, "push.autoSetupRemote")
+			if err != nil {
+				return "", err
+			}
+			switch strings.ToLower(strings.TrimSpace(auto)) {
+			case "true", "yes", "on", "1":
+			default:
+				return "", &NoUpstreamError{Branch: branchName, Remote: remoteName}
+			}
+		}
 		if bm != "" && sameUpstreamRemote && strings.TrimPrefix(bm, "refs/heads/") != branchName {
 			return "", ErrUnsupported
 		}

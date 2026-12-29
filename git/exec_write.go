@@ -92,7 +92,7 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 	if remote != "" {
 		opts.RemoteName = remote
 	} else {
-		opts.RemoteName = defaultPushRemote(ctx, repo, dir)
+		opts.RemoteName = defaultPushRemote(ctx, repo, dir, false)
 	}
 
 	if forceWithLease {
@@ -154,7 +154,7 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		if !head.Name().IsBranch() {
 			return nil, ErrUnsupported
 		}
-		spec, err := defaultPushSpec(ctx, repo, dir, opts.RemoteName, head.Name().Short())
+		spec, err := defaultPushSpec(ctx, repo, dir, opts.RemoteName, head.Name().Short(), false)
 		if err != nil {
 			return nil, err
 		}
