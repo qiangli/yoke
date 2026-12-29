@@ -84,9 +84,9 @@ func TestContentPagesUseAppsBackground(t *testing.T) {
 	var inside bool
 	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="team/"]`, chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector('#today-app-frame')?.contentDocument?.readyState==='complete'&&!!document.querySelector('#today-app-frame').contentDocument.querySelector('#team-page')`, nil),
-		chromedp.Evaluate(`!!document.querySelector('#today-app-frame').contentDocument.querySelector('#bg')`, &inside))
+		chromedp.Evaluate(`!!document.querySelector('#today-app-frame').contentDocument.querySelector('#bg,#top-strip')`, &inside))
 	if inside {
-		t.Error("the page beside the chat paints a background of its own")
+		t.Error("the page beside the chat has a background or a top bar of its own")
 	}
 	run("none", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2,"background":"none"}')`, nil))
 	look("/team/", "none,false,false,true")

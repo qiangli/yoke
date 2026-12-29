@@ -520,6 +520,7 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 		// The planning panel's record: open sprints and backlog groups beside
 		// the waiting requests. Signed-in owner only (panel_needs.go).
 		mux.HandleFunc("GET /api/sprint/agenda", s.handleBoardAgenda)
+		mux.HandleFunc("GET /api/sprint/needs", s.handleBoardNeeds)
 		// Runbooks: the kb pages of type runbook that this board's sprints
 		// can cite — read-only, one list and one body (panel_runbooks.go).
 		mux.HandleFunc("GET /api/sprint/runbooks", s.handleRunbooks)

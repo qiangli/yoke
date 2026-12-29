@@ -420,6 +420,18 @@ body.standalone.has-bg :is(#bd-page, #team-page) {
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
+/* ---- top bar: Needs you and the stats, on every page (page_links.js) ---- */
+#top-strip { width: min(1080px, 100% - 2rem); margin: 1.25rem auto 0; display: grid; gap: .75rem; }
+#top-strip > script { display: none; }
+#top-strip bashy-needs { margin: 0; }
+body.no-needs :is(#today-needs, #bd-needs-box, #top-needs),
+body.no-stats :is(#today-status, #bd-page > bashy-stats, #top-stats),
+body.no-needs.no-stats #top-strip { display: none !important; }
+#needs-btn { position: relative; color: var(--warn, #b45309); }
+#needs-btn[hidden] { display: none; }
+#needs-btn b { position: absolute; top: 0; right: 0; min-width: 1rem; padding: 0 .2rem; box-sizing: border-box;
+  border-radius: 1rem; background: #dc2626; color: #fff; font-size: .65rem; line-height: 1rem; text-align: center; }
+
 /* ---- standalone-app footer (index.html has its own richer #foot instead) ---- */
 #app-foot {
   flex: none; padding: .4rem 1rem; text-align: center;

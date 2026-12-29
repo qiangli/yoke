@@ -1,13 +1,13 @@
 // Copyright (c) 2026 qiangli
 // See LICENSE for licensing information
 
-// What the content pages share with the Apps page: its background, and the app
-// links in the header.
+// What the pages share: the Apps page's background, the app links in the header,
+// and the top bar with Needs you and the stats.
 
 // The background chosen on the Apps page (app.js applyChrome) is behind these
 // pages too. A page held beside the chat has none: the page around it does.
 (() => {
-  if (window.top !== window) return;
+  if (window.top !== window || document.getElementById('bg')) return; // Apps paints its own
   const KEY = 'bashy.apps.config', back = document.createElement('div');
   back.id = 'bg';
   document.body.prepend(back);
@@ -136,3 +136,56 @@
   }).observe(nav);
   drawLinks();
 })();
+
+// The top bar. Two settings on the Apps page say whether Needs you and the stats
+// are shown. A request is never out of sight: with Needs you hidden, a bell with
+// the count stands in the header while something waits, and opens the list.
+document.addEventListener('DOMContentLoaded', () => {
+  const KEY = 'bashy.apps.config', get = id => document.getElementById(id);
+  const bell = get('needs-btn'), box = get('top-needs'), stats = get('top-stats');
+  const framed = window.top !== window;
+  if (framed) get('top-strip')?.remove(); // the page around it has the bar
+  let open = 0;
+  function paint() {
+    let cfg = {};
+    try { cfg = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
+    const noNeeds = cfg.showNeeds === false;
+    document.body.classList.toggle('no-needs', noNeeds);
+    document.body.classList.toggle('no-stats', cfg.showStats === false);
+    if (bell) {
+      bell.hidden = framed || !noNeeds || !open;
+      bell.querySelector('b').textContent = open > 99 ? '99+' : open || '';
+      bell.title = open === 1 ? '1 request waits for you' : open + ' requests wait for you';
+      bell.setAttribute('aria-label', bell.title);
+    }
+  }
+  async function read(path) {
+    const res = await fetch(path, {cache: 'no-store', credentials: 'same-origin'});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return res.json();
+  }
+  // A reading that fails keeps the last one; the next one tries again.
+  async function readNeeds() {
+    if (framed || document.hidden || !bell || !box && !document.body.classList.contains('no-needs')) return;
+    try {
+      const needs = await read('api/sprint/needs');
+      open = needs.approvals || 0;
+      if (box) box.needs = needs;
+      paint();
+    } catch {}
+  }
+  async function readStats() {
+    if (framed || document.hidden || !stats || document.body.classList.contains('no-stats')) return;
+    try { stats.show((await read('today/data.json')).stats); } catch {}
+  }
+  const all = () => { paint(); readNeeds(); readStats(); };
+  if (stats && bell) stats.links = {agent: 'sprint/', sprint: 'sprint/', todo: 'sprint/'};
+  box?.addEventListener('bashy-plan', () => { location.href = bell.href; });
+  window.addEventListener('storage', e => { if (e.key === KEY) all(); });
+  window.addEventListener('bashy-look', all); // Settings, on this same page
+  window.addEventListener('pageshow', e => { if (e.persisted) all(); });
+  document.addEventListener('visibilitychange', all);
+  setInterval(readNeeds, 15000);
+  setInterval(readStats, 60000);
+  all();
+});

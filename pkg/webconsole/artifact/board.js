@@ -1979,6 +1979,7 @@ function init() {
   $("bd-plan-close").addEventListener("click", () => { $("bd-plan").hidden = true; });
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
   if (params.has("needs")) openPlan();
+  $("needs-btn")?.addEventListener("click", (e) => { e.preventDefault(); openPlan(); });
   state.all = params.get("all") === "1";
   state.runbook = params.get("runbook") || "";
   restoreFilter(params);

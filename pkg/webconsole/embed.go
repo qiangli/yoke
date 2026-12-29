@@ -223,6 +223,7 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 		links := s.pageLinks(r, name)
 		doc = bytes.Replace(doc, []byte("<!--page-links-->"), []byte(links), 1)
 	}
+	doc = s.injectTopBar(r, doc, name)
 	if name == "index.html" || name == "today.html" {
 		user, via := s.userOf(r)
 		_, _, device := splitDeviceSubject(user)
@@ -307,6 +308,45 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 	}
 	out.WriteString(`</div></details>`)
 	return out.String()
+}
+
+// injectTopBar adds what the top of every page shares: the header's bell, and on
+// Apps and Team, which have none of their own, the Needs you box and the stats
+// strip. page_links.js fills them and follows the two settings. Each part is
+// written only for a visitor who may read its record.
+func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
+	if !slices.Contains([]string{"index.html", "today.html", "team.html", "board.html"}, page) {
+		return doc
+	}
+	d, paired := pairedDevice(r)
+	allowed := func(path string) bool { return !paired || s.deviceAllows(d, path) }
+	sprint := false
+	for _, p := range s.requestPanels(r) {
+		sprint = sprint || p.Name == "sprint" && p.Available
+		if page == "team.html" && p.Name == "team" && (p.Auth == AuthPublic || p.Auth == AuthCustom) {
+			return doc // it does not tell a stranger what waits here
+		}
+	}
+	needs, stats := sprint && allowed("/api/sprint/needs"), s.todayReady(r) && allowed("/today/data.json")
+	if needs {
+		at := "</header>"
+		if page == "index.html" {
+			at = `<button id="theme-btn"`
+		}
+		bell := `<a id="needs-btn" class="iconbtn" href="sprint/#needs" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg><b></b></a>`
+		doc = bytes.Replace(doc, []byte(at), []byte(bell+at), 1)
+	}
+	if page != "index.html" && page != "team.html" || !needs && !stats {
+		return doc
+	}
+	strip := `</header><div id="top-strip">`
+	if needs {
+		strip += `<bashy-needs id="top-needs"></bashy-needs><script src="stats.js"></script>`
+	}
+	if stats {
+		strip += `<bashy-pulse id="top-stats" role="group" aria-label="Your day at a glance" placeholder="0 agents live · 0 sprints running · 0 todos open · 0 of 0 machines online · cpu 0% · mem 0% · disk 0%"></bashy-pulse><script src="pulse.js"></script>`
+	}
+	return bytes.Replace(doc, []byte("</header>"), []byte(strip+`</div>`), 1)
 }
 
 // todayReady reports whether a link to Today opens it: the app is registered

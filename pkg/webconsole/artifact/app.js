@@ -87,6 +87,8 @@ const DEFAULTS = {
   // page unless you went hunting in settings for the thing that styles it.
   background: "sky",
   theme: "system",
+  showNeeds: true,
+  showStats: true,
   showSummary: true,
   showFavorites: true,
   showRecents: true,
@@ -119,6 +121,7 @@ function saveCfg(patch) {
   cfg = { ...cfg, ...patch };
   try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (_) {}
   applyChrome();
+  window.dispatchEvent(new Event("bashy-look")); // the top bar, page_links.js
 }
 const THEME_ICON = { system: "auto", light: "sun", dark: "moon" };
 
@@ -733,6 +736,7 @@ const BG_PRESETS = [
 // The Settings toggles read top to bottom in the page's own order; Apps has
 // no toggle (it is the page), so it is absent between Recent and Cloud.
 const SECTIONS = [["showSummary", "Overview"], ["showFavorites", "Favorites"], ["showRecents", "Recent"], ["showCloud", "Cloud"], ["showNeighborhood", "Neighborhood"]];
+const TOP_BAR = [["showNeeds", "Needs you"], ["showStats", "Stats"]];
 const dlg = document.getElementById("settings");
 
 function buildSettings() {
@@ -764,8 +768,7 @@ function buildSettings() {
     b.onclick = () => saveLook(b.dataset.bashyVal, "bashy_sprints");
   }
 
-  const st = document.getElementById("section-toggles");
-  st.replaceChildren(...SECTIONS.map(([key, label]) => {
+  const toggles = (id, list) => document.getElementById(id).replaceChildren(...list.map(([key, label]) => {
     const row = document.createElement("label");
     row.className = "row";
     const s = document.createElement("span"); s.textContent = label;
@@ -777,6 +780,8 @@ function buildSettings() {
     row.append(s, sw2);
     return row;
   }));
+  toggles("top-toggles", TOP_BAR);
+  toggles("section-toggles", SECTIONS);
 
   const rl = document.getElementById("recent-limit");
   rl.value = cfg.recentLimit;

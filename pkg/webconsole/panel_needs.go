@@ -84,6 +84,34 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+// needsNow is the record behind every Needs you box; nil when it is unreadable.
+func (c *boardCache) needsNow() (*needsSummary, error) {
+	raw, err := c.agendaRecord(time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	var rec struct {
+		Needs needsSummary `json:"needs"`
+	}
+	if json.Unmarshal(raw, &rec) != nil {
+		return nil, nil
+	}
+	return &rec.Needs, nil
+}
+
+// handleBoardNeeds is the box's record alone, for the top of every page: the
+// board itself is megabytes. Whoever may read the board may read this part.
+func (s *server) handleBoardNeeds(w http.ResponseWriter, _ *http.Request) {
+	needs, err := s.boards.needsNow()
+	if err != nil || needs == nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "the list of open requests cannot be read; bashy sprint agenda shows why"})
+		return
+	}
+	needs.Line = "" // the agenda's other lines stay on the Sprint page
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, needs)
+}
+
 type needSource struct {
 	Mount     string `json:"mount"`
 	CanAnswer bool   `json:"can_answer"`
