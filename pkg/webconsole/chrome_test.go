@@ -190,14 +190,18 @@ func TestSameTabDefaultShowsRightmostReturnControl(t *testing.T) {
 
 // In new-tab mode the control is omitted — the launcher is still in the tab
 // behind the app, so the button would duplicate the browser. Pages with the app
-// links in the header keep it: those links open in the same tab.
+// links in the header keep it, and open other apps in a new tab as Apps does.
 func TestNewTabModeOmitsReturnControl(t *testing.T) {
 	h := newTestHandler(t, Options{LookStorePath: filepath.Join(t.TempDir(), "ui.json")})
 	if w := lookPut(t, h, OpenNewTab); w.Code != http.StatusOK {
 		t.Fatalf("PUT /api/look = %d, want 200", w.Code)
 	}
-	if !strings.Contains(do(h, "GET", "/sprint/", "127.0.0.1:5555", nil).Body.String(), `id="all-apps-btn"`) {
+	sprint := do(h, "GET", "/sprint/", "127.0.0.1:5555", nil).Body.String()
+	if !strings.Contains(sprint, `id="all-apps-btn"`) {
 		t.Error("/sprint/: no way back to Apps in new-tab mode")
+	}
+	if !strings.Contains(sprint, `data-app="terminal" target="_blank" rel="noopener"`) || strings.Contains(sprint, `data-app="team" target=`) {
+		t.Error("/sprint/: the header's app links do not follow the new-tab setting")
 	}
 	for _, page := range []string{"/term/", "/mb/", "/inbox/"} {
 		w := do(h, "GET", page, "127.0.0.1:5555", nil)

@@ -259,7 +259,7 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 	d, paired := pairedDevice(r)
 	type app struct{ name, path, label string }
 	here := map[string]string{"today.html": "today", "board.html": "sprint", "team.html": "team"}[page]
-	public := false
+	public, newTab := false, s.openAppsMode() == OpenNewTab
 	allowed := func(path string) bool { return !paired || s.deviceAllows(d, "/"+path) }
 	link := func(a app) string {
 		current, beside := "", ""
@@ -268,6 +268,8 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 		}
 		if a.name == "sprint" || a.name == "team" { // todayPageFrames allows these
 			beside = " data-beside"
+		} else if a.name != "today" && newTab { // as a tile on Apps does
+			beside = ` target="_blank" rel="noopener"`
 		}
 		return `<a href="` + html.EscapeString(a.path) + `" data-app="` + html.EscapeString(a.name) + `"` + beside + current + `>` + html.EscapeString(a.label) + `</a>`
 	}
@@ -359,9 +361,9 @@ func injectChrome(doc []byte, name, openApps string) []byte {
 	// A managed app carries no version detail — the mark next to the wordmark
 	// and the build line in the footer are the launcher's own, not repeated
 	// here — only the copyright line, in a footer of its own.
-	// A page with the app links in its header opens other apps in this tab
-	// whatever the setting is, so it always has the way back to Apps, where
-	// Settings and Sign out are.
+	// Today, Sprint and Team open one another in this tab whatever the setting
+	// is, so they always have the way back to Apps, where Settings and Sign out
+	// are. Their links to other apps follow the setting (pageLinks).
 	if openApps != OpenNewTab || bytes.Contains(doc, []byte(`class="page-links"`)) {
 		// Same-tab mode (the default, and the fail-safe for any unknown
 		// value): the app replaced the launcher, so the return control is
