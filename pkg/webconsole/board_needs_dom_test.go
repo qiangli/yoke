@@ -489,7 +489,7 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 	}
 
 	noneAgendaP := decode("noneWithAgenda", rawNoneWithAgenda)
-	if noneAgendaP.Count != "0" || noneAgendaP.Severity != "red" ||
+	if noneAgendaP.Count != "0" || noneAgendaP.Severity != "none" || noneAgendaP.SevWord != "clear" ||
 		!strings.HasPrefix(noneAgendaP.Line, "No open requests waiting on you.") ||
 		!strings.Contains(noneAgendaP.Line, "Sprint #385 is overdue") {
 		t.Errorf("after answering all requests with overdue sprints remaining = %+v", noneAgendaP)

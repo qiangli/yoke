@@ -359,7 +359,9 @@
       if (!n) return;
       const approvals = n.approvals ?? 0;
       const other = Math.max(0, (n.count ?? 0) - approvals);
-      const sev = WORDS[n.severity] ? n.severity : 'grey';
+      // The severity is the whole agenda's. With no open request the person has
+      // nothing to do here, so the box is green whatever the agenda says.
+      const sev = approvals === 0 ? 'none' : WORDS[n.severity] ? n.severity : 'grey';
       this.dataset.severity = sev;
       this.countEl.textContent = String(approvals);
       this.sevEl.textContent = WORDS[sev];
