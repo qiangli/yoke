@@ -2,7 +2,6 @@ package git
 
 import (
 	"context"
-	"errors"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -97,11 +96,9 @@ func compareLog(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestLogDecorationDecline(t *testing.T) {
+func TestLogDecorationParity(t *testing.T) {
 	dir := setupTestRepo(t)
-	if _, err := ExecOrExternal(t.Context(), dir, []string{"log", "--format=%d"}, false); !errors.Is(err, ErrUnsupported) {
-		t.Error("unimplemented decoration should decline")
-	}
+	compareLog(t, dir, "log", "--format=%d")
 }
 
 func bareRemoteFixture(t *testing.T) (string, string, string) {

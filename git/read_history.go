@@ -199,16 +199,7 @@ func walkAllLog(repo *gogit.Repository, emit func(*object.Commit) error) error {
 		return err
 	}
 	slices.Sort(refs)
-	var queue []*object.Commit
-	seen := map[plumbing.Hash]bool{}
-	add := func(c *object.Commit) {
-		if seen[c.Hash] {
-			return
-		}
-		seen[c.Hash] = true
-		i := sort.Search(len(queue), func(i int) bool { return queue[i].Committer.When.Before(c.Committer.When) })
-		queue = slices.Insert(queue, i, c)
-	}
+	var tips []*object.Commit
 	for _, name := range append([]plumbing.ReferenceName{plumbing.HEAD}, refs...) {
 		ref, err := repo.Reference(name, true)
 		if errors.Is(err, plumbing.ErrReferenceNotFound) {
@@ -222,8 +213,25 @@ func walkAllLog(repo *gogit.Repository, emit func(*object.Commit) error) error {
 			return err
 		}
 		if c, ok := o.(*object.Commit); ok {
-			add(c)
+			tips = append(tips, c)
 		}
+	}
+	return walkLogTips(repo, tips, emit)
+}
+
+func walkLogTips(repo *gogit.Repository, tips []*object.Commit, emit func(*object.Commit) error) error {
+	var queue []*object.Commit
+	seen := map[plumbing.Hash]bool{}
+	add := func(c *object.Commit) {
+		if seen[c.Hash] {
+			return
+		}
+		seen[c.Hash] = true
+		i := sort.Search(len(queue), func(i int) bool { return queue[i].Committer.When.Before(c.Committer.When) })
+		queue = slices.Insert(queue, i, c)
+	}
+	for _, tip := range tips {
+		add(tip)
 	}
 	for len(queue) > 0 {
 		c := queue[0]

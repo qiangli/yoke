@@ -795,6 +795,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	}
 
 	// Parse flags
+	graph, decorate, fullRefs := false, false, false
 	date := logDate{now: time.Now()}
 	limit := -1
 	tabWidth := 8
@@ -821,6 +822,12 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 flags:
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "--graph":
+			graph = true
+		case args[i] == "--decorate" || args[i] == "--decorate=short" || args[i] == "--decorate=full":
+			decorate, fullRefs = true, args[i] == "--decorate=full"
+		case args[i] == "--no-decorate" || args[i] == "--decorate=no" || args[i] == "--decorate=auto":
+			decorate, fullRefs = false, false
 		case args[i] == "--oneline":
 			oneline, customFormat, fullHash = true, false, false
 		case args[i] == "--expand-tabs":
@@ -991,6 +998,16 @@ flags:
 		}
 	}
 
+	if graph && (mode != "" || nul || reverse || hasSymDiff || len(rawPaths)+len(grepPats)+len(authorPats)+len(excludeRevs) > 0 || sinceTime != nil || untilTime != nil) {
+		return nil, ErrUnsupported
+	}
+	var labels map[plumbing.Hash]string
+	if decorate || customFormat && (strings.Contains(formatStr, "%d") || strings.Contains(formatStr, "%D")) {
+		labels, err = logDecorations(repo, fullRefs)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
+	}
 	for _, path := range rawPaths {
 		if result := linkedParentRefusal(dir, path); result != nil {
 			return result, nil
@@ -1164,6 +1181,9 @@ flags:
 				}
 				msg, _ := commitSubjectBody(c.Message)
 				b.WriteString(hashStr)
+				if decorate {
+					b.WriteString(decoration(labels[c.Hash]))
+				}
 				if msg != "" {
 					b.WriteString(" " + msg)
 				}
@@ -1174,7 +1194,7 @@ flags:
 						return nil, ErrUnsupported
 					}
 				}
-				line, ok := date.formatCommitExact(formatStr, c, abbr)
+				line, ok := date.formatCommitExact(formatStr, c, abbr, labels[c.Hash])
 				if !ok {
 					return nil, ErrUnsupported
 				}
@@ -1189,7 +1209,7 @@ flags:
 				if count > 1 {
 					b.WriteByte('\n')
 				}
-				b.WriteString(date.mediumHeaderTabs(c, tabWidth))
+				b.WriteString(date.logHeader(c, tabWidth, decorate, labels[c.Hash], abbr))
 			}
 		}
 		return &ExecResult{Stdout: b.String()}, nil
@@ -1220,11 +1240,12 @@ flags:
 	// that walk by host git's own rules and stay with host git.
 	var tip *object.Commit
 	var iter object.CommitIter
+	ordered := sinceTime == nil && untilTime == nil && len(paths) == 0 && mode == ""
 	if allRefs {
 		if firstParent || hasFrom || sinceTime != nil || untilTime != nil || len(paths) != 0 {
 			return nil, ErrUnsupported
 		}
-	} else if firstParent {
+	} else if firstParent || ordered {
 		if sinceTime != nil || untilTime != nil {
 			return nil, ErrUnsupported
 		}
@@ -1253,10 +1274,6 @@ flags:
 	count := 0
 	var abbr *abbreviator
 	var abbrErr error
-	type logEntry struct {
-		commit  *object.Commit
-		summary string
-	}
 	var entries []logEntry
 	emit := func(c *object.Commit) error {
 		if excluded[c.Hash] {
@@ -1265,10 +1282,10 @@ flags:
 		if !matchGrep(c.Message) || !matchAuthor(c) {
 			return nil
 		}
-		if limit >= 0 && count >= limit {
+		if !graph && limit >= 0 && count >= limit {
 			return fmt.Errorf("stop")
 		}
-		if c.NumParents() > 1 && (mode != "" || len(paths) != 0 || (!oneline && !(firstParent && customFormat))) {
+		if !ordered && c.NumParents() > 1 && (mode != "" || len(paths) > 0 || !oneline) {
 			// Past a merge host git orders by commit date with its own
 			// tie rules (and the default format adds a "Merge:" line);
 			// go-git walks depth-first. Decline rather than reorder.
@@ -1334,6 +1351,8 @@ flags:
 				break
 			}
 		}
+	} else if ordered {
+		err = walkLogTips(repo, []*object.Commit{tip}, emit)
 	} else {
 		err = iter.ForEach(emit)
 	}
@@ -1345,7 +1364,26 @@ flags:
 	if reverse {
 		slices.Reverse(entries)
 	}
+	var drawing logGraph
+	if graph {
+		entries = graphOrder(entries, firstParent)
+		if limit >= 0 && limit < len(entries) {
+			entries = entries[:limit]
+		}
+		if !oneline && !customFormat {
+			abbr, err = newAbbreviator(repo)
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+		}
+	}
+	result := &b
 	for i, entry := range entries {
+		var record strings.Builder
+		b := result
+		if graph {
+			b = &record
+		}
 		c := entry.commit
 		if oneline {
 			hashStr := ""
@@ -1361,6 +1399,9 @@ flags:
 				hashStr = c.Hash.String()
 			}
 			b.WriteString(hashStr)
+			if decorate {
+				b.WriteString(decoration(labels[c.Hash]))
+			}
 			msg, _ := commitSubjectBody(c.Message)
 			if msg != "" {
 				b.WriteString(" " + msg)
@@ -1372,11 +1413,11 @@ flags:
 					return nil, ErrUnsupported
 				}
 			}
-			line, ok := date.formatCommitExact(formatStr, c, abbr)
+			line, ok := date.formatCommitExact(formatStr, c, abbr, labels[c.Hash])
 			if !ok {
 				return nil, ErrUnsupported
 			}
-			if !terminator && i > 0 {
+			if !graph && !terminator && i > 0 {
 				if nul {
 					b.WriteByte(0)
 				} else {
@@ -1392,12 +1433,33 @@ flags:
 				}
 			}
 		} else {
-			if i > 0 {
+			if len(c.ParentHashes) > 1 && abbr == nil {
+				abbr, err = newAbbreviator(repo)
+				if err != nil {
+					return nil, ErrUnsupported
+				}
+			}
+			if !graph && i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(date.mediumHeaderTabs(c, tabWidth))
+			b.WriteString(date.logHeader(c, tabWidth, decorate, labels[c.Hash], abbr))
 		}
-		appendHistoryDiff(&b, entry.summary, oneline, customFormat, formatStr)
+		if graph {
+			body := record.String()
+			if terminator || !customFormat {
+				body = strings.TrimSuffix(body, "\n")
+			}
+			line, e := drawing.draw(c, firstParent, body, i > 0 && !oneline && !customFormat)
+			if e != nil {
+				return nil, e
+			}
+			result.WriteString(line)
+			if !customFormat || terminator || i+1 < len(entries) {
+				result.WriteByte('\n')
+			}
+			continue
+		}
+		appendHistoryDiff(b, entry.summary, oneline, customFormat, formatStr)
 	}
 
 	return &ExecResult{Stdout: b.String()}, nil
@@ -6406,12 +6468,21 @@ func mediumHeader(c *object.Commit) string {
 }
 
 func mediumHeaderTabs(c *object.Commit, tabWidth int) string {
-	return logDate{}.mediumHeaderTabs(c, tabWidth)
+	return logDate{}.logHeader(c, tabWidth, false, "", nil)
 }
-func (date logDate) mediumHeaderTabs(c *object.Commit, tabWidth int) string {
+func (date logDate) logHeader(c *object.Commit, tabWidth int, decorate bool, label string, abbr *abbreviator) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "commit %s\nAuthor: %s <%s>\nDate:   %s\n\n",
-		c.Hash, c.Author.Name, c.Author.Email,
+	fmt.Fprintf(&b, "commit %s", c.Hash)
+	if decorate {
+		b.WriteString(decoration(label))
+	}
+	if abbr != nil && len(c.ParentHashes) > 1 {
+		b.WriteString("\nMerge:")
+		for _, p := range c.ParentHashes {
+			b.WriteString(" " + abbr.abbrev(p, 0))
+		}
+	}
+	fmt.Fprintf(&b, "\nAuthor: %s <%s>\nDate:   %s\n\n", c.Author.Name, c.Author.Email,
 		date.render(c.Author.When))
 	for _, line := range strings.Split(strings.TrimRight(c.Message, "\n"), "\n") {
 		b.WriteString("    ")
@@ -6432,12 +6503,16 @@ var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|[ac][dDiIstrh]|x[[:xdi
 // %ae %cn %ce, the %a?/%c? dates d D i I s t, %n %%); ok is false otherwise
 // and the caller declines.
 func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
-	return logDate{now: time.Now()}.formatCommitExact(format, c, abbr)
+	return logDate{now: time.Now()}.formatCommitExact(format, c, abbr, "")
 }
-func (date logDate) formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
+func (date logDate) formatCommitExact(format string, c *object.Commit, abbr *abbreviator, label string) (string, bool) {
 	ok := true
 	out := formatPlaceholder.ReplaceAllStringFunc(format, func(m string) string {
 		switch m {
+		case "%d":
+			return decoration(label)
+		case "%D":
+			return label
 		case "%n":
 			return "\n"
 		case "%%":
