@@ -138,7 +138,10 @@ func TestVerbsKeepLocalWork(t *testing.T) {
 			ours, theirs := keepRepo(t), keepRepo(t)
 			tc.setup(t, ours)
 			tc.setup(t, theirs)
-			files := func(dir string) string { return strings.ReplaceAll(treeOf(t, dir), dir, "<top>") }
+			files := func(dir string) string {
+				tree := strings.ReplaceAll(treeOf(t, dir), strings.ReplaceAll(dir, `\`, `\\`), "<top>")
+				return strings.ReplaceAll(tree, dir, "<top>")
+			}
 			before := files(ours)
 			res, err := Exec(context.Background(), ours, strings.Fields(tc.args))
 			got := files(ours)

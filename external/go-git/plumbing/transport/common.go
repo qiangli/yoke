@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -202,7 +203,13 @@ func (u *Endpoint) String() string {
 		buf.WriteByte('/')
 	}
 
-	buf.WriteString(u.Path)
+	vol := filepath.VolumeName(u.Path)
+	if runtime.GOOS == "windows" && u.Protocol == "file" && u.Host == "" && filepath.IsAbs(u.Path) && len(vol) == 2 && vol[1] == ':' {
+		buf.WriteByte('/')
+		buf.WriteString(filepath.ToSlash(u.Path))
+	} else {
+		buf.WriteString(u.Path)
+	}
 	return buf.String()
 }
 

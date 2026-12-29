@@ -7,6 +7,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/storage/filesystem"
+	"runtime"
 
 	"strings"
 
@@ -62,6 +63,7 @@ type localTransport struct {
 }
 
 func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	ep = localTransportEndpoint(ep)
 	if bundle, err := openBundle(ep.Path); err != nil || bundle != nil {
 		if err != nil {
 			return nil, err
@@ -80,6 +82,7 @@ func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth trans
 }
 
 func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
+	ep = localTransportEndpoint(ep)
 	repo, err := openLinkedAt(ep.Path, false)
 	if err != nil {
 		return nil, err
@@ -136,6 +139,17 @@ func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth tran
 		return session, err
 	}
 	return &worktreeReceiveSession{session, repo, ep.Path, !cfg.Core.IsBare && !strings.EqualFold(deny, "ignore")}, nil
+}
+
+func localTransportEndpoint(ep *transport.Endpoint) *transport.Endpoint {
+	if runtime.GOOS == "windows" && ep.Host == "" {
+		if path, ok := localURLPath(ep.Path, true); ok {
+			copy := *ep
+			copy.Path = path
+			return &copy
+		}
+	}
+	return ep
 }
 
 type worktreeReceiveSession struct {
