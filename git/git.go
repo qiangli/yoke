@@ -385,6 +385,7 @@ type InitOptions struct {
 	Bare          bool
 	InitialBranch string
 	NoTemplate    bool
+	TemplateDir   string
 }
 
 // Init creates an empty repository at Path (or cwd when Path is empty).
@@ -410,13 +411,14 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 	}
 	var directory string
 	if !opts.NoTemplate {
-		directory, err = templateDirectory(ctx, opts.Path)
+		directory, err = templateDirectory(ctx, opts.Path, opts.TemplateDir)
 		if err != nil {
 			return nil, err
 		}
 	}
+	var plan initTemplatePlan
 	if directory != "" {
-		if err := checkInitTemplate(directory, admin); err != nil {
+		if err := plan.prepare(directory, admin); err != nil {
 			return nil, err
 		}
 	}
@@ -467,7 +469,7 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 	}
 	// A linked worktree's .git is a file: its folder is there already.
 	if _, explicit := os.LookupEnv("GIT_TEMPLATE_DIR"); directory != "" {
-		if err := os.CopyFS(admin, os.DirFS(directory)); err != nil {
+		if err := plan.install(admin); err != nil {
 			return nil, fmt.Errorf("install init template: %w", err)
 		}
 	} else if info, err := os.Stat(admin); !opts.NoTemplate && !explicit && err == nil && info.IsDir() {

@@ -470,11 +470,12 @@ func hostReads(args []string) error {
 	return ErrUnsupported
 }
 
-// nativeInit implements `git init [-q | --quiet] [--bare] [-b <branch> | --initial-branch=<branch>] [directory]`.
+// nativeInit implements `git init [-q | --quiet] [--bare] [-b <branch> | --initial-branch=<branch>] [--template=<dir>] [directory]`.
 func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	quiet := false
 	bare := false
 	initialBranch := ""
+	var template string
 	noTemplate := false
 	var positional []string
 
@@ -483,8 +484,9 @@ func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, er
 		switch {
 		case a == "-q" || a == "--quiet":
 			quiet = true
-		case a == "--template=":
-			noTemplate = true
+		case strings.HasPrefix(a, "--template="):
+			template = strings.TrimPrefix(a, "--template=")
+			noTemplate = template == ""
 		case a == "--bare":
 			bare = true
 		case (a == "-b" || a == "--initial-branch") && i+1 < len(args):
@@ -525,6 +527,7 @@ func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, er
 		Bare:          bare,
 		InitialBranch: initialBranch,
 		NoTemplate:    noTemplate,
+		TemplateDir:   template,
 	})
 	if err != nil {
 		return nil, err
