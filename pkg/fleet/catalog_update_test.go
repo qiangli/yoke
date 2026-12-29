@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -309,6 +310,67 @@ func TestCatalogDamagedDownloadFallsBack(t *testing.T) {
 	}
 	if _, err := defaultDownloads().undo(); err != nil {
 		t.Errorf("the named fix fails: %v", err)
+	}
+}
+
+func TestCatalogUndoSkipsADamagedVersion(t *testing.T) {
+	catalogHome(t)
+	mustUpdate(t, commitOne, versionOne, published(t, "newone"))
+	mustUpdate(t, commitTwo, versionTwo, published(t, "newtwo"))
+	if err := os.RemoveAll(filepath.Join(defaultDownloads().versionDir(versionOne), baselineRoot, dirAgents)); err != nil {
+		t.Fatal(err)
+	}
+	res, err := defaultDownloads().undo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Used != "built-in" || res.Downloaded != nil || hasModel("newone") || hasModel("newtwo") {
+		t.Fatalf("undo to a damaged version: %+v", res)
+	}
+	if !strings.Contains(res.Note, versionOne) || !strings.Contains(res.Note, "missing") {
+		t.Fatalf("note = %q", res.Note)
+	}
+}
+
+func TestCatalogFailedSwitchSaysNothingChanged(t *testing.T) {
+	catalogHome(t)
+	mustUpdate(t, commitOne, versionOne, published(t, "newone"))
+	active := filepath.Join(catalogDir(), catalogActiveFile)
+	record, err := os.ReadFile(active)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := defaultDownloads()
+	s.run = func(context.Context, string, []string, ...string) ([]byte, error) {
+		return json.Marshal(release(versionTwo, published(t, "newtwo")))
+	}
+	versions := filepath.Join(catalogDir(), "versions")
+	fails := func(when string) {
+		t.Helper()
+		_, err := s.update(context.Background(), commitTwo)
+		if err == nil || !strings.Contains(err.Error(), "not changed") || !strings.Contains(err.Error(), "bashy fleet status") {
+			t.Fatalf("%s: error = %v", when, err)
+		}
+	}
+	if runtime.GOOS != "windows" && os.Getuid() != 0 {
+		if err := os.Chmod(versions, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		fails("at the switch")
+		if !hasModel("newone") {
+			t.Fatal("the catalog in use is gone")
+		}
+		if err := os.Chmod(versions, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(versions); err != nil {
+		t.Fatal(err)
+	}
+	put(t, catalogDir(), "versions", "in the way")
+	fails("before the switch")
+	if after, _ := os.ReadFile(active); string(after) != string(record) {
+		t.Fatalf("the record changed: %s", after)
 	}
 }
 

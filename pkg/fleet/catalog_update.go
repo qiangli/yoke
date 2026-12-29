@@ -53,6 +53,9 @@ const (
 	catalogReleaseFile = "release.json"
 )
 
+// newestCommitHint names main only: a plain ls-remote also lists pull requests.
+const newestCommitHint = "the newest commit on main: bashy git ls-remote https://" + CatalogModule + " refs/heads/main"
+
 // catalogNouns are the folders the catalog module holds.
 var catalogNouns = []string{dirTools, dirModels, dirAgents, dirPlans}
 
@@ -229,19 +232,23 @@ type CatalogChange struct {
 // CatalogUpdate is the result of an update or undo.
 type CatalogUpdate struct {
 	CatalogStatus
+	Note    string          `json:"note,omitempty"`
 	Changes []CatalogChange `json:"changes,omitempty"`
 }
 
 func (s catalogDownloads) lock(intent string) (*lockfile.Lock, error) {
 	if err := os.MkdirAll(filepath.Join(s.dir, "versions"), 0o755); err != nil {
-		return nil, err
+		return nil, notSwitched(err)
 	}
 	l, err := lockfile.AcquireWithin(filepath.Join(s.dir, "update.lock"), 10*time.Second,
 		lockfile.Holder{Name: "fleet " + intent, PID: os.Getpid(), Intent: intent, Since: time.Now()})
 	if errors.Is(err, lockfile.ErrHeld) {
 		return nil, fmt.Errorf("another catalog update is running (%w); nothing was changed. See the result with: bashy fleet status", err)
 	}
-	return l, err
+	if err != nil {
+		return nil, notSwitched(err)
+	}
+	return l, nil
 }
 
 // update downloads one commit, checks it and makes it active. Any failure
@@ -249,7 +256,7 @@ func (s catalogDownloads) lock(intent string) (*lockfile.Lock, error) {
 func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpdate, error) {
 	var none CatalogUpdate
 	if !commitPattern.MatchString(commit) {
-		return none, fmt.Errorf("%q is not an exact commit; nothing was changed. A branch or tag can move, and a tool entry holds commands. Name 12 to 40 hexadecimal digits: bashy fleet update COMMIT (list them with: bashy git ls-remote https://%s)", commit, CatalogModule)
+		return none, fmt.Errorf("%q is not an exact commit; nothing was changed. A branch or tag can move, and a tool entry holds commands. Name 12 to 40 hexadecimal digits: bashy fleet update COMMIT (%s)", commit, newestCommitHint)
 	}
 	builtin := s.builtin()
 	if builtin == "" {
@@ -257,7 +264,7 @@ func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpd
 	}
 	info, err := gomod.ModuleDir(ctx, CatalogModule+"@"+commit, false, s.run)
 	if err != nil {
-		return none, fmt.Errorf("commit %s could not be downloaded and verified; nothing was changed: %w. Check the commit with: bashy git ls-remote https://%s", commit, err, CatalogModule)
+		return none, fmt.Errorf("commit %s could not be downloaded and verified; nothing was changed: %w. Use a commit on main (%s)", commit, err, newestCommitHint)
 	}
 	if !sameCommit(info, commit) {
 		return none, fmt.Errorf("commit %s resolved to %s, which is another commit; nothing was changed. A branch or tag may have that name; use all 40 digits of the commit", commit, info.Version)
@@ -285,7 +292,7 @@ func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpd
 	before := s.files(old)
 	stage, err := os.MkdirTemp(s.dir, "new-")
 	if err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
 	defer os.RemoveAll(stage)
 	rel := CatalogRelease{Version: info.Version, Commit: commit, Sum: info.Sum, Installed: time.Now().UTC().Format(time.RFC3339)}
@@ -301,17 +308,17 @@ func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpd
 	// A folder of this version that is still here is left over or damaged.
 	dst := s.versionDir(info.Version)
 	if err := os.RemoveAll(dst); err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
 	if err := os.Rename(stage, dst); err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
 	next := catalogChoice{Active: info.Version, Previous: old.Active}
 	if old.Active == info.Version {
 		next.Previous = old.Previous
 	}
 	if err := s.activate(next); err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
 	s.prune(next)
 	return CatalogUpdate{CatalogStatus: s.status(), Changes: compareCatalogs(before, s.files(next))}, nil
@@ -322,7 +329,7 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 	var none CatalogUpdate
 	l, err := s.lock("undo")
 	if err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
 	defer l.Release()
 	old, err := s.choice()
@@ -331,15 +338,23 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 	}
 	before := s.files(old)
 	next := catalogChoice{Active: old.Previous}
+	note := ""
 	if next.Active != "" {
-		if _, err := os.Stat(s.versionDir(next.Active)); err != nil {
+		if dir, reason := s.use(next); dir == "" {
+			reason, _, _ = strings.Cut(reason, ";")
+			note = fmt.Sprintf("the catalog before it, %s, was skipped: %s", next.Active, reason)
 			next.Active = ""
 		}
 	}
 	if err := s.activate(next); err != nil {
-		return none, err
+		return none, notSwitched(err)
 	}
-	return CatalogUpdate{CatalogStatus: s.status(), Changes: compareCatalogs(before, s.files(next))}, nil
+	return CatalogUpdate{CatalogStatus: s.status(), Note: note, Changes: compareCatalogs(before, s.files(next))}, nil
+}
+
+// notSwitched explains a failure between the checks and the switch.
+func notSwitched(err error) error {
+	return fmt.Errorf("the catalog in use was not changed: %w. Free the disk or fix the folder permissions, then try again; see: bashy fleet status", err)
 }
 
 // activate switches in one step: readers see the old choice or the new one.
@@ -534,6 +549,9 @@ it active, for the terminal and for background services. If any check fails,
 nothing changes. It prints the entries that were added, changed or removed: a
 tool entry holds the command that starts the tool, so read them like code.
 
+The download is verified with Go's public checksum record. Your own Go
+settings (GOPRIVATE, GONOSUMDB, GOSUMDB) can switch that lookup off.
+
 Local changes, shared folders and the organisation's catalog still apply on
 top. A bashy that ships a newer catalog than the download uses its own.
 
@@ -562,6 +580,9 @@ top. A bashy that ships a newer catalog than the download uses its own.
 				return printCatalogJSON(cmd, res)
 			}
 			printCatalogStatus(cmd, res.CatalogStatus)
+			if res.Note != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "note:       %s\n", res.Note)
+			}
 			if len(res.Changes) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "no entry changed")
 			}
