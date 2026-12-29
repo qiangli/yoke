@@ -77,6 +77,108 @@ func TestHostedTodayOffline(t *testing.T) {
 	}
 }
 
+// Words typed before any agent is shown belong to the agent that opens. They
+// never replace a draft that agent already has, and sent words leave no copy.
+func TestHostedTodayEarlyWords(t *testing.T) {
+	const page = `<div id="today-chat-slot" data-hosted="account"></div><script src="/chat.js"></script>`
+	var offline, hold atomic.Bool
+	var sends atomic.Int32
+	sent, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(page))
+		case "/chat.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Write([]byte(artifact.TodayChat))
+		case "/api/today/chat/messages":
+			var q struct{ Op string }
+			json.NewDecoder(r.Body).Decode(&q)
+			if q.Op == "send" {
+				if sends.Add(1) == 1 {
+					close(sent)
+				}
+				if sends.Load() == 3 {
+					select {
+					case <-release:
+					case <-r.Context().Done():
+						return
+					}
+				}
+			} else if hold.Load() {
+				select {
+				case <-sent:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.Header().Set("X-Today-Machine", "desk")
+			w.Header().Set("X-Today-Computers", `[{"name":"desk","id":"desk"}]`)
+			if offline.Load() {
+				w.WriteHeader(503)
+				w.Write([]byte(`{"error":"Waiting for computer","offline":true}`))
+				return
+			}
+			w.Write([]byte(`{"seats":[{"id":"assistant"}],"messages":[{"text":"hello","role":"assistant"}]}`))
+		}
+	}))
+	defer srv.Close()
+	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
+	defer stop()
+	browser, finish := chromedp.NewContext(alloc)
+	defer finish()
+	ctx, cancel := context.WithTimeout(browser, 30*time.Second)
+	defer cancel()
+	run := func(a ...chromedp.Action) {
+		t.Helper()
+		if err := chromedp.Run(ctx, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(s string) chromedp.Action {
+		return chromedp.Poll(s, nil, chromedp.WithPollingTimeout(4*time.Second))
+	}
+	typed := func(s string) chromedp.Action { return chromedp.SendKeys("#today-chat-input", s, chromedp.ByQuery) }
+	kept := func(s string) chromedp.Action {
+		return wait("document.body.innerText.includes('hello') && document.querySelector('#today-chat-input').value===" + s)
+	}
+	offline.Store(true)
+	run(chromedp.Navigate(srv.URL), wait("document.body.innerText.includes('Waiting for computer')"), typed("early"))
+	offline.Store(false)
+	run(chromedp.Reload(), kept("'early'"), chromedp.Reload(), kept("'early'"))
+	// The agent has a draft now; new early words are added under it.
+	offline.Store(true)
+	run(chromedp.Reload(), wait("document.body.innerText.includes('Waiting for computer')"), typed("more"))
+	offline.Store(false)
+	run(chromedp.Click("#today-chat-retry", chromedp.ByQuery), kept(`'early\nmore'`), chromedp.Reload(), kept(`'early\nmore'`),
+		chromedp.Evaluate(`(()=>{const i=document.querySelector('#today-chat-input');i.value='';i.dispatchEvent(new Event('input',{bubbles:true}))})()`, nil),
+		wait("!sessionStorage.length"))
+	// Sent before the first answer names the computer: once, with no copy left.
+	hold.Store(true)
+	run(chromedp.Evaluate("localStorage.clear()", nil), chromedp.Reload(), typed("quick"), chromedp.Click("#today-chat-send", chromedp.ByQuery),
+		// The agent opens at the next regular read, about four seconds later.
+		chromedp.Poll("document.body.innerText.includes('hello')", nil, chromedp.WithPollingTimeout(9*time.Second)),
+		kept("''"), wait("!sessionStorage.length"), chromedp.Reload(), kept("''"))
+	if sends.Load() != 1 {
+		t.Fatalf("sent %d times, want 1", sends.Load())
+	}
+	// A queued message goes out later; the agent's own draft stays kept meanwhile.
+	hold.Store(false)
+	run(typed("own"))
+	offline.Store(true)
+	run(chromedp.Reload(), wait("document.body.innerText.includes('Waiting for computer')"), typed("queued"),
+		chromedp.Click("#today-chat-send", chromedp.ByQuery), wait("!!document.querySelector('.tc-failed')"))
+	offline.Store(false)
+	run(chromedp.Reload(), wait("document.body.innerText.includes('Sending')"),
+		wait("Object.keys(sessionStorage).some(k=>k.startsWith('today.draft.')&&sessionStorage.getItem(k)==='own')"))
+	close(release)
+	run(wait("!document.body.innerText.includes('Sending')"), kept("'own'"), chromedp.Reload(), kept("'own'"))
+	if sends.Load() != 3 {
+		t.Fatalf("sent %d times, want 3", sends.Load())
+	}
+}
+
 func TestHostedTodayComputer(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

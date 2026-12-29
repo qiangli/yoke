@@ -485,6 +485,16 @@
           else sessionStorage.removeItem(name(k));
         } catch {}
       },
+      // Words typed before the computer or the agent was known.
+      move(from) {
+        const text = this.get(from);
+        if (!text || from === key()) return;
+        this.set(from, '');
+        const own = this.get(key());
+        // A queued message is on its way; add only words that are not.
+        if (own && pending?.auto && pending.text === text) return;
+        this.write(own ? own + '\n' + text : text);
+      },
       // The agent being written to is the one to come back to.
       write(text) {
         this.set(key(), text);
@@ -556,11 +566,15 @@
     } catch {}
     if (!choices?.length) return;
     if (!machine) {
+      const early = key(), sending = pending;
+      if (sending) remember(null);
       machine = res.headers.get('X-Today-Machine') || '';
+      drafts.move(early);
       try {
         localStorage.setItem(preference, machine)
       } catch {}
-      restore();
+      if (sending) remember(sending);
+      else restore();
     }
     computer.replaceChildren(...choices.map(c => new Option(c.name, c.id)));
     computer.value = machine;
@@ -794,7 +808,12 @@
       fresh = '';
       closeViewer();
     }
+    const early = !active && key();
     active = a.id;
+    if (early && drafts.get(early)) {
+      drafts.move(early);
+      input.value = drafts.get(key());
+    }
     seen.set(a.id, replies(a));
     for (const row of people.querySelectorAll('[data-agent]'))
       if (row.dataset.agent === active) row.querySelector('.tc-unread')?.remove();
@@ -1280,7 +1299,8 @@
       class: 'tc-who'
     }, 'Sending…'));
     // Do not offer words again that may have arrived; a failed send puts them back.
-    drafts.write('');
+    // Other words in the box are a draft of their own and stay kept.
+    drafts.write(input.value === draft ? '' : input.value);
     list.append(sending);
     list.scrollTop = list.scrollHeight;
     notice.replaceChildren();
