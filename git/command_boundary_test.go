@@ -81,3 +81,21 @@ func TestLastMissingObject(t *testing.T) {
 		t.Errorf("%+v %v", r, e)
 	}
 }
+
+func TestAddExistingIndexVersion(t *testing.T) {
+	d := setupTestRepo(t)
+	t.Setenv("GIT_INDEX_VERSION", "9")
+	lastWrite(t, d, "hello.txt", "changed\n")
+	r, e := Exec(t.Context(), d, []string{"add", "hello.txt"})
+	if e != nil || r.ExitCode != 0 || r.Stderr != "" || runHostApply(t, d, "show", ":hello.txt") != "changed\n" {
+		t.Errorf("add: %+v %v", r, e)
+	}
+	index := filepath.Join(d, ".git", "index")
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	r, e = Exec(t.Context(), d, []string{"add", "-n", "hello.txt"})
+	if _, err := os.Stat(index); e != nil || r.ExitCode != 0 || !os.IsNotExist(err) {
+		t.Errorf("dry run: %+v %v stat=%v", r, e, err)
+	}
+}

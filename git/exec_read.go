@@ -2897,9 +2897,6 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 }
 
 func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, err error) {
-	if v, ok := os.LookupEnv("GIT_INDEX_VERSION"); ok && v != "2" && v != "3" && v != "4" {
-		return nil, refused("invalid GIT_INDEX_VERSION")
-	}
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
@@ -3059,6 +3056,14 @@ func stageAddPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, args 
 			return nil, fmt.Errorf("%w: forced directory or wildcard add", ErrUnsupported)
 		}
 		scopes = append(scopes, name)
+	}
+	// GIT_INDEX_VERSION only selects the format of a new index.
+	if v, ok := os.LookupEnv("GIT_INDEX_VERSION"); !dry && ok && v != "2" && v != "3" && v != "4" {
+		if _, err := os.Lstat(repoIndexPath(repo, wt)); os.IsNotExist(err) {
+			return nil, refused("invalid GIT_INDEX_VERSION")
+		} else if err != nil {
+			return nil, err
+		}
 	}
 	if intent {
 		if len(scopes) == 0 || all || update || dry {
