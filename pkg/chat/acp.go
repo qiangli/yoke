@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/qiangli/yoke/pkg/acp"
 	"github.com/qiangli/yoke/pkg/agentctl"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/llmbudget"
@@ -65,6 +67,9 @@ type acpDriver struct {
 	turn    strings.Builder // the current turn's streamed message chunks
 	thought strings.Builder // reasoning chunks not yet recorded as one event
 	active  bool            // exactly one ACP prompt may be in flight
+	next    []string        // corrections that wait for the stopped turn to end
+	turnCtx context.Context // done when the running turn is stopped
+	stopped context.CancelFunc
 
 	// card and principal are the identity every timeline event carries: the
 	// room card is the same session key the approval queue settles by, so an
@@ -72,6 +77,7 @@ type acpDriver struct {
 	card      string
 	principal string
 
+	control   net.Listener
 	closeOnce sync.Once
 }
 
@@ -246,9 +252,10 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	drv.mu.Unlock()
 	s.acp = drv
 
-	// Join the host room like any other member. CtlSock is empty: an ACP session
-	// is steered through the protocol, not through a pty control socket, and
-	// advertising a socket nobody is listening on would be worse than none.
+	// Join the host room like any other member.
+	if err := s.serveControl(agentID(l)); err != nil {
+		fmt.Fprintf(os.Stderr, "chat: %s runs, but bashy chat steer cannot reach it: %v\n", agentID(l), err)
+	}
 	mode := strings.TrimSpace(opt.Mode)
 	if mode == "" {
 		mode = "session"
@@ -263,6 +270,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		Band:      bindingBand(name),
 		Mode:      mode,
 		Task:      strings.TrimSpace(opt.Task),
+		CtlSock:   s.CtlSock,
 		PID:       os.Getpid(),
 		Cwd:       cwd,
 		Events:    true, // it reports its own turn boundaries — the best kind
@@ -315,16 +323,29 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	return s, true, nil
 }
 
+// correctionNote goes ahead of a message that stopped a running turn, so the
+// agent goes on with its work instead of only answering the message.
+const correctionNote = "(This message arrived while you were working and stopped that turn. Take it into account, then go on with the work, unless it tells you to stop.)"
+
 // prompt starts a turn. It does not block: Start and Say both return as soon as
 // the agent has been asked, and WaitIdle is where a caller waits for the answer
 // — the same shape the pty path has, so callers do not change.
+//
+// A prompt that arrives during a turn is a CORRECTION. ACP has no message for
+// "add this to the running turn", but every agent has cancel: the turn is
+// stopped and the correction is the next prompt of the same session. The
+// stopped turn is not reported as an end, so a waiter gets the corrected one.
 func (d *acpDriver) prompt(text string) error {
 	d.mu.Lock()
 	if d.active {
+		d.next = append(d.next, text)
+		d.stopped()
+		session := d.session
 		d.mu.Unlock()
-		return fmt.Errorf("chat: ACP turn is still active")
+		return d.client.Cancel(context.Background(), session)
 	}
 	d.active = true
+	d.beginLocked()
 	d.mu.Unlock()
 	// Drop any unread report from a previous turn: this turn's boundary is the
 	// only one that can end this turn.
@@ -332,25 +353,101 @@ func (d *acpDriver) prompt(text string) error {
 	case <-d.end:
 	default:
 	}
-	d.mu.Lock()
-	d.turn.Reset()
-	d.mu.Unlock()
+	go d.run(text)
+	return nil
+}
 
-	go func() {
+func (d *acpDriver) beginLocked() {
+	d.turn.Reset()
+	if d.stopped != nil {
+		d.stopped()
+	}
+	d.turnCtx, d.stopped = context.WithCancel(d.ctx)
+}
+
+// run sends the prompt, and after it every correction that arrived meanwhile.
+func (d *acpDriver) run(text string) {
+	for {
 		callCtx, endObservation := startGenAIObservation(d.ctx, d.launch)
 		reason, err := d.client.Prompt(callCtx, d.session, text)
 		d.flushThought()
 		d.mu.Lock()
 		said := d.turn.String()
-		d.turn.Reset()
-		d.active = false
-		d.mu.Unlock()
-		select {
-		case d.end <- acpTurn{text: said, reason: reason, err: err}:
-		default:
+		corrections := d.next
+		d.next = nil
+		// Also after an error: some agents answer a cancelled turn with one. If
+		// the agent is gone, the next prompt says so.
+		again := len(corrections) > 0
+		d.beginLocked()
+		if !again {
+			d.stopped()
+			d.turnCtx = nil
+			d.active = false
+			// Sent under the lock, so a prompt that starts now cannot have
+			// this report arrive after it cleared the channel.
+			select {
+			case d.end <- acpTurn{text: said, reason: reason, err: err}:
+			default:
+			}
 		}
+		d.mu.Unlock()
 		endGenAIObservation(endObservation, d.launch, text, said, string(reason), err)
-	}()
+		if !again {
+			return
+		}
+		text = correctionNote + "\n\n" + strings.Join(corrections, "\n\n")
+	}
+}
+
+// stop ends the running turn and drops corrections that were not delivered.
+func (d *acpDriver) stop() error {
+	d.mu.Lock()
+	d.next = nil
+	if d.stopped != nil {
+		d.stopped()
+	}
+	session := d.session
+	d.mu.Unlock()
+	return d.client.Cancel(context.Background(), session)
+}
+
+// permissionCtx ends with the running turn: an agent whose turn was stopped
+// must get "cancelled" for the question it still has open.
+func (d *acpDriver) permissionCtx(ctx context.Context) (context.Context, func()) {
+	d.mu.Lock()
+	turn := d.turnCtx
+	d.mu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	if turn == nil {
+		return ctx, cancel
+	}
+	release := context.AfterFunc(turn, cancel)
+	return ctx, func() { release(); cancel() }
+}
+
+// serveControl gives the session the control socket every other session has, so
+// chat steer, chat interrupt and meet reach it the same way, behind the same
+// check. ESC means stop; no other key has a meaning without a terminal.
+func (s *Session) serveControl(id string) error {
+	sock, err := sessionSock(id)
+	if err != nil {
+		return err
+	}
+	if err := prepareSessionSocket(sock); err != nil {
+		return err
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(sock, 0o600)
+	s.CtlSock, s.acp.control = sock, ln
+	go agentpty.ServeControl(ln, s.say, func(keys []byte) error {
+		if string(keys) == "\x1b" {
+			return s.acp.stop()
+		}
+		return fmt.Errorf("chat: %s runs over ACP and has no terminal, so a key press does nothing; send text with bashy chat steer %s TEXT", id, id)
+	})
 	return nil
 }
 
@@ -412,7 +509,11 @@ func (s *Session) Rung() agentlaunch.Rung {
 // subprocess, record what the conversation spent, and leave the room.
 func (s *Session) closeACP() {
 	s.acp.closeOnce.Do(func() {
-		_ = s.acp.client.Cancel(context.Background(), s.acp.session)
+		if s.acp.control != nil {
+			_ = s.acp.control.Close()
+			_ = os.Remove(s.CtlSock)
+		}
+		_ = s.acp.stop()
 		_ = s.acp.client.Close()
 		s.mu.Lock()
 		spoke := s.buf.String()
@@ -463,6 +564,11 @@ func (h *acpHandler) RequestPermission(ctx context.Context, req acp.PermissionRe
 		resp acp.PermissionResponse
 		err  error
 	)
+	if h.d != nil {
+		turn, release := h.d.permissionCtx(ctx)
+		defer release()
+		ctx = turn
+	}
 	if h.approvals != nil {
 		resp, err = h.approvals.RequestPermission(ctx, req)
 	} else {

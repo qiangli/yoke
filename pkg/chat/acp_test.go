@@ -3,12 +3,14 @@ package chat
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/acp"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
+	"github.com/qiangli/yoke/pkg/agentpty"
 	"github.com/qiangli/yoke/pkg/fleet"
 )
 
@@ -25,10 +27,15 @@ func TestFakeACPAgentHelper(t *testing.T) {
 		t.Skip("helper process; run via TestACPSessionIsDrivenOverTheProtocol")
 	}
 	agent := acp.NewAgent(
-		acp.RunnerFunc(func(_ context.Context, req acp.TurnRequest) (acp.TurnResponse, error) {
+		acp.RunnerFunc(func(ctx context.Context, req acp.TurnRequest) (acp.TurnResponse, error) {
 			var b strings.Builder
 			for _, p := range req.Prompt {
 				b.WriteString(p.Text)
+			}
+			if strings.Contains(b.String(), "long work") {
+				_ = os.WriteFile(os.Getenv("CHAT_FAKE_ACP_WORKING"), nil, 0o600)
+				<-ctx.Done()
+				return acp.TurnResponse{StopReason: acp.StopReasonCancelled}, nil
 			}
 			if strings.Contains(b.String(), "refuse") {
 				return acp.TurnResponse{Text: "no", StopReason: acp.StopReasonRefusal}, nil
@@ -53,7 +60,13 @@ func pinACPCatalog(t *testing.T) {
 	t.Helper()
 	// Keep the launcher off the developer's own home: room cards, shims and the
 	// event dir all resolve from it.
-	setTestHome(t, t.TempDir())
+	// Short, because the control socket's path has a limit of about 100 bytes.
+	home, err := os.MkdirTemp("/tmp", "yoke-acp-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(home) })
+	setTestHome(t, home)
 	t.Setenv("BASHY_FORCE_AGENT_SHELL", "0")
 	t.Setenv("CHAT_FAKE_ACP_AGENT", "1")
 
@@ -107,8 +120,8 @@ func TestACPSessionIsDrivenOverTheProtocol(t *testing.T) {
 	if got := s.Rung(); got != agentlaunch.RungACPNative {
 		t.Errorf("Rung = %s, want %s", got, agentlaunch.RungACPNative)
 	}
-	if s.CtlSock != "" {
-		t.Errorf("an ACP session advertised a pty control socket: %q", s.CtlSock)
+	if _, err := os.Stat(s.CtlSock); err != nil {
+		t.Errorf("the session has no control socket, so chat steer cannot reach it: %v", err)
 	}
 	if s.EventsPath() != "" {
 		t.Errorf("an ACP session advertised an events file: %q", s.EventsPath())
@@ -339,5 +352,105 @@ func TestBoundModelRefusesACPAndFallsToTheRungBelow(t *testing.T) {
 	// tool:model binding: ACP declines, so the caller falls to the rung below.
 	if _, mine, err := startACPSession(ctx, "fakeacp:somemodel", SessionOptions{Cwd: t.TempDir()}); mine {
 		t.Errorf("a bound model was driven over ACP, collapsing the binding (err=%v)", err)
+	}
+}
+
+// startWorking starts a session whose first turn never ends by itself, and
+// returns when the agent is in it.
+func startWorking(t *testing.T, ctx context.Context) *Session {
+	t.Helper()
+	pinACPCatalog(t)
+	t.Setenv(agentlaunch.ACPEnv, "1")
+	working := filepath.Join(t.TempDir(), "working")
+	t.Setenv("CHAT_FAKE_ACP_WORKING", working)
+	s, err := Start(ctx, "fakeacp", SessionOptions{Prompt: "long work", Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(s.Close)
+	for {
+		if _, err := os.Stat(working); err == nil {
+			return s
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the agent never began its turn")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+func TestACPCorrectionReachesARunningTurn(t *testing.T) {
+	for name, send := range map[string]func(*Session, string) error{
+		"say": (*Session).Say,
+		// What chat steer and meet write.
+		"socket": func(s *Session, text string) error {
+			return agentpty.SendSystemFrame(s.CtlSock, agentpty.TextFrame(text))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			s := startWorking(t, ctx)
+			if err := send(s, "use blue instead"); err != nil {
+				t.Fatalf("send: %v", err)
+			}
+			// One end is reported: that of the corrected turn, not the stopped one.
+			if err := s.WaitIdle(ctx, 30*time.Second); err != nil {
+				t.Fatalf("WaitIdle: %v", err)
+			}
+			if got := s.Turn(); !strings.HasPrefix(got, "ack:"+correctionNote) || !strings.HasSuffix(got, "use blue instead") {
+				t.Errorf("Turn = %q, want the answer to the correction", got)
+			}
+			if got := s.ACPStopReason(); got != string(acp.StopReasonEndTurn) {
+				t.Errorf("ACPStopReason = %q, want end_turn", got)
+			}
+			sock := s.CtlSock
+			s.Close()
+			if _, err := os.Stat(sock); !os.IsNotExist(err) {
+				t.Errorf("the control socket outlived the session: %v", err)
+			}
+		})
+	}
+}
+
+func TestACPInterruptOverTheSocketStopsTheTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	s := startWorking(t, ctx)
+	if err := agentpty.SendSystemFrame(s.CtlSock, agentpty.VerbatimFrame([]byte{0x1b})); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if err := s.WaitIdle(ctx, 30*time.Second); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+	if got := s.ACPStopReason(); got != string(acp.StopReasonCancelled) {
+		t.Errorf("ACPStopReason = %q, want cancelled", got)
+	}
+	if err := s.Say("again"); err != nil {
+		t.Fatalf("Say after a stop: %v", err)
+	}
+	if err := s.WaitIdle(ctx, 30*time.Second); err != nil {
+		t.Fatalf("WaitIdle after a stop: %v", err)
+	}
+	if got := s.Turn(); got != "ack:again" {
+		t.Errorf("Turn = %q, want ack:again", got)
+	}
+}
+
+// A stopped turn withdraws the permission question it still has open.
+func TestACPStopWithdrawsThePermissionQuestion(t *testing.T) {
+	d := &acpDriver{ctx: context.Background()}
+	d.beginLocked()
+	ctx, release := d.permissionCtx(context.Background())
+	defer release()
+	if ctx.Err() != nil {
+		t.Fatal("the question was withdrawn before the stop")
+	}
+	d.stopped()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question outlived the stopped turn")
 	}
 }

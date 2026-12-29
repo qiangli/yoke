@@ -3,12 +3,14 @@ package chat
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qiangli/yoke/pkg/acp"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
+	"github.com/qiangli/yoke/pkg/agentpty"
 )
 
 // TestLiveACPProof asks real agents over ACP. It spends their quota, so it runs
@@ -29,10 +31,11 @@ func TestLiveACPProof(t *testing.T) {
 	for _, name := range strings.Split(names, ",") {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 			defer cancel()
 			began := time.Now()
-			s, err := Start(ctx, name, SessionOptions{Cwd: t.TempDir(), Prompt: "The code word is PLUM. Reply with exactly: READY"})
+			dir := t.TempDir()
+			s, err := Start(ctx, name, SessionOptions{Cwd: dir, Prompt: "The code word is PLUM. Reply with exactly: READY"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +60,35 @@ func TestLiveACPProof(t *testing.T) {
 				t.Fatal(err)
 			}
 			turn("PLUM")
-			t.Logf("%s model %s: two turns over ACP", name, s.launch.Model)
+
+			// A correction in the middle of work: the agent is in a command that
+			// takes a minute, and must drop the rest of that plan.
+			if err := s.Say("In the current directory run these shell commands, each in its own call and in this order: `touch begun`, `sleep 60`, `touch finished`. Then reply with exactly: FINISHED"); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				if _, err := os.Stat(filepath.Join(dir, "begun")); err == nil {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("the agent never ran the first command; it said %q", s.Output())
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			time.Sleep(3 * time.Second)
+			corrected := time.Now()
+			if err := agentpty.SendSystemFrame(s.CtlSock, agentpty.TextFrame("Stop: do not create the file finished. Reply with exactly: CORRECTED")); err != nil {
+				t.Fatal(err)
+			}
+			turn("CORRECTED")
+			if took := time.Since(corrected); took > 45*time.Second {
+				t.Errorf("the correction waited %s for the running command", took)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "finished")); err == nil {
+				t.Error("the agent went on with the old plan")
+			}
+			t.Logf("%s model %s: two turns and a correction over ACP", name, s.launch.Model)
 		})
 	}
 }

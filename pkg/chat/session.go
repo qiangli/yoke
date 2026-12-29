@@ -721,7 +721,7 @@ func (s *Session) Say(text string) error {
 	// the turn.
 	preparedInbox := bus.NewPreparedPreamble(text, nil)
 	if s.launch.roomSession == "" {
-		if s.CtlSock == "" && s.inboxAgent != "" {
+		if (s.acp != nil || s.CtlSock == "") && s.inboxAgent != "" {
 			preparedInbox = bus.PrepareForAgent(s.inboxAgent, text)
 		} else {
 			preparedInbox = bus.PreparePrepend(s.CtlSock, text)
@@ -1034,7 +1034,7 @@ func (s *Session) Interrupt() error {
 	// StopReasonCancelled as a SUCCESSFUL response, so an interrupt is
 	// acknowledged rather than merely sent into a terminal and hoped for.
 	if s.acp != nil {
-		return s.acp.client.Cancel(context.Background(), s.acp.session)
+		return s.acp.stop()
 	}
 	return agentpty.SendSystemFrame(s.CtlSock, agentpty.VerbatimFrame([]byte{0x1b}))
 }

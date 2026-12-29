@@ -140,8 +140,8 @@ func TestYcodeNativeLaunchContractPinned(t *testing.T) {
 	if got := tool.CLI.Launch.SteerExec; got != "bashy ycode -m {model}" {
 		t.Errorf("steer_exec = %q, want bashy ycode -m {model}", got)
 	}
-	if got := tool.CLI.Launch.ACPExec; got != "bashy ycode acp" {
-		t.Errorf("acp_exec = %q, want bashy ycode acp", got)
+	if got := tool.CLI.Launch.ACPExec; got != "bashy ycode acp -m {model}" {
+		t.Errorf("acp_exec = %q, want bashy ycode acp -m {model}", got)
 	}
 	if got := tool.CLI.Launch.PromptPosition; got != "last" {
 		t.Errorf("prompt_position = %q, want last", got)
