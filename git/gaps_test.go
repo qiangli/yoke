@@ -577,14 +577,14 @@ func TestNativeWorktree_AddRemoveList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
-	if !strings.Contains(res.Stdout, wt1) || !strings.Contains(res.Stdout, "["+base+"]") {
+	if !strings.Contains(res.Stdout, filepath.ToSlash(wt1)) || !strings.Contains(res.Stdout, "["+base+"]") {
 		t.Errorf("list = %q, want wt path + [%s]", res.Stdout, base)
 	}
 	res, err = Exec(ctx, dir, []string{"worktree", "list", "--porcelain"})
 	if err != nil {
 		t.Fatalf("list --porcelain: %v", err)
 	}
-	if !strings.Contains(res.Stdout, "worktree "+evalSymlinksPartial(wt1)) || !strings.Contains(res.Stdout, "branch refs/heads/"+base) {
+	if !strings.Contains(res.Stdout, "worktree "+filepath.ToSlash(evalSymlinksPartial(wt1))) || !strings.Contains(res.Stdout, "branch refs/heads/"+base) {
 		t.Errorf("porcelain = %q", res.Stdout)
 	}
 
