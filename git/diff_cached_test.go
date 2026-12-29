@@ -173,8 +173,8 @@ func TestDiffCachedBinaryFileFallsBackToHost(t *testing.T) {
 	if _, err := Exec(ctx, dir, args); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("native binary diff must be refused, not stubbed: %v", err)
 	}
-	if _, err := ExecOrExternal(ctx, dir, args, false); err == nil || !strings.Contains(err.Error(), "--external=true") {
-		t.Fatalf("refusal must name --external=true, got %v", err)
+	if _, err := ExecOrExternal(ctx, dir, args, false); err == nil || !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), args[2]) || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("refusal must name --binary, got %v", err)
 	}
 	res, err := ExecOrExternal(ctx, dir, args, true)
 	if err != nil {
@@ -193,8 +193,8 @@ func TestUnknownFlagUsesHostOnlyWhenExternal(t *testing.T) {
 	dir := stagedRepo(t)
 	ctx := context.Background()
 	args := []string{"diff", "--cached", "--word-diff"}
-	if _, err := ExecOrExternal(ctx, dir, args, false); err == nil || !strings.Contains(err.Error(), "--external=true") {
-		t.Fatalf("want error naming --external=true, got %v", err)
+	if _, err := ExecOrExternal(ctx, dir, args, false); err == nil || !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), args[2]) || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("want error naming --word-diff, got %v", err)
 	}
 	if _, err := ExecOrExternal(ctx, dir, args, true); err != nil {
 		t.Fatalf("external run: %v", err)
@@ -284,5 +284,12 @@ func TestDiffTwoDotPatchUsesConfiguredAbbreviation(t *testing.T) {
 	}
 	if _, err := os.Stat("/usr/bin/git"); err == nil && hostGit(t, dir, args...) != got {
 		t.Fatal("patch differs from host git")
+	}
+}
+
+func TestUnsupportedOptionMessage(t *testing.T) {
+	err := ErrNeedsExternal([]string{"push", "--password", "private-value", "--unknown=value", "https://user:private-value@example.invalid/repo"})
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "--unknown") || !strings.Contains(err.Error(), "nothing was changed") || strings.Contains(err.Error(), "private-value") || strings.Contains(err.Error(), "--external") {
+		t.Fatal("unsafe or incomplete refusal")
 	}
 }

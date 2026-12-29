@@ -174,7 +174,7 @@ func TestRunHost_ShimReenteringBashyGitFailsFast(t *testing.T) {
 
 			res, err := tc.call(ctx, dir, tc.args)
 			if tc.mode == "compat" {
-				if err == nil || !strings.Contains(err.Error(), "--external") || countLines(t, countFile) != 0 {
+				if err == nil || !strings.Contains(err.Error(), "nothing was changed") || countLines(t, countFile) != 0 {
 					t.Fatalf("implicit host invocation: result=%v err=%v", res, err)
 				}
 				return

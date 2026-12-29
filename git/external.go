@@ -55,12 +55,30 @@ func RunExternal(ctx context.Context, dir string, args []string) (*ExecResult, e
 	return runHost(ctx, dir, args)
 }
 
-// ErrNeedsExternal wraps ErrUnsupported with the actionable hint that
-// the verb or flag combination is outside the native engine and a host
-// git is reachable only via --external=true.
+type refusal string
+
+func (e refusal) Error() string { return string(e) }
+func (e refusal) Unwrap() error { return ErrUnsupported }
+
+// ErrNeedsExternal retains its original API for callers of ExecOrExternal.
+// Report the verb and option names only. Operands, config assignments and
+// attached values can contain credentials.
 func ErrNeedsExternal(args []string) error {
-	return fmt.Errorf("git %s is not served by the native git engine; retry with --external=true to run it on a host git: %w",
-		strings.Join(args, " "), ErrUnsupported)
+	names := []string{"git"}
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if i != 0 && !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--") && len(name) > 2 {
+			name = name[:2]
+		}
+		names = append(names, hideSignIn(name))
+	}
+	return refusal(strings.Join(names, " ") + " is not served by bashy git; nothing was changed")
 }
 
 // errHostReads marks a form of log, diff --cached --name-only or ls-remote that
