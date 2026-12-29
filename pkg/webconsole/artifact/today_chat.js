@@ -186,6 +186,11 @@
       const value = JSON.parse(localStorage.getItem(prefs));
       if (Number.isFinite(value?.percent)) percent = value.percent;
       if (['chat', 'page'].includes(value?.closed)) closed = value.closed;
+      // The chat icon on another page asks for the chat (page_links.js).
+      if (!hosted && sessionStorage.getItem('today.chat') === 'open') {
+        sessionStorage.removeItem('today.chat');
+        if (closed === 'chat') closed = '';
+      }
     } catch {}
 
     function save() {
@@ -245,6 +250,14 @@
     }
     const reopen = button('reopen', '');
     reopen.className = 'tc-bar-button tc-reopen';
+    // A closed chat comes back by its icon in the top bar, as on every page.
+    // The hosted page has no such bar and keeps the button.
+    const chatIcon = hosted ? null : document.getElementById('chat-btn');
+    const wayBack = () => closed === 'chat' && chatIcon || reopen;
+    chatIcon?.addEventListener('click', e => {
+      e.preventDefault();
+      toggle('');
+    });
     // The page's top bar is a sibling, so a hosted frame never reloads.
     const edge = el('div', {
       class: 'tc-edge'
@@ -289,7 +302,12 @@
       document.body.classList.toggle('tc-chat-only', closed === 'page');
       document.dispatchEvent(new Event('bashy-panes'));
       closeChat.hidden = closePage.hidden = !!closed;
-      reopen.hidden = !closed;
+      reopen.hidden = !closed || wayBack() !== reopen;
+      if (chatIcon) {
+        chatIcon.hidden = closed !== 'chat';
+        delete chatIcon.dataset.unread;
+        chatIcon.setAttribute('aria-label', 'Show chat');
+      }
       // The way back is in the top bar of the pane that is still open.
       (closed === 'page' ? card.firstChild : edge).append(reopen);
       reopen.textContent = closed === 'page' ? 'Show ' + (app || 'today') : 'Show chat';
@@ -303,7 +321,7 @@
       closed = which;
       display();
       save();
-      (closed ? reopen : prior === 'chat' ? closeChat : closePage).focus();
+      (closed ? wayBack() : prior === 'chat' ? closeChat : closePage).focus();
     }
     closePage.onclick = () => toggle('page');
     closeChat.onclick = () => {
@@ -418,8 +436,8 @@
       const latest = (messages || []).findLast(m => m.role !== 'owner');
       const stamp = JSON.stringify(latest || null);
       if (latest && lastReply !== undefined && lastReply !== stamp && closed === 'chat') {
-        reopen.dataset.unread = 'true';
-        reopen.setAttribute('aria-label', 'Show chat, new reply');
+        wayBack().dataset.unread = 'true';
+        wayBack().setAttribute('aria-label', 'Show chat, new reply');
       }
       lastReply = stamp;
     };

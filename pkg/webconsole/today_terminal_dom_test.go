@@ -452,7 +452,7 @@ func TestTodayTerminalEndToEnd(t *testing.T) {
 	}
 	useChat(t, ctx, chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
 		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), clickChat("Show today"),
-		chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), clickChat("Show chat"),
+		chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), chromedp.Click("#chat-btn", chromedp.ByQuery),
 		chromedp.Click(`//button[normalize-space(.)="Chat"]`, chromedp.BySearch), chromedp.Reload(), clickChat("Orchid"))
 	open()
 	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {

@@ -792,7 +792,13 @@ function buildSettings() {
 
   window.phoneAccess?.open(apps, session);
 }
-document.getElementById("settings-btn").addEventListener("click", () => { buildSettings(); dlg.showModal(); });
+const openSettings = () => { buildSettings(); dlg.showModal(); };
+document.getElementById("settings-btn").addEventListener("click", openSettings);
+// "All settings" on another page leads here.
+if (location.hash === "#settings") {
+  history.replaceState(null, "", location.pathname + location.search);
+  openSettings();
+}
 document.getElementById("clear-favs").addEventListener("click", () => { saveCfg({ favorites: [] }); buildSettings(); render(); });
 document.getElementById("clear-recents").addEventListener("click", () => { saveCfg({ recents: [] }); buildSettings(); render(); });
 dlg.addEventListener("close", () => { window.phoneAccess?.reset(); render(); });

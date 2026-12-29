@@ -310,9 +310,9 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 	return out.String()
 }
 
-// injectTopBar adds what the top of every page shares: the header's bell, and on
-// Apps and Team, which have none of their own, the Needs you box and the stats
-// strip. page_links.js fills them and follows the two settings. Each part is
+// injectTopBar adds what the top of every page shares: the header's chat icon,
+// bell and settings, and on Apps and Team, which have none of their own, the
+// Needs you box and the stats strip. page_links.js fills them and follows the two settings. Each part is
 // written only for a visitor who may read its record.
 func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	if !slices.Contains([]string{"index.html", "today.html", "team.html", "board.html"}, page) {
@@ -329,14 +329,27 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 		}
 	}
 	needs, stats := sprint && allowed("/api/sprint/needs"), s.todayReady(r) && allowed("/today/data.json")
-	if needs {
-		at := "</header>"
-		if page == "index.html" {
-			at = `<button id="theme-btn"`
-		}
-		bell := `<a id="needs-btn" class="iconbtn" href="sprint/#needs" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg><b></b></a>`
-		doc = bytes.Replace(doc, []byte(at), []byte(bell+at), 1)
+	icon := func(path string) string {
+		return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` + path + `</svg>`
 	}
+	tools := ""
+	if stats { // Today is there, and with it the chat
+		hidden := ""
+		if page == "today.html" {
+			hidden = " hidden" // until its chat is closed (today_chat.js)
+		}
+		tools += `<a id="chat-btn" class="iconbtn" href="today/" title="Show chat" aria-label="Show chat"` + hidden + `>` + icon(`<path d="M21 12a8 8 0 0 1-8 8H4l2-3.2A8 8 0 1 1 21 12z"/>`) + `</a>`
+	}
+	if needs {
+		tools += `<a id="needs-btn" class="iconbtn" href="sprint/#needs" hidden>` + icon(`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>`) + `<b></b></a>`
+	}
+	at := `<button id="theme-btn"` // Apps has the whole Settings beside it
+	if page != "index.html" {
+		at = "</header>"
+		tools += `<details id="look-menu" class="page-more"><summary class="iconbtn" title="Settings" aria-label="Settings">` + icon(`<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>`) + `</summary><div class="page-menu"><h2>Show on every page</h2>` +
+			`<label><input type="checkbox" data-look="showNeeds"> Needs you</label><label><input type="checkbox" data-look="showStats"> Stats</label><a href="./#settings">All settings</a></div></details>`
+	}
+	doc = bytes.Replace(doc, []byte(at), []byte(tools+at), 1)
 	if page != "index.html" && page != "team.html" || !needs && !stats {
 		return doc
 	}

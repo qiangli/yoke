@@ -115,7 +115,8 @@ body {
 .page-row button { min-width: 2.25rem; min-height: 2.25rem; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 @media (max-width: 600px) {
   .page-links { order: 1; width: 100%; justify-content: space-around; }
-  .page-links:has(.page-more) { order: 0; width: auto; justify-content: flex-start; }
+  .page-links:has(.page-more) { flex-basis: 100%; } /* a row of its own below the icons */
+  .page-links + script + .spacer { display: block; }
   .page-links:has(.page-more) .hint { display: none; }
 }
 body.has-bg #bar {
@@ -427,8 +428,14 @@ body.standalone.has-bg :is(#bd-page, #team-page) {
 body.no-needs :is(#today-needs, #bd-needs-box, #top-needs),
 body.no-stats :is(#today-status, #bd-page > bashy-stats, #top-stats),
 body.no-needs.no-stats #top-strip { display: none !important; }
-#needs-btn { position: relative; color: var(--warn, #b45309); }
-#needs-btn[hidden] { display: none; }
+#bar .iconbtn[hidden] { display: none; }
+#needs-btn, #chat-btn { position: relative; flex: none; }
+#needs-btn { color: var(--warn, #b45309); }
+#chat-btn[data-unread]::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+#look-menu .iconbtn { display: inline-flex; padding: 0; }
+#look-menu .page-menu { left: auto; right: 0; width: 13rem; }
+#look-menu :is(label, a) { display: flex; align-items: center; gap: .5rem; padding: .45rem .5rem; border-radius: 8px; color: inherit; font-size: .9rem; text-decoration: none; cursor: pointer; }
+#look-menu :is(label, a):hover { background: var(--background); }
 #needs-btn b { position: absolute; top: 0; right: 0; min-width: 1rem; padding: 0 .2rem; box-sizing: border-box;
   border-radius: 1rem; background: #dc2626; color: #fff; font-size: .65rem; line-height: 1rem; text-align: center; }
 

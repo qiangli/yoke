@@ -77,7 +77,7 @@ func TestTodayClosePanels(t *testing.T) {
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
 		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),
 		chromedp.Reload(), seeChat("Show today"), clickChat("Show today"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
-		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), layoutStill("[aria-label='Close chat']"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), clickChat("Show chat"), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
+		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), layoutStill("[aria-label='Close chat']"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), chromedp.Click("#chat-btn", chromedp.ByQuery), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
 }
 
 func TestTodayLocalLinks(t *testing.T) {
@@ -217,7 +217,7 @@ func TestTodayStatsPanel(t *testing.T) {
 		check(fmt.Sprint(width, " chat"))
 		useChat(t, ctx, clickChat("Show today"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
 		check(fmt.Sprint(width, " page"))
-		useChat(t, ctx, clickChat("Show chat"))
+		useChat(t, ctx, chromedp.Click("#chat-btn", chromedp.ByQuery))
 	}
 }
 

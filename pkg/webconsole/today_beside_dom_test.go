@@ -70,7 +70,7 @@ func TestTodayAppBesideChat(t *testing.T) {
 	shot("beside-sprint")
 	run("full and back", chromedp.Click("#today-chat-hide", chromedp.ByQuery), wait(`document.querySelector('#today-app-frame').offsetWidth>1200`))
 	shot("sprint-full")
-	run("chat again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery), shown("sprint/"), kept)
+	run("chat again", chromedp.Click("#chat-btn", chromedp.ByQuery), shown("sprint/"), kept, wait(`!document.querySelector('#chat-btn').offsetWidth`))
 	run("chat full", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), wait(`document.querySelector('#today-chat-reopen').textContent==='Show Sprint'`),
 		// Choosing an app shows it, also when its side was closed.
 		chromedp.Click(link("team/"), chromedp.ByQuery), shown("team/"), kept)
@@ -93,11 +93,11 @@ func TestTodayAppBesideChat(t *testing.T) {
 		chromedp.Click("#today-chat-hide", chromedp.ByQuery), chromedp.Click(link("sprint/"), chromedp.ByQuery), shown("sprint/"),
 		wait(`document.querySelector('#today-app-frame').contentDocument.readyState==='complete'`), chromedp.Sleep(300*time.Millisecond))
 	var low string
-	run("way back", chromedp.Evaluate(`(b=>window.scrollY+' '+b.textContent+' '+(b.getBoundingClientRect().top>=document.querySelector('#bar').getBoundingClientRect().bottom))(document.querySelector('#today-chat-reopen'))`, &low))
+	run("way back", chromedp.Evaluate(`(b=>window.scrollY+' '+b.title+' '+(b.offsetWidth>0&&b.getBoundingClientRect().top>=0))(document.querySelector('#chat-btn'))`, &low))
 	if low != "0 Show chat true" {
 		t.Errorf("Sprint opened with the chat closed: scroll, button, in sight = %q", low)
 	}
-	run("chat comes back", chromedp.Click("#today-chat-reopen", chromedp.ByQuery), seeChat("From Ada"))
+	run("chat comes back", chromedp.Click("#chat-btn", chromedp.ByQuery), seeChat("From Ada"))
 
 	// A narrow screen has no room for two: the link goes to the page as before.
 	run("narrow", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), chromedp.ActionFunc(func(ctx context.Context) error {

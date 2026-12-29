@@ -43,8 +43,12 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	}
 	is := func(what, js string) {
 		t.Helper()
+		// Asked again and again: a page that is changing cannot answer.
 		var got bool
-		if err := chromedp.Run(ctx, chromedp.PollFunction(`()=>!!(`+js+`)`, &got, chromedp.WithPollingTimeout(8*time.Second))); err != nil {
+		for end := time.Now().Add(8 * time.Second); !got && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			_ = chromedp.Run(ctx, chromedp.Evaluate(`!!(`+js+`)`, &got))
+		}
+		if !got {
 			t.Errorf("%s: not so: %s", what, js)
 		}
 	}
@@ -78,6 +82,20 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	is("bell with the page closed", seen+`('#needs-btn')`)
 	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
 	is("Sprint beside the chat has no second Needs you", inFrame+`('#bd-page > bashy-stats')&&!`+inFrame+`('#bd-needs-box')`)
+	// The settings icon is on every page; the chat icon opens the chat with this
+	// page beside it, also when the chat was closed.
+	run("settings icon", chromedp.EmulateViewport(1440, 900), chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('today.layout.local','{"percent":57,"closed":"chat"}')`, nil), chromedp.Navigate(base+"/team/"),
+		chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click(`[data-look=showStats]`, chromedp.ByQuery))
+	is("stats off, Needs you on", `!`+seen+`('#top-stats')&&`+seen+`('#top-needs')&&JSON.parse(localStorage.getItem('bashy.apps.config')).showStats===false`)
+	shot("menu")
+	run("chat icon", chromedp.Click("#chat-btn", chromedp.ByQuery))
+	is("Team beside the open chat", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&!`+seen+`('#chat-btn')&&`+inFrame+`('#team-page')`)
+	run("all settings", chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click(`#look-menu a`, chromedp.ByQuery))
+	is("the Settings of Apps", `location.pathname==='/'&&document.querySelector('#settings').open&&!location.hash`)
+	run("phone", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Sleep(400*time.Millisecond))
+	is("the header fits a phone", `document.querySelector('#bar').scrollWidth<=innerWidth&&['#chat-btn','#look-menu','#all-apps-btn'].every(s=>document.querySelector(s).getBoundingClientRect().right<=innerWidth)`)
+	shot("phone")
+	run("wide", chromedp.EmulateViewport(1280, 800))
 	run("both off", chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('bashy.apps.config','{"v":2,"showNeeds":false,"showStats":false}')`, nil))
 	open = "0"
 	run("nothing waits", chromedp.Navigate(base+"/team/"), chromedp.Sleep(500*time.Millisecond))

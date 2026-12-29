@@ -138,7 +138,7 @@
 })();
 
 // The top bar. Two settings on the Apps page say whether Needs you and the stats
-// are shown. A request is never out of sight: with Needs you hidden, a bell with
+// are shown; the settings icon has the same two. A request is never out of sight: with Needs you hidden, a bell with
 // the count stands in the header while something waits, and opens the list.
 document.addEventListener('DOMContentLoaded', () => {
   const KEY = 'bashy.apps.config', get = id => document.getElementById(id);
@@ -152,15 +152,42 @@ document.addEventListener('DOMContentLoaded', () => {
     const noNeeds = cfg.showNeeds === false;
     document.body.classList.toggle('no-needs', noNeeds || framed);
     document.body.classList.toggle('no-stats', cfg.showStats === false);
+    for (const c of checks) c.checked = cfg[c.dataset.look] !== false;
     if (bell) {
       const lost = failed > 1; // one missed reading is a restart, not news
       // Today with its page closed (chat only) hides its list too.
-      bell.hidden = framed || !(noNeeds || document.body.classList.contains('tc-chat-only')) || !open && !lost;
+      bell.hidden = framed || !lost && !(open && (noNeeds || document.body.classList.contains('tc-chat-only')));
       bell.querySelector('b').textContent = lost ? '!' : open > 99 ? '99+' : open || '';
       bell.title = lost ? 'What waits for you cannot be read now' : open === 1 ? '1 request waits for you' : open + ' requests wait for you';
       bell.setAttribute('aria-label', bell.title);
     }
   }
+  // The settings icon: the same settings as on the Apps page.
+  const look = get('look-menu'), checks = [...look?.querySelectorAll('[data-look]') || []];
+  for (const c of checks) c.onchange = () => {
+    let cfg = {v: 2}; // app.js CFG_VERSION
+    try { cfg = JSON.parse(localStorage.getItem(KEY)) || cfg; } catch {}
+    cfg[c.dataset.look] = c.checked;
+    try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch {}
+    all();
+  };
+  const closeLook = () => { if (look) look.open = false; };
+  document.addEventListener('click', e => { if (!look?.contains(e.target)) closeLook(); });
+  window.addEventListener('blur', closeLook);
+  look?.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !look.open) return;
+    closeLook();
+    look.firstElementChild.focus();
+  });
+  // The chat is on Today. From another page it opens with that page beside it.
+  if (!get('today-chat-slot')) get('chat-btn')?.addEventListener('click', () => {
+    const here = document.querySelector('.page-links a[aria-current][data-beside]');
+    try {
+      sessionStorage.setItem('today.chat', 'open');
+      if (here) sessionStorage.setItem('today.beside', here.pathname);
+      else sessionStorage.removeItem('today.beside');
+    } catch {}
+  });
   async function read(path) {
     const res = await fetch(path, {cache: 'no-store', credentials: 'same-origin'});
     if (!res.ok) throw new Error('HTTP ' + res.status);

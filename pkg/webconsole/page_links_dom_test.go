@@ -85,14 +85,14 @@ func TestPageLinksStarredAndAll(t *testing.T) {
 		return err
 	}), wait(`location.pathname==='/mb/'`))
 	run("phone width", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"),
-		wait(`(n=>n.children.length>1&&n.firstElementChild.textContent==='Today'&&n.getBoundingClientRect().top<document.querySelector('#brand').getBoundingClientRect().bottom)(document.querySelector('.page-links'))`), open,
+		wait(`(n=>n.children.length>1&&n.firstElementChild.textContent==='Today'&&n.getBoundingClientRect().top>=document.querySelector('#brand').getBoundingClientRect().bottom-1&&['#chat-btn','#look-menu','#all-apps-btn'].every(i=>!document.querySelector(i)||document.querySelector(i).getBoundingClientRect().top<document.querySelector('#brand').getBoundingClientRect().bottom))(document.querySelector('.page-links'))`), open,
 		wait(`document.querySelector('.page-menu h2').textContent==='Recent'&&document.querySelector('.page-row a').textContent==='Messages'`),
 		wait(`(r=>r.left>=0&&r.right<=innerWidth&&r.width>150)(document.querySelector('.page-menu').getBoundingClientRect())&&document.documentElement.scrollWidth<=innerWidth`))
 	shot("links-phone")
 	// "…" at the far right: the list and its stars stay in the window.
-	run("crowded", chromedp.EmulateViewport(700, 800), chromedp.Navigate(base+"/team/"),
+	run("crowded", chromedp.EmulateViewport(640, 800), chromedp.Navigate(base+"/team/"),
 		chromedp.Evaluate(`document.querySelector('.page-more').style.marginLeft='auto'`, nil), open,
-		wait(`(()=>{const m=document.querySelector('.page-more').getBoundingClientRect(),r=document.querySelector('.page-menu').getBoundingClientRect(),b=document.querySelector('.page-row button').getBoundingClientRect();return m.right>500&&r.left>=0&&r.right<=innerWidth&&b.right<=innerWidth})()`))
+		wait(`(()=>{const m=document.querySelector('.page-more').getBoundingClientRect(),r=document.querySelector('.page-menu').getBoundingClientRect(),b=document.querySelector('.page-row button').getBoundingClientRect();return innerWidth-m.left<240&&r.left>=0&&r.right<=innerWidth&&b.right<=innerWidth})()`))
 	run("star while open", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"),
 		chromedp.Evaluate(`document.querySelector('.page-menu a[data-app="mb"]').textContent='A longer name'`, nil), open, star("mb"),
 		wait(`(r=>document.querySelector('.page-links > a').textContent==='A longer name'&&r.left>=0&&r.right<=innerWidth)(document.querySelector('.page-menu').getBoundingClientRect())`), star("mb"), chromedp.KeyEvent("\x1b"))
