@@ -55,34 +55,51 @@ func RunExternal(ctx context.Context, dir string, args []string) (*ExecResult, e
 	return runHost(ctx, dir, args)
 }
 
-type refusal string
+// Only unsupported forms are eligible for an explicit retry. A safety
+// refusal (for example a disallowed hook) must never trigger that retry.
+type unsupportedForm struct{ error }
 
-func (e refusal) Error() string { return string(e) }
-func (e refusal) Unwrap() error { return ErrUnsupported }
+func (unsupportedForm) Unwrap() error { return ErrUnsupported }
+
+func refused(reason string) error {
+	return errors.New(reason + "; nothing was changed")
+}
 
 // ErrNeedsExternal retains its original API for callers of ExecOrExternal.
 // Report the verb and option names only. Operands, config assignments and
 // attached values can contain credentials.
 func ErrNeedsExternal(args []string) error {
 	names := []string{"git"}
-	for i, arg := range args {
+	haveVerb := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
 			break
 		}
-		if i != 0 && !strings.HasPrefix(arg, "-") {
+		if !strings.HasPrefix(arg, "-") {
+			if !haveVerb {
+				names = append(names, hideSignIn(arg))
+				haveVerb = true
+			}
 			continue
 		}
-		name, _, _ := strings.Cut(arg, "=")
-		if strings.HasPrefix(name, "-") && !strings.HasPrefix(name, "--") && len(name) > 2 {
+		name, _, attached := strings.Cut(arg, "=")
+		if !attached {
+			switch name {
+			case "--password", "--username", "--ssh-key", "--ssh-key-pass":
+				i++
+			case "-c", "-C", "--git-dir", "--work-tree":
+				if !haveVerb {
+					i++
+				}
+			}
+		}
+		if !strings.HasPrefix(name, "--") && len(name) > 2 {
 			name = name[:2]
 		}
 		names = append(names, hideSignIn(name))
 	}
-	return refusal(refused(strings.Join(names, " ") + " is not served by bashy git").Error())
-}
-
-func refused(reason string) error {
-	return errors.New(reason + "; nothing was changed")
+	return unsupportedForm{refused(strings.Join(names, " ") + " is not served by bashy git")}
 }
 
 // errHostReads marks a form of log, diff --cached --name-only or ls-remote that

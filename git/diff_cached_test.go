@@ -293,3 +293,10 @@ func TestUnsupportedOptionMessage(t *testing.T) {
 		t.Fatal("unsafe or incomplete refusal")
 	}
 }
+
+func TestRefusalWithGlobalOptions(t *testing.T) {
+	err := ErrNeedsExternal([]string{"-c", "user.name=unused", "push", "--password", "--private-value", "--unknown", "--", "--path"})
+	if !errors.Is(err, ErrUnsupported) || !strings.Contains(err.Error(), "push") || !strings.Contains(err.Error(), "--unknown") || strings.Contains(err.Error(), "private-value") || strings.Contains(err.Error(), "--path") {
+		t.Fatal("expected verb and options only")
+	}
+}
