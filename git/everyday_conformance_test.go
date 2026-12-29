@@ -358,3 +358,93 @@ func TestEverydayPushQuarantineHookRefusal(t *testing.T) {
 		t.Fatalf("host git installed quarantined object after pre-receive rejection")
 	}
 }
+
+func TestEverydayExternalDiffScope(t *testing.T) {
+	needHostGitBinary(t)
+	for _, pair := range [][2]string{
+		{"GIT_CONFIG_GLOBAL", os.DevNull},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", "Test"},
+		{"GIT_AUTHOR_EMAIL", "test@example.invalid"},
+		{"GIT_COMMITTER_NAME", "Test"},
+		{"GIT_COMMITTER_EMAIL", "test@example.invalid"},
+		{"GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"},
+		{"GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"},
+	} {
+		t.Setenv(pair[0], pair[1])
+	}
+
+	dir := t.TempDir()
+	hostGit(t, dir, "init", "-q", "-b", "main")
+	write(t, dir, "file.txt", "first\n")
+	hostGit(t, dir, "add", "file.txt")
+	hostGit(t, dir, "commit", "-q", "-m", "first commit")
+	write(t, dir, "file.txt", "second\n")
+	hostGit(t, dir, "add", "file.txt")
+	hostGit(t, dir, "commit", "-q", "-m", "second commit")
+	write(t, dir, "file.txt", "dirty\n")
+
+	helperDir := t.TempDir()
+	marker := filepath.Join(helperDir, "ext-ran")
+	extScript := filepath.Join(helperDir, "ext-diff.sh")
+	scriptBody := "#!/bin/sh\necho ran >\"" + marker + "\"\nexit 0\n"
+	if err := os.WriteFile(extScript, []byte(scriptBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_EXTERNAL_DIFF", extScript)
+
+	assertServedAndNoProgramInHost := func(args ...string) {
+		t.Helper()
+		_ = os.Remove(marker)
+		wantOut, wantErr, wantCode := hostGitCode(t, dir, args...)
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("host git unexpectedly executed GIT_EXTERNAL_DIFF for %v", args)
+		}
+		res, err := Exec(context.Background(), dir, args)
+		if err != nil {
+			t.Fatalf("Exec(%v): unexpected refusal/err=%v", args, err)
+		}
+		if res.ExitCode != wantCode || res.Stdout != wantOut || res.Stderr != wantErr {
+			t.Fatalf("Exec(%v): got (%d, %q, %q), want (%d, %q, %q)",
+				args, res.ExitCode, res.Stdout, res.Stderr, wantCode, wantOut, wantErr)
+		}
+	}
+
+	// Default (GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE unset / false):
+	// diff --quiet and log -p do not invoke the external program in real git, so native serves them.
+	for _, trust := range []string{"", "0", "false"} {
+		t.Setenv("GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE", trust)
+		assertServedAndNoProgramInHost("diff", "--quiet")
+		assertServedAndNoProgramInHost("diff", "--cached", "--quiet")
+		assertServedAndNoProgramInHost("diff", "--quiet", "HEAD^", "HEAD")
+		assertServedAndNoProgramInHost("log", "-p", "-1", "HEAD")
+		assertServedAndNoProgramInHost("log", "--patch", "-1", "HEAD")
+
+		// Plain diff, pathspec "-- --quiet", and log -p --ext-diff must still refuse.
+		if _, err := Exec(context.Background(), dir, []string{"diff"}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("trust=%q plain diff: got %v, want ErrUnsupported", trust, err)
+		}
+		if _, err := Exec(context.Background(), dir, []string{"diff", "--", "--quiet"}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("trust=%q diff -- --quiet: got %v, want ErrUnsupported", trust, err)
+		}
+		if _, err := Exec(context.Background(), dir, []string{"log", "-p", "--ext-diff", "-1", "HEAD"}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("trust=%q log -p --ext-diff: got %v, want ErrUnsupported", trust, err)
+		}
+	}
+
+	// With GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE=1/true, real git runs the program for diff --quiet,
+	// so diff --quiet must be refused, while log -p still does not run it and stays served.
+	for _, trust := range []string{"1", "true"} {
+		t.Setenv("GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE", trust)
+		_ = os.Remove(marker)
+		_, _, hostCode := hostGitCode(t, dir, "diff", "--quiet")
+		if _, err := os.Stat(marker); err != nil || hostCode != 0 {
+			t.Fatalf("trust=%q expected host git diff --quiet to run helper and trust exit 0 (code=%d err=%v)", trust, hostCode, err)
+		}
+		if _, err := Exec(context.Background(), dir, []string{"diff", "--quiet"}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("trust=%q diff --quiet: got %v, want ErrUnsupported", trust, err)
+		}
+		assertServedAndNoProgramInHost("log", "-p", "-1", "HEAD")
+	}
+}
+

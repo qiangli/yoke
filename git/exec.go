@@ -250,11 +250,21 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if os.Getenv("GIT_EXTERNAL_DIFF") != "" {
 		switch args[0] {
 		case "diff", "diff-files", "diff-index", "diff-tree", "show":
-			if !slices.Contains(args[1:], "--no-ext-diff") {
-				return nil, ErrUnsupported
+			var noExtDiff, quiet bool
+			for _, a := range args[1:] {
+				if a == "--" {
+					break
+				}
+				switch a {
+				case "--no-ext-diff":
+					noExtDiff = true
+				case "--ext-diff":
+					noExtDiff = false
+				case "--quiet":
+					quiet = true
+				}
 			}
-		case "log":
-			if slices.ContainsFunc(args[1:], func(a string) bool { return a == "-p" || a == "--patch" }) && !slices.Contains(args[1:], "--no-ext-diff") {
+			if !noExtDiff && !(args[0] == "diff" && quiet && externalDiffUntrusted()) {
 				return nil, ErrUnsupported
 			}
 		}
@@ -414,6 +424,15 @@ func linkedParentRefusal(dir, path string) *ExecResult {
 func finalLink(path string) bool {
 	info, err := os.Lstat(path)
 	return err == nil && info.Mode()&os.ModeSymlink != 0
+}
+
+func externalDiffUntrusted() bool {
+	switch strings.ToLower(os.Getenv("GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE")) {
+	case "", "0", "false", "no", "off":
+		return true
+	default:
+		return false
+	}
 }
 
 // hostReads wraps the refusal of a reading form that a caller may leave to the
