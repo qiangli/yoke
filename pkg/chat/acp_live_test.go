@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,6 +29,14 @@ func TestLiveACPProof(t *testing.T) {
 		t.Setenv("HOME", home)
 	}
 	t.Setenv(agentlaunch.ACPEnv, "1")
+	// A tool with a setup (dsh) runs it in bashy, which this test program is not.
+	bashy, err := exec.LookPath("bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := agentlaunch.SetupShell
+	agentlaunch.SetupShell = func() (string, error) { return bashy, nil }
+	t.Cleanup(func() { agentlaunch.SetupShell = prev })
 	for _, name := range strings.Split(names, ",") {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
