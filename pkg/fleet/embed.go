@@ -2,7 +2,9 @@ package fleet
 
 import (
 	"embed"
+	"io"
 	"io/fs"
+	"slices"
 	"strings"
 
 	fleetdata "github.com/dhnt/fleet"
@@ -71,7 +73,16 @@ func (shippedFS) source(name string) (embed.FS, string) {
 
 func (s shippedFS) Open(name string) (fs.File, error) {
 	src, p := s.source(name)
-	return src.Open(p)
+	f, err := src.Open(p)
+	if err != nil || name != baselineRoot {
+		return f, err
+	}
+	entries, err := s.ReadDir(name)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &shippedRoot{File: f, entries: entries}, nil
 }
 
 func (s shippedFS) ReadFile(name string) ([]byte, error) {
@@ -79,7 +90,36 @@ func (s shippedFS) ReadFile(name string) ([]byte, error) {
 	return src.ReadFile(p)
 }
 
+// ReadDir of baseline itself lists the folders of both sources.
 func (s shippedFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	src, p := s.source(name)
-	return src.ReadDir(p)
+	entries, err := src.ReadDir(p)
+	if err != nil || name != baselineRoot {
+		return entries, err
+	}
+	data, err := fleetdata.FS.ReadDir(".")
+	if err != nil {
+		return nil, err
+	}
+	entries = append(entries, data...)
+	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, nil
+}
+
+// shippedRoot is the open folder baseline/ with the entries of both sources.
+type shippedRoot struct {
+	fs.File
+	entries []fs.DirEntry
+}
+
+func (d *shippedRoot) ReadDir(n int) ([]fs.DirEntry, error) {
+	if n <= 0 || n > len(d.entries) {
+		if n > 0 && len(d.entries) == 0 {
+			return nil, io.EOF
+		}
+		n = len(d.entries)
+	}
+	out := d.entries[:n:n]
+	d.entries = d.entries[n:]
+	return out, nil
 }

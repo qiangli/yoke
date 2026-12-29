@@ -17,6 +17,8 @@ func TestForEachRefCreatorDateShort(t *testing.T) {
 	mustRealGit(t, dir, "tag", "light")
 	t.Setenv("GIT_COMMITTER_DATE", "2025-01-01T00:30:00+0900")
 	mustRealGit(t, dir, "tag", "-a", "v1.0.0", "-m", "one")
+	t.Setenv("GIT_COMMITTER_DATE", "2026-02-03T12:00:00+0000")
+	mustRealGit(t, dir, "tag", "-a", "of-tag", "-m", "a tag of a tag", "v1.0.0")
 	mustRealGit(t, dir, "tag", "tree", "HEAD^{tree}")
 
 	args := []string{"for-each-ref", "--format=%(refname) %(creatordate:short)"}
