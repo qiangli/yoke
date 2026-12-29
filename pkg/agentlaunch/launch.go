@@ -539,6 +539,9 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 				lnch.Tool = bin
 			}
 			lnch.Args, lnch.TakesPrompt = out, false
+			if tool.CLI.Launch.ACPTurns != nil {
+				return lnch, applyACPTurns(&lnch, tool, vars)
+			}
 			return lnch, applySetup(&lnch, tool, vars)
 		}
 		render := func(m string) ([]string, bool) {
@@ -877,12 +880,28 @@ func stripKillSwitchesWith(spec fleet.ToolUnsafe, args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		if _, _, span, unsafe := unsafeAtWith(spec, args, i); unsafe {
+			out = append(out, safeInstead(args[i:i+span], false)...)
 			i += span - 1 // drop a value too; the tool falls back to its default
 			continue
 		}
 		out = append(out, args[i])
 	}
 	return out
+}
+
+// safeInstead names what replaces a removed kill-switch when leaving it out is
+// not safe. zcode runs a one-shot prompt in yolo mode unless another mode is
+// named, so removing `--mode yolo` alone kept its full access: plan writes
+// nothing, build asks (and a prompt nobody can answer is refused).
+func safeInstead(removed []string, readOnly bool) []string {
+	switch strings.Join(removed, "=") {
+	case "--mode=yolo":
+		if readOnly {
+			return []string{"--mode", "plan"}
+		}
+		return []string{"--mode", "build"}
+	}
+	return nil
 }
 
 func ReadOnlyArgs(tool string, args []string) []string {
@@ -894,6 +913,7 @@ func readOnlyArgsWith(spec fleet.ToolUnsafe, tool string, args []string) []strin
 	for i := 0; i < len(args); i++ {
 		if args[i] != "--sandbox" {
 			if _, _, span, unsafe := unsafeAtWith(spec, args, i); unsafe {
+				out = append(out, safeInstead(args[i:i+span], true)...)
 				i += span - 1
 				continue
 			}

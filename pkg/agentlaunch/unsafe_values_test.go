@@ -31,10 +31,12 @@ func TestValueQualifiedUnsafeFlags(t *testing.T) {
 		t.Fatalf("--mode plan is not unsafe: %v", err)
 	}
 
-	want := []string{"-p", "hi"}
+	// zcode's own default for a one-shot prompt is yolo, so a safe mode is named.
+	want := []string{"--mode", "build", "-p", "hi"}
 	if got := StripKillSwitches("zcode", []string{"--mode", "yolo", "-p", "hi"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("StripKillSwitches = %v, want %v", got, want)
 	}
+	want = []string{"--mode", "plan", "-p", "hi"}
 	if got := ReadOnlyArgs("zcode", []string{"--mode=yolo", "-p", "hi"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ReadOnlyArgs = %v, want %v", got, want)
 	}
