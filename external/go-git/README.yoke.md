@@ -17,7 +17,8 @@ Upstream: `github.com/go-git/go-git/v5` at `v5.19.3` (Apache-2.0, see
   under git's own lock files and replaced in one step, locks are removed when a
   signal ends the program, index entries keep conflict stages, extensions and
   flags, and settings that git accepts no longer stop a repository from opening:
-  `config/config.go`, `config/refspec.go`, `options.go`,
+  `config/config.go`, `config/refspec.go`, `internal/pathutil/tree.go`,
+  `options.go`,
   `plumbing/format/index/decoder.go`, `plumbing/format/index/encoder.go`,
   `plumbing/format/index/index.go`, `plumbing/transport/server/server.go`,
   `remote.go`, `repository.go`, `repository_extensions.go`,
@@ -28,7 +29,7 @@ Upstream: `github.com/go-git/go-git/v5` at `v5.19.3` (Apache-2.0, see
   `storage/filesystem/index.go`, `storage/filesystem/reference.go`,
   `storage/filesystem/storage.go`, `storage/memory/storage.go`,
   `utils/merkletrie/filesystem/node.go`, `worktree.go`,
-  `worktree_commit.go`, `worktree_status.go`.
+  `worktree_commit.go`, `worktree_fs.go`, `worktree_status.go`.
 - New files (Sprint 980): `storage/filesystem/internal/lockcleanup/signal_other.go`,
   `storage/filesystem/internal/lockcleanup/signal_unix.go`,
   `storage/filesystem/lockfile.go`.
