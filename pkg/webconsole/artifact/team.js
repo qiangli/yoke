@@ -11,7 +11,14 @@
   const pickerEl = document.getElementById('team-picker');
   const listEl = document.getElementById('team-list');
 
+  const chainEl = document.getElementById('team-chain');
+  const chainRowsEl = document.getElementById('team-chain-rows');
+  const membersTitleEl = document.getElementById('team-members-title');
+  const numberEl = document.getElementById('team-confirm-number');
+  const numberInput = document.getElementById('team-confirm-input');
+
   let pendingAction = null;
+  let openRole = '';
   let lastAddable = [];
 
   function setStatus(text) {
@@ -32,12 +39,16 @@
     if (confirmEl) confirmEl.hidden = true;
   }
 
-  function askConfirm(question, label, action) {
+  function askConfirm(question, label, action, number) {
     pendingAction = action;
+    numberEl.hidden = !number;
+    numberInput.value = '';
+    numberEl.firstElementChild.textContent = number ? 'Type ' + number + ' to confirm: ' : '';
     confirmTextEl.textContent = question;
     confirmYesBtn.textContent = label;
     confirmEl.hidden = false;
-    confirmYesBtn.focus();
+    (number ? numberInput : confirmYesBtn).focus();
+    confirmEl.scrollIntoView({ block: 'nearest' });
   }
 
   confirmCancelBtn.addEventListener('click', hideConfirm);
@@ -47,13 +58,13 @@
     if (fn) await fn();
   });
 
-  async function postAction(path, name) {
+  async function postAction(path, name, extra) {
     try {
       const res = await fetch(path, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name })
+        body: JSON.stringify(Object.assign({ name: name }, extra))
       });
       const data = await res.json().catch(function () { return {}; });
       if (!res.ok) {
@@ -66,10 +77,139 @@
       }
       setStatus(data.message || 'Done.');
       pickerEl.hidden = true;
+      openRole = '';
       await loadTeam();
     } catch (e) {
       setStatus('Could not reach the server right now.');
     }
+  }
+
+  function node(tag, className, text) {
+    const e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text) e.textContent = text;
+    return e;
+  }
+
+  function roleTitle(r) {
+    switch (r.kind) {
+      case 'owner': return 'You';
+      case 'assistant': return 'Personal assistant';
+      case 'steward': return 'Steward, looks after this computer';
+      case 'deputy': return 'Stands in for the steward';
+      case 'manager': return 'Manager of Sprint ' + r.sprint + (r.sprint_title ? ': ' + r.sprint_title : '');
+      case 'worker': return 'Worker on Sprint ' + r.sprint + (r.task ? ': ' + r.task : '');
+      default: return r.role;
+    }
+  }
+
+  function roleState(r) {
+    if (r.kind === 'owner') return '';
+    if (!r.name) return 'Nobody has this role.';
+    if (r.running) return 'Running';
+    return r.kind === 'assistant' ? 'Not running, answers when you write' : 'Not running';
+  }
+
+  // How far a role stands below the owner, by the roles it reports to.
+  function depthOf(r, byRole) {
+    let n = 0;
+    for (let at = r; at && at.reports_to && n < 8; at = byRole.get(at.reports_to)) n++;
+    return n;
+  }
+
+  function renderChain(rows) {
+    chainEl.hidden = membersTitleEl.hidden = !rows.length;
+    const byRole = new Map(rows.map(function (r) { return [r.role, r]; }));
+    chainRowsEl.replaceChildren();
+    for (const r of rows) {
+      const row = node('li', 'tm-row');
+      row.dataset.role = r.role;
+      row.style.setProperty('--depth', depthOf(r, byRole));
+      const main = node('div', 'tm-row-main');
+      const meta = node('div', 'tm-meta');
+      meta.append(node('span', 'tm-role', roleTitle(r)));
+      if (r.name) meta.append(node('span', 'tm-name', r.name));
+      const state = roleState(r);
+      if (state) meta.append(node('span', 'tm-state', state));
+      main.append(meta);
+      row.append(main);
+      if (r.can_change) {
+        const change = node('button', 'tm-btn', r.name ? 'Change' : 'Choose');
+        change.type = 'button';
+        change.setAttribute('aria-label', change.textContent + ': ' + roleTitle(r));
+        change.setAttribute('aria-expanded', 'false');
+        change.addEventListener('click', function () { openChoices(r, row, change); });
+        main.append(change);
+      }
+      chainRowsEl.append(row);
+    }
+  }
+
+  function closeChoices() {
+    openRole = '';
+    for (const e of chainRowsEl.querySelectorAll('.tm-choices')) e.remove();
+    for (const e of chainRowsEl.querySelectorAll('[aria-expanded]')) e.setAttribute('aria-expanded', 'false');
+  }
+
+  async function openChoices(r, row, change) {
+    const again = openRole === r.role;
+    hideConfirm();
+    closeChoices();
+    if (again) return;
+    openRole = r.role;
+    change.disabled = true;
+    try {
+      const res = await fetch('api/team/role?role=' + encodeURIComponent(r.role), {
+        cache: 'no-store',
+        credentials: 'same-origin'
+      });
+      const data = await res.json().catch(function () { return {}; });
+      if (openRole !== r.role) return;
+      if (!res.ok) {
+        openRole = '';
+        setStatus(data.error || 'Could not load the choices right now.');
+        return;
+      }
+      setStatus('');
+      change.setAttribute('aria-expanded', 'true');
+      const list = node('ul', 'tm-choices');
+      for (const o of data.options || []) {
+        const item = node('li', 'tm-choice');
+        item.dataset.member = o.name;
+        const meta = node('div', 'tm-meta');
+        meta.append(node('span', 'tm-name', o.label));
+        if (o.reason) meta.append(node('span', 'tm-state', o.reason));
+        item.append(meta);
+        if (!o.reason) {
+          const pick = node('button', 'tm-btn primary', 'Choose');
+          pick.type = 'button';
+          pick.setAttribute('aria-label', 'Choose ' + o.label);
+          pick.addEventListener('click', function () { chooseFor(r, o, data.confirm); });
+          item.append(pick);
+        }
+        list.append(item);
+      }
+      if (!list.children.length) list.append(node('li', 'tm-choice', 'No one is on your team yet. Add a member first.'));
+      row.append(list);
+    } catch (e) {
+      openRole = '';
+      setStatus('Could not load the choices right now.');
+    } finally {
+      change.disabled = false;
+    }
+  }
+
+  function chooseFor(r, o, number) {
+    let question = 'Make ' + o.label + ' your personal assistant?';
+    if (r.kind === 'steward') {
+      question = 'Make ' + o.label + ' the steward? It starts now and uses its plan while it runs.';
+    } else if (r.kind === 'manager') {
+      question = 'Make ' + o.label + ' the manager of Sprint ' + r.sprint + '? It starts now and uses its plan while it runs.';
+    }
+    askConfirm(question, 'Yes, change', function () {
+      setStatus('Changing…');
+      return postAction('api/team/role', o.name, { role: r.role, confirm: numberInput.value.trim() });
+    }, number);
   }
 
   function renderPicker(addable) {
@@ -223,6 +363,7 @@
           addBtn.hidden = true;
           setStatus('Sign in to see and manage your team.');
           listEl.replaceChildren();
+          renderChain([]);
           return;
         }
         setStatus((data && data.error) || 'Could not load your team right now.');
@@ -237,6 +378,7 @@
         setStatus('Phone codes, app passes, shaping and terminal access stay on your computer.');
       }
       lastAddable = Array.isArray(data.addable) ? data.addable : [];
+      renderChain(data.chain || []);
       renderMembers(data.members || [], data.read_only);
     } catch (e) {
       setStatus('Could not load your team right now.');
@@ -246,6 +388,6 @@
   loadTeam();
   // Keep the list current, but never under a question or an open choice.
   setInterval(function () {
-    if (!document.hidden && confirmEl.hidden && pickerEl.hidden && signInEl.hidden) loadTeam();
+    if (!document.hidden && confirmEl.hidden && pickerEl.hidden && signInEl.hidden && !openRole) loadTeam();
   }, 15000);
 })();

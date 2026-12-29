@@ -25,7 +25,7 @@ type chatAction struct {
 type firstVisit struct {
 	sync.Mutex
 	starts, posts, assignments []chatAction
-	failed                     bool
+	failed, unassigned         bool
 	projects                   string // a fixed answer, when set
 }
 
@@ -33,7 +33,7 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 	return visitRoster(t, true, true, false, false)
 }
 func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (context.Context, *firstVisit) {
-	f := &firstVisit{}
+	f := &firstVisit{unassigned: unassigned}
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/api/team" && !strings.HasPrefix(r.URL.Path, "/api/today/chat/") {
@@ -51,12 +51,6 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 				return a
 			}
 			switch r.URL.Path {
-			case "/api/today/chat/assistant":
-				f.assignments = append(f.assignments, read())
-				unassigned = false
-				encode(map[string]bool{"ok": true})
-			case "/api/today/chat/assistant/options":
-				encode(map[string]any{"candidates": []any{map[string]string{"agent_key": "key-yara", "name": "yara", "nick": "Yara"}}})
 			case "/api/team":
 				members := []any{map[string]any{"agent_key": "key-yara", "name": "yara", "nick": "Yara", "working": busy, "task": "Check inventory"}, map[string]string{"agent_key": "key-maya", "name": "maya", "nick": "Maya"}}
 				if busy {
@@ -111,7 +105,7 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 				for _, a := range f.posts {
 					messages = append(messages, map[string]string{"role": "owner", "text": a.Text, "seat": a.Seat}, map[string]string{"role": "agent", "text": "Received " + a.Text, "seat": a.Seat})
 				}
-				encode(map[string]any{"needs_assistant": unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
+				encode(map[string]any{"needs_assistant": f.unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
 			default:
 				http.NotFound(w, r)
 			}
@@ -270,17 +264,31 @@ func TestTodayNoAssistantStart(t *testing.T) {
 	}
 }
 
-func TestTodayAssistantMenu(t *testing.T) {
-	ctx, f := visitRoster(t, true, true, false, true)
-	useChat(t, ctx, seeChat("Choose an agent to talk to."), chromedp.Poll(`!document.body.innerText.includes('your assistant')`, nil), clickChat("Yara"), seeChat("Start and send"),
-		clickChat("Yara"), clickChat("Make Yara my assistant"),
-		chromedp.Poll(`document.querySelector('#today-chat-send').innerText==='Send'`, nil), clickChat("Yara"), seeChat("your assistant"),
-		chromedp.Poll(`document.querySelector('.tc-agent').innerText.includes('Yara')`, nil),
-		chromedp.Poll(`!document.querySelector('#today-chat-people').innerText.includes('my assistant')`, nil))
+// The Team page makes the change; the chat then follows it on its next poll.
+func (f *firstVisit) assignOnTeamPage(name string) {
 	f.Lock()
 	defer f.Unlock()
-	if len(f.assignments) != 1 || f.assignments[0].Name != "yara" || len(f.starts)+len(f.posts) != 0 {
-		t.Fatal(f.assignments)
+	f.assignments = append(f.assignments, chatAction{Name: name})
+	f.unassigned = false
+}
+
+const (
+	noAppointInChat = `![...document.querySelectorAll('#today-chat-card button')].some(b=>/my assistant|assign/i.test(b.textContent))`
+	teamLinkInList  = `(a=>a&&a.offsetWidth>0&&new URL(a.href).pathname==='/team/'&&a.textContent===%q)(document.querySelector('#today-chat-people .tc-team-link'))`
+)
+
+func TestTodayAssistantMenu(t *testing.T) {
+	ctx, f := visitRoster(t, true, true, false, true)
+	useChat(t, ctx, seeChat("Choose an agent to talk to."), chromedp.Poll(`![...document.querySelectorAll('.tc-agent')].some(r=>r.innerText.includes('your assistant'))`, nil),
+		chromedp.Poll(fmt.Sprintf(teamLinkInList, "Choose your assistant"), nil, chromedp.WithPollingTimeout(5*time.Second)),
+		clickChat("Yara"), seeChat("Start and send"), clickChat("Yara"), chromedp.Poll(noAppointInChat, nil))
+	f.assignOnTeamPage("yara")
+	useChat(t, ctx, chromedp.Reload(), seeChat("Good morning"), chromedp.Click("#today-chat-agent", chromedp.ByQuery), seeChat("your assistant"),
+		chromedp.Poll(`document.querySelector('.tc-agent').innerText.includes('Yara')`, nil))
+	f.Lock()
+	defer f.Unlock()
+	if len(f.assignments) != 1 || len(f.starts)+len(f.posts) != 0 {
+		t.Fatal(f.assignments, f.starts, f.posts)
 	}
 }
 
@@ -293,14 +301,20 @@ func TestTodayAgentListOpensInSight(t *testing.T) {
 
 func TestTodayAssistantChange(t *testing.T) {
 	ctx, f := visitChat(t)
-	useChat(t, ctx, clickChat("Silas"), chromedp.Poll(`!document.body.innerText.includes('my assistant')`, nil),
-		clickChat("Garden plan"), clickChat("Maya"), clickChat("Make Maya my assistant"),
-		chromedp.Poll(`document.querySelector('.tc-agent')?.textContent.includes('your assistant')&&document.querySelector('.tc-agent strong').textContent==='Maya'`, nil))
+	useChat(t, ctx, clickChat("Silas"), clickChat("Garden plan"),
+		// The chat's own button carries Maya's name too, so this opens the list.
+		clickChat("Maya"), chromedp.Poll(noAppointInChat, nil),
+		chromedp.Poll(fmt.Sprintf(teamLinkInList, "Change your assistant"), nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Poll(`document.querySelector('.tc-team-link').previousElementSibling.innerText.includes('your assistant')`, nil))
 	f.Lock()
-	defer f.Unlock()
-	if len(f.assignments) != 1 || f.assignments[0].Name != "maya" {
-		t.Fatal(f.assignments)
+	asked := len(f.assignments)
+	f.Unlock()
+	if asked != 0 {
+		t.Fatal("choosing a member in the chat changed the assistant")
 	}
+	f.assignOnTeamPage("maya")
+	useChat(t, ctx, chromedp.Reload(), seeChat("Good morning"), chromedp.Click("#today-chat-agent", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('.tc-agent')?.textContent.includes('your assistant')&&document.querySelector('.tc-agent strong').textContent==='Maya'`, nil))
 }
 
 func TestTodaySprintPicker(t *testing.T) {

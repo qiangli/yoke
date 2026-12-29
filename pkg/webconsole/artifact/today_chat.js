@@ -446,16 +446,16 @@
   const computerLabel = el('label', {}, 'Computer ', computer);
   computerLabel.hidden = true;
   to.append(computerLabel);
-  const appoint = button('assign', '');
-  // The open list keeps its rows, so this is set whenever it is drawn.
-  function assistantAction(a) {
-    appoint.remove();
-    if (sprintPicker || account || view.phone || !view.can_start || !a?.memberName || a.busy || a.seats.includes('assistant')) return;
-    appoint.textContent = 'Make ' + a.nick + ' my assistant';
-    appoint.disabled = !!view.working;
-    appoint.title = view.working ? 'Wait for your assistant to finish answering.' : '';
-    appoint.onclick = () => assign(a);
-    people.append(appoint);
+  // The assistant is chosen on the Team page. The list only points there.
+  const teamLink = el('a', {class: 'tc-team-link', href: '/team/'}, 'Change your assistant');
+  function assistantAction() {
+    teamLink.remove();
+    if (sprintPicker || account || view.phone || !view.can_start) return;
+    teamLink.textContent = view.needs_assistant ? 'Choose your assistant' : 'Change your assistant';
+    const own = agents.find(a => a.seats.includes('assistant'));
+    const row = own && [...people.children].find(r => r.dataset.agent === own.id);
+    if (row) row.after(teamLink);
+    else people.append(teamLink);
   }
   let machine = '',
     active = '',
@@ -744,7 +744,7 @@
     if (!active && view.needs_assistant && !account) {
       agent.textContent = 'Choose an agent';
       form.hidden = true;
-      assistantAction(null);
+      assistantAction();
       list.replaceChildren(el('div', {class:'tc-empty'}, 'Choose an agent to talk to.'));
       if (!agents.length) unavailable('No team members are available.');
       else if (!people.dataset.opened) {
@@ -768,7 +768,7 @@
       closeViewer();
       terminal.hidden = true;
       send.disabled = true;
-      assistantAction(null);
+      assistantAction();
       unavailable('This agent is no longer available.');
     }
   }
@@ -786,34 +786,6 @@
       enter.disabled = false;
     }
   }
-  async function assign(a) {
-    if (view.working || agent.disabled || a.id !== active) return;
-    closeMenus();
-    epoch++;
-    clearTimeout(timer);
-    agent.disabled = send.disabled = true;
-    try {
-      const res = await fetch('/api/today/chat/assistant', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({name: a.memberName})
-      });
-      if (!res.ok) {
-        const body = await res.json();
-        status(body.error || 'Could not assign the assistant.');
-        return;
-      }
-      notice.replaceChildren();
-      await load();
-    } catch {
-      status('Could not confirm the assistant change.');
-    } finally {
-      agent.disabled = false;
-      send.disabled = !current()?.seat && launch.hidden;
-      schedule(!!view.working);
-    }
-  }
-
   function choose(a, focus = true) {
     if (!a || agent.disabled) return;
     if (active) drafts.set(key(), input.value);
@@ -931,7 +903,7 @@
       send.disabled = true;
       notice.replaceChildren();
     }
-    assistantAction(a);
+    assistantAction();
     const task = (a.task || '').trim().replace(/[.]+$/, '');
     availability.textContent = ended ? a.nick + "'s session has ended." : a.stopped ?
       'This session cannot take messages while stopped.' : a.busy ? a.nick + ' is busy with other work' + (task ? ': ' + task : '') +
@@ -1109,7 +1081,7 @@
     if (agents.length) people.append(el('small', {class:'tc-count'},
       running + (running === 1 ? ' running session. ' : ' running sessions. ') +
       'The feed also counts stopped agents and agents without a chat terminal.'));
-    assistantAction(current());
+    assistantAction();
   }
 
   function workPicker(a, projects) {

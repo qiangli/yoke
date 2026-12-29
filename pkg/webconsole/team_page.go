@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -143,7 +144,13 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 		}
 		members = append(members, v)
 	}
-	if _, paired := pairedDevice(r); paired {
+	_, paired := pairedDevice(r)
+	// The members still help when the roles cannot be read.
+	chain, err := teamChain(currentOSUser(), paired)
+	if err != nil {
+		log.Print("webconsole: could not read who reports to whom: ", err)
+	}
+	if paired {
 		live, ok := s.livePhoneDevice(r, false, false)
 		if !ok {
 			http.Error(w, "Team request refused", http.StatusForbidden)
@@ -154,15 +161,16 @@ func (s *server) handleTeamGet(w http.ResponseWriter, r *http.Request) {
 			members[i].StopReason = ""
 		}
 		if r.Context().Value(phoneConnKey{}) == nil || !live.TeamWrite || !s.scopeAllows(live.Scope, "/api/team/add") {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "read_only": true})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "read_only": true})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "addable": addable, "read_only": false, "can_manage": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "members": members, "chain": chain, "addable": addable, "read_only": false, "can_manage": true})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"members": members,
+		"chain":   chain,
 		"addable": addable,
 	})
 }

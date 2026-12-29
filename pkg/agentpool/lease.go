@@ -179,6 +179,16 @@ func (p *Pool) LeaseForOwner(ctx context.Context, r Request, unattended bool) (S
 	return p.lease(context.WithValue(ctx, yoloKey{}, unattended), r)
 }
 
+// LeaseManagerForOwner starts a sprint's next manager for the signed-in owner.
+// Approvals follow the pool's own setting, as they do for the command.
+func (p *Pool) LeaseManagerForOwner(ctx context.Context, r Request) (Session, error) {
+	if r.Member == "" || r.Sprint < 1 || r.Role != "manager" {
+		return Session{}, errors.New("choose a member and a sprint with bashy sprint handoff --help")
+	}
+	r.Today = true
+	return p.lease(context.WithValue(ctx, projectKey{}, r.Repo), r)
+}
+
 func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 	r.Task = cleanTask(r.Task)
 	if r.Member != "" {

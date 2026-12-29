@@ -5,8 +5,11 @@ package meet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +54,24 @@ type StewardStatus struct {
 	Busy   string               `json:"busy,omitempty"`
 	Detail string               `json:"detail,omitempty"`
 	Agents []StewardAgentOption `json:"agents"`
+	// Members says for each agent of the fleet whether it can take the seat:
+	// StewardMemberOK or why not. Agents lists one agent for each tool and
+	// model, so it cannot answer that for a named member. An agent too weak
+	// for the seat is absent. Nil means the host does not say.
+	Members map[string]string `json:"members,omitempty"`
+}
+
+// The answers in StewardStatus.Members.
+const (
+	StewardMemberOK       = "ok"
+	StewardMemberNotReady = "not_ready" // its tool is not installed
+	StewardMemberNoQuota  = "no_quota"  // its plan or budget is used up
+)
+
+// CanSteward reports whether agent can take the seat on this host.
+func (st StewardStatus) CanSteward(agent string) bool {
+	return st.Members[agent] == StewardMemberOK ||
+		slices.ContainsFunc(st.Agents, func(a StewardAgentOption) bool { return a.Name == agent })
 }
 
 // StewardStartRequest is a Start from the Steward app. Confirm is the seat's
@@ -177,4 +198,53 @@ func handleStewardStop(ctx context.Context) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "accepted", "message": msg})
 	}
+}
+
+// ErrStewardConfirm says the typed number is not the one the page showed.
+var ErrStewardConfirm = errors.New("type the number shown to confirm")
+
+// StewardConfirm is the number the person types before a steward starts, and
+// whether one is needed. A running steward hands over by itself, and a seat
+// that was kept needs no second confirmation.
+func StewardConfirm(st StewardStatus) (string, bool) {
+	return strconv.FormatUint(st.Epoch, 10), !st.Running && !st.SeatKept
+}
+
+// ChangeSteward gives the steward's role to agent for this host's human, by
+// the controls the Steward window already has: a running steward hands over
+// with its note, and with none running the agent starts. ctx must outlive the
+// request. The outcome is posted to the owner's private steward chat.
+func ChangeSteward(ctx context.Context, human, agent, confirm string) (string, error) {
+	if !isHostHuman(human) {
+		return "", errors.New("only this computer's owner can change the steward")
+	}
+	if StewardHost == nil {
+		return "", errors.New("this host cannot run a steward; use bashy steward start")
+	}
+	st, err := StewardHost.Status(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !st.CanSteward(agent) {
+		return "", fmt.Errorf("%s cannot be the steward here; see bashy steward start --help", agent)
+	}
+	if st.Running {
+		if strings.EqualFold(st.Agent, agent) {
+			return "", errors.New("this member is the steward now")
+		}
+		if SwitchPermanentRole == nil {
+			return "", errors.New("this host cannot change a running steward; use bashy steward switch")
+		}
+		if err := SwitchPermanentRole(WithSwitchReplyRoom(ctx, stewardReplyRoom(human)), stewardSwitchRole, agent); err != nil {
+			return "", err
+		}
+		return "handover", nil
+	}
+	if want, need := StewardConfirm(st); need && strings.TrimSpace(confirm) != want {
+		return "", ErrStewardConfirm
+	}
+	if _, err := StewardHost.Start(ctx, StewardStartRequest{Agent: agent, Confirm: strings.TrimSpace(confirm)}, stewardReplyRoom(human)); err != nil {
+		return "", err
+	}
+	return "start", nil
 }

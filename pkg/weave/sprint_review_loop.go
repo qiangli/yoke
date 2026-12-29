@@ -71,7 +71,7 @@ func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string, 
 	body := fmt.Sprintf("sprint #%d handoff: %s", id, brief)
 	var status string
 	if c, ok, err := room.Find(to); err != nil {
-		return err
+		return fmt.Errorf("%w but the new manager was not found: %w", ErrHandoffRecorded, err)
 	} else if ok && (c.ID == to || c.Nick == to) && chat.SteerableCard(c) {
 		steer := steerChecked
 		if leased {
@@ -82,7 +82,7 @@ func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string, 
 		if steer != nil {
 			rec, err := steer(c.ID, from, body)
 			if err != nil {
-				return fmt.Errorf("handoff recorded but steer failed: %w", err)
+				return fmt.Errorf("%w but steer failed: %w", ErrHandoffRecorded, err)
 			}
 			status = rec.TurnStatus()
 		}
@@ -92,7 +92,7 @@ func deliverSprintHandoff(cmd *cobra.Command, id int64, from, to, brief string, 
 			body = fmt.Sprintf("sprint #%d handoff: you are the next manager; read the brief with bashy sprint show %d", id, id)
 		}
 		if _, err := bus.Send(bus.SendRequest{From: from, To: to, Topic: sprintTopic(id), Body: body}); err != nil {
-			return fmt.Errorf("handoff recorded but delivery failed: %w", err)
+			return fmt.Errorf("%w but delivery failed: %w", ErrHandoffRecorded, err)
 		}
 		status = "sent by mb; pending: check with bashy chat sessions"
 	}

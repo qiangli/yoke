@@ -80,6 +80,53 @@
     margin: 0;
     font-size: 1rem;
   }
+  #team-page h2 {
+    margin: 0 0 .6rem;
+    font-size: 1rem;
+  }
+  #team-chain { margin: 0 0 1.75rem; }
+  #team-chain-rows {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+  }
+  .tm-row {
+    padding: .65rem 1rem .65rem calc(1rem + var(--depth, 0) * 1.25rem);
+  }
+  .tm-row + .tm-row { border-top: 1px solid var(--border); }
+  .tm-row-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem .75rem;
+  }
+  .tm-role {
+    font-size: .85rem;
+    color: var(--muted-foreground);
+    overflow-wrap: anywhere;
+  }
+  .tm-choices {
+    list-style: none;
+    margin: .65rem 0 .25rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+  }
+  .tm-choice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .4rem .75rem;
+    border-top: 1px dashed var(--border);
+    padding-top: .5rem;
+  }
+  #team-confirm-input { font: inherit; padding: .3rem .5rem; }
   #team-list {
     display: flex;
     flex-direction: column;
@@ -155,12 +202,20 @@
 
   <section id="team-confirm" role="alertdialog" aria-live="polite" hidden>
     <span id="team-confirm-text"></span>
+    <label id="team-confirm-number" hidden><span></span>
+      <input id="team-confirm-input" inputmode="numeric" autocomplete="off" size="6"></label>
     <div id="team-confirm-actions">
       <button id="team-confirm-cancel" class="tm-btn" type="button">Cancel</button>
       <button id="team-confirm-yes" class="tm-btn primary" type="button">Confirm</button>
     </div>
   </section>
 
+  <section id="team-chain" hidden aria-labelledby="team-chain-title">
+    <h2 id="team-chain-title">Who reports to whom</h2>
+    <ul id="team-chain-rows"></ul>
+  </section>
+
+  <h2 id="team-members-title" hidden>Members</h2>
   <section id="team-picker" hidden></section>
   <section id="team-list" aria-live="polite"></section>
 </main>

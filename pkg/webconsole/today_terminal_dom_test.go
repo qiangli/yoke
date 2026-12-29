@@ -233,9 +233,6 @@ func TestTodayAssistantKeepsTerminal(t *testing.T) {
 			switch r.URL.Path {
 			case "/api/team":
 				writeJSON(w, 200, map[string]any{"members": []any{map[string]any{"name": "sam", "nick": "Sam", "agent_key": "sam-key"}}})
-			case "/api/today/chat/assistant":
-				assigned.Store(true)
-				writeJSON(w, 200, map[string]any{"ok": true})
 			case "/api/today/chat/messages":
 				assistant := map[string]any{"id": "assistant", "name": "Assistant", "live": false}
 				if assigned.Load() {
@@ -256,7 +253,8 @@ func TestTodayAssistantKeepsTerminal(t *testing.T) {
 	useChat(t, ctx, terminalProbe(fakeTerminalWire+`window.screenCaps={"watch":true,"control":true}`), chromedp.EmulateViewport(1320, 820), chromedp.Navigate(base+"/today/"),
 		seeChat("Choose an agent to talk to."), chromedp.Click("#today-chat-people [data-agent=sam-key]", chromedp.ByQuery))
 	requireTerminalButton(t, ctx)
-	useChat(t, ctx, chromedp.Click("#today-chat-agent", chromedp.ByQuery), clickChat("Make Sam my assistant"),
+	assigned.Store(true) // on the Team page
+	useChat(t, ctx, chromedp.Reload(), seeChat("Sam"), chromedp.Click("#today-chat-agent", chromedp.ByQuery),
 		chromedp.Poll(`document.querySelector("#today-chat-people .tc-agent")?.textContent.includes("your assistant")`, nil))
 	requireTerminalButton(t, ctx)
 	useChat(t, ctx, clickChat("Terminal"), chromedp.Poll(`opens.join()==="opaque-launch"`, nil))

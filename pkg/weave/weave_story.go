@@ -1662,13 +1662,25 @@ Use distinct seats even when one tool runs both. For example:
 			}
 			var acquired string
 			var handoffSeatAgent string
-			caller, _ := proveSprintCaller()
+			console, fromConsole := consoleCaller(cmd)
+			var caller bus.ProvenCaller
+			if !fromConsole {
+				caller, _ = proveSprintCaller()
+			}
 			if sprintPoolTarget(to) {
 				if reviewer == "" {
 					return fmt.Errorf("pool handoff requires --reviewer SEAT")
 				}
 				if err := validateSprintOwner(sprintReviewerHolder(reviewer)); err != nil {
 					return fmt.Errorf("reviewer: %w", err)
+				}
+				// Asked again when the card changes; asked here so that a
+				// refusal starts nobody.
+				if err := sprintUnansweredGate(before, "hand off"); err != nil {
+					return fmt.Errorf("%w\n  handoff refused. The lease was not released", err)
+				}
+				if circle == "" && strings.HasPrefix(before.PoolLease, "circle:") {
+					return errRemoteWorkerRetained
 				}
 				if circle != "" {
 					to, acquired, story, err = requestCircle(cmd, id, circle, to, vendor, story, message, reviewer)
@@ -1696,6 +1708,11 @@ Use distinct seats even when one tool runs both. For example:
 				// exact window an arriving agent needs to ask who is taking it.
 				// The room now belongs to the sprint and waits for them.
 				who := weaveStoryConductorName(s, "")
+				// Starting a member takes a while. If the sprint went to
+				// another manager meanwhile, that one keeps it.
+				if acquired != "" && circle == "" && !sameSprintManager(before, s) {
+					return "", fmt.Errorf("%w; see bashy sprint show %d", ErrSprintManagerChanged, id)
+				}
 				if err := sprintUnansweredGate(s, "hand off"); err != nil {
 					return "", fmt.Errorf("%w\n  handoff refused. The lease was not released", err)
 				}
@@ -1703,7 +1720,7 @@ Use distinct seats even when one tool runs both. For example:
 				if to != "" {
 					if strings.HasPrefix(s.PoolLease, "circle:") {
 						if acquired != "" {
-							return "", fmt.Errorf("remote worker retained through sprint end")
+							return "", errRemoteWorkerRetained
 						}
 					} else if acquired != "" {
 						// Releasing a pool lease destroys its session. Keep the
@@ -1772,7 +1789,10 @@ Use distinct seats even when one tool runs both. For example:
 				// stranger's cold start with no brief. That is why the lease is
 				// a heartbeat; the brief follows the same reasoning.
 				s.Continuity = message + sprintStateAddendum(s)
-				if by := caller.String(); !sprintCallerHolds(s, caller) {
+				if by := caller.String(); fromConsole || !sprintCallerHolds(s, caller) {
+					if fromConsole {
+						by = console.owner + " on the Team page"
+					}
 					if by == "" {
 						by = "an unproven caller"
 					}

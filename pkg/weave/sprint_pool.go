@@ -83,6 +83,9 @@ func leaseSprintSeat(cmd *cobra.Command, s *weaveStory, to, vendor string) (agen
 	if err != nil {
 		return agentpool.Session{}, err
 	}
+	if console, ok := consoleCaller(cmd); ok {
+		return p.LeaseManagerForOwner(cmd.Context(), agentpool.Request{Sprint: id, Role: "manager", Repo: console.repo, Member: member})
+	}
 	caller, callerErr := proveSprintCaller()
 	if !sprintCallerHolds(s, caller) {
 		if err := p.MayAppoint(caller, callerErr); err != nil {
