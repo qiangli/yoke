@@ -375,18 +375,18 @@ func TestAgendaOwnSourceAutomaticRecordsDoNotCountAsNeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A runtime crash still counts even with the label, filed through the
+	// real path: Capture -> fileLocal -> issue.File. fileLocal maps class
+	// "panic" to kind "runtime", and issue.File then normalizes a filed
+	// "runtime" kind to kind "bug"/priority "p0" before it is ever saved
+	// (pkg/issue/intake.go), so the stored item carries the label and p0,
+	// not a literal Kind "runtime".
+	feedback.Capture(nil, "bashy app", nil, 2, "panic", "the widget crashed")
+
 	in, err = collectAgenda(now, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A runtime crash still counts even with the label. issue.File normalizes
-	// a filed "runtime" kind to kind "bug"/priority "p0" before it is ever
-	// saved (pkg/issue/intake.go), so there is no real path from Capture to a
-	// stored item whose Kind is literally "runtime" — this one case is a
-	// literal record next to the two real-filed ones above.
-	in.Todos = append(in.Todos, &issue.Issue{ID: "fb-crash", Title: "the widget crashed",
-		Status: todopkg.StatusTodo, Kind: "runtime", Origin: "feedback:feedback",
-		Labels: []string{issue.BashySourceLabel}, Created: now})
 	withMore := buildAgenda(agendaInput{
 		Needs: []agendaNeed{
 			{ID: "r1", Kind: "decision", Title: "Pick the release name", Urgency: "normal", State: "open", Created: now},

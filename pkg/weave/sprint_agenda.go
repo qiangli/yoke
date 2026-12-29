@@ -406,12 +406,13 @@ func buildAgenda(in agendaInput, now time.Time) sprintAgenda {
 			continue
 		}
 		// bashy's own automatic self-reports (fileLocal, origin feedback:feedback)
-		// are not a request to the person unless they are a runtime crash: the
+		// are not a request to the person unless they are a runtime crash or a
+		// p0 bug (a crash filed as kind bug, priority p0, still counts): the
 		// record stays filed and visible in `bashy todo list`, just not on the
 		// agenda. A person or agent filing the same label on purpose (origin
 		// feedback:bashy-source, via `bashy feedback request --source
 		// bashy-source`) still counts.
-		if it.Origin == "feedback:feedback" && slices.Contains(it.Labels, issue.BashySourceLabel) && it.Kind != "runtime" {
+		if it.Origin == "feedback:feedback" && slices.Contains(it.Labels, issue.BashySourceLabel) && it.Kind != "runtime" && it.Priority != "p0" {
 			continue
 		}
 		sev := "grey"
