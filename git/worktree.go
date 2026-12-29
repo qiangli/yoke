@@ -16,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/format/index"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/mattn/go-runewidth"
 )
 
 // This file implements `worktree add/remove/list` over real gitfile linked
@@ -848,8 +849,15 @@ func worktreeList(dir string, porcelain bool) (*ExecResult, error) {
 	if err != nil {
 		return nil, ErrUnsupported
 	}
+	width := 0
+	for _, e := range entries {
+		if n := runewidth.StringWidth(filepath.ToSlash(e.path)); n > width {
+			width = n
+		}
+	}
 	var b strings.Builder
 	for _, e := range entries {
+		e.path = filepath.ToSlash(e.path)
 		if porcelain {
 			b.WriteString("worktree " + e.path + "\n")
 			b.WriteString("HEAD " + e.hash + "\n")
@@ -860,11 +868,11 @@ func worktreeList(dir string, porcelain bool) (*ExecResult, error) {
 			}
 			b.WriteString("\n")
 		} else {
-			b.WriteString(e.path + "  " + e.hash[:7])
+			b.WriteString(e.path + strings.Repeat(" ", width-runewidth.StringWidth(e.path)+2) + e.hash[:7])
 			if e.branch != "" {
 				b.WriteString(" [" + e.branch + "]")
 			} else {
-				b.WriteString(" (detached)")
+				b.WriteString(" (detached HEAD)")
 			}
 			b.WriteString("\n")
 		}

@@ -80,3 +80,19 @@ func TestVerbsFromASubfolder(t *testing.T) {
 		}
 	}
 }
+
+func TestWorktreeListAlignmentMatchesHostGit(t *testing.T) {
+	needHostGit(t)
+	root := eolRepo(t)
+	linked := filepath.Join(t.TempDir(), "a-much-longer-worktree-name")
+	hostGit(t, root, "worktree", "add", "-q", "--detach", linked)
+	for _, args := range [][]string{{"worktree", "list"}, {"worktree", "list", "--porcelain"}} {
+		got, err := Exec(context.Background(), root, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := hostGit(t, root, args...); got.Stdout != want {
+			t.Errorf("%v: got %q, want %q", args, got.Stdout, want)
+		}
+	}
+}

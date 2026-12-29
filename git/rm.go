@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -212,6 +213,13 @@ func nativeRm(ctx context.Context, dir string, args []string) (outcome *ExecResu
 		p := fromFile
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(absDir, p)
+		}
+		// Windows resolves NUL as a device even when it occurs under a
+		// directory. Git treats this pathspec file as missing.
+		if runtime.GOOS == "windows" && strings.EqualFold(filepath.Base(p), "nul") {
+			if fi, err := os.Stat(p); err == nil && fi.Mode()&os.ModeDevice != 0 {
+				return fatal("could not open '%s' for reading: No such file or directory", fromFile)
+			}
 		}
 		data, err := os.ReadFile(p)
 		if err != nil {

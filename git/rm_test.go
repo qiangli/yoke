@@ -257,8 +257,13 @@ func TestNativeRm_MatchesHostGit(t *testing.T) {
 				}
 				return p
 			}
-			hostErr := strings.ReplaceAll(host.Stderr, real(hostRoot), "<root>")
-			nativeErr := strings.ReplaceAll(native.Stderr, real(nativeRoot), "<root>")
+			normalizeRoot := func(message, root string) string {
+				root = real(root)
+				message = strings.ReplaceAll(message, root, "<root>")
+				return strings.ReplaceAll(message, filepath.ToSlash(root), "<root>")
+			}
+			hostErr := normalizeRoot(host.Stderr, hostRoot)
+			nativeErr := normalizeRoot(native.Stderr, nativeRoot)
 			if native.Stdout != host.Stdout || nativeErr != hostErr || native.ExitCode != host.ExitCode {
 				t.Errorf("diverges\n native (exit %d):\n%s%s\n host (exit %d):\n%s%s",
 					native.ExitCode, native.Stdout, nativeErr, host.ExitCode, host.Stdout, hostErr)
