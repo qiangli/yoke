@@ -42,6 +42,11 @@ func TestCommitInterruptedIndexLock(t *testing.T) {
 		os.Stdout.WriteString("locked\n")
 		select {}
 	}
+	// A test started in the background of a script inherits an ignored SIGINT,
+	// which git keeps ignoring. Catching it here gives the child the default.
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGINT, syscall.SIGHUP)
+	defer signal.Stop(caught)
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, 0} {
 		t.Run(sig.String(), func(t *testing.T) {
 			dir := safetyRepo(t)
