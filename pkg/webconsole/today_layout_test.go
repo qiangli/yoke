@@ -45,6 +45,12 @@ func layoutWait(s string) chromedp.Action {
 	return chromedp.Poll(`(()=>{const bar=document.querySelector('[role=separator]'),page=document.querySelector('#today-feed-pane'),chat=document.querySelector('#today-chat-slot'),draft=document.querySelector('textarea');return !!(`+s+`)})()`, nil, chromedp.WithPollingTimeout(5*time.Second))
 }
 
+// layoutStill waits until the element has kept its place for a moment. The page
+// still moves just after a new window size, and a click then lands beside it.
+func layoutStill(selector string) chromedp.Action {
+	return chromedp.Poll(fmt.Sprintf(`(()=>{const b=document.querySelector(%q).getBoundingClientRect(),now=performance.now(),at=[b.x,b.y].join();if(window.stillAt!==at){window.stillAt=at;window.stillSince=now}return now-window.stillSince>300})()`, selector), nil, chromedp.WithPollingTimeout(5*time.Second))
+}
+
 func TestTodayDivider(t *testing.T) {
 	ctx, _ := layoutVisit(t)
 	var x, y float64
@@ -71,7 +77,7 @@ func TestTodayClosePanels(t *testing.T) {
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
 		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),
 		chromedp.Reload(), seeChat("Show today"), clickChat("Show today"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
-		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), clickChat("Show chat"), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
+		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), layoutStill("[aria-label='Close chat']"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), clickChat("Show chat"), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
 }
 
 func TestTodayLocalLinks(t *testing.T) {
