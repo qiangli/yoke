@@ -2,6 +2,7 @@ package agentlaunch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,4 +65,25 @@ func ACPAdapterEnv(a *fleet.ToolACPAdapter, toolPath, model string) []string {
 		out = append(out, strings.NewReplacer("{tool}", toolPath, "{model}", model).Replace(kv))
 	}
 	return out
+}
+
+// applyACPTurns puts bashy's ACP server around a tool that runs one turn per
+// command (acp_turns). The tool's setup runs first, as for any other launch.
+func applyACPTurns(l *Launch, tool fleet.Tool, vars fleet.LaunchVars) error {
+	shell, err := SetupShell()
+	if err != nil || shell == "" {
+		return fmt.Errorf("agent launch: tool %q needs bashy to speak ACP for it, but bashy cannot locate itself: %v", tool.Name, err)
+	}
+	turns, err := json.Marshal(tool.CLI.Launch.ACPTurns)
+	if err != nil {
+		return err
+	}
+	own := l.Tool
+	l.Args = append([]string{"acp", "--turns", string(turns), "--", own}, l.Args...)
+	l.Tool = shell
+	if err := applySetup(l, tool, vars); err != nil {
+		return err
+	}
+	l.SetupWrapped = own
+	return nil
 }

@@ -270,6 +270,31 @@
     "description": "the ACP session lets the client choose the model"
   },
   {
+    "path": "cli.launch.acp_turns",
+    "type": "object",
+    "description": "acp_exec runs one turn; bashy serves ACP around it"
+  },
+  {
+    "path": "cli.launch.acp_turns.prompt",
+    "type": "string",
+    "description": "long option that takes the prompt, joined with ="
+  },
+  {
+    "path": "cli.launch.acp_turns.resume",
+    "type": "string",
+    "description": "flag before the id of the session to go on with"
+  },
+  {
+    "path": "cli.launch.acp_turns.session",
+    "type": "string",
+    "description": "output field with the session id"
+  },
+  {
+    "path": "cli.launch.acp_turns.text",
+    "type": "string",
+    "description": "output field with the answer"
+  },
+  {
     "path": "cli.launch.auth",
     "type": "object",
     "description": "subscription-login check: check_exec argv, ok_match regexes, lane_args pinning"

@@ -443,6 +443,11 @@ type ToolLaunch struct {
 	// only after the tool passed the proof in docs/agent-cli-adapters.md.
 	ACPDefault bool `yaml:"acp_default,omitempty" json:"acp_default,omitempty" doc:"drive live sessions over ACP by default"`
 
+	// ACPTurns is for a tool that does not speak ACP but can go on with a
+	// session from its command line. acp_exec is then the command for ONE turn,
+	// and bashy's own ACP server (`bashy acp --turns`) runs it for each prompt.
+	ACPTurns *ToolACPTurns `yaml:"acp_turns,omitempty" json:"acp_turns,omitempty" doc:"acp_exec runs one turn; bashy serves ACP around it"`
+
 	// ACPAdapter pins the process acp_exec runs when the tool needs a bridge
 	// to speak ACP (or the release that speaks it natively): registry id,
 	// npm release, tarball digest. See acpadapter.go.
@@ -1617,6 +1622,15 @@ type ToolManagedAsset struct {
 	// and runs Entrypoint inside it.
 	Tree       bool   `yaml:"tree,omitempty" json:"tree,omitempty" doc:"unpack the whole archive instead of one member"`
 	Entrypoint string `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty" doc:"executable path inside the unpacked tree (tree only)"`
+}
+
+// ToolACPTurns says how one turn of a session is run and read. The tool prints
+// one JSON object per line; Session and Text name top-level fields in it.
+type ToolACPTurns struct {
+	Prompt  string `yaml:"prompt" json:"prompt" doc:"long option that takes the prompt, joined with ="`
+	Resume  string `yaml:"resume" json:"resume" doc:"flag before the id of the session to go on with"`
+	Session string `yaml:"session" json:"session" doc:"output field with the session id"`
+	Text    string `yaml:"text" json:"text" doc:"output field with the answer"`
 }
 
 // ToolACPAdapter pins the ACP agent process for a tool's acp_exec.

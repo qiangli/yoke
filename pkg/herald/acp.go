@@ -21,12 +21,28 @@ func newACPCmd() *cobra.Command {
 	var agent, role, gateCmd, gateDir, sandbox string
 	var timeout time.Duration
 	var readOnly, allowPremium bool
+	var turns string
 
 	c := &cobra.Command{
 		Use:   "acp",
 		Short: "Serve this machine as an ACP agent over stdin/stdout",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args: func(cmd *cobra.Command, args []string) error {
+			if turns != "" {
+				return cobra.MinimumNArgs(1)(cmd, args)
+			}
+			return cobra.NoArgs(cmd, args)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if turns != "" {
+				runner, err := newTurnRunner(turns, args)
+				if err != nil {
+					return err
+				}
+				server := acp.NewAgent(runner, acp.AgentOptions{}, &eofGraceReader{Reader: os.Stdin}, os.Stdout)
+				<-server.Done()
+				runner.Close()
+				return nil
+			}
 			if err := validateACPSandbox(sandbox, readOnly); err != nil {
 				return err
 			}
@@ -62,6 +78,8 @@ func newACPCmd() *cobra.Command {
 			return nil
 		},
 	}
+	c.Flags().StringVar(&turns, "turns", "", "how the command after -- runs one turn (acp_turns of the tool, as JSON)")
+	_ = c.Flags().MarkHidden("turns") // written by the launcher, not typed
 	c.Flags().StringVar(&agent, "agent", "", "local agent binding to serve")
 	c.Flags().StringVar(&role, "role", "conductor", "local role to serve when --agent is omitted")
 	c.Flags().StringVar(&gateCmd, "gate", "", "local command that verifies each end_turn claim")

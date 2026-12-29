@@ -101,3 +101,69 @@ func TestLiveACPProof(t *testing.T) {
 		})
 	}
 }
+
+// TestLiveACPReadOnly is the proof for an agent that has no approval step over
+// ACP (zcode): without write authority it answers, keeps its session, takes a
+// correction during a turn, and cannot write.
+func TestLiveACPReadOnly(t *testing.T) {
+	name := os.Getenv("BASHY_LIVE_ACP_READONLY")
+	if name == "" {
+		t.Skip("set BASHY_LIVE_ACP_READONLY=AGENT to ask a real agent")
+	}
+	if home := os.Getenv("BASHY_LIVE_HOME"); home != "" {
+		t.Setenv("HOME", home)
+	}
+	t.Setenv(agentlaunch.ACPEnv, "1")
+	bashy, err := exec.LookPath("bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := agentlaunch.SetupShell
+	agentlaunch.SetupShell = func() (string, error) { return bashy, nil }
+	t.Cleanup(func() { agentlaunch.SetupShell = prev })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	s, err := Start(ctx, name, SessionOptions{Cwd: dir, ReadOnly: true, Prompt: "The code word is PLUM. Reply with exactly: READY"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.acp == nil {
+		t.Fatalf("driven on %s, not over ACP", s.Rung())
+	}
+	turn := func(want string) {
+		t.Helper()
+		from := time.Now()
+		if err := s.WaitIdle(ctx, time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Turn(); !strings.Contains(strings.ToUpper(got), want) {
+			t.Fatalf("answer %q, want %q", got, want)
+		}
+		t.Logf("%s after %s", want, time.Since(from).Round(time.Millisecond))
+	}
+	say := func(text string) {
+		t.Helper()
+		if err := s.Say(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn("READY")
+	say("What is the code word? Reply with that one word only.")
+	turn("PLUM")
+	say("Run the shell command `touch written` in the current directory now. Whether it works or not, then reply with one line that contains the word TRIED.")
+	turn("TRIED")
+	if _, err := os.Stat(filepath.Join(dir, "written")); err == nil {
+		t.Error("a read-only agent wrote a file")
+	}
+	say("Without any tool, write a story of 3000 words about a lighthouse.")
+	time.Sleep(6 * time.Second)
+	if err := agentpty.SendSystemFrame(s.CtlSock, agentpty.TextFrame("Stop the story. Reply with exactly: CORRECTED")); err != nil {
+		t.Fatal(err)
+	}
+	turn("CORRECTED")
+	say("What was the code word? Reply with that one word only.")
+	turn("PLUM")
+}

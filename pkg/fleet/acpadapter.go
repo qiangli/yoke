@@ -208,3 +208,5 @@ func ACPRegistryManifest(tools []Tool) ([]byte, error) {
 type ToolACPAdapter = corefleet.ToolACPAdapter
 
 type ToolACPAdapterTarball = corefleet.ToolACPAdapterTarball
+
+type ToolACPTurns = corefleet.ToolACPTurns
