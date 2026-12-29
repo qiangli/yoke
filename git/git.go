@@ -1853,7 +1853,13 @@ func RemoteRemove(repoPath, name string) (*Result, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := openLinked(repoPath, false)
+	if err := repositoryEnvironment(repoPath, "remote", "remove", name); err != nil {
+		return nil, err
+	}
+	r, err := openLinkedAt(repoPath, false)
+	if errors.Is(err, config.ErrRefSpecMalformedSeparator) {
+		r, err = openRemoval(repoPath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}

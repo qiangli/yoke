@@ -5244,6 +5244,9 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 	}
 
 	repo, err := openRepo(dir)
+	if (args[0] == "remove" || args[0] == "rm") && errors.Is(err, config.ErrRefSpecMalformedSeparator) {
+		repo, err = openRemoval(dir)
+	}
 	if err != nil {
 		return nil, ErrUnsupported
 	}

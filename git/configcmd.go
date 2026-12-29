@@ -218,6 +218,12 @@ func readConfigSources(repoPath, scope, guardVerb string) ([]*config.Config, err
 				repoPath = "."
 			}
 			repo, openErr := openRepo(repoPath)
+			if guardVerb == "remote" && errors.Is(openErr, config.ErrRefSpecMalformedSeparator) {
+				repo, openErr = openRemoval(repoPath)
+				if openErr != nil {
+					return nil, openErr
+				}
+			}
 			if openErr != nil {
 				if scope == "--local" {
 					return nil, openErr

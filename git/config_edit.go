@@ -6,6 +6,17 @@ import (
 	"strings"
 )
 
+func configLineEnd(lines []string, i int) int {
+	for {
+		line := strings.TrimSuffix(strings.TrimSuffix(lines[i], "\n"), "\r")
+		i++
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") || i == len(lines) || (len(line)-len(strings.TrimRight(line, "\\")))%2 == 0 {
+			return i
+		}
+	}
+}
+
 // editConfig keeps all bytes outside the selected logical line. Parse section
 // headers with the same reader used by include expansion, including quoted names.
 func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byte, error) {
@@ -14,14 +25,7 @@ func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byt
 	start, end, insert := -1, 0, 0
 	for i := 0; i < len(lines); {
 		begin := i
-		for {
-			line := strings.TrimSuffix(strings.TrimSuffix(lines[i], "\n"), "\r")
-			i++
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") || i == len(lines) || (len(line)-len(strings.TrimRight(line, "\\")))%2 == 0 {
-				break
-			}
-		}
+		i = configLineEnd(lines, begin)
 		line := strings.TrimSpace(lines[begin])
 		if strings.HasPrefix(line, "[") {
 			err := gcfg.ReadWithCallback(strings.NewReader(strings.Join(lines[begin:i], "")), func(s, u, n, v string, implicit bool) error {
@@ -95,15 +99,18 @@ func removeConfigSection(data []byte, section, sub string) ([]byte, bool, error)
 
 // filterConfigSection also drops selected options outside the removed
 // section, including repeated values and their continuation lines.
-func filterConfigSection(data []byte, section, sub string, drop func(string, string, string) bool) ([]byte, bool, error) {
+func filterConfigSection(data []byte, section, sub string, drop func(section, sub, key, value string) bool) ([]byte, bool, error) {
 	var current, subsection string
-	var skip bool
 	var out strings.Builder
 	found, active := false, false
-	continued := false
-	for _, raw := range strings.SplitAfter(string(data), "\n") {
+	lines := strings.SplitAfter(string(data), "\n")
+	for i := 0; i < len(lines); {
+		begin := i
+		i = configLineEnd(lines, begin)
+		raw := strings.Join(lines[begin:i], "")
 		line := strings.TrimSpace(raw)
-		if !continued && strings.HasPrefix(line, "[") {
+		skip := false
+		if strings.HasPrefix(line, "[") {
 			active = false
 			err := gcfg.ReadWithCallback(strings.NewReader(raw), func(s, u, n, v string, implicit bool) error {
 				if n != "" {
@@ -117,17 +124,19 @@ func filterConfigSection(data []byte, section, sub string, drop func(string, str
 				return nil, false, err
 			}
 			found = found || active
-		}
-		comment := !continued && (strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"))
-		if !continued && drop != nil {
-			key, _, _ := strings.Cut(line, "=")
-			if i := strings.IndexAny(key, " \t#;"); i >= 0 {
-				key = key[:i]
+		} else if !active && drop != nil && line != "" && line[0] != '#' && line[0] != ';' {
+			// Decode the logical line so quotes, comments and continuations
+			// have the same meaning as in the complete configuration.
+			err := gcfg.ReadWithCallback(strings.NewReader("[option]\n"+raw), func(_, _, key, value string, _ bool) error {
+				if key != "" {
+					skip = drop(current, subsection, strings.ToLower(key), value)
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, false, err
 			}
-			skip = drop(current, subsection, strings.ToLower(key))
 		}
-		text := strings.TrimRight(raw, "\r\n")
-		continued = !comment && (len(text)-len(strings.TrimRight(text, "\\")))%2 == 1
 		if !active && !skip {
 			out.WriteString(raw)
 		}

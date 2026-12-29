@@ -115,6 +115,9 @@ func checkConfiguredWorktree(dir, verb string) error {
 		}
 	}
 	local, err := localConfigForWorktree(root, common)
+	if verb == "remote" && errors.Is(err, config.ErrRefSpecMalformedSeparator) {
+		local, err = readRemovalConfig(filepath.Join(common, "config"))
+	}
 	if err != nil {
 		return err
 	}
@@ -282,6 +285,12 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 	root, common, err := mainGitDir(dir)
 	if err != nil || verb == "receive-pack" {
 		repo, e := openLinkedAt(dir, false)
+		if verb == "remote" && errors.Is(e, config.ErrRefSpecMalformedSeparator) {
+			repo, e = openRemoval(dir)
+			if e != nil {
+				return "", e
+			}
+		}
 		if e != nil {
 			return "", nil
 		}
