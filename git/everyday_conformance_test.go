@@ -286,3 +286,75 @@ func TestEverydayPrePushHookToURL(t *testing.T) {
 		t.Fatalf("Exec(push default upstream) hook mismatch:\ngot:\n%s\nwant:\n%s", gotDefaultExec, wantDefaultHook)
 	}
 }
+
+func TestEverydayPushQuarantineHookRefusal(t *testing.T) {
+	needHostGitBinary(t)
+	for _, pair := range [][2]string{
+		{"GIT_CONFIG_GLOBAL", os.DevNull},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", "Test"},
+		{"GIT_AUTHOR_EMAIL", "test@example.invalid"},
+		{"GIT_COMMITTER_NAME", "Test"},
+		{"GIT_COMMITTER_EMAIL", "test@example.invalid"},
+		{"GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"},
+		{"GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"},
+	} {
+		t.Setenv(pair[0], pair[1])
+	}
+
+	makeDestAndSrc := func(t *testing.T) (src, dest string) {
+		t.Helper()
+		src = t.TempDir()
+		hostGit(t, src, "init", "-q", "-b", "main")
+		dest = filepath.Join(src, "dest.git")
+		hostGit(t, src, "init", "-q", "--bare", dest)
+		preReceive := "#!/bin/sh\nwhile read old new ref; do\n\ttest \"$(git log -1 --format=%s \"$new\")\" = blocked && exit 1\ndone\nexit 0\n"
+		if err := os.WriteFile(filepath.Join(dest, "hooks", "pre-receive"), []byte(preReceive), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, src, "ok.txt", "accepted\n")
+		hostGit(t, src, "add", "ok.txt")
+		hostGit(t, src, "commit", "-q", "-m", "allowed")
+		return src, dest
+	}
+
+	// Native Push and Exec must refuse cleanly with ErrUnsupported before running client pre-push or writing objects.
+	src, _ := makeDestAndSrc(t)
+	prePushMarker := filepath.Join(src, "pre-push-ran")
+	prePush := "#!/bin/sh\ntouch pre-push-ran\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(src, ".git", "hooks", "pre-push"), []byte(prePush), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	okCommit := strings.TrimSpace(hostGit(t, src, "rev-parse", "HEAD"))
+
+	if _, err := Push(PushOptions{RepoPath: src, Remote: "dest.git", Branch: "HEAD", RunHooks: true}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Push to repo with pre-receive hook: got err=%v, want ErrUnsupported", err)
+	}
+	if _, err := Exec(context.Background(), src, []string{"push", "dest.git", "HEAD"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("Exec push to repo with pre-receive hook: got err=%v, want ErrUnsupported", err)
+	}
+	if _, err := os.Stat(prePushMarker); !os.IsNotExist(err) {
+		t.Fatalf("client pre-push hook ran before destination pre-receive refusal")
+	}
+	if _, _, code := hostGitCode(t, src, "--git-dir=dest.git", "cat-file", "-e", okCommit); code == 0 {
+		t.Fatalf("destination repo received objects despite refusal")
+	}
+
+	// Real git runs pre-receive under quarantine: accepts "allowed", rejects "blocked" without installing objects.
+	hostSrc, _ := makeDestAndSrc(t)
+	allowedOID := strings.TrimSpace(hostGit(t, hostSrc, "rev-parse", "HEAD"))
+	hostGit(t, hostSrc, "push", "-q", "dest.git", "HEAD")
+	if _, _, code := hostGitCode(t, hostSrc, "--git-dir=dest.git", "cat-file", "commit", allowedOID); code != 0 {
+		t.Fatalf("host git did not install accepted commit")
+	}
+	write(t, hostSrc, "bad.txt", "rejected\n")
+	hostGit(t, hostSrc, "add", "bad.txt")
+	hostGit(t, hostSrc, "commit", "-q", "-m", "blocked")
+	blockedOID := strings.TrimSpace(hostGit(t, hostSrc, "rev-parse", "HEAD"))
+	if _, _, code := hostGitCode(t, hostSrc, "push", "dest.git", "HEAD"); code == 0 {
+		t.Fatalf("host git unexpectedly accepted commit rejected by pre-receive")
+	}
+	if _, _, code := hostGitCode(t, hostSrc, "--git-dir=dest.git", "cat-file", "commit", blockedOID); code == 0 {
+		t.Fatalf("host git installed quarantined object after pre-receive rejection")
+	}
+}

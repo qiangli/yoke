@@ -167,6 +167,9 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		if err == gogit.NoErrAlreadyUpToDate {
 			return &ExecResult{Stdout: "Everything up-to-date\n"}, nil
 		}
+		if errors.Is(err, ErrUnsupported) {
+			return nil, err
+		}
 		return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
 	}
 

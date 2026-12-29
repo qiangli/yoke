@@ -81,8 +81,13 @@ func (t *localTransport) NewUploadPackSession(ep *transport.Endpoint, auth trans
 	return &havesFilterSession{UploadPackSession: s, storer: sto}, nil
 }
 
+var receivePackHooks = []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction", "proc-receive"}
+
 func (t *localTransport) NewReceivePackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.ReceivePackSession, error) {
 	ep = localTransportEndpoint(ep)
+	if _, err := checkCommandConfig(context.Background(), ep.Path, "receive-pack", receivePackHooks, false, ""); err != nil {
+		return nil, fmt.Errorf("%w: %w", err, ErrUnsupported)
+	}
 	repo, err := openLinkedAt(ep.Path, false)
 	if err != nil {
 		return nil, err
@@ -160,8 +165,8 @@ type worktreeReceiveSession struct {
 }
 
 func (s *worktreeReceiveSession) ReceivePack(ctx context.Context, req *packp.ReferenceUpdateRequest) (*packp.ReportStatus, error) {
-	if _, err := checkCommandConfig(ctx, s.path, "receive-pack", []string{"pre-receive", "update", "post-receive", "post-update", "reference-transaction", "proc-receive"}, false, ""); err != nil {
-		return nil, err
+	if _, err := checkCommandConfig(ctx, s.path, "receive-pack", receivePackHooks, false, ""); err != nil {
+		return nil, fmt.Errorf("%w: %w", err, ErrUnsupported)
 	}
 	if !s.protectBranch {
 		return s.ReceivePackSession.ReceivePack(ctx, req)
