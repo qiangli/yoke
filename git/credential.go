@@ -24,6 +24,12 @@ import (
 // challengeAuth allows one retry of an anonymous HTTPS request. Keep the
 // original transport error on failure. Never forward either helper stream.
 func challengeAuth(ctx context.Context, err error, current transport.AuthMethod, dir, remote string) transport.AuthMethod {
+	return challengeAuthIn(ctx, err, current, dir, dir, remote)
+}
+
+// Clone consults only system and global config, but a helper specified with
+// a relative path still runs from the directory of the command.
+func challengeAuthIn(ctx context.Context, err error, current transport.AuthMethod, configDir, dir, remote string) transport.AuthMethod {
 	if current != nil || !errors.Is(err, transport.ErrAuthenticationRequired) {
 		return nil
 	}
@@ -42,7 +48,7 @@ func challengeAuth(ctx context.Context, err error, current transport.AuthMethod,
 	if activeHostFallback() != "" {
 		return nil // preserve the restriction on starting helper processes
 	}
-	cfgs, err := configSources(dir, "")
+	cfgs, err := configSources(configDir, "")
 	if err != nil {
 		return nil
 	}

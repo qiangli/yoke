@@ -637,7 +637,7 @@ func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, e
 		}
 		alternates = append(alternates, objs)
 	}
-	res, err := cloneWithContext(ctx, opts)
+	res, err := cloneWithContext(ctx, dir, opts)
 	if err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 	}

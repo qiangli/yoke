@@ -236,10 +236,29 @@ func TestCredentialCommandOrder(t *testing.T) {
 	t.Setenv("GIT_CONFIG_VALUE_1", "!echo username=u #")
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'credential.helper'='!echo password=p #' 'credential.helper=unused'")
 	const url = "https://example.invalid/project"
-	for _, a := range [][]string{{"ls-remote", url}, {"-c", "credential.helper=", "-c", "credential.helper=!echo username=u #", "-ccredential.helper=!echo password=p #", "ls-remote", url}} {
-		res, err := Exec(t.Context(), dir, a)
+	check := func(args ...string) {
+		t.Helper()
+		res, err := Exec(t.Context(), dir, args)
 		if err != nil || res.ExitCode != 0 || !strings.Contains(res.Stdout, "HEAD") {
 			t.Error("ordered helper chain failed")
 		}
+	}
+	check("ls-remote", url)
+	p.want.Password = "command"
+	check("-c", "credential.helper=", "-c", "credential.helper=!echo username=u #", "-ccredential.helper=!echo password=command #", "ls-remote", url)
+	// Clone uses the caller's directory to locate its helper, but does not
+	// inherit the local repository configuration from that directory.
+	write(t, dir, "answer", "username=u\npassword=command\n")
+	write(t, dir, "helper", "#!/bin/sh\ncat answer\n")
+	if err := os.Chmod(filepath.Join(dir, "helper"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	helper := "./helper"
+	if runtime.GOOS == "windows" {
+		helper = "!sh ./helper"
+	}
+	res, err := Exec(t.Context(), dir, []string{"-c", "credential.helper=", "-c", "credential.helper=" + helper, "clone", url, "copy"})
+	if err != nil || res.ExitCode != 0 {
+		t.Error("clone with relative helper failed")
 	}
 }

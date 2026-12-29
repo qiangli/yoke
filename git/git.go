@@ -144,7 +144,7 @@ func Clone(opts CloneOptions) (*Result, error) {
 	if opts.RunHooks {
 		ctx = hookContext(ctx, ".", "clone")
 	}
-	res, err := cloneWithContext(ctx, opts)
+	res, err := cloneWithContext(ctx, ".", opts)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +154,7 @@ func Clone(opts CloneOptions) (*Result, error) {
 	}
 	return res, err
 }
-func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, returnErr error) {
+func cloneWithContext(ctx context.Context, dir string, opts CloneOptions) (result *Result, returnErr error) {
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
@@ -228,7 +228,7 @@ func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, r
 		return plainClone(opts.Path, cloneOpts)
 	}
 	r, err := clone()
-	if a := challengeAuth(ctx, err, cloneOpts.Auth, outsideRepositories(), opts.URL); a != nil {
+	if a := challengeAuthIn(ctx, err, cloneOpts.Auth, outsideRepositories(), dir, opts.URL); a != nil {
 		cloneOpts.Auth = a
 		r, err = clone()
 	}
