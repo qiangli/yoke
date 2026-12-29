@@ -34,8 +34,8 @@ func TestLastPushClone(t *testing.T) {
 		t.Chdir(child)
 		if _, err := Push(PushOptions{RepoPath: child, RunHooks: true}); err == nil {
 			t.Errorf("push succeeded, hook=%v origin=%s", hook, runHostApply(t, child, "remote", "get-url", "origin"))
-		} else {
-			t.Log(err)
+		} else if hook && !strings.Contains(err.Error(), "update hook") || !hook && !strings.Contains(err.Error(), "rejected") {
+			t.Errorf("hook=%v: %v", hook, err)
 		}
 		if runHostApply(t, d, "rev-parse", "HEAD") != before {
 			t.Fatal("destination changed")
@@ -55,5 +55,14 @@ func TestLastOriginStart(t *testing.T) {
 	}
 	if name := strings.TrimSpace(runHostApply(t, clone, "rev-parse", "--symbolic-full-name", "@{u}")); name != "refs/remotes/origin/master" {
 		t.Error(name)
+	}
+}
+
+func TestLastCloneHelperRefused(t *testing.T) {
+	// An occupied directory keeps the test offline even without the protocol guard.
+	d := t.TempDir()
+	lastWrite(t, d, "stay", "original")
+	if _, e := Clone(CloneOptions{URL: "ext::unsupported", Path: d}); e == nil || !strings.Contains(e.Error(), "nothing was changed") {
+		t.Errorf("expected helper refusal, got %v", e)
 	}
 }

@@ -163,6 +163,9 @@ func Clone(opts CloneOptions) (*Result, error) {
 	return res, err
 }
 func cloneWithContext(ctx context.Context, dir string, opts CloneOptions) (result *Result, returnErr error) {
+	if strings.HasPrefix(opts.URL, "ext::") {
+		return nil, refused("native clone cannot run the ext remote helper")
+	}
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}

@@ -179,7 +179,7 @@ func (s *worktreeReceiveSession) ReceivePack(ctx context.Context, req *packp.Ref
 	for _, cmd := range req.Commands {
 		_, other := branchUsedByOtherWorktree(wt, cmd.Name)
 		if cmd.Name == head.Target() || other {
-			return nil, fmt.Errorf("refusing to update checked out branch: %s", cmd.Name)
+			return nil, fmt.Errorf("[remote rejected] refusing to update checked out branch: %s", cmd.Name)
 		}
 	}
 	return s.ReceivePackSession.ReceivePack(ctx, req)
