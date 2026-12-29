@@ -6,23 +6,23 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	raw "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // challengeAuth allows one retry of an anonymous HTTPS request. Keep the
-// original transport error if Git or its helper is unavailable. Neither
-// helper output stream belongs in an error or a remote URL. Asking the
-// configured helper is the one thing the native engine leaves to the host git:
-// without it a person's stored sign-in would not work.
+// original transport error on failure. Never forward either helper stream.
 func challengeAuth(err error, current transport.AuthMethod, dir, remote string) transport.AuthMethod {
 	if current != nil || !errors.Is(err, transport.ErrAuthenticationRequired) {
 		return nil
@@ -39,33 +39,120 @@ func challengeAuth(err error, current transport.AuthMethod, dir, remote string) 
 	if strings.ContainsAny(u.Host+path, "\x00\r\n") {
 		return nil // never allow a decoded URL to add protocol fields
 	}
-	input := "protocol=https\nhost=" + u.Host + "\n"
-	if path != "" {
-		input += "path=" + path + "\n"
+	cfgs, err := configSources(dir, "")
+	if err != nil {
+		return nil
+	}
+	var helpers []string
+	var auth githttp.BasicAuth
+	var usePath bool
+	apply := func(opts raw.Options) {
+		for _, o := range opts {
+			switch strings.ToLower(o.Key) {
+			case "helper":
+				if o.Value == "" {
+					helpers = nil
+				} else {
+					helpers = append(helpers, o.Value)
+				}
+			case "username":
+				auth.Username = o.Value
+			case "usehttppath":
+				usePath = enabledStatusBool(strings.ToLower(o.Value))
+			}
+		}
+	}
+	for _, cfg := range cfgs {
+		section := cfg.Raw.Section("credential")
+		apply(section.Options)
+		for _, sub := range section.Subsections {
+			scope, e := url.Parse(sub.Name)
+			if e != nil || scope.Scheme != u.Scheme || scope.User != nil || !strings.EqualFold(scope.Host, u.Host) {
+				continue
+			}
+			prefix := strings.Trim(scope.Path, "/")
+			if prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/") {
+				apply(sub.Options)
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	res, err := runHostInput(ctx, dir, []string{"-c", "credential.interactive=false", "credential", "fill"}, strings.NewReader(input+"\n"))
-	if err != nil || res.ExitCode != 0 {
-		return nil
-	}
-	var auth githttp.BasicAuth
-	for line := range strings.SplitSeq(res.Stdout, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+	for _, helper := range helpers {
+		input := "protocol=https\nhost=" + u.Host + "\n"
+		if usePath && path != "" {
+			input += "path=" + path + "\n"
+		}
+		if auth.Username != "" {
+			input += "username=" + auth.Username + "\n"
+		}
+		if auth.Password != "" {
+			input += "password=" + auth.Password + "\n"
+		}
+		if strings.ContainsAny(auth.Username+auth.Password, "\x00\r\n") {
+			return nil
+		}
+		answer, ok := credentialGet(ctx, dir, helper, input+"\n")
 		if !ok {
-			break
+			continue
 		}
-		switch key {
-		case "username":
-			auth.Username = value
-		case "password":
-			auth.Password = value
+		for line := range strings.SplitSeq(answer, "\n") {
+			key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+			if !ok {
+				break
+			}
+			if strings.ContainsAny(value, "\x00\r") {
+				return nil
+			}
+			switch key {
+			case "username":
+				auth.Username = value
+			case "password":
+				auth.Password = value
+			case "quit":
+				if enabledStatusBool(strings.ToLower(value)) {
+					return nil
+				}
+			}
+		}
+		if auth.Username != "" && auth.Password != "" {
+			return &auth
 		}
 	}
-	if auth.Username == "" || auth.Password == "" {
-		return nil
+	return nil
+}
+
+// Only configured commands enter the shell. URL fields and partial answers
+// travel through stdin, never through command arguments.
+func credentialGet(ctx context.Context, dir, helper, input string) (string, bool) {
+	script := strings.HasPrefix(helper, "!")
+	if script {
+		helper = helper[1:]
+	} else if !filepath.IsAbs(helper) {
+		helper = "git-credential-" + helper
 	}
-	return &auth
+	var cmd *exec.Cmd
+	if script || strings.ContainsAny(helper, " \t'\"") {
+		sh := "sh"
+		if runtime.GOOS == "windows" {
+			var err error
+			sh, err = windowsHookShell()
+			if err != nil {
+				return "", false
+			}
+		}
+		cmd = exec.CommandContext(ctx, sh, "-c", helper+" get")
+	} else {
+		cmd = exec.CommandContext(ctx, helper, "get")
+	}
+	cmd.Dir = dir
+	cmd.Env = withEnv(os.Environ(), "GIT_TERMINAL_PROMPT", "0")
+	cmd.Env = withEnv(cmd.Env, "GIT_ASKPASS", "")
+	cmd.Env = withEnv(cmd.Env, "SSH_ASKPASS", "")
+	cmd.Stdin = strings.NewReader(input)
+	cmd.WaitDelay = 2 * time.Second
+	answer, err := cmd.Output()
+	return string(answer), err == nil || errors.Is(err, exec.ErrWaitDelay)
 }
 
 func pushWithHelper(repo *gogit.Repository, dir string, opts *gogit.PushOptions) error {

@@ -178,3 +178,27 @@ func TestFailedCommandHidesSignIn(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 }
+
+func TestCredentialHelperWithoutGit(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
+	t.Setenv("GIT_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write(t, dir, "git", "#!/bin/sh\necho invoked > called\nexit 42\n")
+	write(t, dir, "git-credential-fixture", "#!/bin/sh\n[ \"$1\" = get ] || exit 1\nprintf 'username=u\\npassword=p\\n'\n")
+	for _, name := range []string{"git", "git-credential-fixture"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, dir, "config", "[credential]\n helper = fixture\n")
+	auth, _ := challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project").(*githttp.BasicAuth)
+	if _, err := os.Stat(filepath.Join(dir, "called")); !os.IsNotExist(err) {
+		t.Error("started git")
+	}
+	if auth == nil || auth.Username != "u" || auth.Password != "p" {
+		t.Error("missing helper answer")
+	}
+}

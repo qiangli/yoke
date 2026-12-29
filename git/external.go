@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"time"
 )
 
 // HostFallbackEnv marks child processes spawned by runHost so a PATH git
@@ -40,8 +39,7 @@ var currentExecutable = os.Executable
 //     the day those verbs route, with no call-site change.
 //
 // Both preserve exit codes in ExecResult. A missing host binary with an
-// unrouted verb fails loud (128), never silently. Only credential fill supplies
-// stdin, to ask a configured helper after an HTTPS challenge.
+// unrouted verb fails loud (128), never silently.
 
 // RunExternal runs a git argv through the native tier, falling back to
 // the host git binary with the verbatim argv on ErrUnsupported.
@@ -100,10 +98,6 @@ func ExecOrExternal(ctx context.Context, dir string, args []string, external boo
 }
 
 func runHost(ctx context.Context, dir string, args []string) (*ExecResult, error) {
-	return runHostInput(ctx, dir, args, nil)
-}
-
-func runHostInput(ctx context.Context, dir string, args []string, input io.Reader) (*ExecResult, error) {
 	self, _ := currentExecutable()
 	if marker := activeHostFallback(); marker != "" {
 		return &ExecResult{
@@ -138,23 +132,10 @@ func runHostInput(ctx context.Context, dir string, args []string, input io.Reade
 		cmd.Dir = dir
 	}
 	cmd.Env = withEnv(os.Environ(), HostFallbackEnv, path)
-	if input != nil {
-		cmd.Stdin = input
-		cmd.Env = withEnv(cmd.Env, "GIT_TERMINAL_PROMPT", "0")
-		cmd.Env = withEnv(cmd.Env, "GIT_ASKPASS", "")
-		cmd.Env = withEnv(cmd.Env, "SSH_ASKPASS", "")
-	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if input != nil {
-		// A credential helper may leave a process behind that holds the pipes.
-		cmd.WaitDelay = 2 * time.Second
-	}
 	rerr := cmd.Run()
-	if errors.Is(rerr, exec.ErrWaitDelay) {
-		rerr = nil // it ended well and had answered
-	}
 	if rerr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(rerr, &exitErr) {
