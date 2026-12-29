@@ -130,3 +130,35 @@ func TestTeamChainInBrowser(t *testing.T) {
 		t.Fatal("the page is wider than a phone")
 	}
 }
+
+// A list that arrives late never takes away the choice the person just opened.
+func TestTeamChoiceSurvivesRefresh(t *testing.T) {
+	e := setupTeamRoles(t)
+	ctx, base := teamBrowser(t, e.h, e.owner)
+	wait := func(js string) chromedp.Action {
+		return chromedp.Poll(js, nil, chromedp.WithPollingTimeout(5*time.Second))
+	}
+	const assistant, steward = `.tm-row[data-role="assistant"]`, `.tm-row[data-role="steward"]`
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"),
+		chromedp.WaitVisible(assistant+" button", chromedp.ByQuery),
+		// Hold every list from here until the page is told to go on.
+		chromedp.Evaluate(`(() => {
+			const real = window.fetch, held = new Promise(go => { window.letGo = go });
+			window.fetch = async (path, init) => {
+				const res = await real(path, init);
+				if (path === 'api/team') { window.waiting = true; await held }
+				return res;
+			};
+		})()`, nil),
+		chromedp.Click(assistant+" button", chromedp.ByQuery),
+		chromedp.Click(assistant+` .tm-choice[data-member="yara-tm"] button`, chromedp.ByQuery),
+		chromedp.Click("#team-confirm-yes", chromedp.ByQuery),
+		wait(`window.waiting === true`),
+		chromedp.Click(steward+" button", chromedp.ByQuery),
+		wait(`!!document.querySelector('`+steward+` .tm-choice')`),
+		chromedp.Evaluate(`window.letGo()`, nil),
+		wait(`document.querySelector('`+assistant+`').innerText.includes('Yara')`),
+		wait(`!!document.querySelector('`+steward+` .tm-choice[data-member="yara-tm"] button')`)); err != nil {
+		t.Fatal(err)
+	}
+}

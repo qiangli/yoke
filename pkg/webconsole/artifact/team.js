@@ -120,8 +120,15 @@
   function renderChain(rows) {
     chainEl.hidden = membersTitleEl.hidden = !rows.length;
     const byRole = new Map(rows.map(function (r) { return [r.role, r]; }));
+    // An open choice keeps its row; a list that arrives late must not close it.
+    const open = openRole && [...chainRowsEl.children].find(function (e) { return e.dataset.role === openRole; });
+    if (!byRole.has(openRole)) openRole = '';
     chainRowsEl.replaceChildren();
     for (const r of rows) {
+      if (open && r.role === openRole) {
+        chainRowsEl.append(open);
+        continue;
+      }
       const row = node('li', 'tm-row');
       row.dataset.role = r.role;
       row.style.setProperty('--depth', depthOf(r, byRole));
