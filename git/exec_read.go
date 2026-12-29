@@ -128,7 +128,7 @@ func resolveRevParseObject(repo *gogit.Repository, dir, spec string) (plumbing.H
 	}
 	return resolveReadObjectWithWarn(repo, dir, spec)
 }
-func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRevParse(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -144,7 +144,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 				query = args[i : i+2]
 				i++
 			}
-			part, err := nativeRevParse(context.Background(), dir, query)
+			part, err := nativeRevParse(ctx, dir, query)
 			if err != nil || part.ExitCode != 0 {
 				return part, err
 			}
@@ -190,7 +190,7 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			if len(args) < n {
 				return nil, ErrUnsupported
 			}
-			part, err := nativeRevParse(context.Background(), dir, args[:n])
+			part, err := nativeRevParse(ctx, dir, args[:n])
 			if err != nil {
 				return nil, err
 			}
@@ -334,6 +334,31 @@ func nativeRevParse(_ context.Context, dir string, args []string) (*ExecResult, 
 			name := filepath.Clean(args[1])
 			if name == "index" && os.Getenv("GIT_INDEX_FILE") != "" {
 				return &ExecResult{Stdout: os.Getenv("GIT_INDEX_FILE") + "\n"}, nil
+			}
+			if args[1] == "hooks" || strings.HasPrefix(args[1], "hooks/") {
+				hooks, found := ConfigOverridesFromContext(ctx)["core.hookspath"]
+				if !found {
+					if hooks, found, err = ConfigGet(dir, "core.hookspath"); err != nil {
+						return nil, err
+					}
+				}
+				if found {
+					if rest, ok := strings.CutPrefix(hooks, "~/"); ok {
+						home, err := os.UserHomeDir()
+						if err != nil {
+							return nil, err
+						}
+						hooks = filepath.Join(home, rest)
+					} else if hooks == "" || hooks[0] == '~' {
+						return nil, ErrUnsupported
+					}
+					if !filepath.IsAbs(hooks) && worktreeRoot != "" {
+						if hooks, err = filepath.Rel(absDir, filepath.Join(worktreeRoot, hooks)); err != nil {
+							return nil, err
+						}
+					}
+					return &ExecResult{Stdout: filepath.ToSlash(hooks) + strings.TrimPrefix(args[1], "hooks") + "\n"}, nil
+				}
 			}
 			if mapper, ok := repoFilesystemStorage(repo.Storer); ok {
 				if mapped, ok := mapper.Filesystem().(interface{ PathRoot(string) string }); ok {

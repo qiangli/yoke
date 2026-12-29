@@ -86,6 +86,47 @@ func TestGitPathFromSubdirectory(t *testing.T) {
 		}
 	}
 }
+
+// core.hooksPath decides where hooks are; every other path stays in .git.
+func TestGitPathHooksMatchesHost(t *testing.T) {
+	host, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no host git")
+	}
+	dir := round5Repo(t)
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, value := range []string{"unset", ".git/custom-hooks", "my/hooks", "../out", "~/h", filepath.ToSlash(home) + "/all"} {
+		if value != "unset" {
+			if err := exec.Command(host, "-C", dir, "config", "core.hooksPath", value).Run(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, at := range []string{".", "d"} {
+			for _, args := range [][]string{{"--git-path", "hooks"}, {"--git-path", "hooks/abc"}, {"--git-path", "hooksx"}, {"--path-format=absolute", "--git-path", "hooks"}} {
+				args = append([]string{"rev-parse"}, args...)
+				cmd := exec.Command(host, args...)
+				cmd.Dir = filepath.Join(dir, at)
+				want, err := cmd.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := round5Run(t, cmd.Dir, args...).Stdout; got != string(want) {
+					t.Errorf("%s, in %s: %v = %q, want %q", value, at, args, got, want)
+				}
+			}
+		}
+	}
+	ctx := WithConfigOverrides(context.Background(), map[string]string{"core.hookspath": "once"})
+	if got, err := Exec(ctx, dir, []string{"rev-parse", "--git-path", "hooks/a"}); err != nil || got.Stdout != "once/a\n" {
+		t.Errorf("with -c: %+v, %v", got, err)
+	}
+}
+
 func TestHashObjectInput(t *testing.T) {
 	dir := round5Repo(t)
 	ctx := WithCommandInput(context.Background(), strings.NewReader("hello\n"))
