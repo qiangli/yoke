@@ -18,7 +18,7 @@ Upstream: `github.com/go-git/go-git/v5` at `v5.19.3` (Apache-2.0, see
   signal ends the program, index entries keep conflict stages, extensions and
   flags, and settings that git accepts no longer stop a repository from opening:
   `config/config.go`, `config/refspec.go`, `internal/pathutil/tree.go`,
-  `options.go`,
+  `options.go`, `plumbing/format/config/decoder.go`,
   `plumbing/format/index/decoder.go`, `plumbing/format/index/encoder.go`,
   `plumbing/format/index/index.go`, `plumbing/transport/server/server.go`,
   `remote.go`, `repository.go`, `repository_extensions.go`,

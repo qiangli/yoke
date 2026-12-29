@@ -176,20 +176,22 @@ func TestRemoteCleanupFailure(t *testing.T) {
 }
 
 func TestRemoveMultipleUpstreamMerges(t *testing.T) {
-	d := cleanupClone(t, setupTestRepo(t), false)
-	runHostApply(t, d, "config", "--add", "branch.work/current.merge", "refs/heads/second")
-	if _, err := RemoteRemove(d, "origin"); err != nil {
+	src := setupTestRepo(t)
+	got, want := cleanupClone(t, src, false), cleanupClone(t, src, false)
+	for _, d := range []string{got, want} {
+		runHostApply(t, d, "config", "--add", "branch.work/current.merge", "refs/heads/second")
+	}
+	runHostApply(t, want, "remote", "remove", "origin")
+	if _, err := RemoteRemove(got, "origin"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(runHostApply(t, d, "config", "--local", "--list"), "branch.work/current.merge=") {
-		t.Fatal("left upstream merge settings")
-	}
+	compareCleanup(t, got, want)
 }
 
 func TestRemoteRemoveFetchScope(t *testing.T) {
 	src := setupTestRepo(t)
 	runHostApply(t, src, "branch", "feat")
-	for _, mode := range []string{"single", "narrow", "none", "negative", "mapped", "typed"} {
+	for _, mode := range []string{"single", "narrow", "none", "negative", "continued", "mapped", "typed"} {
 		t.Run(mode, func(t *testing.T) {
 			clone := func() string {
 				d := filepath.Join(t.TempDir(), "copy")
@@ -201,6 +203,16 @@ func TestRemoteRemoveFetchScope(t *testing.T) {
 				switch mode {
 				case "none":
 					runHostApply(t, d, "config", "--unset-all", "remote.origin.fetch")
+				case "continued":
+					runHostApply(t, d, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+					path := filepath.Join(d, ".git", "config")
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, append(data, []byte("[remote \"origin\"]\nfetch = ^refs/heads/fe\\\nat\n")...), 0644); err != nil {
+						t.Fatal(err)
+					}
 				case "negative", "typed":
 					runHostApply(t, d, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
 					runHostApply(t, d, "config", "--add", "remote.origin.fetch", "^refs/heads/feat")
@@ -253,6 +265,56 @@ func TestRemoteRemoveRepeatedPush(t *testing.T) {
 					runHostApply(t, want, "config", "--unset-all", key, "^origin$")
 				}
 			}
+			if _, err := RemoteRemove(got, "origin"); err != nil {
+				t.Fatal(err)
+			}
+			compareCleanup(t, got, want)
+		})
+	}
+}
+
+func TestRemoteRemoveContinued(t *testing.T) {
+	src := setupTestRepo(t)
+	got, want := cleanupClone(t, src, false), cleanupClone(t, src, false)
+	for _, d := range []string{got, want} {
+		runHostApply(t, d, "config", "--unset-all", "remote.origin.fetch")
+		runHostApply(t, d, "config", "--unset-all", "remote.pushDefault")
+		path := filepath.Join(d, ".git", "config")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = append(data, []byte("[remote \"origin\"]\nfetch = +refs/heads/master:refs/remotes/origin/\\\nmaster\n"+
+			"[branch \"continued\"]\nremote = ori\\\ngin\nmerge = refs/heads/ma\\\nster\npushRemote = \"ori\\\ngin\" ; note\n"+
+			"[remote]\npushDefault = ori\\\r\ngin\n"+
+			"[test]\nquoted = \"one #\\\ntwo;\\\nthree\"\ncomment = value # ignored\\\nnext = other\nliteral = end\\\\\n")...)
+		if err := os.WriteFile(path, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{"remote.origin.fetch", "branch.continued.pushRemote", "branch.continued.remote", "branch.continued.merge", "remote.pushDefault", "test.quoted", "test.comment", "test.next", "test.literal"} {
+		wantValue := runHostApply(t, want, "config", "--get", key)
+		if res, err := Exec(t.Context(), got, []string{"config", "--get", key}); err != nil || res.Stdout != wantValue {
+			t.Errorf("%s: %+v %v want %q", key, res, err, wantValue)
+		}
+	}
+	runHostApply(t, want, "remote", "remove", "origin")
+	if _, err := RemoteRemove(got, "origin"); err != nil {
+		t.Fatal(err)
+	}
+	compareCleanup(t, got, want)
+}
+
+func TestRemoteRemoveRepeatedRemote(t *testing.T) {
+	src := setupTestRepo(t)
+	for _, first := range []string{"backup", "origin"} {
+		t.Run(first, func(t *testing.T) {
+			got, want := cleanupClone(t, src, false), cleanupClone(t, src, false)
+			for _, d := range []string{got, want} {
+				runHostApply(t, d, "config", "branch.work/current.remote", first)
+				runHostApply(t, d, "config", "--add", "branch.work/current.remote", map[string]string{"backup": "origin", "origin": "backup"}[first])
+			}
+			runHostApply(t, want, "remote", "remove", "origin")
 			if _, err := RemoteRemove(got, "origin"); err != nil {
 				t.Fatal(err)
 			}

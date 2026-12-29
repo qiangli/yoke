@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"bytes"
-	"github.com/go-git/gcfg"
 	"github.com/go-git/go-git/v5/config"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
 )
 
 type configOverridesKey struct{}
@@ -357,7 +357,7 @@ func prepareConfig(path string, edit func([]byte) ([]byte, error)) (_ *pendingCo
 	if err != nil {
 		return nil, err
 	}
-	if err := gcfg.ReadWithCallback(bytes.NewReader(out), func(string, string, string, string, bool) error { return nil }); err != nil {
+	if err := format.ReadWithCallback(bytes.NewReader(out), func(string, string, string, string, bool) error { return nil }); err != nil {
 		return nil, err
 	}
 	if _, err := lock.Write(out); err != nil {

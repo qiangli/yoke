@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/go-git/gcfg"
 	"github.com/go-git/go-billy/v5"
 	"github.com/go-git/go-git/v5/config"
 	raw "github.com/go-git/go-git/v5/plumbing/format/config"
@@ -50,7 +49,7 @@ func configFromPaths(dir string, paths []string) (*config.Config, error) {
 		if depth > 10 {
 			return fmt.Errorf("config include depth exceeded at %s", file)
 		}
-		return gcfg.ReadWithCallback(f, func(section, sub, key, value string, implicit bool) error {
+		return raw.ReadWithCallback(f, func(section, sub, key, value string, implicit bool) error {
 			if key == "" {
 				return nil
 			}

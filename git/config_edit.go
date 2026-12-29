@@ -2,20 +2,11 @@ package git
 
 import (
 	"fmt"
-	"github.com/go-git/gcfg"
 	"strings"
-)
 
-func configLineEnd(lines []string, i int) int {
-	for {
-		line := strings.TrimSuffix(strings.TrimSuffix(lines[i], "\n"), "\r")
-		i++
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") || i == len(lines) || (len(line)-len(strings.TrimRight(line, "\\")))%2 == 0 {
-			return i
-		}
-	}
-}
+	"github.com/go-git/gcfg"
+	format "github.com/go-git/go-git/v5/plumbing/format/config"
+)
 
 // editConfig keeps all bytes outside the selected logical line. Parse section
 // headers with the same reader used by include expansion, including quoted names.
@@ -25,10 +16,11 @@ func editConfig(data []byte, section, sub, key, value string, unset bool) ([]byt
 	start, end, insert := -1, 0, 0
 	for i := 0; i < len(lines); {
 		begin := i
-		i = configLineEnd(lines, begin)
-		line := strings.TrimSpace(lines[begin])
+		logical, next := format.LogicalLine(lines, begin)
+		i = next
+		line := strings.TrimSpace(logical)
 		if strings.HasPrefix(line, "[") {
-			err := gcfg.ReadWithCallback(strings.NewReader(strings.Join(lines[begin:i], "")), func(s, u, n, v string, implicit bool) error {
+			err := gcfg.ReadWithCallback(strings.NewReader(logical), func(s, u, n, v string, implicit bool) error {
 				if n != "" {
 					return fmt.Errorf("cannot edit combined config section and option")
 				}
@@ -106,13 +98,14 @@ func filterConfigSection(data []byte, section, sub string, drop func(section, su
 	lines := strings.SplitAfter(string(data), "\n")
 	for i := 0; i < len(lines); {
 		begin := i
-		i = configLineEnd(lines, begin)
+		logical, next := format.LogicalLine(lines, begin)
+		i = next
 		raw := strings.Join(lines[begin:i], "")
-		line := strings.TrimSpace(raw)
+		line := strings.TrimSpace(logical)
 		skip := false
 		if strings.HasPrefix(line, "[") {
 			active = false
-			err := gcfg.ReadWithCallback(strings.NewReader(raw), func(s, u, n, v string, implicit bool) error {
+			err := gcfg.ReadWithCallback(strings.NewReader(logical), func(s, u, n, v string, implicit bool) error {
 				if n != "" {
 					return fmt.Errorf("cannot edit combined config section and option")
 				}
@@ -127,7 +120,7 @@ func filterConfigSection(data []byte, section, sub string, drop func(section, su
 		} else if !active && drop != nil && line != "" && line[0] != '#' && line[0] != ';' {
 			// Decode the logical line so quotes, comments and continuations
 			// have the same meaning as in the complete configuration.
-			err := gcfg.ReadWithCallback(strings.NewReader("[option]\n"+raw), func(_, _, key, value string, _ bool) error {
+			err := gcfg.ReadWithCallback(strings.NewReader("[option]\n"+logical), func(_, _, key, value string, _ bool) error {
 				if key != "" {
 					skip = drop(current, subsection, strings.ToLower(key), value)
 				}

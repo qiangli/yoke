@@ -142,7 +142,10 @@ func removeRemote(repo *gogit.Repository, dir, name string) (bool, error) {
 			case "branch":
 				switch key {
 				case "remote", "merge":
-					return cfg.Branches[sub] != nil && cfg.Branches[sub].Remote == name
+					// Git selects the upstream by the last remote, then
+					// unsets each key only if it has a single value.
+					return cfg.Branches[sub] != nil && cfg.Branches[sub].Remote == name &&
+						len(rawLookupAll(cfg, "branch", sub, key)) == 1
 				case "pushremote":
 					return value == name
 				}
