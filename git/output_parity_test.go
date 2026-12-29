@@ -37,7 +37,7 @@ func TestLastOutput(t *testing.T) {
 }
 func TestLastQuoted(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		return
+		t.Skip("Windows file names cannot hold a tab, a quote or a line break")
 	}
 	d := setupTestRepo(t)
 	names := []string{"z\t\" test", "log\nentry", "雪"}
@@ -62,6 +62,8 @@ func TestLastQuoted(t *testing.T) {
 }
 func TestLastIntent(t *testing.T) {
 	d := setupTestRepo(t)
+	// Git for Windows would add a line-ending warning to the output.
+	runHostApply(t, d, "config", "core.autocrlf", "false")
 	lastWrite(t, d, "plan", "pending\n")
 	r, e := Exec(t.Context(), d, []string{"add", "-N", "plan"})
 	if e != nil || r.ExitCode != 0 {
