@@ -38,9 +38,9 @@ func TestMuseRealBindingLaunchesPureCompletion(t *testing.T) {
 	w := &Worker{launch: launch, tool: tool, mode: mode, cwd: cwd}
 	argv := w.argv("PROMPT", "")
 	argv[0] = strings.TrimSuffix(filepath.Base(argv[0]), ".exe") // the pinned cache path, by name
-	want := []string{"muse", "exec", "-c", "telemetry.enabled=false", "--model", "muse-spark-1.3", "--json",
-		"--no-session-log", "--no-foreign-personal-context", "--disable-web-tools",
-		"--disable-shell", "--disable-write", "PROMPT"}
+	want := []string{"muse", "exec", "-c", "telemetry.enabled=false", "--model", "muse-spark-1.3",
+		"--disable-write", "--disable-shell", // the read-only launch's own
+		"--json", "--no-session-log", "--no-foreign-personal-context", "--disable-web-tools", "PROMPT"}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("muse worker argv = %q, want %q", argv, want)
 	}

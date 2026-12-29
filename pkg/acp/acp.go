@@ -26,6 +26,7 @@ import (
 type Client struct {
 	conn            *sdk.ClientSideConnection
 	cmd             *exec.Cmd
+	opened          sdk.NewSessionResponse // the last session opened: its modes and options
 	protocolVersion int
 
 	// waited is closed when the subprocess has been reaped, and waitErr holds
@@ -138,7 +139,43 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("acp: new session: %w", err)
 	}
+	c.opened = resp
 	return string(resp.SessionId), nil
+}
+
+// SetMode puts the session just opened into one of its modes. A mode is offered
+// in the session's list of modes or as an option of the category "mode". A session that does
+// not offer it, or does not confirm it, is an error, never a warning.
+func (c *Client) SetMode(ctx context.Context, mode string) error {
+	var offered []string
+	if m := c.opened.Modes; m != nil {
+		for _, a := range m.AvailableModes {
+			if string(a.Id) == mode {
+				_, err := c.conn.SetSessionMode(ctx, sdk.SetSessionModeRequest{SessionId: c.opened.SessionId, ModeId: a.Id})
+				if err != nil {
+					return fmt.Errorf("acp: select mode %q: %w", mode, err)
+				}
+				return nil
+			}
+			offered = append(offered, string(a.Id))
+		}
+	}
+	for _, o := range c.opened.ConfigOptions {
+		if o.Select == nil || o.Select.Category == nil || *o.Select.Category != sdk.SessionConfigOptionCategoryMode {
+			continue
+		}
+		set, err := c.conn.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+			ValueId: &sdk.SetSessionConfigOptionValueId{SessionId: c.opened.SessionId, ConfigId: o.Select.Id, Value: sdk.SessionConfigValueId(mode)},
+		})
+		if err != nil {
+			return fmt.Errorf("acp: select mode %q: %w", mode, err)
+		}
+		if got := currentOption(set.ConfigOptions, o.Select.Id); string(got) != mode {
+			return fmt.Errorf("acp: asked for mode %q, the session reports %q", mode, got)
+		}
+		return nil
+	}
+	return fmt.Errorf("acp: the session does not offer the mode %q (offered: %s)", mode, strings.Join(offered, ", "))
 }
 
 // ErrModelNotOffered reports a session that has no such model to choose.
@@ -156,6 +193,7 @@ func (c *Client) NewSessionWithModel(ctx context.Context, cwd, model string) (st
 	if err != nil {
 		return "", fmt.Errorf("acp: new session: %w", err)
 	}
+	c.opened = resp
 	want, offered := chooseModel(resp.ConfigOptions, model)
 	if want == nil {
 		return "", fmt.Errorf("%w: %q (offered: %s)", ErrModelNotOffered, model, strings.Join(offered, ", "))

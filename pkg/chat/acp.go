@@ -143,7 +143,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		return nil, false, nil
 	}
 	tool, known := catalog.Tool(l.ToolName)
-	if !known || !agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() {
+	if !known || !servesACP(tool, opt.ReadOnly) {
 		return nil, false, nil
 	}
 	// A pinned adapter is the process the ACP rung execs. One that cannot be
@@ -179,7 +179,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	l = next
 	// The budget may have chosen another model, or another tool with it, so the
 	// adapter is put in place only now.
-	if tool, known = catalog.Tool(l.ToolName); !known || !agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() {
+	if tool, known = catalog.Tool(l.ToolName); !known || !servesACP(tool, opt.ReadOnly) {
 		return nil, false, nil
 	}
 	if l, err = adaptACP(ctx, l, tool); err != nil {
@@ -223,6 +223,7 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	}
 	s.budgetWorks = append(s.budgetWorks, budgetWork)
 	handler := newACPHandler(drv, agentPermission(name, catalog))
+	handler.readOnly = opt.ReadOnly
 	client, err := acp.NewClient(ctx, handler, cmd)
 	if err != nil {
 		if cmd.Process == nil {
@@ -241,6 +242,9 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		}
 	} else {
 		sid, err = client.NewSession(ctx, cwd)
+	}
+	if mode := tool.CLI.Launch.ACPReadOnly; err == nil && opt.ReadOnly && mode != "" { // "none" never gets here
+		err = client.SetMode(ctx, mode)
 	}
 	if err != nil {
 		_ = client.Close()
@@ -543,6 +547,8 @@ type acpHandler struct {
 	// approvals answers permission requests when the agent's permission mode is
 	// not auto. Nil keeps BaseHandler's auto-allow — the default, unchanged.
 	approvals acp.Handler
+	// readOnly refuses every request that is not to read, whatever the mode.
+	readOnly bool
 }
 
 // newACPHandler wires a driver to the approval queue for permission mode perm.
@@ -569,7 +575,9 @@ func (h *acpHandler) RequestPermission(ctx context.Context, req acp.PermissionRe
 		defer release()
 		ctx = turn
 	}
-	if h.approvals != nil {
+	if h.readOnly && req.ToolCall.Kind != "read" && req.ToolCall.Kind != "search" {
+		resp, err = (&acp.ApprovalHandler{Mode: acp.PermissionModeDeny}).RequestPermission(ctx, req)
+	} else if h.approvals != nil {
 		resp, err = h.approvals.RequestPermission(ctx, req)
 	} else {
 		resp, err = h.BaseHandler.RequestPermission(ctx, req)
@@ -580,6 +588,13 @@ func (h *acpHandler) RequestPermission(ctx context.Context, req acp.PermissionRe
 		h.d.recordPermission(req, resp, err)
 	}
 	return resp, err
+}
+
+// servesACP reports whether this session of tool goes over ACP. A read-only one
+// does not when the tool cannot keep it there.
+func servesACP(tool fleet.Tool, readOnly bool) bool {
+	return agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() &&
+		!(readOnly && tool.CLI.Launch.ACPReadOnly == fleet.ACPReadOnlyNone)
 }
 
 // agentPermission is the permission mode a named agent record declares; "" for a

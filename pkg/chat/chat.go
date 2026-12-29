@@ -795,6 +795,9 @@ func agentCommandWithNotice(ctx context.Context, agent string, args []string, cw
 	// default; BASHY_FORCE_AGENT_SHELL=0 disables. cmd.Path is already resolved
 	// against the real PATH, so prepending the shim dir never shadows the agent.
 	cmd.Env = agentChildEnvFor(ctx, "", notice)
+	if abs, err := filepath.Abs(cwd); err == nil && cwd != "" {
+		cmd.Env = withChildEnvKV(cmd.Env, "PWD", abs) // opencode takes its folder from here
+	}
 	if g := delegation(ctx); g != nil {
 		cmd.Env = secrets.ReportDroppedWorkerGrants(cmd.Env, scrubDelegateEnv(cmd.Env), notice)
 		// The subscription-worker projection runs after the scrubs, from

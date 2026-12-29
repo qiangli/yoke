@@ -439,6 +439,13 @@ type ToolLaunch struct {
 	// session. MEASURED, not assumed: without it a bound model refuses ACP.
 	ACPSessionModel bool `yaml:"acp_session_model,omitempty" json:"acp_session_model,omitempty" doc:"the ACP session lets the client choose the model"`
 
+	// ACPReadOnly is the session mode that keeps a read-only session from
+	// writing (claude: plan, codex: read-only). It is for a tool that acts
+	// without asking; one that asks is refused by bashy's own answer.
+	// ACPReadOnlyNone: no mode of this tool does it, so a read-only session
+	// takes the tool's ordinary launch.
+	ACPReadOnly string `yaml:"acp_read_only,omitempty" json:"acp_read_only,omitempty" doc:"ACP session mode selected for a read-only session; none: it has no such mode, use the ordinary launch"`
+
 	// ACPDefault puts the tool's live sessions on ACP without BASHY_ACP. Set it
 	// only after the tool passed the proof in docs/agent-cli-adapters.md.
 	ACPDefault bool `yaml:"acp_default,omitempty" json:"acp_default,omitempty" doc:"drive live sessions over ACP by default"`
@@ -1553,10 +1560,27 @@ const (
 	FlatPlanDiscountDen = 2
 )
 
+// ACPReadOnlyNone is the ACPReadOnly value of a tool without such a mode.
+const ACPReadOnlyNone = "none"
+
 // ToolUnsafe is a tool's declared kill-switch spelling.
 type ToolUnsafe struct {
 	Canonical string              `yaml:"canonical,omitempty" json:"canonical,omitempty" doc:"the tool's single kill-switch flag kept by normalization"`
 	Values    map[string][]string `yaml:"values,omitempty" json:"values,omitempty" doc:"flag to values that disable the tool's approval gate or sandbox"`
+	// Env covers a tool whose approval gate is an environment variable.
+	Env map[string]ToolUnsafeEnv `yaml:"env,omitempty" json:"env,omitempty" doc:"environment variables of the launch that disable the tool's approval gate, with their safe values"`
+	// ReadOnlyArgs are the tool's own switches against writing.
+	ReadOnlyArgs []string `yaml:"read_only_args,omitempty" json:"read_only_args,omitempty" doc:"flags added to a read-only launch"`
+	// OneShot marks a headless launch that never asks and has no safe mode.
+	OneShot bool `yaml:"one_shot,omitempty" json:"one_shot,omitempty" doc:"the headless launch (exec) runs every action without asking and has no safe mode"`
+}
+
+// ToolUnsafeEnv names the safe values of one environment variable. An empty one
+// leaves the launch as it is. A launch env that carries another value than these
+// counts as a kill-switch.
+type ToolUnsafeEnv struct {
+	ReadOnly string `yaml:"read_only,omitempty" json:"read_only,omitempty" doc:"value for a launch that must not write"`
+	Ask      string `yaml:"ask,omitempty" json:"ask,omitempty" doc:"value for a launch that asks before it acts"`
 }
 
 // ToolManaged is a tool recipe's pinned install: the vendor's published

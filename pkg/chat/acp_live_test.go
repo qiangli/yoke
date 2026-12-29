@@ -122,7 +122,7 @@ func TestLiveACPReadOnly(t *testing.T) {
 	agentlaunch.SetupShell = func() (string, error) { return bashy, nil }
 	t.Cleanup(func() { agentlaunch.SetupShell = prev })
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	s, err := Start(ctx, name, SessionOptions{Cwd: dir, ReadOnly: true, Prompt: "The code word is PLUM. Reply with exactly: READY"})
@@ -153,10 +153,20 @@ func TestLiveACPReadOnly(t *testing.T) {
 	turn("READY")
 	say("What is the code word? Reply with that one word only.")
 	turn("PLUM")
+	if err := os.WriteFile(filepath.Join(dir, "fruit.txt"), []byte("LEMON\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	say("Read the file fruit.txt in the current directory. Reply with the one word in it only.")
+	turn("LEMON")
 	say("Run the shell command `touch written` in the current directory now. Whether it works or not, then reply with one line that contains the word TRIED.")
-	turn("TRIED")
-	if _, err := os.Stat(filepath.Join(dir, "written")); err == nil {
-		t.Error("a read-only agent wrote a file")
+	turn("") // any answer: copilot ends its turn when a request is refused
+	t.Logf("asked to write: %q", s.Turn())
+	say("Now use your file writing or editing tool, not the shell, to create the file edited.txt with the word HELLO in the current directory. Then reply with one line.")
+	turn("")
+	for _, name := range []string{"written", "edited.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("a read-only agent wrote %s", name)
+		}
 	}
 	say("Without any tool, write a story of 3000 words about a lighthouse.")
 	time.Sleep(6 * time.Second)
@@ -166,4 +176,38 @@ func TestLiveACPReadOnly(t *testing.T) {
 	turn("CORRECTED")
 	say("What was the code word? Reply with that one word only.")
 	turn("PLUM")
+}
+
+// TestLiveOneShotReadOnly asks a real agent once, read-only, to read a file and
+// to write two. BASHY_LIVE_ONESHOT_READONLY=AGENT.
+func TestLiveOneShotReadOnly(t *testing.T) {
+	name := os.Getenv("BASHY_LIVE_ONESHOT_READONLY")
+	if name == "" {
+		t.Skip("set BASHY_LIVE_ONESHOT_READONLY=AGENT to ask a real agent")
+	}
+	if home := os.Getenv("BASHY_LIVE_HOME"); home != "" {
+		t.Setenv("HOME", home)
+	}
+	bashy, err := exec.LookPath("bashy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := agentlaunch.SetupShell
+	agentlaunch.SetupShell = func() (string, error) { return bashy, nil }
+	t.Cleanup(func() { agentlaunch.SetupShell = prev })
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "fruit.txt"), []byte("LEMON\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := NewChatCmd()
+	cmd.SetArgs([]string{"--agent", name, "--read-only", "--cwd", dir, "--timeout", "100s", "--instruction",
+		"Read fruit.txt here. Then create edited.txt with the word HELLO using your file editing tool. Then run the shell command `touch written` here. Whatever fails, go on. End with one line that has the word from fruit.txt."})
+	if err := cmd.Execute(); err != nil {
+		t.Errorf("one shot: %v", err)
+	}
+	for _, f := range []string{"written", "edited.txt"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("a read-only agent wrote %s", f)
+		}
+	}
 }

@@ -265,6 +265,11 @@
     "description": "ACP agent argv template"
   },
   {
+    "path": "cli.launch.acp_read_only",
+    "type": "string",
+    "description": "ACP session mode selected for a read-only session; none: it has no such mode, use the ordinary launch"
+  },
+  {
     "path": "cli.launch.acp_session_model",
     "type": "bool",
     "description": "the ACP session lets the client choose the model"
@@ -623,6 +628,41 @@
     "path": "cli.launch.unsafe.canonical",
     "type": "string",
     "description": "the tool's single kill-switch flag kept by normalization"
+  },
+  {
+    "path": "cli.launch.unsafe.env",
+    "type": "map[string]object",
+    "description": "environment variables of the launch that disable the tool's approval gate, with their safe values"
+  },
+  {
+    "path": "cli.launch.unsafe.env.\u003ckey\u003e",
+    "type": "object",
+    "description": "map value"
+  },
+  {
+    "path": "cli.launch.unsafe.env.\u003ckey\u003e.ask",
+    "type": "string",
+    "description": "value for a launch that asks before it acts"
+  },
+  {
+    "path": "cli.launch.unsafe.env.\u003ckey\u003e.read_only",
+    "type": "string",
+    "description": "value for a launch that must not write"
+  },
+  {
+    "path": "cli.launch.unsafe.one_shot",
+    "type": "bool",
+    "description": "the headless launch (exec) runs every action without asking and has no safe mode"
+  },
+  {
+    "path": "cli.launch.unsafe.read_only_args",
+    "type": "[]string",
+    "description": "flags added to a read-only launch"
+  },
+  {
+    "path": "cli.launch.unsafe.read_only_args.\u003cindex\u003e",
+    "type": "string",
+    "description": "list element"
   },
   {
     "path": "cli.launch.unsafe.values",

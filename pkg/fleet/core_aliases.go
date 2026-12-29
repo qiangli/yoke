@@ -3,6 +3,7 @@ package fleet
 import corefleet "github.com/qiangli/yoke/pkg/core/fleet"
 
 const (
+	ACPReadOnlyNone             = corefleet.ACPReadOnlyNone
 	ArgsToken                   = corefleet.ArgsToken
 	BaseURLOriginToken          = corefleet.BaseURLOriginToken
 	BaseURLPathToken            = corefleet.BaseURLPathToken
@@ -80,6 +81,7 @@ type (
 	ToolLaunch            = corefleet.ToolLaunch
 	ToolLinux             = corefleet.ToolLinux
 	ToolUnsafe            = corefleet.ToolUnsafe
+	ToolUnsafeEnv         = corefleet.ToolUnsafeEnv
 	ToolVersion           = corefleet.ToolVersion
 	ToolWatchdog          = corefleet.ToolWatchdog
 )

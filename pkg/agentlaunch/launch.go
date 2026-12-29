@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -517,6 +518,11 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 				tool.Name, min, lnch.ModelName, boundContext)
 		}
 		opt.Unsafe = tool.CLI.Launch.Unsafe
+		env, err := finalizeEnv(tool.Name, lnch.Env, opt)
+		if err != nil {
+			return lnch, err
+		}
+		lnch.Env = env
 		if lnch.Model != "" && !tool.TakesModel() && !(opt.ACP && tool.ACPDeliversModel()) {
 			return lnch, fmt.Errorf("agent launch: tool %q cannot select a model, so %q is a label, not a selection (its launch template has no %s)",
 				tool.Name, name, fleet.ModelToken)
@@ -774,6 +780,17 @@ func UnsafeFlag(spec fleet.ToolUnsafe, args []string) (flag, why string, found b
 	return "", "", false
 }
 
+func unsafeRefusal(tool, a, why string) error {
+	return fmt.Errorf(`agent launch: refusing to launch %q with %s
+
+%s, giving it unattended full access to this machine - and nothing here is
+containing it. Choose one:
+
+  - contain it     run the fleet inside a container (e.g. bashy podman), or
+  - accept it      %s=1 (explicit, logged risk acceptance)`,
+		tool, a, why, UnsafeLaunchEnv)
+}
+
 func GuardUnsafeArgs(tool string, args []string) error {
 	return GuardUnsafeArgsFor(tool, args, Options{})
 }
@@ -789,14 +806,7 @@ func GuardUnsafeArgsFor(tool string, args []string, opt Options) error {
 		if !bad {
 			continue
 		}
-		return fmt.Errorf(`agent launch: refusing to launch %q with %s
-
-%s, giving it unattended full access to this machine - and nothing here is
-containing it. Choose one:
-
-  - contain it     run the fleet inside a container (e.g. bashy podman), or
-  - accept it      %s=1 (explicit, logged risk acceptance)`,
-			tool, a, why, UnsafeLaunchEnv)
+		return unsafeRefusal(tool, a, why)
 	}
 	return nil
 }
@@ -811,22 +821,17 @@ func FinalizeArgs(tool string, args []string, opt Options) ([]string, error) {
 	// authorization applies to every launch surface that resolves here, including
 	// headless invoke and attended/steerable chat. An explicit safe sandbox or a
 	// read-only reviewer still takes precedence.
-	codexDefaultYolo := tool == "codex" && !opt.ReadOnly &&
-		(strings.TrimSpace(opt.Sandbox) == "" || strings.TrimSpace(opt.Sandbox) == "danger-full-access")
-	allowed := opt.AllowUnsafe || codexDefaultYolo
-	if !allowed {
-		allowed, _ = UnsafeLaunchAllowedFor(opt)
-	}
-	if opt.DenyUnsafe && !opt.AllowUnsafe {
-		allowed = false // the command-line refusal outranks containment, env and tool defaults
-	}
+	allowed := unsafeAccepted(tool, opt)
 	switch {
 	case opt.ReadOnly:
 		args = readOnlyArgsWith(opt.Unsafe, tool, args) // a reviewer must never write — always strip
-	case opt.DenyUnsafe && !opt.AllowUnsafe:
-		args = stripKillSwitchesWith(opt.Unsafe, args) // --no-yolo: approval gate ON, wherever it runs
-	case opt.Attended && !allowed:
-		args = stripKillSwitchesWith(opt.Unsafe, args) // a human is at the terminal → approval ON
+		at := len(args)
+		if at > 0 && (args[at-1] == "-p" || args[at-1] == "--prompt") {
+			at-- // the prompt comes right after its flag
+		}
+		args = slices.Insert(args, at, opt.Unsafe.ReadOnlyArgs...)
+	case gateStaysOn(opt, allowed):
+		args = stripKillSwitchesWith(opt.Unsafe, args) // --no-yolo, or a human at the terminal: approval gate ON
 	}
 	args = ApplySandbox(tool, args, opt)
 	args = applyWritableRoots(tool, args, opt.WritableRoots)
@@ -840,6 +845,62 @@ func FinalizeArgs(tool string, args []string, opt Options) ([]string, error) {
 		}
 	}
 	return args, nil
+}
+
+// gateStaysOn reports a launch that must ask before it acts.
+func gateStaysOn(opt Options, allowed bool) bool {
+	return opt.DenyUnsafe && !opt.AllowUnsafe || opt.Attended && !allowed
+}
+
+// finalizeEnv is FinalizeArgs for a tool whose approval gate is not a flag: an
+// environment variable (dsh), or a one-shot launch that never asks (kimi -p).
+func finalizeEnv(tool string, env []string, opt Options) ([]string, error) {
+	allowed := unsafeAccepted(tool, opt)
+	safe := opt.ReadOnly || gateStaysOn(opt, allowed)
+	if opt.Unsafe.OneShot && !opt.ACP && !opt.Steer && !opt.Fork {
+		if safe {
+			return nil, fmt.Errorf("agent launch: %q cannot run a single prompt read-only or with approval: that launch runs every action without asking. "+
+				"Choose another agent for this (bashy agent list)", tool)
+		}
+		if !allowed && !opt.DryRun {
+			return nil, unsafeRefusal(tool, "its one-shot launch", "runs every action without asking")
+		}
+	}
+	out := slices.Clone(env)
+	for _, key := range slices.Sorted(maps.Keys(opt.Unsafe.Env)) {
+		spec, want := opt.Unsafe.Env[key], ""
+		switch {
+		case opt.ReadOnly:
+			want = spec.ReadOnly
+		case safe:
+			want = spec.Ask
+		case !allowed && !opt.DryRun:
+			for _, kv := range env {
+				if k, val, _ := strings.Cut(kv, "="); k == key && val != spec.ReadOnly && val != spec.Ask {
+					return nil, unsafeRefusal(tool, kv, "disables the agent's approval gate")
+				}
+			}
+		}
+		if want != "" {
+			out = slices.DeleteFunc(out, func(kv string) bool { return strings.HasPrefix(kv, key+"=") })
+			out = append(out, key+"="+want)
+		}
+	}
+	return out, nil
+}
+
+// unsafeAccepted reports whether the operator accepted unattended full access.
+func unsafeAccepted(tool string, opt Options) bool {
+	codexDefaultYolo := tool == "codex" && !opt.ReadOnly &&
+		(strings.TrimSpace(opt.Sandbox) == "" || strings.TrimSpace(opt.Sandbox) == "danger-full-access")
+	allowed := opt.AllowUnsafe || codexDefaultYolo
+	if !allowed {
+		allowed, _ = UnsafeLaunchAllowedFor(opt)
+	}
+	if opt.DenyUnsafe && !opt.AllowUnsafe {
+		allowed = false // the command-line refusal outranks containment, env and tool defaults
+	}
+	return allowed
 }
 
 // applyWritableRoots extends only an explicitly selected workspace-write profile.
