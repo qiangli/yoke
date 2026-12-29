@@ -6,13 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func realGitBin(t *testing.T) string {
 	t.Helper()
-	if _, err := os.Stat("/usr/bin/git"); err == nil {
+	if _, err := os.Stat("/usr/bin/git"); runtime.GOOS != "windows" && err == nil {
 		return "/usr/bin/git"
 	}
 	p, err := exec.LookPath("git")

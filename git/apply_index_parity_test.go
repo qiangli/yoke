@@ -25,6 +25,7 @@ func TestApplyIndexParity(t *testing.T) {
 			makeRepo := func() string {
 				d := t.TempDir()
 				runHostApply(t, d, "init", "-q")
+				runHostApply(t, d, "config", "core.autocrlf", "false")
 				if err := os.WriteFile(filepath.Join(d, "f"), []byte("old\n"), 0644); err != nil {
 					t.Fatal(err)
 				}
@@ -43,7 +44,7 @@ func TestApplyIndexParity(t *testing.T) {
 			}
 			host, ours := makeRepo(), makeRepo()
 			args := append(strings.Fields(tc.option), "p")
-			c := exec.Command("/usr/bin/git", append([]string{"apply"}, args...)...)
+			c := exec.Command(realGitBin(t), append([]string{"apply"}, args...)...)
 			c.Dir = host
 			hostMessage, hostErr := c.CombinedOutput()
 			hostRC := 0
@@ -118,7 +119,7 @@ func TestApplyIndexStdinAndEmptyParity(t *testing.T) {
 
 func runHostApply(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	c := exec.Command("/usr/bin/git", args...)
+	c := exec.Command(realGitBin(t), args...)
 	c.Dir = dir
 	b, err := c.CombinedOutput()
 	if err != nil {
