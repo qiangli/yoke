@@ -29,8 +29,6 @@ type applyHunk struct {
 type applyFile struct {
 	oldPath               string // "" = create
 	newPath               string // "" = delete
-	rawOldPath            string
-	rawNewPath            string
 	indexMode             string
 	oldHash               string
 	newHash               string
@@ -45,45 +43,32 @@ type applyFile struct {
 
 var specialMode = regexp.MustCompile(`^(?:(?:new|deleted) file mode|index [0-9a-f]+\.\.[0-9a-f]+) 1[26]0000$`)
 
-func stripP1(p string) string {
-	if i := strings.Index(p, "/"); i >= 0 {
-		return p[i+1:]
-	}
-	return p
-}
-
-func parseApplyPatch(text string) ([]applyFile, error) {
+func parseApplyPatch(text string, strip int) ([]applyFile, error) {
 	var files []applyFile
 	var cur *applyFile
-	var renameFrom, renameTo, oldMode, newMode string
+	var fallback, oldMode, newMode string
+	var renameFrom, renameTo bool
 	var isNew, isDel, binary bool
 	// A section must describe a content change or a complete metadata change.
 	flushFile := func(line int) error {
 		if cur == nil {
 			return nil
 		}
-		if (renameFrom == "") != (renameTo == "") {
+		if renameFrom != renameTo || isNew && isDel {
 			return fmt.Errorf("error: git diff header lacks filename information (line %d)", line)
 		}
-		if len(cur.hunks) == 0 && !binary && renameFrom == "" && oldMode == "" && newMode == "" {
+		if len(cur.hunks) == 0 && !binary && !renameFrom && oldMode == "" && newMode == "" {
 			return corruptPatch(line)
 		}
 		if !isNew && !isDel && (oldMode == "") != (newMode == "") {
 			return corruptPatch(line)
 		}
 		cur.binary = binary
-		// Rename lines precede ---/+++ in git output; they win.
-		if renameFrom != "" {
-			cur.oldPath = renameFrom
+		if cur.oldPath == "" && cur.newPath == "" && !isNew && !isDel {
+			cur.oldPath, cur.newPath = fallback, fallback
 		}
-		if renameTo != "" {
-			cur.newPath = renameTo
-		}
-		if isNew {
-			cur.oldPath = ""
-		}
-		if isDel {
-			cur.newPath = ""
+		if (cur.oldPath == "") != isNew || (cur.newPath == "") != isDel {
+			return fmt.Errorf("error: git diff header lacks filename information (line %d)", line)
 		}
 		if oldMode != "" || newMode != "" {
 			cur.oldMode, cur.newMode = oldMode, newMode
@@ -99,9 +84,24 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 	}
 	resetSection := func() {
 		isNew, isDel = false, false
-		renameFrom, renameTo = "", ""
+		renameFrom, renameTo = false, false
+		fallback = ""
 		oldMode, newMode = "", ""
 		binary = false
+	}
+	setName := func(dest *string, raw, side string, count, line int) error {
+		name := stripApplyComponents(raw, count)
+		if cur.traditional && count == 1 && !strings.Contains(raw, "/") {
+			name = raw
+		}
+		if name == "" {
+			return fmt.Errorf("error: git diff header lacks filename information (line %d)", line)
+		}
+		if *dest != "" && *dest != name {
+			return fmt.Errorf("error: invalid path %q: inconsistent %s filename at line %d (was %q)", name, side, line, *dest)
+		}
+		*dest = name
+		return nil
 	}
 	lines := strings.Split(text, "\n")
 	between := true // before the first file, and after a finished one
@@ -141,8 +141,11 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			cur = &applyFile{}
 			resetSection()
 			left, right := diffNames(line[len("diff --git "):])
-			cur.rawOldPath, cur.rawNewPath = left, right
-			cur.oldPath, cur.newPath = stripP1(left), stripP1(right)
+			// Only matching names supply a default. A creation or deletion
+			// mode consumes it immediately, before the ---/+++ pair.
+			if name := stripApplyComponents(left, strip); name == stripApplyComponents(right, strip) {
+				fallback = name
+			}
 		case strings.HasPrefix(line, "--- "):
 			if i+1 >= len(lines) || !strings.HasPrefix(lines[i+1], "+++ ") {
 				return nil, corruptPatch(i + 2)
@@ -157,12 +160,8 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			raw := patchName(line[4:])
 			if raw == "/dev/null" || cur.traditional && epochHeader(line) {
 				isNew = true
-			} else {
-				if !cur.traditional && cur.oldPath != stripP1(raw) {
-					return nil, fmt.Errorf("error: inconsistent old filename at line %d", i+1)
-				}
-				cur.rawOldPath = raw
-				cur.oldPath = stripP1(raw)
+			} else if err := setName(&cur.oldPath, raw, "old", strip, i+1); err != nil {
+				return nil, err
 			}
 
 		case strings.HasPrefix(line, "+++ "):
@@ -172,33 +171,39 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 			raw := patchName(line[4:])
 			if raw == "/dev/null" || cur.traditional && epochHeader(line) {
 				isDel = true
-			} else {
-				if !cur.traditional && cur.newPath != stripP1(raw) {
-					return nil, fmt.Errorf("error: inconsistent new filename at line %d", i+1)
-				}
-				cur.rawNewPath = raw
-				cur.newPath = stripP1(raw)
+			} else if err := setName(&cur.newPath, raw, "new", strip, i+1); err != nil {
+				return nil, err
 			}
-		case strings.HasPrefix(line, "copy from "):
-			cur.copyFile = true
-			renameFrom = patchName(line[10:])
-		case strings.HasPrefix(line, "copy to "):
-			renameTo = patchName(line[8:])
-		case strings.HasPrefix(line, "rename from "):
-			renameFrom = patchName(line[12:])
-		case strings.HasPrefix(line, "rename to "):
-			renameTo = patchName(line[10:])
+		case strings.HasPrefix(line, "copy from "), strings.HasPrefix(line, "rename from "):
+			cur.copyFile = strings.HasPrefix(line, "copy ")
+			renameFrom = true
+			_, raw, _ := strings.Cut(line, " from ")
+			if err := setName(&cur.oldPath, patchName(raw), "old", max(0, strip-1), i+1); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(line, "copy to "), strings.HasPrefix(line, "rename to "):
+			renameTo = true
+			_, raw, _ := strings.Cut(line, " to ")
+			if err := setName(&cur.newPath, patchName(raw), "new", max(0, strip-1), i+1); err != nil {
+				return nil, err
+			}
 		case strings.HasPrefix(line, "old mode"):
 			oldMode = strings.TrimSpace(strings.TrimPrefix(line, "old mode"))
 		case strings.HasPrefix(line, "new mode"):
 			newMode = strings.TrimSpace(strings.TrimPrefix(line, "new mode"))
 		case strings.HasPrefix(line, "new file mode "):
+			if cur.newPath == "" {
+				cur.newPath = fallback
+			}
 			isNew = true
 			newMode = strings.TrimPrefix(line, "new file mode ")
 			if newMode == "120000" {
 				cur.special = true
 			}
 		case strings.HasPrefix(line, "deleted file mode "):
+			if cur.oldPath == "" {
+				cur.oldPath = fallback
+			}
 			isDel = true
 			oldMode = strings.TrimPrefix(line, "deleted file mode ")
 			if oldMode == "120000" {

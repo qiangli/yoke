@@ -93,7 +93,7 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("error: can't open patch '%s': %v\n", name, err)}, nil
 		}
 
-		parsed, err := parseApplyPatch(string(raw))
+		parsed, err := parseApplyPatch(string(raw), strip)
 		if err != nil {
 			if errors.Is(err, ErrUnsupported) {
 				return nil, err
@@ -102,31 +102,6 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 		}
 		if len(parsed) == 0 {
 			return &ExecResult{ExitCode: 128, Stderr: "error: No valid patches in input (allow with \"--allow-empty\")\n"}, nil
-		}
-		if strip != 1 {
-			for j := range parsed {
-				if strip == 0 {
-					if parsed[j].oldPath != "" {
-						parsed[j].oldPath = parsed[j].rawOldPath
-					}
-					if parsed[j].newPath != "" {
-						parsed[j].newPath = parsed[j].rawNewPath
-					}
-				} else {
-					if parsed[j].oldPath != "" {
-						parsed[j].oldPath = stripApplyComponents(parsed[j].oldPath, strip-1)
-						if parsed[j].oldPath == "" {
-							return &ExecResult{ExitCode: 128, Stderr: "error: git diff header lacks filename information\n"}, nil
-						}
-					}
-					if parsed[j].newPath != "" {
-						parsed[j].newPath = stripApplyComponents(parsed[j].newPath, strip-1)
-						if parsed[j].newPath == "" {
-							return &ExecResult{ExitCode: 128, Stderr: "error: git diff header lacks filename information\n"}, nil
-						}
-					}
-				}
-			}
 		}
 		files = append(files, parsed...)
 	}
