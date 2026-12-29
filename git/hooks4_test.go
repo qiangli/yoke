@@ -161,7 +161,7 @@ func TestUnsupportedWriteHooksRefuseBeforeMutation(t *testing.T) {
 	}
 	for _, args := range [][]string{{"add", "untracked"}} {
 		res := safetyExec(t, dir, args...)
-		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "post-index-change") || !strings.Contains(res.Stderr, "bashy git --external") {
+		if res.ExitCode == 0 || !strings.Contains(res.Stderr, "post-index-change") || !strings.Contains(res.Stderr, "nothing was changed") {
 			t.Fatalf("%v: %+v", args, res)
 		}
 	}

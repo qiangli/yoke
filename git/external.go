@@ -78,7 +78,11 @@ func ErrNeedsExternal(args []string) error {
 		}
 		names = append(names, hideSignIn(name))
 	}
-	return refusal(strings.Join(names, " ") + " is not served by bashy git; nothing was changed")
+	return refusal(refused(strings.Join(names, " ") + " is not served by bashy git").Error())
+}
+
+func refused(reason string) error {
+	return errors.New(reason + "; nothing was changed")
 }
 
 // errHostReads marks a form of log, diff --cached --name-only or ls-remote that

@@ -996,7 +996,7 @@ func Push(opts PushOptions) (*Result, error) {
 			return nil, fmt.Errorf("HEAD: %w", err)
 		}
 		if !ref.Name().IsBranch() {
-			return nil, fmt.Errorf("git push: HEAD is detached; push to an explicit branch with: bashy git push --external=true %s HEAD:refs/heads/<branch> (or create a branch first with: bashy git switch -c <branch>)", opts.Remote)
+			return nil, refused("git push: HEAD is detached. Create a branch with bashy git switch -c <branch> before pushing")
 		}
 		opts.Branch = ref.Name().Short()
 	}

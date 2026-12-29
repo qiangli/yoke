@@ -279,7 +279,7 @@ func TestDuplicateHeadRecovery(t *testing.T) {
 	hostGit(t, d, "update-ref", "HEAD", commit)
 	for _, args := range [][]string{{"status"}, {"add", "-A"}, {"commit", "-m", "repair"}} {
 		r, err := Exec(context.Background(), d, args)
-		if err != nil || r.ExitCode != 128 || !strings.Contains(r.Stderr, "/usr/bin/git add -A") || !strings.Contains(r.Stderr, "/usr/bin/git commit -m") {
+		if err != nil || r.ExitCode != 128 || !strings.Contains(r.Stderr, "duplicate tree entries") || !strings.Contains(r.Stderr, "nothing was changed") {
 			t.Fatalf("%v: %+v %v", args, r, err)
 		}
 	}

@@ -55,7 +55,7 @@ func TestHookFileStopsCommand(t *testing.T) {
 		}
 		head := mustRealGit(t, dir, "rev-parse", "HEAD")
 		r := safetyExec(t, dir, "commit", "--allow-empty", "-m", "x")
-		if r.ExitCode == 0 || !strings.Contains(r.Stderr, "reference-transaction") || !strings.Contains(r.Stderr, "bashy git --external") {
+		if r.ExitCode == 0 || !strings.Contains(r.Stderr, "reference-transaction") || !strings.Contains(r.Stderr, "nothing was changed") {
 			t.Fatalf("configured %v, reference-transaction: %+v", configured, r)
 		}
 		if mustRealGit(t, dir, "rev-parse", "HEAD") != head {

@@ -318,7 +318,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			if os.Getenv("GIT_WORK_TREE") != "" && !strings.Contains(message, "GIT_WORK_TREE") {
 				message += " (GIT_WORK_TREE)"
 			}
-			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + message + "; retry with --external if this selection needs host git\n"}, nil
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + refused("cannot apply --git-dir/--work-tree: "+message).Error() + "\n"}, nil
 		}
 		if selected != nil {
 			return selected(ctx, args[1:])
@@ -364,7 +364,7 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	}
 	if (err != nil || res != nil && res.ExitCode != 0) && (args[0] == "status" || args[0] == "add" || args[0] == "commit") {
 		if name := duplicateHeadPath(dir); name != "" {
-			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: HEAD contains duplicate tree entries for %q\nFrom the repository root, run /usr/bin/git add -A, review /usr/bin/git diff --cached, then run /usr/bin/git commit -m 'Repair duplicate tree entries'.\n", name)}, nil
+			return &ExecResult{ExitCode: 128, Stderr: refused(fmt.Sprintf("fatal: HEAD contains duplicate tree entries for %q. Preserve your work and repair the duplicate entry before retrying", name)).Error() + "\n"}, nil
 		}
 	}
 	var sub *errInSubmodule

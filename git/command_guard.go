@@ -386,7 +386,7 @@ func checkCommandConfig(ctx context.Context, dir, verb string, names []string, n
 		if noVerify && name != "prepare-commit-msg" && !strings.HasPrefix(name, "post-") {
 			continue
 		}
-		return "", fmt.Errorf("native git cannot run %s hook; use bashy git --external", name)
+		return "", refused(fmt.Sprintf("native git cannot run %s hook", name))
 	}
 	return warn, nil
 }
@@ -444,7 +444,7 @@ func refuseNewRepoWriteHooks(ctx context.Context, target, verb, template string,
 			return err
 		}
 		if executable {
-			return fmt.Errorf("native git cannot run %s hook; use bashy git --external", name)
+			return refused(fmt.Sprintf("native git cannot run %s hook", name))
 		}
 	}
 	return nil
