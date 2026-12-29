@@ -492,8 +492,9 @@ func WarnUnpinnedVersion(name, version string) {
 	}
 }
 
-// DefaultMaxDownloadBytes caps any single HTTP artifact download (512 MiB).
-const DefaultMaxDownloadBytes int64 = 512 << 20
+// DefaultMaxDownloadBytes caps any single HTTP artifact download (1 GiB; muse
+// 1.5.5 is 575 MB).
+const DefaultMaxDownloadBytes int64 = 1 << 30
 
 var maxDownloadBytes = DefaultMaxDownloadBytes
 
