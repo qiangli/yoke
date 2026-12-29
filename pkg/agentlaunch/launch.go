@@ -826,7 +826,7 @@ func FinalizeArgs(tool string, args []string, opt Options) ([]string, error) {
 	case opt.ReadOnly:
 		args = readOnlyArgsWith(opt.Unsafe, tool, args) // a reviewer must never write — always strip
 		at := len(args)
-		if at > 0 && (args[at-1] == "-p" || args[at-1] == "--prompt") {
+		if at > 0 && slices.Contains([]string{"-p", "--prompt", "--message"}, args[at-1]) {
 			at-- // the prompt comes right after its flag
 		}
 		args = slices.Insert(args, at, opt.Unsafe.ReadOnlyArgs...)
@@ -857,7 +857,7 @@ func gateStaysOn(opt Options, allowed bool) bool {
 func finalizeEnv(tool string, env []string, opt Options) ([]string, error) {
 	allowed := unsafeAccepted(tool, opt)
 	safe := opt.ReadOnly || gateStaysOn(opt, allowed)
-	if opt.Unsafe.OneShot && !opt.ACP && !opt.Steer && !opt.Fork {
+	if opt.Unsafe.OneShot && !opt.ACP && !opt.Steer {
 		if safe {
 			return nil, fmt.Errorf("agent launch: %q cannot run a single prompt read-only or with approval: that launch runs every action without asking. "+
 				"Choose another agent for this (bashy agent list)", tool)
