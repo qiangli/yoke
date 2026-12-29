@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -106,7 +107,7 @@ func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool,
 		format = next
 		atom = atom[1:]
 		if ref == nil {
-			if !slices.Contains([]string{"refname", "refname:short", "objecttype", "objectname", "objectname:short", "subject", "HEAD"}, atom) {
+			if !slices.Contains([]string{"refname", "refname:short", "objecttype", "objectname", "objectname:short", "subject", "creatordate:short", "HEAD"}, atom) {
 				return "", ErrUnsupported
 			}
 			continue
@@ -154,6 +155,21 @@ func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool,
 			}
 			subject, _ := commitSubjectBody(message)
 			out.WriteString(subject)
+		case "creatordate:short":
+			obj, err := repo.Object(plumbing.AnyObject, ref.Hash())
+			if err != nil {
+				return "", err
+			}
+			// The tagger's date of an annotated tag, else the committer's; empty
+			// for a tag of a tree or blob, as git prints it.
+			switch obj := obj.(type) {
+			case *object.Commit:
+				out.WriteString(obj.Committer.When.Format(time.DateOnly))
+			case *object.Tag:
+				if !obj.Tagger.When.IsZero() {
+					out.WriteString(obj.Tagger.When.Format(time.DateOnly))
+				}
+			}
 		case "HEAD":
 			if current {
 				out.WriteByte('*')
