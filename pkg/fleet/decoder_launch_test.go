@@ -14,13 +14,14 @@ func TestDecoderSeedsPreserveNativeDefaultLaunch(t *testing.T) {
 		// wantEnv carves out the one deliberate exception: Sprint 646 D5
 		// pins Muse Contributor mode off on every run (documented vendor
 		// env var, refused by no build), so muse's native launch carries
-		// exactly that pair and nothing else. Anything beyond it — or any
+		// that pair, and since 1.5.5 the switch that lets `muse acp` start
+		// (no effect on other launches). Anything beyond them — or any
 		// env on another tool — is still a violation.
 		wantEnv []string
 	}{
 		{"claude", []string{"claude", "--dangerously-skip-permissions", "-p", "hello"}, nil},
 		{"agy", []string{"agy", "--dangerously-skip-permissions", "--print-timeout", "40m", "-p", "hello"}, nil},
-		{"muse", []string{"muse", "exec", "--yolo", "hello"}, []string{"MUSE_CONTRIBUTOR_MODE=0"}},
+		{"muse", []string{"muse", "exec", "--yolo", "hello"}, []string{"MUSE_CONTRIBUTOR_MODE=0", "MUSE_EXPERIMENTAL_ACP=on"}},
 		{"codex", []string{"codex", "exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "hello"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
