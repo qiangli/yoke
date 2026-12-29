@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLastGuards(t *testing.T) {
@@ -29,6 +30,10 @@ func TestLastGuards(t *testing.T) {
 			case "identity":
 				t.Setenv("GIT_AUTHOR_NAME", "<;, >")
 			case "hook":
+				stamp := time.Now().Add(time.Minute)
+				if err := os.Chtimes(filepath.Join(d, "hello.txt"), stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
 				lastWrite(t, d, ".git/hooks/post-index-change", "#!/bin/sh\nexit 0\n")
 			case "grafts":
 				lastWrite(t, d, ".git/info/grafts", before)

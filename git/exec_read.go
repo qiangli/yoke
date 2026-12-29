@@ -599,6 +599,26 @@ flags:
 	if err != nil || (ps.unsupported != "" && (ps.unsupported != unsupportedRenames || version2)) {
 		return nil, ErrUnsupported
 	}
+	// A clean status is a read. Git can also refresh stale stat data
+	// for unchanged files, which would require the post-index-change hook.
+	if commandRun(ctx) != nil || hookLimited(ctx) {
+		if _, hookErr := checkCommandConfig(WithHookLimit(ctx), dir, "status", []string{"post-index-change"}, false, ""); hookErr != nil {
+			for _, entry := range ps.idx.Entries {
+				if entry.Stage != 0 || entry.SkipWorktree || entry.AssumeValid || entry.IntentToAdd || !entry.Mode.IsFile() {
+					continue
+				}
+				if y := ps.tracked[entry.Name][1]; y != 0 && y != ' ' {
+					continue
+				}
+				if symlinkedParent(root, entry.Name) != "" {
+					continue
+				}
+				if changed, e := indexStatChanged(filepath.Join(root, entry.Name), entry, false, false); e != nil || changed {
+					return &ExecResult{ExitCode: 128, Stderr: "fatal: " + hookErr.Error() + "\n"}, nil
+				}
+			}
+		}
+	}
 	prefix := filepath.ToSlash(relToRepoRoot(root, dir, "."))
 	var includes, excludes []string
 	for _, spec := range specs {

@@ -241,7 +241,7 @@ func unsupportedWriteHooks(verb string, args []string) []string {
 		if len(args) > 0 && slices.Contains([]string{"remove", "rm", "rename", "prune", "update", "set-head"}, args[0]) {
 			return []string{"reference-transaction"}
 		}
-	case "status", "add", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply":
+	case "add", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply":
 		return []string{"post-index-change"}
 	}
 	return nil
