@@ -923,7 +923,7 @@ flags:
 		case strings.HasPrefix(args[i], "--date="):
 			date.mode = strings.TrimPrefix(args[i], "--date=")
 			switch date.mode {
-			case "default", "short", "iso", "iso8601", "relative", "human":
+			case "default", "raw", "short", "iso", "iso8601", "relative", "human":
 			default:
 				if !strings.HasPrefix(date.mode, "format:") {
 					return nil, ErrUnsupported
@@ -5459,7 +5459,14 @@ flags:
 		}
 		b.WriteByte('\n')
 	case custom:
-		line, ok := formatCommitExact(format, commit, abbr)
+		var labels map[plumbing.Hash]string
+		if strings.Contains(format, "%d") || strings.Contains(format, "%D") {
+			labels, err = logDecorations(repo, false)
+			if err != nil {
+				return nil, ErrUnsupported
+			}
+		}
+		line, ok := (logDate{now: time.Now()}).formatCommitExact(format, commit, abbr, labels[commit.Hash])
 		if !ok {
 			return nil, ErrUnsupported
 		}
@@ -6470,6 +6477,7 @@ func mediumHeader(c *object.Commit) string {
 func mediumHeaderTabs(c *object.Commit, tabWidth int) string {
 	return logDate{}.logHeader(c, tabWidth, false, "", nil)
 }
+
 func (date logDate) logHeader(c *object.Commit, tabWidth int, decorate bool, label string, abbr *abbreviator) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "commit %s", c.Hash)
@@ -6498,13 +6506,7 @@ const gitDefaultDate = "Mon Jan 2 15:04:05 2006 -0700"
 // formatPlaceholder matches one --format placeholder.
 var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|[ac][dDiIstrh]|x[[:xdigit:]]{2}|[HhTtPpsbBn%]|.)`)
 
-// formatCommitExact expands a --format string only when every placeholder
-// is one formatCommit renders exactly as host git does (%H %h %s %b %B %an
-// %ae %cn %ce, the %a?/%c? dates d D i I s t, %n %%); ok is false otherwise
-// and the caller declines.
-func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
-	return logDate{now: time.Now()}.formatCommitExact(format, c, abbr, "")
-}
+// Decline the whole format if any placeholder is unknown.
 func (date logDate) formatCommitExact(format string, c *object.Commit, abbr *abbreviator, label string) (string, bool) {
 	ok := true
 	out := formatPlaceholder.ReplaceAllStringFunc(format, func(m string) string {

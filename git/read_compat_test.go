@@ -80,7 +80,7 @@ func TestLogWallClockDatesParity(t *testing.T) {
 		t.Setenv("GIT_COMMITTER_DATE", now.Add(-time.Duration(hours)*time.Hour).Format(time.RFC3339))
 		hostGit(t, dir, "commit", "--allow-empty", "-qm", "dated")
 	}
-	for _, date := range []string{"short", "iso", "relative", "format:%Y-%m-%d %H:%M:%S %z", "format:%F %T %s"} {
+	for _, date := range []string{"short", "iso", "relative", "format:%Y-%m-%d %H:%M:%S %z", "format:%F %T %s", "format:%Y %Z %z %%Z", "raw"} {
 		for _, args := range [][]string{{"log", "--date=" + date}, {"log", "--date=" + date, "--format=%ad %cd %ar %cr %ah %ch %aI"}} {
 			compareLog(t, dir, args...)
 		}
@@ -99,6 +99,7 @@ func compareLog(t *testing.T, dir string, args ...string) {
 func TestLogDecorationParity(t *testing.T) {
 	dir := setupTestRepo(t)
 	compareLog(t, dir, "log", "--format=%d")
+	compareLog(t, dir, "show", "-s", "--format=%d %D", "HEAD")
 }
 
 func bareRemoteFixture(t *testing.T) (string, string, string) {

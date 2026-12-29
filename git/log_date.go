@@ -16,6 +16,8 @@ type logDate struct {
 
 func (d logDate) render(when time.Time) string {
 	switch d.mode {
+	case "raw":
+		return strconv.FormatInt(when.Unix(), 10) + when.Format(" -0700")
 	case "short":
 		return when.Format(time.DateOnly)
 	case "iso", "iso8601":
@@ -26,6 +28,10 @@ func (d logDate) render(when time.Time) string {
 		return d.human(when)
 	}
 	if f, ok := strings.CutPrefix(d.mode, "format:"); ok {
+		// Git records an offset but no zone name. Preserve escaped %%Z.
+		if strings.Contains(f, "%Z") {
+			f = strings.NewReplacer("%%", "%%", "%Z", "").Replace(f)
+		}
 		return strftime.Format(f, when)
 	}
 	return when.Format(gitDefaultDate)
