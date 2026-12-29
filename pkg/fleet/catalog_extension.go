@@ -118,6 +118,7 @@ type Config struct {
 	baseFS  fs.FS                         // embedded baseline (nil = the compiled-in one)
 	noLocal bool
 	noCloud bool
+	alone   bool // the baseline by itself: no shared folders, seeds always on
 
 	liveProbe       LiveProbe
 	contextCloner   ContextCloner
@@ -221,9 +222,14 @@ func New(opts ...Option) *Catalog {
 
 func (c *Catalog) hooks() corefleet.Hooks {
 	return corefleet.Hooks{
-		Owner:      c,
-		NounDir:    NounDir,
-		SharedDirs: sharedDirs,
+		Owner:   c,
+		NounDir: NounDir,
+		SharedDirs: func(noun string) []string {
+			if c.cfg.alone {
+				return nil
+			}
+			return sharedDirs(noun)
+		},
 		Overlay:    func(noun string) bool { spec, _ := kindByDir(noun); return spec.Overlay },
 		Baseline:   c.baselineSources,
 		WrapSource: withBshRecords,
@@ -292,11 +298,14 @@ func (c *Catalog) baselineSources(noun string) []assetring.Source {
 	if base == nil {
 		base = baselineFS
 	}
+	if d, ok := c.downloadedBaseline(noun); ok {
+		base = d
+	}
 	spec, _ := kindByDir(noun)
-	seeded := spec.Seeded && (spec.Mechanism || !seedsOff() || noun == dirTools)
+	seeded := spec.Seeded && (spec.Mechanism || c.cfg.alone || !seedsOff() || noun == dirTools)
 	if sub, err := fs.Sub(base, baselineRoot+"/"+noun); err == nil && seeded {
 		src := assetring.FileFS(sub, assetring.RingEmbedded, ext)
-		if noun == dirTools && toolSeedsOff() {
+		if noun == dirTools && !c.cfg.alone && toolSeedsOff() {
 			src = corefleet.BuiltinToolSource(src)
 		}
 		return []assetring.Source{src}
