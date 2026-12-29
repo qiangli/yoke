@@ -362,11 +362,12 @@ func TestNativeDefaultLaunchUnchanged(t *testing.T) {
 			t.Errorf("%s native argv =\n  %q\nwant\n  %q", name, got, argv[name])
 		}
 		// Sprint 646 D5 pins Muse Contributor mode off on every run, so
-		// muse's native launch carries exactly that pair; every other
-		// tool must still render no env.
+		// muse's native launch carries exactly that pair, and since
+		// Sprint 998 the switch that turns on its `muse acp` command;
+		// every other tool must still render no env.
 		wantEnv := []string(nil)
 		if name == "muse" {
-			wantEnv = []string{"MUSE_CONTRIBUTOR_MODE=0"}
+			wantEnv = []string{"MUSE_CONTRIBUTOR_MODE=0", "MUSE_EXPERIMENTAL_ACP=on"}
 		}
 		if got := tool.LaunchEnv(fleet.LaunchVars{}); strings.Join(got, "\x00") != strings.Join(wantEnv, "\x00") {
 			t.Errorf("%s native env = %q, want %q", name, got, wantEnv)
