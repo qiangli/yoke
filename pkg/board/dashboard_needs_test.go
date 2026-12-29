@@ -4,6 +4,7 @@
 package board
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,6 +16,15 @@ import (
 // and one decision in the store, the gauge reads one, and a report that carries
 // a risk, which the card asks about, makes it two.
 func TestDecisionsGaugeCountsRealRequestsOnly(t *testing.T) {
+	// Who holds a request comes from the seats and delegations of this computer;
+	// without a home of its own the test counts what the developer set up.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("BASHY_HOME", home)
+	t.Setenv("BASHY_STEWARD_DIR", filepath.Join(home, "steward"))
+	t.Setenv("BASHY_SPRINT", "")
+	t.Setenv("WEAVE_STORY", "")
 	t.Setenv(ask.DirEnv, t.TempDir())
 	t.Setenv("BASHY_ROOM_DIR", t.TempDir())
 	t.Setenv("BASHY_PRINCIPAL", "olivia")
