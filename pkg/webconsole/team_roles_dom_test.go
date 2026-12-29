@@ -91,7 +91,9 @@ func TestTeamChainInBrowser(t *testing.T) {
 		t.Fatal("changed before the owner confirmed")
 	}
 	run("confirm", chromedp.Click("#team-confirm-yes", chromedp.ByQuery),
-		wait(`document.querySelector('`+at("assistant")+`').innerText.includes('Yara')`),
+		// The new list is drawn: the holder is named and the choices, which also
+		// say Yara, are gone. A click before that lands where a button was.
+		wait(`(r=>!r.querySelector('.tm-choice')&&!!r.querySelector('.tm-row-main .tm-name')?.textContent.includes('Yara'))(document.querySelector('`+at("assistant")+`'))`),
 		wait(`document.querySelector('#team-status').innerText.includes('is now your personal assistant')`))
 	if holder, _ := team.CurrentAssistant(); holder != "yara-tm" {
 		t.Fatalf("assistant = %q", holder)
