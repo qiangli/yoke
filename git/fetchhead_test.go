@@ -268,3 +268,83 @@ func TestFetchHeadMatchesHostGit(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchTagsMatchesHost(t *testing.T) {
+	for _, mode := range []string{"default", "explicit", "glob", "mapped", "all", "conflict", "forced", "tag"} {
+		t.Run(mode, func(t *testing.T) {
+			src := setupTestRepo(t)
+			runHostApply(t, src, "tag", "old")
+			clone := func() string {
+				d := filepath.Join(t.TempDir(), "copy")
+				runHostApply(t, src, "clone", "-q", src, d)
+				runHostApply(t, d, "tag", "mine")
+				runHostApply(t, d, "update-ref", "refs/remotes/origin/stale", "HEAD")
+				runHostApply(t, d, "config", "fetch.prune", "true")
+				if mode == "mapped" || mode == "forced" {
+					runHostApply(t, d, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+				}
+				return d
+			}
+			got, want := clone(), clone()
+			commitFiles(t, src, map[string]string{"new": "new"}, "advance")
+			runHostApply(t, src, "-c", "user.name=T", "-c", "user.email=t@example.org", "tag", "-am", "tag", "new")
+			args := []string{"fetch", "--tags"}
+			switch mode {
+			case "explicit":
+				args = append(args, "origin", "master")
+			case "glob":
+				args = append(args, "origin", "+refs/heads/*:refs/remotes/origin/*")
+			case "tag":
+				args = append(args, "origin", "refs/tags/new:refs/tags/new")
+			case "all":
+				other := setupTestRepo(t)
+				for _, d := range []string{got, want} {
+					runHostApply(t, d, "remote", "add", "backup", other)
+					runHostApply(t, d, "fetch", "-q", "backup")
+				}
+				runHostApply(t, other, "tag", "second")
+				args = append(args, "--all")
+			case "conflict", "forced":
+				runHostApply(t, src, "tag", "-f", "old")
+			}
+			for range 2 {
+				cmd := osexec.Command(realGitBin(t), args...)
+				cmd.Dir = want
+				out, err := cmd.CombinedOutput()
+				if err != nil && (mode != "conflict" || !strings.Contains(string(out), "would clobber existing tag")) {
+					t.Fatalf("host fetch: %v %s", err, out)
+				}
+				res, err := Exec(t.Context(), got, args)
+				if err != nil || res.ExitCode != cmd.ProcessState.ExitCode() {
+					t.Fatalf("fetch: %+v %v, host %s", res, err, out)
+				}
+				if a, b := fhRead(t, got), fhRead(t, want); a != b {
+					t.Errorf("FETCH_HEAD got %q want %q", a, b)
+				}
+				compareCleanup(t, got, want)
+			}
+		})
+	}
+}
+
+func TestFetchTagsResult(t *testing.T) {
+	src, d, _ := fhFixture(t)
+	if _, err := Fetch(FetchOptions{RepoPath: d, Tags: true, NoTags: true}); err == nil {
+		t.Fatal("accepted incompatible tag options")
+	}
+	if res, err := Exec(t.Context(), d, []string{"fetch", "--all", "--no-tags", "--tags"}); err != nil || res.ExitCode == 0 {
+		t.Fatal(res, err)
+	}
+	if _, err := os.Stat(filepath.Join(d, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected FETCH_HEAD: %v", err)
+	}
+	for _, want := range []string{"Fetched from origin", "Already up to date.", "Fetched from origin"} {
+		res, err := Fetch(FetchOptions{RepoPath: d, Tags: true})
+		if err != nil || res.Message != want {
+			t.Fatalf("got %+v %v want %q", res, err, want)
+		}
+		if want == "Already up to date." {
+			runHostApply(t, src, "tag", "tag-only")
+		}
+	}
+}

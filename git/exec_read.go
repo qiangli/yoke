@@ -6094,7 +6094,7 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 
 	fetchAll := false
 	var prune *bool
-	noTags := false
+	var tags, noTags bool
 	appendHead := false
 	var positionals []string
 
@@ -6109,7 +6109,9 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 			noTags = true
 		case "-a", "--append":
 			appendHead = true
-		case "-q", "--quiet", "--tags":
+		case "--tags":
+			tags = true
+		case "-q", "--quiet":
 			// Accept common flags
 		default:
 			if strings.HasPrefix(arg, "-") {
@@ -6119,19 +6121,30 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 		}
 	}
 
+	if tags && noTags {
+		return &ExecResult{ExitCode: 1, Stderr: "--tags and --no-tags are incompatible\n"}, nil
+	}
 	if fetchAll {
 		if len(positionals) > 0 {
 			return nil, ErrUnsupported
 		}
 		// Fetch every remote; FETCH_HEAD accumulates across them, as
 		// git's --all runs each remote with --append after truncating.
-		remotes, err := repo.Remotes()
+		// Iterate in configuration order so FETCH_HEAD is deterministic
+		// and the first remote wins when two tags disagree.
+		cfg, err := repo.Config()
 		if err != nil {
 			return nil, ErrUnsupported
 		}
 		var afterAll []func() error
-		for i, remote := range remotes {
-			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0, Prune: prune}, &afterAll)
+		var result ExecResult
+		for i, remote := range cfg.Raw.Section("remote").Subsections {
+			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Name, Tags: tags, NoTags: noTags, Append: appendHead || i > 0, Prune: prune}, &afterAll)
+			if errors.Is(err, gogit.ErrForceNeeded) {
+				result.ExitCode = 1
+				result.Stderr += err.Error() + "\n"
+				continue
+			}
 			if err != nil {
 				// Auth errors etc — fall through
 				return nil, ErrUnsupported
@@ -6142,7 +6155,7 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 				return trackingRefusal(err), nil
 			}
 		}
-		return &ExecResult{Stdout: ""}, nil
+		return &result, nil
 	}
 
 	// positionals: [<remote-or-path> [<refspec>...]]. A second-or-later
@@ -6157,7 +6170,7 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 		refSpecs = positionals[1:]
 	}
 
-	res, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead, Prune: prune}, nil)
+	res, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, Tags: tags, NoTags: noTags, Append: appendHead, Prune: prune}, nil)
 	if err != nil {
 		if errors.Is(err, ErrFetchCheckedOut) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil

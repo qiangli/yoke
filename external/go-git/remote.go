@@ -1246,7 +1246,7 @@ func (r *Remote) updateLocalReferenceStorage(
 	force bool,
 ) (updated bool, err error) {
 	isWildcard := true
-	forceNeeded := false
+	var rejection error
 
 	for i, spec := range specs {
 		if !spec.IsWildcard() {
@@ -1269,16 +1269,21 @@ func (r *Remote) updateLocalReferenceStorage(
 			old, _ := storer.ResolveReference(r.s, localName)
 			new := plumbing.NewHashReference(localName, ref.Hash())
 
-			// If the ref exists locally as a non-tag and force is not
-			// specified, only update if the new ref is an ancestor of the old
-			if old != nil && !old.Name().IsTag() && !force && !spec.IsForceUpdate() {
+			// Tags require force even when the new commit descends from the old.
+			if old != nil && !force && !spec.IsForceUpdate() {
+				if localName.IsTag() {
+					if old.Hash() != new.Hash() {
+						rejection = fmt.Errorf("%w: %s (would clobber existing tag)", ErrForceNeeded, localName)
+					}
+					continue
+				}
 				ff, err := isFastForward(r.s, old.Hash(), new.Hash(), nil)
 				if err != nil {
 					return updated, err
 				}
 
 				if !ff {
-					forceNeeded = true
+					rejection = ErrForceNeeded
 					continue
 				}
 			}
@@ -1295,10 +1300,7 @@ func (r *Remote) updateLocalReferenceStorage(
 	}
 
 	if tagMode == NoTags {
-		if forceNeeded {
-			return updated, ErrForceNeeded
-		}
-		return updated, nil
+		return updated, rejection
 	}
 
 	tags := fetchedRefs
@@ -1314,11 +1316,7 @@ func (r *Remote) updateLocalReferenceStorage(
 		updated = true
 	}
 
-	if forceNeeded {
-		err = ErrForceNeeded
-	}
-
-	return
+	return updated, rejection
 }
 
 func (r *Remote) buildFetchedTags(refs memory.ReferenceStorage) (updated bool, err error) {

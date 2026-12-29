@@ -162,7 +162,7 @@ summary are refused.
 | **remote** | `remote remove` and `remote rm` refuse shared or out-of-tree fetch destinations, included config and per-worktree settings. | `nativeRemote` | LOW |
 | **ls-tree** | single-path filter, `-d`/`-t`/`-l`/`--name-only` | `exec_plumbing.go:549` | LOW |
 | **config** | write ops, scopes (`--global`/`--local`/`--system`), keys beyond `user.name`/`user.email` | `exec_read.go:459` | LOW |
-| **fetch** | `-f`, `--depth`, `-q` (`--tags` accepted but ignored) | `exec_read.go:1286` | LOW |
+| **fetch** | `-f`, `--depth`, `-q` | `exec_read.go:1286` | LOW |
 | **cherry-pick** | `--continue`/`--abort`/`--skip`, conflict handling, multi-commit | `exec_write.go:105` | LOW |
 | **rebase** | all flags (`-i`/`--onto`/`--continue`/…); linear replay only | `exec_write.go:260` | LOW |
 | **show** | `<commit>:<path>` (blob), `--stat`, `--format` | `exec_read.go:1018` | LOW |
@@ -271,7 +271,7 @@ regular-expression matches on non-ASCII data.
 Long status during rebase, am or bisect, several `--ignored` combinations,
 staged renames outside the forms above, bare `ls-files --others`, submodule patch hunks, combined merge patches, diff
 drivers in native patches, and `blame` continue to require an external git.
-- [ ] `fetch --tags` is accepted without effect. `fetch --prune` and `-p` use the fetch mappings. Separate `--prune-tags` is unsupported.
+- [ ] `fetch --tags` adds tags without expanding prune scope. `fetch --prune` and `-p` use the fetch mappings. Separate `--prune-tags` is unsupported.
 
 ## Additional native argv forms
 

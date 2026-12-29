@@ -143,7 +143,7 @@ type fetchPlan struct {
 //     except the current branch's branch.<name>.merge (or, without merge
 //     config, the first non-glob refspec's ref);
 //   - none, URL/path: the remote's HEAD, for-merge.
-func planFetch(r *gogit.Repository, remoteName string, cfgRemote *config.RemoteConfig, advList []*plumbing.Reference, cliSpecs []string) (*fetchPlan, error) {
+func planFetch(r *gogit.Repository, remoteName string, cfgRemote *config.RemoteConfig, advList []*plumbing.Reference, cliSpecs []string, tags bool) (*fetchPlan, error) {
 	adv := map[plumbing.ReferenceName]plumbing.Hash{}
 	var headTarget plumbing.ReferenceName
 	var names []plumbing.ReferenceName
@@ -316,6 +316,13 @@ func planFetch(r *gogit.Repository, remoteName string, cfgRemote *config.RemoteC
 		add(plumbing.HEAD, true)
 		if err := landing(plumbing.HEAD); err != nil {
 			return nil, err
+		}
+	}
+	if tags {
+		for _, n := range names {
+			if n.IsTag() {
+				add(n, false)
+			}
 		}
 	}
 	return p, nil

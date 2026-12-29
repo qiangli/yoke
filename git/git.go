@@ -1458,6 +1458,7 @@ type FetchOptions struct {
 	// `git fetch --no-tags <workspace> branch:branch` needs.
 	Remote   string
 	RefSpecs []string // e.g. "branch:branch"; bare branch names are expanded to refs/heads/
+	Tags     bool     // fetch all tags in addition to the requested refs, without extending prune scope
 	NoTags   bool
 	// Append adds to .git/FETCH_HEAD instead of overwriting it
 	// (git fetch --append; --all appends each remote after the first).
@@ -1485,6 +1486,9 @@ func Fetch(opts FetchOptions) (*Result, error) {
 // Native command dispatch checks hooks with its command-line configuration
 // before entering the fetch implementation.
 func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*Result, error) {
+	if opts.Tags && opts.NoTags {
+		return nil, fmt.Errorf("--tags and --no-tags are incompatible")
+	}
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1537,7 +1541,7 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
-	plan, err := planFetch(r, opts.Remote, cfgRemote, adv, opts.RefSpecs)
+	plan, err := planFetch(r, opts.Remote, cfgRemote, adv, opts.RefSpecs, opts.Tags)
 	if err != nil {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
@@ -1619,6 +1623,14 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 		}
 		defer func() { storage.BeforeTipUpdate = nil }()
 	}
+	// Add the implicit mapping only after prune planning. An explicit
+	// mapping in the original refspecs still participates in pruning.
+	if opts.Tags {
+		if plan.specs == nil && cfgRemote != nil {
+			plan.specs = append(plan.specs, cfgRemote.Fetch...)
+		}
+		plan.specs = append(plan.specs, "refs/tags/*:refs/tags/*")
+	}
 	fo := &gogit.FetchOptions{Auth: auth, RefSpecs: plan.specs}
 	if cfgRemote != nil {
 		fo.RemoteName = opts.Remote
@@ -1635,13 +1647,17 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 		_ = r.Storer.RemoveReference(tmp)
 	}
 	upToDate := errors.Is(err, gogit.NoErrAlreadyUpToDate)
-	if err != nil && !upToDate {
+	// A rejected tag still contributes to FETCH_HEAD. Other updates stand.
+	var rejected error
+	if opts.Tags && errors.Is(err, gogit.ErrForceNeeded) {
+		rejected = err
+	} else if err != nil && !upToDate {
 		return nil, fmt.Errorf("fetch: %w", err)
 	}
 
 	// Auto-followed tags are listed not-for-merge, after the ref map.
 	refs := plan.refs
-	if plan.autoTags && !opts.NoTags {
+	if plan.autoTags && !opts.NoTags && !opts.Tags {
 		followed, err := followTags(r, rem, fo, adv)
 		if err != nil {
 			return nil, fmt.Errorf("fetch: %w", err)
@@ -1662,6 +1678,9 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 		} else if err := prune(); err != nil {
 			return nil, fmt.Errorf("prune: %w", err)
 		}
+	}
+	if rejected != nil {
+		return nil, fmt.Errorf("fetch: %w", rejected)
 	}
 	if upToDate {
 		return &Result{Success: true, Message: "Already up to date."}, nil
