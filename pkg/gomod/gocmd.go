@@ -421,3 +421,28 @@ func ExitCodeOf(err error) int {
 	}
 	return weavecli.ExitGenericFail
 }
+
+// ReleasedVersions lists the tagged versions of a module, oldest first.
+// Versions the module has retracted are left out by the go command.
+func ReleasedVersions(ctx context.Context, path string, run Runner) ([]string, error) {
+	if run == nil {
+		run = RunGo
+	}
+	if err := module.CheckPath(path); err != nil {
+		return nil, &Error{Code: weavecli.ExitInvalidArg, Msg: err.Error()}
+	}
+	tmp, err := os.MkdirTemp("", "gomod-list-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	out, err := run(ctx, tmp, pinnedEnv, "list", "-m", "-versions", "-json", path)
+	if err != nil {
+		return nil, err
+	}
+	var info struct{ Versions []string }
+	if err := json.Unmarshal(out, &info); err != nil {
+		return nil, fmt.Errorf("go list -m -versions: %w", err)
+	}
+	return info.Versions, nil
+}

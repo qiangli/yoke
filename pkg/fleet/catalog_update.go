@@ -35,6 +35,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/qiangli/coreutils/pkg/lockfile"
+	"github.com/qiangli/coreutils/pkg/schedule"
 	"github.com/qiangli/yoke/pkg/gomod"
 	"github.com/qiangli/yoke/pkg/src/home"
 )
@@ -190,12 +191,20 @@ type CatalogStatus struct {
 	Downloaded *CatalogRelease `json:"downloaded,omitempty"`
 	Previous   string          `json:"previous,omitempty"`
 	Seeds      string          `json:"seeds,omitempty"`
+	Auto       CatalogAuto     `json:"auto"`
+	AutoNote   string          `json:"auto_note,omitempty"`
 }
 
 func (s catalogDownloads) status() CatalogStatus {
 	st := CatalogStatus{Used: "built-in", Builtin: s.builtin()}
 	if seedsOff() {
 		st.Seeds = SeedsEnv + "=" + os.Getenv(SeedsEnv) + " switches shipped entries off, built-in and downloaded alike"
+	}
+	var err error
+	if st.Auto, err = s.auto(); err != nil {
+		st.AutoNote = err.Error()
+	} else if st.Auto.On && !schedule.EngineState().Running {
+		st.AutoNote = "the scheduler is not running, so no check happens; start it with: bashy service enable schedule"
 	}
 	c, err := s.choice()
 	if err != nil {
@@ -265,11 +274,31 @@ func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpd
 	if builtin == "" {
 		return none, errors.New("this bashy was built from a local catalog folder, so a download would not be used; nothing was changed. Install a published bashy with: bashy self update")
 	}
-	info, err := gomod.ModuleDir(ctx, CatalogModule+"@"+commit, false, s.run)
-	if err != nil {
-		return none, fmt.Errorf("commit %s could not be downloaded and verified; nothing was changed: %w. Use a commit on main (%s)", commit, err, newestCommitHint)
+	return s.install(ctx, commit, nil)
+}
+
+// install downloads a commit or a released version, checks it and makes it
+// active. allowed is asked under the lock, right before the switch.
+func (s catalogDownloads) install(ctx context.Context, version string, allowed func() error) (CatalogUpdate, error) {
+	var none CatalogUpdate
+	builtin := s.builtin()
+	released := semver.IsValid(version)
+	info, err := gomod.ModuleDir(ctx, CatalogModule+"@"+version, false, s.run)
+	if err != nil && released {
+		return none, fmt.Errorf("release %s could not be downloaded and verified; nothing was changed: %w", version, err)
 	}
-	if !sameCommit(info, commit) {
+	if err != nil {
+		return none, fmt.Errorf("commit %s could not be downloaded and verified; nothing was changed: %w. Use a commit on main (%s)", version, err, newestCommitHint)
+	}
+	commit := version
+	if released {
+		if commit = ""; info.Origin != nil {
+			commit = info.Origin.Hash
+		}
+		if info.Version != version {
+			return none, fmt.Errorf("release %s resolved to %s; nothing was changed", version, info.Version)
+		}
+	} else if !sameCommit(info, commit) {
 		return none, fmt.Errorf("commit %s resolved to %s, which is another commit; nothing was changed. A branch or tag may have that name; use all 40 digits of the commit", commit, info.Version)
 	}
 	if info.Sum == "" {
@@ -287,6 +316,11 @@ func (s catalogDownloads) update(ctx context.Context, commit string) (CatalogUpd
 		return none, err
 	}
 	defer l.Release()
+	if allowed != nil {
+		if err := allowed(); err != nil {
+			return none, fmt.Errorf("nothing was changed: %w", err)
+		}
+	}
 
 	old, err := s.choice()
 	if err != nil {
@@ -349,6 +383,16 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 			next.Active = ""
 		}
 	}
+	// Off first, or the next run would bring the bad version back.
+	if a, err := s.auto(); err != nil || a.On {
+		if err := s.switchAuto(false); err != nil {
+			return none, err
+		}
+		if note != "" {
+			note += ". "
+		}
+		note += "automatic update is off now; switch it on again with: bashy fleet update --auto on"
+	}
 	if err := s.activate(next); err != nil {
 		return none, notSwitched(err)
 	}
@@ -361,12 +405,14 @@ func notSwitched(err error) error {
 }
 
 // activate switches in one step: readers see the old choice or the new one.
-func (s catalogDownloads) activate(c catalogChoice) error {
-	b, err := json.MarshalIndent(c, "", "  ")
+func (s catalogDownloads) activate(c catalogChoice) error { return s.writeRecord(catalogActiveFile, c) }
+
+func (s catalogDownloads) writeRecord(name string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.dir, "active-*")
+	f, err := os.CreateTemp(s.dir, "record-*")
 	if err != nil {
 		return err
 	}
@@ -381,7 +427,7 @@ func (s catalogDownloads) activate(c catalogChoice) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), filepath.Join(s.dir, catalogActiveFile))
+	return os.Rename(f.Name(), filepath.Join(s.dir, name))
 }
 
 // prune drops versions that neither the active choice nor an undo needs.
@@ -543,9 +589,10 @@ func compareCatalogs(before, after map[string]map[string]string) []CatalogChange
 
 // NewCatalogCmds returns the `update` and `status` commands of `fleet`.
 func NewCatalogCmds() []*cobra.Command {
-	var undo, updateJSON, statusJSON bool
+	var undo, released, updateJSON, statusJSON bool
+	var auto string
 	update := &cobra.Command{
-		Use:   "update COMMIT | --undo",
+		Use:   "update COMMIT | --undo | --auto on|off",
 		Short: "Take a newer catalog of tools, models, agents and plans without a new bashy",
 		Long: `update downloads one exact commit of ` + CatalogModule + `, checks it and makes
 it active, for the terminal and for background services. If any check fails,
@@ -555,26 +602,50 @@ tool entry holds the command that starts the tool, so read them like code.
 The download is verified with Go's public checksum record. Your own Go
 settings (GOPRIVATE, GONOSUMDB, GOSUMDB) can switch that lookup off.
 
+Automatic update is off unless you switch it on. It takes released versions
+only, never the newest commit, and posts each change on the message board.
+--undo switches it off again.
+
 Local changes, shared folders and the organisation's catalog still apply on
 top. A bashy that ships a newer catalog than the download uses its own.
 
   bashy fleet update 9d7c528b1234
   bashy fleet update --undo     return to the catalog used before
+  bashy fleet update --auto on  take each new release by itself, once a day
   bashy fleet status            show which catalog is used, and why`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if undo == (len(args) == 1) {
-				return errors.New("name one commit or --undo: bashy fleet update COMMIT, or bashy fleet update --undo")
+			asked := len(args)
+			for _, on := range []bool{undo, released, cmd.Flags().Changed("auto")} {
+				if on {
+					asked++
+				}
+			}
+			if asked != 1 {
+				return errors.New("name one commit, --undo or --auto: bashy fleet update COMMIT, bashy fleet update --undo, or bashy fleet update --auto on")
 			}
 			s := defaultDownloads()
 			var res CatalogUpdate
 			var err error
-			if undo {
+			switch {
+			case undo:
 				res, err = s.undo()
-			} else {
+			case released:
+				res, err = s.updateReleased(cmd.Context(), postCatalogNews(cmd.Context()))
+			case len(args) == 1:
 				res, err = s.update(cmd.Context(), args[0])
+			case auto != "on" && auto != "off":
+				err = fmt.Errorf("--auto %q is not known; use: bashy fleet update --auto on, or bashy fleet update --auto off", auto)
+			default:
+				if err = s.setAuto(auto == "on"); err == nil {
+					if updateJSON {
+						return printCatalogJSON(cmd, s.status())
+					}
+					printCatalogStatus(cmd, s.status())
+					return nil
+				}
 			}
 			if err != nil {
 				return err
@@ -603,6 +674,9 @@ top. A bashy that ships a newer catalog than the download uses its own.
 		},
 	}
 	update.Flags().BoolVar(&undo, "undo", false, "return to the catalog used before, or to the built-in one")
+	update.Flags().StringVar(&auto, "auto", "", "on: take each new release by itself; off: only when asked (default)")
+	update.Flags().BoolVar(&released, "released", false, "what the daily job runs: take the newest release if automatic update is on")
+	_ = update.Flags().MarkHidden("released")
 	update.Flags().BoolVar(&updateJSON, "json", false, "print the result as JSON")
 	status := &cobra.Command{
 		Use:          "status",
@@ -641,6 +715,17 @@ func printCatalogStatus(cmd *cobra.Command, st CatalogStatus) {
 	}
 	if st.Previous != "" {
 		fmt.Fprintf(w, "undo to:    %s\n", st.Previous)
+	}
+	word := "off"
+	if st.Auto.On {
+		word = "on, once a day"
+	}
+	if st.Auto.LastCheck != "" {
+		word += fmt.Sprintf("; last check %s: %s", st.Auto.LastCheck, st.Auto.Result)
+	}
+	fmt.Fprintf(w, "automatic:  %s\n", word)
+	if st.AutoNote != "" {
+		fmt.Fprintf(w, "note:       %s\n", st.AutoNote)
 	}
 	if st.Seeds != "" {
 		fmt.Fprintf(w, "note:       %s\n", st.Seeds)
