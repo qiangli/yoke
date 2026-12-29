@@ -318,12 +318,13 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	if !slices.Contains([]string{"index.html", "today.html", "team.html", "board.html"}, page) {
 		return doc
 	}
+	here := map[string]string{"today.html": "today", "board.html": "sprint", "team.html": "team"}[page]
 	d, paired := pairedDevice(r)
 	allowed := func(path string) bool { return !paired || s.deviceAllows(d, path) }
 	sprint := false
 	for _, p := range s.requestPanels(r) {
 		sprint = sprint || p.Name == "sprint" && p.Available
-		if page == "team.html" && p.Name == "team" && (p.Auth == AuthPublic || p.Auth == AuthCustom) {
+		if p.Name == here && (p.Auth == AuthPublic || p.Auth == AuthCustom) {
 			return doc // it does not tell a stranger what waits here
 		}
 	}

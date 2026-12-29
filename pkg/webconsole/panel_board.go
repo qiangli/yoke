@@ -5,6 +5,7 @@ package webconsole
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -335,10 +336,15 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 	if len(v.NeedsYou) > 0 {
 		v.Outposts = map[string]needSource{v.NeedsYou[0].Outpost: {Mount: coopauth.BaseHref(r), CanAnswer: v.CanAnswer, Phone: v.Phone}}
 	}
-	if needs, err := s.boards.needsNow(); err != nil {
+	if raw, err := s.boards.agendaRecord(time.Now().UTC()); err != nil {
 		v.Warnings = append(append([]string(nil), v.Warnings...), "needs summary: "+err.Error())
 	} else {
-		v.Needs = needs
+		var rec struct {
+			Needs needsSummary `json:"needs"`
+		}
+		if json.Unmarshal(raw, &rec) == nil {
+			v.Needs = &rec.Needs
+		}
 	}
 
 	// The `done` lane is 75 of this host's 98 cards. It is history in kanban

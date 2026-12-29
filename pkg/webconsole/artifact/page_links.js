@@ -145,17 +145,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const bell = get('needs-btn'), box = get('top-needs'), stats = get('top-stats');
   const framed = window.top !== window;
   if (framed) get('top-strip')?.remove(); // the page around it has the bar
-  let open = 0;
+  let open = 0, failed = 0;
   function paint() {
     let cfg = {};
     try { cfg = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
     const noNeeds = cfg.showNeeds === false;
-    document.body.classList.toggle('no-needs', noNeeds);
+    document.body.classList.toggle('no-needs', noNeeds || framed);
     document.body.classList.toggle('no-stats', cfg.showStats === false);
     if (bell) {
-      bell.hidden = framed || !noNeeds || !open;
-      bell.querySelector('b').textContent = open > 99 ? '99+' : open || '';
-      bell.title = open === 1 ? '1 request waits for you' : open + ' requests wait for you';
+      const lost = failed > 1; // one missed reading is a restart, not news
+      // Today with its page closed (chat only) hides its list too.
+      bell.hidden = framed || !(noNeeds || document.body.classList.contains('tc-chat-only')) || !open && !lost;
+      bell.querySelector('b').textContent = lost ? '!' : open > 99 ? '99+' : open || '';
+      bell.title = lost ? 'What waits for you cannot be read now' : open === 1 ? '1 request waits for you' : open + ' requests wait for you';
       bell.setAttribute('aria-label', bell.title);
     }
   }
@@ -166,13 +168,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   // A reading that fails keeps the last one; the next one tries again.
   async function readNeeds() {
-    if (framed || document.hidden || !bell || !box && !document.body.classList.contains('no-needs')) return;
+    if (framed || document.hidden || !bell || !box && !document.body.matches('.no-needs,.tc-chat-only')) return;
     try {
       const needs = await read('api/sprint/needs');
       open = needs.approvals || 0;
+      failed = 0;
       if (box) box.needs = needs;
-      paint();
-    } catch {}
+    } catch { failed++; }
+    paint();
   }
   async function readStats() {
     if (framed || document.hidden || !stats || document.body.classList.contains('no-stats')) return;
@@ -185,6 +188,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('bashy-look', all); // Settings, on this same page
   window.addEventListener('pageshow', e => { if (e.persisted) all(); });
   document.addEventListener('visibilitychange', all);
+  document.addEventListener('bashy-panes', all); // Today opened or closed a pane
   setInterval(readNeeds, 15000);
   setInterval(readStats, 60000);
   all();

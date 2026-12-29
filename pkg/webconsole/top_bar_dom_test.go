@@ -54,6 +54,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(dir, "top-"+name+".png"), buf, 0o644)
 		}
 	}
+	const inFrame = `(s=>!!document.querySelector('#today-app-frame')?.contentDocument?.querySelector(s)?.getClientRects().length)`
 	const seen = `(s=>!!document.querySelector(s)?.getClientRects().length)`
 	run("size", chromedp.EmulateViewport(1280, 800))
 	for _, page := range []string{"/", "/team/"} {
@@ -71,6 +72,13 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	}
 	run("open the list", chromedp.Click("#needs-btn", chromedp.ByQuery))
 	is("the list", seen+`('#bd-plan')`)
+	run("chat only", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
+	is("no bell beside the list", `!`+seen+`('#needs-btn')&&document.querySelector('#today-needs').compareDocumentPosition(document.querySelector('#today-status'))===4`)
+	run("close the page", chromedp.Evaluate(`document.body.classList.add('tc-chat-only');document.dispatchEvent(new Event('bashy-panes'))`, nil))
+	is("bell with the page closed", seen+`('#needs-btn')`)
+	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
+	is("Sprint beside the chat has no second Needs you", inFrame+`('#bd-page > bashy-stats')&&!`+inFrame+`('#bd-needs-box')`)
+	run("both off", chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('bashy.apps.config','{"v":2,"showNeeds":false,"showStats":false}')`, nil))
 	open = "0"
 	run("nothing waits", chromedp.Navigate(base+"/team/"), chromedp.Sleep(500*time.Millisecond))
 	is("no bell", `!`+seen+`('#needs-btn')`)

@@ -287,6 +287,7 @@
       if (closed) layout.dataset.only = closed === 'chat' ? 'page' : 'chat';
       else delete layout.dataset.only;
       document.body.classList.toggle('tc-chat-only', closed === 'page');
+      document.dispatchEvent(new Event('bashy-panes'));
       closeChat.hidden = closePage.hidden = !!closed;
       reopen.hidden = !closed;
       // The way back is in the top bar of the pane that is still open.
