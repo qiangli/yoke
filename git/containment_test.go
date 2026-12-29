@@ -130,8 +130,10 @@ func TestBoundOSConfinesPathEscape(t *testing.T) {
 	}
 
 	// Sanity: confined paths still work through the same surface.
-	if _, err := fs.Open("inside.txt"); err != nil {
+	if f, err := fs.Open("inside.txt"); err != nil {
 		t.Errorf("Open(inside.txt): %v", err)
+	} else {
+		f.Close()
 	}
 	sub, err = fs.Chroot("sub")
 	if err != nil {

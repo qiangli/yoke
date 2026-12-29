@@ -144,10 +144,10 @@ func splitComps(p string) []string {
 func joinStack(vol string, stack []string) string {
 	if vol != "" {
 		parts := stack
-		if len(parts) == 0 || parts[0] != vol {
-			parts = append([]string{vol}, parts...)
+		if len(parts) > 0 && sameVolume(parts[0], vol) {
+			parts = parts[1:]
 		}
-		return filepath.Join(parts...)
+		return filepath.Join(vol+string(filepath.Separator), filepath.Join(parts...))
 	}
 	return string(filepath.Separator) + filepath.Join(stack...)
 }
@@ -156,6 +156,12 @@ func joinStack(vol string, stack []string) string {
 func withinBase(base, p string) bool {
 	if p == base {
 		return true
+	}
+	if strings.HasSuffix(base, string(filepath.Separator)) {
+		if runtime.GOOS == "windows" {
+			return len(p) >= len(base) && strings.EqualFold(p[:len(base)], base)
+		}
+		return strings.HasPrefix(p, base)
 	}
 	if runtime.GOOS == "windows" {
 		if len(p) > len(base) && strings.EqualFold(p[:len(base)], base) &&
