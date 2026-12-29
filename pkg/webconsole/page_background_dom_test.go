@@ -43,8 +43,8 @@ func TestContentPagesUseAppsBackground(t *testing.T) {
 		if dir := os.Getenv("BASHY_TEST_SHOTS"); dir != "" && !strings.HasPrefix(want, "none") {
 			for _, scheme := range []string{"light", "dark"} {
 				var buf []byte
-				if chromedp.Run(ctx, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}), chromedp.Sleep(600*time.Millisecond), chromedp.CaptureScreenshot(&buf)) == nil {
-					_ = os.WriteFile(filepath.Join(dir, "bg-"+strings.Trim(page, "/")+"-"+scheme+".png"), buf, 0o644)
+				if chromedp.Run(ctx, emulation.SetEmulatedMedia().WithFeatures([]*emulation.MediaFeature{{Name: "prefers-color-scheme", Value: scheme}}), chromedp.Reload(), chromedp.Sleep(600*time.Millisecond), chromedp.CaptureScreenshot(&buf)) == nil {
+					_ = os.WriteFile(filepath.Join(dir, "bg-"+strings.Trim(page+"apps", "/")[:4]+"-"+scheme+".png"), buf, 0o644)
 				}
 			}
 		}
@@ -54,6 +54,26 @@ func TestContentPagesUseAppsBackground(t *testing.T) {
 	run("choose", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2,"background":"mountains"}')`, nil))
 	for _, page := range []string{"/today/", "/sprint/", "/team/"} {
 		look(page, "mountains,true,true,true")
+	}
+	// Apps is a page like the others: the same header, without the app links,
+	// because its content is the list of all apps.
+	const head = `(()=>{const r=s=>{const b=document.querySelector(s).getBoundingClientRect();return [b.x,b.y,b.width,b.height].map(Math.round)};return [r('#bar'),r('#brand > :first-child')].join()})()`
+	var apps string
+	var none bool
+	look("/", "mountains,true,true,true")
+	run("apps header", chromedp.Evaluate(head, &apps), chromedp.Evaluate(`!document.querySelector('.page-links')&&!!document.querySelector('#settings-btn')`, &none))
+	if !none {
+		t.Error("Apps shows the app links in its header, or has no Settings")
+	}
+	for _, page := range []string{"/today/", "/sprint/", "/team/"} {
+		var got, home string
+		run(page, chromedp.Navigate(base+page), chromedp.Evaluate(head, &got), chromedp.Evaluate(`document.querySelector('#all-apps-btn')?.pathname||''`, &home))
+		if got != apps {
+			t.Errorf("%s header = %s, Apps has %s", page, got, apps)
+		}
+		if home != "/" {
+			t.Errorf("%s: the way back to Apps = %q", page, home)
+		}
 	}
 	// The footer of a short page is at the bottom, not in the picture.
 	var low bool

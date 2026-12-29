@@ -359,7 +359,10 @@ func injectChrome(doc []byte, name, openApps string) []byte {
 	// A managed app carries no version detail — the mark next to the wordmark
 	// and the build line in the footer are the launcher's own, not repeated
 	// here — only the copyright line, in a footer of its own.
-	if openApps != OpenNewTab {
+	// A page with the app links in its header opens other apps in this tab
+	// whatever the setting is, so it always has the way back to Apps, where
+	// Settings and Sign out are.
+	if openApps != OpenNewTab || bytes.Contains(doc, []byte(`class="page-links"`)) {
 		// Same-tab mode (the default, and the fail-safe for any unknown
 		// value): the app replaced the launcher, so the return control is
 		// part of the page itself.

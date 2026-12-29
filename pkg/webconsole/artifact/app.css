@@ -82,7 +82,7 @@ body {
 #bar {
   position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; justify-content: space-between; gap: .5rem;
-  padding: .75rem 1.5rem;
+  min-height: 4rem; padding: .75rem 1.5rem;
   border-bottom: 1px solid var(--border);
   background: var(--background);
 }
@@ -412,7 +412,7 @@ body.standalone #bar { flex: none; }
    would stand on the picture itself get a card under them. */
 body.standalone > #bg { z-index: -1; }
 body.standalone.has-bg #app-foot { margin-top: auto; }
-body.standalone.has-bg :is(#bd-page, #team-page), body.standalone.has-bg #app-foot {
+body.standalone.has-bg :is(#bd-page, #team-page, #today-needs, #app-foot) {
   background: color-mix(in srgb, var(--card) 88%, transparent);
 }
 body.standalone.has-bg :is(#bd-page, #team-page) {

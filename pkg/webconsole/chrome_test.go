@@ -188,14 +188,18 @@ func TestSameTabDefaultShowsRightmostReturnControl(t *testing.T) {
 	assertReturnControl(t, h, true)
 }
 
-// In new-tab mode the control is omitted everywhere — the launcher is still
-// in the tab behind the app, so the button would duplicate the browser.
+// In new-tab mode the control is omitted — the launcher is still in the tab
+// behind the app, so the button would duplicate the browser. Pages with the app
+// links in the header keep it: those links open in the same tab.
 func TestNewTabModeOmitsReturnControl(t *testing.T) {
 	h := newTestHandler(t, Options{LookStorePath: filepath.Join(t.TempDir(), "ui.json")})
 	if w := lookPut(t, h, OpenNewTab); w.Code != http.StatusOK {
 		t.Fatalf("PUT /api/look = %d, want 200", w.Code)
 	}
-	for _, page := range []string{"/term/", "/sprint/", "/mb/", "/inbox/"} {
+	if !strings.Contains(do(h, "GET", "/sprint/", "127.0.0.1:5555", nil).Body.String(), `id="all-apps-btn"`) {
+		t.Error("/sprint/: no way back to Apps in new-tab mode")
+	}
+	for _, page := range []string{"/term/", "/mb/", "/inbox/"} {
 		w := do(h, "GET", page, "127.0.0.1:5555", nil)
 		if strings.Contains(w.Body.String(), `id="all-apps-btn"`) {
 			t.Errorf("%s: return control present in new-tab mode; it must be omitted", page)
