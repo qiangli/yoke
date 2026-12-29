@@ -39,6 +39,9 @@ func challengeAuth(err error, current transport.AuthMethod, dir, remote string) 
 	if strings.ContainsAny(u.Host+path, "\x00\r\n") {
 		return nil // never allow a decoded URL to add protocol fields
 	}
+	if activeHostFallback() != "" {
+		return nil // preserve the restriction on starting helper processes
+	}
 	cfgs, err := configSources(dir, "")
 	if err != nil {
 		return nil

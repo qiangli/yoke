@@ -185,12 +185,18 @@ func TestCredentialHelperWithoutGit(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
 	t.Setenv("GIT_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv(HostFallbackEnv, "")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	write(t, dir, "git", "#!/bin/sh\necho invoked > called\nexit 42\n")
-	write(t, dir, "git-credential-fixture", "#!/bin/sh\n[ \"$1\" = get ] || exit 1\nprintf 'username=u\\npassword=p\\n'\n")
-	for _, name := range []string{"git", "git-credential-fixture"} {
-		if err := os.Chmod(filepath.Join(dir, name), 0755); err != nil {
-			t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		write(t, dir, "git.cmd", "@echo off\r\necho invoked > called\r\nexit /b 42\r\n")
+		write(t, dir, "git-credential-fixture.cmd", "@echo off\r\nif not \"%1\"==\"get\" exit /b 1\r\necho username=u\r\necho password=p\r\n")
+	} else {
+		write(t, dir, "git", "#!/bin/sh\necho invoked > called\nexit 42\n")
+		write(t, dir, "git-credential-fixture", "#!/bin/sh\n[ \"$1\" = get ] || exit 1\nprintf 'username=u\\npassword=p\\n'\n")
+		for _, name := range []string{"git", "git-credential-fixture"} {
+			if err := os.Chmod(filepath.Join(dir, name), 0755); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	write(t, dir, "config", "[credential]\n helper = fixture\n")
@@ -200,5 +206,9 @@ func TestCredentialHelperWithoutGit(t *testing.T) {
 	}
 	if auth == nil || auth.Username != "u" || auth.Password != "p" {
 		t.Error("missing helper answer")
+	}
+	t.Setenv(HostFallbackEnv, "refused in a run with limits")
+	if challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project") != nil {
+		t.Fatal("helper answered during restricted run")
 	}
 }
