@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,4 +84,103 @@ func TestEverydayDiffRenamesConfig(t *testing.T) {
 	compare("-c", "diff.renames=copies", "diff", "--numstat", "--no-renames", "HEAD^..HEAD")
 	compare("-c", "diff.renames=copies", "diff", "--numstat", "-M", "HEAD^..HEAD")
 	compare("-c", "diff.renames=invalid", "diff", "--numstat", "HEAD^..HEAD")
+}
+
+func TestEverydayPushTrackingAndMatchingRefusal(t *testing.T) {
+	needHostGitBinary(t)
+	for _, pair := range [][2]string{
+		{"GIT_CONFIG_GLOBAL", os.DevNull},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", "Test"},
+		{"GIT_AUTHOR_EMAIL", "test@example.invalid"},
+		{"GIT_COMMITTER_NAME", "Test"},
+		{"GIT_COMMITTER_EMAIL", "test@example.invalid"},
+		{"GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"},
+		{"GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"},
+	} {
+		t.Setenv(pair[0], pair[1])
+	}
+
+	makePair := func(t *testing.T) (parent, child, initB1 string) {
+		t.Helper()
+		parent = t.TempDir()
+		hostGit(t, parent, "init", "-q", "-b", "main")
+		write(t, parent, "item.txt", "base\n")
+		hostGit(t, parent, "add", "item.txt")
+		hostGit(t, parent, "commit", "-q", "-m", "init")
+		hostGit(t, parent, "branch", "b1")
+		hostGit(t, parent, "branch", "b2")
+		child = filepath.Join(t.TempDir(), "child")
+		hostGit(t, parent, "clone", "-q", parent, child)
+
+		// Advance b1 and b2 in parent, leaving parent checked out on b2.
+		hostGit(t, parent, "checkout", "-q", "b1")
+		write(t, parent, "item.txt", "parent-b1\n")
+		hostGit(t, parent, "commit", "-q", "-a", "-m", "parent-b1")
+		hostGit(t, parent, "checkout", "-q", "b2")
+		write(t, parent, "item.txt", "parent-b2\n")
+		hostGit(t, parent, "commit", "-q", "-a", "-m", "parent-b2")
+
+		// Prepare diverging b1 and fast-forward main in child.
+		initB1 = hostGit(t, child, "rev-parse", "origin/b1")
+		hostGit(t, child, "checkout", "-q", "-b", "b1", "origin/b1")
+		write(t, child, "item.txt", "child-b1\n")
+		hostGit(t, child, "commit", "-q", "-a", "-m", "child-b1")
+		hostGit(t, child, "checkout", "-q", "main")
+		write(t, child, "item.txt", "child-main\n")
+		hostGit(t, child, "commit", "-q", "-a", "-m", "child-main")
+		return parent, child, initB1
+	}
+
+	_, nativeChild, initB1 := makePair(t)
+	initMain := hostGit(t, nativeChild, "rev-parse", "origin/main")
+
+	// Matching refspecs ":" and "+:" must refuse cleanly via both Push and Exec without mutating refs.
+	for _, spec := range []string{":", "+:"} {
+		if _, err := Push(PushOptions{RepoPath: nativeChild, Remote: "origin", Branch: spec}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("Push(%q): got err=%v, want ErrUnsupported", spec, err)
+		}
+		if _, err := Exec(context.Background(), nativeChild, []string{"push", "origin", spec}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("Exec(push origin %q): got err=%v, want ErrUnsupported", spec, err)
+		}
+	}
+	if got := hostGit(t, nativeChild, "rev-parse", "origin/main"); got != initMain {
+		t.Fatalf("refused matching push changed origin/main: got %q want %q", got, initMain)
+	}
+
+	// Compare tracking branch updates against real git on individual pushes and deletion.
+	_, hostChild, _ := makePair(t)
+	if res, err := Exec(context.Background(), nativeChild, []string{"push", "origin", "main"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("native push main: res=%+v err=%v", res, err)
+	}
+	hostGit(t, hostChild, "push", "-q", "origin", "main")
+	if got, want := hostGit(t, nativeChild, "rev-parse", "origin/main"), hostGit(t, nativeChild, "rev-parse", "main"); got != want {
+		t.Fatalf("native origin/main not updated: got %q want %q", got, want)
+	}
+	if got, want := hostGit(t, hostChild, "rev-parse", "origin/main"), hostGit(t, hostChild, "rev-parse", "main"); got != want {
+		t.Fatalf("host origin/main mismatch: got %q want %q", got, want)
+	}
+
+	// Failed non-fast-forward push leaves origin/b1 untouched, matching real git.
+	res, err := Exec(context.Background(), nativeChild, []string{"push", "origin", "b1"})
+	if err != nil || res.ExitCode == 0 {
+		t.Fatalf("non-ff push b1 unexpectedly succeeded: res=%+v err=%v", res, err)
+	}
+	if _, _, code := hostGitCode(t, hostChild, "push", "origin", "b1"); code == 0 {
+		t.Fatalf("host non-ff push b1 unexpectedly succeeded")
+	}
+	if got := hostGit(t, nativeChild, "rev-parse", "origin/b1"); got != initB1 {
+		t.Fatalf("failed push updated origin/b1: got %q want %q", got, initB1)
+	}
+
+	// Deleting remote branch removes local tracking ref origin/b1, matching real git.
+	if res, err := Exec(context.Background(), nativeChild, []string{"push", "origin", ":b1"}); err != nil || res.ExitCode != 0 {
+		t.Fatalf("native delete push :b1: res=%+v err=%v", res, err)
+	}
+	hostGit(t, hostChild, "push", "-q", "origin", ":b1")
+	_, _, nativeTrackCode := hostGitCode(t, nativeChild, "show-ref", "--verify", "refs/remotes/origin/b1")
+	_, _, hostTrackCode := hostGitCode(t, hostChild, "show-ref", "--verify", "refs/remotes/origin/b1")
+	if nativeTrackCode == 0 || nativeTrackCode != hostTrackCode {
+		t.Fatalf("tracking ref after :b1 delete: native code=%d host code=%d", nativeTrackCode, hostTrackCode)
+	}
 }

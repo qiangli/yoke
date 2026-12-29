@@ -1056,6 +1056,9 @@ func pushDefaultUnsupported(repo *gogit.Repository, remoteName string) bool {
 func branchPushSpec(repo *gogit.Repository, arg string) (config.RefSpec, error) {
 	raw, force := strings.CutPrefix(arg, "+")
 	src, dst, pair := strings.Cut(raw, ":")
+	if pair && src == "" {
+		return "", ErrUnsupported
+	}
 	sourceOperand := src
 	if pair && strings.HasPrefix(src, "refs/") && strings.HasPrefix(dst, "refs/") && strings.Contains(src, "*") {
 		spec := config.RefSpec(arg)

@@ -135,6 +135,9 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 		default:
 			spec, err = branchPushSpec(repo, refSpec)
 			if err != nil {
+				if errors.Is(err, ErrUnsupported) {
+					return nil, err
+				}
 				return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil
 			}
 			if !strings.Contains(refSpec, ":") && !strings.HasPrefix(refSpec, "refs/") {
