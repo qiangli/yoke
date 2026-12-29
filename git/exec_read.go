@@ -161,6 +161,14 @@ func nativeRevParse(ctx context.Context, dir string, args []string) (*ExecResult
 				if !filepath.IsAbs(path) {
 					path = filepath.Join(base, path)
 				}
+				if query[0] == "--git-path" && filepath.Clean(query[1]) == filepath.Join("info", "grafts") {
+					if v, ok := os.LookupEnv("GIT_GRAFT_FILE"); ok && v == "" {
+						return &ExecResult{ExitCode: 128, Stderr: "fatal: The empty string is not a valid path\n"}, nil
+					}
+					if resolved, e := filepath.EvalSymlinks(path); e == nil {
+						path = resolved
+					}
+				}
 				if format == "relative" {
 					path, err = filepath.Rel(base, path)
 					if err != nil {
@@ -332,6 +340,21 @@ func nativeRevParse(ctx context.Context, dir string, args []string) (*ExecResult
 		base := common
 		if args[0] == "--git-path" {
 			name := filepath.Clean(args[1])
+			if file, ok := os.LookupEnv("GIT_GRAFT_FILE"); ok && name == filepath.Join("info", "grafts") {
+				if file == "" {
+					file = "./"
+				} else if !filepath.IsAbs(file) && worktreeRoot != "" {
+					if absDir != worktreeRoot {
+						file, err = filepath.Rel(absDir, filepath.Join(worktreeRoot, file))
+						if err != nil {
+							return nil, err
+						}
+					} else {
+						file = strings.TrimPrefix(file, "./")
+					}
+				}
+				return &ExecResult{Stdout: filepath.ToSlash(file) + "\n"}, nil
+			}
 			if name == "index" && os.Getenv("GIT_INDEX_FILE") != "" {
 				return &ExecResult{Stdout: os.Getenv("GIT_INDEX_FILE") + "\n"}, nil
 			}

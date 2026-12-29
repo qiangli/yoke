@@ -38,7 +38,7 @@ func repositoryEnvironmentWithSelection(dir, verb string, selected bool, args ..
 		}
 	}
 	if verb != "config" {
-		if err := checkConfiguredWorktree(dir, verb); err != nil {
+		if err := checkConfiguredWorktree(dir, verb, args...); err != nil {
 			return err
 		}
 	}
@@ -99,20 +99,53 @@ func repositoryEnvironmentWithSelection(dir, verb string, selected bool, args ..
 	return nil
 }
 
-func checkConfiguredWorktree(dir, verb string) error {
-	root, common, err := mainGitDir(dir)
-	if err != nil {
+func checkGrafts(root, common, verb string, args []string) error {
+	switch verb {
+	case "rev-parse":
+		if len(args) > 0 && strings.HasPrefix(args[0], "--path-format=") {
+			args = args[1:]
+		}
+		for len(args) >= 2 && args[0] == "--git-path" {
+			args = args[2:]
+		}
+		if len(args) == 0 {
+			return nil
+		}
+	case "rev-list", "log", "merge-base", "merge", "rebase", "cherry", "blame", "show", "branch", "describe", "pull", "push",
+		"format-patch", "cherry-pick", "revert", "diff", "diff-tree", "for-each-ref", "commit", "reset", "checkout", "switch", "stash", "archive", "ls-tree", "cat-file", "tag", "fetch", "reflog":
+	default:
 		return nil
 	}
-	switch verb {
-	case "rev-list", "log", "merge-base", "merge", "rebase", "cherry", "blame", "show", "branch", "describe", "pull", "push", "rev-parse":
-		if st, e := os.Stat(filepath.Join(common, "info", "grafts")); e == nil {
-			if st.Size() != 0 {
-				return refused("native git cannot interpret info/grafts")
-			}
-		} else if !os.IsNotExist(e) {
-			return e
+	file := filepath.Join(common, "info", "grafts")
+	if override, ok := os.LookupEnv("GIT_GRAFT_FILE"); ok {
+		if override == "" {
+			return nil
 		}
+		file = override
+		if !filepath.IsAbs(file) {
+			file = filepath.Join(root, file)
+		}
+	}
+	if st, e := os.Stat(file); e == nil {
+		if st.Size() != 0 || !st.Mode().IsRegular() {
+			return refused("native git cannot interpret grafts")
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	return nil
+}
+
+func checkConfiguredWorktree(dir, verb string, args ...string) error {
+	root, common, err := mainGitDir(dir)
+	if err != nil {
+		if bareGitDir(dir) {
+			return checkGrafts(dir, dir, verb, args)
+		}
+		return nil
+	}
+	if err := checkGrafts(root, common, verb, args); err != nil {
+		return err
 	}
 	local, err := localConfigForWorktree(root, common)
 	if verb == "remote" && errors.Is(err, config.ErrRefSpecMalformedSeparator) {

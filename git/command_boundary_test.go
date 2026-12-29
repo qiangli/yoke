@@ -99,3 +99,48 @@ func TestAddExistingIndexVersion(t *testing.T) {
 		t.Errorf("dry run: %+v %v stat=%v", r, e, err)
 	}
 }
+
+func TestGraftFileSelection(t *testing.T) {
+	d := setupTestRepo(t)
+	lastWrite(t, d, "alternate", runHostApply(t, d, "rev-parse", "HEAD"))
+	t.Setenv("GIT_GRAFT_FILE", "alternate")
+	for _, name := range []string{"info/grafts", "info/////grafts"} {
+		args := []string{"rev-parse", "--git-path", name}
+		want := runHostApply(t, d, args...)
+		r, err := Exec(t.Context(), d, args)
+		if err != nil || r.ExitCode != 0 || strings.TrimSpace(r.Stdout) != strings.TrimSpace(want) {
+			t.Errorf("%v: %+v %v, want %q", args, r, err, want)
+		}
+	}
+	for _, args := range [][]string{{"rev-list", "HEAD"}, {"log"}, {"rev-parse", "HEAD^"}, {"format-patch", "-1"}} {
+		r, err := Exec(t.Context(), d, args)
+		if err != nil || r.ExitCode != 128 || !strings.Contains(r.Stderr, "graft") {
+			t.Errorf("%v: %+v %v", args, r, err)
+		}
+	}
+	lastWrite(t, d, ".git/info/grafts", "ignored")
+	t.Setenv("GIT_GRAFT_FILE", "missing")
+	if r, err := Exec(t.Context(), d, []string{"log"}); err != nil || r.ExitCode != 0 {
+		t.Fatalf("override: %+v %v", r, err)
+	}
+}
+
+func TestGraftFilePaths(t *testing.T) {
+	d := setupTestRepo(t)
+	lastWrite(t, d, "alternate", runHostApply(t, d, "rev-parse", "HEAD"))
+	sub := filepath.Join(d, "sub")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"alternate", "./alternate", "sub/other", filepath.Join(d, "alternate"), ""} {
+		t.Setenv("GIT_GRAFT_FILE", path)
+		for _, args := range [][]string{{"rev-parse", "--git-path", "info/grafts"}, {"rev-parse", "--path-format=absolute", "--git-path", "info/grafts"}} {
+			out, stderr, code := hostGitCode(t, sub, args...)
+
+			r, err := Exec(t.Context(), sub, args)
+			if err != nil || r.ExitCode != code || r.Stdout != out || r.Stderr != stderr {
+				t.Errorf("%q %v: %+v %v, want %d %q %q", path, args, r, err, code, out, stderr)
+			}
+		}
+	}
+}
