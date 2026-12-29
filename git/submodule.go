@@ -89,6 +89,9 @@ func nativeSubmodule(ctx context.Context, dir string, args []string) (*ExecResul
 			opts.RecurseSubmodules = gogit.DefaultSubmoduleRecursionDepth
 		}
 		if err := updateSubmodule(ctx, sub, opts); err != nil {
+			if denied := ownershipResult(err); denied != nil {
+				return denied, nil
+			}
 			if errors.Is(err, errSubmodulePostCheckout) {
 				hookFailed = true
 				continue
@@ -139,11 +142,14 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 	if err != nil {
 		return err
 	}
-	if err := configureCheckoutMode(repo); err != nil {
-		return err
-	}
 	wt, err := repo.Worktree()
 	if err != nil {
+		return err
+	}
+	if err := checkRepositoryOwner(ctx, wt.Filesystem.Root(), false); err != nil {
+		return err
+	}
+	if err := configureCheckoutMode(repo); err != nil {
 		return err
 	}
 	if err := relinkSubmodule(repo, wt.Filesystem.Root()); err != nil {
@@ -157,6 +163,11 @@ func updateSubmodule(ctx context.Context, sub *gogit.Submodule, o *gogit.Submodu
 			return err
 		}
 		if _, err := repo.CommitObject(st.Expected); err != nil {
+			if remote, e := repo.Remote("origin"); e == nil && len(remote.Config().URLs) > 0 {
+				if err := checkLocalSource(ctx, remote.Config().URLs[0]); err != nil {
+					return err
+				}
+			}
 			err := repo.FetchContext(ctx, &gogit.FetchOptions{})
 			if err != nil && !errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 				return err
@@ -294,7 +305,7 @@ parsed:
 }
 
 func submoduleForeachIn(ctx context.Context, top, prefix, script string, quiet, recursive bool, out, errOut *strings.Builder) (int, error) {
-	repo, err := openLinked(top, false)
+	repo, err := openLinkedAt(top, false)
 	if err != nil {
 		return 0, fmt.Errorf("git submodule foreach: open %s: %w", top, err)
 	}
@@ -316,6 +327,9 @@ func submoduleForeachIn(ctx context.Context, top, prefix, script string, quiet, 
 		cfg := sub.Config()
 		display := prefix + cfg.Path
 		subDir := filepath.Join(top, filepath.FromSlash(cfg.Path))
+		if err := checkRepositoryOwner(ctx, subDir, false); err != nil {
+			return 128, err
+		}
 		if !quiet {
 			fmt.Fprintf(out, "Entering '%s'\n", display)
 		}
@@ -403,7 +417,7 @@ type errSubmodulePathspec struct{ path string }
 func (e *errSubmodulePathspec) Error() string { return "pathspec " + e.path }
 
 func submoduleStatusIn(top, prefix string, paths []string, cached, recursive bool, out *strings.Builder) error {
-	repo, err := openLinked(top, false)
+	repo, err := openLinkedAt(top, false)
 	if err != nil {
 		return fmt.Errorf("git submodule status: open %s: %w", top, err)
 	}

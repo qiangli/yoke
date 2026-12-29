@@ -170,6 +170,9 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 		}
 	}
 	if localRepo {
+		if err := checkRepositoryOwner(ctx, ep.Path, true); err != nil {
+			return nil, err
+		}
 		repo, err = openLinkedAt(ep.Path, false)
 		if err != nil {
 			return nil, fmt.Errorf("cannot list refs in %s: %w", ep.Path, err)

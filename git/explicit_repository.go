@@ -92,6 +92,9 @@ func selectExplicitRepository(ctx context.Context, dir, gitdir, worktree, verb s
 	if !bare && (err != nil || !sameGitPath(baseAdmin, gitdir) && !sameGitPath(marker, gitdir)) {
 		return nil, fmt.Errorf("native git cannot apply explicit git dir to %s", verb)
 	}
+	if err := checkRepositoryOwner(ctx, base, false, worktree, gitdir); err != nil {
+		return nil, err
+	}
 	if bare && (verb == "add" || verb == "read-tree" || verb == "write-tree") {
 		return nil, fmt.Errorf("native git cannot apply %s in a bare repository", verb)
 	}

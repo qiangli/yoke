@@ -20,6 +20,13 @@ import (
 )
 
 func repositoryEnvironment(dir, verb string, args ...string) error {
+	// Typed calls have no argv dispatcher. Commands with an explicit
+	// selection or command-scope exceptions check those before dispatch.
+	if verb != "init" && verb != "clone" && verb != "config" {
+		if err := checkRepositoryOwner(context.Background(), dir, false); err != nil {
+			return err
+		}
+	}
 	return repositoryEnvironmentWithSelection(dir, verb, false, args...)
 }
 

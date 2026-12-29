@@ -211,7 +211,7 @@ fatal: '%s' matched multiple (%d) remote tracking branches
 // an empty one, or one whose branches have other names. Nothing is checked out.
 func cloneUnborn(opts CloneOptions, o *gogit.CloneOptions, empty bool) (_ *Result, err error) {
 	branch := bundleDefaultBranch()
-	if source, err := openLinked(opts.URL, false); err == nil {
+	if source, err := openLinkedAt(opts.URL, false); err == nil {
 		if head, err := source.Reference(plumbing.HEAD, false); err == nil && head.Type() == plumbing.SymbolicReference && head.Target().IsBranch() {
 			branch = head.Target()
 		}

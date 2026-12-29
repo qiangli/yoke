@@ -166,6 +166,9 @@ func cloneWithContext(ctx context.Context, dir string, opts CloneOptions) (resul
 	if strings.HasPrefix(opts.URL, "ext::") {
 		return nil, refused("native clone cannot run the ext remote helper")
 	}
+	if err := checkLocalSource(ctx, opts.URL); err != nil {
+		return nil, err
+	}
 	if opts.Path == "" {
 		opts.Path = cloneDefaultPath(opts.URL)
 	}
@@ -402,6 +405,11 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 		return nil, fmt.Errorf("init failed: %w", err)
 	}
 	opts.Path = resolvedInitPath
+	if _, e := os.Lstat(filepath.Join(opts.Path, ".git")); e == nil || bareGitDir(opts.Path) {
+		if err := checkRepositoryOwner(ctx, opts.Path, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
 		return nil, err
 	}
@@ -1044,6 +1052,9 @@ func (e *NoUpstreamError) Error() string {
 
 // Push pushes the current HEAD branch to opts.Remote/opts.Branch.
 func Push(opts PushOptions) (*Result, error) {
+	if err := repositoryEnvironment(opts.RepoPath, "repository access"); err != nil {
+		return nil, err
+	}
 	if opts.RunHooks || limitedHookRun() {
 		if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "push", nil); err != nil {
 			return nil, err
@@ -1052,7 +1063,7 @@ func Push(opts PushOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := openLinked(opts.RepoPath, false)
+	r, err := openLinkedAt(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1322,6 +1333,9 @@ type PullOptions struct {
 // name on the remote. Diverged histories are an error — merging with
 // conflict resolution is out of scope.
 func Pull(opts PullOptions) (*Result, error) {
+	if err := repositoryEnvironment(opts.RepoPath, "repository access"); err != nil {
+		return nil, err
+	}
 	if opts.RunHooks || limitedHookRun() {
 		if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "pull", nil); err != nil {
 			return nil, err
@@ -1345,7 +1359,7 @@ func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr err
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
-	r, err := openLinked(opts.RepoPath, false)
+	r, err := openLinkedAt(opts.RepoPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1401,6 +1415,12 @@ func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr err
 		return nil, fmt.Errorf("build auth: %w", err)
 	}
 	fo := &gogit.FetchOptions{RemoteName: remoteName, Auth: auth}
+	if remote, e := r.Remote(remoteName); e == nil && len(remote.Config().URLs) > 0 {
+		fo.RemoteURL, err = checkedFetchURL(ctx, w.Filesystem.Root(), remote.Config().URLs[0])
+		if err != nil {
+			return nil, err
+		}
+	}
 	err = r.Fetch(fo)
 	if a := challengeAuth(ctx, err, fo.Auth, opts.RepoPath, fo.RemoteURL); a != nil {
 		fo.Auth = a
@@ -1478,6 +1498,9 @@ type FetchOptions struct {
 var ErrFetchCheckedOut = errors.New("refusing to fetch into checked out branch")
 
 func Fetch(opts FetchOptions) (*Result, error) {
+	if err := repositoryEnvironment(opts.RepoPath, "repository access"); err != nil {
+		return nil, err
+	}
 	if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "fetch", nil); err != nil {
 		return nil, err
 	}
@@ -1496,7 +1519,7 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 	if opts.Remote == "" {
 		opts.Remote = "origin"
 	}
-	r, err := openLinked(opts.RepoPath, true)
+	r, err := openLinkedAt(opts.RepoPath, true)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
 	}
@@ -1516,20 +1539,24 @@ func fetch(ctx context.Context, opts FetchOptions, afterAll *[]func() error) (*R
 			remoteURL = cfgRemote.URLs[0]
 		}
 	} else {
-		// A relative local path is relative to the repository, as it is
-		// to git running there — not to this process's cwd.
-		target := opts.Remote
-		if isRelativeLocalPath(target) {
-			if abs, aerr := filepath.Abs(filepath.Join(opts.RepoPath, target)); aerr == nil {
-				target = abs
-			}
-		}
-		rem = gogit.NewRemote(r.Storer, &config.RemoteConfig{
-			Name: "anonymous",
-			URLs: []string{target},
-		})
+		rem = gogit.NewRemote(r.Storer, &config.RemoteConfig{Name: "anonymous", URLs: []string{opts.Remote}})
 	}
 
+	if urls := rem.Config().URLs; len(urls) > 0 {
+		base := opts.RepoPath
+		if wt, e := r.Worktree(); e == nil {
+			base = wt.Filesystem.Root()
+		}
+		url, err := checkedFetchURL(ctx, base, urls[0])
+		if err != nil {
+			return nil, err
+		}
+		if url != urls[0] {
+			cfg := *rem.Config()
+			cfg.URLs = []string{url}
+			rem = gogit.NewRemote(r.Storer, &cfg)
+		}
+	}
 	// The advertisement is the ref map's source of truth: go-git's Fetch
 	// reports nothing about what it matched (and nothing at all when the
 	// fetch is a no-op), yet FETCH_HEAD must list every fetched ref.
@@ -1921,10 +1948,17 @@ type RemoteEntry struct {
 
 // Remotes lists the configured remotes for repoPath.
 func Remotes(repoPath string) (*Result, []RemoteEntry, error) {
+	if err := repositoryEnvironment(repoPath, "repository access"); err != nil {
+		return nil, nil, err
+	}
+	return listRemotes(repoPath)
+}
+
+func listRemotes(repoPath string) (*Result, []RemoteEntry, error) {
 	if repoPath == "" {
 		repoPath = "."
 	}
-	r, err := openLinked(repoPath, false)
+	r, err := openLinkedAt(repoPath, false)
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository: %w", err)
 	}

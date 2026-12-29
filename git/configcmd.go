@@ -273,6 +273,15 @@ var ErrConfigUnset = errors.New("config: expected exactly one value to unset")
 // global config file (~/.gitconfig or the XDG equivalent), created if
 // missing.
 func ConfigSet(repoPath, key, value string, global, unset bool) (*Result, error) {
+	return configSet(context.Background(), repoPath, key, value, global, unset)
+}
+
+func configSet(ctx context.Context, repoPath, key, value string, global, unset bool) (*Result, error) {
+	if !global {
+		if err := checkRepositoryOwner(ctx, repoPath, false); err != nil {
+			return nil, err
+		}
+	}
 	if err := repositoryEnvironment(repoPath, "config"); err != nil {
 		return nil, err
 	}
@@ -429,4 +438,33 @@ func configParameters(raw string, visit func(string, string)) error {
 		visit(key, value)
 	}
 	return nil
+}
+
+// Append at EOF so an earlier include or an empty reset keeps its order.
+func appendSafeDirectory(value string) error {
+	path, err := globalConfigPath()
+	if err != nil {
+		return err
+	}
+	if st, e := os.Stat(path); e == nil && !st.Mode().IsRegular() {
+		return fmt.Errorf("cannot append to non-regular global config file")
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	entry, err := editConfig(nil, "safe", "", "directory", value, false)
+	if err != nil {
+		return err
+	}
+	pending, err := prepareConfig(path, func(data []byte) ([]byte, error) {
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			data = append(data, '\n')
+		}
+		return append(data, entry...), nil
+	})
+	if err != nil {
+		return err
+	}
+	defer pending.drop()
+	return pending.commit()
 }

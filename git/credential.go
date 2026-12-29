@@ -211,6 +211,15 @@ func pushWithHelper(ctx context.Context, repo *gogit.Repository, dir string, opt
 			}
 		}
 	}
+	destination := opts.RemoteURL
+	if destination == "" && len(urls) > 0 {
+		destination = urls[len(urls)-1]
+	}
+	if destination != "" {
+		if err := checkLocalSource(ctx, destination); err != nil {
+			return err
+		}
+	}
 	if st, ok := repo.Storer.(*filesystem.Storage); ok {
 		_, base, e := mainGitDir(dir)
 		if e == nil {

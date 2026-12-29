@@ -2735,6 +2735,12 @@ func walkAncestors(repo *gogit.Repository, from plumbing.Hash, visit func(*objec
 }
 
 func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, error) {
+	if len(args) == 4 && args[0] == "--global" && args[1] == "--add" && strings.EqualFold(args[2], "safe.directory") {
+		if err := appendSafeDirectory(args[3]); err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		}
+		return &ExecResult{}, nil
+	}
 	if len(args) == 0 {
 		return nil, ErrUnsupported
 	}
@@ -5287,7 +5293,7 @@ func checkoutSide(repo *gogit.Repository, wt *gogit.Worktree, dir string, theirs
 	return applyPathSelection(repo, wt, idx, source, names, nil, false, true, nil)
 }
 
-func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeRemote(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	// Bare `remote` lists names; `remote -v` lists name + URL (both via
 	// the typed Remotes helper — weave's template bootstrap uses these).
 	if len(args) == 0 || (len(args) == 1 && args[0] == "-v") {
@@ -5295,7 +5301,7 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 		if err != nil {
 			root = dir // a bare repository
 		}
-		_, entries, err := Remotes(root)
+		_, entries, err := listRemotes(root)
 		if err != nil {
 			return nil, ErrUnsupported
 		}
@@ -5365,7 +5371,7 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 				ExitCode: 2,
 			}, nil
 		}
-		if _, err := ConfigSet(dir, "remote."+remoteName+".url", args[2], false, false); err != nil {
+		if _, err := configSet(ctx, dir, "remote."+remoteName+".url", args[2], false, false); err != nil {
 			return trackingRefusal(err), nil
 		}
 		return &ExecResult{Stdout: ""}, nil
@@ -6214,6 +6220,9 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 		var result ExecResult
 		for i, remote := range cfg.Raw.Section("remote").Subsections {
 			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Name, Tags: tags, NoTags: noTags, Append: appendHead || i > 0, Prune: prune}, &afterAll)
+			if denied := ownershipResult(err); denied != nil {
+				return denied, nil
+			}
 			if errors.Is(err, gogit.ErrForceNeeded) {
 				result.ExitCode = 1
 				result.Stderr += err.Error() + "\n"
@@ -6248,6 +6257,9 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 	if err != nil {
 		if errors.Is(err, ErrFetchCheckedOut) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
+		}
+		if denied := ownershipResult(err); denied != nil {
+			return denied, nil
 		}
 		if errors.Is(err, gogit.ErrForceNeeded) {
 			return &ExecResult{ExitCode: 1, Stderr: err.Error() + "\n"}, nil

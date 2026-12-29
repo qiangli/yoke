@@ -241,11 +241,19 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		break
 	}
 	args = args[i:]
+	// safe.directory has command scope but is multi-valued. The ownership
+	// check reads the ordered parameters before dispatch.
+	if len(args) > 0 && args[0] != "config" {
+		delete(overrides, "safe.directory")
+	}
 	if len(overrides) > 0 {
 		ctx = WithConfigOverrides(ctx, overrides)
 	}
 	if len(args) == 0 {
 		return &ExecResult{Stderr: "usage: " + CLIName + " <subcommand> [args...]\n", ExitCode: 2}, nil
+	}
+	if args[0] == "config" && len(args) > 1 && (args[1] == "--global" || args[1] == "--system") {
+		return nativeConfig(ctx, dir, args[1:])
 	}
 	if os.Getenv("GIT_EXTERNAL_DIFF") != "" {
 		switch args[0] {
@@ -321,6 +329,9 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 		selected, err := selectExplicitRepository(ctx, dir, gitdir, worktree, args[0], args[1:])
 		if err != nil {
+			if res := ownershipResult(err); res != nil {
+				return res, nil
+			}
 			message := err.Error()
 			if os.Getenv("GIT_DIR") != "" && !strings.Contains(message, "GIT_DIR") {
 				message += " (GIT_DIR)"
@@ -332,6 +343,11 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		}
 		if selected != nil {
 			return selected(ctx, args[1:])
+		}
+	}
+	if args[0] != "clone" && args[0] != "init" {
+		if err := checkRepositoryOwner(ctx, dir, false); err != nil {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 		}
 	}
 	if index := os.Getenv("GIT_INDEX_FILE"); index != "" {
@@ -356,6 +372,9 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 		return nil, ErrUnsupported
 	}
 	res, err := h(ctx, dir, args[1:])
+	if res := ownershipResult(err); res != nil {
+		return res, nil
+	}
 	var conversion conversionError
 	if errors.As(err, &conversion) {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: " + conversion.Error() + "\n"}, nil
@@ -563,6 +582,9 @@ func nativePull(ctx context.Context, dir string, args []string) (*ExecResult, er
 		}
 	}
 	res, err := pull(ctx, PullOptions{RepoPath: dir, Remote: remote, Branch: branch})
+	if denied := ownershipResult(err); denied != nil {
+		return denied, nil
+	}
 	if refused, ok := unsafePathResult(err); ok {
 		return refused, nil
 	}
@@ -664,6 +686,9 @@ func nativeClone(ctx context.Context, dir string, args []string) (*ExecResult, e
 				continue
 			}
 			return nil, fmt.Errorf("fatal: reference repository '%s' is not a local repository", r.path)
+		}
+		if err := checkRepositoryOwner(ctx, filepath.Dir(objs), true); err != nil {
+			return nil, err
 		}
 		alternates = append(alternates, objs)
 	}

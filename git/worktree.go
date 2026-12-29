@@ -626,7 +626,7 @@ func worktreeAddContext(ctx context.Context, dir string, args []string) (*ExecRe
 		cleanup()
 		return nil, ErrUnsupported
 	}
-	linked, err := openLinked(wtPath, false)
+	linked, err := openLinkedAt(wtPath, false)
 	if err == nil {
 		err = convertCheckout(linked, wtPath, nil)
 	}
