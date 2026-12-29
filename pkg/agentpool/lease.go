@@ -197,6 +197,24 @@ func (p *Pool) lease(ctx context.Context, r Request) (Session, error) {
 			settingsPath := filepath.Join(p.Dir, "settings.json")
 			return fmt.Errorf(`agent pool: refused to start a seat that would wait at an approval prompt: this caller is unattended and approvals are off; rerun the same command with --yolo (for example bashy sprint handoff N --to band:L4 --yolo), or set "yolo": true in %s`, settingsPath)
 		}
+		if r.Today {
+			// An owner's start skips reconcile below. A session that a restart
+			// of the computer ended must not refuse the member's next one.
+			kept := make([]Session, 0, len(s.Sessions))
+			for _, x := range s.Sessions {
+				if x.Lease != "" && memberID(x.Agent) == r.Member {
+					dropped, err := p.dropGone(ctx, x)
+					if err != nil {
+						return fmt.Errorf("could not clear the ended session %s: %w; check bashy fleet pool status", x.ID, err)
+					}
+					if dropped {
+						continue
+					}
+				}
+				kept = append(kept, x)
+			}
+			s.Sessions = kept
+		}
 		if r.Member != "" {
 			if !slices.Contains(s.settings.Bindings, r.Binding) {
 				return fmt.Errorf("member %s is not enabled on this outpost; enable it with bashy fleet pool bind %s", r.Binding, r.Binding)

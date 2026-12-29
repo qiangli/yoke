@@ -1034,7 +1034,17 @@ function sprintEl(sp, stories) {
     meta.append(document.createTextNode(
       (sp.lease_stale ? "lease STALE — " : "project manager ") + (sp.manager_label || manager),
     ));
-    meta.append(conversationLink("dm", manager, "Chat 1:1 with " + (sp.manager_label || manager)));
+    const chat = conversationLink("dm", manager, "Chat 1:1 with " + (sp.manager_label || manager));
+    // Today's chat finds the session that holds the seat now. Meet would open
+    // another conversation, under the recorded name. The page carries its
+    // Today link only where Today can be opened, and Today has no chat behind
+    // the relay, where this page is served under a prefix.
+    const today = new URL("today/", document.baseURI);
+    if (today.pathname === "/today/" && document.querySelector('.page-links a[href="today/"]')) {
+      today.searchParams.set("seat", "manager:" + sp.id);
+      chat.href = today.href;
+    }
+    meta.append(chat);
   } else {
     meta.append(document.createTextNode("project manager — unassigned"));
     // The same control as New sprint, for the same reason: staffing a sprint

@@ -21,7 +21,6 @@
   #today-chat-card button:hover {background:var(--muted)}
   #today-chat-card button:disabled{opacity:.6;cursor:wait}
   #today-chat-head {display:flex;align-items:center;flex:none;box-sizing:border-box;height:45px;padding:0 8px 0 16px;gap:8px;border-bottom:1px solid var(--border)}
-  #today-chat-head > .tc-title {margin:0 auto 0 0}
   .tc-title {font:inherit;font-size:15px;font-weight:650;line-height:1.3;color:inherit}
   #today-chat-to {display:flex;flex-wrap:wrap;flex:none;gap:8px;padding:12px 16px 0}
   #today-chat-to label {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted-foreground);max-width:100%}
@@ -30,6 +29,14 @@
   #today-chat-card #today-chat-agent[aria-expanded=true] {border-color:var(--primary)}
   #today-chat-card .tc-switch {border:1px solid var(--border);padding:5px 9px;font-size:14px}
   #today-chat-card .tc-switch:disabled {cursor:help}
+  #today-chat-card .tc-tabs {display:flex;gap:2px;margin:0 auto 0 0;padding:2px;border:1px solid var(--border);border-radius:9px}
+  #today-chat-card .tc-tabs button {padding:4px 11px;border-radius:7px;font-size:15px;font-weight:650;line-height:1.3;color:var(--muted-foreground)}
+  #today-chat-card .tc-tabs button[aria-pressed=true] {background:var(--muted);color:var(--foreground)}
+  #today-chat-card .tc-tabs button:disabled {cursor:help}
+  #today-chat-card .tc-tabs:has(#today-chat-terminal[hidden]) {border-color:transparent;padding:0}
+  #today-chat-card .tc-tabs:has(#today-chat-terminal[hidden]) button {background:transparent;padding:0;cursor:default}
+  .tc-idle {padding:16px;gap:12px;align-items:flex-start}
+  .tc-idle p {margin:0}
   #today-chat-card.tc-watching > :not(#today-chat-head,#today-chat-to,.tc-pop,.tc-viewer){display:none}
   .tc-viewer {display:flex;flex-direction:column;min-height:0;flex:1;overflow:hidden;border-radius:0 0 13px 13px}
   .tc-screen {flex:1;overflow:auto;min-height:0;background:#1b1b1f;padding:6px}
@@ -90,8 +97,10 @@
   `));
   const agent = button('agent', '');
   const terminal = button('terminal', 'Terminal');
-  terminal.className = 'tc-switch';
   terminal.hidden = true;
+  const chat = button('chat', 'Chat');
+  chat.className = 'tc-title';
+  const tabs = el('div', {class:'tc-tabs', role:'group', 'aria-label':'View'}, chat, terminal);
   const phoneHint = el('small', {}, 'Allow Terminal for this phone in Phone access on your computer.');
   phoneHint.hidden = true;
   const viewer = el('section', {class:'tc-viewer', 'aria-label':'Agent terminal'},
@@ -99,6 +108,12 @@
     el('p', {class:'tc-partial'}, 'Showing recent output. Parts of the picture may be missing.'),
     el('div', {class:'tc-screen'}));
   viewer.hidden = true;
+  // The Terminal side of an agent that has no screen to show.
+  const idleText = el('p', {role:'status'});
+  const startSession = button('start-session', 'Start a session');
+  startSession.className = 'tc-switch';
+  const idle = el('section', {class:'tc-viewer tc-idle', 'aria-label':'No terminal'}, idleText, startSession);
+  idle.hidden = true;
   const people = el('div', {
     class: 'tc-pop',
     id: 'today-chat-people'
@@ -137,7 +152,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, el('h2', {class:'tc-title'}, 'Chat'), terminal), to, people, list, phoneHint, availability, notice, launch, form, viewer);
+  }, tabs), to, people, list, phoneHint, availability, notice, launch, form, viewer, idle);
   slot.replaceChildren(card);
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -487,6 +502,26 @@
       }
     }
   })();
+  // A link from another page names a sprint's seat, never a session: the seat
+  // finds whoever holds it now. It outlives the sign-in page.
+  const opening = 'today.open.' + account;
+  let wanted = '', fresh = '';
+  try {
+    wanted = new URLSearchParams(location.search).get('seat') || sessionStorage.getItem(opening) || '';
+    if (!/^(manager|supervisor):[1-9][0-9]*$/.test(wanted)) wanted = '';
+    if (wanted) sessionStorage.setItem(opening, wanted);
+  } catch {}
+  function openWanted() {
+    const [role, number] = wanted.split(':');
+    const a = agents.find(a => a.seats.includes(wanted));
+    wanted = '';
+    try { sessionStorage.removeItem(opening) } catch {}
+    if (a) choose(a, false);
+    else {
+      if (agents.length) choose(drafts.agent() || agents[0], false);
+      status('Sprint ' + number + ' has no ' + role + ' to chat with here.');
+    }
+  }
   const seen = new Map();
   const replies = a => historyFor(a).filter(m => m.role !== 'owner').length;
   const failures = new Map();
@@ -673,6 +708,9 @@
         busy: !!m.working,
         running: false
       });
+    // A member's session that ended is no address. The next message starts one.
+    for (const a of map.values())
+      if (!a.running && !a.stopped && a.memberName && a.seat?.startsWith('member:')) a.seat = undefined;
     const rank = a => a.stopped ? 2 : a.seats.includes('assistant') ? 0 : a.running || a.busy ? 1 : 3;
     // Keep the chosen conversation visible even after the server drops
     // its seat from the list of live recipients.
@@ -691,6 +729,10 @@
     // Keep the open list fixed under the pointer. Chat can still refresh.
     if (people.hidden) renderAgents();
     else refreshPeople = true;
+    if (wanted && !active) {
+      openWanted();
+      if (active) return;
+    }
     if (view.phone && !current()) {
       if (agents.length) return choose(drafts.agent() || agents[0], false);
       active = null;
@@ -715,7 +757,7 @@
         launch.hidden = true;
         send.disabled = true;
         start = null;
-      } else if (current().seat) {
+      } else if (current().seat && fresh !== active) {
         launch.hidden = true;
         send.disabled = false;
       } else if (launch.hidden && (form.hidden || send.textContent === 'Send')) {
@@ -776,6 +818,10 @@
     if (!a || agent.disabled) return;
     if (active) drafts.set(key(), input.value);
     ended = null;
+    if (a.id !== active) {
+      fresh = '';
+      closeViewer();
+    }
     active = a.id;
     seen.set(a.id, replies(a));
     for (const row of people.querySelectorAll('[data-agent]'))
@@ -803,14 +849,19 @@
   }
 
   let terminalView, watchingKey, watchingAgent;
-  function closeViewer() {
-    if (!terminalView) return;
-    terminalView.close();
-    terminalView = watchingKey = watchingAgent = null;
-    viewer.hidden = true;
-    card.classList.remove('tc-watching');
-    terminal.textContent = 'Terminal';
+  function marked() {
+    const on = !!terminalView || !idle.hidden;
+    card.classList.toggle('tc-watching', on);
+    terminal.setAttribute('aria-pressed', String(on));
+    chat.setAttribute('aria-pressed', String(!on));
   }
+  function closeViewer() {
+    terminalView?.close();
+    terminalView = watchingKey = watchingAgent = null;
+    viewer.hidden = idle.hidden = true;
+    marked();
+  }
+  marked();
   function terminalButton(a) {
     phoneHint.hidden = !(view.phone && view.terminal_needs_permission && a?.running);
     const local = !account && view.can_terminal && window.watchAgentTerminal;
@@ -818,25 +869,56 @@
     // that last screen until an explicit switch or another launch.
     const same = a.session_key ? a.session_key === watchingKey : a.id === watchingAgent && !a.running;
     if (terminalView && (!local || !same)) closeViewer();
-    terminal.hidden = !local || (!terminalView && (!a.session_key || !a.terminal || !a.running));
-    terminal.disabled = !terminalView && !a.terminal?.watch;
-    terminal.title = terminal.disabled ? a.terminal?.reason || 'No capture available' : '';
+    terminal.hidden = !local && !terminalView;
+    if (terminal.hidden && !idle.hidden) closeViewer();
+    const screen = a.session_key && a.terminal && a.running;
+    terminal.disabled = !terminalView && !!screen && !a.terminal.watch;
+    terminal.title = terminal.disabled ? a.terminal.reason || 'No capture available' : '';
+    if (idle.hidden) return;
+    if (screen && !terminal.disabled) return watch(a);
+    showIdle(a);
   }
-  terminal.onclick = () => {
-    const a = current();
-    if (terminalView) {
-      closeViewer();
-      terminalButton(a);
-      return;
-    }
-    if (terminal.disabled || terminal.hidden || !a?.session_key) return;
-    closeMenus();
+  function showIdle(a) {
+    idleText.textContent = a.stopped ? 'This session cannot be watched while it is stopped.' :
+      a.nick + ' has no running session, so there is no terminal to show.';
+    startSession.hidden = !(view.can_start && a.memberName && !a.busy && !a.stopped && !a.session_key);
+    idle.hidden = false;
+    marked();
+  }
+  function watch(a) {
+    idle.hidden = true;
     watchingKey = a.session_key;
     watchingAgent = a.id;
     viewer.hidden = false;
-    card.classList.add('tc-watching');
-    terminal.textContent = 'Chat';
     terminalView = window.watchAgentTerminal(viewer, watchingKey);
+    marked();
+  }
+  startSession.onclick = () => {
+    const a = current();
+    if (!a) return;
+    closeViewer();
+    // An assistant answers without a session. This start gives it one.
+    if (a.seat) {
+      fresh = a.id;
+      launch.hidden = true;
+      prepareStart(a).catch(() => {
+        if (active === a.id) unavailable('Could not load sprints.')
+      });
+    }
+    draw();
+    input.focus();
+  };
+  chat.onclick = () => {
+    if (!terminalView && idle.hidden) return;
+    closeViewer();
+    if (current()) terminalButton(current());
+  };
+  terminal.onclick = () => {
+    const a = current();
+    if (!a || terminalView || !idle.hidden || terminal.disabled || terminal.hidden) return;
+    closeMenus();
+    if (a.session_key && a.terminal && a.running) watch(a);
+    else showIdle(a);
   };
   window.addEventListener('pagehide', closeViewer);
 
@@ -859,7 +941,7 @@
     availability.hidden = !availability.textContent;
     agent.replaceChildren(...label(a, false));
     agent.querySelector('strong').id = 'today-chat-title';
-    send.textContent = a.seat ? 'Send' : 'Start and send';
+    send.textContent = a.seat && fresh !== a.id ? 'Send' : 'Start and send';
     input.placeholder = 'Message ' + a.nick;
     const messages = historyFor(a);
     // The delivery receipt is not a reply. Reconsider its age on each poll
@@ -868,7 +950,7 @@
     const overdue = !!sent?.seat && sent.seat !== 'assistant' &&
       ['waiting', 'delivered', 'sent'].includes(sent.status) &&
       Date.now() - Date.parse(sent.ts) >= 60000;
-    const canWatch = overdue && !terminal.hidden && !terminal.disabled;
+    const canWatch = overdue && !terminal.hidden && !terminal.disabled && !!a.session_key && a.running;
     const hash = JSON.stringify([messages, working(a), !!ended, a.stopped, overdue, canWatch]);
     if (rendered === hash) return;
     const bottom = !rendered || list.scrollHeight - list.clientHeight - list.scrollTop < 80;
@@ -1101,19 +1183,19 @@
   async function prepareStart(a) {
     start = null;
     send.disabled = true;
-    if (!view.can_start || account || a.running) return unavailable('This agent is unavailable.');
+    if (!view.can_start || account || a.running && fresh !== a.id) return unavailable('This agent is unavailable.');
     const res = await fetch('/api/today/chat/projects', {
       cache: 'no-store'
     });
     const projects = res.ok ? await res.json() : [];
-    if (current()?.id !== a.id || current().seat || current().busy || !launch.hidden) return;
+    if (current()?.id !== a.id || current().seat && fresh !== a.id || current().busy || !launch.hidden) return;
     const picker = workPicker(a, projects);
     const consent = el('input', {
       type: 'checkbox',
       autocomplete: 'off'
     });
 
-    launch.replaceChildren(el('span', {class:'tc-start'}, a.nick + ' is not running. Your message starts a session.'),
+    launch.replaceChildren(el('span', {class:'tc-start'}, a.nick + (a.running ? ' has no session yet.' : ' is not running.') + ' Your message starts a session.'),
       el('span', {}, 'Sprint ', picker.toggle));
     if (view.phone) launch.append(el('small', {}, 'Unattended work stays on your computer.'));
     else launch.append(picker.folder, el('label', {}, consent, ' May work without asking me first'));
@@ -1141,7 +1223,7 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
-            name: a.name,
+            name: a.memberName || a.name,
             ...destination,
             task: Array.from(text.trim()).slice(0, 140).join(''),
             ...(view.phone ? {request_id: requestID} : {unattended: consent.checked})
@@ -1155,6 +1237,7 @@
           if (!view.phone) localStorage.setItem('today.lastFolder', body.folder || destination.project || '')
         } catch {}
         launch.hidden = true;
+        fresh = '';
         Object.assign(current(), {
           seat: body.seat,
           seats: [body.seat],
@@ -1281,7 +1364,7 @@
       if (view.needs_assistant) return agent.click();
       return deliver(text, 'assistant', pending?.text === text ? pending.id : undefined)
     }
-    if (!a.seat) return start?.();
+    if (!a.seat || fresh === a.id) return start?.();
     const previous = failures.get(key()) || pending;
     if (previous?.seat === a.seat && previous.draft === text)
       return deliver(previous.text, a.seat, previous.id, text);

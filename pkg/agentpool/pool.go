@@ -384,6 +384,21 @@ func (p *Pool) Reconcile(ctx context.Context) (Status, error) {
 	return p.update(ctx, func(s *Status) error { return p.reconcile(ctx, s) })
 }
 
+// dropGone ends a lease whose holder process no longer exists. It can never be
+// handed back; left in place it holds the member, and the vendor at its max,
+// for good.
+func (p *Pool) dropGone(ctx context.Context, x Session) (bool, error) {
+	gone, _ := p.Backend.(GoneBackend)
+	if gone == nil || x.Lease == "" || !gone.Gone(x) {
+		return false, nil
+	}
+	if err := p.Backend.Stop(ctx, x); err != nil {
+		return false, err
+	}
+	_ = os.Remove(p.leaseFile(x.ID))
+	return true, nil
+}
+
 // Retain active leases first, even if the host is under pressure. Only idle
 // instances may be removed to satisfy the newly measured caps.
 func (p *Pool) reconcile(ctx context.Context, s *Status) error {
@@ -391,21 +406,15 @@ func (p *Pool) reconcile(ctx context.Context, s *Status) error {
 	old := s.Sessions
 	s.Sessions = make([]Session, 0, len(old))
 	var failures []error
-	gone, _ := p.Backend.(GoneBackend)
 	for _, x := range old {
 		if x.Lease == "" {
 			continue
 		}
-		// A lease whose holder process no longer exists can never be handed
-		// back; left in place it holds the vendor at its max for good.
-		if gone != nil && gone.Gone(x) {
-			if err := p.Backend.Stop(ctx, x); err == nil {
-				_ = os.Remove(p.leaseFile(x.ID))
-				s.Venue[x.ID] = "leased session exited; its lease was dropped"
-				continue
-			} else {
-				failures = append(failures, err)
-			}
+		if dropped, err := p.dropGone(ctx, x); dropped {
+			s.Venue[x.ID] = "leased session exited; its lease was dropped"
+			continue
+		} else if err != nil {
+			failures = append(failures, err)
 		}
 		if why := x.leaseOver(time.Now()); why != "" {
 			if err := p.Backend.Stop(ctx, x); err == nil {

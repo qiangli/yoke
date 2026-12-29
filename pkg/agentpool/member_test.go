@@ -337,6 +337,30 @@ func TestTodayLease(t *testing.T) {
 	}
 }
 
+// A restart of the computer ends sessions without handing their leases back.
+// The owner's next start of that member replaces such a session; a session
+// that still runs keeps refusing a second one.
+func TestTodayLeaseReplacesEndedSession(t *testing.T) {
+	p, b := memberFixture(t)
+	r := Request{Role: "worker", Repo: "app", Member: "alpha-one", Task: "review"}
+	old, err := p.LeaseForOwner(t.Context(), r, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Backend = goneBackend{b, "another"}
+	if _, err := p.LeaseForOwner(t.Context(), r, false); err == nil || !strings.Contains(err.Error(), "already leased") {
+		t.Fatalf("a running session was replaced: %v", err)
+	}
+	p.Backend = goneBackend{b, old.ID}
+	next, err := p.LeaseForOwner(t.Context(), r, false)
+	if err != nil || next.ID == old.ID || next.Lease == old.Lease {
+		t.Fatalf("ended session still blocks a start: %+v %v", next, err)
+	}
+	if all, err := p.Sessions(); err != nil || len(all) != 1 || all[0].ID != next.ID {
+		t.Fatalf("sessions = %+v %v", all, err)
+	}
+}
+
 func TestTodayAmbiguity(t *testing.T) {
 	x := Session{ID: "a", Lease: "held", Agent: dispatch.Agent{Name: "alpha"}, Request: &Request{Today: true}}
 	y := x

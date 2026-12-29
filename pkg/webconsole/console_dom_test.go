@@ -2328,3 +2328,19 @@ func TestTodayPhonePanel(t *testing.T) {
 	}
 	assertNoJSErrors(t, "Phone access", errs())
 }
+
+// With Today set up, the manager's link names the sprint's seat, so it opens
+// the conversation with whoever holds the seat now.
+func TestDOMSprintManagerChatOpensTodaySeat(t *testing.T) {
+	stubBoard(t)
+	base, ctx, _ := todayDOMEnv(t, "<p>feed</p>", nil)
+	var href string
+	if err := chromedp.Run(ctx, chromedp.Navigate(base+"/sprint/"),
+		chromedp.Poll(`!!document.querySelector('.manager .conversation-link')`, nil, chromedp.WithPollingTimeout(5*time.Second)),
+		chromedp.Evaluate(`document.querySelector('.manager .conversation-link').href`, &href)); err != nil {
+		t.Fatal(err)
+	}
+	if href != base+"/today/?seat=manager%3A42" {
+		t.Fatalf("manager chat href = %q", href)
+	}
+}
