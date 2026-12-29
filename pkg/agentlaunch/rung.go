@@ -154,23 +154,19 @@ func ACPEnabledFor(l fleet.ToolLaunch) bool {
 // tool:model binding, never something else. There is no adapter rung, so there
 // is no case in which the process bashy launches is not the tool itself.
 //
-// # No {prompt}, and no {model}
+// # No {prompt}, and seldom a {model}
 //
 // There is no {prompt}: an ACP prompt travels in the session, not in argv,
 // which is the whole reason the transport has a real turn boundary at all.
 //
-// There is no {model} either: `opencode acp` accepts no model flag at all. A
+// Most have no {model} either: `opencode acp` accepts no model flag at all, while
+// `bashy ycode acp -m {model}` does. A
 // tool that offers its models as a session option declares acp_session_model,
 // and pkg/chat selects the bound model after opening the session and checks the
 // answer. A tool without it refuses a bound model on this rung (launch.go).
-func ACPArgv(t fleet.Tool, _ string) (bin string, args []string, ok bool) {
-	tmpl := strings.TrimSpace(t.CLI.Launch.ACPExec)
-	if tmpl == "" {
+func ACPArgv(t fleet.Tool, modelID string) (bin string, args []string, ok bool) {
+	if strings.TrimSpace(t.CLI.Launch.ACPExec) == "" {
 		return "", nil, false
 	}
-	fields := strings.Fields(tmpl)
-	if len(fields) == 0 {
-		return "", nil, false
-	}
-	return t.Binary(), append([]string(nil), fields[1:]...), true
+	return t.Binary(), append([]string(nil), t.ACPArgs(modelID)...), true
 }

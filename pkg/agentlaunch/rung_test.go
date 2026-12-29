@@ -255,21 +255,26 @@ func TestACPArgvRendersTheTemplate(t *testing.T) {
 		t.Errorf("args = %q, want %q", got, want)
 	}
 
-	// A model argument is IGNORED, not substituted. An ACP rung drives a tool
-	// with its binding already fixed; the protocol has no model-selection call
-	// and `opencode acp` accepts no model flag. Passing one changes nothing.
+	// A template without a {model} slot does not change with the model: such a
+	// tool (`opencode acp`) accepts no model flag, and bashy chooses the model
+	// inside the session instead.
 	_, noModel, _ := ACPArgv(tool, "")
 	if strings.Join(noModel, " ") != strings.Join(args, " ") {
 		t.Errorf("model argument changed the argv: %q vs %q", noModel, args)
 	}
 
-	// A {model} token in an acp_exec is rendered LITERALLY — it is not a slot.
-	// This pins the decision: a template author who writes one gets a visibly
-	// wrong argv rather than a silent, model-less launch that looks correct.
+	// A {model} slot IS filled: some tools (ycode) take their model only at
+	// start and have no call to choose it later in the session. With no model,
+	// the slot goes away together with its flag, so the tool never receives
+	// the literal text or an empty value.
 	lit := fleet.Tool{Name: "y", CLI: fleet.ToolCLI{Binary: "y", Launch: fleet.ToolLaunch{ACPExec: "y acp --model {model}"}}}
 	_, litArgs, _ := ACPArgv(lit, "gpt-9")
-	if got, want := strings.Join(litArgs, " "), "acp --model {model}"; got != want {
-		t.Errorf("args = %q, want %q — {model} must not be substituted", got, want)
+	if got, want := strings.Join(litArgs, " "), "acp --model gpt-9"; got != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	_, noneArgs, _ := ACPArgv(lit, "")
+	if got, want := strings.Join(noneArgs, " "), "acp"; got != want {
+		t.Errorf("without a model args = %q, want %q", got, want)
 	}
 
 	if _, _, ok := ACPArgv(fleet.Tool{Name: "x"}, "m"); ok {

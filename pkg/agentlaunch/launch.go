@@ -490,8 +490,8 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 		// A BOUND MODEL REFUSES ACP, and the caller falls to the rung below —
 		// which delivers the model the way it always has.
 		//
-		// Unless the tool declares that its session offers a choice of models
-		// (acp_session_model), there is no way to deliver one: the ACP-native tools
+		// Unless acp_exec carries {model} (ycode), or the tool declares that its
+		// session offers a choice of models (acp_session_model), there is no way to deliver one: the ACP-native tools
 		// take no model flag: `opencode acp --model moonshot/kimi-k3` prints its help
 		// instead of speaking the protocol (measured 2026-07-27 with a real
 		// binding out of `bashy agent list`, not an invented one). So driving
@@ -508,8 +508,8 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 		// A tool that receives its model through the launch env or setup
 		// (cli.launch.env / setup carry {model}) is the exception: the binding
 		// travels outside the protocol, so ACP honours it.
-		if opt.ACP && lnch.Model != "" && !tool.CLI.Launch.ACPSessionModel && !tool.ModelViaLaunch() {
-			return lnch, fmt.Errorf("agent launch: %q binds model %q, which cannot be delivered over ACP — tool %q does not declare acp_session_model; use a rung that can carry it",
+		if opt.ACP && lnch.Model != "" && !tool.ACPDeliversModel() {
+			return lnch, fmt.Errorf("agent launch: %q binds model %q, which cannot be delivered over ACP — tool %q has no {model} in acp_exec and does not declare acp_session_model; use a rung that can carry it",
 				name, lnch.Model, tool.Name)
 		}
 		if min := tool.CLI.Launch.MinContext; min > 0 && !doorCtx && boundContext > 0 && boundContext < min {
@@ -517,7 +517,7 @@ func ResolveWithCatalog(name string, opt Options, newCatalog CatalogFunc) (Launc
 				tool.Name, min, lnch.ModelName, boundContext)
 		}
 		opt.Unsafe = tool.CLI.Launch.Unsafe
-		if lnch.Model != "" && !tool.TakesModel() && !(opt.ACP && tool.CLI.Launch.ACPSessionModel) {
+		if lnch.Model != "" && !tool.TakesModel() && !(opt.ACP && tool.ACPDeliversModel()) {
 			return lnch, fmt.Errorf("agent launch: tool %q cannot select a model, so %q is a label, not a selection (its launch template has no %s)",
 				tool.Name, name, fleet.ModelToken)
 		}

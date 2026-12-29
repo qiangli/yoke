@@ -36,8 +36,8 @@ func TestACPAdapterSeedsArePinned(t *testing.T) {
 		if a.Tarball.Integrity == "" {
 			t.Errorf("%s: no registry integrity to cross-check the sha256 against", name)
 		}
-		if len(a.Requires) == 0 || a.Requires[0] != "node" {
-			t.Errorf("%s: an npm adapter must require node, got %v", name, a.Requires)
+		if a.Bin != tool.Binary() && a.Managed == nil {
+			t.Errorf("%s: a person would have to install the adapter by hand; pin a managed download", name)
 		}
 	}
 	// gemini is the native case: the adapter IS the tool's own binary.

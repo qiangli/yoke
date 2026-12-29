@@ -21,9 +21,9 @@ import (
 // distributes. gemini speaks ACP itself behind `--acp`. Either way the process
 // launched on the ACP rung is named here, pinned to one release and one
 // tarball digest, so the operator can see exactly what runs and where it came
-// from. Nothing is vendored: the adapter is installed by the operator (or
-// fetched with npx by an ACP client) and bashy checks that what it finds is
-// the pinned release before driving it.
+// from. Nothing is vendored: an adapter with a `managed:` block is downloaded and
+// checked by bashy on first use; without one the operator installs it, and
+// bashy checks that what it finds is the pinned release before driving it.
 //
 // The same declaration is the tool's ACP-registry entry: ACPRegistryManifest
 // renders the registry's own agent.schema.json shape from it, so the manifest
@@ -77,7 +77,27 @@ func ValidateAdapter(a *ToolACPAdapter, tool string) error {
 			bad("tarball integrity %q is not a sha512 SRI digest", sri)
 		}
 	}
+	if m := a.Managed; m != nil {
+		if err := ValidateManaged(m, tool+" acp_adapter"); err != nil {
+			errs = append(errs, err)
+		}
+		if m.Version != a.Version {
+			bad("managed version %q differs from version %q", m.Version, a.Version)
+		}
+	}
+	for _, kv := range a.Env {
+		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
+			bad("env %q is not KEY=VALUE", kv)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// ACPAdapterTool is the adapter as a tool of its own, for the installer.
+func ACPAdapterTool(a *ToolACPAdapter) Tool {
+	t := Tool{Name: a.ID}
+	t.CLI.Binary, t.CLI.Managed = a.Bin, a.Managed
+	return t
 }
 
 // ValidateACPAdapter checks the tool's adapter pin and that acp_exec runs

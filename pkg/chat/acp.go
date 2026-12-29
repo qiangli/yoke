@@ -140,20 +140,14 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 	if !known || !agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() {
 		return nil, false, nil
 	}
-	// A pinned adapter is the process the ACP rung execs. One that is missing,
-	// at the wrong release, or without its runtime is not driven: the tool falls
-	// to the rung below, the way it did before it declared one — said out loud,
+	// A pinned adapter is the process the ACP rung execs. One that cannot be
+	// installed, or is at the wrong release, is not driven: the tool falls to
+	// the rung below, the way it did before it declared one — said out loud,
 	// because an operator who set BASHY_ACP=1 expects to know why it did not
 	// take.
-	if tool.CLI.Launch.ACPAdapter != nil {
-		st := CheckACPAdapter(tool)
-		if !st.Available {
-			fmt.Fprintf(os.Stderr, "chat: %s: ACP adapter %s unavailable (%s); using the next rung\n", l.Binding(), st.Spec, st.Reason)
-			return nil, false, nil
-		}
-		if !st.Native {
-			l.Tool, l.SetupWrapped, l.ManagedTool = st.Path, "", nil
-		}
+	if _, err := adaptACP(ctx, l, tool); err != nil {
+		fmt.Fprintf(os.Stderr, "chat: %s: ACP adapter unavailable (%v); using the next rung\n", l.Binding(), err)
+		return nil, false, nil
 	}
 	var preparedInbox bus.PreparedPreamble
 	if opt.RoomID == "" && strings.TrimSpace(opt.Prompt) != "" {
@@ -177,6 +171,14 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		return nil, true, fmt.Errorf("chat: LLM budget blocked %s: %s", l.Binding(), d.Reason)
 	}
 	l = next
+	// The budget may have chosen another model, or another tool with it, so the
+	// adapter is put in place only now.
+	if tool, known = catalog.Tool(l.ToolName); !known || !agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() {
+		return nil, false, nil
+	}
+	if l, err = adaptACP(ctx, l, tool); err != nil {
+		return nil, true, fmt.Errorf("chat: %s: ACP adapter unavailable: %w", l.Binding(), err)
+	}
 	l.roomSession = opt.RoomID
 
 	cwd := opt.Cwd
@@ -652,6 +654,40 @@ func (d *acpDriver) recordPermission(req acp.PermissionRequest, resp acp.Permiss
 	}
 	d.record(acpEventType, acpTopicPermission, "tool:"+req.ToolCall.ID,
 		fmt.Sprintf("%s -> %s (offered %s)", what, outcome, strings.Join(offered, ",")))
+}
+
+// adaptACP points an ACP launch at the tool's adapter, when it has one that is
+// not the tool itself.
+func adaptACP(ctx context.Context, l Launch, tool fleet.Tool) (Launch, error) {
+	a := tool.CLI.Launch.ACPAdapter
+	if a == nil {
+		return l, nil
+	}
+	if agentlaunch.ManagedACPAdapter(tool) {
+		if err := tool.ValidateACPAdapter(); err != nil {
+			return l, err
+		}
+		al, err := agentlaunch.EnsureACPAdapter(ctx, toAgentLaunch(l), tool)
+		if err != nil {
+			return l, err
+		}
+		l.Tool, l.Args, l.Env, l.SetupWrapped, l.ManagedTool = al.Tool, al.Args, al.Env, "", nil
+		return l, nil
+	}
+	st := CheckACPAdapter(tool)
+	if !st.Available {
+		return l, fmt.Errorf("%s: %s", st.Spec, st.Reason)
+	}
+	if st.Native {
+		return l, nil
+	}
+	own, err := agentlaunch.EnsureManaged(ctx, toAgentLaunch(l))
+	if err != nil {
+		return l, err
+	}
+	l.Env = append(append([]string{}, l.Env...), agentlaunch.ACPAdapterEnv(a, own, l.Model)...)
+	l.Tool, l.SetupWrapped, l.ManagedTool = st.Path, "", nil
+	return l, nil
 }
 
 // ACPAdapterStatus is the availability check for a tool's pinned ACP adapter.

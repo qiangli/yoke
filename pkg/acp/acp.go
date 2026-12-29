@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"slices"
 	"strings"
@@ -54,11 +55,21 @@ func NewClient(ctx context.Context, handler Handler, cmd *exec.Cmd) (*Client, er
 	if err != nil {
 		return nil, fmt.Errorf("acp: stdout pipe: %w", err)
 	}
+	var said *stderrTail
+	if cmd.Stderr == nil {
+		said = &stderrTail{}
+		cmd.Stderr = said
+		if cmd.WaitDelay == 0 {
+			// A process the agent leaves behind may keep stderr open.
+			cmd.WaitDelay = 2 * time.Second
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("acp: start: %w", err)
 	}
 
 	conn := sdk.NewClientSideConnection(sdkAdapter{h: handler}, stdin, stdout)
+	conn.SetLogger(slog.New(quietNotices{slog.Default().Handler()}))
 
 	initResp, err := conn.Initialize(ctx, sdk.InitializeRequest{
 		ProtocolVersion: sdk.ProtocolVersion(ProtocolVersionNumber),
@@ -71,7 +82,7 @@ func NewClient(ctx context.Context, handler Handler, cmd *exec.Cmd) (*Client, er
 		// Reap the subprocess we just started so it does not linger.
 		cmd.Process.Kill()
 		cmd.Wait()
-		return nil, fmt.Errorf("acp: initialize: %w", err)
+		return nil, said.explain(fmt.Errorf("acp: initialize: %w", err))
 	}
 	if int(initResp.ProtocolVersion) != ProtocolVersionNumber {
 		cmd.Process.Kill()

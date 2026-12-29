@@ -261,8 +261,10 @@ func TestNonACPLaunchesTakeExactlyTheOldPath(t *testing.T) {
 		pinACPCatalog(t)
 		t.Setenv(agentlaunch.ACPEnv, "1")
 
-		// claude and codex have a pinned bridge that is not installed here; aider
-		// has no ACP command. All of them stay where they were.
+		// claude and codex have a pinned bridge that cannot be fetched without a
+		// network; aider has no ACP command. All of them stay where they were.
+		t.Setenv("BASHY_BIN_CACHE", t.TempDir())
+		t.Setenv("BASHY_OFFLINE", "1")
 		for _, name := range []string{"aider", "claude", "codex"} {
 			s, mine, err := startACPSession(context.Background(), name, SessionOptions{Prompt: "hi"})
 			if mine || s != nil || err != nil {

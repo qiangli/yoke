@@ -33,3 +33,22 @@ func TestACPEnabledFor(t *testing.T) {
 		})
 	}
 }
+
+func TestACPDeliversTheModel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		l    fleet.ToolLaunch
+		want bool
+	}{
+		{"no way", fleet.ToolLaunch{ACPExec: "x acp"}, false},
+		{"command line", fleet.ToolLaunch{ACPExec: "x acp -m {model}"}, true},
+		{"session", fleet.ToolLaunch{ACPExec: "x acp", ACPSessionModel: true}, true},
+		{"environment", fleet.ToolLaunch{ACPExec: "x acp", Env: []string{"X_MODEL={model}"}}, true},
+	} {
+		var tool fleet.Tool
+		tool.CLI.Launch = tc.l
+		if got := tool.ACPDeliversModel(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

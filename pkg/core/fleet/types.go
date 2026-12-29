@@ -427,10 +427,11 @@ type ToolLaunch struct {
 	// speaking JSON-RPC on stdio. Empty means the tool does not speak ACP and
 	// the launcher falls to the next rung.
 	//
-	// NO {prompt} and NO {model}. The prompt travels in the ACP session rather
-	// than argv, which is what gives the transport a real turn boundary. A
-	// {model} token here renders LITERALLY; a bound model reaches the tool
-	// through the session (ACPSessionModel) or refuses the ACP rung.
+	// NO {prompt}: the prompt travels in the ACP session rather than argv,
+	// which is what gives the transport a real turn boundary. {model} is only
+	// for a tool that takes its model at start (ycode); it goes away with its
+	// flag when no model is bound. Otherwise the model is chosen in the session
+	// (ACPSessionModel), or a bound model refuses the ACP rung.
 	ACPExec string `yaml:"acp_exec,omitempty" json:"acp_exec,omitempty" doc:"ACP agent argv template"`
 
 	// ACPSessionModel says that the tool offers its models as a session option
@@ -1649,6 +1650,13 @@ type ToolACPAdapter struct {
 	Requires []string `yaml:"requires,omitempty" json:"requires,omitempty" doc:"host commands the adapter needs on PATH"`
 	// Tarball is the published release artifact and its digests.
 	Tarball ToolACPAdapterTarball `yaml:"tarball" json:"tarball" doc:"the pinned release tarball and its digests"`
+	// Managed is the adapter's own pinned install. With it bashy downloads
+	// the adapter itself; without it the operator installs the package.
+	Managed *ToolManaged `yaml:"managed,omitempty" json:"managed,omitempty" doc:"pinned download of the adapter, installed by bashy on first use"`
+	// Env is KEY=VALUE set for the adapter. {tool} is the path of the tool's
+	// own program, so the adapter drives the pinned one and not a copy it
+	// brings along; {model} is the bound model.
+	Env []string `yaml:"env,omitempty" json:"env,omitempty" doc:"KEY=VALUE for the adapter; {tool} is the tool's own program, {model} the bound model"`
 }
 
 // ToolACPAdapterTarball is the release artifact a pinned adapter must match.

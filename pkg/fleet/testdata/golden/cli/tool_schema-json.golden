@@ -65,6 +65,16 @@
     "description": "registry one-line description"
   },
   {
+    "path": "cli.launch.acp_adapter.env",
+    "type": "[]string",
+    "description": "KEY=VALUE for the adapter; {tool} is the tool's own program, {model} the bound model"
+  },
+  {
+    "path": "cli.launch.acp_adapter.env.\u003cindex\u003e",
+    "type": "string",
+    "description": "list element"
+  },
+  {
     "path": "cli.launch.acp_adapter.id",
     "type": "string",
     "description": "ACP-registry agent id"
@@ -78,6 +88,116 @@
     "path": "cli.launch.acp_adapter.license_url",
     "type": "string",
     "description": "where the adapter licence is published"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed",
+    "type": "object",
+    "description": "pinned download of the adapter, installed by bashy on first use"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets",
+    "type": "map[string]object",
+    "description": "per-platform artifacts keyed goos/goarch"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e",
+    "type": "object",
+    "description": "map value"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.entrypoint",
+    "type": "string",
+    "description": "executable path inside the unpacked tree (tree only)"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.member",
+    "type": "string",
+    "description": "executable inside a .zip/.tar.gz; empty = raw binary"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.sha256",
+    "type": "string",
+    "description": "hex sha256 of the downloaded file"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.sha512",
+    "type": "string",
+    "description": "hex sha512 of the downloaded file, when the vendor publishes no sha256"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.tree",
+    "type": "bool",
+    "description": "unpack the whole archive instead of one member"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.assets.\u003ckey\u003e.url",
+    "type": "string",
+    "description": "download URL; {version} expands to the pinned version"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.checksums",
+    "type": "string",
+    "description": "vendor SHA-256 list URL template used for managed upgrades; {version} expands to the candidate"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.env",
+    "type": "[]string",
+    "description": "KEY=VALUE set on every launch (the vendor's self-update switch)"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.env.\u003cindex\u003e",
+    "type": "string",
+    "description": "list element"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.license",
+    "type": "string",
+    "description": "vendor licence of the downloaded artifact (SPDX id or terms); download+exec only"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.license_url",
+    "type": "string",
+    "description": "where the licence or terms are published"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.notes",
+    "type": "string",
+    "description": "provenance and verification notes"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.service",
+    "type": "bool",
+    "description": "the binary is a server bashy starts; requires sigstore"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.sigstore",
+    "type": "object",
+    "description": "keyless Sigstore identity every asset must be signed by"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.sigstore.bundle",
+    "type": "string",
+    "description": "bundle URL ({version} {asset}) or asset-URL suffix; default .sigstore.json"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.sigstore.identity",
+    "type": "string",
+    "description": "exact certificate SAN: https://github.com/OWNER/REPO/.github/workflows/FILE@refs/..."
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.sigstore.issuer",
+    "type": "string",
+    "description": "exact OIDC issuer: https://token.actions.githubusercontent.com"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.source",
+    "type": "string",
+    "description": "where the vendor publishes: github-release, vendor-url, npm, pypi"
+  },
+  {
+    "path": "cli.launch.acp_adapter.managed.version",
+    "type": "string",
+    "description": "pinned vendor version; {version} in asset urls expands to it"
   },
   {
     "path": "cli.launch.acp_adapter.name",
