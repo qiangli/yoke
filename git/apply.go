@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type applyOp struct {
@@ -154,9 +155,12 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 				resetSection()
 			}
 			raw := patchName(line[4:])
-			if raw == "/dev/null" {
+			if raw == "/dev/null" || cur.traditional && epochHeader(line) {
 				isNew = true
 			} else {
+				if !cur.traditional && cur.oldPath != stripP1(raw) {
+					return nil, fmt.Errorf("error: inconsistent old filename at line %d", i+1)
+				}
 				cur.rawOldPath = raw
 				cur.oldPath = stripP1(raw)
 			}
@@ -166,9 +170,12 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 				return nil, corruptPatch(i + 1)
 			}
 			raw := patchName(line[4:])
-			if raw == "/dev/null" {
+			if raw == "/dev/null" || cur.traditional && epochHeader(line) {
 				isDel = true
 			} else {
+				if !cur.traditional && cur.newPath != stripP1(raw) {
+					return nil, fmt.Errorf("error: inconsistent new filename at line %d", i+1)
+				}
 				cur.rawNewPath = raw
 				cur.newPath = stripP1(raw)
 			}
@@ -269,6 +276,9 @@ func parseApplyPatch(text string) ([]applyFile, error) {
 					}
 				}
 			}
+			if !slices.ContainsFunc(h.ops, func(op applyOp) bool { return op.kind != ' ' }) {
+				return nil, corruptPatch(i + 1)
+			}
 			cur.hunks = append(cur.hunks, h)
 		}
 	}
@@ -294,6 +304,21 @@ func patchHeaderLine(line string) bool {
 var applyRanges = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@`)
 
 func corruptPatch(n int) error { return fmt.Errorf("error: corrupt patch at line %d", n) }
+
+// Traditional unified diffs mark a missing side with the Unix epoch.
+func epochHeader(line string) bool {
+	_, stamp, ok := strings.Cut(line, "\t")
+	if !ok {
+		return false
+	}
+	for _, layout := range []string{"2006-01-02 15:04:05 -0700", "2006-01-02 15:04:05 -07:00"} {
+		if t, err := time.Parse(layout, stamp); err == nil {
+			return t.Equal(time.Unix(0, 0))
+		}
+	}
+	return false
+}
+
 func patchName(s string) string {
 	s, _, _ = strings.Cut(s, "\t")
 	if strings.HasPrefix(s, "\"") {
