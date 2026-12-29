@@ -374,6 +374,19 @@ func TestCatalogFailedSwitchSaysNothingChanged(t *testing.T) {
 	}
 }
 
+func TestCatalogSecondUpdateIsNamedAsSuch(t *testing.T) {
+	catalogHome(t)
+	l, err := defaultDownloads().lock("update")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	_, err = defaultDownloads().undo()
+	if err == nil || !strings.Contains(err.Error(), "another catalog update is running") || strings.Contains(err.Error(), "Free the disk") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestCheckCatalogAcceptsTheShippedOne(t *testing.T) {
 	t.Setenv(SeedsEnv, "off")
 	var shipped fs.FS = baselineFS

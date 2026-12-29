@@ -329,7 +329,7 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 	var none CatalogUpdate
 	l, err := s.lock("undo")
 	if err != nil {
-		return none, notSwitched(err)
+		return none, err
 	}
 	defer l.Release()
 	old, err := s.choice()
