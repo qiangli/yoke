@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -182,7 +183,7 @@ func TestCatalogUpdateRefusalChangesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "plans"},
-		"newer format":  {commitTwo, edit("SCHEMA", "2\n"), "bashy self update"},
+		"newer format":  {commitTwo, edit("SCHEMA", fmt.Sprintln(CatalogSchema+1)), "bashy self update"},
 		"broken format": {commitTwo, edit("SCHEMA", "two\n"), "SCHEMA"},
 		"older":         {commitOld, func(_ *testing.T, i *gomod.Info) { i.Version = versionOld }, "older than the built-in"},
 	} {

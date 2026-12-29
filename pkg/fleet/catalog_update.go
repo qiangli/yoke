@@ -46,7 +46,10 @@ const (
 	// CatalogSchema is the newest catalog format this code reads. The catalog
 	// names its own in the file SCHEMA; no file means 1. Raise both when an
 	// older bashy would start a tool wrongly by not knowing a new field.
-	CatalogSchema = 1
+	//
+	// 2: a tool that chooses its model inside the ACP session
+	// (acp_session_model). Without it the tool answers with its own default.
+	CatalogSchema = 2
 
 	catalogSchemaFile  = "SCHEMA"
 	catalogActiveFile  = "active.json"
