@@ -165,9 +165,9 @@ func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status) {
 	if err != nil {
 		return
 	}
-	filter, fileMode := newEOLFilter(repo, root), coreFileMode(repo)
+	filter, fileMode, linksOff := newEOLFilter(repo, root), coreFileMode(repo), linksDisabled(repo)
 	for _, e := range idx.Entries {
-		if e.Mode == filemode.Symlink && linksDisabled(repo) {
+		if e.Mode == filemode.Symlink && linksOff {
 			fs := st[e.Name]
 			if fs == nil || fs.Worktree != gogit.Modified {
 				continue

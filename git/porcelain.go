@@ -98,7 +98,7 @@ func loadPorcelainStateConfigured(repo *gogit.Repository, wt *gogit.Worktree, co
 	}
 	sort.Strings(ps.untracked)
 
-	root0 := wt.Filesystem.Root()
+	root0, linksOff := wt.Filesystem.Root(), linksDisabled(repo)
 	for name, e := range idxMap {
 		he, inHead := head[name]
 		x := indexVsHeadLetter(he, inHead, e, true)
@@ -106,7 +106,7 @@ func loadPorcelainStateConfigured(repo *gogit.Repository, wt *gogit.Worktree, co
 		if y == 0 {
 			y = ' '
 		}
-		if y == 'M' && worktreeTypeChanged(root0, e, linksDisabled(repo)) {
+		if y == 'M' && worktreeTypeChanged(root0, e, linksOff) {
 			y = 'T'
 		}
 		if x != ' ' || y != ' ' {

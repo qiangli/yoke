@@ -169,6 +169,7 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 	}
 	var inTheWay []string
 	var fileLinks []string
+	linksOff := linksDisabled(r)
 	for _, p := range paths {
 		if p.to.Mode != filemode.Submodule {
 			if err := objectPresent(r, p.to.Hash); err != nil {
@@ -180,7 +181,7 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 			continue
 		}
 		files = append(files, p.name)
-		if p.to.Mode == filemode.Symlink && linksDisabled(r) {
+		if p.to.Mode == filemode.Symlink && linksOff {
 			fileLinks = append(fileLinks, p.name)
 		}
 		if symlinkedParent(root, p.name) != "" {

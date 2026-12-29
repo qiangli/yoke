@@ -419,7 +419,7 @@ func worktreeChanges(repo *gogit.Repository, wt *gogit.Worktree, againstHead boo
 			return "", err
 		}
 	}
-	lines := map[string]byte{}
+	lines, linksOff := map[string]byte{}, linksDisabled(repo)
 	for _, e := range idx.Entries {
 		if e.Stage != 0 {
 			lines[e.Name] = 'U'
@@ -428,7 +428,7 @@ func worktreeChanges(repo *gogit.Repository, wt *gogit.Worktree, againstHead boo
 		y := byte(' ')
 		if s := st[e.Name]; s != nil {
 			y = statusLetter(s.Worktree)
-			if y == 'M' && worktreeTypeChanged(wt.Filesystem.Root(), e, linksDisabled(repo)) {
+			if y == 'M' && worktreeTypeChanged(wt.Filesystem.Root(), e, linksOff) {
 				y = 'T'
 			}
 		}
