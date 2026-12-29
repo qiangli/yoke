@@ -334,11 +334,11 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	}
 	tools := ""
 	if stats { // Today is there, and with it the chat
-		hidden := ""
+		tag, attrs := "a", `href="today/"`
 		if page == "today.html" {
-			hidden = " hidden" // until its chat is closed (today_chat.js)
+			tag, attrs = "button", `type="button" hidden` // until its chat is closed (today_chat.js)
 		}
-		tools += `<a id="chat-btn" class="iconbtn" href="today/" title="Show chat" aria-label="Show chat"` + hidden + `>` + icon(`<path d="M21 12a8 8 0 0 1-8 8H4l2-3.2A8 8 0 1 1 21 12z"/>`) + `</a>`
+		tools += `<` + tag + ` id="chat-btn" class="iconbtn" ` + attrs + ` title="Show chat" aria-label="Show chat">` + icon(`<path d="M21 12a8 8 0 0 1-8 8H4l2-3.2A8 8 0 1 1 21 12z"/>`) + `</` + tag + `>`
 	}
 	if needs {
 		tools += `<a id="needs-btn" class="iconbtn" href="sprint/#needs" hidden>` + icon(`<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>`) + `<b></b></a>`

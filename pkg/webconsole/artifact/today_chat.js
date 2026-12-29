@@ -189,7 +189,8 @@
       // The chat icon on another page asks for the chat (page_links.js).
       if (!hosted && sessionStorage.getItem('today.chat') === 'open') {
         sessionStorage.removeItem('today.chat');
-        if (closed === 'chat') closed = '';
+        // The page asked from is beside it; a narrow screen has room for one.
+        closed = window.innerWidth <= 900 ? 'page' : '';
       }
     } catch {}
 
@@ -254,10 +255,7 @@
     // The hosted page has no such bar and keeps the button.
     const chatIcon = hosted ? null : document.getElementById('chat-btn');
     const wayBack = () => closed === 'chat' && chatIcon || reopen;
-    chatIcon?.addEventListener('click', e => {
-      e.preventDefault();
-      toggle('');
-    });
+    chatIcon?.addEventListener('click', () => toggle(''));
     // The page's top bar is a sibling, so a hosted frame never reloads.
     const edge = el('div', {
       class: 'tc-edge'

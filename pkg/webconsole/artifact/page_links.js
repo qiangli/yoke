@@ -179,7 +179,8 @@ document.addEventListener('DOMContentLoaded', () => {
     closeLook();
     look.firstElementChild.focus();
   });
-  // The chat is on Today. From another page it opens with that page beside it.
+  // The chat is on Today. From Sprint and Team it opens with that page beside
+  // it; Apps cannot be held there.
   if (!get('today-chat-slot')) get('chat-btn')?.addEventListener('click', () => {
     const here = document.querySelector('.page-links a[aria-current][data-beside]');
     try {
@@ -195,7 +196,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   // A reading that fails keeps the last one; the next one tries again.
   async function readNeeds() {
-    if (framed || document.hidden || !bell || !box && !document.body.matches('.no-needs,.tc-chat-only')) return;
+    if (framed || document.hidden || !bell) return;
     try {
       const needs = await read('api/sprint/needs');
       open = needs.approvals || 0;

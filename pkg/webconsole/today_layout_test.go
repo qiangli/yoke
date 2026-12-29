@@ -72,7 +72,7 @@ func TestTodayDivider(t *testing.T) {
 
 func TestTodayClosePanels(t *testing.T) {
 	ctx, answer := layoutVisit(t)
-	useChat(t, ctx, typeChat("unsent"), chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), chromedp.Focus("[aria-label='Close chat']", chromedp.ByQuery), chromedp.KeyEvent(kb.Enter), layoutWait(`!bar.offsetWidth&&!chat.offsetWidth&&page.offsetWidth>1000&&document.activeElement.innerText==='Show chat'`))
+	useChat(t, ctx, typeChat("unsent"), chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), chromedp.Focus("[aria-label='Close chat']", chromedp.ByQuery), chromedp.KeyEvent(kb.Enter), layoutWait(`!bar.offsetWidth&&!chat.offsetWidth&&page.offsetWidth>1000&&document.activeElement.title==='Show chat'`))
 	answer.Store(true)
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
 		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),

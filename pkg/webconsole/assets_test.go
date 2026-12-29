@@ -41,7 +41,7 @@ func TestServedPagesReferenceOnlyResolvableAssets(t *testing.T) {
 			// Only local, relative asset paths; skip data: URIs, absolute URLs
 			// and in-page anchors.
 			if strings.HasPrefix(ref, "data:") || strings.Contains(ref, "://") ||
-				strings.HasPrefix(ref, "#") || ref == "./" || ref == "/" {
+				strings.HasPrefix(ref, "#") || ref == "./" || ref == "./#settings" || ref == "/" {
 				continue
 			}
 			found++
