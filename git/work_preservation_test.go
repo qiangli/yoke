@@ -589,7 +589,11 @@ func TestHostReadsAreTheCallersChoice(t *testing.T) {
 	write(t, dir, "new", "new\n")
 	mustRealGit(t, dir, "add", "new")
 	t.Setenv("PATH", filepath.Dir(realGitBin(t)))
-	reads := [][]string{{"log", "--no-merges", "--format=%h"}, {"diff", "--cached", "--name-only", "--diff-filter=A"}, {"ls-remote", "--upload-pack=git-upload-pack", "."}}
+	native := []string{"log", "--no-merges", "--format=%h"}
+	if r, err := ExecOrExternal(t.Context(), dir, native, false); err != nil || r.ExitCode != 0 || r.Stdout != mustRealGit(t, dir, native...) {
+		t.Errorf("native no-merges: %+v %v", r, err)
+	}
+	reads := [][]string{{"log", "--no-merges", "--format=%h", "--simplify-merges"}, {"diff", "--cached", "--name-only", "--diff-filter=A"}, {"ls-remote", "--upload-pack=git-upload-pack", "."}}
 	allowed := WithHostReads(t.Context())
 	for _, args := range reads {
 		if _, err := ExecOrExternal(t.Context(), dir, args, false); !errors.Is(err, ErrUnsupported) {

@@ -15,6 +15,7 @@ func TestLogGraphParity(t *testing.T) {
 	commit := func(msg string) { run("commit", "-qm", msg, "--allow-empty") }
 	check := func() {
 		for _, args := range [][]string{
+			{"log", "--no-merges", "--format=%h"}, {"log", "--format=%s", "--no-merges", "-2"},
 			{"log", "--format=%h %s %ar %ah"}, {"log", "--date=short"}, {"log", "--graph", "--oneline"}, {"log", "--graph", "--all", "--decorate", "--oneline"},
 			{"log", "--graph", "--all", "--decorate"}, {"log", "--graph", "--oneline", "--decorate", "-1"},
 			{"log", "--graph", "--format=%h%d %s", "--all"}, {"log", "--graph", "--pretty=format:%s", "--all"},

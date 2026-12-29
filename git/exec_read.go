@@ -796,6 +796,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 
 	// Parse flags
 	graph, decorate, fullRefs := false, false, false
+	var noMerges bool
 	date := logDate{now: time.Now()}
 	limit := -1
 	tabWidth := 8
@@ -822,6 +823,8 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 flags:
 	for i := 0; i < len(args); i++ {
 		switch {
+		case args[i] == "--no-merges":
+			noMerges = true
 		case args[i] == "--graph":
 			graph = true
 		case args[i] == "--decorate" || args[i] == "--decorate=short" || args[i] == "--decorate=full":
@@ -998,7 +1001,7 @@ flags:
 		}
 	}
 
-	if graph && (mode != "" || nul || reverse || hasSymDiff || len(rawPaths)+len(grepPats)+len(authorPats)+len(excludeRevs) > 0 || sinceTime != nil || untilTime != nil) {
+	if graph && (noMerges || mode != "" || nul || reverse || hasSymDiff || len(rawPaths)+len(grepPats)+len(authorPats)+len(excludeRevs) > 0 || sinceTime != nil || untilTime != nil) {
 		return nil, ErrUnsupported
 	}
 	var labels map[plumbing.Hash]string
@@ -1161,7 +1164,7 @@ flags:
 			if untilTime != nil && c.Committer.When.After(*untilTime) {
 				continue
 			}
-			if !matchGrep(c.Message) || !matchAuthor(c) {
+			if noMerges && c.NumParents() > 1 || !matchGrep(c.Message) || !matchAuthor(c) {
 				continue
 			}
 			if limit >= 0 && count >= limit {
@@ -1279,7 +1282,7 @@ flags:
 		if excluded[c.Hash] {
 			return nil
 		}
-		if !matchGrep(c.Message) || !matchAuthor(c) {
+		if noMerges && c.NumParents() > 1 || !matchGrep(c.Message) || !matchAuthor(c) {
 			return nil
 		}
 		if !graph && limit >= 0 && count >= limit {
