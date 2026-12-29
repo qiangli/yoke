@@ -87,6 +87,9 @@ flags:
 					return nil, ErrUnsupported
 				}
 			}
+		case arg == "(" || arg == ")":
+			// Standalone parentheses group expressions. With -e they are literal BRE patterns.
+			return nil, ErrUnsupported
 		case !havePattern:
 			implicitPattern = true
 			patterns, havePattern = append(patterns, arg), true

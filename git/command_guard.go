@@ -104,6 +104,16 @@ func checkConfiguredWorktree(dir, verb string) error {
 	if err != nil {
 		return nil
 	}
+	switch verb {
+	case "rev-list", "log", "merge-base", "merge", "rebase", "cherry", "blame", "show", "branch", "describe", "pull", "push", "rev-parse":
+		if st, e := os.Stat(filepath.Join(common, "info", "grafts")); e == nil {
+			if st.Size() != 0 {
+				return refused("native git cannot interpret info/grafts")
+			}
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+	}
 	local, err := localConfigForWorktree(root, common)
 	if err != nil {
 		return err
@@ -231,7 +241,7 @@ func unsupportedWriteHooks(verb string, args []string) []string {
 		if len(args) > 0 && slices.Contains([]string{"remove", "rm", "rename", "prune", "update", "set-head"}, args[0]) {
 			return []string{"reference-transaction"}
 		}
-	case "add", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply":
+	case "status", "add", "read-tree", "write-tree", "update-index", "restore", "mv", "rm", "apply":
 		return []string{"post-index-change"}
 	}
 	return nil

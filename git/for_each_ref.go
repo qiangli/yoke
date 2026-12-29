@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -69,6 +70,7 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		keys       []string
 	}
 	var rows []row
+	var missing *ExecResult
 	head, _ := repo.Head()
 	err = refs.ForEach(func(ref *plumbing.Reference) error {
 		name := ref.Name().String()
@@ -86,6 +88,9 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		}
 		current := head != nil && head.Name() == ref.Name()
 		text, err := branchFormat(repo, ref, current, format)
+		if errors.Is(err, plumbing.ErrObjectNotFound) {
+			missing = &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: missing object %s for %s\n", ref.Hash(), name)}
+		}
 		if err != nil {
 			return err
 		}
@@ -100,6 +105,9 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		rows = append(rows, r)
 		return nil
 	})
+	if missing != nil {
+		return missing, nil
+	}
 	if err != nil {
 		return nil, err
 	}

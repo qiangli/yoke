@@ -147,6 +147,11 @@ func nativeHashObject(ctx context.Context, dir string, args []string) (*ExecResu
 		return nil, ErrUnsupported
 	}
 
+	if value, ok, e := ConfigGetWithContext(ctx, dir, "core.bigfilethreshold"); e != nil {
+		return nil, e
+	} else if ok && strings.HasPrefix(strings.TrimSpace(value), "-") {
+		return nil, ErrUnsupported
+	}
 	write := false
 	useStdin := false
 	var filePath string
@@ -156,6 +161,9 @@ func nativeHashObject(ctx context.Context, dir string, args []string) (*ExecResu
 		case "-w":
 			write = true
 		case "--stdin":
+			if useStdin {
+				return nil, ErrUnsupported
+			}
 			useStdin = true
 		default:
 			if strings.HasPrefix(args[i], "-") {

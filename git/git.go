@@ -374,6 +374,9 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
 		return nil, err
 	}
+	if os.Getenv("GIT_TEMPLATE_DIR") != "" {
+		return nil, refused("native init cannot apply GIT_TEMPLATE_DIR")
+	}
 	template, err := templateHooksPath(ctx, opts.Path)
 	if err != nil {
 		return nil, err

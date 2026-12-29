@@ -2877,6 +2877,9 @@ func nativeConfig(ctx context.Context, dir string, args []string) (*ExecResult, 
 }
 
 func nativeAdd(_ context.Context, dir string, args []string) (res *ExecResult, err error) {
+	if v, ok := os.LookupEnv("GIT_INDEX_VERSION"); ok && v != "2" && v != "3" && v != "4" {
+		return nil, refused("invalid GIT_INDEX_VERSION")
+	}
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, fmt.Errorf("not a git repository: %w", err)
@@ -3609,6 +3612,11 @@ func nativeCommit(ctx context.Context, dir string, args []string) (outcome *Exec
 	}
 	if name, email := authorFromContext(ctx); name != "" || email != "" {
 		*opts.Author = orElse(object.Signature{Name: name, Email: email, When: opts.Author.When}, *opts.Author)
+	}
+	for _, name := range []string{opts.Author.Name, opts.Committer.Name} {
+		if strings.TrimFunc(name, func(c rune) bool { return c <= 32 || strings.ContainsRune(",;<>\"\\", c) }) == "" {
+			return &ExecResult{ExitCode: 128, Stderr: "fatal: name consists only of disallowed characters\n"}, nil
+		}
 	}
 	mergeDone := func() {}
 	if !amend && len(paths) == 0 {
