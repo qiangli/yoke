@@ -140,6 +140,14 @@ type CloneOptions struct {
 
 // Clone clones URL into Path, defaulting to a directory named after the source.
 func Clone(opts CloneOptions) (*Result, error) {
+	// Store a local origin relative to the caller, before changing to the clone.
+	if !filepath.IsAbs(opts.URL) && !strings.Contains(opts.URL, ":") && opts.URL != "" {
+		source, err := ResolvePath(".", opts.URL, false)
+		if err != nil {
+			return nil, err
+		}
+		opts.URL = source
+	}
 	ctx := context.Background()
 	if opts.RunHooks {
 		ctx = hookContext(ctx, ".", "clone")
