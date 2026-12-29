@@ -3,7 +3,7 @@ package git
 import (
 	"os"
 	"path/filepath"
-
+	"strings"
 	"testing"
 )
 
@@ -40,5 +40,20 @@ func TestLastPushClone(t *testing.T) {
 		if runHostApply(t, d, "rev-parse", "HEAD") != before {
 			t.Fatal("destination changed")
 		}
+	}
+}
+
+func TestLastOriginStart(t *testing.T) {
+	src := setupTestRepo(t)
+	clone := filepath.Join(t.TempDir(), "child")
+	if _, e := Clone(CloneOptions{URL: src, Path: clone}); e != nil {
+		t.Fatal(e)
+	}
+	r, e := Exec(t.Context(), clone, []string{"checkout", "-b", "topic", "origin"})
+	if e != nil || r.ExitCode != 0 {
+		t.Fatal(r, e)
+	}
+	if name := strings.TrimSpace(runHostApply(t, clone, "rev-parse", "--symbolic-full-name", "@{u}")); name != "refs/remotes/origin/master" {
+		t.Error(name)
 	}
 }

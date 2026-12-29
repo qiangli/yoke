@@ -141,7 +141,7 @@ type CloneOptions struct {
 // Clone clones URL into Path, defaulting to a directory named after the source.
 func Clone(opts CloneOptions) (*Result, error) {
 	// Store a local origin relative to the caller, before changing to the clone.
-	if !filepath.IsAbs(opts.URL) && !strings.Contains(opts.URL, ":") && opts.URL != "" {
+	if isRelativeLocalPath(opts.URL) {
 		source, err := ResolvePath(".", opts.URL, false)
 		if err != nil {
 			return nil, err
@@ -284,12 +284,38 @@ func checkCloneTreeContext(ctx context.Context, repo *gogit.Repository, wt *gogi
 	return err
 }
 
+func recordCloneOriginHead(r *gogit.Repository) error {
+	head, err := r.Head()
+	if err != nil || !head.Name().IsBranch() {
+		return nil
+	}
+	target := plumbing.NewRemoteReferenceName("origin", head.Name().Short())
+	alias := plumbing.NewRemoteReferenceName("origin", "HEAD")
+	if _, err := r.Reference(alias, false); !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		return err
+	}
+	remote, err := r.Reference(target, true)
+	if err != nil || remote.Hash() != head.Hash() {
+		return nil
+	}
+	return r.Storer.SetReference(plumbing.NewSymbolicReference(alias, target))
+}
+
 func cloneResult(r *gogit.Repository, opts CloneOptions) (*Result, error) {
 	return cloneResultContext(context.Background(), r, opts)
 }
 func cloneResultContext(ctx context.Context, r *gogit.Repository, opts CloneOptions) (*Result, error) {
 	path := opts.Path
 	done := &Result{Success: true, Message: fmt.Sprintf("Cloned into '%s'", path)}
+	// Only a default local checkout supplies a known branch here.
+	// Bundles may have selected a fallback branch without advertising HEAD.
+	if opts.Branch == "" && !opts.NoCheckout && filepath.IsAbs(opts.URL) {
+		if info, err := os.Stat(opts.URL); err == nil && info.IsDir() {
+			if err := recordCloneOriginHead(r); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := makeInfoDir(filepath.Join(path, ".git")); err != nil {
 		return nil, err
 	}
