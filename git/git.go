@@ -381,6 +381,7 @@ type InitOptions struct {
 	Quiet         bool
 	Bare          bool
 	InitialBranch string
+	NoTemplate    bool
 }
 
 // Init creates an empty repository at Path (or cwd when Path is empty).
@@ -400,10 +401,23 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 	if err := repositoryEnvironment(opts.Path, "init"); err != nil {
 		return nil, err
 	}
-	if os.Getenv("GIT_TEMPLATE_DIR") != "" {
-		return nil, refused("native init cannot apply GIT_TEMPLATE_DIR")
+	admin := opts.Path
+	if !opts.Bare {
+		admin = filepath.Join(admin, ".git")
 	}
-	template, err := templateHooksPath(ctx, opts.Path)
+	var directory string
+	if !opts.NoTemplate {
+		directory, err = templateDirectory(ctx, opts.Path)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if directory != "" {
+		if err := checkInitTemplate(directory, admin); err != nil {
+			return nil, err
+		}
+	}
+	template, err := hooksInTemplate(directory)
 	if err != nil {
 		return nil, err
 	}
@@ -449,8 +463,12 @@ func initWithContext(ctx context.Context, opts InitOptions) (*Result, error) {
 		dotGit = "/"
 	}
 	// A linked worktree's .git is a file: its folder is there already.
-	if info, err := os.Stat(filepath.Join(opts.Path, filepath.FromSlash(dotGit))); err == nil && info.IsDir() {
-		if err := makeInfoDir(filepath.Join(opts.Path, filepath.FromSlash(dotGit))); err != nil {
+	if _, explicit := os.LookupEnv("GIT_TEMPLATE_DIR"); directory != "" {
+		if err := os.CopyFS(admin, os.DirFS(directory)); err != nil {
+			return nil, fmt.Errorf("install init template: %w", err)
+		}
+	} else if info, err := os.Stat(admin); !opts.NoTemplate && !explicit && err == nil && info.IsDir() {
+		if err := makeInfoDir(admin); err != nil {
 			return nil, fmt.Errorf("init failed: %w", err)
 		}
 	}

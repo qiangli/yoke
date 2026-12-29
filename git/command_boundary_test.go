@@ -37,6 +37,7 @@ func TestLastGuards(t *testing.T) {
 			case "template":
 				tmp := t.TempDir()
 				lastWrite(t, tmp, "info/exclude", "cache\n")
+				lastWrite(t, tmp, "config", "[core]\n\tbare = true\n")
 				t.Setenv("GIT_TEMPLATE_DIR", tmp)
 			case "index":
 				t.Setenv("GIT_INDEX_VERSION", "9")

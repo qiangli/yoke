@@ -556,7 +556,53 @@ func guardCheckoutTarget(run bool, repo *gogit.Repository, source, destination s
 	return nil
 }
 
-func templateHooksPath(ctx context.Context, path string) (string, error) {
+// Check the entire template before creating the repository. Only copy
+// ordinary files into a fresh admin directory, never over an existing repo.
+func checkInitTemplate(directory, admin string) error {
+	if fi, err := os.Lstat(admin); err == nil && !fi.IsDir() {
+		return refused("invalid init destination")
+	}
+	if entries, err := os.ReadDir(admin); !os.IsNotExist(err) && (err != nil || len(entries) > 0) {
+		return refused("native init cannot merge a template into an existing repository")
+	}
+	source, err := ResolvePath("", directory, false)
+	if err != nil {
+		return refused("cannot read init template")
+	}
+	if rel, err := filepath.Rel(source, admin); err == nil && filepath.IsLocal(rel) {
+		return refused("init destination is inside its template")
+	}
+	return filepath.WalkDir(source, func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if name == source {
+			if !entry.IsDir() {
+				return refused("invalid init template directory")
+			}
+			return nil
+		}
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			return refused("unsupported init template entry")
+		}
+		if filepath.Dir(name) == source {
+			switch entry.Name() {
+			case "hooks", "info", "branches":
+				if entry.IsDir() {
+					return nil
+				}
+			case "description":
+				if !entry.IsDir() {
+					return nil
+				}
+			}
+			return refused("unsupported init template layout")
+		}
+		return nil
+	})
+}
+
+func templateDirectory(ctx context.Context, path string) (string, error) {
 	if commandRun(ctx) == nil && !hookLimited(ctx) {
 		return "", nil
 	}
@@ -580,6 +626,21 @@ func templateHooksPath(ctx context.Context, path string) (string, error) {
 	}
 	if h := commandRun(ctx); h != nil && !filepath.IsAbs(directory) {
 		directory = filepath.Join(h.dir, directory)
+	}
+	return directory, nil
+}
+
+func templateHooksPath(ctx context.Context, path string) (string, error) {
+	directory, err := templateDirectory(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return hooksInTemplate(directory)
+}
+
+func hooksInTemplate(directory string) (string, error) {
+	if directory == "" {
+		return "", nil
 	}
 	dir := filepath.Join(directory, "hooks")
 	_, err := os.Stat(dir)

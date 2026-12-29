@@ -475,6 +475,7 @@ func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, er
 	quiet := false
 	bare := false
 	initialBranch := ""
+	noTemplate := false
 	var positional []string
 
 	for i := 0; i < len(args); i++ {
@@ -482,6 +483,8 @@ func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, er
 		switch {
 		case a == "-q" || a == "--quiet":
 			quiet = true
+		case a == "--template=":
+			noTemplate = true
 		case a == "--bare":
 			bare = true
 		case (a == "-b" || a == "--initial-branch") && i+1 < len(args):
@@ -521,6 +524,7 @@ func nativeInit(ctx context.Context, dir string, args []string) (*ExecResult, er
 		Quiet:         quiet,
 		Bare:          bare,
 		InitialBranch: initialBranch,
+		NoTemplate:    noTemplate,
 	})
 	if err != nil {
 		return nil, err
