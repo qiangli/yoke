@@ -676,7 +676,11 @@ func blobString(repo *gogit.Repository, h plumbing.Hash) (string, error) {
 }
 
 func renameDisplay(from, to string) string {
-	qFrom, qTo := quotePath(from, false), quotePath(to, false)
+	return renameDisplayQuoted(from, to, true)
+}
+
+func renameDisplayQuoted(from, to string, quoteHighBytes bool) string {
+	qFrom, qTo := quoteStatusPath(from, false, quoteHighBytes), quoteStatusPath(to, false, quoteHighBytes)
 	if qFrom != from || qTo != to {
 		return qFrom + " => " + qTo
 	}
@@ -685,8 +689,12 @@ func renameDisplay(from, to string) string {
 	for i < len(a)-1 && i < len(b)-1 && a[i] == b[i] {
 		i++
 	}
+	keep := 1
+	if i > 0 {
+		keep = 0
+	}
 	j := 0
-	for j < len(a)-i-1 && j < len(b)-i-1 && a[len(a)-1-j] == b[len(b)-1-j] {
+	for j < len(a)-i-keep && j < len(b)-i-keep && a[len(a)-1-j] == b[len(b)-1-j] {
 		j++
 	}
 	if i == 0 && j == 0 {

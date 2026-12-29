@@ -588,7 +588,8 @@ func isRename(c *object.Change) bool {
 }
 
 // Compare copied bytes in spans ending at a newline or 64 bytes. A partial
-// final span contributes to file size but cannot match a complete span.
+// final span (<64 bytes without a trailing newline) contributes to file size
+// and matches only an identical partial final span at EOF.
 func similarity(c *object.Change) (int, error) {
 	if c.From.TreeEntry.Hash == c.To.TreeEntry.Hash {
 		return 100, nil
@@ -601,6 +602,9 @@ func similarity(c *object.Change) (int, error) {
 	if e != nil {
 		return 0, e
 	}
+	if len(a) == 0 && len(b) == 0 {
+		return 100, nil
+	}
 	counts := func(s string) map[string]int {
 		m := map[string]int{}
 		if !strings.Contains(s[:min(len(s), 8000)], "\x00") {
@@ -610,8 +614,6 @@ func similarity(c *object.Change) (int, error) {
 			n := min(64, len(s))
 			if j := strings.IndexByte(s[:n], '\n'); j >= 0 {
 				n = j + 1
-			} else if n < 64 {
-				break
 			}
 			m[s[:n]] += n
 			s = s[n:]
@@ -624,6 +626,174 @@ func similarity(c *object.Change) (int, error) {
 		copied += int64(min(n, right[span]))
 	}
 	return int(copied * 100 / int64(max(len(a), len(b)))), nil
+}
+
+type exactPathRank struct {
+	baseEq    int
+	dirPrefix int
+	suffix    int
+	unmatched int
+}
+
+func rankExactRenamePath(from, to string) exactPathRank {
+	var r exactPathRank
+	if path.Base(from) == path.Base(to) {
+		r.baseEq = 1
+	}
+	fa, ta := strings.Split(from, "/"), strings.Split(to, "/")
+	i := 0
+	for i < len(fa)-1 && i < len(ta)-1 && fa[i] == ta[i] {
+		i++
+	}
+	keep := 1
+	if i > 0 {
+		keep = 0
+	}
+	j := 0
+	for j < len(fa)-i-keep && j < len(ta)-i-keep && fa[len(fa)-1-j] == ta[len(ta)-1-j] {
+		j++
+	}
+	r.dirPrefix = i
+	r.suffix = j
+	r.unmatched = (len(fa) - i - j) + (len(ta) - i - j)
+	return r
+}
+
+func (r exactPathRank) strictlyDominates(o exactPathRank) bool {
+	if r.baseEq != o.baseEq {
+		return r.baseEq > o.baseEq
+	}
+	ge := r.dirPrefix >= o.dirPrefix && r.suffix >= o.suffix && r.unmatched <= o.unmatched
+	gt := r.dirPrefix > o.dirPrefix || r.suffix > o.suffix || r.unmatched < o.unmatched
+	return ge && gt
+}
+
+func pairExactRenames(added, deleted object.Changes, kept *object.Changes) error {
+	type exactKey struct {
+		typeClass int
+		hash      plumbing.Hash
+	}
+	type bucket struct {
+		adds []int
+		dels []int
+	}
+	var keys []exactKey
+	buckets := map[exactKey]*bucket{}
+	getBucket := func(k exactKey) *bucket {
+		b, ok := buckets[k]
+		if !ok {
+			b = &bucket{}
+			buckets[k] = b
+			keys = append(keys, k)
+		}
+		return b
+	}
+	for i, c := range added {
+		if c != nil {
+			b := getBucket(exactKey{entryTypeClass(c.To.TreeEntry.Mode), c.To.TreeEntry.Hash})
+			b.adds = append(b.adds, i)
+		}
+	}
+	for i, c := range deleted {
+		if c != nil {
+			k := exactKey{entryTypeClass(c.From.TreeEntry.Mode), c.From.TreeEntry.Hash}
+			if b, ok := buckets[k]; ok {
+				b.dels = append(b.dels, i)
+			}
+		}
+	}
+	for _, k := range keys {
+		b := buckets[k]
+		if len(b.adds) == 0 || len(b.dels) == 0 {
+			continue
+		}
+		if len(b.adds) == 1 && len(b.dels) == 1 {
+			aIdx, dIdx := b.adds[0], b.dels[0]
+			*kept = append(*kept, &object.Change{From: deleted[dIdx].From, To: added[aIdx].To})
+			added[aIdx], deleted[dIdx] = nil, nil
+			continue
+		}
+		// Pass 1: unique matching basename within this identical-blob bucket.
+		addByBase := map[string][]int{}
+		delByBase := map[string][]int{}
+		for _, aIdx := range b.adds {
+			base := path.Base(added[aIdx].To.Name)
+			addByBase[base] = append(addByBase[base], aIdx)
+		}
+		for _, dIdx := range b.dels {
+			base := path.Base(deleted[dIdx].From.Name)
+			delByBase[base] = append(delByBase[base], dIdx)
+		}
+		for _, aIdx := range b.adds {
+			base := path.Base(added[aIdx].To.Name)
+			if len(addByBase[base]) == 1 && len(delByBase[base]) == 1 {
+				dIdx := delByBase[base][0]
+				*kept = append(*kept, &object.Change{From: deleted[dIdx].From, To: added[aIdx].To})
+				added[aIdx], deleted[dIdx] = nil, nil
+			}
+		}
+		// Collect remaining unmatched entries in this bucket.
+		remAdds := b.adds[:0]
+		for _, aIdx := range b.adds {
+			if added[aIdx] != nil {
+				remAdds = append(remAdds, aIdx)
+			}
+		}
+		remDels := b.dels[:0]
+		for _, dIdx := range b.dels {
+			if deleted[dIdx] != nil {
+				remDels = append(remDels, dIdx)
+			}
+		}
+		if len(remAdds) == 0 || len(remDels) == 0 {
+			continue
+		}
+		if len(remDels) > 4096/len(remAdds) {
+			return ErrUnsupported
+		}
+		type exactPair struct {
+			a, d int
+			rank exactPathRank
+		}
+		cands := make([]exactPair, 0, len(remAdds)*len(remDels))
+		for _, aIdx := range remAdds {
+			for _, dIdx := range remDels {
+				cands = append(cands, exactPair{
+					a:    aIdx,
+					d:    dIdx,
+					rank: rankExactRenamePath(deleted[dIdx].From.Name, added[aIdx].To.Name),
+				})
+			}
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			ri, rj := cands[i].rank, cands[j].rank
+			if ri.baseEq != rj.baseEq {
+				return ri.baseEq > rj.baseEq
+			}
+			if ri.dirPrefix+ri.suffix != rj.dirPrefix+rj.suffix {
+				return ri.dirPrefix+ri.suffix > rj.dirPrefix+rj.suffix
+			}
+			if ri.unmatched != rj.unmatched {
+				return ri.unmatched < rj.unmatched
+			}
+			return ri.suffix > rj.suffix
+		})
+		for i, p := range cands {
+			if added[p.a] == nil || deleted[p.d] == nil {
+				continue
+			}
+			for _, q := range cands[i+1:] {
+				if (p.a == q.a || p.d == q.d) && added[q.a] != nil && deleted[q.d] != nil {
+					if !p.rank.strictlyDominates(q.rank) {
+						return ErrUnsupported
+					}
+				}
+			}
+			*kept = append(*kept, &object.Change{From: deleted[p.d].From, To: added[p.a].To})
+			added[p.a], deleted[p.d] = nil, nil
+		}
+	}
+	return nil
 }
 
 func comparisonChanges(base, target *object.Tree, noRenames bool, paths []string) (object.Changes, error) {
@@ -648,6 +818,22 @@ func comparisonChanges(base, target *object.Tree, noRenames bool, paths []string
 		} else {
 			kept = append(kept, c)
 		}
+	}
+	if !noRenames {
+		if err := pairExactRenames(added, deleted, &kept); err != nil {
+			return nil, err
+		}
+		compact := func(list object.Changes) object.Changes {
+			out := list[:0]
+			for _, c := range list {
+				if c != nil {
+					out = append(out, c)
+				}
+			}
+			return out
+		}
+		added = compact(added)
+		deleted = compact(deleted)
 	}
 	if len(added) > 0 && len(deleted) > 4096/len(added) {
 		return nil, ErrUnsupported

@@ -304,36 +304,28 @@ func partialCommitSummaryTree(repo *gogit.Repository, tree *object.Tree, amend b
 	return commitTreeSummary(repo, base, tree)
 }
 
+func isBinaryDiffBuffer(s string) bool {
+	return strings.IndexByte(s[:min(len(s), 8000)], 0) >= 0
+}
+
 func commitTreeSummary(repo *gogit.Repository, base, tree *object.Tree) (string, error) {
-	changes, err := object.DiffTree(base, tree)
+	changes, err := comparisonChanges(base, tree, false, nil)
 	if err != nil || len(changes) == 0 {
 		return "", err
-	}
-	if renamed, err := treeRenames(base, tree); err != nil || renamed {
-		return "", ErrUnsupported
 	}
 	wt, err := repo.Worktree()
 	if err != nil {
 		return "", err
 	}
-	attrs := newEOLFilter(repo, wt.Filesystem.Root())
-	indent, err := diffIndentHeuristic(repo)
-	if err != nil {
-		return "", err
+	root := wt.Filesystem.Root()
+	quoteHighBytes := true
+	if quote, _, qerr := ConfigGet(root, "core.quotePath"); qerr == nil && disabledStatusBool(quote) {
+		quoteHighBytes = false
 	}
-	insertions, deletions := 0, 0
-	for _, c := range changes {
-		before, err := changeSideContent(c.From)
-		if err != nil {
-			return "", err
-		}
-		after, err := changeSideContent(c.To)
-		if err != nil {
-			return "", err
-		}
-		name := c.To.Name
+	attrs := newEOLFilter(repo, root)
+	checkDiffAttr := func(name string) (gitattributes.Attribute, error) {
 		if name == "" {
-			name = c.From.Name
+			return nil, nil
 		}
 		var diffAttr gitattributes.Attribute
 		attrs.visitAttrs(name, func(a gitattributes.Attribute) {
@@ -342,15 +334,60 @@ func commitTreeSummary(repo *gogit.Repository, base, tree *object.Tree) (string,
 			}
 		})
 		if diffAttr != nil && valueOf(diffAttr) != "" {
-			return "", ErrUnsupported
+			return nil, ErrUnsupported
 		}
-		if diffAttr != nil && diffAttr.IsUnset() ||
-			(diffAttr == nil || diffAttr.IsUnspecified()) && (strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0)) {
+		return diffAttr, nil
+	}
+	sideBinary := func(attr gitattributes.Attribute, content string) bool {
+		if attr != nil {
+			if attr.IsUnset() {
+				return true
+			}
+			if attr.IsSet() {
+				return false
+			}
+		}
+		return isBinaryDiffBuffer(content)
+	}
+	indent, err := diffIndentHeuristic(repo)
+	if err != nil {
+		return "", err
+	}
+	insertions, deletions := 0, 0
+	for _, c := range changes {
+		fromAttr, err := checkDiffAttr(c.From.Name)
+		if err != nil {
+			return "", err
+		}
+		toAttr, err := checkDiffAttr(c.To.Name)
+		if err != nil {
+			return "", err
+		}
+		if c.From.Name != "" && c.To.Name != "" &&
+			c.From.TreeEntry.Hash == c.To.TreeEntry.Hash &&
+			entryTypeClass(c.From.TreeEntry.Mode) == entryTypeClass(c.To.TreeEntry.Mode) {
 			continue
 		}
+		before, err := changeSideContent(c.From)
+		if err != nil {
+			return "", err
+		}
+		after, err := changeSideContent(c.To)
+		if err != nil {
+			return "", err
+		}
+		fromBin := c.From.Name != "" && sideBinary(fromAttr, before)
+		toBin := c.To.Name != "" && sideBinary(toAttr, after)
 		if c.From.Name != "" && c.To.Name != "" && entryTypeClass(c.From.TreeEntry.Mode) != entryTypeClass(c.To.TreeEntry.Mode) {
-			deletions += len(diffSplitLines(before))
-			insertions += len(diffSplitLines(after))
+			if !fromBin {
+				deletions += len(diffSplitLines(before))
+			}
+			if !toBin {
+				insertions += len(diffSplitLines(after))
+			}
+			continue
+		}
+		if fromBin || toBin {
 			continue
 		}
 		diff := newLineDiff(diffSplitLines(before), diffSplitLines(after), indent)
@@ -368,6 +405,10 @@ func commitTreeSummary(repo *gogit.Repository, base, tree *object.Tree) (string,
 			}
 		}
 	}
+	modeSummary, err := commitModeSummaryQuoted(changes, quoteHighBytes)
+	if err != nil {
+		return "", err
+	}
 	plural := func(n int, word string) string {
 		if n != 1 {
 			return word + "s"
@@ -383,22 +424,36 @@ func commitTreeSummary(repo *gogit.Repository, base, tree *object.Tree) (string,
 		fmt.Fprintf(&out, ", %d %s(-)", deletions, plural(deletions, "deletion"))
 	}
 	out.WriteByte('\n')
-	out.WriteString(commitModeSummary(changes))
+	out.WriteString(modeSummary)
 	return out.String(), nil
 }
 
 func commitModeSummary(changes object.Changes) string {
+	s, _ := commitModeSummaryQuoted(changes, true)
+	return s
+}
+
+func commitModeSummaryQuoted(changes object.Changes, quoteHighBytes bool) (string, error) {
 	var out strings.Builder
 	for _, c := range changes {
 		from, to := c.From.TreeEntry.Mode, c.To.TreeEntry.Mode
 		switch {
 		case c.From.Name == "":
-			fmt.Fprintf(&out, " create mode %06o %s\n", to, quotePath(c.To.Name, false))
+			fmt.Fprintf(&out, " create mode %06o %s\n", to, quoteStatusPath(c.To.Name, false, quoteHighBytes))
 		case c.To.Name == "":
-			fmt.Fprintf(&out, " delete mode %06o %s\n", from, quotePath(c.From.Name, false))
+			fmt.Fprintf(&out, " delete mode %06o %s\n", from, quoteStatusPath(c.From.Name, false, quoteHighBytes))
+		case isRename(c):
+			score, err := similarity(c)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&out, " rename %s (%d%%)\n", renameDisplayQuoted(c.From.Name, c.To.Name, quoteHighBytes), score)
+			if from != to {
+				fmt.Fprintf(&out, " mode change %06o => %06o\n", from, to)
+			}
 		case from != to:
-			fmt.Fprintf(&out, " mode change %06o => %06o %s\n", from, to, quotePath(c.To.Name, false))
+			fmt.Fprintf(&out, " mode change %06o => %06o %s\n", from, to, quoteStatusPath(c.To.Name, false, quoteHighBytes))
 		}
 	}
-	return out.String()
+	return out.String(), nil
 }

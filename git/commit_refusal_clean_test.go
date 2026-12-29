@@ -86,25 +86,51 @@ func TestRefusedCommitLeavesObjectsAndIndexUntouched(t *testing.T) {
 		}
 	})
 
-	t.Run("staged_rename", func(t *testing.T) {
+	t.Run("staged_ambiguous_rename", func(t *testing.T) {
 		dir := setupRepo(t)
-		if res, err := Exec(context.Background(), dir, []string{"mv", "second.txt", "renamed.txt"}); err != nil || res.ExitCode != 0 {
-			t.Fatalf("mv: %+v %v", res, err)
+		body, err := os.ReadFile(filepath.Join(dir, "second.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := Exec(context.Background(), dir, []string{"rm", "second.txt"}); err != nil || res.ExitCode != 0 {
+			t.Fatalf("rm: %+v %v", res, err)
+		}
+		write(t, dir, "renamed1.txt", string(body))
+		write(t, dir, "renamed2.txt", string(body))
+		if res, err := Exec(context.Background(), dir, []string{"add", "renamed1.txt", "renamed2.txt"}); err != nil || res.ExitCode != 0 {
+			t.Fatalf("add: %+v %v", res, err)
 		}
 		beforeObjs := listGitObjects(t, dir)
-		_, err := Exec(context.Background(), dir, []string{"commit", "-m", "rename second"})
+		beforeIdx, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Exec(context.Background(), dir, []string{"commit", "-m", "ambiguous rename second"})
 		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("got err=%v, want ErrUnsupported", err)
 		}
 		if got := listGitObjects(t, dir); !slices.Equal(got, beforeObjs) {
 			t.Fatalf("refused rename commit wrote objects: before=%v after=%v", beforeObjs, got)
 		}
+		afterIdx, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
+		if err != nil || !bytes.Equal(beforeIdx, afterIdx) {
+			t.Fatalf("refused rename commit changed .git/index")
+		}
 	})
 
-	t.Run("commit_all_with_dirty_blob_and_rename", func(t *testing.T) {
+	t.Run("commit_all_with_dirty_blob_and_ambiguous_rename", func(t *testing.T) {
 		dir := setupRepo(t)
-		if res, err := Exec(context.Background(), dir, []string{"mv", "second.txt", "renamed.txt"}); err != nil || res.ExitCode != 0 {
-			t.Fatalf("mv: %+v %v", res, err)
+		body, err := os.ReadFile(filepath.Join(dir, "second.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err := Exec(context.Background(), dir, []string{"rm", "second.txt"}); err != nil || res.ExitCode != 0 {
+			t.Fatalf("rm: %+v %v", res, err)
+		}
+		write(t, dir, "renamed1.txt", string(body))
+		write(t, dir, "renamed2.txt", string(body))
+		if res, err := Exec(context.Background(), dir, []string{"add", "renamed1.txt", "renamed2.txt"}); err != nil || res.ExitCode != 0 {
+			t.Fatalf("add: %+v %v", res, err)
 		}
 		write(t, dir, "first.txt", "modified unstaged content\n")
 		beforeObjs := listGitObjects(t, dir)
@@ -112,7 +138,7 @@ func TestRefusedCommitLeavesObjectsAndIndexUntouched(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = Exec(context.Background(), dir, []string{"commit", "-a", "-m", "edit and rename"})
+		_, err = Exec(context.Background(), dir, []string{"commit", "-a", "-m", "edit and ambiguous rename"})
 		if !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("got err=%v, want ErrUnsupported", err)
 		}
