@@ -4262,7 +4262,7 @@ flags:
 		var b strings.Builder
 		for _, r := range rows {
 			if hasFormat {
-				line, err := branchFormat(repo, r.ref, r.mark == "* ", format)
+				line, err := branchFormat(repo, r.ref, r.ref.Target(), r.mark == "* ", format)
 				if err != nil {
 					return nil, err
 				}
@@ -5294,6 +5294,12 @@ func nativeRemote(_ context.Context, dir string, args []string) (*ExecResult, er
 		return &ExecResult{Stdout: ""}, nil
 
 	case "remove", "rm":
+		// A config-only removal would leave the remote HEAD and its
+		// tracking branches behind. Refuse before editing the config.
+		alias := plumbing.NewRemoteReferenceName(remoteName, "HEAD")
+		if _, err := repo.Reference(alias, false); !errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return nil, ErrUnsupported
+		}
 		if found, err := dropConfigSection(dir, "remote", remoteName); err != nil {
 			return trackingRefusal(err), nil
 		} else if !found {
@@ -6097,7 +6103,7 @@ func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, e
 			noTags = true
 		case "-a", "--append":
 			appendHead = true
-		case "-q", "--quiet", "--tags", "--prune":
+		case "-q", "--quiet", "--tags":
 			// Accept common flags
 		default:
 			if strings.HasPrefix(arg, "-") {

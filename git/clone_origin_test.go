@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,6 +107,45 @@ func TestLastPlainPushArrivesInSource(t *testing.T) {
 					t.Errorf("host git sees another origin: %s", got)
 				}
 			})
+		}
+	}
+}
+
+func TestOriginHeadListings(t *testing.T) {
+	src := setupTestRepo(t)
+	d := filepath.Join(t.TempDir(), "child")
+	if _, err := Clone(CloneOptions{URL: src, Path: d}); err != nil {
+		t.Fatal(err)
+	}
+	// With equal commit times the names determine the order of log --all.
+	runHostApply(t, d, "branch", "earlier")
+	t.Setenv("GIT_COMMITTER_DATE", strings.TrimSpace(runHostApply(t, d, "show", "-s", "--format=%cI")))
+	runHostApply(t, d, "-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "next")
+	runHostApply(t, d, "pack-refs", "--all")
+	for _, args := range [][]string{
+		{"show-ref"},
+		{"show-ref", "--verify", "refs/remotes/origin/HEAD"},
+		{"for-each-ref"},
+		{"for-each-ref", "--format=%(refname:short) %(symref) %(objectname)"},
+		{"branch", "-r"}, {"branch", "-a"}, {"ls-remote", "."},
+		{"log", "--oneline", "--decorate"}, {"log", "--all", "--oneline"},
+	} {
+		want := runHostApply(t, d, args...)
+		r, e := Exec(t.Context(), d, args)
+		if e != nil || r.ExitCode != 0 || r.Stdout != want {
+			t.Errorf("%v: %+v %v want %q", args, r, e, want)
+		}
+	}
+	runHostApply(t, d, "update-ref", "refs/remotes/origin/stale", "HEAD")
+	before := runHostApply(t, d, "for-each-ref", "--format=%(refname) %(symref) %(objectname)")
+	config := runHostApply(t, d, "config", "--local", "--list")
+	for _, args := range [][]string{{"fetch", "--prune"}, {"remote", "remove", "origin"}, {"remote", "rm", "origin"}} {
+		_, err := Exec(t.Context(), d, args)
+		if !errors.Is(err, ErrUnsupported) {
+			t.Errorf("%v: expected refusal, got %v", args, err)
+		}
+		if runHostApply(t, d, "for-each-ref", "--format=%(refname) %(symref) %(objectname)") != before || runHostApply(t, d, "config", "--local", "--list") != config {
+			t.Fatalf("%v changed refs or config", args)
 		}
 	}
 }

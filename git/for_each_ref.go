@@ -54,7 +54,7 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		}
 	}
 
-	if _, err := branchFormat(nil, nil, false, format); err != nil {
+	if _, err := branchFormat(nil, nil, "", false, format); err != nil {
 		return &ExecResult{ExitCode: 128, Stderr: "fatal: unsupported ref format\n"}, nil
 	}
 	repo, err := openRepo(dir)
@@ -79,15 +79,20 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		}) {
 			return nil
 		}
+		var symref plumbing.ReferenceName
 		if ref.Type() == plumbing.SymbolicReference {
+			symref = ref.Target()
 			resolved, err := repo.Reference(ref.Name(), true)
+			if errors.Is(err, plumbing.ErrReferenceNotFound) {
+				return nil
+			}
 			if err != nil {
 				return ErrUnsupported
 			}
 			ref = plumbing.NewHashReference(ref.Name(), resolved.Hash())
 		}
 		current := head != nil && head.Name() == ref.Name()
-		text, err := branchFormat(repo, ref, current, format)
+		text, err := branchFormat(repo, ref, symref, current, format)
 		if errors.Is(err, plumbing.ErrObjectNotFound) {
 			missing = &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: missing object %s for %s\n", ref.Hash(), name)}
 		}
@@ -96,7 +101,7 @@ func nativeForEachRef(_ context.Context, dir string, args []string) (*ExecResult
 		}
 		r := row{name: name, text: text}
 		for _, key := range keys {
-			v, err := branchFormat(repo, ref, current, "%("+strings.TrimPrefix(key, "-")+")")
+			v, err := branchFormat(repo, ref, symref, current, "%("+strings.TrimPrefix(key, "-")+")")
 			if err != nil {
 				return err
 			}

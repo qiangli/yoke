@@ -80,7 +80,7 @@ func needsFormatAbbrev(format string) bool {
 	return strings.Contains(format, "%h") || strings.Contains(format, "%t") || strings.Contains(format, "%p")
 }
 
-func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool, format string) (string, error) {
+func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, symref plumbing.ReferenceName, current bool, format string) (string, error) {
 	var out strings.Builder
 	for {
 		text, rest, found := strings.Cut(format, "%")
@@ -107,7 +107,7 @@ func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool,
 		format = next
 		atom = atom[1:]
 		if ref == nil {
-			if !slices.Contains([]string{"refname", "refname:short", "objecttype", "objectname", "objectname:short", "subject", "creatordate:short", "HEAD"}, atom) {
+			if !slices.Contains([]string{"refname", "refname:short", "symref", "objecttype", "objectname", "objectname:short", "subject", "creatordate:short", "HEAD"}, atom) {
 				return "", ErrUnsupported
 			}
 			continue
@@ -116,17 +116,9 @@ func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool,
 		case "refname":
 			out.WriteString(ref.Name().String())
 		case "refname:short":
-			short := ref.Name().Short()
-			for _, rule := range plumbing.RefRevParseRules {
-				other := plumbing.ReferenceName(fmt.Sprintf(rule, short))
-				if other != ref.Name() {
-					if _, err := repo.Reference(other, false); err == nil {
-						short = strings.TrimPrefix(ref.Name().String(), "refs/")
-						break
-					}
-				}
-			}
-			out.WriteString(short)
+			out.WriteString(shortenSymbolicRef(repo, ref.Name()))
+		case "symref":
+			out.WriteString(symref.String())
 		case "objecttype":
 			obj, err := repo.Object(plumbing.AnyObject, ref.Hash())
 			if err != nil {
@@ -182,7 +174,7 @@ func branchFormat(repo *gogit.Repository, ref *plumbing.Reference, current bool,
 	}
 }
 
-// walkAllLog seeds the date-ordered walk with HEAD, then refs in name order.
+// walkAllLog seeds the date-ordered walk with refs in name order, then HEAD.
 // Insert parents behind entries with the same date, as Git's revision walk does.
 func walkAllLog(repo *gogit.Repository, emit func(*object.Commit) error) error {
 	iter, err := repo.References()
@@ -200,7 +192,7 @@ func walkAllLog(repo *gogit.Repository, emit func(*object.Commit) error) error {
 	}
 	slices.Sort(refs)
 	var tips []*object.Commit
-	for _, name := range append([]plumbing.ReferenceName{plumbing.HEAD}, refs...) {
+	for _, name := range append(refs, plumbing.HEAD) {
 		ref, err := repo.Reference(name, true)
 		if errors.Is(err, plumbing.ErrReferenceNotFound) {
 			continue

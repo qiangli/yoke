@@ -1344,12 +1344,7 @@ func peelTreeObject(repo *gogit.Repository, hash plumbing.Hash) (tree *object.Tr
 }
 
 // nativeShowRef implements "git show-ref".
-func nativeShowRef(_ context.Context, dir string, args []string) (*ExecResult, error) {
-	repo, err := openRepo(dir)
-	if err != nil {
-		return nil, ErrUnsupported
-	}
-
+func nativeShowRef(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	headsOnly := false
 	tagsOnly := false
 	verify, quiet := false, false
@@ -1379,6 +1374,10 @@ func nativeShowRef(_ context.Context, dir string, args []string) (*ExecResult, e
 		if headsOnly || tagsOnly {
 			return nil, ErrUnsupported
 		}
+		repo, err := openRepo(dir)
+		if err != nil {
+			return nil, ErrUnsupported
+		}
 		return showRefVerify(repo, names, quiet)
 	}
 	// Pattern matching (show-ref PATTERN...) and a quiet listing are not
@@ -1387,37 +1386,19 @@ func nativeShowRef(_ context.Context, dir string, args []string) (*ExecResult, e
 		return nil, ErrUnsupported
 	}
 
-	refs, err := repo.References()
-	if err != nil {
-		return nil, ErrUnsupported
+	// Share for-each-ref's ordered listing and symbolic reference resolution.
+	list := []string{"--format=%(objectname) %(refname)"}
+	if headsOnly {
+		list = append(list, "refs/heads")
 	}
-
-	var b strings.Builder
-	err = refs.ForEach(func(ref *plumbing.Reference) error {
-		if ref.Type() == plumbing.SymbolicReference {
-			return nil
-		}
-		name := ref.Name()
-
-		if headsOnly && !name.IsBranch() {
-			return nil
-		}
-		if tagsOnly && !name.IsTag() {
-			return nil
-		}
-		// Skip HEAD
-		if name == plumbing.HEAD {
-			return nil
-		}
-
-		b.WriteString(fmt.Sprintf("%s %s\n", ref.Hash().String(), string(name)))
-		return nil
-	})
-	if err != nil {
-		return nil, ErrUnsupported
+	if tagsOnly {
+		list = append(list, "refs/tags")
 	}
-
-	return &ExecResult{Stdout: b.String()}, nil
+	result, err := nativeForEachRef(ctx, dir, list)
+	if err == nil && result.ExitCode == 0 && result.Stdout == "" {
+		result.ExitCode = 1
+	}
+	return result, err
 }
 
 // catFileExists is `cat-file -e OBJECT`: exit 0 when the object exists,
