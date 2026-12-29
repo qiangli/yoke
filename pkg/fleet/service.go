@@ -495,7 +495,10 @@ func (c *Catalog) SetServiceEnabled(ctx context.Context, name string, enabled bo
 	if !ok {
 		return fmt.Errorf("fleet: no service %q", name)
 	}
-	if before.Enabled == enabled {
+	// "Off" for a unit that is off by default is a choice too: it is recorded,
+	// so that nothing turns the unit on later.
+	choice := !enabled && !before.Enabled && before.Ring == assetring.RingEmbedded
+	if before.Enabled == enabled && !choice {
 		return nil
 	}
 	if err := guardExisting(ctx, c, KindService, before.Name, true); err != nil {
@@ -503,6 +506,7 @@ func (c *Catalog) SetServiceEnabled(ctx context.Context, name string, enabled bo
 	}
 	after := before
 	after.Enabled = enabled
+	before.Enabled = !enabled
 	if err := c.checkService(after); err != nil {
 		return err
 	}

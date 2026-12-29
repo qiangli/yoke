@@ -150,7 +150,7 @@ func newServiceToggle(on bool, opts []Option) *cobra.Command {
 				return fmt.Errorf("fleet: no service %q", args[0])
 			}
 			already := before.Enabled == on
-			if !already {
+			if !already || !on {
 				if err := cat.SetServiceEnabled(cmd.Context(), before.Name, on); err != nil {
 					return err
 				}
