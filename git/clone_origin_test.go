@@ -66,3 +66,46 @@ func TestLastCloneHelperRefused(t *testing.T) {
 		t.Errorf("expected helper refusal, got %v", e)
 	}
 }
+
+// A plain push from a fresh clone arrives in the source, however the source
+// was named, and never moves the clone's own branch or origin.
+func TestLastPlainPushArrivesInSource(t *testing.T) {
+	for name, spell := range map[string]func(bare string) string{
+		"dot":      func(string) string { return "." },
+		"relative": func(bare string) string { return ".." + string(filepath.Separator) + filepath.Base(bare) },
+		"absolute": func(bare string) string { return bare },
+	} {
+		// Both ways into a clone: the typed one of the command line, and Exec.
+		for _, folder := range []string{"source.git", "with space.git", "exec.git"} {
+			t.Run(name+"/"+folder, func(t *testing.T) {
+				root := t.TempDir()
+				bare, child := filepath.Join(root, folder), filepath.Join(root, "copy of it")
+				runHostApply(t, setupTestRepo(t), "clone", "-q", "--bare", ".", bare)
+				t.Chdir(bare)
+				if folder == "exec.git" {
+					if r, err := Exec(t.Context(), bare, []string{"clone", spell(bare), child}); err != nil || r.ExitCode != 0 {
+						t.Fatal(r, err)
+					}
+				} else if _, err := Clone(CloneOptions{URL: spell(bare), Path: child}); err != nil {
+					t.Fatal(err)
+				}
+				runHostApply(t, child, "-c", "user.name=Tester", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "next")
+				tip := runHostApply(t, child, "rev-parse", "HEAD")
+				refs := runHostApply(t, child, "for-each-ref", "refs/heads")
+				t.Chdir(root) // a relative origin must not follow the current folder
+				if _, err := Push(PushOptions{RepoPath: child, RunHooks: true}); err != nil {
+					t.Fatal(err)
+				}
+				if got := runHostApply(t, bare, "rev-parse", "HEAD"); got != tip {
+					t.Errorf("source is at %s, want %s", got, tip)
+				}
+				if got := runHostApply(t, child, "for-each-ref", "refs/heads"); got != refs {
+					t.Errorf("clone's branches changed: %s, before %s", got, refs)
+				}
+				if got := runHostApply(t, child, "ls-remote", "origin", "HEAD"); !strings.HasPrefix(got, strings.TrimSpace(tip)) {
+					t.Errorf("host git sees another origin: %s", got)
+				}
+			})
+		}
+	}
+}
