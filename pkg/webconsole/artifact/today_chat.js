@@ -335,13 +335,15 @@
     const nav = hosted ? null : document.getElementById('today-nav');
     const home = new URL('today/', document.baseURI).pathname;
     const plain = e => !e.defaultPrevented && !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+    // The other apps open as their own page, as the server's frame rule has it.
+    const mayHold = link => link.pathname === home || 'beside' in link.dataset;
     function beside(link) {
       page.querySelector('#today-app-frame')?.remove();
       app = link.pathname === home ? '' : link.textContent;
       page.classList.toggle('tc-app', !!app);
       edge.firstChild.textContent = link.textContent;
       for (const a of nav.querySelectorAll('a')) {
-        if (a === link) a.setAttribute('aria-current', 'page');
+        if (a.pathname === link.pathname) a.setAttribute('aria-current', 'page');
         else a.removeAttribute('aria-current');
       }
       try {
@@ -381,7 +383,7 @@
     });
     nav?.addEventListener('click', e => {
       const link = e.target.closest('a');
-      if (!link || !plain(e) || layout.classList.contains('tc-stack')) return;
+      if (!link || !plain(e) || !mayHold(link) || layout.classList.contains('tc-stack')) return;
       e.preventDefault();
       beside(link);
       if (closed === 'page') toggle('');
@@ -390,7 +392,7 @@
     try {
       const last = sessionStorage.getItem('today.beside');
       const link = last && [...(nav?.querySelectorAll('a') || [])].find(a => a.pathname === last);
-      if (link && !layout.classList.contains('tc-stack')) {
+      if (link && mayHold(link) && !layout.classList.contains('tc-stack')) {
         beside(link);
         display();
       }

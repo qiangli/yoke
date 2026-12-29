@@ -64,8 +64,7 @@
     }
   }).catch(()=>{}).then(()=>{
     for (const name of ['sprint', 'team']) {
-      const link = document.querySelector('#today-nav a[href="' + name + '/"]');
-      if (link) link.hidden = !destinations.has(name);
+      for (const link of document.querySelectorAll('#today-nav a[href="' + name + '/"]')) link.hidden = !destinations.has(name);
     }
     // Only pages this console serves now get a link.
     const sprint = destinations.get('sprint');

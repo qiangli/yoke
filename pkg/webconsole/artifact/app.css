@@ -94,8 +94,29 @@ body {
   text-decoration: underline; text-underline-offset: .35em;
 }
 .page-links a[aria-current] { color: var(--primary); text-decoration-thickness: 2px; }
+.page-links:has(.page-more) { flex: 1 1 8rem; min-width: 0; white-space: nowrap; }
+.page-links:has(.page-more) + script + .spacer { display: none; }
+.page-links > a, .page-more { flex: none; }
+/* The last link left gives way before "…" does. */
+.page-links > a:nth-last-child(2):not(a ~ a) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.page-links .hint { min-width: 8rem; white-space: normal; }
+.page-more { position: relative; }
+.page-more summary { cursor: pointer; list-style: none; min-width: 2rem; padding: .5rem; text-align: center; }
+.page-more summary::-webkit-details-marker { display: none; }
+.page-menu {
+  position: absolute; left: 0; top: 100%; z-index: 30; width: 15rem;
+  max-height: 70vh; overflow: auto; padding: .5rem; border: 1px solid var(--border);
+  border-radius: 12px; background: var(--card); color: var(--foreground); box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+}
+.page-menu h2 { margin: .4rem .5rem .2rem; font-size: .75rem; font-weight: 600; color: var(--muted-foreground); }
+.page-row { display: flex; align-items: center; border-radius: 8px; }
+.page-row:hover { background: var(--background); }
+.page-row a { flex: 1; min-width: 0; padding: .45rem .5rem; overflow-wrap: anywhere; }
+.page-row button { min-width: 2.25rem; min-height: 2.25rem; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 @media (max-width: 600px) {
   .page-links { order: 1; width: 100%; justify-content: space-around; }
+  .page-links:has(.page-more) { order: 0; width: auto; justify-content: flex-start; }
+  .page-links:has(.page-more) .hint { display: none; }
 }
 body.has-bg #bar {
   background: color-mix(in srgb, var(--card) 70%, transparent);

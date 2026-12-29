@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"html"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -218,27 +220,8 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 		}
 	}
 	if name == "today.html" || name == "team.html" || name == "board.html" {
-		d, paired := pairedDevice(r)
-		var links strings.Builder
-		for _, tab := range []struct{ file, path, label string }{
-			{"today.html", "today/", "Today"},
-			{"board.html", "sprint/", "Sprint"},
-			{"team.html", "team/", "Team"},
-		} {
-			if paired && !s.deviceAllows(d, "/"+tab.path) {
-				continue
-			}
-			if tab.file == "today.html" && name != tab.file && !s.todayReady(r) {
-				links.WriteString(`<span class="hint">To use Today, run <code>bashy today install</code> on your computer.</span>`)
-				continue
-			}
-			current := ""
-			if name == tab.file {
-				current = ` aria-current="page"`
-			}
-			links.WriteString(`<a href="` + tab.path + `"` + current + `>` + tab.label + `</a>`)
-		}
-		doc = bytes.Replace(doc, []byte("<!--page-links-->"), []byte(links.String()), 1)
+		links := s.pageLinks(r, name)
+		doc = bytes.Replace(doc, []byte("<!--page-links-->"), []byte(links), 1)
 	}
 	if name == "index.html" || name == "today.html" {
 		user, via := s.userOf(r)
@@ -268,6 +251,60 @@ func (s *server) servePageFile(w http.ResponseWriter, r *http.Request, name stri
 	// the principal's shaped config when they have one.
 	out = injectGenie(out, s.consoleGenieTag(r, rev, name))
 	_, _ = w.Write(out)
+}
+
+// pageLinks writes the header's app links: Today, Sprint and Team, then "…" with
+// every app this visitor may open. page_links.js puts the starred ones first.
+func (s *server) pageLinks(r *http.Request, page string) string {
+	d, paired := pairedDevice(r)
+	type app struct{ name, path, label string }
+	here := map[string]string{"today.html": "today", "board.html": "sprint", "team.html": "team"}[page]
+	public := false
+	allowed := func(path string) bool { return !paired || s.deviceAllows(d, "/"+path) }
+	link := func(a app) string {
+		current, beside := "", ""
+		if a.name == here {
+			current = ` aria-current="page"`
+		}
+		if a.name == "sprint" || a.name == "team" { // todayPageFrames allows these
+			beside = " data-beside"
+		}
+		return `<a href="` + html.EscapeString(a.path) + `" data-app="` + html.EscapeString(a.name) + `"` + beside + current + `>` + html.EscapeString(a.label) + `</a>`
+	}
+	var out strings.Builder
+	var all []app
+	for _, a := range []app{{"today", "today/", "Today"}, {"sprint", "sprint/", "Sprint"}, {"team", "team/", "Team"}} {
+		if !allowed(a.path) {
+			continue
+		}
+		if a.name == "today" && page != "today.html" && !s.todayReady(r) {
+			out.WriteString(`<span class="hint">To use Today, run <code>bashy today install</code> on your computer.</span>`)
+			continue
+		}
+		out.WriteString(link(a))
+		all = append(all, a)
+	}
+	usual := len(all)
+	for _, p := range s.requestPanels(r) {
+		if p.Name == here && (p.Auth == AuthPublic || p.Auth == AuthCustom) {
+			public = true // it does not tell a stranger what else is here
+		}
+		path := strings.TrimPrefix(p.Path, "/")
+		if !p.Available || path == "" || !allowed(path) || slices.Contains([]string{"today", "sprint", "team"}, p.Name) {
+			continue
+		}
+		all = append(all, app{p.Name, path, p.Label})
+	}
+	if len(all) == usual || public {
+		return out.String()
+	}
+	slices.SortStableFunc(all, func(a, b app) int { return strings.Compare(strings.ToLower(a.label), strings.ToLower(b.label)) })
+	out.WriteString(`<details class="page-more"><summary aria-label="All apps" title="All apps">…</summary><div class="page-menu">`)
+	for _, a := range all {
+		out.WriteString(link(a))
+	}
+	out.WriteString(`</div></details>`)
+	return out.String()
 }
 
 // todayReady reports whether a link to Today opens it: the app is registered

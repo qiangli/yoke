@@ -939,7 +939,18 @@ function openApp(a, href) {
 
 // Back from the app (bfcache) must not show a tile still spinning.
 addEventListener("pageshow", (e) => {
-  if (e.persisted && opening) { opening = null; render(); }
+  if (!e.persisted) return;
+  opening = null;
+  cfg = loadCfg();
+  applyChrome();
+  render();
+});
+// A star set in another tab (page_links.js) is not overwritten from this one.
+addEventListener("storage", (e) => {
+  if (e.key !== CFG_KEY) return;
+  cfg = loadCfg();
+  applyChrome();
+  render();
 });
 
 applyChrome();

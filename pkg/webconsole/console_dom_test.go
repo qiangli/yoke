@@ -879,7 +879,7 @@ func TestDOMOneMarkEverywhere(t *testing.T) {
 
 	seen := map[string]string{}
 	for _, theme := range []string{"light", "dark"} {
-		for _, page := range []string{"/sprint/", "/mb/", "/inbox/", "/term/", "/meet/"} {
+		for _, page := range []string{"/sprint/", "/team/", "/mb/", "/inbox/", "/term/", "/meet/"} {
 			var got string
 			if err := chromedp.Run(ctx,
 				chromedp.Navigate(base+page),

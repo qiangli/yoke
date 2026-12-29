@@ -12,6 +12,8 @@ import (
 
 var assetRe = regexp.MustCompile(`(?:src|href)="([^":?#][^":]*)"`)
 
+var appLinkRe = regexp.MustCompile(`<a [^>]*data-app=[^>]*>`)
+
 // Every asset a served page references must actually resolve.
 //
 // This exists because a page can look fine in the markup and still be broken:
@@ -30,7 +32,8 @@ func TestServedPagesReferenceOnlyResolvableAssets(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s = %d, want 200", page, w.Code)
 		}
-		body := w.Body.String()
+		// A link to an app is no asset: the app may be stopped, and then says so.
+		body := appLinkRe.ReplaceAllString(w.Body.String(), "")
 
 		found := 0
 		for _, m := range assetRe.FindAllStringSubmatch(body, -1) {
@@ -93,7 +96,7 @@ func TestLauncherScriptIsValidJavaScript(t *testing.T) {
 // consoleScripts is every script the console ships. Held in one place so the
 // syntax check and the validator check cannot cover different subsets — the
 // gap that lets an unparseable page slip through with a green suite.
-var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/board.js", "/inbox.js", "/stats.js", "/sprint.js", "/trip.js", "/dashboard.js"}
+var consoleScripts = []string{"/app.js", "/term.js", "/mb.js", "/board.js", "/inbox.js", "/stats.js", "/page_links.js", "/sprint.js", "/trip.js", "/dashboard.js"}
 
 // Embedded assets must carry a validator.
 //
