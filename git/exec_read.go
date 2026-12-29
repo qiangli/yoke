@@ -1681,10 +1681,37 @@ func diffNameLine(name string, nul bool) string {
 	return quotePath(name, false) + "\n"
 }
 
-func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResult, retErr error) {
+func diffRenamesConfig(ctx context.Context, dir string) (noRenames, copies bool, bad *ExecResult, err error) {
+	v, found, err := ConfigGetWithContext(ctx, dir, "diff.renames")
+	if err != nil || !found {
+		return false, false, nil, err
+	}
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "true", "yes", "on", "1":
+		return false, false, nil, nil
+	case "false", "no", "off", "0":
+		return true, false, nil, nil
+	case "copies", "copy":
+		return false, true, nil, nil
+	default:
+		return false, false, &ExecResult{
+			ExitCode: 128,
+			Stderr:   fmt.Sprintf("fatal: bad boolean config value '%s' for 'diff.renames'\n", v),
+		}, nil
+	}
+}
+
+func nativeDiff(ctx context.Context, dir string, args []string) (result *ExecResult, retErr error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
+	}
+	noRenames, copies, badRes, err := diffRenamesConfig(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if badRes != nil {
+		return badRes, nil
 	}
 
 	binaryPatch := false
@@ -1696,7 +1723,6 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 	}()
 	cached := false
 	check := false
-	noRenames := false
 	stat := false
 	var summary string
 	opts := patchOptions{contextLines: 3}
@@ -1724,7 +1750,9 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 		case arg == "--cached" || arg == "--staged":
 			cached = true
 		case arg == "--no-renames":
-			noRenames = true
+			noRenames, copies = true, false
+		case arg == "-M" || arg == "--find-renames" || arg == "-M50" || arg == "-M50%" || arg == "--find-renames=50" || arg == "--find-renames=50%":
+			noRenames, copies = false, false
 		case arg == "--ignore-submodules":
 			ignoreSubmodules = true
 		case strings.HasPrefix(arg, "--ignore-submodules="):
@@ -1772,6 +1800,9 @@ func nativeDiff(_ context.Context, dir string, args []string) (result *ExecResul
 		}
 	}
 
+	if copies && !quiet {
+		return nil, ErrUnsupported
+	}
 	if exitCode {
 		if check {
 			return nil, ErrUnsupported
