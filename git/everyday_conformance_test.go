@@ -387,11 +387,12 @@ func TestEverydayExternalDiffScope(t *testing.T) {
 	helperDir := t.TempDir()
 	marker := filepath.Join(helperDir, "ext-ran")
 	extScript := filepath.Join(helperDir, "ext-diff.sh")
-	scriptBody := "#!/bin/sh\necho ran >\"" + marker + "\"\nexit 0\n"
+	scriptBody := "#!/bin/sh\necho ran >\"$BASHY_TEST_DIFF_MARKER\"\nexit 0\n"
 	if err := os.WriteFile(extScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GIT_EXTERNAL_DIFF", extScript)
+	t.Setenv("BASHY_TEST_DIFF_MARKER", filepath.ToSlash(marker))
+	t.Setenv("GIT_EXTERNAL_DIFF", "'"+strings.ReplaceAll(filepath.ToSlash(extScript), "'", "'\\''")+"'")
 
 	assertServedAndNoProgramInHost := func(args ...string) {
 		t.Helper()
@@ -437,9 +438,9 @@ func TestEverydayExternalDiffScope(t *testing.T) {
 	for _, trust := range []string{"1", "true"} {
 		t.Setenv("GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE", trust)
 		_ = os.Remove(marker)
-		_, _, hostCode := hostGitCode(t, dir, "diff", "--quiet")
+		_, hostErr, hostCode := hostGitCode(t, dir, "diff", "--quiet")
 		if _, err := os.Stat(marker); err != nil || hostCode != 0 {
-			t.Fatalf("trust=%q expected host git diff --quiet to run helper and trust exit 0 (code=%d err=%v)", trust, hostCode, err)
+			t.Fatalf("trust=%q expected host git diff --quiet to run helper and trust exit 0 (code=%d err=%v stderr=%q)", trust, hostCode, err, hostErr)
 		}
 		if _, err := Exec(context.Background(), dir, []string{"diff", "--quiet"}); !errors.Is(err, ErrUnsupported) {
 			t.Fatalf("trust=%q diff --quiet: got %v, want ErrUnsupported", trust, err)
@@ -447,4 +448,3 @@ func TestEverydayExternalDiffScope(t *testing.T) {
 		assertServedAndNoProgramInHost("log", "-p", "-1", "HEAD")
 	}
 }
-
