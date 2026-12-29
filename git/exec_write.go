@@ -160,7 +160,7 @@ func nativePush(ctx context.Context, dir string, args []string) (*ExecResult, er
 	}
 
 	configurePushHook(ctx, repo, opts, refSpec, slices.Contains(args, "--no-verify"))
-	err = pushWithHelper(repo, dir, opts)
+	err = pushWithHelper(ctx, repo, dir, opts)
 	if err != nil {
 		if err == gogit.NoErrAlreadyUpToDate {
 			return &ExecResult{Stdout: "Everything up-to-date\n"}, nil

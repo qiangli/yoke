@@ -59,8 +59,10 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 			return nil, ErrUnsupported
 		}
 	}
-	if len(ConfigOverridesFromContext(ctx)) != 0 {
-		return nil, ErrUnsupported
+	for key := range ConfigOverridesFromContext(ctx) {
+		if !strings.HasPrefix(key, "credential.") {
+			return nil, ErrUnsupported
+		}
 	}
 	implicit := len(positional) == 0
 	if implicit {
@@ -195,7 +197,7 @@ func nativeLsRemote(ctx context.Context, dir string, args []string) (*ExecResult
 	} else {
 		remote := gogit.NewRemote(memory.NewStorage(), &config.RemoteConfig{URLs: []string{raw}})
 		refs, err = remote.ListContext(ctx, opts)
-		if auth := challengeAuth(err, opts.Auth, dir, raw); auth != nil {
+		if auth := challengeAuth(ctx, err, opts.Auth, dir, raw); auth != nil {
 			opts.Auth = auth
 			refs, err = remote.ListContext(ctx, opts)
 		}

@@ -5933,7 +5933,7 @@ func listTags(repo *gogit.Repository, patterns []string, notes int) (*ExecResult
 	return &ExecResult{Stdout: b.String()}, nil
 }
 
-func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, error) {
+func nativeFetch(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 	repo, err := openRepo(dir)
 	if err != nil {
 		return nil, ErrUnsupported
@@ -5973,7 +5973,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 			return nil, ErrUnsupported
 		}
 		for i, remote := range remotes {
-			_, err := fetch(FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
+			_, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote.Config().Name, NoTags: noTags, Append: appendHead || i > 0})
 			if err != nil {
 				// Auth errors etc — fall through
 				return nil, ErrUnsupported
@@ -5994,7 +5994,7 @@ func nativeFetch(_ context.Context, dir string, args []string) (*ExecResult, err
 		refSpecs = positionals[1:]
 	}
 
-	res, err := fetch(FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
+	res, err := fetch(ctx, FetchOptions{RepoPath: dir, Remote: remote, RefSpecs: refSpecs, NoTags: noTags, Append: appendHead})
 	if err != nil {
 		if errors.Is(err, ErrFetchCheckedOut) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil

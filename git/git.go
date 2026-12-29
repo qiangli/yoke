@@ -228,7 +228,7 @@ func cloneWithContext(ctx context.Context, opts CloneOptions) (result *Result, r
 		return plainClone(opts.Path, cloneOpts)
 	}
 	r, err := clone()
-	if a := challengeAuth(err, cloneOpts.Auth, outsideRepositories(), opts.URL); a != nil {
+	if a := challengeAuth(ctx, err, cloneOpts.Auth, outsideRepositories(), opts.URL); a != nil {
 		cloneOpts.Auth = a
 		r, err = clone()
 	}
@@ -1025,7 +1025,7 @@ func Push(opts PushOptions) (*Result, error) {
 		Auth:       auth,
 	}
 	configurePushHook(ctx, r, pushOpts, opts.Branch, opts.NoVerify)
-	err = pushWithHelper(r, opts.RepoPath, pushOpts)
+	err = pushWithHelper(context.Background(), r, opts.RepoPath, pushOpts)
 	if errors.Is(err, gogit.NoErrAlreadyUpToDate) {
 		return &Result{Success: true, Message: "Everything up-to-date"}, nil
 	}
@@ -1225,7 +1225,7 @@ func pull(ctx context.Context, opts PullOptions) (outcome *Result, returnErr err
 	}
 	fo := &gogit.FetchOptions{RemoteName: remoteName, Auth: auth}
 	err = r.Fetch(fo)
-	if a := challengeAuth(err, fo.Auth, opts.RepoPath, fo.RemoteURL); a != nil {
+	if a := challengeAuth(ctx, err, fo.Auth, opts.RepoPath, fo.RemoteURL); a != nil {
 		fo.Auth = a
 		err = r.Fetch(fo)
 	}
@@ -1302,12 +1302,12 @@ func Fetch(opts FetchOptions) (*Result, error) {
 	if err := refuseUnsupportedWriteHooks(context.Background(), opts.RepoPath, "fetch", nil); err != nil {
 		return nil, err
 	}
-	return fetch(opts)
+	return fetch(context.Background(), opts)
 }
 
 // Native command dispatch checks hooks with its command-line configuration
 // before entering the fetch implementation.
-func fetch(opts FetchOptions) (*Result, error) {
+func fetch(ctx context.Context, opts FetchOptions) (*Result, error) {
 	if opts.RepoPath == "" {
 		opts.RepoPath = "."
 	}
@@ -1353,7 +1353,7 @@ func fetch(opts FetchOptions) (*Result, error) {
 	// fetch is a no-op), yet FETCH_HEAD must list every fetched ref.
 	list := &gogit.ListOptions{Auth: auth, PeelingOption: gogit.AppendPeeled}
 	adv, err := rem.List(list)
-	if a := challengeAuth(err, auth, opts.RepoPath, remoteURL); a != nil {
+	if a := challengeAuth(ctx, err, auth, opts.RepoPath, remoteURL); a != nil {
 		auth, list.Auth = a, a
 		adv, err = rem.List(list)
 	}
@@ -1434,7 +1434,7 @@ func fetch(opts FetchOptions) (*Result, error) {
 	// for glob refspecs.
 	fo.Tags = gogit.NoTags
 	err = rem.FetchContext(bundleFetchContext(r.Storer), fo)
-	if a := challengeAuth(err, fo.Auth, opts.RepoPath, remoteURL); a != nil {
+	if a := challengeAuth(ctx, err, fo.Auth, opts.RepoPath, remoteURL); a != nil {
 		fo.Auth = a
 		err = rem.FetchContext(bundleFetchContext(r.Storer), fo)
 	}

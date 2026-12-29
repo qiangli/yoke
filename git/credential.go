@@ -23,7 +23,7 @@ import (
 
 // challengeAuth allows one retry of an anonymous HTTPS request. Keep the
 // original transport error on failure. Never forward either helper stream.
-func challengeAuth(err error, current transport.AuthMethod, dir, remote string) transport.AuthMethod {
+func challengeAuth(ctx context.Context, err error, current transport.AuthMethod, dir, remote string) transport.AuthMethod {
 	if current != nil || !errors.Is(err, transport.ErrAuthenticationRequired) {
 		return nil
 	}
@@ -65,21 +65,44 @@ func challengeAuth(err error, current transport.AuthMethod, dir, remote string) 
 			}
 		}
 	}
+	matches := func(name string) bool {
+		if name == "" {
+			return true
+		}
+		scope, e := url.Parse(name)
+		if e != nil || scope.Scheme != u.Scheme || scope.User != nil || !strings.EqualFold(scope.Host, u.Host) {
+			return false
+		}
+		prefix := strings.Trim(scope.Path, "/")
+		return prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/")
+	}
 	for _, cfg := range cfgs {
 		section := cfg.Raw.Section("credential")
 		apply(section.Options)
 		for _, sub := range section.Subsections {
-			scope, e := url.Parse(sub.Name)
-			if e != nil || scope.Scheme != u.Scheme || scope.User != nil || !strings.EqualFold(scope.Host, u.Host) {
-				continue
-			}
-			prefix := strings.Trim(scope.Path, "/")
-			if prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/") {
+			if matches(sub.Name) {
 				apply(sub.Options)
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Exec already appended each -c to the inherited quoted parameters.
+	lookup := func(k string) (string, bool) {
+		if k == "GIT_CONFIG_PARAMETERS" {
+			if params, ok := ctx.Value(hookConfigKey{}).(string); ok {
+				return params, true
+			}
+		}
+		return os.LookupEnv(k)
+	}
+	if err := visitEnvironmentConfig(lookup, func(k, v string) {
+		section, scope, name, _ := splitConfigKey(k)
+		if section == "credential" && matches(scope) {
+			apply(raw.Options{&raw.Option{Key: name, Value: v}})
+		}
+	}); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	for _, helper := range helpers {
 		input := "protocol=https\nhost=" + u.Host + "\n"
@@ -131,7 +154,7 @@ func credentialGet(ctx context.Context, dir, helper, input string) (string, bool
 	script := strings.HasPrefix(helper, "!")
 	if script {
 		helper = helper[1:]
-	} else if !filepath.IsAbs(helper) {
+	} else if name, _, _ := strings.Cut(helper, " "); !filepath.IsAbs(name) && !strings.Contains(filepath.ToSlash(name), "/") {
 		helper = "git-credential-" + helper
 	}
 	var cmd *exec.Cmd
@@ -158,7 +181,7 @@ func credentialGet(ctx context.Context, dir, helper, input string) (string, bool
 	return string(answer), err == nil || errors.Is(err, exec.ErrWaitDelay)
 }
 
-func pushWithHelper(repo *gogit.Repository, dir string, opts *gogit.PushOptions) error {
+func pushWithHelper(ctx context.Context, repo *gogit.Repository, dir string, opts *gogit.PushOptions) error {
 	// Push resolves RemoteURL to the push endpoint, which can differ from fetch.
 	remote, err := repo.Remote(opts.RemoteName)
 	if errors.Is(err, gogit.ErrRemoteNotFound) {
@@ -205,7 +228,7 @@ func pushWithHelper(repo *gogit.Repository, dir string, opts *gogit.PushOptions)
 		}
 	}
 	err = remote.Push(opts)
-	if a := challengeAuth(err, opts.Auth, dir, opts.RemoteURL); a != nil {
+	if a := challengeAuth(ctx, err, opts.Auth, dir, opts.RemoteURL); a != nil {
 		opts.Auth = a
 		err = remote.Push(opts)
 	}

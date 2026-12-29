@@ -118,11 +118,11 @@ printf 'username=%s\npassword=%s\n' "$FAKE_USER" "$FAKE_PASS"
 	}
 	challenge := transport.ErrAuthenticationRequired
 	for _, raw := range []string{"http://example.invalid", "https://example.invalid:8443/team/private.git%0A", "https://user@example.invalid"} {
-		if challengeAuth(challenge, nil, dir, raw) != nil {
+		if challengeAuth(t.Context(), challenge, nil, dir, raw) != nil {
 			t.Fatal("unexpected credential for ineligible URL")
 		}
 	}
-	if challengeAuth(errors.New("offline"), nil, dir, remote) != nil || challengeAuth(challenge, &p.want, dir, remote) != nil {
+	if challengeAuth(t.Context(), errors.New("offline"), nil, dir, remote) != nil || challengeAuth(t.Context(), challenge, &p.want, dir, remote) != nil {
 		t.Fatal("unexpected retry")
 	}
 }
@@ -166,7 +166,7 @@ func TestHelperThatLeavesAProcess(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	start := time.Now()
-	auth, _ := challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/p").(*githttp.BasicAuth)
+	auth, _ := challengeAuth(t.Context(), transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/p").(*githttp.BasicAuth)
 	if auth == nil || auth.Username != "u" || auth.Password != "p" || time.Since(start) > 15*time.Second {
 		t.Errorf("answered %v after %v", auth != nil, time.Since(start))
 	}
@@ -199,8 +199,13 @@ func TestCredentialHelperWithoutGit(t *testing.T) {
 			}
 		}
 	}
+	if runtime.GOOS != "windows" {
+		if _, ok := credentialGet(t.Context(), dir, "./git-credential-fixture", "\n"); !ok {
+			t.Error("relative path failed")
+		}
+	}
 	write(t, dir, "config", "[credential]\n helper = fixture\n")
-	auth, _ := challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project").(*githttp.BasicAuth)
+	auth, _ := challengeAuth(t.Context(), transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project").(*githttp.BasicAuth)
 	if _, err := os.Stat(filepath.Join(dir, "called")); !os.IsNotExist(err) {
 		t.Error("started git")
 	}
@@ -208,7 +213,33 @@ func TestCredentialHelperWithoutGit(t *testing.T) {
 		t.Error("missing helper answer")
 	}
 	t.Setenv(HostFallbackEnv, "refused in a run with limits")
-	if challengeAuth(transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project") != nil {
+	if challengeAuth(t.Context(), transport.ErrAuthenticationRequired, nil, dir, "https://example.invalid/project") != nil {
 		t.Fatal("helper answered during restricted run")
+	}
+}
+
+func TestCredentialCommandOrder(t *testing.T) {
+	dir := setupTestRepo(t)
+	for _, k := range []string{"GIT_TOKEN", "GITHUB_TOKEN", HostFallbackEnv} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "config"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	write(t, dir, "config", "[credential]\n helper = !echo quit=true #\n")
+	p := &privateRemote{source: &transport.Endpoint{Protocol: "file", Path: dir}, want: githttp.BasicAuth{Username: "u", Password: "p"}}
+	defer client.InstallProtocol("https", client.Protocols["https"])
+	client.InstallProtocol("https", p)
+	t.Setenv("GIT_CONFIG_COUNT", "2")
+	t.Setenv("GIT_CONFIG_KEY_0", "credential.helper")
+	t.Setenv("GIT_CONFIG_VALUE_0", "")
+	t.Setenv("GIT_CONFIG_KEY_1", "credential.helper")
+	t.Setenv("GIT_CONFIG_VALUE_1", "!echo username=u #")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'credential.helper'='!echo password=p #' 'credential.helper=unused'")
+	const url = "https://example.invalid/project"
+	for _, a := range [][]string{{"ls-remote", url}, {"-c", "credential.helper=", "-c", "credential.helper=!echo username=u #", "-ccredential.helper=!echo password=p #", "ls-remote", url}} {
+		res, err := Exec(t.Context(), dir, a)
+		if err != nil || res.ExitCode != 0 || !strings.Contains(res.Stdout, "HEAD") {
+			t.Error("ordered helper chain failed")
+		}
 	}
 }
