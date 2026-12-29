@@ -290,16 +290,51 @@ func coreFileMode(repo *gogit.Repository) bool {
 }
 
 // finishAdd brings what a go-git add just staged to what host git's add
-// stores: line ends converted, and under core.filemode=false the
-// index's existing mode (100644 for a new file) instead of the disk's.
+// stores: Windows link targets use slashes, core.symlinks=false keeps
+// indexed symlink modes, line ends are converted, and core.filemode=false
+// retains the existing regular file mode.
 func finishAdd(repo *gogit.Repository, root string, before map[string]plumbing.Hash, beforeMode map[string]filemode.FileMode) error {
+	idx, err := repo.Storer.Index()
+	if err != nil {
+		return err
+	}
+	symlinks, _ := configValue(repo, "core", "symlinks")
+	changedLinks := false
+	for _, e := range idx.Entries {
+		if e.Stage != 0 {
+			continue
+		}
+		if (e.Mode == filemode.Regular || e.Mode == filemode.Executable) && beforeMode[e.Name] == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
+			e.Mode = filemode.Symlink
+			changedLinks = true
+		} else if runtime.GOOS == "windows" && e.Mode == filemode.Symlink && before[e.Name] != e.Hash {
+			full := filepath.Join(root, filepath.FromSlash(e.Name))
+			if fi, statErr := os.Lstat(full); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+				target, readErr := os.Readlink(full)
+				if readErr != nil {
+					return readErr
+				}
+				hash, writeErr := stashBlob(repo, []byte(strings.ReplaceAll(target, `\`, `/`)))
+				if writeErr != nil {
+					return writeErr
+				}
+				e.Hash = hash
+				changedLinks = true
+			}
+		}
+	}
+	if changedLinks {
+		if err := repo.Storer.SetIndex(idx); err != nil {
+			return err
+		}
+	}
 	if err := applyEOLToAdded(repo, root, before); err != nil {
 		return err
 	}
 	if coreFileMode(repo) {
 		return nil
 	}
-	idx, err := repo.Storer.Index()
+	idx, err = repo.Storer.Index()
 	if err != nil {
 		return err
 	}

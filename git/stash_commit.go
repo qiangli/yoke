@@ -227,11 +227,16 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
 			link, readErr := os.Readlink(full)
-			data, mode, err = []byte(link), filemode.Symlink, readErr
+			data, mode, err = []byte(filepath.ToSlash(link)), filemode.Symlink, readErr
 		case info.Mode().IsRegular():
 			data, err = os.ReadFile(full)
-			data = filter.toGit(name, data, e.Hash)
-			if coreFileMode(repo) && info.Mode().Perm()&0o100 != 0 || !coreFileMode(repo) && e.Mode == filemode.Executable {
+			symlinks, _ := configValue(repo, "core", "symlinks")
+			if e.Mode == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
+				mode = filemode.Symlink
+			} else {
+				data = filter.toGit(name, data, e.Hash)
+			}
+			if mode != filemode.Symlink && (coreFileMode(repo) && info.Mode().Perm()&0o100 != 0 || !coreFileMode(repo) && e.Mode == filemode.Executable) {
 				mode = filemode.Executable
 			}
 		default:
@@ -283,7 +288,7 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 			switch {
 			case info.Mode()&os.ModeSymlink != 0:
 				link, readErr := os.Readlink(full)
-				data, mode, err = []byte(link), filemode.Symlink, readErr
+				data, mode, err = []byte(filepath.ToSlash(link)), filemode.Symlink, readErr
 			case info.Mode().IsRegular():
 				data, err = os.ReadFile(full)
 				data = filter.toGit(name, data, plumbing.ZeroHash)
