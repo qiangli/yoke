@@ -174,10 +174,19 @@ func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status) {
 			}
 			full := filepath.Join(root, filepath.FromSlash(e.Name))
 			fi, err := os.Lstat(full)
-			if err != nil || !fi.Mode().IsRegular() {
+			if err != nil {
 				continue
 			}
-			data, err := os.ReadFile(full)
+			var data []byte
+			if fi.Mode()&os.ModeSymlink != 0 && runtime.GOOS == "windows" {
+				var target string
+				target, err = os.Readlink(full)
+				data = []byte(filepath.ToSlash(target))
+			} else if fi.Mode().IsRegular() {
+				data, err = os.ReadFile(full)
+			} else {
+				continue
+			}
 			if err == nil && plumbing.ComputeHash(plumbing.BlobObject, data) == e.Hash {
 				fs.Worktree = gogit.Unmodified
 				if fs.Staging == gogit.Unmodified {
@@ -310,7 +319,10 @@ func coreFileMode(repo *gogit.Repository) bool {
 
 // linksDisabled reports whether Git is configured to represent links as files.
 func linksDisabled(repo *gogit.Repository) bool {
-	value, _ := configValue(repo, "core", "symlinks")
+	value, ok := configValue(repo, "core", "symlinks")
+	if !ok {
+		return runtime.GOOS == "windows"
+	}
 	return disabledStatusBool(strings.ToLower(strings.TrimSpace(value)))
 }
 
