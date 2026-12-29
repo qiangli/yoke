@@ -29,8 +29,12 @@ func TestApplyIndexParity(t *testing.T) {
 					t.Fatal(err)
 				}
 				runHostApply(t, d, "add", "f")
-				if err := os.WriteFile(filepath.Join(d, "f"), []byte(tc.work), 0644); err != nil {
-					t.Fatal(err)
+				// Rewriting the same text would only move the file's time. The host
+				// git then refuses if a second passed; ours compares the content.
+				if tc.work != "old\n" {
+					if err := os.WriteFile(filepath.Join(d, "f"), []byte(tc.work), 0644); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := os.WriteFile(filepath.Join(d, "p"), []byte("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"), 0644); err != nil {
 					t.Fatal(err)
