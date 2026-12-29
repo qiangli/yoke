@@ -1,11 +1,34 @@
 // Copyright (c) 2026 qiangli
 // See LICENSE for licensing information
 
-// The header's app links, one part for every page that has them: the starred
-// apps, then Today, Sprint and Team, as many as fit, then "…" for all. The stars and the recent apps are the Apps page's own
-// lists (app.js), so a star set there or here is the same star. The server
-// writes only apps this visitor may open; without this script its three links
-// stay as they are.
+// What the content pages share with the Apps page: its background, and the app
+// links in the header.
+
+// The background chosen on the Apps page (app.js applyChrome) is behind these
+// pages too. A page held beside the chat has none: the page around it does.
+(() => {
+  if (window.top !== window) return;
+  const KEY = 'bashy.apps.config', back = document.createElement('div');
+  back.id = 'bg';
+  document.body.prepend(back);
+  const paint = () => {
+    let cfg = {};
+    try { cfg = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
+    // app.js: "sky" is the default, and a setting older than version 2 is not used.
+    const bg = cfg.v >= 2 && cfg.background || 'sky';
+    back.dataset.bashyBg = bg;
+    document.body.classList.toggle('has-bg', bg !== 'none');
+  };
+  window.addEventListener('storage', e => { if (e.key === KEY) paint(); });
+  window.addEventListener('pageshow', e => { if (e.persisted) paint(); });
+  paint();
+})();
+
+// The app links, one part for every page that has them: the starred apps, then
+// Today, Sprint and Team, as many as fit, then "…" for all. The stars and the
+// recent apps are the Apps page's own lists (app.js), so a star set there or
+// here is the same star. The server writes only apps this visitor may open;
+// without this script its three links stay as they are.
 (() => {
   const nav = document.querySelector('.page-links');
   const more = nav?.querySelector('.page-more');

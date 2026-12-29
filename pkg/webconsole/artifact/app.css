@@ -408,6 +408,18 @@ body.standalone #bar { flex: none; }
 #term { flex: 1; min-height: 0; background: #1b1b1f; padding: .5rem .25rem .25rem .6rem; }
 #status { display: flex; align-items: center; gap: .6rem; font-size: .8rem; color: var(--muted-foreground); }
 
+/* The Apps page's background behind a content page (page_links.js). Words that
+   would stand on the picture itself get a card under them. */
+body.standalone > #bg { z-index: -1; }
+body.standalone.has-bg #app-foot { margin-top: auto; }
+body.standalone.has-bg :is(#bd-page, #team-page), body.standalone.has-bg #app-foot {
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+}
+body.standalone.has-bg :is(#bd-page, #team-page) {
+  margin-top: 1.25rem; margin-bottom: 1.25rem; border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
 /* ---- standalone-app footer (index.html has its own richer #foot instead) ---- */
 #app-foot {
   flex: none; padding: .4rem 1rem; text-align: center;
