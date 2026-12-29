@@ -61,6 +61,16 @@ type unsupportedForm struct{ error }
 
 func (unsupportedForm) Unwrap() error { return ErrUnsupported }
 
+// IsUnsupportedForm distinguishes a formatted refusal (possibly with advice)
+// from a handler error wrapping the bare sentinel.
+func IsUnsupportedForm(err error) bool {
+	var form unsupportedForm
+	return errors.As(err, &form)
+}
+
+// HostRestricted reports whether the current call must stay native.
+func HostRestricted() bool { return activeHostFallback() != "" }
+
 func refused(reason string) error {
 	return errors.New(reason + "; nothing was changed")
 }
