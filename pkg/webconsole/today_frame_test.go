@@ -53,13 +53,24 @@ func TestTodayFrameHTTP(t *testing.T) {
 		},
 	})
 
-	// Local GET /today/ serves the core console page with frame-src 'none'.
+	// Local GET /today/ serves the core console page; only its own Sprint and
+	// Team pages may be framed, and nothing behind a prefix or an odd host.
 	w := do(h, http.MethodGet, "/today/", "127.0.0.1:1234", nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /today/ = %d body=%q", w.Code, w.Body.String())
 	}
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-src 'none'") {
-		t.Fatalf("GET /today/ missing frame-src 'none' in CSP header, got %q", csp)
+	if csp := w.Header().Get("Content-Security-Policy"); csp != "frame-src localhost/sprint/ localhost/team/" {
+		t.Fatalf("GET /today/ frames = %q", csp)
+	}
+	for _, change := range []func(*http.Request){
+		func(r *http.Request) { r.Host = "a b; frame-src *" },
+		func(r *http.Request) { r.Header.Set("X-Forwarded-Prefix", "/h/desk") },
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/today/", nil)
+		change(r)
+		if got := todayPageFrames(r); got != "frame-src 'none'" {
+			t.Fatalf("frames = %q", got)
+		}
 	}
 	body := w.Body.String()
 	for _, want := range []string{`<base href="/">`, `id="today-feed-frame"`, `id="today-chat-slot"`, `id="today-needs"`, `sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"`} {

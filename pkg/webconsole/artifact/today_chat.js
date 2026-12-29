@@ -154,6 +154,7 @@
     id: 'today-chat-head'
   }, tabs), to, people, list, phoneHint, availability, notice, launch, form, viewer, idle);
   slot.replaceChildren(card);
+  const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
   function installLayout() {
@@ -212,6 +213,10 @@
       .tc-layout.tc-stack > #today-feed-pane {height:auto}
       .tc-layout.tc-stack > #today-feed-pane > #today-feed-frame {min-height:420px}
       .tc-layout.tc-stack > iframe#today-feed-pane {height:60vh}
+      .tc-layout > .tc-app {overflow:hidden}
+      .tc-app > :not(#today-app-frame) {display:none!important}
+      #today-app-frame {display:block;width:100%;height:100%;border:0}
+      .tc-layout.tc-stack #today-app-frame {height:70vh}
     `));
     const closePage = button('hide-page', '×'),
       closeChat = button('hide', '×');
@@ -229,6 +234,7 @@
     const edge = el('div', {
       class: 'tc-edge'
     }, el('h2', {class:'tc-title'}, 'Today'), closePage);
+    let app = '';
     const bar = el('div', {
       role: 'separator',
       'aria-orientation': 'vertical',
@@ -270,7 +276,7 @@
       reopen.hidden = !closed;
       // The way back is in the top bar of the pane that is still open.
       (closed === 'page' ? card.firstChild : edge).append(reopen);
-      reopen.textContent = closed === 'page' ? 'Show today' : 'Show chat';
+      reopen.textContent = closed === 'page' ? 'Show ' + (app || 'today') : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
       size();
@@ -323,6 +329,72 @@
     new ResizeObserver(size).observe(layout);
     window.addEventListener('resize', size);
     display();
+
+    // An app from the header opens in the page's side, so the chat goes on.
+    // It is the app's own page without its own header, never a second version.
+    const nav = hosted ? null : document.getElementById('today-nav');
+    const home = new URL('today/', document.baseURI).pathname;
+    const plain = e => !e.defaultPrevented && !e.button && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+    function beside(link) {
+      page.querySelector('#today-app-frame')?.remove();
+      app = link.pathname === home ? '' : link.textContent;
+      page.classList.toggle('tc-app', !!app);
+      edge.firstChild.textContent = link.textContent;
+      for (const a of nav.querySelectorAll('a')) {
+        if (a === link) a.setAttribute('aria-current', 'page');
+        else a.removeAttribute('aria-current');
+      }
+      try {
+        if (app) sessionStorage.setItem('today.beside', link.pathname);
+        else sessionStorage.removeItem('today.beside');
+      } catch {}
+      if (!app) return;
+      const frame = el('iframe', {id: 'today-app-frame', title: app});
+      frame.style.visibility = 'hidden';
+      frame.onload = () => {
+        const inside = frame.contentDocument;
+        inside?.head.append(Object.assign(inside.createElement('style'), {textContent: '#bar{display:none!important}'}));
+        // A link to a chat belongs to the chat beside it.
+        inside?.addEventListener('click', e => {
+          const a = e.target.closest?.('a[href]');
+          if (!a || !plain(e) || a.origin !== location.origin || a.pathname !== home) return;
+          e.preventDefault();
+          const seat = new URL(a.href).searchParams.get('seat') || '';
+          if (!seatName.test(seat)) return beside([...nav.children].find(l => l.pathname === home));
+          if (closed) toggle('');
+          wanted = seat;
+          // As a choice from the list: each agent keeps its own unsent words.
+          // Before the list of agents is here, its first arrival opens it.
+          if (active) openWanted(true);
+        }, true);
+        frame.style.visibility = '';
+      };
+      frame.src = link.href;
+      page.append(frame);
+    }
+    // Where the page may not hold another one, the link works as before.
+    document.addEventListener('securitypolicyviolation', e => {
+      const frame = page.querySelector('#today-app-frame');
+      if (!frame || e.effectiveDirective !== 'frame-src' || e.blockedURI !== frame.src) return;
+      try { sessionStorage.removeItem('today.beside') } catch {}
+      location.assign(frame.src);
+    });
+    nav?.addEventListener('click', e => {
+      const link = e.target.closest('a');
+      if (!link || !plain(e) || layout.classList.contains('tc-stack')) return;
+      e.preventDefault();
+      beside(link);
+      if (closed === 'page') toggle('');
+      else display();
+    });
+    try {
+      const last = sessionStorage.getItem('today.beside');
+      const link = last && [...(nav?.querySelectorAll('a') || [])].find(a => a.pathname === last);
+      if (link && !layout.classList.contains('tc-stack')) {
+        beside(link);
+        display();
+      }
+    } catch {}
     let lastReply;
     return messages => {
       const latest = (messages || []).findLast(m => m.role !== 'owner');
@@ -518,17 +590,17 @@
   let wanted = '', fresh = '';
   try {
     wanted = new URLSearchParams(location.search).get('seat') || sessionStorage.getItem(opening) || '';
-    if (!/^(manager|supervisor):[1-9][0-9]*$/.test(wanted)) wanted = '';
+    if (!seatName.test(wanted)) wanted = '';
     if (wanted) sessionStorage.setItem(opening, wanted);
   } catch {}
-  function openWanted() {
+  function openWanted(focus = false) {
     const [role, number] = wanted.split(':');
     const a = agents.find(a => a.seats.includes(wanted));
     wanted = '';
     try { sessionStorage.removeItem(opening) } catch {}
-    if (a) choose(a, false);
+    if (a) choose(a, focus);
     else {
-      if (agents.length) choose(drafts.agent() || agents[0], false);
+      if (agents.length && !active) choose(drafts.agent() || agents[0], false);
       status('Sprint ' + number + ' has no ' + role + ' to chat with here.');
     }
   }

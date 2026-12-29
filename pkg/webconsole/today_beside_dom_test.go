@@ -1,0 +1,151 @@
+//go:build verifydom
+
+package webconsole
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
+	"github.com/qiangli/yoke/pkg/atlas"
+)
+
+// An app from the header opens beside the chat; the conversation goes on.
+func TestTodayAppBesideChat(t *testing.T) {
+	feed := newFakeTodayFeed(t, "<p>Feed</p>")
+	base, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true},
+	}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/today/chat/messages" {
+				json.NewEncoder(w).Encode(map[string]any{"seats": []any{
+					map[string]any{"id": "manager:1", "agent_key": "one", "name": "Ada", "live": true},
+					map[string]any{"id": "manager:2", "agent_key": "two", "name": "Ben", "live": true},
+				}, "messages": []map[string]string{{"role": "agent", "agent_key": "one", "text": "From Ada"}, {"role": "agent", "agent_key": "two", "text": "From Ben"}}})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	wait := func(js string) chromedp.Action {
+		return chromedp.Poll(js, nil, chromedp.WithPollingInterval(50*time.Millisecond), chromedp.WithPollingTimeout(6*time.Second))
+	}
+	run := func(what string, a ...chromedp.Action) {
+		t.Helper()
+		if err := chromedp.Run(ctx, a...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	shot := func(name string) {
+		if dir := os.Getenv("BASHY_TEST_SHOTS"); dir != "" {
+			var buf []byte
+			if err := chromedp.Run(ctx, chromedp.Sleep(500*time.Millisecond), chromedp.CaptureScreenshot(&buf)); err == nil {
+				_ = os.WriteFile(filepath.Join(dir, name+".png"), buf, 0o644)
+			}
+		}
+	}
+	link := func(path string) string { return `#today-nav a[href="` + path + `"]` }
+	const doc = `document.querySelector('#today-app-frame')?.contentDocument`
+	shown := func(path string) chromedp.Action {
+		return wait(`(d=>d?.location.pathname==='/` + path + `'&&d.querySelector('#bar')&&getComputedStyle(d.querySelector('#bar')).display==='none'&&document.querySelector('#today-app-frame').offsetWidth>200)(` + doc + `)`)
+	}
+	kept := wait(`document.querySelector('#today-chat-input').value==='half a thought'&&window.samePage===true`)
+
+	run("open", chromedp.EmulateViewport(1440, 900), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), typeChat("half a thought"),
+		chromedp.Evaluate(`window.samePage=true`, nil))
+	run("sprint beside", chromedp.Click(link("sprint/"), chromedp.ByQuery), shown("sprint/"), kept,
+		wait(`document.querySelector('.tc-edge .tc-title').textContent==='Sprint'&&document.querySelector('`+link("sprint/")+`').getAttribute('aria-current')==='page'&&!document.querySelector('`+link("today/")+`').hasAttribute('aria-current')`),
+		wait(`!document.querySelector('#today-feed-frame').offsetWidth`))
+	shot("beside-sprint")
+	run("full and back", chromedp.Click("#today-chat-hide", chromedp.ByQuery), wait(`document.querySelector('#today-app-frame').offsetWidth>1200`))
+	shot("sprint-full")
+	run("chat again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery), shown("sprint/"), kept)
+	run("chat full", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), wait(`document.querySelector('#today-chat-reopen').textContent==='Show Sprint'`),
+		// Choosing an app shows it, also when its side was closed.
+		chromedp.Click(link("team/"), chromedp.ByQuery), shown("team/"), kept)
+	shot("beside-team")
+	run("reload", chromedp.Reload(), shown("team/"), seeChat("From Ada"))
+
+	// A chat link inside the app opens in the chat, not a second Today in the pane.
+	// It opens in place, also when the chat was closed.
+	run("chat link", typeChat("for Ada"), chromedp.Evaluate(`window.samePage=true`, nil), chromedp.Click("#today-chat-hide", chromedp.ByQuery), chromedp.Evaluate(`(()=>{const d=`+doc+`,a=d.createElement('a');a.href='/today/?seat=manager:2';a.target='_blank';d.body.append(a);a.click()})()`, nil),
+		seeChat("From Ben"), shown("team/"), wait(`window.samePage===true&&document.querySelector('#today-chat-input').offsetWidth>0&&document.querySelector('#today-chat-input').value===''`),
+		clickChat("Ben"), clickChat("Ada"), wait(`document.querySelector('#today-chat-input').value.endsWith('for Ada')`),
+		// A seat nobody holds: the open chat and its words stay as they are.
+		chromedp.Evaluate(`(()=>{const d=`+doc+`,a=d.createElement('a');a.href='/today/?seat=manager:9';d.body.append(a);a.click()})()`, nil),
+		seeChat("Sprint 9 has no manager"), seeChat("From Ada"), wait(`document.querySelector('#today-chat-input').value.endsWith('for Ada')`))
+	run("today", chromedp.Click(link("today/"), chromedp.ByQuery), wait(`!document.querySelector('#today-app-frame')&&document.querySelector('#today-feed-frame').offsetWidth>200&&document.querySelector('.tc-edge .tc-title').textContent==='Today'`))
+
+	// A narrow screen has no room for two: the link goes to the page as before.
+	run("narrow", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), chromedp.ActionFunc(func(ctx context.Context) error {
+		_, err := chromedp.RunResponse(ctx, chromedp.Click(link("team/"), chromedp.ByQuery))
+		return err
+	}), wait(`location.pathname==='/team/'`))
+	assertNoJSErrors(t, "beside", errs())
+}
+
+// The feed is hostile by assumption. It may now load Sprint in its own frame,
+// but as a stranger: no session, no way to call the console, the page around
+// it unchanged.
+func TestTodayFeedGainsNothingFromFrames(t *testing.T) {
+	var mu sync.Mutex
+	var asked, session []string
+	feed := newFakeTodayFeed(t, `<p>Feed</p><script>
+		fetch('/api/sprint').catch(()=>{});
+		setTimeout(()=>{location.href='/sprint/?from=feed'}, 700);
+	</script>`)
+	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true},
+	}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Origin") == "null" || r.URL.Query().Get("from") == "feed" {
+				mu.Lock()
+				asked = append(asked, r.Method+" "+r.URL.Path)
+				if c, err := r.Cookie("probe"); err == nil {
+					session = append(session, r.URL.Path+" "+c.Value)
+				}
+				mu.Unlock()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	u, _ := url.Parse(base)
+	if err := chromedp.Run(ctx,
+		network.SetCookie("probe", "person").WithDomain(u.Hostname()).WithPath("/").WithHTTPOnly(true).WithSameSite(network.CookieSameSiteLax),
+		chromedp.Navigate(base+"/today/"), chromedp.Sleep(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`JSON.stringify([location.pathname,!!document.querySelector('#today-chat-input'),(()=>{try{return !!document.querySelector('#today-feed-frame').contentDocument}catch{return false}})()])`, &state)); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Logf("feed's requests: %v", asked)
+	if len(asked) == 0 {
+		t.Fatal("the feed never tried, so this proves nothing")
+	}
+	if len(session) != 0 {
+		t.Fatalf("the feed used the person's session: %v", session)
+	}
+	for _, a := range asked {
+		if !strings.HasPrefix(a, "GET ") {
+			t.Errorf("the feed could change something: %s", a)
+		}
+	}
+	if state != `["/today/",true,false]` {
+		t.Fatalf("the page around the feed changed: %s", state)
+	}
+}

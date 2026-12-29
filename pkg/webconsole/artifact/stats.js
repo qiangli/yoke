@@ -295,7 +295,7 @@
     bashy-needs[data-severity=none] { padding:.3rem .6rem; font-size:.85rem; --sev:var(--ok, green); }
     bashy-needs .bell { width:1.3rem; height:1.3rem; color:var(--sev); flex:none; }
     bashy-needs .count { font-size:1.4rem; font-variant-numeric:tabular-nums; }
-    bashy-needs[data-severity=none] .count { font-size:1rem; }
+    bashy-needs[data-severity=none] .count { display:none; }
     bashy-needs .sev { font-weight:700; color:var(--sev); text-transform:uppercase; font-size:.72rem; letter-spacing:.05em; }
     bashy-needs .line { flex:1 1 12rem; min-width:0; overflow-wrap:anywhere; }
     bashy-needs .line .more { display:block; font-size:.78rem; color:var(--muted-foreground); margin-top:.1rem; }

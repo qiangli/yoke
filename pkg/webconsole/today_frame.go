@@ -20,6 +20,19 @@ import (
 // todayFrameCSP locks down the sandboxed Today feed frame: no network at all,
 // inline scripts and styles only, images/fonts as data URLs only, no forms,
 // no subframes, no base-uri rewrite.
+// todayPageFrames keeps the srcdoc feed frame from navigating itself anywhere
+// but this console's own Sprint and Team pages, which the person can open
+// beside the chat. Behind a prefix the outside address is not known here, so
+// nothing is allowed and the page follows the link instead.
+func todayPageFrames(r *http.Request) string {
+	if r.Header.Get(coopauth.HdrForwardedPrefix) != "" || !plainHost.MatchString(r.Host) {
+		return "frame-src 'none'"
+	}
+	return "frame-src " + r.Host + "/sprint/ " + r.Host + "/team/"
+}
+
+var plainHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
+
 const todayFrameCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; media-src 'none'"
 
 // todayFrameHeaderCSP adds the sandbox directive when /today/feed is opened
@@ -301,8 +314,7 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 				if pfx := strings.TrimSuffix(r2.Header.Get(coopauth.HdrForwardedPrefix), "/"); strings.HasSuffix(pfx, "/today") {
 					r2.Header.Set(coopauth.HdrForwardedPrefix, strings.TrimSuffix(pfx, "/today"))
 				}
-				// Prevent the srcdoc feed frame from navigating itself to any URL.
-				w.Header().Set("Content-Security-Policy", "frame-src 'none'")
+				w.Header().Set("Content-Security-Policy", todayPageFrames(r2))
 				s.servePageFile(w, r2, "today.html")
 				return
 			}
