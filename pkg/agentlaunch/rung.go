@@ -103,7 +103,7 @@ func RungFor(l fleet.ToolLaunch) Rung {
 // supports — which is the same ladder, one step down, never a drop.
 func EffectiveRung(l fleet.ToolLaunch) Rung {
 	r := RungFor(l)
-	if r.IsACP() && !ACPEnabled() {
+	if r.IsACP() && !ACPEnabledFor(l) {
 		if strings.TrimSpace(l.EventsArg) != "" {
 			return RungEvents
 		}
@@ -129,6 +129,23 @@ func ACPEnabled() bool {
 	return true
 }
 
+// ACPEnabledFor reports whether this tool's live sessions run over ACP now.
+// BASHY_ACP decides when it is set, on or off. Otherwise the catalog does: a
+// tool that passed its proof says acp_default, and a tool that has an ACP launch
+// and no other has nothing else to run.
+func ACPEnabledFor(l fleet.ToolLaunch) bool {
+	if strings.TrimSpace(l.ACPExec) == "" {
+		return false
+	}
+	if l.ACPOnly() {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv(ACPEnv)) != "" {
+		return ACPEnabled()
+	}
+	return l.ACPDefault
+}
+
 // ACPArgv renders a tool's ACP launch: the binary to exec and the args after
 // it. It reports false when the tool declares no acp_exec, i.e. it is not on an
 // ACP rung and the caller must fall to the next one.
@@ -142,17 +159,10 @@ func ACPEnabled() bool {
 // There is no {prompt}: an ACP prompt travels in the session, not in argv,
 // which is the whole reason the transport has a real turn boundary at all.
 //
-// There is no {model} either, and that is a DESIGN DECISION rather than an
-// omission. Over ACP a tool is driven with its binding already fixed: an agent
-// IS a tool:model pair, chosen by tool and band, and the protocol carries no
-// model-selection call for a client to override it with. The one ACP-native
-// tool in the catalog agrees — `opencode acp` accepts no model flag at all
-// (--print-logs --log-level --pure --port --hostname --mdns --cors --cwd).
-//
-// The practical consequence, stated plainly because it constrains routing: on
-// an ACP rung a tool:model binding collapses to the tool. The model is whatever
-// that tool is configured to use. A caller that needs a specific model must
-// pick a tool whose configuration provides it, or take a non-ACP rung.
+// There is no {model} either: `opencode acp` accepts no model flag at all. A
+// tool that offers its models as a session option declares acp_session_model,
+// and pkg/chat selects the bound model after opening the session and checks the
+// answer. A tool without it refuses a bound model on this rung (launch.go).
 func ACPArgv(t fleet.Tool, _ string) (bin string, args []string, ok bool) {
 	tmpl := strings.TrimSpace(t.CLI.Launch.ACPExec)
 	if tmpl == "" {

@@ -135,9 +135,19 @@
     "description": "pinned adapter release (X.Y.Z)"
   },
   {
+    "path": "cli.launch.acp_default",
+    "type": "bool",
+    "description": "drive live sessions over ACP by default"
+  },
+  {
     "path": "cli.launch.acp_exec",
     "type": "string",
     "description": "ACP agent argv template"
+  },
+  {
+    "path": "cli.launch.acp_session_model",
+    "type": "bool",
+    "description": "the ACP session lets the client choose the model"
   },
   {
     "path": "cli.launch.auth",

@@ -77,8 +77,8 @@ func TestRungIsACP(t *testing.T) {
 // driven on the rung it was already on — one step down the SAME ladder, never
 // a drop.
 func TestEffectiveRungIsGatedByTheOptIn(t *testing.T) {
-	acpOnly := fleet.ToolLaunch{ACPExec: "thing acp"}
-	acpAndEvents := fleet.ToolLaunch{ACPExec: "ycode acp", EventsArg: "--events {path}"}
+	acpOnly := fleet.ToolLaunch{Exec: "x {prompt}", ACPExec: "thing acp"}
+	acpAndEvents := fleet.ToolLaunch{Exec: "x {prompt}", ACPExec: "ycode acp", EventsArg: "--events {path}"}
 	events := fleet.ToolLaunch{EventsArg: "--events {path}"}
 	pty := fleet.ToolLaunch{Exec: "agy -p {prompt}"}
 
@@ -129,19 +129,17 @@ func TestEffectiveRungIsGatedByTheOptIn(t *testing.T) {
 	}
 }
 
-// agy MUST NOT MOVE. `agy -p` prints nothing and exits 0 when stdout is not a
-// TTY, so its whole reason for being on rung 3 is that the pty IS the
-// transport. This is the acceptance criterion, pinned against the compiled-in
-// baseline catalog rather than a hand-written struct.
+// A tool that CANNOT speak ACP is driven exactly as it was before ACP existed:
+// the retrofit degrades, it never drops. Pinned against the compiled-in catalog
+// rather than a hand-written struct.
 //
-// The tools that CANNOT speak ACP are the load-bearing half: the retrofit
-// degrades, it never drops, so a tool that declares nothing new must be driven
-// exactly as it was before ACP existed.
+// agy was on this list while `agy -p` under a pty was its only transport. Since
+// 1.6.0 it has its own `agy acp`, and it answered two turns there with the bound
+// model (TestLiveACPProof, 2026-12-29).
 func TestBaselineToolsStayOnTheRungTheyAreOnToday(t *testing.T) {
 	t.Setenv(ACPEnv, "1") // even with ACP fully on
 	cat := fleet.New(fleet.WithRoot(t.TempDir()))
 	for name, want := range map[string]Rung{
-		"agy":   RungPTY,
 		"aider": RungPTY,
 	} {
 		tool, ok := cat.Tool(name)

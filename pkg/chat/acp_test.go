@@ -261,9 +261,9 @@ func TestNonACPLaunchesTakeExactlyTheOldPath(t *testing.T) {
 		pinACPCatalog(t)
 		t.Setenv(agentlaunch.ACPEnv, "1")
 
-		// agy is the acceptance criterion by name: `agy -p` prints nothing and
-		// exits 0 when stdout is not a TTY, so it MUST stay on rung 4.
-		for _, name := range []string{"agy", "claude", "codex"} {
+		// claude and codex have a pinned bridge that is not installed here; aider
+		// has no ACP command. All of them stay where they were.
+		for _, name := range []string{"aider", "claude", "codex"} {
 			s, mine, err := startACPSession(context.Background(), name, SessionOptions{Prompt: "hi"})
 			if mine || s != nil || err != nil {
 				t.Errorf("%s: startACPSession = (%v, %v, %v), want (nil, false, nil)", name, s, mine, err)

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,6 +128,98 @@ func (c *Client) NewSession(ctx context.Context, cwd string) (string, error) {
 		return "", fmt.Errorf("acp: new session: %w", err)
 	}
 	return string(resp.SessionId), nil
+}
+
+// ErrModelNotOffered reports a session that has no such model to choose.
+var ErrModelNotOffered = errors.New("acp: the session does not offer this model")
+
+// NewSessionWithModel opens a session and selects model in it. The tool must
+// confirm the selection: a session that would run another model is an error,
+// never a warning.
+//
+// The model is one of the values of the session's "model" option. A tool may
+// split the effort off into a "thought_level" option (agy: gemini-4-neon and
+// high); then a model id that ends in one of its levels selects both.
+func (c *Client) NewSessionWithModel(ctx context.Context, cwd, model string) (string, error) {
+	resp, err := c.conn.NewSession(ctx, sdk.NewSessionRequest{Cwd: cwd, McpServers: []sdk.McpServer{}})
+	if err != nil {
+		return "", fmt.Errorf("acp: new session: %w", err)
+	}
+	want, offered := chooseModel(resp.ConfigOptions, model)
+	if want == nil {
+		return "", fmt.Errorf("%w: %q (offered: %s)", ErrModelNotOffered, model, strings.Join(offered, ", "))
+	}
+	for _, w := range want {
+		set, err := c.conn.SetSessionConfigOption(ctx, sdk.SetSessionConfigOptionRequest{
+			ValueId: &sdk.SetSessionConfigOptionValueId{SessionId: resp.SessionId, ConfigId: w.id, Value: w.value},
+		})
+		if err != nil {
+			return "", fmt.Errorf("acp: select model %q: %w", model, err)
+		}
+		if got := currentOption(set.ConfigOptions, w.id); got != w.value {
+			return "", fmt.Errorf("acp: asked for %s %q, the session reports %q", w.id, w.value, got)
+		}
+	}
+	return string(resp.SessionId), nil
+}
+
+type optionChoice struct {
+	id    sdk.SessionConfigId
+	value sdk.SessionConfigValueId
+}
+
+// chooseModel maps a model id to the options that select it, or returns the
+// models on offer.
+func chooseModel(opts []sdk.SessionConfigOption, model string) ([]optionChoice, []string) {
+	models, level := findSelect(opts, sdk.SessionConfigOptionCategoryModel), findSelect(opts, sdk.SessionConfigOptionCategoryThoughtLevel)
+	if models == nil {
+		return nil, nil
+	}
+	values := selectValues(models)
+	if slices.Contains(values, model) {
+		return []optionChoice{{models.Id, sdk.SessionConfigValueId(model)}}, nil
+	}
+	if level != nil {
+		if i := strings.LastIndex(model, "-"); i > 0 && slices.Contains(values, model[:i]) && slices.Contains(selectValues(level), model[i+1:]) {
+			return []optionChoice{{models.Id, sdk.SessionConfigValueId(model[:i])}, {level.Id, sdk.SessionConfigValueId(model[i+1:])}}, nil
+		}
+	}
+	return nil, values
+}
+
+func findSelect(opts []sdk.SessionConfigOption, category sdk.SessionConfigOptionCategory) *sdk.SessionConfigOptionSelect {
+	for _, o := range opts {
+		if s := o.Select; s != nil && s.Category != nil && *s.Category == category {
+			return s
+		}
+	}
+	return nil
+}
+
+func selectValues(s *sdk.SessionConfigOptionSelect) []string {
+	var out []string
+	if s.Options.Ungrouped != nil {
+		for _, v := range *s.Options.Ungrouped {
+			out = append(out, string(v.Value))
+		}
+	}
+	if s.Options.Grouped != nil {
+		for _, g := range *s.Options.Grouped {
+			for _, v := range g.Options {
+				out = append(out, string(v.Value))
+			}
+		}
+	}
+	return out
+}
+
+func currentOption(opts []sdk.SessionConfigOption, id sdk.SessionConfigId) sdk.SessionConfigValueId {
+	for _, o := range opts {
+		if o.Select != nil && o.Select.Id == id {
+			return o.Select.CurrentValue
+		}
+	}
+	return ""
 }
 
 // Prompt sends a text prompt to the given session and blocks until the turn

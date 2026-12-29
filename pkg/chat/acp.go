@@ -82,6 +82,17 @@ type acpTurn struct {
 	err    error
 }
 
+// acpEnabledForAgent asks the catalog alone, before anything is resolved or
+// installed, whether this agent's tool runs its live sessions over ACP.
+func acpEnabledForAgent(catalog *fleet.Catalog, name string) bool {
+	toolName, _, _ := strings.Cut(name, ":")
+	if a, ok := catalog.Agent(name); ok {
+		toolName = a.Tool
+	}
+	tool, ok := catalog.Tool(toolName)
+	return ok && agentlaunch.ACPEnabledFor(tool.CLI.Launch)
+}
+
 // startACPSession is Start's ACP branch.
 //
 // It reports ok=false — with no error and NOTHING done — whenever this launch
@@ -90,12 +101,16 @@ type acpTurn struct {
 // no budget consumed, no process spawned, no room card. A leak here would spend
 // a turn's budget twice on every non-ACP launch in the fleet.
 func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Session, bool, error) {
-	if !agentlaunch.ACPEnabled() {
-		return nil, false, nil
-	}
 	name, err := ResolveAgent(agent, "")
 	if err != nil {
 		return nil, false, nil // the ordinary path reports this identically
+	}
+	catalog := newCatalog()
+	if opt.Catalog != nil {
+		catalog = opt.Catalog
+	}
+	if !acpEnabledForAgent(catalog, name) {
+		return nil, false, nil
 	}
 
 	// The ACP launch is its OWN template, so resolve with ACP and without Steer.
@@ -120,10 +135,6 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		// take): report "not mine" and let the caller fall to the rung below,
 		// exactly as it did before ACP existed.
 		return nil, false, nil
-	}
-	catalog := newCatalog()
-	if opt.Catalog != nil {
-		catalog = opt.Catalog
 	}
 	tool, known := catalog.Tool(l.ToolName)
 	if !known || !agentlaunch.EffectiveRung(tool.CLI.Launch).IsACP() {
@@ -214,7 +225,15 @@ func startACPSession(ctx context.Context, agent string, opt SessionOptions) (*Se
 		return nil, true, fmt.Errorf("chat: %s speaks ACP but would not start: %w", l.Binding(), err)
 	}
 	drv.client = client
-	sid, err := client.NewSession(ctx, cwd)
+	var sid string
+	if tool.CLI.Launch.ACPSessionModel && l.Model != "" && !tool.ModelViaLaunch() {
+		sid, err = client.NewSessionWithModel(ctx, cwd, l.Model)
+		if err != nil {
+			err = fmt.Errorf("%w; BASHY_ACP=0 uses the tool's ordinary launch", err)
+		}
+	} else {
+		sid, err = client.NewSession(ctx, cwd)
+	}
 	if err != nil {
 		_ = client.Close()
 		_ = budgetWork.finish("", err)

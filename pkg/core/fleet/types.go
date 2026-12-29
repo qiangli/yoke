@@ -428,11 +428,19 @@ type ToolLaunch struct {
 	// the launcher falls to the next rung.
 	//
 	// NO {prompt} and NO {model}. The prompt travels in the ACP session rather
-	// than argv, which is what gives the transport a real turn boundary. The
-	// model is fixed by the binding before the launch: ACP carries no
-	// model-selection call, and a bound model refuses the ACP rung outright
-	// (see agentlaunch.ACPArgv). A {model} token here renders LITERALLY.
+	// than argv, which is what gives the transport a real turn boundary. A
+	// {model} token here renders LITERALLY; a bound model reaches the tool
+	// through the session (ACPSessionModel) or refuses the ACP rung.
 	ACPExec string `yaml:"acp_exec,omitempty" json:"acp_exec,omitempty" doc:"ACP agent argv template"`
+
+	// ACPSessionModel says that the tool offers its models as a session option
+	// (category "model"), so bashy can select the bound one after opening the
+	// session. MEASURED, not assumed: without it a bound model refuses ACP.
+	ACPSessionModel bool `yaml:"acp_session_model,omitempty" json:"acp_session_model,omitempty" doc:"the ACP session lets the client choose the model"`
+
+	// ACPDefault puts the tool's live sessions on ACP without BASHY_ACP. Set it
+	// only after the tool passed the proof in docs/agent-cli-adapters.md.
+	ACPDefault bool `yaml:"acp_default,omitempty" json:"acp_default,omitempty" doc:"drive live sessions over ACP by default"`
 
 	// ACPAdapter pins the process acp_exec runs when the tool needs a bridge
 	// to speak ACP (or the release that speaks it natively): registry id,
