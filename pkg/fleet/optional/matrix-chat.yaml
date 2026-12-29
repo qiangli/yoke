@@ -1,5 +1,5 @@
 # matrix-chat — the OPTIONAL "Matrix chat" homeserver unit (tuwunel; the pin is
-# pkg/fleet/baseline/tools/tuwunel.yaml). Not a built-in seed: the setup skill
+# github.com/dhnt/fleet tools/tuwunel.yaml). Not a built-in seed: the setup skill
 # installs it with `bashy service add -f <this file>` and only on request.
 #
 # Defaults are the safe ones:

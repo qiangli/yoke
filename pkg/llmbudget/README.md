@@ -83,7 +83,7 @@ prevents this from guaranteeing a provider-wide quota.
 ## Subscription plans
 
 A fleet model may name the subscription seat it is billed through (`plan:` →
-`pkg/fleet/baseline/plans/<id>.yaml`; a same-named file in the local
+`github.com/dhnt/fleet plans/<id>.yaml`; a same-named file in the local
 `~/.config/bashy/plans/` or on `$BASHY_PLANS_PATH` replaces a seed). A plan
 records the vendor's own plan name, a normalized tier (`free < entry < pro <
 max`, where `max` is the vendor's highest individual plan whatever the vendor

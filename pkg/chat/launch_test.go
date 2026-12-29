@@ -104,7 +104,7 @@ func pinCatalog(t *testing.T) {
 
 // fakeAider is a synthetic, supported test tool carrying the historical aider
 // launch contract. Production aider is retired (see
-// pkg/fleet/baseline/tools/aider.yaml), so the rendering tests that pinned
+// github.com/dhnt/fleet tools/aider.yaml), so the rendering tests that pinned
 // aider's argv shape — prompt as the value of --message, --yes-always as the
 // kill-switch — exercise the same template through this stand-in instead.
 const fakeAider = "fake-aider"

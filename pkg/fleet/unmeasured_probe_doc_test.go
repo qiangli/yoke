@@ -1,8 +1,6 @@
 package fleet
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,8 +44,8 @@ func TestUnmeasuredProbeDocs(t *testing.T) {
 		t.Run(tc.plan, func(t *testing.T) {
 			// Read the baseline file directly so the test does not depend on
 			// catalog loading and works in any BASHY_FLEET_DIR overlay.
-			p := filepath.Join("baseline", "plans", tc.plan+".yaml")
-			b, err := os.ReadFile(p)
+			p := "baseline/plans/" + tc.plan + ".yaml"
+			b, err := baselineFS.ReadFile(p)
 			if err != nil {
 				t.Fatalf("read %s: %v", p, err)
 			}

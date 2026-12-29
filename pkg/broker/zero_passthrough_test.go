@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	fleetdata "github.com/dhnt/fleet"
 	"github.com/qiangli/yoke/pkg/cligw"
 	"github.com/qiangli/yoke/pkg/llmgw/openai"
 	"gopkg.in/yaml.v3"
@@ -80,7 +81,7 @@ func TestZeroPassthroughAudit(t *testing.T) {
 		w.Write([]byte("data: [DONE]\n\n"))
 	}))
 	defer endpoint.Close()
-	data, err := os.ReadFile(filepath.Join("..", "fleet", "baseline", "tools", "zero-ycode.yaml"))
+	data, err := fleetdata.FS.ReadFile("tools/zero-ycode.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

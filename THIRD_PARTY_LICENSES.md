@@ -25,7 +25,7 @@ that patch nor GNU m4 source is linked into the Go multicall binary.
 | [odvcencio/gotreesitter](https://github.com/odvcencio/gotreesitter) | MIT (runtime) + per-grammar licenses, see `THIRD_PARTY_GRAMMARS.md` | pkg/treesitter, cmds/ast (linked dependency; embeds 201 permissive grammar parse tables, attributed in `THIRD_PARTY_GRAMMARS.md`) |
 | [ebitengine/purego](https://github.com/ebitengine/purego) | Apache-2.0 | pkg/collate, pkg/ctype (linked dependency v0.10.1; dlopen/dlsym FFI to glibc strcoll_l / \*_l ctype functions, no cgo — not copied source) |
 | [openclaw/openclaw](https://github.com/openclaw/openclaw) | MIT | pkg/feed/adapters (reference adapter logic adapted to Go per `docs/feed-adapter-contract.md`; pinned v2026.10.2) |
-| [qiangli/ycode](https://github.com/qiangli/ycode/blob/5e1538ce6281/examples/agent-zero.yaml) | MIT | `pkg/fleet/baseline/tools/zero-ycode.yaml` (one-shot harness adapted for fleet model routing and terminal usage reporting) |
+| [qiangli/ycode](https://github.com/qiangli/ycode/blob/5e1538ce6281/examples/agent-zero.yaml) | MIT | `tools/zero-ycode.yaml` in github.com/dhnt/fleet (one-shot harness adapted for fleet model routing and terminal usage reporting) |
 | [coder/websocket](https://github.com/coder/websocket) | ISC | pkg/sshclient (linked dependency v1.8.14; WebSocket SSH transport) |
 | [go-git/go-billy](https://github.com/go-git/go-billy) | Apache-2.0 | external/go-billy (managed vendored copy of v5.9.0: fs.go, memfs, osfs, util, helper/* verbatim; `*_test.go` and `test/` helpers omitted; osfs/os_bound.go modified per its provenance header to call clean-room boundjoin.go instead of MPL-2.0 filepath-securejoin) |
 
@@ -542,7 +542,7 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
-## Ycode zero harness (`pkg/fleet/baseline/tools/zero-ycode.yaml`)
+## Ycode zero harness (`tools/zero-ycode.yaml` in github.com/dhnt/fleet)
 
 Adapted from `examples/agent-zero.yaml` at ycode commit `5e1538ce6281`.
 

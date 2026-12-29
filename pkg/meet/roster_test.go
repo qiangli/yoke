@@ -7,6 +7,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	fleetdata "github.com/dhnt/fleet"
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -343,7 +344,7 @@ func TestMeetingAgentsLaunchWithoutWeakeningTheHost(t *testing.T) {
 // production keeps it retired. Only the overlay is changed; the baseline is not.
 func unretiredFakeTool(t *testing.T, name string) {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "fleet", "baseline", "tools", name+".yaml"))
+	raw, err := fleetdata.FS.ReadFile("tools/" + name + ".yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

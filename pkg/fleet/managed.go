@@ -16,7 +16,7 @@ import (
 // A MANAGED INSTALL — operator decision D12 (2026-10-09, "bashy is all you
 // need"): the agent CLIs the fleet drives are pinned, binmgr-managed tools, the
 // same way bashy already manages go, node, uv, ollama and the rest. The tool
-// recipe (pkg/fleet/baseline/tools/<tool>.yaml) names the vendor's OWN
+// recipe (github.com/dhnt/fleet tools/<tool>.yaml) names the vendor's OWN
 // published artifact per platform — a GitHub release asset, a vendor download
 // URL, an npm platform package tarball — with its version and digest, and the
 // launcher resolves it on first use into the bashy cache. Nothing is vendored

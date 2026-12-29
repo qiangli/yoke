@@ -7,7 +7,7 @@ inverse of `pkg/cligw`, which strips vendor slash commands from a model
 request; the llm API filter `slash=<name>` (`pkg/cligw/slash.go`) reaches
 the same commands through the model door.
 
-- Declarations are data in `pkg/fleet/baseline/tools/<tool>.yaml` and are
+- Declarations are data in `github.com/dhnt/fleet tools/<tool>.yaml` and are
   validated at load (`Tool.ValidateCommands`). An invalid command is
   reported; the tool is kept.
 - Modes: `print` (one shot through the exec template or the command's own

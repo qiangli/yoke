@@ -35,7 +35,7 @@ build); native Bedrock client (B2).
 
 Delivered (Sprint 646 O2): the `auth` (`check_exec`, `ok_match`,
 `lane_args`, `token_ref`) and `config_dir_env` fields, declared per tool in
-`pkg/fleet/baseline/tools/{claude,codex,agy,muse}.yaml`. The
+`github.com/dhnt/fleet tools/{claude,codex,agy,muse}.yaml`. The
 `chat/delegate_guard.go` subscription switches are gone: the probe, the
 success matchers and the lane pinning all read from the asset, and
 `weave/booth.go` prefers the declared `config_dir_env` over its derived
@@ -48,7 +48,7 @@ The rest of this document is the original D0 design, kept as the target.
 ## Problem
 
 A third-party agent CLI (claude, codex, opencode, agy, muse, zcode, aider, ...) is
-described twice: as data in `pkg/fleet/baseline/tools/<name>.yaml`, and as Go branches
+described twice: as data in `github.com/dhnt/fleet tools/<name>.yaml`, and as Go branches
 on its name in about thirty non-test files (unsafe flags, stream decoders, stdin
 message shape, auth checks, config-dir env, role defaults, env sniffing, install
 recipes). The Go copy contradicts the rule stated in `pkg/fleet/embed.go`

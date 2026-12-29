@@ -1,6 +1,12 @@
 package fleet
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+	"strings"
+
+	fleetdata "github.com/dhnt/fleet"
+)
 
 // baselineRoot is the prefix every embedded noun directory sits under.
 const baselineRoot = "baseline"
@@ -24,7 +30,7 @@ const baselineRoot = "baseline"
 // failed closed. A seed that goes stale is re-pegged by data; an empty ring
 // cannot route at all. (Sprint 161 D5 shipped tools only; revised 2026-09-13.)
 //
-// baseline/plans holds the subscription seats models bill through (plan.go):
+// plans/ of dhnt/fleet holds the subscription seats models bill through (plan.go):
 // the operator's seats as of each record's as_of date, with vendor source
 // URLs and only known limits. Like the roster they are data a same-named
 // local or shared file replaces, and BASHY_FLEET_SEEDS=off drops them.
@@ -42,5 +48,38 @@ const baselineRoot = "baseline"
 // contracts are droppable seeds (BASHY_FLEET_SEEDS=off drops them); only
 // first-party builtin tools (ycode/genie) stay mechanism.
 //
-//go:embed baseline/tools/*.yaml baseline/models/*.yaml baseline/agents/*.yaml baseline/plans/*.yaml baseline/services/*.yaml baseline/adapters/*.yaml baseline/infra/*.yaml baseline/rosters/*.yaml
-var baselineFS embed.FS
+// The tools, models, agents and plans come from the module github.com/dhnt/fleet;
+// the other nouns are in this package. Both appear under baseline/.
+var baselineFS = shippedFS{}
+
+//go:embed baseline/services/*.yaml baseline/adapters/*.yaml baseline/infra/*.yaml baseline/rosters/*.yaml
+var ownBaselineFS embed.FS
+
+// shippedFS joins the two embedded sources under one baseline/ tree.
+type shippedFS struct{}
+
+func (shippedFS) source(name string) (embed.FS, string) {
+	if rest, ok := strings.CutPrefix(name, baselineRoot+"/"); ok {
+		noun, _, _ := strings.Cut(rest, "/")
+		switch noun {
+		case dirTools, dirModels, dirAgents, dirPlans:
+			return fleetdata.FS, rest
+		}
+	}
+	return ownBaselineFS, name
+}
+
+func (s shippedFS) Open(name string) (fs.File, error) {
+	src, p := s.source(name)
+	return src.Open(p)
+}
+
+func (s shippedFS) ReadFile(name string) ([]byte, error) {
+	src, p := s.source(name)
+	return src.ReadFile(p)
+}
+
+func (s shippedFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	src, p := s.source(name)
+	return src.ReadDir(p)
+}

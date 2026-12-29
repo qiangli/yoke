@@ -10,7 +10,7 @@ package llmprice
 // cost_micro is a relative routing weight, not a price, and turning it into
 // dollars would manufacture a fact. A model with no documented per-million
 // price is simply absent, which reads as unpriced: no price is better than a
-// wrong one (the same rule pkg/fleet/baseline/models/bedrock-glm-5.yaml states
+// wrong one (the same rule github.com/dhnt/fleet models/bedrock-glm-5.yaml states
 // for the metered Bedrock route).
 //
 // Subscription seats (claude-opus5.5, codex-gpt6-sol, muse-spark1.3, ...) have
