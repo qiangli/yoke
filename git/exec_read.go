@@ -795,6 +795,7 @@ func nativeLog(_ context.Context, dir string, args []string) (*ExecResult, error
 	}
 
 	// Parse flags
+	date := logDate{now: time.Now()}
 	limit := -1
 	tabWidth := 8
 	oneline, fullHash := false, false
@@ -913,7 +914,14 @@ flags:
 				return nil, ErrUnsupported
 			}
 		case strings.HasPrefix(args[i], "--date="):
-			return nil, ErrUnsupported
+			date.mode = strings.TrimPrefix(args[i], "--date=")
+			switch date.mode {
+			case "default", "short", "iso", "iso8601", "relative", "human":
+			default:
+				if !strings.HasPrefix(date.mode, "format:") {
+					return nil, ErrUnsupported
+				}
+			}
 		case strings.HasPrefix(args[i], "--author="):
 			authorPats = append(authorPats, strings.TrimPrefix(args[i], "--author="))
 		case args[i] == "--author" && i+1 < len(args):
@@ -1166,7 +1174,7 @@ flags:
 						return nil, ErrUnsupported
 					}
 				}
-				line, ok := formatCommitExact(formatStr, c, abbr)
+				line, ok := date.formatCommitExact(formatStr, c, abbr)
 				if !ok {
 					return nil, ErrUnsupported
 				}
@@ -1181,7 +1189,7 @@ flags:
 				if count > 1 {
 					b.WriteByte('\n')
 				}
-				b.WriteString(mediumHeaderTabs(c, tabWidth))
+				b.WriteString(date.mediumHeaderTabs(c, tabWidth))
 			}
 		}
 		return &ExecResult{Stdout: b.String()}, nil
@@ -1364,7 +1372,7 @@ flags:
 					return nil, ErrUnsupported
 				}
 			}
-			line, ok := formatCommitExact(formatStr, c, abbr)
+			line, ok := date.formatCommitExact(formatStr, c, abbr)
 			if !ok {
 				return nil, ErrUnsupported
 			}
@@ -1387,7 +1395,7 @@ flags:
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(mediumHeaderTabs(c, tabWidth))
+			b.WriteString(date.mediumHeaderTabs(c, tabWidth))
 		}
 		appendHistoryDiff(&b, entry.summary, oneline, customFormat, formatStr)
 	}
@@ -1395,11 +1403,8 @@ flags:
 	return &ExecResult{Stdout: b.String()}, nil
 }
 
-// formatCommit expands one --format placeholder the way host git renders it
-// (git-log(1) PRETTY FORMATS). ok is false for a placeholder it does not
-// render exactly: the relative/human dates (%ar %cr %ah %ch) depend on the
-// wall clock and git's own rounding rules, so they stay with host git.
-func formatCommit(placeholder string, c *object.Commit) (string, bool) {
+// formatCommit expands one recognized pretty-format placeholder.
+func (date logDate) formatCommit(placeholder string, c *object.Commit) (string, bool) {
 	subject, body := commitSubjectBody(c.Message)
 	switch placeholder {
 	case "%H":
@@ -1432,17 +1437,21 @@ func formatCommit(placeholder string, c *object.Commit) (string, bool) {
 		if placeholder[1] == 'c' {
 			when = c.Committer.When
 		}
-		return formatGitDate(placeholder[2], when)
+		return date.formatGitDate(placeholder[2], when)
 	}
 	return "", false
 }
 
 // formatGitDate renders the date of the %a?/%c? placeholder families, in the
 // commit's own recorded offset as git does.
-func formatGitDate(kind byte, when time.Time) (string, bool) {
+func (date logDate) formatGitDate(kind byte, when time.Time) (string, bool) {
 	switch kind {
 	case 'd': // --date=default
-		return when.Format(gitDefaultDate), true
+		return date.render(when), true
+	case 'r':
+		return date.relative(when), true
+	case 'h':
+		return date.human(when), true
 	case 'D': // RFC 2822
 		return when.Format("Mon, 2 Jan 2006 15:04:05 -0700"), true
 	case 'i': // ISO 8601-like
@@ -6397,10 +6406,13 @@ func mediumHeader(c *object.Commit) string {
 }
 
 func mediumHeaderTabs(c *object.Commit, tabWidth int) string {
+	return logDate{}.mediumHeaderTabs(c, tabWidth)
+}
+func (date logDate) mediumHeaderTabs(c *object.Commit, tabWidth int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "commit %s\nAuthor: %s <%s>\nDate:   %s\n\n",
 		c.Hash, c.Author.Name, c.Author.Email,
-		c.Author.When.Format("Mon Jan 2 15:04:05 2006 -0700"))
+		date.render(c.Author.When))
 	for _, line := range strings.Split(strings.TrimRight(c.Message, "\n"), "\n") {
 		b.WriteString("    ")
 		b.WriteString(expandTabStops(line, tabWidth))
@@ -6420,6 +6432,9 @@ var formatPlaceholder = regexp.MustCompile(`%(an|ae|cn|ce|[ac][dDiIstrh]|x[[:xdi
 // %ae %cn %ce, the %a?/%c? dates d D i I s t, %n %%); ok is false otherwise
 // and the caller declines.
 func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
+	return logDate{now: time.Now()}.formatCommitExact(format, c, abbr)
+}
+func (date logDate) formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (string, bool) {
 	ok := true
 	out := formatPlaceholder.ReplaceAllStringFunc(format, func(m string) string {
 		switch m {
@@ -6449,7 +6464,7 @@ func formatCommitExact(format string, c *object.Commit, abbr *abbreviator) (stri
 			value, _ := strconv.ParseUint(m[2:], 16, 8)
 			return string([]byte{byte(value)})
 		}
-		v, known := formatCommit(m, c)
+		v, known := date.formatCommit(m, c)
 		if !known {
 			ok = false
 			return m

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLogCustomFormatParity(t *testing.T) {
@@ -69,19 +70,37 @@ func TestLogDatePlaceholdersParity(t *testing.T) {
 	}
 }
 
-// TestLogWallClockDatesDecline: %ar %cr %ah %ch depend on the current time
-// and git's rounding. Ref decorations also need their own renderer.
-func TestLogWallClockDatesDecline(t *testing.T) {
+func TestLogWallClockDatesParity(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(dir, "none"))
 	hostGit(t, dir, "init", "-q", "-b", "main")
-	hostGit(t, dir, "commit", "-q", "--allow-empty", "-m", "x")
-	for _, placeholder := range []string{"%ar", "%cr", "%ah", "%ch", "%d"} {
-		args := []string{"log", "--format=" + placeholder}
-		if _, err := ExecOrExternal(context.Background(), dir, args, false); !errors.Is(err, ErrUnsupported) {
-			t.Errorf("log --format=%s: err = %v, want ErrUnsupported", placeholder, err)
+	now := time.Now().Truncate(time.Minute)
+	for _, hours := range []int{-48, 2, 28, 72, 144, 360, 1650, 8000, 12345, 26000, 62000} {
+		t.Setenv("GIT_AUTHOR_DATE", now.Add(-time.Duration(hours)*time.Hour).In(time.FixedZone("", 19800)).Format(time.RFC3339))
+		t.Setenv("GIT_COMMITTER_DATE", now.Add(-time.Duration(hours)*time.Hour).Format(time.RFC3339))
+		hostGit(t, dir, "commit", "--allow-empty", "-qm", "dated")
+	}
+	for _, date := range []string{"short", "iso", "relative", "format:%Y-%m-%d %H:%M:%S %z", "format:%F %T %s"} {
+		for _, args := range [][]string{{"log", "--date=" + date}, {"log", "--date=" + date, "--format=%ad %cd %ar %cr %ah %ch %aI"}} {
+			compareLog(t, dir, args...)
 		}
+	}
+}
+
+func compareLog(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	want := hostGit(t, dir, args...)
+	got, err := Exec(t.Context(), dir, args)
+	if err != nil || got.ExitCode != 0 || got.Stderr != "" || got.Stdout != want {
+		t.Errorf("%v: got %+v %v, want %q", args, got, err, want)
+	}
+}
+
+func TestLogDecorationDecline(t *testing.T) {
+	dir := setupTestRepo(t)
+	if _, err := ExecOrExternal(t.Context(), dir, []string{"log", "--format=%d"}, false); !errors.Is(err, ErrUnsupported) {
+		t.Error("unimplemented decoration should decline")
 	}
 }
 
