@@ -167,6 +167,25 @@ func dropConfigClean(repo *gogit.Repository, root string, st gogit.Status) {
 	}
 	filter, fileMode := newEOLFilter(repo, root), coreFileMode(repo)
 	for _, e := range idx.Entries {
+		if e.Mode == filemode.Symlink && linksDisabled(repo) {
+			fs := st[e.Name]
+			if fs == nil || fs.Worktree != gogit.Modified {
+				continue
+			}
+			full := filepath.Join(root, filepath.FromSlash(e.Name))
+			fi, err := os.Lstat(full)
+			if err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
+			data, err := os.ReadFile(full)
+			if err == nil && plumbing.ComputeHash(plumbing.BlobObject, data) == e.Hash {
+				fs.Worktree = gogit.Unmodified
+				if fs.Staging == gogit.Unmodified {
+					delete(st, e.Name)
+				}
+			}
+			continue
+		}
 		cm := canonicalEntryMode(e.Mode)
 		if cm != filemode.Regular && cm != filemode.Executable {
 			continue
@@ -289,6 +308,12 @@ func coreFileMode(repo *gogit.Repository) bool {
 	return true
 }
 
+// linksDisabled reports whether Git is configured to represent links as files.
+func linksDisabled(repo *gogit.Repository) bool {
+	value, _ := configValue(repo, "core", "symlinks")
+	return disabledStatusBool(strings.ToLower(strings.TrimSpace(value)))
+}
+
 // finishAdd brings what a go-git add just staged to what host git's add
 // stores: Windows link targets use slashes, core.symlinks=false keeps
 // indexed symlink modes, line ends are converted, and core.filemode=false
@@ -298,15 +323,16 @@ func finishAdd(repo *gogit.Repository, root string, before map[string]plumbing.H
 	if err != nil {
 		return err
 	}
-	symlinks, _ := configValue(repo, "core", "symlinks")
 	changedLinks := false
 	for _, e := range idx.Entries {
 		if e.Stage != 0 {
 			continue
 		}
-		if (e.Mode == filemode.Regular || e.Mode == filemode.Executable) && beforeMode[e.Name] == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
-			e.Mode = filemode.Symlink
-			changedLinks = true
+		if (e.Mode == filemode.Regular || e.Mode == filemode.Executable) && beforeMode[e.Name] == filemode.Symlink && linksDisabled(repo) {
+			if fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name))); err == nil && fi.Mode().IsRegular() {
+				e.Mode = filemode.Symlink
+				changedLinks = true
+			}
 		} else if runtime.GOOS == "windows" && e.Mode == filemode.Symlink && before[e.Name] != e.Hash {
 			full := filepath.Join(root, filepath.FromSlash(e.Name))
 			if fi, statErr := os.Lstat(full); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {

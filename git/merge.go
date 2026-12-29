@@ -235,8 +235,7 @@ func writeBlobToWorktree(r *gogit.Repository, root, name string, te object.TreeE
 		return 0, err
 	}
 
-	symlinks, _ := configValue(r, "core", "symlinks")
-	if te.Mode == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
+	if te.Mode == filemode.Symlink && linksDisabled(r) {
 		te.Mode = filemode.Regular
 	}
 	if te.Mode == filemode.Symlink {

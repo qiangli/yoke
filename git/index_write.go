@@ -579,7 +579,7 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 			}
 		case err != nil:
 			return nil, err
-		case chmod != "" && !info.Mode().IsRegular():
+		case chmod != "" && (!info.Mode().IsRegular() || entry != nil && entry.Mode == filemode.Symlink && linksDisabled(repo)):
 			return &ExecResult{ExitCode: 128, Stderr: fmt.Sprintf("fatal: git update-index: cannot chmod %s '%s'\n", chmod, arg)}, nil
 		case !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0:
 			return nil, ErrUnsupported
@@ -627,7 +627,9 @@ func updateIndexPaths(repo *gogit.Repository, wt *gogit.Worktree, dir string, id
 			if err != nil {
 				return nil, err
 			}
-			entry.Mode = mode
+			if entry.Mode != filemode.Symlink {
+				entry.Mode = mode
+			}
 		}
 		idx.Cache = nil
 		if err := repo.Storer.SetIndex(idx); err != nil {

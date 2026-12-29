@@ -106,7 +106,7 @@ func loadPorcelainStateConfigured(repo *gogit.Repository, wt *gogit.Worktree, co
 		if y == 0 {
 			y = ' '
 		}
-		if y == 'M' && worktreeTypeChanged(root0, e) {
+		if y == 'M' && worktreeTypeChanged(root0, e, linksDisabled(repo)) {
 			y = 'T'
 		}
 		if x != ' ' || y != ' ' {
@@ -251,7 +251,7 @@ func indexVsHeadLetter(he object.TreeEntry, inHead bool, ie *index.Entry, inIdx 
 	return 'M'
 }
 
-func worktreeTypeChanged(root string, e *index.Entry) bool {
+func worktreeTypeChanged(root string, e *index.Entry, linksOff bool) bool {
 	fi, err := os.Lstat(filepath.Join(root, filepath.FromSlash(e.Name)))
 	if err != nil {
 		return false
@@ -262,7 +262,7 @@ func worktreeTypeChanged(root string, e *index.Entry) bool {
 	case filemode.Regular, filemode.Executable:
 		return onDiskSymlink
 	case filemode.Symlink:
-		return onDiskRegular
+		return onDiskRegular && !linksOff
 	case filemode.Submodule:
 		return onDiskSymlink || onDiskRegular
 	default:

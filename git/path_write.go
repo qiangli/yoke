@@ -428,7 +428,7 @@ func worktreeChanges(repo *gogit.Repository, wt *gogit.Worktree, againstHead boo
 		y := byte(' ')
 		if s := st[e.Name]; s != nil {
 			y = statusLetter(s.Worktree)
-			if y == 'M' && worktreeTypeChanged(wt.Filesystem.Root(), e) {
+			if y == 'M' && worktreeTypeChanged(wt.Filesystem.Root(), e, linksDisabled(repo)) {
 				y = 'T'
 			}
 		}

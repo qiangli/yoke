@@ -566,7 +566,7 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		}
 		if e, ok := idxMap[path]; ok {
 			// worktree typechange detection via symlink check is in ps.
-			if worktreeTypeChanged(wt.Filesystem.Root(), e) {
+			if worktreeTypeChanged(wt.Filesystem.Root(), e, linksDisabled(repo)) {
 				return "", ErrUnsupported
 			}
 		}

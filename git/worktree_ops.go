@@ -168,6 +168,7 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 		files = append(files, e.Name)
 	}
 	var inTheWay []string
+	var fileLinks []string
 	for _, p := range paths {
 		if p.to.Mode != filemode.Submodule {
 			if err := objectPresent(r, p.to.Hash); err != nil {
@@ -179,6 +180,9 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 			continue
 		}
 		files = append(files, p.name)
+		if p.to.Mode == filemode.Symlink && linksDisabled(r) {
+			fileLinks = append(fileLinks, p.name)
+		}
 		if symlinkedParent(root, p.name) != "" {
 			continue // the reset replaces the link
 		}
@@ -193,6 +197,19 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 			}
 			inTheWay = append(inTheWay, p.name)
 		}
+	}
+	if len(fileLinks) > 0 {
+		exclude := make(map[string]bool, len(fileLinks))
+		for _, name := range fileLinks {
+			exclude[name] = true
+		}
+		filtered := files[:0]
+		for _, name := range files {
+			if !exclude[name] {
+				filtered = append(filtered, name)
+			}
+		}
+		files = filtered
 	}
 	opts := &gogit.ResetOptions{Mode: gogit.HardReset, Commit: tree.Hash, Files: files}
 	if len(files) == 0 {
@@ -217,6 +234,24 @@ func hardResetTree(r *gogit.Repository, w *gogit.Worktree, tree *object.Tree) (r
 	}
 	if err := w.ResetTreeFiles(tree, opts); err != nil {
 		return err
+	}
+	if len(fileLinks) > 0 {
+		if err := w.ResetTreeFiles(tree, &gogit.ResetOptions{Mode: gogit.MixedReset, Files: fileLinks}); err != nil {
+			return err
+		}
+		idx, err := r.Storer.Index()
+		if err != nil {
+			return err
+		}
+		for _, name := range fileLinks {
+			e, err := idx.Entry(name)
+			if err != nil {
+				return err
+			}
+			if err := checkoutBlob(r, root, name, e.Hash, e.Mode); err != nil {
+				return err
+			}
+		}
 	}
 	if err := convertCheckout(r, root, nil); err != nil {
 		return err

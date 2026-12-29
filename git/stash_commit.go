@@ -230,8 +230,7 @@ func stashPush(ctx context.Context, dir string, args []string) (outcome *ExecRes
 			data, mode, err = []byte(filepath.ToSlash(link)), filemode.Symlink, readErr
 		case info.Mode().IsRegular():
 			data, err = os.ReadFile(full)
-			symlinks, _ := configValue(repo, "core", "symlinks")
-			if e.Mode == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
+			if e.Mode == filemode.Symlink && linksDisabled(repo) {
 				mode = filemode.Symlink
 			} else {
 				data = filter.toGit(name, data, e.Hash)

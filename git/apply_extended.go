@@ -498,8 +498,7 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 				continue
 			}
 			name := change.next
-			if change.mode == filemode.Symlink {
-
+			if change.mode == filemode.Symlink && !linksDisabled(repo) {
 				full, err := prepareWrite(dir, name)
 				if err != nil {
 					return nil, err
@@ -509,7 +508,7 @@ func nativeApply(ctx context.Context, dir string, args []string) (outcome *ExecR
 				}
 			} else {
 				data := change.data
-				if filter != nil {
+				if filter != nil && change.mode != filemode.Symlink {
 					data = filter.toWorktree(name, data)
 				}
 				full, e := prepareWrite(root, name)

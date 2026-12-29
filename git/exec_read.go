@@ -4725,8 +4725,7 @@ func checkoutBlob(repo *gogit.Repository, root, name string, hash plumbing.Hash,
 	var file *os.File
 	var reader io.ReadCloser
 	create := func() error { return nil }
-	symlinks, _ := configValue(repo, "core", "symlinks")
-	if mode == filemode.Symlink && disabledStatusBool(strings.ToLower(symlinks)) {
+	if mode == filemode.Symlink && linksDisabled(repo) {
 		mode = filemode.Regular
 	}
 	if mode == filemode.Symlink {

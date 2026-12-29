@@ -307,7 +307,7 @@ func newDiffStatScan(repo *gogit.Repository) (*diffStatScan, error) {
 		wt: wt, root: wt.Filesystem.Root(), status: st, fileMode: coreFileMode(repo),
 		trustCTime: !strings.EqualFold(core.Option("trustctime"), "false"),
 		minimal:    strings.EqualFold(core.Option("checkStat"), "minimal"),
-		symlinks:   !strings.EqualFold(core.Option("symlinks"), "false"),
+		symlinks:   !linksDisabled(repo),
 	}, nil
 }
 
