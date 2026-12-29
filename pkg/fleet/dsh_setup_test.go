@@ -78,4 +78,49 @@ func TestDshSeedDeclarationAndSetup(t *testing.T) {
 			t.Errorf("native patch missing %q:\n%s", want, native)
 		}
 	}
+
+	// The acp profile's own provider and model win over agent-default-model, so
+	// both name the bound model on both routes.
+	models := func(patch string) map[string]string {
+		t.Helper()
+		var entries []struct {
+			ID     string
+			Config struct{ Provider, Model string }
+		}
+		if err := yaml.Unmarshal([]byte(patch), &entries); err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, e := range entries {
+			got[e.ID] = e.Config.Provider + " " + e.Config.Model
+		}
+		return got
+	}
+	for _, id := range []string{"acp", "agent-default-model"} {
+		if got := models(gw)[id]; got != "bashy qwen3.5:9b" {
+			t.Errorf("gateway %s = %q", id, got)
+		}
+		if got := models(native)[id]; got != "deepseek-official deepseek-v4-pro" {
+			t.Errorf("native %s = %q", id, got)
+		}
+	}
+
+	// key_env fills both variables with the bound key. With another provider's
+	// endpoint that key must not be there for the DeepSeek route to send.
+	keys := func(vars LaunchVars) string {
+		t.Helper()
+		cmd := exec.Command(sh, "-e", "-c", tool.SetupScript(vars)+"\necho \"${OPENAI_API_KEY:-none} ${DEEPSEEK_API_KEY:-none}\"")
+		cmd.Env = append(os.Environ(), "OPENAI_API_KEY=bound", "DEEPSEEK_API_KEY=bound")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("setup failed: %v\n%s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if got := keys(LaunchVars{StateDir: t.TempDir(), BaseURL: "https://llm.example/v1", Model: "m"}); got != "bound none" {
+		t.Errorf("gateway keys = %q, want the DeepSeek one removed", got)
+	}
+	if got := keys(LaunchVars{StateDir: t.TempDir(), Model: "deepseek-v4-pro"}); got != "bound bound" {
+		t.Errorf("native keys = %q", got)
+	}
 }
