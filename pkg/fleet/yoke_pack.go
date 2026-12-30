@@ -46,6 +46,8 @@ type packManifest struct {
 // PackStore uses the catalog's lock, staging, version directories and choice.
 // Only local payloads and already cached checksum modules are read.
 type PackStore struct {
+	// Reserved is asked at install only. A name that is taken later belongs to
+	// its new holder, and the caller decides that per name at each start.
 	Reserved func(string) bool
 	Run      gomod.Runner
 }
@@ -64,7 +66,7 @@ func packVersion(v string) error {
 	return nil
 }
 
-func (p PackStore) parse(b []byte, v string) (packManifest, error) {
+func parsePack(b []byte, v string) (packManifest, error) {
 	var m packManifest
 	if err := json.Unmarshal(b, &m); err != nil {
 		return m, err
@@ -78,8 +80,8 @@ func (p PackStore) parse(b []byte, v string) (packManifest, error) {
 	seen := map[string]bool{}
 	for _, command := range m.Commands {
 		name := command.Name
-		if !packName.MatchString(name) || seen[name] || p.Reserved == nil || p.Reserved(name) {
-			return m, fmt.Errorf("invalid, duplicate or reserved pack command %q", name)
+		if !packName.MatchString(name) || seen[name] {
+			return m, fmt.Errorf("invalid or duplicate pack command %q", name)
 		}
 		seen[name] = true
 	}
@@ -162,11 +164,14 @@ func (p PackStore) Update(ctx context.Context, v string) error {
 		if err != nil {
 			return false, err
 		}
-		m, err := p.parse(b, v)
+		m, err := parsePack(b, v)
 		if err != nil {
 			return false, err
 		}
 		for _, command := range m.Commands {
+			if p.Reserved == nil || p.Reserved(command.Name) {
+				return false, fmt.Errorf("reserved pack command %q", command.Name)
+			}
 			r.Names = append(r.Names, command.Name)
 		}
 		if len(m.Commands) > 0 {
@@ -209,7 +214,7 @@ func (p PackStore) inspect(c catalogChoice, v string, verify bool) PackStatus {
 	}
 	dir := p.downloads().versionDir(v)
 	if err == nil {
-		err = p.checkManifest(dir, v, r)
+		err = checkManifest(dir, v, r)
 	}
 	if err == nil && len(r.Names) > 0 {
 		path := filepath.Join(dir, packProgram())
@@ -224,7 +229,7 @@ func (p PackStore) inspect(c catalogChoice, v string, verify bool) PackStatus {
 	return st
 }
 
-func (p PackStore) checkManifest(dir, v string, r packReceipt) error {
+func checkManifest(dir, v string, r packReceipt) error {
 	b, err := os.ReadFile(filepath.Join(dir, manifestName))
 	if err != nil {
 		return err
@@ -232,7 +237,7 @@ func (p PackStore) checkManifest(dir, v string, r packReceipt) error {
 	if fmt.Sprintf("%x", sha256.Sum256(b)) != r.Manifest {
 		return errors.New("damaged manifest")
 	}
-	m, err := p.parse(b, v)
+	m, err := parsePack(b, v)
 	if err != nil {
 		return err
 	}
