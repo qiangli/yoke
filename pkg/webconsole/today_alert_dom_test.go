@@ -20,7 +20,7 @@ import (
 // alertFixture serves the two Needs reads the chat alert uses (the light
 // count and the full board) from a test phase, and records answers.
 type alertFixture struct {
-	phase  atomic.Int32 // 0 none, 1 new asking, 2 old at load, 3 report only, 4 second asking
+	phase  atomic.Int32 // 0 none, 1 new asking, 2 old at load, 3 report only, 4 second asking, 5 two asking
 	mu     sync.Mutex
 	posted []string
 }
@@ -45,6 +45,8 @@ func (f *alertFixture) board() map[string]any {
 		return map[string]any{"needs_you": []any{rep}, "can_answer": true}
 	case 4:
 		return map[string]any{"needs_you": []any{ask2}, "can_answer": true}
+	case 5:
+		return map[string]any{"needs_you": []any{ask1, ask2}, "can_answer": true}
 	default:
 		return map[string]any{"needs_you": []any{}, "can_answer": true}
 	}
@@ -56,6 +58,8 @@ func (f *alertFixture) light() map[string]any {
 		return map[string]any{"count": 1, "approvals": 1, "severity": "red", "newest_approval": map[string]any{"id": "alert-need-1", "title": "Ship the fix?"}}
 	case 4:
 		return map[string]any{"count": 1, "approvals": 1, "severity": "red", "newest_approval": map[string]any{"id": "alert-need-2", "title": "Book the room?"}}
+	case 5:
+		return map[string]any{"count": 2, "approvals": 2, "severity": "red", "newest_approval": map[string]any{"id": "alert-need-2", "title": "Book the room?"}}
 	default:
 		return map[string]any{"count": 0, "approvals": 0, "severity": "none"}
 	}
@@ -209,6 +213,35 @@ func TestTodayChatAlertSound(t *testing.T) {
 		t.Errorf("sounds = %d with sound off, want still 1", sounds)
 	}
 	assertNoJSErrors(t, "chat alert sound", errs())
+}
+
+// Two questions arriving between two reads each sound once: the board
+// read that finds both must not lose the older one's sound.
+func TestTodayChatAlertTwoArrivals(t *testing.T) {
+	fx := &alertFixture{}
+	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(390, 844),
+		chromedp.Navigate(base+"/today/"),
+		alertPoll(`!!document.querySelector('#today-chat-input')`),
+		chromedp.Sleep(600*time.Millisecond),
+		chromedp.Evaluate(`window.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); document.querySelector('#today-chat-input')?.focus(); true`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	fx.phase.Store(5)
+	var sounds int
+	if err := chromedp.Run(ctx,
+		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Book the room?'); })()`),
+		alertPoll(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0) === 2`),
+		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0)`, &sounds),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if sounds != 2 {
+		t.Errorf("sounds = %d for two arrivals between reads, want 2", sounds)
+	}
+	assertNoJSErrors(t, "chat alert two arrivals", errs())
 }
 
 // A-183/A-184 at desktop width: the same arrival shows above the input

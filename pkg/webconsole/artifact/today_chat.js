@@ -185,7 +185,8 @@
   // Needs you part, so answering keeps its endpoint and rules. Old
   // questions at load and reports never sound: the light read counts
   // only questions waiting on the person.
-  let alertTouched = false, alertPrimed = false, alertShownID = '', alertSounds = 0, alertAudio = null, alertLastNewest = null;
+  let alertTouched = false, alertPrimed = false, alertShownID = '', alertSounds = 0, alertAudio = null;
+  let alertLastCount = -1, alertLastNewest = null, alertReading = false, alertStopped = false, alertTimer = null;
   const alertSeen = new Set();
   let alertSoundOn = true;
   try { alertSoundOn = localStorage.getItem('today.chat.sound') !== 'off'; } catch {}
@@ -223,36 +224,58 @@
       alertHost.dataset.sounds = String(alertSounds);
     } catch {}
   }
+  function stopAlertPolling() {
+    alertStopped = true;
+    if (alertTimer) { clearInterval(alertTimer); alertTimer = null; }
+  }
+  function alertVibrate() {
+    if (!alertSoundOn || !alertTouched) return;
+    try { if (navigator.vibrate) navigator.vibrate(180); } catch {}
+  }
+  // The light read only says how many wait and which is newest, so the
+  // full board is read when that pair changes. Every waiting question is
+  // remembered by ID from the first board read; an ID is marked seen
+  // only after its board read has succeeded and it was shown or sounded.
   async function pollChatAlert() {
+    if (alertStopped || alertReading || document.hidden) return;
+    alertReading = true;
     try {
       const res = await fetch('/api/sprint/needs', { cache: 'no-store', credentials: 'same-origin' });
+      if (res.status === 401 || res.status === 403) { stopAlertPolling(); return; }
       if (!res.ok) return;
       const light = await res.json();
+      if (document.hidden) return;
+      const count = light && Number.isFinite(light.count) ? light.count : 0;
       const newestID = light && light.newest_approval && light.newest_approval.id ? String(light.newest_approval.id) : '';
-      if (!alertPrimed) {
-        alertPrimed = true;
-        alertLastNewest = newestID;
-        if (newestID) alertSeen.add(newestID);
-        return;
-      }
-      if (!newestID) {
-        if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
-        alertLastNewest = '';
-        return;
-      }
-      if (newestID === alertLastNewest) return;
-      const afterGap = alertLastNewest === '';
-      const silent = alertSeen.has(newestID) && !afterGap;
-      alertLastNewest = newestID;
+      if (alertPrimed && count === alertLastCount && newestID === alertLastNewest) return;
       const full = await fetch('/api/sprint', { cache: 'no-store', credentials: 'same-origin' });
+      if (full.status === 401 || full.status === 403) { stopAlertPolling(); return; }
       if (!full.ok) return;
       const board = await full.json();
+      if (document.hidden) return;
       const asks = (board.needs_you || []).filter(n => n && !n.report);
-      for (const n of asks) alertSeen.add(String(n.id || n.short));
+      if (!alertPrimed) {
+        for (const n of asks) alertSeen.add(String(n.id || n.short));
+        if (newestID) alertSeen.add(newestID);
+        alertPrimed = true;
+        alertLastCount = count;
+        alertLastNewest = newestID;
+        return;
+      }
+      if (!asks.length) {
+        if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
+        if (count === 0) alertSeen.clear();
+        alertLastCount = count;
+        alertLastNewest = newestID;
+        return;
+      }
+      const fresh = asks.filter(n => !alertSeen.has(String(n.id || n.short)));
+      // A newer count, or the same count with a swapped-in newest, is an
+      // arrival; a falling count only reveals an older waiting question.
+      const arrived = fresh.length > 0 && (count > alertLastCount || (count === alertLastCount && newestID !== alertLastNewest));
       const mine = asks.find(n => String(n.id || n.short) === newestID) || asks[asks.length - 1];
-      if (!mine) return;
       if (window.bashyBoard && typeof window.bashyBoard.renderNeeds === 'function') {
-        window.bashyBoard.renderNeeds({ needs_you: [mine], can_answer: board.can_answer }, alertHost, pollChatAlert, { plain: true });
+        window.bashyBoard.renderNeeds({ needs_you: [mine], can_answer: board.can_answer, phone: board.phone }, alertHost, pollChatAlert, { plain: true });
         alertHost.hidden = false;
       } else {
         alertHost.replaceChildren();
@@ -265,15 +288,19 @@
         alertHost.append(el('span', {}, String(mine.title || mine.description || 'A question needs you')), document.createTextNode(' '), open);
         alertHost.hidden = false;
       }
-      alertShownID = newestID;
-      if (!silent) {
-        try { if (navigator.vibrate) navigator.vibrate(180); } catch {}
-        playAlertSound();
+      alertShownID = String(mine.id || mine.short);
+      alertSeen.clear();
+      for (const n of asks) alertSeen.add(String(n.id || n.short));
+      alertLastCount = count;
+      alertLastNewest = newestID;
+      if (arrived) {
+        for (let i = 0; i < fresh.length; i++) { alertVibrate(); playAlertSound(); }
       }
     } catch {}
+    finally { alertReading = false; }
   }
   pollChatAlert();
-  setInterval(() => { if (!document.hidden) pollChatAlert(); }, 3000);
+  alertTimer = setInterval(pollChatAlert, 3000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
   const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
   // Use the same controls around the local feed, the hosted frame and the
