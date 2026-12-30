@@ -171,6 +171,35 @@ func TestTodayAnswerClosedChannel(t *testing.T) {
 		t.Fatalf("bad digest reply = %+v, want digest_mismatch", badOut)
 	}
 
+	// A command's cap must never reach the conductor handling confirmation.
+	t.Run("capped command cannot confirm", func(t *testing.T) {
+		t.Setenv("BASHY_GATEWAY_CAP", "net,pure,read,write")
+		ev, d := hostedAnswerPair(baseQ)
+		c := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
+		g, _, _ := newDrainTestConductor(c, t.TempDir())
+		if err := g.apply(t.Context(), d.TaskID, ev); err != nil {
+			t.Fatal(err)
+		}
+		if _, decided := ask.LoadDecision(req.ID); decided {
+			t.Fatal("capped command decided the request")
+		}
+		var reply TodayAnswerReply
+		events := c.snapshot()
+		if len(events) != 1 || events[0].Kind != "result" {
+			t.Fatalf("capped events: %+v", events)
+		}
+		var result struct{ Text string }
+		if err := json.Unmarshal(events[0].Detail, &result); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(result.Text), &reply); err != nil || reply.Code != "forbidden" {
+			t.Fatalf("capped confirmation: %s %v", result.Text, err)
+		}
+	})
+	if _, present := os.LookupEnv("BASHY_GATEWAY_CAP"); present {
+		t.Fatal("conductor inherited a gateway command cap")
+	}
+
 	// 4. Confirm with valid digest and future expiry decides and records both By and ProposedBy.
 	okEv, okD := hostedAnswerPair(baseQ)
 	clientOK := &gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}
