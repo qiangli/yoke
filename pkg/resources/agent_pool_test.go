@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"net/http"
@@ -606,5 +607,30 @@ func TestPoolCPUAdmission(t *testing.T) {
 				t.Fatalf("expected %s refusal: %v", tc.limit, err)
 			}
 		})
+	}
+}
+
+func TestPrepareChatOwnWaitAndReason(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "fakebashy")
+	script := "#!/bin/sh\ncase \"$MODE\" in\nok) exit 0;;\nfail) echo building chat >&2; echo 'go: no Go toolchain found' >&2; exit 1;;\nslow) exec sleep 5;;\nesac\n"
+	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := func(mode string) []string { return []string{"PATH=/bin:/usr/bin", "MODE=" + mode} }
+	if err := prepareChat(t.Context(), helper, dir, env("ok"), time.Second); err != nil {
+		t.Fatalf("ready helper: %v", err)
+	}
+	err := prepareChat(t.Context(), helper, dir, env("fail"), time.Second)
+	if !errors.Is(err, ErrChatPreparation) || !strings.Contains(err.Error(), "no Go toolchain found") {
+		t.Fatalf("failed build must name its reason: %v", err)
+	}
+	start := time.Now()
+	err = prepareChat(t.Context(), helper, dir, env("slow"), 200*time.Millisecond)
+	if !errors.Is(err, ErrChatPreparation) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "preparing, first time only") {
+		t.Fatalf("slow build must stop at its own wait and say so: %v", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("own wait not kept: %s", d)
 	}
 }

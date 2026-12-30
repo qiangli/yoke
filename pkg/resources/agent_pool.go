@@ -163,10 +163,8 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 	// Join the adapter's build with its own wait before timing readiness.
 	// Use the same checkout and cache as the interactive launch.
 	if b.command == nil {
-		prepare := exec.CommandContext(ctx, cmd.Path, "chat", "--help")
-		prepare.Dir, prepare.Env = cmd.Dir, cmd.Env
-		if err := prepare.Run(); err != nil {
-			return s, fmt.Errorf("%w: %w", ErrChatPreparation, err)
+		if err := prepareChat(ctx, cmd.Path, cmd.Dir, cmd.Env, chatPrepareWait); err != nil {
+			return s, err
 		}
 	}
 	if err := fleet.StartBackground(cmd); err != nil {
@@ -228,6 +226,38 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 			}
 		}
 	}
+}
+
+// chatPrepareWait bounds the first build of the chat helper, which a cold
+// cache makes slow. It is separate from the 30 seconds an agent gets to be
+// ready, so a slow build is not reported as a slow agent.
+const chatPrepareWait = 10 * time.Minute
+
+// prepareChat runs the chat adapter once so it builds its helper now. The
+// error names the reason: the helper's last line of output, or the wait.
+func prepareChat(ctx context.Context, path, dir string, env []string, wait time.Duration) error {
+	pctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	prepare := exec.CommandContext(pctx, path, "chat", "--help")
+	prepare.Dir, prepare.Env = dir, env
+	out, err := prepare.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("%w: stopped while preparing, first time only: %w", ErrChatPreparation, ctx.Err())
+	case pctx.Err() != nil:
+		return fmt.Errorf("%w: preparing, first time only, took longer than %s: %w", ErrChatPreparation, wait, pctx.Err())
+	}
+	if lines := strings.Split(strings.TrimSpace(string(out)), "\n"); lines[len(lines)-1] != "" {
+		reason := strings.TrimSpace(lines[len(lines)-1])
+		if len(reason) > 300 {
+			reason = reason[:300] + "…"
+		}
+		return fmt.Errorf("%w: %s (%w)", ErrChatPreparation, reason, err)
+	}
+	return fmt.Errorf("%w: %w", ErrChatPreparation, err)
 }
 
 // The control socket exists before the first screen. Wait for a draw and
