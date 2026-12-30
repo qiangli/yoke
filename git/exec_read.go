@@ -977,15 +977,15 @@ flags:
 			if err != nil {
 				return nil, err
 			}
-		case strings.HasPrefix(args[i], "--since="):
-			val := strings.TrimPrefix(args[i], "--since=")
+		case strings.HasPrefix(args[i], "--since=") || strings.HasPrefix(args[i], "--after="):
+			_, val, _ := strings.Cut(args[i], "=")
 			if t, err := parseGitDate(val); err == nil {
 				sinceTime = &t
 			} else {
 				return nil, ErrUnsupported
 			}
-		case strings.HasPrefix(args[i], "--until="):
-			val := strings.TrimPrefix(args[i], "--until=")
+		case strings.HasPrefix(args[i], "--until=") || strings.HasPrefix(args[i], "--before="):
+			_, val, _ := strings.Cut(args[i], "=")
 			if t, err := parseGitDate(val); err == nil {
 				untilTime = &t
 			} else {
@@ -6593,6 +6593,21 @@ func nativeBlame(_ context.Context, _ string, _ []string) (*ExecResult, error) {
 // Dates without explicit timezone are interpreted in the local timezone,
 // matching git's default behavior.
 func parseGitDate(s string) (time.Time, error) {
+	now := time.Now()
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "today":
+		return now, nil
+	case "midnight":
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local), nil
+	case "yesterday":
+		return now.AddDate(0, 0, -1), nil
+	}
+	fields := strings.Fields(strings.ToLower(s))
+	if len(fields) == 3 && fields[1] == "days" && fields[2] == "ago" {
+		if n, err := strconv.Atoi(fields[0]); err == nil && n >= 0 && n <= 365000 {
+			return now.AddDate(0, 0, -n), nil
+		}
+	}
 	formats := []string{
 		"2006-01-02",
 		"2006-01-02T15:04:05",
