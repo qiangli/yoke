@@ -121,7 +121,7 @@ func TodayBoardRead(q meet.TodayRequest, human string) (any, error) {
 	displayText := titleFilter(human, hostauth.CurrentDisplayName())
 	record := map[string]any{"ok": true, "read_only": true, "op": q.Op}
 	if q.Op == "team" {
-		current, _, err := team.TeamMemberList()
+		current, err := team.PeekMembers()
 		if err != nil {
 			return nil, err
 		}

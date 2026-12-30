@@ -35,6 +35,11 @@ type Member struct {
 	Turn    *room.TurnStop `json:"turn,omitempty"`
 }
 
+// PeekMembers returns the pool and session inventory without loading the
+// reporting graph. Loading that graph can renew or release an assistant
+// hold. Remote display reads must never participate in seat maintenance.
+func PeekMembers() ([]Member, error) { return members(nil) }
+
 // members joins the enabled bindings, the seat holders and the live sessions.
 // A session without a lease by name still belongs to its member; a member
 // with several sessions has one row for each.

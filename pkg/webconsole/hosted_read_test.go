@@ -33,7 +33,11 @@ func readFixture(t *testing.T, board string) string {
 	t.Setenv("HOME", home)
 	t.Setenv("BASHY_HOME", home)
 	t.Setenv("BASHY_SPRINT_DIR", home)
-	for name, content := range map[string]string{"queue.json": board, "fleet/pool/settings.json": `{"bindings":["Mira","oslogin","key@example.test","/private/path","sk-private-token"]}`} {
+	for name, content := range map[string]string{
+		"queue.json":               board,
+		"team/roles.json":          `{"assistant_holds":[{"holder":"expired","expires":"2001-01-01T00:00:00Z"}]}`,
+		"fleet/pool/state.json":    `{"sessions":[{"id":"session-mark","agent":{"name":"Mira"},"lease":"lease-mark","request":{"task":"task-mark","sprint":7}}]}`,
+		"fleet/pool/settings.json": `{"bindings":["Mira","oslogin","key@example.test","/private/path","sk-private-token"]}`} {
 		path := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -88,7 +92,10 @@ func TestHostedReadPhoneProjection(t *testing.T) {
 		if !strings.Contains(s, want) || !strings.Contains(s, `"read_only":true`) {
 			t.Fatal(s)
 		}
-		for _, bad := range []string{"oslogin", "/private/path", "sk-private-token", "example.test", "hidden", "task", "addable", "stop_reason", "token"} {
+		if op == "team" && !strings.Contains(s, `"sprint":7`) {
+			t.Fatal(s)
+		}
+		for _, bad := range []string{"oslogin", "/private/path", "sk-private-token", "example.test", "hidden", "session-mark", "lease-mark", "task", "addable", "stop_reason", "token"} {
 			if strings.Contains(s, bad) {
 				t.Fatal(s)
 			}
