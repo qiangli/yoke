@@ -5562,6 +5562,9 @@ flags:
 		return nil, err
 	}
 	if err != nil {
+		if rev == "HEAD" && os.Getenv(gitConfinedEnv) != "" && errors.Is(err, plumbing.ErrReferenceNotFound) {
+			return &ExecResult{Stderr: "There is no commit yet on this branch. Run git status to see pending changes.\n", ExitCode: 128}, nil
+		}
 		return &ExecResult{
 			Stderr:   fmt.Sprintf("fatal: ambiguous argument '%s': unknown revision or path not in the working tree.\n", rev),
 			ExitCode: 128,

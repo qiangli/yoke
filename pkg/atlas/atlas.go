@@ -314,17 +314,6 @@ var readOnlySubcommands = map[string]map[string]bool{
 	"suite":     {"ls": true, "show": true, "shares": true},
 }
 
-// gitReadSubcommands lists git's reading subcommands. Their plain forms may
-// lower to the read side; the form check is gitReadForm, judged in the same
-// function that lowers (NarrowEffects), so `git diff` by name alone never
-// lowers `git diff --ext-diff` with it.
-var gitReadSubcommands = map[string]bool{
-	"status": true,
-	"diff":   true,
-	"log":    true,
-	"show":   true,
-}
-
 // gitReadOptions is the allow-list: exact single tokens only, or an attached
 // "=value" form. No option that takes a separate value is admitted, so a
 // position is one of three kinds: an option from this list, a "--" separator
@@ -340,13 +329,13 @@ var gitReadOptions = map[string]map[string]bool{
 		"--untracked-files": true, "--untracked-files=all": true,
 		"--untracked-files=normal": true, "--untracked-files=no": true,
 		"--ignored": true, "--ignored=traditional": true, "--ignored=no": true,
-		"-z": true, "-zb": true, "-bz": true, "-sb": true, "-bs": true,
+		"-sb": true, "-bs": true,
 	},
 	"diff": {
 		"--cached": true, "--staged": true, "--patch": true, "--binary": true,
 		"--stat": true, "--shortstat": true, "--numstat": true,
 		"--name-only": true, "--name-status": true, "--check": true,
-		"--quiet": true, "--exit-code": true, "-z": true, "-w": true,
+		"--quiet": true, "--exit-code": true, "-w": true,
 		"--no-renames": true, "-M": true, "--ignore-submodules": true,
 		"--no-ext-diff": true, "--color=never": true, "--no-color": true,
 	},
@@ -356,7 +345,7 @@ var gitReadOptions = map[string]map[string]bool{
 		"--decorate=no": true, "--decorate=auto": true, "--no-merges": true,
 		"--first-parent": true, "--reverse": true, "--all": true,
 		"-g": true, "--walk-reflogs": true, "--expand-tabs": true,
-		"--no-expand-tabs": true, "-z": true,
+		"--no-expand-tabs": true,
 	},
 	"show": {
 		"-s": true, "--no-patch": true, "--patch": true, "--stat": true,
@@ -391,33 +380,45 @@ var gitReadRefused = []struct{ token, harm string }{
 	{"--pathspec-file-named", "reads paths from a file"},
 }
 
-// gitReadForm reports whether every position of a git reading argv is one the
-// allow-list admits: an exact option, an attached value on one that takes one,
-// the "--" separator, or an operand. A leading "-" operand position is judged
-// as an option and refused when unlisted. An operand beginning with "@" is
-// refused: it names an argument file, not a path.
-func gitReadForm(argv []string) bool {
-	options := gitReadOptions[argv[1]]
-	for i := 2; i < len(argv); i++ {
-		a := argv[i]
-		if a == "--" {
-			return true
-		}
-		if !strings.HasPrefix(a, "-") {
-			if strings.HasPrefix(a, "@") {
-				return false
-			}
-			continue
-		}
-		if options[a] {
-			continue
-		}
-		if gitReadPrefixOption(argv[1], a) {
-			continue
-		}
-		return false
+// GitReadSubcommand reports whether the gateway has an option list for name.
+func GitReadSubcommand(name string) bool { return gitReadOptions[name] != nil }
+
+// GitReadRefusal names the first unsupported argument. After -- every
+// argument is a path, including names that look like options.
+func GitReadRefusal(argv []string) string {
+	if len(argv) < 2 || argv[0] != "git" {
+		return "expected a git subcommand"
 	}
-	return true
+	sub := argv[1]
+	if !GitReadSubcommand(sub) {
+		return gitOptionReason(sub, "is unavailable remotely")
+	}
+	for _, a := range argv[2:] {
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "@") {
+			return a + " names an argument file"
+		}
+		if !strings.HasPrefix(a, "-") || gitReadOptions[sub][a] || gitReadPrefixOption(sub, a) {
+			continue
+		}
+		switch a {
+		case "-z", "-zb", "-bz":
+			return a + " uses NUL separators. Omit " + a + " for line breaks"
+		}
+		return gitOptionReason(a, "is not allowed for git "+sub)
+	}
+	return ""
+}
+
+func gitOptionReason(a, fallback string) string {
+	for _, r := range gitReadRefused {
+		if a == r.token || strings.HasPrefix(a, r.token+"=") || (len(r.token) == 2 && strings.HasPrefix(a, r.token)) {
+			return a + " " + r.harm
+		}
+	}
+	return a + " " + fallback
 }
 
 // gitReadPrefixOption admits the attached-value spellings worth keeping: a
@@ -461,54 +462,24 @@ func gitReadPrefixOption(sub, a string) bool {
 	return true
 }
 
-// gitReadRefusal returns the first form of a git reading argv that keeps the
-// verb's worst case, or "" when NarrowEffects lowers this argv. The gateway
-// puts it in the refusal, with the next step named.
-func GitReadRefusal(argv []string) string {
-	if len(argv) < 2 || argv[0] != "git" || !gitReadSubcommands[argv[1]] {
-		return ""
+// GatewayGitReadEffects is only for a workspace-confined gateway read
+// with bounded, redacted output. All other callers keep git's full effects.
+func GatewayGitReadEffects(argv, base []string) ([]string, string) {
+	if reason := GitReadRefusal(argv); reason != "" {
+		return base, reason
 	}
-	if gitReadForm(argv) {
-		return ""
-	}
-	for i := 2; i < len(argv); i++ {
-		a := argv[i]
-		if a == "--" {
-			return ""
-		}
-		for _, r := range gitReadRefused {
-			if a == r.token || strings.HasPrefix(a, r.token+"=") ||
-				(len(r.token) == 2 && r.token[0] == '-' && r.token[1] != '-' && strings.HasPrefix(a, r.token)) ||
-				(strings.HasPrefix(a, r.token) && r.token == "-O") {
-				return a + " " + r.harm
-			}
-		}
-		if !gitReadOptions[argv[1]][a] && !gitReadPrefixOption(argv[1], a) {
-			if strings.HasPrefix(a, "@") {
-				return a + " names an argument file, not a path"
-			}
-			return a + " is not in the allowed list for git " + argv[1]
-		}
-	}
-	return ""
+	return readEffects(base), ""
 }
 
-// NarrowEffects returns the effects that govern argv. For a listed read-only
-// subcommand of a mixed verb it keeps only base's read-side effects (pure,
-// read, net); for git it does the same only when gitReadForm admits every
-// position of the argv. Otherwise it returns base unchanged. It never adds
-// an effect.
+// NarrowEffects keeps only the read side of a listed read-only subcommand.
 func NarrowEffects(argv []string, base []string) []string {
-	if len(argv) < 2 {
+	if len(argv) < 2 || !readOnlySubcommands[argv[0]][argv[1]] {
 		return base
 	}
-	if argv[0] == "git" && gitReadSubcommands[argv[1]] {
-		if !gitReadForm(argv) {
-			return base
-		}
-	} else if !readOnlySubcommands[argv[0]][argv[1]] {
-		return base
-	}
+	return readEffects(base)
+}
+
+func readEffects(base []string) []string {
 	out := []string{}
 	for _, e := range base {
 		if e == EffPure || e == EffRead || e == EffNet {

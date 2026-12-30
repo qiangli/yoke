@@ -317,3 +317,21 @@ func TestPolicyHashPagination(t *testing.T) {
 		t.Fatalf("pagination changed hash: %q, %q, %v", h1, h2, err)
 	}
 }
+
+func TestGitReadPolicy(t *testing.T) {
+	for _, name := range []string{"run_tool", "git"} {
+		t.Run(name, func(t *testing.T) {
+			var record Record
+			p := &Policy{Audit: func(r Record) { record = r }}
+			gate := p.middleware(func(context.Context, string, mcpsdk.Request) (mcpsdk.Result, error) {
+				t.Error("git ran")
+				return nil, nil
+			})
+			args := json.RawMessage(`{"name":"git","args":["status"]}`)
+			_, err := gate(t.Context(), "tools/call", &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Name: name, Arguments: args}})
+			if err != nil || record.Allowed || !strings.Contains(record.Denial, "cred") {
+				t.Fatalf("audit %+v, error %v", record, err)
+			}
+		})
+	}
+}

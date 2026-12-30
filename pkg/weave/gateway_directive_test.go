@@ -1028,3 +1028,12 @@ func TestGatewayResultIsPostedOnceByTwoConductors(t *testing.T) {
 		t.Errorf("record after the posts: %+v %v", r, err)
 	}
 }
+
+func TestGitReadDirective(t *testing.T) {
+	d := gatewayDirective{Verb: "run"}
+	d.Args.Argv = []string{"git", "log"}
+	_, gated, err := gatewayRunEffects(d)
+	if err != nil || !gatewayHasEffect(gated, atlas.EffCred) {
+		t.Fatalf("gated %v, error %v", gated, err)
+	}
+}

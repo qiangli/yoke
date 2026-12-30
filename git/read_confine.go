@@ -7,19 +7,12 @@ import (
 	"strings"
 
 	raw "github.com/go-git/go-git/v5/plumbing/format/config"
+	"github.com/qiangli/yoke/pkg/atlas"
 )
 
 // gitConfinedEnv names the workspace root a gateway call already vetted. The
 // gateway sets it for a lowered git read; without it nothing here changes.
 const gitConfinedEnv = "BASHY_GIT_CONFINED"
-
-// gitConfinedVerbs are the reading subcommands a confined call may ask for.
-var gitConfinedVerbs = map[string]bool{
-	"status": true,
-	"diff":   true,
-	"log":    true,
-	"show":   true,
-}
 
 // confineReadGuard refuses a reading command whose repository reaches
 // elsewhere through a pointer: a ".git" gitfile, a commondir of a linked
@@ -34,7 +27,7 @@ var gitConfinedVerbs = map[string]bool{
 //
 // A nil result means the call is unconfined or everything stays inside.
 func confineReadGuard(dir, verb string) *ExecResult {
-	if !gitConfinedVerbs[verb] {
+	if !atlas.GitReadSubcommand(verb) {
 		return nil
 	}
 	root := strings.TrimSpace(os.Getenv(gitConfinedEnv))

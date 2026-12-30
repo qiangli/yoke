@@ -519,3 +519,15 @@ func looseBlobs(t *testing.T, objects string) []string {
 	}
 	return found
 }
+
+func TestConfinedShowUnborn(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Init(InitOptions{Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BASHY_GIT_CONFINED", dir)
+	got := runRead(t, dir, "show")
+	if got.ExitCode != 128 || !strings.Contains(got.Stderr, "no commit yet") || !strings.Contains(got.Stderr, "git status") {
+		t.Fatalf("%+v", got)
+	}
+}

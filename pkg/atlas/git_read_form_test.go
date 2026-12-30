@@ -15,7 +15,7 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 	if !ok {
 		t.Fatal("git is not in the atlas")
 	}
-	lowered := NarrowEffects([]string{"git", "status"}, entry.Effects)
+	lowered, _ := GatewayGitReadEffects([]string{"git", "status"}, entry.Effects)
 	if reflect.DeepEqual(lowered, entry.Effects) {
 		t.Fatalf("plain git status keeps the worst case: %v", lowered)
 	}
@@ -29,7 +29,7 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 
 	okForms := [][]string{
 		{"git", "status"},
-		{"git", "status", "--porcelain=v2", "-z"},
+		{"git", "status", "--porcelain=v2"},
 		{"git", "status", "-uno", "--", "docs"},
 		{"git", "diff"},
 		{"git", "diff", "HEAD~2..HEAD", "--", "-M50", "--stat"},
@@ -45,7 +45,7 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 		{"git", "show", "--", "a path with -- dashes"},
 	}
 	for _, argv := range okForms {
-		if got := NarrowEffects(argv, entry.Effects); reflect.DeepEqual(got, entry.Effects) {
+		if got, _ := GatewayGitReadEffects(argv, entry.Effects); reflect.DeepEqual(got, entry.Effects) {
 			t.Errorf("%v keeps the worst case", argv)
 		}
 		if refusal := GitReadRefusal(argv); refusal != "" {
@@ -69,7 +69,7 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 	}
 	for _, token := range refused {
 		argv := append([]string{"git", "diff"}, token)
-		if got := NarrowEffects(argv, entry.Effects); !reflect.DeepEqual(got, entry.Effects) {
+		if got, _ := GatewayGitReadEffects(argv, entry.Effects); !reflect.DeepEqual(got, entry.Effects) {
 			t.Errorf("%v lowered with %q present", argv, token)
 		}
 		if refusal := GitReadRefusal(argv); refusal == "" || !strings.Contains(refusal, strings.TrimPrefix(strings.TrimPrefix(token, "-"), "-")) {
@@ -91,11 +91,29 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 		{"git", "push"},
 		{"git", "status", "--ignored=maybe"},
 	} {
-		if got := NarrowEffects(argv, entry.Effects); !reflect.DeepEqual(got, entry.Effects) {
+		if got, _ := GatewayGitReadEffects(argv, entry.Effects); !reflect.DeepEqual(got, entry.Effects) {
 			t.Errorf("%v lowered", argv)
 		}
 	}
-	if refusal := GitReadRefusal([]string{"git", "push"}); refusal != "" {
-		t.Errorf("non-reading subcommand refused: %q", refusal)
+	if refusal := GitReadRefusal([]string{"git", "push"}); !strings.Contains(refusal, "push") {
+		t.Errorf("missing subcommand: %q", refusal)
+	}
+}
+
+func TestGitReadScope(t *testing.T) {
+	entry, _ := Lookup("git")
+	for _, sub := range []string{"status", "diff", "log", "show"} {
+		argv := []string{"git", sub}
+		if !reflect.DeepEqual(NarrowEffects(argv, entry.Effects), entry.Effects) || !reflect.DeepEqual(ArgvEffects(argv, entry.Effects), entry.Effects) {
+			t.Errorf("shared effects changed for %v", argv)
+		}
+		for _, flag := range []string{"-z", "-zb", "-bz"} {
+			if reason := GitReadRefusal(append(argv, flag)); !strings.Contains(reason, flag) {
+				t.Errorf("%s %s: %q", sub, flag, reason)
+			}
+		}
+	}
+	if reason := GitReadRefusal([]string{"git", "diff", "HEAD", "--ext-diff"}); !strings.Contains(reason, "--ext-diff") {
+		t.Errorf("wrong option: %q", reason)
 	}
 }
