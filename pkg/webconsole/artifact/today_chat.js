@@ -109,6 +109,11 @@
   #today-chat-launch{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
   .tc-start{flex:1 0 100%}
   #today-chat-card #today-chat-project{border:1px solid var(--border);border-radius:6px;padding:4px;max-width:100%;background:var(--card)}
+  #today-chat-alert{flex:none;margin:12px 16px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--muted)}
+  #today-chat-alert[hidden]{display:none}
+  #today-chat-alert>h2,#today-chat-alert .meta,#today-chat-alert .reason,#today-chat-alert .what{display:none}
+  #today-chat-alert .bd-need{margin:0}
+  #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
   `));
   const agent = button('agent', '');
   const terminal = button('terminal', 'Terminal');
@@ -163,12 +168,113 @@
   const form = el('form', {
     id: 'today-chat-form'
   }, input, send);
+  const alertHost = el('div', { id: 'today-chat-alert', role: 'alert' });
+  alertHost.hidden = true;
+  alertHost.dataset.sounds = '0';
+  const soundBtn = button('sound', 'Sound: on');
+  soundBtn.title = 'Arrival sound for a new question';
   const card = el('div', {
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, tabs), to, people, list, phoneHint, availability, notice, launch, form, viewer, idle);
+  }, tabs, soundBtn), to, people, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle);
   slot.replaceChildren(card);
+  // A question that newly starts waiting on the person shows above the
+  // input (A-183/A-184). The light Needs read says what is newest; the
+  // full board is fetched once per new question and drawn by the same
+  // Needs you part, so answering keeps its endpoint and rules. Old
+  // questions at load and reports never sound: the light read counts
+  // only questions waiting on the person.
+  let alertTouched = false, alertPrimed = false, alertShownID = '', alertSounds = 0, alertAudio = null, alertLastNewest = null;
+  const alertSeen = new Set();
+  let alertSoundOn = true;
+  try { alertSoundOn = localStorage.getItem('today.chat.sound') !== 'off'; } catch {}
+  function drawAlertSound() {
+    soundBtn.textContent = alertSoundOn ? 'Sound: on' : 'Sound: off';
+    soundBtn.setAttribute('aria-pressed', String(alertSoundOn));
+  }
+  drawAlertSound();
+  soundBtn.onclick = () => {
+    alertSoundOn = !alertSoundOn;
+    try { localStorage.setItem('today.chat.sound', alertSoundOn ? 'on' : 'off'); } catch {}
+    drawAlertSound();
+  };
+  for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { alertTouched = true; }, { capture: true, passive: true });
+  function playAlertSound() {
+    if (!alertSoundOn || !alertTouched) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      alertAudio = alertAudio || new AC();
+      if (alertAudio.state === 'suspended') alertAudio.resume();
+      const t0 = alertAudio.currentTime;
+      const osc = alertAudio.createOscillator(), gain = alertAudio.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, t0);
+      osc.frequency.setValueAtTime(660, t0 + 0.12);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.18, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+      osc.connect(gain);
+      gain.connect(alertAudio.destination);
+      osc.start(t0);
+      osc.stop(t0 + 0.24);
+      alertSounds += 1;
+      alertHost.dataset.sounds = String(alertSounds);
+    } catch {}
+  }
+  async function pollChatAlert() {
+    try {
+      const res = await fetch('/api/sprint/needs', { cache: 'no-store', credentials: 'same-origin' });
+      if (!res.ok) return;
+      const light = await res.json();
+      const newestID = light && light.newest_approval && light.newest_approval.id ? String(light.newest_approval.id) : '';
+      if (!alertPrimed) {
+        alertPrimed = true;
+        alertLastNewest = newestID;
+        if (newestID) alertSeen.add(newestID);
+        return;
+      }
+      if (!newestID) {
+        if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
+        alertLastNewest = '';
+        return;
+      }
+      if (newestID === alertLastNewest) return;
+      const afterGap = alertLastNewest === '';
+      const silent = alertSeen.has(newestID) && !afterGap;
+      alertLastNewest = newestID;
+      const full = await fetch('/api/sprint', { cache: 'no-store', credentials: 'same-origin' });
+      if (!full.ok) return;
+      const board = await full.json();
+      const asks = (board.needs_you || []).filter(n => n && !n.report);
+      for (const n of asks) alertSeen.add(String(n.id || n.short));
+      const mine = asks.find(n => String(n.id || n.short) === newestID) || asks[asks.length - 1];
+      if (!mine) return;
+      if (window.bashyBoard && typeof window.bashyBoard.renderNeeds === 'function') {
+        window.bashyBoard.renderNeeds({ needs_you: [mine], can_answer: board.can_answer }, alertHost, pollChatAlert, { plain: true });
+        alertHost.hidden = false;
+      } else {
+        alertHost.replaceChildren();
+        const open = el('button', { type: 'button' }, 'Open question');
+        open.onclick = () => {
+          const top = document.getElementById('today-needs');
+          if (top) { top.hidden = false; top.scrollIntoView({ block: 'nearest' }); }
+          else location.assign('sprint/#needs');
+        };
+        alertHost.append(el('span', {}, String(mine.title || mine.description || 'A question needs you')), document.createTextNode(' '), open);
+        alertHost.hidden = false;
+      }
+      alertShownID = newestID;
+      if (!silent) {
+        try { if (navigator.vibrate) navigator.vibrate(180); } catch {}
+        playAlertSound();
+      }
+    } catch {}
+  }
+  pollChatAlert();
+  setInterval(() => { if (!document.hidden) pollChatAlert(); }, 3000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
   const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
