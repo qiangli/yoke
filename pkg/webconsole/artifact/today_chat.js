@@ -113,8 +113,12 @@
   #today-chat-alert[hidden]{display:none}
   #today-chat-alert>h2,#today-chat-alert .meta,#today-chat-alert .reason,#today-chat-alert .what{display:none}
   #today-chat-alert .bd-need{margin:0}
+  #today-chat-menu {top:44px;left:auto;min-width:190px}
+  #today-chat-menu a {display:block;padding:9px 14px;color:inherit;border-radius:8px;text-decoration:none}
+  #today-chat-menu a:hover {background:var(--muted)}
   #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
   `));
+  const account = slot.dataset.hosted;
   const agent = button('agent', '');
   const terminal = button('terminal', 'Terminal');
   terminal.hidden = true;
@@ -299,9 +303,13 @@
     } catch {}
     finally { alertReading = false; }
   }
-  pollChatAlert();
-  alertTimer = setInterval(pollChatAlert, 3000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
+  // The local Needs endpoints belong to the console only.
+  if (account) soundBtn.hidden = true;
+  else {
+    pollChatAlert();
+    alertTimer = setInterval(pollChatAlert, 3000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
+  }
   // A wait's Open terminal button (dashboard.js) asks for that agent's
   // terminal here, in place, instead of leaving the chat.
   function openWaitingTerminal(session) {
@@ -614,7 +622,12 @@
   launch.hidden = true;
 
   let sprintPicker = null, refreshPeople = false;
+  let boards, menu, more;
   function closeMenus() {
+    if (menu) {
+      menu.hidden = true;
+      more.setAttribute('aria-expanded', 'false');
+    }
     if (sprintPicker) {
       sprintPicker.setAttribute('aria-expanded', 'false');
       sprintPicker = null;
@@ -677,10 +690,11 @@
     }
   };
   document.addEventListener('click', e => {
-    if (!to.contains(e.target) && !people.contains(e.target) && e.target !== sprintPicker) closeMenus()
+    if (e.target !== more && !menu?.contains(e.target) && !to.contains(e.target) && !people.contains(e.target) && e.target !== sprintPicker) closeMenus()
   });
   card.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      if (menu && !menu.hidden) more.focus();
       if (!people.hidden) (sprintPicker || agent).focus();
       closeMenus()
     }
@@ -733,7 +747,6 @@
     parent.append(drawn.content);
   }
 
-  const account = slot.dataset.hosted;
   const preference = 'today.computer.' + account;
   const computer = el('select', {
     id: 'today-chat-computer'
@@ -854,6 +867,42 @@
     restore()
   }
 
+  if (account && window.todayBoards) {
+    more = button('more', '•••');
+    more.setAttribute('aria-label', 'Views');
+    menu = el('nav', {id:'today-chat-menu', class:'tc-pop', 'aria-label':'Views'});
+    more.setAttribute('aria-controls', menu.id);
+    card.firstChild.append(more);
+    people.after(menu);
+    closeMenus();
+    more.onclick = () => {
+      const open = menu.hidden;
+      closeMenus();
+      menu.hidden = !open;
+      more.setAttribute('aria-expanded', String(open));
+    };
+    boards = window.todayBoards({
+      menu, account, machine: () => machine, closeMenu: closeMenus, rooms: slot.dataset.rooms,
+      draft(text) {
+        const assistant = agents.find(a => a.seat === 'assistant');
+        closeViewer();
+        if (!assistant || assistant.busy || assistant.stopped || agent.disabled || pending || view.needs_assistant) {
+          status('Choose an available assistant before preparing an assignment.');
+          return false;
+        }
+        choose(assistant);
+        if (input.value.trim() || !replying.hidden) {
+          status('Finish your existing draft before preparing an assignment.');
+          return false;
+        }
+        input.value = text;
+        drafts.write(text);
+        input.focus();
+        return true;
+      }
+    });
+  }
+
   function computers(res) {
     let choices;
     try {
@@ -878,6 +927,7 @@
   computer.onchange = () => {
     if (!computer.value || machine === computer.value || send.disabled) return;
     drafts.set(key(), input.value);
+    boards?.changed();
     machine = computer.value;
     try {
       localStorage.setItem(preference, machine)
@@ -1642,6 +1692,7 @@
         return;
       }
       remember(null);
+      if (seat === 'assistant') boards?.sent();
       if (input.value === draft) input.value = '';
       drafts.write(input.value);
       await load();
