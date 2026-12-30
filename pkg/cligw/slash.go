@@ -393,10 +393,6 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 	ctx, cancel := context.WithTimeout(r.Context(), toolcmd.CommandTimeout(cmd, opts))
 	defer cancel()
 	if principal, _ := r.Context().Value(principalKey{}).(string); principal != "" && principal != "owner" {
-		if cmd.HTTP != nil && len(cmd.HTTP.Args) > 0 && cmd.HTTP.Args[0].Type == fleet.ToolCommandArgJSONFile && args != "" && !strings.HasPrefix(args, "bashy://") {
-			fail(slashFailure{Status: http.StatusBadRequest, Type: "invalid_request", Message: "json-file input must be a bashy://HOST/files-NAME/PATH URI", Command: name})
-			return
-		}
 		var release func()
 		if cmd.Args != nil {
 			// The typed values are the operands; keep them apart, and judge the

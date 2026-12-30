@@ -33,7 +33,7 @@ func runHTTP(ctx context.Context, tool fleet.Tool, cmd fleet.ToolCommand, args s
 	h := cmd.HTTP
 	// Binding is decided entirely before the token is read or a connection
 	// opened: a missing, extra or out-of-range argument never reaches the wire.
-	payload, bound, err := httpPayloadBound(*h, args, opts.Argv)
+	payload, bound, err := httpPayloadBound(*h, args, opts.Argv, opts.FilesIn)
 	if err != nil {
 		return finish(OutcomeError, fmt.Errorf("toolcmd: %s:%s: %w", tool.Name, cmd.Name, err))
 	}
@@ -158,11 +158,11 @@ func httpToken(h fleet.ToolCommandHTTPAction) (string, error) {
 // {args} substituted (no http.args) or each bound argument set as its own
 // typed value at its field (http.args).
 func httpPayload(h fleet.ToolCommandHTTPAction, args string, argv []string) (map[string]any, error) {
-	p, _, err := httpPayloadBound(h, args, argv)
+	p, _, err := httpPayloadBound(h, args, argv, "")
 	return p, err
 }
 
-func httpPayloadBound(h fleet.ToolCommandHTTPAction, args string, argv []string) (map[string]any, map[string]any, error) {
+func httpPayloadBound(h fleet.ToolCommandHTTPAction, args string, argv []string, filesIn string) (map[string]any, map[string]any, error) {
 	if len(h.Args) == 0 {
 		return expandHTTPBody(h.Body, args), nil, nil
 	}
@@ -173,7 +173,7 @@ func httpPayloadBound(h fleet.ToolCommandHTTPAction, args string, argv []string)
 		}
 		argv = words
 	}
-	bound, err := BindHTTPArgs(h.Args, argv)
+	bound, err := bindHTTPArgs(h.Args, argv, filesIn)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -207,6 +207,10 @@ func httpPayloadBound(h fleet.ToolCommandHTTPAction, args string, argv []string)
 // bare "--" ends option parsing. Unknown names, repeats, surplus positionals,
 // missing required arguments and out-of-range values are errors.
 func BindHTTPArgs(decl []fleet.ToolCommandHTTPArg, argv []string) (map[string]any, error) {
+	return bindHTTPArgs(decl, argv, "")
+}
+
+func bindHTTPArgs(decl []fleet.ToolCommandHTTPArg, argv []string, filesIn string) (map[string]any, error) {
 	byName := make(map[string]fleet.ToolCommandHTTPArg, len(decl))
 	for _, a := range decl {
 		byName[a.Name] = a
@@ -261,6 +265,8 @@ func BindHTTPArgs(decl []fleet.ToolCommandHTTPArg, argv []string) (map[string]an
 				continue
 			}
 			v = a.Default
+		} else if filesIn != "" && a.Type == fleet.ToolCommandArgJSONFile && (!filepath.IsAbs(v) || filepath.Dir(v) != filepath.Clean(filesIn)) {
+			return nil, fmt.Errorf("argument %s: host paths are refused for peer tool calls; give the file as a bashy://HOST/files-NAME/PATH URI", a.Name)
 		}
 		p, err := fleet.ProjectHTTPArg(a, v)
 		if err != nil {

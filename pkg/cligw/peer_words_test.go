@@ -2,11 +2,16 @@ package cligw
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/toolcmd"
 )
 
@@ -126,5 +131,87 @@ func TestPeerJSONJudgedDecoded(t *testing.T) {
 		if err := refusePeerJSON(raw); err != nil {
 			t.Errorf("%s: %v", raw, err)
 		}
+	}
+}
+
+// An http command opens its json-file values in this process's folder. For
+// another caller each of them must be a file that this call fetched.
+func TestPeerJSONFileOnlyFetched(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BASHY_HOME", home)
+	t.Chdir(home)
+	write := func(name, text string) string {
+		p := filepath.Join(home, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("notes.json", `{"from":"beside"}`)
+	write("sub/notes.json", `{"from":"beside"}`)
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"from":"peer"}`) }))
+	defer peer.Close()
+	write("toolcmd/peers.json", fmt.Sprintf(`{"peers":{"peer":{"url":%q,"credential":"token"}}}`, peer.URL))
+	var got string
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		fmt.Fprint(w, `{}`)
+	}))
+	defer service.Close()
+	cmd := fleet.ToolCommand{Name: "send", Mode: fleet.ToolCommandHTTP, Effects: []string{"read"}, HTTP: &fleet.ToolCommandHTTPAction{
+		Method: "POST", URL: service.URL, TokenFile: write("token", "fixture"),
+		Args: []fleet.ToolCommandHTTPArg{{Name: "a", Type: fleet.ToolCommandArgJSONFile}, {Name: "b", Type: fleet.ToolCommandArgJSONFile}, {Name: "note"}},
+	}}
+	tool := fleet.Tool{Name: "fixture"}
+	ctx := WithPrincipal(t.Context(), "peer")
+	offer := func(argv ...string) error {
+		_, err := RunOfferedTool(ctx, tool, cmd, argv, nil)
+		return err
+	}
+	text := func(argv ...string) error {
+		words := strings.Join(argv, " ")
+		args, opts, release, err := preparePeerFiles(ctx, words, toolcmd.Options{Argv: []string{words}})
+		if err != nil {
+			return err
+		}
+		defer release()
+		_, err = toolcmd.Run(ctx, tool, cmd, args, opts)
+		return err
+	}
+	const uri = "bashy://peer/files-a/notes.json"
+	refused := func(door string, err error, argv []string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "host paths are refused") || got != "" {
+			t.Errorf("%s %q: err %v, sent %q", door, argv, err, got)
+		}
+		got = ""
+	}
+	sent := func(door string, err error, argv []string, field string) {
+		t.Helper()
+		if err != nil || !strings.Contains(got, fmt.Sprintf(`"%s":{"from":"peer"}`, field)) || strings.Contains(got, "beside") {
+			t.Errorf("%s %q: err %v, sent %q", door, argv, err, got)
+		}
+		got = ""
+	}
+	for _, name := range []string{"notes.json", "sub/notes.json", "./notes.json"} {
+		for _, argv := range [][]string{{name}, {uri, name}, {"--a", name}, {"--b=" + name}, {"--a=" + uri, "--b", name}, {"--", name}} {
+			refused("offer", offer(argv...), argv)
+		}
+		for _, argv := range [][]string{{name}, {"--a=" + name}, {"--b=" + name}} {
+			refused("text", text(argv...), argv)
+		}
+	}
+	for _, c := range []struct{ word, field string }{{uri, "a"}, {"--a=" + uri, "a"}, {"--b=" + uri, "b"}} {
+		sent("offer", offer(c.word), []string{c.word}, c.field)
+		sent("text", text(c.word), []string{c.word}, c.field)
+	}
+	sent("offer", offer("--note", "notes.json", "--b", uri), []string{"--note", "notes.json", "--b", uri}, "b")
+	// The owner's own call still reads a local file.
+	if _, err := toolcmd.Run(t.Context(), tool, cmd, "", toolcmd.Options{Argv: []string{"notes.json"}}); err != nil || !strings.Contains(got, "beside") {
+		t.Errorf("owner: err %v, sent %q", err, got)
 	}
 }

@@ -61,7 +61,7 @@ func preparePeerFiles(ctx context.Context, args string, opts toolcmd.Options) (s
 			continue
 		}
 	}
-	opts.Dir = dir
+	opts.Dir, opts.FilesIn = dir, dir
 	if opts.Argv != nil {
 		opts.Argv = []string{args}
 	}
@@ -123,7 +123,7 @@ func preparePeerArgv(ctx context.Context, opts toolcmd.Options) (toolcmd.Options
 			continue
 		}
 	}
-	opts.Argv, opts.Dir = argv, dir
+	opts.Argv, opts.Dir, opts.FilesIn = argv, dir, dir
 	return opts, release, nil
 }
 

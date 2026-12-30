@@ -66,6 +66,11 @@ type Options struct {
 	// Yes is the operator's explicit confirmation. A command whose
 	// declaration NeedsConfirmation is refused without it (dry-run excepted).
 	Yes bool
+	// FilesIn, when set, is the only folder a json-file argument may name a
+	// file in. The gateway sets it for another caller's call to the folder of
+	// the files it fetched for that call: an http command runs in no folder of
+	// its own, so a plain name would be read beside this process.
+	FilesIn string
 }
 
 // Result is the structured envelope of one command run.
