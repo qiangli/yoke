@@ -112,3 +112,20 @@ func TestGatewayCannotApproveOwnerRelease(t *testing.T) {
 		t.Fatal("release was approved")
 	}
 }
+
+func TestGatewayLaunchedDelegateStillRefused(t *testing.T) {
+	isolateNeeds(t)
+	asHuman(t)
+	if _, err := SetDelegation(Delegation{To: "steward-agent", Kinds: []string{"approval"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := raise(t, "--kind", "approval", "--title", "Low-risk check")
+	asAgent(t, "steward-agent")
+	t.Setenv("BASHY_GATEWAY_CAP", "exec,net,spend,write")
+	if _, err := Decide(id, Decision{Verdict: VerdictAllow}, DecideOpts{}); !errors.Is(err, ErrNotYours) {
+		t.Fatalf("gateway-capped delegate decided: %v", err)
+	}
+	if _, ok := LoadDecision(mustFind(t, id).ID); ok {
+		t.Fatal("decision recorded under gateway cap")
+	}
+}

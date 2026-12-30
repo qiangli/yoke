@@ -16,6 +16,10 @@ var relayDials []string
 // default relay that records (and fails the run on) any dial a test did not
 // stub itself, so no test can post to the operator's real mailbox or relay.
 func TestMain(m *testing.M) {
+	if os.Getenv("TEST_DIRECT_MCP_PARENT_ROLE") == "server" {
+		runDirectMCPParentServerHelper()
+		return
+	}
 	home := ""
 	// Re-exec'd helper children inherit the fenced env their parent test built.
 	if os.Getenv("YOKE_BUS_TEST_FENCED") != "1" {
