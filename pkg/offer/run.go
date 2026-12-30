@@ -24,7 +24,14 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 	if err := json.Unmarshal(rec.Definition, &d); err != nil {
 		return nil, nil, err
 	}
-	if !rec.ShareAgent && rec.WorkSet == "" && !ownCall(ctx) && startsAgent(fleet.New(), d) {
+	// What this call starts later asks the same question: the model an offer
+	// names may be served by an agent tool.
+	if rec.ShareAgent || ownCall(ctx) {
+		ctx = cligw.WithAgentShared(ctx)
+	} else {
+		ctx = cligw.WithNoAgent(ctx)
+	}
+	if !cligw.MayStartAgent(ctx) && rec.WorkSet == "" && startsAgent(fleet.New(), d) {
 		return nil, nil, fmt.Errorf("%s starts an agent on this computer, and an agent can read the files there. The owner of the computer allows it with: bashy offer %s --share-agent", d.Name, d.Name)
 	}
 	if args == nil {
@@ -105,7 +112,7 @@ func ownCall(ctx context.Context) bool {
 func startsAgent(cat *fleet.Catalog, d ToolDefinition) bool {
 	switch d.Class {
 	case "model":
-		return false
+		return cat.ModelNeedsAgent(d.Name)
 	case "tool":
 		t, c, err := offeredCommand(cat, d.Name)
 		return err == nil && cat.RunsAgent(t, c)

@@ -1078,6 +1078,9 @@ func (s *Server) DialSticky(ctx context.Context, agent string) (*StickySession, 
 	if !ok {
 		return nil, fmt.Errorf("cligw: agent %q is not a launchable fleet agent", agent)
 	}
+	if _, err := s.ResolveAgent(ctx, agent, ""); err != nil && !MayStartAgent(ctx) {
+		return nil, err
+	}
 	if WarmMode(strings.TrimSpace(row.Warm)) != WarmStdinStreamJSON {
 		warm := strings.TrimSpace(row.Warm)
 		if warm == "" {

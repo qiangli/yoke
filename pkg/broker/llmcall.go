@@ -18,6 +18,7 @@ import (
 	"github.com/qiangli/coreutils/tool"
 	"github.com/qiangli/yoke/mcp"
 	"github.com/qiangli/yoke/pkg/broker/door"
+	"github.com/qiangli/yoke/pkg/cligw"
 )
 
 // CallSchemaVersion names the envelope of `llm call`.
@@ -123,6 +124,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Authorization", "Bearer "+key)
+	if !cligw.MayStartAgent(ctx) {
+		hreq.Header.Set(cligw.NoAgentHeader, "1")
+	}
 	resp, err := http.DefaultClient.Do(hreq)
 	if err != nil {
 		// A URL error repeats the request URL, which may carry a credential.

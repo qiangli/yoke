@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ type capCLI struct {
 	mu       sync.Mutex
 	hits     int
 	shared   bool // the last call may start agents (cligw.WithAgentShared)
+	may      bool // the same, for any caller (cligw.MayStartAgent)
 	lastCap  string
 	lastCall string
 	lastAuth string
@@ -34,7 +36,7 @@ type capCLI struct {
 func (c *capCLI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	capText := r.Header.Get(cligw.CapabilityHeader)
 	c.mu.Lock()
-	c.shared = cligw.AgentShared(r.Context())
+	c.shared, c.may = cligw.AgentShared(r.Context()), cligw.MayStartAgent(r.Context())
 	c.mu.Unlock()
 	if capText == "" {
 		c.fakeCLI.ServeHTTP(w, r)
@@ -487,6 +489,41 @@ func TestPeerShareAgent(t *testing.T) {
 	}
 	if err := SetPeerCommands(peers, "bob", []string{"plan"}, time.Now()); err != nil || shared() {
 		t.Fatalf("a new list kept the old yes: %v", err)
+	}
+}
+
+// Who asks travels to the program that answers, and an offered model takes the
+// right to start agents away from the owner's own call.
+func TestNoAgentReachesTheBackend(t *testing.T) {
+	h, cli, _ := peerHarness(t)
+	for _, header := range []string{"", "1"} {
+		if code, body := peerPost(t, h, "/v1/chat/completions", testToken, map[string]string{cligw.NoAgentHeader: header}); code != http.StatusOK {
+			t.Fatalf("%q: %d %s", header, code, body)
+		}
+		cli.mu.Lock()
+		if cli.may != (header == "") {
+			t.Errorf("header %q: may start an agent = %v", header, cli.may)
+		}
+		cli.mu.Unlock()
+	}
+	got := ""
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { // a grant's route is https only
+		got = r.Header.Get(cligw.NoAgentHeader)
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"x"}}]}`)
+	}))
+	defer server.Close()
+	prev := http.DefaultClient.Transport
+	http.DefaultClient.Transport = server.Client().Transport
+	t.Cleanup(func() { http.DefaultClient.Transport = prev })
+	useFakeOutpost(t)
+	grant, _ := json.Marshal(DoorGrant{Schema: GrantSchemaVersion, Door: "elsewhere", Peer: "here", CloudboxURL: server.URL + "/app/llm", Credential: "bpeer_first"})
+	if out, err := runShareLLM(t, string(grant), "door", "import"); err != nil {
+		t.Fatalf("import: %v\n%s", err, out)
+	}
+	for ctx, want := range map[context.Context]string{t.Context(): "", cligw.WithNoAgent(t.Context()): "1"} {
+		if _, err := Call(ctx, CallRequest{Model: "m@elsewhere", Prompt: "p"}); err != nil || got != want {
+			t.Errorf("offered model call: header %q, want %q, %v", got, want, err)
+		}
 	}
 }
 

@@ -29,7 +29,10 @@ func shareAgentFixture(t *testing.T) *[]string {
 	thinker.CLI.Launch.SteerExec = "thinker"
 	for _, err := range []error{
 		cat.SaveTool(thinker),
-		cat.SaveModel(fleet.Model{Name: "thought"}),
+		cat.SaveModel(fleet.Model{Name: "thought", Kind: fleet.ModelKindSubscription}),
+		cat.SaveModel(fleet.Model{Name: "engine-model", Kind: fleet.ModelKindLocal}),
+		cat.SaveModel(fleet.Model{Name: "plain-answers", Kind: fleet.ModelKindSubscription}),
+		cat.SaveAgent(fleet.Agent{Name: "plain-one", Tool: "claude", Model: "plain-answers"}),
 		cat.SaveAgent(fleet.Agent{Name: "thinker-one", Tool: "thinker", Model: "thought"}),
 	} {
 		if err != nil {
@@ -55,7 +58,8 @@ func shareAgentFixture(t *testing.T) *[]string {
 var shareAgentCases = map[string]bool{
 	"thinker-one": true, "thinker:ponder": true, "thinker:count": true,
 	"by-path": true, "by-env": true, "by-exe": true, "by-bashy": true, "by-script": true,
-	"thinker:ask-web": false, "thought": false, "plain-text": false, "fixture-counter": false,
+	"thought":         true, // served only by a tool that keeps its own tools
+	"thinker:ask-web": false, "engine-model": false, "plain-answers": false, "plain-text": false, "fixture-counter": false,
 }
 
 // Other people start an agent of this computer only after the owner's yes to

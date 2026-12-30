@@ -214,11 +214,61 @@ func (c *Catalog) RunsAgent(t Tool, cmd ToolCommand) bool {
 	return c.namesAgent(words)
 }
 
+// AnswersOnly reports whether the gateway starts t with its own tools off, so
+// that a request gets text back and the program opens no file of this
+// computer. It is read from the arguments the tool declares for the gateway;
+// a tool that declares none, or that speaks ACP there, does not count.
+func AnswersOnly(t Tool) bool {
+	l := t.CLI.Launch
+	modes := []string{"cold"}
+	switch strings.TrimSpace(l.Warm) {
+	case "acp":
+		return false
+	case "stdin-stream-json":
+		modes = append(modes, "stream")
+	}
+	for _, mode := range modes {
+		off := false
+		for _, step := range l.GatewayArgs {
+			if step.When != "" && step.When != mode || step.Action == "remove" || step.Action == "remove-pair" {
+				continue
+			}
+			i := slices.Index(step.Args, "--tools")
+			off = off || slices.Contains(step.Args, "{tools_off}") || i >= 0 && i+1 < len(step.Args) && step.Args[i+1] == ""
+		}
+		if !off {
+			return false
+		}
+	}
+	return true
+}
+
+// ModelNeedsAgent reports whether only agents with their own tools on can
+// serve the model name. The gateway decides again for each request.
+func (c *Catalog) ModelNeedsAgent(name string) bool {
+	m, ok := c.Model(name)
+	if !ok || m.Kind != ModelKindSubscription {
+		return false // a local engine or an API answers, or nobody does
+	}
+	agents, _ := c.Agents()
+	for _, a := range agents {
+		if bound, ok := c.Model(a.Model); ok && bound.Name == m.Name {
+			if t, ok := c.Tool(a.Tool); ok && AnswersOnly(t) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // namesAgent reports whether any word names the program of an agent tool,
 // alone, in a path or in a line of a script. bashy itself is one of them: it
 // starts agents.
 func (c *Catalog) namesAgent(words []string) bool {
-	tools, _ := c.Tools(true)
+	tools, errs := c.Tools(true)
+	if len(tools) == 0 || len(errs) > 0 {
+		return true // an agent may be among the entries that could not be read
+	}
 	programs := []string{"bashy"}
 	for _, t := range tools {
 		if t.IsCLI() || t.CLI.Launch.Exec != "" || t.CLI.Launch.SteerExec != "" {

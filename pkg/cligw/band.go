@@ -133,14 +133,22 @@ func (s Selector) Classify(body []byte, history resolve.PromptHistory) Selector 
 
 // Candidates returns launchable agents admitted by sel and filter. L<N>+
 // orders the lowest sufficient band first; every tie is agent-name sorted.
+// A caller who may not start agents here gets only those whose own tools the
+// gateway turns off. Every way to a completion chooses here.
 func (c *FleetCatalog) Candidates(ctx context.Context, sel Selector, filter Filter) []Agent {
-	_ = ctx
+	// A command (slash) runs with the tool's features on; serveSlash judges it.
+	answersOnly := filter.Slash == "" && !MayStartAgent(ctx)
 	if sel.Kind == SelectorAuto {
 		sel = sel.Classify(nil, nil)
 	}
 	all := c.filteredInventory(filter)
 	out := make([]Agent, 0, len(all))
 	for _, a := range all {
+		if answersOnly {
+			if t, ok := c.fleet.Tool(a.Tool); !ok || !fleet.AnswersOnly(t) {
+				continue
+			}
+		}
 		switch sel.Kind {
 		case SelectorBand:
 			if sel.MinBand {

@@ -289,6 +289,9 @@ func (r *Router) routeOnce(ctx context.Context, sel Selector, filter Filter, pol
 	if run := runSessionFrom(ctx); run != nil {
 		agents = slices.DeleteFunc(agents, func(agent Agent) bool { return !run.scope.allows(agent) })
 	}
+	if len(agents) == 0 && !MayStartAgent(ctx) && len(r.catalog.Candidates(context.Background(), sel, filter)) > 0 {
+		return Decision{}, &RouteError{Status: 403, Reason: agentRefusal(ctx, sel.Raw)}
+	}
 	return r.decide(ctx, agents, sel, policyName, sessionID)
 }
 

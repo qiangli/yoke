@@ -44,6 +44,38 @@ func WithAgentShared(ctx context.Context) context.Context {
 	return context.WithValue(ctx, agentSharedKey{}, true)
 }
 
+type noAgentKey struct{}
+
+// NoAgentHeader marks a request that the owner's own computer passes on for
+// somebody else (an offered model). It only takes rights away, so any caller
+// may send it.
+const NoAgentHeader = "X-Bashy-No-Agent"
+
+// WithNoAgent records that this request may not start an agent, whoever sends it.
+func WithNoAgent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noAgentKey{}, true)
+}
+
+// MayStartAgent reports whether the caller may start agents on this computer:
+// the owner always, another caller after the owner's yes.
+func MayStartAgent(ctx context.Context) bool {
+	if no, _ := ctx.Value(noAgentKey{}).(bool); no {
+		return false
+	}
+	principal, _ := ctx.Value(principalKey{}).(string)
+	return principal == "" || principal == "owner" || AgentShared(ctx)
+}
+
+// agentRefusal names the command that lets this caller start name here.
+func agentRefusal(ctx context.Context, name string) string {
+	principal, _ := ctx.Value(principalKey{}).(string)
+	command := "bashy offer " + name
+	if peer, ok := strings.CutPrefix(principal, "peer:"); ok {
+		command = "bashy llm peer set " + peer
+	}
+	return fmt.Sprintf("%s starts an agent on this computer, and an agent can read the files there. The owner of the computer allows it with: %s --share-agent", name, command)
+}
+
 // AgentShared reports what WithAgentShared recorded.
 func AgentShared(ctx context.Context) bool {
 	shared, _ := ctx.Value(agentSharedKey{}).(bool)
@@ -392,9 +424,9 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 	}
 	principal, _ := r.Context().Value(principalKey{}).(string)
 	peer := principal != "" && principal != "owner"
-	if peer && !AgentShared(r.Context()) && s.catalog.fleet.RunsAgent(tool, cmd) {
+	if !MayStartAgent(r.Context()) && s.catalog.fleet.RunsAgent(tool, cmd) {
 		fail(slashFailure{Status: http.StatusForbidden, Type: "agent_not_shared", Tool: tool.Name, Command: name,
-			Message: fmt.Sprintf("%s starts an agent on this computer, and an agent can read the files there. The owner of the computer allows it with: bashy llm peer set %s --share-agent", name, strings.TrimPrefix(principal, "peer:"))})
+			Message: agentRefusal(r.Context(), name)})
 		return
 	}
 	args := lastUserText(req)

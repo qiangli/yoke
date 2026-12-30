@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -212,5 +214,27 @@ func TestRegisteredOfferCommandUnit(t *testing.T) {
 	bad.Name, bad.Unit = "unit-bad", "parsecs"
 	if err := c.SaveCommand(bad); err == nil {
 		t.Fatal("unit parsecs was accepted")
+	}
+}
+
+// A tool list that cannot be read in full may hide an agent.
+func TestRunsAgentUnreadableTool(t *testing.T) {
+	root := t.TempDir()
+	c := fleet.New(fleet.WithRoot(root), fleet.WithoutCloudOverlay())
+	if err := c.SaveCommand(fleet.Command{Name: "fixture-counter", Synopsis: "Count", Exec: []string{"fixture-counter"}, Effects: []string{"read"}, Args: &fleet.CommandSchema{}}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := fleet.ToolCommand{Name: "fixture-counter", Mode: fleet.ToolCommandPrint}
+	if c.RunsAgent(fleet.Tool{Name: fleet.OffersTool}, cmd) {
+		t.Fatal("a plain program counts as an agent")
+	}
+	if err := os.MkdirAll(filepath.Join(root, "tools"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "tools", "broken.yaml"), []byte("name: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !fleet.New(fleet.WithRoot(root), fleet.WithoutCloudOverlay()).RunsAgent(fleet.Tool{Name: fleet.OffersTool}, cmd) {
+		t.Fatal("an unreadable tool entry was passed over")
 	}
 }

@@ -232,7 +232,7 @@ func (b *Broker) authorizeOfferMember(r *http.Request) (peerAuthorization, error
 	if _, err := SelfPeerName(email); err != nil {
 		return peerAuthorization{}, errors.New("invalid member email")
 	}
-	return peerAuthorization{principal: "member:" + email, offerName: tail, relation: rel.Kind}, nil
+	return peerAuthorization{principal: "member:" + email, offerName: tail, relation: rel.Kind, shareAgent: rec.ShareAgent || rel.Kind == coopauth.RelOwner}, nil
 }
 
 func (b *Broker) memberOfferRouteAllowed(w http.ResponseWriter, r *http.Request, path, name string) bool {

@@ -187,7 +187,10 @@ func newPeerSetCmd() *cobra.Command {
 // agentCommands returns those of the named commands that start an agent.
 func agentCommands(names []string) []string {
 	cat := fleet.New()
-	tools, _ := cat.Tools(true)
+	tools, errs := cat.Tools(true)
+	if len(tools) == 0 || len(errs) > 0 {
+		return names // an agent may be among the entries that could not be read
+	}
 	var out []string
 	for _, name := range names {
 		if slices.ContainsFunc(tools, func(t fleet.Tool) bool {

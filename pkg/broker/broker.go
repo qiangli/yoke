@@ -343,6 +343,23 @@ func (b *Broker) authorize(r *http.Request, pathToken string) (peerAuthorization
 	return auth, nil
 }
 
+// callerContext carries who asks, and whether they may start agents here, to
+// everything that chooses or starts a program for this request.
+func (b *Broker) callerContext(r *http.Request, ri *reqInfo) context.Context {
+	principal := ri.principal
+	if principal == b.opts.Principal {
+		principal = "owner"
+	}
+	ctx := cligw.WithPrincipal(r.Context(), principal)
+	if ri.shareAgent {
+		ctx = cligw.WithAgentShared(ctx)
+	}
+	if r.Header.Get(cligw.NoAgentHeader) != "" {
+		ctx = cligw.WithNoAgent(ctx)
+	}
+	return ctx
+}
+
 // presentsCredential reports whether the request carries a door credential in
 // the /k/ path form, a bearer token or an x-api-key header.
 func presentsCredential(r *http.Request, pathToken string) bool {
@@ -411,7 +428,8 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ri.offerUsage.Tool = "llm"
 	}
 	if strings.HasPrefix(principal, PeerPrincipalPrefix) && r.Method == http.MethodPost && isInferencePath(rest) {
-		if slash := SlashName(r.Header.Get(cligw.FilterHeader)); slash != "" && !slices.Contains(auth.commands, slash) {
+		slash := SlashName(r.Header.Get(cligw.FilterHeader))
+		if slash != "" && !slices.Contains(auth.commands, slash) {
 			writeErr(w, rest, http.StatusForbidden, fmt.Sprintf("peer %s may not run command %q", principal, slash))
 			return
 		}
@@ -430,7 +448,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The rest of the pipeline sees a plain request: no URL parameters, no
 	// broker token (a delegate gets its own credentials).
-	r = r.Clone(r.Context())
+	r = r.Clone(b.callerContext(r, ri))
 	r.URL.Path, r.URL.RawPath = rest, ""
 	r.Header.Del("Authorization")
 	r.Header.Del("x-api-key")
@@ -626,6 +644,13 @@ func (b *Broker) dispatch(w http.ResponseWriter, r *http.Request, ri *reqInfo, b
 		if err := b.checkIdentity(ctx, binding); err != nil {
 			writeStickyErr(w, r.URL.Path, err)
 			return
+		}
+		// The binding and its held session may be older than the owner's no.
+		if backend == BackendCLI && b.opts.CLI != nil && !cligw.MayStartAgent(ctx) {
+			if _, err := b.opts.CLI.ResolveAgent(ctx, model, ""); err != nil {
+				writeErr(w, r.URL.Path, http.StatusForbidden, err.Error())
+				return
+			}
 		}
 		var messages []json.RawMessage
 		if binding.Spec.Reset == ResetNone {
@@ -993,9 +1018,6 @@ func (b *Broker) delegateCLI(w http.ResponseWriter, r *http.Request, ri *reqInfo
 		principal = "owner"
 	}
 	r = r.WithContext(cligw.WithPrincipal(r.Context(), principal))
-	if ri.shareAgent {
-		r = r.WithContext(cligw.WithAgentShared(r.Context()))
-	}
 	r.Header.Set("Authorization", "Bearer "+b.opts.CLI.Token())
 	if body != nil {
 		r.Body = io.NopCloser(bytes.NewReader(body))
