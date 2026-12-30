@@ -119,6 +119,10 @@
   #today-chat-card #today-chat-sound{font-size:13px;border:1px solid var(--border);padding:5px 9px}
   `));
   const account = slot.dataset.hosted;
+  // The hub sets data-terminal="off" when the browser terminal is off.
+  // The Terminal tab then only shows the sentence in the viewer's
+  // place; no terminal request is ever sent.
+  const terminalOff = slot.dataset.terminal === 'off';
   const agent = button('agent', '');
   const terminal = button('terminal', 'Terminal');
   terminal.hidden = true;
@@ -138,6 +142,11 @@
   startSession.className = 'tc-switch';
   const idle = el('section', {class:'tc-viewer tc-idle', 'aria-label':'No terminal'}, idleText, startSession);
   idle.hidden = true;
+  // The sentence shown when the hub reports the browser terminal is off.
+  // It takes the viewer's place; choosing the tab sends no request.
+  const off = el('section', {class:'tc-viewer tc-idle', 'aria-label':'Terminal'},
+    el('p', {role:'status'}, 'The terminal is not supported on dhnt.io. Open it on your computer or on your home network.'));
+  off.hidden = true;
   const people = el('div', {
     class: 'tc-pop',
     id: 'today-chat-people'
@@ -188,7 +197,7 @@
     id: 'today-chat-card'
   }, el('div', {
     id: 'today-chat-head'
-  }, tabs, soundBtn), to, people, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle);
+  }, tabs, soundBtn), to, people, list, phoneHint, availability, notice, launch, alertHost, form, viewer, idle, off);
   slot.replaceChildren(card);
   // A question that newly starts waiting on the person shows above the
   // input (A-183/A-184). The light Needs read says what is newest; the
@@ -747,6 +756,7 @@
     parent.append(drawn.content);
   }
 
+
   const preference = 'today.computer.' + account;
   const computer = el('select', {
     id: 'today-chat-computer'
@@ -1195,7 +1205,7 @@
 
   let terminalView, watchingKey, watchingAgent;
   function marked() {
-    const on = !!terminalView || !idle.hidden;
+    const on = !!terminalView || !idle.hidden || !off.hidden;
     card.classList.toggle('tc-watching', on);
     terminal.setAttribute('aria-pressed', String(on));
     chat.setAttribute('aria-pressed', String(!on));
@@ -1203,11 +1213,21 @@
   function closeViewer() {
     terminalView?.close();
     terminalView = watchingKey = watchingAgent = null;
-    viewer.hidden = idle.hidden = true;
+    viewer.hidden = idle.hidden = off.hidden = true;
     marked();
   }
   marked();
   function terminalButton(a) {
+    if (terminalOff) {
+      // The tab stays for an agent with a running session; choosing it
+      // shows the sentence and sends no request.
+      terminal.hidden = !a.running;
+      terminal.disabled = false;
+      terminal.title = '';
+      if (terminal.hidden && !off.hidden) closeViewer();
+      marked();
+      return;
+    }
     phoneHint.hidden = !(view.phone && view.terminal_needs_permission && a?.running);
     const local = !account && view.can_terminal && window.watchAgentTerminal;
     // A member can remain on the team after its launch disappears. Keep
@@ -1254,13 +1274,21 @@
     input.focus();
   };
   chat.onclick = () => {
-    if (!terminalView && idle.hidden) return;
+    if (!terminalView && idle.hidden && off.hidden) return;
     closeViewer();
     if (current()) terminalButton(current());
   };
   terminal.onclick = () => {
     const a = current();
-    if (!a || terminalView || !idle.hidden || terminal.disabled || terminal.hidden) return;
+    if (!a || terminal.hidden || terminal.disabled) return;
+    if (terminalOff) {
+      if (!off.hidden) return;
+      closeMenus();
+      off.hidden = false;
+      marked();
+      return;
+    }
+    if (terminalView || !idle.hidden) return;
     closeMenus();
     if (a.session_key && a.terminal && a.running) watch(a);
     else showIdle(a);
