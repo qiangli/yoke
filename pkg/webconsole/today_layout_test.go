@@ -164,7 +164,8 @@ func testTodayNavigation(t *testing.T) {
 		if path != "/today/" {
 			t.Fatalf("Today tile opens %q", path)
 		}
-		useChat(t, ctx, chromedp.Click(".tile[data-app=today]", chromedp.ByQuery), chromedp.WaitVisible("#today-page", chromedp.ByQuery))
+		// The tiles still move while the page fills in, and a click would miss.
+		useChat(t, ctx, layoutStill(".tile[data-app=today]"), chromedp.Click(".tile[data-app=today]", chromedp.ByQuery), chromedp.WaitVisible("#today-page", chromedp.ByQuery))
 	})
 	t.Run("alignment", func(t *testing.T) {
 		var delta float64
