@@ -82,12 +82,22 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	run("Today", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
 	is("no bell beside the list", `!`+seen+`('#needs-btn')&&document.querySelector('#today-needs').compareDocumentPosition(document.querySelector('#today-status'))===4`)
 	needs := chromedp.Tasks{chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click("[data-look=showNeeds]", chromedp.ByQuery), chromedp.Click("#look-menu summary", chromedp.ByQuery)}
-	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil))
-	is("the list above the chat", seen+`('#today-needs')&&!`+seen+`('#needs-btn')&&!`+seen+`('#today-feed-pane')`)
-	run("off", needs)
-	is("off above the chat", `!`+seen+`('#today-needs')&&`+seen+`('#needs-btn')`)
-	run("on", needs)
-	is("on again above the chat", seen+`('#today-needs')&&!`+seen+`('#needs-btn')`)
+	switches := func(where string) {
+		t.Helper()
+		is("the list above the chat, "+where, seen+`('#today-needs')&&!`+seen+`('#needs-btn')&&!`+seen+`('#today-feed-pane')`)
+		run("off, "+where, needs)
+		is("off, "+where, `!`+seen+`('#today-needs')&&`+seen+`('#needs-btn')`)
+		run("on, "+where, needs)
+		is("on again, "+where, seen+`('#today-needs')&&!`+seen+`('#needs-btn')`)
+	}
+	waiting := chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil)
+	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), waiting)
+	switches("computer")
+	// On a phone the chat icon of another page opens the chat alone.
+	run("phone", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Click("#chat-btn", chromedp.ByQuery),
+		chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery), waiting)
+	switches("phone")
+	run("computer", chromedp.EmulateViewport(1280, 800), chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery))
 	run("the page again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery))
 	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
 	is("Sprint beside the chat has no second Needs you", inFrame+`('#bd-page > bashy-stats')&&!`+inFrame+`('#bd-needs-box')`)
