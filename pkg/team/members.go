@@ -49,6 +49,29 @@ type Member struct {
 // hold. Remote display reads must never participate in seat maintenance.
 func PeekMembers() ([]Member, error) { return members(nil) }
 
+// starterName turns what a launch recorded about its starter into a member's
+// name. A pool session's card names no member; its inventory row does. An
+// address nobody answers to any more is unknown, never shown as a name.
+func starterName(starter, launchStart string, cards map[string]room.Card, rows []Member) string {
+	id := strings.TrimPrefix(starter, "dhnt:agent/")
+	card, live := cards[id]
+	if live && launchStart != "" && card.HolderStart != launchStart {
+		return "" // a later session took the same id
+	}
+	for _, r := range rows {
+		if id != "" && (r.Session == id || r.Name == id) {
+			return r.Name
+		}
+	}
+	if live && card.Member != "" {
+		return card.Member
+	}
+	if id != starter || live || strings.HasPrefix(id, "oneshot-") || strings.HasPrefix(id, "pool-") {
+		return ""
+	}
+	return id
+}
+
 // members joins the enabled bindings, the seat holders and the live sessions.
 // A session without a lease by name still belongs to its member; a member
 // with several sessions has one row for each.
@@ -176,18 +199,12 @@ func members(g graph) ([]Member, error) {
 		m := &rows[i]
 		c := byID[m.Session]
 		m.applyActivity(c, waits, now)
-		if parent, ok := byID[m.Starter]; ok {
-			if c.LaunchStart != "" && parent.HolderStart != c.LaunchStart {
-				m.Starter = ""
-			} else {
-				m.Starter = parent.Member
-				if m.Starter == "" {
-					m.Starter = parent.Nick
-				}
-			}
-		}
+		m.Starter = starterName(m.Starter, c.LaunchStart, byID, rows)
 		if m.Starter != "" {
 			m.Starter = row(m.Starter).Name
+		}
+		if m.Starter == m.Name {
+			m.Starter = ""
 		}
 		m.ReportsTo = m.Starter
 		if m.Sprint > 0 {
