@@ -132,6 +132,7 @@ func minimumPages(t *testing.T, width int64) {
 	// Back to Team by the header; nothing waits any more.
 	useChat(t, ctx, navigatePhone(`.page-links > a[data-app=team]`))
 	useChat(t, ctx, at("/team/"), wait(`document.querySelector('#top-needs')?.dataset.severity==='none'`),
+		phoneClick("#team-views [data-view=members]"), // with someone at work the page opens on Assignments
 		clickChat("Stop"), seeChat("Stop Silas on Sprint 6?"), phoneClick("#team-confirm-yes"), wait(`![...document.querySelectorAll('.tm-actions button')].some(b=>b.innerText==='Stop')`),
 		chromedp.Click(`//*[contains(@class,'tm-card') and contains(.,'Silas')]//button[.='Remove']`, chromedp.BySearch), phoneClick("#team-confirm-yes"), wait(`!document.querySelector('#team-list').innerText.includes('Silas')`))
 	if task, there := work("silas-tm"); task != "" || there {
