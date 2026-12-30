@@ -184,7 +184,7 @@ func TestTodayWaitChoiceShowsAndAnswers(t *testing.T) {
 	assertNoJSErrors(t, "wait choice", errs())
 }
 
-// A-185 at desktop width: the same wait shows above the input and sounds once.
+// A-190 at desktop width: the same wait shows above the input and sounds once.
 func TestTodayWaitDesktopWidth(t *testing.T) {
 	fx := &waitFixture{}
 	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
@@ -213,7 +213,7 @@ func TestTodayWaitDesktopWidth(t *testing.T) {
 	assertNoJSErrors(t, "wait desktop", errs())
 }
 
-// A-186: a yes/no prompt offers its two buttons; a free prompt offers
+// A-191: a yes/no prompt offers its two buttons; a free prompt offers
 // one text field whose words are sent as the answer.
 func TestTodayWaitYesNoAndFree(t *testing.T) {
 	fx := &waitFixture{}
@@ -250,7 +250,7 @@ func TestTodayWaitYesNoAndFree(t *testing.T) {
 	assertNoJSErrors(t, "wait yes/no and free", errs())
 }
 
-// A-188: a long quiet shows no guessed question — one Open terminal
+// A-193: a long quiet shows no guessed question — one Open terminal
 // button, which asks the chat for that agent's terminal and types nothing.
 func TestTodayWaitQuietOpensTerminal(t *testing.T) {
 	fx := &waitFixture{}
@@ -281,7 +281,7 @@ func TestTodayWaitQuietOpensTerminal(t *testing.T) {
 	assertNoJSErrors(t, "wait quiet", errs())
 }
 
-// A-189 in the page: a sign-in and a permission question get no answer
+// A-194 in the page: a sign-in and a permission question get no answer
 // buttons (only the terminal), and a reader who may not answer gets
 // no buttons at all. (Server-side refusal and quoted screens are in
 // TestTodayWaitAnswerRechecksScreen and the agentpty wait tests.)

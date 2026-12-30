@@ -19,7 +19,7 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 )
 
-// A-187 (plus the surfacing half of A-185/A-189 at the server): a still
+// A-192 (plus the surfacing half of A-190/A-194 at the server): a still
 // prompt becomes one Needs you entry, an answer types exactly its keys
 // only while the screen still shows that prompt, and a changed screen,
 // a sign-in prompt and a signed-out caller each type nothing.

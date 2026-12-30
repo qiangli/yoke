@@ -22,7 +22,7 @@ import (
 )
 
 // A terminal wait is an agent stopped at its own screen prompt (VESNA-8,
-// today-chat A-185..A-189). It rides the one Needs you list and the one
+// today-chat A-190..A-194). It rides the one Needs you list and the one
 // answer endpoint: the board carries it as a needView with wait_kind set,
 // the chat alert announces it like any new question, and answering it
 // types through the same keyboard lease the terminal viewer uses. There

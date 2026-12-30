@@ -345,7 +345,7 @@
     onAnswered?.(); // live feeds already deliver the change as a diff
   }
 
-  // A terminal wait (today-chat A-185..A-189) rides the same list with
+  // A terminal wait (today-chat A-190..A-194) rides the same list with
   // its own row: the question as text, its choices as buttons, and for
   // the shapes that must never be answered here — a permission question,
   // a sign-in, a long quiet — only the terminal. Answering posts to the
