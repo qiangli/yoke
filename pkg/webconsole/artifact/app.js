@@ -118,7 +118,10 @@ function loadCfg() {
 }
 let cfg = loadCfg();
 function saveCfg(patch) {
-  cfg = { ...cfg, ...patch };
+  // Read again before the write: another tab may have changed the settings.
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(CFG_KEY)) || {}; } catch (_) {}
+  cfg = { ...cfg, ...saved, ...patch };
   try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (_) {}
   applyChrome();
   window.dispatchEvent(new Event("bashy-look")); // the top bar, page_links.js
