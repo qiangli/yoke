@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,8 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	run("size", chromedp.EmulateViewport(1280, 800))
 	for _, page := range []string{"/", "/team/"} {
 		run(page, chromedp.Navigate(base+page))
+		is(page+" count in the box", `(()=>{const b=document.querySelector('#top-needs').getBoundingClientRect(),c=document.querySelector('#top-needs .count').getBoundingClientRect();return c.width>0&&c.left>b.left&&c.right<b.right&&c.top>b.top&&c.bottom<b.bottom})()`)
+		shot("waiting"+strings.TrimSuffix(strings.ReplaceAll(page, "/", "-"), "-"))
 		is(page, seen+`('#top-needs')&&document.querySelector('#top-needs').innerText.includes('2 open requests')&&document.querySelectorAll('#top-stats .pulse-tile:not(.pulse-unknown)').length>0&&!`+seen+`('#needs-btn')`)
 	}
 	run("settings", chromedp.Navigate(base+"/"), chromedp.Click("#settings-btn", chromedp.ByQuery),
