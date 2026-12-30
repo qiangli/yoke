@@ -157,7 +157,17 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	run("page side closed", chromedp.Evaluate(`localStorage.setItem('today.layout.local','{"percent":57,"closed":"page"}')`, nil), chromedp.Navigate(base+"/sprint/"), chromedp.Click("#chat-btn", chromedp.ByQuery))
 	is("Sprint beside the chat again", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&`+inFrame+`('#bd-page')`)
 	run("phone chat", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Click("#chat-btn", chromedp.ByQuery))
-	is("the chat fills a phone", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&!`+seen+`('#today-feed-pane')`)
+	// A phone does what a large screen does; one part stands above the other.
+	const inView = `(s=>{const b=document.querySelector(s).getBoundingClientRect(),top=document.querySelector('#bar').getBoundingClientRect().bottom;return b.top>=top&&b.top<innerHeight/2})`
+	is("Team and the chat on a phone, the chat in view", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&`+inFrame+`('#team-page')&&`+inView+`('#today-chat-card')`)
+	shot("phone-chat")
+	run("chat off on a phone", chromedp.Click("#today-chat-hide", chromedp.ByQuery))
+	is("Team alone", `!`+seen+`('#today-chat-card')&&`+inFrame+`('#team-page')&&`+seen+`('#chat-btn')&&`+inView+`('.tc-edge')`)
+	shot("phone-chat-off")
+	run("chat on again", chromedp.Click("#chat-btn", chromedp.ByQuery))
+	is("the chat is back in view", inFrame+`('#team-page')&&`+inView+`('#today-chat-card')`)
+	run("Sprint by its link", chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
+	is("Sprint above the chat, in view", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&`+inFrame+`('#bd-page')&&`+inView+`('.tc-edge')`)
 	run("wide again", chromedp.EmulateViewport(1440, 900), chromedp.Evaluate(`localStorage.removeItem('today.layout.local')`, nil))
 	run("all settings", chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click(`#look-menu a`, chromedp.ByQuery))
 	is("the Settings of Apps", `location.pathname==='/'&&document.querySelector('#settings').open&&!location.hash`)

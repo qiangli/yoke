@@ -3,7 +3,6 @@
 package webconsole
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -99,11 +98,9 @@ func TestTodayAppBesideChat(t *testing.T) {
 	}
 	run("chat comes back", chromedp.Click("#chat-btn", chromedp.ByQuery), seeChat("From Ada"))
 
-	// A narrow screen has no room for two: the link goes to the page as before.
-	run("narrow", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), chromedp.ActionFunc(func(ctx context.Context) error {
-		_, err := chromedp.RunResponse(ctx, chromedp.Click(link("team/"), chromedp.ByQuery))
-		return err
-	}), wait(`location.pathname==='/team/'`))
+	// A narrow screen does the same, one above the other, and shows what was opened.
+	run("narrow", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"), seeChat("From Ada"), chromedp.Evaluate(`window.samePage=document.querySelector('#today-chat-input').value='half a thought'`, nil),
+		chromedp.Click(link("team/"), chromedp.ByQuery), shown("team/"), wait(`document.querySelector('#today-chat-input').value===window.samePage`), wait(`(t=>t>=0&&t<innerHeight/2)(document.querySelector('.tc-edge').getBoundingClientRect().top)`))
 	assertNoJSErrors(t, "beside", errs())
 }
 

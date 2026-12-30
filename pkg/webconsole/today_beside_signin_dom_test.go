@@ -42,7 +42,7 @@ func TestTodaySignInFromPageBesideChat(t *testing.T) {
 	}{
 		{"Team beside the chat", chromedp.Tasks{chromedp.EmulateViewport(1440, 900), chromedp.Navigate(base + "/today/"),
 			chromedp.WaitVisible(`.tc-edge`, chromedp.ByQuery), // the chat's script now handles the links
-			chromedp.Click(`#today-nav a[href="team/"]`, chromedp.ByQuery), wait(inTeam + `?.getClientRects().length>0`)}},
+			chromedp.Click(`#today-nav a[href="team/"]`, chromedp.ByQuery), wait(inTeam + `?.getClientRects().length>0&&document.querySelector('#today-app-frame').style.visibility===''`)}},
 		{"sign in", chromedp.Tasks{chromedp.Evaluate(inTeam+`.click()`, nil),
 			chromedp.WaitReady(`input[name=next][value="/today/"]`, chromedp.ByQuery)}},
 		{"back on Today", chromedp.Tasks{chromedp.Navigate(base + "/today/"), wait(`document.querySelector('#today-app-frame')?.contentDocument?.location.pathname==='/team/'`)}},
