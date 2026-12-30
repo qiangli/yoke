@@ -2,6 +2,7 @@ package bus
 
 import (
 	"os"
+	"path/filepath"
 	"sync/atomic"
 
 	"github.com/qiangli/yoke/pkg/principal"
@@ -48,4 +49,32 @@ func DirectMCPParent() bool {
 	exe, args := processCommand(os.Getppid())
 	self, err := os.Executable()
 	return err == nil && exe == self && len(args) >= 3 && args[1] == "mcp" && args[2] == "serve"
+}
+
+// DirectGatewayRunParent identifies the one-command pull gate.
+func DirectGatewayRunParent() bool {
+	exe, args := processCommand(os.Getppid())
+	self, err := os.Executable()
+	return err == nil && sameGatewayFile(exe, self) && len(args) >= 3 && args[1] == "gateway" && args[2] == "run"
+}
+
+// DirectConductorParent accepts the installed sibling outpost, or this
+// executable running the weave conductor. Never resolve either via PATH.
+func DirectConductorParent() bool {
+	exe, args := processCommand(os.Getppid())
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	return sameGatewayFile(exe, filepath.Join(filepath.Dir(self), "outpost")) ||
+		(sameGatewayFile(exe, self) && len(args) >= 3 && args[1] == "weave" && args[2] == "conduct")
+}
+
+func sameGatewayFile(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }

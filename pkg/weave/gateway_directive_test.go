@@ -1037,3 +1037,50 @@ func TestGitReadDirective(t *testing.T) {
 		t.Fatalf("gated %v, error %v", gated, err)
 	}
 }
+
+func TestGatewayPullRecord(t *testing.T) {
+	isolateGateway(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "bashy"), []byte("#!/bin/sh\n/bin/cat\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const owner = "owner@example.test"
+	for _, tc := range []struct {
+		key                      string
+		admittedOwner, authentic bool
+	}{
+		{"owner", true, true}, {"member", false, true}, {"ordinary", true, false},
+	} {
+		d := gatewayDirective{Verb: "run", Host: sessionHostName(), IdempotencyKey: tc.key, Caller: "ignored"}
+		d.TaskID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:task:"+owner+":"+tc.key)).String()
+		d.Args.Argv = []string{"sprint", "show", "1"}
+		d.Args.Client = "Dots"
+		data, _ := json.Marshal(d)
+		ev := Event{Author: owner, Kind: "directive", Detail: data, ID: uuid.NewString()}
+		if tc.authentic {
+			ev.ID = uuid.NewSHA1(uuid.NameSpaceURL, []byte("cloudbox:mcp:directive:"+owner+":"+tc.key)).String()
+		}
+		g := newOwnerGatewayTestConductor(&gatewayTestClient{directiveMockSessionClient: &directiveMockSessionClient{}}, dir)
+		g.admission = func(context.Context, string, string) (bool, bool) { return true, tc.admittedOwner }
+		g.plan = func(context.Context, gatewayDirective) (gatewayPlanInfo, string, int) {
+			return gatewayPlanInfo{Group: "audit"}, "", 0
+		}
+		g.workdir = dir
+		if err := g.apply(t.Context(), d.TaskID, ev); err != nil {
+			t.Fatal(err)
+		}
+		g.wg.Wait()
+		r, err := readGatewayRecord(gatewayRecordPath(dir, tc.key))
+		if err != nil || r.Result == nil || r.Result.Exit != 0 {
+			t.Fatalf("%+v %v", r, err)
+		}
+		want := ""
+		if tc.admittedOwner && tc.authentic {
+			want = `{"Owner":"owner@example.test","Client":"Dots"}`
+		}
+		if got := strings.TrimSpace(r.Result.Text); got != want {
+			t.Errorf("%s: got %q, want %q", tc.key, got, want)
+		}
+	}
+}

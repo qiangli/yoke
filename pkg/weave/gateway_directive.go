@@ -21,6 +21,7 @@ import (
 	"github.com/qiangli/yoke/pkg/agentlaunch"
 	"github.com/qiangli/yoke/pkg/ask"
 	"github.com/qiangli/yoke/pkg/atlas"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/chat"
 	"github.com/qiangli/yoke/pkg/contacts/book"
 	"github.com/qiangli/yoke/pkg/fleet"
@@ -38,6 +39,7 @@ type gatewayDirective struct {
 	Caller         string `json:"caller"`
 	member         string
 	memberRequest  bool
+	record         bus.GatewayRecord
 	// gated plain runs: the plan bashy's gateway gate described for this
 	// argv, and the digest an approval settled (see gatewayConductor.plan).
 	planText   string
@@ -151,6 +153,13 @@ type gatewayPlanInfo struct {
 // effect cap and containment apply on the pull route exactly as on sync.
 func gatewayPlainRun(d gatewayDirective) bool {
 	return d.Verb == "run" && d.Args.Tool == "" && len(d.Args.Argv) > 0
+}
+
+func argvForRecord(argv []string) bool {
+	if argv[0] == "bashy" {
+		argv = argv[1:]
+	}
+	return len(argv) > 0 && (argv[0] == "todo" || argv[0] == "sprint")
 }
 
 func gatewayGateArgv(verb string, d gatewayDirective) []string {
@@ -554,6 +563,9 @@ func (g *gatewayConductor) apply(ctx context.Context, taskID string, ev Event) e
 		}
 		d.member = ev.Author
 		d.memberRequest = !owner
+		if admitted && owner && gatewayPlainRun(d) && authenticGatewayDirective(ev, d) {
+			d.record = bus.GatewayRecord{Owner: ev.Author, Client: d.Args.Client}
+		}
 	}
 	if unsupported != "" && record.Result == nil {
 		record.State = "failed"
@@ -1257,6 +1269,15 @@ func executeGatewayDirective(ctx context.Context, d gatewayDirective, workdir st
 		cmd.Env = chat.DelegateWorkerEnv(delegateTool, append(os.Environ(), launchEnv...))
 	} else {
 		cmd.Env = os.Environ()
+		// Plain pulls have no caller stdin. Give only the gate this display
+		// record, separate from both the caller flag and the approved argv.
+		if gatewayPlainRun(d) && d.record.Owner != "" && (argvForRecord(d.Args.Argv)) {
+			if len(d.record.Client) > 40 {
+				d.record.Client = ""
+			}
+			data, _ := json.Marshal(d.record)
+			cmd.Stdin = bytes.NewReader(data)
+		}
 		// Apply the same contact policy when a gateway run uses a CLI route.
 		switch d.Args.Argv[0] {
 		case "contacts", "sphere", "peer", "herald":
