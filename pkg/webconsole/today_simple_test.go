@@ -26,6 +26,7 @@ type firstVisit struct {
 	sync.Mutex
 	starts, posts, assignments []chatAction
 	failed, unassigned         bool
+	startGate                  <-chan struct{}
 	projects                   string // a fixed answer, when set
 }
 
@@ -33,6 +34,10 @@ func visitChat(t *testing.T) (context.Context, *firstVisit) {
 	return visitRoster(t, true, true, false, false)
 }
 func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (context.Context, *firstVisit) {
+	return visitRosterDevice(t, manager, supervisor, busy, unassigned, false)
+}
+
+func visitRosterDevice(t *testing.T, manager, supervisor, busy, unassigned, phone bool) (context.Context, *firstVisit) {
 	f := &firstVisit{unassigned: unassigned}
 	wrap := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +82,13 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 			case "/api/today/chat/session":
 				a := read()
 				f.starts = append(f.starts, a)
+				if f.startGate != nil {
+					select {
+					case <-f.startGate:
+					case <-r.Context().Done():
+						return
+					}
+				}
 				if f.failed {
 					w.WriteHeader(503)
 					encode(map[string]string{"error": "No capacity."})
@@ -105,7 +117,7 @@ func visitRoster(t *testing.T, manager, supervisor, busy, unassigned bool) (cont
 				for _, a := range f.posts {
 					messages = append(messages, map[string]string{"role": "owner", "text": a.Text, "seat": a.Seat}, map[string]string{"role": "agent", "text": "Received " + a.Text, "seat": a.Seat})
 				}
-				encode(map[string]any{"needs_assistant": f.unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
+				encode(map[string]any{"phone": phone, "needs_assistant": f.unassigned, "can_start": true, "assistant_name": "Silas", "seats": seats, "messages": messages})
 			default:
 				http.NotFound(w, r)
 			}
@@ -188,6 +200,26 @@ func TestTodayStartAgent(t *testing.T) {
 	defer f.Unlock()
 	if len(f.starts) != 1 || f.starts[0].Name != "yara" || f.starts[0].Unattended || f.starts[0].Project != "beta" || len(f.posts) != 1 || f.posts[0].Text != "Check soil" || f.posts[0].Seat != "member:yara" {
 		t.Fatal(f.starts, f.posts)
+	}
+}
+
+func TestTodayChatPreparation(t *testing.T) {
+	for _, width := range []int64{390, 1200} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			ctx, f := visitRosterDevice(t, true, true, false, false, width == 390)
+			gate := make(chan struct{})
+			release := sync.OnceFunc(func() { close(gate) })
+			defer release()
+			f.Lock()
+			f.startGate = gate
+			f.failed = true
+			f.Unlock()
+			useChat(t, ctx, chromedp.EmulateViewport(width, 844), clickChat("Silas"), clickChat("Yara"),
+				seeChat("Start and send"), typeChat("Keep this"), clickChat("Start and send"),
+				seeChat("Preparing the chat for the first time, this can take a minute"))
+			release()
+			useChat(t, ctx, seeChat("No capacity."), chromedp.Poll(`document.querySelector("textarea").value==="Keep this"&&!document.body.innerText.includes("Preparing the chat")`, nil))
+		})
 	}
 }
 

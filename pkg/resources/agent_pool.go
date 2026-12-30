@@ -3,6 +3,7 @@ package resources
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -102,6 +103,9 @@ func AgentPoolOpener(executable func() (string, error)) func(context.Context) (*
 
 }
 
+// ErrChatPreparation identifies a failed helper build before session launch.
+var ErrChatPreparation = errors.New("could not prepare chat")
+
 type poolBackend struct {
 	executable func() (string, error)
 	command    func(string) *exec.Cmd
@@ -155,6 +159,15 @@ func (b poolBackend) Start(ctx context.Context, a dispatch.Agent) (agentpool.Ses
 			continue
 		}
 		cmd.Env = append(cmd.Env, kv)
+	}
+	// Join the adapter's build with its own wait before timing readiness.
+	// Use the same checkout and cache as the interactive launch.
+	if b.command == nil {
+		prepare := exec.CommandContext(ctx, cmd.Path, "chat", "--help")
+		prepare.Dir, prepare.Env = cmd.Dir, cmd.Env
+		if err := prepare.Run(); err != nil {
+			return s, fmt.Errorf("%w: %w", ErrChatPreparation, err)
+		}
 	}
 	if err := fleet.StartBackground(cmd); err != nil {
 		return s, err

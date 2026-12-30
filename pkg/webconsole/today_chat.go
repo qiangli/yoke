@@ -27,6 +27,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/hostguard"
 	"github.com/qiangli/yoke/pkg/meet"
+	"github.com/qiangli/yoke/pkg/resources"
 	"github.com/qiangli/yoke/pkg/src/home"
 	"github.com/qiangli/yoke/pkg/team"
 	"github.com/qiangli/yoke/pkg/weave"
@@ -484,9 +485,19 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		msg := "Session did not start. Check capacity and prompts with bashy fleet pool status."
-		if isPhone {
-			msg = "The agent could not start. Check for prompts or busy agents on your computer, then try again."
+		// Pool diagnostics can include private paths and command lines.
+		msg := "The agent could not start. Check for prompts or busy agents on your computer, then try again."
+		switch {
+		case errors.Is(err, resources.ErrChatPreparation):
+			msg = "Your computer could not prepare the chat helper. Try again. If this keeps happening, check the installation on your computer."
+		case errors.Is(err, context.DeadlineExceeded):
+			msg = "The agent took too long to get ready. Check your computer for a sign-in prompt, then try again."
+		case strings.Contains(err.Error(), "requires folder trust"):
+			msg = "The agent needs permission to use this folder. Review the folder on your computer, then try again."
+		case strings.Contains(err.Error(), "capacity"), strings.Contains(err.Error(), "already leased"):
+			msg = "The agent is busy or there is no room for another session. Wait for a session to finish or choose another agent."
+		case strings.Contains(err.Error(), "exited before readiness"):
+			msg = "The agent closed before it was ready. Check that it opens on your computer, then try again."
 		}
 		reply(503, "error", map[string]any{"error": msg})
 		return

@@ -1323,7 +1323,7 @@
     }};
   }
 
-  let start = null;
+  let start = null, chatPrepared = false;
   async function prepareStart(a) {
     start = null;
     send.disabled = true;
@@ -1352,6 +1352,9 @@
       const destination = picker.destination();
       closeMenus();
       status('Starting ' + a.nick + '…');
+      const preparing = !chatPrepared && setTimeout(() => {
+        status('Preparing the chat for the first time, this can take a minute');
+      }, 1500);
       send.disabled = agent.disabled = true;
       epoch++;
       clearTimeout(timer);
@@ -1374,12 +1377,14 @@
           })
         });
         const body = await response.json();
+        clearTimeout(preparing);
         if (!response.ok) return status(body.error || 'Could not start this agent.', el('a', {
           href: '/team/'
         }, 'Team'));
         try {
           if (!view.phone) localStorage.setItem('today.lastFolder', body.folder || destination.project || '')
         } catch {}
+        chatPrepared = true;
         launch.hidden = true;
         fresh = '';
         Object.assign(current(), {
@@ -1390,7 +1395,8 @@
         send.disabled = false;
         await deliver((body.intro || '') + text, body.seat, undefined, text);
       } catch {
-        status('Could not confirm the start.', el('a', {
+        clearTimeout(preparing);
+        status('Could not confirm the start. Check Team before trying again.', el('a', {
           href: '/team/'
         }, 'Team'))
       } finally {
