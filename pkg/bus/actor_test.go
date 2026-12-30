@@ -68,7 +68,22 @@ func foreignLivePID(t *testing.T) int {
 	return cmd.Process.Pid
 }
 
+func TestGatewayRecordKeepsNamedAgent(t *testing.T) {
+	old := gatewayRecord.Load()
+	t.Cleanup(func() { gatewayRecord.Store(old) })
+	SetGatewayRecord("owner@example.test", "Duet")
+	if CurrentGatewayRecord().Owner == "" {
+		t.Fatal("missing gateway record")
+	}
+	checkDottedAgentClaim(t)
+}
+
 func TestResolveAuthoredActorUsesCanonicalDottedAgentClaim(t *testing.T) {
+	checkDottedAgentClaim(t)
+}
+
+func checkDottedAgentClaim(t *testing.T) {
+	t.Helper()
 	isolateAuthoredActor(t)
 	const raw = "dotted-session"
 	if err := room.Join(room.Card{
