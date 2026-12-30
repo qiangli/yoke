@@ -882,7 +882,8 @@
       more.setAttribute('aria-expanded', String(open));
     };
     boards = window.todayBoards({
-      menu, account, machine: () => machine, closeMenu: closeMenus, rooms: slot.dataset.rooms,
+      menu, account, machine: () => machine, closeMenu: closeMenus,
+      rooms: document.querySelector('meta[name="today-rooms-updated"]')?.content,
       draft(text) {
         const assistant = agents.find(a => a.seat === 'assistant');
         closeViewer();
