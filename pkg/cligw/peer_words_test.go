@@ -24,6 +24,8 @@ func TestNamesHostPath(t *testing.T) {
 			"$HOME/x", "${HOME}/x", "--file=$HOME/x", "a$HOME/x",
 			"https:///etc/x", "https://a.example,/etc/x", "https://a.example /etc/x", "bashy:///etc/x",
 			">/etc/x", "</etc/x", "x>/etc/x", "x</etc/x", "2>/etc/x", "</etc/x>", "x=</b>", "</~/x", ">~/x", "<../x",
+			"${X:-/etc/x}", "${X-/etc/x}", "${X:-~/x}", "${X:-../x}", `{"phrase":"${X:-/etc/x}"}`, "${HOME:-/etc/x}",
+			"x=-f/etc/x", "--opt=-f/etc/x", "a,-f/etc/x", "(-f/etc/x)", "[-f/etc/x]", "x=+f/etc/x", "x=-f../x", "x=-f~/x",
 			"-f/etc/x,x=bashy://peer/files-a/x", "bashy://peer/files-a/x,/etc/x",
 		}},
 		{true, []string{
@@ -45,7 +47,7 @@ func TestNamesHostPath(t *testing.T) {
 	for _, w := range []string{
 		"", "hello", "https://a.example/x/../y?next=/team/&t=16:9#top", "see https://a.example/x.", "-uhttps://a.example/x", "--url=http://a.example:80/x", "wss://a.example/x",
 		"16:9", "12/25/2026", "2026-12-29T19:10:42", "and/or", "this / that", "application/json", "text/*", "C++/Rust", "C#/Java", "<b>bold</b>", "s/a/b/", "1..10", "wait...", "wait..", "main..topic",
-		"sub/file.txt", "./file.txt", "--out=sub/file.txt", "about ~5 minutes", "$5/month", "50%/50%", "100% sure", "a=b", "key: value", "Hello!\nSecond line", "plan C: wait", "ab:cd", "</b>", "<p>one</p><br>", "bashy://peer/files-a/x", "--file=bashy://peer/files-a/x", "read bashy://peer/files-a/x now", "who@a.example", "10:30", "note: yes", "**/*.go",
+		"sub/file.txt", "./file.txt", "--out=sub/file.txt", "about ~5 minutes", "$5/month", "50%/50%", "100% sure", "a=b", "key: value", "Hello!\nSecond line", "plan C: wait", "ab:cd", "</b>", "<p>one</p><br>", "${NAME}", "${NAME:-none}", "x=-v", "a,-b", "2026-12/x", "bashy://peer/files-a/x", "--file=bashy://peer/files-a/x", "read bashy://peer/files-a/x now", "who@a.example", "10:30", "note: yes", "**/*.go",
 	} {
 		for _, windows := range []bool{false, true} {
 			if part := namesHostPath(w, windows); part != "" {
@@ -79,6 +81,12 @@ func TestPeerWordsRefusedBothWays(t *testing.T) {
 		if _, release, err := preparePeerArgv(t.Context(), toolcmd.Options{Argv: []string{word}}); err == nil || release != nil || !strings.Contains(err.Error(), "bashy://") {
 			t.Errorf("operand %sFILE: %v", lead, err)
 		}
+	}
+	// A plain name is read in the tool's own folder, whatever lies beside this process.
+	if _, release, err := preparePeerArgv(t.Context(), toolcmd.Options{Argv: []string{"peer_words.go", "--out=peer_words.go"}}); err != nil {
+		t.Errorf("plain name: %v", err)
+	} else {
+		release()
 	}
 	text := `compare 16:9 and/or 4:3, see https://a.example/x`
 	_, opts, release, err := preparePeerFiles(context.Background(), text, toolcmd.Options{Argv: []string{text}})

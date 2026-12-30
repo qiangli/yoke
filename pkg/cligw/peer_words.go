@@ -3,7 +3,6 @@ package cligw
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"runtime"
 	"strings"
 	"unicode"
@@ -12,25 +11,12 @@ import (
 
 // refusePeerWord refuses a word of a peer's tool call that names a file of this
 // computer. The form decides, not whether the file exists here: the tool runs
-// in another folder and may expand a word by itself. An existing file is only
-// one more reason to refuse.
+// in a new folder of its own and may expand a word by itself.
 //
 // It does not know what a tool does with its input: a tool that reads a list of
 // files, or that has settings of its own, is limited only by being offered.
 func refusePeerWord(word string) error {
 	part := namesHostPath(word, runtime.GOOS == "windows")
-	if part == "" {
-		value := strings.Trim(word, "\"'(),")
-		for _, v := range []string{word, value, value[strings.IndexByte(value, '=')+1:]} {
-			if v == "" {
-				continue
-			}
-			if _, err := os.Stat(v); err == nil {
-				part = v
-				break
-			}
-		}
-	}
 	if part == "" {
 		return nil
 	}
@@ -70,16 +56,16 @@ func namesHostPath(s string, windows bool) string {
 	flagEnd := -1 // while i <= flagEnd, i lies in or right after a short flag
 	for i := 0; i < len(s); i++ {
 		prev, _ := utf8.DecodeLastRuneInString(s[:i])
-		first := i == 0 || unicode.IsSpace(prev) || strings.ContainsRune("\"'`", prev)
+		rest := s[i:]
+		first := i == 0 || !continuesWord(s, i, prev)
 		if first && (s[i] == '-' || s[i] == '+') {
 			flagEnd = i + 1
 			for flagEnd < len(s) && isWordByte(s[flagEnd]) {
 				flagEnd++
 			}
 		}
-		rest := s[i:]
 		inFlag := i > 0 && i <= flagEnd
-		begins := first || inFlag || !continuesWord(s, i, prev)
+		begins := first || inFlag
 		if begins {
 			if n := webAddress(rest); n > 0 {
 				i += n - 1
@@ -154,12 +140,18 @@ func webAddress(s string) int {
 	return 0
 }
 
-// variablePath recognises $HOME/x, ${HOME}/x and %USERPROFILE%\x.
+// variablePath recognises $HOME/x, ${HOME}/x, ${NAME:-/x} and %USERPROFILE%\x.
 func variablePath(s string, windows bool) bool {
 	end := -1
 	switch {
 	case strings.HasPrefix(s, "${"):
 		end = strings.IndexByte(s, '}')
+		if end < 0 {
+			end = len(s)
+		}
+		if in := s[2:end]; strings.ContainsAny(in, "/\\~") || strings.Contains(in, "..") {
+			return true
+		}
 	case strings.HasPrefix(s, "$"):
 		if len(s) > 1 && !isLetter(s[1]) && s[1] != '_' {
 			return false
