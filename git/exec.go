@@ -350,6 +350,11 @@ func Exec(ctx context.Context, dir string, args []string) (*ExecResult, error) {
 			return &ExecResult{ExitCode: 128, Stderr: "fatal: " + err.Error() + "\n"}, nil
 		}
 	}
+	// A confined read treats the repository as hostile data: every pointer it
+	// carries must stay inside the workspace the gateway vetted (read_confine.go).
+	if result := confineReadGuard(dir, args[0]); result != nil {
+		return result, nil
+	}
 	if index := os.Getenv("GIT_INDEX_FILE"); index != "" {
 		indexBase := dir
 		if root, _, err := mainGitDir(dir); err == nil {
