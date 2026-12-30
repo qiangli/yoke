@@ -428,10 +428,17 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ri.offerUsage.Tool = "llm"
 	}
 	if strings.HasPrefix(principal, PeerPrincipalPrefix) && r.Method == http.MethodPost && isInferencePath(rest) {
-		slash := SlashName(r.Header.Get(cligw.FilterHeader))
-		if slash != "" && !slices.Contains(auth.commands, slash) {
-			writeErr(w, rest, http.StatusForbidden, fmt.Sprintf("peer %s may not run command %q", principal, slash))
-			return
+		// A capability is a command this door picks, so the list holds for it too.
+		for _, name := range []string{SlashName(r.Header.Get(cligw.FilterHeader)), strings.TrimSpace(r.Header.Get(cligw.CapabilityHeader))} {
+			if name != "" && !slices.Contains(auth.commands, name) {
+				line := ""
+				for _, listed := range auth.commands {
+					line += " --command " + listed
+				}
+				writeErr(w, rest, http.StatusForbidden, fmt.Sprintf("peer %s may not run command %q. The owner of the computer allows it with: bashy llm peer set %s%s --command %s",
+					principal, name, strings.TrimPrefix(principal, PeerPrincipalPrefix), line, name))
+				return
+			}
 		}
 	}
 	if r.Method == http.MethodPost && isInferencePath(rest) && !b.admitPeer(w, ri, limits) {

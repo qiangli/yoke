@@ -305,6 +305,19 @@ func TestPeerCredentialShareAllowDenyRevoke(t *testing.T) {
 	if err := SetPeerShare(peers, "codexhost", ShareAllow, now); err != nil {
 		t.Fatal(err)
 	}
+	// Shared, but the capability is not on this peer's list of commands.
+	if code, body := peerPost(t, h, "/v1/chat/completions", cred, capHdr); code != http.StatusForbidden || !strings.Contains(body, "bashy llm peer set codexhost --command deep-research") {
+		t.Fatalf("capability outside the list: %d %s", code, body)
+	}
+	if err := SetPeerCommands(peers, "codexhost", []string{"review"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := peerPost(t, h, "/v1/chat/completions", cred, capHdr); code != http.StatusForbidden || !strings.Contains(body, "bashy llm peer set codexhost --command review --command deep-research") {
+		t.Fatalf("capability outside a list: %d %s", code, body)
+	}
+	if err := SetPeerCommands(peers, "codexhost", []string{"review", "deep-research"}, now); err != nil {
+		t.Fatal(err)
+	}
 	code, body := peerPost(t, h, "/v1/chat/completions", cred, capHdr)
 	if code != http.StatusOK || !strings.Contains(body, "REPORT") {
 		t.Fatalf("shared peer: %d %s", code, body)
@@ -362,6 +375,9 @@ func TestPeerCredentialShareAllowDenyRevoke(t *testing.T) {
 func TestPeerCapabilityRefusedOnSticky(t *testing.T) {
 	h, cli, peers := peerHarness(t)
 	cred, _ := MintPeerCredential(peers, "p1", ShareAllow, time.Now())
+	if err := SetPeerCommands(peers, "p1", []string{"deep-research"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	code, _ := peerPost(t, h, "/sticky/bench/v1/chat/completions", cred, map[string]string{cligw.CapabilityHeader: "deep-research"})
 	if code != http.StatusBadRequest {
 		t.Fatalf("capability on sticky: %d", code)
@@ -376,6 +392,9 @@ func TestPeerCapabilityRefusedOnSticky(t *testing.T) {
 func TestPeerCapabilityDispatchRoundTrip(t *testing.T) {
 	h, cli, peers := peerHarness(t)
 	cred, _ := MintPeerCredential(peers, "codexhost", ShareAllow, time.Now())
+	if err := SetPeerCommands(peers, "codexhost", []string{"deep-research"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	home := t.TempDir()
 	t.Setenv("BASHY_HOME", home)
 	conf, _ := json.Marshal(map[string]any{"peers": map[string]any{"dragon": map[string]string{"url": h.server.URL, "credential": cred}}})
