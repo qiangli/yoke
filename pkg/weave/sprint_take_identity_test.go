@@ -209,8 +209,25 @@ func TestGatewaySprintManagerRequest(t *testing.T) {
 		{[]string{"accept", "1", "abcd1234abcd", "-m", "checked"}, `sprint comment 1 "OK, accept story abcd1234abcd"`},
 	} {
 		out, code := runSprint(t, tc.args...)
-		if code == 0 || !strings.Contains(out, tc.want) || strings.Contains(out, "token") {
+		if code == 0 || strings.TrimSpace(out) != "bashy "+tc.want {
 			t.Error(out)
 		}
+	}
+}
+
+func TestGatewaySprintLeaseStaysLocal(t *testing.T) {
+	for _, verb := range []string{"take", "start"} {
+		t.Run(verb, func(t *testing.T) {
+			takeFixture(t, "painter")
+			t.Setenv("BASHY_GATEWAY_CAP", "read,write")
+			out, code := runSprint(t, verb, "1", "--owner", "painter")
+			if code != 0 {
+				t.Fatal("failed to claim seat")
+			}
+			token := readSprintLeaseToken(1, "painter")
+			if token == "" || strings.Contains(out, token) || strings.Contains(out, "save privately") {
+				t.Fatal("expected a locally saved lease only")
+			}
+		})
 	}
 }

@@ -363,7 +363,7 @@ func newSprintStartCmd() *cobra.Command {
 						id, moved, roundDur(forDur), now.Add(forDur).Format("15:04 MST"), who, roomNote+sessionNote,
 						sprintReadyLine(id, who), sprintOrientationLine(s)), nil
 				})
-				if err == nil && minted && strings.TrimSpace(instruction) == "" {
+				if err == nil && minted && !remoteSprintCommand() && strings.TrimSpace(instruction) == "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "Sprint %d lease token (save privately; shown once): %s\n", id, rawToken)
 				}
 				if err != nil && launched {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/qiangli/coreutils/pkg/weavecli"
 	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/spf13/cobra"
 )
@@ -194,6 +195,9 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	cause += " (the saved token is read only for the holder) and presents no " + sprintLeaseTokenEnv
 	fix := "fix: run it from the manager's session, or set " + sprintLeaseTokenEnv + " to the manager's token, or use --override --reason <reason>"
 	notice := msg + "; " + cause + "; " + fix
+	if remoteSprintCommand() {
+		notice = fmt.Sprintf("Only the manager holds the lease for sprint #%d. Contact the manager with bashy sprint comment %d MESSAGE.", s.ID, s.ID)
+	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("BASHY_SPRINT_ENFORCE")), "must") {
 		return fmt.Errorf("%s", notice)
 	}
@@ -206,6 +210,8 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	}
 	return nil
 }
+
+func remoteSprintCommand() bool { return os.Getenv("BASHY_GATEWAY_CAP") != "" }
 
 var sprintCommentRef = regexp.MustCompile(`^[a-zA-Z0-9_./#-]{1,128}$`)
 
@@ -226,7 +232,12 @@ func sprintManagerRequest(s *weaveStory, cmd *cobra.Command, args []string) erro
 	if !sprintCommentRef.MatchString(ref) {
 		ref = "<reviewed ID>"
 	}
-	return fmt.Errorf("bashy sprint comment %d %q", s.ID, "OK, "+action+ref)
+	advice := fmt.Errorf("bashy sprint comment %d %q", s.ID, "OK, "+action+ref)
+	if flagErrOutputMode(cmd) == weavecli.OutputJSON {
+		return advice
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), advice)
+	return ec(weavecli.ExitInvalidArg)
 }
 
 // Install at command entry, before gates, story writes, or manager shutdowns.
@@ -269,7 +280,7 @@ func installSprintLeaseTokenGuards(root *cobra.Command) {
 					// Leave argument and missing-card diagnostics to the verb.
 					return nil
 				}
-				if os.Getenv("BASHY_GATEWAY_CAP") != "" && (verb == "merge" || verb == "accept") {
+				if remoteSprintCommand() && (verb == "merge" || verb == "accept") {
 					return sprintManagerRequest(s, cmd, args)
 				}
 				return authorizeSprintLeaseToken(cmd, s, verb)
