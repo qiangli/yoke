@@ -215,9 +215,9 @@ func TestTodayStatsPanel(t *testing.T) {
 	for _, width := range []int64{1250, 390} {
 		useChat(t, ctx, chromedp.EmulateViewport(width, 844), layoutWait("chat.offsetWidth&&page.offsetWidth"))
 		check(fmt.Sprint(width, " both"))
-		useChat(t, ctx, chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
+		useChat(t, ctx, clickStill("[aria-label='Close page']"), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
 		check(fmt.Sprint(width, " chat"))
-		useChat(t, ctx, clickChat("Show today"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
+		useChat(t, ctx, clickChat("Show today"), clickStill("[aria-label='Close chat']"), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
 		check(fmt.Sprint(width, " page"))
 		useChat(t, ctx, chromedp.Click("#chat-btn", chromedp.ByQuery))
 	}
