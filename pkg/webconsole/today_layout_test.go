@@ -75,8 +75,8 @@ func TestTodayClosePanels(t *testing.T) {
 	useChat(t, ctx, typeChat("unsent"), chromedp.Focus("[role=separator]", chromedp.ByQuery), chromedp.KeyEvent(kb.ArrowRight), chromedp.Focus("[aria-label='Close chat']", chromedp.ByQuery), chromedp.KeyEvent(kb.Enter), layoutWait(`!bar.offsetWidth&&!chat.offsetWidth&&page.offsetWidth>1000&&document.activeElement.title==='Show chat'`))
 	answer.Store(true)
 	useChat(t, ctx, layoutWait(`document.activeElement.hasAttribute('data-unread')`), chromedp.KeyEvent(kb.Enter), seeChat("Ready now"), layoutWait(`draft.value==='unsent'&&bar.getAttribute('aria-valuenow')==='59'&&document.activeElement.title==='Close chat'`),
-		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show today'`),
-		chromedp.Reload(), seeChat("Show today"), clickChat("Show today"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
+		chromedp.Click("[aria-label='Close page']", chromedp.ByQuery), layoutWait(`!page.offsetWidth&&chat.offsetWidth>1000&&document.activeElement.innerText==='Show brief'`),
+		chromedp.Reload(), seeChat("Show brief"), clickChat("Show brief"), layoutWait(`bar.getAttribute('aria-valuenow')==='59'`),
 		chromedp.EmulateViewport(390, 800), layoutWait(`!bar.offsetWidth&&chat.offsetWidth&&page.offsetWidth`), layoutStill("[aria-label='Close chat']"), chromedp.Click("[aria-label='Close chat']", chromedp.ByQuery), layoutWait(`!chat.offsetWidth&&page.offsetWidth`), chromedp.Click("#chat-btn", chromedp.ByQuery), layoutWait(`chat.offsetWidth&&page.offsetWidth&&!bar.offsetWidth`))
 }
 
@@ -217,7 +217,7 @@ func TestTodayStatsPanel(t *testing.T) {
 		check(fmt.Sprint(width, " both"))
 		useChat(t, ctx, clickStill("[aria-label='Close page']"), layoutWait("!page.offsetWidth&&chat.offsetWidth"))
 		check(fmt.Sprint(width, " chat"))
-		useChat(t, ctx, clickChat("Show today"), clickStill("[aria-label='Close chat']"), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
+		useChat(t, ctx, clickChat("Show brief"), clickStill("[aria-label='Close chat']"), layoutWait("page.offsetWidth&&!chat.offsetWidth"))
 		check(fmt.Sprint(width, " page"))
 		useChat(t, ctx, chromedp.Click("#chat-btn", chromedp.ByQuery))
 	}

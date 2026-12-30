@@ -468,7 +468,7 @@
       }
       // The way back is in the top bar of the pane that is still open.
       (closed === 'page' ? card.firstChild : edge).append(reopen);
-      reopen.textContent = closed === 'page' ? 'Show ' + (app || 'today') : 'Show chat';
+      reopen.textContent = closed === 'page' ? 'Show ' + (app || 'brief') : 'Show chat';
       delete reopen.dataset.unread;
       reopen.removeAttribute('aria-label');
       size();
