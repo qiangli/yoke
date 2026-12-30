@@ -129,6 +129,12 @@ func Exec(ctx context.Context, dir string, args []string) (result *ExecResult, r
 				result = &ExecResult{ExitCode: 1, Stderr: "The confined read could not be completed.\n"}
 				resultErr = nil
 			}
+			// The caller's wording for a declined form names the outside
+			// engine, which nobody reading from away can reach.
+			if errors.Is(resultErr, ErrUnsupported) {
+				result = &ExecResult{ExitCode: 1, Stderr: "This form of git " + args[0] + " is not available from away. Try it with fewer options, or read it at the machine.\n"}
+				resultErr = nil
+			}
 		}()
 	}
 

@@ -5495,6 +5495,7 @@ func showRevPath(dir, spec string) (*ExecResult, error) {
 
 func nativeShow(_ context.Context, dir string, args []string) (*ExecResult, error) {
 	mode := "patch"
+	patchAsked := false
 	format := ""
 	tabWidth := 8
 	custom, oneline, terminator := false, false, true
@@ -5510,13 +5511,18 @@ flags:
 			rawPaths = append(rawPaths, args[i+1:]...)
 			break flags
 		case arg == "--patch":
-			mode = "patch"
+			// Git prints a summary and the patch together; only one of
+			// them is rendered here.
+			if mode != "" && mode != "patch" {
+				return nil, ErrUnsupported
+			}
+			mode, patchAsked = "patch", true
 		case arg == "--no-ext-diff" || arg == "--no-color" || arg == "--color=never":
 			// These are already the native engine defaults.
 		case arg == "-s" || arg == "--no-patch":
 			mode = ""
 		case arg == "--stat" || arg == "--shortstat" || arg == "--numstat" || arg == "--name-only" || arg == "--name-status":
-			if mode != "" && mode != "patch" && mode != arg {
+			if mode != "" && mode != "patch" && mode != arg || patchAsked {
 				return nil, ErrUnsupported
 			}
 			mode = arg
