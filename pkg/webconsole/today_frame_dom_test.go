@@ -698,6 +698,10 @@ fetch('/api/sprint/needs/need-1', {method: 'POST'}).catch(() => {});
 	if !strings.Contains(needsText, "Allow test deploy") {
 		t.Fatalf("expected Needs you item title in core page, got %q", needsText)
 	}
+	// The list stands for the Needs you box, so it carries the box's word.
+	if head, _, _ := strings.Cut(needsText, "\n"); !strings.EqualFold(head, "Needs you (1) urgent") {
+		t.Fatalf("heading of the list: %q", head)
+	}
 	if err := chromedp.Run(ctx,
 		chromedp.Click(`#today-needs .bd-need .acts button`, chromedp.ByQuery),
 		chromedp.Sleep(250*time.Millisecond),
