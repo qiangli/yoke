@@ -34,6 +34,9 @@ type Request struct {
 	Name string `json:"name"`
 	// Secret disables echo when the value is typed.
 	Secret bool `json:"secret"`
+	// Instruction offers the operator a second, optional field: how to get the
+	// value, instead of the value. Only the offer is recorded, never the text.
+	Instruction bool `json:"instruction,omitempty"`
 
 	Created time.Time `json:"created"`
 	// Expires bounds how long the request waits for an answer.

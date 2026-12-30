@@ -183,7 +183,7 @@ func runOsascript(ctx context.Context, path string, req Request) ([]byte, error)
 		kind = "secret"
 	}
 	cmd := exec.CommandContext(ctx, path, "-l", "JavaScript", "-e", macFormSrc,
-		req.text(), req.title(), req.Prompt, kind, `["OK","Cancel"]`)
+		req.text(), req.title(), req.Prompt, kind, `["OK","Cancel"]`, "(?!)", "", "false", req.instructionLabel())
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ErrTimeout
@@ -198,7 +198,7 @@ func runOsascript(ctx context.Context, path string, req Request) ([]byte, error)
 	if answer.Choice != "OK" {
 		return nil, ErrDeclined
 	}
-	return answered([]byte(answer.Value))
+	return req.finish([]byte(answer.Value), answer.Instruction)
 }
 
 // confirmReceipt shows the non-secret receipt for a hidden value and reports
@@ -249,16 +249,31 @@ func parseTaggedResult(who, raw string) ([]byte, error) {
 	}
 }
 
-func runZenity(ctx context.Context, path string, req Request) ([]byte, error) {
-	args := []string{
-		"--entry",
+func zenityArgs(req Request) []string {
+	common := []string{
 		"--title=" + req.title(),
 		"--text=" + req.text(),
 		"--timeout=" + strconv.Itoa(int(req.timeout().Seconds())),
 	}
-	if req.Hidden {
-		args = append(args, "--hide-text")
+	if req.OnInstruction == nil {
+		args := append([]string{"--entry"}, common...)
+		if req.Hidden {
+			args = append(args, "--hide-text")
+		}
+		return args
 	}
+	field := "--add-entry="
+	if req.Hidden {
+		field = "--add-password="
+	}
+	// A newline separates the fields: neither single-line field can hold one,
+	// while zenity's default "|" may be part of a value.
+	return append(append([]string{"--forms"}, common...), "--separator=\n",
+		field+strings.TrimSpace(req.Prompt), "--add-entry="+req.instructionLabel())
+}
+
+func runZenity(ctx context.Context, path string, req Request) ([]byte, error) {
+	args := zenityArgs(req)
 	out, err := exec.CommandContext(ctx, path, args...).Output()
 	if err != nil {
 		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -270,6 +285,10 @@ func runZenity(ctx context.Context, path string, req Request) ([]byte, error) {
 			}
 		}
 		return nil, guiFailure("zenity", err)
+	}
+	if req.OnInstruction != nil {
+		value, instruction, _ := strings.Cut(string(trimAnswer(out)), "\n")
+		return req.finish([]byte(value), instruction)
 	}
 	return answered(trimAnswer(out))
 }
@@ -439,7 +458,7 @@ func runPowerShell(ctx context.Context, path string, req Request) ([]byte, error
 		kind = "secret"
 	}
 	cmd := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-STA", "-Command", windowsFormSrc,
-		"-Text", req.text(), "-Title", req.title(), "-Kind", kind, "-Choices", `["OK","Cancel"]`)
+		"-Text", req.text(), "-Title", req.title(), "-Kind", kind, "-Choices", `["OK","Cancel"]`, "-Instruction", req.instructionLabel())
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ErrTimeout
@@ -454,7 +473,7 @@ func runPowerShell(ctx context.Context, path string, req Request) ([]byte, error
 	if answer.Choice != "OK" {
 		return nil, ErrDeclined
 	}
-	return answered([]byte(answer.Value))
+	return req.finish([]byte(answer.Value), answer.Instruction)
 }
 
 // guiFailure maps a helper malfunction to ErrNoGUI so the caller falls through to

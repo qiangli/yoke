@@ -30,6 +30,7 @@ type answerEnvelope struct {
 	SchemaVersion string `json:"schema_version"`
 	ID            string `json:"id"`
 	Value         string `json:"value"`
+	Instruction   string `json:"instruction,omitempty"`
 }
 
 // listener waits for exactly one answer.
@@ -267,6 +268,9 @@ func waitForAnswer(r Request, status io.Writer) ([]byte, error) {
 	if env.ID != r.ID {
 		return nil, fmt.Errorf("ask: the answer was for a different request")
 	}
+	if env.Value == "" && env.Instruction != "" && r.Instruction {
+		return nil, instructed(env.Instruction)
+	}
 	if env.Value == "" {
 		// Same rule as the GUI channel: an empty answer is a decline, never a
 		// successful empty secret.
@@ -300,6 +304,7 @@ func sentinelLine(r Request) map[string]any {
 		"name":           r.Name,
 		"prompt":         r.Prompt,
 		"secret":         r.Secret,
+		"instruction":    r.Instruction,
 		"sink":           r.Sink,
 		"timeout_ms":     time.Until(r.Expires).Milliseconds(),
 		"requester":      r.Requester,

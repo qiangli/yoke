@@ -94,6 +94,11 @@ var (
 	// seconds, without any operator involved. Reporting that as ErrDeclined
 	// turned a channel that reached nobody into a silent cancel.
 	ErrDismissed = errors.New("ctty: the dialog was dismissed without an operator answer")
+
+	// ErrInstructed means the operator gave an instruction and no value. The
+	// text went to Request.OnInstruction. Like ErrDeclined it is final: the
+	// human was reached, so no other channel may ask again.
+	ErrInstructed = errors.New("ctty: the operator gave an instruction instead of a value")
 )
 
 // Request is one question for the human. The same shape drives every channel, so
@@ -112,6 +117,34 @@ type Request struct {
 	Hidden bool
 	// Timeout bounds how long the human has. Zero means the channel's default.
 	Timeout time.Duration
+	// OnInstruction, when set, offers a second, visible, optional field in which
+	// the operator can say how to get the value instead of giving it. It receives
+	// the non-empty text. Helpers with a single field (pinentry, kdialog,
+	// ssh-askpass) cannot offer it and ask for the value alone.
+	OnInstruction func(string)
+}
+
+// instructionLabel says who reads the field, because it sits next to one that
+// nobody else reads.
+const instructionLabel = "Instruction (optional): how to get it instead. The program reads this, so no key here."
+
+func (r Request) instructionLabel() string {
+	if r.OnInstruction == nil {
+		return ""
+	}
+	return instructionLabel
+}
+
+// finish applies the positive-evidence rule to both fields: a value counts when
+// it is non-empty, an instruction alone is ErrInstructed, neither is a decline.
+func (r Request) finish(value []byte, instruction string) ([]byte, error) {
+	if instruction = strings.TrimSpace(instruction); instruction != "" && r.OnInstruction != nil {
+		r.OnInstruction(instruction)
+		if len(value) == 0 {
+			return nil, ErrInstructed
+		}
+	}
+	return answered(value)
 }
 
 // text renders the frame and prompt as one block for a channel that shows all of
@@ -262,8 +295,5 @@ func askTTY(req Request) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if req.Hidden {
-		return t.ReadSecret(req.Prompt)
-	}
-	return t.ReadLine(req.Prompt)
+	return t.ReadAnswer(req)
 }

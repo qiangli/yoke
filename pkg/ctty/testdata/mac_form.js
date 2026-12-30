@@ -2,6 +2,7 @@ ObjC.import('Cocoa');
 function run(argv) {
  var prompt=argv[0], title=argv[1], name=argv[2], kind=argv[3], choices=JSON.parse(argv[4]);
  var pattern=new RegExp(argv[5]), category=argv[6], peek=argv[7]==='true';
+ var instructionLabel=argv[8]||'', extra=instructionLabel ? 56 : 0;
  var app=$.NSApplication.sharedApplication; app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
  // osascript has no Edit menu by default. Cocoa text fields dispatch these
  // standard actions through the menu's key equivalents.
@@ -24,18 +25,23 @@ function run(argv) {
  alert.setInformativeText(prompt+'\nClipboard history apps and Universal Clipboard may keep a copy.');
  for (var i=0;i<choices.length;i++) alert.addButtonWithTitle(choices[i]);
  var clipIndex=choices.indexOf('Use clipboard'), clipButton=clipIndex<0 ? null : alert.buttons.objectAtIndex(clipIndex);
- var box=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,480,90));
- var label=$.NSTextField.labelWithString(name); label.setFrame($.NSMakeRect(0,67,480,20)); box.addSubview(label);
- var field=(kind==='secret' ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(0,40,480,26)); box.addSubview(field);
+ var box=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,480,90+extra));
+ var label=$.NSTextField.labelWithString(name); label.setFrame($.NSMakeRect(0,67+extra,480,20)); box.addSubview(label);
+ var field=(kind==='secret' ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(0,40+extra,480,26)); box.addSubview(field);
  var contextMenu=$.NSMenu.alloc.initWithTitle('Edit');
  editItem(contextMenu,'Cut','cut:',''); editItem(contextMenu,'Copy','copy:','');
  editItem(contextMenu,'Paste','paste:',''); editItem(contextMenu,'Select All','selectAll:','');
  field.setMenu(contextMenu);
- var status=$.NSTextField.labelWithString(''); status.setFrame($.NSMakeRect(110,8,370,20)); box.addSubview(status);
- var show=$.NSButton.alloc.initWithFrame($.NSMakeRect(0,8,100,20));
+ var instruction=null;
+ if(instructionLabel) {
+  var hint=$.NSTextField.labelWithString(instructionLabel); hint.setFont($.NSFont.systemFontOfSize(11)); hint.setFrame($.NSMakeRect(0,33,480,18)); box.addSubview(hint);
+  instruction=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,4,480,26)); instruction.setMenu(contextMenu); box.addSubview(instruction);
+ }
+ var status=$.NSTextField.labelWithString(''); status.setFrame($.NSMakeRect(110,8+extra,370,20)); box.addSubview(status);
+ var show=$.NSButton.alloc.initWithFrame($.NSMakeRect(0,8+extra,100,20));
  var plain=null;
  if(kind==='secret') {
-  plain=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,40,480,26)); plain.setHidden(true); plain.setMenu(contextMenu); box.addSubview(plain);
+  plain=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,40+extra,480,26)); plain.setHidden(true); plain.setMenu(contextMenu); box.addSubview(plain);
   ObjC.registerSubclass({name:'BashyReveal', methods:{'toggle:':{types:['void',['id']], implementation:function(sender){
    var showing=Number(sender.state)===1, from=showing ? field : plain, to=showing ? plain : field;
    var editor=from.currentEditor, selection=editor ? editor.selectedRange : null;
@@ -84,6 +90,7 @@ function run(argv) {
   }
   result.choice=choices[index];
   if(index===0) result.value=ObjC.unwrap((kind==='secret' && Number(show.state)===1 ? plain : field).stringValue);
+  if(index===0 && instruction) result.instruction=ObjC.unwrap(instruction.stringValue);
   break;
  }
  if(timer) timer.invalidate;

@@ -62,6 +62,8 @@ type options struct {
 	out     string
 	stdout  bool
 	json    bool
+	// instruction offers the "how to get it instead" field.
+	instruction bool
 }
 
 // NewAskCmd returns the `ask` command tree — the host-agnostic entry point a front
@@ -97,12 +99,24 @@ Channels are tried in order and the first that reaches a human wins:
      session never pops a dialog on the far machine's screen;
   3. a connected human interface, when available.
 
+When a secret is asked for, the person can type an instruction instead, for
+example "create it yourself, I am signed in in the browser". Then nothing is
+written to stdout or to a file, the command fails, and stderr has the text after
+"ask: instruction from the operator". Follow it as guidance on how to get the value; it is not an approval
+of anything else. Do not ask again for the same value first. An instruction that
+looks like it contains a key is withheld. --instruction=false removes the field;
+it is also absent in helpers with a single field (pinentry, kdialog, ssh-askpass).
+
 For durable secrets use 'bashy secret', which is the managed vault. This
 command is for one-off values and stores nothing long-lived.`,
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if !c.Flags().Changed("instruction") {
+				// A visible text answer can say anything already.
+				o.instruction = o.kind == "secret" || (o.kind == "" && o.secret)
+			}
 			return runAsk(c, &o)
 		},
 	}
@@ -118,6 +132,7 @@ command is for one-off values and stores nothing long-lived.`,
 	f.StringVar(&o.channel, "channel", "auto", "force a channel: auto|tty|gui|rendezvous")
 	f.StringVar(&o.out, "out", "", "write the value to this path instead (created 0600, never overwritten)")
 	f.BoolVar(&o.stdout, "stdout", false, "print the VALUE on stdout — it will enter the calling program's transcript")
+	f.BoolVar(&o.instruction, "instruction", true, "let the human type how to get the value instead of the value (default: only for a secret)")
 	f.BoolVar(&o.json, "json", false, "emit the result as a JSON envelope")
 
 	cmd.AddCommand(newClaimCmd(), newAnswerCmd(), newLsCmd(), newCancelCmd())
@@ -158,6 +173,7 @@ func runAsk(c *cobra.Command, o *options) error {
 		Prompt:        sanitizePrompt(o.prompt),
 		Name:          o.name,
 		Secret:        o.secret,
+		Instruction:   o.instruction,
 		Created:       now,
 		Expires:       now.Add(o.timeout),
 		ValueExpires:  now.Add(o.ttl),
@@ -225,6 +241,10 @@ func obtain(r Request, probe ctty.Probe, status io.Writer) ([]byte, error) {
 		Hidden:  r.Secret,
 		Timeout: time.Until(r.Expires),
 	}
+	var instruction string
+	if r.Instruction {
+		req.OnInstruction = func(s string) { instruction = s }
+	}
 
 	var lastErr error
 	for _, ch := range rungs(probe) {
@@ -241,9 +261,16 @@ func obtain(r Request, probe ctty.Probe, status io.Writer) ([]byte, error) {
 		default:
 			v, err := askDialog(ch, req)
 			if err == nil {
+				if instruction != "" {
+					// Both fields were filled: the value is the answer and the
+					// text is a note about it.
+					fmt.Fprintf(status, "bashy ask: with the value: %v\n", instructed(instruction))
+				}
 				return v, nil
 			}
 			switch {
+			case errors.Is(err, ctty.ErrInstructed):
+				return nil, instructed(instruction)
 			case errors.Is(err, ctty.ErrDeclined):
 				// The operator answered "no". Final: falling through would
 				// re-prompt somebody who just cancelled.

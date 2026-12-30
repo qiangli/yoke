@@ -115,6 +115,28 @@ func (t *Terminal) ReadLine(prompt string) ([]byte, error) {
 	return trimAnswer([]byte(line)), nil
 }
 
+// ReadAnswer reads the value and, when it is left empty and the request offers
+// an instruction, reads that on a second, visible line.
+func (t *Terminal) ReadAnswer(req Request) ([]byte, error) {
+	return readAnswer(req, t.ReadSecret, t.ReadLine)
+}
+
+func readAnswer(req Request, secret, line func(string) ([]byte, error)) ([]byte, error) {
+	read := line
+	if req.Hidden {
+		read = secret
+	}
+	value, err := read(req.Prompt)
+	if err != nil || len(value) > 0 || req.OnInstruction == nil {
+		return value, err
+	}
+	instruction, err := line(" Or say how to get it. The program reads this, so no key here (Enter to cancel): ")
+	if err != nil {
+		return nil, err
+	}
+	return req.finish(nil, string(instruction))
+}
+
 // trimAnswer strips ONE line terminator — the newline the terminal or a helper
 // appended — and nothing else.
 //

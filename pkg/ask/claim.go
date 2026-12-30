@@ -95,7 +95,15 @@ func claim(c *cobra.Command, r Request) error {
 
 	// Prefer this terminal. `claim` is interactive by definition — a human just
 	// typed it — so unlike the requesting side there is no ladder to walk.
-	value, err := readHere(c, r)
+	var instruction string
+	value, err := readHere(c, r, &instruction)
+	if errors.Is(err, ctty.ErrInstructed) {
+		if err := Instruct(r, instruction); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.ErrOrStderr(), "instruction delivered to %s\n", requesterLabel(r.Requester))
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -109,17 +117,18 @@ func claim(c *cobra.Command, r Request) error {
 // readHere reads the value on the operator's own terminal, falling back to this
 // command's stdin when there is no terminal (a piped `claim`, which is unusual but
 // legitimate in a script).
-func readHere(c *cobra.Command, r Request) ([]byte, error) {
+func readHere(c *cobra.Command, r Request, instruction *string) ([]byte, error) {
 	frame := renderFrame(r)
 	prompt := promptLine(r)
 
 	if t, err := ctty.Open(); err == nil {
 		defer t.Close()
 		fmt.Fprintln(t, frame)
-		if r.Secret {
-			return t.ReadSecret(prompt)
+		req := ctty.Request{Prompt: prompt, Hidden: r.Secret}
+		if r.Instruction {
+			req.OnInstruction = func(s string) { *instruction = s }
 		}
-		return t.ReadLine(prompt)
+		return t.ReadAnswer(req)
 	}
 
 	fmt.Fprintln(c.ErrOrStderr(), frame)
@@ -136,6 +145,7 @@ func readHere(c *cobra.Command, r Request) ([]byte, error) {
 // prompting. It is what a first-party UI calls after collecting the value in its
 // own modal, and it is also the scriptable form of claim.
 func newAnswerCmd() *cobra.Command {
+	var instruction bool
 	cmd := &cobra.Command{
 		Use:   "answer ID",
 		Short: "deliver a value to a pending request, reading it from stdin",
@@ -143,6 +153,9 @@ func newAnswerCmd() *cobra.Command {
 read from stdin, so it never appears in the process table or in shell history:
 
   printf %s "$value" | bashy ask answer a7f3c1d2
+
+With --instruction, stdin is not the value but how to get it. That text is
+shown to the requesting program, so it must not contain a key.
 
 This is the callback a first-party harness uses after collecting the value in
 its own UI (see the BASHY-ASK-V1 line ask prints on stderr).`,
@@ -165,6 +178,13 @@ its own UI (see the BASHY-ASK-V1 line ask prints on stderr).`,
 				// never a successful empty secret.
 				return fmt.Errorf("ask: refusing to deliver an empty value")
 			}
+			if instruction {
+				if err := Instruct(r, string(value)); err != nil {
+					return err
+				}
+				fmt.Fprintf(c.ErrOrStderr(), "instruction delivered to %s\n", requesterLabel(r.Requester))
+				return nil
+			}
 			if err := Answer(r, value); err != nil {
 				return err
 			}
@@ -172,6 +192,7 @@ its own UI (see the BASHY-ASK-V1 line ask prints on stderr).`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&instruction, "instruction", false, "stdin says how to get the value; it is shown to the requesting program")
 	return cmd
 }
 

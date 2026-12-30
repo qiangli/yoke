@@ -26,6 +26,8 @@ type FormRequest struct {
 type FormAnswer struct {
 	Choice string `json:"choice"`
 	Value  string `json:"value"`
+	// Instruction is the optional second field, only where the form offers it.
+	Instruction string `json:"instruction"`
 }
 
 // FormGUI displays a form on the attended desktop. A missing or dismissed
@@ -235,6 +237,7 @@ const macFormSrc = `ObjC.import('Cocoa');
 function run(argv) {
  var prompt=argv[0], title=argv[1], name=argv[2], kind=argv[3], choices=JSON.parse(argv[4]);
  var pattern=new RegExp(argv[5]), category=argv[6], peek=argv[7]==='true';
+ var instructionLabel=argv[8]||'', extra=instructionLabel ? 56 : 0;
  var app=$.NSApplication.sharedApplication; app.setActivationPolicy($.NSApplicationActivationPolicyRegular);
  // osascript has no Edit menu by default. Cocoa text fields dispatch these
  // standard actions through the menu's key equivalents.
@@ -257,18 +260,23 @@ function run(argv) {
  alert.setInformativeText(prompt+'\nClipboard history apps and Universal Clipboard may keep a copy.');
  for (var i=0;i<choices.length;i++) alert.addButtonWithTitle(choices[i]);
  var clipIndex=choices.indexOf('Use clipboard'), clipButton=clipIndex<0 ? null : alert.buttons.objectAtIndex(clipIndex);
- var box=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,480,90));
- var label=$.NSTextField.labelWithString(name); label.setFrame($.NSMakeRect(0,67,480,20)); box.addSubview(label);
- var field=(kind==='secret' ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(0,40,480,26)); box.addSubview(field);
+ var box=$.NSView.alloc.initWithFrame($.NSMakeRect(0,0,480,90+extra));
+ var label=$.NSTextField.labelWithString(name); label.setFrame($.NSMakeRect(0,67+extra,480,20)); box.addSubview(label);
+ var field=(kind==='secret' ? $.NSSecureTextField : $.NSTextField).alloc.initWithFrame($.NSMakeRect(0,40+extra,480,26)); box.addSubview(field);
  var contextMenu=$.NSMenu.alloc.initWithTitle('Edit');
  editItem(contextMenu,'Cut','cut:',''); editItem(contextMenu,'Copy','copy:','');
  editItem(contextMenu,'Paste','paste:',''); editItem(contextMenu,'Select All','selectAll:','');
  field.setMenu(contextMenu);
- var status=$.NSTextField.labelWithString(''); status.setFrame($.NSMakeRect(110,8,370,20)); box.addSubview(status);
- var show=$.NSButton.alloc.initWithFrame($.NSMakeRect(0,8,100,20));
+ var instruction=null;
+ if(instructionLabel) {
+  var hint=$.NSTextField.labelWithString(instructionLabel); hint.setFont($.NSFont.systemFontOfSize(11)); hint.setFrame($.NSMakeRect(0,33,480,18)); box.addSubview(hint);
+  instruction=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,4,480,26)); instruction.setMenu(contextMenu); box.addSubview(instruction);
+ }
+ var status=$.NSTextField.labelWithString(''); status.setFrame($.NSMakeRect(110,8+extra,370,20)); box.addSubview(status);
+ var show=$.NSButton.alloc.initWithFrame($.NSMakeRect(0,8+extra,100,20));
  var plain=null;
  if(kind==='secret') {
-  plain=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,40,480,26)); plain.setHidden(true); plain.setMenu(contextMenu); box.addSubview(plain);
+  plain=$.NSTextField.alloc.initWithFrame($.NSMakeRect(0,40+extra,480,26)); plain.setHidden(true); plain.setMenu(contextMenu); box.addSubview(plain);
   ObjC.registerSubclass({name:'BashyReveal', methods:{'toggle:':{types:['void',['id']], implementation:function(sender){
    var showing=Number(sender.state)===1, from=showing ? field : plain, to=showing ? plain : field;
    var editor=from.currentEditor, selection=editor ? editor.selectedRange : null;
@@ -317,6 +325,7 @@ function run(argv) {
   }
   result.choice=choices[index];
   if(index===0) result.value=ObjC.unwrap((kind==='secret' && Number(show.state)===1 ? plain : field).stringValue);
+  if(index===0 && instruction) result.instruction=ObjC.unwrap(instruction.stringValue);
   break;
  }
  if(timer) timer.invalidate;
@@ -324,7 +333,7 @@ function run(argv) {
 }`
 
 const windowsFormSrc = `
-param([string]$Text,[string]$Title,[string]$Kind,[string]$Choices,[string]$Pattern,[string]$Category,[string]$Peek)
+param([string]$Text,[string]$Title,[string]$Kind,[string]$Choices,[string]$Pattern,[string]$Category,[string]$Peek,[string]$Instruction)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $labels = ConvertFrom-Json -InputObject $Choices
@@ -338,6 +347,12 @@ $show.Add_CheckedChanged({ $t.UseSystemPasswordChar = -not $show.Checked })
 $show.Visible=($Kind -eq 'secret')
 $status=New-Object System.Windows.Forms.Label; $status.SetBounds(105,205,670,24)
 $f.Controls.AddRange(@($l,$t,$show,$status))
+$extra=0; $i2=New-Object System.Windows.Forms.TextBox
+if($Instruction -ne '') {
+ $extra=60; $f.Height=350+$extra
+ $h=New-Object System.Windows.Forms.Label; $h.Text=$Instruction; $h.SetBounds(15,237,760,20)
+ $i2.SetBounds(15,260,760,28); $f.Controls.AddRange(@($h,$i2))
+}
 $script:chosen=''; $script:value=''; $script:clipButton=$null
 function Read-Clipboard { try { return [System.Windows.Forms.Clipboard]::GetText() } catch { return '' } }
 function Clipboard-Reason([string]$v) {
@@ -352,7 +367,7 @@ function Refresh-Clipboard {
  $script:clipButton.Enabled=($why -eq ''); $status.Text=$why
 }
 for($i=0;$i -lt $labels.Count;$i++) {
- $b=New-Object System.Windows.Forms.Button; $b.Text=$labels[$i]; $b.SetBounds((15+$i*155),245,150,32)
+ $b=New-Object System.Windows.Forms.Button; $b.Text=$labels[$i]; $b.SetBounds((15+$i*155),(245+$extra),150,32)
  if($b.Text -eq 'Use clipboard') { $script:clipButton=$b }
  $b.Add_Click({
   if($this.Text -eq 'Use clipboard') {
@@ -368,5 +383,8 @@ for($i=0;$i -lt $labels.Count;$i++) {
 $timer=New-Object System.Windows.Forms.Timer; $timer.Interval=350
 $timer.Add_Tick({ Refresh-Clipboard }); if($Peek -ne 'false') { $timer.Start() }
 $f.Add_Shown({ Refresh-Clipboard; $f.Activate(); $t.Focus() }); [void]$f.ShowDialog(); $timer.Stop(); $timer.Dispose()
-@{choice=$script:chosen; value=$script:value} | ConvertTo-Json -Compress
+$said=''; if($labels.Count -gt 0 -and $script:chosen -eq $labels[0]) { $said=$i2.Text }
+$json=@{choice=$script:chosen; value=$script:value; instruction=$said} | ConvertTo-Json -Compress
+# ASCII only: the console code page would change accents and other scripts.
+[regex]::Replace($json,'[^\x00-\x7F]',{ param($m) '\u{0:x4}' -f [int][char]$m.Value })
 `
