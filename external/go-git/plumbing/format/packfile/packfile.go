@@ -2,6 +2,7 @@ package packfile
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
@@ -144,14 +145,20 @@ func (p *Packfile) getObjectSize(h *ObjectHeader) (int64, error) {
 	case plumbing.CommitObject, plumbing.TreeObject, plumbing.BlobObject, plumbing.TagObject:
 		return h.Length, nil
 	case plumbing.REFDeltaObject, plumbing.OFSDeltaObject:
-		buf := sync.GetBytesBuffer()
-		defer sync.PutBytesBuffer(buf)
-
-		if _, _, err := p.s.NextObject(buf); err != nil {
+		// The two sizes open the delta; the rest of it, which can be as
+		// large as the object, stays unread.
+		rc, err := p.s.ReadObject()
+		if err != nil {
+			return 0, err
+		}
+		defer rc.Close()
+		var head [2 * binary.MaxVarintLen64]byte
+		n, err := io.ReadFull(rc, head[:])
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return 0, err
 		}
 
-		return p.getDeltaObjectSize(buf)
+		return p.getDeltaObjectSize(bytes.NewBuffer(head[:n]))
 	default:
 		return 0, ErrInvalidObject.AddDetails("type %q", h.Type)
 	}

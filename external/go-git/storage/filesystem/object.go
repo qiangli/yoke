@@ -328,7 +328,19 @@ func (s *ObjectStorage) EncodedObjectSize(h plumbing.Hash) (
 		return size, nil
 	}
 
-	return s.encodedObjectSizeFromPackfile(h)
+	size, err = s.encodedObjectSizeFromPackfile(h)
+	if err == plumbing.ErrObjectNotFound {
+		// As EncodedObject does: look in the shared object repositories.
+		dotgits, e := s.dir.Alternates()
+		if e == nil {
+			for _, dg := range dotgits {
+				if size, e := NewObjectStorage(dg, s.objectCache).EncodedObjectSize(h); e == nil {
+					return size, nil
+				}
+			}
+		}
+	}
+	return size, err
 }
 
 // EncodedObject returns the object with the given hash, by searching for it in

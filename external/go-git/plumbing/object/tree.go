@@ -102,6 +102,12 @@ func (t *Tree) Size(path string) (int64, error) {
 	return t.s.EncodedObjectSize(e.Hash)
 }
 
+// EntrySize returns the plaintext size of the object an entry names,
+// without reading the object into memory.
+func (t *Tree) EntrySize(e *TreeEntry) (int64, error) {
+	return t.s.EncodedObjectSize(e.Hash)
+}
+
 // Tree returns the tree identified by the `path` argument.
 // The path is interpreted as relative to the tree receiver.
 func (t *Tree) Tree(path string) (*Tree, error) {
