@@ -61,6 +61,7 @@
 
 <main id="bd-page" aria-busy="true">
   <bashy-needs id="bd-needs-box" data-gauge-detail="needs"></bashy-needs>
+  <!--board-pulse-->
   <!-- The planning panel: opened by the box's "Plan with me". The waiting
        requests (renderNeeds), the open sprints and backlog from the agenda
        record, and a conversation with the steward. A message there decides
@@ -75,7 +76,7 @@
       <section id="bd-plan-talk" aria-label="Conversation"></section>
     </div>
   </section>
-  <bashy-stats compact></bashy-stats>
+  <bashy-stats compact details-only></bashy-stats>
   <div id="bd-body">
   <bashy-sprint></bashy-sprint>
   <bashy-agents></bashy-agents>

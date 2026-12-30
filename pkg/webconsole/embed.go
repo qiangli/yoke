@@ -313,7 +313,7 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 
 // injectTopBar adds what the top of every page shares: the header's chat icon,
 // bell and settings, the Needs you box where the page has none of its own, and on
-// Apps and Team the stats strip. page_links.js fills them and follows the two settings. Each part is
+// Apps, Team and Sprint the stats strip. page_links.js fills them and follows the two settings. Each part is
 // written only for a visitor who may read its record.
 func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	if !slices.Contains([]string{"index.html", "today.html", "team.html", "board.html"}, page) {
@@ -355,6 +355,10 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 	if page == "today.html" && needs { // its stats strip and its list of requests are its own
 		return bytes.Replace(doc, []byte("<!--top-needs-->"), []byte(box), 1)
 	}
+	const pulse = `<bashy-pulse id="top-stats" role="group" aria-label="Your day at a glance" placeholder="0 agents live · 0 sprints running · 0 todos open · 0 of 0 machines online · cpu 0% · mem 0% · disk 0% · quota left 0% · 0 decisions"></bashy-pulse><script defer src="pulse.js"></script>`
+	if page == "board.html" && stats {
+		return bytes.Replace(doc, []byte("<!--board-pulse-->"), []byte(pulse), 1)
+	}
 	if page != "index.html" && page != "team.html" || !needs && !stats {
 		return doc
 	}
@@ -363,7 +367,7 @@ func (s *server) injectTopBar(r *http.Request, doc []byte, page string) []byte {
 		strip += box
 	}
 	if stats {
-		strip += `<bashy-pulse id="top-stats" role="group" aria-label="Your day at a glance" placeholder="0 agents live · 0 sprints running · 0 todos open · 0 of 0 machines online · cpu 0% · mem 0% · disk 0%"></bashy-pulse><script src="pulse.js"></script>`
+		strip += pulse
 	}
 	return bytes.Replace(doc, []byte("</header>"), []byte(strip+`</div>`), 1)
 }

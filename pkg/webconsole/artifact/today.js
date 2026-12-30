@@ -68,7 +68,7 @@
     }
     // Only pages this console serves now get a link.
     const sprint = destinations.get('sprint');
-    if (statusEl && sprint) statusEl.links = { agent: sprint, sprint: sprint, todo: sprint };
+    if (statusEl && sprint) statusEl.links = { agent: sprint, sprint: sprint, todo: sprint, 'quota left': sprint + '#quota', decision: sprint + '#needs' };
     return destinations;
   });
 

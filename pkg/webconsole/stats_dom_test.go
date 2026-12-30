@@ -9,13 +9,19 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/emulation"
+	"github.com/chromedp/cdproto/page"
 	"github.com/chromedp/chromedp"
+	"github.com/qiangli/yoke/pkg/atlas"
 	"github.com/qiangli/yoke/pkg/board"
 )
 
@@ -87,7 +93,7 @@ const statsLayoutProbe = `(() => {
     wider: document.querySelector("bashy-stats").getBoundingClientRect().right > window.innerWidth + 1});
 })()`
 
-// One image per stat, on the shared part as the sprint board draws it.
+// One image per stat, on the shared part as the Steward dashboard draws it.
 //
 // Before Sprint 968 a dial or a count carried a 16 px icon above a second
 // graphic, a count's figure was shorter than a dial's, so the rows had two
@@ -119,6 +125,8 @@ func TestDOMStatsOneImagePerStat(t *testing.T) {
 		if err := chromedp.Run(ctx,
 			emulation.SetDeviceMetricsOverride(c.width, c.height, float64(c.scale), c.mobile),
 			chromedp.Navigate(url+"/sprint/"),
+			// Exercise the full Steward component with the same board fixture.
+			chromedp.Evaluate(`document.querySelector('bashy-stats').replaceWith(document.createElement('bashy-stats'))`, nil),
 			chromedp.Poll(drawn, nil, chromedp.WithPollingTimeout(20*time.Second)),
 			chromedp.Evaluate(statsLayoutProbe, &raw),
 		); err != nil {
@@ -234,4 +242,75 @@ func TestDOMStatsOneImagePerStat(t *testing.T) {
 	if darkFill == "" || darkFill == lightFill {
 		t.Errorf("the figure has one colour in dark and in light: dark=%q light=%q", darkFill, lightFill)
 	}
+}
+
+func TestSprintStatsDetails(t *testing.T) {
+	stubBoard(t)
+	base := collectBoardFn
+	stubBoardWith(t, func() *board.Board {
+		b, _ := base(context.Background())
+		for _, g := range gaugeRecords() {
+			if g.Cue != "alarm" && g.Cue != "review" {
+				b.Gauges = append(b.Gauges, g)
+			}
+		}
+		b.Panels = append(b.Panels, board.PanelView{ID: "quota", Title: "Quota", Columns: []string{"provider", "account", "window", "headroom", "status"}, Rows: [][]string{{"Example", "Standard", "Weekly", "0.925", "ok"}}})
+		return b
+	})
+	feed := newFakeTodayFeed(t, "<p>Feed</p>")
+	url, ctx, errs := domEnvWrapped(t, Options{Panels: []Panel{
+		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
+		{Name: "sprint", Label: "Sprint", Path: "/sprint/", Available: true, Mode: atlas.WebInProcess},
+	}}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/sprint/stream" {
+				v := boardMapThrough(next, r)
+				v["needs"] = map[string]any{"count": 2, "severity": "amber", "approvals": 2, "newest_approval": map[string]string{"title": "Review the release plan"}}
+				writeStreamSnapshot(w, v)
+				<-r.Context().Done()
+				return
+			}
+			if r.URL.Path == "/today/data.json" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"stats":"4 agents live · 3 sprints running · 8 todos open · 2 of 3 machines online · cpu 34% · mem 48% · disk 63% · quota left 92.5% · 2 decisions"}`))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	run := func(a ...chromedp.Action) {
+		t.Helper()
+		if err := chromedp.Run(ctx, a...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const quota = `#top-stats a[href$="#quota"]`
+	const needs = `#top-stats a[href$="#needs"]`
+	run(chromedp.Navigate(url+"/sprint/"),
+		chromedp.Poll(`document.querySelector('`+quota+` b')?.textContent==="92.5%" &&
+            document.querySelector('`+needs+` b')?.textContent==="2" &&
+            document.querySelector('bashy-stats tr[data-account]') &&
+            !document.querySelector('bashy-stats .instruments, #top-stats .pulse-high')`, nil))
+	for _, width := range []int64{1440, 390} {
+		run(chromedp.EmulateViewport(width, 844), chromedp.Poll(`[...document.querySelectorAll('#top-stats .pulse-tile')].every(t=>t.scrollWidth<=t.clientWidth+1 && t.getBoundingClientRect().right<=innerWidth)`, nil))
+		if dir := os.Getenv("BASHY_TEST_SHOTS"); dir != "" {
+			for _, theme := range []string{"light", "dark"} {
+				var buf []byte
+				run(chromedp.Evaluate(`document.documentElement.dataset.theme='`+theme+`'`, nil), chromedp.Sleep(350*time.Millisecond), chromedp.ActionFunc(func(ctx context.Context) error {
+					// Capture the header and details above the fixed footer.
+					var err error
+					buf, err = page.CaptureScreenshot().WithClip(&page.Viewport{Width: float64(width), Height: 780, Scale: 1}).Do(ctx)
+					return err
+				}))
+				if err := os.WriteFile(filepath.Join(dir, "sprint-"+strconv.FormatInt(width, 10)+"-"+theme+".png"), buf, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	run(chromedp.Click(quota, chromedp.ByQuery), chromedp.WaitVisible("bashy-stats [data-vendors][open] tr[data-account]", chromedp.ByQuery),
+		chromedp.Click(needs, chromedp.ByQuery), chromedp.WaitVisible("#bd-plan", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#top-stats').show("cpu 25%")`, nil),
+		chromedp.Poll(`document.querySelector('`+quota+` b').textContent==="–" && document.querySelector('`+needs+` b').textContent==="–"`, nil))
+	assertNoJSErrors(t, "Sprint stats", errs())
 }

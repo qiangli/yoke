@@ -33,9 +33,10 @@ type Gauge struct {
 	Command string   `json:"command"`
 }
 type GaugeFile struct {
-	SchemaVersion string    `json:"schema"`
-	GeneratedAt   time.Time `json:"generated_at"`
-	Gauges        []Gauge   `json:"gauges"`
+	SchemaVersion string     `json:"schema"`
+	GeneratedAt   time.Time  `json:"generated_at"`
+	Gauges        []Gauge    `json:"gauges"`
+	PageAt        *time.Time `json:"page_at,omitempty"`
 }
 type gaugeSpec struct {
 	ID, Cue, Label, Detail, Command string
@@ -297,31 +298,57 @@ func gaugesPanel() Panel {
 	}}
 }
 
-func (b *Board) snapshot() GaugeFile { return GaugeFile{"bashy-gauges-v1", b.GeneratedAt, b.Gauges} }
+func (b *Board) snapshot() GaugeFile {
+	return GaugeFile{SchemaVersion: "bashy-gauges-v1", GeneratedAt: b.GeneratedAt, Gauges: b.Gauges}
+}
+
+// WritePageGauges records that the Sprint page service supplied a reading.
+// The independent steward duty can refresh gauges on a headless host.
+func (b *Board) WritePageGauges() error {
+	dir, err := steward.DefaultDir()
+	if err != nil {
+		return err
+	}
+	f := b.snapshot()
+	f.PageAt = &b.GeneratedAt
+	return steward.WriteGaugeFile(dir, f)
+}
+
 func (b *Board) WriteGauges() error {
 	dir, err := steward.DefaultDir()
 	if err != nil {
 		return err
 	}
-	return steward.WriteGaugeFile(dir, b.snapshot())
+	// A duty refresh must neither claim nor erase a recent page reading.
+	f := b.snapshot()
+	if prior, err := readGaugeFile(dir); err == nil {
+		f.PageAt = prior.PageAt
+	}
+	return steward.WriteGaugeFile(dir, f)
 }
+
 func ReadGauges() ([]Gauge, error) {
 	dir, err := steward.DefaultDir()
 	if err != nil {
 		return nil, err
 	}
+	f, err := readGaugeFile(dir)
+	return f.Gauges, err
+}
+
+func readGaugeFile(dir string) (GaugeFile, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "gauges.json"))
 	if err != nil {
-		return nil, err
+		return GaugeFile{}, err
 	}
 	var f GaugeFile
 	if err = json.Unmarshal(data, &f); err != nil {
-		return nil, err
+		return GaugeFile{}, err
 	}
 	if f.SchemaVersion != "bashy-gauges-v1" {
-		return nil, fmt.Errorf("unsupported gauge file: refresh with bashy steward gauges")
+		return GaugeFile{}, fmt.Errorf("unsupported gauge file: refresh with bashy steward gauges")
 	}
-	return f.Gauges, nil
+	return f, nil
 }
 
 func gaugesCommand(sources []Source) *cobra.Command {

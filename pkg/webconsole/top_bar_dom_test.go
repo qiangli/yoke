@@ -75,7 +75,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	shot("bell")
 	for _, page := range []string{"/today/", "/team/", "/sprint/"} {
 		run(page, chromedp.Navigate(base+page))
-		is(page, seen+`('#needs-btn')&&![...document.querySelectorAll('#today-needs,#today-status,#top-needs,#top-stats,#bd-needs-box,#bd-page>bashy-stats')].some(e=>e.getClientRects().length)`)
+		is(page, seen+`('#needs-btn')&&![...document.querySelectorAll('#today-needs,#today-status,#top-needs,#top-stats,#bd-needs-box')].some(e=>e.getClientRects().length)`)
 	}
 	run("open the list", chromedp.Click("#needs-btn", chromedp.ByQuery))
 	is("the list", seen+`('#bd-plan')`)

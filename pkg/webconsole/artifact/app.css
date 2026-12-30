@@ -429,14 +429,14 @@ body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats, #team-page) {
 @media (max-width: 900px) { :root { --page-gap: 1rem; } }
 @media (max-width: 600px) { :root { --page-gap: .75rem; --page-top: .75rem; } }
 #top-strip { width: var(--page); margin: var(--page-top) auto 0; display: grid; gap: 1rem; }
-#bd-page > :is(bashy-needs, bashy-stats, #bd-plan) { margin: 0 0 1rem; }
+#bd-page > :is(bashy-needs, #top-stats, bashy-stats, #bd-plan) { margin: 0 0 1rem; }
 #today-page > bashy-needs { margin: 0 0 1rem; }
 /* Today lists the requests themselves; the box is its line when none waits. */
 #today-page:has(> #today-needs:not([hidden])) > #top-needs { display: none; }
 #top-strip > script { display: none; }
 #top-strip bashy-needs { margin: 0; }
 body.no-needs :is(#today-needs, #bd-needs-box, #top-needs),
-body.no-stats :is(#today-status, #bd-page > bashy-stats, #top-stats),
+body.no-stats :is(#today-status, #top-stats),
 body.no-needs.no-stats #top-strip { display: none !important; }
 #bar .iconbtn[hidden] { display: none; }
 #needs-btn, #chat-btn { position: relative; flex: none; }

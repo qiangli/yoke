@@ -474,7 +474,7 @@ function newSprintLink() {
   return a;
 }
 
-// Work counts only. CPU, memory and disk are read once, from the gauges above.
+// Work counts only. CPU, memory and disk are read once, from the general stats.
 function renderSummary(d) {
   const s = d.summary || {};
   const cells = [
@@ -1982,7 +1982,15 @@ function init() {
   document.addEventListener("bashy-plan", openPlan);
   $("bd-plan-close").addEventListener("click", () => { $("bd-plan").hidden = true; });
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
-  if (params.has("needs")) openPlan();
+  function openDetail(query) {
+    if (query.has("needs")) openPlan();
+    if (query.has("quota")) document.querySelector("bashy-stats").open({detail:"quota"});
+  }
+  openDetail(params);
+  window.addEventListener("hashchange", () => {
+    openDetail(new URLSearchParams(location.hash.slice(1)));
+    writeHash();
+  });
   $("needs-btn")?.addEventListener("click", (e) => { e.preventDefault(); openPlan(); });
   state.all = params.get("all") === "1";
   state.runbook = params.get("runbook") || "";

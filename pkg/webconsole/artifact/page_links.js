@@ -167,7 +167,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const get = id => document.getElementById(id);
   const bell = get('needs-btn'), box = get('top-needs'), stats = get('top-stats');
   const framed = window.top !== window;
-  if (framed) get('top-strip')?.remove(); // the page around it has the bar
+  if (framed) { stats?.remove(); get('top-strip')?.remove(); } // the page around it has the bar
   let open = 0, failed = 0;
   function paint() {
     const look = bashyLook.read(), noNeeds = !look.showNeeds;
@@ -227,7 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try { stats.show((await read('today/data.json')).stats); } catch {}
   }
   const all = () => { paint(); readNeeds(); readStats(); };
-  if (stats && bell) stats.links = {agent: 'sprint/', sprint: 'sprint/', todo: 'sprint/'};
+  if (stats && bell) stats.links = {agent: 'sprint/', sprint: 'sprint/', todo: 'sprint/', 'quota left': 'sprint/#quota', decision: 'sprint/#needs'};
   box?.addEventListener('bashy-plan', () => { location.href = bell.href; });
   // The tab's own storage: a page held beside the chat follows the one around it.
   window.addEventListener('storage', e => { if (e.key === bashyLook.KEY) all(); });

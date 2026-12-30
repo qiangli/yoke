@@ -132,3 +132,26 @@ func TestPanelGaugeEntries(t *testing.T) {
 	check("decisions", 0, "ok", "")
 	check("flat-tire", 0, "ok", "")
 }
+
+func TestOnlySprintRefreshesPageTime(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("BASHY_STEWARD_DIR", dir)
+	now := time.Now().UTC()
+	b := Board{GeneratedAt: now}
+	if err := b.WriteGauges(); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := readGaugeFile(dir); err != nil || f.PageAt != nil {
+		t.Fatal("headless duty marked a page reading", err)
+	}
+	if err := b.WritePageGauges(); err != nil {
+		t.Fatal(err)
+	}
+	b.GeneratedAt = now.Add(time.Minute)
+	if err := b.WriteGauges(); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := readGaugeFile(dir); err != nil || f.PageAt == nil || !f.PageAt.Equal(now) || !f.GeneratedAt.Equal(b.GeneratedAt) {
+		t.Fatal("duty changed page timestamp", err)
+	}
+}
