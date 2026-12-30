@@ -82,6 +82,12 @@ func TestGatewayTodoReporter(t *testing.T) {
 }
 
 func TestGatewayAssistantWithoutOwnerNamesAssistant(t *testing.T) {
+	for _, name := range []string{
+		"BASHY_PRINCIPAL", "WEAVE_CONDUCTOR", "BASHY_AGENT_ID", "BASHY_AGENT", "WEAVE_AGENT",
+		"BASHY_INSTANCE_UUID", "BASHY_INSTANCE", "BASHY_SESSION_CLAIM",
+	} {
+		t.Setenv(name, "")
+	}
 	isolatedHome(t)
 	bus.SetGatewayAssistant()
 	t.Cleanup(func() { bus.SetGatewayRecord("", "") })
