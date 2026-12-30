@@ -325,7 +325,7 @@ func (s *server) boardSnapshot(r *http.Request) (boardView, error) {
 		All:         all,
 		SprintTotal: len(b.Sprints), RunTotal: len(b.Runs), TodoTotal: len(b.Todos),
 		BashyHidden: b.BashyHidden,
-		NeedsYou:    needsForBoard(time.Now()),
+		NeedsYou:    append(needsForBoard(time.Now()), s.terminalWaits(time.Now())...),
 	}
 	if who, _ := s.needAnswerer(r); who != "" {
 		v.CanAnswer = true

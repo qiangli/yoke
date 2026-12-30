@@ -302,6 +302,14 @@
   pollChatAlert();
   alertTimer = setInterval(pollChatAlert, 3000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
+  // A wait's Open terminal button (dashboard.js) asks for that agent's
+  // terminal here, in place, instead of leaving the chat.
+  document.addEventListener('today-wait-open', (e) => {
+    const a = agents.find(x => x.session_key && x.session_key === e.detail.session) || current();
+    if (!a) return;
+    if (a.id !== active) choose(a, false);
+    if (!terminal.hidden && !terminal.disabled) terminal.click();
+  });
   const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.

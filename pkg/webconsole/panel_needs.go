@@ -106,10 +106,21 @@ func (s *server) handleBoardNeeds(w http.ResponseWriter, _ *http.Request) {
 			newest = &r
 		}
 	}
+	// Terminal waits wait on the person in the same box, so the light
+	// read counts them and names the newest of either kind: that pair is
+	// what the chat alert watches to announce a new arrival.
+	waits := s.terminalWaits(now)
+	open += len(waits)
 	out["count"], out["approvals"], out["severity"] = open, open, "none"
 	if newest != nil {
 		out["severity"] = "red"
 		out["newest_approval"] = map[string]string{"id": newest.ID, "title": newest.Approval.Need.Title}
+	}
+	for _, wt := range waits {
+		if newest == nil || wt.Created.After(newest.Created) {
+			out["severity"] = "red"
+			out["newest_approval"] = map[string]string{"id": wt.ID, "title": wt.Title}
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
@@ -151,6 +162,13 @@ type needView struct {
 	Created    time.Time            `json:"created"`
 	Deadline   time.Time            `json:"deadline,omitzero"`
 	AgeSeconds int                  `json:"age_seconds"`
+	// A terminal wait (today_waits.go) rides this same view: WaitKind names
+	// its shape, SessionKey addresses its terminal, and Fingerprint is the
+	// prompt that was shown. Empty for an ordinary request.
+	WaitKind    string `json:"wait_kind,omitempty"`
+	SessionKey  string `json:"session_key,omitempty"`
+	WaitAgent   string `json:"wait_agent,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 	ask.NeedContext
 }
 
@@ -265,6 +283,8 @@ type needAnswerBody struct {
 	Verdict string `json:"verdict"` // allow | deny
 	Option  string `json:"option,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// Text is a free-text terminal answer; Reason never reaches a terminal.
+	Text string `json:"text,omitempty"`
 }
 
 // handleNeedAnswer is one of the board's two writes: the human answers one
@@ -282,11 +302,15 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "malformed request"})
 		return
 	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if _, _, isWait := parseWaitID(id); isWait {
+		s.handleWaitAnswer(w, r, id, in)
+		return
+	}
 	if in.Verdict != ask.VerdictAllow && in.Verdict != ask.VerdictDeny {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "verdict must be allow or deny"})
 		return
 	}
-	id := strings.TrimSpace(r.PathValue("id"))
 	req, err := ask.Find(id)
 	if err != nil || !req.IsNeed() {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no needs request " + id})
