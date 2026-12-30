@@ -210,3 +210,36 @@ func TestTodayChatAlertSound(t *testing.T) {
 	}
 	assertNoJSErrors(t, "chat alert sound", errs())
 }
+
+// A-183/A-184 at desktop width: the same arrival shows above the input
+// inside the card and sounds once after a touch.
+func TestTodayChatAlertDesktopWidth(t *testing.T) {
+	fx := &alertFixture{}
+	base, ctx, errs := todayDOMEnv(t, `<!doctype html><html><body><p>feed</p></body></html>`, fx.wrap)
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(1200, 844),
+		chromedp.Navigate(base+"/today/"),
+		alertPoll(`!!document.querySelector('#today-chat-input')`),
+		chromedp.Sleep(600*time.Millisecond),
+		chromedp.Evaluate(`window.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true})); document.querySelector('#today-chat-input')?.focus(); true`, nil),
+	); err != nil {
+		t.Fatal(err)
+	}
+	fx.phase.Store(1)
+	var sounds int
+	var above bool
+	if err := chromedp.Run(ctx,
+		alertPoll(`(() => { const a = document.querySelector('#today-chat-alert'); return !!a && !a.hidden && a.innerText.includes('Ship the fix?'); })()`),
+		chromedp.Evaluate(`Number(document.querySelector('#today-chat-alert')?.dataset.sounds || 0)`, &sounds),
+		chromedp.Evaluate(`(() => { const a = document.querySelector('#today-chat-alert')?.getBoundingClientRect(), i = document.querySelector('#today-chat-input')?.getBoundingClientRect(), c = document.querySelector('#today-chat-card')?.getBoundingClientRect(); return !!a && !!i && !!c && a.bottom <= i.top + 24 && a.left >= c.left && a.right <= c.right + 1; })()`, &above),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if sounds != 1 {
+		t.Errorf("sounds = %d at desktop width, want 1 for the new question after a touch", sounds)
+	}
+	if !above {
+		t.Errorf("chat alert is not one line above the input inside the chat card at desktop width")
+	}
+	assertNoJSErrors(t, "chat alert desktop", errs())
+}
