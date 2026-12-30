@@ -180,7 +180,7 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 	join := func(v any) string { return strings.Join(toStrings(v), "|") }
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 	); err != nil {
 		t.Fatal(err)
@@ -250,12 +250,13 @@ func TestDOMSprintNeedsYouReportsStandApart(t *testing.T) {
 		t.Errorf("after the clear: %v", got)
 	}
 
-	// Someone who cannot answer sees the reports, and no button.
-	answer = false
+	// Someone who cannot answer sees the reports, and no button. Nothing was
+	// cleared here, or the stream would take the reports away again after 50 ms.
+	answer, cleared = false, 0
 	needs = []any{needsApproval, needsQuestion, reportRow(1, "Report one")}
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-reports`, chromedp.ByQuery),
 	); err != nil {
 		t.Fatal(err)
@@ -309,7 +310,7 @@ func TestDOMSprintNeedsYouSaysWhatHappens(t *testing.T) {
 	var raw string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		chromedp.Evaluate(read, &raw),
 	); err != nil {

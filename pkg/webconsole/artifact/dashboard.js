@@ -191,8 +191,19 @@
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(n);
     }
-    host.querySelectorAll(":scope > .need-host").forEach(h => h.remove());
+    const isRow = (r, n) => r.dataset.outpost === (n.outpost || "local") &&
+      (r.dataset.needId === (n.id || n.short) || (!r.dataset.needId && r.dataset.need === n.short));
+    for (const r of existing) if (!asks.some((n) => isRow(r, n))) { existing.delete(r); r.remove(); }
+    // A heading that says the same stays the same element: replacing its sign-in
+    // link between press and release would lose the click.
+    const heads = new Set(host.querySelectorAll(":scope > .need-host"));
     let ref = head;
+    const place = (heading) => {
+      const same = [...heads].find((h) => h.isEqualNode(heading));
+      heads.delete(same);
+      if (!same || ref.nextElementSibling !== same) ref.after(same || heading);
+      ref = same || heading;
+    };
     for (const [name, items] of groups) {
       // A combined view supplies each console's own mount and permission.
       // Never apply one console's capability to a different outpost.
@@ -216,8 +227,7 @@
           login.href = dest;
           heading.append(login);
         }
-        ref.after(heading);
-        ref = heading;
+        place(heading);
       } else if (reachable && !canAnswer) {
         const heading = el("h3", "need-host");
         if (phone) heading.append(onComputer());
@@ -226,12 +236,10 @@
           login.href = new URL("login", mount);
           heading.append(login);
         }
-        ref.after(heading);
-        ref = heading;
+        place(heading);
       }
       for (const n of items) {
-        const row = [...existing].find(r => r.dataset.outpost === name &&
-          (r.dataset.needId === (n.id || n.short) || (!r.dataset.needId && r.dataset.need === n.short)));
+        const row = [...existing].find((r) => isRow(r, n));
         if (row && reachable && row.dataset.mount === mount.href &&
             !!row.querySelector("input") === !!canAnswer && needRowInUse(row)) {
           existing.delete(row);
@@ -242,11 +250,12 @@
         fresh.dataset.outpost = name;
         if (reachable) fresh.dataset.mount = mount.href;
         if (row?.querySelector("details[open]") && fresh.querySelector("details")) fresh.querySelector("details").open = true;
+        if (row) { existing.delete(row); row.remove(); } // or the next heading would have to move
         ref.after(fresh);
         ref = fresh;
       }
     }
-    for (const row of existing) row.remove();
+    for (const gone of [...existing, ...heads]) gone.remove();
     // Clear-all is local to this board and cannot cover a combined feed.
     const reports = ns.filter((n) => n.report);
     const local = reports.every(n => !n.outpost || d.outposts?.[n.outpost]?.mount === base.pathname);

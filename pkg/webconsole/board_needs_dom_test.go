@@ -4,6 +4,7 @@ package webconsole
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,7 +39,7 @@ func TestDOMSprintNeedsYouReadOnly(t *testing.T) {
 		chromedp.WaitVisible(`bashy-needs[data-severity]`, chromedp.ByQuery),
 		chromedp.Text(`bashy-needs`, &box, chromedp.ByQuery),
 		// The list lives in the planning panel, opened from the one box.
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need`, chromedp.ByQuery),
 		chromedp.Text(`#bd-needs`, &text, chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelectorAll("#bd-needs .acts button").length`, &buttons),
@@ -155,7 +156,7 @@ func TestDOMSprintNeedsYouAnswerButtons(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		// The list lives in the planning panel, opened from the one box.
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		chromedp.Evaluate(`[...document.querySelectorAll("#bd-needs .acts button")].map(b=>b.textContent).join("|")`, &labels),
 		chromedp.SendKeys(`#bd-needs input[type=text]`, "tests green", chromedp.ByQuery),
@@ -228,7 +229,7 @@ func TestDOMSprintNeedsYouPreservesTypingAcrossRefreshes(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
 		// The list lives in the planning panel, opened from the one box.
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need input[type=text]`, chromedp.ByQuery),
 		// Type into the first row, leave the caret mid-word, and remember the
 		// exact row, input and first option button.
@@ -417,7 +418,7 @@ func TestDOMSprintNeedsBoxTopPositionCountLatestAndLiveUpdates(t *testing.T) {
 		chromedp.WaitVisible(`bashy-needs[data-severity]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`bashy-stats svg[data-gauge], bashy-stats .instruments`, chromedp.ByQuery),
 		chromedp.Evaluate(readBox, &rawInitial),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-plan`, chromedp.ByQuery),
 		chromedp.Evaluate(readBox, &rawOpenPlan),
 		// Live arrival of a 4th, newer approval over the board stream.
@@ -584,7 +585,7 @@ func TestDOMSprintNeedsYouCardNamesOptions(t *testing.T) {
 	}
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 	); err != nil {
 		t.Fatal(err)
@@ -645,7 +646,7 @@ func TestDOMSprintNeedsYouDefaultAndRecommendationDiffer(t *testing.T) {
 	var labels, marks string
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need .acts button')].map(b => b.textContent + (b.classList.contains('rec') ? ' [marked]' : '')))`, &labels),
 		chromedp.Evaluate(`JSON.stringify([...document.querySelectorAll('#bd-needs .bd-need button .mark')].map(m => m.textContent))`, &marks),
@@ -726,7 +727,7 @@ func TestDOMSprintNeedsYouKeepsRowUnderReader(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		emulation.SetDeviceMetricsOverride(1280, 900, 1, false),
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click(`bashy-needs button.plan`, chromedp.ByQuery),
+		clickStill(`bashy-needs button.plan`),
 		chromedp.WaitVisible(`#bd-needs .bd-need button`, chromedp.ByQuery),
 		// The keyboard reaches the first option of the first row: no typing.
 		chromedp.Focus(`#bd-needs .bd-need[data-need="aaaa1111"] button`, chromedp.ByQuery),
@@ -781,20 +782,50 @@ func TestDOMNeedsLogin(t *testing.T) {
 		requests = append(requests, raiseNeed(t, ask.NeedSpec{Kind: ask.NeedDecision, Title: title, Risk: []string{"deploy"}}))
 	}
 	base, ctx, errs := domEnvWrapped(t, Options{Auth: okAuth{password: "fixture"}}, nil)
+	var kept bool
+	// opens waits for the page a click leads to, so the next step finds that one.
+	opens := func(click chromedp.Action) chromedp.Action {
+		return chromedp.ActionFunc(func(ctx context.Context) error {
+			_, err := chromedp.RunResponse(ctx, click)
+			return err
+		})
+	}
 	if err := chromedp.Run(ctx,
 		chromedp.Navigate(base+"/sprint/"),
-		chromedp.Click("bashy-needs button.plan", chromedp.ByQuery),
+		clickStill("bashy-needs button.plan"),
 		chromedp.WaitVisible("#bd-needs .need-host a", chromedp.ByQuery),
 		chromedp.Evaluate(`navigator.clipboard.writeText=async text=>window.copied=text`, nil),
-		chromedp.Click("#bd-needs button.copy", chromedp.ByQuery),
+		clickStill("#bd-needs button.copy"),
 		chromedp.Poll(`window.copied===document.querySelector("#bd-needs code").textContent && document.querySelectorAll("#bd-needs .need-host a").length===1`, nil, chromedp.WithPollingTimeout(3*time.Second)),
-		chromedp.Click("#bd-needs .need-host a", chromedp.ByQuery),
+		chromedp.Evaluate(`window.signIn=document.querySelector("#bd-needs .need-host a");window.bashyBoard.renderNeeds(state.data,document.getElementById("bd-needs"));signIn.isConnected`, &kept),
+		opens(clickStill("#bd-needs .need-host a")),
 		chromedp.SendKeys("input[name=password]", "fixture", chromedp.ByQuery),
-		chromedp.Click("button[type=submit]", chromedp.ByQuery),
+		opens(chromedp.Click("button[type=submit]", chromedp.ByQuery)),
 		chromedp.WaitReady("#bd-plan", chromedp.ByQuery),
 		chromedp.Poll(`location.pathname==="/sprint/" && !document.querySelector("#bd-plan").hidden && document.querySelectorAll("#bd-needs input").length===4`, nil, chromedp.WithPollingTimeout(10*time.Second)),
 	); err != nil {
 		t.Fatal(err)
+	}
+	if !kept {
+		t.Error("an update that changes nothing replaced the sign-in link")
+	}
+	// With several outposts too: the rows above change or go, the link in use stays.
+	var several string
+	if err := chromedp.Run(ctx, chromedp.Evaluate(`(()=>{
+		const host=document.createElement('div');document.body.append(host);
+		const need=(id,outpost,title)=>({id,short:id,kind:'approval',title,outpost,options:[]});
+		const outposts={one:{mount:'/',can_answer:false},two:{mount:'/',can_answer:false}};
+		const draw=n=>window.bashyBoard.renderNeeds({needs_you:n,outposts},host);
+		const order=()=>[...host.children].map(e=>e.dataset.needId||e.firstChild.textContent).join(' ');
+		draw([need('a','one','A'),need('b','one','B'),need('c','two','C')]);
+		const link=host.querySelectorAll('.need-host a')[1];link.focus();
+		draw([need('b','one','B changed'),need('d','one','D'),need('c','two','C changed')]);
+		const out=[document.activeElement===link,order()];
+		draw([need('b','one','B')]);out.push(order());host.remove();return out.join(' | ')})()`, &several)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "true | Needs you (3) one b d two c | Needs you (1) one b"; several != want {
+		t.Errorf("several outposts = %q, want %q", several, want)
 	}
 	for i, req := range requests {
 		row := `#bd-needs [data-need-id="` + req.ID + `"]`
