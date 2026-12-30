@@ -50,6 +50,7 @@ func TestTeamPageInertText(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		network.SetCookie(sessionCookie, owner.Value).WithDomain(u.Hostname()).WithPath("/"),
 		chromedp.Navigate(srv.URL+"/team/"),
+		chromedp.Click(`[data-view="members"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`.tm-card`, chromedp.ByQuery),
 		chromedp.Evaluate(`window.__teamXss || 0`, &xss),
 		chromedp.Text(`#team-list`, &text, chromedp.ByQuery),
@@ -92,6 +93,7 @@ func TestTeamPageEndToEnd(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		network.SetCookie(sessionCookie, owner.Value).WithDomain(u.Hostname()).WithPath("/"),
 		chromedp.Navigate(srv.URL+"/team/"),
+		chromedp.Click(`[data-view="members"]`, chromedp.ByQuery),
 		chromedp.WaitVisible(`.tm-card`, chromedp.ByQuery),
 		chromedp.Text(`#team-page`, &bodyText, chromedp.ByQuery),
 	); err != nil {

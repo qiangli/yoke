@@ -68,11 +68,12 @@ func TestTeamVisibleBrowser(t *testing.T) {
 		})
 	})
 	for _, width := range []int64{1280, 390} {
-		for _, view := range []string{"members", "work", "chain"} {
+		for _, view := range []struct{ id, name string }{{"chain", "Organization"}, {"work", "Assignments"}, {"members", "Members"}} {
 			var buf []byte
 			var order string
 			var overflow bool
-			if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, map[int64]int64{1280: 960, 390: 1520}[width]), chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="`+view+`"]`, chromedp.ByQuery),
+			if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, map[int64]int64{1280: 960, 390: 1520}[width]), chromedp.Navigate(base+"/team/"), chromedp.Click(`[data-view="`+view.id+`"]`, chromedp.ByQuery),
+				chromedp.Poll(fmt.Sprintf(`document.querySelector("#team-views [aria-pressed=true]").textContent === %q`, view.name), nil),
 				chromedp.Evaluate(`Array.from(document.querySelectorAll('.tm-work[data-state]'),e=>e.dataset.state).join(',')`, &order),
 				chromedp.Evaluate(`document.documentElement.scrollWidth>innerWidth`, &overflow),
 				chromedp.FullScreenshot(&buf, 100)); err != nil {
@@ -82,7 +83,7 @@ func TestTeamVisibleBrowser(t *testing.T) {
 				t.Fatalf("width %d, overflow %t, order %s", width, overflow, order)
 			}
 			if dir := os.Getenv("TEAM_SCREENSHOT_DIR"); dir != "" {
-				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Team-%s-%d.png", view, width)), buf, 0644); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("Team-%s-%d.png", strings.ToLower(view.name), width)), buf, 0644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -155,4 +156,42 @@ func TestTeamVisibleBrowser(t *testing.T) {
 
 	}
 	assertNoJSErrors(t, "Team visible", errs())
+}
+
+func TestTeamVisibleDefaultView(t *testing.T) {
+	var state atomic.Value
+	base, ctx, errs := domEnvWrapped(t, Options{}, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/team" {
+				fmt.Fprintf(w, `{"members":[{"name":"fern","state":"free"},{"name":"reed","state":%q}]}`, state.Load())
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	for _, tc := range []struct{ state, view string }{
+		{"free", "Members"}, {"stopped", "Members"}, {"unknown", "Members"},
+		{"working", "Assignments"}, {"waiting_owner", "Assignments"}, {"quiet", "Assignments"}, {"waiting_member", "Assignments"},
+	} {
+		state.Store(tc.state)
+		var view string
+		if err := chromedp.Run(ctx, chromedp.Navigate(base+"/team/"),
+			chromedp.Poll(`(() => {
+				const row = document.querySelector('#team-work .tm-work[data-state]');
+				const card = document.querySelector('#team-list .tm-card');
+				if (!row || !card || !document.querySelector('#team-views [aria-pressed=true]')) return false;
+				return row.offsetWidth ?
+				([...document.querySelectorAll('.tm-work .tm-badge')].every(b =>
+					b.scrollWidth <= b.clientWidth && b.lastChild.offsetHeight <= parseFloat(getComputedStyle(b).lineHeight) + 1
+				) ? 'Assignments' : 'Assignments with overflowing or wrapped state') :
+				card.offsetWidth ? 'Members' : 'neither';
+			})()`, &view, chromedp.WithPollingTimeout(5*time.Second)),
+		); err != nil {
+			t.Fatal(err)
+		}
+		if view != tc.view {
+			t.Errorf("%s opened %s, want %s", tc.state, view, tc.view)
+		}
+	}
+	assertNoJSErrors(t, "Team default view", errs())
 }

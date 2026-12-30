@@ -213,15 +213,20 @@
   .tm-row[data-state="working"] { background: color-mix(in srgb, var(--ok) 8%, transparent); box-shadow: inset 3px 0 var(--ok); }
   #team-page [hidden] { display:none }
   #team-status:empty { display:none }
-  #team-views { display:flex; margin-bottom:1rem; gap:.25rem }
+  #team-page h2 small { font-size:.82rem; font-weight:400; color:var(--muted-foreground); margin-left:.35rem }
+  #team-views:not([hidden]) { display:flex; margin-bottom:1rem; gap:.25rem }
   #team-views .tm-btn { padding:.6rem clamp(.35rem,2vw,1rem); font-size:.85rem }
   #team-views [aria-pressed=true] { background:var(--foreground); color:var(--background) }
   .tm-chat { display:grid; place-items:center; width:40px; height:40px; color:inherit; border:1px solid var(--border); border-radius:50% }
   .tm-chat:hover { background:var(--muted) }
   .tm-chat svg { width:20px; height:20px }
-  .tm-work { display:grid; grid-template-columns: 1.4fr 1.3fr 1fr 2fr 1.25fr 42px; align-items:center; gap:.65rem; padding:.8rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
+  @media (min-width:761px) {
+    #team-work-rows { display:grid; grid-template-columns:max-content 1.3fr 1fr 2fr 1.25fr max-content; column-gap:.65rem }
+    .tm-work { grid-column:1/-1; grid-template-columns:subgrid }
+  }
+  .tm-work { display:grid; align-items:center; gap:.65rem; padding:.8rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
   .tm-work > * { min-width:0 }
-  .tm-work .tm-badge { justify-self:start; white-space:normal }
+  .tm-work .tm-badge { justify-self:start; align-self:center }
   .tm-work small { display:block; color:var(--muted-foreground); margin-top:.25rem }
   .tm-work:first-child { font-size:.85rem; font-weight:600; color:var(--muted-foreground) }
   @media(max-width:760px) {
@@ -295,8 +300,8 @@
     </div>
   </div>
   <nav id="team-views" aria-label="Team view" hidden>
-    <button class="tm-btn" data-view="chain">Chain of command</button>
-    <button class="tm-btn" data-view="work">Work</button>
+    <button class="tm-btn" data-view="chain">Organization</button>
+    <button class="tm-btn" data-view="work">Assignments</button>
     <button class="tm-btn" data-view="members">Members</button>
   </nav>
   <p id="team-count" hidden></p>
@@ -313,9 +318,12 @@
     </div>
   </section>
 
-  <section id="team-work" aria-label="Work" hidden></section>
+  <section id="team-work" aria-labelledby="team-work-title" hidden>
+    <h2 id="team-work-title">Assignments <small>who is working on what</small></h2>
+    <div id="team-work-rows"></div>
+  </section>
   <section id="team-chain" hidden aria-labelledby="team-chain-title">
-    <h2 id="team-chain-title">Who reports to whom</h2>
+    <h2 id="team-chain-title">Organization <small>who reports to whom</small></h2>
     <ul id="team-chain-rows"></ul>
   </section>
 

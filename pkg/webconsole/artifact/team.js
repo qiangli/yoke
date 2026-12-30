@@ -167,6 +167,7 @@
 
   const views = document.getElementById('team-views');
   const work = document.getElementById('team-work');
+  const workRows = document.getElementById('team-work-rows');
   let selected = '';
   function switchView(value) {
     selected = value;
@@ -181,7 +182,7 @@
   function renderWork(members) {
     const header = node('div','tm-work');
     for (const title of ['State','Member','Sprint','Task','Since','Chat']) header.append(node('span','',title));
-    work.replaceChildren(header);
+    workRows.replaceChildren(header);
     for (const m of members) {
       const row = node('div','tm-work');
       row.dataset.state = stateOf(m);
@@ -192,9 +193,9 @@
       const task = node('span','',m.task || (m.working ? 'Task unknown' : '—'));
       if (m.todo) task.append(node('small','','Todo #' + m.todo));
       row.append(mark(row.dataset.state), name, node('span','',m.sprint ? 'Sprint #' + m.sprint : m.working ? 'Sprint unknown' : '—'), task, since, chatLink(m));
-      work.append(row);
+      workRows.append(row);
     }
-    if (!members.length) work.append(node('p','tm-empty','No team members yet.'));
+    if (!members.length) workRows.append(node('p','tm-empty','No team members yet.'));
   }
 
   function renderChain(rows, members) {
@@ -501,7 +502,7 @@
           listEl.replaceChildren();
           countEl.hidden = true;
           renderChain([], []);
-          work.replaceChildren();
+          workRows.replaceChildren();
           views.hidden = work.hidden = true;
           return;
         }
@@ -525,7 +526,11 @@
       if (!selected) {
         try { selected = sessionStorage.getItem('team.view'); sessionStorage.removeItem('team.view'); } catch {}
       }
-      switchView(selected || 'members');
+      if (!selected) {
+        const active = members.some(m => ['working', 'waiting_owner', 'waiting_member', 'quiet'].includes(stateOf(m)));
+        selected = active ? 'work' : 'members';
+      }
+      switchView(selected);
     } catch (e) {
       setStatus('Could not load your team right now.');
     }

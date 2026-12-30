@@ -114,7 +114,7 @@ func TestPhoneTeamBrowser(t *testing.T) {
 		chromedp.Poll(`!document.querySelector("select[aria-label=Folder]")&&!document.body.innerText.includes("May work without")`, nil),
 		clickChat("Orchard"), typeChat("Water plants"), phoneClick("#today-chat-send"))
 	useChat(t, ctx, chromedp.Poll(`performance.getEntriesByType("resource").some(r=>r.name.endsWith('/api/today/chat/session')&&r.responseStatus===201)`, nil))
-	useChat(t, ctx, team, clickChat("Stop"), seeChat("Stop Silas on Sprint 6?"), fits, phoneClick("#team-confirm-yes"), chromedp.Poll(`!Array.from(document.querySelectorAll(".tm-actions button")).some(b=>b.innerText==="Stop")`, nil))
+	useChat(t, ctx, team, phoneClick(`[data-view="members"]`), clickChat("Stop"), seeChat("Stop Silas on Sprint 6?"), fits, phoneClick("#team-confirm-yes"), chromedp.Poll(`!Array.from(document.querySelectorAll(".tm-actions button")).some(b=>b.innerText==="Stop")`, nil))
 	useChat(t, ctx, chromedp.Click(`//*[contains(@class,'tm-card') and contains(.,'Silas')]//button[.='Remove']`, chromedp.BySearch), phoneClick("#team-confirm-yes"), chromedp.Poll(`!document.body.innerText.includes("Silas")`, nil))
 	pool, err := teamPoolOpen(t.Context())
 	if err != nil {
@@ -123,7 +123,7 @@ func TestPhoneTeamBrowser(t *testing.T) {
 	if _, err = pool.Lease(t.Context(), agentpool.Request{Member: "yara-tm", Repo: t.TempDir(), Role: "worker", Task: "Check Sprint 99"}); err != nil {
 		t.Fatal(err)
 	}
-	useChat(t, ctx, team, clickChat("Stop"), seeChat("Stop Yara?"), phoneClick("#team-confirm-cancel"))
+	useChat(t, ctx, team, phoneClick(`[data-view="members"]`), clickChat("Stop"), seeChat("Stop Yara?"), phoneClick("#team-confirm-cancel"))
 	_, old := phoneTeamWriteCookie(t, s, "team", "today")
 	useChat(t, ctx, network.SetCookie(sessionCookie, old.Value).WithURL(server.URL+"/"), team, seeChat("Make a new code with Team checked"), fits, chromedp.Poll(`!document.querySelector('#team-add-btn').offsetWidth&&!document.querySelector('.tm-actions button')`, nil))
 }

@@ -42,7 +42,9 @@ func TestTeamPageStates(t *testing.T) {
 	var cards, chain, count, end string
 	var cut int
 	if err := chromedp.Run(ctx, chromedp.EmulateViewport(390, 844),
-		chromedp.Navigate(base+"/team/"), chromedp.WaitVisible(".tm-card", chromedp.ByQuery),
+		chromedp.Navigate(base+"/team/"),
+		chromedp.Click(`[data-view="members"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(".tm-card", chromedp.ByQuery),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-list .tm-card')].map(c => c.dataset.member + '=' + c.querySelector('.tm-badge span:last-child').textContent).join(', ')`, &cards),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-chain-rows .tm-row')].map(r => r.querySelector('.tm-name').textContent + '=' + (r.querySelector('.tm-badge span:last-child')?.textContent || 'no mark')).join(', ')`, &chain),
 		chromedp.Evaluate(`[...document.querySelectorAll('#team-count .tm-badge span:last-child')].map(e => e.textContent).join(', ')`, &count),
