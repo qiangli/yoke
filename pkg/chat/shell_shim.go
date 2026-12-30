@@ -89,7 +89,7 @@ func WriteShellShim(path, bashy string) error {
 	if err := validateShellShimTarget(bashy); err != nil {
 		return err
 	}
-	body := []byte("#!/bin/sh\nexec '" + strings.ReplaceAll(bashy, "'", "'\"'\"'") + "' \"$@\"\n")
+	body := []byte("#!/bin/sh\nif [ \"$#\" -eq 0 ]; then if [ -t 0 ]; then set -- -i; else set -- -s; fi; fi\nexec '" + strings.ReplaceAll(bashy, "'", "'\"'\"'") + "' \"$@\"\n")
 	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
 		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, body) {
 			return nil
