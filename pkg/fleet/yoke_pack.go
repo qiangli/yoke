@@ -306,3 +306,33 @@ func (p PackStore) Undo() error {
 	}
 	return s.activate(next)
 }
+
+// CommandVersion reads only the selection record. Prefer the active receipt,
+// then the highest retained version for a recovery hint after removal.
+// A receipt alone never authorizes execution. Call Packs before launch.
+func (p PackStore) CommandVersion(name string) (version string, active bool) {
+	if !packName.MatchString(name) {
+		return "", false
+	}
+	c, err := p.downloads().choice()
+	if err != nil {
+		return "", false
+	}
+	for key, data := range c.extra {
+		v, ok := strings.CutPrefix(key, "pack@")
+		if !ok || packVersion(v) != nil {
+			continue
+		}
+		var r packReceipt
+		if json.Unmarshal(data, &r) != nil || !slices.Contains(r.Names, name) {
+			continue
+		}
+		if v == c.Active {
+			return v, true
+		}
+		if version == "" || semver.Compare(v, version) > 0 {
+			version = v
+		}
+	}
+	return version, false
+}
