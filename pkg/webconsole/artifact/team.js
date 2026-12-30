@@ -302,10 +302,15 @@
       listEl.append(empty);
       return;
     }
+    // Who works stands first, then who needs a look, then who is free. The sort
+    // keeps the order inside each group.
     const count = { working: 0, stopped: 0, limit: 0, free: 0 };
-    for (const m of members) {
+    const order = Object.keys(count);
+    const shown = members.map(function (m) {
       const role = chain.find(function (r) { return r.running && r.member === m.name; });
-      const stateKey = stateOf(m, !!role);
+      return { m: m, role: role, stateKey: stateOf(m, !!role) };
+    }).sort(function (a, b) { return order.indexOf(a.stateKey) - order.indexOf(b.stateKey); });
+    for (const { m, role, stateKey } of shown) {
       count[stateKey]++;
       const card = document.createElement('div');
       card.className = 'tm-card';
@@ -358,14 +363,15 @@
       const actions = document.createElement('div');
       actions.className = 'tm-actions';
       const who = m.nick || m.name;
-      if (m.working || m.stop_state) {
+      if (m.working) { // a session the team did not start cannot be ended here
         const stopBtn = document.createElement('button');
         stopBtn.type = 'button';
         stopBtn.className = 'tm-btn';
         stopBtn.textContent = m.stop_state ? 'End the work' : 'Stop';
         stopBtn.addEventListener('click', function () {
           if (m.stop_state) {
-            askConfirm('End the work of ' + who + '? Then ' + who + ' is free for something new.', 'Yes, end it', function () {
+            const then = stateKey === 'limit' ? ' can start something new when the limit is reset.' : ' is free for something new.';
+            askConfirm('End the work of ' + who + '? Then ' + who + then, 'Yes, end it', function () {
               return postAction('api/team/stop', m.name);
             });
             return;
@@ -391,7 +397,7 @@
       card.append(meta, actions);
       listEl.append(card);
     }
-    countEl.replaceChildren(...Object.keys(count).filter(function (k) { return count[k]; }).map(function (k) { return mark(k, count[k]); }));
+    countEl.replaceChildren(...order.filter(function (k) { return count[k]; }).map(function (k) { return mark(k, count[k]); }));
     countEl.hidden = false;
   }
 
