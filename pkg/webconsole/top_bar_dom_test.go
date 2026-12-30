@@ -94,8 +94,10 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), waiting)
 	switches("computer")
 	// On a phone the chat icon opens the chat with that page; then the page is closed.
+	// The page first scrolls to the chat, so the button must stand still.
 	run("phone", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Click("#chat-btn", chromedp.ByQuery),
-		chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery), waiting)
+		chromedp.WaitVisible("#today-chat-hide-page", chromedp.ByQuery), clickStill("#today-chat-hide-page"),
+		chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery), waiting)
 	switches("phone")
 	run("computer", chromedp.EmulateViewport(1280, 800), chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery))
 	run("the page again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery))
