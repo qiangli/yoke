@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -57,7 +58,12 @@ func isolateAuthoredActor(t *testing.T) string {
 // ancestry check.
 func foreignLivePID(t *testing.T) int {
 	t.Helper()
-	cmd := exec.Command("sh", "-c", "sleep 60")
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 60")
+	} else {
+		cmd = exec.Command("sh", "-c", "sleep 60")
+	}
 	if err := cmd.Start(); err != nil {
 		t.Skipf("cannot start a live foreign process: %v", err)
 	}
