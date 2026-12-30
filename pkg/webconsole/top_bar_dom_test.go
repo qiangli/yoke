@@ -110,6 +110,19 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	run("on", toggle)
 	same("/today/", "#top-needs", "#today-layout")
 	same("/team/", "#top-needs", "#team-page")
+	for _, w := range []int64{390, 760} {
+		at := map[string]bool{}
+		run("narrow", chromedp.EmulateViewport(w, 844))
+		for _, page := range []string{"/", "/today/", "/sprint/", "/team/"} {
+			var got string
+			run(page, chromedp.Navigate(base+page), chromedp.Evaluate(`(b=>[b.x,b.width,b.y-document.querySelector('#bar').getBoundingClientRect().bottom].map(Math.round).join())(document.querySelector('#top-needs,#bd-needs-box').getBoundingClientRect())`, &got))
+			at[got] = true
+		}
+		if len(at) != 1 {
+			t.Errorf("%d pixels wide: the bar stands at %v", w, at)
+		}
+	}
+	run("wide", chromedp.EmulateViewport(1600, 900))
 	run("a request on Today", chromedp.Navigate(base+"/today/"), chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil))
 	is("the list stands for the box", `!`+seen+`('#top-needs')`)
 	open = "2"
