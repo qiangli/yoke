@@ -130,12 +130,13 @@ func TestTodayLocalLinks(t *testing.T) {
 		}
 	}
 
-	// The header navigates in the original tab.
+	// The header stays in this tab. Today remembers the page beside the chat, so
+	// each round starts without it.
 	for i, want := range []string{"/today/", "/sprint/", "/team/"} {
 		if want == "/today/" {
 			continue // Already on Today. The navigation case checks its current link.
 		}
-		useChat(t, ctx, page.BringToFront(), chromedp.Navigate(base+"/today/"), layoutWait("document.querySelector('iframe').style.height==='604px'"),
+		useChat(t, ctx, page.BringToFront(), chromedp.Evaluate("sessionStorage.clear()", nil), chromedp.Navigate(base+"/today/"), layoutWait("document.querySelector('iframe').style.height==='604px'"),
 			chromedp.Click(fmt.Sprintf("#today-nav a:nth-of-type(%d)", i+1), chromedp.ByQuery), chromedp.WaitVisible("body", chromedp.ByQuery))
 		select {
 		case path := <-hits:

@@ -93,9 +93,9 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	waiting := chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil)
 	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), waiting)
 	switches("computer")
-	// On a phone the chat icon of another page opens the chat alone.
+	// On a phone the chat icon opens the chat with that page; then the page is closed.
 	run("phone", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Click("#chat-btn", chromedp.ByQuery),
-		chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery), waiting)
+		chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery), waiting)
 	switches("phone")
 	run("computer", chromedp.EmulateViewport(1280, 800), chromedp.WaitVisible("#today-chat-reopen", chromedp.ByQuery))
 	run("the page again", chromedp.Click("#today-chat-reopen", chromedp.ByQuery))
