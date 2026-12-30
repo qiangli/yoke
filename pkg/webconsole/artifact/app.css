@@ -127,7 +127,7 @@ body.has-bg #bar {
 }
 
 #view {
-  width: 100%; max-width: 1080px; margin: 1.75rem auto;
+  width: var(--page); margin: 1rem auto 1.75rem;
   padding: 1.75rem 1.5rem; border-radius: 18px;
 }
 body.has-bg #view {
@@ -413,16 +413,24 @@ body.standalone #bar { flex: none; }
    would stand on the picture itself get a card under them. */
 body.standalone > #bg { z-index: -1; }
 body.standalone.has-bg #app-foot { margin-top: auto; }
-body.standalone.has-bg :is(#bd-page, #team-page, #today-needs, #app-foot) {
+body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats, #team-page, #today-needs, #app-foot) {
   background: color-mix(in srgb, var(--card) 88%, transparent);
 }
-body.standalone.has-bg :is(#bd-page, #team-page) {
-  margin-top: 1.25rem; margin-bottom: 1.25rem; border-radius: 18px;
+body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats) { padding: 1rem; }
+body.standalone.has-bg :is(#bd-body, #bd-page > bashy-stats, #team-page) {
+  border-radius: 18px;
   border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
 }
 
 /* ---- top bar: Needs you and the stats, on every page (page_links.js) ---- */
-#top-strip { width: min(1080px, 100% - 2rem); margin: 1.25rem auto 0; display: grid; gap: .75rem; }
+/* One width for every page: the bar, the content and Today's panes line up. */
+:root { --page-gap: 1.5rem; --page: min(1392px, 100% - 2 * var(--page-gap)); }
+@media (max-width: 600px) { :root { --page-gap: .75rem; } }
+#top-strip { width: var(--page); margin: 1.25rem auto 0; display: grid; gap: 1rem; }
+#bd-page > :is(bashy-needs, bashy-stats, #bd-plan) { margin: 0 0 1rem; }
+#today-page > bashy-needs { margin: 0 0 1rem; }
+/* Today lists the requests themselves; the box is its line when none waits. */
+#today-page:has(> #today-needs:not([hidden])) > #top-needs { display: none; }
 #top-strip > script { display: none; }
 #top-strip bashy-needs { margin: 0; }
 body.no-needs :is(#today-needs, #bd-needs-box, #top-needs),
@@ -571,7 +579,7 @@ body.no-needs.no-stats #top-strip { display: none !important; }
  */
 #bd-page {
   flex: 1; min-height: 0; overflow-y: auto;
-  width: min(78rem, 100%); margin: 0 auto; padding: 0 1rem 1rem;
+  width: 100%; padding: 1.25rem calc((100% - var(--page)) / 2) 1rem;
 }
 
 #bd-verdict { font-size: .72rem; font-weight: 700; letter-spacing: .04em; color: var(--muted-foreground); }
@@ -906,7 +914,7 @@ body.no-needs.no-stats #top-strip { display: none !important; }
   #nav { flex: none; gap: .1rem; }
   .iconbtn { width: 40px; height: 40px; }
 
-  #view { width: calc(100% - 1rem); margin: 1rem .5rem; padding: 1rem .75rem; border-radius: 14px; }
+  #view { margin: 1rem auto; padding: 1rem .75rem; border-radius: 14px; }
   #search-wrap { margin-bottom: 1rem; }
   .summary { gap: 1rem; padding: .75rem; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(82px, 1fr)); column-gap: .35rem; }

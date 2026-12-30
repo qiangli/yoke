@@ -82,6 +82,38 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	is("bell with the page closed", seen+`('#needs-btn')`)
 	run("beside", chromedp.Navigate(base+"/today/"), chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
 	is("Sprint beside the chat has no second Needs you", inFrame+`('#bd-page > bashy-stats')&&!`+inFrame+`('#bd-needs-box')`)
+	// Every page has the same frame: the bar and the content start at the same
+	// place and have the same width, and Needs you comes back wherever it is
+	// turned on, also when nothing waits.
+	open = "0"
+	run("wide frame", chromedp.EmulateViewport(1600, 900))
+	toggle := chromedp.Tasks{chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click("[data-look=showNeeds]", chromedp.ByQuery), chromedp.Click("#look-menu summary", chromedp.ByQuery)}
+	same := func(page, bar, content string) {
+		t.Helper()
+		run(page, chromedp.Navigate(base+page))
+		is(page+" frame", `(()=>{const b=document.querySelector('`+bar+`').getBoundingClientRect(),c=document.querySelector('`+content+`').getBoundingClientRect(),n=Math.round;return n(b.x)===104&&n(b.width)===1392&&n(b.y)===84&&n(c.x)===104&&n(c.width)===1392})()`)
+		if page != "/" {
+			shot("frame-" + page[1:len(page)-1])
+		}
+	}
+	same("/", "#top-needs", "#view")
+	same("/sprint/", "#bd-needs-box", "#bd-body")
+	run("off on Sprint", toggle)
+	is("off on Sprint", `!`+seen+`('#bd-needs-box')`)
+	for page, box := range map[string]string{"/today/": "#top-needs", "/team/": "#top-needs", "/sprint/": "#bd-needs-box"} {
+		run(page, chromedp.Navigate(base+page))
+		is(page+" still off", `!`+seen+`('`+box+`')&&!document.querySelector('[data-look=showNeeds]').checked`)
+		run(page+" on", toggle)
+		is(page+" on", seen+`('`+box+`')`)
+		run(page+" off", toggle)
+	}
+	run("on", toggle)
+	same("/today/", "#top-needs", "#today-layout")
+	same("/team/", "#top-needs", "#team-page")
+	run("a request on Today", chromedp.Navigate(base+"/today/"), chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil))
+	is("the list stands for the box", `!`+seen+`('#top-needs')`)
+	open = "2"
+
 	// The settings icon is on every page; the chat icon opens the chat with this
 	// page beside it, also when the chat was closed.
 	run("settings icon", chromedp.EmulateViewport(1440, 900), chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('today.layout.local','{"percent":57,"closed":"chat"}')`, nil), chromedp.Navigate(base+"/team/"),
