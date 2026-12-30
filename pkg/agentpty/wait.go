@@ -170,7 +170,6 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	if len(rows) == 0 {
 		return WaitPrompt{}, false
 	}
-	joined := strings.Join(rows, "\n")
 	gate := VisibleDialogGate(tail)
 	switch gate.Kind {
 	case GateTrust, GateNag:
@@ -184,6 +183,25 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 		if sensitiveWaitRow(row) {
 			return WaitPrompt{Kind: WaitKindSignIn, Gate: gate.Kind, Sensitive: true, Selected: -1}, true
 		}
+	}
+	// Claude Code's Bash dialog uses the same words as a normal yes/no
+	// menu. Never turn its numbered options into chat keystrokes.
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i] != "Do you want to proceed?" {
+			continue
+		}
+		menu := rows[i+1:]
+		last := rows[len(rows)-1]
+		hasFooter := strings.HasPrefix(last, "Esc to cancel")
+		if !hasFooter && !strings.Contains(strings.Join(rows[:i], "\n"), "Bash command") &&
+			!strings.Contains(strings.Join(menu, " "), "ask again") {
+			break
+		}
+		if len(menu) == 0 || !formOptionRow.MatchString(menu[0]) ||
+			(!hasFooter && !formOptionRow.MatchString(last)) {
+			return WaitPrompt{}, false
+		}
+		return WaitPrompt{Kind: WaitKindPermission, Gate: GateApproval, Permission: true, Question: rows[i], Selected: -1}, true
 	}
 	if gate.Kind == GateApproval {
 		p := WaitPrompt{Kind: WaitKindPermission, Gate: gate.Kind, Permission: true, Selected: -1}
@@ -229,7 +247,6 @@ func ParseWait(tail string) (WaitPrompt, bool) {
 	if p, ok := parseWaitFree(rows); ok {
 		return p, true
 	}
-	_ = joined
 	return WaitPrompt{}, false
 }
 

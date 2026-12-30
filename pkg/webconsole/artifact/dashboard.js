@@ -374,7 +374,9 @@
         document.dispatchEvent(new CustomEvent("today-wait-open", { detail: { session: n.session_key || "" } }));
         return;
       }
-      location.assign(new URL("today/", mount));
+      const dest = new URL("today/", mount || base);
+      try { sessionStorage.setItem("today.wait." + dest.pathname, n.session_key); } catch {}
+      location.assign(dest);
     });
     const fail = (msg) => {
       const note = el("span", "meta", "Not answered: " + msg);

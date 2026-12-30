@@ -266,7 +266,10 @@
         if (alertPrimed) { alertVibrate(); playAlertSound(); }
         alertSeen.add(id);
       }
-      if (!alertPrimed) { alertPrimed = true; return; }
+      if (!alertPrimed) {
+        alertPrimed = true;
+        if (mine?.wait_kind !== 'permission') return;
+      }
       if (!mine) {
         if (alertShownID) { alertHost.hidden = true; alertHost.replaceChildren(); alertShownID = ''; }
         return;
@@ -294,12 +297,13 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollChatAlert(); });
   // A wait's Open terminal button (dashboard.js) asks for that agent's
   // terminal here, in place, instead of leaving the chat.
-  document.addEventListener('today-wait-open', (e) => {
-    const a = agents.find(x => x.session_key && x.session_key === e.detail.session) || current();
-    if (!a) return;
+  function openWaitingTerminal(session) {
+    const a = agents.find(x => x.session_key && x.session_key === session);
+    if (!a) { status('This terminal is no longer available.'); return; }
     if (a.id !== active) choose(a, false);
-    if (!terminal.hidden && !terminal.disabled) terminal.click();
-  });
+    if (current() === a && !terminal.hidden && !terminal.disabled) terminal.click();
+  }
+  document.addEventListener('today-wait-open', e => openWaitingTerminal(e.detail.session));
   const seatName = /^(manager|supervisor):[1-9][0-9]*$/;
   // Use the same controls around the local feed, the hosted frame and the
   // hosted text view. Neither pane is remounted when the layout changes.
@@ -1027,6 +1031,12 @@
     // Keep the open list fixed under the pointer. Chat can still refresh.
     if (people.hidden) renderAgents();
     else refreshPeople = true;
+    if (agents.length) {
+      const key = 'today.wait.' + location.pathname;
+      let session;
+      try { session = sessionStorage.getItem(key); sessionStorage.removeItem(key); } catch {}
+      if (session) openWaitingTerminal(session);
+    }
     if (wanted && !active) {
       openWanted();
       if (active) return;

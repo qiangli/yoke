@@ -44,9 +44,9 @@ type waitSeen struct {
 	since time.Time
 }
 
-// observe records the session's current bottom screen and returns how
-// long that exact screen has stood still.
-func (t *waitTracker) observe(session, screen string, now time.Time) time.Duration {
+// observe records the session's current bottom screen and returns when
+// that exact screen first appeared. Keep the same instant for both reads.
+func (t *waitTracker) observe(session, screen string, now time.Time) time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.seen == nil {
@@ -55,9 +55,9 @@ func (t *waitTracker) observe(session, screen string, now time.Time) time.Durati
 	s, ok := t.seen[session]
 	if !ok || s.key != screen {
 		t.seen[session] = waitSeen{key: screen, since: now}
-		return 0
+		return now
 	}
-	return now.Sub(s.since)
+	return s.since
 }
 
 func (t *waitTracker) prune(live map[string]bool) {
@@ -105,6 +105,23 @@ func waitAgentName(seat meet.TodaySeat) string {
 	return "Agent"
 }
 
+// Both Needs reads apply the same terminal rights before exposing a
+// permission question, including its session key and light summary.
+func (s *server) visibleWaits(r *http.Request, now time.Time) []needView {
+	waits := s.terminalWaits(now)
+	visible := waits[:0]
+	for _, w := range waits {
+		if w.WaitKind == string(agentpty.WaitKindPermission) {
+			card, ok := meet.TodayWindow(w.SessionKey)
+			if !ok || !s.canWriteTerminal(r, card) {
+				continue
+			}
+		}
+		visible = append(visible, w)
+	}
+	return visible
+}
+
 // terminalWaits is the board's terminal entries for this moment: one per
 // live session whose screen has stood still at a recognised prompt, plus
 // one quiet entry per live session still past the quiet bound with no
@@ -129,13 +146,14 @@ func (s *server) terminalWaits(now time.Time) []needView {
 		if err != nil || strings.TrimSpace(agentpty.ScreenText(tail)) == "" {
 			continue
 		}
-		still := s.waits.observe(seat.SessionKey, agentpty.WaitScreenKey(tail), now)
+		created := s.waits.observe(seat.SessionKey, agentpty.WaitScreenKey(tail), now)
+		still := now.Sub(created)
 		name := waitAgentName(seat)
 		if p, ok := agentpty.ParseWait(tail); ok {
 			if still < waitStillFor {
 				continue
 			}
-			out = append(out, waitNeedView(seat, name, p, now.Add(-still), now))
+			out = append(out, waitNeedView(seat, name, p, created, now))
 			continue
 		}
 		if still < waitQuietFor || agentpty.IsComposerScreen(tail) {
@@ -149,7 +167,6 @@ func (s *server) terminalWaits(now time.Time) []needView {
 		if minutes == 1 {
 			word = "minute"
 		}
-		created := now.Add(-still)
 		quietID := waitID(seat.SessionKey, "quiet-"+agentpty.WaitScreenKey(tail))
 		out = append(out, needView{
 			ID: quietID, Short: quietID[:min(8, len(quietID))],
@@ -165,7 +182,13 @@ func (s *server) terminalWaits(now time.Time) []needView {
 }
 
 func waitNeedView(seat meet.TodaySeat, name string, p agentpty.WaitPrompt, created, now time.Time) needView {
-	id := waitID(seat.SessionKey, p.Fingerprint())
+	fingerprint := p.Fingerprint()
+	// Repeating the same permission after a screen change is a new arrival.
+	// It has no chat answer, so its ID need not be a writable fingerprint.
+	if p.Kind == agentpty.WaitKindPermission {
+		fingerprint = fmt.Sprintf("%s.%d", fingerprint, created.UnixNano())
+	}
+	id := waitID(seat.SessionKey, fingerprint)
 	v := needView{
 		ID: id, Short: id[:min(8, len(id))],
 		Kind: "waiting", State: "open", Urgency: "high",

@@ -19,6 +19,7 @@ import (
 	"github.com/chromedp/cdproto/input"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/page"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 	"github.com/creack/pty"
@@ -531,4 +532,24 @@ func todayUnansweredMail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTodayWaitClaudeFromBoard(t *testing.T) {
+	fx := &waitFixture{}
+	fx.phase.Store(8)
+	base, ctx, errs := todayDOMEnv(t, "<html></html>", fx.wrap)
+	useChat(t, ctx, terminalProbe(fakeTerminalWire), chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/today/"),
+		alertPoll(`!!document.querySelector('#today-chat-alert [data-wait-open]')`),
+		chromedp.Evaluate(`(async()=>{
+ const host=document.body.appendChild(document.createElement('div'));
+ const board=await (await fetch('/api/sprint')).json();
+ window.bashyBoard.renderNeeds(board,host);
+ const buttons=host.querySelectorAll('button[data-wait-open]');
+ if(buttons.length!==1 || !host.innerText.includes('Do you want to proceed?')) throw Error('missing permission');
+ setTimeout(()=>buttons[0].click(),50);
+ return true;
+ })()`, nil, chromedp.EvalAsValue, func(p *runtime.EvaluateParams) *runtime.EvaluateParams { return p.WithAwaitPromise(true) }),
+		chromedp.Sleep(500*time.Millisecond),
+		alertPoll(`window.opens?.length===1 && opens[0]==='key1' && window.viewer && termText().includes('READY') && keys.length===0`))
+	assertNoJSErrors(t, "permission from Needs you", errs())
 }

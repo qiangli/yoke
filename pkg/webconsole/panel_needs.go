@@ -88,7 +88,7 @@ func (s *server) handleBoardAgenda(w http.ResponseWriter, r *http.Request) {
 // the requests that wait on a choice, from the store itself. The board is
 // megabytes and the agenda walks every checkout. Whoever may read the board may
 // read this part of it.
-func (s *server) handleBoardNeeds(w http.ResponseWriter, _ *http.Request) {
+func (s *server) handleBoardNeeds(w http.ResponseWriter, r *http.Request) {
 	pending, err := ask.PendingNeeds()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "the open requests cannot be read: " + err.Error() + "; bashy approve list shows them"})
@@ -109,7 +109,7 @@ func (s *server) handleBoardNeeds(w http.ResponseWriter, _ *http.Request) {
 	// Terminal waits wait on the person in the same box, so the light
 	// read counts them and names the newest of either kind: that pair is
 	// what the chat alert watches to announce a new arrival.
-	waits := s.terminalWaits(now)
+	waits := s.visibleWaits(r, now)
 	open += len(waits)
 	out["count"], out["approvals"], out["severity"] = open, open, "none"
 	if newest != nil {

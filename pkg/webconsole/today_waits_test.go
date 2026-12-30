@@ -138,3 +138,72 @@ func TestTodayWaitAnswerRechecksScreen(t *testing.T) {
 		t.Fatalf("light needs = %v, want the one waiting prompt counted", light)
 	}
 }
+
+func TestTodayWaitClaudeBoard(t *testing.T) {
+	isolateNeedsStore(t)
+	h, s, cookie := newTodayChatTestServer(t)
+	dir := t.TempDir()
+	screen := filepath.Join(dir, "screen")
+	if err := os.WriteFile(screen, []byte("Bash command\n rm -rf \"$VARIABLE\"\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel · Tab to amend\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	card := room.Card{ID: "wait-claude", Mode: "interactive", Tool: "claude", PID: os.Getpid(), CtlSock: filepath.Join(dir, "ctl"), LogPath: screen, Cols: 80, Rows: 24, Caps: []string{room.CapKeyboardControl}}
+	if err := room.Join(card); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { room.Leave(card.ID) })
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	read := func(path string, owner bool) string {
+		req, err := http.NewRequest("GET", srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owner {
+			req.AddCookie(cookie)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != 200 {
+			t.Fatalf("%d %v", res.StatusCode, err)
+		}
+		return string(b)
+	}
+	s.boards.mu.Lock()
+	s.boards.board, s.boards.at = fakeBoard(t), time.Now()
+	s.boards.mu.Unlock()
+	s.terminalWaits(time.Now().Add(-waitStillFor))
+	initial := s.terminalWaits(time.Now())
+	if len(initial) != 1 {
+		t.Fatalf("got %d permission waits", len(initial))
+	}
+	for _, path := range []string{"/api/sprint/needs", "/api/sprint"} {
+		b := read(path, true)
+		if !strings.Contains(b, initial[0].ID) {
+			t.Errorf("permission ID changed on %s", path)
+		}
+		if !strings.Contains(b, "waits for your answer") || strings.Contains(b, "VARIABLE") {
+			t.Fatalf("%s: missing wait or command exposed", path)
+		}
+		if path == "/api/sprint" && (strings.Count(b, "Do you want to proceed?") != 1 || !strings.Contains(b, `"wait_kind":"permission"`)) {
+			t.Fatal("want one terminal-only question")
+		}
+		if strings.Contains(read(path, false), "waits for your answer") {
+			t.Fatal("permission visible without terminal rights")
+		}
+	}
+
+	// The same menu shown again after a different screen is a new arrival.
+	now := time.Now()
+	s.waits.observe(initial[0].SessionKey, "composer", now)
+	if got := s.terminalWaits(now); len(got) != 0 {
+		t.Fatal("new screen has not stood still")
+	}
+	if next := s.terminalWaits(now.Add(waitStillFor)); len(next) != 1 || next[0].ID == initial[0].ID {
+		t.Fatal("repeated permission needs a new ID")
+	}
+}

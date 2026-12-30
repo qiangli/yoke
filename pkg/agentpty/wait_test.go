@@ -113,3 +113,17 @@ func TestWaitFingerprintTracksThePrompt(t *testing.T) {
 		t.Error("screen keys must differ for different screens")
 	}
 }
+
+func TestWaitClaudeBashPermission(t *testing.T) {
+	const screen = "Bash command\n  rm -rf \"$VARIABLE\"\n  Remove scratch folder\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don’t ask again for this command\n  3. No\nEsc to cancel · Tab to amend · ctrl+e to explain\n"
+	p, ok := ParseWait(screen)
+	if !ok || p.Kind != WaitKindPermission || !p.Permission || p.Question != "Do you want to proceed?" {
+		t.Fatalf("permission = %+v, ok=%v", p, ok)
+	}
+	if keys, err := p.Keys("1", ""); err == nil || len(keys) != 0 {
+		t.Fatal("permission must be terminal-only")
+	}
+	if _, ok := ParseWait(screen + "❯ ask anything\n? for shortcuts\n"); ok {
+		t.Fatal("old prompt above composer")
+	}
+}

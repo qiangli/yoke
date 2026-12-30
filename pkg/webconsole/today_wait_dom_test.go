@@ -77,6 +77,9 @@ func (f *waitFixture) need() map[string]any {
 			m[k] = v
 		}
 		return m
+	case 8:
+		base["id"], base["title"], base["description"], base["wait_kind"] = "wait-key1-claude", "Agent waits for your answer", "Do you want to proceed?", "permission"
+		return base
 	case 6:
 		m := map[string]any{"id": "wait-key1-fp0006", "title": "Silas waits for your answer", "description": "Do you want to run this command?", "wait_kind": "permission"}
 		for k, v := range base {
@@ -105,6 +108,11 @@ func (f *waitFixture) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/today/chat/messages" && r.Method == http.MethodGet:
+			if f.phase.Load() == 8 {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"can_terminal":true,"seats":[{"id":"assistant","name":"Agent","live":true,"session_key":"key1","terminal":{"watch":true}}],"messages":[]}`))
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"needs_assistant": false, "can_start": true, "assistant_name": "Silas",
 				"seats":    []any{map[string]any{"id": "assistant", "live": true, "name": "Silas"}},
@@ -322,4 +330,23 @@ func TestTodayWaitSafetyNoSecretsNoPermissionButtons(t *testing.T) {
 		t.Errorf("a read-only or terminal-only wait was answered: %v", paths)
 	}
 	assertNoJSErrors(t, "wait safety", errs())
+}
+
+func TestTodayWaitClaudePermission(t *testing.T) {
+	for _, width := range []int64{390, 1200} {
+		fx := &waitFixture{}
+		fx.phase.Store(8)
+		base, ctx, errs := todayDOMEnv(t, "<html></html>", fx.wrap)
+		if err := chromedp.Run(ctx, chromedp.EmulateViewport(width, 844), chromedp.Navigate(base+"/today/"),
+			alertPoll(`document.querySelector('#today-chat-alert')?.innerText.includes('Do you want to proceed?') && !document.querySelector('#today-chat-terminal').hidden`),
+			alertPoll(`document.querySelectorAll('#today-chat-alert button').length===1 && document.querySelector('#today-chat-alert button').innerText==='Open terminal' && !Number(document.querySelector('#today-chat-alert').dataset.sounds)`),
+			chromedp.Evaluate(`window.watchAgentTerminal=(_,key)=>{window.__watched=key;return {close(){},hide(){}}};document.querySelector('#today-chat-alert button').click();true`, nil),
+			alertPoll(`window.__watched==='key1'`)); err != nil {
+			t.Fatalf("width %d: %v", width, err)
+		}
+		if paths, _ := fx.answers(); len(paths) != 0 {
+			t.Fatal(paths)
+		}
+		assertNoJSErrors(t, "Claude permission", errs())
+	}
 }
