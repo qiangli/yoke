@@ -544,3 +544,34 @@ func truthy(v string) bool {
 	}
 	return false
 }
+
+// dmTurnComplete requires a transport completion signal. A text block
+// alone can be commentary before another tool call.
+func dmTurnComplete(line string) bool {
+	var p eventProbe
+	if json.Unmarshal([]byte(line), &p) != nil {
+		return false
+	}
+	if p.SessionID != "" {
+		if p.Type == "result" {
+			var result struct {
+				Subtype string
+				IsError bool `json:"is_error"`
+			}
+			return json.Unmarshal([]byte(line), &result) == nil && result.Subtype == "success" && !result.IsError
+		}
+		var msg struct {
+			Stop string `json:"stop_reason"`
+		}
+		return p.Type == "assistant" && json.Unmarshal(p.Message, &msg) == nil && msg.Stop == "end_turn"
+	}
+	if p.Type == "turn.completed" {
+		return hasJSONObject(p.Usage)
+	}
+	if p.Type == "turn.end" {
+		var d struct{ Status string }
+		return json.Unmarshal(p.Data, &d) == nil && (d.Status == "ok" || d.Status == "success")
+	}
+	_, class, _ := classifyEventLine(line)
+	return class == lineFinal
+}

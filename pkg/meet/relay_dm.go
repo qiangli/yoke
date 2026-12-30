@@ -641,12 +641,18 @@ func runRelayDMTurn(ctx context.Context, st relayDM, prompt string) {
 	_ = runRelayDMTurnResult(ctx, st, func() (string, error) { return prompt, nil })
 }
 
-func lockRelayDMTurn(st relayDM) (func(), error) {
+func lockRelayDMTurn(st relayDM, waiting func()) (func(), error) {
 	dir, err := storeDir(st.room.ID)
 	if err != nil {
 		return nil, err
 	}
-	l, err := lockfile.AcquireWithin(filepath.Join(dir, "turn.lock"), 20*time.Minute, lockfile.Holder{Intent: "answer a private chat message"})
+	path := filepath.Join(dir, "turn.lock")
+	holder := lockfile.Holder{Intent: "answer a private chat message"}
+	l, err := lockfile.TryAcquire(path, holder)
+	if errors.Is(err, lockfile.ErrHeld) {
+		waiting()
+		l, err = lockfile.AcquireWithin(path, 20*time.Minute, holder)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -654,13 +660,24 @@ func lockRelayDMTurn(st relayDM) (func(), error) {
 }
 
 func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (string, error)) relayDMEvent {
+	notice := func(text string) {
+		var ref *TodayRef
+		if st.today != nil {
+			ref = &TodayRef{Seat: st.today.Seat, AgentKey: st.today.AgentKey}
+		}
+		_ = AppendEvent(st.room.ID, Event{Kind: "dm-progress", Today: ref, Speaker: st.target, Text: text, Status: "progress", TS: nowFn()})
+	}
+	waiting := sync.OnceFunc(func() { notice("Waiting for the previous turn since " + nowFn().Format(time.RFC3339)) })
 	lock := relayDMLock(st.turnKey())
-	lock.Lock()
+	if !lock.TryLock() {
+		waiting()
+		lock.Lock()
+	}
 	defer lock.Unlock()
 	// The page and each command are separate processes. Without the file lock
 	// two turns could run at once, so a turn that cannot take it does not run.
 	var prompt string
-	unlock, err := lockRelayDMTurn(st)
+	unlock, err := lockRelayDMTurn(st, waiting)
 	if err == nil {
 		defer unlock()
 		prompt, err = promptNow()
@@ -682,12 +699,48 @@ func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (str
 	// so a turn that could only speak would make it a suggestion box. Same
 	// authority as `Start work` above, which had it already. See turnAuthority.
 	dmReadOnly, dmAllowUnsafe := turnAuthority()
+	var output strings.Builder
+	var published relayDMEvent
+	var background *time.Timer
+	finished := make(chan struct{})
+	observe := func(line string) {
+		if published.Text != "" {
+			return
+		}
+		output.WriteString(line)
+		if !dmTurnComplete(line) {
+			return
+		}
+		text := strings.TrimSpace(normalizeTurnText(output.String()))
+		if text == "" {
+			return
+		}
+		ev := relayDMEvent{Today: st.today, Speaker: st.target, Role: "assistant", Text: text, Status: "ok"}
+		if appendRelayDMRoomEvent(st.room, st.Agent, ev) != nil {
+			return
+		}
+		published = ev
+		background = time.AfterFunc(time.Second, func() {
+			defer close(finished)
+			notice("Agent is still working in the background.")
+		})
+	}
 	res, err := invokeRelayDM(turnCtx, chat.Options{
-		Full:  true, // Normalize complete, redacted envelopes before displaying the answer.
-		Agent: st.target, Instruction: prompt, Cwd: "",
+		OnOutputLine: observe,
+		Full:         true, // Normalize complete, redacted envelopes before displaying the answer.
+		Agent:        st.target, Instruction: prompt, Cwd: "",
 		ReadOnly: dmReadOnly, AllowUnsafe: dmAllowUnsafe,
 		Stream: live, EventStream: live.eventStream(),
 	}, nil)
+	// The pipe reader has joined. A late timeout cannot replace an answer.
+	if background != nil {
+		if !background.Stop() {
+			<-finished
+			notice("Background turn ended.")
+		}
+		live.close(published.Status)
+		return published
+	}
 	// Extract the assistant's words from whatever structured transport the tool
 	// streamed, exactly as the room engine does at classifyTurn. A DM is the
 	// surface a human is MOST likely to read directly, so storing the raw

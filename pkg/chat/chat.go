@@ -49,6 +49,10 @@ type Options struct {
 	// Full is the --full / --view=canonical escape: the turn's output skips
 	// reduction (redaction still applies).
 	Full bool
+
+	// OnOutputLine observes complete, canonicalized stdout lines for a Full
+	// turn. Unlike Stream it runs before process exit, on the pipe reader.
+	OnOutputLine func(string)
 	// Catalog pins fleet resolution for an embedded caller. Nil uses the host catalog.
 	Catalog       *fleet.Catalog
 	Role          string
@@ -428,8 +432,32 @@ type Runner interface {
 	Run(ctx context.Context, agent string, args []string, cwd string) (string, int, error)
 }
 
+// observedOutput shares the normal capture and emits only complete lines.
+// A pipe write can split a JSON record at any byte.
+type observedOutput struct {
+	out   *bytes.Buffer
+	start int
+	line  func(string)
+}
+
+func (w *observedOutput) Write(p []byte) (int, error) {
+	offset := w.out.Len()
+	n, err := w.out.Write(p)
+	for i, b := range p[:n] {
+		if b != '\n' {
+			continue
+		}
+		end := offset + i + 1
+		if line, e := reduceChatBytes(w.out.Bytes()[w.start:end], fleet.SinkPlan{Canonical: true}); e == nil {
+			w.line(line)
+		}
+		w.start = end
+	}
+	return n, err
+}
+
 type execRunner struct {
-	stream           io.Writer
+	onOutputLine     func(string)
 	pty              bool
 	ctlSock          string
 	killOnParentExit bool
@@ -648,6 +676,9 @@ func (r execRunner) Run(ctx context.Context, agent string, args []string, cwd st
 	// append stderr so the error is still visible to the caller.
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if r.onOutputLine != nil {
+		cmd.Stdout = &observedOutput{out: &stdout, line: r.onOutputLine}
+	}
 	cmd.Stderr = &stderr
 	// Reflex coach (P2a), pipe path: a plain one-shot has NO control socket, so
 	// the coach is DETECT-ONLY here (NewCtlSteerer("") is a no-op) — it watches
@@ -1510,7 +1541,11 @@ func stdinIsTTY(cmd *cobra.Command) bool {
 // Invoke resolves the agent, builds the prompt, and runs it.
 func Invoke(ctx context.Context, opt Options, runner Runner) (Result, error) {
 	if runner == nil {
-		runner = execRunner{pty: opt.PTY, ctlSock: opt.CtlSock, killOnParentExit: opt.KillOnParentExit, catalog: opt.Catalog}
+		var observe func(string)
+		if opt.Full {
+			observe = opt.OnOutputLine
+		}
+		runner = execRunner{onOutputLine: observe, pty: opt.PTY, ctlSock: opt.CtlSock, killOnParentExit: opt.KillOnParentExit, catalog: opt.Catalog}
 	}
 	name, err := ResolveAgent(opt.Agent, opt.Role)
 	if err != nil {
