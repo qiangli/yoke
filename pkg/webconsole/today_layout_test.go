@@ -238,14 +238,15 @@ func TestTodayDashboardStrip(t *testing.T) {
 		chromedp.Evaluate(`(()=>{
 			const p=document.querySelector('#today-status'),t=[...p.children],text=n=>n.textContent.replace(/\s+/g,' ').trim();
 			const bad=[];
-			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · disk – · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
+			if(t.map(text).join(' · ')!=="1 agent live · 5 sprints running · 12 todos open · 4 of 5 machines online · cpu 42% · mem high 95% · disk – · quota left – · – decisions · 3 orders to ship · all quiet · <img src=x> 7%")bad.push('text '+t.map(text).join(' · '));
 			if(p.querySelector('img'))bad.push('markup drawn');
-			if(t.map(n=>n.pathname||'').join(' ')!=='/sprint/ /sprint/ /sprint/       ')bad.push('links '+t.map(n=>n.pathname||'').join(' '));
+			const links=t.map(n=>n.href?n.pathname+n.hash:'').join(' ');
+			if(links!=='/sprint/ /sprint/ /sprint/     /sprint/#quota /sprint/#needs   ')bad.push('links '+links);
 			if(t[4].querySelector('.pulse-meter i').style.width!=='42%'||t[4].dataset.level||t[5].dataset.level!=='high')bad.push('meters');
 			if(p.closest('#today-layout'))bad.push('inside a pane');
 			t[0].focus();p.show("cpu 42% · 2 agents live");
 			const now=[...p.children].map(text);
-			if(text(document.activeElement)!=='2 agents live'||now.length!==7||now.filter(s=>s.includes('–')).join()!=='– sprints running,– todos open,– machines online,mem –,disk –')bad.push('update '+now);
+			if(text(document.activeElement)!=='2 agents live'||now.length!==9||now.filter(s=>s.includes('–')).join()!=='– sprints running,– todos open,– machines online,mem –,disk –,quota left –,– decisions')bad.push('update '+now);
 			p.show('');if(p.offsetHeight)bad.push('empty strip shown');
 			return bad.join(', ')})()`, &got))
 	if got != "" {
