@@ -324,6 +324,16 @@ func (s *server) todayFrameHandler(next http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
+		case "/today.webmanifest":
+			// Reached as /today/today.webmanifest at the console's own mount,
+			// so coopauth.Mount has already set the forwarded prefix to this
+			// place's own path (loopback or behind outpost's tunnel alike) —
+			// use it verbatim as scope, never the wider prefix today.html's
+			// own <base href> strips down to.
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				writeTodayManifest(w, coopauth.BasePrefix(r)+"/", "../assets/")
+				return
+			}
 		case "/", "/index.html":
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				r2 := r.Clone(r.Context())

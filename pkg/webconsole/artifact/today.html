@@ -7,7 +7,7 @@
 <title>Today · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
-<link rel="manifest" href="today.webmanifest">
+<link rel="manifest" href="today/today.webmanifest">
 <meta name="theme-color" content="#6141e8">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="backgrounds.css">
@@ -128,7 +128,12 @@
   // it never reaches past Today into the rest of the console. A failure
   // here (older browser, blocked storage) leaves everything else working.
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("today-sw.js", {scope: "./"}).catch(() => {});
+    // location.pathname is always this page's own true external path
+    // (loopback or behind a tunnel prefix alike), unaffected by the
+    // document's own <base href>, which Today deliberately widens for its
+    // asset links. Granting that exact path as scope keeps the worker out
+    // of Sprint, Team and the launcher.
+    navigator.serviceWorker.register("today-sw.js", {scope: location.pathname}).catch(() => {});
   }
 </script>
 </body>

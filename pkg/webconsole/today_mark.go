@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/coopauth"
 	"golang.org/x/net/html"
 )
 
@@ -15,9 +16,17 @@ import (
 // Decorate that document alone. Leave feeds, scripts and other paths alone.
 func serveRelayedToday(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	switch r.URL.Path {
+	case "/today.webmanifest":
+		// The forwarded prefix here already names this place's own relayed
+		// path (e.g. .../apps/today) — the same value the relay used to
+		// reach this handler at all, never widened.
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			writeTodayManifest(w, coopauth.BasePrefix(r)+"/", "assets/")
+			return
+		}
 	case "/assets/today-house-16.png", "/assets/today-house-180.png", "/assets/today-house-192.png",
 		"/assets/today-house-512.png", "/assets/today-house-512-maskable.png",
-		"/today.webmanifest", "/today-sw.js", "/offline.html":
+		"/today-sw.js", "/offline.html":
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && serveEmbeddedAsset(w, r, strings.TrimPrefix(r.URL.Path, "/")) {
 			return
 		}
@@ -90,11 +99,19 @@ func (m *todayMarkWriter) finish() error {
 // Preserve the shaped page's bytes outside the title and heading. A comment
 // or a string in a script is not an insertion point.
 func markTodayHeading(doc []byte) []byte {
+	// The registration mirrors today.html's own: location.pathname is this
+	// document's true external path whether the relay's own <base href> was
+	// widened or not, so the worker never gets a scope wider than this place.
 	const head = `<title>Today · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
 <link rel="manifest" href="today.webmanifest">
-<meta name="theme-color" content="#6141e8">`
+<meta name="theme-color" content="#6141e8">
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("today-sw.js", {scope: location.pathname}).catch(() => {});
+}
+</script>`
 	const badge = `<img src="assets/today-house-180.png" width="28" height="28" alt=""> `
 	z := html.NewTokenizer(bytes.NewReader(doc))
 	var out bytes.Buffer

@@ -8,13 +8,17 @@ import (
 	"image"
 	"image/png"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
 )
 
 type webManifest struct {
 	Name            string `json:"name"`
 	ShortName       string `json:"short_name"`
+	ID              string `json:"id"`
 	StartURL        string `json:"start_url"`
 	Scope           string `json:"scope"`
 	Display         string `json:"display"`
@@ -25,32 +29,48 @@ type webManifest struct {
 	} `json:"icons"`
 }
 
+// todayManifestAt fetches /today.webmanifest through the real
+// todayFrameHandler (as coopauth.Mount would reach it), with the given
+// already-mounted forwarded prefix — "/today" for loopback direct access,
+// a longer one for a console reached behind a tunnel prefix.
+func todayManifestAt(t *testing.T, mountedPrefix string) (webManifest, *httptest.ResponseRecorder) {
+	t.Helper()
+	_, s, _ := newTodayChatTestServer(t)
+	h := s.todayFrameHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	r := httptest.NewRequest("GET", "/today.webmanifest", nil)
+	if mountedPrefix != "" {
+		r.Header.Set(coopauth.HdrForwardedPrefix, mountedPrefix)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var m webManifest
+	if w.Code == http.StatusOK {
+		_ = json.Unmarshal(w.Body.Bytes(), &m)
+	}
+	return m, w
+}
+
 // The computer's own place serves one manifest: installable, scoped to
-// itself, with no secret of any kind inside it.
+// itself — never the console origin — with no secret of any kind inside it.
 func TestTodayManifestServed(t *testing.T) {
-	h := newTestHandler(t, Options{})
-	w := do(h, "GET", "/today.webmanifest", "127.0.0.1:1234", nil)
+	m, w := todayManifestAt(t, "/today")
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /today.webmanifest: %d", w.Code)
 	}
-	raw := w.Body.Bytes()
+	if ct := w.Header().Get("Content-Type"); ct != "application/manifest+json" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	raw := w.Body.String()
 	for _, secret := range []string{"token", "ticket", "secret", "account", "session", "cookie", "password"} {
-		if strings.Contains(strings.ToLower(string(raw)), secret) {
+		if strings.Contains(strings.ToLower(raw), secret) {
 			t.Fatalf("manifest names %q", secret)
 		}
-	}
-	var m webManifest
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatalf("manifest is not valid JSON: %v", err)
 	}
 	if m.Display != "standalone" {
 		t.Fatalf("display = %q, want standalone (its own window)", m.Display)
 	}
-	if m.StartURL == "" || m.Scope == "" || !strings.HasPrefix(m.StartURL, m.Scope) {
-		t.Fatalf("start_url %q must stay inside scope %q", m.StartURL, m.Scope)
-	}
-	if m.Scope == "" || strings.Contains(m.Scope, "://") {
-		t.Fatalf("scope %q must stay relative to our own path", m.Scope)
+	if m.Scope != "/today/" || m.StartURL != "/today/" {
+		t.Fatalf("scope/start_url = %q/%q, want Today's own path, never the console origin", m.Scope, m.StartURL)
 	}
 	var has192, has512, hasMaskable bool
 	for _, icon := range m.Icons {
@@ -65,6 +85,20 @@ func TestTodayManifestServed(t *testing.T) {
 	}
 	if !has192 || !has512 || !hasMaskable {
 		t.Fatalf("icons missing a required size/purpose: %+v", m.Icons)
+	}
+}
+
+// Behind a tunnel prefix the manifest still names exactly Today's own path —
+// the console's wider prefix widened by nothing — so an install never opens
+// Sprint, Team or the launcher that share the same origin.
+func TestTodayManifestScopedBehindPrefix(t *testing.T) {
+	m, w := todayManifestAt(t, "/matrix/h/laptop/app/console/today")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /today.webmanifest: %d", w.Code)
+	}
+	const want = "/matrix/h/laptop/app/console/today/"
+	if m.Scope != want || m.StartURL != want || m.ID != want {
+		t.Fatalf("scope/start_url/id = %q/%q/%q, want %q", m.Scope, m.StartURL, m.ID, want)
 	}
 }
 
@@ -120,10 +154,42 @@ func TestTodayOfflinePageServed(t *testing.T) {
 }
 
 // Both the direct page and the relayed one link the same manifest and
-// theme colour; the relay keeps the house identity (A-83/A-172 together).
+// theme colour; the relay keeps the house identity (A-83/A-183 together).
 func TestTodayRelayedManifestLink(t *testing.T) {
 	page := todayMarkPage(t, true)
 	if !strings.Contains(page, `<link rel="manifest" href="today.webmanifest">`) || !strings.Contains(page, `<meta name="theme-color" content="#6141e8">`) {
 		t.Fatal("relayed page missing the manifest link or theme colour")
+	}
+}
+
+// The relayed manifest itself (not just the link to it) names the relay's
+// own forwarded place, never a bare "/" that would also cover whatever else
+// shares that origin.
+func TestTodayRelayedManifestScoped(t *testing.T) {
+	r := httptest.NewRequest("GET", "/today.webmanifest", nil)
+	r.Header.Set(coopauth.HdrForwardedPrefix, "/matrix/h/demo/app/apps/today")
+	w := httptest.NewRecorder()
+	serveRelayedToday(w, r, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /today.webmanifest (relayed): %d", w.Code)
+	}
+	var m webManifest
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+		t.Fatalf("manifest is not valid JSON: %v", err)
+	}
+	const want = "/matrix/h/demo/app/apps/today/"
+	if m.Scope != want || m.StartURL != want {
+		t.Fatalf("scope/start_url = %q/%q, want %q", m.Scope, m.StartURL, want)
+	}
+}
+
+// The relayed page registers the same offline worker the direct page does,
+// scoped to its own true path (location.pathname), never "./" or "/" —
+// so an app installed from the relay also gets the offline fallback A-185
+// promises, and never one that could control Sprint, Team or the launcher.
+func TestTodayRelayedServiceWorkerRegistered(t *testing.T) {
+	page := todayMarkPage(t, true)
+	if !strings.Contains(page, `navigator.serviceWorker.register("today-sw.js", {scope: location.pathname})`) {
+		t.Fatal("relayed page does not register today-sw.js scoped to its own path")
 	}
 }
