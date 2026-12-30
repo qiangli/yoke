@@ -20,7 +20,7 @@ func TestTodaySignInFromPageBesideChat(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Feed</p>")
 	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}},
 	}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/team" { // as for a browser that is not signed in
@@ -41,7 +41,7 @@ func TestTodaySignInFromPageBesideChat(t *testing.T) {
 		do   chromedp.Action
 	}{
 		{"Team beside the chat", chromedp.Tasks{chromedp.EmulateViewport(1440, 900), chromedp.Navigate(base + "/today/"),
-			chromedp.Click(`#today-nav a[href="team/"]`, chromedp.ByQuery), wait(inTeam + `?.getClientRects().length>0`)}},
+			chromedp.Click(`#today-nav a[href="team/"]`, chromedp.ByQuery), wait(inTeam + `?.getClientRects().length>0&&document.querySelector('#today-app-frame').style.visibility===''`)}},
 		{"sign in", chromedp.Tasks{chromedp.Evaluate(inTeam+`.click()`, nil),
 			chromedp.WaitReady(`input[name=next][value="/today/"]`, chromedp.ByQuery)}},
 		{"back on Today", chromedp.Tasks{chromedp.Navigate(base + "/today/"), wait(`document.querySelector('#today-app-frame')?.contentDocument?.location.pathname==='/team/'`)}},

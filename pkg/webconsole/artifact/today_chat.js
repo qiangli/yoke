@@ -181,7 +181,8 @@
     const prefs = 'today.layout.' + (slot.dataset.hosted || 'local');
     const initial = hosted ? 68 : 57;
     let percent = initial,
-      closed = '';
+      closed = '',
+      asked = false;
     try {
       const value = JSON.parse(localStorage.getItem(prefs));
       if (Number.isFinite(value?.percent)) percent = value.percent;
@@ -189,8 +190,8 @@
       // The chat icon on another page asks for the chat (page_links.js).
       if (!hosted && sessionStorage.getItem('today.chat') === 'open') {
         sessionStorage.removeItem('today.chat');
-        // The page asked from is beside it; a narrow screen has room for one.
-        closed = window.innerWidth <= 900 ? 'page' : '';
+        closed = ''; // the page asked from is beside it
+        asked = true;
       }
     } catch {}
 
@@ -313,12 +314,30 @@
       size();
     }
 
+    // On a narrow screen one stands above the other, below Needs you and the
+    // stats, which fill in later. What was just opened stays in view until they
+    // have, or until the person moves the page.
+    let still = () => {};
+    function reveal(part) {
+      still();
+      if (hosted || !layout.classList.contains('tc-stack')) return;
+      const watch = new ResizeObserver(() => {
+        part.style.scrollMarginTop = document.getElementById('bar').offsetHeight + 8 + 'px';
+        part.scrollIntoView();
+      });
+      still = () => watch.disconnect();
+      watch.observe(document.getElementById('today-page'));
+      setTimeout(still, 4000);
+    }
+    for (const e of ['pointerdown', 'wheel', 'keydown']) window.addEventListener(e, () => still(), {passive: true, capture: true});
+
     function toggle(which) {
       const prior = closed;
       closed = which;
       display();
       save();
-      (closed ? wayBack() : prior === 'chat' ? closeChat : closePage).focus();
+      (closed ? wayBack() : prior === 'chat' ? closeChat : closePage).focus({preventScroll: true});
+      reveal(closed === 'chat' || prior === 'page' ? edge : slot);
     }
     closePage.onclick = () => toggle('page');
     closeChat.onclick = () => {
@@ -420,20 +439,22 @@
     });
     nav?.addEventListener('click', e => {
       const link = e.target.closest('a');
-      if (!link || !plain(e) || !mayHold(link) || layout.classList.contains('tc-stack')) return;
+      if (!link || !plain(e) || !mayHold(link)) return;
       e.preventDefault();
       beside(link);
       if (closed === 'page') toggle('');
       else display();
+      reveal(edge);
     });
     try {
       const last = sessionStorage.getItem('today.beside');
       const link = last && [...(nav?.querySelectorAll('a') || [])].find(a => a.pathname === last);
-      if (link && mayHold(link) && !layout.classList.contains('tc-stack')) {
+      if (link && mayHold(link)) {
         beside(link);
         display();
       }
     } catch {}
+    if (asked) reveal(slot);
     let lastReply;
     return messages => {
       const latest = (messages || []).findLast(m => m.role !== 'owner');
