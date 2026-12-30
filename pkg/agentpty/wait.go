@@ -21,10 +21,10 @@ import (
 type WaitKind string
 
 const (
-	WaitKindChoice WaitKind = "choice"
-	WaitKindYesNo  WaitKind = "yesno"
-	WaitKindFree   WaitKind = "free"
-	WaitKindSignIn WaitKind = "signin"
+	WaitKindChoice     WaitKind = "choice"
+	WaitKindYesNo      WaitKind = "yesno"
+	WaitKindFree       WaitKind = "free"
+	WaitKindSignIn     WaitKind = "signin"
 	WaitKindPermission WaitKind = "permission"
 )
 
