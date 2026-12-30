@@ -102,6 +102,27 @@ func TestTodayManifestScopedBehindPrefix(t *testing.T) {
 	}
 }
 
+// The direct page links the same manifest path and registers the same
+// narrowed worker the relayed page does — A-185's "both" is pinned on this
+// side too, not just the relay (Zephyr round-2 non-blocking note).
+func TestTodayDirectManifestLinkAndServiceWorkerRegistered(t *testing.T) {
+	_, s, _ := newTodayChatTestServer(t)
+	h := s.todayFrameHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	r := httptest.NewRequest("GET", "/", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET / (direct Today page): %d", w.Code)
+	}
+	page := w.Body.String()
+	if !strings.Contains(page, `<link rel="manifest" href="today/today.webmanifest">`) {
+		t.Fatal("direct page missing the manifest link")
+	}
+	if !strings.Contains(page, `navigator.serviceWorker.register("today-sw.js", {scope: location.pathname})`) {
+		t.Fatal("direct page does not register today-sw.js scoped to its own path")
+	}
+}
+
 // Every icon the manifest lists is actually served, at the size it claims.
 func TestTodayManifestIconsServed(t *testing.T) {
 	h := newTestHandler(t, Options{})
@@ -172,6 +193,9 @@ func TestTodayRelayedManifestScoped(t *testing.T) {
 	serveRelayedToday(w, r, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
 	if w.Code != http.StatusOK {
 		t.Fatalf("GET /today.webmanifest (relayed): %d", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/manifest+json" {
+		t.Fatalf("Content-Type = %q", ct)
 	}
 	var m webManifest
 	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
