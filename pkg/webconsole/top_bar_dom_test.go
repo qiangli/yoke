@@ -79,7 +79,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	}
 	run("open the list", chromedp.Click("#needs-btn", chromedp.ByQuery))
 	is("the list", seen+`('#bd-plan')`)
-	run("Today", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
+	run("Today", chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/today/"))
 	is("no bell beside the list", `!`+seen+`('#needs-btn')&&document.querySelector('#today-needs').compareDocumentPosition(document.querySelector('#today-status'))===4`)
 	needs := chromedp.Tasks{chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click("[data-look=showNeeds]", chromedp.ByQuery), chromedp.Click("#look-menu summary", chromedp.ByQuery)}
 	run("chat only", chromedp.Click("#today-chat-hide-page", chromedp.ByQuery), chromedp.Evaluate(`document.querySelector('#today-needs').hidden=false`, nil))
@@ -144,7 +144,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	shot("menu")
 	run("chat icon", chromedp.Click("#chat-btn", chromedp.ByQuery))
 	is("Team beside the open chat", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&!`+seen+`('#chat-btn')&&`+inFrame+`('#team-page')`)
-	run("page side closed", chromedp.Evaluate(`localStorage.setItem('today.layout.local','{"percent":57,"closed":"page"}')`, nil), chromedp.Navigate(base+"/sprint/"), chromedp.Click("#chat-btn", chromedp.ByQuery))
+	run("page side closed", chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('today.layout.local','{"percent":57,"closed":"page"}')`, nil), chromedp.Navigate(base+"/sprint/"), chromedp.Click("#chat-btn", chromedp.ByQuery))
 	is("Sprint beside the chat again", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&`+inFrame+`('#bd-page')`)
 	run("phone chat", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Click("#chat-btn", chromedp.ByQuery))
 	// A phone does what a large screen does; one part stands above the other.
@@ -158,7 +158,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	is("the chat is back in view", inFrame+`('#team-page')&&`+inView+`('#today-chat-card')`)
 	run("Sprint by its link", chromedp.Click(`#today-nav a[href="sprint/"]`, chromedp.ByQuery))
 	is("Sprint above the chat, in view", `location.pathname==='/today/'&&`+seen+`('#today-chat-card')&&`+inFrame+`('#bd-page')&&`+inView+`('.tc-edge')`)
-	run("wide again", chromedp.EmulateViewport(1440, 900), chromedp.Evaluate(`localStorage.removeItem('today.layout.local')`, nil))
+	run("wide again", chromedp.EmulateViewport(1440, 900), chromedp.Evaluate(`sessionStorage.clear();localStorage.removeItem('today.layout.local')`, nil))
 	run("all settings", chromedp.Click("#look-menu summary", chromedp.ByQuery), chromedp.Click(`#look-menu a`, chromedp.ByQuery))
 	is("the Settings of Apps", `location.pathname==='/'&&document.querySelector('#settings').open&&!location.hash`)
 	run("phone", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"), chromedp.Sleep(400*time.Millisecond))
@@ -169,7 +169,7 @@ func TestTopBarNeedsAndStats(t *testing.T) {
 	open = "0"
 	run("nothing waits", chromedp.Navigate(base+"/team/"), chromedp.Sleep(500*time.Millisecond))
 	is("no bell", `!`+seen+`('#needs-btn')`)
-	run("on again", chromedp.Evaluate(`localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/"))
+	run("on again", chromedp.Evaluate(`sessionStorage.clear();localStorage.setItem('bashy.apps.config','{"v":2}')`, nil), chromedp.Navigate(base+"/"))
 	is("quiet box", seen+`('#top-needs')&&document.querySelector('#top-needs').dataset.severity==='none'`)
 	run("settle", chromedp.Sleep(400*time.Millisecond))
 	shot("apps")
