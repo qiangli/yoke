@@ -160,36 +160,40 @@ func (p PackStore) Update(ctx context.Context, v string) error {
 	if info.Path != PackHashes || info.Version != v || info.Sum == "" || info.Dir == "" {
 		return errors.New("unverified pack checksum module")
 	}
+	return p.installPack(v, func(stage, name string, mode os.FileMode) (string, error) {
+		want, err := os.ReadFile(filepath.Join(info.Dir, runtime.GOOS+"-"+runtime.GOARCH, name+".sha256"))
+		if err != nil {
+			return "", err
+		}
+		f, err := os.OpenFile(filepath.Join(stage, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+		if err != nil {
+			return "", err
+		}
+		got, err := digestFile(filepath.Join(s.dir, "incoming", v, name), f)
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return "", err
+		}
+		if got != strings.TrimSpace(string(want)) {
+			return "", fmt.Errorf("%s SHA-256 mismatch", name)
+		}
+		return got, nil
+	})
+}
+
+func (p PackStore) installPack(v string, stageFile func(string, string, os.FileMode) (string, error)) error {
+	s := p.downloads()
 	l, err := s.lock("yoke update")
 	if err != nil {
 		return err
 	}
 	defer l.Release()
 	return s.switchVersion(v, func(old catalogChoice, stage string) (bool, error) {
-		copyChecked := func(name string, mode os.FileMode) (string, error) {
-			want, err := os.ReadFile(filepath.Join(info.Dir, runtime.GOOS+"-"+runtime.GOARCH, name+".sha256"))
-			if err != nil {
-				return "", err
-			}
-			f, err := os.OpenFile(filepath.Join(stage, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-			if err != nil {
-				return "", err
-			}
-			got, err := digestFile(filepath.Join(s.dir, "incoming", v, name), f)
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-			if err != nil {
-				return "", err
-			}
-			if got != strings.TrimSpace(string(want)) {
-				return "", fmt.Errorf("%s SHA-256 mismatch", name)
-			}
-			return got, nil
-		}
 		var r packReceipt
 		var err error
-		r.Manifest, err = copyChecked(manifestName, 0600)
+		r.Manifest, err = stageFile(stage, manifestName, 0600)
 		if err != nil {
 			return false, err
 		}
@@ -208,7 +212,7 @@ func (p PackStore) Update(ctx context.Context, v string) error {
 			r.Names = append(r.Names, command.Name)
 		}
 		if len(m.Commands) > 0 {
-			r.Program, err = copyChecked(packProgram(), 0700)
+			r.Program, err = stageFile(stage, packProgram(), 0700)
 			if err != nil {
 				return false, err
 			}
@@ -327,7 +331,9 @@ func (p PackStore) Packs(name string) [2]PackStatus {
 	return out
 }
 
-func (p PackStore) Undo() error {
+func (p PackStore) Undo() error { return p.undoPack("") }
+
+func (p PackStore) undoPack(expected string) error {
 	s := p.downloads()
 	l, err := s.lock("yoke undo")
 	if err != nil {
@@ -335,7 +341,13 @@ func (p PackStore) Undo() error {
 	}
 	defer l.Release()
 	old, err := s.choice()
-	if err == nil && old.Active == "" {
+	if err != nil {
+		return err
+	}
+	if expected != "" && expected != old.Active {
+		return nil
+	}
+	if old.Active == "" {
 		return errors.New("no active pack to undo")
 	}
 	next := old.undoChoice()

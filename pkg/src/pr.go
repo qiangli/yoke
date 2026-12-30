@@ -839,3 +839,6 @@ func UndoLastMergedPR(home, repo, actor string) (result PR, err error) {
 	pruneDeletedParents(dir, changes)
 	return target, nil
 }
+
+// ProposalFiles reports the paths subject to the source merge policy.
+func ProposalFiles(dir string, pr PR) ([]string, error) { return prDiffFiles(dir, pr) }
