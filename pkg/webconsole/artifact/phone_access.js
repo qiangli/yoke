@@ -18,6 +18,21 @@ let apps = [];
 const PAIR_SCOPE_DEFAULT = ["meet", "mb", "sprint"];
 const PAIR_SCOPE_SENSITIVE = { terminal: "run commands as you", files: "read your files" };
 
+// Capture the browser's own install offer as soon as it fires (Android/
+// Chromium), however long before Phone access is opened, so the button can
+// replace the manual steps the first time the panel renders. iOS never
+// fires this event, so there the manual steps stay the only path.
+let deferredInstall = null, onInstallOffer = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  onInstallOffer?.();
+});
+window.addEventListener("appinstalled", () => {
+  deferredInstall = null;
+  onInstallOffer?.();
+});
+
 function pairScopeNames() {
   // Offer what this console actually serves, in launcher order, so the list
   // cannot drift from the panels or promise one that is not mounted.
@@ -127,7 +142,7 @@ function buildPairing(list, session) {
   apps = list || [];
   buildPairScope();
   restorePairTTL();
-  byID("pair-instructions-host").replaceChildren(pairInstructions());
+  byID("pair-instructions-host").replaceChildren(installAffordance());
   const managed = section.hasAttribute("data-managed");
   const actions = byID("phone-actions"), devices = byID("phone-devices"), stop = byID("phone-stop");
   const panel = byID("pair-panel"), choices = byID("phone-choices");
@@ -398,6 +413,31 @@ function buildPairing(list, session) {
 // pairInstructions is always present in Settings, but collapsed until someone
 // asks for it. Only the likely phone family is shown initially; the adjacent
 // switch keeps the other instructions one click away when detection is wrong.
+// installAffordance shows the one path that applies: the browser's own
+// Install button when it has offered one, else the existing manual Add to
+// Home Screen steps. Never both at once, and it swaps itself the moment the
+// browser's offer arrives or is used, without the panel being reopened.
+function installAffordance() {
+  const host = document.createElement("div");
+  const render = () => {
+    host.replaceChildren(deferredInstall ? installButton() : pairInstructions());
+  };
+  onInstallOffer = render;
+  render();
+  return host;
+}
+
+function installButton() {
+  return action("install-btn", "Install", async () => {
+    const offer = deferredInstall;
+    if (!offer) return;
+    deferredInstall = null;
+    offer.prompt();
+    try { await offer.userChoice; } catch { /* dismissed or unsupported */ }
+    onInstallOffer?.();
+  }, "btn primary");
+}
+
 function pairInstructions() {
   const disclosure = document.createElement("details");
   disclosure.className = "pair-instructions";

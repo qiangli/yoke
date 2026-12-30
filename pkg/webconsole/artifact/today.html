@@ -7,6 +7,8 @@
 <title>Today · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
 <link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
+<link rel="manifest" href="today.webmanifest">
+<meta name="theme-color" content="#6141e8">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="backgrounds.css">
 <link rel="stylesheet" href="vendor/xterm.css">
@@ -121,5 +123,13 @@
 <script src="term.js"></script>
 <script src="vendor/markdown-it.js"></script>
 <script src="today_chat.js"></script>
+<script>
+  // Register the offline fallback worker only for this page's own path, so
+  // it never reaches past Today into the rest of the console. A failure
+  // here (older browser, blocked storage) leaves everything else working.
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("today-sw.js", {scope: "./"}).catch(() => {});
+  }
+</script>
 </body>
 </html>

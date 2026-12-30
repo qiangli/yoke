@@ -15,7 +15,9 @@ import (
 // Decorate that document alone. Leave feeds, scripts and other paths alone.
 func serveRelayedToday(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	switch r.URL.Path {
-	case "/assets/today-house-16.png", "/assets/today-house-180.png":
+	case "/assets/today-house-16.png", "/assets/today-house-180.png", "/assets/today-house-192.png",
+		"/assets/today-house-512.png", "/assets/today-house-512-maskable.png",
+		"/today.webmanifest", "/today-sw.js", "/offline.html":
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && serveEmbeddedAsset(w, r, strings.TrimPrefix(r.URL.Path, "/")) {
 			return
 		}
@@ -90,7 +92,9 @@ func (m *todayMarkWriter) finish() error {
 func markTodayHeading(doc []byte) []byte {
 	const head = `<title>Today · this computer</title>
 <link rel="icon" type="image/png" sizes="16x16" href="assets/today-house-16.png">
-<link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">`
+<link rel="apple-touch-icon" sizes="180x180" href="assets/today-house-180.png">
+<link rel="manifest" href="today.webmanifest">
+<meta name="theme-color" content="#6141e8">`
 	const badge = `<img src="assets/today-house-180.png" width="28" height="28" alt=""> `
 	z := html.NewTokenizer(bytes.NewReader(doc))
 	var out bytes.Buffer

@@ -12,15 +12,33 @@ import (
 	"path/filepath"
 )
 
+// sizes pairs each exported pixel size with whether it is drawn as a
+// maskable icon (content kept inside the ~80% launcher safe zone, with the
+// badge's own background colour filling the rest, per the web app manifest
+// icon "purpose" convention). 192 and 512 are the PWA manifest minimums.
+var sizes = []struct {
+	px       int
+	maskable bool
+}{
+	{16, false},
+	{180, false},
+	{192, false},
+	{512, false},
+	{512, true},
+}
+
 func main() {
 	for _, badge := range []string{"house", "cloud"} {
-		for _, size := range []int{16, 180} {
-			name := fmt.Sprintf("today-%s-%d.png", badge, size)
+		for _, s := range sizes {
+			name := fmt.Sprintf("today-%s-%d.png", badge, s.px)
+			if s.maskable {
+				name = fmt.Sprintf("today-%s-%d-maskable.png", badge, s.px)
+			}
 			f, err := os.Create(filepath.Join("assets", name))
 			if err != nil {
 				panic(err)
 			}
-			if err := png.Encode(f, draw(size, badge)); err != nil {
+			if err := png.Encode(f, draw(s.px, badge, s.maskable)); err != nil {
 				panic(err)
 			}
 			if err := f.Close(); err != nil {
@@ -31,18 +49,29 @@ func main() {
 }
 
 // Sample the same contours at each size so the tab keeps a crisp roof
-// and a distinct door even after antialiasing.
-func draw(size int, badge string) *image.RGBA {
+// and a distinct door even after antialiasing. A maskable export samples a
+// wider window of the same coordinate space, centered on the badge, so the
+// glyph shrinks toward the middle while the background still reaches every
+// edge — safe under a launcher's circular or squircle crop.
+func draw(size int, badge string, maskable bool) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	const samples = 8
 	const area = samples * samples
-	step := 16.0 / float64(samples*size)
+	const safeFraction = 0.8 // fraction of the canvas the glyph occupies when maskable
+	window := 16.0
+	if maskable {
+		window = 16.0 / safeFraction
+	}
+	step := window / float64(samples*size)
+	offset := (window - 16.0) / 2
 	for y := range size {
 		for x := range size {
 			var r, g, b int
 			for sy := range samples {
 				for sx := range samples {
-					c := ink((float64(x*samples+sx)+0.5)*step, (float64(y*samples+sy)+0.5)*step, badge)
+					cx := (float64(x*samples+sx)+0.5)*step - offset
+					cy := (float64(y*samples+sy)+0.5)*step - offset
+					c := ink(cx, cy, badge)
 					r += int(c.R)
 					g += int(c.G)
 					b += int(c.B)
