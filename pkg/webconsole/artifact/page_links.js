@@ -4,6 +4,29 @@
 // What the pages share: the Apps page's background, the app links in the header,
 // and the top bar with Needs you and the stats.
 
+// Needs you and the stats, shown or not: each tab keeps its own choice, from page
+// to page and after a reload. A new tab starts with the last choice made anywhere.
+window.bashyLook = (() => {
+  const KEY = 'bashy.look', SAVED = 'bashy.apps.config';
+  const parse = (store, key) => { try { return JSON.parse(window[store].getItem(key)) || {}; } catch { return {}; } };
+  function read() {
+    const own = parse('sessionStorage', KEY);
+    if ('showNeeds' in own) return own;
+    const saved = parse('localStorage', SAVED);
+    return keep({showNeeds: saved.showNeeds !== false, showStats: saved.showStats !== false});
+  }
+  function keep(look) {
+    try { sessionStorage.setItem(KEY, JSON.stringify(look)); } catch {}
+    return look;
+  }
+  function set(name, on) {
+    keep({...read(), [name]: on});
+    // Read again before the write: another tab may have changed the settings.
+    try { localStorage.setItem(SAVED, JSON.stringify({v: 2, ...parse('localStorage', SAVED), [name]: on})); } catch {} // app.js CFG_VERSION
+  }
+  return {KEY, read, set};
+})();
+
 // The background chosen on the Apps page (app.js applyChrome) is behind these
 // pages too. A page held beside the chat has none: the page around it does.
 (() => {
@@ -141,18 +164,16 @@
 // are shown; the settings icon has the same two. A request is never out of sight: with Needs you hidden, a bell with
 // the count stands in the header while something waits, and opens the list.
 document.addEventListener('DOMContentLoaded', () => {
-  const KEY = 'bashy.apps.config', get = id => document.getElementById(id);
+  const get = id => document.getElementById(id);
   const bell = get('needs-btn'), box = get('top-needs'), stats = get('top-stats');
   const framed = window.top !== window;
   if (framed) get('top-strip')?.remove(); // the page around it has the bar
   let open = 0, failed = 0;
   function paint() {
-    let cfg = {};
-    try { cfg = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
-    const noNeeds = cfg.showNeeds === false;
+    const look = bashyLook.read(), noNeeds = !look.showNeeds;
     document.body.classList.toggle('no-needs', noNeeds || framed);
-    document.body.classList.toggle('no-stats', cfg.showStats === false);
-    for (const c of checks) c.checked = cfg[c.dataset.look] !== false;
+    document.body.classList.toggle('no-stats', !look.showStats);
+    for (const c of checks) c.checked = look[c.dataset.look];
     if (bell) {
       const lost = failed > 1; // one missed reading is a restart, not news
       bell.hidden = framed || !lost && !(open && noNeeds);
@@ -164,10 +185,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // The settings icon: the same settings as on the Apps page.
   const look = get('look-menu'), checks = [...look?.querySelectorAll('[data-look]') || []];
   for (const c of checks) c.onchange = () => {
-    let cfg = {v: 2}; // app.js CFG_VERSION
-    try { cfg = JSON.parse(localStorage.getItem(KEY)) || cfg; } catch {}
-    cfg[c.dataset.look] = c.checked;
-    try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch {}
+    bashyLook.set(c.dataset.look, c.checked);
     all();
   };
   const closeLook = () => { if (look) look.open = false; };
@@ -211,7 +229,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const all = () => { paint(); readNeeds(); readStats(); };
   if (stats && bell) stats.links = {agent: 'sprint/', sprint: 'sprint/', todo: 'sprint/'};
   box?.addEventListener('bashy-plan', () => { location.href = bell.href; });
-  window.addEventListener('storage', e => { if (e.key === KEY) all(); });
+  // The tab's own storage: a page held beside the chat follows the one around it.
+  window.addEventListener('storage', e => { if (e.key === bashyLook.KEY) all(); });
   window.addEventListener('bashy-look', all); // Settings, on this same page
   window.addEventListener('pageshow', e => { if (e.persisted) all(); });
   document.addEventListener('visibilitychange', all);

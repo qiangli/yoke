@@ -773,9 +773,13 @@ function buildSettings() {
     row.className = "row";
     const s = document.createElement("span"); s.textContent = label;
     const sw2 = document.createElement("span"); sw2.className = "switch";
-    const inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = !!cfg[key];
+    const inp = document.createElement("input"); inp.type = "checkbox"; inp.checked = !!(list === TOP_BAR ? bashyLook.read() : cfg)[key];
     const knob = document.createElement("i");
-    inp.addEventListener("change", () => { saveCfg({ [key]: inp.checked }); render(); });
+    inp.addEventListener("change", () => {
+      if (list === TOP_BAR) bashyLook.set(key, inp.checked); // this tab's own (page_links.js)
+      saveCfg({ [key]: inp.checked });
+      render();
+    });
     sw2.append(inp, knob);
     row.append(s, sw2);
     return row;

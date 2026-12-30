@@ -184,7 +184,8 @@
       closed = '',
       asked = false;
     try {
-      const value = JSON.parse(localStorage.getItem(prefs));
+      // Each tab keeps its own; a new tab starts with the last one anywhere.
+      const value = JSON.parse(sessionStorage.getItem(prefs) || localStorage.getItem(prefs));
       if (Number.isFinite(value?.percent)) percent = value.percent;
       if (['chat', 'page'].includes(value?.closed)) closed = value.closed;
       // The chat icon on another page asks for the chat (page_links.js).
@@ -196,13 +197,16 @@
     } catch {}
 
     function save() {
+      const value = JSON.stringify({
+        percent,
+        closed
+      });
       try {
-        localStorage.setItem(prefs, JSON.stringify({
-          percent,
-          closed
-        }));
+        sessionStorage.setItem(prefs, value);
+        localStorage.setItem(prefs, value);
       } catch {}
     }
+    try { sessionStorage.setItem(prefs, JSON.stringify({percent, closed})); } catch {}
     page.id ||= 'today-feed-pane';
     layout.classList.add('tc-layout');
     if (hosted) layout.classList.add('tc-hosted');
