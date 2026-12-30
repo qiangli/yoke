@@ -166,6 +166,12 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, serving)
 			return
 		}
+		// Second lock: the standalone terminal is refused to hosted visits
+		// before any gate rung (so a stranger gets the sentence, not
+		// "authentication required") and before anything starts.
+		if isTerminalPath(r.URL.Path) && s.guardTerminal(w, r) {
+			return
+		}
 		if isOpenPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return

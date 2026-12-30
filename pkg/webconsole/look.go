@@ -13,6 +13,9 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/qiangli/yoke/pkg/coopauth"
+	"github.com/qiangli/yoke/pkg/hostauth"
 )
 
 // The console's global look-and-feel settings — the one knob of which the
@@ -52,6 +55,10 @@ type lookState struct {
 	Schema       string `json:"schema_version"`
 	OpenApps     string `json:"open_apps"`
 	BashySprints string `json:"bashy_sprints,omitempty"` // absent means BashyHide
+	// CloudTerminal re-enables the standalone terminal through the hosted
+	// tunnel (ArrivedViaCloud). Off by default; only the computer owner
+	// turns it on. Absent means off (locked).
+	CloudTerminal bool `json:"cloud_terminal,omitempty"`
 }
 
 // defaults is the document a fresh (or unreadable) store serves.
@@ -181,6 +188,62 @@ func (s *lookStore) setBashySprints(v string) (lookState, error) {
 	return st, nil
 }
 
+// cloudTerminal reports whether the standalone terminal is re-enabled for
+// hosted (ArrivedViaCloud) visits. A missing, unreadable or corrupt store
+// serves false (locked): the second lock is the safe default.
+func (s *lookStore) cloudTerminal() bool {
+	if s == nil {
+		return false
+	}
+	st, err := s.load()
+	if err != nil {
+		slog.Warn("apps: console look store unreadable; cloud terminal stays off", "path", s.path, "err", err)
+		return false
+	}
+	return st.CloudTerminal
+}
+
+// setCloudTerminal persists the cloud-terminal flag, like the other settings.
+func (s *lookStore) setCloudTerminal(v bool) (lookState, error) {
+	st := s.current()
+	st.CloudTerminal = v
+	if err := s.write(st); err != nil {
+		return defaultLook(), err
+	}
+	return st, nil
+}
+
+// cloudTerminalEnabled is the server's nil-safe accessor, read on each open
+// so an owner change counts for new opens without a restart.
+func (s *server) cloudTerminalEnabled() bool {
+	if s == nil || s.look == nil {
+		return false
+	}
+	return s.look.cloudTerminal()
+}
+
+// cloudTerminalOwner reports whether the caller may turn the cloud terminal
+// on or off: only the computer owner, never a hosted visitor. A hosted
+// (ArrivedViaCloud) caller is refused even when vouched — the setting lives
+// on this computer and is changed there (loopback owner without login, or a
+// signed-in owner session, on loopback or the home network).
+func (s *server) cloudTerminalOwner(r *http.Request) bool {
+	if coopauth.ArrivedViaCloud(r) {
+		return false
+	}
+	user, via := s.userOf(r)
+	if via == "session" {
+		if _, _, device := splitDeviceSubject(user); device {
+			return false
+		}
+		return hostauth.SameUser(user, currentOSUser())
+	}
+	if via == "loopback" {
+		return !s.requireLogin && coopauth.IsLoopbackAddr(r.RemoteAddr)
+	}
+	return false
+}
+
 // write replaces the document: a temp file in the SAME directory (so rename
 // stays atomic on one filesystem), then rename over the target. A reader —
 // this process or another — sees either the old bytes or the new ones, never
@@ -239,6 +302,7 @@ func (s *server) handleLookGet(w http.ResponseWriter, _ *http.Request) {
 		st = s.look.current()
 	}
 	st.OpenApps = s.openAppsMode()
+	st.CloudTerminal = s.cloudTerminalEnabled()
 	writeJSON(w, http.StatusOK, lookView(st))
 }
 
@@ -250,11 +314,35 @@ func (s *server) handleLookGet(w http.ResponseWriter, _ *http.Request) {
 // near-miss ("newtab", "new_tab") must fail loudly, never round to a mode.
 func (s *server) handleLookPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		OpenApps     string `json:"open_apps"`
-		BashySprints string `json:"bashy_sprints"`
+		OpenApps      string `json:"open_apps"`
+		BashySprints  string `json:"bashy_sprints"`
+		CloudTerminal *bool  `json:"cloud_terminal"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
 		http.Error(w, "look: invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if body.CloudTerminal != nil && body.OpenApps == "" && body.BashySprints == "" {
+		if !s.cloudTerminalOwner(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "Only this computer's owner can turn the cloud terminal on or off."})
+			return
+		}
+		if s.look == nil {
+			// No store configured (a test shape in practice): accept the value
+			// for this process rather than pretending a write that cannot land.
+			s.look = newLookStore("")
+			st := defaultLook()
+			st.CloudTerminal = *body.CloudTerminal
+			s.look.cached, s.look.loaded = st, true
+			writeJSON(w, http.StatusOK, lookView(st))
+			return
+		}
+		st, err := s.look.setCloudTerminal(*body.CloudTerminal)
+		if err != nil {
+			lookPutError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, lookView(st))
 		return
 	}
 	if body.OpenApps == "" && body.BashySprints != "" && s.look != nil {
@@ -308,5 +396,6 @@ func lookView(st lookState) map[string]any {
 		"schema_version": lookSchema,
 		"open_apps":      st.OpenApps,
 		"bashy_sprints":  st.BashySprints,
+		"cloud_terminal": st.CloudTerminal,
 	}
 }

@@ -454,14 +454,27 @@ func newHandler(opts Options) (*server, http.Handler, func() error, error) {
 	if on["terminal"] {
 		termSocket := webterm.SocketHandler(s.opts.Terminal)
 		mux.HandleFunc("/term/", func(w http.ResponseWriter, r *http.Request) {
+			if s.guardTerminal(w, r) {
+				return
+			}
 			if path.Base(r.URL.Path) == "ws" {
 				termSocket.ServeHTTP(w, r)
 				return
 			}
 			s.handleTermPage(w, r)
 		})
-		mux.Handle("GET /term", redirectTo("/term/"))
-		mux.Handle("GET /shell", redirectTo("/term/"))
+		mux.Handle("GET /term", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.guardTerminal(w, r) {
+				return
+			}
+			redirectTo("/term/").ServeHTTP(w, r)
+		}))
+		mux.Handle("GET /shell", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.guardTerminal(w, r) {
+				return
+			}
+			redirectTo("/term/").ServeHTTP(w, r)
+		}))
 	}
 
 	// The board, served the same way and for the same reason: its own page at
