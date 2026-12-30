@@ -216,7 +216,7 @@ func TestTodayChatPreparation(t *testing.T) {
 			f.Unlock()
 			useChat(t, ctx, chromedp.EmulateViewport(width, 844), clickChat("Silas"), clickChat("Yara"),
 				seeChat("Start and send"), typeChat("Keep this"), clickChat("Start and send"),
-				seeChat("Preparing the chat for the first time, this can take a minute"))
+				seeChat("Preparing the chat for the first time, this can take a little while"))
 			release()
 			useChat(t, ctx, seeChat("No capacity."), chromedp.Poll(`document.querySelector("textarea").value==="Keep this"&&!document.body.innerText.includes("Preparing the chat")`, nil))
 		})

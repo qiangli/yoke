@@ -1353,7 +1353,7 @@
       closeMenus();
       status('Starting ' + a.nick + '…');
       const preparing = !chatPrepared && setTimeout(() => {
-        status('Preparing the chat for the first time, this can take a minute');
+        status('Preparing the chat for the first time, this can take a little while');
       }, 1500);
       send.disabled = agent.disabled = true;
       epoch++;
