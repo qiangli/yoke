@@ -388,7 +388,7 @@
     id: 'today-chat-computer'
   });
   const computerLabel = el('label', {}, 'Computer ', computer);
-  computerLabel.style.cssText = "display:block;padding:8px 16px 0;font-size:13px"; computerLabel.hidden = true; card.firstChild.after(computerLabel);
+  computerLabel.style.cssText = "display:none;padding:8px 16px 0;font-size:13px"; computerLabel.hidden = true; card.firstChild.after(computerLabel);
   const appoint = button('assign', '');
   function updateMenu() {
     more.hidden = !Array.from(menu.children).some(item => !item.hidden);

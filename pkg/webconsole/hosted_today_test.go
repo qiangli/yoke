@@ -154,6 +154,42 @@ func TestHostedTodayComputerNameVisible(t *testing.T) {
 	}
 }
 
+// TestHostedTodayComputerNameHiddenWithoutComputer: with no linked computer
+// (403, no X-Today-Computers list) the computer-name box must not be
+// visible, even while waiting for the first answer (Sirin's "second look"
+// fix: the inline display:block beat the hidden attribute).
+func TestHostedTodayComputerNameHiddenWithoutComputer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(`<div id="today-chat-slot" data-hosted="account"></div><script src="/chat.js"></script>`))
+		case "/chat.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Write([]byte(artifact.TodayChat))
+		case "/api/today/chat/messages":
+			w.WriteHeader(403)
+			json.NewEncoder(w).Encode(map[string]any{"error": "Pair a computer"})
+		}
+	}))
+	defer srv.Close()
+	alloc, stop := chromedp.NewExecAllocator(t.Context(), browserOpts()...)
+	defer stop()
+	browser, finish := chromedp.NewContext(alloc)
+	defer finish()
+	ctx, cancel := context.WithTimeout(browser, 16*time.Second)
+	defer cancel()
+	wait := func(s string) chromedp.Action {
+		return chromedp.Poll(s, nil, chromedp.WithPollingTimeout(4*time.Second))
+	}
+	notVisible := `(()=>{const l=document.querySelector('#today-chat-computer')?.closest('label');return !!l&&!l.checkVisibility()})()`
+	if err := chromedp.Run(ctx, chromedp.Navigate(srv.URL),
+		wait(`document.body.innerText.includes('Pair a computer')`),
+		wait(notVisible)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHostedTodayPolling(t *testing.T) {
 	times := make(chan time.Time, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
