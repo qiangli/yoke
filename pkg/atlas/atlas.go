@@ -336,7 +336,7 @@ var gitReadOptions = map[string]map[string]bool{
 		"--stat": true, "--shortstat": true, "--numstat": true,
 		"--name-only": true, "--name-status": true, "--check": true,
 		"--quiet": true, "--exit-code": true, "-w": true,
-		"--no-renames": true, "-M": true, "--ignore-submodules": true,
+		"-M":            true,
 		"--no-ext-diff": true, "--color=never": true, "--no-color": true,
 	},
 	"log": {
@@ -352,7 +352,7 @@ var gitReadOptions = map[string]map[string]bool{
 		"--shortstat": true, "--numstat": true, "--name-only": true,
 		"--name-status": true, "--oneline": true, "--expand-tabs": true,
 		"--no-expand-tabs": true, "--no-ext-diff": true,
-		"--color=never": true, "--no-color": true, "--no-renames": true,
+		"--color=never": true, "--no-color": true,
 	},
 }
 

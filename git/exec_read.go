@@ -5489,6 +5489,10 @@ flags:
 		case arg == "--":
 			rawPaths = append(rawPaths, args[i+1:]...)
 			break flags
+		case arg == "--patch":
+			mode = "patch"
+		case arg == "--no-ext-diff" || arg == "--no-color" || arg == "--color=never":
+			// These are already the native engine defaults.
 		case arg == "-s" || arg == "--no-patch":
 			mode = ""
 		case arg == "--stat" || arg == "--shortstat" || arg == "--numstat" || arg == "--name-only" || arg == "--name-status":

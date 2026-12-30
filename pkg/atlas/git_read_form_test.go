@@ -33,7 +33,7 @@ func TestNarrowEffectsGitReads(t *testing.T) {
 		{"git", "status", "-uno", "--", "docs"},
 		{"git", "diff"},
 		{"git", "diff", "HEAD~2..HEAD", "--", "-M50", "--stat"},
-		{"git", "diff", "--cached", "--name-only", "--ignore-submodules"},
+		{"git", "diff", "--cached", "--name-only"},
 		{"git", "diff", "-U5", "--find-renames=40%", "--no-ext-diff"},
 		{"git", "log"},
 		{"git", "log", "--oneline", "-5"},
@@ -115,5 +115,13 @@ func TestGitReadScope(t *testing.T) {
 	}
 	if reason := GitReadRefusal([]string{"git", "diff", "HEAD", "--ext-diff"}); !strings.Contains(reason, "--ext-diff") {
 		t.Errorf("wrong option: %q", reason)
+	}
+}
+
+func TestGatewayGitUnservedOptions(t *testing.T) {
+	for _, argv := range [][]string{{"git", "diff", "--ignore-submodules"}, {"git", "diff", "--no-renames"}, {"git", "show", "--no-renames"}} {
+		if reason := GitReadRefusal(argv); reason == "" {
+			t.Errorf("%v admitted", argv)
+		}
 	}
 }
