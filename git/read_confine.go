@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	gogit "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
 	raw "github.com/go-git/go-git/v5/plumbing/format/config"
 	"github.com/qiangli/yoke/pkg/atlas"
 )
@@ -252,21 +250,4 @@ func confinedReadRefusal(verb, what, confine string) *ExecResult {
 	message := fmt.Sprintf("fatal: %s reads through %s that reaches outside the workspace %s. Read this repository at the machine",
 		verb, what, confine)
 	return &ExecResult{ExitCode: 128, Stderr: message + "; nothing was changed\n"}
-}
-
-// confinedBlobNotice checks the encoded object size before reading its body.
-const confinedBlobLimit = 8 << 20
-
-func confinedBlobNotice(repo *gogit.Repository, hash plumbing.Hash, name string) (string, error) {
-	if os.Getenv(gitConfinedEnv) == "" {
-		return "", nil
-	}
-	obj, err := repo.Storer.EncodedObject(plumbing.BlobObject, hash)
-	if err != nil {
-		return "", err
-	}
-	if obj.Size() > confinedBlobLimit {
-		return fmt.Sprintf("%s: too large to show from away (%d MB)\n", name, (obj.Size()+(1<<20)-1)>>20), nil
-	}
-	return "", nil
 }

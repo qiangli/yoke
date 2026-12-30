@@ -1,6 +1,7 @@
 package git
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -149,6 +150,13 @@ func (o *overlayStorer) EncodedObject(t plumbing.ObjectType, h plumbing.Hash) (p
 		return obj, nil
 	}
 	return o.EncodedObjectStorer.EncodedObject(t, h)
+}
+
+func (o *overlayStorer) EncodedObjectSize(h plumbing.Hash) (int64, error) {
+	if size, err := o.mem.EncodedObjectSize(h); err == nil {
+		return size, nil
+	}
+	return o.EncodedObjectStorer.EncodedObjectSize(h)
 }
 
 func (o *overlayStorer) HasEncodedObject(h plumbing.Hash) error {
@@ -309,8 +317,12 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 		}
 		changes = kept
 	}
+	guard, changes, err := confinedAdmit(changes)
+	if err != nil {
+		return "", ErrUnsupported
+	}
 	if len(changes) == 0 {
-		return "", nil
+		return guard.wrap(""), nil
 	}
 	for _, c := range changes {
 		// A gitlink change renders as "Subproject commit" lines; host git's.
@@ -451,6 +463,10 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 		}
 		ld := newLineDiff(aKeys, bKeys, indent)
 		ld.la, ld.lb = la, lb
+		if ld.declined && guard != nil {
+			guard.note(cmp.Or(c.To.Name, c.From.Name), "too many changes to show from away")
+			continue
+		}
 		if ld.declined {
 			return "", ErrUnsupported // an expensive diff too large for the verified search model
 		}
@@ -463,7 +479,7 @@ func treePatchConfigured(root string, base, target *object.Tree, paths []string,
 			b.WriteString(start + "\n")
 		}
 	}
-	return b.String(), nil
+	return guard.wrap(b.String()), nil
 }
 
 // splitFilePatches cuts a multi-file patch at its "diff --git" headers.
@@ -822,7 +838,10 @@ func comparisonChanges(base, target *object.Tree, noRenames bool, paths []string
 		if len(paths) > 0 && !statusMatches(paths, name) {
 			continue
 		}
-		if !noRenames && c.From.Name == "" {
+		// A confined read does not load oversized content to score a rename.
+		if _, _, withheld, _ := confinedWithheld(c); withheld {
+			kept = append(kept, c)
+		} else if !noRenames && c.From.Name == "" {
 			added = append(added, c)
 		} else if !noRenames && c.To.Name == "" {
 			deleted = append(deleted, c)

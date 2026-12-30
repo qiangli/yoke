@@ -81,7 +81,9 @@ func renderStat(entries []diffStatEntry) (string, error) {
 	const width = 80
 	available := width - countWidth - 6
 	if nameWidth+maxTotal > available {
-		if hasBinary {
+		// Git's width for a size row beside a scaled graph is not
+		// reproduced; a confined read prefers a readable answer to none.
+		if hasBinary && !confinedRead() {
 			return "", ErrUnsupported
 		}
 		nameWidth = min(nameWidth, max(width*5/8, available-maxTotal))
@@ -102,7 +104,7 @@ func renderStat(entries []diffStatEntry) (string, error) {
 				fmt.Fprintf(&b, " %-*s | Bin\n", nameWidth, display)
 				continue
 			}
-			if nameWidth+len(fmt.Sprintf(" Bin %d -> %d bytes", e.oldSize, e.newSize))+4 > width {
+			if nameWidth+len(fmt.Sprintf(" Bin %d -> %d bytes", e.oldSize, e.newSize))+4 > width && !confinedRead() {
 				return "", ErrUnsupported
 			}
 			fmt.Fprintf(&b, " %-*s | Bin %d -> %d bytes\n", nameWidth, display, e.oldSize, e.newSize)
@@ -340,6 +342,7 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 		filter.mode = "false"
 	}
 	fileMode := coreFileMode(repo)
+	var loaded int64 // file content a confined read has taken from the work tree
 	for _, e := range ps.idx.Entries {
 		switch ps.tracked[e.Name][1] {
 		case 'D':
@@ -369,6 +372,21 @@ func worktreeTree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainState
 			}
 			data = []byte(target)
 		case filemode.Regular, filemode.Executable:
+			// A confined read leaves a file unread when it is not asked
+			// for, too large, or more than the answer may still load. The
+			// stand-in keeps the change visible; the patch says why.
+			if asked := len(paths) == 0 || pathspecMatch(paths, e.Name); confinedRead() && (!asked || loaded+info.Size() > confinedReadLimit) {
+				hash, err := withholdBlob(ov, e.Name, info.Size())
+				if err != nil {
+					return nil, err
+				}
+				if !fileMode && entryTypeClass(e.Mode) == 1 {
+					mode = e.Mode
+				}
+				entries = append(entries, &index.Entry{Name: e.Name, Mode: mode, Hash: hash})
+				continue
+			}
+			loaded += info.Size()
 			data, err = os.ReadFile(path)
 			if err != nil {
 				return nil, ErrUnsupported
@@ -472,6 +490,17 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 				continue
 			}
 		}
+		// Content a confined read does not load is counted the way git counts
+		// a file it does not diff: by its two sizes.
+		uncounted := func(from, to int64) {
+			entries = append(entries, diffStatEntry{path: name, renamed: isRename(c), isBinary: true, oldSize: from, newSize: to})
+		}
+		if from, to, withheld, err := confinedWithheld(c); err != nil {
+			return nil, ErrUnsupported
+		} else if withheld {
+			uncounted(from, to)
+			continue
+		}
 		fromStr, err := changeSideContent(c.From)
 		if err != nil {
 			return nil, ErrUnsupported
@@ -479,6 +508,10 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 		toStr, err := changeSideContent(c.To)
 		if err != nil {
 			return nil, ErrUnsupported
+		}
+		if confinedRead() && strings.Count(fromStr, "\n")+strings.Count(toStr, "\n") > confinedLineLimit {
+			uncounted(int64(len(fromStr)), int64(len(toStr)))
+			continue
 		}
 		var attr gitattributes.Attribute
 		if filter != nil {
@@ -502,6 +535,10 @@ func treeStatEntries(repo *gogit.Repository, base, target *object.Tree, paths []
 		}
 		la, lb := diffSplitLines(fromStr), diffSplitLines(toStr)
 		ld := newLineDiff(la, lb, indent)
+		if ld.declined && confinedRead() {
+			uncounted(int64(len(fromStr)), int64(len(toStr)))
+			continue
+		}
 		if ld.declined {
 			return nil, ErrUnsupported
 		}
@@ -603,6 +640,21 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 		idxE, inIdx := idxMap[path]
 		var fromStr string
 		var fromHash plumbing.Hash
+		if confinedRead() {
+			var from, to int64
+			if inIdx {
+				if from, err = repo.Storer.EncodedObjectSize(idxE.Hash); err != nil {
+					return "", ErrUnsupported
+				}
+			}
+			if info, e := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); e == nil {
+				to = info.Size()
+			}
+			if from > confinedReadLimit || to > confinedReadLimit {
+				entries = append(entries, diffStatEntry{path: path, isBinary: true, oldSize: from, newSize: to})
+				continue
+			}
+		}
 		if inIdx {
 			fromHash = idxE.Hash
 			b, err := blobString(repo, fromHash)
@@ -642,6 +694,10 @@ func diffStatWorktree(repo *gogit.Repository, wt *gogit.Worktree, ps *porcelainS
 			continue
 		}
 		la, lb := diffSplitLines(fromStr), diffSplitLines(toStr)
+		if confinedRead() && len(la)+len(lb) > confinedLineLimit {
+			entries = append(entries, diffStatEntry{path: path, isBinary: true, oldSize: int64(len(fromStr)), newSize: int64(len(toStr))})
+			continue
+		}
 		ld := newLineDiff(la, lb, indent)
 		if ld.declined {
 			return "", ErrUnsupported

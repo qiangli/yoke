@@ -5415,7 +5415,7 @@ func showStagedPath(repo *gogit.Repository, name string) (*ExecResult, error) {
 		if e.Name != name || e.Stage != 0 || e.IntentToAdd || e.Mode == filemode.Submodule {
 			continue
 		}
-		notice, err := confinedBlobNotice(repo, e.Hash, name)
+		notice, err := confinedBlobNotice(repo.Storer, e.Hash, name)
 		if err != nil {
 			return nil, ErrUnsupported
 		}
@@ -5477,7 +5477,7 @@ func showRevPath(dir, spec string) (*ExecResult, error) {
 		}
 		return &ExecResult{Stdout: b.String()}, nil
 	case filemode.Regular, filemode.Executable, filemode.Symlink, filemode.Deprecated:
-		notice, err := confinedBlobNotice(repo, rp.Hash, p)
+		notice, err := confinedBlobNotice(repo.Storer, rp.Hash, p)
 		if err != nil {
 			return nil, ErrUnsupported
 		}
