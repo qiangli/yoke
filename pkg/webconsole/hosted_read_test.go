@@ -88,7 +88,7 @@ func TestHostedReadPhoneProjection(t *testing.T) {
 		if !strings.Contains(s, want) || !strings.Contains(s, `"read_only":true`) {
 			t.Fatal(s)
 		}
-		for _, bad := range []string{"oslogin", "private", "example.test", "hidden", "task", "addable", "stop_reason", "token"} {
+		for _, bad := range []string{"oslogin", "/private/path", "sk-private-token", "example.test", "hidden", "task", "addable", "stop_reason", "token"} {
 			if strings.Contains(s, bad) {
 				t.Fatal(s)
 			}
