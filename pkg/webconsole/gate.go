@@ -170,18 +170,31 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if tier, ok := s.panelTier(r); ok && (tier == AuthPublic || tier == AuthCustom) {
-			// A public app still knows a vouched owner or member, and the
-			// owner on their own machine: admit everyone, but keep the
-			// identity a credential proves, so the app can tell its owner
-			// from a stranger. No credential still means anonymous.
+		if tier, ok := s.panelTier(r); ok && tier == AuthPublic {
+			// A public app admits everyone, but the owner facet needs
+			// positive proof: a verified relationship stamp, or a valid
+			// operator session cookie. A loopback peer proves nothing on
+			// its own — a plain proxy or a raw forward also arrives from
+			// loopback — so with no proof the caller stays anonymous.
 			if coopauth.ArrivedViaCloud(r) {
 				if rel, ok := s.verifyRelationship(r); ok {
 					r = withCloudRelationship(r, rel, ok)
 					r = withPrincipal(r, publicCloudPrincipal(r, rel))
 				}
-			} else if p := s.publicLocalPrincipal(r); p != "" {
+			} else if p := s.publicSessionPrincipal(r); p != "" {
 				r = withPrincipal(r, p)
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		if tier, ok := s.panelTier(r); ok && tier == AuthCustom {
+			// Custom keeps its pre-gate behaviour exactly: the app runs
+			// its own login, so the console sets no principal here. Only
+			// the verified relationship is recorded, as before.
+			if coopauth.ArrivedViaCloud(r) {
+				if rel, ok := s.verifyRelationship(r); ok {
+					r = withCloudRelationship(r, rel, ok)
+				}
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -253,35 +266,12 @@ func publicCloudPrincipal(r *http.Request, rel coopauth.Relationship) string {
 	return ""
 }
 
-// hasProxySign reports whether the request carries any sign that a proxy
-// or tunnel handled it before this hop: a forwarded header, a Via, or a
-// CDN/tunnel vendor header. Header names are matched case-insensitively
-// and by family, so a vendor header nobody listed still counts.
-func hasProxySign(r *http.Request) bool {
-	for name := range r.Header {
-		switch n := strings.ToLower(name); {
-		case n == "forwarded" || n == "via" || n == "x-real-ip",
-			strings.HasPrefix(n, "forwarded-"),
-			strings.HasPrefix(n, "x-forwarded-"),
-			strings.HasPrefix(n, "x-original-"),
-			strings.HasPrefix(n, "cf-"),
-			strings.HasPrefix(n, "tailscale-"),
-			strings.HasPrefix(n, "x-tailscale-"),
-			n == "x-client-ip" || n == "true-client-ip" || n == "x-cluster-client-ip",
-			n == "fastly-client-ip" || n == "x-proxyuser-ip":
-			return true
-		}
-	}
-	return false
-}
-
-// publicLocalPrincipal is the principal a local request to a public mount
-// proves without the cloud: an operator session, else the ungated loopback
-// owner. A paired device proves nothing extra here; it stays anonymous on
-// a public mount, exactly as a stranger does. The loopback owner holds
-// only when the request carries no sign of a proxy at all: other tunnels
-// also connect from 127.0.0.1, and a stranger behind one is not the owner.
-func (s *server) publicLocalPrincipal(r *http.Request) string {
+// publicSessionPrincipal is the principal a valid operator session
+// cookie proves on a public mount. It is the only local proof: the peer
+// address alone proves nothing, because a plain proxy or a raw TCP
+// forward also arrives from loopback. A paired device proves nothing
+// extra here; it stays anonymous on a public mount, as a stranger does.
+func (s *server) publicSessionPrincipal(r *http.Request) string {
 	if s.sessions != nil {
 		if c, err := r.Cookie(sessionCookie); err == nil {
 			if subject, ok := s.sessions.Validate(c.Value); ok {
@@ -291,9 +281,6 @@ func (s *server) publicLocalPrincipal(r *http.Request) string {
 				return ""
 			}
 		}
-	}
-	if !s.requireLogin && !hasProxySign(r) && coopauth.IsLoopbackAddr(r.RemoteAddr) {
-		return osPrincipal(currentOSUser())
 	}
 	return ""
 }
