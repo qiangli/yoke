@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/qiangli/yoke/pkg/bus"
@@ -206,6 +207,28 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	return nil
 }
 
+var sprintCommentRef = regexp.MustCompile(`^[a-zA-Z0-9_./#-]{1,128}$`)
+
+// Remote callers can leave a request in the thread. The manager still
+// reviews the work and runs the ordinary local command.
+func sprintManagerRequest(s *weaveStory, cmd *cobra.Command, args []string) error {
+	if _, stale, free := weaveStoryLeaseState(s); free || stale {
+		return fmt.Errorf("sprint #%d has no live manager. Start one with bashy sprint start %d --instruction %q", s.ID, s.ID, "Review the sprint")
+	}
+	ref, _ := cmd.Flags().GetString("run")
+	action := "merge run "
+	if cmd.Name() == "accept" {
+		action = "accept story "
+		if len(args) > 1 {
+			ref = args[1]
+		}
+	}
+	if !sprintCommentRef.MatchString(ref) {
+		ref = "<reviewed ID>"
+	}
+	return fmt.Errorf("bashy sprint comment %d %q", s.ID, "OK, "+action+ref)
+}
+
 // Install at command entry, before gates, story writes, or manager shutdowns.
 // Audit entries are committed independently so a later failed operation does
 // not erase evidence that an override or bypass was attempted.
@@ -245,6 +268,9 @@ func installSprintLeaseTokenGuards(root *cobra.Command) {
 				if err != nil {
 					// Leave argument and missing-card diagnostics to the verb.
 					return nil
+				}
+				if os.Getenv("BASHY_GATEWAY_CAP") != "" && (verb == "merge" || verb == "accept") {
+					return sprintManagerRequest(s, cmd, args)
 				}
 				return authorizeSprintLeaseToken(cmd, s, verb)
 			})

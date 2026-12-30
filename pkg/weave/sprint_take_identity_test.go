@@ -188,3 +188,29 @@ func sprintDirForTest(t *testing.T) string {
 	}
 	return dir
 }
+
+func TestGatewaySprintManagerRequest(t *testing.T) {
+	takeFixture(t, "painter")
+	t.Setenv("BASHY_GATEWAY_CAP", "read,write")
+	out, code := runSprint(t, "merge", "1", "--run", "sample#1", "--into", t.TempDir())
+	if code == 0 || !strings.Contains(out, "no live manager") || !strings.Contains(out, "sprint start 1 --instruction") {
+		t.Error(out)
+	}
+	t.Setenv("BASHY_GATEWAY_CAP", "")
+	if out, code := runSprint(t, "take", "1", "--owner", "painter"); code != 0 {
+		t.Fatal(out)
+	}
+	t.Setenv("BASHY_GATEWAY_CAP", "read,write")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"merge", "1", "--run", "sample#1", "--into", t.TempDir()}, `sprint comment 1 "OK, merge run sample#1"`},
+		{[]string{"accept", "1", "abcd1234abcd", "-m", "checked"}, `sprint comment 1 "OK, accept story abcd1234abcd"`},
+	} {
+		out, code := runSprint(t, tc.args...)
+		if code == 0 || !strings.Contains(out, tc.want) || strings.Contains(out, "token") {
+			t.Error(out)
+		}
+	}
+}
