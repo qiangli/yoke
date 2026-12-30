@@ -48,6 +48,7 @@ func TestSprintBoardJSONListsSprintTodos(t *testing.T) {
 		}
 		it.Sprint = sprint
 		it.Status = status
+		it.Assignee = "artist"
 		if _, err := st.Save(it); err != nil {
 			t.Fatal(err)
 		}
@@ -57,6 +58,9 @@ func TestSprintBoardJSONListsSprintTodos(t *testing.T) {
 	add(30, "old story", "Old body.", "p0", todopkg.StatusTodo)
 	add(999, "not a sprint story", "Nope.", "p0", todopkg.StatusTodo)
 
+	if out, code := runSprint(t, "show", "7"); code != 0 || !strings.Contains(out, "newest story — assignee artist") {
+		t.Error(out)
+	}
 	cmd := newWeaveBoardCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)

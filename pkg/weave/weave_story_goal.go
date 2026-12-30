@@ -44,6 +44,7 @@ type sprintExecution struct {
 }
 
 type sprintStoryState struct {
+	Assignee string         `json:"assignee,omitempty"`
 	Ref      sprintStoryRef `json:"ref"`
 	Title    string         `json:"title"`
 	Status   string         `json:"status"`
@@ -256,7 +257,7 @@ func loadSprintStories(s *weaveStory) ([]sprintStoryState, error) {
 				continue
 			}
 			seen[key] = true
-			out = append(out, sprintStoryState{Ref: sprintStoryRef{Repo: root, ID: it.ID}, Title: it.Title, Status: it.Status, Priority: it.Priority, Seq: it.Seq, SprintID: it.SprintID, Unprepared: todopkg.Unprepared(it), Submitted: it.Submitted})
+			out = append(out, sprintStoryState{Ref: sprintStoryRef{Repo: root, ID: it.ID}, Assignee: it.Assignee, Title: it.Title, Status: it.Status, Priority: it.Priority, Seq: it.Seq, SprintID: it.SprintID, Unprepared: todopkg.Unprepared(it), Submitted: it.Submitted})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -449,6 +450,11 @@ func renderSprintExecution(w io.Writer, s *weaveStory) {
 		fmt.Fprintf(w, "  next:       [%s/%s] %s (%s)\n", next.Priority, next.Status, next.Title, next.Ref.ID)
 	}
 	if stories, err := loadSprintStories(s); err == nil {
+		for _, story := range stories {
+			if story.Assignee != "" && !todopkg.IsClosed(story.Status) {
+				fmt.Fprintf(w, "  %s — assignee %s\n", story.Title, story.Assignee)
+			}
+		}
 		if line := sprintStoryStatesLine(stories, time.Now()); line != "" {
 			fmt.Fprintf(w, "  stories:    %s\n", line)
 		}
