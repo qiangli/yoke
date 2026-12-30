@@ -193,7 +193,7 @@ func TestGatewaySprintManagerRequest(t *testing.T) {
 	takeFixture(t, "painter")
 	t.Setenv("BASHY_GATEWAY_CAP", "read,write")
 	out, code := runSprint(t, "merge", "1", "--run", "sample#1", "--into", t.TempDir())
-	if code == 0 || !strings.Contains(out, "no live manager") || !strings.Contains(out, "sprint start 1 --instruction") {
+	if code == 0 || !strings.Contains(out, "no live manager") || !strings.Contains(out, "sprint start 1 --owner NAME --instruction") {
 		t.Error(out)
 	}
 	t.Setenv("BASHY_GATEWAY_CAP", "")

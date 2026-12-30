@@ -219,7 +219,7 @@ var sprintCommentRef = regexp.MustCompile(`^[a-zA-Z0-9_./#-]{1,128}$`)
 // reviews the work and runs the ordinary local command.
 func sprintManagerRequest(s *weaveStory, cmd *cobra.Command, args []string) error {
 	if _, stale, free := weaveStoryLeaseState(s); free || stale {
-		return fmt.Errorf("sprint #%d has no live manager. Start one with bashy sprint start %d --instruction %q", s.ID, s.ID, "Review the sprint")
+		return fmt.Errorf("sprint #%d has no live manager. Choose a manager from bashy agent list and run bashy sprint start %d --owner NAME --instruction %q", s.ID, s.ID, "Review the sprint")
 	}
 	ref, _ := cmd.Flags().GetString("run")
 	action := "merge run "
