@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +114,38 @@ func digestFile(path string, dst io.Writer) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+//go:embed empty-pack.json
+var emptyPack []byte
+
+// InstallFirst carries the empty release inside the offline product. The
+// caller pins its digest from PackHashes at product build time. This path
+// can never install a program or replace a choice, including an undo.
+func (p PackStore) InstallFirst(digest string) error {
+	s := p.downloads()
+	l, err := s.lock("first yoke pack")
+	if err != nil {
+		return err
+	}
+	defer l.Release()
+	return s.switchVersion(PackFloor, func(old catalogChoice, stage string) (bool, error) {
+		if old.Active != "" || old.Previous != "" || len(old.extra) != 0 {
+			return false, nil
+		}
+		if fmt.Sprintf("%x", sha256.Sum256(emptyPack)) != digest {
+			return false, errors.New("missing or mismatched first pack digest")
+		}
+		m, err := parsePack(emptyPack, PackFloor)
+		if err != nil || len(m.Commands) != 0 {
+			return false, errors.New("expected empty first pack")
+		}
+		if err := os.WriteFile(filepath.Join(stage, manifestName), emptyPack, 0600); err != nil {
+			return false, err
+		}
+		old.extra["pack@"+PackFloor], err = json.Marshal(packReceipt{Manifest: digest})
+		return true, err
+	})
 }
 
 func (p PackStore) Update(ctx context.Context, v string) error {
