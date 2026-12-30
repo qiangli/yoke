@@ -171,11 +171,17 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 			return
 		}
 		if tier, ok := s.panelTier(r); ok && (tier == AuthPublic || tier == AuthCustom) {
-			// A public app still knows a vouched owner or member.
+			// A public app still knows a vouched owner or member, and the
+			// owner on their own machine: admit everyone, but keep the
+			// identity a credential proves, so the app can tell its owner
+			// from a stranger. No credential still means anonymous.
 			if coopauth.ArrivedViaCloud(r) {
 				if rel, ok := s.verifyRelationship(r); ok {
 					r = withCloudRelationship(r, rel, ok)
+					r = withPrincipal(r, publicCloudPrincipal(r, rel))
 				}
+			} else if p := s.publicLocalPrincipal(r); p != "" {
+				r = withPrincipal(r, p)
 			}
 			next.ServeHTTP(w, r)
 			return
@@ -224,6 +230,48 @@ func (s *server) consoleGate(next http.Handler) http.Handler {
 		}
 		s.denied(w, r)
 	})
+}
+
+// publicCloudPrincipal is the principal a verified relationship stamp
+// proves on a public mount: the vouched account, else its visitor
+// pseudonym. An absent or disagreeing identity proves nothing.
+func publicCloudPrincipal(r *http.Request, rel coopauth.Relationship) string {
+	user := strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteUser))
+	email := strings.TrimSpace(r.Header.Get(coopauth.HdrRemoteEmail))
+	if user != "" && email != "" && !strings.EqualFold(user, email) {
+		return ""
+	}
+	if user == "" {
+		user = email
+	}
+	if user != "" {
+		return "cloud:" + strings.ToLower(user)
+	}
+	if rel.Visitor != "" {
+		return "visitor:" + rel.Visitor
+	}
+	return ""
+}
+
+// publicLocalPrincipal is the principal a local request to a public mount
+// proves without the cloud: an operator session, else the ungated loopback
+// owner. A paired device proves nothing extra here; it stays anonymous on
+// a public mount, exactly as a stranger does.
+func (s *server) publicLocalPrincipal(r *http.Request) string {
+	if s.sessions != nil {
+		if c, err := r.Cookie(sessionCookie); err == nil {
+			if subject, ok := s.sessions.Validate(c.Value); ok {
+				if _, _, isDevice := splitDeviceSubject(subject); !isDevice {
+					return osPrincipal(subject)
+				}
+				return ""
+			}
+		}
+	}
+	if !s.requireLogin && coopauth.IsLoopbackAddr(r.RemoteAddr) {
+		return osPrincipal(currentOSUser())
+	}
+	return ""
 }
 
 // denied sends a browser to the login page and anything else a bare 403 — a
