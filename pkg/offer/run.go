@@ -31,6 +31,11 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 	}
 	switch d.Class {
 	case "model", "agent":
+		if !cligw.OwnerCall(ctx) {
+			if err := plainCallerArgs(d.Class, args); err != nil {
+				return nil, nil, err
+			}
+		}
 		var argv []string
 		var err error
 		if d.Class == "agent" {
@@ -118,6 +123,25 @@ func runOffer(ctx context.Context, rec broker.OfferRecord, args map[string]any) 
 		return value, nil, nil
 	}
 	return nil, nil, fmt.Errorf("unknown offer class %q", d.Class)
+}
+
+// plainCallerArgs admits another caller's arguments to a model or an agent only
+// where they are read as text. An argument that the command would open as a file
+// of this computer, or that is not known here, is refused.
+func plainCallerArgs(class string, args map[string]any) error {
+	for name, value := range args {
+		switch name {
+		case class, "prompt", "system", "instruction", "timeout", "max-tokens", "token_cap":
+			continue
+		case "schema":
+			if s, ok := value.(string); ok && (strings.TrimSpace(s) == "" || strings.HasPrefix(strings.TrimSpace(s), "{")) {
+				continue
+			}
+			return fmt.Errorf("argument schema: host paths are refused for peer calls; give the JSON Schema itself, starting with {")
+		}
+		return fmt.Errorf("argument %s: host paths are refused for peer calls; put the text into the instruction", name)
+	}
+	return nil
 }
 
 func agentOfferArgv(d ToolDefinition, cap int64, args map[string]any) ([]string, error) {

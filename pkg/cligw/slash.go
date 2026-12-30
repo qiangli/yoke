@@ -30,6 +30,13 @@ func WithPrincipal(ctx context.Context, principal string) context.Context {
 	return context.WithValue(ctx, principalKey{}, principal)
 }
 
+// OwnerCall reports whether the broker named the owner of this computer as the
+// caller. An unnamed caller is not the owner.
+func OwnerCall(ctx context.Context) bool {
+	principal, _ := ctx.Value(principalKey{}).(string)
+	return principal == "owner"
+}
+
 // Tool commands over the llm API (Sprint #324 S5, dhnt
 // docs/tool-commands-design.md §4).
 //
