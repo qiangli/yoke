@@ -75,11 +75,28 @@ func TestSlashRegisteredOfferInventory(t *testing.T) {
 	if w := call(`{"phrase":false}`); w.Code != 400 || len(runner.calls) != 1 {
 		t.Fatalf("bad argument accepted: %d %s", w.Code, w.Body)
 	}
+	// A peer's typed values stay separate operands, and none may name a host path.
+	peer := func(input string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"registered-offers","messages":[{"role":"user","content":%q}]}`, input)))
+		req.Header.Set("Authorization", "Bearer "+server.Token())
+		req.Header.Set(FilterHeader, "slash="+record.Name)
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, req.WithContext(WithPrincipal(req.Context(), "peer")))
+		return w
+	}
+	if w := peer(`{"number":1e1,"enabled":false,"phrase":"--two words"}`); w.Code != 200 || len(runner.calls) != 2 || !slices.Equal(runner.calls[1].Argv, argv) {
+		t.Fatalf("peer: status %d, body %s, calls %+v", w.Code, w.Body, runner.calls)
+	}
+	for _, phrase := range []string{"/etc/x", "\\u002fetc/x", "~/x", "@/etc/x"} {
+		if w := peer(`{"phrase":"` + phrase + `"}`); w.Code != 400 || !strings.Contains(w.Body.String(), "bashy://") || len(runner.calls) != 2 {
+			t.Fatalf("peer named a host path %s: %d %s", phrase, w.Code, w.Body)
+		}
+	}
 	record.Effects = []string{"spend"}
 	if err := c.SaveCommand(record); err != nil {
 		t.Fatal(err)
 	}
-	if w := call(`{"phrase":"hi"}`); w.Code != 409 || len(runner.calls) != 1 {
+	if w := call(`{"phrase":"hi"}`); w.Code != 409 || len(runner.calls) != 2 {
 		t.Fatalf("stale offer: %d %s", w.Code, w.Body)
 	}
 	if err := c.SetRegisteredOffers(nil); err != nil {

@@ -25,13 +25,10 @@ func preparePeerFiles(ctx context.Context, args string, opts toolcmd.Options) (s
 		return args, opts, nil, err
 	}
 	release := func() { _ = os.RemoveAll(dir) }
+	rest := args // what the tool gets, without the URIs that are fetched below
 	words := strings.Fields(args)
 	if split, err := toolcmd.SplitArgs(args); err == nil {
 		words = split
-	}
-	if _, err := os.Stat(args); err == nil {
-		release()
-		return args, opts, nil, fmt.Errorf("host paths are refused for peer tool calls; use a bashy://HOST/files-NAME/PATH URI")
 	}
 	if len(words) == 0 && args != "" {
 		words = []string{args}
@@ -54,19 +51,18 @@ func preparePeerFiles(ctx context.Context, args string, opts toolcmd.Options) (s
 				return args, opts, nil, err
 			}
 			args = strings.Replace(args, prefix+candidate, prefix+dst, 1)
+			rest = strings.Replace(rest, prefix+candidate, prefix, 1)
 			continue
 		}
-		if candidate == "" {
-			continue
-		}
-		if strings.HasPrefix(candidate, "file://") {
+		if err := refusePeerWord(word); err != nil {
 			release()
-			return args, opts, nil, fmt.Errorf("host paths are refused for peer tool calls; use a bashy://HOST/files-NAME/PATH URI")
+			return args, opts, nil, err
 		}
-		if _, err := os.Stat(candidate); err == nil {
-			release()
-			return args, opts, nil, fmt.Errorf("host paths are refused for peer tool calls; use a bashy://HOST/files-NAME/PATH URI")
-		}
+	}
+	// The split drops backslashes, the tool gets them.
+	if err := refusePeerWord(rest); err != nil {
+		release()
+		return args, opts, nil, err
 	}
 	opts.Dir = dir
 	if opts.Argv != nil {
@@ -123,13 +119,9 @@ func preparePeerArgv(ctx context.Context, opts toolcmd.Options) (toolcmd.Options
 			argv[i] = strings.Replace(word, prefix+candidate, prefix+dst, 1)
 			continue
 		}
-		if strings.HasPrefix(candidate, "file://") {
+		if err := refusePeerWord(word); err != nil {
 			release()
-			return opts, nil, fmt.Errorf("host paths are refused for peer tool calls; use a bashy://HOST/files-NAME/PATH URI")
-		}
-		if _, err := os.Stat(candidate); err == nil {
-			release()
-			return opts, nil, fmt.Errorf("host paths are refused for peer tool calls; use a bashy://HOST/files-NAME/PATH URI")
+			return opts, nil, err
 		}
 	}
 	opts.Argv, opts.Dir = argv, dir

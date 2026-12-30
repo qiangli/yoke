@@ -398,7 +398,15 @@ func (s *Server) serveSlash(w http.ResponseWriter, r *http.Request, body []byte,
 			return
 		}
 		var release func()
-		args, opts, release, err = preparePeerFiles(ctx, args, opts)
+		if cmd.Args != nil {
+			// The typed values are the operands; keep them apart, and judge the
+			// JSON text too, because a template may pass it on.
+			if err = refusePeerWord(strings.ReplaceAll(args, "bashy://", "")); err == nil {
+				opts, release, err = preparePeerArgv(ctx, opts)
+			}
+		} else {
+			args, opts, release, err = preparePeerFiles(ctx, args, opts)
+		}
 		if err != nil {
 			fail(slashFailure{Status: http.StatusBadRequest, Type: "invalid_request", Message: err.Error(), Command: name})
 			return
