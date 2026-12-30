@@ -683,6 +683,7 @@ func runRelayDMTurnResult(ctx context.Context, st relayDM, promptNow func() (str
 	// authority as `Start work` above, which had it already. See turnAuthority.
 	dmReadOnly, dmAllowUnsafe := turnAuthority()
 	res, err := invokeRelayDM(turnCtx, chat.Options{
+		Full:  true, // Normalize complete, redacted envelopes before displaying the answer.
 		Agent: st.target, Instruction: prompt, Cwd: "",
 		ReadOnly: dmReadOnly, AllowUnsafe: dmAllowUnsafe,
 		Stream: live, EventStream: live.eventStream(),

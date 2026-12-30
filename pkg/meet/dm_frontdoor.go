@@ -342,6 +342,7 @@ func runDMFrontDoor(cmd *cobra.Command, agent, channel, sender, thread, text str
 		readOnly, allowUnsafe = true, false
 	}
 	res, invokeErr := invokeRelayDM(cmd.Context(), chat.Options{
+		Full:  true,
 		Agent: agent, Instruction: text + dmAttachmentBlock(attachments),
 		ReadOnly: readOnly, AllowUnsafe: allowUnsafe,
 	}, nil)
