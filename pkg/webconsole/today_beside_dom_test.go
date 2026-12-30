@@ -59,7 +59,7 @@ func TestTodayAppBesideChat(t *testing.T) {
 	link := func(path string) string { return `#today-nav a[href="` + path + `"]` }
 	const doc = `document.querySelector('#today-app-frame')?.contentDocument`
 	shown := func(path string) chromedp.Action {
-		return wait(`(d=>d?.location.pathname==='/` + path + `'&&d.querySelector('#bar')&&getComputedStyle(d.querySelector('#bar')).display==='none'&&document.querySelector('#today-app-frame').offsetWidth>200)(` + doc + `)`)
+		return wait(`(d=>d?.location.pathname==='/` + path + `'&&['#bar','#app-foot'].every(s=>d.querySelector(s)&&getComputedStyle(d.querySelector(s)).display==='none')&&document.querySelector('#today-app-frame').offsetWidth>200)(` + doc + `)`)
 	}
 	kept := wait(`document.querySelector('#today-chat-input').value==='half a thought'&&window.samePage===true`)
 
@@ -150,7 +150,7 @@ func TestTodayReportedPagesBesideChat(t *testing.T) {
 	}
 	for _, p := range beside {
 		run(p.Name, choose(p.Name),
-			wait(`(d=>d?.readyState==='complete'&&d.location.pathname==='`+p.Path+`'&&getComputedStyle(d.querySelector('#bar')).display==='none')(document.querySelector('#today-app-frame')?.contentDocument)`),
+			wait(`(d=>d?.readyState==='complete'&&d.location.pathname==='`+p.Path+`'&&['#bar','#app-foot'].every(s=>getComputedStyle(d.querySelector(s)).display==='none'))(document.querySelector('#today-app-frame')?.contentDocument)`),
 			wait(`window.samePage===true&&document.querySelector('#today-chat-input').value==='half a thought'`), chromedp.Sleep(400*time.Millisecond))
 		if dir := os.Getenv("BASHY_TEST_SHOTS"); dir != "" {
 			var buf []byte

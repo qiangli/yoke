@@ -406,7 +406,7 @@
       frame.style.visibility = 'hidden';
       frame.onload = () => {
         const inside = frame.contentDocument;
-        inside?.head.append(Object.assign(inside.createElement('style'), {textContent: '#bar{display:none!important}'}));
+        inside?.head.append(Object.assign(inside.createElement('style'), {textContent: '#bar,#app-foot{display:none!important}'}));
         // A link to a chat belongs to the chat beside it.
         inside?.addEventListener('click', e => {
           const a = e.target.closest?.('a[href]');
