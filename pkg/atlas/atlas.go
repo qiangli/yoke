@@ -314,11 +314,199 @@ var readOnlySubcommands = map[string]map[string]bool{
 	"suite":     {"ls": true, "show": true, "shares": true},
 }
 
+// gitReadSubcommands lists git's reading subcommands. Their plain forms may
+// lower to the read side; the form check is gitReadForm, judged in the same
+// function that lowers (NarrowEffects), so `git diff` by name alone never
+// lowers `git diff --ext-diff` with it.
+var gitReadSubcommands = map[string]bool{
+	"status": true,
+	"diff":   true,
+	"log":    true,
+	"show":   true,
+}
+
+// gitReadOptions is the allow-list: exact single tokens only, or an attached
+// "=value" form. No option that takes a separate value is admitted, so a
+// position is one of three kinds: an option from this list, a "--" separator
+// (everything after it is a path), or an operand (a revision or path).
+// Absent means the gateway refuses with the next step named. The engine
+// refuses every unlisted form on its own; this list only decides the
+// lowering, so a future engine option cannot ride in unnoticed.
+var gitReadOptions = map[string]map[string]bool{
+	"status": {
+		"-s": true, "--short": true, "--long": true, "-b": true, "--branch": true,
+		"--porcelain": true, "--porcelain=v1": true, "--porcelain=v2": true,
+		"-u": true, "-uall": true, "-unormal": true, "-uno": true,
+		"--untracked-files": true, "--untracked-files=all": true,
+		"--untracked-files=normal": true, "--untracked-files=no": true,
+		"--ignored": true, "--ignored=traditional": true, "--ignored=no": true,
+		"-z": true, "-zb": true, "-bz": true, "-sb": true, "-bs": true,
+	},
+	"diff": {
+		"--cached": true, "--staged": true, "--patch": true, "--binary": true,
+		"--stat": true, "--shortstat": true, "--numstat": true,
+		"--name-only": true, "--name-status": true, "--check": true,
+		"--quiet": true, "--exit-code": true, "-z": true, "-w": true,
+		"--no-renames": true, "-M": true, "--ignore-submodules": true,
+		"--no-ext-diff": true, "--color=never": true, "--no-color": true,
+	},
+	"log": {
+		"--oneline": true, "--graph": true, "--decorate": true,
+		"--decorate=short": true, "--decorate=full": true, "--no-decorate": true,
+		"--decorate=no": true, "--decorate=auto": true, "--no-merges": true,
+		"--first-parent": true, "--reverse": true, "--all": true,
+		"-g": true, "--walk-reflogs": true, "--expand-tabs": true,
+		"--no-expand-tabs": true, "-z": true,
+	},
+	"show": {
+		"-s": true, "--no-patch": true, "--patch": true, "--stat": true,
+		"--shortstat": true, "--numstat": true, "--name-only": true,
+		"--name-status": true, "--oneline": true, "--expand-tabs": true,
+		"--no-expand-tabs": true, "--no-ext-diff": true,
+		"--color=never": true, "--no-color": true, "--no-renames": true,
+	},
+}
+
+// gitReadRefused names the option forms that never lower, with the harm each
+// one carries. A form absent here but also absent from gitReadOptions falls
+// under the general unknown-option rule.
+var gitReadRefused = []struct{ token, harm string }{
+	{"-c", "runs repository config from the command line"},
+	{"--config-env", "runs repository config from the environment"},
+	{"--exec-path", "runs a program from another path"},
+	{"-C", "opens another directory"},
+	{"--git-dir", "opens another repository"},
+	{"--work-tree", "opens another work tree"},
+	{"--namespace", "reads another reference namespace"},
+	{"-p", "forces a pager"},
+	{"--paginate", "forces a pager"},
+	{"--show-signature", "runs a signing program"},
+	{"--textconv", "runs a text conversion program"},
+	{"--ext-diff", "runs an outside diff program"},
+	{"--output", "writes a file"},
+	{"--no-index", "reads paths outside the repository"},
+	{"--submodule", "reads submodule repositories"},
+	{"-O", "reads an order file"},
+	{"--pathspec-from-file", "reads paths from a file"},
+	{"--pathspec-file-named", "reads paths from a file"},
+}
+
+// gitReadForm reports whether every position of a git reading argv is one the
+// allow-list admits: an exact option, an attached value on one that takes one,
+// the "--" separator, or an operand. A leading "-" operand position is judged
+// as an option and refused when unlisted. An operand beginning with "@" is
+// refused: it names an argument file, not a path.
+func gitReadForm(argv []string) bool {
+	options := gitReadOptions[argv[1]]
+	for i := 2; i < len(argv); i++ {
+		a := argv[i]
+		if a == "--" {
+			return true
+		}
+		if !strings.HasPrefix(a, "-") {
+			if strings.HasPrefix(a, "@") {
+				return false
+			}
+			continue
+		}
+		if options[a] {
+			continue
+		}
+		if gitReadPrefixOption(argv[1], a) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// gitReadPrefixOption admits the attached-value spellings worth keeping: a
+// commit limit and diff context counts. The value must be plain digits or
+// digits with one percent sign, so an attached value cannot smuggle a second
+// option into one token.
+func gitReadPrefixOption(sub, a string) bool {
+	value := ""
+	switch {
+	case sub == "log" && strings.HasPrefix(a, "--max-count="):
+		value = a[len("--max-count="):]
+	case sub == "log" && len(a) > 1 && a[0] == '-' && a[1] >= '0' && a[1] <= '9':
+		value = a[1:]
+	case sub == "log" && strings.HasPrefix(a, "--since="),
+		sub == "log" && strings.HasPrefix(a, "--until="),
+		sub == "log" && strings.HasPrefix(a, "--after="),
+		sub == "log" && strings.HasPrefix(a, "--before="):
+		_, value, _ := strings.Cut(a, "=")
+		return a != "" && !strings.ContainsAny(value, "\x00\x7f")
+	case sub == "diff" && strings.HasPrefix(a, "-U"):
+		value = a[2:]
+	case sub == "diff" && (a == "-M" || strings.HasPrefix(a, "-M") || strings.HasPrefix(a, "--find-renames=")):
+		if a == "-M" {
+			return true
+		}
+		value = strings.TrimPrefix(strings.TrimPrefix(a, "-M"), "--find-renames=")
+		if strings.HasSuffix(value, "%") {
+			value = value[:len(value)-1]
+		}
+	default:
+		return false
+	}
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if (r < '0' || r > '9') && r != '.' && r != '-' && r != '+' {
+			return false
+		}
+	}
+	return true
+}
+
+// gitReadRefusal returns the first form of a git reading argv that keeps the
+// verb's worst case, or "" when NarrowEffects lowers this argv. The gateway
+// puts it in the refusal, with the next step named.
+func GitReadRefusal(argv []string) string {
+	if len(argv) < 2 || argv[0] != "git" || !gitReadSubcommands[argv[1]] {
+		return ""
+	}
+	if gitReadForm(argv) {
+		return ""
+	}
+	for i := 2; i < len(argv); i++ {
+		a := argv[i]
+		if a == "--" {
+			return ""
+		}
+		for _, r := range gitReadRefused {
+			if a == r.token || strings.HasPrefix(a, r.token+"=") ||
+				(len(r.token) == 2 && r.token[0] == '-' && r.token[1] != '-' && strings.HasPrefix(a, r.token)) ||
+				(strings.HasPrefix(a, r.token) && r.token == "-O") {
+				return a + " " + r.harm
+			}
+		}
+		if !gitReadOptions[argv[1]][a] && !gitReadPrefixOption(argv[1], a) {
+			if strings.HasPrefix(a, "@") {
+				return a + " names an argument file, not a path"
+			}
+			return a + " is not in the allowed list for git " + argv[1]
+		}
+	}
+	return ""
+}
+
 // NarrowEffects returns the effects that govern argv. For a listed read-only
 // subcommand of a mixed verb it keeps only base's read-side effects (pure,
-// read, net); otherwise it returns base unchanged. It never adds an effect.
+// read, net); for git it does the same only when gitReadForm admits every
+// position of the argv. Otherwise it returns base unchanged. It never adds
+// an effect.
 func NarrowEffects(argv []string, base []string) []string {
-	if len(argv) < 2 || !readOnlySubcommands[argv[0]][argv[1]] {
+	if len(argv) < 2 {
+		return base
+	}
+	if argv[0] == "git" && gitReadSubcommands[argv[1]] {
+		if !gitReadForm(argv) {
+			return base
+		}
+	} else if !readOnlySubcommands[argv[0]][argv[1]] {
 		return base
 	}
 	out := []string{}
