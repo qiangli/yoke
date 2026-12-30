@@ -201,10 +201,7 @@
         percent,
         closed
       });
-      try {
-        sessionStorage.setItem(prefs, value);
-        localStorage.setItem(prefs, value);
-      } catch {}
+      for (const store of ['sessionStorage', 'localStorage']) try { window[store].setItem(prefs, value); } catch {}
     }
     try { sessionStorage.setItem(prefs, JSON.stringify({percent, closed})); } catch {}
     page.id ||= 'today-feed-pane';
