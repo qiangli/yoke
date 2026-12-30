@@ -90,6 +90,7 @@ func TestInstructionWithAKeyIsWithheld(t *testing.T) {
 		"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 		"q83vEjRWeJq83vEjRWeJ+/8rQ2Zz==",
 		"aB3dE5gH7jK9mN1pQ3sT",
+		"3f9a1c7be24d5608",
 		"k3j9x2m4.q8w7e6r5.t1y2u3i4",
 		"ab12cd34-ef56gh78-ij90kl12-mn34op56",
 	} {
@@ -103,6 +104,9 @@ func TestInstructionWithAKeyIsWithheld(t *testing.T) {
 		"See https://cloud.digitalocean.com/account/api/tokens and take registry read",
 		"Open the folder /Users/me/Documents/registry-keys-2026/readme.txt and look there",
 		"It is the setting DigitalOceanRegistryReadToken in release-settings-production-2026.yaml",
+		"It is in the file MeetingNotes2024.docx on my Desktop",
+		"The screenshot is called Screenshot2024-12-30.png in Downloads",
+		"It is the setting FeatureFlag2026Enabled in the config file",
 		"Schau im Schlüsselbund nach, 请在浏览器里自己创建",
 		"It is in the vault as do/orbit/agent-2026, item 6f1c2a34-9b1e-4c55-8a11-0d3f5e7a9b10",
 	} {

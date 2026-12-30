@@ -44,29 +44,29 @@ func looksLikeKey(text string) bool {
 }
 
 func randomLooking(run string) bool {
-	// One piece between separators that no word looks like: long and with a
-	// digit, or capitals scattered every few letters (CamelCase words are longer).
+	// One piece between separators that no word looks like: digits in several
+	// places (a name has one group, such as a year), or capitals scattered
+	// every few letters (CamelCase words are longer).
 	long := 0
 	for _, part := range strings.FieldsFunc(run, func(r rune) bool { return strings.ContainsRune("+/=.~-_", r) }) {
-		upper, lower, digit, turns := false, false, false, 0
+		groups, turns := 0, 0
 		var last rune
 		for _, r := range part {
 			switch {
 			case unicode.IsDigit(r):
-				digit = true
-			case unicode.IsUpper(r):
-				upper = true
-				if unicode.IsLower(last) || unicode.IsDigit(last) {
-					turns++
+				if !unicode.IsDigit(last) {
+					groups++
 				}
-			default:
-				lower = true
+			case unicode.IsUpper(r) && (unicode.IsLower(last) || unicode.IsDigit(last)):
+				turns++
 			}
 			last = r
 		}
-		if n := len(part); digit && n >= 16 || digit && upper && lower && n >= 10 || turns >= 3 && n < 5*turns {
+		n := len(part)
+		if groups >= 2 && n >= 16 || turns >= 3 && n >= 10 && n < 5*turns {
 			return true
-		} else if digit && n >= 8 && (upper || lower) {
+		}
+		if groups > 0 && n >= 8 && strings.Trim(part, "0123456789") != "" {
 			long++
 		}
 	}
