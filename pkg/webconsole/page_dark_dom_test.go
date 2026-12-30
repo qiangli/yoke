@@ -27,6 +27,16 @@ while(w.nextNode()){const n=w.currentNode,p=n.parentElement;if(!n.data.trim()||!
 let through=1;for(let e=p;e&&e!==document.body;e=e.parentElement)through*=1-alpha(e);
 if(through>.3)out.add((p.closest('[id]')?.id||p.tagName)+': '+n.data.trim().slice(0,40))}
 return document.body.classList.contains('has-bg')?[...out]:['no background on this page']})()`
+	// The lowest contrast of the panel's words, with the light sky behind it.
+	const contrast = `(()=>{
+const c=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+const on=(under,over)=>{c.fillStyle=under;c.fillRect(0,0,1,1);for(const o of over){c.fillStyle=o;c.fillRect(0,0,1,1)}return [...c.getImageData(0,0,1,1).data].slice(0,3)};
+const lum=v=>{const [r,g,b]=v.map(x=>(x/=255)<=.04045?x/12.92:((x+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b};
+let low=21;const w=document.createTreeWalker(document.querySelector('#bd-plan'),NodeFilter.SHOW_TEXT);
+while(w.nextNode()){const p=w.currentNode.parentElement;if(!w.currentNode.data.trim()||!p.checkVisibility())continue;
+const cards=[];for(let e=p;e&&e!==document.body;e=e.parentElement)cards.unshift(getComputedStyle(e).backgroundColor);
+const a=lum(on('#cfe6f7',cards)),b=lum(on('#cfe6f7',[...cards,getComputedStyle(p).color]));low=Math.min(low,(Math.max(a,b)+.05)/(Math.min(a,b)+.05))}
+return matchMedia('(prefers-color-scheme: dark)').matches&&getComputedStyle(document.documentElement).colorScheme==='dark'?low:0})()`
 	for _, page := range []string{"sprint", "team"} {
 		var got []string
 		steps := []chromedp.Action{chromedp.EmulateViewport(1280, 900),
@@ -38,6 +48,15 @@ return document.body.classList.contains('has-bg')?[...out]:['no background on th
 		}
 		if err := chromedp.Run(ctx, append(steps, chromedp.Evaluate(bare, &got))...); err != nil {
 			t.Fatalf("%s: %v", page, err)
+		}
+		if page == "sprint" {
+			var low float64
+			if err := chromedp.Run(ctx, chromedp.Evaluate(contrast, &low)); err != nil {
+				t.Fatal(err)
+			}
+			if low < 4.5 {
+				t.Errorf("Plan with me: contrast %.1f, want 4.5 or more (0: the page is not dark)", low)
+			}
 		}
 		if len(got) != 0 {
 			t.Errorf("%s: words stand on the background: %q", page, got)
