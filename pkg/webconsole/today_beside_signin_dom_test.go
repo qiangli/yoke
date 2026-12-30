@@ -20,7 +20,7 @@ func TestTodaySignInFromPageBesideChat(t *testing.T) {
 	feed := newFakeTodayFeed(t, "<p>Feed</p>")
 	base, ctx, _ := domEnvWrapped(t, Options{Panels: []Panel{
 		{Name: "today", Label: "Today", Path: "/today/", Mode: atlas.WebProxy, Port: feed.port, Available: true},
-		{Name: "team", Label: "Team", Path: "/team/", Available: true},
+		{Name: "team", Label: "Team", Path: "/team/", Available: true, Views: []string{atlas.WebViewBeside}},
 	}}, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/api/team" { // as for a browser that is not signed in
