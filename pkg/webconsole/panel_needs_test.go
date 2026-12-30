@@ -247,3 +247,35 @@ func TestStewardAnswersOnlyLocally(t *testing.T) {
 		t.Fatal("stale gauge snapshot still cached after answering")
 	}
 }
+
+func TestHandleNeedAnswerIgnoresMadeUpProposedBy(t *testing.T) {
+	isolateNeedsStore(t)
+	r := raiseNeed(t, ask.NeedSpec{
+		Kind:    ask.NeedApproval,
+		Title:   "Ship fix?",
+		Options: []ask.ApprovalOption{{ID: "go", Name: "Go"}},
+	})
+	s := stewardDashboardServer(t.Context())
+	h := s.stewardHandler()
+	s.auth = hostauth.StubAuth{Want: map[string]string{currentOSUser(): "test-password"}}
+	login := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader("user="+url.QueryEscape(currentOSUser())+"&password=test-password"))
+	login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	login.RemoteAddr, login.Host = "127.0.0.1:5555", "localhost"
+	resp := httptest.NewRecorder()
+	h.ServeHTTP(resp, login)
+	if resp.Code != http.StatusSeeOther || len(resp.Result().Cookies()) != 1 {
+		t.Fatalf("console sign-in %d", resp.Code)
+	}
+	owner := resp.Result().Cookies()[0]
+	body := `{"verdict":"allow","option":"go","proposed_by":"made-up-assistant"}`
+	if w := postAnswer(h, r.ID, body, owner); w.Code != http.StatusOK {
+		t.Fatalf("board answer %d: %s", w.Code, w.Body.String())
+	}
+	d, ok := ask.LoadDecision(r.ID)
+	if !ok {
+		t.Fatal("decision not recorded")
+	}
+	if d.ProposedBy != "" {
+		t.Fatalf("board route accepted made-up proposed_by = %q, want empty", d.ProposedBy)
+	}
+}

@@ -93,18 +93,19 @@ func NeedDigest(r Request) string {
 // NeedSnapshot is the live read-only view of one needs request returned to the
 // confirmation page and proposal creator.
 type NeedSnapshot struct {
-	ID          string             `json:"id"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	Options     []NeedDigestOption `json:"options"`
-	Asker       string             `json:"asker"`
-	Risks       []string           `json:"risks"`
-	Deadline    string             `json:"deadline,omitempty"`
-	Sprint      string             `json:"sprint,omitempty"`
-	State       string             `json:"state"`
-	Digest      string             `json:"digest"`
-	Expired     bool               `json:"expired,omitempty"`
-	Decision    *Decision          `json:"decision,omitempty"`
+	ID            string             `json:"id"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	Options       []NeedDigestOption `json:"options"`
+	Asker         string             `json:"asker"`
+	Risks         []string           `json:"risks"`
+	Deadline      string             `json:"deadline,omitempty"`
+	DeadlineLocal string             `json:"deadline_local,omitempty"`
+	Sprint        string             `json:"sprint,omitempty"`
+	State         string             `json:"state"`
+	Digest        string             `json:"digest"`
+	Expired       bool               `json:"expired,omitempty"`
+	Decision      *Decision          `json:"decision,omitempty"`
 }
 
 // InspectNeed reads the live record of one needs request without mutating it.
@@ -117,18 +118,23 @@ func InspectNeed(idOrPrefix string, now time.Time) (NeedSnapshot, error) {
 		return NeedSnapshot{}, errors.New("ask: not a needs request")
 	}
 	p := needDigestPayload(r)
+	deadlineLocal := ""
+	if !r.Approval.Need.Deadline.IsZero() {
+		deadlineLocal = r.Approval.Need.Deadline.In(time.Local).Format("Mon, Jan 2, 2006 at 3:04 PM MST")
+	}
 	snap := NeedSnapshot{
-		ID:          r.ID,
-		Title:       p.Title,
-		Description: p.Description,
-		Options:     p.Options,
-		Asker:       p.Asker,
-		Risks:       p.Risks,
-		Deadline:    p.Deadline,
-		Sprint:      r.Approval.Sprint,
-		State:       NeedState(r, now),
-		Digest:      NeedDigest(r),
-		Expired:     !r.Expires.IsZero() && now.After(r.Expires),
+		ID:            r.ID,
+		Title:         p.Title,
+		Description:   p.Description,
+		Options:       p.Options,
+		Asker:         p.Asker,
+		Risks:         p.Risks,
+		Deadline:      p.Deadline,
+		DeadlineLocal: deadlineLocal,
+		Sprint:        r.Approval.Sprint,
+		State:         NeedState(r, now),
+		Digest:        NeedDigest(r),
+		Expired:       !r.Expires.IsZero() && now.After(r.Expires),
 	}
 	if dec, ok := LoadDecision(r.ID); ok {
 		d := dec

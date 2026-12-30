@@ -43,6 +43,10 @@ func TestDecideNeedDigestExpiryAndProposedBy(t *testing.T) {
 	if snap.Title != "Deploy release 1.2?" || len(snap.Options) != 2 || len(snap.Risks) != 2 {
 		t.Fatalf("unexpected snapshot: %+v", snap)
 	}
+	wantLocal := deadline.In(time.Local).Format("Mon, Jan 2, 2006 at 3:04 PM MST")
+	if snap.DeadlineLocal != wantLocal {
+		t.Fatalf("DeadlineLocal = %q, want %q", snap.DeadlineLocal, wantLocal)
+	}
 
 	// Mutating any displayed field must change the digest.
 	checkMut := func(name string, mut func(*Request)) {

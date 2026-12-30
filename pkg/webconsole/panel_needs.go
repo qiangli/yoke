@@ -280,12 +280,9 @@ func auditPhoneNeed(r *http.Request, action, request, verdict string) {
 }
 
 type needAnswerBody struct {
-	Verdict    string `json:"verdict"` // allow | deny
-	Option     string `json:"option,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Digest     string `json:"digest,omitempty"`
-	ExpiresAt  string `json:"expires_at,omitempty"`
-	ProposedBy string `json:"proposed_by,omitempty"`
+	Verdict string `json:"verdict"` // allow | deny
+	Option  string `json:"option,omitempty"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // handleNeedAnswer is one of the board's two writes: the human answers one
@@ -317,24 +314,11 @@ func (s *server) handleNeedAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "no needs request " + id})
 		return
 	}
-	var expiresAt time.Time
-	if rawExp := strings.TrimSpace(in.ExpiresAt); rawExp != "" {
-		t, err := time.Parse(time.RFC3339, rawExp)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid expires_at"})
-			return
-		}
-		expiresAt = t
-	}
-	d := ask.Decision{Verdict: in.Verdict, OptionID: strings.TrimSpace(in.Option), Reason: strings.TrimSpace(in.Reason), ProposedBy: strings.TrimSpace(in.ProposedBy)}
-	if _, err := ask.Decide(req.ID, d, ask.DecideOpts{Via: ask.ViaBoard, Caller: ask.Caller{Human: human}, NeedDigest: strings.TrimSpace(in.Digest), ExpiresAt: expiresAt}); err != nil {
+	d := ask.Decision{Verdict: in.Verdict, OptionID: strings.TrimSpace(in.Option), Reason: strings.TrimSpace(in.Reason)}
+	if _, err := ask.Decide(req.ID, d, ask.DecideOpts{Via: ask.ViaBoard, Caller: ask.Caller{Human: human}}); err != nil {
 		switch {
 		case errors.Is(err, ask.ErrDecided):
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
-		case errors.Is(err, ask.ErrDigestMismatch):
-			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
-		case errors.Is(err, ask.ErrProposalExpired):
-			writeJSON(w, http.StatusGone, map[string]any{"error": err.Error()})
 		case errors.Is(err, ask.ErrNotYours):
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 		default:
