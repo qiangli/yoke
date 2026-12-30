@@ -1068,6 +1068,10 @@ func launcherMark(kv string) bool {
 }
 
 func PrincipalEnv(base []string, l Launch) []string {
+	// The gateway ceiling follows children. The initiating account does not.
+	base = slices.DeleteFunc(slices.Clone(base), func(kv string) bool {
+		return strings.HasPrefix(kv, "BASHY_GATEWAY_CALLER=") || strings.HasPrefix(kv, "BASHY_GATEWAY_CLIENT=")
+	})
 	if !l.Named() {
 		return base
 	}

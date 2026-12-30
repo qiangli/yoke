@@ -72,7 +72,12 @@ func Prepare(st *issue.Store, ref, who string) (*issue.Issue, error) {
 		return nil, fmt.Errorf("story %s is %s — preparing is for a story not yet started (todo, blocked or ready); return it first with `bashy sprint yield` or `bashy todo status %s todo`", shortID(it.ID), it.Status, shortID(it.ID))
 	}
 	who = strings.TrimSpace(who)
-	if who == "" {
+	if record := bus.CurrentGatewayRecord(); record.Owner != "" {
+		if who != "" && who != record.Owner {
+			return nil, fmt.Errorf("todo prepare: --as names a different speaker")
+		}
+		who = record.String()
+	} else if who == "" {
 		who, _ = bus.ResolveAuthoredActor("")
 	}
 	if strings.TrimSpace(who) == "" {

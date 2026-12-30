@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/qiangli/coreutils/pkg/weavecli"
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/qiangli/yoke/pkg/issue"
 	todopkg "github.com/qiangli/yoke/pkg/todo"
 )
@@ -268,6 +269,9 @@ func normalizeSprintPreapprovals(raw []string) ([]string, error) {
 }
 
 func resolveSprintDirectiveActor(cmd *cobra.Command, byFlag string) (string, error) {
+	if by := bus.CurrentGatewayRecord().String(); by != "" {
+		return by, nil
+	}
 	if cmd != nil && cmd.Flags().Changed("by") {
 		by := strings.TrimSpace(byFlag)
 		if by == "" || strings.ContainsAny(by, "\r\n") {

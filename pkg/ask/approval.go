@@ -379,6 +379,9 @@ type DecideOpts struct {
 // every later one gets ErrDecided. Chain decisions also use the route lock so
 // a timeout cannot move the request between authorization and the verdict.
 func Decide(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
+	if gatewayCommand() {
+		return Request{}, fmt.Errorf("%w — a person answers it in their own session", ErrNotYours)
+	}
 	r, err := Find(idOrPrefix)
 	if err != nil {
 		return Request{}, err

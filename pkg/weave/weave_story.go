@@ -1964,7 +1964,9 @@ func newWeaveStoryCommentCmd() *cobra.Command {
 				// unattributable name — never a seat it did not prove it holds.
 				who := weaveStoryCallerName(s, author)
 				entry := weaveComment{Author: who, Kind: kind, Body: body}
-				if id, ok := bus.CurrentIdentity(); ok && id.String() != "" {
+				if record := bus.CurrentGatewayRecord(); record.Owner != "" {
+					entry.Author = record.Owner
+				} else if id, ok := bus.CurrentIdentity(); ok && id.String() != "" {
 					entry.Identity = &id
 				}
 				weaveStoryAppendEntry(s, entry)
@@ -2299,6 +2301,10 @@ func weaveStoryAppendEntry(s *weaveStory, entry weaveComment) {
 	}
 	if entry.Author == "" {
 		entry.Author = "conductor"
+	}
+	// Stamp only the written entry, after the verb has resolved its seats.
+	if record := bus.CurrentGatewayRecord(); record.Owner != "" {
+		entry.Identity = record.Identity()
 	}
 	entry.At = time.Now().UTC()
 	s.Thread = append(s.Thread, entry)

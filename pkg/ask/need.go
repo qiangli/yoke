@@ -726,6 +726,9 @@ var ErrOverrideHumanOnly = errors.New("approve: only the human may override a de
 
 // SetDelegation designates d.To as the caller's delegate, replacing any other.
 func SetDelegation(d Delegation) (Delegation, error) {
+	if gatewayCommand() {
+		return Delegation{}, ErrHumanOnly
+	}
 	if agent := callerAgent(); agent != "" {
 		if strings.TrimSpace(d.Instruction) == "" {
 			return Delegation{}, fmt.Errorf("%w — if the person asked you to set it, rerun with --on-instruction \"<their words>\" (recorded with their words, for at most 24 hours, never widening a risk tag)", ErrHumanOnly)
@@ -762,7 +765,7 @@ func SetDelegation(d Delegation) (Delegation, error) {
 
 // RevokeDelegation ends the current delegation at once.
 func RevokeDelegation() (Delegation, error) {
-	if callerAgent() != "" {
+	if gatewayCommand() || callerAgent() != "" {
 		return Delegation{}, ErrHumanOnly
 	}
 	d, ok := LoadDelegation()
@@ -841,7 +844,7 @@ func Override(idOrPrefix string, d Decision, opt DecideOpts) (Request, error) {
 		return Request{}, errors.New("approve: --override applies to needs requests only")
 	}
 	// Only the human overrides; an agent (the delegate included) is refused.
-	if opt.Caller.Human == "" && callerAgent() != "" {
+	if gatewayCommand() || opt.Caller.Human == "" && callerAgent() != "" {
 		return Request{}, ErrOverrideHumanOnly
 	}
 	if d.Verdict != VerdictAllow && d.Verdict != VerdictDeny {
@@ -1155,4 +1158,10 @@ func (n *Need) syncLegacyRoute() {
 		return
 	}
 	n.Route, n.Delegate = RouteDelegate, n.Holder
+}
+
+// The inherited gateway ceiling can only restrict decisions. Neither
+// a caller reference nor an assistant label identifies a human here.
+func gatewayCommand() bool {
+	return os.Getenv("BASHY_GATEWAY_CAP") != ""
 }

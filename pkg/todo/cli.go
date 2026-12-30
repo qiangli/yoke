@@ -522,6 +522,9 @@ func newAddCmd(sf storeFunc) *cobra.Command {
 				it.Labels = labels
 				it.Parent, it.Depth = parent, depth
 				it.Reporter = reporter
+				if by := bus.CurrentGatewayRecord().String(); by != "" {
+					it.Reporter = by
+				}
 				it.Origin = origin
 			})
 			if err != nil {

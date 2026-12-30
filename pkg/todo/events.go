@@ -12,6 +12,9 @@ import (
 // Like notifyAssignee it is called from the CLI layer only, so SetStatus stays
 // hermetic, and it is best effort: the change already committed.
 func recordStatusEvent(it *issue.Issue) {
-	actor, _ := bus.ResolveAuthoredActor("")
+	actor := bus.CurrentGatewayRecord().String()
+	if actor == "" {
+		actor, _ = bus.ResolveAuthoredActor("")
+	}
 	room.Record(room.EventTodo, actor, "todo:"+shortID(it.ID), it.Status, fmt.Sprintf("%s: %s", it.Status, it.Title))
 }

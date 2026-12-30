@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/qiangli/yoke/pkg/bus"
 	"github.com/spf13/cobra"
 )
 
@@ -176,7 +177,11 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	// Every enforcement mode names the cause and the command that fixes it:
 	// the caller was neither recognized as the holder (so the holder's saved
 	// token was not read for it) nor presenting the token itself.
-	msg := fmt.Sprintf("detected bypass: %s without the lease token for sprint %d", verb, s.ID)
+	msg := fmt.Sprintf("%s without the lease token for sprint %d", verb, s.ID)
+	record := bus.CurrentGatewayRecord()
+	if record.Owner == "" {
+		msg = "detected bypass: " + msg
+	}
 	holder := ""
 	if s.Lease != nil {
 		holder = strings.TrimSpace(s.Lease.Holder)
@@ -193,7 +198,11 @@ func authorizeSprintLeaseToken(cmd *cobra.Command, s *weaveStory, verb string) e
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), notice)
 	// The bypass audit is the caller's act, so it is authored by the caller.
-	weaveStoryAppend(s, weaveStoryCallerName(s, ""), "bypass", verb)
+	if record.Owner != "" {
+		weaveStoryAppend(s, record.Owner, "gateway", verb+" without the lease token")
+	} else {
+		weaveStoryAppend(s, weaveStoryCallerName(s, ""), "bypass", verb)
+	}
 	return nil
 }
 
