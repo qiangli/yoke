@@ -20,7 +20,7 @@ window.todayBoards = function ({menu, account, machine, draft, rooms, closeMenu}
   function reset() {
     ++generation;
     clearTimeout(timer);
-    record = ready = null;
+    op = record = ready = null;
     frame.hidden = true;
     frame.removeAttribute('srcdoc');
   }
@@ -61,14 +61,16 @@ window.todayBoards = function ({menu, account, machine, draft, rooms, closeMenu}
   let busy = false;
   async function refresh() {
     clearTimeout(timer);
-    if (!dialog.open || document.hidden || busy) return;
+    if (!op || !dialog.open || document.hidden || busy) return;
     if (pin !== machine()) return dialog.close();
     const key = pin + '/' + op;
     const delay = next.get(key) - Date.now();
     if (delay > 0) {
-      timer = setTimeout(refresh, delay);
+      if (!record) status.textContent = 'Refreshing in ' + Math.ceil(delay / 1000) + ' seconds…';
+      timer = setTimeout(refresh, record ? delay : Math.min(1000, delay));
       return;
     }
+    if (!record) status.textContent = 'Waiting for your computer…';
     const id = generation;
     next.set(key, Date.now() + 15000);
     busy = true;
@@ -133,6 +135,9 @@ window.todayBoards = function ({menu, account, machine, draft, rooms, closeMenu}
     menu.append(link);
   }
   return {
+    selected() {
+      if (op && dialog.open && !pin && machine()) open(op, frame.title);
+    },
     changed() { pendingDraft = null; dialog.close(); },
     sent() {
       if (pendingDraft && pendingDraft === machine()) open('team', 'Team');

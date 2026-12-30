@@ -914,6 +914,7 @@
       const early = key(), sending = pending;
       if (sending) remember(null);
       machine = res.headers.get('X-Today-Machine') || '';
+      boards?.selected();
       drafts.move(early);
       try {
         localStorage.setItem(preference, machine)
