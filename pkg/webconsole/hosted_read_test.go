@@ -37,7 +37,7 @@ func readFixture(t *testing.T, board string) string {
 		"queue.json":               board,
 		"team/roles.json":          `{"assistant_holds":[{"holder":"expired","expires":"2001-01-01T00:00:00Z"}]}`,
 		"fleet/pool/state.json":    `{"sessions":[{"id":"session-mark","agent":{"name":"Mira"},"lease":"lease-mark","request":{"task":"task-mark","sprint":7}}]}`,
-		"fleet/pool/settings.json": `{"bindings":["Mira","oslogin","key@example.test","/private/path","sk-private-token"]}`} {
+		"fleet/pool/settings.json": `{"bindings":["Mira","Nico","oslogin","key@example.test","/private/path","sk-private-token"]}`} {
 		path := filepath.Join(home, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -86,13 +86,13 @@ func TestHostedReadHasNoSideEffects(t *testing.T) {
 	}
 }
 func TestHostedReadPhoneProjection(t *testing.T) {
-	home := readFixture(t, `{"stories":[{"id":7,"column":"doing","title":"Atlas","owner":"oslogin","task":"sk-private-token"},{"id":9,"column":"backlog","title":"key@example.test"},{"id":10,"column":"done","title":"hidden"},{"id":11,"column":"doing","title":"/private/path"}]}`)
+	home := readFixture(t, `{"stories":[{"id":7,"column":"doing","title":"Atlas","owner":"oslogin","task":"sk-private-token"},{"id":9,"column":"backlog","title":"key@example.test","lease":{"holder":"Nico","token_hash":"lease-mark"}},{"id":10,"column":"done","title":"hidden"},{"id":11,"column":"doing","title":"/private/path"}]}`)
 	for op, want := range map[string]string{"team": "Mira", "sprint": "Atlas"} {
 		s := readRecord(t, op)
 		if !strings.Contains(s, want) || !strings.Contains(s, `"read_only":true`) {
 			t.Fatal(s)
 		}
-		if op == "team" && !strings.Contains(s, `"sprint":7`) {
+		if op == "team" && (!strings.Contains(s, `"sprint":7`) || !strings.Contains(s, `"sprint":9`)) {
 			t.Fatal(s)
 		}
 		for _, bad := range []string{"oslogin", "/private/path", "sk-private-token", "example.test", "hidden", "session-mark", "lease-mark", "task", "addable", "stop_reason", "token"} {

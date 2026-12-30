@@ -103,12 +103,19 @@ func TodayBoardRead(q meet.TodayRequest, human string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	board, err := loadBriefBoard(dir)
+	var seats map[string]int64
+	if q.Op == "team" {
+		seats = make(map[string]int64)
+	}
+	board, err := readStoredBriefBoard(dir, seats)
 	if err != nil {
 		return nil, err
 	}
 	open := board.Stories[:0]
 	for _, s := range board.Stories {
+		if s.Column == "review" {
+			s.Column = "doing"
+		}
 		if s.Column == "doing" || s.Column == "backlog" {
 			open = append(open, s)
 		}
@@ -120,6 +127,14 @@ func TodayBoardRead(q meet.TodayRequest, human string) (any, error) {
 		current, err := team.PeekMembers()
 		if err != nil {
 			return nil, err
+		}
+		for i, m := range current {
+			if m.Sprint == 0 {
+				current[i].Sprint = seats[m.Session]
+				if current[i].Sprint == 0 {
+					current[i].Sprint = seats[m.Name]
+				}
+			}
 		}
 		record["members"] = boardMembers(current, displayText)
 		ids := []int64{}

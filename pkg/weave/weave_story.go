@@ -592,6 +592,12 @@ func loadBriefBoard(dir string) (*weaveQueue, error) {
 
 // Today distinguishes review from doing even on legacy boards.
 func loadStoredBriefBoard(dir string) (*weaveQueue, error) {
+	return readStoredBriefBoard(dir, nil)
+}
+
+// With a destination, join open conductor seats to inventory locally.
+// Neither the holder nor any lease credentials belong in the brief rows.
+func readStoredBriefBoard(dir string, seats map[string]int64) (*weaveQueue, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "queue.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return &weaveQueue{}, nil
@@ -602,6 +608,9 @@ func loadStoredBriefBoard(dir string) (*weaveQueue, error) {
 	var stored struct {
 		Stories []struct {
 			briefBoardStoryJSON
+			Lease *struct {
+				Holder string `json:"holder"`
+			} `json:"lease"`
 			Slug       string    `json:"slug"`
 			Created    time.Time `json:"created"`
 			StoryRoots []string  `json:"story_roots"`
@@ -612,6 +621,9 @@ func loadStoredBriefBoard(dir string) (*weaveQueue, error) {
 	}
 	q := &weaveQueue{Stories: make([]*weaveStory, 0, len(stored.Stories))}
 	for _, s := range stored.Stories {
+		if seats != nil && s.Lease != nil && s.Lease.Holder != "" && (s.Column == "doing" || s.Column == "review" || s.Column == "backlog") {
+			seats[s.Lease.Holder] = s.ID
+		}
 		q.Stories = append(q.Stories, &weaveStory{
 			ID: s.ID, UUID: s.UUID, Title: s.Title, Epic: s.Epic, Column: s.Column,
 			Owner: s.Owner, PrimaryGoal: s.PrimaryGoal, Slug: s.Slug, Created: s.Created, StoryRoots: s.StoryRoots,
