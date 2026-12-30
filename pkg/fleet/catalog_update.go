@@ -74,6 +74,7 @@ type CatalogRelease struct {
 }
 
 type catalogChoice struct {
+	extra    map[string]json.RawMessage
 	Active   string `json:"active"`
 	Previous string `json:"previous,omitempty"`
 }
@@ -130,6 +131,11 @@ func (s catalogDownloads) choice() (catalogChoice, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &c)
+		if err == nil {
+			err = json.Unmarshal(b, &c.extra)
+			delete(c.extra, "active")
+			delete(c.extra, "previous")
+		}
 	}
 	for _, v := range []string{c.Active, c.Previous} {
 		if err == nil && v != "" && !semver.IsValid(v) {
@@ -322,43 +328,64 @@ func (s catalogDownloads) install(ctx context.Context, version string, allowed f
 		}
 	}
 
+	var before map[string]map[string]string
+	err = s.switchVersion(info.Version, func(old catalogChoice, stage string) (bool, error) {
+		before = s.files(old)
+		rel := CatalogRelease{Version: info.Version, Commit: commit, Sum: info.Sum, Installed: time.Now().UTC().Format(time.RFC3339)}
+		if err := stageCatalog(info.Dir, stage, rel); err != nil {
+			return false, fmt.Errorf("catalog %s was refused; nothing was changed: %w", info.Version, err)
+		}
+
+		if old.Active == info.Version {
+			if dir, _ := s.use(old); dir != "" {
+				return false, nil
+			}
+		}
+
+		return true, nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return CatalogUpdate{CatalogStatus: s.status(), Changes: compareCatalogs(before, s.files(catalogChoice{Active: info.Version}))}, nil
+}
+
+// With the update lock held, switchVersion is shared by catalog and pack installs. Only a complete,
+// verified staging tree can reach the atomic choice write.
+func (s catalogDownloads) switchVersion(version string, stageFiles func(catalogChoice, string) (bool, error)) error {
 	old, err := s.choice()
 	if err != nil {
-		return none, fmt.Errorf("nothing was changed: %w", err)
+		return fmt.Errorf("nothing was changed: %w", err)
 	}
-	before := s.files(old)
 	stage, err := os.MkdirTemp(s.dir, "new-")
 	if err != nil {
-		return none, notSwitched(err)
+		return notSwitched(err)
 	}
 	defer os.RemoveAll(stage)
-	rel := CatalogRelease{Version: info.Version, Commit: commit, Sum: info.Sum, Installed: time.Now().UTC().Format(time.RFC3339)}
-	if err := stageCatalog(info.Dir, stage, rel); err != nil {
-		return none, fmt.Errorf("catalog %s was refused; nothing was changed: %w", info.Version, err)
+	if old.extra == nil {
+		old.extra = make(map[string]json.RawMessage)
 	}
-
-	if old.Active == info.Version {
-		if dir, _ := s.use(old); dir != "" {
-			return CatalogUpdate{CatalogStatus: s.status()}, nil
-		}
+	use, err := stageFiles(old, stage)
+	if err != nil || !use {
+		return err
 	}
 	// A folder of this version that is still here is left over or damaged.
-	dst := s.versionDir(info.Version)
+	dst := s.versionDir(version)
 	if err := os.RemoveAll(dst); err != nil {
-		return none, notSwitched(err)
+		return notSwitched(err)
 	}
 	if err := os.Rename(stage, dst); err != nil {
-		return none, notSwitched(err)
+		return notSwitched(err)
 	}
-	next := catalogChoice{Active: info.Version, Previous: old.Active}
-	if old.Active == info.Version {
+	next := catalogChoice{Active: version, Previous: old.Active, extra: old.extra}
+	if old.Active == version {
 		next.Previous = old.Previous
 	}
 	if err := s.activate(next); err != nil {
-		return none, notSwitched(err)
+		return notSwitched(err)
 	}
 	s.prune(next)
-	return CatalogUpdate{CatalogStatus: s.status(), Changes: compareCatalogs(before, s.files(next))}, nil
+	return nil
 }
 
 // undo returns to the catalog that was active before, then to the built-in one.
@@ -380,7 +407,7 @@ func (s catalogDownloads) undo() (CatalogUpdate, error) {
 		return none, errors.New("no downloaded catalog is active, so there is nothing to undo; see: bashy fleet status")
 	}
 	before := s.files(old)
-	next := catalogChoice{Active: old.Previous}
+	next := old.undoChoice()
 	note := ""
 	if next.Active != "" {
 		if dir, reason := s.use(next); dir == "" {
@@ -410,8 +437,24 @@ func notSwitched(err error) error {
 	return fmt.Errorf("the catalog in use was not changed: %w. Free the disk or fix the folder permissions, then try again; see: bashy fleet status", err)
 }
 
-// activate switches in one step: readers see the old choice or the new one.
-func (s catalogDownloads) activate(c catalogChoice) error { return s.writeRecord(catalogActiveFile, c) }
+func (c catalogChoice) undoChoice() catalogChoice {
+	return catalogChoice{Active: c.Previous, extra: c.extra}
+}
+
+// activate switches in one step and retains fields from newer writers.
+func (s catalogDownloads) activate(c catalogChoice) error {
+	if len(c.extra) == 0 {
+		return s.writeRecord(catalogActiveFile, c)
+	}
+	fields := map[string]any{"active": c.Active}
+	if c.Previous != "" {
+		fields["previous"] = c.Previous
+	}
+	for k, v := range c.extra {
+		fields[k] = v
+	}
+	return s.writeRecord(catalogActiveFile, fields)
+}
 
 func (s catalogDownloads) writeRecord(name string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
