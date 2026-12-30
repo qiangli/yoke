@@ -23,6 +23,7 @@ import (
 	"github.com/qiangli/yoke/pkg/fleet"
 	"github.com/qiangli/yoke/pkg/meet"
 	"github.com/qiangli/yoke/pkg/weave"
+	"github.com/spf13/cobra"
 )
 
 // WireRemoteResolver connects seat lookup: a target the local ladder
@@ -155,4 +156,13 @@ func FleetResolveAgentName(s string) string {
 		return canonical
 	}
 	return ""
+}
+
+// CheckSpeaker resolves the adapter caller from process ancestry.
+// Cobra can still serve help without a speaker.
+func CheckSpeaker(*cobra.Command, []string) error {
+	if _, _, err := bus.StampAdHocIdentity(); err != nil {
+		return fmt.Errorf("%w\n%s", err, bus.AgentIDGuidance())
+	}
+	return nil
 }

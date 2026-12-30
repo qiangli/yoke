@@ -153,14 +153,7 @@ func wrapAuthoredClaimErrors(cmd *cobra.Command) {
 func Run(args []string, stdout, stderr io.Writer) int {
 	wireMessageBoard()
 	cmd := bus.NewMessageBoardCmdWithSprintResolver(weave.ResolveSprintScopeByHandle)
-	// The standalone adapter has its own process-local speaker. Resolve it
-	// from ancestry before executing a verb. Cobra still serves help.
-	cmd.PersistentPreRunE = func(*cobra.Command, []string) error {
-		if _, _, err := bus.StampAdHocIdentity(); err != nil {
-			return fmt.Errorf("%w\n%s", err, bus.AgentIDGuidance())
-		}
-		return nil
-	}
+	cmd.PersistentPreRunE = commswire.CheckSpeaker
 	wrapAuthoredClaimErrors(cmd)
 	cmd.SetOut(stdout)
 	cmd.SetErr(stderr)
