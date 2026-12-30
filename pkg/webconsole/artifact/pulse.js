@@ -28,7 +28,9 @@
     bashy-pulse b { font-size:1.45rem; font-weight:650; letter-spacing:-.02em; line-height:1.15; }
     bashy-pulse small { font-size:.85rem; font-weight:500; letter-spacing:0; color:var(--p-soft); }
     bashy-pulse .pulse-name { font-size:.8rem; color:var(--p-soft); }
-    bashy-pulse .pulse-percent .pulse-name { order:1; text-transform:capitalize; }
+    bashy-pulse .pulse-percent .pulse-name { order:1; }
+    /* Only the first letter, as the row writes its names: "Quota left", "Mem high". */
+    bashy-pulse .pulse-percent .pulse-name::first-letter { text-transform:uppercase; }
     bashy-pulse .pulse-percent[data-name=cpu] .pulse-name { text-transform:uppercase; }
     bashy-pulse .pulse-meter {
       order:2; height:4px; margin-top:.3rem; border-radius:4px; overflow:hidden;
