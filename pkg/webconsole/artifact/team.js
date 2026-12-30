@@ -52,8 +52,8 @@
     confirmEl.scrollIntoView({ block: 'nearest' });
   }
 
-  confirmCancelBtn.addEventListener('click', hideConfirm);
-  confirmYesBtn.addEventListener('click', async function () {
+  confirmCancelBtn?.addEventListener('click', hideConfirm);
+  confirmYesBtn?.addEventListener('click', async function () {
     const fn = pendingAction;
     hideConfirm();
     if (fn) await fn();
@@ -285,7 +285,7 @@
     }
   }
 
-  addBtn.addEventListener('click', function () {
+  addBtn?.addEventListener('click', function () {
     hideConfirm();
     if (!pickerEl.hidden) {
       pickerEl.hidden = true;
@@ -357,6 +357,7 @@
       }
       meta.append(stateText);
       meta.insertBefore(mark(stateKey), stateText);
+      if (readOnly && m.sprint) meta.append(document.createTextNode('Sprint #' + m.sprint));
       if (readOnly) {
         card.append(meta);
         listEl.append(card);
@@ -440,6 +441,12 @@
     }
   }
 
+  if (listEl?.hasAttribute('data-record')) {
+    window.drawTeam = data => {
+      if (data?.read_only === true && data.op === 'team') renderMembers(data.members, true, []);
+    };
+    return;
+  }
   loadTeam();
   // Keep the list current, but never under a question or an open choice.
   setInterval(function () {

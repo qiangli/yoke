@@ -1,6 +1,6 @@
 // One feed per page. On /sprint/ the full board already owns the stream.
 (() => {
-  const base = new URL(".", document.currentScript.src);
+  const base = new URL(".", document.currentScript.src || document.baseURI);
   const subscribers = new Set();
   let current, stream, generation = 0;
   const widgets = new Set(["work", "sessions", "quota", "resources", "steward", "ready"]);

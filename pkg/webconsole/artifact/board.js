@@ -949,7 +949,7 @@ function storyListEl(sp, stories, detailHost, sprintID) {
 // A SPRINT card. The sprints are the reason this page exists — the lanes below
 // are runs, and a run is the execution of one item, not the time-boxed set a
 // conductor drives.
-function sprintEl(sp, stories) {
+function sprintEl(sp, stories, readOnly = false) {
   stories = stories || [];
   const n = el("article", "bd-sprint " + stateClass(sp.column));
   n.dataset.key = "sprint:" + sp.id;
@@ -1019,6 +1019,10 @@ function sprintEl(sp, stories) {
     ));
   }
   n.append(title);
+  if (readOnly) {
+    for (const story of stories) n.append(el("p", "meta", story.status + " · " + story.title));
+    return n;
+  }
 
   // WHO IS ACCOUNTABLE — and an UNOWNED sprint is not a sprint with one less
   // field, it is a sprint that CANNOT BE ADDRESSED. Rendering absence as
@@ -1997,4 +2001,14 @@ function init() {
   streamLoop();
 }
 
-init();
+if ($("bd-sprints")?.hasAttribute("data-record")) {
+  window.drawSprints = data => {
+    if (data?.read_only !== true || data.op !== "sprint") return;
+    const cards = el("div", "cards");
+    for (const sp of data.sprints) cards.append(sprintEl(sp, sp.stories, true));
+    if (!cards.childElementCount) cards.append(el("p", "empty", "No open sprints."));
+    $("bd-sprints").replaceChildren(cards);
+  };
+} else {
+  init();
+}

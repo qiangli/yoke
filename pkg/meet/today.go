@@ -594,7 +594,7 @@ type TodayRequest struct {
 
 func (q TodayRequest) Valid() bool {
 	switch q.Op {
-	case "read", "list":
+	case "read", "list", "team", "sprint":
 		return q.Seat == "" && q.ID == "" && q.Text == ""
 	case "send":
 		return q.Seat != "" && len(q.Seat) <= 256 && todayID.MatchString(q.ID) && strings.TrimSpace(q.Text) != "" && len(q.Text) <= 32768
@@ -611,9 +611,10 @@ func (q TodayRequest) Run(ctx context.Context, human string, turns *sync.WaitGro
 		return TodaySeats()
 	case "read":
 		return TodayView(human)
-	default:
+	case "send":
 		return todaySend(ctx, human, q.Seat, q.ID, q.Text, turns)
 	}
+	return nil, ErrTodaySeat
 }
 func init() { chat.TodayInbox = resumeTodayMail }
 

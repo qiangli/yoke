@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; script-src 'nonce-{{.Nonce}}'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+{{.CSS}}
+html,body {display:block;height:auto;margin:0;overflow:auto}
+main {display:flow-root;padding:18px;overflow-wrap:anywhere}
+#bd-sprints .cards {grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr));gap:12px}
+.bd-sprint {padding:16px}
+.bd-sprint .label {font-size:1rem;margin:.65rem 0}
+.bd-sprint .meta {font-size:.86rem;margin:.45rem 0}
+.bd-sprint header {font-size:.82rem}
+footer:not(:empty) {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:20px}
+footer select,footer a {font:inherit;padding:6px;border-radius:6px;border:1px solid var(--border);color:inherit;background:var(--card);max-width:100%}
+footer a {color:var(--primary)}
+</style>
+<main>
+{{if .Team}}<div id="team-count"></div><div id="team-list" data-record></div><footer></footer>
+{{else}}<section id="bd-sprints" data-record></section>{{end}}
+</main>
+{{range .Scripts}}<script nonce="{{$.Nonce}}">{{.}}</script>{{end}}

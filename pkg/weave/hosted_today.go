@@ -38,7 +38,12 @@ func (g *gatewayConductor) todayChat(ctx context.Context, ev Event, d gatewayDir
 	}
 	// The outpost owns ctx for its lifetime. Let the next drain handle
 	// reads while this turn runs, even if the assistant takes several minutes.
-	reply, err := d.Args.Today.Run(ctx, human, &g.wg)
+	var reply any
+	if d.Args.Today.IsBoardRead() {
+		reply, err = TodayBoardRead(*d.Args.Today, human)
+	} else {
+		reply, err = d.Args.Today.Run(ctx, human, &g.wg)
+	}
 	if err != nil {
 		reply = map[string]any{"ok": false}
 	}
