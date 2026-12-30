@@ -186,7 +186,7 @@ func TestTeamPhoneLinks(t *testing.T) {
 				}
 			}
 		}
-		if doc := f.request("GET", f.lan+"/sprint/", "", "", host, c, 403); strings.Contains(doc, "--allow") || !strings.Contains(doc, "Back to Today") {
+		if doc := f.request("GET", f.lan+"/sprint/", "", "", host, c, 403); strings.Contains(doc, "--allow") || !strings.Contains(doc, "Back to Brief") {
 			t.Error("missing phone guidance")
 		}
 		if !team {

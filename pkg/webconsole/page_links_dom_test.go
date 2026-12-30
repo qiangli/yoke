@@ -57,35 +57,35 @@ func TestPageLinksStarredAndAll(t *testing.T) {
 		return chromedp.Click(`.page-row:has(a[data-app="`+app+`"]) button`, chromedp.ByQuery)
 	}
 
-	run("usual three", chromedp.EmulateViewport(1200, 800), chromedp.Navigate(base+"/today/"), top("Today,Sprint,Team"), open,
-		wait(`[...document.querySelectorAll('.page-row a')].map(a=>a.textContent).join()==='Inbox,Messages,Sprint,Team,Today'`))
-	run("star", star("inbox"), top("Inbox,Today,Sprint,Team"), wait(`document.querySelector('.page-more').open`))
+	run("usual three", chromedp.EmulateViewport(1200, 800), chromedp.Navigate(base+"/today/"), top("Brief,Sprint,Team"), open,
+		wait(`[...document.querySelectorAll('.page-row a')].map(a=>a.textContent).join()==='Brief,Inbox,Messages,Sprint,Team'`))
+	run("star", star("inbox"), top("Inbox,Brief,Sprint,Team"), wait(`document.querySelector('.page-more').open`))
 	shot("links-menu")
 	run("escape", chromedp.KeyEvent("\x1b"), wait(`!document.querySelector('.page-more').open`))
 	// The same links on the other pages, with the open page marked.
-	run("sprint page", chromedp.Navigate(base+"/sprint/"), top("Inbox,Today,Sprint,Team"), wait(`document.querySelector('.page-links > a[aria-current]').textContent==='Sprint'`))
-	run("team page", chromedp.Navigate(base+"/team/"), top("Inbox,Today,Sprint,Team"))
+	run("sprint page", chromedp.Navigate(base+"/sprint/"), top("Inbox,Brief,Sprint,Team"), wait(`document.querySelector('.page-links > a[aria-current]').textContent==='Sprint'`))
+	run("team page", chromedp.Navigate(base+"/team/"), top("Inbox,Brief,Sprint,Team"))
 	run("apps page has the star", chromedp.Navigate(base+"/"), chromedp.WaitVisible(`.tile[data-app=inbox]`, chromedp.ByQuery),
 		wait(`JSON.parse(localStorage.getItem('bashy.apps.config')).favorites.join()==='inbox'`))
 	// Too narrow for all four: the last ones go, "…" stays, and they come back.
-	run("narrow", chromedp.EmulateViewport(700, 800), chromedp.Navigate(base+"/today/"), top("Inbox,Today,Sprint,Team"),
-		chromedp.Evaluate(`document.querySelector('.page-links').style.maxWidth='160px'`, nil), top("Inbox,Today"),
+	run("narrow", chromedp.EmulateViewport(700, 800), chromedp.Navigate(base+"/today/"), top("Inbox,Brief,Sprint,Team"),
+		chromedp.Evaluate(`document.querySelector('.page-links').style.maxWidth='160px'`, nil), top("Inbox,Brief"),
 		wait(`document.querySelector('.page-more').getBoundingClientRect().right<=document.querySelector('.page-links').getBoundingClientRect().right+1`),
 		chromedp.Evaluate(`document.querySelector('.page-links').style.maxWidth='60px'`, nil), top("Inbox"),
 		wait(`(n=>n.lastElementChild.getBoundingClientRect().right<=n.getBoundingClientRect().right+1)(document.querySelector('.page-links'))`),
-		chromedp.Evaluate(`document.querySelector('.page-links').style.maxWidth=''`, nil), top("Inbox,Today,Sprint,Team"))
+		chromedp.Evaluate(`document.querySelector('.page-links').style.maxWidth=''`, nil), top("Inbox,Brief,Sprint,Team"))
 	// Chosen from "…", an app that may be beside the chat opens there.
 	run("from the list", chromedp.EmulateViewport(1200, 800), wait(`!document.querySelector('.tc-layout.tc-stack')`),
 		open, chromedp.Click(`.page-row a[data-app="team"]`, chromedp.ByQuery),
 		wait(`location.pathname==='/today/'&&document.querySelector('#today-app-frame')?.contentDocument?.location.pathname==='/team/'&&!document.querySelector('.page-more').open`),
-		open, star("inbox"), top("Today,Sprint,Team"), wait(`document.querySelector('.page-links > a[aria-current]').textContent==='Team'`))
+		open, star("inbox"), top("Brief,Sprint,Team"), wait(`document.querySelector('.page-links > a[aria-current]').textContent==='Team'`))
 	// Another one opens as its own page, and is recent afterwards.
 	run("own page", chromedp.ActionFunc(func(ctx context.Context) error {
 		_, err := chromedp.RunResponse(ctx, chromedp.Click(`.page-row a[data-app="mb"]`, chromedp.ByQuery))
 		return err
 	}), wait(`location.pathname==='/mb/'`))
 	run("phone width", chromedp.EmulateViewport(390, 844), chromedp.Navigate(base+"/team/"),
-		wait(`(n=>n.children.length>1&&n.firstElementChild.textContent==='Today'&&n.getBoundingClientRect().top>=document.querySelector('#brand').getBoundingClientRect().bottom-1&&['#chat-btn','#look-menu','#all-apps-btn'].every(i=>!document.querySelector(i)||document.querySelector(i).getBoundingClientRect().top<document.querySelector('#brand').getBoundingClientRect().bottom))(document.querySelector('.page-links'))`), open,
+		wait(`(n=>n.children.length>1&&n.firstElementChild.textContent==='Brief'&&n.getBoundingClientRect().top>=document.querySelector('#brand').getBoundingClientRect().bottom-1&&['#chat-btn','#look-menu','#all-apps-btn'].every(i=>!document.querySelector(i)||document.querySelector(i).getBoundingClientRect().top<document.querySelector('#brand').getBoundingClientRect().bottom))(document.querySelector('.page-links'))`), open,
 		wait(`document.querySelector('.page-menu h2').textContent==='Recent'&&document.querySelector('.page-row a').textContent==='Messages'`),
 		wait(`(r=>r.left>=0&&r.right<=innerWidth&&r.width>150)(document.querySelector('.page-menu').getBoundingClientRect())&&document.documentElement.scrollWidth<=innerWidth`))
 	shot("links-phone")

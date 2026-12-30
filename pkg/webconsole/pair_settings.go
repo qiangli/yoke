@@ -136,7 +136,7 @@ func (s *server) handlePairMint(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req)
 	}
 	if slices.Contains(normalizeScope(req.Scope), "today") && !s.localViewer(r, true) {
-		writeJSON(w, 403, map[string]string{"error": "Sign in on this computer to allow Today Terminal."})
+		writeJSON(w, 403, map[string]string{"error": "Sign in on this computer to allow Brief Terminal."})
 		return
 	}
 	if req.ReplaceID != "" && p == nil {

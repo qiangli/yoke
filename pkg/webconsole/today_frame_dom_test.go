@@ -540,7 +540,7 @@ fetch('../custom-endpoint/data.json').then(r => r.json()).then(d => {
 	if strings.Contains(notice2, "bashy ") {
 		t.Fatalf("visible notice must not ask a non-coder to type a command, got %q", notice2)
 	}
-	if !hasCmd || cmd2 != "bashy today install --base" {
+	if !hasCmd || cmd2 != "bashy brief install --base" {
 		t.Fatalf("expected data-command attribute to carry update command, got %q (ok=%v)", cmd2, hasCmd)
 	}
 	if !strings.Contains(fallbackHTML, "Update team notes") {

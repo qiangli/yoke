@@ -71,7 +71,7 @@ func (p *phoneAccess) setTerminal(id string, on bool) error {
 			}
 			return nil
 		}
-		return errors.New("no live Today browser")
+		return errors.New("no live Brief browser")
 	})
 	if err != nil {
 		if on {

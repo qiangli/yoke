@@ -42,6 +42,12 @@ function pairScopeNames() {
   return offered;
 }
 
+function pairScopeLabel(name) {
+  if (name === "today") return "Brief";
+  if (name === "today:terminal") return "Brief Terminal";
+  return name === "team" ? "Team" : name;
+}
+
 function buildPairScope() {
   const host = document.getElementById("pair-scope");
   if (!host) return;
@@ -49,7 +55,7 @@ function buildPairScope() {
     const row = document.createElement("label");
     row.className = "row pair-scope-row";
     const span = document.createElement("span");
-    span.textContent = name === "team" ? "Team" : name;
+    span.textContent = pairScopeLabel(name);
     const warn = PAIR_SCOPE_SENSITIVE[name];
     if (warn) {
       const note = document.createElement("small");
@@ -196,7 +202,8 @@ function buildPairing(list, session) {
         const expires = new Date(device.expires);
         const until = expires.getFullYear() > new Date().getFullYear()+50 ? "until removed" : "until "+expires.toLocaleString();
         const label = document.createElement("span");
-        label.textContent = device.name + " · " + device.apps.join(", ") + " · " + until;
+        const apps = device.apps.map(pairScopeLabel);
+        label.textContent = device.name + " · " + apps.join(", ") + " · " + until;
         const remove = action("", "Remove", () => manage({remove:device.id}));
         remove.setAttribute("aria-label","Remove "+device.name);
         row.append(label);
@@ -246,7 +253,7 @@ function buildPairing(list, session) {
     if (!Array.isArray(state.devices)) throw new Error();
     if (!state.enabled) {
       code = lastTicket = null;
-      actions.append(pairNote("Open " + (today ? "Today" : "bashy") +
+      actions.append(pairNote("Open " + (today ? "Brief" : "bashy") +
         " on your phone, on your home Wi-Fi. The connection is not encrypted, so do not use it on public Wi-Fi."));
       renderDevices();
       if (state.error) actions.append(pairNote(state.error));

@@ -85,14 +85,14 @@ func TestTodayComputerMark(t *testing.T) {
 }
 
 func TestTodayTabName(t *testing.T) {
-	if !strings.Contains(todayMarkPage(t, false), "<title>Today · this computer</title>") {
+	if !strings.Contains(todayMarkPage(t, false), "<title>Brief · this computer</title>") {
 		t.Fatal("tab must identify this computer")
 	}
 }
 
 func TestTodayRelayedMark(t *testing.T) {
 	page := todayMarkPage(t, true)
-	for _, want := range []string{"<title>Today · this computer</title>", "today-house-16.png", "today-house-180.png", "<img ", "my feed"} {
+	for _, want := range []string{"<title>Brief · this computer</title>", "today-house-16.png", "today-house-180.png", "<img ", "my feed"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("missing %s", want)
 		}
@@ -128,7 +128,7 @@ func TestTodayRelayResponses(t *testing.T) {
 			t.Fatal("relay damaged the response", tc)
 		}
 		if tc.mark {
-			if !strings.Contains(page, "<title>Today · this computer</title>") || !strings.Contains(page, `<h1><img src="assets/today-house-180.png"`) {
+			if !strings.Contains(page, "<title>Brief · this computer</title>") || !strings.Contains(page, `<h1><img src="assets/today-house-180.png"`) {
 				t.Fatal("missing mark on streamed response")
 			}
 		} else if page != first+last {

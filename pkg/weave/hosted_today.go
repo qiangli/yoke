@@ -62,12 +62,12 @@ func (g *gatewayConductor) todayChat(ctx context.Context, ev Event, d gatewayDir
 		return errTodayRefused
 	}
 	if err := g.emit(ctx, d.TaskID, "result", map[string]any{"text": string(body), "exit": 0}); err != nil {
-		return errors.New("Today reply unavailable")
+		return errors.New("Brief reply unavailable")
 	}
 	return nil
 }
 
-var errTodayRefused = errors.New("Today chat refused")
+var errTodayRefused = errors.New("Brief chat refused")
 
 // DrainAttachedToday accepts only a current local attachment. Never hand
 // satellite requests to the general command runner or its durable outbox.

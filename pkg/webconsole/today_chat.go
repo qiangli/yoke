@@ -87,7 +87,7 @@ func (s *server) todayChatGate(w http.ResponseWriter, r *http.Request, write boo
 					if err := checkChatDeviceScope(r, scopes, write); err != nil {
 						writeJSON(w, http.StatusForbidden, map[string]any{
 							"ok":    false,
-							"error": "This device does not have permission for Today chat.",
+							"error": "This device does not have permission for Brief chat.",
 							"next":  "bashy app pair list",
 						})
 						return "", false
@@ -292,7 +292,7 @@ func (s *server) handleTodayChatAssistantSignIn(w http.ResponseWriter, r *http.R
 	// The browser opens on this computer, so only the person at it may ask.
 	if human, why := s.boardAnswerer(r); human == "" {
 		writeJSON(w, http.StatusForbidden, map[string]any{"ok": false,
-			"error": "Sign in on your computer: open Today there and choose Sign in.", "next": why})
+			"error": "Sign in on your computer: open Brief there and choose Sign in.", "next": why})
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -396,7 +396,7 @@ func (s *server) handleTodaySession(w http.ResponseWriter, r *http.Request) {
 			// never the person's home.
 			own := filepath.Join(home.Home(), "today", "work")
 			if err := os.MkdirAll(own, 0o700); err != nil {
-				log.Print("webconsole: could not create the Today work folder: ", err)
+				log.Print("webconsole: could not create the Brief work folder: ", err)
 				writeJSON(w, 503, map[string]any{"error": "Could not prepare a work folder. Check free disk space, or choose a sprint."})
 				return
 			}

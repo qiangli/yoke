@@ -179,7 +179,7 @@ func testTodayNavigation(t *testing.T) {
 		for _, name := range []string{"today", "sprint", "team"} {
 			var links string
 			useChat(t, ctx, chromedp.Navigate(base+"/"+name+"/"), chromedp.WaitReady("#bar", chromedp.ByQuery), chromedp.Evaluate(`Array.from(document.querySelectorAll('#bar nav a'),a=>a.textContent+":"+a.pathname+(a.getAttribute('aria-current')==='page'?'*':'')).join(' ')`, &links))
-			want := strings.Replace("Today:/today/ Sprint:/sprint/ Team:/team/", "/"+name+"/", "/"+name+"/*", 1)
+			want := strings.Replace("Brief:/today/ Sprint:/sprint/ Team:/team/", "/"+name+"/", "/"+name+"/*", 1)
 			if links != want {
 				t.Errorf("%s links %q want %q", name, links, want)
 			}
@@ -308,7 +308,7 @@ func TestTodayPanesAligned(t *testing.T) {
 			}
 			if(!near(edge.height,head.height+1)&&!near(edge.height,head.height+2)&&!near(edge.height,head.height))bad.push('bars '+edge.height+' '+head.height);
 			const titles=[...document.querySelectorAll('.tc-title')],style=n=>{const s=getComputedStyle(n);return [s.fontFamily,s.fontSize,s.fontWeight].join()};
-			if(titles.map(n=>n.textContent).join()!=='Today,Chat'&&titles.map(n=>n.textContent).join()!=='Chat,Today')bad.push('titles');
+			if(titles.map(n=>n.textContent).join()!=='Brief,Chat'&&titles.map(n=>n.textContent).join()!=='Chat,Brief')bad.push('titles');
 			if(style(titles[0])!==style(titles[1]))bad.push('title fonts');
 			const body=n=>{const s=getComputedStyle(n);return s.fontFamily+s.fontSize};
 			if(body(q('#today-feed-pane'))!==body(q('#today-chat-card')))bad.push('body fonts');

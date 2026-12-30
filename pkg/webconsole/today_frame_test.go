@@ -138,7 +138,7 @@ func TestTodayFrameHTTP(t *testing.T) {
 		t.Fatalf("hosted relay response must not add sandbox CSP")
 	}
 
-	if wh.Code != http.StatusOK || !strings.Contains(wh.Body.String(), "<title>Today · this computer</title>") {
+	if wh.Code != http.StatusOK || !strings.Contains(wh.Body.String(), "<title>Brief · this computer</title>") {
 		t.Fatalf("computer page lost its title through the relay (status %d)", wh.Code)
 	}
 	for _, name := range []string{"today-house-16.png", "today-house-180.png"} {

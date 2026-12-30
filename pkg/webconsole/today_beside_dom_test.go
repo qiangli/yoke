@@ -86,7 +86,7 @@ func TestTodayAppBesideChat(t *testing.T) {
 		// A seat nobody holds: the open chat and its words stay as they are.
 		chromedp.Evaluate(`(()=>{const d=`+doc+`,a=d.createElement('a');a.href='/today/?seat=manager:9';d.body.append(a);a.click()})()`, nil),
 		seeChat("Sprint 9 has no manager"), seeChat("From Ada"), wait(`document.querySelector('#today-chat-input').value.endsWith('for Ada')`))
-	run("today", chromedp.Click(link("today/"), chromedp.ByQuery), wait(`!document.querySelector('#today-app-frame')&&document.querySelector('#today-feed-frame').offsetWidth>200&&document.querySelector('.tc-edge .tc-title').textContent==='Today'`))
+	run("today", chromedp.Click(link("today/"), chromedp.ByQuery), wait(`!document.querySelector('#today-app-frame')&&document.querySelector('#today-feed-frame').offsetWidth>200&&document.querySelector('.tc-edge .tc-title').textContent==='Brief'`))
 
 	// In a low window the page around the app stays where it is, so the way back
 	// to a closed chat stays in sight.

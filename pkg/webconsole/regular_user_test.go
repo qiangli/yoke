@@ -19,7 +19,7 @@ import (
 // The pages link to Today only where it can open: the app is registered and
 // what it points at is there. Otherwise one line says how to set it up.
 func TestTodayLinkOnlyWhereTodayIsSetUp(t *testing.T) {
-	const link, setup = `<a href="today/"`, `<code>bashy today install</code>`
+	const link, setup = `<a href="today/"`, `<code>bashy brief install</code>`
 	source := t.TempDir()
 	for _, c := range []struct {
 		name   string

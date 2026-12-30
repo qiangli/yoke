@@ -420,7 +420,7 @@
     // The page's top bar is a sibling, so a hosted frame never reloads.
     const edge = el('div', {
       class: 'tc-edge'
-    }, el('h2', {class:'tc-title'}, 'Today'), closePage);
+    }, el('h2', {class:'tc-title'}, 'Brief'), closePage);
     let app = '';
     const bar = el('div', {
       role: 'separator',

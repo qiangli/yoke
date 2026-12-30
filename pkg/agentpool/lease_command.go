@@ -72,7 +72,7 @@ bashy fleet pool release --lease-file FILE.`,
 			if today {
 				caller, proof := bus.ProveCaller()
 				if proof != nil || !caller.Person {
-					return errors.New("Today sessions require the owner. Sign in with bashy app")
+					return errors.New("Brief sessions require the owner. Sign in with bashy app")
 				}
 				s, err = p.LeaseForOwner(ctx, r, Yolo(ctx))
 			} else {
@@ -103,7 +103,7 @@ bashy fleet pool release --lease-file FILE.`,
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&today, "today", false, "start for Today chat as the owner, with --member and --task")
+	cmd.Flags().BoolVar(&today, "today", false, "start for Brief chat as the owner, with --member and --task")
 	cmd.Flags().StringVar(&member, "member", "", "member name, nick or id")
 	cmd.Flags().StringVar(&band, "band", "", "lowest acceptable band, L1 to L5")
 	cmd.Flags().StringVar(&role, "role", "worker", "worker or manager")

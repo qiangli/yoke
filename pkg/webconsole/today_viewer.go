@@ -24,7 +24,7 @@ import (
 	"github.com/qiangli/yoke/pkg/room"
 )
 
-const viewerHolder = "the owner on the Today page"
+const viewerHolder = "the owner on the Brief page"
 const viewerFrame = 64 << 10
 
 type terminalSeat struct {

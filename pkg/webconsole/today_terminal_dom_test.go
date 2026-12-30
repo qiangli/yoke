@@ -339,7 +339,7 @@ func terminalTwoTabs(t *testing.T) {
 	}
 	visit(second)
 	useChat(t, second, clickChat("Take the keyboard"), seeChat("Give it back"))
-	useChat(t, first, page.BringToFront(), clickChat("Take the keyboard"), chromedp.Poll(`/owner on the Today page/i.test(document.body.innerText)`, nil))
+	useChat(t, first, page.BringToFront(), clickChat("Take the keyboard"), chromedp.Poll(`/owner on the Brief page/i.test(document.body.innerText)`, nil))
 	// Close the holding tab without clicking Give it back.
 	closeTab()
 	useChat(t, first, clickChat("Take the keyboard"), seeChat("Give it back"))

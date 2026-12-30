@@ -56,3 +56,10 @@ func TestHelpNeverReachesAScript(t *testing.T) {
 		t.Errorf("the script's guide is missing: %q", got)
 	}
 }
+
+func TestBriefUsageKeepsTodayRecord(t *testing.T) {
+	got := (Command{Name: "today"}).usage("")
+	if !strings.HasPrefix(got, "Usage: bashy brief ") || !strings.Contains(got, "bashy commands show today") {
+		t.Fatal(got)
+	}
+}

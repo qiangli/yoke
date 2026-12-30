@@ -277,12 +277,12 @@ func (s *server) pageLinks(r *http.Request, page string) string {
 	}
 	var out strings.Builder
 	var all []app
-	for _, a := range []app{{"today", "today/", "Today"}, {"sprint", "sprint/", "Sprint"}, {"team", "team/", "Team"}} {
+	for _, a := range []app{{"today", "today/", "Brief"}, {"sprint", "sprint/", "Sprint"}, {"team", "team/", "Team"}} {
 		if !allowed(a.path) {
 			continue
 		}
 		if a.name == "today" && page != "today.html" && !s.todayReady(r) {
-			out.WriteString(`<span class="hint">To use Today, run <code>bashy today install</code> on your computer.</span>`)
+			out.WriteString(`<span class="hint">To use Brief, run <code>bashy brief install</code> on your computer.</span>`)
 			continue
 		}
 		out.WriteString(link(a))

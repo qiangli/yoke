@@ -2311,6 +2311,10 @@ func TestTodayPhonePanel(t *testing.T) {
 		if err := chromedp.Run(ctx, chromedp.Navigate(base+page), chromedp.Poll(`!!document.querySelector("`+btn+`")`, nil), chromedp.Poll(`location.pathname!=="/"||apps.some(a=>a.name==="today")`, nil), chromedp.Click(btn, chromedp.ByQuery), chromedp.Poll(`document.querySelectorAll('#pair-section').length===1&&document.querySelector('.pair-scope-box[value=today]')?.checked===(location.pathname!='/')&&!document.querySelector('.pair-scope-box[value=terminal]:checked,.pair-scope-box[value=files]:checked')`, nil)); err != nil {
 			t.Fatal(page, err)
 		}
+		var label string
+		if err := chromedp.Run(ctx, chromedp.Evaluate(`document.querySelector('.pair-scope-box[value=today]').parentElement.querySelector('span').textContent`, &label)); err != nil || label != "Brief" {
+			t.Fatalf("%s: phone label %q, error %v", page, label, err)
+		}
 	}
 	if st, err := newPairStore(path).load(); err != nil || len(st.Tickets) != 0 {
 		t.Fatal("opened a pass")

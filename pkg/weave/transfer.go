@@ -124,7 +124,7 @@ func todayMember(name string) (bus.ProvenCaller, error) {
 
 func newTransferCmd() *cobra.Command {
 	var member, brief, confirm string
-	cmd := &cobra.Command{Use: "transfer", Short: "Offer all your open supervision seats to a Today member, or confirm reading the brief", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "transfer", Short: "Offer all your open supervision seats to a Brief member, or confirm reading the brief", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		caller, err := bus.ProveCaller()
 		if err != nil || caller.Session == "" || caller.Start == "" {
 			return errTransfer
@@ -173,7 +173,7 @@ func newTransferCmd() *cobra.Command {
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"waiting": true, "member": member})
 	}}
-	cmd.Flags().StringVar(&member, "to", "", "Today member name")
+	cmd.Flags().StringVar(&member, "to", "", "Brief member name")
 	cmd.Flags().StringVar(&brief, "brief", "", "what is open, decided and waiting")
 	cmd.Flags().StringVar(&confirm, "confirm", "", "offer from a brief you have read")
 	cmd.Flags().Bool("json", true, "emit JSON")
